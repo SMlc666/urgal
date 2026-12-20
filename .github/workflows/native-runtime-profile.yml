@@ -12,7 +12,12 @@ on:
         description: Game test profile (Entis first dialogue, Hy port smoke and Hy paired natural are exact-cache only)
         type: choice
         required: true
-        options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-inspect-sealed-259]
+        options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-inspect-sealed-logs]
+      hy_sealed_logs_run_id:
+        description: Completed owner-dispatched main run ID (sealed Hy paired logs reader only)
+        type: number
+        required: false
+        default: 0
       hy_rhythm_source:
         description: Original ZIP source (Hy rhythm or paired natural; paired requires cache)
         type: choice
@@ -71,7 +76,7 @@ jobs:
           enableCrossOsArchive: true
   contract:
     needs: cache_canary_seed
-    if: ${{ !cancelled() && inputs.profile != 'hy-sr-inspect-sealed-259' && (github.event_name != 'pull_request' || needs.cache_canary_seed.result == 'success') }}
+    if: ${{ !cancelled() && inputs.profile != 'hy-sr-inspect-sealed-logs' && (github.event_name != 'pull_request' || needs.cache_canary_seed.result == 'success') }}
     runs-on: windows-2025
     timeout-minutes: 9
     steps:
@@ -254,7 +259,7 @@ jobs:
     needs: [hy_cache_relay, entis_cache_seed]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
-      inputs.profile != 'hy-sr-inspect-sealed-259' &&
+      inputs.profile != 'hy-sr-inspect-sealed-logs' &&
       (inputs.profile != 'hy-sr-paired-natural' || (inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas)) &&
       (!inputs.hy_observe_final_canvas || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_title_wgc && !inputs.hy_observe_first_key_window)) &&
       (!inputs.entis_compare_continue || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
@@ -632,17 +637,18 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 2
-  read_sealed_run_259:
-    if: github.event_name == 'workflow_dispatch' && inputs.profile == 'hy-sr-inspect-sealed-259' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+  read_sealed_hy_logs:
+    if: github.event_name == 'workflow_dispatch' && inputs.profile == 'hy-sr-inspect-sealed-logs' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
       actions: read
     steps:
-      - name: Summarize only the pinned existing artifact
+      - name: Summarize only the existing same-run sealed logs
         shell: bash
         env:
+          SOURCE_RUN: ${{ github.event.inputs.hy_sealed_logs_run_id }}
           EVIDENCE_TOKEN: ${{ github.token }}
           EVIDENCE_KEY: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
         run: |
@@ -650,11 +656,9 @@ jobs:
           import collections, hashlib, io, json, os, pathlib, re, stat
           import subprocess, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
 
-          ARTIFACT = 17350434315
-          RUN = 50589463247
-          SIZE = 4412
-          DIGEST = 'bf10e942cb1edf4e909f4ff3310834111f70d17bb3484ea41449394a94705fe7'
-          API = f'https://api.github.com/repos/SMlc666/urgal/actions/artifacts/{ARTIFACT}'
+          API = 'https://api.github.com/repos/SMlc666/urgal/actions'
+          SOURCE_WORKFLOW = '.github/workflows/native-runtime-profile.yml'
+          REPOSITORY_ID, OWNER_ID, WORKFLOW_ID = 1493717321, 162772932, 458000788
           REQUIRED = {'manifest.json', 'outcome.json', 'phases.json'}
           STREAMS = {f'{side}.{kind}' for side in ('original', 'godot', 'port_overlay_stage',
                      'port_editor_import') for kind in ('stdout', 'stderr')}
@@ -669,6 +673,13 @@ jobs:
               'route': {'target', 'root_empty', 'root_other', 'selector_empty', 'selector_other', 'unknown'},
               'queue': {'exact', 'exact_drained', 'other', 'unobserved'},
           }
+          PROBE_PREFIX = b'HY_PAIR_CHILD=selector_hover_probe:'
+          PROBE_BUCKETS = (
+              {'not_polled', 'different_binding', 'unverified_read', 'hover_transition', 'not_hovered',
+               'cursor_or_point_mismatch', 'issued', 'read_exception', 'pump_revoked', 'unknown'},
+              {'unobserved', 'same_binding', 'different_binding', 'both', 'unknown'},
+              {'no_late_receipt', 'receipt_after_deadline', 'unknown'},
+          )
           SCOPES = {
               'coordinator': {'godot_install_verified', 'godot_version_verified', 'port_project_staged',
                               'port_imported', 'port_fixture_staged', 'workers_launched', 'paired_play_released'},
@@ -700,23 +711,92 @@ jobs:
               def redirect_request(self, *args, **kwargs):
                   return None
 
-          def get_ciphertext(token):
+          def run_id(value):
+              require(re.fullmatch(r'[1-9][0-9]{0,14}', value) is not None, 'run_unverified')
+              return int(value)
+
+          def exact_number(value, expected):
+              return type(value) is int and value == expected
+
+          def verified_run(meta, run):
+              require(exact_number(meta['id'], run) and exact_number(meta['workflow_id'], WORKFLOW_ID)
+                      and meta['path'] in (SOURCE_WORKFLOW, SOURCE_WORKFLOW + '@main',
+                                           SOURCE_WORKFLOW + '@refs/heads/main')
+                      and meta['head_branch'] == 'main' and meta['event'] == 'workflow_dispatch'
+                      and meta['status'] == 'completed' and meta['conclusion'] in ('success', 'failure')
+                      and all(exact_number(meta[k]['id'], REPOSITORY_ID)
+                              and meta[k]['full_name'] == 'SMlc666/urgal'
+                              for k in ('repository', 'head_repository'))
+                      and all(exact_number(meta[k]['id'], OWNER_ID) and meta[k]['login'] == 'SMlc666'
+                              for k in ('actor', 'triggering_actor'))
+                      and re.fullmatch(r'[0-9a-f]{40}', meta['head_sha']) is not None
+                      and type(meta['run_attempt']) is int and 1 <= meta['run_attempt'] <= 999,
+                      'run_unverified')
+              return meta['run_attempt'], meta['head_sha']
+
+          def require_capture(result, run, attempt, head):
+              jobs = result['jobs']
+              require(type(jobs) is list and 1 <= len(jobs) <= 20
+                      and exact_number(result['total_count'], len(jobs)), 'run_unverified')
+              found = [job for job in jobs if job['name'] == 'capture']
+              require(len(found) == 1, 'run_unverified')
+              job = found[0]
+              require(job['status'] == 'completed' and job['conclusion'] in ('success', 'failure')
+                      and job['workflow_name'] == 'Native runtime profile' and job['head_branch'] == 'main'
+                      and job['head_sha'] == head and exact_number(job['run_id'], run)
+                      and exact_number(job['run_attempt'], attempt)
+                      and type(job['steps']) is list and 1 <= len(job['steps']) <= 64, 'run_unverified')
+              def completed_step(name, outcomes):
+                  steps = [s for s in job['steps'] if s['name'] == name]
+                  require(len(steps) == 1 and steps[0]['status'] == 'completed'
+                          and steps[0]['conclusion'] in outcomes and type(steps[0]['number']) is int
+                          and 1 <= steps[0]['number'] <= 10000,
+                          'run_unverified')
+                  return steps[0]['number']
+              require(completed_step('Run the selected owned game profile', ('success', 'failure'))
+                      < completed_step('Seal paired diagnostic categories after capture', ('success',))
+                      < completed_step('Upload sealed paired logs only', ('success',)), 'run_unverified')
+
+          def verified_artifact(result, run, name, head):
+              require(exact_number(result['total_count'], 1) and type(result['artifacts']) is list
+                      and len(result['artifacts']) == 1, 'source_unverified')
+              item = result['artifacts'][0]
+              run_meta = item['workflow_run']
+              require(item['name'] == name and item['expired'] is False
+                      and type(item['id']) is int and 1 <= item['id'] < 10**15
+                      and type(item['size_in_bytes']) is int and 0 < item['size_in_bytes'] <= MAX_PLAIN
+                      and re.fullmatch(r'sha256:[0-9a-f]{64}', item['digest']) is not None
+                      and exact_number(run_meta['id'], run) and run_meta['head_sha'] == head
+                      and run_meta['head_branch'] == 'main'
+                      and exact_number(run_meta['repository_id'], REPOSITORY_ID)
+                      and exact_number(run_meta['head_repository_id'], REPOSITORY_ID),
+                      'source_unverified')
+              return item['id'], item['size_in_bytes'], item['digest'][7:]
+
+          def get_ciphertext(token, run):
               opener = urllib.request.build_opener(NoRedirect())
               headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
                          'X-GitHub-Api-Version': '2022-11-28'}
-              with opener.open(urllib.request.Request(API, headers=headers), timeout=15) as response:
-                  encoded = response.read(32769)
-              require(len(encoded) <= 32768, 'source_unverified')
-              meta = parse(encoded)
-              require(meta.get('id') == ARTIFACT and meta.get('name') == 'hy-paired-logs-attempt-1'
-                      and meta.get('expired') is False and meta.get('size_in_bytes') == SIZE
-                      and meta.get('digest') == 'sha256:' + DIGEST
-                      and meta.get('workflow_run', {}).get('id') == RUN
-                      and meta['workflow_run'].get('head_branch') == 'main'
-                      and meta['workflow_run'].get('head_sha') == '163dd7925ea870e9de225c5e26f07409f62c9cd6',
-                      'source_unverified')
+
+              def get_json(url):
+                  with opener.open(urllib.request.Request(url, headers=headers), timeout=15) as response:
+                      encoded = response.read(65537)
+                  require(len(encoded) <= 65536, 'source_unverified')
+                  return parse(encoded)
+
+              run_api = f'{API}/runs/{run}'
+              attempt, head = verified_run(get_json(run_api), run)
+              # Recheck the exact completed attempt before resolving its immutable named artifact.
+              attempt_api = f'{run_api}/attempts/{attempt}'
+              require(verified_run(get_json(attempt_api), run) == (attempt, head),
+                      'run_unverified')
+              require_capture(get_json(attempt_api + '/jobs?per_page=20'), run, attempt, head)
+              name = f'hy-paired-logs-attempt-{attempt}'
+              found = get_json(f'{run_api}/artifacts?name={name}&per_page=2')
+              artifact, size, digest = verified_artifact(found, run, name, head)
+              artifact_api = f'{API}/artifacts/{artifact}/zip'
               try:
-                  with opener.open(urllib.request.Request(API + '/zip', headers=headers), timeout=15):
+                  with opener.open(urllib.request.Request(artifact_api, headers=headers), timeout=15):
                       raise Refusal('source_unverified')
               except urllib.error.HTTPError as error:
                   with error:
@@ -729,10 +809,10 @@ jobs:
                       and dest.hostname.endswith(('.blob.core.windows.net', '.actions.githubusercontent.com')),
                       'source_unverified')
               with opener.open(urllib.request.Request(location), timeout=15) as response:
-                  outer = response.read(SIZE + 1)
-              require(len(outer) == SIZE and hashlib.sha256(outer).hexdigest() == DIGEST,
+                  outer = response.read(size + 1)
+              require(len(outer) == size and hashlib.sha256(outer).hexdigest() == digest,
                       'source_unverified')
-              return read_zip(outer, {'logs.zip.gpg'}, set(), SIZE)['logs.zip.gpg']
+              return read_zip(outer, {'logs.zip.gpg'}, set(), size)['logs.zip.gpg']
 
           def read_zip(blob, allowed, optional, cap):
               with zipfile.ZipFile(io.BytesIO(blob)) as archive:
@@ -791,15 +871,14 @@ jobs:
                           'evidence_unverified')
               o = parse(entries['outcome.json'])
               result = o['result']
-              require(o.get('exit_code') == 2 and result.get('status') == 'not_run'
-                      and result.get('reason') == 'original_child_failed'
-                      and result.get('last_child_phase') == {
-                          'original': 'free_play_selector_input_refused', 'godot': 'selector_ready'},
-                      'evidence_unverified')
-              selector = result['original_selector']
-              require(type(selector) is dict and set(selector) == {'reason', 'hover'}
-                      and type(selector['reason']) is str and selector['reason'] in REASONS
-                      and scalar_hover(selector['hover']), 'evidence_unverified')
+              selector = result.get('original_selector')
+              if selector is not None:
+                  require(o.get('exit_code') == 2 and result.get('status') == 'not_run'
+                          and result.get('reason') == 'original_child_failed'
+                          and result.get('last_child_phase', {}).get('original') == 'free_play_selector_input_refused'
+                          and type(selector) is dict and set(selector) == {'reason', 'hover'}
+                          and type(selector['reason']) is str and selector['reason'] in REASONS
+                          and scalar_hover(selector['hover']), 'evidence_unverified')
               p = parse(entries['phases.json'])
               require(type(p['milestones']) is list and len(p['milestones']) <= 1024
                       and type(p['omitted']) is int and 0 <= p['omitted'] <= 100000, 'evidence_unverified')
@@ -809,18 +888,38 @@ jobs:
                   if type(scope) is str and type(label) is str and label in SCOPES.get(scope, ()):
                       counts[scope + ':' + label] += 1
               raw = collections.Counter()
-              refusal = ('HY_PAIR_CHILD=selector_input_' + selector['reason']).encode('ascii')
-              hover = ('HY_PAIR_CHILD=selector_hover_evidence:' + ':'.join(
-                  selector['hover'][bucket] for bucket in BUCKETS)).encode('ascii')
-              marks = {refusal: 'typed_refusal', hover: 'typed_hover',
-                       b'HY_PAIR_WINDOW=ready': 'window_ready', b'HY_PAIR_WINDOW=open': 'window_open',
+              marks = {b'HY_PAIR_WINDOW=ready': 'window_ready', b'HY_PAIR_WINDOW=open': 'window_open',
                        b'HY_PAIR_WINDOW=closed': 'window_closed'}
-              for line in entries.get('original.stdout', b'').splitlines():
+              if selector is not None:
+                  refusal = ('HY_PAIR_CHILD=selector_input_' + selector['reason']).encode('ascii')
+                  hover = ('HY_PAIR_CHILD=selector_hover_evidence:' + ':'.join(
+                      selector['hover'][bucket] for bucket in BUCKETS)).encode('ascii')
+                  marks.update({refusal: 'typed_refusal', hover: 'typed_hover'})
+              probe = None
+              probe_rows = []
+              positions = {}
+              stream = entries.get('original.stdout', b'')
+              for position, raw_line in enumerate(stream.split(b'\n')):
+                  line = raw_line.removesuffix(b'\r')
                   if line in marks:
-                      raw[marks[line]] += 1
+                      marker = marks[line]
+                      raw[marker] += 1
+                      positions[marker] = position
+                  if line.startswith(PROBE_PREFIX):
+                      probe_rows.append((position, line))
               original = manifest['streams'].get('original.stdout')
+              if (selector is not None and selector['reason'] == 'hover_missing'
+                      and original is not None and original['eof'] and not original['truncated']
+                      and stream.endswith(b'\n') and counts['coordinator:paired_play_released'] == 1
+                      and raw['typed_refusal'] == 1 and raw['typed_hover'] == 1 and len(probe_rows) == 1):
+                  position, line = probe_rows[0]
+                  if positions['typed_refusal'] < positions['typed_hover'] < position and len(line) <= 128:
+                      buckets = line[len(PROBE_PREFIX):].decode('ascii', errors='replace').split(':')
+                      if len(buckets) == 3 and all(value in allowed
+                                                   for value, allowed in zip(buckets, PROBE_BUCKETS)):
+                          probe = dict(zip(('read', 'binding', 'timing'), buckets))
               return {'status': 'verified', 'selector': selector, 'phase_counts': dict(counts),
-                      'omitted_phases': p['omitted'], 'original_marker_counts': dict(raw),
+                      'omitted_phases': p['omitted'], 'original_hover_probe': probe, 'original_marker_counts': dict(raw),
                       'original_stdout': {'eof': original['eof'], 'truncated': original['truncated']}
                           if original is not None else None}
 
@@ -829,13 +928,14 @@ jobs:
               key = os.environ.pop('EVIDENCE_KEY', '')
               try:
                   require(bool(token), 'source_unavailable')
-                  summary = summarize(decrypt(get_ciphertext(token), key))
+                  source = run_id(os.environ.pop('SOURCE_RUN', ''))
+                  summary = summarize(decrypt(get_ciphertext(token, source), key))
               except Refusal as refusal:
                   summary = {'status': refusal.args[0]}
               except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError,
                       zipfile.BadZipFile, subprocess.SubprocessError, RecursionError):
                   summary = {'status': 'offline_read_failed'}
-              print('HY259_SEALED_SUMMARY=' + json.dumps(summary, sort_keys=True), flush=True)
+              print('HY_PAIRED_SEALED_SUMMARY=' + json.dumps(summary, sort_keys=True), flush=True)
               return 0 if summary['status'] == 'verified' else 2
 
           if __name__ == '__main__':

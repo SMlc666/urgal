@@ -1,10 +1,12 @@
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -196,6 +198,104 @@ print('generated stderr only', file=sys.stderr, flush=True)""")
             self.assertIn(f"steps.paired_evidence.outputs.{category} == 'ready'", job)
         self.assertIn("always() && inputs.profile == 'hy-sr-paired-natural'", job)
         self.assertNotIn("outputs.screenshots == 'ready'", job)
+
+
+
+class SealedReaderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        job = WORKFLOW.split("\n  read_sealed_hy_logs:\n", 1)[1]
+        script = job.split("python3 -I -B - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+        cls.reader = {}
+        exec(compile(dedent(script), "native-profile sealed reader", "exec"), cls.reader)
+
+    def test_reader_dispatch_excludes_every_other_job(self):
+        profile = "hy-sr-inspect-sealed-logs"
+        lanes = WORKFLOW.split("\njobs:\n", 1)[1]
+        headers = {}
+        for name in ("cache_canary_seed", "contract", "hy_cache_relay",
+                     "entis_cache_seed", "capture", "read_sealed_hy_logs"):
+            section = lanes.split(f"\n  {name}:\n", 1)[1] if not lanes.startswith(f"  {name}:\n") else lanes
+            headers[name] = section.split("    runs-on:", 1)[0]
+        read = headers["read_sealed_hy_logs"]
+        for condition in ("github.event_name == 'workflow_dispatch'", f"inputs.profile == '{profile}'",
+                          "github.repository == 'SMlc666/urgal'", "github.ref == 'refs/heads/main'",
+                          "github.actor == github.repository_owner",
+                          "github.triggering_actor == github.repository_owner",
+                          "environment: first-opening-approved"):
+            self.assertIn(condition, read)
+        for name in ("capture", "contract"):
+            self.assertIn(f"inputs.profile != '{profile}'", headers[name])
+        self.assertIn("if: github.event_name == 'pull_request'", headers["cache_canary_seed"])
+        for name, allowed in (("hy_cache_relay", ("hy-sr-port-authored-smoke", "hy-sr-rhythm-natural",
+                                                  "hy-sr-paired-natural")),
+                              ("entis_cache_seed", ("entis-yosuga-first-dialogue", "entis-yosuga-config"))):
+            self.assertEqual(set(re.findall(r"inputs[.]profile == '([^']+)'", headers[name])), set(allowed))
+            self.assertNotIn(profile, headers[name])
+
+    def test_source_run_and_artifact_provenance(self):
+        reject = self.reader["Refusal"]
+        run_id = self.reader["run_id"]
+        run = run_id("12345678901")
+        for raw in ("", "0", "012", "1e2", "1/job", "-1", "1.0", "１", "1\n", "9" * 16):
+            with self.subTest(raw=raw), self.assertRaises(reject):
+                run_id(raw)
+        head = "a" * 40
+        name = "hy-paired-logs-attempt-1"
+        canonical = self.reader["REPOSITORY_ID"]
+        artifact = {"name": name, "id": 23, "size_in_bytes": 45, "digest": "sha256:" + "b" * 64,
+                    "expired": False, "workflow_run": {"id": run, "head_branch": "main",
+                    "head_sha": head, "repository_id": canonical, "head_repository_id": canonical}}
+        verify = self.reader["verified_artifact"]
+        self.assertEqual(verify({"total_count": 1, "artifacts": [artifact]}, run, name, head),
+                         (23, 45, "b" * 64))
+        for item in ({"total_count": 2, "artifacts": [artifact, artifact]},
+                     {"total_count": 2, "artifacts": [artifact]},
+                     {"total_count": 1, "artifacts": [{**artifact, "name": "hy-paired-traces-attempt-1"}]},
+                     {"total_count": 1, "artifacts": [{**artifact, "workflow_run":
+                         {**artifact["workflow_run"], "id": run + 1}}]},
+                     {"total_count": 1, "artifacts": [{**artifact, "workflow_run":
+                         {**artifact["workflow_run"], "head_repository_id": canonical + 1}}]}):
+            with self.subTest(item=item), self.assertRaises(reject):
+                verify(item, run, name, head)
+
+    def test_classification_requires_single_valid_original_probe(self):
+        prefix = b"HY_PAIR_CHILD="
+        previous = (prefix + b"selector_input_hover_missing\n"
+                    + prefix + b"selector_hover_evidence:point:target:unobserved\n")
+        probe = prefix + b"selector_hover_probe:pump_revoked:different_binding:no_late_receipt\n"
+        selector = {"reason": "hover_missing", "hover": {"cursor": "point", "route": "target",
+                                                        "queue": "unobserved"}}
+        outcome = {"exit_code": 2, "result": {"status": "not_run", "reason": "original_child_failed",
+                   "last_child_phase": {"original": "free_play_selector_input_refused"},
+                   "original_selector": selector}}
+        for case, original, other, eof, truncated, released, expected in (
+                ("valid", previous + probe, b"", True, False, True,
+                 {"read": "pump_revoked", "binding": "different_binding", "timing": "no_late_receipt"}),
+                ("legacy", previous, b"", True, False, True, None),
+                ("duplicate", previous + probe * 2, b"", True, False, True, None),
+                ("wrong worker", previous, probe, True, False, True, None),
+                ("malformed", previous + probe.replace(b"pump_revoked", b"private fixture"), b"", True, False, True, None),
+                ("truncated", previous + probe, b"", True, True, True, None),
+                ("no eof", previous + probe, b"", False, False, True, None),
+                ("no release", previous + probe, b"", True, False, False, None)):
+            with self.subTest(case=case):
+                streams = {"original.stdout": original, "godot.stdout": other}
+                manifest = {"schema": 1, "category": "logs", "streams": {
+                    name: {"eof": eof, "truncated": truncated, "retained_bytes": len(raw)}
+                    for name, raw in streams.items()}}
+                phase = {"scope": "coordinator", "phase": "paired_play_released"}
+                phases = {"milestones": [phase] if released else [], "omitted": 0}
+                output = io.BytesIO()
+                with zipfile.ZipFile(output, mode="w") as bundle:
+                    for name, blob in streams.items():
+                        bundle.writestr(name, blob)
+                    for name, value in (("manifest", manifest), ("outcome", outcome), ("phases", phases)):
+                        bundle.writestr(name + ".json", json.dumps(value))
+                summary = self.reader["summarize"](output.getvalue())
+                self.assertEqual(summary["selector"], selector)
+                self.assertEqual(summary["original_hover_probe"], expected)
+                self.assertNotIn("private fixture", json.dumps(summary))
 
 
 if __name__ == "__main__":
