@@ -77,12 +77,15 @@ class _TitleWgc:
 def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             wait=sleep, timeout=TITLE_TIMEOUT, title_wgc=None, canvas=None,
             paired_start=None, own_child=None, opportunity_clock=None, keyed_event_clock=None,
-            first_l_keyed_observation=False):
+            first_l_keyed_observation=False, retain_observed_trace=None):
     mode = config["mode"]
     first_l_keyed = keyed_event_clock is not None or first_l_keyed_observation
     if (mode not in ("natural", "predictive", "keyboard") or (mode == "keyboard") != first_l_keyed
             or type(first_l_keyed_observation) is not bool):
         return None, "stock_fixture_unverified"
+    if retain_observed_trace is not None and (
+            not first_l_keyed_observation or not callable(retain_observed_trace)):
+        return None, "canvas_scope_unavailable"
     if first_l_keyed and (not callable(opportunity_clock)
             or (keyed_event_clock is not None if first_l_keyed_observation else not callable(keyed_event_clock))):
         return None, "canvas_scope_unavailable"
@@ -455,6 +458,9 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                                     motion = analyze(trace)["motion"]
                                 except TraceError:
                                     pass
+                                else:
+                                    if retain_observed_trace is not None:
+                                        retain_observed_trace(packet)
                             keyed_source, keyed_native = "offered", rhythm.KEYED_OBSERVED[motion]
                             observer_failure = "first_l_receipt_unverified"
                             return False  # No award or strict key receipt, even for real motion.
@@ -556,10 +562,12 @@ def _protected_title_wgc(env):
 
 def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None,
             paired_start=None, own_child=None, first_l_opportunity=False, first_l_keyed=False,
-            first_l_keyed_observation=False):
+            first_l_keyed_observation=False, retain_observed_trace=None):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "host_unavailable"
-    if type(first_l_keyed_observation) is not bool or (first_l_keyed_observation and not first_l_keyed):
+    if (type(first_l_keyed_observation) is not bool or (first_l_keyed_observation and not first_l_keyed)
+            or (retain_observed_trace is not None
+                and (not first_l_keyed_observation or not callable(retain_observed_trace)))):
         return None, "canvas_scope_unavailable"
     title_wgc = None
     opportunity_clock = keyed_event_clock = None
@@ -612,7 +620,8 @@ def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None
                        progress=progress, title_wgc=title_wgc, canvas=canvas,
                        paired_start=paired_start, own_child=own_child,
                        opportunity_clock=opportunity_clock, keyed_event_clock=keyed_event_clock,
-                       first_l_keyed_observation=first_l_keyed_observation)
+                       first_l_keyed_observation=first_l_keyed_observation,
+                       retain_observed_trace=retain_observed_trace)
     except ImportError:
         return None, "provider_unavailable"
     except Exception:

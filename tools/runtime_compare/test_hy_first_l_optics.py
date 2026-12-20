@@ -117,6 +117,53 @@ class AtlasOpticsTests(unittest.TestCase):
             self.assertIsNone(optics.displacement(layout, last_left, 890820))  # x189
             self.assertIsNone(optics.displacement(layout, first_right, 850247))  # x282
 
+    def test_scored_bounce_flat_occlusion_crop_and_timing_remain_distinct(self):
+        from compare_hy_first_l_frames import HEADER, analyze, validate
+        from native.hy_sr_canvas import _frame_optics
+
+        optics = models()
+        layout = "bgr24"
+        ticks = (0, 30_000, 60_000, 90_000, 120_000, 150_000, 180_000, 216_000)
+        expected = (0, 16, 12, 8, 4, 0, 0, 0)
+        xs = (242, 238, 234, 230, 226, 222, 218, 214)
+        def run(kind):
+            statuses, rows = [], []
+            for seq, (at, x, dy) in enumerate(zip(ticks, xs, expected)):
+                if kind == "flat":
+                    dy = 0
+                if kind == "crop" and seq >= 2:
+                    x = 189
+                elif kind == "timing" and seq >= 2:
+                    at += 35_000  # Valid records, but a 65ms elapsed gap.
+                # One synthetic overlay pixel changes a transparent hole.
+                # Every opaque letter/stem pixel is unchanged.
+                changes = {(x, 345 + dy): (255, 0, 0)} if kind == "clef_hole" and seq == 2 else None
+                data = canvas(layout, [(x, dy, LETTER, STEM)], changes=changes)
+                cursor = sample(x)
+                matched = optics.displacement(layout, data, cursor)
+                statuses.append(_frame_optics(data, cursor, matched))
+                record = {"kind": "frame", "t_us": at, "seq": seq}
+                if matched is not None:
+                    record["note_dy"] = matched
+                rows.append(record)
+            def anchor(name, at, **extra):
+                return {"kind": "anchor", "name": name, "t_us": at, "action_id": "first_l", **extra}
+            rows[1:1] = [anchor("input_received", 20_000), anchor("judgment", 21_000, score_delta=35)]
+            rows.append(anchor("window_end", rows[-1]["t_us"]))
+            return analyze(validate({**HEADER, "source": "original"}, rows)), statuses
+
+        for kind, motion, reason, second_post_status in (
+                ("bounce", "observed_excursion_return", [], "matched_displaced"),
+                ("flat", "observed_flat", [], "matched_zero"),
+                ("clef_hole", "inconclusive", ["note_sample_unobserved"], "unmatched_clef_envelope"),
+                ("crop", "inconclusive", ["note_sample_unobserved"], "left_of_aperture"),
+                ("timing", "inconclusive", ["temporal_coverage_missing"], "matched_displaced")):
+            with self.subTest(kind=kind):
+                outcome, statuses = run(kind)
+                self.assertEqual((outcome["native_outcome"], outcome["score_delta"]), ("keyed_score", 35))
+                self.assertEqual((outcome["motion"], outcome["issues"]), (motion, reason))
+                self.assertEqual(statuses[2], second_post_status)
+
     def test_bmp_bottom_up_bgr_stride_not_rgba(self):
         # Two 24-bit pixels per row plus nonzero padding, bottom row first.
         rgb = bytes([3,2,1,6,5,4,255,255,9,8,7,12,11,10,255,255])

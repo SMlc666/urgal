@@ -2,6 +2,7 @@ import ast
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -113,9 +114,10 @@ if case in ('flat', 'move', 'partial_return'):
     if case != 'flat': rows[2]['note_dy'] = 16
     if case == 'partial_return': del rows[6]['note_dy']
 key_receipts = {'original':'buffered_edge', 'godot':'viewport_edge'}
-keyed_case = case.startswith('great:')
+observation = case.startswith('observation:')
+keyed_case = observation or case.startswith('great:')
 if keyed_case:
-    kind = case[6:]
+    kind = case.split(':', 1)[1]
     rows = [frame(0, 0), anchor('input_received', 15000), anchor('judgment', 20000, score_delta=35)]
     rows += [frame(i, i * 30000) for i in range(1, 8)]
     rows += [anchor('window_end', 215000)]
@@ -128,6 +130,37 @@ if keyed_case:
     if kind == 'wrong_action': rows[1]['action_id'] = 'later_l'
     if kind == 'early_receipt':
         print('HY_PAIR_FIRST_L_RECEIPT=' + key_receipts[side], flush=True)
+if observation:
+    rows[-1]['t_us'] = rows[-2]['t_us']
+    if kind != 'short_flat':
+        del rows[3 if kind == 'note_missing' else 0]['note_dy']
+    if kind == 'tainted':
+        rows[0]['raw_payload'] = 'test-only-private-field'
+    if kind == 'wrong_source':
+        side = peer
+    if kind == 'wrong_score':
+        rows[2]['score_delta'] = 0
+    if kind == 'wrong_terminal_frame':
+        rows[-1]['t_us'] += 1
+    motion = 'bounce_observed' if kind == 'wrong_grade' else 'motion_unverified'
+    if kind != 'missing_admission':
+        print('HY_PAIR_CHILD=keyed_admission:delivered_fresh:offered:unattributed_great_' +
+              motion + ':submitted:returned_full', flush=True)
+    print('HY_PAIR_CHILD=closed', flush=True)
+    payload = json.dumps({'schema':1,'profile':'hy_sr01_first_l','source':side,'surface':'final_game_canvas',
+                          'clock':'monotonic_us','records':rows})
+    if kind == 'truncated':
+        sys.stdout.write('HY_COMPOSITE_TRACE=observation:' + payload[:len(payload)//2])
+        sys.stdout.flush()
+        sys.exit(2)
+    print('HY_COMPOSITE_TRACE=observation:' + payload, flush=True)
+    if kind == 'duplicate':
+        print('HY_COMPOSITE_TRACE=observation:' + payload, flush=True)
+    if kind == 'strict_receipt':
+        print('HY_PAIR_FIRST_L_RECEIPT=buffered_edge', flush=True)
+    print('HY_PAIR_CHILD=' + ('first_l_opportunity_unavailable' if kind == 'wrong_phase' else
+                             'first_l_receipt_unverified'), flush=True)
+    sys.exit(2)
 if case == 'malformed': rows = []
 if case == 'foreign_source': side = peer
 if case == 'early_opportunity':
@@ -148,7 +181,7 @@ if keyed_case and kind not in ('missing_receipt', 'early_receipt'):
 
 class ConcurrentNaturalTests(unittest.TestCase):
     def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None,
-             opportunity=False, keyed=False, observational=False):
+             opportunity=False, keyed=False, observational=False, inspect_evidence=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             specs = {}
@@ -163,7 +196,7 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 if side == "original" and opportunity:
                     env[OPPORTUNITY_ENV] = "1"
                 specs[side] = ([exe, "-B", "-c", CHILD, tmp, side, case], cwd, env)
-            evidence = PairEvidence(root / "private-evidence") if opportunity else None
+            evidence = PairEvidence(root / "private-evidence") if opportunity or inspect_evidence else None
             result = _run_pair(specs, root, timeout=timeout, evidence=evidence, keyed=keyed)
             if os.name == "posix":
                 # Parent-owned handles have been waited; failing/late children
@@ -171,6 +204,9 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 for path in root.glob("*.pid"):
                     with self.assertRaises(ProcessLookupError):
                         os.kill(int(path.read_text()), 0)
+            if inspect_evidence is not None:
+                evidence.finish(*result)
+                inspect_evidence(evidence.root)
             return result
 
     def test_existing_install_requires_both_verified_executables(self):
@@ -364,6 +400,52 @@ class ConcurrentNaturalTests(unittest.TestCase):
             self.assertNotIn("key_receipts", result)
             self.assertNotIn("scores", result)
 
+    def test_original_observation_retains_only_validated_scalar_trace_and_fixed_issues(self):
+        def check(kind, expected, enabled=True):
+            def evidence(root):
+                logs = root / "logs"
+                original_log = (logs / "original.stdout").read_text()
+                manifest = json.loads((logs / "manifest.json").read_text())
+                self.assertNotIn("HY_COMPOSITE_TRACE", original_log)
+                self.assertNotIn("t_us", original_log)
+                self.assertNotIn("test-only-private-field", original_log)
+                self.assertEqual(manifest["streams"]["original.stdout"]["trace_lines_routed"],
+                                 2 if kind == "duplicate" else 1)
+                original_trace = root / "traces" / "original.json"
+                self.assertEqual(original_trace.exists(), expected is not None)
+                if expected is not None:
+                    packet = json.loads(original_trace.read_text())
+                    self.assertEqual(packet["source"], "original")
+                    self.assertEqual(next(r["score_delta"] for r in packet["records"]
+                                          if r.get("name") == "judgment"), 35)
+            result, code = self.pair("observation:" + kind, "great:bounce",
+                                     keyed=True, observational=enabled, inspect_evidence=evidence)
+            self.assertEqual((result["status"], code), ("not_run", 2))
+            self.assertEqual(result.get("original_motion_issues"), expected)
+            self.assertNotIn("t_us", repr(result))
+            self.assertNotIn("test-only-private-field", repr(result))
+            self.assertNotIn("key_receipts", result)
+            self.assertNotIn("scores", result)
+        for kind, expected in (
+            ("baseline", ["baseline_note_unverified"]), ("note_missing", ["note_sample_unobserved"]),
+            ("short_flat", ["flat_followup_short"]), ("tainted", None), ("wrong_source", None),
+            ("wrong_grade", None), ("wrong_score", None), ("wrong_phase", None),
+            ("wrong_terminal_frame", None), ("missing_admission", None), ("truncated", None),
+            ("duplicate", None), ("strict_receipt", None),
+        ):
+            with self.subTest(kind=kind):
+                check(kind, expected)
+        check("baseline", None, enabled=False)
+        with patch("run_hy_paired_natural.analyze", return_value={
+                "motion":"inconclusive","issues":["test-only-private-field"]}):
+            check("baseline", None)
+
+        # A conventional +35 packet with strict receipts does not make an
+        # observational original eligible for the ordinary paired comparator.
+        result, code = self.pair("great:bounce", "great:bounce", keyed=True, observational=True)
+        self.assertEqual((result["status"], code), ("not_run", 2))
+        self.assertNotIn("key_receipts", result)
+
     def test_original_observation_never_emits_strict_receipt_even_if_worker_returns_award(self):
         from run_hy_paired_natural import _original, ORIGINAL_GREAT
         with (patch("capture_hy_rhythm_natural.capture", return_value=(ORIGINAL_GREAT, None)) as capture,
@@ -399,7 +481,9 @@ class ConcurrentNaturalTests(unittest.TestCase):
                         self.assertEqual(canvas.packet()["records"][0]["note_dy"], 0)
                         self.assertEqual(canvas._pending_optics, [])
                     if observed:
+                        opts["retain_observed_trace"](canvas.packet())
                         return None, "first_l_receipt_unverified"
+                    self.assertNotIn("retain_observed_trace", opts)
                     return (ORIGINAL_GREAT if keyed else {"trigger":"timeout"}), None
 
                 with (patch("capture_hy_rhythm_natural.capture", side_effect=generated),
@@ -409,6 +493,7 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 self.assertEqual(code, 2 if observed else 0)
                 self.assertEqual(optics.displacement.call_count, 1)
                 self.assertEqual("HY_PAIR_FIRST_L_RECEIPT=" in text, keyed and not observed)
+                self.assertEqual("HY_COMPOSITE_TRACE=observation:" in text, observed)
                 self.assertNotIn("pcm_cursor", text)
                 self.assertNotIn("bgr24", text)
 

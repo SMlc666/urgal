@@ -16,7 +16,7 @@ from threading import Event, Thread
 from time import monotonic, monotonic_ns, sleep
 import zipfile
 
-from compare_hy_first_l_frames import TraceError, compare, validate, _obj
+from compare_hy_first_l_frames import TraceError, analyze, compare, validate, _obj
 from hy_paired_evidence import PairEvidence, TRACE_PREFIX
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
@@ -36,6 +36,13 @@ GREAT_EDGE = {"original": b"buffered_edge", "godot": b"viewport_edge"}
 ORIGINAL_GREAT = {"trigger": "buffered_edge", "tier": 3, "score_before": 0,
                   "score_after": 35, "motion": "unresolved"}
 PREFIX = TRACE_PREFIX
+# Same routed prefix, so bounded stdout logs never retain the scalar payload.
+OBSERVED_PREFIX = TRACE_PREFIX + b"observation:"
+OBSERVED_MOTION_ISSUES = frozenset({
+    "frame_sequence_gap", "producer_reported_gap", "baseline_frame_missing", "temporal_coverage_missing",
+    "baseline_note_unverified", "note_sample_unobserved", "flat_followup_short",
+    "visual_precedes_judgment", "return_unverified", "note_sample_unobserved_after_recovery",
+})
 EVENTS = tuple(b"HY_PAIR_WINDOW=" + label for label in (b"ready", b"open", b"closed"))
 CHILD_PHASE = b"HY_PAIR_CHILD="
 GODOT_RESULT = b"HY_RHYTHM_PORT="
@@ -142,9 +149,10 @@ class _Job:
 
 
 class _Output:
-    def __init__(self, pipe, side, evidence=None, *, keyed=False):
+    def __init__(self, pipe, side, evidence=None, *, keyed=False, observational=False):
         self.events, self.packets = [], []
         self.keyed = keyed
+        self.observational = observational
         self.great_receipt = False
         self.side = side
         self.evidence = evidence
@@ -156,7 +164,7 @@ class _Output:
         self.selector_at = None
         self.play_released_at = None
         self.phase = None
-        self.fault = False
+        self.fault = self.eof = False
         self.done = Event()
         Thread(target=self._read, args=(pipe,), daemon=True).start()
 
@@ -210,21 +218,25 @@ class _Output:
                         self.opportunity = (value if self.opportunity is None and len(self.packets) == 1
                                             and value in OPPORTUNITY_STATES else "refused")
                     elif self.keyed and line.startswith(GREAT_RECEIPT):
-                        if (self.great_receipt or len(self.events) != 3 or len(self.packets) != 1
+                        if (self.observational or self.great_receipt or len(self.events) != 3 or len(self.packets) != 1
                                 or line[len(GREAT_RECEIPT):] != GREAT_EDGE[self.side]):
                             self.fault = True
                         else:
                             self.great_receipt = True
                     elif line.startswith(PREFIX):
-                        self.packets.append(line[len(PREFIX):])
-                        if len(self.packets) != 1 or len(self.events) != 3:
+                        observed = line.startswith(OBSERVED_PREFIX)
+                        if (self.observational != observed or self.packets or len(self.events) != 3
+                                or (observed and (self.evidence is None or self.phase != "closed"))):
                             self.fault = True
+                        else:
+                            self.packets.append(line[len(OBSERVED_PREFIX if observed else PREFIX):])
                 eof = True
         except OSError:
             self.fault = True
         finally:
             if self.log is not None:
                 self.log.finish(eof)
+            self.eof = eof
             self.done.set()
 
     def _phase(self, phase):
@@ -269,11 +281,35 @@ class _Output:
         packet = self.packet()
         trace = validate({k: v for k, v in packet.items() if k != "records"}, packet["records"])
         source, _, anchors, score, _ = trace
-        if (not self.great_receipt or source != side or type(score) is not int or score != 35
+        if (self.observational or not self.great_receipt or source != side or type(score) is not int or score != 35
                 or anchors.keys() != {"input_received", "judgment", "window_end"}
                 or not anchors["input_received"] <= anchors["judgment"] < anchors["window_end"]):
             raise TraceError("great_route_unverified")
         return trace
+
+
+def _retain_original_observation(out, evidence):
+    """Archive a completed observation, never a strict input or parity result."""
+    if (not out.observational or not out.done.is_set() or not out.eof or out.fault
+            or out.great_receipt or out.phase != "first_l_receipt_unverified" or not out.key_admission
+            or out.play_released_at is None or len(out.events) != 3
+            or not out.events[0] <= out.play_released_at <= out.events[1] < out.events[2]):
+        return None
+    packet = out.packet()
+    trace = validate({k: v for k, v in packet.items() if k != "records"}, packet["records"])
+    source, frames, anchors, score, _ = trace
+    if (source != "original" or score != 35 or anchors.keys() != {"input_received", "judgment", "window_end"}
+            or not anchors["input_received"] < anchors["judgment"] < anchors["window_end"]
+            or not frames or frames[-1][0] != anchors["window_end"]):
+        return None
+    optical = analyze(trace)
+    motion, issues = optical.get("motion"), optical.get("issues")
+    if (type(motion) is not str or out.key_admission["native"] != KEYED_OBSERVED.get(motion)
+            or type(issues) is not list or len(issues) > 2
+            or any(type(issue) is not str or issue not in OBSERVED_MOTION_ISSUES for issue in issues)):
+        return None
+    evidence.trace("original", packet)
+    return issues
 
 
 def _unavailable(reason):
@@ -382,9 +418,16 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                 outcome[0]["original_key_admission"] = dict(original.key_admission)
                 if observed and original.key_admission["host"] == "delivered_fresh":
                     outcome[0]["trial"] = "first_l_observation"
+                    if evidence is not None and before.get("original") == procs["original"].returncode == 2:
+                        try:
+                            issues = _retain_original_observation(original, evidence)
+                        except (TraceError, ValueError, RecursionError):
+                            issues = None
+                        if issues is not None:
+                            outcome[0]["original_motion_issues"] = issues
     if evidence is not None:
         for side, out in outputs.items():
-            if out.done.is_set():
+            if out.done.is_set() and not out.observational:
                 try:
                     evidence.trace(side, out.packet())
                 except (TraceError, ValueError, RecursionError):
@@ -409,7 +452,9 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence,
             **(job.options() if job else {})))
         if job is not None and not _at(side + "_job_assign", lambda: job.add(p.pid)):
             return _unavailable(side + "_job_unavailable")
-        outputs[side] = _at(side + "_pipe_start", lambda: _Output(p.stdout, side, evidence, keyed=keyed))
+        observed = keyed and side == "original" and env.get(OBSERVE_GREAT_ENV) == "1"
+        outputs[side] = _at(side + "_pipe_start", lambda: _Output(
+            p.stdout, side, evidence, keyed=keyed, observational=observed))
         if evidence is not None:
             def start_stderr():
                 log = evidence.stream(side, "stderr")
@@ -518,11 +563,17 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False,
 
     canvas = PairedCanvas(optics_diagnostics=optics_diagnostics, defer_optics=keyed)
     keyed_options = {"first_l_keyed": True} if keyed else {}
+    observed_packet = None
+
+    def retain(packet):
+        nonlocal observed_packet
+        observed_packet = packet
+
     if observational:
         if not keyed:
             _child_phase("canvas_scope_unavailable")
             return 2
-        keyed_options["first_l_keyed_observation"] = True
+        keyed_options.update(first_l_keyed_observation=True, retain_observed_trace=retain)
     verdict, failure = capture(game, _child_phase, canvas=canvas, canvas_reader=reader,
                                paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid),
                                first_l_opportunity=first_l_opportunity, **keyed_options)
@@ -531,6 +582,8 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False,
     if observational and verdict is not None:
         _child_phase("first_l_receipt_unverified")
         return 2  # Never let an observed-only worker emit a strict key receipt.
+    if observational and failure == "first_l_receipt_unverified" and observed_packet is not None:
+        print(OBSERVED_PREFIX.decode("ascii") + json.dumps(observed_packet, separators=(",", ":")), flush=True)
     packet = canvas.packet() if verdict is not None else None
     if packet is None:
         _child_phase(failure if failure in CHILD_PHASES else
