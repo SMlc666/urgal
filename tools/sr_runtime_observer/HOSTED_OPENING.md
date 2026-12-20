@@ -89,6 +89,15 @@ press/release. The driver confirms the receiver and releases on the same
 display even if focus is lost. X RECORD is evidence of server routing,
 not app-handler consumption by itself.
 
+The default original cache is unchanged. Only the cache-only NoSync Esc pair
+may explicitly select dispatch input `esc_original_cache: portable` to read
+the existing exact cross-OS Hy ciphertext. This does not fall back to the
+legacy cache, fetch from Drive, reseed, or save an archive. The workflow
+requires a successful exact restore receipt before provisioning, then the
+existing authenticated ZIP reader verifies the common archive pin before
+either role runs. `PORTABLE_UNVERIFIED` does not establish that the cache is
+absent.
+
 An `OPENING_ESCAPE_PANEL` sidecar is published only after the unchanged
 paired baseline passes. Each side either gives bounded sampled intervals
 from delivered Escape to first row and stable final rows or a fixed

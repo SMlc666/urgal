@@ -400,22 +400,112 @@ class ZipCacheTests(unittest.TestCase):
         self.assertEqual(encrypted.read_bytes(), before)
         self.assertFalse((self.root/"workflow-output").exists())
 
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG integration requires the Linux runner binary")
+    def test_explicit_esc_portable_reads_native_seal_without_legacy_fallback(self):
+        from opening_cache_seed import native_cache_library
+
+        authored = b"[SR]\r\nFPSMode=Full\r\n"
+        nosync = authored.replace(b"FPSMode=Full", b"FPSMode=NoSync")
+        self.digest = make_zip(self.zip, authored)
+        repo = self.root / "checkout"
+        repo.mkdir()
+        portable = repo / hosted.PORTABLE_HY_CACHE_DIR / cache.CACHE_NAME
+        old_umask = os.umask(0o077)
+        try:
+            native_cache_library().seal(
+                self.zip, portable, TEST_KEY, size=self.zip.stat().st_size,
+                digest=self.digest, scratch_dir=self.root,
+            )
+        finally:
+            os.umask(old_umask)
+        capture = dict(cache_only="1", nosync="1", worker_ini=nosync, repo=repo)
+        selected = dict(capture, portable_choice="1", locator="")
+        unverified = "ORIGINAL_PAIR=NOT_RUN CURSOR=source_cache_only_unverified"
+        sealed = portable.read_bytes()
+        with patch.object(hosted, "ORIGINAL_WINDOW_INI", hashlib.sha256(authored).hexdigest()), \
+                patch.object(cache.OriginalCache, "seal") as seal, patch("opening_evidence.publish") as publish:
+            out, fetched, workers = self._host(hosted.ESCAPE_PAIR_MODE, "restore", **selected)
+            self.assertIn("OPENING_ORIGINAL_CACHE=HIT", out)
+            self.assertEqual((fetched, workers), (0, 1))
+            self.assertFalse((self.root / cache.CACHE_NAME).exists())
+            self.assertFalse((self.root / "urgal-gdown").exists())
+            self.assertEqual(portable.read_bytes(), sealed)
+
+            # The default legacy source never sees the portable entry.
+            out, fetched, workers = self._host(hosted.ESCAPE_PAIR_MODE, "restore", **capture)
+            self.assertEqual((out.splitlines()[-1], fetched, workers), (unverified, 0, 0))
+            seal.assert_not_called()
+            publish.assert_not_called()
+        legacy = self.seal()
+        before_legacy = legacy.read_bytes()
+        with patch.object(hosted, "ORIGINAL_WINDOW_INI", hashlib.sha256(authored).hexdigest()), \
+                patch.object(cache.OriginalCache, "seal") as seal, patch("opening_evidence.publish") as publish:
+            for state, changed in (
+                ("disabled", {}), ("populate", {}), ("restore", {"key": SECOND_KEY}),
+                ("restore", {"wrong_pin": True}),
+            ):
+                with self.subTest(state=state, changed=changed):
+                    out, fetched, workers = self._host(hosted.ESCAPE_PAIR_MODE, state, **selected, **changed)
+                    self.assertEqual((out.splitlines()[-1], fetched, workers), (unverified, 0, 0))
+
+            portable.write_bytes(b"not authenticated ciphertext")
+            out, fetched, workers = self._host(hosted.ESCAPE_PAIR_MODE, "restore", **selected)
+            self.assertEqual((out.splitlines()[-1], fetched, workers), (unverified, 0, 0))
+            self.assertEqual(portable.read_bytes(), b"not authenticated ciphertext")
+
+            # A corrupt portable entry cannot override a legacy run.
+            out, fetched, workers = self._host(hosted.ESCAPE_PAIR_MODE, "restore", **capture)
+            self.assertIn("OPENING_ORIGINAL_CACHE=HIT", out)
+            self.assertEqual((fetched, workers), (0, 1))
+
+            portable.unlink()
+            out, fetched, workers = self._host(hosted.ESCAPE_PAIR_MODE, "restore", **selected)
+            self.assertEqual((out.splitlines()[-1], fetched, workers), (unverified, 0, 0))
+            portable.parent.rmdir()
+            portable.parent.symlink_to(self.root, target_is_directory=True)
+            out, fetched, workers = self._host(hosted.ESCAPE_PAIR_MODE, "restore", **selected)
+            self.assertEqual((out.splitlines()[-1], fetched, workers), (unverified, 0, 0))
+            seal.assert_not_called()
+            publish.assert_not_called()
+        self.assertFalse((self.root / "workflow-output").exists())
+        self.assertEqual(legacy.read_bytes(), before_legacy)
+
+    def test_portable_selection_refuses_wrong_mode_flags_or_locator_before_io(self):
+        for mode, overrides in (
+            (hosted.VIRTUAL_PAIR_MODE, {}),
+            ("rehearse", {}),
+            (hosted.ESCAPE_PAIR_MODE, {"cache_only": "0"}),
+            (hosted.ESCAPE_PAIR_MODE, {"nosync": "0"}),
+            (hosted.ESCAPE_PAIR_MODE, {"portable_choice": "/tmp/not-a-switch"}),
+            (hosted.ESCAPE_PAIR_MODE, {"locator": LOCATOR}),
+        ):
+            with self.subTest(mode=mode, overrides=overrides), patch.object(cache.OriginalCache, "restore") as restore:
+                kwargs = dict(portable_choice="1", cache_only="1", nosync="1", locator="")
+                out, fetched, workers = self._host(mode, "restore", **(kwargs | overrides))
+                self.assertIn("ORIGINAL_PAIR=NOT_RUN", out)
+                self.assertEqual((fetched, workers), (0, 0))
+                restore.assert_not_called()
+
     def _host(self, mode, state, *, wrong_pin=False, mutate=False, cache_only=None,
-              key=TEST_KEY, nosync=None, worker_ini=None, references=False):
+              key=TEST_KEY, nosync=None, worker_ini=None, references=False,
+              portable_choice=None, repo=None, locator=LOCATOR):
         python = self.root / "urgal-gdown/bin/python"
-        python.parent.mkdir(parents=True, exist_ok=True)
-        python.touch(mode=0o700)
+        godot = python if portable_choice is None else self.root / "godot-stub"
+        godot.parent.mkdir(parents=True, exist_ok=True)
+        godot.touch(mode=0o700)
         out = io.StringIO()
-        env = {"RUNNER_TEMP": str(self.root), "SR_OPENING_DRIVE_FILE_ID": LOCATOR,
+        env = {"RUNNER_TEMP": str(self.root), "SR_OPENING_DRIVE_FILE_ID": locator,
                "GITHUB_OUTPUT": str(self.root / "workflow-output"), cache.KEY_NAME: key,
-               "GODOT_BIN": str(python),
+               "GODOT_BIN": str(godot),
                cache.MODE_NAME: state}
+        if portable_choice is not None:
+            env[hosted.PORTABLE_ESC_CACHE_NAME] = portable_choice
         if cache_only is not None:
             env[hosted.CACHE_ONLY_NAME] = cache_only
         if nosync is not None:
             env[hosted.NOSYNC_NAME] = nosync
         restricted = {cache.KEY_NAME, cache.MODE_NAME, hosted.CACHE_ONLY_NAME,
-                      hosted.NOSYNC_NAME, "GITHUB_OUTPUT"}
+                      hosted.NOSYNC_NAME, hosted.PORTABLE_ESC_CACHE_NAME, "GITHUB_OUTPUT"}
 
         def fetch(file_id, bundle, child_env, interpreter):
             self.assertEqual(file_id, LOCATOR)
@@ -435,11 +525,13 @@ class ZipCacheTests(unittest.TestCase):
             run = Path(args[-2])
             self.assertEqual((run / "game/SR.exe").read_bytes(), b"synthetic program")
             self.assertFalse(set(env) & restricted)
-            if mode == hosted.VIRTUAL_PAIR_MODE and nosync == "1":
+            if mode in (hosted.VIRTUAL_PAIR_MODE, hosted.ESCAPE_PAIR_MODE) and nosync == "1":
                 self.assertEqual(env[hosted.MATCHED_NOSYNC_WORKER], "1")
+                if mode == hosted.ESCAPE_PAIR_MODE:
+                    self.assertEqual(env[hosted.ESCAPE_PAIR_WORKER], "1")
                 self.assertEqual(env["SR_OPENING_REAL_VIRTUAL"], "1")
                 self.assertFalse((run / ".seal-enabled").exists())
-                self.assertEqual(args[-1], str(python))
+                self.assertEqual(args[-1], str(godot))
             else:
                 self.assertNotIn(hosted.MATCHED_NOSYNC_WORKER, env)
             if worker_ini is not None:
@@ -460,6 +552,7 @@ class ZipCacheTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
                     patch.object(sys, "argv", [hosted.__file__, mode]), \
                     patch.object(hosted, "pins", return_value=pinned), \
+                    patch.object(hosted, "ROOT", repo or hosted.ROOT), \
                     patch.object(hosted, "fetch", side_effect=fetch) as downloaded, \
                     patch.object(hosted, "run_original_diagnostic_matrix", side_effect=matrix) as diag, \
                     patch.object(hosted.subprocess, "run", side_effect=process) as worker:
@@ -471,6 +564,36 @@ class ZipCacheTests(unittest.TestCase):
         self.assertNotIn(LOCATOR, out.getvalue())
         self.assertNotIn(str(self.root), out.getvalue())
         return out.getvalue(), downloaded.call_count, matrix_started + worker.call_count
+
+    def test_workflow_esc_portable_is_explicit_exact_and_never_writes_a_cache(self):
+        workflows = hosted.ROOT / ".github/workflows"
+        text = (workflows / "manual-opening-draft.yml").read_text()
+        native = (workflows / "native-runtime-profile.yml").read_text()
+        real = text.split("\n  real:\n", 1)[1].split("\n  port-seed:\n", 1)[0]
+        admit, steps = real.split("    steps:\n", 1)
+        self.assertIn("default: legacy\n        options: [legacy, portable]", text)
+        self.assertIn("inputs.esc_original_cache == 'portable' && inputs.mode == 'escape-panel-virtual' "
+                      "&& inputs.cache_only && inputs.diagnostic_nosync", admit)
+        self.assertIn("    environment: first-opening-approved", admit)
+        restore = steps.split("- name: Restore the exact portable Hy ciphertext\n", 1)[1].split("      - name:", 1)[0]
+        for token in ("inputs.esc_original_cache == 'portable'",
+                      "outputs.key == steps.opening_portable_key.outputs.legacy",
+                      "actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684",
+                      "path: .urgal-native-hy-cache/opening-original.zip.gpg", "enableCrossOsArchive: true"):
+            self.assertIn(token, restore)
+        self.assertIn("path: .urgal-native-hy-cache/opening-original.zip.gpg", native)
+        self.assertNotIn("restore-keys:", restore)
+        receipt = steps.split("- name: Require the exact portable cache receipt before provisioning\n", 1)[1]
+        receipt = receipt.split("      - name: Check source presence without fetching", 1)[0]
+        for token in ("outcome == 'success'", "outputs.cache-hit == 'true'",
+                      "outputs.cache-matched-key == steps.opening_portable_key.outputs.portable",
+                      "PORTABLE_UNVERIFIED ORIGINAL_PAIR=NOT_RUN", "exit 2"):
+            self.assertIn(token, receipt)
+        legacy = steps.split("- name: Select the exact encrypted original cache\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("if: inputs.esc_original_cache == 'legacy'", legacy)
+        save = steps.split("- name: Save verified encrypted original ZIP\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("&& !inputs.cache_only", save)
+        self.assertNotIn(".urgal-native-hy-cache", save)
 
     def test_workflow_saves_only_ciphertext_and_only_after_verified_receipt(self):
         text = (hosted.ROOT / ".github/workflows/manual-opening-draft.yml").read_text()
