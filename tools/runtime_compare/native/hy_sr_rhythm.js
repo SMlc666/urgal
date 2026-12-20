@@ -93,12 +93,18 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
     const forecast = {best: 0, inside_good: false, device_refused: false};
     const early = target.clock - 1764;
     let session = null, canvas = null, opportunity = null, coarse = false, frameSequence = 0;
-    let keyed = null, uptime, foreground;
+    let keyed = null, uptime, foreground, keyedOfferSent = false;
     function finish(value) {
         if (!terminal) {
             stage = typeof value === 'string' ? value : 'complete';
             terminal = true;
-            send(value);
+            if (firstLKeyed && typeof value === 'string') {
+                // Keep the admission result when the explicitly keyed trial
+                // cannot yield a judgment. Only a proved expiry means missing.
+                const source = (keyedOfferSent ? 'offered' : opportunity) || (value === 'native_timeout'
+                    ? (coarse ? 'cadence_noncomparable' : 'missing') : 'unobserved');
+                send({schema:1,event:'hy.rhythm.keyed-terminal',fields:{native:value,source}});
+            } else send(value);
         }
     }
     const guarded = f => function() {
@@ -223,7 +229,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             if (firstLKeyed) {
                 bindKeyedClocks();
                 const window = foreground().toUInt32(), tick = uptime();
-                invariant(integer(window, 1, 0xffffffff));
+                if (!integer(window, 1, 0xffffffff)) { opportunity = 'foreground_refused'; return; }
                 Object.assign(frame.opportunity, {window, tick});
             }
             return;
@@ -284,12 +290,13 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                 const fields = {worker:session.thread, sequence:frame.sequence, sampled_us, previous, current};
                 if (firstLKeyed) {
                     const {window,tick} = frame.opportunity;
-                    invariant(foreground().toUInt32() === window);
+                    if (foreground().toUInt32() !== window) { opportunity = 'foreground_refused'; return; }
                     keyed = {device,vtable,entry,window,current,closed:false,
                         polls:[[frame.sequence,0,tick,sampled_us,[]]]};
                     Object.assign(fields,{window,tick});
                 }
                 send({schema:1, event:'hy.rhythm.first-l-opportunity', fields});
+                if (firstLKeyed) keyedOfferSent = true;
             }
         } catch (_) { opportunity = 'refused'; }
     }
@@ -415,7 +422,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                 return;
             }
             if ((mode === 'natural') !== (a.trigger === 'timeout')) {
-                finish('trial_mismatch');
+                finish(firstLKeyed ? 'native_timeout' : 'trial_mismatch');
                 return;
             }
             const fields = {trigger: a.trigger, tier: a.tier, score_before: a.before,

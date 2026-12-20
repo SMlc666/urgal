@@ -109,17 +109,23 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         with dispatch_lock:
             try:
                 value = rhythm.decode_opportunity(message, data, keyed=True)
-                sampled = value["sampled_us"]
-                if (closing or unreadable() or offer_closed or offer_receipt is not None
-                        or dispatch_once is None or value["window"] != bound_window
-                        or not (type(armed_us) is type(now_us) is int
-                                and 0 <= armed_us < sampled <= now_us <= armed_us + 32_000_000)
-                        or now_us - sampled > 8000):
-                    raise ValueError
-                offer, offer_receipt = value, "delivered_fresh"
             except (OSError, ValueError, TypeError, OverflowError):
-                offer_receipt = "refused"
+                offer_receipt = "decode_refused"
                 return
+            sampled = value["sampled_us"]
+            if offer_receipt is not None:
+                offer_receipt = "duplicate_refused"
+                return
+            if closing or unreadable() or offer_closed or value["window"] != bound_window:
+                offer_receipt = "state_refused"
+                return
+            if dispatch_once is None or type(armed_us) is not int or not 0 <= armed_us < sampled:
+                offer_receipt = "arming_refused"
+                return
+            if type(now_us) is not int or not sampled <= now_us <= armed_us + 32_000_000 or now_us - sampled > 8000:
+                offer_receipt = "freshness_refused"
+                return
+            offer, offer_receipt = value, "delivered_fresh"
             try:
                 # The Win32 request returns only a host submission fence.
                 dispatch = dispatch_once()
@@ -403,8 +409,10 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 return "first_l_dispatch_refused"
             return "first_l_receipt_unverified"
 
+        keyed_source = keyed_native = "unobserved"
+
         def await_perform(_seq):
-            nonlocal award, observer_failure
+            nonlocal award, observer_failure, keyed_source, keyed_native
             target = config["target"]
             row = Row(1, target["index"], target["clock"], target["lane"])
             deadline = now() + 32
@@ -436,6 +444,10 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                                               opportunity=opportunity_clock is not None)
                 except rhythm.RhythmUnavailable:
                     label = message.get("payload") if type(message) is dict else None
+                    if first_l_keyed:
+                        keyed_source, keyed_native = rhythm.decode_keyed_terminal(message, data)
+                        if keyed_native != "unobserved":
+                            label = keyed_native
                     observer_failure = (label if first_l_keyed and label == "first_l_observer_clock_unavailable"
                                         else keyed_failure() if first_l_keyed else
                                         "perform_not_reached" if label == "phase_unobserved"
@@ -469,6 +481,10 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                     outcome = "perform_not_reached"
                 else:
                     outcome = "timeout_unobserved"
+            if first_l_keyed and outcome in ("first_l_opportunity_unavailable", "first_l_dispatch_refused",
+                                             "first_l_receipt_unverified", "first_l_observer_clock_unavailable"):
+                progress(rhythm.KEYED_ADMISSION_PREFIX + ":".join((
+                    offer_receipt or "no_callback", keyed_source, keyed_native)))
             return None, outcome
         return award, None
     finally:

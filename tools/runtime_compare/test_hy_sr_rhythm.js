@@ -190,13 +190,14 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         const endScore = enter(SCORE,0x4414c8,{eax:UNIT,ebx:UNIT,edx:0,esi:CHART+28*row,ebp:EBP});
         if (award) endScore();
         word(CHART+0x18,state);
-        if (role.mode === "predictive") {
+        if (role.mode === "predictive" || keyed) {
             poll(); word(UNIT+0xbf0,clock+15000);
         }
         endFrame();
     }
     return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
-        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,playedL,judgments};
+        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,playedL,judgments,
+        setForeground: next => { hwnd = next; }};
 }
 
 const verdict = (trigger,tier,score_after) => ({schema:1,event:'hy.rhythm.judgment',
@@ -422,12 +423,55 @@ test('early-GREAT offer refuses old, nonempty, changed and uncommitted observati
     }
 });
 
+const keyedTerminal = (native,source) => ({schema:1,event:'hy.rhythm.keyed-terminal',fields:{native,source}});
+
+test('proved keyed expiry retains only the original offer disposition', () => {
+    for (const [steps, source, extra] of [
+        [[-1900,-900,100],'missing'],
+        [[-2000,500],'cadence_noncomparable'],
+        [[-2000,-1600,-600],'stale',() => ({commitDelayUs:8001})],
+        [[-2000,-1600,-600],'foreground_refused',f => ({afterPoll:() => f.setForeground(100)})],
+        [[-2000,-1600,-600,-300],'offered'],
+    ]) {
+        const f=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true});
+        f.start();
+        steps.forEach((relative,i) => f.observeFrame(f.clock+relative,3,
+            i === steps.length-1 && extra ? extra(f) : {}));
+        f.finishWindow();
+        assert.deepEqual(f.results.at(-1), keyedTerminal('native_timeout',source), source);
+        assert.equal(candidate(f).length, source === 'offered' ? 1 : 0, source);
+        assert.deepEqual(f.judgments,[]);
+    }
+    const f=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true});
+    f.start()();
+    assert.deepEqual(f.results,[keyedTerminal('phase_unobserved','unobserved')]);
+
+    const afterOffer=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true});
+    afterOffer.start();
+    afterOffer.observeFrame(afterOffer.clock-1600,3);
+    afterOffer.observeFrame(afterOffer.clock-600,3);
+    afterOffer.setForeground(0);
+    afterOffer.observeFrame(afterOffer.clock-300,3);
+    assert.equal(candidate(afterOffer).length,1);
+    assert.deepEqual(afterOffer.results.at(-1),keyedTerminal('context_unavailable','offered'));
+    assert.deepEqual(afterOffer.judgments,[]);
+
+    const withoutOffer=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true});
+    withoutOffer.start();
+    withoutOffer.observeFrame(withoutOffer.clock-1600,3);
+    withoutOffer.setForeground(0);
+    withoutOffer.observeFrame(withoutOffer.clock-600,3);
+    assert.equal(candidate(withoutOffer).length,0);
+    withoutOffer.finishWindow();
+    assert.deepEqual(withoutOffer.results.at(-1),keyedTerminal('native_timeout','foreground_refused'));
+});
+
 test('only the system realtime API-set binding enables a keyed candidate', () => {
     for (const clockFailure of ['module','symbol','foreign']) {
         const f=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true,clockFailure});
         assert.equal(f.installed,true);
         f.start();
-        assert.deepEqual(f.results,['first_l_observer_clock_unavailable']);
+        assert.deepEqual(f.results,[keyedTerminal('first_l_observer_clock_unavailable','unobserved')]);
         assert.deepEqual(f.judgments,[]);
     }
 });
@@ -457,7 +501,7 @@ test('keyed pilot cannot fabricate GREAT or canvas anchors after native refusal'
         const f=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true});
         f.start(); f.observeFrame(f.clock-1600,3); f.observeFrame(f.clock-600,3);
         f.playedL(options);
-        assert.deepEqual(f.results.slice(1), ['context_unavailable']);
+        assert.deepEqual(f.results.slice(1), [keyedTerminal('context_unavailable','offered')]);
         assert.deepEqual(f.judgments,[]);
     }
     for (const [role, flags] of [

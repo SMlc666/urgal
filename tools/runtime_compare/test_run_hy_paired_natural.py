@@ -53,12 +53,24 @@ if case == 'private_failure':
 if case == 'slow_ready': sleep(.10)
 (p / (side + '.ready')).touch()
 out('ready')
+if case == 'admission_early':
+    print('HY_PAIR_CHILD=keyed_admission:no_callback:offered:native_timeout', flush=True)
+    print('HY_PAIR_CHILD=first_l_opportunity_unavailable', flush=True)
+    sys.exit(2)
 if case == 'selector_early':
     print('HY_PAIR_CHILD=selector_input_foreground_owner', flush=True)
     print('HY_PAIR_CHILD=free_play_selector_input_refused', flush=True)
     sys.exit(2)
 wait('go')
 assert all((p / (name + '.ready')).is_file() for name in ('original', 'godot'))
+if case.startswith('admission:'):
+    tokens = case.removeprefix('admission:').split(';')
+    if 'late_record' in tokens:
+        print('HY_PAIR_CHILD=closed', flush=True)
+    for value in tokens:
+        print('HY_PAIR_CHILD=keyed_admission:' + value, flush=True)
+    print('HY_PAIR_CHILD=first_l_opportunity_unavailable', flush=True)
+    sys.exit(2)
 if case.startswith('selector:'):
     chunks = case.split(';')
     reason = chunks[0].removeprefix('selector:')
@@ -224,6 +236,26 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 self.assertNotIn("private_raw_text", repr(result))
                 if godot != "malformed":
                     self.assertEqual((result["scores"], code), ({"original": 0, "godot": 0}, 3))
+
+    def test_only_one_verified_original_keyed_failure_crumb_can_be_reported(self):
+        value = "freshness_refused:offered:native_timeout"
+        good = "admission:" + value
+        for original, godot, keyed, expected in (
+            (good, "normal", True, {"host":"freshness_refused", "source":"offered","native":"native_timeout"}),
+            (good, "normal", False, None),
+            ("admission_early", "hang_before_ready", True, None),
+            ("normal", good, True, None),
+            (good + ";" + value, "normal", True, None),
+            (good + ";late_record", "normal", True, None),
+            ("admission:no_callback:offered:unobserved", "normal", True, None),
+            ("admission:secret_raw_stamp:offered:native_timeout", "normal", True, None),
+        ):
+            with self.subTest(original=original, godot=godot, keyed=keyed):
+                result, code = self.pair(original, godot, keyed=keyed)
+                self.assertEqual(code, 2)
+                self.assertEqual(result.get("original_key_admission"), expected)
+                self.assertNotIn("secret_raw_stamp", repr(result))
+                self.assertNotIn("scores", result)
 
     def test_opportunity_is_not_exported_on_failed_owned_cleanup(self):
         from run_hy_paired_natural import _after_cleanup
