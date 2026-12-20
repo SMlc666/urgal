@@ -62,11 +62,34 @@ print('generated stderr only', file=sys.stderr, flush=True)""")
         log.feed(b"not retained\n")
         log.finish(False)
         data, status = log.snapshot()
-        self.assertEqual(data, b"012345\nn")
+        self.assertEqual(data, b"0123ned\n")
         self.assertFalse(status["eof"])
         self.assertTrue(status["truncated"])
         self.assertEqual(status["trace_lines_routed"], 1)
         self.assertEqual(status["trace_bytes_routed"], len(b"HY_COMPOSITE_TRACE={secret trace fragment}\n"))
+
+    def test_preparation_failure_preserves_final_error_and_independent_exit(self):
+        from run_hy_paired_natural import _run_preparation
+
+        evidence = PairEvidence(self.root / "prep")
+        command = [sys.executable, "-c",
+                   "import sys; print('overlay loaded'); "
+                   "sys.stderr.write('begin' + 'x'*300_000 + 'last import error'); sys.exit(17)"]
+        self.assertFalse(_run_preparation("port_editor_import", command, 5, self.root,
+                                          os.environ.copy(), evidence))
+        evidence.finish({"status": "not_run", "reason": "port_import_failed"}, 2)
+        path = evidence.root / "logs"
+        self.assertEqual((path / "port_editor_import.stdout").read_bytes(), b"overlay loaded\n")
+        retained = (path / "port_editor_import.stderr").read_bytes()
+        self.assertTrue(retained.startswith(b"begin"))
+        self.assertTrue(retained.endswith(b"last import error"))
+        status = json.loads((path / "manifest.json").read_text())["streams"]["port_editor_import.stderr"]
+        self.assertTrue(status["truncated"])
+        self.assertGreater(status["middle_bytes_omitted"], 0)
+        outcome = json.loads((path / "outcome.json").read_text())
+        self.assertEqual(outcome["exit_code"], 2)
+        self.assertEqual(outcome["process_exits"]["port_editor_import"],
+                         {"state": "exited", "exit_code": 17})
 
     def test_real_worker_pipes_are_private_and_missing_side_is_not_padded(self):
         source, result, code = self.run_generated(missing=True)
@@ -78,6 +101,10 @@ print('generated stderr only', file=sys.stderr, flush=True)""")
             self.assertEqual((source / f"logs/{side}.stderr").read_bytes().strip(), b"generated stderr only")
             self.assertNotIn(b"HY_COMPOSITE_TRACE=", (source / f"logs/{side}.stdout").read_bytes())
             self.assertTrue(manifest["streams"][f"{side}.stderr"]["eof"])
+        outcome = json.loads((source / "logs/outcome.json").read_text())
+        self.assertEqual(outcome["process_exits"], {
+            "original": {"before_cleanup": 0, "after_cleanup": 0},
+            "godot": {"before_cleanup": 0, "after_cleanup": 0}})
         phases = json.loads((source / "logs/phases.json").read_text())["milestones"]
         self.assertIn({"scope": "coordinator", "phase": "paired_play_released"},
                       [{k: v for k, v in row.items() if k != "elapsed_us"} for row in phases])
