@@ -156,6 +156,38 @@ class UncoalescedMoveTests(unittest.TestCase):
                 result = self.click(f,lambda: self.fail("hover guard called after failed move"))
                 self.assertEqual((result, f.moves, f.flags), (expected, [], flags))
 
+    def test_queued_move_must_land_before_hover_and_never_reissue(self):
+        for late_event, accepted in (("lands", True), ("focus_lost", False),
+                                     ("external_move", False), ("never_lands", False)):
+            with self.subTest(event=late_event):
+                f = self.Motion()
+                f.fault = "position"  # accepted by SendInput, not yet dispatched
+                checks = []
+
+                def on_wait(seconds):
+                    if seconds != .005:
+                        return
+                    checks.append(f.point)
+                    if late_event == "focus_lost":
+                        f.foreground = 50
+                    if late_event == "external_move":
+                        f.point = (42, 42)
+                    if late_event == "lands" and len(checks) == 2:
+                        f.point = (301, 376)
+
+                def hover():
+                    self.assertTrue(accepted)
+                    self.assertEqual((f.point, f.flags), ((301, 376), [0xe001]))
+                    return True
+
+                result = action.tap_owned_client(33, size=(800, 600), point=(401, 336),
+                    api=f, before_press=hover, recheck=True, expected_window=8,
+                    uncoalesced_move=True, sleep=on_wait)
+                self.assertEqual(result, None if accepted else "native_input_target_refused")
+                self.assertEqual(f.flags, [0xe001, 2, 4] if accepted else [0xe001])
+                self.assertGreaterEqual(len(checks), 1)
+                self.assertLessEqual(len(checks), 4)
+
     def test_missing_hover_or_moved_window_after_hover_never_presses(self):
         for refuse, expected in ((True,"native_input_unexpected_prior_event"),
                                  (False,"native_input_target_refused")):

@@ -61,6 +61,11 @@ assert all((p / (name + '.ready')).is_file() for name in ('original', 'godot'))
 if case.startswith('selector:'):
     chunks = case.split(';')
     reason = chunks[0].removeprefix('selector:')
+    if 'canvas_opens' in chunks:
+        out('open')
+    if 'held_stdout' in chunks:
+        import subprocess
+        subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(.25)'])
     print('HY_PAIR_CHILD=selector_input_' + reason, flush=True)
     for extra in chunks[1:]:
         print(('x' * 160000 if extra == 'overflow_selector' else 'HY_PAIR_CHILD=' + extra), flush=True)
@@ -214,6 +219,15 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 self.assertEqual(result["reason"], "original_child_failed")
                 self.assertEqual(result["last_child_phase"]["original"], "free_play_selector_input_refused")
                 self.assertEqual(result["original_selector"], {"reason": reason})
+                self.assertNotIn("scores", result)
+
+    def test_selector_refusal_survives_early_render_or_inherited_pipe(self):
+        for event in ("canvas_opens", "held_stdout"):
+            with self.subTest(event=event):
+                result, code = self.pair("selector:foreground_owner;" + event, "normal")
+                self.assertEqual(code, 2)
+                self.assertEqual(result["reason"], "original_child_failed")
+                self.assertEqual(result["original_selector"], {"reason": "foreground_owner"})
                 self.assertNotIn("scores", result)
 
     def test_selector_hover_witness_keeps_only_three_categorical_buckets(self):

@@ -131,6 +131,7 @@ class _Output:
         self.stderr_owned = False
         self.selector = {}
         self.selector_at = None
+        self.play_released_at = None
         self.phase = None
         self.fault = False
         self.done = Event()
@@ -163,7 +164,7 @@ class _Output:
                         value = line[len(CHILD_PHASE):].decode("ascii", errors="replace")
                         if value in CHILD_PHASES:
                             self._phase(value)
-                        elif self.side == "original" and len(self.events) == 1:
+                        elif self.side == "original" and self.events:
                             self._selector_refusal(value)
                     elif line.startswith(GODOT_RESULT):
                         value = line[len(GODOT_RESULT):].decode("ascii", errors="replace")
@@ -309,6 +310,15 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
         if evidence is not None:
             for side, proc in procs.items():
                 evidence.exits[side] = {"before_cleanup": before[side], "after_cleanup": proc.returncode}
+    if outcome[0].get("reason") == "original_child_failed" and (original := outputs.get("original")):
+        # The worker's descendant may still have held stdout when the
+        # worker exited. Wait for a bounded post-cleanup drain before
+        # deciding whether its diagnostic (not the comparison) is usable.
+        original.done.wait(timeout=.25)
+        if (original.play_released_at is not None and original.done.is_set() and not original.fault
+                and original.selector and original.selector_at >= original.play_released_at
+                and original.phase == "free_play_selector_input_refused"):
+            outcome[0]["original_selector"] = dict(original.selector)
     if evidence is not None:
         for side, out in outputs.items():
             if out.done.is_set():
@@ -351,16 +361,12 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence)
             if code not in (None, 0):
                 out = outputs[side]
                 out.done.wait(timeout=.1)  # bounded final breadcrumb drain
-                failure = _unavailable(side + "_child_failed")
-                if (side == "original" and released is not None and out.done.is_set() and not out.fault
-                        and out.selector and out.selector_at >= released
-                        and out.phase == "free_play_selector_input_refused"):
-                    failure[0]["original_selector"] = dict(out.selector)
-                return failure
+                return _unavailable(side + "_child_failed")
             if outputs[side].fault:
                 return _unavailable(side + "_output_unverified")
         if not released and all(len(o.events) >= 1 for o in outputs.values()):
             released = monotonic_ns()
+            outputs["original"].play_released_at = released
             _at("play_gate", lambda: (gate / "go").touch(exist_ok=False))
             progress("paired_play_released")
         if all(code == 0 for code in codes.values()) and all(o.done.is_set() for o in outputs.values()):
