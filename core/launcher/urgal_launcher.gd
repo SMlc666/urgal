@@ -10,6 +10,7 @@ var audio_clock: UrgalSampleAudioClock = UrgalSampleAudioClock.new()
 var input_bus: UrgalInputBus = UrgalInputBus.new()
 var save_sandbox: UrgalSaveSandbox = UrgalSaveSandbox.new()
 const PostFilterHost := preload("res://addons/urgal_core/render/filters/post_filter_host.gd")
+const PostFilterChain := preload("res://addons/urgal_core/render/filters/post_filter_chain.gd")
 
 var compositor: UrgalLayerCompositor = null
 var post_filter_host: PostFilterHost = null
@@ -108,22 +109,35 @@ func boot_game_dir(game_dir: String, source_identity := "", patch_options: Dicti
 	eng.bind_core(UrgalVFS.new(), UrgalSampleAudioClock.new(), compositor, UrgalInputBus.new(), next_saves)
 	var initial_bounds := filter_bounds if filter_bounds.size.x > 0.0 and filter_bounds.size.y > 0.0 else Rect2(Vector2.ZERO, size if size.x > 0.0 and size.y > 0.0 else Vector2(1280, 720))
 	var mount_parent: Control = self
-	if post_filter_host != null and not filter_chain.is_empty():
-		# Only replace an existing session before preparing the new filter mount.
-		stop_game()
-		mount_parent = post_filter_host.prepare_mount_parent(filter_chain, initial_bounds, self)
+	var staging_host: PostFilterHost = null
+	if post_filter_host != null and PostFilterChain.has_enabled_nodes(filter_chain):
+		staging_host = PostFilterHost.new()
+		staging_host.name = "PostFilterHostStaging"
+		add_child(staging_host)
+		mount_parent = staging_host.prepare_mount_parent(filter_chain, initial_bounds, self)
+		if staging_host.is_bypassed():
+			staging_host.detach()
+			staging_host.queue_free()
+			staging_host = null
 	err = eng.start_hosted(canonical_root, mount_parent, det, patches, mobile != null)
 	if err == OK:
 		err = eng.take_over_from(active_engine)
 	if err != OK:
 		var detail := eng.host_boot_error()
 		eng.shutdown()
-		if mount_parent != self:
-			detach_post_filters()
+		if staging_host != null:
+			staging_host.detach()
+			staging_host.queue_free()
 		return _boot_failure(det, err, "Could not start %s: %s" % [eid, detail if not detail.is_empty() else error_string(err)])
 	eng.close_requested.connect(_close_session.bind(eng.get_instance_id()), CONNECT_DEFERRED)
 	var res := _activate(eng, eng.get_player(), det, patches)
-	if post_filter_host != null and not post_filter_host.is_bypassed():
+	if staging_host != null:
+		var old_host := post_filter_host
+		post_filter_host = staging_host
+		post_filter_host.name = "PostFilterHost"
+		if old_host != null and is_instance_valid(old_host):
+			old_host.detach()
+			old_host.queue_free()
 		post_filter_host.activate_mounted(eng, eng.get_player(), initial_bounds)
 	return res
 

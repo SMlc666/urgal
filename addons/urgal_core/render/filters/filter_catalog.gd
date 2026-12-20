@@ -464,12 +464,12 @@ uniform vec2 u_pt_MAIN = vec2(0.00078125, 0.00138889);
 uniform float sharpness = 3.0;
 
 void fragment() {
-	vec2 texel = UV * u_size_MAIN;
+	vec2 texel = UV * u_size_MAIN - vec2(0.5);
 	vec2 fl = floor(texel);
 	vec2 fr = fract(texel);
 	float s = clamp(sharpness, 1.0, 8.0);
 	vec2 region = clamp((fr - vec2(0.5)) * s + vec2(0.5), vec2(0.0), vec2(1.0));
-	vec2 uv_sharp = (fl + region) * u_pt_MAIN;
+	vec2 uv_sharp = (fl + region + vec2(0.5)) * u_pt_MAIN;
 	COLOR = vec4(texture(u_tex_MAIN, clamp(uv_sharp, vec2(0.0), vec2(1.0))).rgb, 1.0);
 }
 """

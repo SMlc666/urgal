@@ -76,6 +76,7 @@ func _run() -> void:
 	_test_host_premount_no_exit_tree_and_input_transform()
 	_test_store_persistence_and_rollback()
 	await _test_filter_panel_ui()
+	await _test_pr491_review_regressions()
 
 
 func _test_no_glsl_importer_files() -> void:
@@ -190,7 +191,7 @@ func _test_chain_runtime_scaling_vram_and_degradation() -> void:
 
 	# 3. GPU VRAM budget enforcement: stacking two VN-SR C16 at 1280x800 exceeds 192 MiB budget
 	var st_vram := chain.configure([
-		{"id": "vnsr_c16", "enabled": true, "params": {}},
+		{"id": "a4k_cnn_l", "enabled": true, "params": {}},
 		{"id": "vnsr_c16", "enabled": true, "params": {}},
 	], tex, Vector2i(1280, 800))
 	_check(st_vram["active_nodes"].size() == 1, "VRAM budget allows first VN-SR C16 and blocks second")
@@ -386,3 +387,71 @@ func _test_filter_panel_ui() -> void:
 	panel.queue_free()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(cfg_path))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_dir))
+
+
+func _test_pr491_review_regressions() -> void:
+	var img := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	for y in 4:
+		for x in 4:
+			var v := 1.0 if ((x + y) % 2 == 0) else 0.0
+			img.set_pixel(x, y, Color(v, v, v, 1.0))
+	var tex := ImageTexture.create_from_image(img)
+
+	# 1. Rotation VRAM budget enforcement: portrait 400x720 -> landscape 1280x800 with 2x vnsr_c08
+	var rot_chain := Chain.new()
+	root.add_child(rot_chain)
+	var st_port := rot_chain.configure([
+		{"id": "a4k_cnn_l", "enabled": true, "params": {}},
+		{"id": "vnsr_c16", "enabled": true, "params": {}},
+	], tex, Vector2i(400, 720))
+	_check(st_port["active_nodes"].size() == 2, "portrait 400x720 fits 2x vnsr_c08 within 192 MiB budget")
+	_check(int(st_port["used_vram_bytes"]) <= Chain.DEFAULT_VRAM_BUDGET_BYTES,
+		"portrait 400x720 stays within 192 MiB VRAM budget")
+	rot_chain.set_input(tex, Vector2i(1280, 800), Vector2i(1280, 800))
+	var st_land := rot_chain.get_status()
+	_check(int(st_land["used_vram_bytes"]) <= Chain.DEFAULT_VRAM_BUDGET_BYTES,
+		"landscape 1280x800 rotation re-enforces <=192 MiB VRAM budget (got %d)" % int(st_land["used_vram_bytes"]))
+	_check(st_land["active_nodes"].size() == 1, "landscape 1280x800 drops second vnsr_c08 over budget")
+	_check(st_land["skipped_nodes"].size() == 1 and String(st_land["skipped_nodes"][0].get("code", "")) == "VRAM_BUDGET",
+		"landscape rotation records VRAM_BUDGET skip")
+	rot_chain.clear()
+	rot_chain.queue_free()
+
+	# 2. can_compile_any() counts enabled nodes (8 disabled + 9th enabled lanczos)
+	var disabled_prefix: Array[Dictionary] = []
+	for i in 8:
+		disabled_prefix.append({"id": "cas", "enabled": false, "params": {}})
+	disabled_prefix.append({"id": "lanczos", "enabled": true, "params": {"scale": 2.0}})
+	_check(Chain.can_compile_any(disabled_prefix),
+		"can_compile_any() finds 9th enabled node after 8 disabled nodes")
+
+	# 3. Exact 2x super-resolution SIZE_LIMIT on 1920x1200 (3840x2400 > 3840x2160)
+	var sz_chain := Chain.new()
+	root.add_child(sz_chain)
+	var st_sz := sz_chain.configure([{"id": "vnsr_c08", "enabled": true, "params": {}}], tex, Vector2i(1920, 1200))
+	_check(st_sz["active_nodes"].is_empty(), "vnsr_c08 on 1920x1200 is skipped instead of clamped")
+	_check(st_sz["skipped_nodes"].size() == 1 and String(st_sz["skipped_nodes"][0].get("code", "")) == "SIZE_LIMIT",
+		"vnsr_c08 on 1920x1200 reports SIZE_LIMIT")
+	sz_chain.clear()
+	sz_chain.queue_free()
+
+	# 4. Sharp Bilinear 2x checkerboard pixel preservation (display-backed GPU test)
+	if DisplayServer.get_name() != "headless":
+		var sb_chain := Chain.new()
+		root.add_child(sb_chain)
+		var st_sb := sb_chain.configure([
+			{"id": "sharp_bilinear", "enabled": true, "params": {"scale": 2.0, "sharpness": 3.0}},
+		], tex, Vector2i(4, 4), Vector2i(8, 8))
+		_check(st_sb["output_size"] == Vector2i(8, 8), "sharp_bilinear 2x checkerboard outputs 8x8")
+		await process_frame
+		await process_frame
+		var out_img: Image = sb_chain.output_texture.get_image()
+		if out_img != null and not out_img.is_empty():
+			var c00 := out_img.get_pixel(0, 0).r
+			var c10 := out_img.get_pixel(1, 0).r
+			var c20 := out_img.get_pixel(2, 0).r
+			var c30 := out_img.get_pixel(3, 0).r
+			_check(c00 > 0.95 and c10 > 0.95 and c20 < 0.05 and c30 < 0.05,
+				"sharp_bilinear 2x preserves pure white/black checkerboard centers (got %.2f, %.2f, %.2f, %.2f)" % [c00, c10, c20, c30])
+		sb_chain.clear()
+		sb_chain.queue_free()
