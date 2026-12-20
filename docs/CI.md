@@ -18,6 +18,13 @@ workflow also keeps its generated cross-OS cache/contract preflight. Do not
 move original asset, credential, cache-warming or release checks into the
 unprivileged workflows.
 
+For an existing protected Hy paired run, dispatch the native profile
+`hy-sr-inspect-sealed-logs` with its numeric `hy_sealed_logs_run_id`. The same
+owner/main environment verifies the original run, exact capture attempt and
+sealed logs artifact. It emits bounded diagnostic scalars only. It neither
+replays the game nor retrieves the traces archive, and cannot read expired
+artifacts. An absent hover classification is not a parity verdict.
+
 The [route policy](../tools/ci_route_policy.json) keeps previous PR/push path
 and branch restrictions. These are job selectors rather than workflow path
 filters: changes outside GitHub's initial file-list slice are still considered.
