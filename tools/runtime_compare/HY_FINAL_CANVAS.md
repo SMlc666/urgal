@@ -231,3 +231,5 @@ the repository. A packaging or upload failure does not change the
 capture's earlier score, diagnosis or typed exit.
 
 The raw clef SHA-256 pin is from the authenticated Windows port-only smoke [run 316](https://github.com/SMlc666/urgal/actions/runs/50662371581). It validates reference identity, not original-game frame recognition.
+
+The first verified original +35 excursion and return was [Windows run 318](https://github.com/SMlc666/urgal/actions/runs/50664298072). The [same-run sealed readback](https://github.com/SMlc666/urgal/actions/runs/50665240702) verified independent +35 scalar records from both clients without absent samples. Observed frame counts do not measure elapsed time. The keyed readback can compare visible displacement samples and the first-change and return brackets relative to each game's own judgment; a category describes what the traces resolve, not request attribution, physical latency, or general parity.

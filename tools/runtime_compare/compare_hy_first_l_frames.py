@@ -256,6 +256,67 @@ def compare(a, b):
             "resolved_timing_differences": timing_resolved, "visual_limits": visual_limits}
 
 
+def summarize_keyed_observation(original_packet, godot_packet):
+    """Fixed observation labels only; never grant request attribution or parity."""
+    def admitted(packet, side):
+        if type(packet) is not dict or "records" not in packet:
+            raise TraceError("trace_packet_unverified")
+        trace = validate({k: v for k, v in packet.items() if k != "records"}, packet["records"])
+        source, frames, anchors, score, _ = trace
+        if (source != side or score != 35 or anchors.keys() != set(ANCHORS)
+                or not anchors["input_received"] <= anchors["judgment"] < anchors["window_end"]
+                or side == "original" and (anchors["input_received"] == anchors["judgment"]
+                                           or not frames or frames[-1][0] != anchors["window_end"])):
+            raise TraceError("keyed_observation_unverified")
+        return trace
+
+    original = admitted(original_packet, "original")
+    observations = {"original_motion": analyze(original)["motion"], "godot_motion": "unavailable",
+                    "displacement": "inconclusive", "first_change": "inconclusive", "return": "inconclusive"}
+    if godot_packet is None:
+        return observations
+    godot = admitted(godot_packet, "godot")
+    comparison = compare(original, godot)
+    a, b = comparison["original"], comparison["godot"]
+    observations["godot_motion"] = b["motion"]
+    if any(row["motion"] == "inconclusive" or row["issues"] for row in (a, b)):
+        return observations
+
+    def aligned(trace, row):
+        judgment = trace[2]["judgment"]
+        return {t - judgment: dy for t, dy in trace[1]
+                if dy is not None and 0 <= t - judgment <= row["qualified_through_judgment_us"]}
+
+    a_samples, b_samples = aligned(original, a), aligned(godot, b)
+    common = a_samples.keys() & b_samples.keys()
+    if set(comparison["differences"]) & {"motion", "aligned_note_displacement"}:
+        observations["displacement"] = "aligned_difference_observed"
+    elif (any(a_samples[t] != 0 for t in common) and
+          all(a_samples[t] == b_samples[t] for t in common)):
+        observations["displacement"] = "aligned_samples_no_difference_observed"
+    else:
+        observations["displacement"] = "sampling_unaligned"
+
+    def judgment_bracket(row, key):
+        bracket = row[key]
+        if bracket is None or bracket["anchor"] != "input_received":
+            return None
+        offset = row["input_to_judgment_us"]
+        return bracket["after"] - offset, bracket["at_or_before"] - offset
+
+    for label, key in (("first_change", "first_visual_bracket_us"), ("return", "return_bracket_us")):
+        first, second = judgment_bracket(a, key), judgment_bracket(b, key)
+        if first is None or second is None:
+            continue
+        if first[1] > second[0] and second[1] > first[0]:
+            observations[label] = "observation_brackets_overlap"
+        elif abs(first[1] - second[1]) <= TIMING_REPORTING_FLOOR_US:
+            observations[label] = "below_reporting_resolution"
+        else:
+            observations[label] = "godot_earlier" if second[1] <= first[0] else "godot_later"
+    return observations
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("trace", nargs=2, type=Path)

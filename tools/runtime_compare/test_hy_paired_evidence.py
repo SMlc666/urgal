@@ -601,6 +601,117 @@ class SealedReaderTests(unittest.TestCase):
                 self.assertNotIn("private fixture", json.dumps(summary))
                 self.assertNotIn("read_flip_private_fixture", json.dumps(summary))
 
+    def test_keyed_motion_uses_canonical_judgment_anchored_comparison_only(self):
+        from compare_hy_first_l_frames import summarize_keyed_observation
+
+        frame_times = (0, 18_000, 38_000, 58_000, 78_000, 98_000, 118_000, 138_000, 158_000, 178_000)
+        displacements = (0, 16, 12, 8, 0, 0, 0, 0, 0, 0)
+
+        def packet(side, *, offset=0, input_ahead=8_000, shifts=displacements, phase=0, score=35,
+                   dropped=False, reported_gap=False, unknown=False, wrong_profile=False, pre_score=0,
+                   visual_delay=0):
+            judgment = 93141 + offset
+
+            def frame(t, index, dy):
+                return {"kind": "frame", "seq": index, "t_us": t, **({} if dy is None else {"note_dy": dy})}
+
+            def anchor(t, name, **extra):
+                return {"kind": "anchor", "t_us": t, "action_id": "first_l", "name": name, **extra}
+
+            records = [frame(judgment - 15_000, 0, pre_score),
+                       anchor(judgment - input_ahead, "input_received"), anchor(judgment, "judgment", score_delta=score)]
+            extra = 0
+            for i, (t, d) in enumerate(zip(frame_times, shifts), 1):
+                if i == 2 and 25_000 <= visual_delay <= 50_000:
+                    records.append(frame(judgment + visual_delay, i, 0))
+                    extra = 1
+                if dropped and i == 3:
+                    continue
+                if reported_gap and i == 3:
+                    records.append({"kind": "gap", "t_us": records[-1]["t_us"]})
+                dy = None if unknown and i == 2 else d
+                records.append(frame(judgment + t + phase + (visual_delay if i > 1 else 0), i + extra, dy))
+            records.append(anchor(records[-1]["t_us"], "window_end"))
+            data = {**self.reader["TRACE_HEADER"], "source": side, "records": records}
+            if wrong_profile:
+                data["profile"] = "wrong_profile"
+            return data
+
+        def summary(a, b=None, observer=summarize_keyed_observation):
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w") as bundle:
+                for label, data in (("original", a), ("godot", b)):
+                    if data is not None:
+                        bundle.writestr(label + ".json", json.dumps(data))
+            return self.reader["summarize_traces"](output.getvalue(), True, observer)
+
+        original = packet("original")
+        # Same motion timing relative to judgment despite unrelated clocks,
+        # different input leads and the comparator's generic input timing verdict.
+        port = packet("godot", offset=184233, input_ahead=2_000)
+        pair = summary(original, port)
+        self.assertEqual(pair["keyed_motion_observation"], {
+            "status": "observed_trace_only", "original_motion": "observed_excursion_return",
+            "godot_motion": "observed_excursion_return",
+            "displacement": "aligned_samples_no_difference_observed",
+            "first_change": "observation_brackets_overlap", "return": "observation_brackets_overlap"})
+        self.assertNotIn("strict", repr(pair))
+        self.assertNotIn("attribution", repr(pair))
+        self.assertNotIn("key_receipt", repr(pair))
+        self.assertNotIn("parity", repr(pair))
+        for private in ("93141", "184233", "note_dy", "timing_difference", "input_to"):
+            self.assertNotIn(private, repr(pair))
+
+        motion_delta = packet("godot", shifts=(0, 4, *displacements[2:]))
+        self.assertEqual(summary(original, motion_delta)["keyed_motion_observation"]["displacement"],
+                         "aligned_difference_observed")
+        lag = packet("godot", visual_delay=25_000)
+        observed = summary(original, lag)["keyed_motion_observation"]
+        self.assertEqual((observed["displacement"], observed["first_change"], observed["return"]),
+                         ("sampling_unaligned", "godot_later", "godot_later"))
+        early = summary(packet("original", visual_delay=25_000), port)["keyed_motion_observation"]
+        self.assertEqual((early["first_change"], early["return"]), ("godot_earlier", "godot_earlier"))
+        phase = packet("godot", phase=2_001)
+        self.assertEqual(summary(original, phase)["keyed_motion_observation"]["displacement"], "sampling_unaligned")
+        flat = packet("godot", shifts=(0,) * len(frame_times))
+        self.assertEqual(summary(original, flat)["keyed_motion_observation"]["godot_motion"], "observed_flat")
+        for opts in ({"dropped": True}, {"reported_gap": True}, {"unknown": True},
+                     {"visual_delay": 55_000}, {"pre_score": 4}):
+            with self.subTest(opts=opts):
+                limited = summary(original, packet("godot", **opts))["keyed_motion_observation"]
+                self.assertEqual(set(limited[k] for k in ("godot_motion", "displacement", "first_change", "return")),
+                                 {"inconclusive"})
+        for bad_port, state in ((None, "absent"), (packet("godot", score=0), "invalid"),
+                                (packet("godot", wrong_profile=True), "invalid")):
+            with self.subTest(state=state):
+                bad = summary(original, bad_port)
+                self.assertEqual(bad["godot_status"], state)
+                obs = bad["keyed_motion_observation"]
+                self.assertEqual((obs["godot_motion"], obs["original_motion"], obs["displacement"]),
+                                 ("unavailable", "observed_excursion_return", "inconclusive"))
+        unavailable = summary(original, port, observer=None)
+        self.assertEqual(unavailable["keyed_motion_observation"], {"status": "comparator_unavailable"})
+        self.assertEqual(unavailable["original"], pair["original"])
+        self.assertEqual(unavailable["godot"], pair["godot"])
+        poisoned = summary(original, port, observer=lambda *_: {"original_motion": "fixture secret field"})
+        self.assertEqual(poisoned["keyed_motion_observation"], {"status": "motion_unverified"})
+
+    def test_keyed_observer_staging_is_anonymous_and_bound_to_current_workflow(self):
+        job = WORKFLOW.split("\n  read_sealed_hy_logs:\n", 1)[1]
+        stage = job.split("      - name: Stage canonical keyed comparator without credentials\n", 1)[1]
+        stage, reader = stage.split("      - name: Summarize only one existing same-run sealed evidence category", 1)
+        self.assertIn("if: inputs.hy_sealed_inspect_traces && inputs.hy_sealed_keyed_trace", stage)
+        self.assertNotIn("continue-on-error:", stage)
+        self.assertIn("if: ${{ !cancelled() }}", reader)
+        self.assertIn("github.workflow_sha", stage)
+        self.assertIn("https://github.com/SMlc666/urgal.git", stage)
+        self.assertIn("FETCH_HEAD^{commit}", stage)
+        self.assertIn("tools/runtime_compare/compare_hy_first_l_frames.py", stage)
+        for absent in ("SOURCE_RUN", "EVIDENCE_TOKEN", "EVIDENCE_KEY", "github.token", "secrets.", "Authorization"):
+            self.assertNotIn(absent, stage)
+        self.assertLess(reader.index("del token, key"), reader.index("load_keyed_observer(comparator_path)"))
+        self.assertNotIn("contents:", job)
+
 
 if __name__ == "__main__":
     unittest.main()
