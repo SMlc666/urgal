@@ -419,9 +419,10 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             return "first_l_receipt_unverified"
 
         keyed_source = keyed_native = "unobserved"
+        receipt_stage = None
 
         def await_perform(_seq):
-            nonlocal award, observer_failure, keyed_source, keyed_native
+            nonlocal award, observer_failure, keyed_source, keyed_native, receipt_stage
             target = config["target"]
             row = Row(1, target["index"], target["clock"], target["lane"])
             deadline = now() + 32
@@ -433,11 +434,13 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 if play_arm_ns is None or stamp <= play_arm_ns or unreadable():
                     observer_failure = "observer_refused"
                     return False
+                joined = False
                 try:
                     if first_l_keyed:
                         if first_l_keyed_observation:
                             times = rhythm.decode_keyed_observation(message, data, target=row, offer=offer,
                                                                     dispatch=dispatch)
+                            joined = True
                         else:
                             award, times = rhythm.decode_keyed(message, data, target=row, offer=offer, dispatch=dispatch)
                         if offer_receipt != "delivered_fresh":
@@ -472,12 +475,18 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                     else:
                         rhythm.decode_message(message, data, target=row, mode="natural",
                                               opportunity=opportunity_clock is not None)
-                except rhythm.RhythmUnavailable:
+                except rhythm.RhythmUnavailable as error:
                     label = message.get("payload") if type(message) is dict else None
                     if first_l_keyed:
                         keyed_source, keyed_native = rhythm.decode_keyed_terminal(message, data)
                         if keyed_native != "unobserved":
                             label = keyed_native
+                        elif first_l_keyed_observation:
+                            # The join-specific refusal is emitted only after
+                            # the base keyed judgment envelope was validated.
+                            receipt_stage = ("post_join_scope_refused" if joined else "judgment_join_refused"
+                                             if error.args == ("first_l_receipt_unverified",)
+                                             else "terminal_payload_refused")
                     observer_failure = (label if first_l_keyed and label == "first_l_observer_clock_unavailable"
                                         else keyed_failure() if first_l_keyed else
                                         "perform_not_reached" if label == "phase_unobserved"
@@ -493,6 +502,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 return not unreadable()
             if first_l_keyed:
                 observer_failure = keyed_failure()
+                if first_l_keyed_observation:
+                    receipt_stage = "terminal_not_read"
             return False
 
         outcome = run_free_play_route(await_target, tap, await_perform,
@@ -516,8 +527,15 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 with dispatch_lock:
                     reason, phase = rhythm.keyed_dispatch(dispatch, submission.state)
                     host_offer = offer_receipt or "no_callback"
-                progress(rhythm.KEYED_ADMISSION_PREFIX + ":".join((
-                    host_offer, keyed_source, keyed_native, reason, phase)))
+                parts = (host_offer, keyed_source, keyed_native, reason, phase)
+                if (outcome == "first_l_receipt_unverified" and receipt_stage is not None
+                        and parts == ("delivered_fresh", "unobserved", "unobserved", "submitted", "returned_full")):
+                    # Native "complete" is set before sending; it is not
+                    # evidence of delivery or of a verified host join.
+                    if receipt_stage == "terminal_not_read" and progress_state == "complete":
+                        receipt_stage = "producer_complete_not_read"
+                    parts += (receipt_stage,)
+                progress(rhythm.KEYED_ADMISSION_PREFIX + ":".join(parts))
             return None, outcome
         return award, None
     finally:
