@@ -8,7 +8,7 @@ from pathlib import Path
 from queue import Empty, Full, Queue
 import struct
 import sys
-from threading import Event
+from threading import Event, Lock
 from time import get_clock_info, monotonic, monotonic_ns, perf_counter_ns, sleep
 
 from capture_hy_inline import TITLE_TIMEOUT, VERSION, verified_game
@@ -18,7 +18,9 @@ from native.hy_rhythm_receipt import Row
 from native.hy_first_l_optics import load_optics
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_BUCKETS, Target, run_free_play_route, selector_hover_probe_phase)
-from native.windows_game_input import foreground_owned_client, press_owned_selector_space, tap_owned_client
+from native.windows_game_input import (FirstLDispatch, FirstLWindow, first_l_event_clock,
+                                       foreground_owned_client, owned_first_l_once,
+                                       press_owned_selector_space, tap_owned_client)
 
 PROFILE = Path(__file__).with_name("profiles") / "hy_sr_rhythm_natural.json"
 SELECTOR_REFUSALS = frozenset({
@@ -73,10 +75,13 @@ class _TitleWgc:
 
 def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             wait=sleep, timeout=TITLE_TIMEOUT, title_wgc=None, canvas=None,
-            paired_start=None, own_child=None, opportunity_clock=None):
+            paired_start=None, own_child=None, opportunity_clock=None, keyed_event_clock=None):
     mode = config["mode"]
-    if mode not in ("natural", "predictive"):
+    first_l_keyed = keyed_event_clock is not None
+    if mode not in ("natural", "predictive", "keyboard") or (mode == "keyboard") != first_l_keyed:
         return None, "stock_fixture_unverified"
+    if first_l_keyed and (not callable(keyed_event_clock) or not callable(opportunity_clock)):
+        return None, "canvas_scope_unavailable"
     predictive = mode == "predictive"
     if canvas is not None and (title_wgc is not None or predictive):
         return None, "canvas_scope_unavailable"
@@ -92,16 +97,47 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
     award = None
     armed_us = offer_receipt = None
     offer_closed = False
+    offer = dispatch = dispatch_once = bound_window = None
+    dispatch_lock, closing = Lock(), False
     child = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
 
     def unreadable():
         return overflow.is_set() or detached.is_set()
+
+    def take_key_offer(message, data, now_us):
+        nonlocal offer_receipt, offer, dispatch
+        with dispatch_lock:
+            try:
+                value = rhythm.decode_opportunity(message, data, keyed=True)
+                sampled = value["sampled_us"]
+                if (closing or unreadable() or offer_closed or offer_receipt is not None
+                        or dispatch_once is None or value["window"] != bound_window
+                        or not (type(armed_us) is type(now_us) is int
+                                and 0 <= armed_us < sampled <= now_us <= armed_us + 32_000_000)
+                        or now_us - sampled > 8000):
+                    raise ValueError
+                offer, offer_receipt = value, "delivered_fresh"
+            except (OSError, ValueError, TypeError, OverflowError):
+                offer_receipt = "refused"
+                return
+            try:
+                # The Win32 request returns only a host submission fence.
+                dispatch = dispatch_once()
+            except (OSError, ValueError, TypeError, OverflowError):
+                dispatch = "refused"
 
     def receipt(message, data):
         nonlocal offer_receipt, offer_closed
         if opportunity_clock is not None:
             payload = message.get("payload") if type(message) is dict else None
             if type(payload) is dict and payload.get("event") == rhythm.OPPORTUNITY_EVENT:
+                if first_l_keyed:
+                    try:
+                        now_us = opportunity_clock()
+                    except (OSError, ValueError, TypeError, OverflowError):
+                        now_us = None
+                    take_key_offer(message, data, now_us)
+                    return
                 try:
                     now_us = opportunity_clock()
                     sampled = rhythm.decode_opportunity(message, data)
@@ -148,7 +184,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         nav.load()
         if native is not None:
             native.load()
-        extras = (True, True) if opportunity_clock is not None else (True,) if canvas is not None else ()
+        extras = ((True, True, True) if first_l_keyed else
+                  (True, True) if opportunity_clock is not None else (True,) if canvas is not None else ())
         paired = (True,) if paired_start is not None else ()
         if (nav.exports_sync.install(str(exe), config["tag"], predictive, *paired) is not True
                 or (native is not None and native.exports_sync.install(str(exe), config, *extras) is not True)):
@@ -157,7 +194,6 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         device.resume(child)
         title_deadline = now() + timeout
         play_arm_ns = None
-        bound_window = None
         observer_failure = None
         hover_refusal = "hover_missing"
         hover_rpc_timing = "no_late_receipt"
@@ -210,6 +246,12 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 return {"scope": "title_readiness", "fresh_frames": 2}, None
             return None, _title_wgc_status(result)
 
+        def before_l():
+            if closing or unreadable() or offer_closed or offer_receipt != "delivered_fresh":
+                return None
+            o = offer
+            return FirstLWindow(o["window"], o["worker"], o["sampled_us"], o["previous"], o["current"], o["tick"])
+
         def tap(point, gate):
             # Counts requested pairs, not game actions. Failure stops the route.
             nonlocal play_arm_ns, bound_window
@@ -222,7 +264,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             hover_admitted = False
 
             def admit():
-                nonlocal play_arm_ns, refusal, hover_admitted, armed_us
+                nonlocal play_arm_ns, refusal, hover_admitted, armed_us, dispatch_once
                 if not gate():
                     refusal = hover_refusal
                 elif unreadable():
@@ -238,7 +280,13 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                             try:
                                 armed_us = opportunity_clock()
                             except (OSError, ValueError, TypeError, OverflowError):
-                                pass  # natural route still runs; a candidate cannot be admitted
+                                pass  # no timing admission on a broken clock
+                        if first_l_keyed:
+                            try:
+                                dispatch_once = owned_first_l_once(child, expected_window=bound_window,
+                                    before_press=before_l, qpc_us=opportunity_clock, event_tick=keyed_event_clock)
+                            except (OSError, AttributeError, TypeError):
+                                pass  # no keyed action without an available owned guard
                     hover_admitted = True
                     return True
                 return False
@@ -294,7 +342,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             error = tap_owned_client(child, size=(640,480), point=point, before_press=admit,
                                      recheck=True, expected_window=bound_window, uncoalesced_move=playing)
             if error is None:
-                progress(("observe_first_key_window" if predictive else "wait_first_timeout")
+                progress(("observe_first_key_window" if predictive else
+                          "wait_first_l_keyed" if first_l_keyed else "wait_first_timeout")
                          if playing else "wait_selector")
             else:
                 report_input_failure(error)
@@ -347,6 +396,13 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 progress("selector_key_admission:" + key_refusal)
             return error
 
+        def keyed_failure():
+            if dispatch is None:
+                return "first_l_opportunity_unavailable"
+            if type(dispatch) is not FirstLDispatch:
+                return "first_l_dispatch_refused"
+            return "first_l_receipt_unverified"
+
         def await_perform(_seq):
             nonlocal award, observer_failure
             target = config["target"]
@@ -361,6 +417,18 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                     observer_failure = "observer_refused"
                     return False
                 try:
+                    if first_l_keyed:
+                        award, times = rhythm.decode_keyed(message, data, target=row, offer=offer, dispatch=dispatch)
+                        if offer_receipt != "delivered_fresh" or not canvas.done.wait(timeout=1):
+                            raise rhythm.RhythmUnavailable("first_l_receipt_unverified")
+                        packet = canvas.packet()
+                        anchors = [record for record in packet["records"] if record["kind"] == "anchor"] if packet else []
+                        if ([r["name"] for r in anchors] != ["input_received", "judgment", "window_end"]
+                                or (anchors[0]["t_us"], anchors[1]["t_us"]) != times
+                                or anchors[1]["score_delta"] != 35
+                                or foreground_owned_client(child) != bound_window or unreadable()):
+                            raise rhythm.RhythmUnavailable("first_l_receipt_unverified")
+                        return True
                     if predictive:
                         rhythm.decode_key_window(message, data)
                     else:
@@ -368,7 +436,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                                               opportunity=opportunity_clock is not None)
                 except rhythm.RhythmUnavailable:
                     label = message.get("payload") if type(message) is dict else None
-                    observer_failure = ("perform_not_reached" if label == "phase_unobserved"
+                    observer_failure = (keyed_failure() if first_l_keyed else
+                                        "perform_not_reached" if label == "phase_unobserved"
                                         else "timeout_unobserved" if label == "trial_unobserved"
                                         else "predictive_input_seen" if predictive and label == "predictive_input_seen"
                                         else "observer_refused")
@@ -379,6 +448,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 if opportunity_clock is not None:
                     award["opportunity"] = rhythm.opportunity_result(award.get("opportunity"), offer_receipt)
                 return not unreadable()
+            if first_l_keyed:
+                observer_failure = keyed_failure()
             return False
 
         outcome = run_free_play_route(await_target, tap, await_perform,
@@ -400,6 +471,9 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             return None, outcome
         return award, None
     finally:
+        if first_l_keyed:
+            with dispatch_lock:
+                closing = True
         try:
             if not dead.is_set():
                 device.kill(child)
@@ -437,18 +511,24 @@ def _protected_title_wgc(env):
 
 
 def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None,
-            paired_start=None, own_child=None, first_l_opportunity=False):
+            paired_start=None, own_child=None, first_l_opportunity=False, first_l_keyed=False):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "host_unavailable"
     title_wgc = None
-    opportunity_clock = None
-    if first_l_opportunity:
-        if (predictive or canvas is None or paired_start is None or own_child is None
+    opportunity_clock = keyed_event_clock = None
+    if first_l_opportunity or first_l_keyed:
+        if ((first_l_opportunity and first_l_keyed) or predictive or canvas is None
+                or paired_start is None or own_child is None
                 or get_clock_info("perf_counter").implementation != "QueryPerformanceCounter()"):
             return None, "canvas_scope_unavailable"
         # CPython 3.12 on Windows converts system QPC directly to ns;
         # monotonic_ns uses a different clock in that Python version.
         opportunity_clock = lambda: perf_counter_ns() // 1000
+        if first_l_keyed:
+            try:
+                keyed_event_clock = first_l_event_clock()
+            except (OSError, AttributeError):
+                return None, "first_l_dispatch_refused"
     if (paired_start is not None or own_child is not None) and (predictive or canvas is None):
         return None, "canvas_scope_unavailable"
     if canvas_reader is not None and canvas is None:
@@ -467,8 +547,8 @@ def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None
     try:
         cwd, exe = verified_game(game, adapted=False)
         config = _profile(cwd) if title_wgc is None else {"mode": "natural", "tag": "SR01"}
-        if predictive:
-            config = {**config, "mode": "predictive"}
+        if predictive or first_l_keyed:
+            config = {**config, "mode": "keyboard" if first_l_keyed else "predictive"}
     except (OSError, ValueError, KeyError):
         return None, "stock_fixture_unverified"
     if canvas_reader is not None:
@@ -484,7 +564,7 @@ def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None
         return observe(frida.get_local_device(), cwd, exe, config, frida.ProcessNotFoundError,
                        progress=progress, title_wgc=title_wgc, canvas=canvas,
                        paired_start=paired_start, own_child=own_child,
-                       opportunity_clock=opportunity_clock)
+                       opportunity_clock=opportunity_clock, keyed_event_clock=keyed_event_clock)
     except ImportError:
         return None, "provider_unavailable"
     except Exception:

@@ -98,6 +98,22 @@ if case in ('flat', 'move', 'partial_return'):
     rows += [anchor('window_end', 215000)]
     if case != 'flat': rows[2]['note_dy'] = 16
     if case == 'partial_return': del rows[6]['note_dy']
+key_receipts = {'original':'buffered_edge', 'godot':'viewport_edge'}
+keyed_case = case.startswith('great:')
+if keyed_case:
+    kind = case[6:]
+    rows = [frame(0, 0), anchor('input_received', 15000), anchor('judgment', 20000, score_delta=35)]
+    rows += [frame(i, i * 30000) for i in range(1, 8)]
+    rows += [anchor('window_end', 215000)]
+    if kind not in ('flat', 'short_flat'):
+        for f, dy in zip(rows[3:8], [16, 12, 8, 4, 0]):
+            f['note_dy'] = dy
+    if kind == 'short_flat': rows = rows[:5] + [anchor('window_end', 70000)]
+    if kind == 'zero': rows[2]['score_delta'] = 0
+    if kind == 'no_input': del rows[1]
+    if kind == 'wrong_action': rows[1]['action_id'] = 'later_l'
+    if kind == 'early_receipt':
+        print('HY_PAIR_FIRST_L_RECEIPT=' + key_receipts[side], flush=True)
 if case == 'malformed': rows = []
 if case == 'foreign_source': side = peer
 if case == 'early_opportunity':
@@ -108,11 +124,16 @@ print('HY_COMPOSITE_TRACE=' + json.dumps({
 if case.startswith('opportunity:'):
     for value in case.removeprefix('opportunity:').split(';'):
         print('HY_PAIR_FIRST_L_OPPORTUNITY=' + value, flush=True)
+if keyed_case and kind not in ('missing_receipt', 'early_receipt'):
+    label = key_receipts[peer] if kind == 'wrong_side' else key_receipts[side]
+    print('HY_PAIR_FIRST_L_RECEIPT=' + label, flush=True)
+    if kind == 'duplicate_receipt':
+        print('HY_PAIR_FIRST_L_RECEIPT=' + label, flush=True)
 """
 
 
 class ConcurrentNaturalTests(unittest.TestCase):
-    def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None, opportunity=False):
+    def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None, opportunity=False, keyed=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             specs = {}
@@ -125,7 +146,7 @@ class ConcurrentNaturalTests(unittest.TestCase):
                     env[OPPORTUNITY_ENV] = "1"
                 specs[side] = ([exe, "-B", "-c", CHILD, tmp, side, case], cwd, env)
             evidence = PairEvidence(root / "private-evidence") if opportunity else None
-            result = _run_pair(specs, root, timeout=timeout, evidence=evidence)
+            result = _run_pair(specs, root, timeout=timeout, evidence=evidence, keyed=keyed)
             if os.name == "posix":
                 # Parent-owned handles have been waited; failing/late children
                 # don't remain alive as a background workload.
@@ -154,6 +175,37 @@ class ConcurrentNaturalTests(unittest.TestCase):
         self.assertEqual(result["scores"], {"original": 0, "godot": 0})
         self.assertEqual(result["status"], "natural_judgment_agrees_visual_unverified")
         self.assertEqual(code, 3)
+
+    def test_paired_great_requires_both_typed_input_and_real_commits_with_bounce(self):
+        result, code = self.pair("great:bounce", "great:bounce", keyed=True)
+        self.assertEqual((result["status"], code), ("no_resolved_difference_observed", 0))
+        self.assertEqual(result["scores"], {"original":35, "godot":35})
+        self.assertEqual(result["key_receipts"], {"original":"buffered_edge", "godot":"viewport_edge"})
+        self.assertEqual(result["motion"], {"original":"observed_excursion_return", "godot":"observed_excursion_return"})
+        self.assertNotIn("t_us", result)
+        for broken in ("zero", "no_input", "wrong_action", "missing_receipt",
+                       "early_receipt", "wrong_side", "duplicate_receipt"):
+            for side in ("original", "godot"):
+                with self.subTest(side=side, case=broken):
+                    cases = {s: "great:" + (broken if side == s else "bounce") for s in ("original", "godot")}
+                    result, code = self.pair(**cases, keyed=True)
+                    self.assertEqual((result["status"], code), ("not_run", 2))
+                    self.assertNotIn("key_receipts", result)
+        result, code = self.pair("great:bounce", "great:bounce")
+        self.assertEqual((result["status"], code), ("not_run", 2))  # natural lane never treats scored input as miss
+
+    def test_paired_great_keeps_existing_flat_followup_and_aligned_difference_rules(self):
+        for left, right, expected, code in (
+                ("flat", "flat", "inconclusive", 2), ("short_flat", "bounce", "inconclusive", 2),
+                ("flat", "bounce", "observed_difference", 1)):
+            with self.subTest(left=left, right=right):
+                result, got_code = self.pair("great:" + left, "great:" + right, keyed=True)
+                self.assertEqual((result["status"], got_code), (expected, code))
+                self.assertEqual(result["scores"], {"original":35, "godot":35})
+                if left == right == "flat":
+                    self.assertEqual(result["visual_limits"], ["scored_bounce_unverified"])
+                if left == "short_flat":
+                    self.assertIn("flat_followup_short", result["issues"]["original"])
 
     def test_only_one_original_terminal_opportunity_is_disclosed_when_enabled(self):
         for enabled, original, godot, expected in (
@@ -395,7 +447,7 @@ AUTH = {"event_name": "workflow_dispatch", "repository": "SMlc666/urgal", "ref":
         "actor": "SMlc666", "triggering_actor": "SMlc666", "repository_owner": "SMlc666"}
 INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
           **{key: False for key in ("hy_observe_first_key_window", "hy_observe_title_wgc",
-             "hy_observe_final_canvas", "hy_observe_first_l_opportunity", "entis_compare_continue",
+             "hy_observe_final_canvas", "hy_observe_first_l_opportunity", "hy_paired_first_l_great", "entis_compare_continue",
              "entis_compare_new_game",
              "entis_return_from_config", "entis_measure_bgm")},
           "entis_config_source": "drive"}
@@ -469,6 +521,22 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertFalse(self.gate("capture", settings={**enabled, "profile":"hy-sr-rhythm-natural"}))
         self.assertFalse(self.gate("capture", settings={**enabled, "hy_observe_first_key_window":True}))
         self.assertFalse(self.gate("capture", settings=enabled, relay="failure"))
+
+    def test_great_is_default_off_and_cannot_mix_with_natural_canary_or_other_profiles(self):
+        option = WORKFLOW.split("      hy_paired_first_l_great:", 1)[1].split(
+            "      hy_observe_first_l_opportunity:", 1)[0]
+        self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        enabled = {"hy_paired_first_l_great": True}
+        for job in ("capture", "hy_cache_relay"):
+            self.assertTrue(self.gate(job, settings=enabled))
+            for bad in ({"hy_observe_first_l_opportunity": True}, {"hy_observe_title_wgc": True},
+                        {"hy_observe_first_key_window": True}, {"hy_observe_final_canvas": True},
+                        {"hy_rhythm_source": "third"}, {"profile": "hy-sr-rhythm-natural"}):
+                self.assertFalse(self.gate(job, settings={**enabled, **bad}))
+            for bad in ({"event_name":"pull_request"}, {"actor":"someone"}, {"triggering_actor":"someone"},
+                        {"repository":"someone/urgal"}, {"ref":"refs/heads/branch"}):
+                self.assertFalse(self.gate(job, auth=bad, settings=enabled))
+        self.assertFalse(self.gate("capture", settings=enabled, relay="skipped"))
 
     def test_existing_standalone_modes_still_admit_normal_inputs(self):
         base = {"profile": "hy-sr-rhythm-natural"}

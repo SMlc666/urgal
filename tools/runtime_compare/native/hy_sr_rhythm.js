@@ -68,7 +68,7 @@ const rowState = p => s32(p + 0x18);
 const fresh = unit => s32(unit + 0x2018) === 0 && s32(unit + 0x2014) === 20
     && s32(unit + 0x201c) === 0;
 
-function install(path, config, captureCanvas = false, firstLOpportunity = false) {
+function install(path, config, captureCanvas = false, firstLOpportunity = false, firstLKeyed = false) {
     const module = Process.mainModule;
     const winPath = s => s.replace(/^\\\\\?\\/, '').toLowerCase();
     if (stage !== 'not_installed' || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -83,14 +83,17 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
             || config.scan !== 0x26 || config.target.index !== 0 || config.target.lane !== 6
             || config.target.clock !== 869395 || config.next.index !== 1
             || config.next.clock !== 888294 || config.next.lane !== 5))) return false;
-    if (typeof firstLOpportunity !== 'boolean'
-        || (firstLOpportunity && (!captureCanvas || config.mode !== 'natural'))) return false;
+    if (typeof firstLOpportunity !== 'boolean' || typeof firstLKeyed !== 'boolean'
+        || (firstLKeyed && !firstLOpportunity)
+        || (firstLOpportunity && (!captureCanvas || config.mode !== (firstLKeyed ? 'keyboard' : 'natural'))))
+        return false;
     const tag = chartTag(config.tag);
     const {target, next, count, scan, mode} = config;
     const predictive = mode === 'predictive';
     const forecast = {best: 0, inside_good: false, device_refused: false};
     const early = target.clock - 1764;
     let session = null, canvas = null, opportunity = null, coarse = false, frameSequence = 0;
+    let keyed = null, uptime, foreground;
     function finish(value) {
         if (!terminal) {
             stage = typeof value === 'string' ? value : 'complete';
@@ -126,6 +129,47 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
     }
     const tierFor = d => d <= 1764 ? 3 : d <= 7056 ? 2 : d <= 14112 ? 1 : 0;
 
+    function stableClock(unit) {
+        const mode = u8(unit + 0x218), stream = u32(unit + 0xbec);
+        invariant(integer(mode, 0, 1) && (mode === 0 || stream !== 0));
+        const clock = mode === 0 ? 'timer' : 'stream';
+        if (!session.clock) {
+            session.clock = clock;
+            session.stream = mode === 0 ? 0 : stream;
+        }
+        invariant(session.clock === clock && (mode === 0 || session.stream === stream));
+    }
+
+    function keyboardBinding(unit) {
+        const device = u32(unit + 0x248);
+        invariant(storage(device, 4));
+        const vtable = u32(device);
+        invariant(integer(vtable, 0x10000, 0x7fffffd4) && (vtable & 3) === 0);
+        const entry = u32(vtable + 0x28);
+        const module = Process.findModuleByAddress(ptr(entry));
+        invariant(module && /^dinput8?\.dll$/i.test(module.name)
+            && /[\\/](?:syswow64|system32)[\\/]dinput8?\.dll$/i.test(module.path));
+        return {device, vtable, entry};
+    }
+
+    function sameKeyboard(unit, {device, vtable, entry}) {
+        return u32(unit + 0x248) === device && u32(device) === vtable && u32(vtable + 0x28) === entry;
+    }
+
+    function bindKeyedClocks() {
+        if (uptime) return;
+        const bind = (dll, name, result, args) => new NativeFunction(
+            Process.getModuleByName(dll).getExportByName(name), result, args,
+            {abi:'stdcall', scheduling:'exclusive', traps:'none'});
+        const clock = bind('kernel32.dll', 'QueryInterruptTimePrecise', 'void', ['pointer']);
+        const slot = Memory.alloc(8);
+        foreground = bind('user32.dll', 'GetForegroundWindow', 'pointer', []);
+        uptime = () => {
+            clock(slot);
+            return Number(BigInt(slot.readU64().toString()) / 10000n & 0xffffffffn);
+        };
+    }
+
     // Existing read-only site after GetDeviceData returned, not the next poll.
     function observePoll() {
         const frame = context(this);
@@ -138,14 +182,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
         // supplemental: an invalid poll never changes native timeout scoring.
         if (firstLOpportunity && !(frame.previous < current && current <= target.clock)) return;
         const tier = tierFor(distanceFor(frame, current));
-        const mode = u8(frame.unit + 0x218), stream = u32(frame.unit + 0xbec);
-        invariant(integer(mode, 0, 1) && (mode === 0 || stream !== 0));
-        const clock = mode === 0 ? 'timer' : 'stream';
-        if (!session.clock) {
-            session.clock = clock;
-            session.stream = mode === 0 ? 0 : stream;
-        }
-        invariant(session.clock === clock && (mode === 0 || session.stream === stream));
+        stableClock(frame.unit);
         frame.poll = current;
 
         if (reg(c, 'eax') !== 0) {
@@ -165,17 +202,17 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
             return;
         invariant(rowState(frame.row) === 0 && fresh(frame.unit)
             && s32(frame.unit + 0x1c8c + target.lane * 4) === tier);
-        const device = u32(frame.unit + 0x248);
-        invariant(storage(device, 4));
-        const vtable = u32(device);
-        invariant(integer(vtable, 0x10000, 0x7fffffd4) && (vtable & 3) === 0);
-        const entry = u32(vtable + 0x28);
-        const module = Process.findModuleByAddress(ptr(entry));
-        invariant(module && /^dinput8?\.dll$/i.test(module.name)
-            && /[\\/](?:syswow64|system32)[\\/]dinput8?\.dll$/i.test(module.path));
+        const binding = keyboardBinding(frame.unit);
         if (firstLOpportunity) {
             invariant(tier === 3);
-            frame.opportunity = {device, vtable, entry, sampled_us: canvas.now()};
+            const sampled_us = canvas.now();
+            frame.opportunity = {...binding, sampled_us};
+            if (firstLKeyed) {
+                bindKeyedClocks();
+                const window = foreground().toUInt32(), tick = uptime();
+                invariant(integer(window, 1, 0xffffffff));
+                Object.assign(frame.opportunity, {window, tick});
+            }
             return;
         }
         forecast.best = Math.max(forecast.best, tier);
@@ -183,6 +220,32 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
         // GREAT by interval geometry, but is not a measured interior interval.
         if (frame.previous >= target.clock - 7056 && current <= target.clock + 7055
             && current > frame.previous) forecast.inside_good = true;
+    }
+
+    // After one offered clean sample, capture only this owned keyboard's next
+    // bounded polls. Never consume, inject, or rewrite the device's buffer.
+    function edgeAt(unit, slot) {
+        const p = unit + 0x1d04 + 16 * slot; // KEY's ESI is p + 4 (dwData).
+        return [u32(p), (u8(p + 4) & 0x80) !== 0, u32(p + 8), u32(p + 12)];
+    }
+
+    function keyedPoll() {
+        const frame = context(this), c = this.context, esp = reg(c, 'esp');
+        if (!frame || esp !== frame.ebp - 0xb8 || u32(esp + 8) !== PERFORM_POLL) return;
+        invariant(reg(c, 'ebp') === frame.ebp && reg(c, 'ebx') === frame.unit && sameFrame(frame)
+            && reg(c, 'eax') === 0 && keyed.polls.length < 12 && !keyed.closed
+            && sameKeyboard(frame.unit, keyed) && foreground().toUInt32() === keyed.window);
+        stableClock(frame.unit);
+        const current = u32(frame.ebp - 0x30), n = u32(esp);
+        invariant(integer(current, frame.previous, MAX_CURSOR) && integer(n, 0, 2)
+            && (frame.poll === undefined || frame.poll === current));
+        const edges = Array.from({length:n}, (_, i) => edgeAt(frame.unit, i));
+        invariant(edges.every(e => e[0] === scan));
+        frame.poll = current;
+        const row = [frame.sequence, frame.ordinal++, uptime(), canvas.now(), edges];
+        frame.keyPoll = row;
+        keyed.polls.push(row);
+        if (n === 0 && frame.award) keyed.closed = true;
     }
 
     function opportunityCommit(frame, current) {
@@ -199,15 +262,22 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
         try {
             invariant(!frame.award && frame.poll === current && frame.opportunity);
             const {device, vtable, entry, sampled_us} = frame.opportunity;
-            invariant(fresh(frame.unit) && u32(frame.unit + 0x248) === device
-                && u32(device) === vtable && u32(vtable + 0x28) === entry
+            invariant(fresh(frame.unit) && sameKeyboard(frame.unit, frame.opportunity)
                 && integer(session.thread, 1, 0xffffffff) && integer(frame.sequence, 1, 0xffffffff));
             const age = canvas.now() - sampled_us;
             invariant(Number.isSafeInteger(age) && age >= 0);
             opportunity = age <= 8000 ? 'offered' : 'stale';
-            if (opportunity === 'offered') send({schema:1, event:'hy.rhythm.first-l-opportunity', fields:{
-                worker: session.thread, sequence: frame.sequence, sampled_us, previous, current
-            }});
+            if (opportunity === 'offered') {
+                const fields = {worker:session.thread, sequence:frame.sequence, sampled_us, previous, current};
+                if (firstLKeyed) {
+                    const {window,tick} = frame.opportunity;
+                    invariant(foreground().toUInt32() === window);
+                    keyed = {device,vtable,entry,window,current,closed:false,
+                        polls:[[frame.sequence,0,tick,sampled_us,[]]]};
+                    Object.assign(fields,{window,tick});
+                }
+                send({schema:1, event:'hy.rhythm.first-l-opportunity', fields});
+            }
         } catch (_) { opportunity = 'refused'; }
     }
 
@@ -232,8 +302,12 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
             return false;
         if (predictive || firstLOpportunity)
             registered.push(Interceptor.attach(ptr(POLL_RETURN), firstLOpportunity ? function() {
-                if (terminal || opportunity || !context(this)?.wantOpportunity) return;
-                try { observePoll.call(this); } catch (_) { opportunity = 'refused'; }
+                if (terminal) return;
+                if (keyed) {
+                    try { keyedPoll.call(this); } catch (_) { finish('context_unavailable'); }
+                } else if (!opportunity && context(this)?.wantOpportunity) {
+                    try { observePoll.call(this); } catch (_) { opportunity = 'refused'; }
+                }
             } : guarded(observePoll)));
         if (captureCanvas) {
             canvas = hySrCanvasTrace();
@@ -253,6 +327,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
         hook(START, function() {
             if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;
             invariant(session === null);
+            if (firstLKeyed) bindKeyedClocks();
             session = {thread: this.threadId, first: true, frame: null};
             this.session = session;
             stage = 'free_play_entered';
@@ -280,9 +355,13 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
             }
             invariant(unit === session.unit && chart === session.chart && rowState(frame.row) === 0);
             if (predictive) invariant(session.committed === undefined || session.committed === frame.previous);
-            if (firstLOpportunity && !opportunity) {
+            if (firstLOpportunity && (!opportunity || keyed)) {
                 frame.sequence = ++frameSequence;
-                frame.wantOpportunity = early <= frame.previous && frame.previous < target.clock;
+                frame.wantOpportunity = !opportunity && early <= frame.previous && frame.previous < target.clock;
+                if (keyed) {
+                    invariant(keyed.current === frame.previous);
+                    frame.ordinal = 0;
+                }
             }
             session.frame = this.frame = frame;
         }, function() {
@@ -297,6 +376,10 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
             if (canvas) {
                 const current = u32(frame.unit + 0xbf0);
                 if (current >= target.clock - 17640) session.capture = true;
+                if (keyed) {
+                    invariant(frame.keyPoll && frame.keyPoll[4].length === 0 && current === frame.poll);
+                    keyed.current = current;
+                }
                 if (firstLOpportunity && !opportunity && !frame.award) opportunityCommit(frame, current);
             }
             if (!frame.award) {
@@ -320,11 +403,18 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
                 finish('trial_mismatch');
                 return;
             }
-            if (canvas) canvas.judgment(a.inputUs, a.timeUs, a.after - a.before);
             const fields = {trigger: a.trigger, tier: a.tier, score_before: a.before,
                 score_after: a.after, motion: 'unresolved'};
-            if (firstLOpportunity)
+            if (firstLKeyed) {
+                invariant(keyed?.closed && a.tier === 3 && a.after === 35 && a.edge
+                    && a.inputUs < a.timeUs && foreground().toUInt32() === keyed.window
+                    && sameKeyboard(frame.unit, keyed));
+                fields.keyed_receipt = {worker:session.thread, window:keyed.window,
+                    polls:keyed.polls, consumed:a.edge, input_us:a.inputUs, judgment_us:a.timeUs};
+            } else if (firstLOpportunity) {
                 fields.opportunity = opportunity || (coarse ? 'cadence_noncomparable' : 'missing');
+            }
+            if (canvas) canvas.judgment(a.inputUs, a.timeUs, a.after - a.before);
             finish({schema: 1, event: 'hy.rhythm.judgment', fields});
         });
         hook(KEY, function() {
@@ -347,6 +437,14 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
             invariant(tier === tierFor(distance)
                 && integer(tier, 1, 3));
             frame.key = this.key = {tier, inputUs: canvas ? canvas.now() : undefined};
+            if (firstLKeyed) {
+                invariant(tier === 3 && keyed && frame.keyPoll && frame.poll === u32(frame.ebp - 0x30)
+                    && count === frame.keyPoll[4].length && foreground().toUInt32() === keyed.window
+                    && sameKeyboard(frame.unit, keyed));
+                const edge = edgeAt(frame.unit, recordIndex);
+                invariant(frame.keyPoll[4][recordIndex]?.every((v,i) => v === edge[i]));
+                this.key.edge = [frame.sequence, frame.keyPoll[1], recordIndex, edge];
+            }
         }, function() {
             if (!this.key) return;
             const frame = context(this);
@@ -354,6 +452,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false)
                 && rowState(frame.row) === 5 && s32(frame.unit + 0x1c8c + 4 * target.lane) === -1);
             frame.key = null;
             frame.award.keyCommitted = true;
+            if (firstLKeyed) frame.award.edge = this.key.edge;
         });
         hook(SCORE, function() {
             const frame = context(this), ret = ra(this);

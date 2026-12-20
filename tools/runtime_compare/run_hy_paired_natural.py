@@ -1,4 +1,4 @@
-"""Run the checked-in original and Godot SR01 natural-miss probes concurrently."""
+"""Run the checked-in original and Godot SR01 natural or first-L GREAT probes."""
 import argparse
 import ctypes as C
 from ctypes import wintypes as W
@@ -26,10 +26,18 @@ from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 DRIVER = "res://tools/runtime_compare/drivers/hy_rhythm_natural.gd"
+GREAT_DRIVER = "res://tools/runtime_compare/drivers/hy_rhythm_first_hit.gd"
+GREAT_ENV = "URGAL_HY_PAIR_FIRST_L_GREAT"
+GREAT_REQUEST_ENV = "HY_PAIRED_FIRST_L_GREAT"
+GREAT_RECEIPT = b"HY_PAIR_FIRST_L_RECEIPT="
+GREAT_EDGE = {"original": b"buffered_edge", "godot": b"viewport_edge"}
+ORIGINAL_GREAT = {"trigger": "buffered_edge", "tier": 3, "score_before": 0,
+                  "score_after": 35, "motion": "unresolved"}
 PREFIX = TRACE_PREFIX
 EVENTS = tuple(b"HY_PAIR_WINDOW=" + label for label in (b"ready", b"open", b"closed"))
 CHILD_PHASE = b"HY_PAIR_CHILD="
 GODOT_RESULT = b"HY_RHYTHM_PORT="
+GODOT_GREAT_RESULT = b"HY_RHYTHM_PORT_KEY="
 OPTICS_DIAGNOSTIC_ENV = "URGAL_HY_PAIR_OPTICS_DIAGNOSTIC"
 OPPORTUNITY_ENV = "URGAL_HY_PAIR_FIRST_L_OPPORTUNITY"
 OPPORTUNITY_PREFIX = b"HY_PAIR_FIRST_L_OPPORTUNITY="
@@ -45,7 +53,8 @@ CHILD_PHASES = frozenset({
     "site_unavailable", "title_input_refused", "title_target_unavailable",
     "free_play_selector_input_refused", "free_play_selector_target_unavailable",
     "perform_not_reached", "timeout_unobserved", "observer_refused", "perform_unobserved",
-    "canvas_packet_unavailable", "capture_refused",
+    "canvas_packet_unavailable", "capture_refused", "first_l_opportunity_unavailable",
+    "first_l_dispatch_refused", "first_l_receipt_unverified",
 })
 GODOT_FAILURES = frozenset({
     "paired_configuration", "configuration", "fixture", "boot", "title", "selector",
@@ -128,8 +137,10 @@ class _Job:
 
 
 class _Output:
-    def __init__(self, pipe, side, evidence=None):
+    def __init__(self, pipe, side, evidence=None, *, keyed=False):
         self.events, self.packets = [], []
+        self.keyed = keyed
+        self.great_receipt = False
         self.side = side
         self.evidence = evidence
         self.log = evidence.stream(side, "stdout") if evidence is not None else None
@@ -172,6 +183,11 @@ class _Output:
                             self._phase(value)
                         elif self.side == "original" and self.events:
                             self._selector_refusal(value)
+                    elif self.keyed and self.side == "godot" and line.startswith(GODOT_GREAT_RESULT):
+                        value = line[len(GODOT_GREAT_RESULT):].decode("ascii", errors="replace")
+                        if value in GODOT_FAILURES or value in ("great_window_unobserved", "key_unobserved",
+                                "prior_note", "same_row_award_unverified", "draw_unsubmitted", "glyph_before_unresolved"):
+                            self._phase("godot_" + value)
                     elif line.startswith(GODOT_RESULT):
                         value = line[len(GODOT_RESULT):].decode("ascii", errors="replace")
                         if value in GODOT_FAILURES:
@@ -180,6 +196,12 @@ class _Output:
                         value = line[len(OPPORTUNITY_PREFIX):].decode("ascii", errors="replace")
                         self.opportunity = (value if self.opportunity is None and len(self.packets) == 1
                                             and value in OPPORTUNITY_STATES else "refused")
+                    elif self.keyed and line.startswith(GREAT_RECEIPT):
+                        if (self.great_receipt or len(self.events) != 3 or len(self.packets) != 1
+                                or line[len(GREAT_RECEIPT):] != GREAT_EDGE[self.side]):
+                            self.fault = True
+                        else:
+                            self.great_receipt = True
                     elif line.startswith(PREFIX):
                         self.packets.append(line[len(PREFIX):])
                         if len(self.packets) != 1 or len(self.events) != 3:
@@ -228,6 +250,16 @@ class _Output:
         if (trace[0] != side or trace[3] != 0 or "input_received" in trace[2]
                 or not {"judgment", "window_end"} <= trace[2].keys()):
             raise TraceError("natural_route_unverified")
+        return trace
+
+    def great_trace(self, side):
+        packet = self.packet()
+        trace = validate({k: v for k, v in packet.items() if k != "records"}, packet["records"])
+        source, _, anchors, score, _ = trace
+        if (not self.great_receipt or source != side or type(score) is not int or score != 35
+                or anchors.keys() != {"input_received", "judgment", "window_end"}
+                or not anchors["input_received"] <= anchors["judgment"] < anchors["window_end"]):
+            raise TraceError("great_route_unverified")
         return trace
 
 
@@ -306,13 +338,13 @@ def _cleanup_processes(job, procs, outputs):
     return problems
 
 
-def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None, evidence=None):
+def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None, evidence=None, keyed=False):
     """Only main supplies the fixed checked-in Windows worker commands."""
     procs, outputs = {}, {}
     job = None
     try:
         job = _at("job_create", _Job) if os.name == "nt" else None
-        outcome = _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence)
+        outcome = _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence, keyed)
     except _StageError as error:
         outcome = _failed_stage(error)
     finally:
@@ -341,13 +373,13 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
         phases = {side: out.phase for side, out in outputs.items() if out.phase is not None}
         if phases:
             outcome[0]["last_child_phase"] = phases
-    if (not problems and "scores" in outcome[0] and evidence is not None
+    if (not keyed and not problems and "scores" in outcome[0] and evidence is not None
             and specs["original"][2].get(OPPORTUNITY_ENV) == "1"):
         outcome[0]["original_first_l_opportunity"] = outputs["original"].opportunity or "refused"
     return _after_cleanup(outcome, problems)
 
 
-def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence):
+def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence, keyed=False):
     for side, (argv, cwd, env) in specs.items():
         if job is not None:
             env = {**env, "URGAL_HY_PAIR_JOB": str(job.handle)}
@@ -357,7 +389,7 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence)
             **(job.options() if job else {})))
         if job is not None and not _at(side + "_job_assign", lambda: job.add(p.pid)):
             return _unavailable(side + "_job_unavailable")
-        outputs[side] = _at(side + "_pipe_start", lambda: _Output(p.stdout, side, evidence))
+        outputs[side] = _at(side + "_pipe_start", lambda: _Output(p.stdout, side, evidence, keyed=keyed))
         if evidence is not None:
             def start_stderr():
                 log = evidence.stream(side, "stderr")
@@ -391,7 +423,8 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence)
     traces = {}
     for side in ("original", "godot"):
         try:
-            traces[side] = outputs[side].natural_trace(side)
+            out = outputs[side]
+            traces[side] = out.great_trace(side) if keyed else out.natural_trace(side)
         except (TraceError, ValueError, RecursionError):
             return _unavailable(side + "_trace_unverified")
     verdict = compare(*traces.values())
@@ -409,6 +442,11 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence)
               "scores": {side: verdict[side]["score_delta"] for side in outputs},
               "motion": {side: verdict[side]["motion"] for side in outputs},
               "issues": {side: verdict[side]["issues"] for side in outputs}}
+    if keyed:
+        result["trial"] = "first_l_great"
+        result["key_receipts"] = {side: GREAT_EDGE[side].decode("ascii") for side in outputs}
+        # Existing comparison owns bracket overlap and the 175 ms flat rule.
+        # No trace times, displacements, input phase or pixel data leaves here.
     if verdict["visual_limits"]:
         result["visual_limits"] = verdict["visual_limits"]
     return result, {"no_resolved_difference_observed": 0, "observed_difference": 1,
@@ -437,7 +475,7 @@ def _child_phase(category):
         print(CHILD_PHASE.decode("ascii") + category, flush=True)
 
 
-def _original(gate, game, reader, api, job, *, optics_diagnostics=False, first_l_opportunity=False):
+def _original(gate, game, reader, api, job, *, optics_diagnostics=False, first_l_opportunity=False, keyed=False):
     from capture_hy_rhythm_natural import capture
     from native.hy_sr_canvas import CanvasCollector
 
@@ -459,15 +497,22 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False, first_l
         return _wait(gate, "go", PAIR_TIMEOUT)
 
     canvas = PairedCanvas(optics_diagnostics=optics_diagnostics)
+    keyed_options = {"first_l_keyed": True} if keyed else {}
     verdict, failure = capture(game, _child_phase, canvas=canvas, canvas_reader=reader,
                                paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid),
-                               first_l_opportunity=first_l_opportunity)
+                               first_l_opportunity=first_l_opportunity, **keyed_options)
     packet = canvas.packet() if verdict is not None else None
     if packet is None:
         _child_phase(failure if failure in CHILD_PHASES else
                      "canvas_packet_unavailable" if verdict is not None else "capture_refused")
         return 2
+    if keyed and (verdict != ORIGINAL_GREAT or not all(type(verdict[k]) is int
+            for k in ("tier", "score_before", "score_after"))):
+        _child_phase("first_l_receipt_unverified")
+        return 2
     print(PREFIX.decode("ascii") + json.dumps(packet, separators=(",", ":")), flush=True)
+    if keyed:
+        print((GREAT_RECEIPT + GREAT_EDGE["original"]).decode("ascii"), flush=True)
     if first_l_opportunity:
         status = verdict.get("opportunity")
         if type(status) is str and status in OPPORTUNITY_STATES:
@@ -501,14 +546,16 @@ def _worker(role, gate, thing, reader):
         _child_phase("worker_launch_gate_timeout")
         return 2
     _child_phase("worker_launch_admitted")
+    keyed = os.environ.get(GREAT_ENV) == "1"
     if role == "original":
         return _original(gate, thing, reader, api, job,
                          optics_diagnostics=os.environ.get(OPTICS_DIAGNOSTIC_ENV) == "1",
-                         first_l_opportunity=os.environ.get(OPPORTUNITY_ENV) == "1")
+                         first_l_opportunity=os.environ.get(OPPORTUNITY_ENV) == "1", keyed=keyed)
     base = [str(thing), "--headless", "--audio-driver", "Dummy", "--max-fps", "120", "--path", str(reader)]
     _child_phase("godot_start")
     try:
-        return subprocess.run(base + ["--script", DRIVER], stdin=subprocess.DEVNULL, check=False).returncode
+        driver = GREAT_DRIVER if keyed else DRIVER
+        return subprocess.run(base + ["--script", driver], stdin=subprocess.DEVNULL, check=False).returncode
     except (OSError, subprocess.SubprocessError):
         _child_phase("godot_launch_unavailable")
         return 2
@@ -635,7 +682,10 @@ def _opportunity_scope(env):
 
 
 def _profile(a, progress, evidence=None):
+    keyed = os.environ.get(GREAT_REQUEST_ENV) == "true"
     opportunity = os.environ.get("HY_OBSERVE_FIRST_L_OPPORTUNITY") == "true"
+    if keyed and (opportunity or evidence is None or not _opportunity_scope(os.environ)):
+        return _unavailable("first_l_great_scope_unavailable")
     if opportunity and (evidence is None or not _opportunity_scope(os.environ)):
         return _unavailable("first_l_opportunity_scope_unavailable")
     try:
@@ -661,8 +711,10 @@ def _profile(a, progress, evidence=None):
             return {k: v for k, v in isolated_env(run, role).items() if k.upper() in WORKER_ENV}
 
         original, port = _at("scratch_env", lambda: (profile_env("original"), profile_env("godot")))
-        if evidence is not None:
+        if evidence is not None and not keyed:
             original[OPTICS_DIAGNOSTIC_ENV] = "1"
+        if keyed:
+            original[GREAT_ENV] = port[GREAT_ENV] = "1"
         if opportunity:
             original[OPPORTUNITY_ENV] = "1"
         error = _prepare(game, godot, codec, run, port, progress, evidence)
@@ -674,7 +726,7 @@ def _profile(a, progress, evidence=None):
         return _run_pair({
             "original": (base + ["original", str(gate), str(game), str(reader)], ROOT, original),
             "godot": (base + ["godot", str(gate), str(godot), str(run / "project")], ROOT, port),
-        }, gate, progress=progress, evidence=evidence)
+        }, gate, progress=progress, evidence=evidence, keyed=keyed)
 
     return _in_scratch(run_profile)
 
@@ -707,7 +759,8 @@ def main():
             print("HY_PAIRED_PHASE=" + phase, flush=True)
 
         result, code = _profile(a, progress, evidence)
-    print("HY_PAIRED_NATURAL=" + json.dumps(result, separators=(",", ":")), flush=True)
+    prefix = "HY_PAIRED_GREAT=" if os.environ.get(GREAT_REQUEST_ENV) == "true" else "HY_PAIRED_NATURAL="
+    print(prefix + json.dumps(result, separators=(",", ":")), flush=True)
     if evidence is not None:
         try:
             evidence.finish(result, code)
