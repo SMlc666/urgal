@@ -20,6 +20,7 @@ from compare_hy_first_l_frames import TraceError, compare, validate, _obj
 from hy_paired_evidence import PairEvidence, TRACE_PREFIX
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
+from native.hy_sr_rhythm import OPPORTUNITY_STATES
 from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +31,8 @@ EVENTS = tuple(b"HY_PAIR_WINDOW=" + label for label in (b"ready", b"open", b"clo
 CHILD_PHASE = b"HY_PAIR_CHILD="
 GODOT_RESULT = b"HY_RHYTHM_PORT="
 OPTICS_DIAGNOSTIC_ENV = "URGAL_HY_PAIR_OPTICS_DIAGNOSTIC"
+OPPORTUNITY_ENV = "URGAL_HY_PAIR_FIRST_L_OPPORTUNITY"
+OPPORTUNITY_PREFIX = b"HY_PAIR_FIRST_L_OPPORTUNITY="
 CHILD_PHASES = frozenset({
     "worker_job_refused", "worker_launch_gate_timeout", "worker_launch_admitted",
     "godot_start", "godot_launch_unavailable", "canvas_references_verified",
@@ -132,6 +135,7 @@ class _Output:
         self.log = evidence.stream(side, "stdout") if evidence is not None else None
         self.stderr_owned = False
         self.selector = {}
+        self.opportunity = None
         self.selector_at = None
         self.play_released_at = None
         self.phase = None
@@ -172,6 +176,10 @@ class _Output:
                         value = line[len(GODOT_RESULT):].decode("ascii", errors="replace")
                         if value in GODOT_FAILURES:
                             self._phase("godot_" + value)
+                    elif self.side == "original" and line.startswith(OPPORTUNITY_PREFIX):
+                        value = line[len(OPPORTUNITY_PREFIX):].decode("ascii", errors="replace")
+                        self.opportunity = (value if self.opportunity is None and len(self.packets) == 1
+                                            and value in OPPORTUNITY_STATES else "refused")
                     elif line.startswith(PREFIX):
                         self.packets.append(line[len(PREFIX):])
                         if len(self.packets) != 1 or len(self.events) != 3:
@@ -268,7 +276,8 @@ def _after_cleanup(outcome, problems):
         failure.update(result)
         failure["cleanup"] = result["cleanup"] + problems
     elif "scores" in result:
-        failure["observation"] = result  # Valid evidence, never a passing run.
+        # Comparison evidence remains useful; the canary requires owned cleanup.
+        failure["observation"] = {k: v for k, v in result.items() if k != "original_first_l_opportunity"}
     else:
         failure["prior_failure"] = result
     return failure, 2
@@ -332,6 +341,9 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
         phases = {side: out.phase for side, out in outputs.items() if out.phase is not None}
         if phases:
             outcome[0]["last_child_phase"] = phases
+    if (not problems and "scores" in outcome[0] and evidence is not None
+            and specs["original"][2].get(OPPORTUNITY_ENV) == "1"):
+        outcome[0]["original_first_l_opportunity"] = outputs["original"].opportunity or "refused"
     return _after_cleanup(outcome, problems)
 
 
@@ -425,7 +437,7 @@ def _child_phase(category):
         print(CHILD_PHASE.decode("ascii") + category, flush=True)
 
 
-def _original(gate, game, reader, api, job, *, optics_diagnostics=False):
+def _original(gate, game, reader, api, job, *, optics_diagnostics=False, first_l_opportunity=False):
     from capture_hy_rhythm_natural import capture
     from native.hy_sr_canvas import CanvasCollector
 
@@ -448,13 +460,18 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False):
 
     canvas = PairedCanvas(optics_diagnostics=optics_diagnostics)
     verdict, failure = capture(game, _child_phase, canvas=canvas, canvas_reader=reader,
-                               paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid))
+                               paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid),
+                               first_l_opportunity=first_l_opportunity)
     packet = canvas.packet() if verdict is not None else None
     if packet is None:
         _child_phase(failure if failure in CHILD_PHASES else
                      "canvas_packet_unavailable" if verdict is not None else "capture_refused")
         return 2
     print(PREFIX.decode("ascii") + json.dumps(packet, separators=(",", ":")), flush=True)
+    if first_l_opportunity:
+        status = verdict.get("opportunity")
+        if type(status) is str and status in OPPORTUNITY_STATES:
+            print(OPPORTUNITY_PREFIX.decode("ascii") + status, flush=True)
     if (optics_diagnostics and sys.stderr is not None
             and (diagnostic := canvas.optics_diagnostic()) is not None):
         try:
@@ -486,7 +503,8 @@ def _worker(role, gate, thing, reader):
     _child_phase("worker_launch_admitted")
     if role == "original":
         return _original(gate, thing, reader, api, job,
-                         optics_diagnostics=os.environ.get(OPTICS_DIAGNOSTIC_ENV) == "1")
+                         optics_diagnostics=os.environ.get(OPTICS_DIAGNOSTIC_ENV) == "1",
+                         first_l_opportunity=os.environ.get(OPPORTUNITY_ENV) == "1")
     base = [str(thing), "--headless", "--audio-driver", "Dummy", "--max-fps", "120", "--path", str(reader)]
     _child_phase("godot_start")
     try:
@@ -604,7 +622,22 @@ def _in_scratch(callback):
     return _after_cleanup(outcome, problems)
 
 
+def _opportunity_scope(env):
+    repo = "SMlc666/urgal"
+    return all(env.get(key) == value for key, value in {
+        "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REPOSITORY": repo, "GITHUB_REF": "refs/heads/main",
+        "GITHUB_WORKFLOW_REF": repo + "/.github/workflows/native-runtime-profile.yml@refs/heads/main",
+        "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
+        "GAME_PROFILE": "hy-sr-paired-natural", "HY_RHYTHM_SOURCE": "cache",
+    }.items()) and not any(env.get(key) == "true" for key in (
+        "HY_OBSERVE_FIRST_KEY_WINDOW", "HY_OBSERVE_TITLE_WGC", "HY_OBSERVE_FINAL_CANVAS"))
+
+
 def _profile(a, progress, evidence=None):
+    opportunity = os.environ.get("HY_OBSERVE_FIRST_L_OPPORTUNITY") == "true"
+    if opportunity and (evidence is None or not _opportunity_scope(os.environ)):
+        return _unavailable("first_l_opportunity_scope_unavailable")
     try:
         game, godot, codec, reader = _at("input_paths", lambda: tuple(
             p.resolve(strict=True) for p in (a.game, a.godot, a.codec, a.canvas_reader)))
@@ -630,6 +663,8 @@ def _profile(a, progress, evidence=None):
         original, port = _at("scratch_env", lambda: (profile_env("original"), profile_env("godot")))
         if evidence is not None:
             original[OPTICS_DIAGNOSTIC_ENV] = "1"
+        if opportunity:
+            original[OPPORTUNITY_ENV] = "1"
         error = _prepare(game, godot, codec, run, port, progress, evidence)
         if error:
             return _unavailable(error)
