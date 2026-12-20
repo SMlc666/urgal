@@ -1,8 +1,8 @@
 class_name UrgalMobileLibraryStore
 extends RefCounted
 
-## Persistent multi-game library entries, playtime records, appearance, and
-## mobile gameplay habit preferences stored in user://.
+## Persistent multi-game library entries, playtime records, per-game VFS patch
+## preferences, appearance, and mobile gameplay habit preferences in user://.
 
 const DEFAULT_PATH := "user://urgal-library.cfg"
 const LEGACY_APPEARANCE := "user://urgal-appearance.cfg"
@@ -60,9 +60,13 @@ func load_store() -> void:
 			"uri": uri,
 			"title": str(cfg.get_value(section, "title", "")),
 			"engine_id": str(cfg.get_value(section, "engine_id", "")),
+			"game_id": str(cfg.get_value(section, "game_id", "")),
 			"play_seconds": maxi(0, int(cfg.get_value(section, "play_seconds", 0))),
 			"last_played_unix": maxi(0, int(cfg.get_value(section, "last_played_unix", 0))),
 			"added_unix": maxi(0, int(cfg.get_value(section, "added_unix", 0))),
+			"disabled_patches": _to_packed_strings(cfg.get_value(section, "disabled_patches", PackedStringArray())),
+			"patch_order": _to_packed_strings(cfg.get_value(section, "patch_order", PackedStringArray())),
+			"extra_patch_dirs": _to_packed_strings(cfg.get_value(section, "extra_patch_dirs", PackedStringArray())),
 		}
 
 
@@ -82,9 +86,13 @@ func save_store() -> bool:
 		cfg.set_value(section, "uri", String(entry.get("uri", "")))
 		cfg.set_value(section, "title", String(entry.get("title", "")))
 		cfg.set_value(section, "engine_id", String(entry.get("engine_id", "")))
+		cfg.set_value(section, "game_id", String(entry.get("game_id", "")))
 		cfg.set_value(section, "play_seconds", int(entry.get("play_seconds", 0)))
 		cfg.set_value(section, "last_played_unix", int(entry.get("last_played_unix", 0)))
 		cfg.set_value(section, "added_unix", int(entry.get("added_unix", 0)))
+		cfg.set_value(section, "disabled_patches", _to_packed_strings(entry.get("disabled_patches", PackedStringArray())))
+		cfg.set_value(section, "patch_order", _to_packed_strings(entry.get("patch_order", PackedStringArray())))
+		cfg.set_value(section, "extra_patch_dirs", _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray())))
 
 	var temp := path + ".new"
 	if cfg.save(temp) != OK:
@@ -100,7 +108,14 @@ func save_store() -> bool:
 	return true
 
 
-func upsert_game(uri: String, title: String, engine_id := "", now_unix := -1, touch_last_played := false) -> Dictionary:
+func upsert_game(
+	uri: String,
+	title: String,
+	engine_id := "",
+	now_unix := -1,
+	touch_last_played := false,
+	game_id := ""
+) -> Dictionary:
 	if uri.is_empty():
 		return {}
 	var stamp := now_unix if now_unix >= 0 else int(Time.get_unix_time_from_system())
@@ -108,18 +123,30 @@ func upsert_game(uri: String, title: String, engine_id := "", now_unix := -1, to
 		"uri": uri,
 		"title": title,
 		"engine_id": engine_id,
+		"game_id": game_id,
 		"play_seconds": 0,
 		"last_played_unix": 0,
 		"added_unix": stamp,
+		"disabled_patches": PackedStringArray(),
+		"patch_order": PackedStringArray(),
+		"extra_patch_dirs": PackedStringArray(),
 	})
 	if not title.is_empty():
 		entry["title"] = title
 	if not engine_id.is_empty():
 		entry["engine_id"] = engine_id
+	if not game_id.is_empty():
+		entry["game_id"] = game_id
 	if int(entry.get("added_unix", 0)) <= 0:
 		entry["added_unix"] = stamp
 	if touch_last_played:
 		entry["last_played_unix"] = stamp
+	if not entry.has("disabled_patches"):
+		entry["disabled_patches"] = PackedStringArray()
+	if not entry.has("patch_order"):
+		entry["patch_order"] = PackedStringArray()
+	if not entry.has("extra_patch_dirs"):
+		entry["extra_patch_dirs"] = PackedStringArray()
 	games[uri] = entry
 	save_store()
 	return entry
@@ -133,9 +160,13 @@ func record_play_session(uri: String, elapsed_seconds: int, now_unix := -1) -> D
 		"uri": uri,
 		"title": "",
 		"engine_id": "",
+		"game_id": "",
 		"play_seconds": 0,
 		"last_played_unix": 0,
 		"added_unix": stamp,
+		"disabled_patches": PackedStringArray(),
+		"patch_order": PackedStringArray(),
+		"extra_patch_dirs": PackedStringArray(),
 	})
 	entry["play_seconds"] = maxi(0, int(entry.get("play_seconds", 0))) + maxi(0, elapsed_seconds)
 	entry["last_played_unix"] = stamp
@@ -167,6 +198,107 @@ func get_game(uri: String) -> Dictionary:
 	return games.get(uri, {})
 
 
+func get_patch_options(uri: String) -> Dictionary:
+	var entry := get_game(uri)
+	return {
+		"disabled_ids": _to_packed_strings(entry.get("disabled_patches", PackedStringArray())),
+		"priority_order": _to_packed_strings(entry.get("patch_order", PackedStringArray())),
+		"extra_dirs": _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray())),
+	}
+
+
+func set_patch_enabled(uri: String, patch_id: String, enabled: bool) -> bool:
+	if not games.has(uri) or patch_id.is_empty():
+		return false
+	var entry: Dictionary = games[uri]
+	var prev := _to_packed_strings(entry.get("disabled_patches", PackedStringArray()))
+	var next := PackedStringArray()
+	for pid: String in prev:
+		if pid != patch_id:
+			next.append(pid)
+	if not enabled:
+		next.append(patch_id)
+	entry["disabled_patches"] = next
+	if not save_store():
+		entry["disabled_patches"] = prev
+		return false
+	return true
+
+
+func move_patch_priority(uri: String, patch_id: String, delta: int, known_ids: PackedStringArray) -> bool:
+	if not games.has(uri) or patch_id.is_empty() or delta == 0:
+		return false
+	var entry: Dictionary = games[uri]
+	var prev := _to_packed_strings(entry.get("patch_order", PackedStringArray()))
+	var order := PackedStringArray()
+	for pid: String in prev:
+		if known_ids.has(pid) and not order.has(pid):
+			order.append(pid)
+	for pid: String in known_ids:
+		if not order.has(pid):
+			order.append(pid)
+	var idx := order.find(patch_id)
+	if idx < 0:
+		return false
+	var target := clampi(idx + delta, 0, order.size() - 1)
+	if target == idx:
+		return true
+	var swapped := order[target]
+	order[target] = order[idx]
+	order[idx] = swapped
+	entry["patch_order"] = order
+	if not save_store():
+		entry["patch_order"] = prev
+		return false
+	return true
+
+
+func add_extra_patch_dir(uri: String, dir_uri: String) -> bool:
+	if not games.has(uri) or dir_uri.is_empty():
+		return false
+	var entry: Dictionary = games[uri]
+	var prev := _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray()))
+	if prev.has(dir_uri):
+		return true
+	var next := prev.duplicate()
+	next.append(dir_uri)
+	entry["extra_patch_dirs"] = next
+	if not save_store():
+		entry["extra_patch_dirs"] = prev
+		return false
+	return true
+
+
+func remove_extra_patch_dir(uri: String, dir_uri: String) -> bool:
+	if not games.has(uri) or dir_uri.is_empty():
+		return false
+	var entry: Dictionary = games[uri]
+	var prev := _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray()))
+	if not prev.has(dir_uri):
+		return false
+	var next := PackedStringArray()
+	for item: String in prev:
+		if item != dir_uri:
+			next.append(item)
+	entry["extra_patch_dirs"] = next
+	if not save_store():
+		entry["extra_patch_dirs"] = prev
+		return false
+	return true
+
+
+func is_patch_dir_referenced_elsewhere(exclude_uri: String, dir_uri: String) -> bool:
+	for k: String in games.keys():
+		if k == exclude_uri:
+			continue
+		if k == dir_uri:
+			return true
+		var extras := _to_packed_strings(games[k].get("extra_patch_dirs", PackedStringArray()))
+		if extras.has(dir_uri):
+			return true
+	return false
+
+
 func ordered_games() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	for uri: String in games.keys():
@@ -183,6 +315,16 @@ func ordered_games() -> Array[Dictionary]:
 		return String(a.get("title", "")) < String(b.get("title", ""))
 	)
 	return result
+
+
+static func _to_packed_strings(raw: Variant) -> PackedStringArray:
+	var out := PackedStringArray()
+	if raw is PackedStringArray or raw is Array:
+		for item: Variant in raw:
+			var s := str(item).strip_edges()
+			if not s.is_empty() and not out.has(s):
+				out.append(s)
+	return out
 
 
 static func format_playtime(seconds: int) -> String:

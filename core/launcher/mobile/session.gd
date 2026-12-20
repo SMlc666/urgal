@@ -27,6 +27,8 @@ var _toast_hide_ms := 0
 
 func _ready() -> void:
 	host = get_parent() as UrgalLauncher
+	if host != null:
+		library._manage_panel.save_root = host.save_root
 	mouse_filter = MOUSE_FILTER_IGNORE
 	process_mode = PROCESS_MODE_ALWAYS
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -139,7 +141,17 @@ func _orientation(playing: bool) -> void:
 func _play(path: String) -> void:
 	if host.active_engine != null or path != library.candidate:
 		return
-	var result := host.boot_game_dir(library.read_root.call(path), path)
+	var raw_patch_opts := library.store.get_patch_options(path)
+	var mapped_extras := PackedStringArray()
+	for extra_uri: String in raw_patch_opts.get("extra_dirs", PackedStringArray()):
+		var mapped := String(library.read_root.call(extra_uri))
+		mapped_extras.append(mapped if not mapped.is_empty() else extra_uri)
+	var patch_opts := {
+		"disabled_ids": raw_patch_opts.get("disabled_ids", PackedStringArray()),
+		"priority_order": raw_patch_opts.get("priority_order", PackedStringArray()),
+		"extra_dirs": mapped_extras,
+	}
+	var result := host.boot_game_dir(library.read_root.call(path), path, patch_opts)
 	if not result.ok:
 		library._error("游戏未能启动：%s" % result.get("message", "请检查原版文件夹是否完整。"))
 		return
@@ -155,7 +167,8 @@ func _play(path: String) -> void:
 	var det: Dictionary = result.get("detection", {})
 	var title := String(det.get("title", library._heading.text))
 	var eid := String(result.get("engine_id", det.get("engine_id", "")))
-	library.record_launch_success(path, title, eid)
+	var gid := String(det.get("game_id", ""))
+	library.record_launch_success(path, title, eid, gid)
 	var now := _now_msec()
 	_active_path = path
 	_session_accum_ms = 0
@@ -267,6 +280,8 @@ func _notification(what: int) -> void:
 				library._font_panel.cancel()
 			elif library._settings_panel.visible:
 				library._settings_panel.cancel()
+			elif library._manage_panel.visible:
+				library._manage_panel.cancel()
 			else:
 				get_tree().quit()
 		return

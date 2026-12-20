@@ -50,6 +50,7 @@ var _font_button := Button.new()
 var _settings_button := Button.new()
 var _font_panel := preload("res://core/launcher/mobile/font_panel.gd").new()
 var _settings_panel := preload("res://core/launcher/mobile/settings_panel.gd").new()
+var _manage_panel := preload("res://core/launcher/mobile/game_manage_panel.gd").new()
 var _large := false
 var _palette: Dictionary = ThemeUtil.LIGHT
 var _applied_dark := false
@@ -102,10 +103,10 @@ func refresh_grants() -> void:
 	_rebuild_shelf()
 
 
-func record_launch_success(path: String, title: String, engine_id := "") -> void:
+func record_launch_success(path: String, title: String, engine_id := "", game_id := "") -> void:
 	var resolved_title := title if not title.is_empty() else _last_title
 	var resolved_engine := engine_id if not engine_id.is_empty() else _last_engine_id
-	store.upsert_game(path, resolved_title, resolved_engine, -1, true)
+	store.upsert_game(path, resolved_title, resolved_engine, -1, true, game_id)
 	_rebuild_shelf()
 
 
@@ -261,6 +262,10 @@ func _remove_saved_game(uri: String) -> void:
 			_rebuild_shelf()
 			_error("无法释放目录授权配置，已保留该书架条目。")
 			return
+	if grants != null and grants.has_method("release_tree"):
+		for extra_dir: String in backup.get("extra_patch_dirs", PackedStringArray()):
+			if UrgalResourcePath.is_tree(extra_dir) and not store.is_patch_dir_referenced_elsewhere(uri, extra_dir):
+				grants.release_tree(extra_dir)
 	var removed_current := current == uri
 	if candidate == uri:
 		candidate = ""
@@ -352,6 +357,14 @@ func _build() -> void:
 	center.add_child(_settings_panel)
 	_settings_panel.closed.connect(_close_subpanel)
 	_settings_panel.preferences_changed.connect(_on_preferences_changed)
+
+	_manage_panel.store = store
+	_manage_panel.registry = registry
+	_manage_panel.grants = grants
+	_manage_panel.read_root = read_root
+	_manage_panel.hide()
+	center.add_child(_manage_panel)
+	_manage_panel.closed.connect(_close_subpanel)
 
 	_stack.add_theme_constant_override("separation", 14)
 
@@ -497,6 +510,15 @@ func _rebuild_shelf() -> void:
 		play_btn.pressed.connect(_select_saved_game.bind(uri, has_grant))
 		actions.add_child(play_btn)
 
+		var manage_btn := Button.new()
+		manage_btn.text = "管理"
+		manage_btn.accessibility_name = "管理存档与补丁：" + title_lbl.text
+		manage_btn.custom_minimum_size = Vector2(68, 44)
+		manage_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
+		ThemeUtil.style_flat_button(manage_btn, _palette)
+		manage_btn.pressed.connect(_open_manage.bind(uri))
+		actions.add_child(manage_btn)
+
 		var remove_btn := Button.new()
 		remove_btn.text = "移除"
 		remove_btn.accessibility_name = "从书架移除：" + title_lbl.text
@@ -515,6 +537,7 @@ func _open_fonts() -> void:
 		return
 	_stack.hide()
 	_settings_panel.hide()
+	_manage_panel.hide()
 	_font_panel.open()
 	_scroll.scroll_vertical = 0
 
@@ -524,13 +547,29 @@ func _open_settings() -> void:
 		return
 	_stack.hide()
 	_font_panel.hide()
+	_manage_panel.hide()
 	_settings_panel.open()
+	_scroll.scroll_vertical = 0
+
+
+func _open_manage(uri: String) -> void:
+	if _busy or _picker:
+		return
+	_manage_panel.store = store
+	_manage_panel.registry = registry
+	_manage_panel.grants = grants
+	_manage_panel.read_root = read_root
+	_stack.hide()
+	_font_panel.hide()
+	_settings_panel.hide()
+	_manage_panel.open_game(uri)
 	_scroll.scroll_vertical = 0
 
 
 func _close_subpanel() -> void:
 	_font_panel.hide()
 	_settings_panel.hide()
+	_manage_panel.hide()
 	_stack.show()
 	_scroll.scroll_vertical = 0
 
@@ -587,6 +626,7 @@ func _apply_appearance() -> void:
 
 	_font_panel.apply_appearance(_palette, _large)
 	_settings_panel.apply_appearance(_palette, _large)
+	_manage_panel.apply_appearance(_palette, _large)
 	_rebuild_shelf()
 
 
@@ -596,6 +636,7 @@ func _fit() -> void:
 	_stack.custom_minimum_size.x = clampf(safe.size.x - 56, 1, 440)
 	_font_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
 	_settings_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
+	_manage_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
 	_scroll.size = (safe.size - Vector2(32, 24)).max(Vector2.ONE)
 
 
