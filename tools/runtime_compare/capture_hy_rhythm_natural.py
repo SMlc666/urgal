@@ -484,9 +484,14 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                         elif first_l_keyed_observation:
                             # The join-specific refusal is emitted only after
                             # the base keyed judgment envelope was validated.
-                            receipt_stage = ("post_join_scope_refused" if joined else "judgment_join_refused"
-                                             if error.args == ("first_l_receipt_unverified",)
-                                             else "terminal_payload_refused")
+                            if joined:
+                                receipt_stage = "post_join_scope_refused"
+                            elif isinstance(error, rhythm.ObservationJoinRefused):
+                                receipt_stage = error.stage
+                            elif error.args == ("first_l_receipt_unverified",):
+                                receipt_stage = "judgment_join_refused"
+                            else:
+                                receipt_stage = "terminal_payload_refused"
                     observer_failure = (label if first_l_keyed and label == "first_l_observer_clock_unavailable"
                                         else keyed_failure() if first_l_keyed else
                                         "perform_not_reached" if label == "phase_unobserved"

@@ -433,6 +433,9 @@ class ConcurrentNaturalTests(unittest.TestCase):
         for wire, observed, want in (
             (core + stage + ";receipt_unverified", True, stage),
             (core + stage + ";receipt_unverified", False, None),
+            (core + "judgment_join_release_unobserved;receipt_unverified", True,
+             "judgment_join_release_unobserved"),
+            (core + "judgment_join_release_unobserved;receipt_unverified", False, None),
             (core + stage, True, None),  # Not the receipt-unverified terminal.
             (core + "test-only-private-text;receipt_unverified", True, None),
             (core.replace("unobserved:unobserved", "offered:unattributed_great_bounce_observed")
