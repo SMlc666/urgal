@@ -100,6 +100,17 @@ python3 -B -m unittest discover -s tools/runtime_compare -p 'test_hy*rhythm*.py'
 node --test tools/runtime_compare/test_hy_sr_rhythm.js
 ```
 
+## Refill an absent exact original cache without gameplay
+
+In the existing protected seed workflow, select `recover_from_pinned_third`
+and leave both encrypted-part digests blank. The owner/main dispatch and
+environment gate still apply. Recovery checks the previously configured
+third locator and pinned ZIP, then saves only authenticated portable
+ciphertext. It does not launch either game or upload a release or artifact.
+A final exact lookup fails on an unavailable cache (including a quota
+refusal); this lookup is not the later Windows restore and authentication.
+The default encrypted-part seed remains unchanged.
+
 ## Owned original natural trial
 
 The explicit owner/main Windows profile `hy-sr-rhythm-natural` uses the
