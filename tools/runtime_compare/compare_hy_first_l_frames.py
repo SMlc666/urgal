@@ -199,11 +199,34 @@ def compare(a, b):
             and original["native_outcome"] != godot["native_outcome"]):
         differences.append("native_outcome")
     visual = all(row["motion"] != "inconclusive" for row in (original, godot))
+    visual_limits = []
     if visual:
-        differences += [k for k in ("motion", "peak_note_dy") if original[k] != godot[k]]
-        seq = lambda row: [dy for _, dy in row["observed_displacement_changes"]]
-        if seq(original) != seq(godot):
-            differences.append("sampled_displacement_sequence")
+        if any("note_sample_unobserved_after_recovery" in row["issues"] for row in (original, godot)):
+            visual_limits.append("visual_tail_unobserved")
+        if all(row["native_outcome"] == "keyed_score" and row["motion"] == "observed_flat"
+               for row in (original, godot)):
+            visual_limits.append("scored_bounce_unverified")
+
+        def sampled_changes(row):
+            return [dy for _, dy in row["observed_displacement_changes"]]
+
+        motion_differs = original["motion"] != godot["motion"]
+        if motion_differs or sampled_changes(original) != sampled_changes(godot):
+            # Peaks, missing stages, and even motion versus flat can differ
+            # just because the two samplers see different parts of one curve.
+            # Do not interpolate or compare against an unknown frame.
+            def qualified_samples(source, row):
+                _, frames, anchors, _, _ = traces[source]
+                t = anchors["judgment"]
+                return {us - t: dy for us, dy in frames
+                        if dy is not None and 0 <= us - t <= row["qualified_through_judgment_us"]}
+
+            a_samples = qualified_samples("original", original)
+            b_samples = qualified_samples("godot", godot)
+            if any(a_samples[t] != b_samples[t] for t in a_samples.keys() & b_samples.keys()):
+                differences.append("motion" if motion_differs else "aligned_note_displacement")
+            else:
+                visual_limits.append("displacement_sampling_unaligned")
     timing = {k: delta(k) for k in ("input_to_judgment_us", "input_to_first_visual_change_us",
                                     "judgment_to_first_visual_change_us", "input_to_return_us",
                                     "judgment_to_return_us")}
@@ -218,15 +241,19 @@ def compare(a, b):
                     abs(a["at_or_before"] - b["at_or_before"]) > TIMING_REPORTING_FLOOR_US and
                     (a["at_or_before"] <= b["after"] or b["at_or_before"] <= a["after"])):
                 timing_resolved.append(key)
-        relation = ("observed_difference" if differences else "observed_timing_difference"
-                    if timing_resolved else "no_resolved_difference_observed")
+    if visual and differences:
+        relation = "observed_difference"
+    elif visual and timing_resolved:
+        relation = "observed_timing_difference"
+    elif visual and not visual_limits:
+        relation = "no_resolved_difference_observed"
     elif original["native_outcome"] == godot["native_outcome"] == "natural_miss":
         relation = "natural_judgment_agrees_visual_unverified"
     else:
         relation = "inconclusive"
     return {"profile": PROFILE, "relation": relation, "differences": differences,
             "original": original, "godot": godot, "godot_minus_original_us": timing,
-            "resolved_timing_differences": timing_resolved}
+            "resolved_timing_differences": timing_resolved, "visual_limits": visual_limits}
 
 
 def main():

@@ -92,6 +92,49 @@ class FrameComparatorTests(unittest.TestCase):
             self.assertEqual(result["motion"], "inconclusive")
             self.assertEqual(result["issues"], ["note_sample_unobserved"])
 
+    def test_matched_return_does_not_qualify_a_missing_tail(self):
+        result = compare.compare(trace(missing_note=175), trace("godot"))
+        self.assertEqual(result["original"]["motion"], "observed_excursion_return")
+        self.assertEqual(result["original"]["qualified_through_judgment_us"], 110_000)
+        self.assertEqual(result["godot"]["qualified_through_judgment_us"], 185_000)
+        self.assertEqual(result["relation"], "inconclusive")
+        self.assertIn("visual_tail_unobserved", result["visual_limits"])
+
+    def test_two_scored_flat_traces_do_not_prove_a_bounce(self):
+        result = compare.compare(trace(flat=True), trace("godot", flat=True))
+        self.assertEqual(result["original"]["score_delta"], 35)
+        self.assertEqual(result["godot"]["score_delta"], 35)
+        self.assertEqual(result["original"]["motion"], "observed_flat")
+        self.assertEqual(result["godot"]["motion"], "observed_flat")
+        self.assertEqual(result["relation"], "inconclusive")
+        self.assertIn("scored_bounce_unverified", result["visual_limits"])
+
+    def test_identical_trajectory_sampled_on_different_cadences_is_not_a_defect(self):
+        def sampled(source, frames, short):
+            header, rows = build(source)
+            spans = ((41, 56, 16),) if short else (
+                (41, 56, 16), (56, 70, 12), (70, 84, 8), (84, 100, 4))
+            rows = [r for r in rows if r["kind"] != "frame"]
+            rows.extend(dict(kind="frame", seq=i, t_us=t*1000,
+                             note_dy=next((y for a, b, y in spans if a <= t < b), 0))
+                        for i, t in enumerate(frames))
+            return compare.validate(header, sorted(rows, key=lambda r: r["t_us"]))
+
+        for short in (False, True):
+            with self.subTest(short=short):
+                result = compare.compare(sampled("original", range(0, 226, 25), short),
+                                         sampled("godot", range(0, 226, 20), short))
+                self.assertEqual(result["relation"], "inconclusive")
+                self.assertEqual(result["differences"], [])
+                self.assertIn("displacement_sampling_unaligned", result["visual_limits"])
+
+    def test_aligned_mismatch_is_a_resolved_visual_difference(self):
+        header, rows = build("godot")
+        next(r for r in rows if r.get("seq") == 2)["note_dy"] = -13
+        result = compare.compare(trace(), compare.validate(header, rows))
+        self.assertEqual(result["relation"], "observed_difference")
+        self.assertIn("aligned_note_displacement", result["differences"])
+
     def test_explicit_gap_skipped_sequence_physical_time_gap_each_refuse(self):
         header, records = build(flat=True)
         for mode, issue in (("explicit", "producer_reported_gap"), ("sequence", "frame_sequence_gap"),
