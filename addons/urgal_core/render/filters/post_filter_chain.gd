@@ -62,12 +62,13 @@ func step_compute_nodes() -> bool:
 			failed_reason = "Compute filter instance missing"
 			break
 		if rd_filter.has_runtime_error():
-			failed_reason = rd_filter.runtime_error
+			failed_reason = rd_filter.get_runtime_error()
 			break
 		if not rd_filter.is_ready() or in_tex == null:
 			continue
 		if not rd_filter.schedule_gpu_dispatch(in_tex):
-			failed_reason = rd_filter.runtime_error if not rd_filter.runtime_error.is_empty() else "GPU compute dispatch failed"
+			var rerr := rd_filter.get_runtime_error()
+			failed_reason = rerr if not rerr.is_empty() else "GPU compute dispatch failed"
 			break
 		ran_any = true
 	if not failed_reason.is_empty():

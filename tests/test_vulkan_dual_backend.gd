@@ -380,6 +380,47 @@ func _test_filter_chain_dual_backend() -> void:
 		host.detach()
 		host.queue_free()
 		host_fb.queue_free()
+
+		# 5. Dynamic frame-by-frame SubViewport -> Texture2DRD sync test (Red -> Green -> Blue)
+		var dyn_vp := SubViewport.new()
+		dyn_vp.size = Vector2i(32, 32)
+		dyn_vp.disable_3d = true
+		dyn_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		var dyn_rect := ColorRect.new()
+		dyn_rect.size = Vector2(32, 32)
+		dyn_rect.color = Color(1.0, 0.0, 0.0, 1.0)
+		dyn_vp.add_child(dyn_rect)
+		root.add_child(dyn_vp)
+		await process_frame
+
+		var dyn_chain := PostFilterChain.new()
+		root.add_child(dyn_chain)
+		var dst := dyn_chain.configure([{"id": "vnsr_c08", "enabled": true, "params": {}}], dyn_vp.get_texture(), Vector2i(32, 32))
+		_check(String(dst.get("execution_backend", "")) == "vulkan_compute", "dynamic sync test uses vulkan_compute")
+		var main_rd_dyn := RenderingServer.get_rendering_device()
+		var phase_colors: Array[Color] = [Color(1.0, 0.0, 0.0, 1.0), Color(0.0, 1.0, 0.0, 1.0), Color(0.0, 0.0, 1.0, 1.0)]
+		var phase_names: Array[String] = ["red", "green", "blue"]
+		for pi in phase_colors.size():
+			dyn_rect.color = phase_colors[pi]
+			await process_frame
+			await process_frame
+			_check(dyn_chain.step_compute_nodes(), "dynamic frame %s schedules compute" % phase_names[pi])
+			await process_frame
+			var dtex := dyn_chain.output_texture
+			if dtex is Texture2DRD and main_rd_dyn != null:
+				var drid := (dtex as Texture2DRD).texture_rd_rid
+				var raw := main_rd_dyn.texture_get_data(drid, 0)
+				var dimg := Image.create_from_data(64, 64, false, Image.FORMAT_RGBA8, raw)
+				var px := dimg.get_pixel(32, 32)
+				if pi == 0:
+					_check(px.r > 0.75 and px.g < 0.25 and px.b < 0.25, "dynamic frame 1 tracks RED (got %s)" % str(px))
+				elif pi == 1:
+					_check(px.g > 0.75 and px.r < 0.25 and px.b < 0.25, "dynamic frame 2 tracks GREEN (got %s)" % str(px))
+				else:
+					_check(px.b > 0.75 and px.r < 0.25 and px.g < 0.25, "dynamic frame 3 tracks BLUE (got %s)" % str(px))
+		dyn_chain.clear()
+		dyn_chain.queue_free()
+		dyn_vp.queue_free()
 	else:
 		var rd_f := RdComputeFilter.new()
 		var comp := rd_f.compile_file(String(FilterCatalog.get_node("vnsr_c12").get("mrt_shader_path", "")), Vector2i(32, 32), 2.0)

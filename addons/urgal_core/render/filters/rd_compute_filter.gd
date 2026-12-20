@@ -21,15 +21,132 @@ const RenderBackend := preload("res://addons/urgal_core/render/render_backend.gd
 const MAX_RENDER_WIDTH := 3840
 const MAX_RENDER_HEIGHT := 2160
 
-var _rd: RenderingDevice = null
-var _owns_rd := false
-var _sampler_rid: RID = RID()
-var _pass_pipelines: Array[Dictionary] = []
-var _tex_pool: Dictionary = {} # pool_key -> {"rid": RID, "size": Vector2i, "is_hdr": bool}
-var _uniform_buffers: Array[RID] = []
-var _cached_in_rd_rid: RID = RID()
-var _generation := 0
-var _cached_uniform_sets: Array[RID] = []
+## Immutable-once-published render-thread state.
+## Main thread detaches `_state = null` and hands disposal to the render thread
+## via `RenderingServer.call_on_render_thread(st.dispose_on_render_thread)` so
+## queued FIFO dispatches never race with `dispose()`.
+class _RenderState:
+	extends RefCounted
+	var rd: RenderingDevice = null
+	var owns_rd := false
+	var sampler_rid: RID = RID()
+	var pass_pipelines: Array[Dictionary] = []
+	var tex_pool: Dictionary = {} # pool_key -> {"rid": RID, "size": Vector2i, "is_hdr": bool}
+	var uniform_buffers: Array[RID] = []
+	var cached_in_rd_rid: RID = RID()
+	var cached_uniform_sets: Array[RID] = []
+	var disposed := false
+	var dispatch_count := 0
+	var runtime_error := ""
+
+	func dispatch_on_render_thread(in_tex_rid: RID) -> void:
+		if disposed or rd == null or pass_pipelines.is_empty():
+			return
+		var in_rd_rid := RenderingServer.texture_get_rd_texture(in_tex_rid)
+		if not in_rd_rid.is_valid():
+			runtime_error = "RenderingServer.texture_get_rd_texture() returned invalid RID"
+			return
+		if in_rd_rid != cached_in_rd_rid or cached_uniform_sets.size() != pass_pipelines.size():
+			if not _rebuild_uniform_sets(in_rd_rid):
+				return
+
+		var cl := rd.compute_list_begin()
+		for idx in pass_pipelines.size():
+			var prec: Dictionary = pass_pipelines[idx]
+			var sz: Vector2i = prec["out_size"]
+			var gx := int(ceil(float(sz.x) / float(ComputeTranspiler.LOCAL_SIZE_X)))
+			var gy := int(ceil(float(sz.y) / float(ComputeTranspiler.LOCAL_SIZE_Y)))
+			rd.compute_list_bind_compute_pipeline(cl, prec["pipeline_rid"])
+			rd.compute_list_bind_uniform_set(cl, cached_uniform_sets[idx], 0)
+			rd.compute_list_dispatch(cl, maxi(1, gx), maxi(1, gy), 1)
+			if idx < pass_pipelines.size() - 1:
+				rd.compute_list_add_barrier(cl)
+		rd.compute_list_end()
+		dispatch_count += 1
+
+	func _rebuild_uniform_sets(in_rd_rid: RID) -> bool:
+		_free_cached_uniform_sets()
+		for prec: Dictionary in pass_pipelines:
+			var uniforms: Array[RDUniform] = []
+			var u_ubo := RDUniform.new()
+			u_ubo.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
+			u_ubo.binding = 0
+			u_ubo.add_id(prec["ubo_rid"])
+			uniforms.append(u_ubo)
+
+			var in_keys: PackedStringArray = prec["in_keys"]
+			for i in in_keys.size():
+				var key := in_keys[i]
+				var tex_rid: RID = in_rd_rid if key == "MAIN" else tex_pool[key]["rid"]
+				var u_sam := RDUniform.new()
+				u_sam.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+				u_sam.binding = 1 + i
+				u_sam.add_id(sampler_rid)
+				u_sam.add_id(tex_rid)
+				uniforms.append(u_sam)
+
+			var out_keys: PackedStringArray = prec["out_keys"]
+			var out_base := 1 + in_keys.size()
+			for j in out_keys.size():
+				var out_rid: RID = tex_pool[out_keys[j]]["rid"]
+				var u_img := RDUniform.new()
+				u_img.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
+				u_img.binding = out_base + j
+				u_img.add_id(out_rid)
+				uniforms.append(u_img)
+
+			var uset := rd.uniform_set_create(uniforms, prec["shader_rid"], 0)
+			if not uset.is_valid():
+				_free_cached_uniform_sets()
+				runtime_error = "uniform_set_create failed on live GPU input RID"
+				return false
+			cached_uniform_sets.append(uset)
+		cached_in_rd_rid = in_rd_rid
+		return true
+
+	func _free_cached_uniform_sets() -> void:
+		if rd != null:
+			for uset: RID in cached_uniform_sets:
+				if uset.is_valid():
+					rd.free_rid(uset)
+		cached_uniform_sets.clear()
+		cached_in_rd_rid = RID()
+
+	func dispose_on_render_thread() -> void:
+		if disposed:
+			return
+		disposed = true
+		if rd != null:
+			_free_cached_uniform_sets()
+			for ubo: RID in uniform_buffers:
+				if ubo.is_valid():
+					rd.free_rid(ubo)
+			for prec: Dictionary in pass_pipelines:
+				var p: RID = prec.get("pipeline_rid", RID())
+				var s: RID = prec.get("shader_rid", RID())
+				if p.is_valid():
+					rd.free_rid(p)
+				if s.is_valid():
+					rd.free_rid(s)
+			for k: Variant in tex_pool.keys():
+				var entry: Variant = tex_pool[k]
+				if entry is Dictionary and entry.has("rid"):
+					var rid: RID = entry["rid"]
+					if rid.is_valid():
+						rd.free_rid(rid)
+			if sampler_rid.is_valid():
+				rd.free_rid(sampler_rid)
+			if owns_rd:
+				rd.free()
+		rd = null
+		owns_rd = false
+		sampler_rid = RID()
+		pass_pipelines.clear()
+		tex_pool.clear()
+		uniform_buffers.clear()
+
+
+var _state: _RenderState = null
 
 var input_size := Vector2i(1280, 720)
 var output_size := Vector2i(1280, 720)
@@ -42,7 +159,6 @@ var device_name := ""
 var last_error := ""
 var runtime_error := ""
 var is_gpu_resident := false
-var dispatch_count := 0
 
 var output_texture: Texture2DRD = null
 
@@ -110,11 +226,23 @@ static func plan_passes(passes_desc: Array, p_input_size: Vector2i, p_scale := 1
 
 
 func is_ready() -> bool:
-	return _rd != null and not _pass_pipelines.is_empty() and runtime_error.is_empty()
+	return _state != null and not _state.disposed and not _state.pass_pipelines.is_empty() and not has_runtime_error()
 
 
 func has_runtime_error() -> bool:
-	return not runtime_error.is_empty()
+	return not runtime_error.is_empty() or (_state != null and not _state.runtime_error.is_empty())
+
+
+func get_runtime_error() -> String:
+	if not runtime_error.is_empty():
+		return runtime_error
+	if _state != null:
+		return _state.runtime_error
+	return ""
+
+
+func get_dispatch_count() -> int:
+	return _state.dispatch_count if _state != null else 0
 
 
 func compile_file(shader_path: String, p_input_size: Vector2i, p_scale := 1.0) -> Dictionary:
@@ -139,14 +267,17 @@ func compile_passes(passes_desc: Array, p_input_size: Vector2i, p_scale := 1.0) 
 		return plan
 
 	# Use Godot's MAIN RenderingDevice for zero-readback GPU-resident execution.
-	_rd = RenderingServer.get_rendering_device()
-	_owns_rd = false
-	if _rd == null:
+	var rd := RenderingServer.get_rendering_device()
+	if rd == null:
 		last_error = "Main RenderingServer.get_rendering_device() is unavailable"
 		return {"ok": false, "code": "UNAVAILABLE", "error": last_error}
-	is_gpu_resident = true
-	device_name = _rd.get_device_name()
 
+	var st := _RenderState.new()
+	st.rd = rd
+	st.owns_rd = false
+
+	is_gpu_resident = true
+	device_name = rd.get_device_name()
 	input_size = _clamp_size(p_input_size)
 	node_scale = maxf(0.25, p_scale)
 	var planned_sizes: Array = plan["pass_sizes"]
@@ -157,10 +288,10 @@ func compile_passes(passes_desc: Array, p_input_size: Vector2i, p_scale := 1.0) 
 	sampler_state.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	sampler_state.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	sampler_state.repeat_w = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
-	_sampler_rid = _rd.sampler_create(sampler_state)
-	if not _sampler_rid.is_valid():
+	st.sampler_rid = rd.sampler_create(sampler_state)
+	if not st.sampler_rid.is_valid():
 		last_error = "Failed to create RD sampler"
-		dispose()
+		st.dispose_on_render_thread()
 		return {"ok": false, "code": "RD_ERROR", "error": last_error}
 
 	var cur_out_size := input_size
@@ -174,31 +305,31 @@ func compile_passes(passes_desc: Array, p_input_size: Vector2i, p_scale := 1.0) 
 		var tr := ComputeTranspiler.transpile_pass(pdesc, is_last)
 		if not bool(tr.get("ok", false)):
 			last_error = "Pass %d compute transpile failed: %s" % [p_idx, String(tr.get("error", ""))]
-			dispose()
+			st.dispose_on_render_thread()
 			return {"ok": false, "code": "TRANSPILE_ERROR", "error": last_error}
 
 		var pass_size: Vector2i = planned_sizes[p_idx]
 		var shader_src := RDShaderSource.new()
 		shader_src.language = RenderingDevice.SHADER_LANGUAGE_GLSL
 		shader_src.set_stage_source(RenderingDevice.SHADER_STAGE_COMPUTE, String(tr["code"]))
-		var spirv := _rd.shader_compile_spirv_from_source(shader_src)
+		var spirv := rd.shader_compile_spirv_from_source(shader_src)
 		if spirv == null or not spirv.compile_error_compute.is_empty():
 			var cerr := spirv.compile_error_compute if spirv != null else "null SPIR-V"
 			last_error = "Pass %d GLSL 450 compile error: %s" % [p_idx, cerr]
-			dispose()
+			st.dispose_on_render_thread()
 			return {"ok": false, "code": "COMPILE_ERROR", "error": last_error}
 
-		var shader_rid := _rd.shader_create_from_spirv(spirv)
+		var shader_rid := rd.shader_create_from_spirv(spirv)
 		if not shader_rid.is_valid():
 			last_error = "Pass %d shader_create_from_spirv failed" % p_idx
-			dispose()
+			st.dispose_on_render_thread()
 			return {"ok": false, "code": "COMPILE_ERROR", "error": last_error}
 
-		var pipe_rid := _rd.compute_pipeline_create(shader_rid)
+		var pipe_rid := rd.compute_pipeline_create(shader_rid)
 		if not pipe_rid.is_valid():
-			_rd.free_rid(shader_rid)
+			rd.free_rid(shader_rid)
 			last_error = "Pass %d compute_pipeline_create failed" % p_idx
-			dispose()
+			st.dispose_on_render_thread()
 			return {"ok": false, "code": "COMPILE_ERROR", "error": last_error}
 
 		var saves: PackedStringArray = tr["saves"]
@@ -216,38 +347,38 @@ func compile_passes(passes_desc: Array, p_input_size: Vector2i, p_scale := 1.0) 
 				pool_key = "__FINAL_OUT__"
 			elif pool_key == "MAIN" or bindings.has(pool_key):
 				pool_key = "%s__p%d_%d" % [pool_key, p_idx, j]
-			if not _alloc_texture(pool_key, pass_size, not is_last):
-				_rd.free_rid(pipe_rid)
-				_rd.free_rid(shader_rid)
-				dispose()
+			if not _alloc_texture(st, pool_key, pass_size, not is_last):
+				rd.free_rid(pipe_rid)
+				rd.free_rid(shader_rid)
+				st.dispose_on_render_thread()
 				return {"ok": false, "code": "ALLOC_ERROR", "error": last_error}
 			out_keys.append(pool_key)
 
 		var in_keys := PackedStringArray()
 		for b: String in bindings:
-			var active_key := _resolve_pool_key(b)
-			if active_key != "MAIN" and not _tex_pool.has(active_key):
+			var active_key := _resolve_pool_key(st, b)
+			if active_key != "MAIN" and not st.tex_pool.has(active_key):
 				active_key = "MAIN"
 			in_keys.append(active_key)
 
 		for j in saves.size():
 			var sname := saves[j]
-			_tex_pool["__alias__" + sname] = out_keys[j]
+			st.tex_pool["__alias__" + sname] = out_keys[j]
 		if is_last:
 			final_target_name = out_keys[0]
 			cur_out_size = pass_size
 
-		var ubo_bytes := _build_pass_ubo(pass_size, in_keys)
-		var ubo_rid := _rd.uniform_buffer_create(ubo_bytes.size(), ubo_bytes)
+		var ubo_bytes := _build_pass_ubo(st, pass_size, in_keys)
+		var ubo_rid := rd.uniform_buffer_create(ubo_bytes.size(), ubo_bytes)
 		if not ubo_rid.is_valid():
-			_rd.free_rid(pipe_rid)
-			_rd.free_rid(shader_rid)
+			rd.free_rid(pipe_rid)
+			rd.free_rid(shader_rid)
 			last_error = "Pass %d uniform_buffer_create failed" % p_idx
-			dispose()
+			st.dispose_on_render_thread()
 			return {"ok": false, "code": "ALLOC_ERROR", "error": last_error}
-		_uniform_buffers.append(ubo_rid)
+		st.uniform_buffers.append(ubo_rid)
 
-		_pass_pipelines.append({
+		st.pass_pipelines.append({
 			"shader_rid": shader_rid,
 			"pipeline_rid": pipe_rid,
 			"ubo_rid": ubo_rid,
@@ -257,13 +388,14 @@ func compile_passes(passes_desc: Array, p_input_size: Vector2i, p_scale := 1.0) 
 			"is_mrt": is_mrt,
 		})
 
-	pass_count = _pass_pipelines.size()
+	pass_count = st.pass_pipelines.size()
 	output_size = cur_out_size
-	_tex_pool["__FINAL_KEY__"] = final_target_name
-	estimated_vram_bytes = _compute_vram_bytes()
+	st.tex_pool["__FINAL_KEY__"] = final_target_name
+	estimated_vram_bytes = _compute_vram_bytes(st)
 
-	# Expose final RDTexture directly to Godot's 2D renderer via Texture2DRD (zero copy).
-	var final_entry: Dictionary = _tex_pool[final_target_name]
+	# Publish immutable render-thread state and bind Texture2DRD (zero copy).
+	_state = st
+	var final_entry: Dictionary = st.tex_pool[final_target_name]
 	output_texture = Texture2DRD.new()
 	output_texture.texture_rd_rid = final_entry["rid"]
 
@@ -280,90 +412,15 @@ func compile_passes(passes_desc: Array, p_input_size: Vector2i, p_scale := 1.0) 
 
 
 func schedule_gpu_dispatch(in_texture: Texture2D) -> bool:
-	if not is_ready() or in_texture == null:
+	var st := _state
+	if st == null or st.disposed or st.pass_pipelines.is_empty() or has_runtime_error() or in_texture == null:
 		return false
 	var tex_rid := in_texture.get_rid()
 	if not tex_rid.is_valid():
 		runtime_error = "Input Texture2D RID is invalid"
 		return false
-	RenderingServer.call_on_render_thread(_dispatch_on_render_thread.bind(tex_rid, _generation))
+	RenderingServer.call_on_render_thread(st.dispatch_on_render_thread.bind(tex_rid))
 	return true
-
-
-func _dispatch_on_render_thread(in_tex_rid: RID, expected_gen: int) -> void:
-	if expected_gen != _generation or _rd == null or _pass_pipelines.is_empty():
-		return
-	var in_rd_rid := RenderingServer.texture_get_rd_texture(in_tex_rid)
-	if not in_rd_rid.is_valid():
-		runtime_error = "RenderingServer.texture_get_rd_texture() returned invalid RID"
-		return
-	if in_rd_rid != _cached_in_rd_rid or _cached_uniform_sets.size() != _pass_pipelines.size():
-		if not _rebuild_uniform_sets_for_input(in_rd_rid):
-			return
-
-	var cl := _rd.compute_list_begin()
-	for idx in _pass_pipelines.size():
-		var prec: Dictionary = _pass_pipelines[idx]
-		var sz: Vector2i = prec["out_size"]
-		var gx := int(ceil(float(sz.x) / float(ComputeTranspiler.LOCAL_SIZE_X)))
-		var gy := int(ceil(float(sz.y) / float(ComputeTranspiler.LOCAL_SIZE_Y)))
-		_rd.compute_list_bind_compute_pipeline(cl, prec["pipeline_rid"])
-		_rd.compute_list_bind_uniform_set(cl, _cached_uniform_sets[idx], 0)
-		_rd.compute_list_dispatch(cl, maxi(1, gx), maxi(1, gy), 1)
-		if idx < _pass_pipelines.size() - 1:
-			_rd.compute_list_add_barrier(cl)
-	_rd.compute_list_end()
-	dispatch_count += 1
-
-
-func _rebuild_uniform_sets_for_input(in_rd_rid: RID) -> bool:
-	_free_cached_uniform_sets()
-	for prec: Dictionary in _pass_pipelines:
-		var uniforms: Array[RDUniform] = []
-		var u_ubo := RDUniform.new()
-		u_ubo.uniform_type = RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER
-		u_ubo.binding = 0
-		u_ubo.add_id(prec["ubo_rid"])
-		uniforms.append(u_ubo)
-
-		var in_keys: PackedStringArray = prec["in_keys"]
-		for i in in_keys.size():
-			var key := in_keys[i]
-			var tex_rid: RID = in_rd_rid if key == "MAIN" else _tex_pool[key]["rid"]
-			var u_sam := RDUniform.new()
-			u_sam.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
-			u_sam.binding = 1 + i
-			u_sam.add_id(_sampler_rid)
-			u_sam.add_id(tex_rid)
-			uniforms.append(u_sam)
-
-		var out_keys: PackedStringArray = prec["out_keys"]
-		var out_base := 1 + in_keys.size()
-		for j in out_keys.size():
-			var out_rid: RID = _tex_pool[out_keys[j]]["rid"]
-			var u_img := RDUniform.new()
-			u_img.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
-			u_img.binding = out_base + j
-			u_img.add_id(out_rid)
-			uniforms.append(u_img)
-
-		var uset := _rd.uniform_set_create(uniforms, prec["shader_rid"], 0)
-		if not uset.is_valid():
-			_free_cached_uniform_sets()
-			runtime_error = "uniform_set_create failed on live GPU input RID"
-			return false
-		_cached_uniform_sets.append(uset)
-	_cached_in_rd_rid = in_rd_rid
-	return true
-
-
-func _free_cached_uniform_sets() -> void:
-	if _rd != null:
-		for uset: RID in _cached_uniform_sets:
-			if uset.is_valid():
-				_rd.free_rid(uset)
-	_cached_uniform_sets.clear()
-	_cached_in_rd_rid = RID()
 
 
 static func execute_file_offline(shader_path: String, src_image: Image, p_scale := 1.0) -> Dictionary:
@@ -540,88 +597,25 @@ static func execute_file_offline(shader_path: String, src_image: Image, p_scale 
 
 
 func dispose() -> void:
-	_generation += 1
 	if output_texture != null:
 		output_texture.texture_rd_rid = RID()
 		output_texture = null
-	var rd_ref := _rd
-	var owns_ref := _owns_rd
-	var usets_snap: Array[RID] = _cached_uniform_sets.duplicate()
-	var ubos_snap: Array[RID] = _uniform_buffers.duplicate()
-	var pipes_snap: Array[RID] = []
-	var shaders_snap: Array[RID] = []
-	for prec: Dictionary in _pass_pipelines:
-		var p: RID = prec.get("pipeline_rid", RID())
-		var s: RID = prec.get("shader_rid", RID())
-		if p.is_valid():
-			pipes_snap.append(p)
-		if s.is_valid():
-			shaders_snap.append(s)
-	var tex_snap: Array[RID] = []
-	for k: Variant in _tex_pool.keys():
-		var entry: Variant = _tex_pool[k]
-		if entry is Dictionary and entry.has("rid"):
-			var rid: RID = entry["rid"]
-			if rid.is_valid():
-				tex_snap.append(rid)
-	var sampler_snap := _sampler_rid
-
-	_rd = null
-	_owns_rd = false
-	_sampler_rid = RID()
-	_cached_uniform_sets.clear()
-	_cached_in_rd_rid = RID()
-	_pass_pipelines.clear()
-	_tex_pool.clear()
-	_uniform_buffers.clear()
+	var st := _state
+	_state = null
 	pass_count = 0
 	mrt_pass_count = 0
 	total_outputs = 0
 	estimated_vram_bytes = 0
 	is_gpu_resident = false
 	runtime_error = ""
-
-	if rd_ref != null:
-		if not owns_ref:
-			RenderingServer.call_on_render_thread(_free_rids_snapshot.bind(
-				rd_ref, false, usets_snap, ubos_snap, pipes_snap, shaders_snap, tex_snap, sampler_snap
-			))
+	if st != null:
+		if not st.owns_rd:
+			RenderingServer.call_on_render_thread(st.dispose_on_render_thread)
 		else:
-			_free_rids_snapshot(rd_ref, true, usets_snap, ubos_snap, pipes_snap, shaders_snap, tex_snap, sampler_snap)
+			st.dispose_on_render_thread()
 
 
-static func _free_rids_snapshot(
-	rd_ref: RenderingDevice,
-	owns_ref: bool,
-	usets_snap: Array[RID],
-	ubos_snap: Array[RID],
-	pipes_snap: Array[RID],
-	shaders_snap: Array[RID],
-	tex_snap: Array[RID],
-	sampler_snap: RID
-) -> void:
-	for r: RID in usets_snap:
-		if r.is_valid():
-			rd_ref.free_rid(r)
-	for r: RID in ubos_snap:
-		if r.is_valid():
-			rd_ref.free_rid(r)
-	for r: RID in pipes_snap:
-		if r.is_valid():
-			rd_ref.free_rid(r)
-	for r: RID in shaders_snap:
-		if r.is_valid():
-			rd_ref.free_rid(r)
-	for r: RID in tex_snap:
-		if r.is_valid():
-			rd_ref.free_rid(r)
-	if sampler_snap.is_valid():
-		rd_ref.free_rid(sampler_snap)
-	if owns_ref:
-		rd_ref.free()
-
-
-func _alloc_texture(key: String, sz: Vector2i, is_hdr: bool) -> bool:
+func _alloc_texture(st: _RenderState, key: String, sz: Vector2i, is_hdr: bool) -> bool:
 	var fmt := RDTextureFormat.new()
 	fmt.width = sz.x
 	fmt.height = sz.y
@@ -630,22 +624,22 @@ func _alloc_texture(key: String, sz: Vector2i, is_hdr: bool) -> bool:
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT \
 		| RenderingDevice.TEXTURE_USAGE_STORAGE_BIT \
 		| RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT
-	var rid := _rd.texture_create(fmt, RDTextureView.new())
+	var rid := st.rd.texture_create(fmt, RDTextureView.new())
 	if not rid.is_valid():
 		last_error = "Failed to allocate RDTexture '%s' (%dx%d)" % [key, sz.x, sz.y]
 		return false
-	_tex_pool[key] = {"rid": rid, "size": sz, "is_hdr": is_hdr}
+	st.tex_pool[key] = {"rid": rid, "size": sz, "is_hdr": is_hdr}
 	return true
 
 
-func _resolve_pool_key(logical_name: String) -> String:
+func _resolve_pool_key(st: _RenderState, logical_name: String) -> String:
 	var alias_key := "__alias__" + logical_name
-	if _tex_pool.has(alias_key):
-		return String(_tex_pool[alias_key])
+	if st.tex_pool.has(alias_key):
+		return String(st.tex_pool[alias_key])
 	return logical_name
 
 
-func _build_pass_ubo(out_sz: Vector2i, in_keys: PackedStringArray) -> PackedByteArray:
+func _build_pass_ubo(st: _RenderState, out_sz: Vector2i, in_keys: PackedStringArray) -> PackedByteArray:
 	var floats := PackedFloat32Array()
 	floats.resize((1 + ComputeTranspiler.MAX_BINDS) * 4)
 	floats[0] = float(out_sz.x)
@@ -654,7 +648,7 @@ func _build_pass_ubo(out_sz: Vector2i, in_keys: PackedStringArray) -> PackedByte
 	floats[3] = 1.0 / float(maxi(1, out_sz.y))
 	for i in mini(in_keys.size(), ComputeTranspiler.MAX_BINDS):
 		var key := in_keys[i]
-		var sz: Vector2i = input_size if key == "MAIN" else _tex_pool[key]["size"]
+		var sz: Vector2i = input_size if key == "MAIN" else st.tex_pool[key]["size"]
 		var base := (1 + i) * 4
 		floats[base] = float(sz.x)
 		floats[base + 1] = float(sz.y)
@@ -663,10 +657,10 @@ func _build_pass_ubo(out_sz: Vector2i, in_keys: PackedStringArray) -> PackedByte
 	return floats.to_byte_array()
 
 
-func _compute_vram_bytes() -> int:
+func _compute_vram_bytes(st: _RenderState) -> int:
 	var total := 0
-	for k: Variant in _tex_pool.keys():
-		var entry: Variant = _tex_pool[k]
+	for k: Variant in st.tex_pool.keys():
+		var entry: Variant = st.tex_pool[k]
 		if entry is Dictionary and entry.has("size"):
 			var sz: Vector2i = entry["size"]
 			var bpp := 8 if bool(entry.get("is_hdr", false)) else 4
