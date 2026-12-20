@@ -32,16 +32,20 @@ def _frame_optics(data, cursor, dy):
 
 
 class CanvasCollector:
-    """Validate borrowed ROI bytes and retain only common scalar records.
+    """Validate borrowed ROI bytes and export only common scalar records.
 
     The optional profile-local reference matcher observes only the crop
     and a private chart cursor. It never reads native draw geometry.
     """
 
-    def __init__(self, optics=None, *, optics_diagnostics=False):
+    def __init__(self, optics=None, *, optics_diagnostics=False, defer_optics=False):
         self.done = Event()
         self._lock = Lock()
         self._rows = []
+        # This queue holds only validated immutable ROI bytes (at most
+        # 256 * 118 * 82 * 4 bytes), never an original surface or log data.
+        self._pending_optics = [] if defer_optics else None
+        self._matching = False
         self._optics_states = [] if optics_diagnostics else None
         self._seq = self._fresh = self._identified = 0
         self._last_cursor = None
@@ -99,10 +103,14 @@ class CanvasCollector:
                 self._seq += 1
                 dy = None
                 if data is not None and cursor is not None and self.optics is not None:
-                    dy = self.optics.displacement(layout, data, cursor)
-                    if dy is not None:
-                        row = {**row, "note_dy": dy}
-                        self._identified += 1
+                    if self._pending_optics is not None:
+                        diagnostic = len(self._optics_states) if self._optics_states is not None else None
+                        self._pending_optics.append((len(self._rows), diagnostic, self.optics, layout, data, cursor))
+                    else:
+                        dy = self.optics.displacement(layout, data, cursor)
+                        if dy is not None:
+                            row = {**row, "note_dy": dy}
+                            self._identified += 1
                 if self._optics_states is not None and self.optics is not None:
                     self._optics_states.append((row["t_us"], _frame_optics(data, cursor, dy)))
             elif kind == "anchor":
@@ -138,21 +146,61 @@ class CanvasCollector:
     def _fail(self, reason):
         self._failure = reason
         self._rows.clear()
+        if self._pending_optics is not None:
+            self._pending_optics.clear()
         if self._optics_states is not None:
             self._optics_states.clear()
         self.done.set()
 
+    def cancel_deferred_optics(self):
+        """Drop the pending ROI bytes on an abandoned owned keyed trial."""
+        with self._lock:
+            if self._pending_optics is not None and not self._failure:
+                self._fail("canvas_canceled")
+
     def packet(self):
         """Comparator input, not a visual verdict. Never contains byte data."""
         with self._lock:
-            if self._failure or not self._ended:
+            if self._failure or not self._ended or self._matching:
                 return None
+            if not self._pending_optics:
+                return {**HEADER, "records": [dict(record) for record in self._rows]}
+            pending, self._pending_optics = self._pending_optics, []
+            self._matching = True
+
+        # Do not hold the callback lock while matching. In the keyed worker
+        # this runs only after native evidence and the complete frame stream.
+        matches = []
+        try:
+            for index, diagnostic, optics, layout, data, cursor in pending:
+                with self._lock:
+                    if self._failure:
+                        break
+                dy = optics.displacement(layout, data, cursor)
+                if dy is not None:
+                    matches.append((index, diagnostic, dy))
+        except Exception:
+            with self._lock:
+                self._fail("canvas_optics")
+
+        with self._lock:
+            self._matching = False
+            if self._failure:
+                return None
+            for index, diagnostic, dy in matches:
+                row = self._rows[index]
+                row["note_dy"] = dy
+                if diagnostic is not None:
+                    self._optics_states[diagnostic] = (
+                        row["t_us"], "matched_zero" if dy == 0 else "matched_displaced")
+            self._identified += len(matches)
             return {**HEADER, "records": [dict(record) for record in self._rows]}
 
     def optics_diagnostic(self):
         """For the private paired-natural stderr only; never put this in a trace."""
         with self._lock:
-            if (self._failure or not self._ended or self._anchors != ["judgment", "window_end"]
+            if (self._failure or not self._ended or self._matching or self._pending_optics
+                    or self._anchors != ["judgment", "window_end"]
                     or self._optics_states is None or len(self._optics_states) != self._seq):
                 return None
             judged = next(row["t_us"] for row in self._rows if row.get("name") == "judgment")

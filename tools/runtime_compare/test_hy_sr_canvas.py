@@ -109,6 +109,91 @@ class CanvasWireTests(unittest.TestCase):
             self.assertEqual(trial["motion"],wanted, schedule)
             self.assertEqual(trial["native_outcome"],"keyed_score" if score else "natural_miss")
 
+    def test_deferred_and_synchronous_final_packets_are_byte_equivalent(self):
+        from types import SimpleNamespace
+        from test_hy_first_l_optics import canvas, models, sample, LETTER, STEM
+        optics = models()
+        synchronous = CanvasCollector(optics)
+        deferred = CanvasCollector(defer_optics=True)
+        calls = []
+        def no_lock_during_match(layout, data, cursor):
+            self.assertTrue(deferred._lock.acquire(blocking=False))
+            deferred._lock.release()
+            calls.append(cursor)
+            return optics.displacement(layout, data, cursor)
+        deferred.optics = SimpleNamespace(displacement=no_lock_during_match)
+        for c in (synchronous, deferred):
+            for seq, x, dy, correct in ((0,242,0,True),(1,238,16,True),(2,234,8,False),(3,224,0,True)):
+                t = seq * 10000 if seq < 3 else 200010
+                msg = message("frame", t, "bgr24", seq=seq)
+                msg["payload"]["pcm_cursor"] = sample(x)
+                c.accept(msg, canvas("bgr24", [(x if correct else 238, dy, LETTER, STEM)]))
+                if seq == 0:
+                    c.accept(anchor("input_received", 7), None)
+                    c.accept(anchor("judgment", 10, score_delta=35), None)
+                    self.assertIsNone(c.packet())
+            c.accept(anchor("window_end",200010), None)
+        self.assertEqual(calls, [])
+        equivalent = json.dumps(synchronous.packet(), separators=(",", ":"))
+        self.assertEqual(json.dumps(deferred.packet(), separators=(",", ":")), equivalent)
+        self.assertEqual(json.dumps(deferred.packet(), separators=(",", ":")), equivalent)
+        self.assertEqual(deferred.summary(), synchronous.summary())
+        self.assertEqual(deferred._pending_optics, [])
+        self.assertEqual(calls, [sample(x) for x in (242,238,234,224)])
+        self.assertNotIn("pcm_cursor", equivalent)
+        self.assertNotIn("bgr24", equivalent)
+
+    def test_deferred_failed_incomplete_and_abandoned_streams_do_not_match(self):
+        from unittest.mock import Mock
+        optics = Mock()
+        for failure in ("incomplete", "explicit_cancel", "malformed_frame"):
+            c = CanvasCollector(optics, defer_optics=True)
+            msg = message("frame", 10, "bgr24", seq=0)
+            msg["payload"]["pcm_cursor"] = 868000
+            c.accept(msg, b"\0"*ROI_PIXELS*3)
+            if failure == "explicit_cancel":
+                c.accept(anchor("judgment", 11, score_delta=0), None)
+                c.accept(message("frame", 200011, seq=1), None)
+                c.accept(anchor("window_end", 200011), None)
+                c.cancel_deferred_optics()
+            elif failure == "malformed_frame":
+                c.accept(message("frame", 11, "bgr24", seq=1), b"\0")
+            self.assertIsNone(c.packet(), failure)
+            if failure != "incomplete":
+                self.assertEqual(c._pending_optics, [])
+        optics.displacement.assert_not_called()
+
+    def test_deferred_256_frame_limit_and_canceled_materialization_remain_closed(self):
+        from unittest.mock import Mock
+        optics = Mock()
+        c = CanvasCollector(optics, defer_optics=True)
+        data = b"\0" * ROI_PIXELS * 3
+        def crop(collector, seq):
+            msg = message("frame", seq+10, "bgr24", seq=seq)
+            msg["payload"]["pcm_cursor"] = 868000
+            collector.accept(msg, data)
+        for seq in range(256):
+            crop(c, seq)
+        self.assertEqual(len(c._pending_optics), 256)
+        crop(c, 256)
+        self.assertEqual((c.summary()["state"], c._pending_optics), ("canvas_sequence", []))
+        self.assertIsNone(c.packet())
+        optics.displacement.assert_not_called()
+
+        c = CanvasCollector(optics, defer_optics=True)
+        for seq in range(2):
+            crop(c, seq)
+        c.accept(anchor("judgment", 15, score_delta=0), None)
+        c.accept(message("frame", 200015, seq=2), None)
+        c.accept(anchor("window_end", 200015), None)
+        def cancel(_layout, _data, _cursor):
+            c.cancel_deferred_optics()
+            return 16
+        optics.displacement.side_effect = cancel
+        self.assertIsNone(c.packet())
+        self.assertIsNone(c.packet())
+        self.assertEqual((optics.displacement.call_count, c._pending_optics), (1, []))
+
     def test_optics_diagnostic_reports_last_real_predecessor_and_post_buckets_only(self):
         from test_hy_first_l_optics import canvas, models, sample, LETTER, STEM
 

@@ -14,8 +14,10 @@ OPPORTUNITY_EVENT = "hy.rhythm.first-l-opportunity"
 OPPORTUNITY_STATES = frozenset({"delivered_fresh", "missing", "transport_missing", "stale",
                                 "refused", "cadence_noncomparable"})
 KEYED_ADMISSION_PREFIX = "keyed_admission:"
-KEYED_HOST = frozenset({"no_callback", "decode_refused", "state_refused", "arming_refused",
-                        "freshness_refused", "duplicate_refused", "delivered_fresh"})
+KEYED_FRESHNESS_REFUSALS = frozenset({"freshness_refused", "freshness_clock_unavailable", "freshness_sample_ahead",
+                                      "freshness_trial_expired", "freshness_budget_exceeded"})
+KEYED_HOST = KEYED_FRESHNESS_REFUSALS | {"no_callback", "decode_refused", "state_refused", "arming_refused",
+                                       "duplicate_refused", "delivered_fresh"}
 KEYED_SOURCE = frozenset({"unobserved", "missing", "offered", "refused", "stale",
                           "cadence_noncomparable", "foreground_refused"})
 KEYED_NATIVE = frozenset({"unobserved", "native_timeout", "context_unavailable",
@@ -98,6 +100,19 @@ def decode_opportunity(message, data, *, keyed=False, observational=False):
     return f["sampled_us"]
 
 
+def keyed_offer_time_refusal(armed_us, sampled_us, received_us):
+    """Only classify freshness of an already decoded and armed poll receipt."""
+    if type(received_us) is not int or not 0 <= received_us < 2**53:
+        return "freshness_clock_unavailable"
+    if received_us < sampled_us:
+        return "freshness_sample_ahead"
+    if received_us > armed_us + 32_000_000:
+        return "freshness_trial_expired"
+    if received_us - sampled_us > 8000:
+        return "freshness_budget_exceeded"
+    return None
+
+
 def _keyed_disposition(source, native):
     return (type(source) is str and type(native) is str and source in KEYED_SOURCE and native in KEYED_NATIVE
             and (native not in ("unobserved", "phase_unobserved", "first_l_observer_clock_unavailable")
@@ -149,7 +164,7 @@ def keyed_admission(phase):
         if (host, source, dispatch, submission) != ("delivered_fresh", "offered", "submitted", "returned_full"):
             return None
     elif not (host in KEYED_HOST and _keyed_disposition(source, native) and qualified_submission
-            and (host != "no_callback" or dispatch == "not_requested")):
+            and (host not in KEYED_FRESHNESS_REFUSALS | {"no_callback"} or dispatch == "not_requested")):
         return None
     return {"host":host, "source":source, "native":native, "dispatch":dispatch, "submission":submission}
 

@@ -76,7 +76,7 @@ class HostTests(unittest.TestCase):
               canvas=None, paired_hover_probe=None, hover_evidence_reads=None,
               ended_preview=False, owned_mouse=None, opportunity=None, keyed=False,
               key_dispatch=None, key_submission="unobserved", keyed_observation=False,
-              canvas_judgment_delta=35, canvas_input_us=1013261, late_focus=False):
+              canvas_judgment_delta=35, canvas_input_us=1013261, late_focus=False, before_key_offer=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp, qpc_us = 1000, 900000
@@ -124,6 +124,10 @@ class HostTests(unittest.TestCase):
             data = {"schema":1,"event":wire_event,"fields":fields} if isinstance(fields,dict) else fields
             device.handlers["message"]({"type":"send","payload":data}, None)
 
+        def advance_qpc(us):
+            nonlocal qpc_us
+            qpc_us += us
+
         def offers(stage):
             nonlocal qpc_us
             if opportunity is None:
@@ -131,6 +135,8 @@ class HostTests(unittest.TestCase):
             for when, age, fields in opportunity:
                 if stage == when:
                     qpc_us = fields["sampled_us"] + age
+                    if before_key_offer is not None:
+                        before_key_offer(device.handlers["message"], advance_qpc)
                     device.handlers["message"]({"type":"send", "payload":{
                         "schema":1,"event":host.rhythm.OPPORTUNITY_EVENT,"fields":fields}}, None)
 
@@ -174,7 +180,8 @@ class HostTests(unittest.TestCase):
                 if canvas is not None and keyed:
                     canvas_event = lambda row: device.handlers["message"]({"type":"send","payload":{
                         "schema":1,"event":"hy.canvas.record","layout":None,"record":row}}, None)
-                    canvas_event(dict(kind="frame", seq=0, t_us=1000000))
+                    if before_key_offer is None:
+                        canvas_event(dict(kind="frame", seq=0, t_us=1000000))
                     canvas_event(dict(kind="anchor", name="input_received", action_id="first_l", t_us=canvas_input_us))
                     canvas_event(dict(kind="anchor", name="judgment", action_id="first_l",
                                       score_delta=canvas_judgment_delta, t_us=1013280))
@@ -432,7 +439,10 @@ class HostTests(unittest.TestCase):
             ((), "missing", "no_callback", "native_timeout"),
             ((), "cadence_noncomparable", "no_callback", "native_timeout"),
             ((), "stale", "no_callback", "native_timeout"),
-            ((late,), "offered", "freshness_refused", "native_timeout"),
+            ((late,), "offered", "freshness_budget_exceeded", "native_timeout"),
+            ((("before_timeout", -1, value),), "offered", "freshness_sample_ahead", "native_timeout"),
+            ((("before_timeout", 201, {**value, "sampled_us":32_899_800}),), "offered",
+             "freshness_trial_expired", "native_timeout"),
             ((("before_timeout", 200, {**value,"window":90}),), "offered", "state_refused", "native_timeout"),
             ((("before_timeout", 200, {**value,"worker":True}),), "offered", "decode_refused", "native_timeout"),
             ((("before_play", 200, value),), "offered", "arming_refused", "native_timeout"),
@@ -458,6 +468,57 @@ class HostTests(unittest.TestCase):
             keyed=True, opportunity=(), payload="trial_mismatch")
         self.assertEqual((award,failure,pressed),(None,"first_l_opportunity_unavailable",[TITLE,SELECTOR]))
         self.assertIn("keyed_admission:no_callback:unobserved:unobserved:not_requested:not_reached", stages)
+
+    def test_keyed_offer_uses_original_qpc_boundaries_and_fixed_refusal_names(self):
+        classify = host.rhythm.keyed_offer_time_refusal
+        for received, expected in (
+            (None, "freshness_clock_unavailable"), (True, "freshness_clock_unavailable"),
+            (-1, "freshness_clock_unavailable"), (2**53, "freshness_clock_unavailable"),
+            (999999, "freshness_sample_ahead"), (1000000, None), (1008000, None),
+            (1008001, "freshness_budget_exceeded"), (32900001, "freshness_trial_expired"),
+        ):
+            self.assertEqual(classify(900000,1000000,received), expected)
+        self.assertIsNone(classify(900000,32899800,32900000))  # Exact trial deadline.
+        for reason in host.rhythm.KEYED_FRESHNESS_REFUSALS:
+            prefix = f"keyed_admission:{reason}:offered:context_unavailable:"
+            self.assertIsNotNone(host.rhythm.keyed_admission(prefix + "not_requested:not_reached"))
+            self.assertIsNone(host.rhythm.keyed_admission(prefix + "submitted:returned_full"))
+
+    def test_deferred_optics_cannot_block_next_scalar_on_same_host_callback(self):
+        # Deterministic callback-cost model: 6 ms transport + 3 ms synchronous
+        # matching would exceed 8 ms. No wall-clock sleeps and no sent real key.
+        from types import SimpleNamespace
+        offer = dict(worker=11, sequence=2, window=99, tick=1000, clock="winmm",
+                     sampled_us=1000000, previous=867795, current=868795)
+        for deferred in (False, True):
+            canvas = host.canvas_wire.CanvasCollector(defer_optics=deferred)
+            matches = []
+            def precede(deliver, advance):
+                def displacement(_layout, _data, cursor):
+                    matches.append(cursor)
+                    advance(3000)
+                    return 0
+                canvas.optics = SimpleNamespace(displacement=displacement)
+                deliver({"type":"send","payload":{"schema":1,"event":"hy.canvas.record","layout":"rgb565le",
+                         "pcm_cursor":868000,"record":{"kind":"frame","seq":0,"t_us":999900}}},
+                        b"\0" * host.canvas_wire.ROI_PIXELS * 2)
+            (award, failure), requested, stages = self.drive(mode="keyboard", canvas=canvas, keyed=True,
+                keyed_observation=True, before_key_offer=precede, opportunity=(("before_timeout",6000,offer),),
+                wire_event="hy.rhythm.keyed-terminal", payload={"native":"context_unavailable","source":"offered"},
+                key_dispatch="first_l_pair_unverified", key_submission="returned_zero")
+            self.assertIsNone(award)
+            if deferred:
+                self.assertEqual((requested,failure),([TITLE,SELECTOR,"L"],"first_l_dispatch_refused"))
+                self.assertIn("keyed_admission:delivered_fresh:offered:context_unavailable:"
+                              "first_l_pair_unverified:returned_zero", stages)
+                self.assertEqual(matches, [])  # No materialization on this failed trial.
+                canvas.cancel_deferred_optics()
+                self.assertIsNone(canvas.packet())
+            else:
+                self.assertEqual((requested,failure),([TITLE,SELECTOR],"first_l_opportunity_unavailable"))
+                self.assertIn("keyed_admission:freshness_budget_exceeded:offered:context_unavailable:"
+                              "not_requested:not_reached", stages)
+                self.assertEqual(matches, [868000])
 
     def test_keyed_admission_keeps_dispatch_reason_and_os_return_orthogonal(self):
         offer = dict(worker=11,sequence=2,window=99,tick=1000,sampled_us=1000000,previous=867795,current=868795)

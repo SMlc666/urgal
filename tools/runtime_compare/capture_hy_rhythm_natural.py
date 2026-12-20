@@ -126,8 +126,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             if dispatch_once is None or type(armed_us) is not int or not 0 <= armed_us < sampled:
                 offer_receipt = "arming_refused"
                 return
-            if type(now_us) is not int or not sampled <= now_us <= armed_us + 32_000_000 or now_us - sampled > 8000:
-                offer_receipt = "freshness_refused"
+            if timing_refusal := rhythm.keyed_offer_time_refusal(armed_us, sampled, now_us):
+                offer_receipt = timing_refusal
                 return
             offer, offer_receipt = value, "delivered_fresh"
             try:
