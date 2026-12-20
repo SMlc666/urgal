@@ -682,17 +682,48 @@ jobs:
     permissions:
       actions: read
     steps:
+      - name: Stage canonical keyed comparator without credentials
+        id: keyed_comparator
+        if: inputs.hy_sealed_inspect_traces && inputs.hy_sealed_keyed_trace
+        shell: bash
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+          export GIT_ASKPASS=/bin/false
+          temp="$(mktemp -d "$RUNNER_TEMP/urgal-keyed-source.XXXXXXXX")"
+          staged=''
+          trap 'rm -rf -- "$temp"; if [ -n "$staged" ]; then rm -f -- "$staged"; fi' EXIT
+          git -C "$temp" init -q --bare
+          git -C "$temp" remote add origin https://github.com/SMlc666/urgal.git
+          timeout 30s git -C "$temp" -c http.extraHeader= -c fetch.fsckObjects=true fetch -q \
+            --no-tags --no-recurse-submodules --depth=1 --filter=blob:none origin "$WORKFLOW_SHA"
+          [[ "$(git -C "$temp" rev-parse --verify 'FETCH_HEAD^{commit}')" == "$WORKFLOW_SHA" ]]
+          file=tools/runtime_compare/compare_hy_first_l_frames.py
+          entry="$(git -C "$temp" ls-tree "$WORKFLOW_SHA" -- "$file")"
+          [[ "$entry" == "100644 blob "*$'\t'"$file" ]]
+          size="$(timeout 10s git -C "$temp" cat-file -s "$WORKFLOW_SHA:$file")"
+          [[ "$size" =~ ^[0-9]{1,5}$ && "$size" -gt 0 && "$size" -le 65536 ]]
+          staged="$(mktemp "$RUNNER_TEMP/urgal-keyed-comparator.XXXXXXXX.py")"
+          timeout 10s git -C "$temp" cat-file blob "$WORKFLOW_SHA:$file" > "$staged"
+          [[ "$(stat -c %s "$staged")" == "$size" ]]
+          printf 'path=%s\n' "$staged" >> "$GITHUB_OUTPUT"
+          staged=''
       - name: Summarize only one existing same-run sealed evidence category
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           SOURCE_RUN: ${{ github.event.inputs.hy_sealed_logs_run_id }}
           SOURCE_TRACES: ${{ github.event.inputs.hy_sealed_inspect_traces }}
           SOURCE_KEYED: ${{ github.event.inputs.hy_sealed_keyed_trace }}
+          COMPARATOR_PATH: ${{ steps.keyed_comparator.outputs.path }}
           EVIDENCE_TOKEN: ${{ github.token }}
           EVIDENCE_KEY: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
         run: |
+          trap 'case "$COMPARATOR_PATH" in "$RUNNER_TEMP"/urgal-keyed-comparator.*.py) rm -f -- "$COMPARATOR_PATH";; esac' EXIT
           python3 -I -B - <<'PY'
-          import collections, hashlib, io, json, os, pathlib, re, stat
+          import collections, importlib.util, hashlib, io, json, os, pathlib, re, stat
           import subprocess, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
 
           API = 'https://api.github.com/repos/SMlc666/urgal/actions'
@@ -1148,7 +1179,44 @@ jobs:
                       'reports_sequence_gap': sequence_gap, 'reports_producer_gap': producer_gap}
               return summary
 
-          def summarize_traces(plaintext, keyed=False):
+          def load_keyed_observer(path):
+              # The path comes only from the secret-free immutable source stage.
+              # Keep ambient import paths and package discovery out of the reader.
+              try:
+                  parent = pathlib.Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+                  file = pathlib.Path(path)
+                  require(file.parent == parent
+                          and re.fullmatch(r'urgal-keyed-comparator[.][A-Za-z0-9]{8}[.]py', file.name)
+                          and not file.is_symlink() and file.is_file() and 0 < file.stat().st_size <= 65536,
+                          'comparator_unavailable')
+                  spec = importlib.util.spec_from_file_location('_urgal_keyed_comparator', file)
+                  module = importlib.util.module_from_spec(spec)
+                  spec.loader.exec_module(module)
+                  return module.summarize_keyed_observation
+              except (Refusal, OSError, ValueError, TypeError, AttributeError, ImportError, KeyError, SyntaxError):
+                  return None
+
+          def keyed_motion_summary(entries, godot_status, observe):
+              if observe is None:
+                  return {'status': 'comparator_unavailable'}
+              motion = {'observed_excursion_return', 'observed_flat', 'inconclusive'}
+              timing = {'godot_earlier', 'godot_later', 'observation_brackets_overlap',
+                        'below_reporting_resolution', 'inconclusive'}
+              choices = {'original_motion': motion, 'godot_motion': motion | {'unavailable'},
+                         'displacement': {'aligned_difference_observed', 'aligned_samples_no_difference_observed',
+                                          'sampling_unaligned', 'inconclusive'},
+                         'first_change': timing, 'return': timing}
+              try:
+                  result = observe(parse(entries['original.json']),
+                                   parse(entries['godot.json']) if godot_status == 'verified' else None)
+                  require(type(result) is dict and result.keys() == choices.keys()
+                          and all(type(result[k]) is str and result[k] in allowed for k, allowed in choices.items()),
+                          'motion_unverified')
+              except (Refusal, ValueError, TypeError, KeyError, RecursionError):
+                  return {'status': 'motion_unverified'}
+              return {'status': 'observed_trace_only', **result}
+
+          def summarize_traces(plaintext, keyed=False, observe=None):
               required, possible = {'original.json', 'godot.json'}, set()
               if keyed:
                   # A peer may close its window without its packet arriving.
@@ -1167,11 +1235,13 @@ jobs:
                   else:
                       godot_status = 'verified'
               return {'status': 'verified', 'scope': 'keyed_trace_diagnostic_only',
-                      'original': original, 'godot': godot, 'godot_status': godot_status}
+                      'original': original, 'godot': godot, 'godot_status': godot_status,
+                      'keyed_motion_observation': keyed_motion_summary(entries, godot_status, observe)}
 
           def main():
               token = os.environ.pop('EVIDENCE_TOKEN', '')
               key = os.environ.pop('EVIDENCE_KEY', '')
+              comparator_path = os.environ.pop('COMPARATOR_PATH', '')
               source_traces = os.environ.pop('SOURCE_TRACES', '')
               traces = source_traces == 'true'
               source_keyed = os.environ.pop('SOURCE_KEYED', '')
@@ -1182,7 +1252,9 @@ jobs:
                   require(bool(token), 'source_unavailable')
                   source = run_id(os.environ.pop('SOURCE_RUN', ''))
                   plaintext = decrypt(get_ciphertext(token, source, 'traces' if traces else 'logs'), key)
-                  summary = summarize_traces(plaintext, keyed) if traces else summarize(plaintext)
+                  del token, key
+                  observe = load_keyed_observer(comparator_path) if keyed else None
+                  summary = summarize_traces(plaintext, keyed, observe) if traces else summarize(plaintext)
               except Refusal as refusal:
                   summary = {'status': refusal.args[0]}
               except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError,
