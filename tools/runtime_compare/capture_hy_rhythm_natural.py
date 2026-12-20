@@ -16,7 +16,8 @@ from native import hy_sr_rhythm as rhythm, hy_sr_ui_pump as ui
 from native import hy_sr_canvas as canvas_wire
 from native.hy_rhythm_receipt import Row
 from native.hy_first_l_optics import load_optics
-from native.hy_sr_freeplay_navigation import SELECTOR_HOVER_BUCKETS, Target, run_free_play_route
+from native.hy_sr_freeplay_navigation import (
+    SELECTOR_HOVER_BUCKETS, Target, run_free_play_route, selector_hover_probe_phase)
 from native.windows_game_input import foreground_owned_client, press_owned_selector_space, tap_owned_client
 
 PROFILE = Path(__file__).with_name("profiles") / "hy_sr_rhythm_natural.json"
@@ -137,11 +138,13 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         bound_window = None
         observer_failure = None
         hover_refusal = "hover_missing"
+        hover_rpc_timing = "no_late_receipt"
 
         def await_target(surface, after, point):
-            nonlocal hover_refusal
+            nonlocal hover_refusal, hover_rpc_timing
             if point is not None:
                 hover_refusal = "hover_missing"
+                hover_rpc_timing = "no_late_receipt"
                 budget = 1.5
             else:
                 budget = max(0, title_deadline - now()) if surface == "title" else 12
@@ -149,6 +152,11 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             while not unreadable() and inbox.empty() and now() < deadline:
                 row = nav.exports_sync.latest_target()
                 if point is not None and surface == "free_play_selector" and now() >= deadline:
+                    if (type(row) is dict and row.keys() == {"observation","surface","point","hovered"}
+                            and type(row["point"]) is list):
+                        late = Target(row["observation"], row["surface"], tuple(row["point"]), row["hovered"])
+                        if late.valid_after(surface, after) and late.hovered and late.point == point:
+                            hover_rpc_timing = "receipt_after_deadline"
                     break  # A slow RPC cannot extend the existing selector hover budget.
                 if (type(row) is dict and row.keys() == {"observation","surface","point","hovered"}
                         and type(row["point"]) is list):
@@ -227,15 +235,21 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 progress(("selector_input_" if playing else "title_input_") + reason)
                 if playing and reason.startswith("hover_"):
                     details = None
+                    include_probe = paired_start is not None and reason == "hover_missing"
                     try:
-                        details = nav.exports_sync.selector_hover_evidence()
+                        read_evidence = nav.exports_sync.selector_hover_evidence
+                        details = read_evidence(True) if include_probe else read_evidence()
                     except Exception:
                         pass  # Supplemental receipt cannot alter input outcome.
+                    details = details if type(details) is dict else {}
                     values = []
                     for name, allowed, fallback in SELECTOR_HOVER_BUCKETS:
-                        value = details.get(name) if type(details) is dict else None
+                        value = details.get(name)
                         values.append(value if type(value) is str and value in allowed else fallback)
                     progress("selector_hover_evidence:" + ":".join(values))
+                    if include_probe:
+                        progress(selector_hover_probe_phase(details.get("probe"), details.get("hit"),
+                                                           hover_rpc_timing))
 
             if bound_window is None and not playing:
                 bound_window = foreground_owned_client(child)

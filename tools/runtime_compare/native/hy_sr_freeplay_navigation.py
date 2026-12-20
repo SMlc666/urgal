@@ -22,6 +22,29 @@ SELECTOR_HOVER_BUCKETS = (
 )
 
 
+SELECTOR_HOVER_PROBE_PREFIX = "selector_hover_probe:"
+SELECTOR_HOVER_PROBE_BUCKETS = (
+    {"not_polled", "different_binding", "unverified_read", "hover_transition", "not_hovered",
+     "cursor_or_point_mismatch", "issued", "read_exception", "pump_revoked"},
+    {"unobserved", "same_binding", "different_binding", "both"},
+    {"no_late_receipt", "receipt_after_deadline"},
+)
+
+
+def selector_hover_probe_phase(probe, hit, timing):
+    values = (probe, hit, timing)
+    return SELECTOR_HOVER_PROBE_PREFIX + ":".join(
+        v if type(v) is str and v in allowed else "unknown"
+        for v, allowed in zip(values, SELECTOR_HOVER_PROBE_BUCKETS))
+
+
+def is_selector_hover_probe_phase(category):
+    if type(category) is not str or not category.startswith(SELECTOR_HOVER_PROBE_PREFIX):
+        return False
+    values = category[len(SELECTOR_HOVER_PROBE_PREFIX):].split(":")
+    return len(values) == 3 and category == selector_hover_probe_phase(*values)
+
+
 def selector_diagnostic(category):
     """Unpack only the native probe's fixed selector-refusal vocabulary."""
     if type(category) is not str:
