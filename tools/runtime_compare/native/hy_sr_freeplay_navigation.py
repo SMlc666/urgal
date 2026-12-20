@@ -6,6 +6,39 @@ trace separation is the caller's responsibility. No game/session discovery.
 from dataclasses import dataclass
 
 
+SELECTOR_HOVER_REFUSALS = frozenset({
+    "hover_missing", "hover_stale", "hover_not_target", "hover_geometry_changed",
+})
+SELECTOR_INPUT_REFUSALS = SELECTOR_HOVER_REFUSALS | {
+    "hover_binding_unavailable", "foreground_owner", "client_geometry", "invalid_point", "cursor_placement",
+    "cursor_move", "observer_unreadable", "observer_pending", "observer_phase_changed",
+    "same_window_recheck", "mouse_down", "mouse_up_or_focus", "other",
+}
+SELECTOR_HOVER_BUCKETS = (
+    ("cursor", ("point", "elsewhere", "unknown"), "unknown"),
+    ("route", ("target", "root_empty", "root_other", "selector_empty",
+               "selector_other", "unknown"), "unknown"),
+    ("queue", ("exact", "exact_drained", "other", "unobserved"), "unobserved"),
+)
+
+
+def selector_diagnostic(category):
+    """Unpack only the native probe's fixed selector-refusal vocabulary."""
+    if type(category) is not str:
+        return None
+    prefix = "selector_input_"
+    if category.startswith(prefix):
+        reason = category[len(prefix):]
+        return {"reason": reason} if reason in SELECTOR_INPUT_REFUSALS else None
+    prefix = "selector_hover_evidence:"
+    if category.startswith(prefix):
+        values = category[len(prefix):].split(":")
+        if len(values) == len(SELECTOR_HOVER_BUCKETS) and all(
+                value in allowed for value, (_, allowed, _) in zip(values, SELECTOR_HOVER_BUCKETS)):
+            return {"hover": {key: value for value, (key, _, _) in zip(values, SELECTOR_HOVER_BUCKETS)}}
+    return None
+
+
 @dataclass(frozen=True)
 class Target:
     observation: int

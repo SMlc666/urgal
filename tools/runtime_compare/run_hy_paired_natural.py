@@ -17,12 +17,14 @@ from time import monotonic, monotonic_ns, sleep
 import zipfile
 
 from compare_hy_first_l_frames import TraceError, compare, validate, _obj
+from hy_paired_evidence import PairEvidence, TRACE_PREFIX
+from native.hy_sr_freeplay_navigation import SELECTOR_HOVER_REFUSALS, selector_diagnostic
 from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 DRIVER = "res://tools/runtime_compare/drivers/hy_rhythm_natural.gd"
-PREFIX = b"HY_COMPOSITE_TRACE="
+PREFIX = TRACE_PREFIX
 EVENTS = tuple(b"HY_PAIR_WINDOW=" + label for label in (b"ready", b"open", b"closed"))
 CHILD_PHASE = b"HY_PAIR_CHILD="
 GODOT_RESULT = b"HY_RHYTHM_PORT="
@@ -30,7 +32,7 @@ CHILD_PHASES = frozenset({
     "worker_job_refused", "worker_launch_gate_timeout", "worker_launch_admitted",
     "godot_start", "godot_launch_unavailable", "canvas_references_verified",
     "attach", "wait_title", "wait_selector", "wait_first_timeout",
-    "paired_start_unavailable", "selector_input_hover_binding_unavailable",
+    "paired_start_unavailable",
     "waiting_free_play", "free_play_entered", "perform_verified", "context_unavailable",
     "trial_mismatch", "phase_unobserved", "trial_unobserved", "closed",
     "host_unavailable", "provider_unavailable", "paired_child_unavailable",
@@ -121,8 +123,14 @@ class _Job:
 
 
 class _Output:
-    def __init__(self, pipe):
+    def __init__(self, pipe, side, evidence=None):
         self.events, self.packets = [], []
+        self.side = side
+        self.evidence = evidence
+        self.log = evidence.stream(side, "stdout") if evidence is not None else None
+        self.stderr_owned = False
+        self.selector = {}
+        self.selector_at = None
         self.phase = None
         self.fault = False
         self.done = Event()
@@ -130,9 +138,12 @@ class _Output:
 
     def _read(self, pipe):
         size = 0
+        eof = False
         try:
             with pipe:
                 while line := pipe.readline(MAX_OUTPUT + 1):
+                    if self.log is not None:
+                        self.log.feed(line)
                     size += len(line)
                     if size > MAX_OUTPUT:
                         self.fault = True
@@ -147,30 +158,59 @@ class _Output:
                             self.fault = True
                         else:
                             self.events.append(monotonic_ns())
-                            self.phase = ("selector_ready", "capture_open", "capture_closed")[i]
+                            self._phase(("selector_ready", "capture_open", "capture_closed")[i])
                     elif line.startswith(CHILD_PHASE):
                         value = line[len(CHILD_PHASE):].decode("ascii", errors="replace")
                         if value in CHILD_PHASES:
-                            self.phase = value
+                            self._phase(value)
+                        elif self.side == "original" and len(self.events) == 1:
+                            self._selector_refusal(value)
                     elif line.startswith(GODOT_RESULT):
                         value = line[len(GODOT_RESULT):].decode("ascii", errors="replace")
                         if value in GODOT_FAILURES:
-                            self.phase = "godot_" + value
+                            self._phase("godot_" + value)
                     elif line.startswith(PREFIX):
                         self.packets.append(line[len(PREFIX):])
                         if len(self.packets) != 1 or len(self.events) != 3:
                             self.fault = True
+                eof = True
         except OSError:
             self.fault = True
         finally:
+            if self.log is not None:
+                self.log.finish(eof)
             self.done.set()
 
-    def natural_trace(self, side):
+    def _phase(self, phase):
+        self.phase = phase
+        if self.evidence is not None:
+            self.evidence.phase(self.side, phase)
+
+    def _selector_refusal(self, category):
+        detail = selector_diagnostic(category)
+        if detail is None or self.selector is None:
+            return
+        if self.evidence is not None:
+            self.evidence.phase(self.side, category)
+        if "reason" in detail:
+            self.selector_at = monotonic_ns()
+            self.selector = detail if not self.selector else None  # conflicting refusal receipts
+        elif self.selector.get("reason") in SELECTOR_HOVER_REFUSALS:
+            if "hover" in self.selector:
+                self.selector = None
+            else:
+                self.selector.update(detail)
+
+    def packet(self):
         if len(self.packets) != 1 or self.fault:
             raise TraceError("packet_missing")
         packet = json.loads(self.packets[0], object_pairs_hook=_obj)
         if type(packet) is not dict or "records" not in packet:
             raise TraceError("packet_unverified")
+        return packet
+
+    def natural_trace(self, side):
+        packet = self.packet()
         header = {k: v for k, v in packet.items() if k != "records"}
         trace = validate(header, packet["records"])
         # Scope is narrow; an absent/failed receipt is not a natural zero.
@@ -249,20 +289,33 @@ def _cleanup_processes(job, procs, outputs):
         # A reader normally owns the pipe, including error paths.
         if side not in outputs:
             attempt(side + "_pipe_close", p.stdout.close)
+        if p.stderr is not None and (side not in outputs or not outputs[side].stderr_owned):
+            attempt(side + "_stderr_close", p.stderr.close)
     return problems
 
 
-def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None):
+def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None, evidence=None):
     """Only main supplies the fixed checked-in Windows worker commands."""
     procs, outputs = {}, {}
     job = None
     try:
         job = _at("job_create", _Job) if os.name == "nt" else None
-        outcome = _collect_pair(specs, gate, timeout, job, procs, outputs, progress)
+        outcome = _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence)
     except _StageError as error:
         outcome = _failed_stage(error)
     finally:
+        before = {side: proc.returncode for side, proc in procs.items()} if evidence is not None else {}
         problems = _cleanup_processes(job, procs, outputs)
+        if evidence is not None:
+            for side, proc in procs.items():
+                evidence.exits[side] = {"before_cleanup": before[side], "after_cleanup": proc.returncode}
+    if evidence is not None:
+        for side, out in outputs.items():
+            if out.done.is_set():
+                try:
+                    evidence.trace(side, out.packet())
+                except (TraceError, ValueError, RecursionError):
+                    pass  # Keep valid peers independently; never archive rejected records.
     if outcome[1] == 2 and "scores" not in outcome[0]:
         phases = {side: out.phase for side, out in outputs.items() if out.phase is not None}
         if phases:
@@ -270,16 +323,24 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
     return _after_cleanup(outcome, problems)
 
 
-def _collect_pair(specs, gate, timeout, job, procs, outputs, progress):
+def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence):
     for side, (argv, cwd, env) in specs.items():
         if job is not None:
             env = {**env, "URGAL_HY_PAIR_JOB": str(job.handle)}
         p = procs[side] = _at(side + "_spawn", lambda: subprocess.Popen(
             argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, **(job.options() if job else {})))
+            stderr=subprocess.PIPE if evidence is not None else subprocess.DEVNULL,
+            **(job.options() if job else {})))
         if job is not None and not _at(side + "_job_assign", lambda: job.add(p.pid)):
             return _unavailable(side + "_job_unavailable")
-        outputs[side] = _at(side + "_pipe_start", lambda: _Output(p.stdout))
+        outputs[side] = _at(side + "_pipe_start", lambda: _Output(p.stdout, side, evidence))
+        if evidence is not None:
+            def start_stderr():
+                log = evidence.stream(side, "stderr")
+                Thread(target=log.drain, args=(p.stderr,), daemon=True).start()
+
+            _at(side + "_stderr_start", start_stderr)
+            outputs[side].stderr_owned = True
     deadline = monotonic() + timeout
     _at("launch_gate", lambda: (gate / "launch").touch(exist_ok=False))
     progress("workers_launched")
@@ -288,8 +349,14 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress):
         codes = {side: _at(side + "_poll", p.poll) for side, p in procs.items()}
         for side, code in codes.items():
             if code not in (None, 0):
-                outputs[side].done.wait(timeout=.1)  # bounded final breadcrumb drain
-                return _unavailable(side + "_child_failed")
+                out = outputs[side]
+                out.done.wait(timeout=.1)  # bounded final breadcrumb drain
+                failure = _unavailable(side + "_child_failed")
+                if (side == "original" and released is not None and out.done.is_set() and not out.fault
+                        and out.selector and out.selector_at >= released
+                        and out.phase == "free_play_selector_input_refused"):
+                    failure[0]["original_selector"] = dict(out.selector)
+                return failure
             if outputs[side].fault:
                 return _unavailable(side + "_output_unverified")
         if not released and all(len(o.events) >= 1 for o in outputs.values()):
@@ -341,7 +408,7 @@ def _mark(name):
 
 
 def _child_phase(category):
-    if category in CHILD_PHASES:
+    if type(category) is str and (category in CHILD_PHASES or selector_diagnostic(category) is not None):
         print(CHILD_PHASE.decode("ascii") + category, flush=True)
 
 
@@ -419,7 +486,29 @@ def _verified_godot(console):
     return True
 
 
-def _prepare(game, godot, codec, run, env, progress):
+def _run_preparation(stage, argv, timeout, cwd, env, evidence):
+    if evidence is None:
+        return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout).returncode == 0
+    # Files, not pipes: a preparation tool's descendant must not hold a
+    # reader open or extend the preparation timeout.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        try:
+            code = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=stdout, stderr=stderr, timeout=timeout).returncode
+            evidence.exits[stage] = {"state": "exited", "exit_code": code}
+            return code == 0
+        except subprocess.TimeoutExpired:
+            evidence.exits[stage] = {"state": "timed_out", "exit_code": None}
+            raise
+        finally:
+            for kind, stream in (("stdout", stdout), ("stderr", stderr)):
+                stream.seek(0)
+                evidence.stream(stage, kind).drain(stream)
+
+
+def _prepare(game, godot, codec, run, env, progress, evidence=None):
     def quiet(argv, timeout, cwd=ROOT):
         return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout).returncode == 0
@@ -447,12 +536,13 @@ def _prepare(game, godot, codec, run, env, progress):
 
     _at("port_project_extract", extract)
     progress("port_project_staged")
-    if not _at("port_overlay_stage", lambda: quiet(
-            [sys.executable, "-B", "tools/prepare_entis_player.py"], 40, project)):
+    if not _at("port_overlay_stage", lambda: _run_preparation(
+            "port_overlay_stage", [sys.executable, "-B", "tools/prepare_entis_player.py"],
+            40, project, env, evidence)):
         return "port_overlay_failed"
-    if not _at("port_editor_import", lambda: quiet(
-            [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project),
-             "--editor", "--import", "--quit"], 105, project)):
+    if not _at("port_editor_import", lambda: _run_preparation(
+            "port_editor_import", [str(godot), "--headless", "--audio-driver", "Dummy",
+             "--path", str(project), "--editor", "--import", "--quit"], 105, project, env, evidence)):
         return "port_import_failed"
     progress("port_imported")
 
@@ -491,7 +581,7 @@ def _in_scratch(callback):
     return _after_cleanup(outcome, problems)
 
 
-def _profile(a, progress):
+def _profile(a, progress, evidence=None):
     try:
         game, godot, codec, reader = _at("input_paths", lambda: tuple(
             p.resolve(strict=True) for p in (a.game, a.godot, a.codec, a.canvas_reader)))
@@ -515,7 +605,7 @@ def _profile(a, progress):
             return {k: v for k, v in isolated_env(run, role).items() if k.upper() in WORKER_ENV}
 
         original, port = _at("scratch_env", lambda: (profile_env("original"), profile_env("godot")))
-        error = _prepare(game, godot, codec, run, port, progress)
+        error = _prepare(game, godot, codec, run, port, progress, evidence)
         if error:
             return _unavailable(error)
         port.update(URGAL_HY_COMPOSITE_TRACE="1", URGAL_HY_PAIRED_DIR=gate.as_posix(),
@@ -524,7 +614,7 @@ def _profile(a, progress):
         return _run_pair({
             "original": (base + ["original", str(gate), str(game), str(reader)], ROOT, original),
             "godot": (base + ["godot", str(gate), str(godot), str(run / "project")], ROOT, port),
-        }, gate, progress=progress)
+        }, gate, progress=progress, evidence=evidence)
 
     return _in_scratch(run_profile)
 
@@ -540,14 +630,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("game", "godot", "codec", "canvas_reader"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--evidence-dir", type=Path, help="fresh private pair evidence directory")
     a = parser.parse_args()
     result, code = _unavailable("windows_x64_required")
+    evidence = None
     if os.name == "nt" and struct.calcsize("P") == 8:
+        if a.evidence_dir is not None:
+            try:
+                evidence = PairEvidence(a.evidence_dir)
+            except (OSError, ValueError, RuntimeError):
+                print("HY_PAIRED_EVIDENCE_CAPTURE=unavailable", flush=True)
+
         def progress(phase):
+            if evidence is not None:
+                evidence.phase("coordinator", phase)
             print("HY_PAIRED_PHASE=" + phase, flush=True)
 
-        result, code = _profile(a, progress)
+        result, code = _profile(a, progress, evidence)
     print("HY_PAIRED_NATURAL=" + json.dumps(result, separators=(",", ":")), flush=True)
+    if evidence is not None:
+        try:
+            evidence.finish(result, code)
+            evidence.announce()
+        except (OSError, ValueError, RuntimeError):
+            print("HY_PAIRED_EVIDENCE_CAPTURE=failed", flush=True)
     return code
 
 

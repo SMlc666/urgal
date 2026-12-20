@@ -16,7 +16,7 @@ from native import hy_sr_rhythm as rhythm, hy_sr_ui_pump as ui
 from native import hy_sr_canvas as canvas_wire
 from native.hy_rhythm_receipt import Row
 from native.hy_first_l_optics import load_optics
-from native.hy_sr_freeplay_navigation import Target, run_free_play_route
+from native.hy_sr_freeplay_navigation import SELECTOR_HOVER_BUCKETS, Target, run_free_play_route
 from native.windows_game_input import foreground_owned_client, press_owned_selector_space, tap_owned_client
 
 PROFILE = Path(__file__).with_name("profiles") / "hy_sr_rhythm_natural.json"
@@ -231,14 +231,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                         details = nav.exports_sync.selector_hover_evidence()
                     except Exception:
                         pass  # Supplemental receipt cannot alter input outcome.
-                    choices = (
-                        ("cursor", ("point", "elsewhere", "unknown"), "unknown"),
-                        ("route", ("target", "root_empty", "root_other", "selector_empty",
-                                   "selector_other", "unknown"), "unknown"),
-                        ("queue", ("exact", "exact_drained", "other", "unobserved"), "unobserved"),
-                    )
                     values = []
-                    for name, allowed, fallback in choices:
+                    for name, allowed, fallback in SELECTOR_HOVER_BUCKETS:
                         value = details.get(name) if type(details) is dict else None
                         values.append(value if type(value) is str and value in allowed else fallback)
                     progress("selector_hover_evidence:" + ":".join(values))

@@ -143,7 +143,7 @@ def relay(source, target, key):
         shutil.copyfileobj(inp, out, 1024 * 1024)
 
 
-def seal(source, target, key, *, size, digest):
+def seal(source, target, key, *, size, digest, scratch_dir=None):
     """Move only authenticated ciphertext into the portable cache path."""
     pass_input = _key_bytes(key)
     if not _regular(source) or source.stat().st_size != size:
@@ -156,7 +156,7 @@ def seal(source, target, key, *, size, digest):
             raise CacheRefused("PIN_UNVERIFIED")
 
     target.parent.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="native-seal-", dir=os.environ["RUNNER_TEMP"]) as tmp:
+    with tempfile.TemporaryDirectory(prefix="native-seal-", dir=scratch_dir or os.environ["RUNNER_TEMP"]) as tmp:
         home = Path(tmp)
         cipher = home / "sealed.gpg"
         with cipher.open("xb") as output, (home / "encrypt-status").open("w+b") as status:
