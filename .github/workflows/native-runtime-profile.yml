@@ -588,7 +588,7 @@ jobs:
         if: ${{ always() && inputs.profile == 'hy-sr-paired-natural' }}
         shell: pwsh
         env:
-          PAIRED_EVIDENCE_READY: ${{ !cancelled() && steps.owned_capture.outputs.paired_evidence_ready == 'true' }}
+          PAIRED_EVIDENCE_READY: ${{ steps.owned_capture.conclusion != 'cancelled' && steps.owned_capture.outputs.paired_evidence_ready == 'true' }}
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
         run: |
           $suffix = $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT
