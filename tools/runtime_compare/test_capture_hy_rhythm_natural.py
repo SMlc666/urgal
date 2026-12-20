@@ -75,7 +75,8 @@ class HostTests(unittest.TestCase):
               arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
               canvas=None, paired_hover_probe=None, hover_evidence_reads=None,
               ended_preview=False, owned_mouse=None, opportunity=None, keyed=False,
-              key_dispatch=None, canvas_judgment_delta=35, canvas_input_us=1013261, late_focus=False):
+              key_dispatch=None, key_submission="unobserved",
+              canvas_judgment_delta=35, canvas_input_us=1013261, late_focus=False):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp, qpc_us = 1000, 900000
@@ -209,7 +210,7 @@ class HostTests(unittest.TestCase):
             notify(payload)
             return "selector_key_pair_unverified" if failure_edge == "space" else None
 
-        def own_l(pid, *, expected_window, before_press, qpc_us, event_tick):
+        def own_l(pid, *, expected_window, before_press, qpc_us, event_tick, submission):
             self.assertEqual((pid, expected_window), (41,99))
             spent = False
             def act():
@@ -221,6 +222,9 @@ class HostTests(unittest.TestCase):
                 self.assertEqual(witness.window, expected_window)
                 self.assertGreater(qpc_us(), witness.sampled_us)
                 pressed.append("L")
+                submission.state = key_submission
+                if isinstance(key_dispatch, Exception):
+                    raise key_dispatch
                 return key_dispatch
             return act
 
@@ -317,7 +321,7 @@ class HostTests(unittest.TestCase):
             canvas=host.canvas_wire.CanvasCollector(), payload={**greatest,"keyed_receipt":receipt},
             opportunity=(cue,cue), key_dispatch=dispatch)
         self.assertEqual((award,failure,pressed),(None,"first_l_receipt_unverified",[TITLE,SELECTOR,"L"]))
-        self.assertIn("keyed_admission:duplicate_refused:unobserved:unobserved", stages)
+        self.assertIn("keyed_admission:duplicate_refused:unobserved:unobserved:submitted:returned_full", stages)
         drive(age=8001, expected="first_l_opportunity_unavailable", spent=False)
         drive(age=32_000_001, expected="first_l_opportunity_unavailable", spent=False)
         drive(action="first_l_pair_unverified", expected="first_l_dispatch_refused")
@@ -374,12 +378,36 @@ class HostTests(unittest.TestCase):
                 if native != "native_timeout" or source == "unobserved":
                     source = native = "unobserved"
                 self.assertEqual([s for s in stages if s.startswith("keyed_admission:")],
-                                 [f"keyed_admission:{expected}:{source}:{native}"])
+                                 [f"keyed_admission:{expected}:{source}:{native}:not_requested:not_reached"])
 
         (award,failure),pressed,stages = self.drive(mode="keyboard", canvas=host.canvas_wire.CanvasCollector(),
             keyed=True, opportunity=(), payload="trial_mismatch")
         self.assertEqual((award,failure,pressed),(None,"first_l_opportunity_unavailable",[TITLE,SELECTOR]))
-        self.assertIn("keyed_admission:no_callback:unobserved:unobserved", stages)
+        self.assertIn("keyed_admission:no_callback:unobserved:unobserved:not_requested:not_reached", stages)
+
+    def test_keyed_admission_keeps_dispatch_reason_and_os_return_orthogonal(self):
+        offer = dict(worker=11,sequence=2,window=99,tick=1000,sampled_us=1000000,previous=867795,current=868795)
+        for action, observed, reason, phase in (
+            ("first_l_clock_refused", "unobserved", "first_l_clock_refused", "pre_submit"),
+            ("first_l_opportunity_stale", "unobserved", "first_l_opportunity_stale", "pre_submit"),
+            ("first_l_pair_unverified", "returned_zero", "first_l_pair_unverified", "returned_zero"),
+            ("first_l_pair_unverified", "returned_partial", "first_l_pair_unverified", "returned_partial"),
+            ("first_l_pair_unverified", "returned_full", "first_l_pair_unverified", "returned_full"),
+            (OSError("private exception"), "returned_partial", "dispatch_unobserved", "returned_partial"),
+            (OSError("private exception"), "unobserved", "dispatch_unobserved", "unobserved"),
+            ("private exception", "unobserved", "dispatch_unobserved", "unobserved"),
+        ):
+            with self.subTest(reason=reason,phase=phase):
+                canvas = host.canvas_wire.CanvasCollector()
+                (award,failure),attempts,stages = self.drive(mode="keyboard", canvas=canvas, keyed=True,
+                    opportunity=(("before_timeout",200,offer),), wire_event="hy.rhythm.keyed-terminal",
+                    payload={"native":"context_unavailable","source":"offered"},
+                    key_dispatch=action,key_submission=observed)
+                self.assertEqual((award,failure,attempts),
+                                 (None,"first_l_dispatch_refused",[TITLE,SELECTOR,"L"]))
+                self.assertEqual([s for s in stages if s.startswith("keyed_admission:")],[
+                    "keyed_admission:delivered_fresh:offered:context_unavailable:" + reason + ":" + phase])
+                self.assertNotIn("private exception",repr(stages))
 
     def test_ended_preview_uses_only_the_paired_owned_click_before_deadline(self):
         from test_windows_game_input import UncoalescedMoveTests

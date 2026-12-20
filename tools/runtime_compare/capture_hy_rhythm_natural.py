@@ -18,8 +18,8 @@ from native.hy_rhythm_receipt import Row
 from native.hy_first_l_optics import load_optics
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_BUCKETS, Target, run_free_play_route, selector_hover_probe_phase)
-from native.windows_game_input import (FirstLClockUnavailable, FirstLDispatch, FirstLWindow, first_l_event_clock,
-                                       foreground_owned_client, owned_first_l_once,
+from native.windows_game_input import (FirstLClockUnavailable, FirstLDispatch, FirstLSubmission, FirstLWindow,
+                                       first_l_event_clock, foreground_owned_client, owned_first_l_once,
                                        press_owned_selector_space, tap_owned_client)
 
 PROFILE = Path(__file__).with_name("profiles") / "hy_sr_rhythm_natural.json"
@@ -99,6 +99,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
     offer_closed = False
     offer = dispatch = dispatch_once = bound_window = None
     dispatch_lock, closing = Lock(), False
+    submission = FirstLSubmission() if first_l_keyed else None
     child = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
 
     def unreadable():
@@ -290,7 +291,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                         if first_l_keyed:
                             try:
                                 dispatch_once = owned_first_l_once(child, expected_window=bound_window,
-                                    before_press=before_l, qpc_us=opportunity_clock, event_tick=keyed_event_clock)
+                                    before_press=before_l, qpc_us=opportunity_clock, event_tick=keyed_event_clock,
+                                    submission=submission)
                             except (OSError, AttributeError, TypeError):
                                 pass  # no keyed action without an available owned guard
                     hover_admitted = True
@@ -483,8 +485,11 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                     outcome = "timeout_unobserved"
             if first_l_keyed and outcome in ("first_l_opportunity_unavailable", "first_l_dispatch_refused",
                                              "first_l_receipt_unverified", "first_l_observer_clock_unavailable"):
+                with dispatch_lock:
+                    reason, phase = rhythm.keyed_dispatch(dispatch, submission.state)
+                    host_offer = offer_receipt or "no_callback"
                 progress(rhythm.KEYED_ADMISSION_PREFIX + ":".join((
-                    offer_receipt or "no_callback", keyed_source, keyed_native)))
+                    host_offer, keyed_source, keyed_native, reason, phase)))
             return None, outcome
         return award, None
     finally:

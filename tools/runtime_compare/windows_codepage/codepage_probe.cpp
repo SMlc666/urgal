@@ -5,6 +5,8 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 
 static_assert(sizeof(void*) == 4, "match the original's x86 process architecture");
 
@@ -129,6 +131,55 @@ int compare_realtime_abi() {
         !precise ? "symbol_unavailable" : ok ? "verified" : "reading_unavailable");
     return ok ? 0 : 2;
 }
+int respond_clock_brackets() {
+    // This generated x86 child reports raw samples only over a private pipe
+    // to the x64 test parent. Refuse a non-pipe launch before any sample.
+    if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE ||
+        GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE)
+        return 2;
+    const HMODULE api = LoadLibraryExW(L"api-ms-win-core-realtime-l1-1-1.dll", nullptr,
+        LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!api) return 2;
+    using Precise = void (WINAPI*)(PULONGLONG);
+    const auto precise = reinterpret_cast<Precise>(GetProcAddress(api, "QueryInterruptTimePrecise"));
+    LARGE_INTEGER hz{};
+    if (!precise || !QueryPerformanceFrequency(&hz) || hz.QuadPart <= 0 ||
+        hz.QuadPart > (std::numeric_limits<LONGLONG>::max)() / 1000000) {
+        FreeLibrary(api);
+        return 2;
+    }
+    auto qpc_us = [&]() -> LONGLONG {
+        LARGE_INTEGER now{};
+        if (!QueryPerformanceCounter(&now) || now.QuadPart < 0 ||
+            now.QuadPart / hz.QuadPart > (std::numeric_limits<LONGLONG>::max)() / 1000000 - 1)
+            return -1;
+        return (now.QuadPart / hz.QuadPart) * 1000000 + (now.QuadPart % hz.QuadPart) * 1000000 / hz.QuadPart;
+    };
+    std::puts("ready");
+    std::fflush(stdout);
+    char request[8]{};
+    for (unsigned i = 0; i < 64; ++i) {
+        if (!std::fgets(request, sizeof(request), stdin) || std::strcmp(request, "s\n") != 0) {
+            FreeLibrary(api);
+            return 2;
+        }
+        const auto begin = qpc_us();
+        ULONGLONG uptime = 0;
+        precise(&uptime);
+        const auto end = qpc_us();
+        if (begin < 0 || end < begin || uptime == 0) {
+            FreeLibrary(api);
+            return 2;
+        }
+        std::printf("%lld %lu %lld\n", begin, static_cast<DWORD>(uptime / 10000), end);
+        if (std::fflush(stdout) != 0) {
+            FreeLibrary(api);
+            return 2;
+        }
+    }
+    FreeLibrary(api);
+    return 0;
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -137,6 +188,8 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     if (argc == 2 && lstrcmpW(argv[1], L"--first-l-clock") == 0)
         return compare_realtime_abi();
+    if (argc == 2 && lstrcmpW(argv[1], L"--private-clock-brackets") == 0)
+        return respond_clock_brackets();
     if (argc != 1) return 2;
     CPINFO info{};
     const bool cpinfo = GetCPInfo(CP_ACP, &info) != FALSE;

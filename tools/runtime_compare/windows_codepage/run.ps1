@@ -37,6 +37,14 @@ try {
     }
     Write-Output ('HY_WINDOWS_CLOCK_X86 ' + $clock[0])
     if ($clockExit -ne 0) { throw 'The x86 realtime API canary could not read uptime' }
+    $savedClockProbe = $env:URGAL_TEST_X86_CLOCK_PROBE
+    try {
+        $env:URGAL_TEST_X86_CLOCK_PROBE = $plain
+        & py -3.12 -B -m unittest discover -s (Split-Path $PSScriptRoot) -p 'test_windows_game_input.py' -k CrossBitnessClockContract -q
+        if ($LASTEXITCODE -ne 0) { throw 'x86/x64 clock calibration contract failed' }
+    } finally {
+        $env:URGAL_TEST_X86_CLOCK_PROBE = $savedClockProbe
+    }
     Write-Receipt 'plain' $plain
     Write-Receipt 'ja-JP' $local
 } finally {

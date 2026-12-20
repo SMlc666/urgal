@@ -253,8 +253,18 @@ class FirstLDispatch:
     lower_tick: int
 
 
+FIRST_L_SUBMISSIONS = ("returned_zero", "returned_partial", "returned_full")
+
+
+@dataclass
+class FirstLSubmission:
+    """Optional local record of the first SendInput return, not game delivery."""
+
+    state: str = "unobserved"
+
+
 def owned_first_l_once(pid, *, expected_window, before_press, qpc_us, event_tick,
-                       size=(640, 480), api=None):
+                       size=(640, 480), api=None, submission=None):
     """Bound attempt at the fixed first chart L, with no retry or retarget.
 
     The callback returns a qualified FirstLWindow or refuses. The clock
@@ -264,6 +274,8 @@ def owned_first_l_once(pid, *, expected_window, before_press, qpc_us, event_tick
     """
     if not callable(qpc_us) or not callable(event_tick):
         raise TypeError("first_l_clock_unavailable")
+    if submission is not None and (type(submission) is not FirstLSubmission or submission.state != "unobserved"):
+        raise TypeError("first_l_submission_unavailable")
     api = api if api is not None else _keyboard_user(first_l=True)
     spent, lock = False, Lock()
 
@@ -273,7 +285,8 @@ def owned_first_l_once(pid, *, expected_window, before_press, qpc_us, event_tick
             if spent:
                 return "first_l_attempt_used"
             spent = True
-        return _owned_keyboard_pair(pid, expected_window, before_press, size, api, qpc_us, event_tick)
+        return _owned_keyboard_pair(pid, expected_window, before_press, size, api,
+                                    qpc_us, event_tick, submission)
 
     return attempt
 
@@ -297,7 +310,8 @@ def _keyboard_user(*, first_l):
     return u
 
 
-def _owned_keyboard_pair(pid, expected_window, before_press, size, api, qpc_us=None, event_tick=None):
+def _owned_keyboard_pair(pid, expected_window, before_press, size, api,
+                         qpc_us=None, event_tick=None, submission=None):
     first_l = qpc_us is not None
     prefix, held_key = ("first_l", 0x4c) if first_l else ("selector_key", 0x20)
     u = api if api is not None else _keyboard_user(first_l=first_l)
@@ -369,6 +383,10 @@ def _owned_keyboard_pair(pid, expected_window, before_press, size, api, qpc_us=N
         if u.GetForegroundWindow() != expected_window:
             return prefix + "_focus_refused"
     count = u.SendInput(2, C.cast(pair, C.POINTER(_Input)), length)
+    if submission is not None and type(count) is int and 0 <= count <= 2:
+        # An OS return counts insertions by this call only. Preserve it
+        # even if the existing release or subsequent focus check fails.
+        submission.state = FIRST_L_SUBMISSIONS[count]
     if count == 1:  # Cleanup of our down only; no second down and never a pass.
         u.SendInput(1, C.cast(C.byref(up), C.POINTER(_Input)), length)
     if count != 2 or u.GetForegroundWindow() != expected_window:
