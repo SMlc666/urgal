@@ -1,6 +1,8 @@
 import ctypes as C
 from dataclasses import replace
+import os
 import unittest
+from unittest.mock import Mock, patch
 from native import windows_game_input as action
 
 
@@ -379,3 +381,51 @@ class FirstLOwnedPairTests(unittest.TestCase):
         self.assertEqual(once(), "first_l_pair_unverified")
         self.assertEqual(once(), "first_l_attempt_used")
         self.assertEqual(f.flags, [((1, 0, 0x26, 8), (1, 0, 0x26, 10)), ((1, 0, 0x26, 10),)])
+
+
+
+class FirstLClockContractTests(unittest.TestCase):
+    def test_system_only_dll_and_symbol_failures_keep_distinct_labels(self):
+        for binder, dll, symbol, label in (
+            (action._first_l_precise_clock, "api-ms-win-core-realtime-l1-1-1.dll",
+             "QueryInterruptTimePrecise", "first_l_realtime_api_unavailable"),
+            (action._first_l_legacy_clock, "winmm.dll", "timeGetTime", "first_l_winmm_api_unavailable"),
+        ):
+            for load_error in (False, True):
+                module = object() if not load_error else None  # no requested export
+                with self.subTest(label=label, load_error=load_error), patch.object(
+                        C, "WinDLL", create=True,
+                        new=Mock(return_value=module, side_effect=OSError("private") if load_error else None)) as loader:
+                    with self.assertRaisesRegex(action.FirstLClockUnavailable, "^" + label + "$"):
+                        binder()
+                    loader.assert_called_once_with(dll, winmode=0x800)
+            export = Mock()
+            with patch.object(C, "WinDLL", create=True, return_value=type("API", (), {symbol: export})()) as loader:
+                self.assertIs(binder(), export)
+                loader.assert_called_once_with(dll, winmode=0x800)
+
+    @unittest.skipUnless(os.name == "nt", "real Windows API contract")
+    def test_windows_realtime_api_set_can_write_non_regressing_uptime(self):
+        # The old loader is only a control. It is not used by the pilot.
+        try:
+            kernel = C.WinDLL("kernel32.dll", winmode=0x800)
+        except OSError:
+            baseline = "module_unavailable"
+        else:
+            baseline = "present" if hasattr(kernel, "QueryInterruptTimePrecise") else "symbol_unavailable"
+        print("HY_WINDOWS_CLOCK_HOST legacy_kernel32=" + baseline, flush=True)
+        precise = action._first_l_precise_clock()
+        first, second = C.c_uint64(), C.c_uint64()
+        precise(C.byref(first))
+        precise(C.byref(second))
+        self.assertTrue(0 < first.value <= second.value, "precise uptime not written or regressed")
+        print("HY_WINDOWS_CLOCK_HOST precise_read=verified", flush=True)
+
+    @unittest.skipUnless(os.name == "nt", "real Windows API contract")
+    def test_windows_winmm_tick_is_callable_and_non_regressing(self):
+        winmm = action._first_l_legacy_clock()
+        first, second = winmm(), winmm()
+        self.assertTrue(((second - first) & 0xffffffff) < 0x80000000, "WinMM uptime regressed")
+        print("HY_WINDOWS_CLOCK_HOST winmm_read=verified", flush=True)
+        # A usable read is not necessarily a qualifying dispatch bracket.
+        self.assertIn(type(action.first_l_event_clock()()), (int, type(None)))

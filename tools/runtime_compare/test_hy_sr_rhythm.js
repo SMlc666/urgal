@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false} = {}) {
+function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, clockFailure = ''} = {}) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -18,7 +18,7 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
     const word = (p, v) => { for (let i = 0; i < 4; i++) byte(p + i, v >> (8 * i)); };
     const num = p => (read(p) | read(p+1)<<8 | read(p+2)<<16 | read(p+3)<<24);
     function ptr(p) { return {
-        toUInt32: () => p >>> 0, readU8: () => read(p), readS32: () => num(p), readU32: () => num(p) >>> 0,
+        toUInt32: () => p >>> 0, isNull: () => p === 0, readU8: () => read(p), readS32: () => num(p), readU32: () => num(p) >>> 0,
         readByteArray: n => Uint8Array.from({length:n}, (_, i) => read(p + i)).buffer
     }; }
     const enter = (at, ret, registers, threadId = 11) => {
@@ -65,10 +65,27 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         send: x => results.push(JSON.parse(JSON.stringify(x)))};
     let qpc = 1000000, hwnd = 99;
     if (keyed) {
-        mutation.Process.getModuleByName = () => ({getExportByName:name => name});
-        v.Memory = {alloc: () => ({readU64:() => BigInt(qpc) * 10n})};
+        const address = 0x13000000, lookup = mutation.Process.findModuleByAddress;
+        mutation.Process.findModuleByAddress = p => p.toUInt32() === address ?
+            {path:clockFailure === 'foreign' ? 'D:/fake/System32/KernelBase.dll' : 'C:/Windows/SysWOW64/KernelBase.dll'}
+            : lookup(p);
+        mutation.Process.getModuleByName = dll => ({
+            path:'C:/Windows/System32/' + dll, getExportByName:name => name
+        });
+        v.Memory = {alloc:() => ({readU64:() => BigInt(qpc) * 10n}), allocUtf16String:s => s, allocUtf8String:s => s};
         v.NativeFunction = function(name) {
-            if (name === 'QueryInterruptTimePrecise') return () => {};
+            if (name === 'LoadLibraryExW') return (dll, file, flags) => {
+                assert.equal(dll, 'api-ms-win-core-realtime-l1-1-1.dll');
+                assert.equal(file.toUInt32(), 0);
+                assert.equal(flags, 0x800);
+                return ptr(clockFailure === 'module' ? 0 : 0x14000000);
+            };
+            if (name === 'GetProcAddress') return (dll, symbol) => {
+                assert.equal(dll.toUInt32(), 0x14000000);
+                assert.equal(symbol, 'QueryInterruptTimePrecise');
+                return ptr(clockFailure === 'symbol' ? 0 : address);
+            };
+            if (typeof name === 'object' && name.toUInt32() === address) return () => {};
             if (name === 'GetForegroundWindow') return () => ptr(hwnd);
             throw new Error('unmodeled native API');
         };
@@ -402,6 +419,16 @@ test('early-GREAT offer refuses old, nonempty, changed and uncommitted observati
             assert.deepEqual(f.results.at(-1).fields,
                 {...verdict('timeout',0,0).fields, opportunity}, scenario);
         }
+    }
+});
+
+test('only the system realtime API-set binding enables a keyed candidate', () => {
+    for (const clockFailure of ['module','symbol','foreign']) {
+        const f=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true,clockFailure});
+        assert.equal(f.installed,true);
+        f.start();
+        assert.deepEqual(f.results,['first_l_observer_clock_unavailable']);
+        assert.deepEqual(f.judgments,[]);
     }
 });
 

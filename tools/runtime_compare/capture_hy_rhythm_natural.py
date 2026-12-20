@@ -18,7 +18,7 @@ from native.hy_rhythm_receipt import Row
 from native.hy_first_l_optics import load_optics
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_BUCKETS, Target, run_free_play_route, selector_hover_probe_phase)
-from native.windows_game_input import (FirstLDispatch, FirstLWindow, first_l_event_clock,
+from native.windows_game_input import (FirstLClockUnavailable, FirstLDispatch, FirstLWindow, first_l_event_clock,
                                        foreground_owned_client, owned_first_l_once,
                                        press_owned_selector_space, tap_owned_client)
 
@@ -436,7 +436,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                                               opportunity=opportunity_clock is not None)
                 except rhythm.RhythmUnavailable:
                     label = message.get("payload") if type(message) is dict else None
-                    observer_failure = (keyed_failure() if first_l_keyed else
+                    observer_failure = (label if first_l_keyed and label == "first_l_observer_clock_unavailable"
+                                        else keyed_failure() if first_l_keyed else
                                         "perform_not_reached" if label == "phase_unobserved"
                                         else "timeout_unobserved" if label == "trial_unobserved"
                                         else "predictive_input_seen" if predictive and label == "predictive_input_seen"
@@ -527,8 +528,8 @@ def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None
         if first_l_keyed:
             try:
                 keyed_event_clock = first_l_event_clock()
-            except (OSError, AttributeError):
-                return None, "first_l_dispatch_refused"
+            except FirstLClockUnavailable as error:
+                return None, str(error)
     if (paired_start is not None or own_child is not None) and (predictive or canvas is None):
         return None, "canvas_scope_unavailable"
     if canvas_reader is not None and canvas is None:

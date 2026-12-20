@@ -55,6 +55,7 @@ CHILD_PHASES = frozenset({
     "perform_not_reached", "timeout_unobserved", "observer_refused", "perform_unobserved",
     "canvas_packet_unavailable", "capture_refused", "first_l_opportunity_unavailable",
     "first_l_dispatch_refused", "first_l_receipt_unverified",
+    "first_l_realtime_api_unavailable", "first_l_winmm_api_unavailable", "first_l_observer_clock_unavailable",
 })
 GODOT_FAILURES = frozenset({
     "paired_configuration", "configuration", "fixture", "boot", "title", "selector",

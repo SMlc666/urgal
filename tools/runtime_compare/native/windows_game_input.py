@@ -381,12 +381,33 @@ def _owned_keyboard_pair(pid, expected_window, before_press, size, api, qpc_us=N
     return None
 
 
+class FirstLClockUnavailable(OSError):
+    """Only a fixed loader label is returned to the paired worker."""
+
+
+def _first_l_precise_clock():
+    # The API-set export is available even when the kernel32 facade
+    # lacks this symbol. Restrict any DLL dependency lookup to System32.
+    try:
+        api = C.WinDLL("api-ms-win-core-realtime-l1-1-1.dll", winmode=0x800)
+        precise = api.QueryInterruptTimePrecise
+        precise.argtypes, precise.restype = [C.POINTER(C.c_uint64)], None
+    except (OSError, AttributeError):
+        raise FirstLClockUnavailable("first_l_realtime_api_unavailable") from None
+    return precise
+
+
+def _first_l_legacy_clock():
+    try:
+        legacy = C.WinDLL("winmm.dll", winmode=0x800).timeGetTime
+        legacy.argtypes, legacy.restype = [], DWORD
+    except (OSError, AttributeError):
+        raise FirstLClockUnavailable("first_l_winmm_api_unavailable") from None
+    return legacy
+
+
 def first_l_event_clock():
-    kernel = C.WinDLL("kernel32.dll", winmode=0x800)
-    precise = kernel.QueryInterruptTimePrecise
-    precise.argtypes, precise.restype = [C.POINTER(C.c_uint64)], None
-    legacy = C.WinDLL("winmm.dll", winmode=0x800).timeGetTime
-    legacy.argtypes, legacy.restype = [], DWORD
+    precise, legacy = _first_l_precise_clock(), _first_l_legacy_clock()
 
     def qualified_tick():
         slot = C.c_uint64()

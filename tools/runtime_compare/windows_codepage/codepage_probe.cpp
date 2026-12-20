@@ -105,12 +105,39 @@ GdiResult compare_gdi() {
     DeleteDC(dc);
     return result;
 }
+int compare_realtime_abi() {
+    // Same system-only dynamic resolution as the x86 game observer, with no
+    // game, keyboard or rendering. The legacy facade is a control only.
+    const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    const bool legacy = kernel && GetProcAddress(kernel, "QueryInterruptTimePrecise");
+    const HMODULE api = LoadLibraryExW(L"api-ms-win-core-realtime-l1-1-1.dll", nullptr,
+        LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!api) {
+        std::printf("legacy_kernel32=%d precise_read=module_unavailable\n", legacy);
+        return 2;
+    }
+    using Precise = void (WINAPI*)(PULONGLONG);
+    const auto precise = reinterpret_cast<Precise>(GetProcAddress(api, "QueryInterruptTimePrecise"));
+    ULONGLONG first = 0, second = 0;
+    if (precise) {
+        precise(&first);
+        precise(&second);
+    }
+    FreeLibrary(api);
+    const bool ok = first > 0 && second >= first;
+    std::printf("legacy_kernel32=%d precise_read=%s\n", legacy,
+        !precise ? "symbol_unavailable" : ok ? "verified" : "reading_unavailable");
+    return ok ? 0 : 2;
+}
 } // namespace
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
     // Fail rather than silently test an executable with an embedded process manifest.
     if (FindResourceW(nullptr, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(24)))
         return 2;
+    if (argc == 2 && lstrcmpW(argv[1], L"--first-l-clock") == 0)
+        return compare_realtime_abi();
+    if (argc != 1) return 2;
     CPINFO info{};
     const bool cpinfo = GetCPInfo(CP_ACP, &info) != FALSE;
     // A generated CP932 hiragana pair, not game text. Only emit the equality.
