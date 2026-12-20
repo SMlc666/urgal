@@ -1,5 +1,5 @@
 import ast
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
@@ -25,7 +25,6 @@ from pathlib import Path
 import sys
 from time import monotonic, sleep
 p, side, case = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-(p / (side + '.pid')).write_text(str(os.getpid()), encoding='ascii')
 def wait(name):
     limit = monotonic() + 3
     while not (p / name).is_file():
@@ -95,7 +94,9 @@ if case == 'start_after_peer': wait(peer + '.closed')
 out('open')
 (p / (side + '.open')).touch()
 if case != 'end_early': wait(peer + '.open')
-if case == 'overflow': print('x' * 160000, flush=True)
+if case == 'overflow':
+    print('x' * 160000, flush=True)
+    sleep(40)  # Require owned termination rather than a naturally exiting writer.
 sleep(.06)
 out('closed')
 (p / (side + '.closed')).touch()
@@ -183,12 +184,13 @@ if keyed_case and kind not in ('missing_receipt', 'early_receipt'):
 class ConcurrentNaturalTests(unittest.TestCase):
     def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None,
              opportunity=False, keyed=False, observational=False, inspect_evidence=None):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
             root = Path(tmp).resolve()
             specs = {}
+            # These stand-ins use only absolute gate/data paths. On Windows a
+            # child's CWD handle can keep the fixture's temp tree undeletable.
+            cwd = Path(sys.executable).resolve().parent
             for side, case in (("original", original), ("godot", godot)):
-                cwd = root / side
-                cwd.mkdir()
                 exe = sys.executable if side != bad_exe else str(root / "missing-executable")
                 observe_env = "URGAL_HY_PAIR_FIRST_L_OBSERVATION"
                 env = {k:v for k,v in os.environ.items() if k not in (OPPORTUNITY_ENV, observe_env)}
@@ -196,15 +198,27 @@ class ConcurrentNaturalTests(unittest.TestCase):
                     env[observe_env] = "1"
                 if side == "original" and opportunity:
                     env[OPPORTUNITY_ENV] = "1"
-                specs[side] = ([exe, "-B", "-c", CHILD, tmp, side, case], cwd, env)
+                specs[side] = ([exe, "-B", "-c", CHILD, str(root), side, case], cwd, env)
             evidence = PairEvidence(root / "private-evidence") if opportunity or inspect_evidence else None
-            result = _run_pair(specs, root, timeout=timeout, evidence=evidence, keyed=keyed)
-            if os.name == "posix":
-                # Parent-owned handles have been waited; failing/late children
-                # don't remain alive as a background workload.
-                for path in root.glob("*.pid"):
-                    with self.assertRaises(ProcessLookupError):
-                        os.kill(int(path.read_text()), 0)
+            owned, popen = [], subprocess.Popen
+
+            def reap_on_test_failure(proc):
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=3)
+
+            def launch(*args, **kwargs):
+                proc = popen(*args, **kwargs)
+                owned.append(proc)
+                cleanup.callback(reap_on_test_failure, proc)
+                return proc
+
+            with patch("run_hy_paired_natural.subprocess.Popen", side_effect=launch):
+                result = _run_pair(specs, root, timeout=timeout, evidence=evidence, keyed=keyed)
+            # Check the coordinator's real process handles before the test's
+            # emergency cleanup. Early termination needs no child-written PID.
+            for proc in owned:
+                self.assertIs(type(proc.returncode), int)
             if inspect_evidence is not None:
                 evidence.finish(*result)
                 inspect_evidence(evidence.root)
@@ -365,7 +379,9 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 self.assertNotIn("scores", result)
 
     def test_output_overrun_fails_closed(self):
-        result, code = self.pair("normal", "overflow")
+        # Neither generated worker can finish within the supervisor's
+        # deadline; the output error must stop and reap both.
+        result, code = self.pair("late", "overflow")
         self.assertEqual((result["status"], result["reason"], code), ("not_run", "godot_output_unverified", 2))
         self.assertNotIn("scores", result)
 

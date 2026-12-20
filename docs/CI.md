@@ -25,6 +25,11 @@ sealed logs artifact. It emits bounded diagnostic scalars only. It neither
 replays the game nor reads expired artifacts. Set `hy_sealed_inspect_traces`
 to read the same run's separately sealed natural trace instead of logs; it
 emits only aggregate frame qualifications and coarse follow-up intervals.
+Add `hy_sealed_keyed_trace` only to the existing trace reader to summarize an
+original first-L keyed trace with exact input and +35 judgment anchors.
+Historical keyed runs may have retained one side only. An absent or invalid
+Godot member is reported separately from an admitted original trace. These aggregates are diagnostic only and never
+attribute an input or declare parity. The default natural trace path is unchanged.
 An absent hover classification or insufficient trace is not a parity verdict.
 
 The [route policy](../tools/ci_route_policy.json) keeps previous PR/push path

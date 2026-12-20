@@ -22,6 +22,10 @@ on:
         description: Read only the sealed trace summary instead of the logs summary
         type: boolean
         default: false
+      hy_sealed_keyed_trace:
+        description: Summarize a sealed first-L keyed trace rather than the natural miss trace
+        type: boolean
+        default: false
       hy_rhythm_source:
         description: Original ZIP source (Hy rhythm or paired natural; paired requires cache)
         type: choice
@@ -683,6 +687,7 @@ jobs:
         env:
           SOURCE_RUN: ${{ github.event.inputs.hy_sealed_logs_run_id }}
           SOURCE_TRACES: ${{ github.event.inputs.hy_sealed_inspect_traces }}
+          SOURCE_KEYED: ${{ github.event.inputs.hy_sealed_keyed_trace }}
           EVIDENCE_TOKEN: ${{ github.token }}
           EVIDENCE_KEY: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
         run: |
@@ -1042,9 +1047,8 @@ jobs:
                       'original_stdout': {'eof': original['eof'], 'truncated': original['truncated']}
                           if original is not None else None}
 
-          def trace_side(blob, side):
-              # The protected natural capture archive permits only these typed canvas records;
-              # read in memory, and keep all exact samples and timestamps out of the summary.
+          def trace_side(blob, side, keyed=False):
+              # Both scopes use typed canvas records. Keep clocks and samples in memory.
               packet = parse(blob)
               require(type(packet) is dict and packet.keys() == {'source', 'records', *TRACE_HEADER}
                       and packet['source'] == side and exact_number(packet['schema'], 1)
@@ -1052,7 +1056,7 @@ jobs:
               rows = packet['records']
               require(type(rows) is list and 1 <= len(rows) <= 4096, 'trace_unverified')
               last_t = frame_t = seq = -1
-              judgment = end = None
+              input_received = judgment = end = None
               pre, post = [], []
               sequence_gap = producer_gap = False
               for row in rows:
@@ -1074,9 +1078,14 @@ jobs:
                   elif kind == 'anchor':
                       keys = {'kind', 't_us', 'name', 'action_id'}
                       require(row.get('action_id') == 'first_l', 'trace_unverified')
-                      if row.get('name') == 'judgment' and judgment is None:
+                      if (keyed and row.get('name') == 'input_received'
+                              and input_received is None and judgment is None):
+                          require(row.keys() == keys, 'trace_unverified')
+                          input_received = t
+                      elif row.get('name') == 'judgment' and judgment is None:
                           require(row.keys() == keys | {'score_delta'}
-                                  and exact_number(row['score_delta'], 0), 'trace_unverified')
+                                  and (not keyed or input_received is not None)
+                                  and exact_number(row['score_delta'], 35 if keyed else 0), 'trace_unverified')
                           judgment = t
                       elif row.get('name') == 'window_end' and judgment is not None:
                           require(row.keys() == keys and judgment < t, 'trace_unverified')
@@ -1087,12 +1096,38 @@ jobs:
                       require(kind == 'gap' and row.keys() == {'kind', 't_us'}, 'trace_unverified')
                       producer_gap = True
               require(end is not None, 'trace_unverified')
+              if keyed and side == 'original':
+                  require(input_received < judgment and frame_t == end, 'trace_unverified')
               # A frame at the judgment's clock value belongs to the post-judgment window
               # even when it precedes the anchor record, matching the comparator's t < judgment.
               post = [(t, dy) for t, dy in pre if t == judgment] + post
               pre = [(t, dy) for t, dy in pre if t < judgment]
               def sample(dy):
                   return 'missing' if dy is None else 'zero' if dy == 0 else 'positive' if dy > 0 else 'negative'
+              if keyed:
+                  frames = pre + post
+                  baseline = next((i for i in range(len(pre) - 1, -1, -1) if pre[i][0] < input_received), None)
+                  window = frames[baseline:] if baseline is not None else []
+                  missing = next((i for i, (_, dy) in enumerate(window) if dy is None), len(window))
+                  unknown = 'no_baseline'
+                  if baseline is not None:
+                      if missing == len(window):
+                          unknown = 'none'
+                      else:
+                          t = window[missing][0]
+                          unknown = ('baseline' if missing == 0 else 'before_judgment' if t < judgment
+                                     else 'at_judgment' if t == judgment else 'after_judgment')
+                  times = [t for t, _ in window] + [end]
+                  elapsed_gap = any(b - a > 50000 for a, b in zip(times, times[1:]))
+                  return {
+                      'last_pre_input_frame': 'no_frame' if baseline is None else sample(pre[baseline][1]),
+                      'first_unknown': unknown,
+                      'post_displaced_before_unknown': sum(t >= judgment and dy != 0 for t, dy in window[:missing]),
+                      'post_displaced_total': sum(dy is not None and dy != 0 for _, dy in post),
+                      'post_frames': len(post), 'post_omitted': sum(dy is None for _, dy in post),
+                      'reports_elapsed_gap': elapsed_gap,
+                      'reports_sequence_gap': sequence_gap, 'reports_producer_gap': producer_gap,
+                  }
               counts = collections.Counter(sample(dy) for _, dy in pre)
               recent_zero = next((t for t, dy in reversed(pre) if dy == 0), None)
               age = 'none'
@@ -1104,30 +1139,50 @@ jobs:
                           if post[qualified_post - 1][0] - judgment < 175000 else 'at_least_175_ms')
               if sequence_gap or producer_gap:
                   qualified_post, followup = 0, 'unverified_gap'
-              return {'pre_frames': len(pre), 'pre_recognized_zero': counts['zero'],
+              summary = {'pre_frames': len(pre), 'pre_recognized_zero': counts['zero'],
                       'pre_recognized_positive': counts['positive'], 'pre_recognized_negative': counts['negative'],
                       'pre_omitted': counts['missing'], 'last_pre_frame': sample(pre[-1][1]) if pre else 'no_frame',
                       'last_zero_age': age, 'post_frames': len(post),
                       'post_omitted': sum(dy is None for _, dy in post),
                       'post_contiguous_recognized': qualified_post, 'post_followup': followup,
                       'reports_sequence_gap': sequence_gap, 'reports_producer_gap': producer_gap}
+              return summary
 
-          def summarize_traces(plaintext):
-              entries = read_zip(plaintext, {f'{side}.json' for side in TRACE_SIDES}, set(), MAX_MEMBER)
-              return {'status': 'verified',
-                      **{side: trace_side(entries[f'{side}.json'], side) for side in TRACE_SIDES}}
+          def summarize_traces(plaintext, keyed=False):
+              required, possible = {'original.json', 'godot.json'}, set()
+              if keyed:
+                  # A peer may close its window without its packet arriving.
+                  required, possible = {'original.json'}, {'godot.json'}
+              entries = read_zip(plaintext, required, possible, MAX_MEMBER)
+              if not keyed:
+                  return {'status': 'verified',
+                          **{side: trace_side(entries[f'{side}.json'], side) for side in TRACE_SIDES}}
+              original = trace_side(entries['original.json'], 'original', True)
+              godot, godot_status = None, 'absent'
+              if 'godot.json' in entries:
+                  try:
+                      godot = trace_side(entries['godot.json'], 'godot', True)
+                  except (Refusal, ValueError, RecursionError):
+                      godot_status = 'invalid'
+                  else:
+                      godot_status = 'verified'
+              return {'status': 'verified', 'scope': 'keyed_trace_diagnostic_only',
+                      'original': original, 'godot': godot, 'godot_status': godot_status}
 
           def main():
               token = os.environ.pop('EVIDENCE_TOKEN', '')
               key = os.environ.pop('EVIDENCE_KEY', '')
               source_traces = os.environ.pop('SOURCE_TRACES', '')
               traces = source_traces == 'true'
+              source_keyed = os.environ.pop('SOURCE_KEYED', '')
+              keyed = source_keyed == 'true'
               try:
-                  require(source_traces in ('', 'false', 'true'), 'source_unverified')
+                  require(source_traces in ('', 'false', 'true') and source_keyed in ('', 'false', 'true')
+                          and (not keyed or traces), 'source_unverified')
                   require(bool(token), 'source_unavailable')
                   source = run_id(os.environ.pop('SOURCE_RUN', ''))
                   plaintext = decrypt(get_ciphertext(token, source, 'traces' if traces else 'logs'), key)
-                  summary = (summarize_traces if traces else summarize)(plaintext)
+                  summary = summarize_traces(plaintext, keyed) if traces else summarize(plaintext)
               except Refusal as refusal:
                   summary = {'status': refusal.args[0]}
               except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError,
