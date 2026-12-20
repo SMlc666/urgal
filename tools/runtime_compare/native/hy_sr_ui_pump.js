@@ -197,7 +197,7 @@ rpc.exports = {
         const evidence = {cursor: observed.cursor, route: observed.route, queue: observed.queue};
         return includeProbe === true ? {...evidence, probe: observed.probe, hit: observed.hit} : evidence;
     },
-    install(expectedPath, navTag, useSpace = false) {
+    install(expectedPath, navTag, useSpace = false, pairedNatural = false) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
         if (listener !== null || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -212,7 +212,8 @@ rpc.exports = {
         const chartTag = navTag === undefined ? null
             : [...navTag].reduce((n, c, i) => (n | (c.charCodeAt(0) << (8 * i))) >>> 0, 0);
         if (typeof useSpace !== 'boolean' || (useSpace && (chartTag === null
-            || typeof hySrSelectorKeyWitness !== 'function'))) return false;
+            || typeof hySrSelectorKeyWitness !== 'function'))
+            || typeof pairedNatural !== 'boolean' || (pairedNatural && (useSpace || navTag !== 'SR01'))) return false;
         selectorSpaceEnabled = useSpace;
         let terminal = false;
         listener = Interceptor.attach(ptr(PUMP), {
@@ -234,7 +235,8 @@ rpc.exports = {
                         return;
                     reached(3);
                     if (chartTag !== null) {
-                        const ctx = {hyp, owner, ebx: ebx.toUInt32(), returnAddress: WAIT_RETURN, thread: this.threadId};
+                        const ctx = {hyp, owner, ebx: ebx.toUInt32(), returnAddress: WAIT_RETURN,
+                            thread: this.threadId, allowEndedPreview: pairedNatural};
                         for (const surface of ['title','free_play_selector']) {
                             const observed = selectorHover;
                             const evidence = surface === 'free_play_selector' && observed !== null

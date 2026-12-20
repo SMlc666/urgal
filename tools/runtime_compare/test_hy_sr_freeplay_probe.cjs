@@ -2,7 +2,8 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
 const source = fs.readFileSync(__dirname + '/native/hy_sr_freeplay_probe.js', 'utf8');
 const pump = fs.readFileSync(__dirname + '/native/hy_sr_ui_pump.js', 'utf8');
 const probe = vm.runInNewContext(source + '\nhySrFreePlayProbe');
-const f = (surface, change, hovered = true, viaPump = false, diagnose = null, keyEnabled = false) => {
+const f = (surface, change, hovered = true, viaPump = false, diagnose = null, keyEnabled = false,
+    {paired, navTag = 'SR01', installed = true} = {}) => {
     const title = surface === 'title', hyp = 0x2100000, owner = 0x2101000, form = 0x2102000;
     const root = 0x2103000, panel = 0x2104000, menu = 0x2105000, btn = 0x2106000;
     const rank = 0x2106100, list = 0x2107000, rows = 0x2108000, str = 0x2109000;
@@ -44,7 +45,12 @@ const f = (surface, change, hovered = true, viaPump = false, diagnose = null, ke
     vm.runInNewContext(source + '\n' + pump, {ptr, rpc, send:()=>assert.fail('streamed target'),
         Interceptor:{attach(p,c) { assert.equal(p.toUInt32(),0x4167e4); callbacks=c; },flush(){}},
         Process:{platform:'windows',arch:'ia32',mainModule:{base:ptr(0x400000),size:0x251000,path}}});
-    assert.equal(rpc.exports.install(path,'SR01',keyEnabled),true);
+    const extras = paired === undefined ? [] : [paired];
+    assert.equal(rpc.exports.install(path,navTag,keyEnabled,...extras),installed);
+    if (!installed) {
+        assert.equal(callbacks,undefined);
+        return;
+    }
     assert.equal(rpc.exports.latestTarget(),null);
     const hook = (returnAddress, between = null, contextOwner = owner) => {
         const invocation = {returnAddress:ptr(returnAddress),threadId:17,
@@ -77,7 +83,7 @@ assert.deepEqual(f('title',m => m.set(m.btn+0x68,180)),{point:[227,93],hovered:t
     m => m.set(0x5dc744,0x58c624),
     m => m.set(0x5dc76c,0x58cd38), // ranking global
     m => m.set(m.owner+0x34,1), // already posted/resolving
-    m => m.set(m.form+0x80,0), // no playable row
+    m => m.set(m.form+0x80,0), // legacy route requires an active preview
     m => m.set(m.form+0x7c,1), // different selection
     m => m.set(m.form,0x58d100), // ranking VMT
     m => m.set(m.list+0x10,2),
@@ -350,6 +356,60 @@ refusedRead('read_exception', m=>{
     m.u32=p=>{if (p===m.hyp+0x32c) throw Error('fixture cursor read'); return read(p);};
 });
 console.log("Hy Free Play selector: 48 exact predicate fixtures and 7 read-pattern/refusal controls");
+
+// Only a paired natural selector may proceed after its preview ends.
+function endedPreview(paired, initialPreview, mutate, refusal) {
+    return f('free_play_selector',m=>m.set(m.form+0x80,initialPreview),false,true,
+        (rpc,m,ctx,hook,initial)=>{
+            if (!paired && initialPreview === 0) {
+                assert.equal(initial,null);
+                return;
+            }
+            const [x,y] = initial.point;
+            assert.equal(rpc.armSelectorHover(x,y),true);
+            m.set(m.form+0x80,0).set(m.panel+0x58,m.btn).set(m.hyp+0x32c,x).set(m.hyp+0x330,y);
+            if (mutate) mutate(m);
+            const receipt = rpc.latestTarget();
+            if (refusal) {
+                assert.equal(receipt,null,refusal);
+                assert.equal(rpc.selectorHoverEvidence(true).probe,refusal);
+            } else {
+                assert.ok(receipt && receipt.observation > initial.observation);
+                assert.deepEqual(Array.from(receipt.point),[x,y]);
+                assert.equal(receipt.hovered,true);
+                assert.equal(rpc.latestTarget(),null); // One fresh native receipt only.
+            }
+        },false,{paired});
+}
+endedPreview(false,0); // legacy refusal before arm
+endedPreview(false,1,null,'read_selector_preview'); // legacy refusal after arm
+endedPreview(true,0);
+endedPreview(true,1); // preview expires between arm and live double read
+for (const [reason, mutate] of [
+    ['read_selector_active',m=>m.set(m.form+0x70,0)],
+    ['read_panel_visible',m=>m.set(m.panel+0x25,0)],
+    ['read_owner_binding',m=>m.set(0x583954,0)],
+    ['read_play_callback_owner',m=>m.set(m.btn+0xb4,0)],
+    ['read_play_click_enabled',m=>m.set(m.btn+0x148,0)],
+    ['read_root_capture',m=>m.set(m.root+0x54,m.panel)],
+    ['read_chart_tag',m=>m.set(m.str,0)],
+    ['read_chart_count',m=>m.set(m.list+0x10,2)],
+    ['read_selector_index',m=>m.set(m.form+0x7c,1)],
+    ['read_difficulty',m=>m.set(0x5fd120,1)],
+    ['read_autoplay',m=>m.set(0x5fd121,1)],
+    ['read_forced_autoplay',m=>m.set(0x57dd6e,1)],
+    ['not_hovered',m=>m.set(m.panel+0x58,0)],
+    ['cursor_or_point_mismatch',m=>m.set(m.hyp+0x32c,0)],
+    ['read_selector_preview',m=>m.set(m.form+0x80,2)],
+    ['read_body_exception',m=>{
+        const read=m.u8;
+        m.u8=p=>{if (p===m.form+0x80) throw Error('fixture read'); return read(p);};
+    }],
+]) endedPreview(true,1,mutate,reason);
+f('free_play_selector',null,false,true,null,true,{paired:true,installed:false});
+f('free_play_selector',null,false,true,null,false,{paired:true,navTag:'SR02',installed:false});
+f('free_play_selector',null,false,true,null,false,{paired:'true',installed:false});
+console.log("Hy Free Play selector: scoped ended-preview positives plus independent refusal controls");
 
 const selectorKey = (change, keyEnabled=true, window=99) =>
     f('free_play_selector', m=>{
