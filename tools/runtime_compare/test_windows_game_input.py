@@ -306,9 +306,10 @@ class FirstLOwnedPairTests(unittest.TestCase):
                                     for i in range(n)))
             return self.accepted if n == 2 else 1
 
-    def bound(self, f, read=None, clock=lambda:104000, tick=lambda:1704):
+    def bound(self, f, read=None, clock=lambda:104000, tick=lambda:1704, submission=None):
         return action.owned_first_l_once(33, expected_window=8, before_press=read or (lambda: self.sample),
-                                         qpc_us=clock, event_tick=tick, size=(800, 600), api=f)
+                                         qpc_us=clock, event_tick=tick, size=(800, 600), api=f,
+                                         submission=submission)
 
     def test_dispatch_one_fixed_scan_pair_is_not_buffered_delivery(self):
         from hy_first_l_provenance import Attempt, Edge, NativeCommit, Poll, certify
@@ -374,6 +375,40 @@ class FirstLOwnedPairTests(unittest.TestCase):
         self.assertIsNone(guard(123002, 12, 123001))
         self.assertIsNone(guard(123000, 12, 133001))
 
+    def test_note_input_records_only_the_first_documented_return_even_on_post_submit_failure(self):
+        for count, expected, calls in ((0,"returned_zero",1), (1,"returned_partial",2),
+                                       (2,"returned_full",1), (3,"unobserved",1)):
+            with self.subTest(count=count):
+                f = self.Keyboard()
+                f.accepted = count
+                submission = action.FirstLSubmission()
+                # Stretch only the mocked *post-call* clock, so all cases are
+                # refused while the OS return evidence stays separate.
+                clock = iter((104000,112001))
+                once = self.bound(f, clock=lambda:next(clock), submission=submission)
+                self.assertEqual(once(), "first_l_pair_unverified")
+                self.assertEqual((submission.state,len(f.flags)), (expected,calls))
+                self.assertEqual(once(), "first_l_attempt_used")
+                self.assertEqual((submission.state,len(f.flags)), (expected,calls))
+
+        submission = action.FirstLSubmission()
+        f = self.Keyboard()
+        self.assertEqual(self.bound(f,tick=lambda:None,submission=submission)(), "first_l_clock_refused")
+        self.assertEqual((submission.state,f.flags), ("unobserved",[]))
+
+        class ReleaseError(self.Keyboard):
+            def SendInput(self, n, input_ptr, size):
+                result = super().SendInput(n,input_ptr,size)
+                if n == 1:
+                    raise OSError("synthetic release error")
+                return result
+        f = ReleaseError()
+        f.accepted = 1
+        submission = action.FirstLSubmission()
+        with self.assertRaises(OSError):
+            self.bound(f,submission=submission)()
+        self.assertEqual((submission.state,len(f.flags)), ("returned_partial",2))
+
     def test_partial_pair_can_only_release_its_own_down(self):
         f = self.Keyboard()
         f.accepted = 1
@@ -429,3 +464,109 @@ class FirstLClockContractTests(unittest.TestCase):
         print("HY_WINDOWS_CLOCK_HOST winmm_read=verified", flush=True)
         # A usable read is not necessarily a qualifying dispatch bracket.
         self.assertIn(type(action.first_l_event_clock()()), (int, type(None)))
+
+class CrossBitnessClockContract(unittest.TestCase):
+    """No game, device, focus or injection. Only measure source-to-host clocks."""
+
+    @staticmethod
+    def classify(sent, source, source_tick, source_end, received, host_tick, now):
+        times = (sent, source, source_end, received, now)
+        if (not all(type(t) is int and 0 <= t < 2**53 for t in times)
+                or not sent <= source <= source_end <= received <= now
+                or type(source_tick) is not int or not 0 <= source_tick < 2**32):
+            return "qpc_unverified"
+        if now - source > 8000:
+            return "age_over"
+        if type(host_tick) is not int or not 0 <= host_tick < 2**32:
+            return "host_bracket_unverified"
+        elapsed = (host_tick - source_tick) & 0xffffffff
+        if elapsed == 0:
+            return "same_bucket"
+        if elapsed > 10:
+            return "tick_interval_unverified"
+        if abs(elapsed * 1000 - (now - source)) > 2500:
+            return "elapsed_disagrees"
+        return "qualified"
+
+    def test_bucket_gate_has_independent_boundary_controls(self):
+        good = [999, 1000, 43, 1004, 1100, 45, 3000]
+        for index, value, expected in (
+                (None, None, "qualified"), (0, 1001, "qpc_unverified"),
+                (3, 1101, "qpc_unverified"), (6, 9001, "age_over"),
+                (5, None, "host_bracket_unverified"), (5, True, "host_bracket_unverified"),
+                (5, 43, "same_bucket"), (5, 42, "tick_interval_unverified"),
+                (5, 54, "tick_interval_unverified"), (5, 48, "elapsed_disagrees")):
+            row = list(good)
+            if index is not None:
+                row[index] = value
+            with self.subTest(expected=expected, index=index):
+                self.assertEqual(self.classify(*row), expected)
+        self.assertEqual(self.classify(999, 1000, 0xffffffff, 1004, 1100, 1, 3000), "qualified")
+        # Both WinMM and precise clocks return valid times but millisecond buckets disagree.
+        self.assertIsNone(action._checked_first_l_tick(10070000, 1000, 10070020))
+
+    @unittest.skipUnless(os.name == "nt" and os.environ.get("URGAL_TEST_X86_CLOCK_PROBE"),
+                         "Win32 code-page runner supplies its generated executable")
+    def test_x86_qpc_brackets_cross_to_x64_host_clock(self):
+        from collections import Counter
+        from pathlib import Path
+        from queue import Empty, Queue
+        import platform
+        import re
+        import subprocess
+        from threading import Thread
+        from time import get_clock_info, perf_counter_ns, sleep
+
+        self.assertEqual(C.sizeof(C.c_void_p), 8, "host Python must be 64-bit")
+        self.assertIn(platform.machine().lower(), ("amd64", "x86_64"), "ordinary runner must be x64")
+        self.assertEqual(get_clock_info("perf_counter").implementation, "QueryPerformanceCounter()")
+        source = Path(os.environ["URGAL_TEST_X86_CLOCK_PROBE"])
+        self.assertTrue(source.is_absolute() and source.name == "codepage_probe.exe" and source.is_file())
+        clock = action.first_l_event_clock()  # exact normal x64 bracket classifier
+        us = lambda: perf_counter_ns() // 1000
+        counts = Counter()
+        samples = Queue(maxsize=66)
+        try:
+            with subprocess.Popen([str(source), "--private-clock-brackets"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as proc:
+                def collect():
+                    for _ in range(65):
+                        line = proc.stdout.readline(96)
+                        samples.put(line)
+                        if not line:
+                            return
+
+                reader = Thread(target=collect, daemon=True)
+                reader.start()
+                try:
+                    self.assertTrue(samples.get(timeout=2) in (b"ready\n", b"ready\r\n"),
+                                    "x86 clock fixture start unverified")
+                    for i in range(64):
+                        sent = us()
+                        proc.stdin.write(b"s\n")
+                        proc.stdin.flush()
+                        line = samples.get(timeout=.5)
+                        received = us()
+                        tick, now = clock(), us()
+                        match = re.fullmatch(rb"([0-9]{1,16}) ([0-9]{1,10}) ([0-9]{1,16})\r?\n", line)
+                        self.assertIsNotNone(match, "unverified x86 source protocol")
+                        begin, source_tick, end = (int(value) for value in match.groups())
+                        counts[self.classify(sent, begin, source_tick, end, received, tick, now)] += 1
+                        # Vary clock phase outside the measured request, never the timer resolution.
+                        sleep((i % 4 + 1) / 1000)
+                    self.assertEqual(proc.wait(timeout=2), 0, "x86 clock fixture did not terminate successfully")
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait(timeout=2)
+                    reader.join(timeout=1)
+        except (Empty, OSError, subprocess.SubprocessError):
+            self.fail("bounded x86/x64 clock fixture unavailable")
+        bins = ("qpc_unverified", "age_over", "host_bracket_unverified", "same_bucket",
+                "tick_interval_unverified", "elapsed_disagrees", "qualified")
+        self.assertEqual(sum(counts.values()), 64)
+        print("HY_WINDOWS_CLOCK_CROSS_BITNESS " + " ".join(f"{b}={counts[b]}" for b in bins), flush=True)
+        # A coarse/noisy host can report zero qualified samples without
+        # attesting the dispatch gate. This CI measurement never opens it.
+        self.assertLess(counts["qpc_unverified"], 64, "no bracketed cross-bitness QPC sample")

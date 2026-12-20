@@ -54,7 +54,7 @@ if case == 'slow_ready': sleep(.10)
 (p / (side + '.ready')).touch()
 out('ready')
 if case == 'admission_early':
-    print('HY_PAIR_CHILD=keyed_admission:no_callback:offered:native_timeout', flush=True)
+    print('HY_PAIR_CHILD=keyed_admission:no_callback:offered:native_timeout:not_requested:not_reached', flush=True)
     print('HY_PAIR_CHILD=first_l_opportunity_unavailable', flush=True)
     sys.exit(2)
 if case == 'selector_early':
@@ -68,8 +68,10 @@ if case.startswith('admission:'):
     if 'late_record' in tokens:
         print('HY_PAIR_CHILD=closed', flush=True)
     for value in tokens:
-        print('HY_PAIR_CHILD=keyed_admission:' + value, flush=True)
-    print('HY_PAIR_CHILD=first_l_opportunity_unavailable', flush=True)
+        if value != 'dispatch_refused':
+            print('HY_PAIR_CHILD=keyed_admission:' + value, flush=True)
+    print('HY_PAIR_CHILD=' + ('first_l_dispatch_refused' if 'dispatch_refused' in tokens else
+                             'first_l_opportunity_unavailable'), flush=True)
     sys.exit(2)
 if case.startswith('selector:'):
     chunks = case.split(';')
@@ -238,17 +240,24 @@ class ConcurrentNaturalTests(unittest.TestCase):
                     self.assertEqual((result["scores"], code), ({"original": 0, "godot": 0}, 3))
 
     def test_only_one_verified_original_keyed_failure_crumb_can_be_reported(self):
-        value = "freshness_refused:offered:native_timeout"
+        value = "freshness_refused:offered:native_timeout:not_requested:not_reached"
         good = "admission:" + value
         for original, godot, keyed, expected in (
-            (good, "normal", True, {"host":"freshness_refused", "source":"offered","native":"native_timeout"}),
+            (good, "normal", True, {"host":"freshness_refused", "source":"offered", "native":"native_timeout",
+                                    "dispatch":"not_requested", "submission":"not_reached"}),
+            ("admission:delivered_fresh:offered:context_unavailable:first_l_pair_unverified:returned_partial"
+             ";dispatch_refused", "normal", True,
+             {"host":"delivered_fresh", "source":"offered", "native":"context_unavailable",
+              "dispatch":"first_l_pair_unverified", "submission":"returned_partial"}),
             (good, "normal", False, None),
             ("admission_early", "hang_before_ready", True, None),
             ("normal", good, True, None),
             (good + ";" + value, "normal", True, None),
             (good + ";late_record", "normal", True, None),
-            ("admission:no_callback:offered:unobserved", "normal", True, None),
-            ("admission:secret_raw_stamp:offered:native_timeout", "normal", True, None),
+            ("admission:no_callback:offered:unobserved:not_requested:not_reached", "normal", True, None),
+            ("admission:secret_raw_stamp:offered:native_timeout:not_requested:not_reached", "normal", True, None),
+            ("admission:delivered_fresh:offered:context_unavailable:first_l_clock_refused:returned_full", "normal", True, None),
+            ("admission:delivered_fresh:offered:context_unavailable:first_l_pair_unverified:secret_raw_stamp", "normal", True, None),
         ):
             with self.subTest(original=original, godot=godot, keyed=keyed):
                 result, code = self.pair(original, godot, keyed=keyed)

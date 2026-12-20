@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from hy_first_l_provenance import Attempt, Edge, NativeCommit, Poll, certify
-from .windows_game_input import FirstLDispatch
+from .windows_game_input import FIRST_L_SUBMISSIONS, FirstLDispatch
 from .hy_rhythm_receipt import Judgment, Result, Row, Score, Tier, Trigger, reduce_note
 
 SCRIPT = Path(__file__).with_name("hy_sr_rhythm.js")
@@ -19,6 +19,10 @@ KEYED_SOURCE = frozenset({"unobserved", "missing", "offered", "refused", "stale"
                           "cadence_noncomparable", "foreground_refused"})
 KEYED_NATIVE = frozenset({"unobserved", "native_timeout", "context_unavailable",
                           "phase_unobserved", "trial_unobserved", "first_l_observer_clock_unavailable"})
+KEYED_PRE_SUBMIT = frozenset({"first_l_focus_refused", "first_l_native_refused", "first_l_worker_is_gui",
+                              "first_l_layout_refused", "first_l_opportunity_stale", "first_l_clock_refused"})
+KEYED_OTHER_DISPATCH = frozenset({"first_l_pair_unverified", "first_l_attempt_used", "dispatch_unobserved"})
+KEYED_SUBMISSION = frozenset({"unobserved", *FIRST_L_SUBMISSIONS})
 
 
 class RhythmUnavailable(ValueError):
@@ -105,16 +109,33 @@ def decode_keyed_terminal(message, data):
     return source, native
 
 
+def keyed_dispatch(result, submission):
+    """Retain known request results without equating OS insertion to delivery."""
+    if result is None:
+        return "not_requested", "not_reached"
+    if type(result) is FirstLDispatch:
+        return "submitted", "returned_full"
+    if type(result) is str and result in KEYED_PRE_SUBMIT:
+        return result, "pre_submit"
+    reason = result if type(result) is str and result in KEYED_OTHER_DISPATCH else "dispatch_unobserved"
+    return reason, submission if type(submission) is str and submission in KEYED_SUBMISSION else "unobserved"
+
+
 def keyed_admission(phase):
     """Allowlisted original keyed failure crumb, never a pass or motion verdict."""
     if type(phase) is not str or not phase.startswith(KEYED_ADMISSION_PREFIX):
         return None
     values = phase[len(KEYED_ADMISSION_PREFIX):].split(":")
-    if len(values) != 3:
+    if len(values) != 5:
         return None
-    host, source, native = values
-    if host in KEYED_HOST and _keyed_disposition(source, native):
-        return {"host":host, "source":source, "native":native}
+    host, source, native, dispatch, submission = values
+    qualified_submission = (
+        (dispatch, submission) in (("not_requested", "not_reached"), ("submitted", "returned_full"))
+        or (dispatch in KEYED_PRE_SUBMIT and submission == "pre_submit")
+        or (dispatch in KEYED_OTHER_DISPATCH and submission in KEYED_SUBMISSION))
+    if (host in KEYED_HOST and _keyed_disposition(source, native) and qualified_submission
+            and (host != "no_callback" or dispatch == "not_requested")):
+        return {"host":host, "source":source, "native":native, "dispatch":dispatch, "submission":submission}
     return None
 
 
