@@ -78,10 +78,9 @@ static func all_presets() -> Array[Dictionary]:
 		{
 			"id": PRESET_ANIME_SR,
 			"name": "二次元超分",
-			"desc": "防黑边预处理 + VN-SR C08 2X 超分 + 轻度 CAS",
+			"desc": "VN-SR C08 2X 超分 + 轻度 CAS",
 			"perf": PERF_MEDIUM,
 			"chain": [
-				{"id": "a4k_clamp_highlights", "enabled": true, "params": {}},
 				{"id": "vnsr_c08", "enabled": true, "params": {}},
 				{"id": "cas", "enabled": true, "params": {"sharpness": 0.25}},
 			],

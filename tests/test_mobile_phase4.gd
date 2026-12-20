@@ -110,7 +110,7 @@ func _test_catalog_and_presets() -> void:
 	var presets := Catalog.all_presets()
 	_check(presets.size() == 5, "catalog has 5 one-click presets")
 	_check(Catalog.preset_chain(Catalog.PRESET_PASSTHROUGH).is_empty(), "passthrough preset has empty chain")
-	_check(Catalog.preset_chain(Catalog.PRESET_ANIME_SR).size() == 3, "anime_sr preset has 3 nodes")
+	_check(Catalog.preset_chain(Catalog.PRESET_ANIME_SR).size() == 2, "anime_sr preset has 2 nodes (vnsr_c08 + cas)")
 	_check(Catalog.preset_chain(Catalog.PRESET_NIGHT_CARE).size() == 2, "night_care preset has 2 nodes")
 
 	for scale_id: String in ["lanczos", "bicubic", "bilinear", "sharp_bilinear"]:
@@ -320,7 +320,7 @@ func _test_store_persistence_and_rollback() -> void:
 	s2.load_store()
 	var loaded_cfg := s2.get_filter_config(uri)
 	_check(String(loaded_cfg["preset"]) == Catalog.PRESET_ANIME_SR, "persisted preset reloads as anime_sr")
-	_check((loaded_cfg["chain"] as Array).size() == 3, "persisted anime_sr chain reloads with 3 nodes")
+	_check((loaded_cfg["chain"] as Array).size() == 2, "persisted anime_sr chain reloads with 2 nodes")
 
 	var custom_chain := [
 		{"id": "deband", "enabled": true, "params": {"threshold": 0.04, "range": 3.0}},
@@ -466,6 +466,13 @@ func _test_pr491_review_regressions() -> void:
 	_check(st_sz["active_nodes"].is_empty(), "vnsr_c08 on 1920x1200 is skipped instead of clamped")
 	_check(st_sz["skipped_nodes"].size() == 1 and String(st_sz["skipped_nodes"][0].get("code", "")) == "SIZE_LIMIT",
 		"vnsr_c08 on 1920x1200 reports SIZE_LIMIT")
+
+	# 3b. Default PRESET_ANIME_SR at 1920x1080 keeps VN-SR C08 active within 192 MiB budget
+	var st_1080 := sz_chain.configure(Catalog.preset_chain(Catalog.PRESET_ANIME_SR), tex, Vector2i(1920, 1080))
+	_check(st_1080["active_nodes"].has("vnsr_c08"),
+		"PRESET_ANIME_SR at 1920x1080 keeps vnsr_c08 active (active=%s, used=%d)" % [str(st_1080["active_nodes"]), int(st_1080["used_vram_bytes"])])
+	_check(int(st_1080["used_vram_bytes"]) <= Chain.DEFAULT_VRAM_BUDGET_BYTES,
+		"PRESET_ANIME_SR at 1920x1080 stays within 192 MiB VRAM budget")
 	sz_chain.clear()
 	sz_chain.queue_free()
 
