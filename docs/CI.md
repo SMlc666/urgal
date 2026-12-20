@@ -92,6 +92,8 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/ci_route.py`: Platform and Android CI select changed-file routes locally.
 - `tools/ci_route_policy.json`: shared input policy for the grouped workflow selectors.
 - `tools/runtime_compare/drivers/hy_rhythm_render_trace.gd`: bounded Hy profile used by the natural/keyed SR01 port drivers and the generated renderer canary.
+- `tools/runtime_compare/hy_paired_evidence.py`: protected same-host Hy worker evidence, sealed separately by category using the existing authenticated AES256 helper.
+- `tools/runtime_compare/test_hy_paired_evidence.py`: generated coverage for private worker capture, independent authenticated decryption, category isolation and failed capture/upload admission.
 - `tools/runtime_compare/run_hy_paired_natural.py`: same-host Hy SR01 joint probe, opt-in under the existing protected owner/main exact-cache native-profile job.
 - `tools/runtime_compare/test_run_hy_paired_natural.py`: generated Runtime/native-profile contracts cover concurrent owned-process cleanup, result status and protected route admission.
 - `tools/runtime_compare/compare_hy_first_l_frames.py`: compares source-stamped final-frame render trace packets for the pinned Hy SR01 first-note profile.
