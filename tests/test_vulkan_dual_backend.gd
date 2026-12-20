@@ -24,6 +24,7 @@ class ParityDummyEngine:
 	func get_engine_id() -> String:
 		return "parity_dummy"
 const SiglusEngine := preload("res://engines/siglus/siglus_engine.gd")
+const UrgalFramebuffer := preload("res://addons/urgal_core/render/urgal_framebuffer.gd")
 
 const PRODUCTION_SHADERS := [
 	{"path": "res://addons/urgal_core/render/urgal_blend.gdshader", "min_uniforms": 1},
@@ -77,6 +78,9 @@ func _run_all() -> void:
 	_test_mrt_parser_and_compute_transpiler()
 	await _test_filter_chain_dual_backend()
 
+	await process_frame
+	await process_frame
+	RenderingServer.force_sync()
 	RenderBackend.clear_test_override()
 	print("[test_vulkan_dual_backend] PASS=%d FAIL=%d" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
@@ -153,21 +157,13 @@ func _test_siglus_dual_backend() -> void:
 	var eng := SiglusEngine.new()
 	var real_has_rd := RenderBackend.supports_compute()
 
-	# 1. Safe default: CPU framebuffer until native core Render IR texture bridge lands
-	_check(not eng.auto_select_render_mode, "Siglus keeps auto_select_render_mode=false by default")
-	var default_decision := eng.resolve_render_mode(true)
-	_check(
-		int(default_decision.get("mode", -1)) == SiglusEngine.RENDER_MODE_CPU_FRAMEBUFFER,
-		"Siglus defaults safely to RENDER_MODE_CPU_FRAMEBUFFER"
-	)
-
-	# 2. Even when opted in, missing native texture bridge blocks Render IR safely
-	eng.auto_select_render_mode = true
+	# 1. auto_select_render_mode defaults to true, gated on native texture bridge + Vulkan RD
+	_check(eng.auto_select_render_mode, "Siglus enables auto_select_render_mode by default (gated on texture bridge)")
 	var unbridged_decision := eng.resolve_render_mode(true, -1, true)
 	_check(
 		int(unbridged_decision.get("mode", -1)) == SiglusEngine.RENDER_MODE_CPU_FRAMEBUFFER
 		and String(unbridged_decision.get("reason", "")) == "native_texture_bridge_unavailable_fallback_cpu",
-		"Siglus blocks Render IR when native texture bridge is absent"
+		"Siglus safely falls back to CPU when native texture bridge is absent"
 	)
 
 	# 3. With texture bridge satisfied (require_texture_bridge=false), Vulkan RD unlocks Render IR
@@ -205,6 +201,70 @@ func _test_siglus_dual_backend() -> void:
 	)
 	RenderBackend.clear_test_override()
 	eng.renderer.dispose_rd()
+
+	# 4. End-to-end Native C++ UrgalCoreHost Render IR Texture Bridge -> Vulkan RD GPU render test
+	var proj_root: String = ProjectSettings.globalize_path("res://").rstrip("/")
+	var mock_so: String = proj_root.path_join("native/build/liburgal_mock_core.so")
+	if ClassDB.class_exists("UrgalCoreHost") and FileAccess.file_exists(mock_so):
+		var prev_mode := OS.get_environment("URGAL_MOCK_CORE_MODE")
+		OS.set_environment("URGAL_MOCK_CORE_MODE", "render_ir")
+		var host: Object = ClassDB.instantiate("UrgalCoreHost")
+		var loaded := bool(host.call("load_core", mock_so))
+		if prev_mode.is_empty():
+			OS.unset_environment("URGAL_MOCK_CORE_MODE")
+		else:
+			OS.set_environment("URGAL_MOCK_CORE_MODE", prev_mode)
+		_check(loaded, "UrgalCoreHost loads liburgal_mock_core.so in render_ir mode")
+		if loaded:
+			var e2e := SiglusEngine.new()
+			e2e.core_host = host
+			_check(e2e.has_native_render_ir_texture_bridge(), "UrgalCoreHost exposes native Render IR texture bridge")
+			var supported := int(host.call("get_supported_render_modes"))
+			var dec := e2e.resolve_render_mode(true, supported, true)
+			if real_has_rd:
+				_check(int(dec.get("mode", -1)) == SiglusEngine.RENDER_MODE_RENDER_IR,
+					"Siglus auto-selects RENDER_MODE_RENDER_IR when native texture bridge + Vulkan RD are ready")
+				var created := bool(host.call("create_instance", proj_root, "", SiglusEngine.RENDER_MODE_RENDER_IR, 16, 16))
+				_check(created, "mock render_ir instance created")
+				if created:
+					var flags := int(host.call("step", 16, 16))
+					_check((flags & SiglusEngine.IR_DIRTY) != 0, "mock render_ir step marks IR_DIRTY")
+					var ir_json := String(host.call("acquire_render_ir_json"))
+					_check(not ir_json.is_empty(), "acquire_render_ir_json returns non-empty draw plan")
+					_check(int(host.call("get_render_ir_texture_count")) == 1, "native bridge captured 1 Render IR texture")
+					var tkey := String(host.call("get_render_ir_texture_key", 0))
+					var tw := int(host.call("get_render_ir_texture_width", 0))
+					var th := int(host.call("get_render_ir_texture_height", 0))
+					var trgba: PackedByteArray = host.call("get_render_ir_texture_rgba8", 0)
+					_check(tkey.begins_with("img_") and tw == 16 and th == 16 and trgba.size() == 16 * 16 * 4,
+						"native texture bridge returns valid img_<hash> 16x16 RGBA8 (%s)" % tkey)
+					var norm := UrgalRenderIR.normalize_json_draw_plan(ir_json)
+					_check(bool(norm.get("ok", false)), "mock Render IR JSON normalizes cleanly (%s)" % String(norm.get("error", "")))
+					if bool(norm.get("ok", false)):
+						var sync1 := e2e._sync_render_ir_textures(norm["plan"])
+						_check(bool(sync1.get("ok", false)) and int(sync1.get("uploaded", 0)) == 1,
+							"_sync_render_ir_textures uploads 1 texture on first frame")
+						var sync2 := e2e._sync_render_ir_textures(norm["plan"])
+						_check(bool(sync2.get("ok", false)) and int(sync2.get("uploaded", -1)) == 0,
+							"_sync_render_ir_textures caches unchanged content-addressed texture (0 re-uploads)")
+						var fb := UrgalFramebuffer.new()
+						fb.configure(16, 16)
+						var exec_res: Dictionary = e2e.renderer.execute_draw_plan(norm["plan"], fb)
+						_check(bool(exec_res.get("ok", false)),
+							"Siglus Vulkan RD executes native bridged Render IR draw plan (%s)" % String(exec_res.get("error", "")))
+						if bool(exec_res.get("ok", false)) and fb.surface != null and fb.surface.image != null:
+							var out_px := fb.surface.image.get_pixel(0, 0)
+							var exp_r := float(trgba[0]) / 255.0
+							var exp_g := float(trgba[1]) / 255.0
+							var exp_b := float(trgba[2]) / 255.0
+							_check(absf(out_px.r - exp_r) < 0.02 and absf(out_px.g - exp_g) < 0.02 and absf(out_px.b - exp_b) < 0.02,
+								"Siglus Vulkan RD output pixel matches native bridged texture (got %s vs %.2f,%.2f,%.2f)" % [str(out_px), exp_r, exp_g, exp_b])
+						fb.free()
+					host.call("destroy_instance")
+			else:
+				_check(int(dec.get("mode", -1)) == SiglusEngine.RENDER_MODE_CPU_FRAMEBUFFER,
+					"Siglus falls back to CPU on GLES3/headless even when native texture bridge is present")
+			e2e.renderer.dispose_rd()
 
 
 func _test_mrt_parser_and_compute_transpiler() -> void:
@@ -248,6 +308,23 @@ func _make_test_image(w: int, h: int) -> Image:
 			var b := 0.85 if ((x + y) % 4 == 0) else 0.15
 			img.set_pixel(x, y, Color(r, g, b, 1.0))
 	return img
+
+
+func _read_rd_texture_rgba8_safe(tex: Texture2DRD, w: int, h: int) -> Image:
+	if tex == null:
+		return null
+	var box := {"bytes": PackedByteArray()}
+	RenderingServer.call_on_render_thread(func() -> void:
+		var rd := RenderingServer.get_rendering_device()
+		var rid := tex.texture_rd_rid
+		if rd != null and rid.is_valid():
+			box["bytes"] = rd.texture_get_data(rid, 0)
+	)
+	await process_frame
+	var raw: PackedByteArray = box["bytes"]
+	if raw.size() != w * h * 4:
+		return null
+	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, raw)
 
 
 func _mean_abs_rgb_diff(a: Image, b: Image) -> float:
@@ -308,12 +385,9 @@ func _test_filter_chain_dual_backend() -> void:
 			await process_frame
 			var out_tex := prod_chain.output_texture
 			if out_tex is Texture2DRD:
-				var main_rd := RenderingServer.get_rendering_device()
-				var rd_rid := (out_tex as Texture2DRD).texture_rd_rid
-				if main_rd != null and rd_rid.is_valid():
-					var raw := main_rd.texture_get_data(rd_rid, 0)
-					var pimg := Image.create_from_data(64, 64, false, Image.FORMAT_RGBA8, raw)
-					if pimg != null and not pimg.is_empty():
+				var pimg := await _read_rd_texture_rgba8_safe(out_tex as Texture2DRD, 64, 64)
+				if pimg != null:
+					if not pimg.is_empty():
 						_check(pimg.save_png(vk_out_path) == OK, "saved production Vulkan Texture2DRD parity PNG")
 						if bool(mrt_exec.get("ok", false)):
 							var off_mae := _mean_abs_rgb_diff(pimg, mrt_exec["image"])
@@ -397,7 +471,6 @@ func _test_filter_chain_dual_backend() -> void:
 		root.add_child(dyn_chain)
 		var dst := dyn_chain.configure([{"id": "vnsr_c08", "enabled": true, "params": {}}], dyn_vp.get_texture(), Vector2i(32, 32))
 		_check(String(dst.get("execution_backend", "")) == "vulkan_compute", "dynamic sync test uses vulkan_compute")
-		var main_rd_dyn := RenderingServer.get_rendering_device()
 		var phase_colors: Array[Color] = [Color(1.0, 0.0, 0.0, 1.0), Color(0.0, 1.0, 0.0, 1.0), Color(0.0, 0.0, 1.0, 1.0)]
 		var phase_names: Array[String] = ["red", "green", "blue"]
 		for pi in phase_colors.size():
@@ -407,10 +480,11 @@ func _test_filter_chain_dual_backend() -> void:
 			_check(dyn_chain.step_compute_nodes(), "dynamic frame %s schedules compute" % phase_names[pi])
 			await process_frame
 			var dtex := dyn_chain.output_texture
-			if dtex is Texture2DRD and main_rd_dyn != null:
-				var drid := (dtex as Texture2DRD).texture_rd_rid
-				var raw := main_rd_dyn.texture_get_data(drid, 0)
-				var dimg := Image.create_from_data(64, 64, false, Image.FORMAT_RGBA8, raw)
+			if dtex is Texture2DRD:
+				var dimg := await _read_rd_texture_rgba8_safe(dtex as Texture2DRD, 64, 64)
+				_check(dimg != null, "dynamic frame %s reads back non-null Texture2DRD" % phase_names[pi])
+				if dimg == null:
+					continue
 				var px := dimg.get_pixel(32, 32)
 				if pi == 0:
 					_check(px.r > 0.75 and px.g < 0.25 and px.b < 0.25, "dynamic frame 1 tracks RED (got %s)" % str(px))

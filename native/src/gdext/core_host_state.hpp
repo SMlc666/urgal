@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace urgal::gdext {
 
@@ -47,7 +48,18 @@ struct UrgalCoreHostInstance {
     std::deque<std::string> message_boxes;
     uint32_t fb_width = 0;
     uint32_t fb_height = 0;
+    struct CachedIrTexture {
+        uint32_t texture_id = 0;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        std::string hash_hex;
+        std::string key;
+        std::vector<uint8_t> rgba8;
+    };
+
     uint64_t frame_index = 0;
+    uint64_t cached_ir_generation = 0;
+    std::vector<CachedIrTexture> cached_ir_textures;
     std::atomic<uint64_t> virtual_clock_us{core_host::kNoVirtualClock};
 
     ~UrgalCoreHostInstance();

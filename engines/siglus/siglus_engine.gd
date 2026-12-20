@@ -33,7 +33,7 @@ var core_search_dirs: PackedStringArray = PackedStringArray()
 var logical_width: int = DEFAULT_WIDTH
 var logical_height: int = DEFAULT_HEIGHT
 var render_mode: int = RENDER_MODE_CPU_FRAMEBUFFER
-var auto_select_render_mode: bool = false
+var auto_select_render_mode: bool = true
 var resolved_render_mode: int = RENDER_MODE_CPU_FRAMEBUFFER
 var render_backend_reason: String = ""
 var virtual_clock_ms: int = 0
@@ -46,6 +46,7 @@ var _audio_host := UrgalSiglusAudioHost.new()
 var _audio_player: AudioStreamPlayer
 var _sub_ms := 0.0
 var _render_mode_explicit := false
+var _uploaded_ir_texture_keys: Dictionary = {}
 
 
 func patch_target_id(detection: Dictionary) -> String:
@@ -356,6 +357,8 @@ func boot(p_game_dir: String) -> Error:
 	virtual_clock_ms = 0
 	last_step_flags = 0
 	_sub_ms = 0.0
+	_uploaded_ir_texture_keys.clear()
+	renderer.clear_textures()
 	if audio_clock != null:
 		audio_clock.configure(48000, 48000, 0.0)
 	is_booted = true
@@ -369,7 +372,12 @@ func set_render_mode(mode: int) -> void:
 
 
 func has_native_render_ir_texture_bridge() -> bool:
-	return core_host != null and core_host.has_method("acquire_render_ir_textures")
+	return core_host != null \
+		and core_host.has_method("get_render_ir_texture_count") \
+		and core_host.has_method("get_render_ir_texture_key") \
+		and core_host.has_method("get_render_ir_texture_width") \
+		and core_host.has_method("get_render_ir_texture_height") \
+		and core_host.has_method("get_render_ir_texture_rgba8")
 
 
 func resolve_render_mode(probe_rd := true, supported_modes_mask := -1, require_texture_bridge := true) -> Dictionary:
@@ -484,6 +492,10 @@ func tick(delta_sec: float) -> void:
 		if not bool(norm.get("ok", false)):
 			_fail_step(String(norm.get("error", "Invalid Render IR frame")))
 			return
+		var sync_res := _sync_render_ir_textures(norm["plan"])
+		if not bool(sync_res.get("ok", false)):
+			_fail_step(String(sync_res.get("error", "Failed to transfer native Render IR textures")))
+			return
 		var exec_res: Dictionary = renderer.execute_draw_plan(norm["plan"], framebuffer)
 		if not bool(exec_res.get("ok", false)):
 			_fail_step(String(exec_res.get("error", "RenderingDevice refused Render IR")))
@@ -512,6 +524,64 @@ func tick(delta_sec: float) -> void:
 		var pump := _audio_host.pump_from_core_host(core_host, playback.get_frames_available(), playback)
 		if not bool(pump.get("ok", false)):
 			_fail_step(String(pump.get("error", "Unable to deliver native audio")))
+
+
+func _sync_render_ir_textures(plan: Dictionary) -> Dictionary:
+	if not has_native_render_ir_texture_bridge():
+		return {"ok": true, "uploaded": 0}
+	var tex_count: int = int(core_host.call("get_render_ir_texture_count"))
+	if tex_count <= 0:
+		return {"ok": true, "uploaded": 0}
+
+	# Collect non-img_ aliases (e.g. reallive_<hash>, avg32_<hash>) referenced by commands.
+	var hash_aliases: Dictionary = {}
+	for pass_item: Variant in plan.get("passes", []):
+		if not (pass_item is Dictionary):
+			continue
+		for cmd_item: Variant in (pass_item as Dictionary).get("commands", []):
+			if not (cmd_item is Dictionary):
+				continue
+			var tkeys: Variant = (cmd_item as Dictionary).get("texture_keys", {})
+			if not (tkeys is Dictionary):
+				continue
+			var ih: String = String((tkeys as Dictionary).get("image_hash", ""))
+			var t0: String = String((tkeys as Dictionary).get("tex0", ""))
+			if not ih.is_empty() and not t0.is_empty() and t0 != ("img_" + ih):
+				var arr: PackedStringArray = hash_aliases.get(ih, PackedStringArray())
+				if not arr.has(t0):
+					arr.append(t0)
+					hash_aliases[ih] = arr
+
+	var uploaded := 0
+	var has_hash_fn := core_host.has_method("get_render_ir_texture_hash")
+	for i in tex_count:
+		var key: String = String(core_host.call("get_render_ir_texture_key", i))
+		var hash_hex: String = String(core_host.call("get_render_ir_texture_hash", i)) if has_hash_fn else ""
+		var tw: int = int(core_host.call("get_render_ir_texture_width", i))
+		var th: int = int(core_host.call("get_render_ir_texture_height", i))
+		if key.is_empty() or tw <= 0 or th <= 0:
+			continue
+
+		var targets := PackedStringArray()
+		if not _uploaded_ir_texture_keys.has(key):
+			targets.append(key)
+		if not hash_hex.is_empty() and hash_aliases.has(hash_hex):
+			for alias_key: String in (hash_aliases[hash_hex] as PackedStringArray):
+				if not _uploaded_ir_texture_keys.has(alias_key) and not targets.has(alias_key):
+					targets.append(alias_key)
+		if targets.is_empty():
+			continue
+
+		var rgba8: PackedByteArray = core_host.call("get_render_ir_texture_rgba8", i)
+		if rgba8.size() != tw * th * 4:
+			return {"ok": false, "error": "Native Render IR texture '%s' size mismatch (%d != %d)" % [key, rgba8.size(), tw * th * 4]}
+		for tkey: String in targets:
+			var reg := renderer.register_texture(tkey, tw, th, rgba8)
+			if not bool(reg.get("ok", false)):
+				return reg
+			_uploaded_ir_texture_keys[tkey] = true
+			uploaded += 1
+	return {"ok": true, "uploaded": uploaded}
 
 
 func _fail_step(message: String) -> void:
@@ -558,6 +628,8 @@ func shutdown() -> void:
 	framebuffer = null
 	retire_hosted_player(_player)
 	_player = null
+	_uploaded_ir_texture_keys.clear()
+	renderer.clear_textures()
 	renderer.dispose_rd()
 	_input_bridge = UrgalSiglusInputBridge.new()
 	if core_host != null:

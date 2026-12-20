@@ -485,6 +485,10 @@ jobs:
             timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
             "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --audio-driver Dummy --path . \
             --script res://tests/test_vulkan_dual_backend.gd
+          URGAL_REQUIRE_BACKEND=vulkan_mobile \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
+            "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+            --script res://tests/test_vulkan_dual_backend.gd
           python3 - << 'PYEOF'
           import os, numpy as np
           from PIL import Image

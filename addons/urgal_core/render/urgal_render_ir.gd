@@ -1270,7 +1270,22 @@ static func normalize_json_draw_plan(json: String) -> Dictionary:
 	var parser := JSON.new()
 	if parser.parse(json) != OK:
 		return _fail("Native core supplied malformed Render IR JSON")
-	return normalize_draw_plan(_exact_json_numbers(parser.data))
+	var data: Variant = _exact_json_numbers(parser.data)
+	if data is Dictionary:
+		var d: Dictionary = data
+		if d.has("passes") and d.has("logical_size") and not d.has("sprites"):
+			for k in d.keys():
+				if String(k) not in ["schema_version", "logical_size", "passes"]:
+					return _fail("plan: unknown top-level field '%s'" % String(k))
+			if not d.has("schema_version") or not _is_int(d["schema_version"]) or int(d["schema_version"]) != SCHEMA_VERSION:
+				return _fail("plan.schema_version: unsupported or missing schema_version")
+			var ls: Variant = d["logical_size"]
+			if not (ls is Array) or (ls as Array).size() != 2 or not _is_int(ls[0]) or not _is_int(ls[1]) or int(ls[0]) <= 0 or int(ls[1]) <= 0:
+				return _fail("plan.logical_size: expected [positive_int, positive_int]")
+			if not (d["passes"] is Array):
+				return _fail("plan.passes: expected Array")
+			return {"ok": true, "plan": d}
+	return normalize_draw_plan(data)
 
 
 static func _exact_json_numbers(value: Variant) -> Variant:

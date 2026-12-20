@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -29,7 +30,10 @@ struct UrgalCoreInstance {
     uint32_t last_modifiers = 0;
     uint32_t quit_requested = 0;
 
+    uint32_t render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
     std::vector<uint8_t> framebuffer;
+    std::string ir_json;
+    UrgalTextureViewV1 ir_tex_view{};
     std::string last_error_msg;
     UrgalHostCallbacksV1 host_cb{};
     bool has_host_cb = false;
@@ -97,6 +101,7 @@ int32_t mock_create(const UrgalCreateDescV1* desc, UrgalCoreInstance** out_insta
     auto* inst = new UrgalCoreInstance();
     inst->width = desc->viewport_width;
     inst->height = desc->viewport_height;
+    inst->render_mode = desc->render_mode;
     inst->sample_rate = desc->audio_sample_rate != 0u ? desc->audio_sample_rate : 48000u;
     inst->channels = desc->audio_channels != 0u ? desc->audio_channels : 2u;
     inst->instance_id = g_total_creates.fetch_add(1u, std::memory_order_relaxed) + 1u;
@@ -152,7 +157,7 @@ int32_t mock_step(UrgalCoreInstance* instance, uint64_t dt_us, UrgalStepResultV1
     ++instance->frame_index;
     paint_framebuffer(instance);
 
-    out_result->flags = URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_AUDIO_ACTIVE;
+    out_result->flags = (instance->render_mode == URGAL_RENDER_MODE_RENDER_IR ? URGAL_STEP_FLAG_IR_DIRTY : URGAL_STEP_FLAG_FRAME_DIRTY) | URGAL_STEP_FLAG_AUDIO_ACTIVE;
     if (instance->quit_requested != 0u) {
         out_result->flags |= URGAL_STEP_FLAG_QUIT_REQUESTED;
     }
@@ -180,6 +185,83 @@ int32_t mock_acquire_framebuffer(UrgalCoreInstance* instance, UrgalFramebufferVi
 void mock_release_framebuffer(UrgalCoreInstance* instance, const UrgalFramebufferViewV1* view) {
     (void)instance;
     (void)view;
+}
+
+std::string mock_fnv1a_rgba_hex(uint32_t w, uint32_t h, const std::vector<uint8_t>& rgba) {
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    auto mix = [&hash](uint8_t b) {
+        hash ^= static_cast<uint64_t>(b);
+        hash *= 0x00000100000001b3ULL;
+    };
+    for (int i = 0; i < 4; ++i) mix(static_cast<uint8_t>((w >> (i * 8)) & 0xFFu));
+    for (int i = 0; i < 4; ++i) mix(static_cast<uint8_t>((h >> (i * 8)) & 0xFFu));
+    for (uint8_t b : rgba) mix(b);
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(hash));
+    return std::string(buf, 16);
+}
+
+int32_t mock_acquire_render_ir(UrgalCoreInstance* instance, UrgalRenderIrViewV1* out_view) {
+    if (!instance || !out_view) return URGAL_CORE_ERR_INVALID_ARG;
+    if (out_view->struct_size < sizeof(UrgalRenderIrViewV1)) return URGAL_CORE_ERR_ABI_MISMATCH;
+
+    const std::string h = mock_fnv1a_rgba_hex(instance->width, instance->height, instance->framebuffer);
+    const std::string key = "img_" + h;
+    char buf[2048];
+    std::snprintf(
+        buf, sizeof(buf),
+        "{\"logical_size\":[%u,%u],\"passes\":[{\"clear_color\":[0.0,0.0,0.0,1.0],"
+        "\"commands\":[{\"blend_state\":{\"alpha_blend\":true,\"alpha_test\":false,"
+        "\"blend\":\"Normal\",\"blend_code\":0,\"culling\":false},"
+        "\"depth_state\":{\"depth_test\":false,\"depth_write\":false},"
+        "\"kind\":\"sprite_2d\",\"pass_name\":\"main\",\"render_target\":\"swapchain\","
+        "\"scissor_rect\":null,\"texture_keys\":{\"image_hash\":\"%s\","
+        "\"image_height\":%u,\"image_width\":%u,\"mask\":null,\"tex0\":\"%s\"},"
+        "\"transform\":{\"explicit_height\":%u,\"explicit_width\":%u,\"fit\":\"FullScreen\","
+        "\"rotate\":0.0,\"scale_x\":1.0,\"scale_y\":1.0,\"size_mode\":\"Explicit\","
+        "\"src_clip\":null,\"x\":0,\"y\":0,\"z\":0.0},"
+        "\"uniforms\":{\"alpha\":255,\"bright\":0,\"color_add_b\":0,\"color_add_g\":0,"
+        "\"color_add_r\":0,\"color_b\":0,\"color_g\":0,\"color_r\":0,\"color_rate\":0,"
+        "\"dark\":0,\"frame_index\":%llu,\"mask_center_x\":0,\"mask_center_y\":0,"
+        "\"mask_mode\":0,\"mask_offset_x\":0,\"mask_offset_y\":0,\"mesh_kind\":\"sprite_quad\","
+        "\"mono\":0,\"reverse\":0,\"sorter_layer\":0,\"sorter_order\":0,\"tr\":255,"
+        "\"wipe_fx_mode\":0}}],\"name\":\"main\",\"render_target\":\"swapchain\"}],\"schema_version\":1}",
+        instance->width, instance->height, h.c_str(), instance->height, instance->width, key.c_str(),
+        instance->height, instance->width, static_cast<unsigned long long>(instance->frame_index));
+    instance->ir_json = buf;
+
+    instance->ir_tex_view = {};
+    instance->ir_tex_view.struct_size = static_cast<uint32_t>(sizeof(UrgalTextureViewV1));
+    instance->ir_tex_view.texture_id = 1u;
+    instance->ir_tex_view.width = instance->width;
+    instance->ir_tex_view.height = instance->height;
+    instance->ir_tex_view.stride_bytes = instance->width * 4u;
+    instance->ir_tex_view.pixel_format = URGAL_PIXEL_FORMAT_RGBA8888;
+    instance->ir_tex_view.generation = instance->fb_generation;
+    instance->ir_tex_view.pixels = instance->framebuffer.data();
+    instance->ir_tex_view.byte_len = instance->framebuffer.size();
+
+    out_view->ir_version = 1u;
+    out_view->command_count = 1u;
+    out_view->texture_count = 1u;
+    out_view->generation = instance->fb_generation;
+    out_view->command_bytes = reinterpret_cast<const uint8_t*>(instance->ir_json.data());
+    out_view->command_byte_len = instance->ir_json.size();
+    out_view->textures = &instance->ir_tex_view;
+    return URGAL_CORE_OK;
+}
+
+void mock_release_render_ir(UrgalCoreInstance* instance, const UrgalRenderIrViewV1* view) {
+    (void)instance;
+    (void)view;
+}
+
+int32_t mock_acquire_texture(UrgalCoreInstance* instance, uint32_t texture_id, UrgalTextureViewV1* out_view) {
+    if (!instance || !out_view) return URGAL_CORE_ERR_INVALID_ARG;
+    if (out_view->struct_size < sizeof(UrgalTextureViewV1)) return URGAL_CORE_ERR_ABI_MISMATCH;
+    if (texture_id != 1u || instance->ir_tex_view.pixels == nullptr) return URGAL_CORE_ERR_NOT_FOUND;
+    *out_view = instance->ir_tex_view;
+    return URGAL_CORE_OK;
 }
 
 int32_t mock_audio_pull_f32(
@@ -399,6 +481,28 @@ const UrgalCoreApiV1 kUnknownModeApi = {
     mock_last_error
 };
 
+const UrgalCoreApiV1 kRenderIrApi = {
+    URGAL_CORE_ABI_VERSION_1,
+    static_cast<uint32_t>(sizeof(UrgalCoreApiV1)),
+    URGAL_ENGINE_MOCK,
+    URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_CPU_FRAMEBUFFER) | URGAL_RENDER_MODE_BIT(URGAL_RENDER_MODE_RENDER_IR),
+    "urgal_mock_core_render_ir",
+    "0.1.0",
+    mock_create,
+    mock_destroy,
+    mock_step,
+    mock_acquire_framebuffer,
+    mock_release_framebuffer,
+    mock_acquire_render_ir,
+    mock_release_render_ir,
+    mock_acquire_texture,
+    mock_audio_pull_f32,
+    mock_on_pointer,
+    mock_on_key,
+    mock_on_resize,
+    mock_last_error
+};
+
 const UrgalCoreApiV1 kHybridMissingIrApi = {
     URGAL_CORE_ABI_VERSION_1,
     static_cast<uint32_t>(sizeof(UrgalCoreApiV1)),
@@ -444,6 +548,7 @@ URGAL_CORE_API const UrgalCoreApiV1* urgal_core_get_api(uint32_t requested_abi_v
         if (std::strcmp(mode, "zero_modes") == 0) return &kZeroModesApi;
         if (std::strcmp(mode, "unknown_mode") == 0) return &kUnknownModeApi;
         if (std::strcmp(mode, "hybrid_missing_ir") == 0) return &kHybridMissingIrApi;
+        if (std::strcmp(mode, "render_ir") == 0) return &kRenderIrApi;
     }
     if (requested_abi_version != URGAL_CORE_ABI_VERSION_1) {
         return nullptr;

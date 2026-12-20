@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <new>
 
@@ -19,6 +20,8 @@ void UrgalCoreHostInstance::destroy_instance() {
     fb_width = 0;
     fb_height = 0;
     frame_index = 0;
+    cached_ir_generation = 0;
+    cached_ir_textures.clear();
     virtual_clock_us.store(core_host::kNoVirtualClock, std::memory_order_relaxed);
     core_host::ScopeGuard clear_messages([&] {
         std::lock_guard<std::mutex> lk(msg_mutex);
@@ -514,12 +517,36 @@ void call_core_host_get_framebuffer_height(void*, GDExtensionClassInstancePtr in
     set_return_int(r_ret, static_cast<int64_t>(static_cast<UrgalCoreHostInstance*>(instance)->fb_height));
 }
 
+constexpr uint32_t kMaxRenderIrTextures = 512u;
+constexpr size_t kMaxRenderIrTextureTotalBytes = 128u * 1024u * 1024u;
+
+std::string compute_fnv1a_rgba_hex(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba) {
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    auto mix = [&hash](uint8_t b) {
+        hash ^= static_cast<uint64_t>(b);
+        hash *= 0x00000100000001b3ULL;
+    };
+    for (int i = 0; i < 4; ++i) mix(static_cast<uint8_t>((width >> (i * 8)) & 0xFFu));
+    for (int i = 0; i < 4; ++i) mix(static_cast<uint8_t>((height >> (i * 8)) & 0xFFu));
+    for (uint8_t b : rgba) mix(b);
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(hash));
+    return std::string(buf, 16);
+}
+
 void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     if (!inst || !inst->core_instance || !inst->api || !inst->api->acquire_render_ir || !inst->api->release_render_ir) {
+        if (inst) {
+            inst->cached_ir_textures.clear();
+            inst->cached_ir_generation = 0;
+        }
         set_return_string(r_ret, "");
         return;
     }
+    inst->cached_ir_textures.clear();
+    inst->cached_ir_generation = 0;
+
     UrgalRenderIrViewV1 view{};
     view.struct_size = static_cast<uint32_t>(sizeof(UrgalRenderIrViewV1));
     int32_t rc = inst->api->acquire_render_ir(inst->core_instance, &view);
@@ -539,11 +566,121 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
                 out.assign(reinterpret_cast<const char*>(view.command_bytes), view.command_byte_len);
             }
         }
+        if (!out.empty() && view.textures && view.texture_count > 0u) {
+            const uint32_t tex_limit = std::min<uint32_t>(view.texture_count, kMaxRenderIrTextures);
+            size_t total_tex_bytes = 0;
+            inst->cached_ir_textures.reserve(tex_limit);
+            for (uint32_t i = 0; i < tex_limit; ++i) {
+                const UrgalTextureViewV1& tv = view.textures[i];
+                if (tv.struct_size < sizeof(UrgalTextureViewV1) || !tv.pixels) continue;
+                if (tv.width == 0u || tv.height == 0u || tv.width > 16384u || tv.height > 16384u) continue;
+                if (tv.pixel_format != URGAL_PIXEL_FORMAT_RGBA8888 && tv.pixel_format != URGAL_PIXEL_FORMAT_BGRA8888) continue;
+                const size_t row_bytes = static_cast<size_t>(tv.width) * 4u;
+                if (tv.stride_bytes < row_bytes) continue;
+                const size_t min_bytes = static_cast<size_t>(tv.height - 1u) * static_cast<size_t>(tv.stride_bytes) + row_bytes;
+                if (tv.byte_len < min_bytes) continue;
+                const size_t packed_bytes = row_bytes * static_cast<size_t>(tv.height);
+                if (total_tex_bytes + packed_bytes > kMaxRenderIrTextureTotalBytes) {
+                    inst->last_error = "acquire_render_ir_json: texture payload exceeds 128 MiB limit";
+                    break;
+                }
+                UrgalCoreHostInstance::CachedIrTexture cached{};
+                cached.texture_id = tv.texture_id;
+                cached.width = tv.width;
+                cached.height = tv.height;
+                cached.rgba8.resize(packed_bytes);
+                for (uint32_t y = 0; y < tv.height; ++y) {
+                    const uint8_t* src_row = tv.pixels + static_cast<size_t>(y) * static_cast<size_t>(tv.stride_bytes);
+                    uint8_t* dst_row = cached.rgba8.data() + static_cast<size_t>(y) * row_bytes;
+                    if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888) {
+                        std::memcpy(dst_row, src_row, row_bytes);
+                    } else {
+                        for (uint32_t x = 0; x < tv.width; ++x) {
+                            dst_row[x * 4u + 0u] = src_row[x * 4u + 2u];
+                            dst_row[x * 4u + 1u] = src_row[x * 4u + 1u];
+                            dst_row[x * 4u + 2u] = src_row[x * 4u + 0u];
+                            dst_row[x * 4u + 3u] = src_row[x * 4u + 3u];
+                        }
+                    }
+                }
+                cached.hash_hex = compute_fnv1a_rgba_hex(cached.width, cached.height, cached.rgba8);
+                cached.key = "img_" + cached.hash_hex;
+                total_tex_bytes += packed_bytes;
+                inst->cached_ir_textures.push_back(std::move(cached));
+            }
+            inst->cached_ir_generation = view.generation;
+        }
     } catch (const std::bad_alloc&) {
         out.clear();
+        inst->cached_ir_textures.clear();
         inst->last_error = "acquire_render_ir_json: out of memory";
     }
     set_return_string(r_ret, out);
+}
+
+void call_core_host_get_render_ir_texture_count(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    set_return_int(r_ret, inst ? static_cast<int64_t>(inst->cached_ir_textures.size()) : 0);
+}
+
+void call_core_host_get_render_ir_texture_id(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
+    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+        set_return_int(r_ret, 0);
+        return;
+    }
+    set_return_int(r_ret, static_cast<int64_t>(inst->cached_ir_textures[static_cast<size_t>(idx)].texture_id));
+}
+
+void call_core_host_get_render_ir_texture_key(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
+    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    set_return_string(r_ret, inst->cached_ir_textures[static_cast<size_t>(idx)].key);
+}
+
+void call_core_host_get_render_ir_texture_hash(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
+    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    set_return_string(r_ret, inst->cached_ir_textures[static_cast<size_t>(idx)].hash_hex);
+}
+
+void call_core_host_get_render_ir_texture_width(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
+    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+        set_return_int(r_ret, 0);
+        return;
+    }
+    set_return_int(r_ret, static_cast<int64_t>(inst->cached_ir_textures[static_cast<size_t>(idx)].width));
+}
+
+void call_core_host_get_render_ir_texture_height(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
+    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+        set_return_int(r_ret, 0);
+        return;
+    }
+    set_return_int(r_ret, static_cast<int64_t>(inst->cached_ir_textures[static_cast<size_t>(idx)].height));
+}
+
+void call_core_host_get_render_ir_texture_rgba8(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
+    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+        set_return_raw_bytes(r_ret, nullptr, 0);
+        return;
+    }
+    set_return_bytes(r_ret, inst->cached_ir_textures[static_cast<size_t>(idx)].rgba8);
 }
 
 void call_core_host_pop_message_box(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
@@ -600,6 +737,19 @@ void register_core_host_bindings() {
         register_method(cls, "get_framebuffer_width", call_core_host_get_framebuffer_width, GDEXTENSION_VARIANT_TYPE_INT, {});
         register_method(cls, "get_framebuffer_height", call_core_host_get_framebuffer_height, GDEXTENSION_VARIANT_TYPE_INT, {});
         register_method(cls, "acquire_render_ir_json", call_core_host_acquire_render_ir_json, GDEXTENSION_VARIANT_TYPE_STRING, {});
+        register_method(cls, "get_render_ir_texture_count", call_core_host_get_render_ir_texture_count, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(cls, "get_render_ir_texture_id", call_core_host_get_render_ir_texture_id, GDEXTENSION_VARIANT_TYPE_INT,
+            {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "get_render_ir_texture_key", call_core_host_get_render_ir_texture_key, GDEXTENSION_VARIANT_TYPE_STRING,
+            {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "get_render_ir_texture_hash", call_core_host_get_render_ir_texture_hash, GDEXTENSION_VARIANT_TYPE_STRING,
+            {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "get_render_ir_texture_width", call_core_host_get_render_ir_texture_width, GDEXTENSION_VARIANT_TYPE_INT,
+            {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "get_render_ir_texture_height", call_core_host_get_render_ir_texture_height, GDEXTENSION_VARIANT_TYPE_INT,
+            {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "get_render_ir_texture_rgba8", call_core_host_get_render_ir_texture_rgba8, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+            {{"index", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "pop_message_box", call_core_host_pop_message_box, GDEXTENSION_VARIANT_TYPE_STRING, {});
     });
 }
