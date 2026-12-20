@@ -134,3 +134,19 @@ visual evidence is unverified. This remains a non-green parity result; the
 protected job records that precise diagnosis in its summary. Generated
 stand-ins prove the launcher contract, not Windows graphics, audio, or
 stock behavior.
+
+
+For failed pairs, HY_PAIRED_PHASE reports fixed coordinator milestones
+only after the relevant checks. The terminal HY_PAIRED_NATURAL record
+can give a fixed failure reason and cause, and the last safe child phase
+seen on each side. Only allowlisted labels are recognized; no exception
+text, paths, free-form child logs, or packet data are copied into them. If owned cleanup cannot be
+verified, the coordinator returns code 2 and reports cleanup_unverified.
+A validated comparison already received appears separately as
+observation; it is never a successful cleanup or parity result. If no
+comparison was received, prior_failure preserves the known refusal
+without claiming a score.
+
+When diagnosing hosted runs, distinguish this Python receipt from the
+outer PowerShell/Actions step exit. A wrapper's reported exit alone does
+not establish the underlying launcher failure or authenticate evidence.

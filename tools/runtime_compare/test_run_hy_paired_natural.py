@@ -3,12 +3,14 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from run_hy_paired_natural import GODOT_CONSOLE, _run_pair, _verified_godot
+from run_hy_paired_natural import (GODOT_CONSOLE, _cleanup_processes, _in_scratch,
+                                   _prepare, _run_pair, _verified_godot)
 
 # Two real sibling stand-ins, separate lifetimes and protocol epochs. Only
 # the public launcher fixes the command; tests inject stand-ins internally.
@@ -40,6 +42,11 @@ if os.name == 'nt':
     assert in_job(W.HANDLE(-1), job, C.byref(assigned)) and assigned.value
 if case == 'hang_before_ready': sleep(40)
 if case == 'exit_failure': sys.exit(5)
+if case == 'private_failure':
+    print('HY_PAIR_CHILD=wait_title', flush=True)
+    print('HY_PAIR_CHILD=private secret error', flush=True)
+    print('HY_RHYTHM_PORT=C:/private/file', flush=True)
+    sys.exit(5)
 if case == 'slow_ready': sleep(.10)
 (p / (side + '.ready')).touch()
 out('ready')
@@ -77,14 +84,15 @@ print('HY_COMPOSITE_TRACE=' + json.dumps({
 
 
 class ConcurrentNaturalTests(unittest.TestCase):
-    def pair(self, original="slow_ready", godot="normal", timeout=6):
+    def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             specs = {}
             for side, case in (("original", original), ("godot", godot)):
                 cwd = root / side
                 cwd.mkdir()
-                specs[side] = ([sys.executable, "-B", "-c", CHILD, tmp, side, case], cwd, os.environ.copy())
+                exe = sys.executable if side != bad_exe else str(root / "missing-executable")
+                specs[side] = ([exe, "-B", "-c", CHILD, tmp, side, case], cwd, os.environ.copy())
             result = _run_pair(specs, root, timeout=timeout)
             if os.name == "posix":
                 # Parent-owned handles have been waited; failing/late children
@@ -133,17 +141,86 @@ class ConcurrentNaturalTests(unittest.TestCase):
 
     def test_late_packet_cannot_be_treated_as_zero(self):
         result, code = self.pair("normal", "late", timeout=4 if os.name == "nt" else .6)
-        self.assertEqual((result, code), ({"status": "not_run", "reason": "capture_timeout"}, 2))
+        self.assertEqual((result["status"], result["reason"], code), ("not_run", "capture_timeout", 2))
+        self.assertNotIn("scores", result)
 
     def test_missing_wrong_or_invalid_packet_fails_closed(self):
         for case in ("missing", "malformed", "foreign_source"):
             with self.subTest(case=case):
                 result, code = self.pair("normal", case)
-                self.assertEqual((result, code), ({"status": "not_run", "reason": "godot_trace_unverified"}, 2))
+                self.assertEqual((result["status"], result["reason"], code), ("not_run", "godot_trace_unverified", 2))
+                self.assertEqual(result["last_child_phase"]["godot"], "capture_closed")
+                self.assertNotIn("scores", result)
 
     def test_output_overrun_fails_closed(self):
         result, code = self.pair("normal", "overflow")
-        self.assertEqual((result, code), ({"status": "not_run", "reason": "godot_output_unverified"}, 2))
+        self.assertEqual((result["status"], result["reason"], code), ("not_run", "godot_output_unverified", 2))
+        self.assertNotIn("scores", result)
+
+
+    def test_preparation_timeout_names_the_boundary_and_never_echoes_argv(self):
+        with patch("run_hy_paired_natural.subprocess.run",
+                   side_effect=subprocess.TimeoutExpired(["private argv"], 15)):
+            result, code = _in_scratch(lambda run: _prepare(
+                run, run, run, run, {}, lambda _: None))
+        self.assertEqual((result, code), ({"status": "not_run", "reason": "godot_version_probe",
+                                          "cause": "timeout"}, 2))
+
+    def test_spawn_failure_is_not_a_missing_packet_or_timeout(self):
+        result, code = self.pair(bad_exe="godot")
+        self.assertEqual((result, code), ({"status": "not_run", "reason": "godot_spawn",
+                                          "cause": "missing"}, 2))
+
+    def test_child_diagnostic_keeps_only_fixed_stage_labels(self):
+        result, code = self.pair("private_failure", "hang_before_ready")
+        self.assertEqual((result, code), ({"status": "not_run", "reason": "original_child_failed",
+                                          "last_child_phase": {"original": "wait_title"}}, 2))
+
+    def test_cleanup_attempts_every_owned_child_after_failures(self):
+        job, original, godot = Mock(), Mock(), Mock()
+        job.close.side_effect = OSError("private job error")
+        for proc in (original, godot):
+            proc.poll.return_value = None
+        original.kill.side_effect = PermissionError("private kill error")
+        original.wait.side_effect = TimeoutError("private wait error")
+        problems = _cleanup_processes(job, {"original": original, "godot": godot}, {})
+        for proc in (original, godot):
+            proc.kill.assert_called_once()
+            proc.wait.assert_called_once_with(timeout=3)
+            proc.stdout.close.assert_called_once()
+        self.assertEqual(problems, [{"phase": "job_close", "cause": "system_error"},
+                                    {"phase": "original_terminate", "cause": "access_denied"},
+                                    {"phase": "original_wait", "cause": "timeout"}])
+
+    def test_valid_comparison_survives_cleanup_only_as_separate_evidence(self):
+        with tempfile.TemporaryDirectory() as root:
+            fake_scratch = Mock(name=str(root))
+            fake_scratch.name = root
+            fake_scratch.cleanup.side_effect = PermissionError("private temp path")
+
+            def close_failure(job, procs, outputs):
+                self.assertEqual(_cleanup_processes(job, procs, outputs), [])
+                return [{"phase": "job_close", "cause": "access_denied"}]
+
+            with (patch("run_hy_paired_natural.tempfile.TemporaryDirectory", return_value=fake_scratch),
+                  patch("run_hy_paired_natural._cleanup_processes", side_effect=close_failure)):
+                # This helper still needs a real independent directory for its
+                # two stand-ins; the mock applies only to stage scratch.
+                from tempfile import mkdtemp
+                import shutil
+                child_root = Path(mkdtemp(dir=root))
+                try:
+                    specs = {side: ([sys.executable, "-B", "-c", CHILD, str(child_root), side, "flat"],
+                                    child_root, os.environ.copy()) for side in ("original", "godot")}
+                    result, code = _in_scratch(lambda _: _run_pair(specs, child_root, timeout=8))
+                finally:
+                    shutil.rmtree(child_root)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["status"], "cleanup_unverified")
+        self.assertEqual(result["observation"]["status"], "no_resolved_difference_observed")
+        self.assertEqual(result["observation"]["scores"], {"original": 0, "godot": 0})
+        self.assertEqual(result["cleanup"], [{"phase": "job_close", "cause": "access_denied"},
+                                             {"phase": "scratch_cleanup", "cause": "access_denied"}])
 
 
 WORKFLOW = (Path(__file__).resolve().parents[2] / ".github/workflows/native-runtime-profile.yml").read_text()

@@ -24,6 +24,27 @@ HERE = Path(__file__).resolve().parent
 DRIVER = "res://tools/runtime_compare/drivers/hy_rhythm_natural.gd"
 PREFIX = b"HY_COMPOSITE_TRACE="
 EVENTS = tuple(b"HY_PAIR_WINDOW=" + label for label in (b"ready", b"open", b"closed"))
+CHILD_PHASE = b"HY_PAIR_CHILD="
+GODOT_RESULT = b"HY_RHYTHM_PORT="
+CHILD_PHASES = frozenset({
+    "worker_job_refused", "worker_launch_gate_timeout", "worker_launch_admitted",
+    "godot_start", "godot_launch_unavailable", "canvas_references_verified",
+    "attach", "wait_title", "wait_selector", "wait_first_timeout",
+    "paired_start_unavailable", "selector_input_hover_binding_unavailable",
+    "waiting_free_play", "free_play_entered", "perform_verified", "context_unavailable",
+    "trial_mismatch", "phase_unobserved", "trial_unobserved", "closed",
+    "host_unavailable", "provider_unavailable", "paired_child_unavailable",
+    "canvas_scope_unavailable", "stock_fixture_unverified", "canvas_references_unavailable",
+    "site_unavailable", "title_input_refused", "title_target_unavailable",
+    "free_play_selector_input_refused", "free_play_selector_target_unavailable",
+    "perform_not_reached", "timeout_unobserved", "observer_refused", "perform_unobserved",
+    "canvas_packet_unavailable", "capture_refused",
+})
+GODOT_FAILURES = frozenset({
+    "paired_configuration", "configuration", "fixture", "boot", "title", "selector",
+    "paired_start_unavailable", "play", "playback", "render", "chart", "render_trace_unavailable",
+    "session", "pre_timeout", "timeout_unverified", "timeout_unobserved",
+})
 PORT_FILES = ("SR.exe", "SR.pak", "Script.pak", "Song/SR01/Key.pak",
               "Song/SR01/Song.pak", "Song/SR01/song.adp")
 MAX_OUTPUT = 128 * 1024
@@ -94,7 +115,7 @@ class _Job:
     def close(self):
         try:
             if not self.api.TerminateJobObject(self.handle, 2):
-                raise OSError("job_cleanup_unverified")
+                raise C.WinError()
         finally:
             self.api.CloseHandle(self.handle)
 
@@ -102,6 +123,7 @@ class _Job:
 class _Output:
     def __init__(self, pipe):
         self.events, self.packets = [], []
+        self.phase = None
         self.fault = False
         self.done = Event()
         Thread(target=self._read, args=(pipe,), daemon=True).start()
@@ -125,6 +147,15 @@ class _Output:
                             self.fault = True
                         else:
                             self.events.append(monotonic_ns())
+                            self.phase = ("selector_ready", "capture_open", "capture_closed")[i]
+                    elif line.startswith(CHILD_PHASE):
+                        value = line[len(CHILD_PHASE):].decode("ascii", errors="replace")
+                        if value in CHILD_PHASES:
+                            self.phase = value
+                    elif line.startswith(GODOT_RESULT):
+                        value = line[len(GODOT_RESULT):].decode("ascii", errors="replace")
+                        if value in GODOT_FAILURES:
+                            self.phase = "godot_" + value
                     elif line.startswith(PREFIX):
                         self.packets.append(line[len(PREFIX):])
                         if len(self.packets) != 1 or len(self.events) != 3:
@@ -153,74 +184,147 @@ def _unavailable(reason):
     return {"status": "not_run", "reason": reason}, 2
 
 
-def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT):
+class _StageError(Exception):
+    def __init__(self, stage, cause):
+        self.stage, self.cause = stage, cause
+
+
+def _cause(error):
+    # Nothing from the exception's text, filename, or argv reaches the log.
+    if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
+        return "timeout"
+    if isinstance(error, PermissionError):
+        return "access_denied"
+    if isinstance(error, FileNotFoundError):
+        return "missing"
+    if isinstance(error, zipfile.BadZipFile):
+        return "invalid_archive"
+    if isinstance(error, ValueError):
+        return "invalid"
+    return "system_error"
+
+
+def _at(stage, call):
+    try:
+        return call()
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+        raise _StageError(stage, _cause(error)) from None
+
+
+def _failed_stage(error):
+    return {"status": "not_run", "reason": error.stage, "cause": error.cause}, 2
+
+
+def _after_cleanup(outcome, problems):
+    if not problems:
+        return outcome
+    result, _ = outcome
+    failure = {"status": "cleanup_unverified", "reason": "owned_cleanup_unverified",
+               "cleanup": problems}
+    if result.get("status") == "cleanup_unverified":
+        failure.update(result)
+        failure["cleanup"] = result["cleanup"] + problems
+    elif "scores" in result:
+        failure["observation"] = result  # Valid evidence, never a passing run.
+    else:
+        failure["prior_failure"] = result
+    return failure, 2
+
+
+def _cleanup_processes(job, procs, outputs):
+    problems = []
+
+    def attempt(phase, call):
+        try:
+            call()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            problems.append({"phase": phase, "cause": _cause(error)})
+
+    if job is not None:
+        attempt("job_close", job.close)
+    for side, p in procs.items():
+        attempt(side + "_terminate", lambda: p.kill() if p.poll() is None else None)
+    for side, p in procs.items():
+        attempt(side + "_wait", lambda: p.wait(timeout=3))
+        # A reader normally owns the pipe, including error paths.
+        if side not in outputs:
+            attempt(side + "_pipe_close", p.stdout.close)
+    return problems
+
+
+def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None):
     """Only main supplies the fixed checked-in Windows worker commands."""
     procs, outputs = {}, {}
-    job = _Job() if os.name == "nt" else None
+    job = None
     try:
-        for side, (argv, cwd, env) in specs.items():
-            if job is not None:
-                env = {**env, "URGAL_HY_PAIR_JOB": str(job.handle)}
-            p = procs[side] = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                **(job.options() if job else {}))
-            if job is not None and not job.add(p.pid):
-                return _unavailable(side + "_job_unavailable")
-            outputs[side] = _Output(p.stdout)
-        deadline = monotonic() + timeout
-        (gate / "launch").touch(exist_ok=False)
-        released = None
-        while True:
-            codes = {side: p.poll() for side, p in procs.items()}
-            for side, code in codes.items():
-                if code not in (None, 0):
-                    return _unavailable(side + "_child_failed")
-                if outputs[side].fault:
-                    return _unavailable(side + "_output_unverified")
-            if not released and all(len(o.events) >= 1 for o in outputs.values()):
-                released = monotonic_ns()
-                (gate / "go").touch(exist_ok=False)
-            if all(code == 0 for code in codes.values()) and all(o.done.is_set() for o in outputs.values()):
-                break
-            if monotonic() >= deadline:
-                return _unavailable("capture_timeout" if released else "selector_ready_timeout")
-            sleep(.01)
-        traces = {}
-        for side in ("original", "godot"):
-            try:
-                traces[side] = outputs[side].natural_trace(side)
-            except (TraceError, ValueError, RecursionError):
-                return _unavailable(side + "_trace_unverified")
-        verdict = compare(*traces.values())
-        if not released or any(len(o.events) != 3 or not o.events[0] <= released <= o.events[1]
-                               for o in outputs.values()):
-            return _unavailable("window_markers_unverified")
-        start = max(o.events[1] for o in outputs.values())
-        end = min(o.events[2] for o in outputs.values())
-        overlap_us = max(0, (end - start) // 1000)
-        relation = verdict["relation"]
-        if not overlap_us:
-            relation = "host_observation_overlap_unverified"
-        result = {"status": relation, "host_receipt_overlap_us": overlap_us,
-                  "scores": {side: verdict[side]["score_delta"] for side in outputs},
-                  "motion": {side: verdict[side]["motion"] for side in outputs},
-                  "issues": {side: verdict[side]["issues"] for side in outputs}}
-        return result, {"no_resolved_difference_observed": 0, "observed_difference": 1,
-                        "observed_timing_difference": 1,
-                        "natural_judgment_agrees_visual_unverified": 3}.get(relation, 2)
+        job = _at("job_create", _Job) if os.name == "nt" else None
+        outcome = _collect_pair(specs, gate, timeout, job, procs, outputs, progress)
+    except _StageError as error:
+        outcome = _failed_stage(error)
     finally:
+        problems = _cleanup_processes(job, procs, outputs)
+    if outcome[1] == 2 and "scores" not in outcome[0]:
+        phases = {side: out.phase for side, out in outputs.items() if out.phase is not None}
+        if phases:
+            outcome[0]["last_child_phase"] = phases
+    return _after_cleanup(outcome, problems)
+
+
+def _collect_pair(specs, gate, timeout, job, procs, outputs, progress):
+    for side, (argv, cwd, env) in specs.items():
+        if job is not None:
+            env = {**env, "URGAL_HY_PAIR_JOB": str(job.handle)}
+        p = procs[side] = _at(side + "_spawn", lambda: subprocess.Popen(
+            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, **(job.options() if job else {})))
+        if job is not None and not _at(side + "_job_assign", lambda: job.add(p.pid)):
+            return _unavailable(side + "_job_unavailable")
+        outputs[side] = _at(side + "_pipe_start", lambda: _Output(p.stdout))
+    deadline = monotonic() + timeout
+    _at("launch_gate", lambda: (gate / "launch").touch(exist_ok=False))
+    progress("workers_launched")
+    released = None
+    while True:
+        codes = {side: _at(side + "_poll", p.poll) for side, p in procs.items()}
+        for side, code in codes.items():
+            if code not in (None, 0):
+                outputs[side].done.wait(timeout=.1)  # bounded final breadcrumb drain
+                return _unavailable(side + "_child_failed")
+            if outputs[side].fault:
+                return _unavailable(side + "_output_unverified")
+        if not released and all(len(o.events) >= 1 for o in outputs.values()):
+            released = monotonic_ns()
+            _at("play_gate", lambda: (gate / "go").touch(exist_ok=False))
+            progress("paired_play_released")
+        if all(code == 0 for code in codes.values()) and all(o.done.is_set() for o in outputs.values()):
+            break
+        if monotonic() >= deadline:
+            return _unavailable("capture_timeout" if released else "selector_ready_timeout")
+        sleep(.01)
+    traces = {}
+    for side in ("original", "godot"):
         try:
-            if job is not None:
-                job.close()
-        finally:
-            for p in procs.values():
-                if p.poll() is None:
-                    p.kill()
-            for side, p in procs.items():
-                p.wait(timeout=3)
-                # A reader owns the pipe unless startup failed before it.
-                if side not in outputs:
-                    p.stdout.close()
+            traces[side] = outputs[side].natural_trace(side)
+        except (TraceError, ValueError, RecursionError):
+            return _unavailable(side + "_trace_unverified")
+    verdict = compare(*traces.values())
+    if not released or any(len(o.events) != 3 or not o.events[0] <= released <= o.events[1]
+                           for o in outputs.values()):
+        return _unavailable("window_markers_unverified")
+    progress("paired_traces_verified")
+    start = max(o.events[1] for o in outputs.values())
+    end = min(o.events[2] for o in outputs.values())
+    overlap_us = max(0, (end - start) // 1000)
+    relation = verdict["relation"]
+    if not overlap_us:
+        relation = "host_observation_overlap_unverified"
+    result = {"status": relation, "host_receipt_overlap_us": overlap_us,
+              "scores": {side: verdict[side]["score_delta"] for side in outputs},
+              "motion": {side: verdict[side]["motion"] for side in outputs},
+              "issues": {side: verdict[side]["issues"] for side in outputs}}
+    return result, {"no_resolved_difference_observed": 0, "observed_difference": 1,
+                    "observed_timing_difference": 1,
+                    "natural_judgment_agrees_visual_unverified": 3}.get(relation, 2)
 
 
 def _wait(gate, name, seconds):
@@ -234,6 +338,11 @@ def _wait(gate, name, seconds):
 
 def _mark(name):
     print("HY_PAIR_WINDOW=" + name, flush=True)
+
+
+def _child_phase(category):
+    if category in CHILD_PHASES:
+        print(CHILD_PHASE.decode("ascii") + category, flush=True)
 
 
 def _original(gate, game, reader, api, job):
@@ -258,10 +367,12 @@ def _original(gate, game, reader, api, job):
         return _wait(gate, "go", PAIR_TIMEOUT)
 
     canvas = PairedCanvas()
-    verdict, _ = capture(game, lambda _: None, canvas=canvas, canvas_reader=reader,
-                         paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid))
+    verdict, failure = capture(game, _child_phase, canvas=canvas, canvas_reader=reader,
+                               paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid))
     packet = canvas.packet() if verdict is not None else None
     if packet is None:
+        _child_phase(failure if failure in CHILD_PHASES else
+                     "canvas_packet_unavailable" if verdict is not None else "capture_refused")
         return 2
     print(PREFIX.decode("ascii") + json.dumps(packet, separators=(",", ":")), flush=True)
     return 0
@@ -278,13 +389,21 @@ def _worker(role, gate, thing, reader):
         return 2
     assigned = W.BOOL()
     if not job or not api.IsProcessInJob(W.HANDLE(-1), job, C.byref(assigned)) or not assigned.value:
+        _child_phase("worker_job_refused")
         return 2
     if not _wait(gate, "launch", 5):
+        _child_phase("worker_launch_gate_timeout")
         return 2
+    _child_phase("worker_launch_admitted")
     if role == "original":
         return _original(gate, thing, reader, api, job)
     base = [str(thing), "--headless", "--audio-driver", "Dummy", "--max-fps", "120", "--path", str(reader)]
-    return subprocess.run(base + ["--script", DRIVER], stdin=subprocess.DEVNULL, check=False).returncode
+    _child_phase("godot_start")
+    try:
+        return subprocess.run(base + ["--script", DRIVER], stdin=subprocess.DEVNULL, check=False).returncode
+    except (OSError, subprocess.SubprocessError):
+        _child_phase("godot_launch_unavailable")
+        return 2
 
 
 def _verified_godot(console):
@@ -300,37 +419,114 @@ def _verified_godot(console):
     return True
 
 
-def _prepare(game, godot, codec, run, env):
+def _prepare(game, godot, codec, run, env, progress):
     def quiet(argv, timeout, cwd=ROOT):
         return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout).returncode == 0
 
-    version = subprocess.run([str(godot), "--version"], env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
+    version = _at("godot_version_probe", lambda: subprocess.run(
+        [str(godot), "--version"], env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15))
     if version.returncode or version.stdout.strip() != b"4.7.stable.official.5b4e0cb0f":
         return "godot_version_unverified"
+    progress("godot_version_verified")
     archive, project = run / "project.zip", run / "project"
-    if not quiet(["git", "diff", "--quiet", "HEAD", "--"], 10):
+    if not _at("port_tree_check", lambda: quiet(["git", "diff", "--quiet", "HEAD", "--"], 10)):
         return "port_source_unverified"
-    if not quiet(["git", "archive", "--format=zip", "-o", str(archive), "HEAD"], 30):
+    if not _at("port_project_export", lambda: quiet(
+            ["git", "archive", "--format=zip", "-o", str(archive), "HEAD"], 30)):
         return "port_source_unavailable"
-    with zipfile.ZipFile(archive) as z:
-        z.extractall(project)
-    archive.unlink()
-    library = project / "native/bin/windows/urgal_native.dll"
-    library.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(codec, library)
-    if (not quiet([sys.executable, "-B", "tools/prepare_entis_player.py"], 40, project)
-            or not quiet([str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project),
-                          "--editor", "--import", "--quit"], 105, project)):
+
+    def extract():
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(project)
+        archive.unlink()
+        library = project / "native/bin/windows/urgal_native.dll"
+        library.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(codec, library)
+
+    _at("port_project_extract", extract)
+    progress("port_project_staged")
+    if not _at("port_overlay_stage", lambda: quiet(
+            [sys.executable, "-B", "tools/prepare_entis_player.py"], 40, project)):
+        return "port_overlay_failed"
+    if not _at("port_editor_import", lambda: quiet(
+            [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project),
+             "--editor", "--import", "--quit"], 105, project)):
         return "port_import_failed"
-    for relative in PORT_FILES:
-        source, dest = game / relative, run / "port-game" / relative
-        if source.resolve(strict=True) != source or not source.is_file():
-            return "port_fixture_unverified"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, dest)
+    progress("port_imported")
+
+    def stage_assets():
+        for relative in PORT_FILES:
+            source, dest = game / relative, run / "port-game" / relative
+            if source.resolve(strict=True) != source or not source.is_file():
+                return False
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, dest)
+        return True
+
+    if not _at("port_fixture_stage", stage_assets):
+        return "port_fixture_unverified"
+    progress("port_fixture_staged")
     return None
+
+
+def _in_scratch(callback):
+    try:
+        scratch = _at("scratch_create", lambda: tempfile.TemporaryDirectory(prefix="urgal-hy-pair-"))
+    except _StageError as error:
+        return _failed_stage(error)
+    problems = []
+    try:
+        try:
+            run = _at("scratch_resolve", lambda: Path(scratch.name).resolve(strict=True))
+            outcome = callback(run)
+        except _StageError as error:
+            outcome = _failed_stage(error)
+    finally:
+        try:
+            scratch.cleanup()
+        except OSError as error:
+            problems.append({"phase": "scratch_cleanup", "cause": _cause(error)})
+    return _after_cleanup(outcome, problems)
+
+
+def _profile(a, progress):
+    try:
+        game, godot, codec, reader = _at("input_paths", lambda: tuple(
+            p.resolve(strict=True) for p in (a.game, a.godot, a.codec, a.canvas_reader)))
+        if find_spec("frida") is None:
+            return _unavailable("original_provider_unavailable")
+        if (codec.name, reader.name) != ("urgal_native.dll", "urgal_hy_first_l_refs.dll"):
+            return _unavailable("fixture_unverified")
+        if not _at("godot_install_check", lambda: _verified_godot(godot)):
+            return _unavailable("godot_install_unverified")
+    except _StageError as error:
+        return _failed_stage(error)
+    progress("godot_install_verified")
+
+    def run_profile(run):
+        gate, saves = run / "gate", run / "saves"
+        _at("scratch_gate", gate.mkdir)
+        _at("scratch_saves", saves.mkdir)
+        base = [sys.executable, "-B", str(Path(__file__).resolve()), "_worker"]
+
+        def profile_env(role):
+            return {k: v for k, v in isolated_env(run, role).items() if k.upper() in WORKER_ENV}
+
+        original, port = _at("scratch_env", lambda: (profile_env("original"), profile_env("godot")))
+        error = _prepare(game, godot, codec, run, port, progress)
+        if error:
+            return _unavailable(error)
+        port.update(URGAL_HY_COMPOSITE_TRACE="1", URGAL_HY_PAIRED_DIR=gate.as_posix(),
+                    URGAL_PRIVATE_HY_GAME=(run / "port-game").as_posix(),
+                    URGAL_PRIVATE_HY_SAVES=saves.as_posix())
+        return _run_pair({
+            "original": (base + ["original", str(gate), str(game), str(reader)], ROOT, original),
+            "godot": (base + ["godot", str(gate), str(godot), str(run / "project")], ROOT, port),
+        }, gate, progress=progress)
+
+    return _in_scratch(run_profile)
 
 
 def main():
@@ -347,39 +543,10 @@ def main():
     a = parser.parse_args()
     result, code = _unavailable("windows_x64_required")
     if os.name == "nt" and struct.calcsize("P") == 8:
-        try:
-            game, godot, codec, reader = (p.resolve(strict=True) for p in
-                (a.game, a.godot, a.codec, a.canvas_reader))
-            if find_spec("frida") is None:
-                print('HY_PAIRED_NATURAL={"status":"not_run","reason":"original_provider_unavailable"}')
-                return 2
-            if (codec.name, reader.name) != ("urgal_native.dll", "urgal_hy_first_l_refs.dll"):
-                raise ValueError("fixture_unverified")
-            with tempfile.TemporaryDirectory(prefix="urgal-hy-pair-") as d:
-                run = Path(d).resolve()
-                gate = run / "gate"
-                gate.mkdir()
-                saves = run / "saves"
-                saves.mkdir()
-                base = [sys.executable, "-B", str(Path(__file__).resolve()), "_worker"]
-                def profile_env(role):
-                    return {k: v for k, v in isolated_env(run, role).items() if k.upper() in WORKER_ENV}
+        def progress(phase):
+            print("HY_PAIRED_PHASE=" + phase, flush=True)
 
-                original, port = profile_env("original"), profile_env("godot")
-                error = (_prepare(game, godot, codec, run, port) if _verified_godot(godot)
-                         else "godot_install_unverified")
-                if error:
-                    result, code = _unavailable(error)
-                else:
-                    port.update(URGAL_HY_COMPOSITE_TRACE="1", URGAL_HY_PAIRED_DIR=gate.as_posix(),
-                                URGAL_PRIVATE_HY_GAME=(run / "port-game").as_posix(),
-                                URGAL_PRIVATE_HY_SAVES=saves.as_posix())
-                    result, code = _run_pair({
-                        "original": (base + ["original", str(gate), str(game), str(reader)], ROOT, original),
-                        "godot": (base + ["godot", str(gate), str(godot), str(run / "project")], ROOT, port),
-                    }, gate)
-        except (OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError):
-            result, code = _unavailable("paired_host_unavailable")
+        result, code = _profile(a, progress)
     print("HY_PAIRED_NATURAL=" + json.dumps(result, separators=(",", ":")), flush=True)
     return code
 
