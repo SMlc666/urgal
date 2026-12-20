@@ -8,7 +8,7 @@ from .hy_rhythm_receipt import Judgment, Result, Row, Score, Tier, Trigger, redu
 SCRIPT = Path(__file__).with_name("hy_sr_rhythm.js")
 EXE_SHA256 = "2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
 STATUS = ("context_unavailable", "trial_mismatch", "phase_unobserved", "trial_unobserved",
-          "predictive_input_seen")
+          "predictive_input_seen", "first_l_observer_clock_unavailable")
 OPPORTUNITY_EVENT = "hy.rhythm.first-l-opportunity"
 OPPORTUNITY_STATES = frozenset({"delivered_fresh", "missing", "transport_missing", "stale",
                                 "refused", "cadence_noncomparable"})

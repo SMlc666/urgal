@@ -158,12 +158,25 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
 
     function bindKeyedClocks() {
         if (uptime) return;
-        const bind = (dll, name, result, args) => new NativeFunction(
-            Process.getModuleByName(dll).getExportByName(name), result, args,
+        const bind = (p, result, args) => new NativeFunction(p, result, args,
             {abi:'stdcall', scheduling:'exclusive', traps:'none'});
-        const clock = bind('kernel32.dll', 'QueryInterruptTimePrecise', 'void', ['pointer']);
+        const kernel = Process.getModuleByName('kernel32.dll');
+        const load = bind(kernel.getExportByName('LoadLibraryExW'), 'pointer', ['pointer','pointer','uint']);
+        const resolve = bind(kernel.getExportByName('GetProcAddress'), 'pointer', ['pointer','pointer']);
+        const api = load(Memory.allocUtf16String('api-ms-win-core-realtime-l1-1-1.dll'), ptr(0), 0x800);
+        invariant(!api.isNull()); // LOAD_LIBRARY_SEARCH_SYSTEM32, no application-path fallback.
+        const address = resolve(api, Memory.allocUtf8String('QueryInterruptTimePrecise'));
+        invariant(!address.isNull());
+        const path = p => p.replace(/\\/g, '/').replace(/^\/\/\?\//, '').toLowerCase();
+        const root = /^(.+)\/(?:system32|syswow64)\/kernel32\.dll$/.exec(path(kernel.path))?.[1];
+        const backing = Process.findModuleByAddress(address);
+        const file = backing && path(backing.path);
+        invariant(root && file && file.startsWith(root + '/')
+            && /^(?:system32|syswow64)\/[^/]+\.dll$/.test(file.slice(root.length + 1)));
+        const clock = bind(address, 'void', ['pointer']);
         const slot = Memory.alloc(8);
-        foreground = bind('user32.dll', 'GetForegroundWindow', 'pointer', []);
+        foreground = bind(Process.getModuleByName('user32.dll').getExportByName('GetForegroundWindow'),
+            'pointer', []);
         uptime = () => {
             clock(slot);
             return Number(BigInt(slot.readU64().toString()) / 10000n & 0xffffffffn);
@@ -327,7 +340,9 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
         hook(START, function() {
             if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;
             invariant(session === null);
-            if (firstLKeyed) bindKeyedClocks();
+            if (firstLKeyed) {
+                try { bindKeyedClocks(); } catch (_) { finish('first_l_observer_clock_unavailable'); return; }
+            }
             session = {thread: this.threadId, first: true, frame: null};
             this.session = session;
             stage = 'free_play_entered';

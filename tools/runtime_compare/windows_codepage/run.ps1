@@ -30,6 +30,13 @@ try {
     }
     # Distinct paths keep the loader's per-executable manifest cache out of the comparison.
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ja-JP.manifest') -Destination ($local + '.manifest')
+    $clock = @(& $plain '--first-l-clock')
+    $clockExit = $LASTEXITCODE
+    if ($clock.Count -ne 1 -or $clock[0] -cnotmatch '^legacy_kernel32=[01] precise_read=(verified|module_unavailable|symbol_unavailable|reading_unavailable)$') {
+        throw 'Unexpected x86 realtime API canary receipt'
+    }
+    Write-Output ('HY_WINDOWS_CLOCK_X86 ' + $clock[0])
+    if ($clockExit -ne 0) { throw 'The x86 realtime API canary could not read uptime' }
     Write-Receipt 'plain' $plain
     Write-Receipt 'ja-JP' $local
 } finally {
