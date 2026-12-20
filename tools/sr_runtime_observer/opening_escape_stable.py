@@ -13,6 +13,12 @@ MAX_GAP_MS = 150
 MAX_ONE_SAMPLE_MS = 55
 MAX_HOLD_MS = 130
 MIN_STABLE_MS = 90
+MOTION_ROI = (0, 100, 470, 380)
+MOTION_DELTA = .45
+# A long visible repeat is a diagnostic threshold, not a target frame time.
+CADENCE_PAIR_MS = 25
+CADENCE_REPEAT_MS = 75
+CADENCE_MIN_REPEAT_SAMPLES = 4
 
 
 class Unobserved(ValueError):
@@ -57,6 +63,37 @@ def panel_sample(image, base, base_lum):
     ratio = mean(image) / base_lum
     pred = base.point(lambda n: int(n * ratio))
     return ratio, mae(image, pred, FIRST) > 3, mae(image, pred, END_ROWS[1]) > 5
+
+
+def cadence_status(blind_intervals, longest_repeat_ms):
+    if longest_repeat_ms >= CADENCE_REPEAT_MS:
+        return "LONG_REPEAT_OBSERVED"
+    return "COVERAGE_SPARSE" if blind_intervals else "NO_LONG_REPEAT_OBSERVED"
+
+
+def sampled_cadence(captures):
+    """Compare admitted samples, including the first settled frame only as a bound."""
+    first = captures[0]
+    count, longest, widest, blind = 1, 0, 0, 0
+    for idx in range(1, len(captures)):
+        previous, sample = captures[idx-1], captures[idx]
+        # Either capture could have acquired anywhere inside its own bracket.
+        span = sample.interval.end - previous.interval.begin
+        widest = max(widest, span)
+        wide = span > CADENCE_PAIR_MS * NS_MS
+        blind += wide
+        if idx == len(captures)-1:
+            break  # The settled tail is not an animation repeat.
+        if wide or mae(sample.image, first.image, MOTION_ROI) > MOTION_DELTA:
+            first, count = sample, 1
+            continue
+        count += 1
+        if count >= CADENCE_MIN_REPEAT_SAMPLES:
+            longest = max(longest, sample.interval.begin - first.interval.end)
+    longest_ms = longest // NS_MS  # lower bound between sampled exposures
+    return {"status": cadence_status(blind, longest_ms), "blind_intervals": blind,
+            "max_sample_span_ms": (widest + NS_MS - 1) // NS_MS,
+            "longest_repeat_ms": longest_ms}
 
 
 def measure(before, down, release, captures):
@@ -108,10 +145,10 @@ def measure(before, down, release, captures):
     if (stable <= onset or len(window) < 4
             or window[-1].interval.begin - window[0].interval.end < MIN_STABLE_MS * NS_MS):
         raise Unobserved("no_stable_panel")
+    motion = captures[onset:stable+1]
     changed = []
-    motion_roi = (0, 100, 470, 380)
-    for row in captures[onset:stable+1]:
-        if not changed or mae(row.image, changed[-1], motion_roi) > .45:
+    for row in motion:
+        if not changed or mae(row.image, changed[-1], MOTION_ROI) > MOTION_DELTA:
             changed.append(row.image)
     if len(changed) < 3:
         raise Unobserved("motion_unobserved")
@@ -119,4 +156,5 @@ def measure(before, down, release, captures):
     return dict(first_row_ms=relative_ms(previous_onset, captures[onset].interval.end, down),
                 settled_rows_ms=relative_ms(captures[stable-1].interval.begin, window[0].interval.end, down),
                 settled_samples=len(window), distinct_motion=len(changed),
-                background_ratio_permille=round(1000 * end_ratio))
+                background_ratio_permille=round(1000 * end_ratio),
+                cadence=sampled_cadence(motion))
