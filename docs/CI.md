@@ -96,6 +96,8 @@ possible local callers outside the repository.
 
 ## Durable tool admissions
 
+- `tools/runtime_compare/drivers/hy_song_clef_pin.gd`: native bounded in-memory reference fingerprint for the owner-dispatched exact-cache Hy port smoke. Only the validated SHA-256 of the one clef BMP can reach the public log; no gameplay, audio, captures or original asset bytes are emitted by this driver.
+
 New files under `tools/` other than documentation and editor UIDs need a
 reviewed entry here describing the persistent caller or maintained contract.
 Temporary troubleshooting scripts should remain outside the tracked tree.

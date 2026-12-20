@@ -10,11 +10,14 @@ import sys
 import tempfile
 
 from native.hy_sr_dispatch import EXE_SHA256
+from native.hy_first_l_optics import PACK_DIGEST, PACK_SIZE
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_RECEIPT = 64 * 1024
 HOME_KEYS = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
              "XDG_DATA_HOME", "XDG_CACHE_HOME", "TEMP", "TMP", "TMPDIR")
+CLEF_PIN_PREFIX = "HY_CLEF_BMP_SHA256="
+CLEF_PIN_PATTERN = CLEF_PIN_PREFIX + r"[0-9a-f]{64}"
 ACTOR = "res://tests/kogado_hy/test_hy_actor_story_weather.gd"
 ACTOR_DIAGNOSTIC_PREFIX = "HY_ACTOR_WEATHER_FAILURE="
 ACTOR_DIAGNOSTICS = frozenset({
@@ -25,6 +28,7 @@ ACTOR_DIAGNOSTICS = frozenset({
     "feather_pixels_short", "rain_pixels_short", "phase_count",
 })
 CASES = (
+    ("clef_pin", "res://tools/runtime_compare/drivers/hy_song_clef_pin.gd", "env", (), (CLEF_PIN_PATTERN,)),
     ("hover", "res://tests/kogado_hy/test_hy_ui_sounds.gd", "env", (), (
         r"HY_AUTHORED_TITLE_HOVER=playback_active", r"HY_AUTHORED_TITLE_HOVER=playback_muted",
     )),
@@ -75,6 +79,12 @@ def outcome(game, godot, run, codec, *, root=ROOT):
     with (game / "SR.exe").open("rb") as exe:
         if hashlib.file_digest(exe, "sha256").hexdigest() != EXE_SHA256:
             return "FIXTURE_UNVERIFIED", 2
+    pack = game / "SR.pak"
+    if pack.resolve(strict=True) != pack or pack.stat().st_size != PACK_SIZE:
+        return "FIXTURE_UNVERIFIED", 2
+    with pack.open("rb") as data:
+        if hashlib.file_digest(data, "sha256").hexdigest() != PACK_DIGEST:
+            return "FIXTURE_UNVERIFIED", 2
     bootstrap = isolated_env(run, "port-setup")
     code, receipt = invoke(["git", "rev-parse", "HEAD^{tree}"], root, run, bootstrap,
                            timeout=10, capture=True)
@@ -111,6 +121,13 @@ def outcome(game, godot, run, codec, *, root=ROOT):
                 if bounded and len(diagnostics) == 1 and diagnostics[0] in ACTOR_DIAGNOSTICS:
                     print("HY_PORT_AUTHORED_ACTOR_DIAG=" + name + ":" + diagnostics[0], flush=True)
                 return name.upper() + "_FAILED", 1
+            if name == "clef_pin":
+                # Emit the sole lowercase SHA-256 from this specific case only;
+                # all other child content remains private.
+                pins = [line for line in lines if line.startswith(CLEF_PIN_PREFIX)]
+                if len(pins) != 1 or re.fullmatch(CLEF_PIN_PATTERN, pins[0]) is None:
+                    return "CLEF_PIN_FAILED", 1
+                print(pins[0], flush=True)
             print("HY_PORT_AUTHORED_CASE=" + name + ":PASS", flush=True)
     finally:
         installed.unlink(missing_ok=True)
