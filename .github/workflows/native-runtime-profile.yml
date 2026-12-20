@@ -314,6 +314,7 @@ jobs:
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
       - name: Run the selected owned game profile
+        id: owned_capture
         shell: pwsh
         env:
           GAME_PROFILE: ${{ inputs.profile }}
@@ -542,7 +543,8 @@ jobs:
               $codec = Join-Path $build 'Release/urgal_native.dll'
               if ($hyPairedNatural) {
                 $references = Join-Path $build 'Release/urgal_hy_first_l_refs.dll'
-                & py -3.12 -B tools/runtime_compare/run_hy_paired_natural.py "$game" "$godot" "$codec" "$references"
+                $evidence = Join-Path $env:RUNNER_TEMP ('hy-paired-private-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT)
+                & py -3.12 -B tools/runtime_compare/run_hy_paired_natural.py "$game" "$godot" "$codec" "$references" --evidence-dir "$evidence"
                 $pairedExit = $LASTEXITCODE
                 if ($pairedExit -eq 3 -and $env:GITHUB_STEP_SUMMARY) {
                   Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @(
@@ -580,3 +582,52 @@ jobs:
               Remove-Item -LiteralPath $codecRoot -Recurse -Force
             }
           }
+
+      - name: Seal paired diagnostic categories after capture
+        id: paired_evidence
+        if: ${{ always() && inputs.profile == 'hy-sr-paired-natural' }}
+        shell: pwsh
+        env:
+          PAIRED_EVIDENCE_READY: ${{ !cancelled() && steps.owned_capture.outputs.paired_evidence_ready == 'true' }}
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+        run: |
+          $suffix = $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT
+          $plain = Join-Path $env:RUNNER_TEMP ('hy-paired-private-' + $suffix)
+          $sealed = Join-Path $env:RUNNER_TEMP ('hy-paired-sealed-' + $suffix)
+          try {
+            if ($env:PAIRED_EVIDENCE_READY -ceq 'true') {
+              & py -3.12 -B tools/runtime_compare/hy_paired_evidence.py "$plain" "$sealed"
+              if ($LASTEXITCODE -ne 0) { Write-Output 'HY_PAIRED_EVIDENCE_SEAL=FAILED' }
+            } else {
+              Write-Output 'HY_PAIRED_EVIDENCE={"logs":"absent","traces":"absent","screenshots":"absent"}'
+            }
+          } catch {
+            Write-Output 'HY_PAIRED_EVIDENCE_SEAL=FAILED'
+          } finally {
+            Remove-Item Env:SR_OPENING_EVIDENCE_PASSPHRASE -ErrorAction SilentlyContinue
+            try {
+              if (Test-Path -LiteralPath $plain) { Remove-Item -LiteralPath $plain -Recurse -Force }
+            } catch {
+              Write-Output 'HY_PAIRED_EVIDENCE_CLEANUP=UNVERIFIED'
+            }
+          }
+          # Packaging is a separate diagnostic, not the paired capture exit.
+          exit 0
+      - name: Upload sealed paired logs only
+        if: ${{ always() && !cancelled() && inputs.profile == 'hy-sr-paired-natural' && steps.paired_evidence.outputs.logs == 'ready' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hy-paired-logs-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hy-paired-sealed-${{ github.run_id }}-${{ github.run_attempt }}/logs.zip.gpg
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - name: Upload sealed paired scalar traces only
+        if: ${{ always() && !cancelled() && inputs.profile == 'hy-sr-paired-natural' && steps.paired_evidence.outputs.traces == 'ready' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hy-paired-traces-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hy-paired-sealed-${{ github.run_id }}-${{ github.run_attempt }}/traces.zip.gpg
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
