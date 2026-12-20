@@ -380,6 +380,8 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
             observed = specs["original"][2].get(OBSERVE_GREAT_ENV) == "1"
             if observed or original.key_admission["native"] not in KEYED_OBSERVED.values():
                 outcome[0]["original_key_admission"] = dict(original.key_admission)
+                if observed and original.key_admission["host"] == "delivered_fresh":
+                    outcome[0]["trial"] = "first_l_observation"
     if evidence is not None:
         for side, out in outputs.items():
             if out.done.is_set():

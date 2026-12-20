@@ -4,8 +4,6 @@ from dataclasses import dataclass
 from threading import Lock
 import time
 
-from hy_first_l_provenance import plausible_observed_tick
-
 LONG, DWORD, HANDLE = C.c_int32, C.c_uint32, C.c_void_p
 _ENUM = getattr(C, "WINFUNCTYPE", C.CFUNCTYPE)(C.c_int, HANDLE, C.c_ssize_t)
 _ABSOLUTE_UNCOALESCED_MOVE = 0x8000 | 0x4000 | 0x2000 | 0x0001  # ABSOLUTE, VIRTUALDESK, MOVE_NOCOALESCE, MOVE
@@ -261,8 +259,6 @@ class FirstLObservedDispatch:
 
     start_us: int
     end_us: int
-    before_tick: int
-    after_tick: int
 
 
 FIRST_L_SUBMISSIONS = ("returned_zero", "returned_partial", "returned_full")
@@ -275,7 +271,7 @@ class FirstLSubmission:
     state: str = "unobserved"
 
 
-def owned_first_l_once(pid, *, expected_window, before_press, qpc_us, event_tick,
+def owned_first_l_once(pid, *, expected_window, before_press, qpc_us, event_tick=None,
                        size=(640, 480), api=None, submission=None, observational=False):
     """Bound attempt at the fixed first chart L, with no retry or retarget.
 
@@ -283,10 +279,11 @@ def owned_first_l_once(pid, *, expected_window, before_press, qpc_us, event_tick
     must share its producer's QPC epoch; it is not a schedule or a bound
     on future polling. FirstLDispatch means Windows accepted the pair;
     the caller must separately certify the buffered edge/target-row score.
-    Observational mode only records a WinMM sanity bracket and cannot
-    produce that causal receipt, even if the event really scored.
+    Observational mode uses QPC only; it cannot produce that causal
+    receipt, even if a native event really scored.
     """
-    if not callable(qpc_us) or not callable(event_tick) or type(observational) is not bool:
+    if (not callable(qpc_us) or type(observational) is not bool
+            or (event_tick is not None if observational else not callable(event_tick))):
         raise TypeError("first_l_clock_unavailable")
     if submission is not None and (type(submission) is not FirstLSubmission or submission.state != "unobserved"):
         raise TypeError("first_l_submission_unavailable")
@@ -387,15 +384,15 @@ def _owned_keyboard_pair(pid, expected_window, before_press, size, api,
     if first_l:
         if observational:
             sampled_before = qpc_us()
-        tick = event_tick()
-        if observational and u.GetForegroundWindow() != expected_window:
-            return prefix + "_focus_refused"
+            if u.GetForegroundWindow() != expected_window:
+                return prefix + "_focus_refused"
+        else:
+            tick = event_tick()
         now = qpc_us()
         if type(now) is not int or not 0 <= now - evidence.sampled_us <= 8000:
             return prefix + "_opportunity_stale"
         if observational:
-            if (type(sampled_before) is not int or not evidence.sampled_us <= sampled_before <= now
-                    or not plausible_observed_tick(tick, evidence.tick)):
+            if type(sampled_before) is not int or not evidence.sampled_us <= sampled_before <= now:
                 return prefix + "_clock_refused"
         else:
             if type(tick) is not int or not 0 <= tick < 2**32:
@@ -414,13 +411,9 @@ def _owned_keyboard_pair(pid, expected_window, before_press, size, api,
         return prefix + "_pair_unverified"
     if observational and count == 2:
         end = qpc_us()
-        after_tick = event_tick()
-        sampled_after = qpc_us()
-        if (not all(type(n) is int for n in (end, sampled_after))
-                or not now <= end <= sampled_after <= now + 8000
-                or not plausible_observed_tick(after_tick, tick) or ready(check_keys=False) != thread):
+        if type(end) is not int or not 0 <= end - now <= 8000 or ready(check_keys=False) != thread:
             return prefix + "_pair_unverified"
-        return FirstLObservedDispatch(now, end, tick, after_tick)
+        return FirstLObservedDispatch(now, end)
     if count == 1:  # Cleanup of our down only; no second down and never a pass.
         u.SendInput(1, C.cast(C.byref(up), C.POINTER(_Input)), length)
     if count != 2 or u.GetForegroundWindow() != expected_window:
@@ -458,9 +451,7 @@ def _first_l_legacy_clock():
     return legacy
 
 
-def first_l_event_clock(*, observational=False):
-    if observational:
-        return _first_l_legacy_clock()
+def first_l_event_clock():
     precise, legacy = _first_l_precise_clock(), _first_l_legacy_clock()
 
     def qualified_tick():
