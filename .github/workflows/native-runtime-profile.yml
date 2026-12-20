@@ -14,10 +14,14 @@ on:
         required: true
         options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-inspect-sealed-logs]
       hy_sealed_logs_run_id:
-        description: Completed owner-dispatched main run ID (sealed Hy paired logs reader only)
+        description: Completed owner-dispatched main run ID (sealed Hy paired evidence reader only)
         type: number
         required: false
         default: 0
+      hy_sealed_inspect_traces:
+        description: Read only the sealed trace summary instead of the logs summary
+        type: boolean
+        default: false
       hy_rhythm_source:
         description: Original ZIP source (Hy rhythm or paired natural; paired requires cache)
         type: choice
@@ -645,10 +649,11 @@ jobs:
     permissions:
       actions: read
     steps:
-      - name: Summarize only the existing same-run sealed logs
+      - name: Summarize only one existing same-run sealed evidence category
         shell: bash
         env:
           SOURCE_RUN: ${{ github.event.inputs.hy_sealed_logs_run_id }}
+          SOURCE_TRACES: ${{ github.event.inputs.hy_sealed_inspect_traces }}
           EVIDENCE_TOKEN: ${{ github.token }}
           EVIDENCE_KEY: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
         run: |
@@ -658,6 +663,11 @@ jobs:
 
           API = 'https://api.github.com/repos/SMlc666/urgal/actions'
           SOURCE_WORKFLOW = '.github/workflows/native-runtime-profile.yml'
+          UPLOAD_STEPS = {'logs': 'Upload sealed paired logs only',
+                          'traces': 'Upload sealed paired scalar traces only'}
+          TRACE_SIDES = ('original', 'godot')
+          TRACE_HEADER = {'schema': 1, 'profile': 'hy_sr01_first_l',
+                          'surface': 'final_game_canvas', 'clock': 'monotonic_us'}
           REPOSITORY_ID, OWNER_ID, WORKFLOW_ID = 1493717321, 162772932, 458000788
           REQUIRED = {'manifest.json', 'outcome.json', 'phases.json'}
           STREAMS = {f'{side}.{kind}' for side in ('original', 'godot', 'port_overlay_stage',
@@ -750,7 +760,7 @@ jobs:
                       'run_unverified')
               return meta['run_attempt'], meta['head_sha']
 
-          def require_capture(result, run, attempt, head):
+          def require_capture(result, run, attempt, head, category='logs'):
               jobs = result['jobs']
               require(type(jobs) is list and 1 <= len(jobs) <= 20
                       and exact_number(result['total_count'], len(jobs)), 'run_unverified')
@@ -771,7 +781,7 @@ jobs:
                   return steps[0]['number']
               require(completed_step('Run the selected owned game profile', ('success', 'failure'))
                       < completed_step('Seal paired diagnostic categories after capture', ('success',))
-                      < completed_step('Upload sealed paired logs only', ('success',)), 'run_unverified')
+                      < completed_step(UPLOAD_STEPS[category], ('success',)), 'run_unverified')
 
           def verified_artifact(result, run, name, head):
               require(exact_number(result['total_count'], 1) and type(result['artifacts']) is list
@@ -789,7 +799,8 @@ jobs:
                       'source_unverified')
               return item['id'], item['size_in_bytes'], item['digest'][7:]
 
-          def get_ciphertext(token, run):
+          def get_ciphertext(token, run, category='logs'):
+              require(category in UPLOAD_STEPS, 'source_unverified')
               opener = urllib.request.build_opener(NoRedirect())
               headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
                          'X-GitHub-Api-Version': '2022-11-28'}
@@ -806,8 +817,8 @@ jobs:
               attempt_api = f'{run_api}/attempts/{attempt}'
               require(verified_run(get_json(attempt_api), run) == (attempt, head),
                       'run_unverified')
-              require_capture(get_json(attempt_api + '/jobs?per_page=20'), run, attempt, head)
-              name = f'hy-paired-logs-attempt-{attempt}'
+              require_capture(get_json(attempt_api + '/jobs?per_page=20'), run, attempt, head, category)
+              name = f'hy-paired-{category}-attempt-{attempt}'
               found = get_json(f'{run_api}/artifacts?name={name}&per_page=2')
               artifact, size, digest = verified_artifact(found, run, name, head)
               artifact_api = f'{API}/artifacts/{artifact}/zip'
@@ -828,7 +839,8 @@ jobs:
                   outer = response.read(size + 1)
               require(len(outer) == size and hashlib.sha256(outer).hexdigest() == digest,
                       'source_unverified')
-              return read_zip(outer, {'logs.zip.gpg'}, set(), size)['logs.zip.gpg']
+              member = f'{category}.zip.gpg'
+              return read_zip(outer, {member}, set(), size)[member]
 
           def read_zip(blob, allowed, optional, cap):
               with zipfile.ZipFile(io.BytesIO(blob)) as archive:
@@ -939,19 +951,99 @@ jobs:
                       'original_stdout': {'eof': original['eof'], 'truncated': original['truncated']}
                           if original is not None else None}
 
+          def trace_side(blob, side):
+              # The protected natural capture archive permits only these typed canvas records;
+              # read in memory, and keep all exact samples and timestamps out of the summary.
+              packet = parse(blob)
+              require(type(packet) is dict and packet.keys() == {'source', 'records', *TRACE_HEADER}
+                      and packet['source'] == side and exact_number(packet['schema'], 1)
+                      and all(packet[k] == v for k, v in TRACE_HEADER.items()), 'trace_unverified')
+              rows = packet['records']
+              require(type(rows) is list and 1 <= len(rows) <= 4096, 'trace_unverified')
+              last_t = frame_t = seq = -1
+              judgment = end = None
+              pre, post = [], []
+              sequence_gap = producer_gap = False
+              for row in rows:
+                  require(type(row) is dict and type(row.get('t_us')) is int
+                          and 0 <= row['t_us'] < 2**63 and row['t_us'] >= last_t
+                          and end is None, 'trace_unverified')
+                  t = last_t = row['t_us']
+                  kind = row.get('kind')
+                  if kind == 'frame':
+                      keys = {'kind', 't_us', 'seq'}
+                      dy = row.get('note_dy')
+                      require(row.keys() in (keys, keys | {'note_dy'})
+                              and type(row['seq']) is int and seq < row['seq'] < 2**63
+                              and t > frame_t and ('note_dy' not in row
+                                  or type(dy) is int and -480 <= dy <= 480), 'trace_unverified')
+                      sequence_gap |= row['seq'] != seq + 1
+                      seq, frame_t = row['seq'], t
+                      (pre if judgment is None else post).append((t, dy))
+                  elif kind == 'anchor':
+                      keys = {'kind', 't_us', 'name', 'action_id'}
+                      require(row.get('action_id') == 'first_l', 'trace_unverified')
+                      if row.get('name') == 'judgment' and judgment is None:
+                          require(row.keys() == keys | {'score_delta'}
+                                  and exact_number(row['score_delta'], 0), 'trace_unverified')
+                          judgment = t
+                      elif row.get('name') == 'window_end' and judgment is not None:
+                          require(row.keys() == keys and judgment < t, 'trace_unverified')
+                          end = t
+                      else:
+                          raise Refusal('trace_unverified')
+                  else:
+                      require(kind == 'gap' and row.keys() == {'kind', 't_us'}, 'trace_unverified')
+                      producer_gap = True
+              require(end is not None, 'trace_unverified')
+              # A frame at the judgment's clock value belongs to the post-judgment window
+              # even when it precedes the anchor record, matching the comparator's t < judgment.
+              post = [(t, dy) for t, dy in pre if t == judgment] + post
+              pre = [(t, dy) for t, dy in pre if t < judgment]
+              def sample(dy):
+                  return 'missing' if dy is None else 'zero' if dy == 0 else 'positive' if dy > 0 else 'negative'
+              counts = collections.Counter(sample(dy) for _, dy in pre)
+              recent_zero = next((t for t, dy in reversed(pre) if dy == 0), None)
+              age = 'none'
+              if recent_zero is not None:
+                  age = next((f'up_to_{ms}_ms' for ms in (8, 16, 33, 50)
+                              if judgment - recent_zero <= ms * 1000), 'over_50_ms')
+              qualified_post = next((i for i, (_, dy) in enumerate(post) if dy is None), len(post))
+              followup = ('none' if not qualified_post else 'less_than_175_ms'
+                          if post[qualified_post - 1][0] - judgment < 175000 else 'at_least_175_ms')
+              if sequence_gap or producer_gap:
+                  qualified_post, followup = 0, 'unverified_gap'
+              return {'pre_frames': len(pre), 'pre_recognized_zero': counts['zero'],
+                      'pre_recognized_positive': counts['positive'], 'pre_recognized_negative': counts['negative'],
+                      'pre_omitted': counts['missing'], 'last_pre_frame': sample(pre[-1][1]) if pre else 'no_frame',
+                      'last_zero_age': age, 'post_frames': len(post),
+                      'post_omitted': sum(dy is None for _, dy in post),
+                      'post_contiguous_recognized': qualified_post, 'post_followup': followup,
+                      'reports_sequence_gap': sequence_gap, 'reports_producer_gap': producer_gap}
+
+          def summarize_traces(plaintext):
+              entries = read_zip(plaintext, {f'{side}.json' for side in TRACE_SIDES}, set(), MAX_MEMBER)
+              return {'status': 'verified',
+                      **{side: trace_side(entries[f'{side}.json'], side) for side in TRACE_SIDES}}
+
           def main():
               token = os.environ.pop('EVIDENCE_TOKEN', '')
               key = os.environ.pop('EVIDENCE_KEY', '')
+              source_traces = os.environ.pop('SOURCE_TRACES', '')
+              traces = source_traces == 'true'
               try:
+                  require(source_traces in ('', 'false', 'true'), 'source_unverified')
                   require(bool(token), 'source_unavailable')
                   source = run_id(os.environ.pop('SOURCE_RUN', ''))
-                  summary = summarize(decrypt(get_ciphertext(token, source), key))
+                  plaintext = decrypt(get_ciphertext(token, source, 'traces' if traces else 'logs'), key)
+                  summary = (summarize_traces if traces else summarize)(plaintext)
               except Refusal as refusal:
                   summary = {'status': refusal.args[0]}
               except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError,
                       zipfile.BadZipFile, subprocess.SubprocessError, RecursionError):
                   summary = {'status': 'offline_read_failed'}
-              print('HY_PAIRED_SEALED_SUMMARY=' + json.dumps(summary, sort_keys=True), flush=True)
+              print(('HY_PAIRED_SEALED_TRACE_SUMMARY=' if traces else 'HY_PAIRED_SEALED_SUMMARY=')
+                    + json.dumps(summary, sort_keys=True), flush=True)
               return 0 if summary['status'] == 'verified' else 2
 
           if __name__ == '__main__':

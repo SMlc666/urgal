@@ -22,8 +22,10 @@ For an existing protected Hy paired run, dispatch the native profile
 `hy-sr-inspect-sealed-logs` with its numeric `hy_sealed_logs_run_id`. The same
 owner/main environment verifies the original run, exact capture attempt and
 sealed logs artifact. It emits bounded diagnostic scalars only. It neither
-replays the game nor retrieves the traces archive, and cannot read expired
-artifacts. An absent hover classification is not a parity verdict.
+replays the game nor reads expired artifacts. Set `hy_sealed_inspect_traces`
+to read the same run's separately sealed natural trace instead of logs; it
+emits only aggregate frame qualifications and coarse follow-up intervals.
+An absent hover classification or insufficient trace is not a parity verdict.
 
 The [route policy](../tools/ci_route_policy.json) keeps previous PR/push path
 and branch restrictions. These are job selectors rather than workflow path

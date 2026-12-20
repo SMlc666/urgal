@@ -290,6 +290,97 @@ class SealedReaderTests(unittest.TestCase):
         self.assertEqual(producer, SELECTOR_HOVER_PROBE_BUCKETS)
         self.assertEqual(self.reader["PROBE_BUCKETS"], tuple(values | {"unknown"} for values in producer))
 
+    def test_trace_route_requires_sealed_trace_upload_not_logs(self):
+        complete = [
+            ("Run the selected owned game profile", "failure"),
+            ("Seal paired diagnostic categories after capture", "success"),
+            ("Upload sealed paired logs only", "success"),
+            ("Upload sealed paired scalar traces only", "skipped"),
+        ]
+        def require_capture(rows, category):
+            head = "a" * 40
+            job = {"name": "capture", "status": "completed", "conclusion": "failure",
+                   "workflow_name": "Native runtime profile", "head_branch": "main", "head_sha": head,
+                   "run_id": 45, "run_attempt": 1, "steps": [
+                       {"name": name, "conclusion": result, "status": "completed", "number": i + 1}
+                       for i, (name, result) in enumerate(rows)]}
+            self.reader["require_capture"]({"total_count": 1, "jobs": [job]}, 45, 1, head, category)
+        require_capture(complete, "logs")
+        with self.assertRaises(self.reader["Refusal"]):
+            require_capture(complete, "traces")
+        complete[-1] = (complete[-1][0], "success")
+        require_capture(complete, "traces")
+        with self.assertRaises(self.reader["Refusal"]):
+            require_capture(complete + complete[-1:], "traces")
+
+    def test_trace_summary_counts_distinguish_missing_last_from_zero_never_seen(self):
+        def frame(t, seq, dy=None):
+            row = {"kind": "frame", "t_us": t, "seq": seq}
+            return row if dy is None else {**row, "note_dy": dy}
+        def anchor(t, name, **extra):
+            return {"kind": "anchor", "t_us": t, "action_id": "first_l", "name": name, **extra}
+        judgment = 95000
+        zero = frame(judgment - 16001, 0, 0)
+        positive = frame(judgment - 10000, 1, 4)
+        missing = frame(judgment - 2000, 2)
+        same_clock = frame(judgment, 3, 0)
+        judged = anchor(judgment, "judgment", score_delta=0)
+        followup = frame(judgment + 175000, 4, 0)
+        end = anchor(judgment + 175000, "window_end")
+        original = [zero, positive, missing, same_clock, judged, followup, end]
+        port = [frame(judgment - 50000, 0, -5), judged, frame(judgment + 1000, 1), end]
+
+        def fixture(a, b, extra=None, port_label="godot"):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, mode="w") as archive:
+                for name, label, rows in (("original", "original", a), ("godot", port_label, b)):
+                    if rows is not None:
+                        packet = {**self.reader["TRACE_HEADER"], "source": label, "records": rows}
+                        archive.writestr(name + ".json", json.dumps(packet))
+                if extra:
+                    archive.writestr(extra, b"fixture")
+            return data.getvalue()
+
+        summarize = self.reader["summarize_traces"]
+        result = summarize(fixture(original, port))
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["original"], {
+            "pre_frames": 3, "pre_recognized_zero": 1, "pre_recognized_positive": 1, "pre_recognized_negative": 0,
+            "pre_omitted": 1, "last_pre_frame": "missing", "last_zero_age": "up_to_33_ms", "post_frames": 2,
+            "post_omitted": 0, "post_contiguous_recognized": 2, "post_followup": "at_least_175_ms",
+            "reports_sequence_gap": False, "reports_producer_gap": False})
+        # Both sides of each known gap have recognized samples, including
+        # the 175 ms boundary; neither a sequence gap nor a producer gap
+        # can justify continuous coverage even then.
+        for case, rows, seq_gap, producer_gap in (
+                ("sequence", [*original[:5], {**followup, "seq": 5}, end], True, False),
+                ("producer", [*original[:5], {"kind": "gap", "t_us": judgment + 20000},
+                               followup, end], False, True)):
+            with self.subTest(gap=case):
+                side = summarize(fixture(rows, port))["original"]
+                self.assertEqual(side["post_frames"], 2)
+                self.assertEqual(side["post_omitted"], 0)
+                self.assertEqual(side["post_contiguous_recognized"], 0)
+                self.assertEqual(side["post_followup"], "unverified_gap")
+                self.assertEqual(side["reports_sequence_gap"], seq_gap)
+                self.assertEqual(side["reports_producer_gap"], producer_gap)
+        self.assertEqual(result["godot"]["last_pre_frame"], "negative")
+        self.assertEqual(result["godot"]["pre_recognized_negative"], 1)
+        self.assertEqual(result["godot"]["last_zero_age"], "none")
+        self.assertEqual(result["godot"]["post_omitted"], 1)
+        self.assertEqual(result["godot"]["post_followup"], "none")
+        self.assertEqual(summarize(fixture(original, [judged, end]))["godot"]["last_pre_frame"], "no_frame")
+        self.assertNotIn(str(judgment), json.dumps(result))
+        self.assertNotIn("note_dy", json.dumps(result))
+        for blob in (fixture(original, None), fixture(original, port, "logs.zip.gpg"),
+                     fixture(original, port, port_label="original"),
+                     fixture(original + [end], port), fixture(original[:4] + [{**judged, "score_delta": 35}, end], port),
+                     fixture([{**zero, "note_dy": True}, *original[1:]], port),
+                     fixture([{**zero, "path": "private fixture"}, *original[1:]], port),
+                     fixture([same_clock, *original], port)):
+            with self.assertRaises(self.reader["Refusal"]):
+                summarize(blob)
+
     def test_classification_requires_single_valid_original_probe(self):
         prefix = b"HY_PAIR_CHILD="
         previous = (prefix + b"selector_input_hover_missing\n"
