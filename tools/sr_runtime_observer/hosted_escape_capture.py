@@ -5,7 +5,8 @@ import time
 
 import native_opening_calibration as cal
 import opening_pair
-from opening_escape_stable import Acquired, Interval, Unobserved
+from opening_escape_stable import (Acquired, CADENCE_PAIR_MS, Interval, MAX_GAP_MS,
+                                  MAX_ONE_SAMPLE_MS, Unobserved, cadence_status)
 from opening_escape_x11 import observe
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow, opening_refs
 
@@ -21,7 +22,8 @@ STAGES = frozenset({
     "no_stable_panel", "motion_unobserved",
 })
 SCORES = frozenset({"first_row_ms", "settled_rows_ms", "settled_samples",
-                    "distinct_motion", "background_ratio_permille"})
+                    "distinct_motion", "background_ratio_permille", "cadence"})
+CADENCE_SCORES = frozenset({"status", "blind_intervals", "max_sample_span_ms", "longest_repeat_ms"})
 
 
 def result(stage):
@@ -77,6 +79,15 @@ def limits(row, key, lo, hi):
     return type(n) is int and lo <= n <= hi
 
 
+def valid_cadence(row, envelope_ms):
+    return (type(row) is dict and set(row) == CADENCE_SCORES
+            and limits(row, "blind_intervals", 0, 199)
+            and limits(row, "max_sample_span_ms", 1, MAX_GAP_MS + 2 * MAX_ONE_SAMPLE_MS)
+            and limits(row, "longest_repeat_ms", 0, envelope_ms)
+            and (row["blind_intervals"] == 0) == (row["max_sample_span_ms"] <= CADENCE_PAIR_MS)
+            and row["status"] == cadence_status(row["blind_intervals"], row["longest_repeat_ms"]))
+
+
 def valid_result(row):
     if type(row) is not dict:
         return False
@@ -92,7 +103,8 @@ def valid_result(row):
     return (row["first_row_ms"][1] <= row["settled_rows_ms"][1]
             and limits(row, "settled_samples", 4, 200)
             and limits(row, "distinct_motion", 3, 200)
-            and limits(row, "background_ratio_permille", 0, 25500))
+            and limits(row, "background_ratio_permille", 0, 25500)
+            and valid_cadence(row["cadence"], row["settled_rows_ms"][1] - row["first_row_ms"][0]))
 
 
 def published(row):

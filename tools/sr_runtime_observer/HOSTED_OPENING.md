@@ -94,8 +94,25 @@ paired baseline passes. Each side either gives bounded sampled intervals
 from delivered Escape to first row and stable final rows or a fixed
 unobserved stage. A final-frame flash, sparse samples or missing key
 evidence never count as settled motion; two unobserved roles never count
-as parity. Intervals are not physical key-to-scanout latency. No raw
-screens/audio or cache upload is permitted for this mode.
+as parity. Intervals are not physical key-to-scanout latency.
+
+The same trace now reports intermediate appearance cadence without changing
+the first/last-row result. Between the first visible row and the first
+settled sample, an adjacent pair whose full acquisition envelope exceeds
+25 ms starts a new sequence and counts as a blind interval. Four or more
+successive dense grabs within the existing motion-ROI tolerance can
+establish a sampled repeat if the gap from the first bracket end to the
+last bracket start is at least 75 ms; the settled tail is excluded. A long
+sampled repeat and blind intervals elsewhere can coexist. No observed
+long repeat with any blind intervals is inconclusive, not smooth. The
+allowlisted aggregate is diagnostic: similar sampled crops may come from
+real held animation states or repeated presentations, and gaps can miss
+arbitrary changes. None counts delivered, displayed or dropped frames,
+or proves a performance cause. No raw screens/audio or cache upload is
+permitted for this mode. The generated X11 probe holds a known moving row
+and reports its cadence result separately. Sparse runner coverage is
+explicitly inconclusive without failing the existing delivery/endpoint
+checks; deterministic samples enforce the repeat and blind-gap distinction.
 
 ### Title Data Load click sound
 

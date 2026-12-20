@@ -11,7 +11,9 @@ import hosted_opening as opening
 
 
 SCORED = {"status":"OBSERVED", "first_row_ms":[49,68], "settled_rows_ms":[340,370],
-          "settled_samples":15, "distinct_motion":8, "background_ratio_permille":710}
+          "settled_samples":15, "distinct_motion":8, "background_ratio_permille":710,
+          "cadence":{"status":"NO_LONG_REPEAT_OBSERVED", "blind_intervals":0,
+                     "max_sample_span_ms":25, "longest_repeat_ms":44}}
 
 
 class HostedEscape(unittest.TestCase):
@@ -23,6 +25,21 @@ class HostedEscape(unittest.TestCase):
         self.assertIsNone(escape.published({**good, "original":{**SCORED, "pixels":"secret"}}))
         self.assertIsNone(escape.published({"original":SCORED}))
         self.assertIsNone(escape.published({**good, "port":{"status":"NOT_RUN", "stage":"!private"}}))
+
+    def test_report_validates_cadence_envelope_and_rejects_raw_or_conflicting_fields(self):
+        for changes in ({"blind_intervals":False}, {"blind_intervals":2},
+                        {"max_sample_span_ms":26}, {"longest_repeat_ms":75},
+                        {"max_sample_span_ms":0}, {"longest_repeat_ms":999},
+                        {"status":"DROPPED_FRAMES"}, {"pixels":"not for export"}):
+            with self.subTest(changes=changes):
+                malformed = {**SCORED, "cadence":{**SCORED["cadence"], **changes}}
+                self.assertFalse(escape.valid_result(malformed))
+        for status, span, blind, repeat in (
+            ("COVERAGE_SPARSE", 26, 1, 10), ("LONG_REPEAT_OBSERVED", 25, 0, 75),
+            ("LONG_REPEAT_OBSERVED", 38, 2, 100)):
+            observed = {**SCORED, "cadence":{"status":status, "max_sample_span_ms":span,
+                                           "blind_intervals":blind, "longest_repeat_ms":repeat}}
+            self.assertTrue(escape.valid_result(observed))
 
     def test_never_injects_when_manifest_is_missing(self):
         with patch.object(escape, "opening_refs"), \

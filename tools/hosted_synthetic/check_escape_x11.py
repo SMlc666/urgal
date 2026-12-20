@@ -122,7 +122,8 @@ def child(mouse=False, target=TARGET):
             if mouse:
                 now = 0 if began is None else 1 if elapsed < .155 else 2
             else:
-                now = 0 if elapsed < .055 else min(4, int((elapsed-.055)/.095)+1)
+                # Deliberately hold the second moving row before resuming.
+                now = sum(elapsed >= edge for edge in (.055, .110, .400, .455))
             if stage != now:
                 stage = now
                 paint(stage)
@@ -267,12 +268,17 @@ def run(root, mouse=False, target=TARGET, *, focus_loss=False):
             raise
         if (receipt.read_bytes().splitlines() != [b"FIXTURE_READY", b"RECEIVER_KEYDOWN", b"RECEIVER_KEYUP"]
                 or (mouse and score["status"] != "OBSERVED")
-                or (not mouse and (score["distinct_motion"] < 3 or score["settled_samples"] < 4))):
+                or (not mouse and (score["distinct_motion"] < 3 or score["settled_samples"] < 4
+                                   # Do not turn a busy runner into a false animation failure.
+                                   or score["cadence"]["status"] not in
+                                   ("LONG_REPEAT_OBSERVED", "COVERAGE_SPARSE")))):
             raise ValueError("fixture_receipt_missing")
         tag = ("SYNTHETIC_ALBUM_ENTRY_BUTTON" if target == ALBUM_ENTRY else
                "SYNTHETIC_ALBUM_EXIT_BUTTON" if target == ALBUM_EXIT else
                "SYNTHETIC_LETTER_BUTTON" if mouse else "SYNTHETIC_ESCAPE_X11")
         print(tag + "=PASS APP_RECEIVER=PASS", flush=True)
+        if not mouse:
+            print("SYNTHETIC_ESCAPE_CADENCE=" + score["cadence"]["status"], flush=True)
 
 
 if __name__ == "__main__":
