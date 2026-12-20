@@ -28,6 +28,8 @@ const output = { messages: [], installs: [], detached: [] };
 const hooks = new Map();
 function ptr(address) {
     function read(count) {
+        if (input.watchInput && address < 0x827e8 && address + count > 0x827d8)
+            (output.inputReads ??= []).push([address, count]);
         const slice = Array.from({length: count}, (_, i) => mem.get(address + i));
         if (slice.some(byte => byte === undefined)) throw new Error('synthetic unreadable');
         return Buffer.from(slice);
@@ -106,7 +108,7 @@ class YosugaInlineTests(unittest.TestCase):
         def poll(blink=0, count=1, total=12, *, frame_move=False, wrapper_move=False,
                  wrong_parent=False, wrong_class=False, wrong_child=False, wrong_native=False,
                  wrong_continuation=False, wrong_tag=False, window=0x50100, aliases=False,
-                 wrong_formal=False, scenario_move=False):
+                 wrong_formal=False, scenario_move=False, input_buffer=None):
             s = _Snapshot()
             def wide(where, name):
                 raw = name.encode("utf-16le")
@@ -168,6 +170,9 @@ class YosugaInlineTests(unittest.TestCase):
             s.words(glyphs, 0x52BE20 if wrong_native else 0x52C5A8, 0)
             s.words(glyphs + 0x738, total)
             s.words(glyphs + 0x74C, count)
+            if input_buffer is not None:
+                # The embedded header exists, but no UTF-16 payload is mapped.
+                s.words(glyphs + 0x7D8, *input_buffer)
             s.words(0x88900, 0x529DA0, 5 if wrong_tag else 4)
             s.words(0x88900 + 0x1C, blink)
             return step(s, window=window)
@@ -205,7 +210,7 @@ class YosugaInlineTests(unittest.TestCase):
             return step(s, family="script.call", entry=entry)
 
         def run(*events, selected=route):
-            wire = dict(rules=selected, arch="ia32", siteBytes=sites, steps=list(events))
+            wire = dict(rules=selected, arch="ia32", siteBytes=sites, steps=list(events), watchInput=True)
             out = subprocess.run(["node", "-e", _GUM_FIXTURE, str(inline.SCRIPT)],
                                  input=json.dumps(wire), text=True, capture_output=True, check=True)
             result = json.loads(out.stdout)
@@ -233,6 +238,7 @@ class YosugaInlineTests(unittest.TestCase):
             self.assertEqual(result["installs"], [0x45BCC0, 0x41AA50])
             self.assertEqual(result["messages"], ["title", "new_game", "dialogue_ready"])
             self.assertEqual(result["probes"], ["armed"])
+            self.assertNotIn("inputReads", result)
         self.assertEqual(run(title, starting(0x2525F), early, settled)["messages"], ["title"])
         self.assertEqual(run(early, settled, selected=[ready])["messages"], [])
         for trace in [(settled,), (settled, early, settled), (early,), (poll(total=0, count=1), settled),
@@ -289,6 +295,38 @@ class YosugaInlineTests(unittest.TestCase):
             self.assertEqual(got["messages"], ["title", "new_game"])
         self.assertEqual(run(title, start, talk, mess, suffix, hitret, early, settled)["messages"],
                          ["title", "new_game", "dialogue_ready"])
+        present = (0x529518, 0xA3000, 42, 64)
+        for header, suffix_name in (
+            (present, "_input_present"),
+            ((0x529518, 0, 0, 0), "_input_empty"),
+            ((0x529518, 0xA3000, 0, 64), "_input_empty"),
+            (None, ""),  # unreadable optional descriptor must not fail the route
+            ((0x529518, 0xA3000, 42), ""),  # cut before capacity
+            ((0, 0xA3000, 42, 64), ""),
+            ((0x529518, 0xA3000, 65, 64), ""),
+            ((0x529518, 0, 1, 64), ""),
+            ((0x529518, 0, 0, 64), ""),
+            ((0x529518, 0xA3001, 1, 64), ""),
+            ((0x529518, 0xFFFF_FFFE, 1, 64), ""),
+            ((0x529518, 0xA3000, 1, 0x10001), ""),
+        ):
+            latch = poll(0xFFFFFFFF, 1, 0, input_buffer=header)
+            for chain, authored_name in (((), ""), ((talk, mess, suffix, hitret),
+                                                         "_authored" if suffix_name else "_after_authored_calls")):
+                with self.subTest(header=header, authored=bool(chain)):
+                    got = run(title, start, *chain, latch, early, settled)
+                    self.assertEqual(got["probes"], ["first_latch_empty" + authored_name + suffix_name])
+                    self.assertEqual(got["messages"], ["title", "new_game"])
+                    self.assertEqual(got["inputReads"], [[0x827D8, 16]])
+        for pre_owner in (poll(0xFFFFFFFF, 1, 0, wrong_parent=True, input_buffer=present),
+                          poll(0xFFFFFFFF, 1, 0, wrong_continuation=True, input_buffer=present),
+                          poll(0, 1, 0, input_buffer=present),
+                          poll(0xFFFFFFFF, 1, 12, input_buffer=present)):
+            self.assertNotIn("inputReads", run(title, start, pre_owner))
+        self.assertNotIn("inputReads", run(title, start, early,
+                                         poll(0xFFFFFFFF, 1, 0, input_buffer=present)))
+        self.assertNotIn("inputReads", run(title, start, poll(0xFFFFFFFF, 1, 0, input_buffer=present),
+                                         selected=definitions[:2]))
         for begin, trace, latch in (
             (start, (talk, mess, suffix), empty),
             (start, (talk, suffix, mess, hitret), empty),
@@ -693,6 +731,10 @@ class YosugaInlineTests(unittest.TestCase):
             "first_ready": "inline_dialogue_first_ready",
             "first_latch_empty": "inline_dialogue_first_latch_empty",
             "first_latch_empty_after_authored_calls": "inline_dialogue_first_latch_empty_after_authored_calls",
+            "first_latch_empty_input_empty": "inline_dialogue_first_latch_empty_input_empty",
+            "first_latch_empty_authored_input_empty": "inline_dialogue_first_latch_empty_authored_input_empty",
+            "first_latch_empty_input_present": "inline_dialogue_first_latch_empty_input_present",
+            "first_latch_empty_authored_input_present": "inline_dialogue_first_latch_empty_authored_input_present",
             "first_latch_pending": "inline_dialogue_first_latch_pending",
             "first_latch_overshoot": "inline_dialogue_first_latch_overshoot",
             "source_retired": "inline_dialogue_source_retired",

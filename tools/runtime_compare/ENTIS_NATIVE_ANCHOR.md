@@ -467,17 +467,25 @@ generated entry or backing bitmap can leave that vector unchanged
 `ClearMessage` empties both (`0x480fb0..0x4810c8`); save restore also
 populates the string (`0x482344..0x4823a3`). Therefore this is the
 **current input buffer**, not necessarily the first authored page.
-A future typed read at the same owned poll could distinguish input
-present with no glyphs from both empty, by exposing only an enum after
-checking the header and bounds. Neither outcome proves first-page
-identity, a missing font, visual output, or readiness. No new
-observer or actual input-buffer observation was added here.
+At the same owned retiring first latch with zero glyph entries, the
+observer reads only the embedded 16-byte header once. With the expected
+vtable, coherent units/capacity, and a numerically bounded and aligned
+payload range when it is non-null, the existing empty-latch reason gains
+an `_input_present` or `_input_empty` suffix. With an unreadable or invalid
+header, the previous reason remains unqualified (input unverified).
+These suffixes compose with the existing authored-call classification;
+historical reasons without a suffix did not inspect this descriptor.
+The observer does not read any text or attest the allocation's contents.
+Neither category proves first-page identity, a missing font, displayed
+text, or readiness. There are no additional hooks or input actions.
 
 ### Independent port receipt on an authenticated empty original latch
 
 The protected exact-cache first-dialogue route can still record the port's
 logical wait if the original returns the typed empty-latch result after
-complete owned-process and provider cleanup. The port runs the existing
+complete owned-process and provider cleanup. The base reasons and the
+four exact input-header variants use the same ordered single-reason seal;
+malformed, additional, or conflicting reasons do not qualify. The port runs the existing
 first-dialogue driver once and must produce the exact checked-in three-event
 right-side route. It does not advance the original or retry it. The original
 reason remains the primary result and the comparison remains `not_run` with

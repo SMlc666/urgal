@@ -417,7 +417,14 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
         exe = csx = b"owned generated source"
         digest = hashlib.sha256(exe).hexdigest()
         unavailable = json.dumps(owned.native.header(False)).encode() + b"\n"
-        reasons = ("inline_dialogue_first_latch_empty", "inline_dialogue_first_latch_empty_after_authored_calls")
+        reasons = (
+            "inline_dialogue_first_latch_empty",
+            "inline_dialogue_first_latch_empty_after_authored_calls",
+            "inline_dialogue_first_latch_empty_input_empty",
+            "inline_dialogue_first_latch_empty_authored_input_empty",
+            "inline_dialogue_first_latch_empty_input_present",
+            "inline_dialogue_first_latch_empty_authored_input_present",
+        )
         before = [phase for phase in owned.DIALOGUE_PHASES[:-1] if phase != "dialogue_seen"]
 
         def wire(reason=reasons[0], *, phases=before):
@@ -433,8 +440,7 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
         scoped_env = dict(owned._FIRST_DIALOGUE_RUN_SCOPE)
 
         for label, options, want in (
-            ("exact empty", {}, "logical_wait_observed"),
-            ("authored empty", {"stderr": wire(reasons[1])}, "logical_wait_observed"),
+            *((reason, {"reason": reason}, "logical_wait_observed") for reason in reasons),
             ("wrong source fingerprint", {"stdout": json.dumps({**owned.native.header(False),
                                                                   "fingerprint": "sha256:wrong"}).encode()+b"\n"}, None),
             ("source extra records", {"stdout": unavailable + b'{"end":true}\n'}, None),
@@ -443,6 +449,10 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
             ("vague negative", {"stderr": wire("inline_dialogue_wait_timeout")}, None),
             ("contradictory negative", {"stderr": wire().replace(reasons[0].encode(), b"inline_cleanup_unavailable\r\n"
                                                                   + reasons[0].encode())}, None),
+            ("unlisted suffix", {"stderr": wire(reasons[-1] + "_other")}, None),
+            ("duplicated qualified reason", {"stderr": wire(reasons[-1] + "\r\n" + reasons[-1])}, None),
+            ("contradictory qualified reasons", {"stderr": wire(reasons[-2] + "\r\n" + reasons[-1])}, None),
+            ("qualified reason without cleanup", {"stderr": wire(reasons[-1], phases=before[:-1])}, None),
             ("no Start", {"stderr": wire(phases=before[:10] + before[11:])}, None),
             ("early cleanup", {"stderr": wire(phases=before[:9] + before[11:])}, None),
             ("unsealed phase", {"stderr": wire().removesuffix(self._phase_wire("result_flushed"))}, None),
@@ -473,7 +483,7 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
                     if "capture_entis_inline.py" in argv[2]:
                         calls.append("original")
                         self.assertEqual(argv[-2:], ["--route", options.get("route", "first_dialogue")])
-                        stderr = options.get("stderr", wire())
+                        stderr = options.get("stderr", wire(options.get("reason", reasons[0])))
                         if options.get("deadline"):
                             raise subprocess.TimeoutExpired(argv, timeout, stderr=stderr)
                         return SimpleNamespace(returncode=options.get("exit", 2), stderr=stderr,
@@ -508,7 +518,7 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
                     self.assertEqual(outcome.get("port_dialogue"), want)
                     self.assertEqual(outcome["first"], {"kind": "adapter_unavailable", "side": "left",
                                                        "native_phase": "result_flushed", "native_observed": "start_seen",
-                                                       "native_reason": reasons[1] if label == "authored empty" else reasons[0]})
+                                                       "native_reason": options.get("reason", reasons[0])})
                     self.assertEqual(outcome["counts"], {"expected": 3, "left": None, "right": None, "compared": 0})
                     self.assertEqual(calls, ["original", "import"] +
                                      ([] if want == "port_import_timeout" else ["godot"]))

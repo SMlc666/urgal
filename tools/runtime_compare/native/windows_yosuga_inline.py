@@ -31,6 +31,16 @@ DIALOGUE_PHASES = (
     "start_seen", "dialogue_seen", "cleanup_begin", "child_stopped", "cleanup_done",
     "provider_close_begin", "provider_closed", "result_flushed",
 )
+# These exact negative outcomes may preserve the independent port observation
+# after the existing ordered cleanup seal. None establishes native readiness.
+DIALOGUE_EMPTY_LATCH_REASONS = frozenset({
+    "inline_dialogue_first_latch_empty",
+    "inline_dialogue_first_latch_empty_after_authored_calls",
+    "inline_dialogue_first_latch_empty_input_empty",
+    "inline_dialogue_first_latch_empty_authored_input_empty",
+    "inline_dialogue_first_latch_empty_input_present",
+    "inline_dialogue_first_latch_empty_authored_input_present",
+})
 # Internal Frida breadcrumbs, separate from semantic receipts and phase sealing.
 _DIALOGUE_PROBE_REASONS = {
     "owner_missing": "inline_dialogue_owner_missing",
@@ -38,8 +48,7 @@ _DIALOGUE_PROBE_REASONS = {
     "first_complete": "inline_dialogue_first_complete",
     "armed": "inline_dialogue_pending_timeout",
     "first_ready": "inline_dialogue_first_ready",
-    "first_latch_empty": "inline_dialogue_first_latch_empty",
-    "first_latch_empty_after_authored_calls": "inline_dialogue_first_latch_empty_after_authored_calls",
+    **{reason.removeprefix("inline_dialogue_"): reason for reason in DIALOGUE_EMPTY_LATCH_REASONS},
     "first_latch_pending": "inline_dialogue_first_latch_pending",
     "first_latch_overshoot": "inline_dialogue_first_latch_overshoot",
     "source_retired": "inline_dialogue_source_retired",
