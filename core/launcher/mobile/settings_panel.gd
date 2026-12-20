@@ -1,0 +1,155 @@
+extends VBoxContainer
+
+## Mobile appearance and gameplay habit preferences panel.
+
+signal closed
+signal preferences_changed
+
+const ThemeUtil := preload("res://core/launcher/mobile/theme_palette.gd")
+
+var store: UrgalMobileLibraryStore
+var _heading := Label.new()
+var _theme_title := Label.new()
+var _theme_hint := Label.new()
+var _theme_light := Button.new()
+var _theme_dark := Button.new()
+var _theme_system := Button.new()
+var _keep_on_btn := Button.new()
+var _keep_on_hint := Label.new()
+var _double_back_btn := Button.new()
+var _double_back_hint := Label.new()
+var _cutout_btn := Button.new()
+var _cutout_hint := Label.new()
+var _back := Button.new()
+var _large := false
+var _palette: Dictionary = ThemeUtil.LIGHT
+
+
+func _ready() -> void:
+	add_theme_constant_override("separation", 14)
+	_setup_label(_heading, "游玩与外观设置", 28, false)
+	_setup_label(_theme_title, "书架主题", 17, false)
+	var theme_row := HBoxContainer.new()
+	theme_row.add_theme_constant_override("separation", 8)
+	add_child(theme_row)
+	_setup_button(_theme_light, "日间纸本", func() -> void: _set_theme("light"), theme_row)
+	_setup_button(_theme_dark, "夜读深绿", func() -> void: _set_theme("dark"), theme_row)
+	_setup_button(_theme_system, "跟随系统", func() -> void: _set_theme("system"), theme_row)
+	_setup_label(_theme_hint, "夜读深绿适合夜间环境，不影响游戏原版画面。", 14, true)
+
+	_setup_button(_keep_on_btn, "", _toggle_keep_screen_on)
+	_setup_label(_keep_on_hint, "游玩视觉小说期间保持屏幕常亮，避免自动息屏。", 14, true)
+
+	_setup_button(_double_back_btn, "", _toggle_double_back)
+	_setup_label(_double_back_hint, "开启后，在游戏内需连续按两次系统返回键才会退回书架。", 14, true)
+
+	_setup_button(_cutout_btn, "", _toggle_cutout)
+	_setup_label(_cutout_hint, "控制横屏游玩时画面是避让挖孔/手势区，还是居中铺满屏幕。", 14, true)
+
+	_setup_button(_back, "返回书架", cancel, self)
+	_refresh()
+
+
+func open() -> void:
+	show()
+	_refresh()
+
+
+func cancel() -> void:
+	hide()
+	closed.emit()
+
+
+func apply_appearance(pal: Dictionary, large: bool) -> void:
+	_palette = pal
+	_large = large
+	_refresh()
+
+
+func _setup_label(item: Label, words: String, base_px: int, soft: bool) -> void:
+	item.text = words
+	item.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	item.set_meta("pixels", base_px)
+	item.set_meta("soft", soft)
+	add_child(item)
+
+
+func _setup_button(button: Button, words: String, callback: Callable, parent: Control = self) -> void:
+	button.text = words
+	button.accessibility_name = words
+	button.custom_minimum_size.y = 48
+	button.size_flags_horizontal = SIZE_EXPAND_FILL
+	button.set_meta("pixels", 16)
+	button.pressed.connect(callback)
+	parent.add_child(button)
+
+
+func _set_theme(mode: String) -> void:
+	if store == null or store.theme_mode == mode:
+		return
+	store.theme_mode = mode
+	store.save_store()
+	preferences_changed.emit()
+
+
+func _toggle_keep_screen_on() -> void:
+	if store == null:
+		return
+	store.keep_screen_on = not store.keep_screen_on
+	store.save_store()
+	_refresh()
+	preferences_changed.emit()
+
+
+func _toggle_double_back() -> void:
+	if store == null:
+		return
+	store.double_back_exit = not store.double_back_exit
+	store.save_store()
+	_refresh()
+	preferences_changed.emit()
+
+
+func _toggle_cutout() -> void:
+	if store == null:
+		return
+	store.cutout_mode = "centered_full" if store.cutout_mode == "safe_area" else "safe_area"
+	store.save_store()
+	_refresh()
+	preferences_changed.emit()
+
+
+func _refresh() -> void:
+	var mode := "light" if store == null else store.theme_mode
+	var keep_on := true if store == null else store.keep_screen_on
+	var dbl_back := false if store == null else store.double_back_exit
+	var cutout := "safe_area" if store == null else store.cutout_mode
+
+	_keep_on_btn.text = "游玩时屏幕常亮：已开启" if keep_on else "游玩时屏幕常亮：已关闭"
+	_keep_on_btn.accessibility_name = _keep_on_btn.text
+	_double_back_btn.text = "返回键防误触（双击退出）：已开启" if dbl_back else "返回键防误触（双击退出）：已关闭"
+	_double_back_btn.accessibility_name = _double_back_btn.text
+	_cutout_btn.text = "横屏区域：避让挖孔与手势区" if cutout == "safe_area" else "横屏区域：居中铺满"
+	_cutout_btn.accessibility_name = _cutout_btn.text
+
+	ThemeUtil.style_button(_theme_light, mode == "light", _palette, 16)
+	ThemeUtil.style_button(_theme_dark, mode == "dark", _palette, 16)
+	ThemeUtil.style_button(_theme_system, mode == "system", _palette, 16)
+	ThemeUtil.style_button(_keep_on_btn, keep_on, _palette, 18)
+	ThemeUtil.style_button(_double_back_btn, dbl_back, _palette, 18)
+	ThemeUtil.style_button(_cutout_btn, false, _palette, 18)
+	ThemeUtil.style_button(_back, true, _palette, 18)
+
+	for child: Node in get_children():
+		_apply_node_typography(child)
+
+
+func _apply_node_typography(node: Node) -> void:
+	if node is Control and node.has_meta("pixels"):
+		var px := ThemeUtil.scale_px(int(node.get_meta("pixels")), _large)
+		node.add_theme_font_size_override("font_size", px)
+		if node is Label:
+			var is_soft := bool(node.get_meta("soft", false))
+			node.add_theme_color_override("font_color", _palette["soft"] if is_soft else _palette["ink"])
+	for child: Node in node.get_children():
+		_apply_node_typography(child)

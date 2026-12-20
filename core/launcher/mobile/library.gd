@@ -1,14 +1,21 @@
 extends Control
-## One remembered folder. Keep the previous grant until a candidate actually
-## launches. All controls remain ordinary focusable Godot buttons.
+## Multi-game mobile bookshelf with playtime tracking, visible SAF permission
+## status, light/dark paper themes, font picker, and mobile gameplay settings.
 
 signal play_requested(path: String)
+signal preferences_changed
+
+const ThemeUtil := preload("res://core/launcher/mobile/theme_palette.gd")
+const Store := preload("res://core/launcher/mobile/library_store.gd")
+
 const BG := Color("#f7f5ed")
 const INK := Color("#133d39")
 const SOFT := Color("#496760")
 const INVALID := Color("#9a3921")
+
 var registry: UrgalEngineRegistry
 var grants: Variant
+var store := Store.new()
 var current := ""
 var candidate := ""
 # The same URI can describe a stale persisted grant or freshly granted
@@ -21,26 +28,38 @@ var _picker := false
 var _check := Thread.new()
 var _checking_path := ""
 var _launch_after_check := false
+var _fill := ColorRect.new()
 var _scroll := ScrollContainer.new()
 var _stack := VBoxContainer.new()
+var _brand_label := Label.new()
+var _status_badge := PanelContainer.new()
+var _status_badge_label := Label.new()
 var _heading := Label.new()
 var _description := Label.new()
 var _message := Label.new()
 var _primary := Button.new()
 var _other := Button.new()
+var _footer_hint := Label.new()
+var _shelf_box := VBoxContainer.new()
+var _shelf_title := Label.new()
+var _shelf_list := VBoxContainer.new()
 var _busy := false
 var _type_button := Button.new()
 var _font_button := Button.new()
+var _settings_button := Button.new()
 var _font_panel := preload("res://core/launcher/mobile/font_panel.gd").new()
+var _settings_panel := preload("res://core/launcher/mobile/settings_panel.gd").new()
 var _large := false
+var _palette: Dictionary = ThemeUtil.LIGHT
+var _last_title := ""
+var _last_engine_id := ""
 var gesture_insets := Vector4i.ZERO
 const APPEARANCE := "user://urgal-appearance.cfg"
 
 
 func _ready() -> void:
-	var appearance := ConfigFile.new()
-	if appearance.load(APPEARANCE) == OK:
-		_large = bool(appearance.get_value("library", "large", false))
+	store.load_store()
+	_large = store.large_text
 	if OS.has_feature("android"):
 		var base := preload("res://addons/urgal_core/text/game_fonts.gd").bundled()
 		if base != null:
@@ -58,7 +77,10 @@ func reload() -> void:
 	current = "" if grants == null else grants.selected_root()
 	candidate = ""
 	freshly_picked = false
+	_last_title = ""
+	_last_engine_id = ""
 	_present()
+	_rebuild_shelf()
 	if grants == null:
 		_error("此安装包缺少目录选择功能，请更新 Urgal。")
 		_primary.disabled = true
@@ -69,30 +91,81 @@ func reload() -> void:
 			_error("已失去上次的目录权限。请重新选择游戏文件夹，存档仍保留在本机。")
 
 
+func record_launch_success(path: String, title: String, engine_id := "") -> void:
+	var resolved_title := title if not title.is_empty() else _last_title
+	var resolved_engine := engine_id if not engine_id.is_empty() else _last_engine_id
+	store.upsert_game(path, resolved_title, resolved_engine)
+	_rebuild_shelf()
+
+
+func record_session_duration(path: String, elapsed_seconds: int) -> void:
+	if path.is_empty():
+		return
+	store.record_play_session(path, elapsed_seconds)
+	_rebuild_shelf()
+
+
+func is_dark_theme() -> bool:
+	return ThemeUtil.resolve_dark(store.theme_mode)
+
+
 func _present(title := "") -> void:
 	_busy = false
 	_primary.disabled = false
 	_other.disabled = false
 	_message.hide()
 	_other.visible = not candidate.is_empty()
+	if not title.is_empty():
+		_last_title = title
 	if candidate.is_empty():
 		_heading.text = "添加第一款游戏" if current.is_empty() else "重新连接游戏"
 		_description.text = "选择解压后的游戏文件夹，不用逐个选择文件。游戏从原位置读取，存档另存于本机。"
 		_primary.text = "选择游戏文件夹" if current.is_empty() else "重新选择文件夹"
+		if current.is_empty():
+			_set_status_badge("", "new")
+		else:
+			_set_status_badge("SAF 权限已失效", "warn")
 	else:
-		_heading.text = title
-		_description.text = "上次打开 · 目录可用" if not freshly_picked and current == candidate else "已识别游戏。打开成功后会记住这个文件夹。"
+		var entry := store.get_game(candidate)
+		var display_title := title if not title.is_empty() else String(entry.get("title", _last_title))
+		_heading.text = display_title
+		var parts := PackedStringArray()
+		var eng_label := Store.engine_label(String(entry.get("engine_id", _last_engine_id)))
+		if not eng_label.is_empty():
+			parts.append(eng_label)
+		var play_sec := int(entry.get("play_seconds", 0))
+		if play_sec > 0:
+			parts.append("已游玩 " + Store.format_playtime(play_sec))
+		var last_ts := int(entry.get("last_played_unix", 0))
+		if last_ts > 0:
+			parts.append(Store.format_last_played(last_ts))
+		if not freshly_picked and current == candidate:
+			parts.append("目录可用")
+			_set_status_badge("SAF 权限正常", "ok")
+		else:
+			parts.append("打开成功后会加入书架")
+			_set_status_badge("待确认授权", "new")
+		_description.text = " · ".join(parts)
 		_primary.text = "打开游戏"
 		_other.text = "选择其他文件夹"
-	_primary.accessibility_name = _primary.text if candidate.is_empty() else "打开游戏：" + title
+	_primary.accessibility_name = _primary.text if candidate.is_empty() else "打开游戏：" + _heading.text
 	_other.accessibility_name = _other.text
+
+
+func _set_status_badge(text: String, kind: String) -> void:
+	if text.is_empty():
+		_status_badge.hide()
+		return
+	_status_badge_label.text = text
+	ThemeUtil.style_badge(_status_badge, _status_badge_label, kind, _palette)
+	_status_badge.show()
 
 
 func _error(reason: String) -> void:
 	_busy = false
 	_primary.disabled = false
 	_other.disabled = false
-	_message.add_theme_color_override("font_color", INVALID)
+	_message.add_theme_color_override("font_color", _palette["invalid"])
 	_message.text = reason
 	_message.show()
 
@@ -101,7 +174,7 @@ func _working(message: String) -> void:
 	_busy = true
 	_primary.disabled = true
 	_other.disabled = true
-	_message.add_theme_color_override("font_color", SOFT)
+	_message.add_theme_color_override("font_color", _palette["soft"])
 	_message.text = message
 	_message.show()
 
@@ -122,7 +195,7 @@ func _choose() -> void:
 
 func _selected(accepted: bool, paths: PackedStringArray, _index: int) -> void:
 	_picker = false
-	_present(_heading.text)
+	_present(_heading.text if not candidate.is_empty() else "")
 	if not accepted or paths.is_empty():
 		return
 	if paths.size() != 1 or not UrgalResourcePath.is_tree(paths[0]):
@@ -140,6 +213,31 @@ func _open() -> void:
 		reload()
 	else:
 		_validate(candidate, true, freshly_picked)
+
+
+func _select_saved_game(uri: String, launch_now := false) -> void:
+	if _busy or _picker:
+		return
+	if grants == null or not grants.has_read_grant(uri):
+		_error("该游戏目录权限已失效，请重新选择对应的游戏文件夹。")
+		_choose()
+		return
+	_validate(uri, launch_now, false)
+
+
+func _remove_saved_game(uri: String) -> void:
+	if _busy or _picker:
+		return
+	store.remove_game(uri)
+	if grants != null and grants.has_method("release_tree"):
+		grants.release_tree(uri)
+	if candidate == uri:
+		candidate = ""
+		freshly_picked = false
+	if current == uri:
+		current = "" if grants == null else grants.selected_root()
+	_present()
+	_rebuild_shelf()
 
 
 func _validate(path: String, launch := false, picked := false) -> void:
@@ -166,7 +264,9 @@ func _process(_delta: float) -> void:
 		return
 	candidate = _checking_path
 	freshly_picked = _checking_picker
-	_present(result.title)
+	_last_engine_id = String(result.get("engine_id", ""))
+	_present(String(result.get("title", "")))
+	_rebuild_shelf()
 	_scroll.scroll_vertical = 0
 	if _launch_after_check:
 		_working("正在打开游戏…")
@@ -179,10 +279,10 @@ func _exit_tree() -> void:
 		_check.wait_to_finish()
 
 
-func _label(item: Label, words: String, pixels: int, color: Color) -> void:
+func _label(item: Label, words: String, pixels: int, soft := false) -> void:
 	item.text = words
-	item.add_theme_color_override("font_color", color)
 	item.set_meta("pixels", pixels)
+	item.set_meta("soft", soft)
 	item.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_stack.add_child(item)
 
@@ -190,33 +290,14 @@ func _label(item: Label, words: String, pixels: int, color: Color) -> void:
 func _button(item: Button, primary: bool, action: Callable) -> void:
 	item.custom_minimum_size.y = 56
 	item.set_meta("pixels", 17)
-	item.add_theme_color_override("font_focus_color", BG if primary else INK)
-	var focus := StyleBoxFlat.new()
-	focus.draw_center = false
-	focus.border_color = Color("#b35525")
-	focus.set_border_width_all(3)
-	focus.set_corner_radius_all(18)
-	item.add_theme_stylebox_override("focus", focus)
-	for state in ["normal", "hover", "pressed", "disabled"]:
-		var box := StyleBoxFlat.new()
-		box.set_corner_radius_all(18)
-		box.bg_color = INK if primary else Color("#e3ece4")
-		if state == "pressed" or state == "hover":
-			box.bg_color = Color("#285a53") if primary else Color("#d4e5dc")
-		if state == "disabled":
-			box.bg_color = Color("#d9dfd9")
-		item.add_theme_stylebox_override(state, box)
-		var key: String = "font_color" if state == "normal" else "font_%s_color" % state
-		item.add_theme_color_override(key, BG if primary and state != "disabled" else INK)
+	item.set_meta("primary", primary)
 	item.pressed.connect(action)
 	_stack.add_child(item)
 
 
 func _build() -> void:
-	var fill := ColorRect.new()
-	fill.color = BG
-	fill.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	add_child(fill)
+	_fill.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	add_child(_fill)
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	_scroll.follow_focus = true
 	add_child(_scroll)
@@ -225,76 +306,242 @@ func _build() -> void:
 	center.size_flags_vertical = SIZE_EXPAND_FILL
 	_scroll.add_child(center)
 	center.add_child(_stack)
+
 	_font_panel.hide()
 	center.add_child(_font_panel)
-	_font_panel.closed.connect(_close_fonts)
-	_stack.add_theme_constant_override("separation", 16)
+	_font_panel.closed.connect(_close_subpanel)
+
+	_settings_panel.store = store
+	_settings_panel.hide()
+	center.add_child(_settings_panel)
+	_settings_panel.closed.connect(_close_subpanel)
+	_settings_panel.preferences_changed.connect(_on_preferences_changed)
+
+	_stack.add_theme_constant_override("separation", 14)
+
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 12)
+	_stack.add_child(header)
 	var icon := TextureRect.new()
 	icon.texture = load("res://core/launcher/mobile/book.svg")
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	icon.custom_minimum_size = Vector2(72, 72)
+	icon.custom_minimum_size = Vector2(56, 56)
 	icon.size_flags_horizontal = SIZE_SHRINK_BEGIN
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_stack.add_child(icon)
-	_label(Label.new(), "Urgal   /   我的游戏", 16, SOFT)
-	_label(_heading, "", 31, INK)
-	_label(_description, "", 17, SOFT)
-	_label(_message, "", 16, INVALID)
+	header.add_child(icon)
+	var brand_col := VBoxContainer.new()
+	brand_col.size_flags_horizontal = SIZE_EXPAND_FILL
+	brand_col.size_flags_vertical = SIZE_SHRINK_CENTER
+	brand_col.add_theme_constant_override("separation", 6)
+	header.add_child(brand_col)
+	_brand_label.text = "Urgal   /   我的游戏"
+	_brand_label.set_meta("pixels", 16)
+	_brand_label.set_meta("soft", true)
+	brand_col.add_child(_brand_label)
+	_status_badge.size_flags_horizontal = SIZE_SHRINK_BEGIN
+	_status_badge_label.set_meta("pixels", 13)
+	_status_badge.add_child(_status_badge_label)
+	_status_badge.hide()
+	brand_col.add_child(_status_badge)
+
+	_label(_heading, "", 31, false)
+	_label(_description, "", 17, true)
+	_label(_message, "", 16, false)
 	_button(_primary, true, _open)
 	_button(_other, false, _choose)
-	_label(Label.new(), "仅使用所选目录的读取权限", 14, SOFT)
-	_type_button.flat = true
-	_type_button.size_flags_horizontal = SIZE_SHRINK_BEGIN
-	_type_button.custom_minimum_size = Vector2(100, 48)
-	for key in ["font_color", "font_focus_color", "font_pressed_color", "font_hover_color"]:
-		_type_button.add_theme_color_override(key, INK)
-	_type_button.pressed.connect(_toggle_type)
+	_label(_footer_hint, "仅使用所选目录的读取权限", 14, true)
+
+	_shelf_box.add_theme_constant_override("separation", 10)
+	_shelf_title.text = "游戏书架"
+	_shelf_title.set_meta("pixels", 18)
+	_shelf_title.set_meta("soft", false)
+	_shelf_box.add_child(_shelf_title)
+	_shelf_list.add_theme_constant_override("separation", 10)
+	_shelf_box.add_child(_shelf_list)
+	_shelf_box.hide()
+	_stack.add_child(_shelf_box)
+
 	var options := HBoxContainer.new()
+	options.add_theme_constant_override("separation", 4)
 	_stack.add_child(options)
+	_type_button.custom_minimum_size = Vector2(96, 48)
 	_type_button.size_flags_horizontal = SIZE_EXPAND_FILL
+	_type_button.pressed.connect(_toggle_type)
 	options.add_child(_type_button)
+
 	_font_button.text = "游戏字体"
-	_font_button.flat = true
-	_font_button.custom_minimum_size = Vector2(100, 48)
+	_font_button.accessibility_name = "游戏字体"
+	_font_button.custom_minimum_size = Vector2(96, 48)
 	_font_button.size_flags_horizontal = SIZE_EXPAND_FILL
-	for key in ["font_color", "font_focus_color", "font_pressed_color", "font_hover_color"]:
-		_font_button.add_theme_color_override(key, INK)
 	_font_button.pressed.connect(_open_fonts)
 	options.add_child(_font_button)
-	_apply_type()
+
+	_settings_button.text = "游玩设置"
+	_settings_button.accessibility_name = "游玩设置"
+	_settings_button.custom_minimum_size = Vector2(96, 48)
+	_settings_button.size_flags_horizontal = SIZE_EXPAND_FILL
+	_settings_button.pressed.connect(_open_settings)
+	options.add_child(_settings_button)
+
+	_apply_appearance()
+
+
+func _rebuild_shelf() -> void:
+	for child: Node in _shelf_list.get_children():
+		child.queue_free()
+	var entries := store.ordered_games()
+	if entries.is_empty():
+		_shelf_box.hide()
+		return
+	_shelf_title.text = "游戏书架（%d）" % entries.size()
+	for entry: Dictionary in entries:
+		var uri := String(entry.get("uri", ""))
+		if uri.is_empty():
+			continue
+		var has_grant: bool = grants != null and bool(grants.has_read_grant(uri))
+		var is_active := (uri == candidate) or (candidate.is_empty() and uri == current)
+		var card := PanelContainer.new()
+		ThemeUtil.style_card(card, _palette, 16, 12, is_active)
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 8)
+		card.add_child(box)
+
+		var top_row := HBoxContainer.new()
+		top_row.add_theme_constant_override("separation", 8)
+		box.add_child(top_row)
+		var title_lbl := Label.new()
+		title_lbl.text = String(entry.get("title", "未命名游戏"))
+		title_lbl.size_flags_horizontal = SIZE_EXPAND_FILL
+		title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		title_lbl.add_theme_font_size_override("font_size", ThemeUtil.scale_px(18, _large))
+		title_lbl.add_theme_color_override("font_color", _palette["ink"])
+		top_row.add_child(title_lbl)
+
+		var badge := PanelContainer.new()
+		badge.size_flags_vertical = SIZE_SHRINK_CENTER
+		var badge_lbl := Label.new()
+		badge_lbl.text = "已授权" if has_grant else "需重新授权"
+		badge_lbl.add_theme_font_size_override("font_size", ThemeUtil.scale_px(12, _large))
+		ThemeUtil.style_badge(badge, badge_lbl, "ok" if has_grant else "warn", _palette)
+		badge.add_child(badge_lbl)
+		top_row.add_child(badge)
+
+		var meta_parts := PackedStringArray()
+		var eng_name := Store.engine_label(String(entry.get("engine_id", "")))
+		if not eng_name.is_empty():
+			meta_parts.append(eng_name)
+		meta_parts.append("游玩 " + Store.format_playtime(int(entry.get("play_seconds", 0))))
+		var last_ts := int(entry.get("last_played_unix", 0))
+		if last_ts > 0:
+			meta_parts.append(Store.format_last_played(last_ts))
+		var meta_lbl := Label.new()
+		meta_lbl.text = " · ".join(meta_parts)
+		meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		meta_lbl.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
+		meta_lbl.add_theme_color_override("font_color", _palette["soft"])
+		box.add_child(meta_lbl)
+
+		var actions := HBoxContainer.new()
+		actions.add_theme_constant_override("separation", 8)
+		box.add_child(actions)
+		var play_btn := Button.new()
+		play_btn.text = "继续游玩" if has_grant else "重新授权"
+		play_btn.accessibility_name = play_btn.text + "：" + title_lbl.text
+		play_btn.custom_minimum_size.y = 44
+		play_btn.size_flags_horizontal = SIZE_EXPAND_FILL
+		play_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(15, _large))
+		ThemeUtil.style_button(play_btn, is_active and has_grant, _palette, 14)
+		play_btn.pressed.connect(_select_saved_game.bind(uri, has_grant))
+		actions.add_child(play_btn)
+
+		var remove_btn := Button.new()
+		remove_btn.text = "移除"
+		remove_btn.accessibility_name = "从书架移除：" + title_lbl.text
+		remove_btn.custom_minimum_size = Vector2(72, 44)
+		remove_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
+		ThemeUtil.style_flat_button(remove_btn, _palette)
+		remove_btn.pressed.connect(_remove_saved_game.bind(uri))
+		actions.add_child(remove_btn)
+
+		_shelf_list.add_child(card)
+	_shelf_box.show()
 
 
 func _open_fonts() -> void:
 	if _busy or _picker:
 		return
 	_stack.hide()
+	_settings_panel.hide()
 	_font_panel.open()
 	_scroll.scroll_vertical = 0
 
 
-func _close_fonts() -> void:
+func _open_settings() -> void:
+	if _busy or _picker:
+		return
+	_stack.hide()
+	_font_panel.hide()
+	_settings_panel.open()
+	_scroll.scroll_vertical = 0
+
+
+func _close_subpanel() -> void:
+	_font_panel.hide()
+	_settings_panel.hide()
 	_stack.show()
 	_scroll.scroll_vertical = 0
 
 
+func _on_preferences_changed() -> void:
+	_apply_appearance()
+	preferences_changed.emit()
+
+
 func _toggle_type() -> void:
 	_large = not _large
-	_apply_type()
-	var appearance := ConfigFile.new()
-	appearance.set_value("library", "large", _large)
-	if appearance.save(APPEARANCE) != OK:
+	store.large_text = _large
+	_apply_appearance()
+	if not store.save_store():
 		_message.text = "本次字号已调整，但无法保存偏好。"
 		_message.show()
 
 
-func _apply_type() -> void:
+func _apply_appearance() -> void:
+	_palette = ThemeUtil.palette(is_dark_theme())
+	_fill.color = _palette["bg"]
+
+	_brand_label.add_theme_font_size_override("font_size", ThemeUtil.scale_px(16, _large))
+	_brand_label.add_theme_color_override("font_color", _palette["soft"])
+	_status_badge_label.add_theme_font_size_override("font_size", ThemeUtil.scale_px(13, _large))
+	_shelf_title.add_theme_font_size_override("font_size", ThemeUtil.scale_px(18, _large))
+	_shelf_title.add_theme_color_override("font_color", _palette["ink"])
+
 	for item: Control in _stack.get_children():
 		if item.has_meta("pixels"):
-			item.add_theme_font_size_override("font_size", roundi(float(item.get_meta("pixels")) * (1.25 if _large else 1.0)))
-	_font_button.add_theme_font_size_override("font_size", 19 if _large else 15)
+			item.add_theme_font_size_override("font_size", ThemeUtil.scale_px(int(item.get_meta("pixels")), _large))
+			if item is Label and item != _message:
+				var is_soft := bool(item.get_meta("soft", false))
+				item.add_theme_color_override("font_color", _palette["soft"] if is_soft else _palette["ink"])
+
+	ThemeUtil.style_button(_primary, true, _palette, 18)
+	ThemeUtil.style_button(_other, false, _palette, 18)
+	ThemeUtil.style_flat_button(_type_button, _palette)
+	ThemeUtil.style_flat_button(_font_button, _palette)
+	ThemeUtil.style_flat_button(_settings_button, _palette)
+
+	var opt_px := 19 if _large else 15
+	_font_button.add_theme_font_size_override("font_size", opt_px)
+	_settings_button.add_theme_font_size_override("font_size", opt_px)
 	_type_button.text = "恢复标准字号" if _large else "放大文字"
 	_type_button.accessibility_name = _type_button.text
-	_type_button.add_theme_font_size_override("font_size", 19 if _large else 15)
+	_type_button.add_theme_font_size_override("font_size", opt_px)
+
+	if _message.visible:
+		_message.add_theme_color_override("font_color", _palette["soft"] if _busy else _palette["invalid"])
+
+	_font_panel.apply_appearance(_palette, _large)
+	_settings_panel.apply_appearance(_palette, _large)
+	_rebuild_shelf()
 
 
 func _fit() -> void:
@@ -302,6 +549,7 @@ func _fit() -> void:
 	_scroll.position = safe.position + Vector2(16, 12)
 	_stack.custom_minimum_size.x = clampf(safe.size.x - 56, 1, 440)
 	_font_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
+	_settings_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
 	_scroll.size = (safe.size - Vector2(32, 24)).max(Vector2.ONE)
 
 
