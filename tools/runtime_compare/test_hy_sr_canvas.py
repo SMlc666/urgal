@@ -26,7 +26,7 @@ class CanvasWireTests(unittest.TestCase):
         self.assertEqual(result["source"], "original")
         self.assertEqual(set(result), {"schema", "profile", "source", "surface", "clock", "records"})
         self.assertEqual(c.summary(), {"state": "complete", "handoffs": 2,
-                                       "fresh_crops": 1, "note": "unidentified"})
+                                       "fresh_crops": 1, "identified_frames": 0, "note": "unidentified"})
         self.assertEqual(result["records"][0], {"kind": "frame", "seq": 0, "t_us": 10})
         self.assertNotIn("rgb565le", json.dumps(result))
         self.assertNotIn("note_dy", json.dumps(result))
@@ -58,6 +58,65 @@ class CanvasWireTests(unittest.TestCase):
             c.accept(anchor("window_end", 200030), None)
             self.assertEqual(c.summary()["fresh_crops"],1)
             self.assertNotIn("input_received", json.dumps(c.packet()))
+
+
+    def test_private_cursor_labels_horizontal_only_and_is_not_in_the_packet(self):
+        from test_hy_first_l_optics import canvas, models, sample, LETTER, STEM
+        c = CanvasCollector(models())
+        for seq, x, dy in ((0, 242, 0), (1, 238, 16), (2, 234, 8), (3, 224, 0)):
+            m = message("frame", 200010 if seq == 3 else (10000 * seq), "bgr24", seq=seq)
+            m["payload"]["pcm_cursor"] = sample(x)
+            # seq=2 repeats earlier pixels with a later source cursor.
+            photographed = 238 if seq == 2 else x
+            c.accept(m, canvas("bgr24", [(photographed,dy,LETTER,STEM)]))
+            if seq == 0:
+                c.accept(anchor("input_received", 7), None)
+                c.accept(anchor("judgment", 10, score_delta=35), None)
+        c.accept(anchor("window_end",200010), None)
+        self.assertEqual(c.summary()["identified_frames"],3)
+        packet = c.packet()
+        frames = [r for r in packet["records"] if r["kind"] == "frame"]
+        self.assertEqual([r.get("note_dy") for r in frames],[0,16,None,0])
+        self.assertNotIn("pcm_cursor", json.dumps(packet))
+
+    def test_profile_packet_classifies_generated_bounce_flat_and_miss_separately(self):
+        from compare_hy_first_l_frames import analyze, validate
+        from test_hy_first_l_optics import canvas, models, sample, LETTER, STEM
+        for schedule, score, wanted in (
+            ([0,16,12,8,4,0,0,0], 35, "observed_excursion_return"),
+            ([0]*8, 35, "observed_flat"),
+            ([0]*8, 0, "observed_flat"),
+            ([0,None,0,0,0,0,0,0], 35, "inconclusive"),
+        ):
+            c = CanvasCollector(models())
+            for seq, dy in enumerate(schedule):
+                t_us = seq * 30000
+                x = 242 - 3*seq
+                m = message("frame",t_us,"bgr24",seq=seq)
+                m["payload"]["pcm_cursor"] = sample(x)
+                # Retained old X has no displacement receipt even at score 35.
+                data = canvas("bgr24",[(x if dy is not None else 242,dy or 0,LETTER,STEM)])
+                c.accept(m,data)
+                if seq == 0:
+                    if score:
+                        c.accept(anchor("input_received",4),None)
+                    c.accept(anchor("judgment",7,score_delta=score),None)
+            c.accept(anchor("window_end",210000),None)
+            packet = c.packet()
+            records = packet.pop("records")
+            trial = analyze(validate(packet, records))
+            self.assertEqual(trial["score_delta"],score)
+            self.assertEqual(trial["motion"],wanted, schedule)
+            self.assertEqual(trial["native_outcome"],"keyed_score" if score else "natural_miss")
+
+    def test_bad_cursor_is_a_gap_not_a_flat_sample(self):
+        c = CanvasCollector()
+        for seq, cursor in ((0,10000),(1,9000)):
+            m = message("frame", seq, "bgr24", seq=seq)
+            m["payload"]["pcm_cursor"] = cursor
+            c.accept(m,b"\0"*ROI_PIXELS*3)
+        self.assertEqual(c.summary()["state"],"canvas_clock")
+        self.assertIsNone(c.packet())
 
 
 if __name__ == "__main__":

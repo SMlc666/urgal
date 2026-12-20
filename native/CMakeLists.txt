@@ -60,6 +60,18 @@ if(BUILD_TESTING AND NOT ANDROID)
     )
     target_include_directories(test_hy_codec PRIVATE include codecs/kogado_hy)
 
+    # Opt-in first-L reference bridge, never part of a normal build/package.
+    add_library(urgal_hy_first_l_refs SHARED EXCLUDE_FROM_ALL
+        codecs/kogado_hy/hy_codec.cpp
+        ../tools/runtime_compare/native/hy_first_l_refs.cpp
+    )
+    target_include_directories(urgal_hy_first_l_refs PRIVATE include codecs/kogado_hy)
+    set_target_properties(urgal_hy_first_l_refs PROPERTIES
+        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(urgal_hy_first_l_refs PRIVATE -Wall -Wextra -Werror)
+    endif()
+
     add_executable(test_mpeg1_codec
         ${MPEG1_SOURCES}
         tests/test_mpeg1_codec.cpp

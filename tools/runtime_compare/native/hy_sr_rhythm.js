@@ -197,7 +197,15 @@ function install(path, config, captureCanvas = false) {
             const enabled = tid => !!session && session.capture && session.thread === tid
                 && canvas.active() && typedUnit(session.unit) && u8(session.unit + 0x135) === 3
                 && u32(session.unit + 0xbe0) === session.chart && u32(session.unit + 0x229) === tag;
-            registered.push(...hySrCanvas(canvas.now, enabled, canvas.frame)());
+            registered.push(...hySrCanvas(canvas.now, enabled, (record, crop, tid) => {
+                let cursor;
+                try {
+                    // Exact chart already joined; this is its committed timing
+                    // cursor for horizontal alignment, not a rendered X/Y list.
+                    if (crop && enabled(tid)) cursor = u32(session.unit + 0xbf0);
+                } catch (_) { /* No optical match without the frame's cursor. */ }
+                canvas.frame(record, crop, cursor);
+            })());
         }
         hook(START, function() {
             if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;

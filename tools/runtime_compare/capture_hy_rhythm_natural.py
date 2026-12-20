@@ -15,6 +15,7 @@ from capture_hy_inline import TITLE_TIMEOUT, VERSION, verified_game
 from native import hy_sr_rhythm as rhythm, hy_sr_ui_pump as ui
 from native import hy_sr_canvas as canvas_wire
 from native.hy_rhythm_receipt import Row
+from native.hy_first_l_optics import load_optics
 from native.hy_sr_freeplay_navigation import Target, run_free_play_route
 from native.windows_game_input import foreground_owned_client, press_owned_selector_space, tap_owned_client
 
@@ -391,10 +392,12 @@ def _protected_title_wgc(env):
     return None
 
 
-def capture(game, progress, *, predictive=False, canvas=None):
+def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "host_unavailable"
     title_wgc = None
+    if canvas_reader is not None and canvas is None:
+        return None, "canvas_scope_unavailable"
     if canvas is not None and (predictive or os.environ.get("HY_OBSERVE_TITLE_WGC") == "true"):
         return None, "canvas_scope_unavailable"
     if os.environ.get("HY_OBSERVE_TITLE_WGC") == "true":
@@ -413,6 +416,12 @@ def capture(game, progress, *, predictive=False, canvas=None):
             config = {**config, "mode": "predictive"}
     except (OSError, ValueError, KeyError):
         return None, "stock_fixture_unverified"
+    if canvas_reader is not None:
+        try:
+            canvas.optics = load_optics(cwd, canvas_reader)
+            progress("canvas_references_verified")
+        except (OSError, ValueError, AttributeError):
+            return None, "canvas_references_unavailable"
     try:
         import frida
         if frida.__version__ != VERSION:
@@ -432,7 +441,11 @@ def main():
                         help="start selector with Space; observe chart eligibility without rhythm keys")
     parser.add_argument("--observe-final-canvas", action="store_true",
                         help="read-only SR01 local canvas, print scalar counts only")
+    parser.add_argument("--canvas-reference-reader", type=Path,
+                        help="locally built in-process HyPack bridge for original note matching")
     args = parser.parse_args()
+    if args.canvas_reference_reader is not None and not args.observe_final_canvas:
+        parser.error("canvas reference reader requires --observe-final-canvas")
     canvas = canvas_wire.CanvasCollector() if args.observe_final_canvas else None
     if canvas is not None and args.observe_first_key_window:
         parser.error("final canvas observation is separate from the passive key-window route")
@@ -448,7 +461,7 @@ def main():
         verdict, failure = capture(args.game, progress, predictive=True)
         label = "HY_RHYTHM_KEY_WINDOW="
     else:
-        verdict, failure = capture(args.game, progress, canvas=canvas)
+        verdict, failure = capture(args.game, progress, canvas=canvas, canvas_reader=args.canvas_reference_reader)
         label = "HY_TITLE_WGC=" if os.environ.get("HY_OBSERVE_TITLE_WGC") == "true" else "HY_RHYTHM_NATURAL="
     print(label + (failure if verdict is None else json.dumps(verdict, separators=(",",":"))), flush=True)
     code = 2 if verdict is None else 0

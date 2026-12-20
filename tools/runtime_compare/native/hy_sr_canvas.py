@@ -2,10 +2,11 @@
 from pathlib import Path
 from threading import Event, Lock
 
+from .hy_first_l_optics import BPP, ROI
+
 
 SCRIPT = Path(__file__).with_suffix(".js")
-ROI_PIXELS = 118 * 82
-BPP = {"rgb565le": 2, "rgb555le": 2, "bgr24": 3, "bgrx32": 4}
+ROI_PIXELS = ROI[2] * ROI[3]
 HEADER = {"schema": 1, "profile": "hy_sr01_first_l", "source": "original",
           "surface": "final_game_canvas", "clock": "monotonic_us"}
 
@@ -13,15 +14,17 @@ HEADER = {"schema": 1, "profile": "hy_sr01_first_l", "source": "original",
 class CanvasCollector:
     """Validate borrowed ROI bytes and retain only common scalar records.
 
-    No atlas matcher is installed. Even a fresh crop has no note_dy; only
-    independent optical recognition can add that measurement.
+    The optional profile-local reference matcher observes only the crop
+    and a private chart cursor. It never reads native draw geometry.
     """
 
-    def __init__(self):
+    def __init__(self, optics=None):
         self.done = Event()
         self._lock = Lock()
         self._rows = []
-        self._seq = self._fresh = 0
+        self._seq = self._fresh = self._identified = 0
+        self._last_cursor = None
+        self.optics = optics
         self._anchors = []
         self._failure = None
         self._ended = False
@@ -33,8 +36,9 @@ class CanvasCollector:
         with self._lock:
             if self._failure:
                 return True
+            fields = {"schema", "event", "record", "layout"}
             if (self._ended or message.get("type") != "send"
-                    or payload.keys() != {"schema", "event", "record", "layout"}
+                    or payload.keys() not in (fields, fields | {"pcm_cursor"})
                     or type(payload["schema"]) is not int or payload["schema"] != 1):
                 self._fail("canvas_wire")
                 return True
@@ -45,6 +49,15 @@ class CanvasCollector:
                 self._fail("canvas_time")
                 return True
             kind = row.get("kind")
+            cursor = payload.get("pcm_cursor")
+            if "pcm_cursor" in payload:
+                if kind != "frame" or type(cursor) is not int or not 0 <= cursor <= 0x7fffffff:
+                    self._fail("canvas_clock")
+                    return True
+                if self._last_cursor is not None and cursor < self._last_cursor:
+                    self._fail("canvas_clock")
+                    return True
+                self._last_cursor = cursor
             if kind == "capture_gap":
                 self._fail("canvas_gap")
                 return True
@@ -54,7 +67,7 @@ class CanvasCollector:
                     self._fail("canvas_sequence")
                     return True
                 if layout is None:
-                    if data is not None:
+                    if data is not None or cursor is not None:
                         self._fail("canvas_crop_layout")
                         return True
                 elif (type(layout) is not str or layout not in BPP or type(data) is not bytes
@@ -63,6 +76,11 @@ class CanvasCollector:
                     return True
                 self._fresh += int(data is not None)
                 self._seq += 1
+                if data is not None and cursor is not None and self.optics is not None:
+                    dy = self.optics.displacement(layout, data, cursor)
+                    if dy is not None:
+                        row = {**row, "note_dy": dy}
+                        self._identified += 1
             elif kind == "anchor":
                 name = row.get("name")
                 expected = {"kind", "name", "t_us", "action_id"}
@@ -108,4 +126,6 @@ class CanvasCollector:
     def summary(self):
         with self._lock:
             return {"state": self._failure or ("complete" if self._ended else "incomplete"),
-                    "handoffs": self._seq, "fresh_crops": self._fresh, "note": "unidentified"}
+                    "handoffs": self._seq, "fresh_crops": self._fresh,
+                    "identified_frames": self._identified,
+                    "note": "identified" if self._identified else "unidentified"}

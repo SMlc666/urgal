@@ -481,7 +481,13 @@ jobs:
             if ($env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural') {
               $rhythmArgs = @()
               if ($observeFinalCanvas) {
-                $rhythmArgs += '--observe-final-canvas'
+                $references = Join-Path $run 'hy-canvas-refs'
+                cmake -S native -B "$references" -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF -DBUILD_TESTING=ON
+                if ($LASTEXITCODE -ne 0) { Write-Output 'HY_FINAL_CANVAS=REFERENCE_READER_UNAVAILABLE'; exit 2 }
+                cmake --build "$references" --config Release --target urgal_hy_first_l_refs --parallel 4
+                if ($LASTEXITCODE -ne 0) { Write-Output 'HY_FINAL_CANVAS=REFERENCE_READER_UNAVAILABLE'; exit 2 }
+                $helper = Join-Path $references 'Release/urgal_hy_first_l_refs.dll'
+                $rhythmArgs += @('--observe-final-canvas', '--canvas-reference-reader', "$helper")
               }
               if ($env:HY_OBSERVE_FIRST_KEY_WINDOW -ceq 'true') {
                 $rhythmArgs += '--observe-first-key-window'

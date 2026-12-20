@@ -185,7 +185,8 @@ function traceFixture() {
                 return 1;
             };
         },
-        send: (packet, data) => packets.push({record:{...packet.record},layout:packet.layout,data}),
+        send: (packet, data) => packets.push({record:{...packet.record},layout:packet.layout,data,
+            ...(Object.hasOwn(packet,'pcm_cursor') ? {cursor:packet.pcm_cursor} : {})}),
         setImmediate: task => enqueued.push(task)
     };
     const make = vm.runInNewContext(source + '\nhySrCanvasTrace', context);
@@ -205,7 +206,7 @@ test('transport orders native input, score and actual canvas-window end without 
     f.trace.judgment(input,judgment,35);
     f.ns(200000*10);
     const end = f.trace.now();
-    f.trace.frame({kind:'frame',seq:1,t_us:end},{format:'rgb565le',bytes:new Uint8Array(8).buffer});
+    f.trace.frame({kind:'frame',seq:1,t_us:end},{format:'rgb565le',bytes:new Uint8Array(8).buffer},869395);
     assert.equal(f.trace.active(),false);
     assert.equal(f.packets.length,0);
     f.drain();
@@ -215,6 +216,8 @@ test('transport orders native input, score and actual canvas-window end without 
     assert.equal(f.packets[2].record.score_delta,35);
     assert.equal(f.packets[4].record.t_us,end);
     assert.equal(f.packets[3].layout,'rgb565le');
+    assert.equal(f.packets[3].cursor,869395);
+    assert.equal(Object.hasOwn(f.packets[3].record,'pcm_cursor'),false);
     assert.equal(f.packets[4].data,undefined);
 });
 

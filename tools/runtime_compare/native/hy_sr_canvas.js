@@ -115,7 +115,7 @@ function hySrCanvas(nowUs, enabled, queue) {
         const crop = target && reg(this.context, 'eax') === visit[2]
             && same(visit, prior?.visit) && prior.valid && prior.unlocked
             && u8(target + 0x43) === 0 && u32(target + 0x44) === 0 ? prior.crop : null;
-        queue({kind: 'frame', seq: seq++, t_us}, crop || null);
+        queue({kind: 'frame', seq: seq++, t_us}, crop || null, this.threadId);
     }
     const guard = f => function(arg) {
         try { f.call(this, arg); } catch (_) { batch = null; }
@@ -170,19 +170,20 @@ function hySrCanvasTrace() {
     let scheduled = false, judgment = null, ended = false, count = 0;
     const drain = () => {
         scheduled = false;
-        for (const [record, crop] of queue.splice(0)) {
+        for (const [record, crop, cursor] of queue.splice(0)) {
             const message = {schema: 1, event: 'hy.canvas.record', record,
                 layout: crop ? crop.format : null};
+            if (cursor !== undefined) message.pcm_cursor = cursor; // local only, never the public trace
             if (crop) send(message, crop.bytes);
             else send(message);
         }
     };
-    function enqueue(record, crop = null) {
+    function enqueue(record, crop = null, cursor = undefined) {
         if (queue.length === 32) {
             queue.length = 0;
             queue.push([{kind: 'capture_gap', t_us: record.t_us}, null]);
             ended = true;
-        } else queue.push([record, crop]);
+        } else queue.push([record, crop, cursor]);
         if (!scheduled) { scheduled = true; setImmediate(drain); }
     }
     function anchor(name, t_us, score_delta) {
@@ -201,14 +202,14 @@ function hySrCanvasTrace() {
                 anchor('judgment', timeUs, scoreDelta);
             }
         },
-        frame(record, crop) {
+        frame(record, crop, cursor) {
             if (ended) return;
             if (++count > 256) {
                 ended = true;
                 enqueue({kind: 'capture_gap', t_us: record.t_us});
                 return;
             }
-            enqueue(record, crop);
+            enqueue(record, crop, cursor);
             if (!ended && judgment !== null && record.t_us >= judgment + 200000) {
                 anchor('window_end', record.t_us);
                 ended = true;
