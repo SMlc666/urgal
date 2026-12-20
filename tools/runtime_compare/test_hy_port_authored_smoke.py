@@ -23,6 +23,8 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.game = self.scratch / "game"
         self.game.mkdir()
         (self.game / "SR.exe").write_bytes(b"generated fixture")
+        (self.game / "SR.pak").write_bytes(b"generated archive")
+        self.clef_pin = b"HY_CLEF_BMP_SHA256=" + b"e" * 64
         self.codec = self.scratch / "urgal-native/Release/urgal_native.dll"
         self.codec.parent.mkdir(parents=True)
         self.codec.write_bytes(b"generated codec")
@@ -37,6 +39,7 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.timed_out = None
         self.actor_failure = None
         self.receipts = {
+            "clef_pin": self.clef_pin + b"\nprivate child detail\n",
             "hover": b"HY_AUTHORED_TITLE_HOVER=playback_active\nHY_AUTHORED_TITLE_HOVER=playback_muted\n",
             "title_mix": b"HY_TITLE_SOFTWARE_MIX=pass\r\n",
             "actor_normal": b"ACTOR_WEATHER simple=false changes=[8, 75, 75, 10] phases=[8, 75, 10]\n",
@@ -70,7 +73,10 @@ class AuthoredHyPortSmoke(unittest.TestCase):
 
     def exercise(self):
         fixture_sha = hashlib.sha256((self.game / "SR.exe").read_bytes()).hexdigest()
-        with patch.object(smoke, "EXE_SHA256", fixture_sha), patch.object(smoke, "invoke", self.invoke), \
+        pack = b"generated archive"
+        with patch.object(smoke, "PACK_SIZE", len(pack)), \
+                patch.object(smoke, "PACK_DIGEST", hashlib.sha256(pack).hexdigest()), \
+                patch.object(smoke, "EXE_SHA256", fixture_sha), patch.object(smoke, "invoke", self.invoke), \
                 patch.dict(os.environ, {"SR_OPENING_EVIDENCE_PASSPHRASE": "private", "KOGADO_SR_DIR": "ambient",
                                         "YOSUGA_GAME_DIR": "ambient", "URGAL_RUNTIME_TRACE_DIR": "ambient",
                                         "URGAL_SR_DIR": "wrong"}), contextlib.redirect_stdout(self.log):
@@ -81,11 +87,12 @@ class AuthoredHyPortSmoke(unittest.TestCase):
     def test_exact_commands_no_original_and_isolated_children(self):
         self.assertEqual(self.exercise(), ("PASS", 0))
         self.assertEqual([call[0] for call in self.calls],
-                         ["port-setup"] * 4 + ["hover", "title_mix", "actor_normal", "actor_simple", "dialogue_crop",
+                         ["port-setup"] * 4 + ["clef_pin", "hover", "title_mix", "actor_normal", "actor_simple", "dialogue_crop",
                                               "a01_skip"])
         self.assertEqual(self.calls[3][1][-3:], ["--editor", "--import", "--quit"])
         base = [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(self.root)]
         expect = (
+            ["--script", "res://tools/runtime_compare/drivers/hy_song_clef_pin.gd"],
             ["--script", "res://tests/kogado_hy/test_hy_ui_sounds.gd"],
             ["--script", "res://tools/runtime_compare/drivers/hy_title_mix.gd", "--", str(self.game)],
             ["--script", "res://tests/kogado_hy/test_hy_actor_story_weather.gd"],
@@ -93,13 +100,15 @@ class AuthoredHyPortSmoke(unittest.TestCase):
             ["--script", "res://tests/kogado_hy/test_hy_meswin_story_x.gd"],
             ["--script", "res://tests/kogado_hy/test_hy_authored_skip_live.gd"],
         )
-        for index, (_, args, env, capture, timeout) in enumerate(self.calls[-6:]):
+        for index, (_, args, env, capture, timeout) in enumerate(self.calls[-7:]):
             self.assertEqual(args, base + expect[index])
-            self.assertEqual(env.get("URGAL_SR_DIR"), None if index == 1 else str(self.game))
+            self.assertEqual(env.get("URGAL_SR_DIR"), None if index == 2 else str(self.game))
             self.assertTrue(capture)
             self.assertEqual(timeout, 105)
-        self.assertEqual(len({call[2]["APPDATA"] for call in self.calls[-6:]}), 6)
+        self.assertEqual(len({call[2]["APPDATA"] for call in self.calls[-7:]}), 7)
         self.assertEqual(self.log.getvalue().splitlines(), [
+            self.clef_pin.decode(),
+            "HY_PORT_AUTHORED_CASE=clef_pin:PASS",
             "HY_PORT_AUTHORED_CASE=hover:PASS",
             "HY_PORT_AUTHORED_CASE=title_mix:PASS",
             "HY_PORT_AUTHORED_CASE=actor_normal:PASS",
@@ -113,7 +122,8 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.missing = "hover"
         self.assertEqual(self.exercise(), ("HOVER_FAILED", 1))
         self.assertEqual(self.calls[-1][0], "hover")
-        self.assertEqual(self.log.getvalue(), "")
+        self.assertEqual(self.log.getvalue().splitlines(),
+                         [self.clef_pin.decode(), "HY_PORT_AUTHORED_CASE=clef_pin:PASS"])
 
     def test_duplicate_receipt_and_timeout_are_refusals(self):
         for name, expected in (("duplicate", ("ACTOR_NORMAL_FAILED", 1)),
@@ -124,7 +134,7 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                 self.assertEqual(self.calls[-1][0], "actor_normal")
                 self.assertNotIn("actor_simple:PASS", self.log.getvalue())
                 setattr(self, name, None)
-                for folder in ("port-setup", "hover", "title_mix", "actor_normal"):
+                for folder in ("port-setup", "clef_pin", "hover", "title_mix", "actor_normal"):
                     shutil.rmtree(self.scratch / folder)
 
     def test_final_state_only_cannot_pass_dialogue_crop(self):
@@ -143,6 +153,8 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.actor_failure = (4, b"private path from child\nHY_ACTOR_WEATHER_FAILURE=eye_phases_short\n")
         self.assertEqual(self.exercise(), ("ACTOR_NORMAL_FAILED", 1))
         self.assertEqual(self.log.getvalue().splitlines(), [
+            self.clef_pin.decode(),
+            "HY_PORT_AUTHORED_CASE=clef_pin:PASS",
             "HY_PORT_AUTHORED_CASE=hover:PASS",
             "HY_PORT_AUTHORED_CASE=title_mix:PASS",
             "HY_PORT_AUTHORED_ACTOR_DIAG=actor_normal:eye_phases_short",
@@ -153,9 +165,28 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                               b"HY_ACTOR_WEATHER_FAILURE=private path from child\n")
         self.assertEqual(self.exercise(), ("ACTOR_NORMAL_FAILED", 1))
         self.assertEqual(self.log.getvalue().splitlines(), [
+            self.clef_pin.decode(),
+            "HY_PORT_AUTHORED_CASE=clef_pin:PASS",
             "HY_PORT_AUTHORED_CASE=hover:PASS",
             "HY_PORT_AUTHORED_CASE=title_mix:PASS",
         ])
+
+    def test_clef_pin_refuses_missing_duplicate_uppercase_and_private_suffix(self):
+        for invalid in (b"", self.clef_pin + b"\n" + self.clef_pin, self.clef_pin.upper(),
+                        self.clef_pin + b" private path", self.clef_pin + b"\nHY_CLEF_BMP_SHA256=private"):
+            with self.subTest(receipt=invalid):
+                self.receipts["clef_pin"] = invalid + b"\nprivate child detail"
+                self.assertEqual(self.exercise(), ("CLEF_PIN_FAILED", 1))
+                self.assertEqual(self.log.getvalue(), "")
+                self.assertEqual(self.calls[-1][0], "clef_pin")
+                for folder in ("port-setup", "clef_pin"):
+                    shutil.rmtree(self.scratch / folder)
+
+    def test_altered_same_size_pack_never_launches(self):
+        (self.game / "SR.pak").write_bytes(b"altered!! archive")
+        self.assertEqual(self.exercise(), ("FIXTURE_UNVERIFIED", 2))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.log.getvalue(), "")
 
     def test_wrong_alternate_source_never_launches(self):
         claims = self.scratch / "downloaded"
