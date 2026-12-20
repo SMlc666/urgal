@@ -69,9 +69,10 @@ if case.startswith('admission:'):
     if 'late_record' in tokens:
         print('HY_PAIR_CHILD=closed', flush=True)
     for value in tokens:
-        if value != 'dispatch_refused':
+        if value not in ('dispatch_refused', 'receipt_unverified'):
             print('HY_PAIR_CHILD=keyed_admission:' + value, flush=True)
     print('HY_PAIR_CHILD=' + ('first_l_dispatch_refused' if 'dispatch_refused' in tokens else
+                             'first_l_receipt_unverified' if 'receipt_unverified' in tokens else
                              'first_l_opportunity_unavailable'), flush=True)
     sys.exit(2)
 if case.startswith('selector:'):
@@ -399,6 +400,28 @@ class ConcurrentNaturalTests(unittest.TestCase):
             self.assertEqual(result.get("trial"), "first_l_observation" if enabled else None)
             self.assertNotIn("key_receipts", result)
             self.assertNotIn("scores", result)
+
+    def test_observation_receipt_stage_requires_scoped_failure_and_never_proves_a_receipt(self):
+        core = "admission:delivered_fresh:unobserved:unobserved:submitted:returned_full:"
+        stage = "judgment_join_refused"
+        for wire, observed, want in (
+            (core + stage + ";receipt_unverified", True, stage),
+            (core + stage + ";receipt_unverified", False, None),
+            (core + stage, True, None),  # Not the receipt-unverified terminal.
+            (core + "test-only-private-text;receipt_unverified", True, None),
+            (core.replace("unobserved:unobserved", "offered:unattributed_great_bounce_observed")
+             + stage + ";receipt_unverified", True, None),
+            (core.replace("submitted:returned_full", "first_l_pair_unverified:returned_zero")
+             + stage + ";receipt_unverified", True, None),
+        ):
+            with self.subTest(wire=wire, observed=observed):
+                result, code = self.pair(wire, "great:bounce", keyed=True, observational=observed)
+                self.assertEqual((result["status"], code), ("not_run", 2))
+                self.assertEqual(result.get("original_key_admission", {}).get("receipt_stage"), want)
+                self.assertNotIn("key_receipts", result)
+                self.assertNotIn("original_motion_issues", result)
+                self.assertNotIn("scores", result)
+                self.assertNotIn("test-only-private-text", repr(result))
 
     def test_original_observation_retains_only_validated_scalar_trace_and_fixed_issues(self):
         def check(kind, expected, enabled=True):

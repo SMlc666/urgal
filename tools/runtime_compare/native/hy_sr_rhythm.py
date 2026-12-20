@@ -14,6 +14,10 @@ OPPORTUNITY_EVENT = "hy.rhythm.first-l-opportunity"
 OPPORTUNITY_STATES = frozenset({"delivered_fresh", "missing", "transport_missing", "stale",
                                 "refused", "cadence_noncomparable"})
 KEYED_ADMISSION_PREFIX = "keyed_admission:"
+KEYED_RECEIPT_STAGES = frozenset({
+    "terminal_not_read", "producer_complete_not_read", "terminal_payload_refused",
+    "judgment_join_refused", "post_join_scope_refused",
+})
 KEYED_FRESHNESS_REFUSALS = frozenset({"freshness_refused", "freshness_clock_unavailable", "freshness_sample_ahead",
                                       "freshness_trial_expired", "freshness_budget_exceeded"})
 KEYED_HOST = KEYED_FRESHNESS_REFUSALS | {"no_callback", "decode_refused", "state_refused", "arming_refused",
@@ -153,9 +157,9 @@ def keyed_admission(phase):
     if type(phase) is not str or not phase.startswith(KEYED_ADMISSION_PREFIX):
         return None
     values = phase[len(KEYED_ADMISSION_PREFIX):].split(":")
-    if len(values) != 5:
+    if len(values) not in (5, 6):
         return None
-    host, source, native, dispatch, submission = values
+    host, source, native, dispatch, submission = values[:5]
     qualified_submission = (
         (dispatch, submission) in (("not_requested", "not_reached"), ("submitted", "returned_full"))
         or (dispatch in KEYED_PRE_SUBMIT and submission == "pre_submit")
@@ -166,7 +170,13 @@ def keyed_admission(phase):
     elif not (host in KEYED_HOST and _keyed_disposition(source, native) and qualified_submission
             and (host not in KEYED_FRESHNESS_REFUSALS | {"no_callback"} or dispatch == "not_requested")):
         return None
-    return {"host":host, "source":source, "native":native, "dispatch":dispatch, "submission":submission}
+    admission = {"host":host, "source":source, "native":native, "dispatch":dispatch, "submission":submission}
+    if len(values) == 6:
+        if (values[5] not in KEYED_RECEIPT_STAGES or (host, source, native, dispatch, submission) !=
+                ("delivered_fresh", "unobserved", "unobserved", "submitted", "returned_full")):
+            return None
+        admission["receipt_stage"] = values[5]
+    return admission
 
 
 def _integer(value, maximum=0xffffffff):

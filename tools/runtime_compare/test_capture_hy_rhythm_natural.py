@@ -422,7 +422,10 @@ class HostTests(unittest.TestCase):
                 self.assertEqual(retained[0], canvas.packet())
             self.assertEqual((award,failure,pressed),(None,"first_l_receipt_unverified",[TITLE,SELECTOR,"L"]))
             label = "unobserved:unobserved" if expected is None else "offered:unattributed_great_" + expected
-            self.assertIn("keyed_admission:delivered_fresh:" + label + ":submitted:returned_full", stages)
+            crumb = "keyed_admission:delivered_fresh:" + label + ":submitted:returned_full"
+            if expected is None:
+                crumb += ":post_join_scope_refused" if opts.get("late_focus") else ":judgment_join_refused"
+            self.assertIn(crumb, stages)
             self.assertNotIn("returned_full:buffered_edge", repr(stages))
 
         drive()
@@ -453,6 +456,33 @@ class HostTests(unittest.TestCase):
             mutate(corrupted)
             drive(native=corrupted, expected=None)
         drive(late_focus=True, expected=None)
+
+        # Sample the existing host path without waiting for real inbox timeouts.
+        # These all produced one identical refusal crumb before receipt_stage.
+        from queue import Queue
+        class ImmediateQueue(Queue):
+            def get(self, *_args, **_kwargs):
+                return super().get(block=False)
+        unjoined = deepcopy(receipt)
+        unjoined["polls"][1][3] = 1003200  # Real-shaped poll, but fetched before submission.
+        for payload, producer, late, stage in (
+            (None, "perform_verified", False, "terminal_not_read"),
+            (None, "complete", False, "producer_complete_not_read"),
+            ("test-only-private-text", "complete", False, "terminal_payload_refused"),
+            ({**greatest,"keyed_receipt":unjoined}, "complete", False, "judgment_join_refused"),
+            ({**greatest,"keyed_receipt":receipt}, "complete", True, "post_join_scope_refused"),
+        ):
+            with self.subTest(stage=stage), patch.object(host, "Queue", ImmediateQueue):
+                retained = []
+                result, pressed, stages = self.drive(mode="keyboard", keyed=True, keyed_observation=True,
+                    payload=payload, final_stage=producer, late_focus=late, canvas=host.canvas_wire.CanvasCollector(),
+                    opportunity=(("before_timeout",200,offer),), key_dispatch=dispatch,
+                    retain_observed_trace=retained.append)
+                self.assertEqual((result,pressed,retained),
+                                 ((None,"first_l_receipt_unverified"),[TITLE,SELECTOR,"L"],[]))
+                self.assertIn("keyed_admission:delivered_fresh:unobserved:unobserved:submitted:returned_full:"
+                              + stage, stages)
+                self.assertNotIn("test-only-private-text", repr(stages))
 
         # Ordinary 32-bit rollover in the same clock, never a guessed offset.
         wrapped = deepcopy(receipt)
