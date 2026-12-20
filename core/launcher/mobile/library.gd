@@ -1,12 +1,14 @@
 extends Control
-## Multi-game mobile bookshelf with playtime tracking, visible SAF permission
-## status, light/dark paper themes, font picker, and mobile gameplay settings.
+## Multi-game mobile bookshelf with offline cached covers, playtime tracking,
+## visible SAF permission status, light/dark paper themes, font picker, and
+## mobile gameplay settings.
 
 signal play_requested(path: String)
 signal preferences_changed
 
 const ThemeUtil := preload("res://core/launcher/mobile/theme_palette.gd")
 const Store := preload("res://core/launcher/mobile/library_store.gd")
+const CoverCache := preload("res://core/launcher/mobile/cover_cache.gd")
 
 const BG := Color("#f7f5ed")
 const INK := Color("#133d39")
@@ -16,6 +18,7 @@ const INVALID := Color("#9a3921")
 var registry: UrgalEngineRegistry
 var grants: Variant
 var store := Store.new()
+var cover_cache_dir := CoverCache.DEFAULT_CACHE_DIR
 var current := ""
 var candidate := ""
 # The same URI can describe a stale persisted grant or freshly granted
@@ -266,6 +269,9 @@ func _remove_saved_game(uri: String) -> void:
 		for extra_dir: String in backup.get("extra_patch_dirs", PackedStringArray()):
 			if UrgalResourcePath.is_tree(extra_dir) and not store.is_patch_dir_referenced_elsewhere(uri, extra_dir):
 				grants.release_tree(extra_dir)
+	var old_cover := String(backup.get("cover_path", ""))
+	if not old_cover.is_empty() and not store.is_cover_referenced_elsewhere(uri, old_cover):
+		CoverCache.remove_cover(old_cover, cover_cache_dir)
 	var removed_current := current == uri
 	if candidate == uri:
 		candidate = ""
@@ -362,9 +368,11 @@ func _build() -> void:
 	_manage_panel.registry = registry
 	_manage_panel.grants = grants
 	_manage_panel.read_root = read_root
+	_manage_panel.cover_cache_dir = cover_cache_dir
 	_manage_panel.hide()
 	center.add_child(_manage_panel)
 	_manage_panel.closed.connect(_close_subpanel)
+	_manage_panel.cover_changed.connect(_rebuild_shelf)
 
 	_stack.add_theme_constant_override("separation", 14)
 
@@ -458,9 +466,28 @@ func _rebuild_shelf() -> void:
 		var is_active := (uri == candidate) or (candidate.is_empty() and uri == current)
 		var card := PanelContainer.new()
 		ThemeUtil.style_card(card, _palette, 16, 12, is_active)
+
 		var box := VBoxContainer.new()
+		box.size_flags_horizontal = SIZE_EXPAND_FILL
 		box.add_theme_constant_override("separation", 8)
-		card.add_child(box)
+
+		var cover_path := String(entry.get("cover_path", ""))
+		var cover_tex := CoverCache.load_cover_texture(cover_path) if not cover_path.is_empty() else null
+		if cover_tex != null:
+			var card_row := HBoxContainer.new()
+			card_row.add_theme_constant_override("separation", 12)
+			var cover_rect := TextureRect.new()
+			cover_rect.name = "CoverThumb"
+			cover_rect.texture = cover_tex
+			cover_rect.custom_minimum_size = Vector2(56, 76)
+			cover_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			cover_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			cover_rect.size_flags_vertical = SIZE_SHRINK_CENTER
+			card_row.add_child(cover_rect)
+			card_row.add_child(box)
+			card.add_child(card_row)
+		else:
+			card.add_child(box)
 
 		var top_row := HBoxContainer.new()
 		top_row.add_theme_constant_override("separation", 8)
@@ -512,7 +539,7 @@ func _rebuild_shelf() -> void:
 
 		var manage_btn := Button.new()
 		manage_btn.text = "管理"
-		manage_btn.accessibility_name = "管理存档与补丁：" + title_lbl.text
+		manage_btn.accessibility_name = "管理封面、存档与补丁：" + title_lbl.text
 		manage_btn.custom_minimum_size = Vector2(68, 44)
 		manage_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
 		ThemeUtil.style_flat_button(manage_btn, _palette)
@@ -559,6 +586,7 @@ func _open_manage(uri: String) -> void:
 	_manage_panel.registry = registry
 	_manage_panel.grants = grants
 	_manage_panel.read_root = read_root
+	_manage_panel.cover_cache_dir = cover_cache_dir
 	_stack.hide()
 	_font_panel.hide()
 	_settings_panel.hide()

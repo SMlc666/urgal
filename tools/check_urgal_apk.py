@@ -32,9 +32,13 @@ def check_manifest(path, perf=False):
         raise ValueError(f"Expected {package} debug app with backup disabled")
     permissions = {node.get(android + "name") for node in manifest
                    if node.tag.startswith("uses-permission")}
+    allowed_permissions = {"android.permission.INTERNET"}
     print(f"Manifest: {package}, debug, no backup; requested permissions:", permissions)
-    if permissions:
-        raise ValueError(f"Preview must not request permissions: {permissions}")
+    unexpected = permissions - allowed_permissions
+    if unexpected:
+        raise ValueError(f"Preview requested disallowed permissions: {unexpected}")
+    if "android.permission.INTERNET" not in permissions:
+        raise ValueError(f"Preview manifest missing required android.permission.INTERNET: {permissions}")
     for provider in app.findall("provider"):
         for authority in provider.get(android + "authorities", "").split(";"):
             if (not authority.startswith(package + ".") or
@@ -85,6 +89,8 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False):
                     "assets/" + ENTIS + "scripts/android_game_import.gdc",
                     "assets/" + ENTIS + "scripts/adv_player.gdc"}
         required.update(("assets/" + FILE, "assets/" + LICENSE, "assets/core/launcher/mobile/font_panel.gdc",
+                         "assets/core/launcher/mobile/cover_cache.gdc",
+                         "assets/core/launcher/mobile/cover_search.gdc",
                          "assets/addons/urgal_core/text/game_fonts.gdc"))
         required.update("assets/" + item for item in EXTENSIONS)
         required.update("lib/arm64-v8a/" + item for item in LIBS)

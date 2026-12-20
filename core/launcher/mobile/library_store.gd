@@ -2,7 +2,7 @@ class_name UrgalMobileLibraryStore
 extends RefCounted
 
 ## Persistent multi-game library entries, playtime records, per-game VFS patch
-## preferences, appearance, and mobile gameplay habit preferences in user://.
+## preferences, cover metadata, appearance, and mobile gameplay habit preferences in user://.
 
 const DEFAULT_PATH := "user://urgal-library.cfg"
 const LEGACY_APPEARANCE := "user://urgal-appearance.cfg"
@@ -16,6 +16,8 @@ var theme_mode := "light"
 var keep_screen_on := true
 var double_back_exit := false
 var cutout_mode := "safe_area"
+var cover_nsfw_filter := true
+var steamgriddb_api_key := ""
 var games: Dictionary = {} # uri -> Dictionary
 
 
@@ -31,6 +33,8 @@ func load_store() -> void:
 	keep_screen_on = true
 	double_back_exit = false
 	cutout_mode = "safe_area"
+	cover_nsfw_filter = true
+	steamgriddb_api_key = ""
 
 	var legacy := ConfigFile.new()
 	if not legacy_appearance_path.is_empty() and legacy.load(legacy_appearance_path) == OK:
@@ -47,6 +51,8 @@ func load_store() -> void:
 	double_back_exit = bool(cfg.get_value("habits", "double_back_exit", false))
 	var saved_cutout := str(cfg.get_value("habits", "cutout_mode", "safe_area"))
 	cutout_mode = saved_cutout if saved_cutout in VALID_CUTOUTS else "safe_area"
+	cover_nsfw_filter = bool(cfg.get_value("covers", "nsfw_filter", true))
+	steamgriddb_api_key = str(cfg.get_value("covers", "steamgriddb_api_key", "")).strip_edges()
 
 	var count := maxi(0, int(cfg.get_value("games", "count", 0)))
 	for i in count:
@@ -67,6 +73,8 @@ func load_store() -> void:
 			"disabled_patches": _to_packed_strings(cfg.get_value(section, "disabled_patches", PackedStringArray())),
 			"patch_order": _to_packed_strings(cfg.get_value(section, "patch_order", PackedStringArray())),
 			"extra_patch_dirs": _to_packed_strings(cfg.get_value(section, "extra_patch_dirs", PackedStringArray())),
+			"cover_path": str(cfg.get_value(section, "cover_path", "")),
+			"cover_source": str(cfg.get_value(section, "cover_source", "")),
 		}
 
 
@@ -77,6 +85,8 @@ func save_store() -> bool:
 	cfg.set_value("habits", "keep_screen_on", keep_screen_on)
 	cfg.set_value("habits", "double_back_exit", double_back_exit)
 	cfg.set_value("habits", "cutout_mode", cutout_mode)
+	cfg.set_value("covers", "nsfw_filter", cover_nsfw_filter)
+	cfg.set_value("covers", "steamgriddb_api_key", steamgriddb_api_key)
 
 	var entries := ordered_games()
 	cfg.set_value("games", "count", entries.size())
@@ -93,6 +103,8 @@ func save_store() -> bool:
 		cfg.set_value(section, "disabled_patches", _to_packed_strings(entry.get("disabled_patches", PackedStringArray())))
 		cfg.set_value(section, "patch_order", _to_packed_strings(entry.get("patch_order", PackedStringArray())))
 		cfg.set_value(section, "extra_patch_dirs", _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray())))
+		cfg.set_value(section, "cover_path", String(entry.get("cover_path", "")))
+		cfg.set_value(section, "cover_source", String(entry.get("cover_source", "")))
 
 	var temp := path + ".new"
 	if cfg.save(temp) != OK:
@@ -130,6 +142,8 @@ func upsert_game(
 		"disabled_patches": PackedStringArray(),
 		"patch_order": PackedStringArray(),
 		"extra_patch_dirs": PackedStringArray(),
+		"cover_path": "",
+		"cover_source": "",
 	})
 	if not title.is_empty():
 		entry["title"] = title
@@ -147,6 +161,10 @@ func upsert_game(
 		entry["patch_order"] = PackedStringArray()
 	if not entry.has("extra_patch_dirs"):
 		entry["extra_patch_dirs"] = PackedStringArray()
+	if not entry.has("cover_path"):
+		entry["cover_path"] = ""
+	if not entry.has("cover_source"):
+		entry["cover_source"] = ""
 	games[uri] = entry
 	save_store()
 	return entry
@@ -167,6 +185,8 @@ func record_play_session(uri: String, elapsed_seconds: int, now_unix := -1) -> D
 		"disabled_patches": PackedStringArray(),
 		"patch_order": PackedStringArray(),
 		"extra_patch_dirs": PackedStringArray(),
+		"cover_path": "",
+		"cover_source": "",
 	})
 	entry["play_seconds"] = maxi(0, int(entry.get("play_seconds", 0))) + maxi(0, elapsed_seconds)
 	entry["last_played_unix"] = stamp
@@ -196,6 +216,54 @@ func restore_game(entry: Dictionary) -> bool:
 
 func get_game(uri: String) -> Dictionary:
 	return games.get(uri, {})
+
+
+func set_game_cover(uri: String, cover_path: String, cover_source := "") -> bool:
+	if not games.has(uri):
+		return false
+	var entry: Dictionary = games[uri]
+	var prev_path := String(entry.get("cover_path", ""))
+	var prev_source := String(entry.get("cover_source", ""))
+	entry["cover_path"] = cover_path
+	entry["cover_source"] = cover_source if not cover_path.is_empty() else ""
+	if not save_store():
+		entry["cover_path"] = prev_path
+		entry["cover_source"] = prev_source
+		return false
+	return true
+
+
+func clear_game_cover(uri: String) -> bool:
+	return set_game_cover(uri, "", "")
+
+
+func is_cover_referenced_elsewhere(exclude_uri: String, cover_path: String) -> bool:
+	if cover_path.is_empty():
+		return false
+	for k: String in games.keys():
+		if k == exclude_uri:
+			continue
+		if String(games[k].get("cover_path", "")) == cover_path:
+			return true
+	return false
+
+
+func set_cover_nsfw_filter(enabled: bool) -> bool:
+	var prev := cover_nsfw_filter
+	cover_nsfw_filter = enabled
+	if not save_store():
+		cover_nsfw_filter = prev
+		return false
+	return true
+
+
+func set_steamgriddb_api_key(api_key: String) -> bool:
+	var prev := steamgriddb_api_key
+	steamgriddb_api_key = api_key.strip_edges()
+	if not save_store():
+		steamgriddb_api_key = prev
+		return false
+	return true
 
 
 func get_patch_options(uri: String) -> Dictionary:

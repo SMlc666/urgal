@@ -14,8 +14,13 @@ and user font choices ahead of the last-resort CJK fallback.
 
 The build downloads the unchanged [Noto Sans CJK JP Regular 2.004](https://github.com/notofonts/noto-cjk/tree/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese)
 and verifies its SHA-256 and the upstream SIL OFL 1.1. Both font and notice
-are verified again in the APK. There is no runtime download or network
-permission. The font check excludes private-use mappings: a visible
+are verified again in the APK. Font rendering remains fully offline.
+The APK requests **only** `android.permission.INTERNET`, strictly for
+user-triggered on-demand cover image search (VNDB, Bangumi, NextMoe, and
+optional SteamGridDB with a user-supplied API key) inside per-game management.
+Urgal never runs background network requests or uploads local paths; selected
+covers are compressed and cached locally as WebP under `user://urgal_covers/`
+so the bookshelf loads 100% offline. The font check excludes private-use mappings: a visible
 missing-glyph box is not evidence of a correct character.
 
 1. Pick a single unpacked game folder on local storage. The system picker
