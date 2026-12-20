@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}) {
+function setup(overrides = {}, alter = () => {}, naturalWgc = false) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -32,9 +32,10 @@ function setup(overrides = {}, alter = () => {}) {
     const START = 0x421be4, FRAME = 0x441200, KEY = 0x44183c, SCORE = 0x4410e8;
     const PATH = 'C:\\test\\SR.exe';
     const UNIT = 0x10010000, CHART = 0x10020000, EBP = 0x10030000;
-    const SLICE = UNIT + 0x1d08, lane = 4, scan = overrides.scan ?? 0x24, clock = 100000;
-    const role = {mode:'keyboard', count:2, tag:'FAKE', scan,
-        target:{index:0, clock,lane}, next:{index:1,clock:clock+20000,lane:5}, ...overrides};
+    const SLICE = UNIT + 0x1d08, lane = naturalWgc ? 6 : 4, scan = naturalWgc ? 0x26 : 0x24;
+    const clock = naturalWgc ? 869395 : 100000, nextClock = naturalWgc ? 888294 : clock + 20000;
+    const role = {mode:'keyboard', count:naturalWgc ? 252 : 2, tag:naturalWgc ? 'SR01' : 'FAKE', scan,
+        target:{index:0, clock,lane}, next:{index:1,clock:nextClock,lane:5}, ...overrides};
     const pcode = [
         [START, [0x55,0x8b,0xec,0x83,0xc4,0xc8,0x53,0x56,0x57]],
         [FRAME, [0x55,0x8b,0xec,0x81,0xc4,0x60,0xff,0xff,0xff,0x53,0x56,0x57]],
@@ -54,45 +55,35 @@ function setup(overrides = {}, alter = () => {}) {
     word(0x57dc7c+scan*4,lane);
     const PROCESS = {mainModule:{base:ptr(0x400000),size:0x251000,path:PATH},
         platform:'windows',arch:'ia32',pointerSize:4,
+        getModuleByName: name => {
+            assert.equal(name, 'kernel32.dll');
+            return {getExportByName: n => n};
+        },
         findModuleByAddress: p => p.toUInt32() === 0x1200ac44 ?
             {name:'dinput.dll',path:'C:\\Windows\\SysWOW64\\dinput.dll'} : null};
-    const nonce = '0123456789abcdef'.repeat(2);
-    const calls = [];
-    const mutation = {Process: PROCESS, installPath: PATH, byte, word, role,
-        timedTrial: undefined, matchBufferedEdge: false, qpf: 10000000n, samples: [9007199254740993n, 9007199254741003n]};
-    PROCESS.getModuleByName = name => {
-        assert.equal(name, 'kernel32.dll');
-        return {getExportByName: name => name};
-    };
+    const mutation = {Process: PROCESS, installPath: PATH, byte, word, role};
     alter(mutation);
+    let qpc = 99000;
     const v = {Process:mutation.Process, ptr, rpc:{},
-        Memory: {alloc(n) { assert.equal(n, 8); return {readS64() { return this.value; }}; }},
-        NativeFunction: function(address, result, args, options) {
-            assert.equal(result, 'int'); assert.deepEqual([...args], ['pointer']);
-            assert.equal(options.abi, 'stdcall');
-            assert.equal(options.scheduling, 'exclusive');
-            assert.equal(options.traps, 'none');
-            if (address === 'QueryPerformanceFrequency')
-                return slot => { calls.push('frequency'); slot.value = mutation.qpf; return +!mutation.qpfFailure; };
-            assert.equal(address, 'QueryPerformanceCounter');
-            return slot => {
-                calls.push([num(UNIT + 0x2018), num(CHART + 0x18), num(UNIT + 0x1c8c + lane * 4)]);
-                slot.value = mutation.samples.shift();
-                return +(slot.value !== undefined);
+        Memory: {alloc: () => ({readS64() { return this.value; }})},
+        NativeFunction: function (name) {
+            return p => {
+                p.value = name === 'QueryPerformanceFrequency' ? 10000000 : (qpc += 1000);
+                return 1;
             };
         },
         Interceptor:{attach(p, h) { hooks.set(p.toUInt32(),h); return {detach:() => hooks.delete(p.toUInt32())}; },
                      flush() {}},
         send: x => results.push(JSON.parse(JSON.stringify(x)))};
     vm.runInNewContext(source,v);
-    const installed = v.rpc.exports.install(mutation.installPath, role, mutation.timedTrial, mutation.matchBufferedEdge);
+    const installed = v.rpc.exports.install(mutation.installPath, role, naturalWgc);
     word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
     byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
-    word(UNIT+0xbe0,CHART); word(UNIT+0xbe4,2); word(UNIT+0x229,0x454b4146);
+    word(UNIT+0xbe0,CHART); word(UNIT+0xbe4,role.count); word(UNIT+0x229,naturalWgc ? 0x31305253 : 0x454b4146);
     word(UNIT+0xbf0,0); word(UNIT+0x2018,0); word(UNIT+0x2014,20); word(UNIT+0x201c,0);
-    for (const [offset, n] of [[0,clock],[8,1],[12,lane],[24,0],[28,clock+20000],[28+12,5]])
+    for (const [offset, n] of [[0,clock],[8,1],[12,lane],[24,0],[28,nextClock],[28+8,1],[28+12,5],[28+24,0]])
         word(CHART+offset,n);
-    byte(CHART+0x14,0);
+    byte(CHART+0x14,0); byte(CHART+28+0x14,0);
     word(UNIT+0x1c14+lane*4,0);
     word(SLICE-4,scan); byte(SLICE,0x80);
 
@@ -105,7 +96,6 @@ function setup(overrides = {}, alter = () => {}) {
         word(UNIT+0xbf0, clock-12000);
         word(UNIT+0x1c8c+lane*4,tier);
         const endFrame = frame();
-        if (options.beforeKey) options.beforeKey();
         word(EBP-0x44, options.count ?? 1);
         const endKey = enter(KEY,options.ret || 0x4415d2,{eax:UNIT,edx:lane,
             esi:options.data ?? SLICE,ebp:EBP,edi:options.index ?? 0});
@@ -116,12 +106,7 @@ function setup(overrides = {}, alter = () => {}) {
         endScore();
         word(UNIT+0x1c8c+lane*4,-1);
         endKey();
-        if (options.afterKey) options.afterKey();
         endFrame();
-    }
-    function edgeRecord(slot, {code=scan,data=0x80,tick=10,sequence=20}={}) {
-        const at = SLICE + 16 * slot;
-        word(at-4,code); word(at,data); word(at+4,tick); word(at+8,sequence);
     }
     function poll({result=0,count=0,ret=0x4415e8,tid=11}={}) {
         word(EBP - 0xb8, count); word(EBP - 0xb8 + 8, ret);
@@ -157,7 +142,7 @@ function setup(overrides = {}, alter = () => {}) {
         endFrame();
     }
     return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
-        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,calls,nonce,poll,edgeRecord};
+        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow};
 }
 
 const verdict = (trigger,tier,score_after) => ({schema:1,event:'hy.rhythm.judgment',
@@ -324,106 +309,30 @@ test('passive-only instruction signatures and keyboard GUID are checked', () => 
     }
 });
 
-
-test('timed keyboard receipt samples native QPC around the score and key commit exactly once', () => {
-    const fixture = setup({}, m => { m.timedTrial = '0123456789abcdef'.repeat(2); });
-    assert.equal(fixture.installed, true);
-    fixture.prerun();
-    fixture.key(3);
-    // Before score write (row armed); after score and tier have committed.
-    assert.deepEqual(fixture.calls, ['frequency', [0,5,3], [35,5,-1]]);
-    assert.deepEqual(fixture.results,[{schema:2,event:'hy.rhythm.key-commit',fields:{
-        trigger:'buffered_edge',tier:3,score_before:0,score_after:35,motion:'unresolved',
-        trial:fixture.nonce,generation:1,frame:2,target:{index:0,clock:fixture.clock,lane:fixture.lane},
-        clock:{domain:'windows.qpc',frequency:'10000000',lower:'9007199254740993',upper:'9007199254741003'}
-    }}]);
-    fixture.key(3);
-    assert.equal(fixture.calls.length, 3);
-    assert.equal(fixture.results.length, 1);
-});
-
-test('timed install rejects non-keyboard, invalid nonce, failed QPF, and absent clock export', () => {
-    for (const change of [
-        m => { m.role.mode = 'natural'; }, m => { m.role.mode = 'predictive'; },
-        m => { m.timedTrial += '\n'; }, m => { m.timedTrial = '0'.repeat(32); },
-        m => { m.qpfFailure = true; }, m => { m.qpf = 0n; },
-        m => { delete m.Process.getModuleByName; },
-    ]) {
-        const f = setup({}, m => { m.timedTrial = '0123456789abcdef'.repeat(2); change(m); });
-        assert.equal(f.installed, false);
-        assert.deepEqual(f.results, []);
-    }
-});
-
-test('timed missing, reversed or tied QPC refuses rather than sending a wall-clock substitute', () => {
-    for (const samples of [[10n], [10n, 9n], [10n, 10n], [0n, 10n]]) {
-        const f = setup({}, m => { m.timedTrial = '0123456789abcdef'.repeat(2); m.samples = samples; });
-        f.prerun(); f.key(3);
-        assert.deepEqual(f.results, ['context_unavailable']);
-    }
-    const normal = setup();
-    normal.prerun(); normal.key(3);
-    assert.deepEqual(normal.results, [verdict('buffered_edge',3,35)]);
-    assert.deepEqual(normal.calls, []); // schema 1 never touches the clock.
-});
-
-
-const edgeFixture = (overrides={}) => setup({scan:0x26, ...overrides}, m => {
-    m.timedTrial = '0123456789abcdef'.repeat(2); m.matchBufferedEdge = true;
-});
-
-test('one native buffered L down+up in the same poll, with multiple calls in its frame', () => {
-    const f = edgeFixture();
-    assert.equal(f.installed,true);
-    f.prerun();
-    f.key(3,{count:2,beforeKey:() => {
-        f.edgeRecord(0,{data:0,tick:8,sequence:19}); f.poll({count:1});
-        f.edgeRecord(0); f.edgeRecord(1,{data:0,tick:11,sequence:21}); f.poll({count:2});
-    },afterKey:() => f.poll()}); // A later empty poll cannot erase the already matched KEY.
-    assert.equal(f.results.length,1);
-    assert.equal(f.results[0].schema,3);
-    assert.deepEqual(f.results[0].fields.edge,{poll:1,slot:0});
-    assert.deepEqual(Object.keys(f.results[0].fields.edge).sort(),['poll','slot']);
-    assert.equal(f.results[0].fields.score_after,35);
-    assert.equal(f.results[0].fields.motion,'unresolved');
-});
-
-test('a lone admitted down is enough for native identity, not for release', () => {
-    const f = edgeFixture();
-    f.prerun(); f.key(3,{beforeKey:() => {f.edgeRecord(0); f.poll({count:1});}});
-    assert.deepEqual(f.results[0].fields.edge,{poll:0,slot:0});
-    assert.equal(f.results[0].fields.release_observed,undefined);
-});
-
-test('refuse stale or different event, foreign keys, duplicates, or bad HRESULT', () => {
-    const controls = [
-        f => f.edgeRecord(0), // no qualified poll
-        f => {f.edgeRecord(0); f.poll({count:1}); f.poll();}, // overwritten poll generation
-        f => {f.edgeRecord(0); f.poll({count:1}); f.edgeRecord(0,{tick:11});},
-        f => {f.edgeRecord(0); f.poll({count:1}); f.edgeRecord(0,{sequence:21});},
-        f => {f.edgeRecord(0); f.poll({count:1}); f.edgeRecord(0,{data:0x81});},
-        f => {f.edgeRecord(0); f.edgeRecord(1,{code:0x25,data:0}); f.poll({count:2});},
-        f => {f.edgeRecord(0); f.edgeRecord(1,{sequence:21}); f.poll({count:2});},
-        f => {f.edgeRecord(0,{data:0}); f.edgeRecord(1); f.poll({count:2});},
-        f => {f.edgeRecord(0); f.poll({count:1}); f.poll({count:1});}, // exact replay
-        f => {f.edgeRecord(0); f.poll({count:1,result:1});}, // overflow
-        f => {f.edgeRecord(0); f.poll({count:1,result:0x8007001e});}, // device lost
-    ];
-    for (let i=0; i<controls.length; i++) {
-        const f = edgeFixture();
-        f.prerun(); f.key(3,{count:i>=5 && i<=7?2:1,beforeKey:() => controls[i](f)});
-        assert.deepEqual(f.results,['context_unavailable'],'control '+i);
-    }
-    const extra = edgeFixture();
-    extra.prerun(); extra.key(3,{beforeKey:() => {extra.edgeRecord(0); extra.poll({count:1});},
-        afterKey:() => {extra.edgeRecord(0,{code:0x25}); extra.poll({count:1});}});
-    assert.deepEqual(extra.results,['context_unavailable']);
-});
-
-test('edge opt-in requires typed L and a timed keyboard nonce', () => {
-    for (const f of [edgeFixture({mode:'natural'}),edgeFixture({scan:0x25}),
-        setup({scan:0x26},m => { m.matchBufferedEdge = true; })]) {
-        assert.equal(f.installed,false);
-        assert.deepEqual(f.results,[]);
+test('no-note WGC requires an early exact-row arm and a later same-chart post fence', () => {
+    for (const mutation of ['none','no_arm','wrong_row','late_post','wrong_next']) {
+        const f = setup({mode:'natural'}, () => {}, true);
+        assert.equal(f.installed,true);
+        f.prerun();
+        if (mutation !== 'no_arm') {
+            f.word(f.UNIT+0xbf0,f.clock-16000);
+            f.frame()();
+            assert.deepEqual(f.results, [{schema:1, event:'hy.rhythm.natural-wgc-arm',
+                fields:{target:{index:0,clock:f.clock,lane:6},arm:'100000'}}]);
+        }
+        f.miss({row: mutation === 'wrong_row' ? 1 : 0});
+        if (mutation === 'no_arm' || mutation === 'wrong_row') {
+            assert.equal(f.results.at(-1),'context_unavailable');
+            continue;
+        }
+        assert.equal(f.results.length,1); // The miss/receipt alone is not a post-capture fence.
+        if (mutation === 'wrong_next') f.word(f.CHART+28,888295);
+        f.word(f.UNIT+0xbf0,mutation === 'late_post' ? 888294 : 886000);
+        f.frame()();
+        if (mutation !== 'none') assert.equal(f.results.at(-1),'context_unavailable');
+        else assert.deepEqual(f.results.at(-1),{schema:1,event:'hy.rhythm.natural-wgc',fields:{
+            target:{index:0,clock:f.clock,lane:6},lower:'101000',upper:'102000',end:'103000',
+            trigger:'timeout',tier:0,score_before:0,score_after:0,motion:'unresolved'
+        }});
     }
 });

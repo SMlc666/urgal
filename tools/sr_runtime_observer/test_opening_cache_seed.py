@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request
@@ -197,6 +198,91 @@ class SeedTests(unittest.TestCase):
             self.assertNotIn(unsafe, importer)
         self.assertIn("outputs.cache-matched-key == steps.key.outputs.key", importer)
         self.assertIn("steps.seed.outputs.cache_sealed == 'true'", importer)
+
+
+class ThirdRecoveryTests(unittest.TestCase):
+    locator = "generated_third_fixture_locator"
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.target = self.root / "portable" / "opening-original.zip.gpg"
+        self.address_pin = digest(self.locator.encode("ascii"))
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            z.writestr("fixture/SR.exe", "generated only")
+        self.zip = data.getvalue()
+        self.pin = digest(self.zip)
+
+    def test_check_only_refuses_mixture_wrong_source_and_missing_before_fetch(self):
+        env = {seed.KEY_NAME: KEY, "SR_SEED_CACHE_STATE": "miss",
+               "SR_OPENING_THIRD_DRIVE_FILE_ID": self.locator,
+               "SR_OPENING_THIRD_DRIVE_ID_SHA256": self.address_pin}
+        cases = (
+            ({"SR_SEED_PART_1_SHA256": "a" * 64}, 2),
+            ({"SR_SEED_PART_2_SHA256": "b" * 64}, 2),
+            ({"SR_OPENING_THIRD_DRIVE_FILE_ID": "another_generated_locator"}, 2),
+            ({"SR_OPENING_THIRD_DRIVE_FILE_ID": ""}, 2),
+            ({"SR_OPENING_THIRD_DRIVE_ID_SHA256": ""}, 2),
+            ({seed.KEY_NAME: ""}, 2),
+            ({"SR_SEED_CACHE_STATE": "hit"}, 2),
+            ({}, 0),
+        )
+        for changes, code in cases:
+            with (self.subTest(changes=changes), patch.dict(os.environ, {**env, **changes}, clear=True),
+                  patch.object(seed, "pins", return_value={"original_zip_sha256": self.pin}),
+                  patch.object(seed, "recover_third") as download,
+                  patch.object(sys, "argv", ["seed", "check-third"]),
+                  contextlib.redirect_stdout(io.StringIO()) as result):
+                self.assertEqual(seed.main(), code)
+                download.assert_not_called()
+                self.assertNotIn(self.locator, result.getvalue())
+                self.assertNotIn(KEY, result.getvalue())
+
+    def _recover(self, incoming):
+        native = SimpleNamespace(ZIP_SIZE=len(self.zip), ZIP_SHA256=self.pin, seal=seed.native_cache_library().seal)
+        def fake_fetch(locator, path, env, python):
+            self.assertEqual(locator, self.locator)
+            self.assertTrue(path.is_relative_to(self.root))
+            self.assertNotIn(seed.KEY_NAME, env)
+            path.write_bytes(incoming)
+        with (patch.dict(os.environ, {"RUNNER_TEMP": str(self.root)}, clear=True),
+              patch.object(seed, "pins", return_value={"original_zip_sha256": self.pin})):
+            seed.recover_third(self.root, KEY, self.locator, self.address_pin, native, self.target,
+                               fetcher=fake_fetch)
+
+    def test_wrong_size_or_complete_wrong_hash_never_creates_portable_ciphertext(self):
+        for wrong in (self.zip[:-1], self.zip[:-1] + bytes([self.zip[-1] ^ 1])):
+            with self.subTest(length=len(wrong)), self.assertRaisesRegex(ValueError, "PIN_UNVERIFIED"):
+                self._recover(wrong)
+            self.assertFalse(self.target.exists())
+            self.assertEqual(tuple(self.root.iterdir()), ())
+
+    @unittest.skipUnless(Path(cache.GPG).is_file(), "GPG required")
+    def test_generated_third_round_trip_leaves_only_authenticated_ciphertext(self):
+        self._recover(self.zip)
+        self.assertEqual(tuple(self.root.iterdir()), (self.target.parent,))
+        self.assertEqual(tuple(self.target.parent.iterdir()), (self.target,))
+        self.assertFalse(self.target.read_bytes().startswith(b"PK"))
+        native = seed.native_cache_library()
+        restored = self.root / "synthetic.zip"
+        with patch.dict(os.environ, {"RUNNER_TEMP": str(self.root)}, clear=True):
+            native.decrypt(self.target, restored, KEY, size=len(self.zip), digest=self.pin)
+        self.assertEqual(restored.read_bytes(), self.zip)
+
+    def test_only_portable_cache_is_transferred_after_third_validation(self):
+        importer = (hosted_opening.ROOT / ".github/workflows/seed-opening-original-cache.yml").read_text()
+        third = importer.split("      - name: Select the exact portable Hy key", 1)[1]
+        self.assertIn("steps.recover.outputs.cache_sealed == 'true'", third)
+        self.assertEqual(third.count("lookup-only: true"), 2)
+        self.assertEqual(third.count("path: .urgal-native-hy-cache/opening-original.zip.gpg"), 3)
+        self.assertIn("cache-matched-key == steps.portable_key.outputs.portable", third)
+        self.assertIn("OPENING_CACHE_SEED=PORTABLE_CACHE_UNAVAILABLE", third)
+        self.assertLess(third.index("check-third"), third.index("pip install"))
+        for prohibited in ("restore-keys:", "upload-artifact@", "gh release", "release-assets",
+                           "actions: write", "contents: write", "wineserver", "wine "):
+            self.assertNotIn(prohibited, third)
 
 
 if __name__ == "__main__":

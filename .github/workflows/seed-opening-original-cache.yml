@@ -2,13 +2,17 @@ name: Seed encrypted opening ZIP cache (one-time)
 on:
   workflow_dispatch:
     inputs:
+      recover_from_pinned_third:
+        description: Refill the exact portable cache from the previously pinned third source; no stock execution
+        type: boolean
+        default: false
       part_1_sha256:
         description: Exact SHA-256 of original-seed.gpg.part-01
-        required: true
+        required: false
         type: string
       part_2_sha256:
         description: Exact SHA-256 of original-seed.gpg.part-02
-        required: true
+        required: false
         type: string
 permissions:
   contents: read
@@ -26,7 +30,18 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Refuse mixed cache seed modes before source access
+        env:
+          RECOVER_THIRD: ${{ inputs.recover_from_pinned_third }}
+          PART_ONE: ${{ inputs.part_1_sha256 }}
+          PART_TWO: ${{ inputs.part_2_sha256 }}
+        run: |
+          if [ "$RECOVER_THIRD" = true ] && { [ -n "$PART_ONE" ] || [ -n "$PART_TWO" ]; }; then
+            echo 'OPENING_CACHE_SEED=MIXED_INPUTS_REFUSED'
+            exit 2
+          fi
       - name: Select the pinned original cache key
+        if: ${{ !inputs.recover_from_pinned_third }}
         id: key
         env:
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
@@ -37,7 +52,7 @@ jobs:
           /usr/bin/python3 -B tools/sr_runtime_observer/opening_cache_seed.py select
       - name: Look for the exact encrypted opening ZIP
         id: restore
-        if: steps.key.outputs.key != ''
+        if: ${{ !inputs.recover_from_pinned_third && steps.key.outputs.key != '' }}
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: 2
@@ -45,6 +60,7 @@ jobs:
           path: ${{ runner.temp }}/opening-original.zip.gpg
           key: ${{ steps.key.outputs.key }}
       - name: Verify the existing cache or authenticate the fixed seed
+        if: ${{ !inputs.recover_from_pinned_third }}
         id: seed
         env:
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
@@ -56,8 +72,69 @@ jobs:
           umask 077
           /usr/bin/timeout --foreground --kill-after=10s 900s /usr/bin/python3 -B tools/sr_runtime_observer/opening_cache_seed.py import
       - name: Save the verified encrypted original ZIP
-        if: ${{ success() && !cancelled() && steps.seed.outputs.cache_sealed == 'true' && steps.key.outputs.key != '' && steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-matched-key == '' }}
+        if: ${{ success() && !cancelled() && !inputs.recover_from_pinned_third && steps.seed.outputs.cache_sealed == 'true' && steps.key.outputs.key != '' && steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-matched-key == '' }}
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/opening-original.zip.gpg
           key: ${{ steps.key.outputs.key }}
+      - name: Select the exact portable Hy key
+        if: inputs.recover_from_pinned_third
+        id: portable_key
+        env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+        run: python3 -B tools/runtime_compare/native_hy_cache.py keys
+      - name: Lookup the exact portable cache without downloading it
+        if: inputs.recover_from_pinned_third && steps.portable_key.outputs.portable != ''
+        id: portable_before
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-native-hy-cache/opening-original.zip.gpg
+          key: ${{ steps.portable_key.outputs.portable }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - name: Authenticate and seal only the exact pinned third ZIP on a clean miss
+        if: inputs.recover_from_pinned_third && steps.portable_before.outcome == 'success' && steps.portable_before.outputs.cache-hit != 'true' && steps.portable_before.outputs.cache-matched-key == ''
+        id: recover
+        env:
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+          SR_OPENING_THIRD_DRIVE_FILE_ID: ${{ secrets.SR_OPENING_THIRD_DRIVE_FILE_ID }}
+          SR_OPENING_THIRD_DRIVE_ID_SHA256: ${{ secrets.SR_OPENING_THIRD_DRIVE_ID_SHA256 }}
+          SR_SEED_PART_1_SHA256: ${{ inputs.part_1_sha256 }}
+          SR_SEED_PART_2_SHA256: ${{ inputs.part_2_sha256 }}
+          SR_SEED_CACHE_STATE: miss
+        run: |
+          set +x
+          umask 077
+          /usr/bin/python3 -B tools/sr_runtime_observer/opening_cache_seed.py check-third
+          scratch="$(mktemp -d -- "$RUNNER_TEMP/urgal-third-recover.XXXXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          no_private=(env -u SR_OPENING_EVIDENCE_PASSPHRASE -u SR_OPENING_THIRD_DRIVE_FILE_ID -u SR_OPENING_THIRD_DRIVE_ID_SHA256)
+          "${no_private[@]}" /usr/bin/python3 -m venv "$scratch/gdown"
+          "${no_private[@]}" "$scratch/gdown/bin/python" -m pip install --disable-pip-version-check 'gdown==5.2.0'
+          RUNNER_TEMP="$scratch" /usr/bin/timeout --foreground --kill-after=10s 900s /usr/bin/python3 -B tools/sr_runtime_observer/opening_cache_seed.py recover-third
+      - name: Save only authenticated portable ciphertext
+        if: inputs.recover_from_pinned_third && steps.recover.outputs.cache_sealed == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-native-hy-cache/opening-original.zip.gpg
+          key: ${{ steps.portable_key.outputs.portable }}
+          enableCrossOsArchive: true
+      - name: Verify exact portable availability without downloading
+        if: inputs.recover_from_pinned_third && steps.portable_key.outputs.portable != ''
+        id: portable_after
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .urgal-native-hy-cache/opening-original.zip.gpg
+          key: ${{ steps.portable_key.outputs.portable }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - name: Require the exact portable cache receipt
+        if: inputs.recover_from_pinned_third
+        env:
+          CACHE_EXACT: ${{ steps.portable_key.outputs.portable != '' && steps.portable_after.outputs.cache-hit == 'true' && steps.portable_after.outputs.cache-matched-key == steps.portable_key.outputs.portable }}
+        run: |
+          if [ "$CACHE_EXACT" != true ]; then
+            echo 'OPENING_CACHE_SEED=PORTABLE_CACHE_UNAVAILABLE'
+            exit 2
+          fi
+          echo 'OPENING_CACHE_SEED=PORTABLE_CACHE_LOOKUP_CONFIRMED'

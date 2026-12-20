@@ -87,6 +87,7 @@ reviewed entry here describing the persistent caller or maintained contract.
 Temporary troubleshooting scripts should remain outside the tracked tree.
 
 - `tools/check_ci_layout.py`: Runtime CI checks layout, new tools, dependency direction and fixture isolation.
+- `tools/hosted_windows_desktop/owned_wgc_frames.cpp`: Platform Probes qualifies owned title compositor frame sources; the existing protected native profile can opt in to the same scalar initializer.
 - `tools/checkout_siglus_ci_source.sh`: Siglus CI retrieves the reviewed source-only gitlink.
 - `tools/ci_route.py`: Platform and Android CI select changed-file routes locally.
 - `tools/ci_route_policy.json`: shared input policy for the grouped workflow selectors.
@@ -94,6 +95,3 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/runtime_compare/test_siglus_publisher_replay.py`: runtime regression tests for the publisher archive loader.
 - `tools/runtime_compare/windows_save_contract.ps1`: Platform Probes verifies Windows Reader and native save contracts.
 - `tools/test_ci_route.py`: Runtime CI tests route and admission policy.
-- `tools/runtime_compare/check_hy_rhythm_port_trajectory.py`: maintained strict reducer for the authored port's first-note motion and matched controls.
-- `tools/runtime_compare/test_check_hy_rhythm_port_trajectory.py`: Runtime CI exercises clean, flat, unowned, and partial first-note evidence.
-- `tools/hosted_windows_desktop/desktop_canary_wgc.cpp`: Platform Probes compiles the owned-window timestamp and fixed-crop helper for the generated keyboard canary.

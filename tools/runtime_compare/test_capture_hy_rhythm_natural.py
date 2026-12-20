@@ -1,15 +1,15 @@
 import contextlib
 import io
 import json
-import re
-import tempfile
+import os
+import subprocess
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import capture_hy_rhythm_natural as host
-from native.windows_game_input import _PassiveLaunch, _two_fixed_crops
 
 
 MISS = dict(trigger="timeout", tier=0, score_before=0, score_after=0, motion="unresolved")
@@ -68,7 +68,7 @@ class HostTests(unittest.TestCase):
               detach_before_hover=False, phase_before_press=None, hover_details=None,
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
               arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
-              passive=None, fixed_crops=None):
+              natural_wgc=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -101,7 +101,10 @@ class HostTests(unittest.TestCase):
         def notify(fields):
             if fields is None:
                 return
-            data = {"schema":1,"event":wire_event,"fields":fields} if isinstance(fields,dict) else fields
+            if isinstance(fields, tuple):
+                data = {"schema": 1, "event": fields[0], "fields": fields[1]}
+            else:
+                data = {"schema":1,"event":wire_event,"fields":fields} if isinstance(fields,dict) else fields
             device.handlers["message"]({"type":"send","payload":data}, None)
 
         def tap(pid, *, point, size, before_press, recheck, expected_window, uncoalesced_move):
@@ -130,7 +133,11 @@ class HostTests(unittest.TestCase):
                 # return the same value for consecutive calls in this mock.
                 if not coincident:
                     stamp += 100
-                notify(payload)
+                if isinstance(payload, list):
+                    for receipt in payload:
+                        notify(receipt)
+                else:
+                    notify(payload)
             return "native_input_up_unverified" if point == failure_edge else None
 
         def select_key(pid, *, expected_window, before_press):
@@ -158,52 +165,17 @@ class HostTests(unittest.TestCase):
             tick += .2
             return tick
 
-        def hold(pid, exe):
-            self.assertEqual((pid, exe.name), (41, "SR.exe"))
-            self.assertEqual(device.actions[-1][0], "spawn")  # still suspended
-            device.actions.append(("held",))
-            if passive == "launch":
-                return None
-
-            def bind(window):
-                self.assertEqual(window, 99)
-                self.assertEqual(pressed, [])
-                device.actions.append(("bound_title",))
-                return passive != "title"
-
-            def revalidate():
-                device.actions.append(("revalidate",))
-                return passive != "terminal"
-
-            def crop(library):
-                self.assertEqual(library, fixed_crops)
-                self.assertEqual(pressed, [TITLE, "space"])
-                device.actions.append(("crop",))
-                return passive != "crops"
-
-            return SimpleNamespace(bind_title=bind, revalidate=revalidate, fixed_sr01_crops=crop,
-                                   close=lambda: device.actions.append(("released",)))
-
         code = json.loads(host.PROFILE.read_text())["observer"]
         code["mode"] = mode
         with (patch.object(host, "tap_owned_client", side_effect=tap),
               patch.object(host, "press_owned_selector_space", side_effect=select_key),
               patch.object(host, "foreground_owned_client", return_value=99),
-              patch.object(host._PassiveLaunch, "open", side_effect=hold) as opened,
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
                                  progress=stages.append, now=now, wait=lambda _:None, timeout=5,
-                                 hold_passive_window=passive is not None, fixed_crops=fixed_crops)
-        if passive is None:
-            opened.assert_not_called()
-        else:
-            opened.assert_called_once()
-        if passive == "launch":
-            self.assertEqual([a[0] for a in device.actions], ["spawn", "held", "kill"])
-        else:
-            self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
-            cleanup = [("kill",41),("detach",)] + ([("released",)] if passive is not None else [])
-            self.assertEqual(device.actions[-len(cleanup):], cleanup)
+                                 natural_wgc=natural_wgc)
+        self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
+        self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
         self.assertEqual(stages[-1], "closed")
         return value, pressed, stages
 
@@ -211,25 +183,6 @@ class HostTests(unittest.TestCase):
         (award, failure), pressed, stages = self.drive()
         self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
         self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
-
-    def test_opt_in_holds_before_resume_binds_verified_title_and_refuses_identity_loss(self):
-        self.assertEqual(self.drive(passive="available")[:2], ((MISS, None), [TITLE, SELECTOR]))
-        self.assertEqual(self.drive(passive="launch")[:2], ((None, "passive_launch_identity_unverified"), []))
-        result, pressed, stages = self.drive(passive="title")
-        self.assertEqual((result, pressed), ((None, "title_input_refused"), []))
-        self.assertIn("title_input_passive_window_identity", stages)
-        self.assertEqual(self.drive(passive="terminal")[:2],
-                         ((None, "passive_window_identity_unverified"), [TITLE, SELECTOR]))
-
-    def test_fixed_crops_only_after_independent_passive_receipt_and_no_note_action(self):
-        args = dict(mode="predictive", wire_event="hy.rhythm.key-window", payload=PREDICTIVE,
-                    fixed_crops="generated.dll")
-        verdict, pressed, stages = self.drive(passive="available", **args)
-        self.assertEqual((verdict, pressed), ((PREDICTIVE, None), [TITLE, "space"]))
-        self.assertIn("passive_fixed_crops_two_frames", stages)
-        verdict, pressed, stages = self.drive(passive="crops", **args)
-        self.assertEqual((verdict, pressed), ((None, "passive_fixed_crops_unverified"), [TITLE, "space"]))
-        self.assertNotIn("passive_fixed_crops_two_frames", stages)
 
     def test_selector_binding_refusal_never_taps_play(self):
         result, pressed, stages = self.drive(arm_selector=False)
@@ -359,6 +312,72 @@ class HostTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.drive(**args)[0],(None,expected))
 
+    def test_natural_wgc_joins_only_early_exact_row_and_native_score(self):
+        row = {"index": 0, "clock": 869395, "lane": 6}
+        early = ("hy.rhythm.natural-wgc-arm", {"target": row, "arm": "1000000"})
+        complete = {"target": row, "lower": "5600000", "upper": "5600200", "end": "6200000", **MISS}
+        late = "hy.rhythm.natural-wgc"
+        for payload, scalar, expected in (
+            ([early, (late, complete)], 1, False), ([early, (late, complete)], 2, True),
+            ([(late, complete)], 2, "natural_wgc_receipt_unverified"),
+            ([early, (late, dict(complete, target=dict(row, lane=5)))], 2, "natural_wgc_row_unverified"),
+            ([early, (late, dict(complete, end="5600100"))], 2, "natural_wgc_clock_unverified"),
+            ([early, (late, complete)], 0, "natural_wgc_no_bracketed_crops"),
+            ([early, (late, complete)], -2, "natural_wgc_score_roi_changed"),
+        ):
+            calls = []
+            def finish(run, *fences):
+                self.assertEqual((run, fences), (8, (5600000, 5600200, 6200000)))
+                return scalar
+            probe = SimpleNamespace(hold=lambda *_: 7, begin=lambda *args: 8 if args == (7, 99) else 0,
+                                    poll=lambda run, arm: calls.append((run, arm)) or 0,
+                                    finish=finish, end=lambda run: calls.append(("end", run)), close=lambda _: None)
+            (award, failure), pressed, _ = self.drive(payload=payload, natural_wgc=probe)
+            self.assertEqual(pressed, [TITLE, SELECTOR])
+            self.assertEqual(calls[0], (8, 0))
+            self.assertEqual(calls[-1], ("end", 8))
+            if type(expected) is bool:
+                self.assertEqual((award, failure), ({"scope": "natural_first_l", **MISS,
+                                                     "score_roi_unchanged": True, "staff_roi_changed": expected}, None))
+            else:
+                self.assertEqual((award, failure), (None, expected))
+
+    def test_title_wgc_native_diagnostics_are_bounded_categories(self):
+        self.assertEqual([host._title_wgc_status(i) for i in range(0, -11, -1)], [
+            "title_wgc_no_pair", "title_wgc_owner_unverified", "title_wgc_geometry_unverified",
+            "title_wgc_winrt_unavailable", "title_wgc_capture_unavailable", "title_wgc_frame_unverified",
+            "title_wgc_source_clock_unverified", "title_wgc_read_clock_unavailable",
+            "title_wgc_internal_unverified", "title_wgc_read_clock_future",
+            "title_wgc_read_clock_clearance_unverified",
+        ])
+        self.assertEqual(host._title_wgc_status(-0x1234567), "title_wgc_unverified")
+
+    def test_title_only_route_binds_after_native_title_without_any_input(self):
+        for native_frames in (2, 0, -1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -99):
+            with self.subTest(native_frames=native_frames):
+                device = Device(TARGETS[:1], "waiting_free_play")
+                def hold(pid, path):
+                    self.assertEqual((pid, Path(path).name), (41, "SR.exe"))
+                    self.assertEqual(device.actions[-1][0], "spawn")
+                    return 7
+                def frames(held, window):
+                    self.assertEqual((held, window), (7, 99))
+                    self.assertEqual(device.actions[-1], ("resume", 41))
+                    self.assertEqual(device.scripts, 1)
+                    return native_frames
+                probe = SimpleNamespace(hold=hold, frames=frames,
+                                        close=lambda h: device.actions.append(("close", h)))
+                code = json.loads(host.PROFILE.read_text())["observer"]
+                with (patch.object(host, "foreground_owned_client", return_value=99),
+                      patch.object(host, "tap_owned_client", side_effect=AssertionError("input")),
+                      patch.object(host, "press_owned_selector_space", side_effect=AssertionError("input"))):
+                    result = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code,
+                                          ValueError, progress=lambda _: None, title_wgc=probe, timeout=0.5)
+                expected = ({"scope": "title_readiness", "fresh_frames": 2}, None) if native_frames == 2 else (
+                    None, host._title_wgc_status(native_frames))
+                self.assertEqual(result, expected)
+                self.assertEqual(device.actions[-3:], [("kill", 41), ("detach",), ("close", 7)])
+
     def test_main_serializes_only_validated_scalars(self):
         output = io.StringIO()
         with (patch.object(host,"capture",return_value=(MISS,None)),
@@ -369,177 +388,60 @@ class HostTests(unittest.TestCase):
         self.assertEqual(name,"HY_RHYTHM_NATURAL")
         self.assertEqual(json.loads(value),MISS)
 
-
-class FixedCropGates(unittest.TestCase):
-    def test_exact_protected_lane_and_local_built_helper_only(self):
-        repo = "SMlc666/urgal"
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            helper = root / "urgal-native-generated" / "wgc" / "urgal_wgc_canary.dll"
-            helper.parent.mkdir(parents=True)
-            helper.touch()
-            env = {
-                "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
-                "GITHUB_REPOSITORY": repo, "GITHUB_REF": "refs/heads/main",
-                "GITHUB_WORKFLOW_REF": repo + "/.github/workflows/native-runtime-profile.yml@refs/heads/main",
-                "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
-                "GAME_PROFILE": "hy-sr-rhythm-natural", "HY_RHYTHM_SOURCE": "cache",
-                "HY_OBSERVE_FIRST_KEY_WINDOW": "true", "RUNNER_TEMP": str(root),
-                "URGAL_FIXED_CROP_DLL": str(helper),
-            }
-            self.assertEqual(host._protected_fixed_crops(env), helper)
-            for key in env:
-                with self.subTest(key=key):
-                    self.assertIsNone(host._protected_fixed_crops({**env, key: "unverified"}))
-
-    def test_native_pin_is_the_already_verified_fixture_digest(self):
-        native = Path(host.__file__).parents[1] / "hosted_windows_desktop" / "desktop_canary_wgc.cpp"
-        text = native.read_text(encoding="utf-8")
-        pin = text.split("constexpr unsigned char pin[] = {", 1)[1].split("};", 1)[0]
-        self.assertEqual("".join(re.findall(r"0x([0-9a-f]{2})", pin)), host.rhythm.EXE_SHA256)
-
-    def test_both_regions_in_two_advancing_compositor_frames_or_refuse(self):
-        def verify(records):
-            samples = iter(records)
-            current = iter((0, .1, .2, .3, 2))
-            return _two_fixed_crops(lambda: next(samples, (0, 0, 0)), 1000, 10_000_000, 1.6,
-                                    now=lambda: next(current), wait=lambda _: None)
-        self.assertTrue(verify([(7, 1002, 1004), (7, 1030, 1040)]))
-        for records in (
-            [(7, 1001, 1004), (7, 1030, 1040)],        # stale or quantization-edge source
-            [(7, 1002, 1004), (7, 1002, 1040)],        # late read cannot freshen repeated source
-            [(7, 1002, 1003), (7, 1030, 1040)],        # ambiguous read ordering
-            [(3, 1002, 1004), (7, 1030, 1040)],        # only one frame has both regions
-            [(7, 1002, 1004), (-1, 0, 0)],            # moved/lost window
-            [(0, 0, 0)] * 4,                          # bounded wait with no frames
-        ):
-            with self.subTest(records=records):
-                self.assertFalse(verify(records))
-
-
-# Generated Win32 launch/foreground witness; no real Windows APIs.
-IMAGE = r"D:\fixture\SR.exe"
-
-
-class Win32:
-    def __init__(self):
-        self.process, self.pid, self.creation = 79, 41, 0x13500000123
-        self.closed, self.opened = [], []
-        self.live, self.foreground, self.image = True, 99, IMAGE
-        self.window_pid, self.thread, self.focus = 41, 72, 99
-        self.title, self.client, self.visible = "generated", (0, 0, 640, 480), True
-
-    def OpenProcess(self, mode, inherit, pid):
-        self.opened.append((mode, inherit, pid))
-        return self.process
-
-    def CloseHandle(self, handle):
-        self.closed.append(handle)
-        return 1
-
-    def GetProcessId(self, _handle):
-        return self.pid
-
-    def GetProcessTimes(self, _handle, born, *_):
-        born._obj.low = self.creation & 0xffffffff
-        born._obj.high = self.creation >> 32
-        return 1
-
-    def QueryFullProcessImageNameW(self, _handle, flags, output, length):
-        assert flags == 0
-        output.value = self.image
-        length._obj.value = len(self.image)
-        return 1
-
-    def WaitForSingleObject(self, _handle, millis):
-        assert millis == 0
-        return 258 if self.live else 0
-
-    def GetForegroundWindow(self):
-        return self.foreground
-
-    def GetWindowThreadProcessId(self, _window, pid):
-        pid._obj.value = self.window_pid
-        return self.thread
-
-    def GetAncestor(self, window, _flag):
-        return window
-
-    def IsWindowVisible(self, _window):
-        return self.visible
-
-    def IsIconic(self, _window):
-        return 0
-
-    def GetGUIThreadInfo(self, _tid, info):
-        info._obj.active, info._obj.focus = self.foreground, self.focus
-        return 1
-
-    def GetClientRect(self, _window, rect):
-        rect._obj.left, rect._obj.top, rect._obj.right, rect._obj.bottom = self.client
-        return 1
-
-    def GetWindowTextW(self, _window, title, length):
-        title.value = self.title[:length - 1]
-        return len(title.value)
-
-
-class PassiveWindowsLaunchTests(unittest.TestCase):
-    def test_minimum_read_only_access_checks_binding_and_closes_once(self):
-        api = Win32()
-        lease = _PassiveLaunch.open(41, IMAGE, apis=(api, api))
-        self.assertEqual(api.opened, [(0x00101000, False, 41)])
-        self.assertFalse(lease.revalidate())
-        self.assertTrue(lease.bind_title(99))
-        self.assertFalse(lease.bind_title(99))
-        self.assertTrue(lease.revalidate())
-        lease.close()
-        lease.close()
-        self.assertEqual(api.closed, [79])
-        self.assertFalse(lease.revalidate())
-
-    def test_failed_open_releases_every_acquired_handle(self):
-        for field, value, closed in (
-            ("process", None, []), ("pid", 42, [79]), ("live", False, [79]),
-            ("creation", 0, [79]), ("image", r"D:\alt\SR.exe", [79]),
-            ("image", r"D:\fixture\sr.exe", [79]),
-        ):
-            with self.subTest(field=field, value=value):
-                api = Win32()
-                setattr(api, field, value)
-                self.assertIsNone(_PassiveLaunch.open(41, IMAGE, apis=(api, api)))
-                self.assertEqual(api.closed, closed)
-
-    def test_malformed_launch_never_opens_a_process(self):
-        for pid, image in ((True, IMAGE), (0, IMAGE), (2**32, IMAGE),
-                           (41, r"\fixture\SR.exe"), (41, r"D:\fixture\..\SR.exe"),
-                           (41, r"D:\fixture\other.exe")):
-            with self.subTest(pid=pid, image=image):
-                api = Win32()
-                self.assertIsNone(_PassiveLaunch.open(pid, image, apis=(api, api)))
-                self.assertEqual(api.opened, [])
-
-    def test_same_foreground_root_focus_and_size_are_required_at_binding(self):
-        for field, value in (("foreground", 100), ("window_pid", 42), ("thread", 0),
-                             ("focus", 100), ("visible", False), ("client", (0, 0, 639, 480)),
-                             ("title", ""), ("title", "x" * 255)):
-            with self.subTest(field=field):
-                api = Win32()
-                lease = _PassiveLaunch.open(41, IMAGE, apis=(api, api))
-                self.addCleanup(lease.close)
-                setattr(api, field, value)
-                self.assertFalse(lease.bind_title(99))
-
-    def test_revalidation_refuses_changed_lifetime_path_caption_geometry_or_gui_thread(self):
-        for field, value in (
-            ("pid", 42), ("live", False), ("creation", 0x13500000124),
-            ("image", r"D:\mirror\SR.exe"), ("foreground", 100), ("window_pid", 42),
-            ("focus", None), ("thread", 73), ("client", (0, 0, 640, 481)), ("title", "other"),
-        ):
-            with self.subTest(field=field):
-                api = Win32()
-                lease = _PassiveLaunch.open(41, IMAGE, apis=(api, api))
-                self.addCleanup(lease.close)
-                self.assertTrue(lease.bind_title(99))
-                setattr(api, field, value)
-                self.assertFalse(lease.revalidate())
+@unittest.skipUnless(os.name == "nt" and os.environ.get("URGAL_GENERATED_TITLE_DLL")
+                     and os.environ.get("URGAL_GENERATED_TITLE_EXE"), "native generated WGC lane only")
+class GeneratedTitleWgc(unittest.TestCase):
+    def test_owned_no_input_compositor_and_wrong_binding(self):
+        exe = Path(os.environ["URGAL_GENERATED_TITLE_EXE"]).resolve(strict=True)
+        probe = host._NaturalWgc(Path(os.environ["URGAL_GENERATED_TITLE_DLL"]).resolve(strict=True))
+        child = subprocess.Popen([str(exe)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        hold = None
+        try:
+            hold = probe.hold(child.pid, str(exe))
+            self.assertTrue(hold is not None)
+            self.assertIsNone(probe.hold(child.pid, str(exe.parent / "wrong-build" / exe.name)))
+            deadline, window = time.monotonic() + 3, None
+            while time.monotonic() < deadline and child.poll() is None:
+                window = host.foreground_owned_client(child.pid)
+                if window:
+                    break
+                time.sleep(.02)
+            self.assertTrue(window is not None)
+            self.assertEqual(probe.frames(hold, 0), -1)
+            # Timer painting is local to the generated fixture; this driver sends nothing.
+            result = probe.frames(hold, window)
+            self.assertTrue(result == 2, host._title_wgc_status(result))
+            self.assertIsNone(probe.begin(hold, 0))
+            run = probe.begin(hold, window)
+            self.assertTrue(run is not None)
+            try:
+                # Windows perf_counter is QPC, floored to 100 ns like the native clocks.
+                tick = lambda: time.perf_counter_ns() // 100
+                arm = tick()
+                def sample_for(seconds):
+                    until = time.perf_counter() + seconds
+                    while time.perf_counter() < until:
+                        self.assertGreaterEqual(probe.poll(run, arm), 0)
+                        time.sleep(.004)
+                sample_for(.18)
+                lower = tick()
+                time.sleep(.003)
+                upper = tick()
+                sample_for(.125)
+                end = tick()
+                self.assertEqual(probe.finish(run, lower, upper, end), 2)
+                self.assertLess(probe.finish(run, lower, end, upper), 0)
+                self.assertLess(probe.finish(run, arm - 10, arm - 8, arm - 2), 0)
+            finally:
+                probe.end(run)
+            child.terminate()
+            child.wait(timeout=2)
+            self.assertEqual(probe.frames(hold, window), -1)
+            print("WINDOWS_TITLE_WGC=generated_two_fresh_frames controls_rejected=wrong_image,wrong_window,dead_child scope=title_readiness")
+            print("WINDOWS_NATURAL_WGC=generated_fixed_rois controls_rejected=wrong_window,clock_outside")
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=2)
+            if hold:
+                probe.close(hold)

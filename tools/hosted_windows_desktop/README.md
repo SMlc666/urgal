@@ -48,47 +48,19 @@ API references: [OpenInputDesktop](https://learn.microsoft.com/en-us/windows/win
 [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput),
 and [CopyFromScreen](https://learn.microsoft.com/en-us/dotnet/api/system.drawing.graphics.copyfromscreen?view=netframework-4.8.1).
 
-### Opt-in compositor-source candidate
+The separate title-only WGC qualifier does not inject input. The generated
+window repaints on its own, and the holder admits only the checked process
+image and exact owned foreground client. It requires two fresh compositor
+source stamps in order, with positive QPC clearance and stable identity in
+a 1.6-second qualification budget. If the first read clock is equal to the
+source or only one 100 ns unit later, recheck the same retained frame at
+most three times within 4 ms, revalidating ownership. A future source,
+unavailable or regressing clock, or timeout fails closed. No replacement
+frame, pixel buffer or raw timestamp leaves the helper. No pair is
+unresolved, especially for a static title.
+The stock switch is off by default and only exists in the protected
+owner/main exact-cache route. It stops before title navigation.
 
-On an interactive Windows x64 desktop with installed Visual C++ and a current
-Windows SDK (including C++/WinRT), run from the repository root:
-
-    powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -WgcKey -SelfcheckOnly
-    powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -WgcKey
-
-For a hosted qualification, add this as a separate, explicit step immediately
-after the ordinary key case in the existing `platform-probes.yml` `canary` job.
-Do not restore the removed Windows standalone workflow or schedule an
-original-game run. A passing receipt must say
-`WINDOWS_DESKTOP_WGC_KEY_CANARY=source_frame_and_input_verified`.
-Compiler, capture and source-clock refusals are nonzero; there is no screen
-capture or downstream timestamp substitute. The regular canary and its
-known-good mouse/key receipts do not depend on the helper. A failed helper
-build logs up to four primary error messages, without source locations or paths.
-
-The created foreground HWND is the only capture target. The native helper
-copies four fixed internal 3×3 patches on the GPU and maps only those patches.
-An observed baseline precedes the one guarded L pair. L release requests the
-first change; a different second palette is requested only after the first
-qualified capture. Each observed frame's WGC source time must be strictly
-between its applicable paint boundary and the independently sampled QPC at
-completion of pixel readback, after conversion to 100 ns units and rejection
-of quantization-edge ties. A fresh read cannot make an old source stamp pass.
-No RGB values, window identifiers, frame bytes, or pixels are logged. This
-is a synthesized qualification of the capture and timing boundary, not proof
-of a stock game's logical ticks or a physical scanout.
-
-The optional \`-WgcChild\` case uses the same generated Windows lane. One
-freshly compiled fixture launches one copy of itself, captioned, receives
-one ordinary L pair and reports the accepted release clock over stdout.
-The coordinator pins the live launch handle/creation time and the exact
-title/foreground HWND/GUI thread in the same desktop. It translates client
-coordinates using the physical visible frame bounds, then reads only four
-tiny regions. Both baseline and after must reject the same-frame one-pixel
-shift (one extra column per crop). This qualifies a generated captioned
-child only, not the original window or game. A pass is
-\`WINDOWS_DESKTOP_WGC_CHILD_CANARY=source_frame_and_input_verified\`.
-
-References: [owned HWND interop](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow),
-[manual capture and QPC time base](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture),
-and [compositor source timestamp](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.direct3d11captureframe.systemrelativetime?view=winrt-26100).
+A future in-process crop consumer may use the `Sample.frame` surface while
+that sample owns it, then compare ownership again after GPU readback.
+Do not keep the surface after sample destruction or expand the scalar ABI.

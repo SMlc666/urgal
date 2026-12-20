@@ -94,40 +94,22 @@ raw bytes, or detailed exception content leave the observer. `motion`
 is always `unresolved` here. No compositor or screen parity, sound,
 hardware display, key release, or actual Windows result is implied.
 
-For a future authenticated host, optionally provide a per-launch 128-bit hex
-nonce as the third install argument in keyboard mode only. This does not
-enable a hosted path or send a key. Schema 2 brackets the score write with
-Windows QPC: immediately before the checked score procedure executes, then
-after the matching key returns with confirmed row/score and cleared tier.
-The upper bound is a post-commit observation, not the exact write time,
-Python delivery, or a physical presentation timestamp. The raw signed-positive
-64-bit tick values and QPF are exact decimal strings. Use the same system's
-QPF and a separate host QPC fence; the one-shot decoder binds the launch
-nonce, chart generation, first/target row, and native frame. Changed rows,
-wrong frequency, chronology that touches the fence, overly broad intervals,
-and repeats cannot qualify. The receipt does not prove that the host's
-specific L reached the process, the timing of a future native poll, or note
-motion. No default receipt changes or raw local stamps in public output.
-
-The pinned PE32 wrapper requests 16-byte records from its system keyboard
-device into the unit input buffer, with flags zero and a wrapper-local count
-initialized to 32. At the existing return boundary the raw HRESULT and
-result count remain available. With a valid timed-keyboard nonce and an
-explicit fourth install argument, an observer may match the sole admitted
-L-down from the latest successful poll of that frame to the checked key and
-score commit. The driver accepts a down followed by an up in the same
-buffer; it does not need a later poll to identify down. It refuses a failed
-HRESULT, ambiguous buffer, repeated down, or words changed between polling
-and consumption. It exports only schema 3's frame-relative poll/slot, never
-the DirectInput words. This is same-record native observation, **not**
-proof of host input attribution, release, event age, or a contiguous trace.
-No additional interception site, default output change or hosted route.
-
 Generated checks:
 ```sh
 python3 -B -m unittest discover -s tools/runtime_compare -p 'test_hy*rhythm*.py'
 node --test tools/runtime_compare/test_hy_sr_rhythm.js
 ```
+
+## Refill an absent exact original cache without gameplay
+
+In the existing protected seed workflow, select `recover_from_pinned_third`
+and leave both encrypted-part digests blank. The owner/main dispatch and
+environment gate still apply. Recovery checks the previously configured
+third locator and pinned ZIP, then saves only authenticated portable
+ciphertext. It does not launch either game or upload a release or artifact.
+A final exact lookup fails on an unavailable cache (including a quota
+refusal); this lookup is not the later Windows restore and authentication.
+The default encrypted-part seed remains unchanged.
 
 ## Owned original natural trial
 
@@ -326,3 +308,29 @@ window ownership, then verifies the actual cursor landed at the exact point.
 A [Win32 motion event](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput)
 is not proof of engine acceptance: the same newer typed native hover and the
 post-hover ownership and geometry checks still gate the single Play click.
+
+### Fixed-region natural-miss control
+
+On the existing owner-dispatched canonical-main `hy-sr-rhythm-natural`
+exact-cache lane, opt into `hy_observe_natural_wgc` alone. The default
+no-graphics route and zero-input title option are unchanged; the options
+exclude each other and the predictive selector route. This trial uses
+only the existing Free Play and Play clicks, no note key or retry.
+
+The same launch-pinned WGC session begins after the checked Play release.
+Native code marks the pinned SR01 first-row approach before the target,
+takes process QPC before the actual timeout score call and after its
+same-row commit, then closes on checked same-chart progress before the
+following authored cursor. WGC accepts only fresh compositor stamps
+with at least two qualified pre samples and one qualified post sample
+(the latter no more than 100 ms after the commit). Both GPU crops are
+fixed, mapped to the owned client, checked for nonflat content and kept
+only in private memory. No frame, clock, coordinates or identity is
+published. An ordering gap or changed score region refuses the trial.
+
+`HY_NATURAL_WGC` reports first-row native timeout score 0→0 separately
+from unchanged score-region pixels and whether the staff region changed.
+This is an independent no-note control, not a decoded visible score,
+unique L glyph, bounce comparison, or parity verdict. Keyed qualification
+still needs the verified normal owned down/up, actual next-poll/row
+commit, and authored glyph/score references at both clients.

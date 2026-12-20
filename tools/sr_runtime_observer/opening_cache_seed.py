@@ -1,6 +1,7 @@
-"""One-time cache seed from the fixed, encrypted GitHub Release assets."""
+"""Owner-only opening ZIP seed; only authenticated ciphertext is persisted."""
 import contextlib
 import hashlib
+import hmac
 from http.client import HTTPException
 import io
 import os
@@ -13,7 +14,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from hosted_opening import MAX_ZIP, ROOT, pins
+from hosted_opening import MAX_ZIP, ROOT, env_for, fetch, pins
 from opening_evidence import KEY_NAME
 from opening_zip_cache import CACHE_NAME, CIPHERTEXT_OVERHEAD, DIGEST, OriginalCache, cache_key, output
 
@@ -129,11 +130,63 @@ def seed(temp, digest, key, part_digests, state, *, opener=None):
     return "SEED_VERIFIED"
 
 
+def check_third(key, locator, locator_pin):
+    if (not cache_key(pins()["original_zip_sha256"], key)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", locator)
+            or not DIGEST.fullmatch(locator_pin)
+            or not hmac.compare_digest(hashlib.sha256(locator.encode("ascii")).hexdigest(), locator_pin)):
+        raise Rejected("third seed pin")
+
+
+def native_cache_library():
+    sys.path.insert(0, str(ROOT / "tools" / "runtime_compare"))
+    try:
+        import native_hy_cache
+        return native_hy_cache
+    finally:
+        sys.path.pop(0)
+
+
+def recover_third(temp, key, locator, locator_pin, native, target, *, fetcher=fetch):
+    """Fetch the configured source to private scratch; only seal the pinned ZIP."""
+    check_third(key, locator, locator_pin)
+    if (pins()["original_zip_sha256"] != native.ZIP_SHA256
+            or target.parent.is_symlink() or target.exists() or target.is_symlink()):
+        raise Rejected("third seed pin")
+    with tempfile.TemporaryDirectory(prefix="urgal-third-source-", dir=temp) as private:
+        directory = Path(private)
+        archive = directory / "source.zip"
+        # Keep the venv entry path so its pinned gdown is available to fetch.
+        fetcher(locator, archive, env_for(directory), str(temp / "gdown" / "bin" / "python"))
+        native.seal(archive, target, key, size=native.ZIP_SIZE, digest=native.ZIP_SHA256)
+
+
+def recover_request(key, part_digests, *, check_only):
+    if any(part_digests) or os.environ.get("SR_SEED_CACHE_STATE") != "miss":
+        raise Rejected("mixed or non-missing seed")
+    locator = os.environ.pop("SR_OPENING_THIRD_DRIVE_FILE_ID", "")
+    locator_pin = os.environ.pop("SR_OPENING_THIRD_DRIVE_ID_SHA256", "")
+    check_third(key, locator, locator_pin)
+    if check_only:
+        return 0
+    os.umask(0o077)
+    temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    if not temp.is_dir() or temp.is_relative_to(ROOT):
+        raise Rejected("seed temp")
+    recover_third(temp, key, locator, locator_pin, native_cache_library(),
+                  ROOT / ".urgal-native-hy-cache" / "opening-original.zip.gpg")
+    output("cache_sealed", "true")
+    print("OPENING_CACHE_SEED=THIRD_VERIFIED_PORTABLE", flush=True)
+    return 0
+
+
 def main():
     try:
         key = os.environ.pop(KEY_NAME, "")
         digest = pins()["original_zip_sha256"]
         part_digests = tuple(os.environ.get(f"SR_SEED_PART_{n}_SHA256", "") for n in (1, 2))
+        if sys.argv[1:] in (["check-third"], ["recover-third"]):
+            return recover_request(key, part_digests, check_only=sys.argv[1] == "check-third")
         tag = cache_key(digest, key)
         if (not tag or not all(DIGEST.fullmatch(p) for p in part_digests)
                 or len(set(part_digests)) != len(URLS)):
