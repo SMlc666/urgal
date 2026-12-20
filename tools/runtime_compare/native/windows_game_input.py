@@ -158,6 +158,21 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
                 or tuple(u.GetSystemMetrics(metric) for metric in (76, 77, 78, 79)) != desktop
                 or not send(_ABSOLUTE_UNCOALESCED_MOVE, dx, dy)):
             return "native_input_move_refused"
+        # SendInput confirms insertion into the input stream, not that
+        # GetCursorPos has observed the queued move. Never reissue it.
+        # Wait only while the pointer is still at its previous position
+        # and the same process still owns the foreground window.
+        previous = (actual.x, actual.y)
+        for observation in range(5):
+            if (u.GetForegroundWindow() != window or not _belongs(u, window, pid)
+                    or not u.GetCursorPos(C.byref(actual))):
+                return "native_input_target_refused"
+            position = actual.x, actual.y
+            if position == (p.x, p.y):
+                break
+            if position != previous or observation == 4:
+                return "native_input_target_refused"
+            sleep(.005)
     elif not u.SetCursorPos(p.x, p.y):
         return "native_input_target_refused"
 
