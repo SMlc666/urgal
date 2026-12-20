@@ -1,0 +1,213 @@
+name: Read sealed run 259 summary
+on: workflow_dispatch
+permissions: {}
+jobs:
+  summary:
+    if: github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    environment: first-opening-approved
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    steps:
+      - name: Summarize only the pinned existing artifact
+        shell: bash
+        env:
+          EVIDENCE_TOKEN: ${{ github.token }}
+          EVIDENCE_KEY: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
+        run: |
+          python3 -I -B - <<'PY'
+          import collections, hashlib, io, json, os, pathlib, re, stat
+          import subprocess, tempfile, urllib.error, urllib.parse, urllib.request, zipfile
+
+          ARTIFACT = 17350434315
+          RUN = 50589463247
+          SIZE = 4412
+          DIGEST = 'bf10e942cb1edf4e909f4ff3310834111f70d17bb3484ea41449394a94705fe7'
+          API = f'https://api.github.com/repos/SMlc666/urgal/actions/artifacts/{ARTIFACT}'
+          REQUIRED = {'manifest.json', 'outcome.json', 'phases.json'}
+          STREAMS = {f'{side}.{kind}' for side in ('original', 'godot', 'port_overlay_stage',
+                     'port_editor_import') for kind in ('stdout', 'stderr')}
+          MAX_MEMBER = 256 * 1024
+          MAX_PLAIN = 2 * 1024 * 1024
+          REASONS = {'hover_missing', 'hover_stale', 'hover_not_target', 'hover_geometry_changed',
+                     'hover_binding_unavailable', 'foreground_owner', 'client_geometry', 'invalid_point',
+                     'cursor_placement', 'cursor_move', 'observer_unreadable', 'observer_pending',
+                     'observer_phase_changed', 'same_window_recheck', 'mouse_down', 'mouse_up_or_focus', 'other'}
+          BUCKETS = {
+              'cursor': {'point', 'elsewhere', 'unknown'},
+              'route': {'target', 'root_empty', 'root_other', 'selector_empty', 'selector_other', 'unknown'},
+              'queue': {'exact', 'exact_drained', 'other', 'unobserved'},
+          }
+          SCOPES = {
+              'coordinator': {'godot_install_verified', 'godot_version_verified', 'port_project_staged',
+                              'port_imported', 'port_fixture_staged', 'workers_launched', 'paired_play_released'},
+              'original': {'worker_launch_admitted', 'canvas_references_verified', 'attach', 'wait_title',
+                           'wait_selector', 'selector_ready', 'capture_open', 'capture_closed', 'wait_first_timeout',
+                           'waiting_free_play', 'free_play_entered', 'perform_verified', 'closed',
+                           'free_play_selector_input_refused'},
+              'godot': {'worker_launch_admitted', 'godot_start', 'selector_ready', 'capture_open', 'capture_closed'},
+          }
+
+          class Refusal(Exception):
+              pass
+
+          def require(ok, code):
+              if not ok:
+                  raise Refusal(code)
+
+          def unique_object(pairs):
+              result = {}
+              for key, value in pairs:
+                  require(key not in result, 'evidence_unverified')
+                  result[key] = value
+              return result
+
+          def parse(blob):
+              return json.loads(blob, object_pairs_hook=unique_object)
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          def get_ciphertext(token):
+              opener = urllib.request.build_opener(NoRedirect())
+              headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
+                         'X-GitHub-Api-Version': '2022-11-28'}
+              with opener.open(urllib.request.Request(API, headers=headers), timeout=15) as response:
+                  encoded = response.read(32769)
+              require(len(encoded) <= 32768, 'source_unverified')
+              meta = parse(encoded)
+              require(meta.get('id') == ARTIFACT and meta.get('name') == 'hy-paired-logs-attempt-1'
+                      and meta.get('expired') is False and meta.get('size_in_bytes') == SIZE
+                      and meta.get('digest') == 'sha256:' + DIGEST
+                      and meta.get('workflow_run', {}).get('id') == RUN
+                      and meta['workflow_run'].get('head_branch') == 'main'
+                      and meta['workflow_run'].get('head_sha') == '163dd7925ea870e9de225c5e26f07409f62c9cd6',
+                      'source_unverified')
+              try:
+                  with opener.open(urllib.request.Request(API + '/zip', headers=headers), timeout=15):
+                      raise Refusal('source_unverified')
+              except urllib.error.HTTPError as error:
+                  with error:
+                      require(error.code == 302, 'source_unavailable')
+                      location = error.headers.get('Location', '')
+              dest = urllib.parse.urlsplit(location)
+              # No repository authorization header is forwarded to signed storage.
+              require(dest.scheme == 'https' and dest.username is None and dest.password is None
+                      and dest.port in (None, 443) and dest.hostname is not None
+                      and dest.hostname.endswith(('.blob.core.windows.net', '.actions.githubusercontent.com')),
+                      'source_unverified')
+              with opener.open(urllib.request.Request(location), timeout=15) as response:
+                  outer = response.read(SIZE + 1)
+              require(len(outer) == SIZE and hashlib.sha256(outer).hexdigest() == DIGEST,
+                      'source_unverified')
+              return read_zip(outer, {'logs.zip.gpg'}, set(), SIZE)['logs.zip.gpg']
+
+          def read_zip(blob, allowed, optional, cap):
+              with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+                  members = archive.infolist()
+                  names = {item.filename for item in members}
+                  require(len(members) == len(names) and allowed <= names <= allowed | optional
+                          and sum(item.file_size for item in members) <= MAX_PLAIN, 'archive_unverified')
+                  result = {}
+                  for item in members:
+                      require(item.orig_filename == item.filename and not item.is_dir()
+                              and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
+                              and not item.flag_bits & 1 and item.file_size <= cap
+                              and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
+                              'archive_unverified')
+                      with archive.open(item) as stream:
+                          content = stream.read(cap + 1)
+                          require(len(content) == item.file_size, 'archive_unverified')
+                          result[item.filename] = content
+                  return result
+
+          def decrypt(cipher, key):
+              require(re.fullmatch(r'[A-Za-z0-9_-]{16}', key) is not None, 'key_unavailable')
+              with tempfile.TemporaryDirectory(prefix='sealed-summary-') as home:
+                  source = pathlib.Path(home) / 'input.gpg'
+                  source.write_bytes(cipher)
+                  # Same GPG/AES256/MDC receipt required by the repository cache verifier.
+                  process = subprocess.run(
+                      ['/usr/bin/gpg', '--no-options', '--no-keyring', '--homedir', home, '--batch',
+                       '--no-tty', '--pinentry-mode', 'loopback', '--no-symkey-cache', '--passphrase-fd', '0',
+                       '--status-fd', '2', '--max-output', str(MAX_PLAIN), '--output', '-', '--decrypt', str(source)],
+                      input=(key + '\n').encode('ascii'), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                      env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'HOME': home}, timeout=30, check=False)
+              receipts = process.stderr.splitlines()
+              required = (b'[GNUPG:] DECRYPTION_INFO 2 9 0', b'[GNUPG:] GOODMDC', b'[GNUPG:] DECRYPTION_OKAY')
+              require(process.returncode == 0 and len(process.stderr) <= 65536
+                      and all(receipts.count(item) == 1 for item in required)
+                      and sum(line.startswith(b'[GNUPG:] DECRYPTION_INFO ') for line in receipts) == 1
+                      and 0 < len(process.stdout) <= MAX_PLAIN and process.stdout.startswith(b'PK\x03\x04'),
+                      'decrypt_unverified')
+              return process.stdout
+
+          def scalar_hover(value):
+              return (type(value) is dict and set(value) == set(BUCKETS)
+                      and all(type(value[k]) is str and value[k] in BUCKETS[k] for k in BUCKETS))
+
+          def summarize(plaintext):
+              entries = read_zip(plaintext, REQUIRED, STREAMS, MAX_MEMBER)
+              manifest = parse(entries['manifest.json'])
+              stream_names = set(entries) - REQUIRED
+              require(manifest.get('schema') == 1 and manifest.get('category') == 'logs'
+                      and set(manifest['streams']) == stream_names, 'evidence_unverified')
+              for name in stream_names:
+                  info = manifest['streams'][name]
+                  require(info.get('retained_bytes') == len(entries[name]) <= 128 * 1024
+                          and type(info.get('truncated')) is bool and type(info.get('eof')) is bool,
+                          'evidence_unverified')
+              o = parse(entries['outcome.json'])
+              result = o['result']
+              require(o.get('exit_code') == 2 and result.get('status') == 'not_run'
+                      and result.get('reason') == 'original_child_failed'
+                      and result.get('last_child_phase') == {
+                          'original': 'free_play_selector_input_refused', 'godot': 'selector_ready'},
+                      'evidence_unverified')
+              selector = result['original_selector']
+              require(type(selector) is dict and set(selector) == {'reason', 'hover'}
+                      and type(selector['reason']) is str and selector['reason'] in REASONS
+                      and scalar_hover(selector['hover']), 'evidence_unverified')
+              p = parse(entries['phases.json'])
+              require(type(p['milestones']) is list and len(p['milestones']) <= 1024
+                      and type(p['omitted']) is int and 0 <= p['omitted'] <= 100000, 'evidence_unverified')
+              counts = collections.Counter()
+              for record in p['milestones']:
+                  scope, label = record['scope'], record['phase']
+                  if type(scope) is str and type(label) is str and label in SCOPES.get(scope, ()):
+                      counts[scope + ':' + label] += 1
+              raw = collections.Counter()
+              refusal = ('HY_PAIR_CHILD=selector_input_' + selector['reason']).encode('ascii')
+              hover = ('HY_PAIR_CHILD=selector_hover_evidence:' + ':'.join(
+                  selector['hover'][bucket] for bucket in BUCKETS)).encode('ascii')
+              marks = {refusal: 'typed_refusal', hover: 'typed_hover',
+                       b'HY_PAIR_WINDOW=ready': 'window_ready', b'HY_PAIR_WINDOW=open': 'window_open',
+                       b'HY_PAIR_WINDOW=closed': 'window_closed'}
+              for line in entries.get('original.stdout', b'').splitlines():
+                  if line in marks:
+                      raw[marks[line]] += 1
+              original = manifest['streams'].get('original.stdout')
+              return {'status': 'verified', 'selector': selector, 'phase_counts': dict(counts),
+                      'omitted_phases': p['omitted'], 'original_marker_counts': dict(raw),
+                      'original_stdout': {'eof': original['eof'], 'truncated': original['truncated']}
+                          if original is not None else None}
+
+          def main():
+              token = os.environ.pop('EVIDENCE_TOKEN', '')
+              key = os.environ.pop('EVIDENCE_KEY', '')
+              try:
+                  require(bool(token), 'source_unavailable')
+                  summary = summarize(decrypt(get_ciphertext(token), key))
+              except Refusal as refusal:
+                  summary = {'status': refusal.args[0]}
+              except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError,
+                      zipfile.BadZipFile, subprocess.SubprocessError, RecursionError):
+                  summary = {'status': 'offline_read_failed'}
+              print('HY259_SEALED_SUMMARY=' + json.dumps(summary, sort_keys=True), flush=True)
+              return 0 if summary['status'] == 'verified' else 2
+
+          if __name__ == '__main__':
+              raise SystemExit(main())
+          PY
