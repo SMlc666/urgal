@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from adapters import entis_yosuga_native as native
-from compare import compare, load_profile
+from compare import Refused, _mismatch, compare, load_profile, read_trace
 from native.windows_yosuga_inline import (DIALOGUE_PHASE_PREFIX, DIALOGUE_PHASES,
                                           DIALOGUE_WITNESS_REASONS)
 
@@ -102,6 +102,47 @@ def dialogue_diagnostics(stderr):
     return DIALOGUE_PHASES[current], observed, reason.decode("ascii")
 
 
+_FIRST_DIALOGUE_RUN_SCOPE = {
+    "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+    "GITHUB_REPOSITORY": "SMlc666/urgal", "GITHUB_REPOSITORY_OWNER": "SMlc666",
+    "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
+    "GITHUB_REF": "refs/heads/main",
+    "GITHUB_WORKFLOW_REF": "SMlc666/urgal/.github/workflows/native-runtime-profile.yml@refs/heads/main",
+    "GAME_PROFILE": "entis-yosuga-first-dialogue", "ENTIS_CONFIG_SOURCE": "cache",
+}
+_EMPTY_DIALOGUE_REASONS = frozenset({"inline_dialogue_first_latch_empty",
+                                     "inline_dialogue_first_latch_empty_after_authored_calls"})
+
+
+def _isolated_dialogue_port_allowed(original, outcome, env):
+    # Only the owner's pre-existing exact-cache route may continue after a
+    # finished, specifically scoped negative; never retry the original.
+    if (original.returncode != 2 or outcome.get("status") != "not_run"
+            or any(env.get(k) != v for k, v in _FIRST_DIALOGUE_RUN_SCOPE.items())):
+        return False
+    first = outcome.get("first") or {}
+    reason = first.get("native_reason")
+    if (first.get("kind") != "adapter_unavailable" or first.get("side") != "left"
+            or first.get("native_phase") != "result_flushed" or first.get("native_observed") != "start_seen"
+            or reason not in _EMPTY_DIALOGUE_REASONS):
+        return False
+    # The breadcrumb reader is intentionally tolerant for historic reports.
+    # Acting on this receipt requires full ordered cleanup and one final
+    # reason with no extra, incomplete, duplicate, or contradictory log lines.
+    phases = [DIALOGUE_PHASE_PREFIX + phase for phase in DIALOGUE_PHASES[:-1] if phase != "dialogue_seen"]
+    seal = ("\n".join([*phases, reason, DIALOGUE_PHASE_PREFIX + "result_flushed"]) + "\n").encode("ascii")
+    return type(original.stderr) is bytes and original.stderr.replace(b"\r\n", b"\n") == seal
+
+
+def _verified_port_dialogue(profile, stream):
+    try:
+        events = read_trace(profile, "right", stream)
+    except (OSError, Refused):
+        return False
+    return len(events) == len(profile["route"]) and all(
+        _mismatch(profile, events, i) is None for i in range(len(events)))
+
+
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):
     if route not in ROUTE_PROFILES:
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
@@ -146,6 +187,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     if prepared.returncode:
         return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
     trace_dir = run / "port"
+    isolated_port = None
     trace_dir.mkdir()
     # The original executable and Godot port start on this exact authored
     # fixture. The original trace contains no memory bytes or game assets.
@@ -188,7 +230,17 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             diagnostic = original.stderr.decode("ascii", errors="replace").strip()
         if outcome["first"] and re.fullmatch(r"(?:native|inline|unsupported)_[a-z0-9_]{1,60}", diagnostic):
             outcome["first"]["native_reason"] = diagnostic
-        return outcome, 2
+        if (route != "first_dialogue" or os.name != "nt"
+                or not _isolated_dialogue_port_allowed(original, outcome, os.environ)):
+            return outcome, 2
+        isolated_port = outcome
+
+    def port_failure(kind):
+        if isolated_port is not None:
+            isolated_port["port_dialogue"] = kind
+            return isolated_port, 2
+        return {"status": "not_run", "first": {"kind": kind}}, 2
+
     env = os.environ | {"URGAL_SR_DIR": "", "KOGADO_SR_DIR": "", "YOSUGA_GAME_DIR": ""}
     for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
                  "XDG_DATA_HOME", "XDG_CACHE_HOME"):
@@ -198,9 +250,9 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     base = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(ROOT)]
     imported = attempt(base + ["--editor", "--import", "--quit"], 115, env=env)
     if isinstance(imported, subprocess.TimeoutExpired):
-        return {"status": "not_run", "first": {"kind": "port_import_timeout"}}, 2
+        return port_failure("port_import_timeout")
     if imported.returncode:
-        return {"status": "not_run", "first": {"kind": "port_import_failed"}}, 2
+        return port_failure("port_import_failed")
     env |= {"URGAL_RUNTIME_TRACE_DIR": trace_dir.as_posix(), "URGAL_RUNTIME_TRACE_BUILD": tree}
     if needs_codec:
         env["URGAL_RUNTIME_TRACE_EVENTS"] = {
@@ -225,9 +277,19 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         args = ["--quit-after", "4500", "--", f"--game-dir={game}"]
     port = attempt(base + ["--max-fps", "90"] + args, 105 if route == "config_return" else 85, env=env)
     if isinstance(port, subprocess.TimeoutExpired):
-        return {"status": "not_run", "first": {"kind": "port_trace_timeout"}}, 2
+        return port_failure("port_trace_timeout")
     if port.returncode or not (trace_dir / "runtime.jsonl").is_file():
-        return {"status": "not_run", "first": {"kind": "port_trace_unavailable"}}, 2
+        return port_failure("port_trace_unavailable")
+    if isolated_port is not None:
+        try:
+            with (trace_dir / "runtime.jsonl").open("rb") as right:
+                verified = _verified_port_dialogue(profile, right)
+        except OSError:
+            verified = False
+        if not verified:
+            return port_failure("port_trace_unverified")
+        isolated_port["port_dialogue"] = "logical_wait_observed"
+        return isolated_port, 2
     with (trace_dir / "runtime.jsonl").open("rb") as right:
         outcome = compare(profile, io.BytesIO(source_trace), right)
     outcome["original"] = "provided_receipt" if prior_original_trace is not None else "owned_windows_inline"

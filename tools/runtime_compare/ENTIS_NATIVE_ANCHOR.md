@@ -472,3 +472,14 @@ present with no glyphs from both empty, by exposing only an enum after
 checking the header and bounds. Neither outcome proves first-page
 identity, a missing font, visual output, or readiness. No new
 observer or actual input-buffer observation was added here.
+
+### Independent port receipt on an authenticated empty original latch
+
+The protected exact-cache first-dialogue route can still record the port's
+logical wait if the original returns the typed empty-latch result after
+complete owned-process and provider cleanup. The port runs the existing
+first-dialogue driver once and must produce the exact checked-in three-event
+right-side route. It does not advance the original or retry it. The original
+reason remains the primary result and the comparison remains `not_run` with
+zero compared events. `port_dialogue: logical_wait_observed` is not a statement
+about glyph rendering, a physical display, or original behavior.
