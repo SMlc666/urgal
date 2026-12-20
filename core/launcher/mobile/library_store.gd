@@ -204,12 +204,4 @@ static func format_last_played(unix_ts: int, now_unix := -1) -> String:
 
 
 static func engine_label(engine_id: String) -> String:
-	match engine_id:
-		"kogado_hy":
-			return "Kogado Hy"
-		"entis_gls":
-			return "EntisGLS"
-		"siglus":
-			return "Siglus"
-		_:
-			return engine_id
+	return engine_id.replace("_", " ").capitalize() if not engine_id.is_empty() else ""
