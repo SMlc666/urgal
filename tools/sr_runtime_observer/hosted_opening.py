@@ -42,6 +42,8 @@ MATRIX_MODE = "original-diagnostic-matrix"
 FPS_MATRIX_MODE = "original-fps-matrix"
 CACHE_ONLY_NAME = "SR_OPENING_CACHE_ONLY"
 NOSYNC_NAME = "SR_OPENING_DIAGNOSTIC_NOSYNC"
+PORTABLE_ESC_CACHE_NAME = "SR_OPENING_ESC_PORTABLE_CACHE"
+PORTABLE_HY_CACHE_DIR = ".urgal-native-hy-cache"
 CORE_TRACE_MODE = "present-trace-core-virtual"
 WARNING_TRACE_MODE = "present-trace-warnings-virtual"
 WARNING_TRACE_NO_SHM_MODE = "present-trace-warnings-no-shm-virtual"
@@ -2071,6 +2073,10 @@ def main():
             raise SourceFailure(SourceStage.NOSYNC_INVALID)
         nosync = nosync_choice == "1"
         escape_probe = mode == ESCAPE_PAIR_MODE
+        portable_choice = os.environ.pop(PORTABLE_ESC_CACHE_NAME, "0")
+        portable_esc = portable_choice == "1"
+        if portable_choice not in ("0", "1") or (portable_esc and not (escape_probe and cache_only and nosync)):
+            raise SourceFailure(SourceStage.CACHE_ONLY_INVALID)
         letter_probe = mode == LETTER_PAIR_MODE
         matched_nosync = nosync and mode in (VIRTUAL_PAIR_MODE, ESCAPE_PAIR_MODE, LETTER_PAIR_MODE, *STORY_PREFIX_MODES, *PORT_NATURAL_MODES)
         title_mix = mode == TITLE_MIX_MODE
@@ -2099,7 +2105,7 @@ def main():
         a = os.environ.pop("SR_OPENING_DRIVE_FILE_ID", "")
         a_pin = os.environ.pop("SR_OPENING_EXPECTED_DRIVE_ID_SHA256", "")
         b = os.environ.pop("SR_OPENING_REFS_DRIVE_FILE_ID", "")
-        if (story_env12_monitor or free_play or story_ordinary_pair or story_port_env12 or story_actor_pair or story_original_five or port_natural_pc134) and (a or a_pin or b):
+        if (portable_esc or story_env12_monitor or free_play or story_ordinary_pair or story_port_env12 or story_actor_pair or story_original_five or port_natural_pc134) and (a or a_pin or b):
             raise ValueError("cache-only scope has no locator")
         calibration = expected.get("reference_mode") == "native-calibration"
         diagnostic = mode in ("input-diagnostic", "input-virtual-desktop")
@@ -2121,7 +2127,7 @@ def main():
         if (diagnostic or virtual or surface_only or native_only or album_exit or free_play) and not calibration:
             raise ValueError("mode requires native calibration")
         cursor = "source_missing"
-        if not (story_prefix or free_play or port_natural_pc134) and (not a or (not calibration and not b)):
+        if not (portable_esc or story_prefix or free_play or port_natural_pc134) and (not a or (not calibration and not b)):
             raise ValueError("missing private source")
         if a_pin and not story_prefix:
             if not re.fullmatch("[0-9a-f]{64}", a_pin):
@@ -2140,7 +2146,11 @@ def main():
         from opening_zip_cache import MODE_NAME, OriginalCache, output as cache_output
         evidence_key = os.environ.pop(KEY_NAME, "")
         original_digest = expected["original_zip_sha256"]
-        archive_cache = OriginalCache(temp, original_digest, evidence_key, os.environ.pop(MODE_NAME, ""), MAX_ZIP)
+        cache_mode = os.environ.pop(MODE_NAME, "")
+        cache_dir = ROOT / PORTABLE_HY_CACHE_DIR if portable_esc else temp
+        if portable_esc and (cache_mode != "restore" or cache_dir.is_symlink()):
+            raise SourceFailure(SourceStage.CACHE_ONLY_UNVERIFIED)
+        archive_cache = OriginalCache(cache_dir, original_digest, evidence_key, cache_mode, MAX_ZIP)
         if (story_original_five or free_play_passive or port_natural_pc134) and archive_cache.mode != "restore":
             raise SourceFailure(SourceStage.CACHE_ONLY_UNVERIFIED)
         evidence_path = temp / ARCHIVE_NAME
@@ -2159,7 +2169,7 @@ def main():
             if godot != expected_godot or os.environ["GODOT_BIN"] != str(expected_godot):
                 raise ValueError("unpinned port first pause Godot")
         if any(not p.is_file() or not os.access(p, os.X_OK)
-               for p in (godot, None if story_prefix or free_play or port_natural_pc134 else python) if p is not None):
+               for p in (godot, None if portable_esc or story_prefix or free_play or port_natural_pc134 else python) if p is not None):
             raise ValueError("runner executables")
         with tempfile.TemporaryDirectory(prefix="urgal-opening-", dir=temp) as d:
             run = Path(d)

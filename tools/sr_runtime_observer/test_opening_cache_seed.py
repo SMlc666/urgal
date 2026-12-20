@@ -186,11 +186,15 @@ class SeedTests(unittest.TestCase):
                      "environment: first-opening-approved", "  group: approved-first-opening",
                      "  contents: read", "  workflow_dispatch:"):
             self.assertIn(gate, importer)
-        for act in ("restore", "save"):
+        for act, opening_step, seed_step in (
+            ("restore", "Restore encrypted original ZIP", "Look for the exact encrypted opening ZIP"),
+            ("save", "Save verified encrypted original ZIP", "Save the verified encrypted original ZIP"),
+        ):
             marker = f"actions/cache/{act}@5a3ec84eff668545956fd18022155c47e93e2684"
             path = 'path: ${{ runner.temp }}/opening-original.zip.gpg'
-            for text in (ordinary, importer):
-                block = text.split(marker, 1)[1].split("      - name:", 1)[0]
+            for text, step in ((ordinary, opening_step), (importer, seed_step)):
+                block = text.split(f"- name: {step}\n", 1)[1].split("      - name:", 1)[0]
+                self.assertIn(marker, block)
                 self.assertIn(path, block)
                 self.assertNotIn(cache.KEY_NAME, block)
         for unsafe in ("restore-keys:", "upload-artifact@", "gh release", "actions: write",
