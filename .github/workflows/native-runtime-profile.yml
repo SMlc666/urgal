@@ -39,6 +39,10 @@ on:
         description: Observe SR01 natural miss on the original game canvas (exact Hy cache, scalar output)
         type: boolean
         default: false
+      hy_observe_first_l_opportunity:
+        description: Observe SR01 first-L early-GREAT delivery in paired natural miss; no note key
+        type: boolean
+        default: false
       entis_config_source:
         description: Original ZIP source (Entis Config only)
         type: choice
@@ -265,6 +269,7 @@ jobs:
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       inputs.profile != 'hy-sr-inspect-sealed-logs' &&
       (inputs.profile != 'hy-sr-paired-natural' || (inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas)) &&
+      (!inputs.hy_observe_first_l_opportunity || inputs.profile == 'hy-sr-paired-natural') &&
       (!inputs.hy_observe_final_canvas || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_title_wgc && !inputs.hy_observe_first_key_window)) &&
       (!inputs.entis_compare_continue || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_compare_new_game || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
@@ -340,6 +345,7 @@ jobs:
           HY_OBSERVE_FIRST_KEY_WINDOW: ${{ inputs.hy_observe_first_key_window }}
           HY_OBSERVE_TITLE_WGC: ${{ inputs.hy_observe_title_wgc }}
           HY_OBSERVE_FINAL_CANVAS: ${{ inputs.hy_observe_final_canvas }}
+          HY_OBSERVE_FIRST_L_OPPORTUNITY: ${{ inputs.hy_observe_first_l_opportunity }}
           HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
           HY_ALTERNATE_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'alternate' && secrets.SR_OPENING_ALTERNATE_DRIVE_FILE_ID || '' }}
         run: |

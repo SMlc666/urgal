@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}) {
+function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false} = {}) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -32,9 +32,10 @@ function setup(overrides = {}, alter = () => {}) {
     const START = 0x421be4, FRAME = 0x441200, KEY = 0x44183c, SCORE = 0x4410e8;
     const PATH = 'C:\\test\\SR.exe';
     const UNIT = 0x10010000, CHART = 0x10020000, EBP = 0x10030000;
-    const SLICE = UNIT + 0x1d08, lane = 4, scan = 0x24, clock = 100000;
-    const role = {mode:'keyboard', count:2, tag:'FAKE', scan,
-        target:{index:0, clock,lane}, next:{index:1,clock:clock+20000,lane:5}, ...overrides};
+    const SLICE = UNIT + 0x1d08, lane = captureCanvas ? 6 : 4, scan = captureCanvas ? 0x26 : 0x24;
+    const clock = captureCanvas ? 869395 : 100000;
+    const role = {mode:'keyboard', count:captureCanvas ? 252 : 2, tag:captureCanvas ? 'SR01' : 'FAKE', scan,
+        target:{index:0, clock,lane}, next:{index:1,clock:captureCanvas ? 888294 : clock+20000,lane:5}, ...overrides};
     const pcode = [
         [START, [0x55,0x8b,0xec,0x83,0xc4,0xc8,0x53,0x56,0x57]],
         [FRAME, [0x55,0x8b,0xec,0x81,0xc4,0x60,0xff,0xff,0xff,0x53,0x56,0x57]],
@@ -62,13 +63,20 @@ function setup(overrides = {}, alter = () => {}) {
         Interceptor:{attach(p, h) { hooks.set(p.toUInt32(),h); return {detach:() => hooks.delete(p.toUInt32())}; },
                      flush() {}},
         send: x => results.push(JSON.parse(JSON.stringify(x)))};
+    let qpc = 1000000;
+    const judgments = [];
+    if (captureCanvas) {
+        v.hySrCanvasTrace = () => ({now:() => qpc, active:() => true, judgment:(...args) => judgments.push(args)});
+        v.hySrCanvas = () => () => []; // Generated context: no native drawing or input.
+    }
     vm.runInNewContext(source,v);
-    const installed = v.rpc.exports.install(mutation.installPath, role);
+    const installed = v.rpc.exports.install(mutation.installPath, role, captureCanvas, opportunity);
     word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
     byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
-    word(UNIT+0xbe0,CHART); word(UNIT+0xbe4,2); word(UNIT+0x229,0x454b4146);
+    const tag = [...role.tag].reduce((n, ch, i) => n | ch.charCodeAt(0) << (8*i), 0);
+    word(UNIT+0xbe0,CHART); word(UNIT+0xbe4,role.count); word(UNIT+0x229,tag);
     word(UNIT+0xbf0,0); word(UNIT+0x2018,0); word(UNIT+0x2014,20); word(UNIT+0x201c,0);
-    for (const [offset, n] of [[0,clock],[8,1],[12,lane],[24,0],[28,clock+20000],[28+12,5]])
+    for (const [offset, n] of [[0,clock],[8,1],[12,lane],[24,0],[28,role.next.clock],[28+12,5]])
         word(CHART+offset,n);
     byte(CHART+0x14,0);
     word(UNIT+0x1c14+lane*4,0);
@@ -104,6 +112,8 @@ function setup(overrides = {}, alter = () => {}) {
         word(EBP - 0x30,current);
         word(UNIT + 0x1c8c + lane*4,tier);
         poll(options);
+        qpc += options.commitDelayUs ?? 0;
+        options.afterPoll?.();
         word(UNIT+0xbf0,options.commit ?? current);
         exit();
     }
@@ -129,7 +139,7 @@ function setup(overrides = {}, alter = () => {}) {
         endFrame();
     }
     return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
-        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow};
+        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,judgments};
 }
 
 const verdict = (trigger,tier,score_after) => ({schema:1,event:'hy.rhythm.judgment',
@@ -243,6 +253,116 @@ test('a coarse cursor jump is not an interior interval, even with a genuine GREA
     const f=setup({mode:'predictive'});
     f.start(); f.observeFrame(f.clock-20000,0); f.observeFrame(f.clock+14500,3); f.miss();
     assert.deepEqual(f.results,[forecast('great')]);
+});
+
+test('passive forecast aliases a real early-GREAT interval and a coarse late crossing', () => {
+    const early = [[-3500,2],[-1500,3],[-700,3]];
+    const coarse = [[-6000,2],[-3500,2],[-2000,2]];
+    // Only early has a clean, nonempty entire interval in early GREAT.
+    const hasEarly = steps => steps.some(([current,tier], i) =>
+        i > 0 && tier === 3 && steps[i-1][0] >= -1764 && steps[i-1][0] < current && current <= 0);
+    assert.equal(hasEarly(early), true);
+    assert.equal(hasEarly(coarse), false);
+    for (const schedule of [early,coarse]) {
+        const f=setup({mode:'predictive'});
+        f.start();
+        for (const [relative,tier] of schedule) {
+            f.observeFrame(f.clock+relative,tier);
+            assert.equal(f.progress(),'perform_verified');
+            assert.deepEqual(f.results,[]);  // No fresh pre-actuation observation.
+        }
+        // Both cross the upper bound in one later update. In the coarse
+        // case it alone supplies GREAT; an earlier different frame supplies
+        // interior GOOD. The terminal aggregates cannot identify the poll.
+        f.observeFrame(f.clock+14500,3);
+        assert.deepEqual(f.results,[]);
+        f.miss();
+        assert.deepEqual(f.results,[forecast('great',true)]);
+    }
+});
+
+const naturalOpportunity = (role, alter) =>
+    setup({mode:'natural', ...role}, alter, {captureCanvas:true,opportunity:true});
+const candidate = f => f.results.filter(row => row?.event === 'hy.rhythm.first-l-opportunity');
+
+test('one clean pinned opportunity remains a normal L timeout, not a keyed score', () => {
+    assert.equal(setup({},undefined,{opportunity:true}).installed,false);
+    assert.equal(naturalOpportunity({mode:'keyboard'}).installed,false);
+    assert.equal(naturalOpportunity({tag:'FAKE'}).installed,false);
+    const f=naturalOpportunity();
+    assert.equal(f.installed,true);
+    f.start();
+    f.observeFrame(f.clock-1600,3);
+    assert.deepEqual(f.results,[]);
+    f.observeFrame(f.clock-600,3,{commitDelayUs:250});
+    assert.deepEqual(f.results,[{schema:1,event:'hy.rhythm.first-l-opportunity',fields:{
+        worker:11, sequence:2, sampled_us:1000000, previous:867795, current:868795
+    }}]); // The QPC is from the clean poll, not the later cursor commit.
+    f.observeFrame(f.clock-300,3);
+    assert.equal(candidate(f).length,1);
+    assert.deepEqual(f.judgments,[]);
+    f.finishWindow();
+    assert.deepEqual(f.results.at(-1).fields, {...verdict('timeout',0,0).fields, opportunity:'offered'});
+    assert.deepEqual(f.judgments,[[undefined,1000250,0]]);
+});
+
+test('only committed coarse steps touching the early-GREAT interval qualify cadence refusal', () => {
+    for (const [steps, expected] of [
+        [[-1900,-900,100], 'missing'],
+        [[-2000,500], 'cadence_noncomparable'],
+        [[-3300,-600,200], 'cadence_noncomparable'],
+    ]) {
+        const f=naturalOpportunity();
+        f.start();
+        for (const relative of steps) f.observeFrame(f.clock+relative,3);
+        assert.deepEqual(f.results,[]);
+        f.finishWindow();
+        assert.deepEqual(f.results.at(-1).fields, {...verdict('timeout',0,0).fields, opportunity:expected});
+    }
+    const discontinuous=naturalOpportunity();
+    discontinuous.start();
+    discontinuous.observeFrame(discontinuous.clock-2000,3);
+    discontinuous.word(discontinuous.UNIT+0xbf0,discontinuous.clock-1600);
+    discontinuous.observeFrame(discontinuous.clock-600,3);
+    discontinuous.finishWindow();
+    assert.deepEqual(discontinuous.results.at(-1).fields,
+        {...verdict('timeout',0,0).fields, opportunity:'refused'});
+});
+
+test('early-GREAT offer refuses old, nonempty, changed and uncommitted observations', () => {
+    for (const [scenario, previous, current, makeOptions, alter] of [
+        ['past lower boundary',-1765,-800,() => ({})],
+        ['one >20ms chart interval enters early GREAT',-3000,-400,() => ({})],
+        ['one >20ms chart interval exits early GREAT',-1600,800,() => ({})],
+        ['already late',-1600,1,() => ({})],
+        ['stale poll',-1600,-600,() => ({commitDelayUs:8001})],
+        ['backwards QPC',-1600,-600,() => ({commitDelayUs:-1})],
+        ['queued key',-1600,-600,() => ({count:1})],
+        ['lost device',-1600,-600,() => ({result:0x8007001e})],
+        ['wrong worker',-1600,-600,() => ({tid:19})],
+        ['wrong commit',-1600,-600,f => ({commit:f.clock-601})],
+        ['changed phase',-1600,-600,f => ({afterPoll:() => f.byte(f.UNIT+0x135,2)})],
+        ['changed device',-1600,-600,f => ({afterPoll:() => f.word(f.UNIT+0x248,0x10050004)})],
+        ['unbound row',-1600,-600,f => ({afterPoll:() => f.word(f.CHART, f.clock-1)})],
+        ['wrong keyboard module',-1600,-600,() => ({}),m => {
+            m.Process.findModuleByAddress = () => ({name:'dinput.dll',path:'C:/fixture/dinput.dll'});
+        }]
+    ]) {
+        const f=naturalOpportunity({},alter);
+        f.start();
+        f.observeFrame(f.clock+previous,3);
+        f.observeFrame(f.clock+current,3,makeOptions(f));
+        if (scenario === 'stale poll') f.observeFrame(f.clock-300,3); // No second offer.
+        assert.deepEqual(candidate(f),[],scenario);
+        assert.deepEqual(f.judgments,[],scenario);
+        if (['stale poll','backwards QPC','queued key','lost device','wrong worker','wrong commit',
+             'changed device','wrong keyboard module'].includes(scenario)) {
+            f.finishWindow();
+            const opportunity = scenario === 'stale poll' ? 'stale' : 'refused';
+            assert.deepEqual(f.results.at(-1).fields,
+                {...verdict('timeout',0,0).fields, opportunity}, scenario);
+        }
+    }
 });
 
 test('device loss and buffer overflow are never classified as clean reads', () => {

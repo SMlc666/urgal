@@ -52,6 +52,8 @@ class Device:
             self.actions.append(("install", exe, nav, use_space))
             if nav:
                 self.paired = paired
+            else:
+                self.rhythm_options = (use_space, *paired)
             return nav and cfg == "SR01" or not nav and cfg["mode"] in ("natural", "predictive")
         return SimpleNamespace(exports_sync=SimpleNamespace(
             install=install, progress=lambda: self.phase,
@@ -71,10 +73,10 @@ class HostTests(unittest.TestCase):
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
               arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
               canvas=None, paired_hover_probe=None, hover_evidence_reads=None,
-              ended_preview=False, owned_mouse=None):
+              ended_preview=False, owned_mouse=None, opportunity=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
-        stamp = 1000
+        stamp, qpc_us = 1000, 900000
         original_create = device.create_script
         real_tap = host.tap_owned_client
 
@@ -119,6 +121,16 @@ class HostTests(unittest.TestCase):
             data = {"schema":1,"event":wire_event,"fields":fields} if isinstance(fields,dict) else fields
             device.handlers["message"]({"type":"send","payload":data}, None)
 
+        def offers(stage):
+            nonlocal qpc_us
+            if opportunity is None:
+                return
+            for when, age, fields in opportunity:
+                if stage == when:
+                    qpc_us = fields["sampled_us"] + age
+                    device.handlers["message"]({"type":"send", "payload":{
+                        "schema":1,"event":host.rhythm.OPPORTUNITY_EVENT,"fields":fields}}, None)
+
         def tap(pid, *, point, size, before_press, recheck, expected_window, uncoalesced_move):
             self.assertIs(uncoalesced_move, point == SELECTOR)
             nonlocal stamp
@@ -128,6 +140,7 @@ class HostTests(unittest.TestCase):
                     return refused_before_hover
                 if early:
                     notify(payload)
+                offers("before_play")
                 if detach_before_hover:
                     device.handlers["detached"]("device-lost")
                 if phase_before_press is not None:
@@ -152,7 +165,9 @@ class HostTests(unittest.TestCase):
                 # return the same value for consecutive calls in this mock.
                 if not coincident:
                     stamp += 100
+                offers("before_timeout")
                 notify(payload)
+                offers("after_timeout")
                 if canvas is not None:
                     for record, layout, data in (
                         (dict(kind="frame",seq=0,t_us=5), "rgb565le", b"\x00" * 118 * 82 * 2),
@@ -195,13 +210,18 @@ class HostTests(unittest.TestCase):
               patch.object(host, "press_owned_selector_space", side_effect=select_key),
               patch.object(host, "foreground_owned_client", return_value=99),
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
+            paired = paired_hover_probe is not None or opportunity is not None
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
                                  progress=stages.append, now=now, wait=lambda _:None, timeout=5, canvas=canvas,
-                                 paired_start=(lambda: True) if paired_hover_probe is not None else None)
+                                 paired_start=(lambda: True) if paired else None,
+                                 own_child=(lambda pid: pid == 41) if opportunity is not None else None,
+                                 opportunity_clock=(lambda: qpc_us) if opportunity is not None else None)
         if canvas is not None:
             self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
         self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
-        self.assertEqual(device.paired, (True,) if paired_hover_probe is not None else ())
+        self.assertEqual(device.paired, (True,) if paired else ())
+        if opportunity is not None:
+            self.assertEqual(device.rhythm_options, (True, True))
         self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
         self.assertEqual(stages[-1], "closed")
         return value, pressed, stages
@@ -210,6 +230,38 @@ class HostTests(unittest.TestCase):
         (award, failure), pressed, stages = self.drive()
         self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
         self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
+
+    def test_opportunity_uses_local_qpc_boundary_without_an_input_or_score_claim(self):
+        fields = dict(worker=11, sequence=20, sampled_us=1000000, previous=867795, current=868795)
+        def offer(age=200, *, when="before_timeout", **changes):
+            return when, age, {**fields, **changes}
+        for source, offers, expected in (
+            ("offered", (offer(0),), "delivered_fresh"),
+            ("offered", (offer(8000),), "delivered_fresh"),
+            ("offered", (offer(8001),), "stale"),
+            ("offered", (offer(-1),), "refused"),
+            ("offered", (offer(sampled_us=900000),), "refused"),
+            ("offered", (offer(previous=867500),), "refused"),
+            ("offered", (offer(worker=True),), "refused"),
+            ("offered", (offer(when="before_play"),), "refused"),
+            ("offered", (offer(when="after_timeout"),), "refused"),
+            ("offered", (offer(), offer()), "refused"),
+            ("offered", (), "transport_missing"),
+            ("stale", (), "stale"),
+            ("refused", (), "refused"),
+            ("missing", (), "missing"),
+            ("missing", (offer(),), "refused"),
+            ("cadence_noncomparable", (), "cadence_noncomparable"),
+            (["invalid source"], (), "refused"),
+        ):
+            with self.subTest(source=source, offers=offers):
+                canvas = host.canvas_wire.CanvasCollector()
+                (award, failure), pressed, _stages = self.drive(
+                    payload={**MISS, "opportunity":source}, canvas=canvas, opportunity=offers)
+                self.assertEqual((award,failure,pressed),
+                    ({**MISS, "opportunity":expected}, None, [TITLE,SELECTOR]))
+                self.assertEqual([r["name"] for r in canvas.packet()["records"] if "name" in r],
+                                 ["judgment","window_end"])
 
     def test_ended_preview_uses_only_the_paired_owned_click_before_deadline(self):
         from test_windows_game_input import UncoalescedMoveTests

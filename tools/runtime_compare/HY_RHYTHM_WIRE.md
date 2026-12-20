@@ -330,3 +330,33 @@ window ownership, then verifies the actual cursor landed at the exact point.
 A [Win32 motion event](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput)
 is not proof of engine acceptance: the same newer typed native hover and the
 post-hover ownership and geometry checks still gate the single Play click.
+
+## Optional first-L delivery canary (paired natural, no note input)
+
+On the existing protected owner/main exact-cache `hy-sr-paired-natural`
+dispatch, `hy_observe_first_l_opportunity=true` retains the two normal
+pointer navigation pairs and natural first-note expiry. It sends no
+keyboard input and uses the same bounded window and owned cleanup.
+Default runs do not install this optional poll observation.
+
+For the pinned SR01 first row only, the already typed Perform/keyboard
+boundary may provide one completed, wholly early-GREAT cursor step:
+the exact row and system device, an empty successful buffered poll, and
+the same committed cursor interval. The QPC-stamped sample stays on the
+local observer callback. Both the poll-to-commit and poll-to-host
+ages are limited to 8 ms; a callback must be after Play admission and
+before the native natural judgment callback. The complete paired result
+adds only `original_first_l_opportunity`:
+
+- `delivered_fresh`: one qualified sample reached the reader in time.
+- `missing`: no qualified step in the observed window; `transport_missing`:
+  source says it offered one, but the callback was not observed.
+- `stale` or `refused`: age exceeded the budget, or typing, order or
+  ownership evidence was not usable. The natural score is independent.
+- `cadence_noncomparable`: no qualified step, and a contiguous committed
+  cursor step larger than the entire 1,764-unit early window overlapped it.
+  This is not an FPS diagnosis or evidence of an animation difference.
+
+This canary does not predict the next poll, send or observe a keyed
+hit, establish physical input/audio/display, measure Godot equivalence,
+or change the natural comparator or its visual acceptance threshold.

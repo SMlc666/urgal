@@ -68,7 +68,7 @@ const rowState = p => s32(p + 0x18);
 const fresh = unit => s32(unit + 0x2018) === 0 && s32(unit + 0x2014) === 20
     && s32(unit + 0x201c) === 0;
 
-function install(path, config, captureCanvas = false) {
+function install(path, config, captureCanvas = false, firstLOpportunity = false) {
     const module = Process.mainModule;
     const winPath = s => s.replace(/^\\\\\?\\/, '').toLowerCase();
     if (stage !== 'not_installed' || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -83,11 +83,14 @@ function install(path, config, captureCanvas = false) {
             || config.scan !== 0x26 || config.target.index !== 0 || config.target.lane !== 6
             || config.target.clock !== 869395 || config.next.index !== 1
             || config.next.clock !== 888294 || config.next.lane !== 5))) return false;
+    if (typeof firstLOpportunity !== 'boolean'
+        || (firstLOpportunity && (!captureCanvas || config.mode !== 'natural'))) return false;
     const tag = chartTag(config.tag);
     const {target, next, count, scan, mode} = config;
     const predictive = mode === 'predictive';
     const forecast = {best: 0, inside_good: false, device_refused: false};
-    let session = null, canvas = null;
+    const early = target.clock - 1764;
+    let session = null, canvas = null, opportunity = null, coarse = false, frameSequence = 0;
     function finish(value) {
         if (!terminal) {
             stage = typeof value === 'string' ? value : 'complete';
@@ -123,7 +126,7 @@ function install(path, config, captureCanvas = false) {
     }
     const tierFor = d => d <= 1764 ? 3 : d <= 7056 ? 2 : d <= 14112 ? 1 : 0;
 
-    // Only passive. This is after GetDeviceData returned, not the next poll.
+    // Existing read-only site after GetDeviceData returned, not the next poll.
     function observePoll() {
         const frame = context(this);
         const c = this.context, esp = reg(c, 'esp');
@@ -131,6 +134,9 @@ function install(path, config, captureCanvas = false) {
         invariant(reg(c, 'ebp') === frame.ebp && reg(c, 'ebx') === frame.unit
             && sameFrame(frame) && frame.poll === undefined && frame.award?.trigger !== 'buffered_edge');
         const current = u32(frame.ebp - 0x30);
+        // The canary needs only a whole positive early-GREAT step. It is
+        // supplemental: an invalid poll never changes native timeout scoring.
+        if (firstLOpportunity && !(frame.previous < current && current <= target.clock)) return;
         const tier = tierFor(distanceFor(frame, current));
         const mode = u8(frame.unit + 0x218), stream = u32(frame.unit + 0xbec);
         invariant(integer(mode, 0, 1) && (mode === 0 || stream !== 0));
@@ -143,13 +149,15 @@ function install(path, config, captureCanvas = false) {
         frame.poll = current;
 
         if (reg(c, 'eax') !== 0) {
-            if (tier !== 0) forecast.device_refused = true; // includes buffer overflow
+            if (firstLOpportunity) opportunity = 'refused';
+            else if (tier !== 0) forecast.device_refused = true; // includes buffer overflow
             return;
         }
         const count = u32(esp);
         invariant(integer(count, 0, 32));
         if (count !== 0) {
-            finish('predictive_input_seen'); // never attribute one edge of an unknown/double dose
+            if (firstLOpportunity) opportunity = 'refused';
+            else finish('predictive_input_seen');
             return;
         }
 
@@ -165,11 +173,42 @@ function install(path, config, captureCanvas = false) {
         const module = Process.findModuleByAddress(ptr(entry));
         invariant(module && /^dinput8?\.dll$/i.test(module.name)
             && /[\\/](?:syswow64|system32)[\\/]dinput8?\.dll$/i.test(module.path));
+        if (firstLOpportunity) {
+            invariant(tier === 3);
+            frame.opportunity = {device, vtable, entry, sampled_us: canvas.now()};
+            return;
+        }
         forecast.best = Math.max(forecast.best, tier);
         // A coarse update spanning the entire GOOD window may still generate
         // GREAT by interval geometry, but is not a measured interior interval.
         if (frame.previous >= target.clock - 7056 && current <= target.clock + 7055
             && current > frame.previous) forecast.inside_good = true;
+    }
+
+    function opportunityCommit(frame, current) {
+        const previous = frame.previous;
+        if (!integer(current, previous, MAX_CURSOR)
+                || (session.opportunityCursor ?? previous) !== previous
+                || (frame.opportunity && frame.poll !== current)) {
+            opportunity = 'refused';
+            return;
+        }
+        session.opportunityCursor = current;
+        if (previous < target.clock && current > early && current - previous > 1764) coarse = true;
+        if (!(early <= previous && previous < current && current <= target.clock)) return;
+        try {
+            invariant(!frame.award && frame.poll === current && frame.opportunity);
+            const {device, vtable, entry, sampled_us} = frame.opportunity;
+            invariant(fresh(frame.unit) && u32(frame.unit + 0x248) === device
+                && u32(device) === vtable && u32(vtable + 0x28) === entry
+                && integer(session.thread, 1, 0xffffffff) && integer(frame.sequence, 1, 0xffffffff));
+            const age = canvas.now() - sampled_us;
+            invariant(Number.isSafeInteger(age) && age >= 0);
+            opportunity = age <= 8000 ? 'offered' : 'stale';
+            if (opportunity === 'offered') send({schema:1, event:'hy.rhythm.first-l-opportunity', fields:{
+                worker: session.thread, sequence: frame.sequence, sampled_us, previous, current
+            }});
+        } catch (_) { opportunity = 'refused'; }
     }
 
     try {
@@ -184,14 +223,18 @@ function install(path, config, captureCanvas = false) {
             || ![MISS, ...SCORERS].every(ret => isCall(ret, SCORE))
             || s32(0x57dc7c + scan * 4) !== target.lane)
             return false;
-        if (predictive && (!isCall(PERFORM_POLL, POLL)
+        if ((predictive || firstLOpportunity) && (!isCall(PERFORM_POLL, POLL)
             || !matches(POLL, [0x53,0x51,0x8b,0xd8,0xc7,0x04,0x24,0x20,0,0,0])
             || !matches(POLL_RETURN-3, [0xff,0x50,0x28,0x3d,0x1e,0,0x07,0x80,0x74,0x07])
             || !matches(0x441819, [0x8b,0x4d,0xd0,0x89,0x8b,0xf0,0x0b,0,0])
             || !matches(0x43a6d5, [0x6a,0,0x8d,0x93,0x48,0x02,0,0,0x52,0x68,0xc0,0xd7,0x5c,0,0x68,0x20,0xd7,0x5c,0])
             || !matches(0x5cd720, KEYBOARD_GUID)))
             return false;
-        if (predictive) registered.push(Interceptor.attach(ptr(POLL_RETURN), guarded(observePoll)));
+        if (predictive || firstLOpportunity)
+            registered.push(Interceptor.attach(ptr(POLL_RETURN), firstLOpportunity ? function() {
+                if (terminal || opportunity || !context(this)?.wantOpportunity) return;
+                try { observePoll.call(this); } catch (_) { opportunity = 'refused'; }
+            } : guarded(observePoll)));
         if (captureCanvas) {
             canvas = hySrCanvasTrace();
             const enabled = tid => !!session && session.capture && session.thread === tid
@@ -237,6 +280,10 @@ function install(path, config, captureCanvas = false) {
             }
             invariant(unit === session.unit && chart === session.chart && rowState(frame.row) === 0);
             if (predictive) invariant(session.committed === undefined || session.committed === frame.previous);
+            if (firstLOpportunity && !opportunity) {
+                frame.sequence = ++frameSequence;
+                frame.wantOpportunity = early <= frame.previous && frame.previous < target.clock;
+            }
             session.frame = this.frame = frame;
         }, function() {
             const frame = context(this);
@@ -247,8 +294,11 @@ function install(path, config, captureCanvas = false) {
                 invariant(frame.poll !== undefined && u32(frame.unit + 0xbf0) === frame.poll);
                 session.committed = frame.poll;
             }
-            if (canvas && u32(frame.unit + 0xbf0) >= target.clock - 17640)
-                session.capture = true;
+            if (canvas) {
+                const current = u32(frame.unit + 0xbf0);
+                if (current >= target.clock - 17640) session.capture = true;
+                if (firstLOpportunity && !opportunity && !frame.award) opportunityCommit(frame, current);
+            }
             if (!frame.award) {
                 invariant(rowState(frame.row) === 0);
                 return;
@@ -271,10 +321,11 @@ function install(path, config, captureCanvas = false) {
                 return;
             }
             if (canvas) canvas.judgment(a.inputUs, a.timeUs, a.after - a.before);
-            finish({schema: 1, event: 'hy.rhythm.judgment', fields: {
-                trigger: a.trigger, tier: a.tier, score_before: a.before,
-                score_after: a.after, motion: 'unresolved'
-            }});
+            const fields = {trigger: a.trigger, tier: a.tier, score_before: a.before,
+                score_after: a.after, motion: 'unresolved'};
+            if (firstLOpportunity)
+                fields.opportunity = opportunity || (coarse ? 'cadence_noncomparable' : 'missing');
+            finish({schema: 1, event: 'hy.rhythm.judgment', fields});
         });
         hook(KEY, function() {
             const frame = context(this), ret = ra(this);

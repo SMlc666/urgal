@@ -11,8 +11,9 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from run_hy_paired_natural import (GODOT_CONSOLE, _child_phase, _cleanup_processes, _in_scratch,
-                                   _prepare, _run_pair, _verified_godot)
+from run_hy_paired_natural import (GODOT_CONSOLE, OPPORTUNITY_ENV, _child_phase, _cleanup_processes,
+                                   _in_scratch, _opportunity_scope, _prepare, _run_pair, _verified_godot)
+from hy_paired_evidence import PairEvidence
 
 # Two real sibling stand-ins, separate lifetimes and protocol epochs. Only
 # the public launcher fixes the command; tests inject stand-ins internally.
@@ -99,23 +100,32 @@ if case in ('flat', 'move', 'partial_return'):
     if case == 'partial_return': del rows[6]['note_dy']
 if case == 'malformed': rows = []
 if case == 'foreign_source': side = peer
+if case == 'early_opportunity':
+    print('HY_PAIR_FIRST_L_OPPORTUNITY=delivered_fresh', flush=True)
 print('HY_COMPOSITE_TRACE=' + json.dumps({
  'schema': 1, 'profile': 'hy_sr01_first_l', 'source': side, 'surface': 'final_game_canvas',
  'clock': 'monotonic_us', 'records': rows}), flush=True)
+if case.startswith('opportunity:'):
+    for value in case.removeprefix('opportunity:').split(';'):
+        print('HY_PAIR_FIRST_L_OPPORTUNITY=' + value, flush=True)
 """
 
 
 class ConcurrentNaturalTests(unittest.TestCase):
-    def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None):
+    def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None, opportunity=False):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             specs = {}
             for side, case in (("original", original), ("godot", godot)):
                 cwd = root / side
                 cwd.mkdir()
                 exe = sys.executable if side != bad_exe else str(root / "missing-executable")
-                specs[side] = ([exe, "-B", "-c", CHILD, tmp, side, case], cwd, os.environ.copy())
-            result = _run_pair(specs, root, timeout=timeout)
+                env = {k:v for k,v in os.environ.items() if k != OPPORTUNITY_ENV}
+                if side == "original" and opportunity:
+                    env[OPPORTUNITY_ENV] = "1"
+                specs[side] = ([exe, "-B", "-c", CHILD, tmp, side, case], cwd, env)
+            evidence = PairEvidence(root / "private-evidence") if opportunity else None
+            result = _run_pair(specs, root, timeout=timeout, evidence=evidence)
             if os.name == "posix":
                 # Parent-owned handles have been waited; failing/late children
                 # don't remain alive as a background workload.
@@ -144,6 +154,45 @@ class ConcurrentNaturalTests(unittest.TestCase):
         self.assertEqual(result["scores"], {"original": 0, "godot": 0})
         self.assertEqual(result["status"], "natural_judgment_agrees_visual_unverified")
         self.assertEqual(code, 3)
+
+    def test_only_one_original_terminal_opportunity_is_disclosed_when_enabled(self):
+        for enabled, original, godot, expected in (
+            (False, "opportunity:delivered_fresh", "normal", None),
+            (True, "opportunity:delivered_fresh", "normal", "delivered_fresh"),
+            (True, "opportunity:cadence_noncomparable", "normal", "cadence_noncomparable"),
+            (True, "opportunity:delivered_fresh;delivered_fresh", "normal", "refused"),
+            (True, "opportunity:delivered_fresh;private_raw_text", "normal", "refused"),
+            (True, "normal", "opportunity:delivered_fresh", "refused"),
+            (True, "early_opportunity", "normal", "refused"),
+            (True, "opportunity:delivered_fresh", "malformed", None),
+        ):
+            with self.subTest(enabled=enabled, original=original, godot=godot):
+                result, code = self.pair(original, godot, opportunity=enabled)
+                self.assertEqual(result.get("original_first_l_opportunity"), expected)
+                self.assertNotIn("private_raw_text", repr(result))
+                if godot != "malformed":
+                    self.assertEqual((result["scores"], code), ({"original": 0, "godot": 0}, 3))
+
+    def test_opportunity_is_not_exported_on_failed_owned_cleanup(self):
+        from run_hy_paired_natural import _after_cleanup
+        result, code = _after_cleanup((
+            {"status":"natural_judgment_agrees_visual_unverified", "scores":{"original":0,"godot":0},
+             "original_first_l_opportunity":"delivered_fresh"}, 3), [{"phase":"job_close","cause":"invalid"}])
+        self.assertEqual((result["status"],code), ("cleanup_unverified",2))
+        self.assertEqual(result["observation"]["scores"], {"original":0,"godot":0})
+        self.assertNotIn("original_first_l_opportunity", repr(result))
+
+    def test_opportunity_is_only_for_the_existing_owner_main_exact_cache_profile(self):
+        repo = "SMlc666/urgal"
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME":"workflow_dispatch", "GITHUB_REPOSITORY":repo,
+               "GITHUB_REF":"refs/heads/main", "GITHUB_ACTOR":"SMlc666", "GITHUB_TRIGGERING_ACTOR":"SMlc666",
+               "GITHUB_WORKFLOW_REF":repo + "/.github/workflows/native-runtime-profile.yml@refs/heads/main",
+               "GAME_PROFILE":"hy-sr-paired-natural", "HY_RHYTHM_SOURCE":"cache"}
+        self.assertTrue(_opportunity_scope(env))
+        for key in env:
+            self.assertFalse(_opportunity_scope({**env, key:"foreign"}))
+        for key in ("HY_OBSERVE_FIRST_KEY_WINDOW","HY_OBSERVE_TITLE_WGC","HY_OBSERVE_FINAL_CANVAS"):
+            self.assertFalse(_opportunity_scope({**env, key:"true"}))
 
     def test_qualified_agreement_and_visual_difference_keep_existing_codes(self):
         agreement, code = self.pair("flat", "flat")
@@ -346,7 +395,8 @@ AUTH = {"event_name": "workflow_dispatch", "repository": "SMlc666/urgal", "ref":
         "actor": "SMlc666", "triggering_actor": "SMlc666", "repository_owner": "SMlc666"}
 INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
           **{key: False for key in ("hy_observe_first_key_window", "hy_observe_title_wgc",
-             "hy_observe_final_canvas", "entis_compare_continue", "entis_compare_new_game",
+             "hy_observe_final_canvas", "hy_observe_first_l_opportunity", "entis_compare_continue",
+             "entis_compare_new_game",
              "entis_return_from_config", "entis_measure_bgm")},
           "entis_config_source": "drive"}
 
@@ -409,6 +459,16 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertFalse(self.gate("capture", relay="failure"))
         self.assertFalse(self.gate("capture", relay="skipped"))
         self.assertFalse(self.gate("capture", cancelled=True))
+
+    def test_dispatch_canary_is_default_off_and_reuses_only_the_cache_pair(self):
+        option = WORKFLOW.split("      hy_observe_first_l_opportunity:", 1)[1].split("      entis_config_source:", 1)[0]
+        self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        enabled = {"hy_observe_first_l_opportunity": True}
+        self.assertTrue(self.gate("capture", settings=enabled))
+        self.assertFalse(self.gate("capture", settings={**enabled, "hy_rhythm_source":"third"}))
+        self.assertFalse(self.gate("capture", settings={**enabled, "profile":"hy-sr-rhythm-natural"}))
+        self.assertFalse(self.gate("capture", settings={**enabled, "hy_observe_first_key_window":True}))
+        self.assertFalse(self.gate("capture", settings=enabled, relay="failure"))
 
     def test_existing_standalone_modes_still_admit_normal_inputs(self):
         base = {"profile": "hy-sr-rhythm-natural"}
