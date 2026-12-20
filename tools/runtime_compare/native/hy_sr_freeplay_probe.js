@@ -8,7 +8,8 @@ function hySrSelectorCursor(u32, hyp) {
     return [(u32(hyp + 0x32c) | 0) + shift, (u32(hyp + 0x330) | 0) + shift];
 }
 
-function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = false, allowHoverTransition = false) {
+function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = false,
+                            allowHoverTransition = false, readNote = null) {
     const {u32, u8} = m;
     const {hyp, owner, ebx, returnAddress} = ctx;
     const PANEL = 0x5c9d20, BUTTON = 0x5c9e94;
@@ -16,64 +17,78 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = 
         && p <= 0x80000000 - n && (p + n <= 0x400000 || p >= 0x651000);
     const typed = (p, vmt, size) => data(p, size) && u32(p) === vmt;
     const global = (slot, address) => u32(slot) === address ? u32(address) : 0;
+    // A single read returns the normal typed snapshot or the first fixed
+    // failed predicate. Only the bounded pair classification is exported.
     const read = () => {
-        if (returnAddress !== 0x41f123 || ebx !== owner || hyp === owner
-            || !data(hyp, 0x4dc) || global(0x5dc740, 0x58155c) !== hyp
-            || global(0x5dc744, 0x583954) !== owner || !typed(owner, 0x584824, 0x49)
-            || u8(owner + 0xc) !== 0 || u8(owner + 0x34) !== 0)
-            return null;
+        if (returnAddress !== 0x41f123 || ebx !== owner || hyp === owner || !data(hyp, 0x4dc))
+            return 'wrapper_scope';
+        if (global(0x5dc740, 0x58155c) !== hyp) return 'hyp_binding';
+        if (global(0x5dc744, 0x583954) !== owner) return 'owner_binding';
+        if (!typed(owner, 0x584824, 0x49)) return 'owner_type';
+        if (u8(owner + 0xc) !== 0) return 'owner_flag_a';
+        if (u8(owner + 0x34) !== 0) return 'owner_flag_b';
 
         const root = u32(hyp + 0x4d8);
         let form, path, click, chart = [];
         if (surface === 'title') {
             form = global(0x5dc75c, 0x58a080);
             if (!typed(form, 0x58a4e4, 0xb0) || u8(form + 0xa4) !== 1 || u8(owner + 0x39) !== 0)
-                return null;
+                return 'title_scope';
             // Delphi published fields: BtnFreePlay is +0x68; BtnRank is +0x6c.
             path = [root, u32(form + 0x50), u32(form + 0x54), u32(form + 0x68)];
             click = 0x443070;
         } else if (surface === 'free_play_selector') {
             form = global(0x5dc76c, 0x58c624);
-            if (!typed(form, 0x58cbac, 0x85) || u8(form + 0x70) !== 1
-                || u8(form + 0x80) !== 1 || u32(form + 0x7c) !== 0
-                || u8(0x5fd120) !== 0 || u8(0x5fd121) !== 0 || u8(0x57dd6e) !== 0)
-                return null;
+            if (!typed(form, 0x58cbac, 0x85)) return 'selector_form';
+            if (u8(form + 0x70) !== 1) return 'selector_active';
+            if (u8(form + 0x80) !== 1) return 'selector_preview';
+            if (u32(form + 0x7c) !== 0) return 'selector_index';
+            if (u8(0x5fd120) !== 0) return 'difficulty';
+            if (u8(0x5fd121) !== 0) return 'autoplay';
+            if (u8(0x57dd6e) !== 0) return 'forced_autoplay';
             // BtnPlayClick resolves this TStringList row; +0x81 is still empty
             // until the click itself, so reading that field here is incorrect.
             const list = u32(form + 0x78);
-            if (!typed(list, 0x5193f4, 0x30) || u32(list + 0x10) !== 1)
-                return null;
+            if (!typed(list, 0x5193f4, 0x30)) return 'chart_list';
+            if (u32(list + 0x10) !== 1) return 'chart_count';
             const rows = u32(list + 0xc);
-            if (!data(rows, 8)) return null;
+            if (!data(rows, 8)) return 'chart_rows';
             const str = u32(rows);
-            if (!data(str - 4, 8) || u32(str - 4) !== 4 || u32(str) !== chartTag) return null;
+            if (!data(str - 4, 8)) return 'chart_string';
+            if (u32(str - 4) !== 4) return 'chart_length';
+            if (u32(str) !== chartTag) return 'chart_tag';
             chart = [list, rows, str];
             path = [root, u32(form + 0x50), u32(form + 0x64)];
             click = 0x44924c;
         } else {
-            return null;
+            return 'surface';
         }
 
         if (path.includes(form) || path.includes(hyp) || path.includes(owner)
             || new Set(path).size !== path.length)
-            return null;
+            return 'component_alias';
         let originX = 0, originY = 0, left = 1, top = 1, right = 639, bottom = 479;
         let hovered = true, hoverRoute = 'target';
         const witness = [hyp, owner, form, ...chart];
         for (let i = 0; i < path.length; i++) {
             const p = path[i], target = i + 1 === path.length;
-            if (!typed(p, target ? BUTTON : PANEL, target ? 0x149 : 0x78)
-                || u8(p + 0x24) !== 1 || u8(p + 0x25) !== 1 || u8(p + 0x27) !== 1
-                || u32(p + 0x54) !== 0 || u32(p + 0x2c) !== (i === 0 ? 0 : path[i - 1]))
-                return null;
-            if (target && (u32(p + 0xb0) !== click || u32(p + 0xb4) !== form
-                || u8(p + 0x148) !== 1))
-                return null;
+            const component = target ? 'play' : i === 0 ? 'root' : 'panel';
+            if (!typed(p, target ? BUTTON : PANEL, target ? 0x149 : 0x78)) return component + '_type';
+            if (u8(p + 0x24) !== 1) return component + '_enabled';
+            if (u8(p + 0x25) !== 1) return component + '_visible';
+            if (u8(p + 0x27) !== 1) return component + '_hit_test';
+            if (u32(p + 0x54) !== 0) return component + '_capture';
+            if (u32(p + 0x2c) !== (i === 0 ? 0 : path[i - 1])) return component + '_parent';
+            if (target) {
+                if (u32(p + 0xb0) !== click) return 'play_callback';
+                if (u32(p + 0xb4) !== form) return 'play_callback_owner';
+                if (u8(p + 0x148) !== 1) return 'play_click_enabled';
+            }
             const x = u32(p + 0x68) | 0, y = u32(p + 0x6c) | 0;
             const w = u32(p + 0x70) | 0, h = u32(p + 0x74) | 0;
-            if (Math.abs(x) > 640 || Math.abs(y) > 480 || w <= 0 || h <= 0 || w > 640 || h > 480
-                || (i === 0 && (x !== 0 || y !== 0 || w !== 640 || h !== 480)))
-                return null;
+            if (Math.abs(x) > 640 || Math.abs(y) > 480) return component + '_position';
+            if (w <= 0 || h <= 0 || w > 640 || h > 480) return component + '_size';
+            if (i === 0 && (x !== 0 || y !== 0 || w !== 640 || h !== 480)) return 'root_geometry';
             witness.push(p, x, y, w, h);
             originX += x;
             originY += y;
@@ -90,15 +105,28 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = 
                 }
             }
         }
-        if (right - left < 3 || bottom - top < 3) return null;
+        if (right - left < 3 || bottom - top < 3) return 'clip';
         return { point: [Math.floor((left + right) / 2), Math.floor((top + bottom) / 2)],
             hovered, hoverRoute, witness, selector: surface === 'free_play_selector'
                 ? {hyp, form, root, panel: path[1]} : null };
     };
     try {
         const a = read(), b = read();
-        if (!a || !b || a.witness.some((v, i) => v !== b.witness[i]))
+        const failedA = typeof a === 'string', failedB = typeof b === 'string';
+        if (failedA || failedB) {
+            // A flip proves inconsistent observations, not which native
+            // thread wrote. Retain the single failing predicate when known.
+            if (readNote !== null) {
+                readNote.reason = failedA && failedB
+                    ? (a === b ? 'read_' + a : 'read_guard_changed')
+                    : 'read_flip_' + (failedA ? a : b);
+            }
             return null;
+        }
+        if (a.witness.some((v, i) => v !== b.witness[i])) {
+            if (readNote !== null) readNote.reason = 'read_witness_changed';
+            return null;
+        }
         if (a.hovered !== b.hovered) {
             // The fully typed binding survived both reads but the hover
             // itself was changing. Do not issue a receipt for this read.
@@ -133,6 +161,7 @@ function hySrFreePlayProbe(m, ctx, surface, chartTag, evidence = null, detail = 
         }
         return detail ? a : { point: a.point, hovered: a.hovered };
     } catch (_) {
+        if (readNote !== null) readNote.reason = 'read_body_exception';
         return null;
     }
 }

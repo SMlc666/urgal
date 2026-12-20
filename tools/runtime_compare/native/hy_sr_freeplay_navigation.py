@@ -23,9 +23,23 @@ SELECTOR_HOVER_BUCKETS = (
 
 
 SELECTOR_HOVER_PROBE_PREFIX = "selector_hover_probe:"
+_SELECTOR_READ_GUARDS = {
+    "wrapper_scope", "hyp_binding", "owner_binding", "owner_type", "owner_flag_a", "owner_flag_b",
+    "selector_form", "selector_active", "selector_preview", "selector_index",
+    "difficulty", "autoplay", "forced_autoplay", "chart_list", "chart_count", "chart_rows",
+    "chart_string", "chart_length", "chart_tag", "component_alias",
+    "play_callback", "play_callback_owner", "play_click_enabled", "root_geometry", "clip",
+} | {
+    f"{component}_{gate}" for component in ("root", "panel", "play")
+    for gate in ("type", "enabled", "visible", "hit_test", "capture", "parent", "position", "size")
+}
+_SELECTOR_READ_BUCKETS = (
+    {f"read_{prefix}{guard}" for prefix in ("", "flip_") for guard in _SELECTOR_READ_GUARDS}
+    | {"read_guard_changed", "read_witness_changed", "read_body_exception"}
+)
 SELECTOR_HOVER_PROBE_BUCKETS = (
     {"not_polled", "different_binding", "unverified_read", "hover_transition", "not_hovered",
-     "cursor_or_point_mismatch", "issued", "read_exception", "pump_revoked"},
+     "cursor_or_point_mismatch", "issued", "read_exception", "pump_revoked"} | _SELECTOR_READ_BUCKETS,
     {"unobserved", "same_binding", "different_binding", "both"},
     {"no_late_receipt", "receipt_after_deadline"},
 )

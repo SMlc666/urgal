@@ -80,10 +80,12 @@ function sameFields(a, b) {
 }
 
 function readBoundSelector(binding, allowHoverTransition = false, diagnosticArm = null) {
+    const note = diagnosticArm === null ? null : {};
     const state = hySrFreePlayProbe({u32,u8}, binding.ctx, 'free_play_selector',
-        binding.chartTag, null, true, allowHoverTransition);
+        binding.chartTag, null, true, allowHoverTransition, note);
     if (state && sameFields(state.witness, binding.witness)) return state;
-    if (diagnosticArm !== null) diagnosticArm.probe = state ? 'different_binding' : 'unverified_read';
+    if (diagnosticArm !== null)
+        diagnosticArm.probe = state ? 'different_binding' : note.reason || 'unverified_read';
     return null;
 }
 

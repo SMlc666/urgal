@@ -12,6 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 from hy_paired_evidence import BoundedStream, PairEvidence, package
+from native.hy_sr_freeplay_navigation import SELECTOR_HOVER_PROBE_BUCKETS
 from native_hy_cache import CANARY_KEY, GPG, KEY_ENV, _command
 from run_hy_paired_natural import WORKER_ENV, _run_pair
 from test_run_hy_paired_natural import CHILD, WORKFLOW
@@ -259,11 +260,42 @@ class SealedReaderTests(unittest.TestCase):
             with self.subTest(item=item), self.assertRaises(reject):
                 verify(item, run, name, head)
 
+    def test_probe_vocabulary_matches_native_writer_and_reader(self):
+        here = Path(__file__).resolve().parent
+        probe = (here / "native/hy_sr_freeplay_probe.js").read_text(encoding="utf-8")
+        pump = (here / "native/hy_sr_ui_pump.js").read_text(encoding="utf-8")
+        host = (here / "capture_hy_rhythm_natural.py").read_text(encoding="utf-8")
+
+        def literals(text):
+            return set(re.findall(r"['\"]([a-z0-9_]+)['\"]", text))
+
+        def assignments(source, name):
+            written = re.findall(rf"\b{name}\s*=(?!=)\s*([^;\n]+)", source)
+            initial = re.findall(rf"\b{name}\s*:\s*'([a-z0-9_]+)'", source)
+            return literals("\n".join(written)) | set(initial)
+
+        # This note is used only for the live selector. Scope-only title and
+        # unsupported-surface returns cannot be supplied by that caller.
+        guards = set(re.findall(r"return '([a-z0-9_]+)';", probe)) - {"title_scope", "surface"}
+        components = literals(re.search(r"const component = ([^;]+)", probe)[1])
+        gates = set(re.findall(r"return component \+ '_([a-z0-9_]+)';", probe))
+        guards.update(f"{component}_{gate}" for component in components for gate in gates)
+        self.assertEqual(guards, self.reader["PROBE_READ_GUARDS"])
+
+        prefixes = re.findall(r"'(read_(?:flip_)?)' \+", probe)
+        fixed = set(re.findall(r"'(read_[a-z]+(?:_[a-z]+)*)'", probe))
+        native_read = assignments(pump, "probe") | fixed | {
+            prefix + guard for prefix in prefixes for guard in guards}
+        producer = (native_read, assignments(pump, "hit"), assignments(host, "hover_rpc_timing"))
+        self.assertEqual(producer, SELECTOR_HOVER_PROBE_BUCKETS)
+        self.assertEqual(self.reader["PROBE_BUCKETS"], tuple(values | {"unknown"} for values in producer))
+
     def test_classification_requires_single_valid_original_probe(self):
         prefix = b"HY_PAIR_CHILD="
         previous = (prefix + b"selector_input_hover_missing\n"
                     + prefix + b"selector_hover_evidence:point:target:unobserved\n")
         probe = prefix + b"selector_hover_probe:pump_revoked:different_binding:no_late_receipt\n"
+        live_read = probe.replace(b"pump_revoked:different_binding", b"read_flip_selector_preview:same_binding")
         selector = {"reason": "hover_missing", "hover": {"cursor": "point", "route": "target",
                                                         "queue": "unobserved"}}
         outcome = {"exit_code": 2, "result": {"status": "not_run", "reason": "original_child_failed",
@@ -272,6 +304,10 @@ class SealedReaderTests(unittest.TestCase):
         for case, original, other, eof, truncated, released, expected in (
                 ("valid", previous + probe, b"", True, False, True,
                  {"read": "pump_revoked", "binding": "different_binding", "timing": "no_late_receipt"}),
+                ("valid read discriminator", previous + live_read, b"", True, False, True,
+                 {"read": "read_flip_selector_preview", "binding": "same_binding", "timing": "no_late_receipt"}),
+                ("unlisted read predicate", previous + live_read.replace(
+                     b"read_flip_selector_preview", b"read_flip_private_fixture"), b"", True, False, True, None),
                 ("legacy", previous, b"", True, False, True, None),
                 ("duplicate", previous + probe * 2, b"", True, False, True, None),
                 ("wrong worker", previous, probe, True, False, True, None),
@@ -296,6 +332,7 @@ class SealedReaderTests(unittest.TestCase):
                 self.assertEqual(summary["selector"], selector)
                 self.assertEqual(summary["original_hover_probe"], expected)
                 self.assertNotIn("private fixture", json.dumps(summary))
+                self.assertNotIn("read_flip_private_fixture", json.dumps(summary))
 
 
 if __name__ == "__main__":
