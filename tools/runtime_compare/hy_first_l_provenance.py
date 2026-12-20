@@ -72,6 +72,11 @@ def _delta(later, earlier):
     return (later - earlier) & _U32
 
 
+def plausible_observed_tick(later, earlier):
+    # Sanity ceiling only. A WinMM bucket is NOT a bound on finer DI time.
+    return _u32(later) and _u32(earlier) and _delta(later, earlier) <= 64
+
+
 def _l_edge(edge):
     return (type(edge) is Edge and type(edge.scan) is int and edge.scan == 0x26
             and type(edge.down) is bool and _u32(edge.tick) and _u32(edge.sequence))
@@ -93,6 +98,18 @@ def _native_result(commit):
 
 def certify(attempt: Attempt, polls: tuple[Poll, ...], commit: NativeCommit) -> Proof:
     """Separate source-certified native judgment from attempted-L delivery."""
+    return _poll_evidence(attempt, polls, commit, observed=False)
+
+
+def buffered_great_observed(polls: tuple[Poll, ...], commit: NativeCommit) -> bool:
+    """Same native row consumed a real L and gained 35; no request identity."""
+    if _native_result(commit) != ("buffered_hit", 35):
+        return False
+    evidence = _poll_evidence(None, polls, commit, observed=True)
+    return evidence.delivery == "buffered_observed" and evidence.release_observed
+
+
+def _poll_evidence(attempt, polls, commit, *, observed):
     judgment, score = _native_result(commit)
     if type(attempt) is Attempt and type(commit) is NativeCommit and attempt.generation != commit.generation:
         judgment, score = "unverified", None
@@ -100,19 +117,22 @@ def certify(attempt: Attempt, polls: tuple[Poll, ...], commit: NativeCommit) -> 
     def refusal(reason):
         return Proof(reason, judgment, False, score)
 
-    if (type(attempt) is not Attempt or attempt.owned_one_dose is not True
-            or attempt.qualified_fence is not True
-            or not all(map(_u32, (attempt.generation, attempt.lower_tick, attempt.upper_tick)))):
-        return refusal("attempt_unqualified")
-    width = _delta(attempt.upper_tick, attempt.lower_tick)
-    if not 0 < width <= _MAX_WINDOW_MS:
-        return refusal("attempt_unqualified")
+    if not observed:
+        if (type(attempt) is not Attempt or attempt.owned_one_dose is not True
+                or attempt.qualified_fence is not True
+                or not all(map(_u32, (attempt.generation, attempt.lower_tick, attempt.upper_tick)))):
+            return refusal("attempt_unqualified")
+        width = _delta(attempt.upper_tick, attempt.lower_tick)
+        if not 0 < width <= _MAX_WINDOW_MS:
+            return refusal("attempt_unqualified")
+    generation = commit.generation if observed else attempt.generation
     if (type(polls) is not tuple or not 2 <= len(polls) <= _MAX_POLLS
             or any(type(p) is not Poll or not all(map(_u32, (p.generation, p.frame, p.ordinal, p.tick, p.hresult)))
-                   or p.generation != attempt.generation for p in polls)):
+                   or p.generation != generation for p in polls)):
         return refusal("poll_trace_unverified")
     pre = polls[0]
-    if pre.hresult != 0 or pre.edges != () or not 0 < _delta(attempt.lower_tick, pre.tick) <= _MAX_WINDOW_MS:
+    if (pre.hresult != 0 or pre.edges != ()
+            or (not observed and not 0 < _delta(attempt.lower_tick, pre.tick) <= _MAX_WINDOW_MS)):
         return refusal("pre_poll_unverified")
     seen = []
     last = None
@@ -129,15 +149,20 @@ def certify(attempt: Attempt, polls: tuple[Poll, ...], commit: NativeCommit) -> 
             return refusal({1: "overflow", 0x8007001e: "device_lost",
                             0x8007000c: "not_acquired"}.get(poll.hresult, "poll_refused"))
         if (type(poll.edges) is not tuple or len(poll.edges) > 32
-                or _delta(poll.tick, pre.tick) > 2 * _MAX_WINDOW_MS):
+                or (not plausible_observed_tick(poll.tick, pre.tick) if observed
+                    else _delta(poll.tick, pre.tick) > 2 * _MAX_WINDOW_MS)):
             return refusal("poll_trace_unverified")
         for i, edge in enumerate(poll.edges):
             if not _l_edge(edge) or len(seen) >= 2 or edge.down != (len(seen) == 0):
                 return refusal("foreign_or_extra_edge")
-            if not 0 < _delta(edge.tick, attempt.lower_tick) < width:
-                return refusal("stale_or_ambiguous")
-            if _delta(poll.tick, edge.tick) >= _HALF:
-                return refusal("poll_trace_unverified")
+            if observed:
+                if not plausible_observed_tick(edge.tick, pre.tick):
+                    return refusal("stale_or_ambiguous")
+            else:
+                if not 0 < _delta(edge.tick, attempt.lower_tick) < width:
+                    return refusal("stale_or_ambiguous")
+                if _delta(poll.tick, edge.tick) >= _HALF:
+                    return refusal("poll_trace_unverified")
             if seen:
                 prev_edge = seen[-1][3]
                 if not 0 < _delta(edge.sequence, prev_edge.sequence) < _HALF:
@@ -153,9 +178,10 @@ def certify(attempt: Attempt, polls: tuple[Poll, ...], commit: NativeCommit) -> 
     # Match the exact immutable event copy, not a memory slot that is reused
     # by another GetDeviceData call in the same frame. Native outcome remains
     # visible even when the host's specific L could not be tied to it.
-    attributed = False
+    linked = False
     if judgment == "buffered_hit" and commit.frame == frame:
         ref = commit.consumed
-        attributed = (type(ref) is tuple and len(ref) == 3 and _u32(ref[0]) and _u32(ref[1])
+        linked = (type(ref) is tuple and len(ref) == 3 and _u32(ref[0]) and _u32(ref[1])
                       and _l_edge(ref[2]) and ref == (ordinal, slot, edge))
-    return Proof("delivered", judgment, attributed, score, len(seen) == 2)
+    delivery = ("buffered_observed" if linked else "commit_unverified") if observed else "delivered"
+    return Proof(delivery, judgment, linked and not observed, score, len(seen) == 2)

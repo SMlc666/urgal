@@ -20,7 +20,7 @@ from compare_hy_first_l_frames import TraceError, compare, validate, _obj
 from hy_paired_evidence import PairEvidence, TRACE_PREFIX
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
-from native.hy_sr_rhythm import KEYED_ADMISSION_PREFIX, OPPORTUNITY_STATES, keyed_admission
+from native.hy_sr_rhythm import KEYED_ADMISSION_PREFIX, KEYED_OBSERVED, OPPORTUNITY_STATES, keyed_admission
 from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,6 +29,8 @@ DRIVER = "res://tools/runtime_compare/drivers/hy_rhythm_natural.gd"
 GREAT_DRIVER = "res://tools/runtime_compare/drivers/hy_rhythm_first_hit.gd"
 GREAT_ENV = "URGAL_HY_PAIR_FIRST_L_GREAT"
 GREAT_REQUEST_ENV = "HY_PAIRED_FIRST_L_GREAT"
+OBSERVE_GREAT_REQUEST_ENV = "HY_PAIRED_FIRST_L_OBSERVATION"
+OBSERVE_GREAT_ENV = "URGAL_HY_PAIR_FIRST_L_OBSERVATION"
 GREAT_RECEIPT = b"HY_PAIR_FIRST_L_RECEIPT="
 GREAT_EDGE = {"original": b"buffered_edge", "godot": b"viewport_edge"}
 ORIGINAL_GREAT = {"trigger": "buffered_edge", "tier": 3, "score_before": 0,
@@ -375,7 +377,9 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
             outcome[0]["original_selector"] = dict(original.selector)
         if (keyed and not problems and original.done.is_set() and not original.fault
                 and original.phase in KEYED_FAILURE_PHASES and original.key_admission):
-            outcome[0]["original_key_admission"] = dict(original.key_admission)
+            observed = specs["original"][2].get(OBSERVE_GREAT_ENV) == "1"
+            if observed or original.key_admission["native"] not in KEYED_OBSERVED.values():
+                outcome[0]["original_key_admission"] = dict(original.key_admission)
     if evidence is not None:
         for side, out in outputs.items():
             if out.done.is_set():
@@ -488,7 +492,8 @@ def _child_phase(category):
         print(CHILD_PHASE.decode("ascii") + category, flush=True)
 
 
-def _original(gate, game, reader, api, job, *, optics_diagnostics=False, first_l_opportunity=False, keyed=False):
+def _original(gate, game, reader, api, job, *, optics_diagnostics=False,
+              first_l_opportunity=False, keyed=False, observational=False):
     from capture_hy_rhythm_natural import capture
     from native.hy_sr_canvas import CanvasCollector
 
@@ -511,9 +516,17 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False, first_l
 
     canvas = PairedCanvas(optics_diagnostics=optics_diagnostics)
     keyed_options = {"first_l_keyed": True} if keyed else {}
+    if observational:
+        if not keyed:
+            _child_phase("canvas_scope_unavailable")
+            return 2
+        keyed_options["first_l_keyed_observation"] = True
     verdict, failure = capture(game, _child_phase, canvas=canvas, canvas_reader=reader,
                                paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid),
                                first_l_opportunity=first_l_opportunity, **keyed_options)
+    if observational and verdict is not None:
+        _child_phase("first_l_receipt_unverified")
+        return 2  # Never let an observed-only worker emit a strict key receipt.
     packet = canvas.packet() if verdict is not None else None
     if packet is None:
         _child_phase(failure if failure in CHILD_PHASES else
@@ -563,7 +576,8 @@ def _worker(role, gate, thing, reader):
     if role == "original":
         return _original(gate, thing, reader, api, job,
                          optics_diagnostics=os.environ.get(OPTICS_DIAGNOSTIC_ENV) == "1",
-                         first_l_opportunity=os.environ.get(OPPORTUNITY_ENV) == "1", keyed=keyed)
+                         first_l_opportunity=os.environ.get(OPPORTUNITY_ENV) == "1", keyed=keyed,
+                         observational=os.environ.get(OBSERVE_GREAT_ENV) == "1")
     base = [str(thing), "--headless", "--audio-driver", "Dummy", "--max-fps", "120", "--path", str(reader)]
     _child_phase("godot_start")
     try:
@@ -697,6 +711,9 @@ def _opportunity_scope(env):
 def _profile(a, progress, evidence=None):
     keyed = os.environ.get(GREAT_REQUEST_ENV) == "true"
     opportunity = os.environ.get("HY_OBSERVE_FIRST_L_OPPORTUNITY") == "true"
+    observational = os.environ.get(OBSERVE_GREAT_REQUEST_ENV) == "true"
+    if observational and not keyed:
+        return _unavailable("first_l_great_scope_unavailable")
     if keyed and (opportunity or evidence is None or not _opportunity_scope(os.environ)):
         return _unavailable("first_l_great_scope_unavailable")
     if opportunity and (evidence is None or not _opportunity_scope(os.environ)):
@@ -728,6 +745,8 @@ def _profile(a, progress, evidence=None):
             original[OPTICS_DIAGNOSTIC_ENV] = "1"
         if keyed:
             original[GREAT_ENV] = port[GREAT_ENV] = "1"
+        if observational:
+            original[OBSERVE_GREAT_ENV] = "1"
         if opportunity:
             original[OPPORTUNITY_ENV] = "1"
         error = _prepare(game, godot, codec, run, port, progress, evidence)

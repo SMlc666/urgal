@@ -147,7 +147,8 @@ if keyed_case and kind not in ('missing_receipt', 'early_receipt'):
 
 
 class ConcurrentNaturalTests(unittest.TestCase):
-    def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None, opportunity=False, keyed=False):
+    def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None,
+             opportunity=False, keyed=False, observational=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             specs = {}
@@ -155,7 +156,10 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 cwd = root / side
                 cwd.mkdir()
                 exe = sys.executable if side != bad_exe else str(root / "missing-executable")
-                env = {k:v for k,v in os.environ.items() if k != OPPORTUNITY_ENV}
+                observe_env = "URGAL_HY_PAIR_FIRST_L_OBSERVATION"
+                env = {k:v for k,v in os.environ.items() if k not in (OPPORTUNITY_ENV, observe_env)}
+                if side == "original" and observational:
+                    env[observe_env] = "1"
                 if side == "original" and opportunity:
                     env[OPPORTUNITY_ENV] = "1"
                 specs[side] = ([exe, "-B", "-c", CHILD, tmp, side, case], cwd, env)
@@ -348,6 +352,25 @@ class ConcurrentNaturalTests(unittest.TestCase):
                                           "last_child_phase": {"original": "wait_title"}}, 2))
 
 
+    def test_unattributed_original_is_reported_only_as_observation_and_never_parity(self):
+        wire = "admission:delivered_fresh:offered:unattributed_great_bounce_observed:submitted:returned_full"
+        for enabled in (False, True):
+            result, code = self.pair(wire, "great:bounce", keyed=True, observational=enabled)
+            self.assertEqual((result["status"], code), ("not_run", 2))
+            observed = result.get("original_key_admission")
+            self.assertEqual(observed and observed["native"],
+                             "unattributed_great_bounce_observed" if enabled else None)
+            self.assertNotIn("key_receipts", result)
+            self.assertNotIn("scores", result)
+
+    def test_original_observation_never_emits_strict_receipt_even_if_worker_returns_award(self):
+        from run_hy_paired_natural import _original, ORIGINAL_GREAT
+        with (patch("capture_hy_rhythm_natural.capture", return_value=(ORIGINAL_GREAT, None)) as capture,
+              io.StringIO() as wire, redirect_stdout(wire)):
+            self.assertEqual(_original(None, None, None, None, None, keyed=True, observational=True), 2)
+            self.assertTrue(capture.call_args.kwargs["first_l_keyed_observation"])
+            self.assertEqual(wire.getvalue(), "HY_PAIR_CHILD=first_l_receipt_unverified\n")
+
     def test_original_optics_marker_is_opt_in_and_only_on_private_stderr(self):
         from run_hy_paired_natural import _original
         from test_hy_sr_canvas import anchor, message
@@ -488,7 +511,8 @@ AUTH = {"event_name": "workflow_dispatch", "repository": "SMlc666/urgal", "ref":
         "actor": "SMlc666", "triggering_actor": "SMlc666", "repository_owner": "SMlc666"}
 INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
           **{key: False for key in ("hy_observe_first_key_window", "hy_observe_title_wgc",
-             "hy_observe_final_canvas", "hy_observe_first_l_opportunity", "hy_paired_first_l_great", "entis_compare_continue",
+             "hy_observe_final_canvas", "hy_observe_first_l_opportunity", "hy_paired_first_l_great",
+             "hy_paired_first_l_observation", "entis_compare_continue",
              "entis_compare_new_game",
              "entis_return_from_config", "entis_measure_bgm")},
           "entis_config_source": "drive"}
@@ -565,7 +589,7 @@ class ProtectedPairedRouteTests(unittest.TestCase):
 
     def test_great_is_default_off_and_cannot_mix_with_natural_canary_or_other_profiles(self):
         option = WORKFLOW.split("      hy_paired_first_l_great:", 1)[1].split(
-            "      hy_observe_first_l_opportunity:", 1)[0]
+            "      hy_paired_first_l_observation:", 1)[0]
         self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
         enabled = {"hy_paired_first_l_great": True}
         for job in ("capture", "hy_cache_relay"):
@@ -578,6 +602,19 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                         {"repository":"someone/urgal"}, {"ref":"refs/heads/branch"}):
                 self.assertFalse(self.gate(job, auth=bad, settings=enabled))
         self.assertFalse(self.gate("capture", settings=enabled, relay="skipped"))
+
+    def test_original_observation_is_explicit_and_only_in_the_protected_keyed_pair(self):
+        option = WORKFLOW.split("      hy_paired_first_l_observation:", 1)[1].split(
+            "      hy_observe_first_l_opportunity:", 1)[0]
+        self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        diagnostic = {"hy_paired_first_l_observation": True}
+        enabled = {**diagnostic, "hy_paired_first_l_great": True}
+        for job in ("capture", "hy_cache_relay"):
+            self.assertFalse(self.gate(job, settings=diagnostic))
+            self.assertTrue(self.gate(job, settings=enabled))
+            self.assertFalse(self.gate(job, auth={"ref":"refs/heads/not-main"}, settings=enabled))
+            self.assertFalse(self.gate(job, settings={**enabled, "hy_observe_first_l_opportunity": True}))
+            self.assertFalse(self.gate(job, settings={**enabled, "hy_rhythm_source": "third"}))
 
     def test_existing_standalone_modes_still_admit_normal_inputs(self):
         base = {"profile": "hy-sr-rhythm-natural"}
