@@ -16,9 +16,12 @@ class AuthoredHyPortSmoke(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.scratch = Path(temp.name) / "run"
+        # The CLI canonicalizes all inputs before calling outcome. Windows
+        # may spell the temporary parent via an 8.3 alias.
+        base = Path(temp.name).resolve(strict=True)
+        self.scratch = base / "run"
         self.scratch.mkdir()
-        self.root = Path(temp.name) / "source"
+        self.root = base / "source"
         self.root.mkdir()
         self.game = self.scratch / "game"
         self.game.mkdir()
