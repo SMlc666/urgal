@@ -118,7 +118,7 @@ class FirstLOptics:
         self._opaque = ([(u, v, rgb) for (u, v), rgb in glyph.items()],
                         [(u, v, rgb) for (u, v), rgb in stem.items()])
 
-    def displacement(self, layout, data, cursor):
+    def _probe(self, layout, data, cursor):
         if (type(layout) is not str or layout not in BPP or type(data) is not bytes or type(cursor) is not int
                 or not 0 <= cursor <= 0x7fffffff):
             return None
@@ -131,35 +131,63 @@ class FirstLOptics:
             return None
         tol = TOLERANCE[layout]
 
-        def matches(px, dy):
+        def pose(px, dy):
             py = BASE_Y + dy
 
             def original(u, v):
                 return _rgb(data, ((py+v-ry)*rw+px+u-rx)*bpp, layout)
 
             if not all(_within(original(u, v), rgb, tol) for u, v, rgb in self._seeds):
-                return False
+                return "opaque_unmatched_in_scope"
             for points in self._opaque:
                 distinct = 0
                 for u, v, rgb in points:
                     if not _within(original(u, v), rgb, tol):
-                        return False
+                        return "opaque_unmatched_in_scope"
                     bg = self.sheet.pixel(px+u-154, py+v-300)
                     if not _within(rgb, bg, (28, 28, 28)):
                         distinct += 1
                 if distinct < 16:  # Reject coincident marks on the static staff.
-                    return False
+                    return "opaque_unmatched_in_scope"
             # Transparent parts of the cell expose independently authored
             # staff pixels: overwritten, occluded and changed underlay fail.
-            return all(_within(original(u, v), self.sheet.pixel(px+u-154, py+v-300), tol)
-                       for u, v in self._holes)
+            return ("matched" if all(_within(original(u, v), self.sheet.pixel(px+u-154, py+v-300), tol)
+                                     for u, v in self._holes) else "transparent_underlay_changed")
 
-        hits = [dy for dy in range(DY_MAX + 1) if matches(x, dy)]
+        return x, pose
+
+    def displacement(self, layout, data, cursor):
+        probe = self._probe(layout, data, cursor)
+        if probe is None:
+            return None
+        x, pose = probe
+        rx, _, rw, _ = ROI
+        hits = [dy for dy in range(DY_MAX + 1) if pose(x, dy) == "matched"]
         if len(hits) != 1:
             return None
         # A second matching L in the captured region makes this assignment
         # ambiguous even if one candidate sits at the expected chart X.
-        if any(matches(other_x, dy) for other_x in range(rx, rx + rw - NOTE_CELL_W + 1) if other_x != x
+        if any(pose(other_x, dy) == "matched" for other_x in range(rx, rx + rw - NOTE_CELL_W + 1) if other_x != x
                for dy in range(DY_MAX + 1)):
             return None
         return hits[0]
+
+    def unmatched_witness(self, layout, data, cursor):
+        """Diagnose one failed strict pose; never infer displacement or a cause."""
+        probe = self._probe(layout, data, cursor)
+        if probe is None:
+            return None
+        x, pose = probe
+        rx, _, rw, _ = ROI
+        expected = [pose(x, dy) for dy in range(DY_MAX + 1)]
+        exact = expected.count("matched")
+        other = sum(pose(px, dy) == "matched" for px in range(rx, rx + rw - NOTE_CELL_W + 1) if px != x
+                    for dy in range(DY_MAX + 1))
+        underlay = expected.count("transparent_underlay_changed")
+        if exact + other > 1 or underlay > 1 or (other and underlay):
+            return "ambiguous_pose"
+        if other:
+            return "projected_x_mismatch"  # A different visible pose, not a proven stale cursor.
+        if not exact:
+            return "transparent_underlay_changed" if underlay else "opaque_unmatched_in_scope"
+        return None  # Strictly recognized; no missing-sample diagnostic.

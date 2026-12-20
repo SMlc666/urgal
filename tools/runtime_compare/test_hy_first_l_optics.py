@@ -164,6 +164,27 @@ class AtlasOpticsTests(unittest.TestCase):
                 self.assertEqual((outcome["motion"], outcome["issues"]), (motion, reason))
                 self.assertEqual(statuses[2], second_post_status)
 
+    def test_failed_strict_pose_witness_distinguishes_scope_underlay_and_ambiguity(self):
+        optics = models()
+        x, dy = 233, 8
+        good = (x, dy, LETTER, STEM)
+        for layout in BPP:
+            with self.subTest(layout=layout):
+                exact = canvas(layout, [good])
+                self.assertEqual(optics.displacement(layout, exact, sample(x)), dy)
+                self.assertIsNone(optics.unmatched_witness(layout, exact, sample(x)))
+                for poses, changes, expected in (
+                        ([(x + 5, dy, LETTER, STEM)], None, "projected_x_mismatch"),
+                        ([good], {(x, 345 + dy): (255, 0, 0)}, "transparent_underlay_changed"),
+                        ([good], {(x + 4, 345 + dy + 5): (255, 0, 0)}, "opaque_unmatched_in_scope"),
+                        ([(x, 17, LETTER, STEM)], None, "opaque_unmatched_in_scope"),
+                        ([(x, -1, LETTER, STEM)], None, "opaque_unmatched_in_scope"),
+                        ([good, (x + 35, dy, LETTER, STEM)], None, "ambiguous_pose")):
+                    data = canvas(layout, poses, changes=changes)
+                    self.assertIsNone(optics.displacement(layout, data, sample(x)))
+                    self.assertEqual(optics.unmatched_witness(layout, data, sample(x)), expected)
+                self.assertIsNone(optics.unmatched_witness(layout, exact, sample(189)))
+
     def test_bmp_bottom_up_bgr_stride_not_rgba(self):
         # Two 24-bit pixels per row plus nonzero padding, bottom row first.
         rgb = bytes([3,2,1,6,5,4,255,255,9,8,7,12,11,10,255,255])

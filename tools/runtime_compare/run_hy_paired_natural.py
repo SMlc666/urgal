@@ -18,6 +18,7 @@ import zipfile
 
 from compare_hy_first_l_frames import TraceError, analyze, compare, validate, _obj
 from hy_paired_evidence import PairEvidence, TRACE_PREFIX
+from native.hy_sr_canvas import KEYED_OPTICS_WITNESSES
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
 from native.hy_sr_rhythm import KEYED_ADMISSION_PREFIX, KEYED_OBSERVED, OPPORTUNITY_STATES, keyed_admission
@@ -38,6 +39,7 @@ ORIGINAL_GREAT = {"trigger": "buffered_edge", "tier": 3, "score_before": 0,
 PREFIX = TRACE_PREFIX
 # Same routed prefix, so bounded stdout logs never retain the scalar payload.
 OBSERVED_PREFIX = TRACE_PREFIX + b"observation:"
+OPTICS_WITNESS_PREFIX = TRACE_PREFIX + b"optical-witness:"
 OBSERVED_MOTION_ISSUES = frozenset({
     "frame_sequence_gap", "producer_reported_gap", "baseline_frame_missing", "temporal_coverage_missing",
     "baseline_note_unverified", "note_sample_unobserved", "flat_followup_short",
@@ -154,6 +156,7 @@ class _Output:
         self.keyed = keyed
         self.observational = observational
         self.great_receipt = False
+        self.optics_witness = None
         self.side = side
         self.evidence = evidence
         self.log = evidence.stream(side, "stdout") if evidence is not None else None
@@ -223,6 +226,14 @@ class _Output:
                             self.fault = True
                         else:
                             self.great_receipt = True
+                    elif line.startswith(OPTICS_WITNESS_PREFIX):
+                        if self.observational and self.side == "original":
+                            value = line[len(OPTICS_WITNESS_PREFIX):].decode("ascii", errors="replace")
+                            self.optics_witness = (value if self.optics_witness is None and len(self.packets) == 1
+                                                   and value in KEYED_OPTICS_WITNESSES and self.phase == "closed"
+                                                   else False)
+                        else:
+                            self.fault = True
                     elif line.startswith(PREFIX):
                         observed = line.startswith(OBSERVED_PREFIX)
                         if (self.observational != observed or self.packets or len(self.events) != 3
@@ -428,6 +439,8 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                             issues = None
                         if issues is not None:
                             outcome[0]["original_motion_issues"] = issues
+                            if "note_sample_unobserved" in issues and original.optics_witness:
+                                outcome[0]["original_first_unknown_optics"] = original.optics_witness
     if evidence is not None:
         for side, out in outputs.items():
             if out.done.is_set() and not out.observational:
@@ -564,7 +577,8 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False,
         _mark("ready")
         return _wait(gate, "go", PAIR_TIMEOUT)
 
-    canvas = PairedCanvas(optics_diagnostics=optics_diagnostics, defer_optics=keyed)
+    canvas = PairedCanvas(optics_diagnostics=optics_diagnostics, defer_optics=keyed,
+                          keyed_optics_diagnostics=observational)
     keyed_options = {"first_l_keyed": True} if keyed else {}
     observed_packet = None
 
@@ -580,6 +594,7 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False,
     verdict, failure = capture(game, _child_phase, canvas=canvas, canvas_reader=reader,
                                paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid),
                                first_l_opportunity=first_l_opportunity, **keyed_options)
+    optics_witness = canvas.keyed_optics_diagnostic() if observed_packet is not None else None
     if keyed and (verdict is None or observational):
         canvas.cancel_deferred_optics()
     if observational and verdict is not None:
@@ -587,6 +602,8 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False,
         return 2  # Never let an observed-only worker emit a strict key receipt.
     if observational and failure == "first_l_receipt_unverified" and observed_packet is not None:
         print(OBSERVED_PREFIX.decode("ascii") + json.dumps(observed_packet, separators=(",", ":")), flush=True)
+        if optics_witness in KEYED_OPTICS_WITNESSES:
+            print(OPTICS_WITNESS_PREFIX.decode("ascii") + optics_witness, flush=True)
     packet = canvas.packet() if verdict is not None else None
     if packet is None:
         _child_phase(failure if failure in CHILD_PHASES else

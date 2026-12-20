@@ -119,7 +119,7 @@ key_receipts = {'original':'buffered_edge', 'godot':'viewport_edge'}
 observation = case.startswith('observation:')
 keyed_case = observation or case.startswith('great:')
 if keyed_case:
-    kind = case.split(':', 1)[1]
+    kind, _, optics_marker = case.split(':', 1)[1].partition(';')
     rows = [frame(0, 0), anchor('input_received', 15000), anchor('judgment', 20000, score_delta=35)]
     rows += [frame(i, i * 30000) for i in range(1, 8)]
     rows += [anchor('window_end', 215000)]
@@ -155,7 +155,15 @@ if observation:
         sys.stdout.write('HY_COMPOSITE_TRACE=observation:' + payload[:len(payload)//2])
         sys.stdout.flush()
         sys.exit(2)
+    prefix = 'HY_COMPOSITE_TRACE=optical-witness:'
+    value = 'test-only-private-field' if optics_marker == 'malformed' else 'transparent_underlay_changed'
+    if optics_marker == 'early':
+        print(prefix + value, flush=True)
     print('HY_COMPOSITE_TRACE=observation:' + payload, flush=True)
+    if optics_marker in ('good', 'duplicate', 'malformed'):
+        print(prefix + value, flush=True)
+    if optics_marker == 'duplicate':
+        print(prefix + value, flush=True)
     if kind == 'duplicate':
         print('HY_COMPOSITE_TRACE=observation:' + payload, flush=True)
     if kind == 'strict_receipt':
@@ -173,6 +181,8 @@ print('HY_COMPOSITE_TRACE=' + json.dumps({
 if case.startswith('opportunity:'):
     for value in case.removeprefix('opportunity:').split(';'):
         print('HY_PAIR_FIRST_L_OPPORTUNITY=' + value, flush=True)
+if keyed_case and optics_marker == 'good':
+    print('HY_COMPOSITE_TRACE=optical-witness:transparent_underlay_changed', flush=True)
 if keyed_case and kind not in ('missing_receipt', 'early_receipt'):
     label = key_receipts[peer] if kind == 'wrong_side' else key_receipts[side]
     print('HY_PAIR_FIRST_L_RECEIPT=' + label, flush=True)
@@ -484,6 +494,33 @@ class ConcurrentNaturalTests(unittest.TestCase):
         result, code = self.pair("great:bounce", "great:bounce", keyed=True, observational=True)
         self.assertEqual((result["status"], code), ("not_run", 2))
         self.assertNotIn("key_receipts", result)
+
+    def test_keyed_optics_witness_is_opt_in_and_never_exported_without_admitted_missed_frame(self):
+        def evidence(root):
+            original_log = (root / "logs" / "original.stdout").read_text()
+            self.assertNotIn("optical-witness", original_log)
+            self.assertNotIn("test-only-private-field", original_log)
+        for kind, enabled, expected in (
+                ("note_missing;good", True, "transparent_underlay_changed"),
+                ("note_missing;duplicate", True, None),
+                ("note_missing;early", True, None),
+                ("note_missing;malformed", True, None),
+                ("note_missing;good", False, None),
+                ("baseline;good", True, None),
+                ("wrong_grade;good", True, None)):
+            with self.subTest(kind=kind, enabled=enabled):
+                result, code = self.pair("observation:" + kind, "great:bounce", keyed=True,
+                                         observational=enabled, inspect_evidence=evidence)
+                self.assertEqual((result["status"], code), ("not_run", 2))
+                self.assertEqual(result.get("original_first_unknown_optics"), expected)
+                self.assertNotIn("test-only-private-field", repr(result))
+                self.assertNotIn("scores", result)
+        for original, godot in (("great:bounce;good", "great:bounce"), ("great:bounce", "great:bounce;good")):
+            with self.subTest(original=original, godot=godot):
+                result, code = self.pair(original, godot, keyed=True)
+                self.assertEqual((result["status"], code), ("not_run", 2))
+                self.assertNotIn("original_first_unknown_optics", result)
+                self.assertNotIn("scores", result)
 
     def test_original_observation_never_emits_strict_receipt_even_if_worker_returns_award(self):
         from run_hy_paired_natural import _original, ORIGINAL_GREAT
