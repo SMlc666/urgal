@@ -79,7 +79,7 @@ func _register_engines() -> void:
 	pass # Composition root supplies concrete adapters.
 
 
-func boot_game_dir(game_dir: String, source_identity := "") -> Dictionary:
+func boot_game_dir(game_dir: String, source_identity := "", patch_options: Dictionary = {}) -> Dictionary:
 	var det := registry.detect_game(game_dir)
 	if not bool(det.get("matched", false)):
 		return _boot_failure(det, ERR_FILE_UNRECOGNIZED, "No matching engine found.")
@@ -89,7 +89,7 @@ func boot_game_dir(game_dir: String, source_identity := "") -> Dictionary:
 		return _boot_failure(det, ERR_CANT_CREATE, "Could not create engine %s." % eid)
 	var canonical_root := eng.installation_root(game_dir)
 	var title_id := String(det["game_id"])
-	var patch_plan := UrgalPatchCatalog.resolve(canonical_root, eng.patch_target_id(det), title_id)
+	var patch_plan := UrgalPatchCatalog.resolve(canonical_root, eng.patch_target_id(det), title_id, patch_options)
 	if not bool(patch_plan.get("ok", false)):
 		return _boot_failure(det, ERR_INVALID_DATA, "Patch resolution failed for %s: %s" % [eid, patch_plan["error"]])
 	var patches := _extract_manifest_list(patch_plan)

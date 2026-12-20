@@ -20,6 +20,10 @@ var mounted_paks: PackedStringArray = PackedStringArray()
 var _hosted_player: KogadoHyMainPlayer
 
 
+func supports_hosted_patches() -> bool:
+	return true
+
+
 func start_hosted(path: String, parent: Control, detection: Dictionary,
 		patches: Array[UrgalPatchManifest], require_touch: bool) -> Error:
 	_host_error = ""
