@@ -307,7 +307,9 @@ class FirstLOwnedPairTests(unittest.TestCase):
                                     for i in range(n)))
             return self.accepted if n == 2 else 1
 
-    def bound(self, f, read=None, clock=lambda:104000, tick=lambda:1704, submission=None, observational=False):
+    def bound(self, f, read=None, clock=lambda:104000, tick=None, submission=None, observational=False):
+        if tick is None and not observational:
+            tick = lambda:1704
         return action.owned_first_l_once(33, expected_window=8, before_press=read or (lambda: self.sample),
                                          qpc_us=clock, event_tick=tick, size=(800, 600), api=f,
                                          submission=submission, observational=observational)
@@ -376,36 +378,45 @@ class FirstLOwnedPairTests(unittest.TestCase):
         self.assertIsNone(guard(123002, 12, 123001))
         self.assertIsNone(guard(123000, 12, 133001))
 
-    def test_observational_winmm_reads_straddle_one_os_request_not_a_native_fence(self):
-        for before_tick, after_tick in ((1700, 1700), (0xffffffff, 3)):
-            with self.subTest(before=before_tick, after=after_tick):
-                f, reads = self.Keyboard(), []
-                actual_send = f.SendInput
-                qpc_values, ticks = iter((103900,104000,104125,104180)), iter((before_tick,after_tick))
-                sample = replace(self.sample, tick=0xfffffffc if before_tick == 0xffffffff else 1700)
-                f.SendInput = lambda *args: (reads.append("send"), actual_send(*args))[1]
-                once = self.bound(f, read=lambda:sample,
-                    clock=lambda: (reads.append("qpc"), next(qpc_values))[1],
-                    tick=lambda: (reads.append("winmm"), next(ticks))[1], observational=True)
-                self.assertEqual(once(), action.FirstLObservedDispatch(104000,104125,before_tick,after_tick))
-                self.assertEqual(reads, ["qpc","winmm","qpc","send","qpc","winmm","qpc"])
-                self.assertEqual(once(), "first_l_attempt_used")
-                self.assertEqual(len(f.flags), 1)
+    def test_observational_dispatch_never_uses_host_winmm(self):
+        # Native WinMM can be in a different bucket from a real host read.
+        # In the same generated window, strict still refuses that mismatch.
+        sample = replace(self.sample, tick=1710)
+        for unavailable_or_unrelated in (None, 1700):
+            f = self.Keyboard()
+            self.assertEqual(self.bound(f, read=lambda:sample, tick=lambda:unavailable_or_unrelated)(),
+                             "first_l_clock_refused")
+            self.assertEqual(f.flags, [])
+
+        f, reads = self.Keyboard(), []
+        actual_send = f.SendInput
+        qpc_values = iter((103900,104000,104125))
+        f.SendInput = lambda *args: (reads.append("send"), actual_send(*args))[1]
+        sub = action.FirstLSubmission()
+        once = self.bound(f, read=lambda:sample,
+            clock=lambda: (reads.append("qpc"), next(qpc_values))[1], observational=True, submission=sub)
+        self.assertEqual(once(), action.FirstLObservedDispatch(104000,104125))
+        self.assertEqual(reads, ["qpc","qpc","send","qpc"])
+        self.assertEqual(once(), "first_l_attempt_used")
+        self.assertEqual((len(f.flags),sub.state),(1,"returned_full"))
+        with self.assertRaisesRegex(TypeError, "^first_l_clock_unavailable$"):
+            self.bound(f, tick=lambda:1700, observational=True)
 
     def test_observational_mode_still_refuses_stale_focus_and_unbounded_clock(self):
-        for qpc, ticks, expected, os_count in (
-            ((103900,108001), (1700,), "first_l_opportunity_stale", 0),
-            ((99999,104000), (1700,), "first_l_clock_refused", 0),
-            ((103900,104000), (1699,), "first_l_clock_refused", 0),
-            ((103900,104000), (1765,), "first_l_clock_refused", 0),
-            ((103900,104000,104125,112001), (1700,1700), "first_l_pair_unverified", 1),
-            ((103900,104000,104125,104180), (1700,1699), "first_l_pair_unverified", 1),
+        for qpc, expected, os_count in (
+            ((103900,108001), "first_l_opportunity_stale", 0),
+            ((103900,99999), "first_l_opportunity_stale", 0),
+            ((99999,104000), "first_l_clock_refused", 0),
+            ((104001,104000), "first_l_clock_refused", 0),
+            ((None,104000), "first_l_clock_refused", 0),
+            ((103900,104000,112001), "first_l_pair_unverified", 1),
+            ((103900,104000,103999), "first_l_pair_unverified", 1),
+            ((103900,104000,None), "first_l_pair_unverified", 1),
         ):
-            with self.subTest(qpc=qpc, ticks=ticks):
+            with self.subTest(qpc=qpc):
                 f, sub = self.Keyboard(), action.FirstLSubmission()
-                times, stamps = iter(qpc), iter(ticks)
-                attempt = self.bound(f, clock=lambda:next(times), tick=lambda:next(stamps),
-                                     submission=sub, observational=True)
+                times = iter(qpc)
+                attempt = self.bound(f, clock=lambda:next(times), submission=sub, observational=True)
                 self.assertEqual(attempt(), expected)
                 self.assertEqual((len(f.flags), sub.state),
                                  (os_count,"returned_full" if os_count else "unobserved"))
@@ -413,8 +424,8 @@ class FirstLOwnedPairTests(unittest.TestCase):
         f = self.Keyboard()
         def lose_focus():
             f.foreground = 90
-            return 1700
-        self.assertEqual(self.bound(f, tick=lose_focus, observational=True)(), "first_l_focus_refused")
+            return 103900
+        self.assertEqual(self.bound(f, clock=lose_focus, observational=True)(), "first_l_focus_refused")
         self.assertEqual(f.flags, [])
 
     def test_note_input_records_only_the_first_documented_return_even_on_post_submit_failure(self):

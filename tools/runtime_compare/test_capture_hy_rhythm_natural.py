@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
@@ -219,6 +220,7 @@ class HostTests(unittest.TestCase):
 
         def own_l(pid, *, expected_window, before_press, qpc_us, event_tick, submission, observational):
             self.assertEqual((pid, expected_window, observational), (41,99,keyed_observation))
+            self.assertIs(event_tick is None, observational)
             spent = False
             def act():
                 nonlocal spent
@@ -255,7 +257,7 @@ class HostTests(unittest.TestCase):
                                  paired_start=(lambda: True) if paired else None,
                                  own_child=(lambda pid: pid == 41) if opportunity is not None else None,
                                  opportunity_clock=(lambda: qpc_us) if opportunity is not None else None,
-                                 keyed_event_clock=(lambda: 1003) if keyed else None,
+                                 keyed_event_clock=(lambda: 1003) if keyed and not keyed_observation else None,
                                  first_l_keyed_observation=keyed_observation)
         if canvas is not None:
             self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
@@ -357,6 +359,31 @@ class HostTests(unittest.TestCase):
             mutate(corrupt)
             drive(native=corrupt)
 
+    def test_capture_observation_does_not_load_host_winmm_or_fall_back_to_strict(self):
+        fixture = Path("/fixture")
+        fake_frida = SimpleNamespace(__version__=host.VERSION, get_local_device=lambda:object(),
+                                     ProcessNotFoundError=ValueError)
+        fake_os = SimpleNamespace(name="nt", environ={})
+        with (patch.dict(sys.modules, {"frida":fake_frida}), patch.object(host, "os", fake_os),
+              patch.object(host, "get_clock_info", return_value=SimpleNamespace(implementation="QueryPerformanceCounter()")),
+              patch.object(host, "verified_game", return_value=(fixture,fixture/"SR.exe")),
+              patch.object(host, "_profile", return_value={"mode":"natural"}),
+              patch.object(host, "first_l_event_clock", side_effect=host.FirstLClockUnavailable(
+                  "first_l_winmm_api_unavailable")) as host_clock,
+              patch.object(host, "observe", return_value=(None,"generated_result")) as observe):
+            opts = dict(first_l_keyed=True, canvas=host.canvas_wire.CanvasCollector(),
+                        paired_start=lambda:True, own_child=lambda _:True)
+            self.assertEqual(host.capture(fixture, lambda _:None, first_l_keyed_observation=True, **opts),
+                             (None,"generated_result"))
+            self.assertTrue(observe.call_args.kwargs["first_l_keyed_observation"])
+            self.assertEqual(observe.call_args.args[3]["mode"],"keyboard")
+            self.assertIsNone(observe.call_args.kwargs["keyed_event_clock"])
+            host_clock.assert_not_called()
+            self.assertEqual(host.capture(fixture, lambda _:None, **opts),
+                             (None,"first_l_winmm_api_unavailable"))
+            host_clock.assert_called_once_with()
+            observe.assert_called_once()
+
     def test_scored_observation_is_never_a_strict_receipt_even_with_usable_motion(self):
         offer = dict(worker=11, sequence=2, window=99, tick=1000, clock="winmm", sampled_us=1000000,
                      previous=867795, current=868795)
@@ -367,7 +394,7 @@ class HostTests(unittest.TestCase):
         receipt = dict(worker=11, window=99, input_us=1013261, judgment_us=1013280, clock="winmm",
                        consumed=[3,0,0,down], polls=[[2,0,1000,1000000,[]],
                        [3,0,1000,1013250,[down,up]],[3,1,1000,1013300,[]]])
-        dispatch = host.FirstLObservedDispatch(1003250,1003500,1000,1000)
+        dispatch = host.FirstLObservedDispatch(1003250,1003500)
         row = host.Row(1,0,869395,6)
 
         def drive(*, native=receipt, cue=offer, action=dispatch, expected="motion_unverified",
@@ -425,7 +452,7 @@ class HostTests(unittest.TestCase):
         wrapped["polls"][1][4][0][2] = wrapped["consumed"][3][2] = 0xffffffff
         wrapped["polls"][1][4][1][2] = 0
         drive(native=wrapped, cue={**offer,"tick":0xfffffff8},
-              action=host.FirstLObservedDispatch(1003250,1003500,0xfffffffc,2))
+              action=host.FirstLObservedDispatch(1003250,1003500))
         self.assertIsNone(host.rhythm.keyed_admission(
             "keyed_admission:delivered_fresh:offered:unattributed_great_bounce_observed:first_l_clock_refused:pre_submit"))
 

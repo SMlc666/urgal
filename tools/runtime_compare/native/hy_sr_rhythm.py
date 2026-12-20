@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from hy_first_l_provenance import (
-    Attempt, Edge, NativeCommit, Poll, buffered_great_observed, certify, plausible_observed_tick)
+    Attempt, Edge, NativeCommit, Poll, buffered_great_observed, certify)
 from .windows_game_input import FIRST_L_SUBMISSIONS, FirstLDispatch, FirstLObservedDispatch
 from .hy_rhythm_receipt import Judgment, Result, Row, Score, Tier, Trigger, reduce_note
 
@@ -212,9 +212,7 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
             or not 0 <= dispatch.end_us - dispatch.start_us <= 8000):
         raise RhythmUnavailable("first_l_receipt_unverified")
     if observational:
-        if (r["clock"] != "winmm" or offer.get("clock") != "winmm"
-                or not plausible_observed_tick(dispatch.before_tick, offer["tick"])
-                or not plausible_observed_tick(dispatch.after_tick, dispatch.before_tick)):
+        if r["clock"] != "winmm" or offer.get("clock") != "winmm":
             raise RhythmUnavailable("first_l_receipt_unverified")
     elif "clock" in offer or not _integer(dispatch.lower_tick):
         raise RhythmUnavailable("first_l_receipt_unverified")
@@ -245,8 +243,8 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
     frame, ordinal, slot, edge = consumed
     commit = NativeCommit(1, frame, "buffered_edge", 3, 0, 35, 5, (ordinal, slot, _edge(edge)))
     if observational:
-        verified = (plausible_observed_tick(dispatch.after_tick, offer["tick"])
-                    and buffered_great_observed(tuple(polls), commit))
+        # Native ticks only sanity-check the actual buffer sequence, not the host request.
+        verified = buffered_great_observed(tuple(polls), commit)
     else:
         # The last successful drain closes the strict fence. The actual
         # request's timestamp bucket stays inconclusive.

@@ -360,6 +360,7 @@ class ConcurrentNaturalTests(unittest.TestCase):
             observed = result.get("original_key_admission")
             self.assertEqual(observed and observed["native"],
                              "unattributed_great_bounce_observed" if enabled else None)
+            self.assertEqual(result.get("trial"), "first_l_observation" if enabled else None)
             self.assertNotIn("key_receipts", result)
             self.assertNotIn("scores", result)
 

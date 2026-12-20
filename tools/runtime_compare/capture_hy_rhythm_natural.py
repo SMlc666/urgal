@@ -79,11 +79,12 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             paired_start=None, own_child=None, opportunity_clock=None, keyed_event_clock=None,
             first_l_keyed_observation=False):
     mode = config["mode"]
-    first_l_keyed = keyed_event_clock is not None
+    first_l_keyed = keyed_event_clock is not None or first_l_keyed_observation
     if (mode not in ("natural", "predictive", "keyboard") or (mode == "keyboard") != first_l_keyed
-            or type(first_l_keyed_observation) is not bool or (first_l_keyed_observation and not first_l_keyed)):
+            or type(first_l_keyed_observation) is not bool):
         return None, "stock_fixture_unverified"
-    if first_l_keyed and (not callable(keyed_event_clock) or not callable(opportunity_clock)):
+    if first_l_keyed and (not callable(opportunity_clock)
+            or (keyed_event_clock is not None if first_l_keyed_observation else not callable(keyed_event_clock))):
         return None, "canvas_scope_unavailable"
     predictive = mode == "predictive"
     if canvas is not None and (title_wgc is not None or predictive):
@@ -570,9 +571,9 @@ def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None
         # CPython 3.12 on Windows converts system QPC directly to ns;
         # monotonic_ns uses a different clock in that Python version.
         opportunity_clock = lambda: perf_counter_ns() // 1000
-        if first_l_keyed:
+        if first_l_keyed and not first_l_keyed_observation:
             try:
-                keyed_event_clock = first_l_event_clock(observational=first_l_keyed_observation)
+                keyed_event_clock = first_l_event_clock()
             except FirstLClockUnavailable as error:
                 return None, str(error)
     if (paired_start is not None or own_child is not None) and (predictive or canvas is None):
