@@ -12,6 +12,13 @@ STATUS = ("context_unavailable", "trial_mismatch", "phase_unobserved", "trial_un
 OPPORTUNITY_EVENT = "hy.rhythm.first-l-opportunity"
 OPPORTUNITY_STATES = frozenset({"delivered_fresh", "missing", "transport_missing", "stale",
                                 "refused", "cadence_noncomparable"})
+KEYED_ADMISSION_PREFIX = "keyed_admission:"
+KEYED_HOST = frozenset({"no_callback", "decode_refused", "state_refused", "arming_refused",
+                        "freshness_refused", "duplicate_refused", "delivered_fresh"})
+KEYED_SOURCE = frozenset({"unobserved", "missing", "offered", "refused", "stale",
+                          "cadence_noncomparable", "foreground_refused"})
+KEYED_NATIVE = frozenset({"unobserved", "native_timeout", "context_unavailable",
+                          "phase_unobserved", "trial_unobserved", "first_l_observer_clock_unavailable"})
 
 
 class RhythmUnavailable(ValueError):
@@ -73,6 +80,42 @@ def decode_opportunity(message, data, *, keyed=False):
             raise RhythmUnavailable("rhythm_state_unavailable")
         return dict(f)
     return f["sampled_us"]
+
+
+def _keyed_disposition(source, native):
+    return (type(source) is str and type(native) is str and source in KEYED_SOURCE and native in KEYED_NATIVE
+            and (native not in ("unobserved", "phase_unobserved", "first_l_observer_clock_unavailable")
+                 or source == "unobserved")
+            and (source not in ("missing", "cadence_noncomparable") or native == "native_timeout")
+            and (source != "unobserved" or native != "native_timeout"))
+
+
+def decode_keyed_terminal(message, data):
+    """Diagnostic only. Missing terminal proof cannot imply a source offer."""
+    p = message.get("payload") if type(message) is dict and message.get("type") == "send" else None
+    if (data is not None or type(p) is not dict or p.keys() != {"schema", "event", "fields"}
+            or type(p["schema"]) is not int or p["schema"] != 1 or p["event"] != "hy.rhythm.keyed-terminal"):
+        return "unobserved", "unobserved"
+    fields = p["fields"]
+    if type(fields) is not dict or fields.keys() != {"native", "source"}:
+        return "unobserved", "unobserved"
+    source, native = fields["source"], fields["native"]
+    if native == "unobserved" or not _keyed_disposition(source, native):
+        return "unobserved", "unobserved"
+    return source, native
+
+
+def keyed_admission(phase):
+    """Allowlisted original keyed failure crumb, never a pass or motion verdict."""
+    if type(phase) is not str or not phase.startswith(KEYED_ADMISSION_PREFIX):
+        return None
+    values = phase[len(KEYED_ADMISSION_PREFIX):].split(":")
+    if len(values) != 3:
+        return None
+    host, source, native = values
+    if host in KEYED_HOST and _keyed_disposition(source, native):
+        return {"host":host, "source":source, "native":native}
+    return None
 
 
 def _integer(value, maximum=0xffffffff):

@@ -20,7 +20,7 @@ from compare_hy_first_l_frames import TraceError, compare, validate, _obj
 from hy_paired_evidence import PairEvidence, TRACE_PREFIX
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
-from native.hy_sr_rhythm import OPPORTUNITY_STATES
+from native.hy_sr_rhythm import KEYED_ADMISSION_PREFIX, OPPORTUNITY_STATES, keyed_admission
 from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +41,8 @@ GODOT_GREAT_RESULT = b"HY_RHYTHM_PORT_KEY="
 OPTICS_DIAGNOSTIC_ENV = "URGAL_HY_PAIR_OPTICS_DIAGNOSTIC"
 OPPORTUNITY_ENV = "URGAL_HY_PAIR_FIRST_L_OPPORTUNITY"
 OPPORTUNITY_PREFIX = b"HY_PAIR_FIRST_L_OPPORTUNITY="
+KEYED_FAILURE_PHASES = frozenset({"first_l_opportunity_unavailable", "first_l_dispatch_refused",
+                                   "first_l_receipt_unverified", "first_l_observer_clock_unavailable"})
 CHILD_PHASES = frozenset({
     "worker_job_refused", "worker_launch_gate_timeout", "worker_launch_admitted",
     "godot_start", "godot_launch_unavailable", "canvas_references_verified",
@@ -147,6 +149,7 @@ class _Output:
         self.log = evidence.stream(side, "stdout") if evidence is not None else None
         self.stderr_owned = False
         self.selector = {}
+        self.key_admission = None
         self.opportunity = None
         self.selector_at = None
         self.play_released_at = None
@@ -182,6 +185,13 @@ class _Output:
                         value = line[len(CHILD_PHASE):].decode("ascii", errors="replace")
                         if value in CHILD_PHASES:
                             self._phase(value)
+                        elif self.keyed and self.side == "original" and value.startswith(KEYED_ADMISSION_PREFIX):
+                            # A duplicate, misplaced or malformed diagnostic is never usable.
+                            if (self.key_admission is None and self.play_released_at is not None
+                                    and self.phase != "closed" and self.phase not in KEYED_FAILURE_PHASES):
+                                self.key_admission = keyed_admission(value) or False
+                            else:
+                                self.key_admission = False
                         elif self.side == "original" and self.events:
                             self._selector_refusal(value)
                     elif self.keyed and self.side == "godot" and line.startswith(GODOT_GREAT_RESULT):
@@ -363,6 +373,9 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                 and original.selector and original.selector_at >= original.play_released_at
                 and original.phase == "free_play_selector_input_refused"):
             outcome[0]["original_selector"] = dict(original.selector)
+        if (keyed and not problems and original.done.is_set() and not original.fault
+                and original.phase in KEYED_FAILURE_PHASES and original.key_admission):
+            outcome[0]["original_key_admission"] = dict(original.key_admission)
     if evidence is not None:
         for side, out in outputs.items():
             if out.done.is_set():
@@ -470,9 +483,8 @@ def _mark(name):
 
 def _child_phase(category):
     if type(category) is str and (category in CHILD_PHASES or selector_diagnostic(category) is not None
-                                  or is_selector_hover_probe_phase(category)):
-        # Probe classifications end here (bounded private child stdout).
-        # The public paired outcome only parses CHILD_PHASES and selector_diagnostic().
+                                  or is_selector_hover_probe_phase(category) or keyed_admission(category) is not None):
+        # Only the coordinator's verified fixed diagnostics leave child stdout.
         print(CHILD_PHASE.decode("ascii") + category, flush=True)
 
 

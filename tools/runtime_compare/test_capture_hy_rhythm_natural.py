@@ -312,6 +312,12 @@ class HostTests(unittest.TestCase):
             self.assertNotIn("keyed_receipt", award or {})
 
         drive(expected=None)
+        cue = ("before_timeout", 200, offer)
+        (award, failure), pressed, stages = self.drive(mode="keyboard", keyed=True,
+            canvas=host.canvas_wire.CanvasCollector(), payload={**greatest,"keyed_receipt":receipt},
+            opportunity=(cue,cue), key_dispatch=dispatch)
+        self.assertEqual((award,failure,pressed),(None,"first_l_receipt_unverified",[TITLE,SELECTOR,"L"]))
+        self.assertIn("keyed_admission:duplicate_refused:unobserved:unobserved", stages)
         drive(age=8001, expected="first_l_opportunity_unavailable", spent=False)
         drive(age=32_000_001, expected="first_l_opportunity_unavailable", spent=False)
         drive(action="first_l_pair_unverified", expected="first_l_dispatch_refused")
@@ -337,6 +343,43 @@ class HostTests(unittest.TestCase):
             corrupt = deepcopy(receipt)
             mutate(corrupt)
             drive(native=corrupt)
+
+    def test_keyed_failure_keeps_host_admission_separate_from_typed_native_terminal(self):
+        value = dict(worker=11, sequence=2, window=99, tick=1000, sampled_us=1000000,
+                     previous=867795, current=868795)
+        late = ("before_timeout", 8001, value)
+        fresh = ("before_timeout", 200, value)
+        for offers, source, expected, native in (
+            ((), "offered", "no_callback", "native_timeout"),
+            ((), "missing", "no_callback", "native_timeout"),
+            ((), "cadence_noncomparable", "no_callback", "native_timeout"),
+            ((), "stale", "no_callback", "native_timeout"),
+            ((late,), "offered", "freshness_refused", "native_timeout"),
+            ((("before_timeout", 200, {**value,"window":90}),), "offered", "state_refused", "native_timeout"),
+            ((("before_timeout", 200, {**value,"worker":True}),), "offered", "decode_refused", "native_timeout"),
+            ((("before_play", 200, value),), "offered", "arming_refused", "native_timeout"),
+            ((late,fresh), "offered", "duplicate_refused", "native_timeout"),
+            ((), "offered", "no_callback", "private invalid marker"),
+            ((), "unobserved", "no_callback", "native_timeout"),
+            ((), "missing", "no_callback", "context_unavailable"),
+            ((), "offered", "no_callback", "first_l_observer_clock_unavailable"),
+        ):
+            with self.subTest(expected=expected, source=source, native=native):
+                canvas = host.canvas_wire.CanvasCollector()
+                (award,failure),pressed,stages = self.drive(mode="keyboard", canvas=canvas, keyed=True,
+                    opportunity=offers, wire_event="hy.rhythm.keyed-terminal",
+                    payload={"native":native,"source":source})
+                self.assertEqual((award,failure,pressed),
+                                 (None,"first_l_opportunity_unavailable",[TITLE,SELECTOR]))
+                if native != "native_timeout" or source == "unobserved":
+                    source = native = "unobserved"
+                self.assertEqual([s for s in stages if s.startswith("keyed_admission:")],
+                                 [f"keyed_admission:{expected}:{source}:{native}"])
+
+        (award,failure),pressed,stages = self.drive(mode="keyboard", canvas=host.canvas_wire.CanvasCollector(),
+            keyed=True, opportunity=(), payload="trial_mismatch")
+        self.assertEqual((award,failure,pressed),(None,"first_l_opportunity_unavailable",[TITLE,SELECTOR]))
+        self.assertIn("keyed_admission:no_callback:unobserved:unobserved", stages)
 
     def test_ended_preview_uses_only_the_paired_owned_click_before_deadline(self):
         from test_windows_game_input import UncoalescedMoveTests
