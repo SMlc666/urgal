@@ -222,7 +222,30 @@ currentControl(m=>m.set(m.panel+0x58,0)); // no current hover
 currentControl((m,h,c,x)=>m.set(m.hyp+0x32c,x+1)); // other cursor
 currentControl(m=>{const u=m.u32; let n=0; m.u32=p=>p===m.hyp+0x32c ? u(p)+n++ : u(p);});
 currentControl(m=>{const u=m.u32; m.u32=p=>{if (p===m.btn) throw Error("stale"); return u(p);};},true);
-console.log("Hy Free Play selector: nine fresh-read negative controls");
+f("free_play_selector",null,false,true,(rpc,m,ctx,hook,initial)=>{
+    const [x,y] = initial.point, read = m.u32;
+    assert.equal(rpc.armSelectorHover(x,y),true);
+    m.set(m.panel+0x58,m.btn).set(m.hyp+0x32c,x).set(m.hyp+0x330,y);
+    let hoverReads = 0;
+    m.u32 = p => p === m.panel+0x58 && ++hoverReads === 1 ? 0 : read(p);
+    assert.equal(rpc.latestTarget(),null); // Two reads disagreed only about hover.
+    m.u32 = read;
+    hook(ctx.returnAddress);
+    assert.deepEqual(JSON.parse(JSON.stringify(rpc.selectorHoverEvidence())),
+        {cursor:"point",route:"target",queue:"unobserved"});
+    const receipt = rpc.latestTarget();
+    assert.ok(receipt, "A proven hover on the same live binding must not be lost");
+    assert.deepEqual(Array.from(receipt.point), [x,y]);
+    assert.equal(receipt.hovered,true);
+    assert.ok(receipt.observation > initial.observation);
+    assert.equal(rpc.latestTarget(),null); // One shot even through a transition.
+});
+currentControl(m=>{
+    const read = m.u32;
+    let geometryReads = 0;
+    m.u32 = p => p === m.btn+0x68 && ++geometryReads === 2 ? read(p)+1 : read(p);
+},true); // An inconsistent binding still revokes and never revives.
+console.log("Hy Free Play selector: ten fresh-read negative controls and one recoverable hover transition");
 
 const selectorKey = (change, keyEnabled=true, window=99) =>
     f('free_play_selector', m=>{
