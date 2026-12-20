@@ -2,8 +2,7 @@ import unittest
 from dataclasses import replace
 
 from native.hy_rhythm_receipt import (
-    Judgment, Motion, Paint, Result, Row, Score, Tier, Trajectory, Trigger,
-    measure_visual_paints, reduce_note,
+    Judgment, Motion, Paint, Result, Row, Score, Tier, Trigger, reduce_note,
 )
 
 
@@ -98,66 +97,6 @@ class ReceiptTests(unittest.TestCase):
                          replace(self.judgment, tier=Tier.MISS)):
             with self.subTest(judgment=judgment), self.assertRaises(ValueError):
                 reduce_note(judgment, self.score, ())
-
-
-
-    def visual(self, paints):
-        return measure_visual_paints(self.row, self.judgment.committed, paints)
-
-    def test_visible_trajectory_distinguishes_shift_progress_and_complete_return(self):
-        frames = self.paint(86, 82, 78, 74, 70)
-        cases = (
-            (frames[:1], Trajectory.FIRST_SHIFT_ONLY, (0,)),
-            (frames[:2], Trajectory.PROGRESSED_NO_RETURN, (0, 1)),
-            (frames[::2], Trajectory.RETURN_OBSERVED, (0, 2, 4)),
-            (frames, Trajectory.COMPLETE_BOUNCE, (0, 1, 2, 3, 4)),
-        )
-        for paints, kind, ticks in cases:
-            with self.subTest(kind=kind):
-                actual = self.visual(paints)
-                self.assertEqual((actual.trajectory, actual.tick_zero_dy, actual.qualified_ticks),
-                                 (kind, 16, ticks))
-
-    def test_same_award_flat_is_not_missing_or_partial_paint(self):
-        cases = (
-            (self.paint(70, 70, 70, 70, 70), Trajectory.COMPLETE_FLAT, 0),
-            (self.paint(None, None, None, None, None), Trajectory.COMPLETE_ABSENT, None),
-            (self.paint(70, 70, 70, 70, None), Trajectory.COMPLETE_FLAT_OR_ABSENT, 0),
-            (self.paint(70, 70, 70, 70, 70)[::2], Trajectory.UNRESOLVED, 0),
-        )
-        for paints, kind, first in cases:
-            with self.subTest(kind=kind):
-                self.assertEqual(reduce_note(self.judgment, self.score, paints).score_delta, 35)
-                actual = self.visual(paints)
-                self.assertEqual((actual.trajectory, actual.tick_zero_dy), (kind, first))
-
-    def test_late_return_is_real_but_cannot_fill_an_unsampled_tick(self):
-        frames = self.paint(86, 82, 78, 74, None, 70)
-        actual = self.visual(frames[:4] + frames[5:])
-        self.assertEqual(actual.trajectory, Trajectory.RETURN_OBSERVED)
-        self.assertEqual(actual.qualified_ticks, (0, 1, 2, 3))
-
-    def test_same_tick_repetition_cannot_prove_progress_or_ignore_contradiction(self):
-        first = self.paint(86)[0]
-        same_tick = replace(first, ordinal=15)
-        actual = self.visual((first, same_tick))
-        self.assertEqual(actual.trajectory, Trajectory.FIRST_SHIFT_ONLY)
-        with self.assertRaisesRegex(ValueError, "contradictory"):
-            self.visual((first, replace(same_tick, submitted_y=70)))
-
-    def test_moving_baseline_cannot_manufacture_a_return(self):
-        frames = self.paint(86, 82, 78, 74, 70)
-        forged = replace(frames[4], baseline_y=71, submitted_y=71)
-        with self.assertRaisesRegex(ValueError, "baseline changed"):
-            self.visual((frames[0], forged))
-
-    def test_explicit_absence_during_a_tick_does_not_earn_complete_bounce(self):
-        frames = self.paint(86, 82, 78, 74, 70)
-        later = tuple(replace(paint, ordinal=paint.ordinal + 1) for paint in frames[1:])
-        abs_first = replace(frames[0], ordinal=15, submitted_y=None)
-        actual = self.visual((frames[0], abs_first, *later))
-        self.assertEqual(actual.trajectory, Trajectory.RETURN_OBSERVED)
-        self.assertIsNone(actual.tick_zero_dy)
 
 
 if __name__ == "__main__":

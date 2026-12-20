@@ -414,12 +414,6 @@ public static class UrgalDesktopCanary
                     form.BackColor = (++tick & 1) == 0 ? Color.Navy : Color.Maroon;
                     if (tick >= 175) form.Close();
                 };
-                form.Paint += delegate(object sender, PaintEventArgs paint) {
-                    paint.Graphics.FillRectangle(Brushes.Silver, 97, 360, 38, 20);
-                    paint.Graphics.FillRectangle(Brushes.Black, 100, 363, 8, 12);
-                    paint.Graphics.FillRectangle(Brushes.Blue, 190, 345, 118, 82);
-                    paint.Graphics.FillRectangle(Brushes.Lime, 198 + (tick & 1) * 14, 355, 8, 61);
-                };
                 change.Start();
                 Application.Run(form);
             }

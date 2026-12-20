@@ -68,23 +68,7 @@ const rowState = p => s32(p + 0x18);
 const fresh = unit => s32(unit + 0x2018) === 0 && s32(unit + 0x2014) === 20
     && s32(unit + 0x201c) === 0;
 
-function clock100ns() {
-    const kernel = Process.getModuleByName('kernel32.dll');
-    const bind = name => new NativeFunction(kernel.getExportByName(name), 'int', ['pointer'],
-        {abi: 'stdcall', scheduling: 'exclusive', traps: 'none'});
-    const counter = bind('QueryPerformanceCounter'), frequency = bind('QueryPerformanceFrequency');
-    const out = Memory.alloc(8);
-    const read = fn => {
-        invariant(fn(out) !== 0);
-        const n = BigInt(out.readS64().toString());
-        invariant(n > 0n);
-        return n;
-    };
-    const hz = read(frequency);
-    return () => (read(counter) * 10000000n / hz).toString();
-}
-
-function install(path, config, naturalWgc = false) {
+function install(path, config, captureCanvas = false) {
     const module = Process.mainModule;
     const winPath = s => s.replace(/^\\\\\?\\/, '').toLowerCase();
     if (stage !== 'not_installed' || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -92,16 +76,18 @@ function install(path, config, naturalWgc = false) {
         || typeof path !== 'string' || !/^[a-z]:\\.+\\sr\.exe$/i.test(winPath(path))
         || winPath(path) !== winPath(module.path) || !valid(config))
         return false;
-    if (typeof naturalWgc !== 'boolean' || (naturalWgc && (config.mode !== 'natural' ||
-        config.tag !== 'SR01' || config.count !== 252 || config.scan !== 0x26 ||
-        config.target.index !== 0 || config.target.clock !== 869395 || config.target.lane !== 6 ||
-        config.next.index !== 1 || config.next.clock !== 888294 || config.next.lane !== 5)))
-        return false;
+    // The input/score hook remains general. This optional canvas trial has its
+    // own exact chart identity and must be staged by the authenticated host.
+    if (typeof captureCanvas !== 'boolean' || (captureCanvas &&
+        (config.tag !== 'SR01' || config.mode === 'predictive' || config.count !== 252
+            || config.scan !== 0x26 || config.target.index !== 0 || config.target.lane !== 6
+            || config.target.clock !== 869395 || config.next.index !== 1
+            || config.next.clock !== 888294 || config.next.lane !== 5))) return false;
     const tag = chartTag(config.tag);
     const {target, next, count, scan, mode} = config;
     const predictive = mode === 'predictive';
     const forecast = {best: 0, inside_good: false, device_refused: false};
-    let session = null, stamp = null;
+    let session = null, canvas = null;
     function finish(value) {
         if (!terminal) {
             stage = typeof value === 'string' ? value : 'complete';
@@ -205,8 +191,14 @@ function install(path, config, naturalWgc = false) {
             || !matches(0x43a6d5, [0x6a,0,0x8d,0x93,0x48,0x02,0,0,0x52,0x68,0xc0,0xd7,0x5c,0,0x68,0x20,0xd7,0x5c,0])
             || !matches(0x5cd720, KEYBOARD_GUID)))
             return false;
-        if (naturalWgc) stamp = clock100ns();
         if (predictive) registered.push(Interceptor.attach(ptr(POLL_RETURN), guarded(observePoll)));
+        if (captureCanvas) {
+            canvas = hySrCanvasTrace();
+            const enabled = tid => !!session && session.capture && session.thread === tid
+                && canvas.active() && typedUnit(session.unit) && u8(session.unit + 0x135) === 3
+                && u32(session.unit + 0xbe0) === session.chart && u32(session.unit + 0x229) === tag;
+            registered.push(...hySrCanvas(canvas.now, enabled, canvas.frame)());
+        }
         hook(START, function() {
             if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;
             invariant(session === null);
@@ -235,30 +227,7 @@ function install(path, config, naturalWgc = false) {
                 session.chart = chart;
                 stage = 'perform_verified';
             }
-            invariant(unit === session.unit && chart === session.chart);
-            if (stamp && session.miss) {
-                // Close on the same chart before the next authored cursor (not before
-                // all next-row eligibility). This hook does not attribute any pixels.
-                const nextRow = rowAt(chart, next.index);
-                invariant(rowState(frame.row) === 1 && rowState(nextRow) === 0 && ordinary(nextRow) &&
-                    s32(unit + 0x2018) === 0 && frame.previous < next.clock &&
-                    frame.previous >= session.miss.previous);
-                session.miss.previous = frame.previous;
-                if (frame.previous >= next.clock - 4410) {
-                    finish({schema: 1, event: 'hy.rhythm.natural-wgc', fields: {
-                        target, lower: session.miss.lower, upper: session.miss.upper, end: stamp(),
-                        trigger: 'timeout', tier: 0, score_before: session.miss.before,
-                        score_after: session.miss.after, motion: 'unresolved'
-                    }});
-                }
-                return;
-            }
-            invariant(rowState(frame.row) === 0);
-            if (stamp && !session.armed && frame.previous >= target.clock - 17640) {
-                invariant(frame.previous < target.clock && fresh(unit));
-                session.armed = true;
-                send({schema: 1, event: 'hy.rhythm.natural-wgc-arm', fields: {target, arm: stamp()}});
-            }
+            invariant(unit === session.unit && chart === session.chart && rowState(frame.row) === 0);
             if (predictive) invariant(session.committed === undefined || session.committed === frame.previous);
             session.frame = this.frame = frame;
         }, function() {
@@ -270,6 +239,8 @@ function install(path, config, naturalWgc = false) {
                 invariant(frame.poll !== undefined && u32(frame.unit + 0xbf0) === frame.poll);
                 session.committed = frame.poll;
             }
+            if (canvas && u32(frame.unit + 0xbf0) >= target.clock - 17640)
+                session.capture = true;
             if (!frame.award) {
                 invariant(rowState(frame.row) === 0);
                 return;
@@ -291,13 +262,7 @@ function install(path, config, naturalWgc = false) {
                 finish('trial_mismatch');
                 return;
             }
-            if (stamp) {
-                invariant(session.armed && a.lower && a.trigger === 'timeout' &&
-                    s32(frame.unit + 0x2018) === a.after);
-                session.miss = {previous: frame.previous, before: a.before, after: a.after,
-                    lower: a.lower, upper: stamp()};
-                return;
-            }
+            if (canvas) canvas.judgment(a.inputUs, a.timeUs, a.after - a.before);
             finish({schema: 1, event: 'hy.rhythm.judgment', fields: {
                 trigger: a.trigger, tier: a.tier, score_before: a.before,
                 score_after: a.after, motion: 'unresolved'
@@ -322,7 +287,7 @@ function install(path, config, naturalWgc = false) {
             const distance = timing(frame, reg(c, 'ebp'));
             invariant(tier === tierFor(distance)
                 && integer(tier, 1, 3));
-            frame.key = this.key = {tier};
+            frame.key = this.key = {tier, inputUs: canvas ? canvas.now() : undefined};
         }, function() {
             if (!this.key) return;
             const frame = context(this);
@@ -354,13 +319,16 @@ function install(path, config, naturalWgc = false) {
                 this.award = {trigger: 'buffered_edge', tier, before: s32(frame.unit + 0x2018)};
             }
             invariant(fresh(frame.unit));
-            if (stamp && ret === MISS) this.award.lower = stamp();
             this.frame = frame;
         }, function() {
             if (!this.award) return;
             const frame = context(this);
             invariant(frame === this.frame && frame.award === null && sameFrame(frame));
             this.award.after = s32(frame.unit + 0x2018);
+            if (canvas) {
+                this.award.timeUs = canvas.now();
+                this.award.inputUs = frame.key?.inputUs;
+            }
             invariant(this.award.before === 0 && this.award.after === [0, 0, 8, 35][this.award.tier]);
             frame.award = this.award;
         });

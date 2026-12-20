@@ -5,6 +5,8 @@ const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const PROFILE := "res://tools/runtime_compare/profiles/hy_sr_rhythm_port.json"
 const S := KogadoHyMainPlayer.AppState
 const M := preload("res://engines/kogado_hy/musicu_controller.gd")
+const RenderTrace := preload("res://tools/runtime_compare/drivers/hy_rhythm_render_trace.gd")
+var _render_trace: RenderTrace
 var _host: UrgalLauncher
 
 
@@ -74,6 +76,16 @@ func _run() -> void:
 	AudioServer.add_bus_effect(0, capture) # tap only; leaves the mixed samples unchanged
 	var receipt := await _observe(p, profile, song_dir.path_join("song.adp"), capture)
 	AudioServer.remove_bus_effect(0, AudioServer.get_bus_effect_count(0) - 1)
+	if _render_trace != null:
+		# Keep measuring native cadence past the normal driver's early
+		# receipt. End at row 2's cursor, or fail short rather than pad.
+		var trace_deadline := Time.get_ticks_msec() + 400
+		while (not receipt.has("stage") and p.app_state == S.MUSICU
+				and _render_trace.collecting() and Time.get_ticks_msec() < trace_deadline):
+			await process_frame
+		var records := _render_trace.finish()
+		if not receipt.has("stage"):
+			_emit_trace(records)
 	if receipt.has("stage"):
 		_end(receipt.stage)
 	else:
@@ -107,6 +119,8 @@ func _observe(p: KogadoHyMainPlayer, profile: Dictionary, track: String,
 				return {"stage": "render"}
 			if not _anchored(mc, profile):
 				return {"stage": "chart"}
+			if not _arm_trace(p, mc, profile):
+				return {"stage": "render_trace_unavailable"}
 			prior_submit = p.framebuffer.perf_submit_sequence
 			capture.clear_buffer()
 		if p.engine.musicu != mc or not mc.is_playing or mc.is_finished:
@@ -177,3 +191,23 @@ func _tap(fb: UrgalFramebuffer, point: Vector2i) -> bool:
 		click.pressed = pressed
 		root.push_input(click, true)
 	return true
+
+
+func _arm_trace(p: KogadoHyMainPlayer, mc: HyMusicuController, profile: Dictionary) -> bool:
+	if OS.get_environment("URGAL_HY_COMPOSITE_TRACE") != "1":
+		return true
+	var render := p.musicu_renderer
+	var atlas := render.surface_renderer.load_surface("SR/SongAlphabet")
+	var tile := HyOriginalLayout.get_qwerty_tile(String(mc.notes[0].key))
+	if atlas == null or not atlas.is_valid() or tile.x < 0 \
+			or atlas.image.get_size() != RenderTrace.R.LETTER_SIZE * Vector2i(10, 3):
+		return false
+	var glyph := atlas.image.get_region(Rect2i(tile * RenderTrace.R.LETTER_SIZE, RenderTrace.R.LETTER_SIZE))
+	_render_trace = RenderTrace.new()
+	return _render_trace.attach(p.framebuffer, mc, render.tree.rect("SheetP"), glyph,
+		tile.x, int(profile.rows[0].clock), int(profile.rows[1].clock))
+
+
+func _emit_trace(records: Array[Dictionary]) -> void:
+	print("HY_COMPOSITE_TRACE=" + JSON.stringify({"schema": 1, "profile": RenderTrace.PROFILE,
+		"source": "godot", "surface": "final_game_canvas", "clock": "monotonic_us", "records": records}))

@@ -26,8 +26,8 @@ on:
         description: Observe two fresh WGC frames at verified Hy Title, exact cache, absolutely no input
         type: boolean
         default: false
-      hy_observe_natural_wgc:
-        description: Observe fixed Hy first-L crops, natural timeout with no note input, exact cache
+      hy_observe_final_canvas:
+        description: Observe SR01 natural miss on the original game canvas (exact Hy cache, scalar output)
         type: boolean
         default: false
       entis_config_source:
@@ -100,7 +100,7 @@ jobs:
           if ($env:CACHE_EXACT -cne 'true') { Write-Output 'HY_CACHE_CANARY=MISS'; exit 2 }
           py -3.12 -B tools/runtime_compare/native_hy_cache.py canary-verify .urgal-native-hy-cache/generated.gpg
       - run: py -3.12 -B -m unittest discover -s tools/runtime_compare -q
-      - run: node --test tools/runtime_compare/test_hy_sr_freeplay_probe.cjs tools/runtime_compare/test_hy_sr_rhythm.js
+      - run: node --test tools/runtime_compare/test_hy_sr_freeplay_probe.cjs tools/runtime_compare/test_hy_sr_rhythm.js tools/runtime_compare/test_hy_sr_canvas.js
       - name: Measure Japanese code-page compatibility in Win32
         shell: pwsh
         run: ./tools/runtime_compare/windows_codepage/run.ps1
@@ -246,6 +246,7 @@ jobs:
     needs: [hy_cache_relay, entis_cache_seed]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (!inputs.hy_observe_final_canvas || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_title_wgc && !inputs.hy_observe_first_key_window)) &&
       (!inputs.entis_compare_continue || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_compare_new_game || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_measure_bgm || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) &&
@@ -318,7 +319,7 @@ jobs:
           HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
           HY_OBSERVE_FIRST_KEY_WINDOW: ${{ inputs.hy_observe_first_key_window }}
           HY_OBSERVE_TITLE_WGC: ${{ inputs.hy_observe_title_wgc }}
-          HY_OBSERVE_NATURAL_WGC: ${{ inputs.hy_observe_natural_wgc }}
+          HY_OBSERVE_FINAL_CANVAS: ${{ inputs.hy_observe_final_canvas }}
           HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
           HY_ALTERNATE_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'alternate' && secrets.SR_OPENING_ALTERNATE_DRIVE_FILE_ID || '' }}
         run: |
@@ -342,9 +343,9 @@ jobs:
           }
           $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
           $observeTitleWgc = $env:HY_OBSERVE_TITLE_WGC -ceq 'true'
-          $observeNaturalWgc = $env:HY_OBSERVE_NATURAL_WGC -ceq 'true'
-          if ($observeNaturalWgc -and (!$hyRhythm -or $env:HY_RHYTHM_SOURCE -cne 'cache' -or $observeTitleWgc -or $env:HY_OBSERVE_FIRST_KEY_WINDOW -ceq 'true')) {
-            Write-Output 'HY_NATURAL_WGC=EXACT_CACHE_NATURAL_ONLY_REQUIRED'
+          $observeFinalCanvas = $env:HY_OBSERVE_FINAL_CANVAS -ceq 'true'
+          if ($observeFinalCanvas -and (!$hyRhythm -or $env:HY_RHYTHM_SOURCE -cne 'cache' -or $observeTitleWgc -or $env:HY_OBSERVE_FIRST_KEY_WINDOW -ceq 'true')) {
+            Write-Output 'HY_FINAL_CANVAS=EXACT_CACHE_NATURAL_REQUIRED'
             exit 2
           }
           if ($observeTitleWgc -and (!$hyRhythm -or $env:HY_RHYTHM_SOURCE -cne 'cache' -or $env:HY_OBSERVE_FIRST_KEY_WINDOW -ceq 'true')) {
@@ -479,18 +480,17 @@ jobs:
             }
             if ($env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural') {
               $rhythmArgs = @()
+              if ($observeFinalCanvas) {
+                $rhythmArgs += '--observe-final-canvas'
+              }
               if ($env:HY_OBSERVE_FIRST_KEY_WINDOW -ceq 'true') {
                 $rhythmArgs += '--observe-first-key-window'
               }
-              if ($observeTitleWgc -or $observeNaturalWgc) {
+              if ($observeTitleWgc) {
                 $wgcDir = Join-Path $run 'wgc'
                 New-Item -ItemType Directory -Path $wgcDir | Out-Null
                 & powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools/hosted_windows_desktop/run.ps1 -BuildProtectedTitleWgc "$wgcDir" *> $null
-                if ($LASTEXITCODE -ne 0) {
-                  if ($observeNaturalWgc) { Write-Output 'HY_NATURAL_WGC=COMPILER_UNAVAILABLE' }
-                  else { Write-Output 'HY_TITLE_WGC=COMPILER_UNAVAILABLE' }
-                  exit 2
-                }
+                if ($LASTEXITCODE -ne 0) { Write-Output 'HY_TITLE_WGC=COMPILER_UNAVAILABLE'; exit 2 }
                 $env:URGAL_TITLE_WGC_DLL = Join-Path $wgcDir 'urgal_title_wgc.dll'
               }
               & py -3.12 -B tools/runtime_compare/capture_hy_rhythm_natural.py "$game" @rhythmArgs

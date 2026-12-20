@@ -23,11 +23,9 @@ function Build-TitleWgc($directory, $defines) {
 if ($WgcTitleGenerated -or $BuildProtectedTitleWgc) {
     if ($SelfcheckOnly -or ($WgcTitleGenerated -and $BuildProtectedTitleWgc)) { exit 2 }
     if ($BuildProtectedTitleWgc) {
-        $title = $env:HY_OBSERVE_TITLE_WGC -ceq 'true'
-        $natural = $env:HY_OBSERVE_NATURAL_WGC -ceq 'true'
         if ($env:GITHUB_WORKFLOW_REF -cne 'SMlc666/urgal/.github/workflows/native-runtime-profile.yml@refs/heads/main' -or
             $env:GITHUB_ACTOR -cne 'SMlc666' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'SMlc666' -or
-            $title -eq $natural) { exit 2 }
+            $env:HY_OBSERVE_TITLE_WGC -cne 'true') { exit 2 }
         try { Build-TitleWgc $BuildProtectedTitleWgc @(); exit 0 } catch { exit 2 }
     }
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('urgal-wgc-title-' + [Guid]::NewGuid().ToString('N'))

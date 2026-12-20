@@ -5,6 +5,10 @@ extends TextureRect
 ## Presents a single UrgalSurface pixel buffer with aspect-preserving scaling and
 ## exact screen-to-logical pixel coordinate mapping for original engine hit-testing.
 
+## Opt-in observer of the CPU image passed to the texture submission, not
+## GPU presentation. The image is borrowed; copy only needed pixels here.
+signal canvas_submitted(sequence: int, t_us: int, image: Image)
+
 var logical_size: Vector2i = Vector2i(640, 480)
 var surface: UrgalSurface = null
 var _texture: ImageTexture = null
@@ -30,16 +34,20 @@ func configure(width: int, height: int) -> void:
 func present() -> void:
 	if surface == null or not surface.is_valid():
 		return
+	var image := surface.image
 	if perf_sample:
 		perf_submit_begin = Time.get_ticks_usec()
 	if _texture == null or _texture.get_width() != logical_size.x or _texture.get_height() != logical_size.y:
-		_texture = ImageTexture.create_from_image(surface.image)
+		_texture = ImageTexture.create_from_image(image)
 		texture = _texture
 	else:
-		_texture.update(surface.image)
-	if perf_sample:
+		_texture.update(image)
+	var observed := canvas_submitted.has_connections()
+	if perf_sample or observed:
 		perf_submit_end = Time.get_ticks_usec()
 		perf_submit_sequence += 1
+	if observed:
+		canvas_submitted.emit(perf_submit_sequence, perf_submit_end, image)
 
 
 func screen_to_logical(screen_pos: Vector2) -> Vector2i:

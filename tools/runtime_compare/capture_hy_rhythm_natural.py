@@ -13,6 +13,7 @@ from time import monotonic, monotonic_ns, sleep
 
 from capture_hy_inline import TITLE_TIMEOUT, VERSION, verified_game
 from native import hy_sr_rhythm as rhythm, hy_sr_ui_pump as ui
+from native import hy_sr_canvas as canvas_wire
 from native.hy_rhythm_receipt import Row
 from native.hy_sr_freeplay_navigation import Target, run_free_play_route
 from native.windows_game_input import foreground_owned_client, press_owned_selector_space, tap_owned_client
@@ -68,62 +69,16 @@ class _TitleWgc:
         self.close.argtypes, self.close.restype = [C.c_void_p], None
 
 
-class _NaturalWgc(_TitleWgc):
-    def __init__(self, library):
-        super().__init__(library)
-        dll = self._dll
-        self.begin, self.poll = dll.UrgalWgcBeginNatural, dll.UrgalWgcPollNatural
-        self.finish, self.end = dll.UrgalWgcFinishNatural, dll.UrgalWgcEndNatural
-        self.begin.argtypes, self.begin.restype = [C.c_void_p, C.c_void_p], C.c_void_p
-        self.poll.argtypes, self.poll.restype = [C.c_void_p, C.c_int64], C.c_int
-        self.finish.argtypes, self.finish.restype = [C.c_void_p] + [C.c_int64] * 3, C.c_int
-        self.end.argtypes, self.end.restype = [C.c_void_p], None
-
-
-_NATURAL_SCORE = {"trigger": "timeout", "tier": 0, "score_before": 0,
-                  "score_after": 0, "motion": "unresolved"}
-
-
-def _wgc_receipt(message, data, target, arm):
-    """Private exact-row and clock wire. Returns only ticks to the local helper."""
-    p = message.get("payload") if type(message) is dict and message.get("type") == "send" else None
-    event = "hy.rhythm.natural-wgc" + ("-arm" if not arm else "")
-    if (data is not None or type(p) is not dict or p.keys() != {"schema", "event", "fields"} or
-            type(p["schema"]) is not int or p["schema"] != 1 or p["event"] != event):
-        raise ValueError("natural_wgc_receipt_unverified")
-    f = p["fields"]
-    names = ("lower", "upper", "end") if arm else ("arm",)
-    if (type(f) is not dict or f.keys() != {"target", *names, *(_NATURAL_SCORE if arm else ())} or
-            type(f["target"]) is not dict or f["target"] != target or
-            any(type(n) is not int for n in f["target"].values()) or
-            (arm and any(type(f[k]) is not type(v) or f[k] != v for k, v in _NATURAL_SCORE.items()))):
-        raise ValueError("natural_wgc_row_unverified")
-    def tick(k):
-        v = f[k]
-        if (type(v) is not str or not 1 <= len(v) <= 19 or not v.isascii() or
-                not v.isdecimal() or not 0 < int(v) <= (1 << 63) - 1):
-            raise ValueError("natural_wgc_clock_unverified")
-        return int(v)
-    result = tuple(tick(k) for k in names)
-    if arm:
-        lower, upper, end = result
-        if not (2 <= lower-arm <= 12_000_000 and 2 <= upper-lower <= 500_000 and
-                2 <= end-upper and end-lower <= 2_000_000):
-            raise ValueError("natural_wgc_clock_unverified")
-    return result
-
-
 def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
-            wait=sleep, timeout=TITLE_TIMEOUT, title_wgc=None, natural_wgc=None):
+            wait=sleep, timeout=TITLE_TIMEOUT, title_wgc=None, canvas=None):
     mode = config["mode"]
     if mode not in ("natural", "predictive"):
         return None, "stock_fixture_unverified"
     predictive = mode == "predictive"
+    if canvas is not None and (title_wgc is not None or predictive):
+        return None, "canvas_scope_unavailable"
     if title_wgc is not None and predictive:
         return None, "title_wgc_scope_unavailable"
-    if natural_wgc is not None and (predictive or title_wgc is not None):
-        return None, "natural_wgc_scope_unavailable"
-    wgc = title_wgc or natural_wgc
     inbox, overflow, detached, dead = Queue(maxsize=2), Event(), Event(), Event()
     start = monotonic_ns()
     session = None
@@ -135,6 +90,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         return overflow.is_set() or detached.is_set()
 
     def receipt(message, data):
+        if canvas is not None and canvas.accept(message, data):
+            return
         try:
             inbox.put_nowait((message, data, monotonic_ns() - start))
         except Full:
@@ -146,10 +103,10 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         detached.set()
 
     try:
-        if wgc is not None:
-            held_title = wgc.hold(child, str(exe))
+        if title_wgc is not None:
+            held_title = title_wgc.hold(child, str(exe))
             if not held_title:
-                return None, "natural_wgc_image_unverified" if natural_wgc else "title_wgc_image_unverified"
+                return None, "title_wgc_image_unverified"
         progress("attach")
         session = device.attach(child)
         session.on("detached", disconnected)
@@ -157,14 +114,17 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         nav = session.create_script(probe + "\n" + ui.SCRIPT.read_text(encoding="utf-8"))
         native = None
         if title_wgc is None:
-            native = session.create_script(rhythm.SCRIPT.read_text(encoding="utf-8"))
+            source = rhythm.SCRIPT.read_text(encoding="utf-8")
+            if canvas is not None:
+                source = canvas_wire.SCRIPT.read_text(encoding="utf-8") + "\n" + source
+            native = session.create_script(source)
             native.on("message", receipt)
         nav.load()
         if native is not None:
             native.load()
-        native_args = (True,) if natural_wgc is not None else ()
+        extras = (True,) if canvas is not None else ()
         if (nav.exports_sync.install(str(exe), config["tag"], predictive) is not True
-                or (native is not None and native.exports_sync.install(str(exe), config, *native_args) is not True)):
+                or (native is not None and native.exports_sync.install(str(exe), config, *extras) is not True)):
             return None, "site_unavailable"
         progress("wait_title")
         device.resume(child)
@@ -345,50 +305,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 progress("selector_key_admission:" + key_refusal)
             return error
 
-        def await_natural_wgc():
-            nonlocal award, observer_failure
-            run = natural_wgc.begin(held_title, bound_window)
-            if not run:
-                observer_failure = "natural_wgc_start_unverified"
-                return False
-            arm, deadline = 0, now() + 32
-            try:
-                while not unreadable() and now() < deadline:
-                    if natural_wgc.poll(run, arm) < 0:
-                        observer_failure = "natural_wgc_frame_unverified"
-                        return False
-                    try:
-                        message, data, stamp = inbox.get(timeout=min(.005, max(0, deadline - now())))
-                    except Empty:
-                        continue
-                    if play_arm_ns is None or stamp <= play_arm_ns or unreadable():
-                        break
-                    try:
-                        ticks = _wgc_receipt(message, data, config["target"], arm)
-                    except ValueError as error:
-                        observer_failure = str(error)
-                        return False
-                    if not arm:
-                        arm, = ticks
-                        deadline = min(deadline, now() + 1.2)
-                        continue
-                    result = natural_wgc.finish(run, *ticks)
-                    if result not in (1, 2):
-                        observer_failure = ("natural_wgc_score_roi_changed" if result == -2 else
-                                            "natural_wgc_no_bracketed_crops")
-                        return False
-                    award = {"scope": "natural_first_l", **_NATURAL_SCORE,
-                             "score_roi_unchanged": True, "staff_roi_changed": result == 2}
-                    return not unreadable()
-            finally:
-                natural_wgc.end(run)
-            observer_failure = "natural_wgc_receipt_unverified"
-            return False
-
         def await_perform(_seq):
             nonlocal award, observer_failure
-            if natural_wgc is not None:
-                return await_natural_wgc()
             target = config["target"]
             row = Row(1, target["index"], target["clock"], target["lane"])
             deadline = now() + 32
@@ -413,6 +331,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                                         else "observer_refused")
                     return False
                 award = dict(message["payload"]["fields"])
+                if canvas is not None:
+                    canvas.done.wait(timeout=1)  # drain the bounded post-judgment observation
                 return not unreadable()
             return False
 
@@ -446,7 +366,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                     session.detach()
             finally:
                 if held_title:
-                    wgc.close(held_title)
+                    title_wgc.close(held_title)
         progress("closed")
 
 
@@ -471,24 +391,21 @@ def _protected_title_wgc(env):
     return None
 
 
-def capture(game, progress, *, predictive=False):
+def capture(game, progress, *, predictive=False, canvas=None):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "host_unavailable"
-    title_wgc = natural_wgc = None
-    title = os.environ.get("HY_OBSERVE_TITLE_WGC") == "true"
-    natural = os.environ.get("HY_OBSERVE_NATURAL_WGC") == "true"
-    if title or natural:
+    title_wgc = None
+    if canvas is not None and (predictive or os.environ.get("HY_OBSERVE_TITLE_WGC") == "true"):
+        return None, "canvas_scope_unavailable"
+    if os.environ.get("HY_OBSERVE_TITLE_WGC") == "true":
         try:
-            helper = None if predictive or (title and natural) else _protected_title_wgc(os.environ)
+            helper = None if predictive else _protected_title_wgc(os.environ)
             if helper is not None:
-                if title:
-                    title_wgc = _TitleWgc(helper)
-                else:
-                    natural_wgc = _NaturalWgc(helper)
+                title_wgc = _TitleWgc(helper)
         except (OSError, RuntimeError, ValueError, AttributeError):
             pass
-        if not (title_wgc or natural_wgc):
-            return None, "natural_wgc_scope_unavailable" if natural else "title_wgc_scope_unavailable"
+        if title_wgc is None:
+            return None, "title_wgc_scope_unavailable"
     try:
         cwd, exe = verified_game(game, adapted=False)
         config = _profile(cwd) if title_wgc is None else {"mode": "natural", "tag": "SR01"}
@@ -501,7 +418,7 @@ def capture(game, progress, *, predictive=False):
         if frida.__version__ != VERSION:
             return None, "provider_unavailable"
         return observe(frida.get_local_device(), cwd, exe, config, frida.ProcessNotFoundError,
-                       progress=progress, title_wgc=title_wgc, natural_wgc=natural_wgc)
+                       progress=progress, title_wgc=title_wgc, canvas=canvas)
     except ImportError:
         return None, "provider_unavailable"
     except Exception:
@@ -513,7 +430,12 @@ def main():
     parser.add_argument("game", type=Path)
     parser.add_argument("--observe-first-key-window", action="store_true",
                         help="start selector with Space; observe chart eligibility without rhythm keys")
+    parser.add_argument("--observe-final-canvas", action="store_true",
+                        help="read-only SR01 local canvas, print scalar counts only")
     args = parser.parse_args()
+    canvas = canvas_wire.CanvasCollector() if args.observe_final_canvas else None
+    if canvas is not None and args.observe_first_key_window:
+        parser.error("final canvas observation is separate from the passive key-window route")
     closed = False
 
     def progress(category):
@@ -526,11 +448,15 @@ def main():
         verdict, failure = capture(args.game, progress, predictive=True)
         label = "HY_RHYTHM_KEY_WINDOW="
     else:
-        verdict, failure = capture(args.game, progress)
-        label = ("HY_NATURAL_WGC=" if os.environ.get("HY_OBSERVE_NATURAL_WGC") == "true" else
-                 "HY_TITLE_WGC=" if os.environ.get("HY_OBSERVE_TITLE_WGC") == "true" else "HY_RHYTHM_NATURAL=")
+        verdict, failure = capture(args.game, progress, canvas=canvas)
+        label = "HY_TITLE_WGC=" if os.environ.get("HY_OBSERVE_TITLE_WGC") == "true" else "HY_RHYTHM_NATURAL="
     print(label + (failure if verdict is None else json.dumps(verdict, separators=(",",":"))), flush=True)
     code = 2 if verdict is None else 0
+    if canvas is not None:
+        summary = canvas.summary()
+        print("HY_FINAL_CANVAS=" + json.dumps(summary, separators=(",", ":")), flush=True)
+        if summary["state"] != "complete" or summary["fresh_crops"] == 0:
+            code = 2
     if closed and os.name == "nt":
         os._exit(code)
     return code

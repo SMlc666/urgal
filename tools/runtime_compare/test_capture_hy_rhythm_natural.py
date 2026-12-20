@@ -68,7 +68,7 @@ class HostTests(unittest.TestCase):
               detach_before_hover=False, phase_before_press=None, hover_details=None,
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
               arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
-              natural_wgc=None):
+              canvas=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -101,10 +101,7 @@ class HostTests(unittest.TestCase):
         def notify(fields):
             if fields is None:
                 return
-            if isinstance(fields, tuple):
-                data = {"schema": 1, "event": fields[0], "fields": fields[1]}
-            else:
-                data = {"schema":1,"event":wire_event,"fields":fields} if isinstance(fields,dict) else fields
+            data = {"schema":1,"event":wire_event,"fields":fields} if isinstance(fields,dict) else fields
             device.handlers["message"]({"type":"send","payload":data}, None)
 
         def tap(pid, *, point, size, before_press, recheck, expected_window, uncoalesced_move):
@@ -133,11 +130,16 @@ class HostTests(unittest.TestCase):
                 # return the same value for consecutive calls in this mock.
                 if not coincident:
                     stamp += 100
-                if isinstance(payload, list):
-                    for receipt in payload:
-                        notify(receipt)
-                else:
-                    notify(payload)
+                notify(payload)
+                if canvas is not None:
+                    for record, layout, data in (
+                        (dict(kind="frame",seq=0,t_us=5), "rgb565le", b"\x00" * 118 * 82 * 2),
+                        (dict(kind="anchor",name="judgment",action_id="first_l",score_delta=0,t_us=10), None, None),
+                        (dict(kind="frame",seq=1,t_us=200010), None, None),
+                        (dict(kind="anchor",name="window_end",action_id="first_l",t_us=200010), None, None),
+                    ):
+                        device.handlers["message"]({"type":"send","payload":{"schema":1,
+                            "event":"hy.canvas.record","layout":layout,"record":record}},data)
             return "native_input_up_unverified" if point == failure_edge else None
 
         def select_key(pid, *, expected_window, before_press):
@@ -172,8 +174,9 @@ class HostTests(unittest.TestCase):
               patch.object(host, "foreground_owned_client", return_value=99),
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
-                                 progress=stages.append, now=now, wait=lambda _:None, timeout=5,
-                                 natural_wgc=natural_wgc)
+                                 progress=stages.append, now=now, wait=lambda _:None, timeout=5, canvas=canvas)
+        if canvas is not None:
+            self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
         self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
         self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
         self.assertEqual(stages[-1], "closed")
@@ -183,6 +186,14 @@ class HostTests(unittest.TestCase):
         (award, failure), pressed, stages = self.drive()
         self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
         self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
+
+    def test_opt_in_final_canvas_is_local_and_does_not_send_a_rhythm_key(self):
+        canvas = host.canvas_wire.CanvasCollector()
+        (award, failure), pressed, _ = self.drive(canvas=canvas)
+        self.assertEqual((award, failure, pressed), (MISS, None, [TITLE, SELECTOR]))
+        self.assertEqual(canvas.summary()["fresh_crops"], 1)
+        self.assertEqual(canvas.summary()["note"], "unidentified")
+        self.assertEqual(canvas.packet()["records"][0], {"kind":"frame","seq":0,"t_us":5})
 
     def test_selector_binding_refusal_never_taps_play(self):
         result, pressed, stages = self.drive(arm_selector=False)
@@ -312,36 +323,6 @@ class HostTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.drive(**args)[0],(None,expected))
 
-    def test_natural_wgc_joins_only_early_exact_row_and_native_score(self):
-        row = {"index": 0, "clock": 869395, "lane": 6}
-        early = ("hy.rhythm.natural-wgc-arm", {"target": row, "arm": "1000000"})
-        complete = {"target": row, "lower": "5600000", "upper": "5600200", "end": "6200000", **MISS}
-        late = "hy.rhythm.natural-wgc"
-        for payload, scalar, expected in (
-            ([early, (late, complete)], 1, False), ([early, (late, complete)], 2, True),
-            ([(late, complete)], 2, "natural_wgc_receipt_unverified"),
-            ([early, (late, dict(complete, target=dict(row, lane=5)))], 2, "natural_wgc_row_unverified"),
-            ([early, (late, dict(complete, end="5600100"))], 2, "natural_wgc_clock_unverified"),
-            ([early, (late, complete)], 0, "natural_wgc_no_bracketed_crops"),
-            ([early, (late, complete)], -2, "natural_wgc_score_roi_changed"),
-        ):
-            calls = []
-            def finish(run, *fences):
-                self.assertEqual((run, fences), (8, (5600000, 5600200, 6200000)))
-                return scalar
-            probe = SimpleNamespace(hold=lambda *_: 7, begin=lambda *args: 8 if args == (7, 99) else 0,
-                                    poll=lambda run, arm: calls.append((run, arm)) or 0,
-                                    finish=finish, end=lambda run: calls.append(("end", run)), close=lambda _: None)
-            (award, failure), pressed, _ = self.drive(payload=payload, natural_wgc=probe)
-            self.assertEqual(pressed, [TITLE, SELECTOR])
-            self.assertEqual(calls[0], (8, 0))
-            self.assertEqual(calls[-1], ("end", 8))
-            if type(expected) is bool:
-                self.assertEqual((award, failure), ({"scope": "natural_first_l", **MISS,
-                                                     "score_roi_unchanged": True, "staff_roi_changed": expected}, None))
-            else:
-                self.assertEqual((award, failure), (None, expected))
-
     def test_title_wgc_native_diagnostics_are_bounded_categories(self):
         self.assertEqual([host._title_wgc_status(i) for i in range(0, -11, -1)], [
             "title_wgc_no_pair", "title_wgc_owner_unverified", "title_wgc_geometry_unverified",
@@ -393,7 +374,7 @@ class HostTests(unittest.TestCase):
 class GeneratedTitleWgc(unittest.TestCase):
     def test_owned_no_input_compositor_and_wrong_binding(self):
         exe = Path(os.environ["URGAL_GENERATED_TITLE_EXE"]).resolve(strict=True)
-        probe = host._NaturalWgc(Path(os.environ["URGAL_GENERATED_TITLE_DLL"]).resolve(strict=True))
+        probe = host._TitleWgc(Path(os.environ["URGAL_GENERATED_TITLE_DLL"]).resolve(strict=True))
         child = subprocess.Popen([str(exe)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         hold = None
         try:
@@ -411,34 +392,10 @@ class GeneratedTitleWgc(unittest.TestCase):
             # Timer painting is local to the generated fixture; this driver sends nothing.
             result = probe.frames(hold, window)
             self.assertTrue(result == 2, host._title_wgc_status(result))
-            self.assertIsNone(probe.begin(hold, 0))
-            run = probe.begin(hold, window)
-            self.assertTrue(run is not None)
-            try:
-                # Windows perf_counter is QPC, floored to 100 ns like the native clocks.
-                tick = lambda: time.perf_counter_ns() // 100
-                arm = tick()
-                def sample_for(seconds):
-                    until = time.perf_counter() + seconds
-                    while time.perf_counter() < until:
-                        self.assertGreaterEqual(probe.poll(run, arm), 0)
-                        time.sleep(.004)
-                sample_for(.18)
-                lower = tick()
-                time.sleep(.003)
-                upper = tick()
-                sample_for(.125)
-                end = tick()
-                self.assertEqual(probe.finish(run, lower, upper, end), 2)
-                self.assertLess(probe.finish(run, lower, end, upper), 0)
-                self.assertLess(probe.finish(run, arm - 10, arm - 8, arm - 2), 0)
-            finally:
-                probe.end(run)
             child.terminate()
             child.wait(timeout=2)
             self.assertEqual(probe.frames(hold, window), -1)
             print("WINDOWS_TITLE_WGC=generated_two_fresh_frames controls_rejected=wrong_image,wrong_window,dead_child scope=title_readiness")
-            print("WINDOWS_NATURAL_WGC=generated_fixed_rois controls_rejected=wrong_window,clock_outside")
         finally:
             if child.poll() is None:
                 child.terminate()

@@ -23,36 +23,6 @@ class Motion(Enum):
     UNRESOLVED = "unresolved"
 
 
-class Trajectory(Enum):
-    """Observed visual coverage, separate from the compatibility verdict."""
-
-    UNRESOLVED = "unresolved"
-    FIRST_SHIFT_ONLY = "first_shift_only"
-    PROGRESSED_NO_RETURN = "progressed_no_return"
-    RETURN_OBSERVED = "return_observed"
-    COMPLETE_BOUNCE = "complete_bounce"
-    COMPLETE_FLAT = "complete_flat"
-    COMPLETE_ABSENT = "complete_absent"
-    COMPLETE_FLAT_OR_ABSENT = "complete_flat_or_absent"
-
-
-@dataclass(frozen=True)
-class VisualEvidence:
-    trajectory: Trajectory
-    tick_zero_dy: int | None
-    qualified_ticks: tuple[int, ...]
-
-    @property
-    def motion(self) -> Motion:
-        if self.trajectory in (Trajectory.PROGRESSED_NO_RETURN,
-                               Trajectory.RETURN_OBSERVED, Trajectory.COMPLETE_BOUNCE):
-            return Motion.BOUNCE
-        if self.trajectory in (Trajectory.COMPLETE_FLAT, Trajectory.COMPLETE_ABSENT,
-                               Trajectory.COMPLETE_FLAT_OR_ABSENT):
-            return Motion.FLAT_OR_ABSENT
-        return Motion.UNRESOLVED
-
-
 @dataclass(frozen=True)
 class Row:
     """Local chart load generation, ordinal, authored clock, and native lane."""
@@ -141,54 +111,33 @@ def reduce_note(judgment: Judgment, score: Score, paints: tuple[Paint, ...]) -> 
     if score.after not in {min(maximum, score.before + n) for n in candidates}:
         raise ValueError("score transition contradicts the tier")
 
-    motion = measure_visual_paints(row, judgment.committed, paints).motion
-    return Result(judgment.tier, score.after - score.before, motion)
-
-
-def measure_visual_paints(row: Row, after: int, paints: tuple[Paint, ...]) -> VisualEvidence:
-    """Reduce independent same-row paints, not draw-list claims or score."""
-
-    by_tick: dict[int, set[int | None]] = {}
-    last_ordinal, last_tick = after, -1
-    baseline = paints[0].baseline_y if paints else None
+    available_ticks: set[int] = set()
+    last_ordinal, last_tick = judgment.committed, -1
+    shifted_at: list[int] = []
+    return_at: list[int] = []
     for paint in paints:
         if paint.row != row or paint.ordinal <= last_ordinal or paint.tick < max(last_tick, 0):
             raise ValueError("not an ordered same-row post-judgment paint")
-        if paint.baseline_y != baseline:
-            raise ValueError("baseline changed for the same lane")
         last_ordinal, last_tick = paint.ordinal, paint.tick
-        offset = None if paint.submitted_y is None else paint.submitted_y - paint.baseline_y
-        if offset is not None and offset not in (0, 4, 8, 12, 16):
+        if paint.tick <= 4:
+            available_ticks.add(paint.tick)
+        if paint.submitted_y is None:
+            continue
+        offset = paint.submitted_y - paint.baseline_y
+        if offset not in (0, 4, 8, 12, 16):
             raise ValueError("not a Hy note bounce displacement")
-        if offset and (paint.tick >= 4 or offset != 4 * (4 - paint.tick)):
-            raise ValueError("displacement contradicts elapsed logical ticks")
-        offsets = by_tick.setdefault(paint.tick, set())
-        if offset is not None and any(y is not None and y != offset for y in offsets):
-            raise ValueError("contradictory visible paints in one tick")
-        offsets.add(offset)
-
-    tick_zero = by_tick.get(0, set())
-    tick_zero_dy = next(iter(tick_zero)) if len(tick_zero) == 1 else None
-    window = range(5)
-    qualified = tuple(k for k in window if k in by_tick)
-    shifted_at = [k for k, values in by_tick.items() if any(y for y in values)]
-    returned = any(k >= 4 and 0 in values for k, values in by_tick.items())
-    if shifted_at:
-        if all(by_tick.get(k) == {4 * (4 - k)} for k in window):
-            kind = Trajectory.COMPLETE_BOUNCE
-        elif returned:
-            kind = Trajectory.RETURN_OBSERVED
-        elif len(shifted_at) > 1:
-            kind = Trajectory.PROGRESSED_NO_RETURN
-        else:
-            kind = Trajectory.FIRST_SHIFT_ONLY
-    elif len(qualified) == len(window):
-        if all(by_tick[k] == {0} for k in window):
-            kind = Trajectory.COMPLETE_FLAT
-        elif all(by_tick[k] == {None} for k in window):
-            kind = Trajectory.COMPLETE_ABSENT
-        else:
-            kind = Trajectory.COMPLETE_FLAT_OR_ABSENT
+        if offset:
+            if paint.tick >= 4 or offset != 4 * (4 - paint.tick):
+                raise ValueError("displacement contradicts elapsed logical ticks")
+            shifted_at.append(paint.tick)
+        elif paint.tick >= 4:
+            return_at.append(paint.tick)
+    if shifted_at and (
+        any(t > shifted_at[0] for t in shifted_at[1:]) or return_at
+    ):
+        motion = Motion.BOUNCE
+    elif not shifted_at and available_ticks == {0, 1, 2, 3, 4}:
+        motion = Motion.FLAT_OR_ABSENT
     else:
-        kind = Trajectory.UNRESOLVED
-    return VisualEvidence(kind, tick_zero_dy, qualified)
+        motion = Motion.UNRESOLVED
+    return Result(judgment.tier, score.after - score.before, motion)

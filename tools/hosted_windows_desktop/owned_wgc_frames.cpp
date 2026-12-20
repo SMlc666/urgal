@@ -1,4 +1,4 @@
-// Scalar observations on a holder-bound window. No desktop selection, pixel export, or input.
+// Scalar readiness on a holder-bound window. No desktop selection, pixel readback, or input.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -12,7 +12,6 @@
 #include <winrt/Windows.Graphics.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
-#include <array>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -147,7 +146,7 @@ struct Launch {
 };
 
 struct Sample {
-    Direct3D11CaptureFrame frame{nullptr}; // A fixed in-process consumer borrows Surface() here.
+    Direct3D11CaptureFrame frame{nullptr}; // A future in-process consumer may borrow Surface() here.
     std::int64_t source{};
 };
 
@@ -164,7 +163,6 @@ struct Session {
     GraphicsCaptureItem item{nullptr};
     Direct3D11CaptureFramePool pool{nullptr};
     GraphicsCaptureSession capture{nullptr};
-    winrt::com_ptr<ID3D11Device> d3d;
 
     ~Session() noexcept
     {
@@ -258,6 +256,7 @@ struct Session {
         const auto size = item.Size();
         if (!same_size(size)) return Probe::geometry;
 
+        winrt::com_ptr<ID3D11Device> d3d;
         auto create = [&](D3D_DRIVER_TYPE driver) {
             return D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 nullptr, 0, D3D11_SDK_VERSION, d3d.put(), nullptr, nullptr);
@@ -296,162 +295,6 @@ struct Session {
         } catch (...) { return Probe::frame; }
     }
 };
-
-struct Region { UINT x, y, w, h; };
-constexpr Region score_roi{97, 360, 38, 20}, staff_roi{190, 345, 118, 82};
-constexpr auto stage_w = score_roi.w + staff_roi.w;
-constexpr std::int64_t ms = 10'000; // QPC/WGC 100 ns units.
-struct CropSample {
-    std::int64_t source{}, read{};
-    std::array<std::uint32_t, score_roi.w * score_roi.h> score{};
-    std::array<std::uint32_t, staff_roi.w * staff_roi.h> staff{};
-};
-
-constexpr int side(std::int64_t source, std::int64_t read, std::int64_t arm,
-                   std::int64_t lower, std::int64_t upper, std::int64_t end) noexcept
-{
-    if (!clears(source, arm) || !clears(read, source) || !clears(end, read)) return 0;
-    if (clears(lower, read) && lower - source <= 125 * ms) return -1;
-    if (clears(source, upper) && read - upper <= 100 * ms) return 1;
-    return 0; // Missing, overlap, or too far from the observed transition.
-}
-static_assert(side(102, 106, 100, 108, 110, 120) == -1);
-static_assert(side(112, 116, 100, 108, 110, 120) == 1);
-static_assert(side(98, 106, 100, 108, 110, 120) == 0);
-static_assert(side(104, 110, 100, 108, 110, 120) == 0);
-static_assert(side(110, 116, 100, 108, 110, 120) == 0);
-static_assert(side(112, 120, 100, 108, 110, 120) == 0);
-
-struct CropComparison {
-    int before{}, after{};
-    bool same_score{true}, staff_changed{};
-    constexpr void add(int at, bool score_equal, bool staff_equal)
-    {
-        if (!at) return;
-        if (at < 0) ++before;
-        else { ++after; staff_changed |= !staff_equal; }
-        same_score &= score_equal;
-    }
-    constexpr int result() const
-    {
-        return !same_score ? -2 : before < 2 || after < 1 ? 0 : 1 + int(staff_changed);
-    }
-};
-constexpr int crop_control(bool stable, bool moving, bool post = true)
-{
-    CropComparison proof;
-    proof.add(-1, true, true);
-    proof.add(-1, true, false); // Motion before the bracket is not after-evidence.
-    proof.add(int(post), stable, !moving);
-    return proof.result();
-}
-static_assert(crop_control(true, false) == 1 && crop_control(true, true) == 2);
-static_assert(crop_control(false, true) == -2 && crop_control(true, true, false) == 0);
-
-struct Sequence {
-    Session session;
-    winrt::com_ptr<ID3D11DeviceContext> context;
-    winrt::com_ptr<ID3D11Texture2D> staging;
-    std::array<CropSample, 64> samples{};
-    std::size_t count{};
-    std::int64_t prior{}, arm{};
-    bool failed{};
-    explicit Sequence(const Launch& launch) : session(launch) {}
-
-    bool start(HWND window)
-    {
-        prior = qpc100ns();
-        if (!prior || session.start(window) != Probe::sample) return false;
-        session.d3d->GetImmediateContext(context.put());
-        D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = stage_w; desc.Height = staff_roi.h;
-        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        return context && SUCCEEDED(session.d3d->CreateTexture2D(&desc, nullptr, staging.put()));
-    }
-
-    int poll(std::int64_t mark)
-    {
-        if (mark < 0 || (arm && arm != mark) || (mark && mark > qpc100ns())) return -1;
-        arm = mark;
-        Sample sample;
-        const auto status = session.next(prior, sample);
-        if (status == Probe::no_pair) return 0;
-        if (status != Probe::sample) return -1;
-        prior = sample.source;
-        if (!arm || !clears(sample.source, arm)) return 0;
-        if (count == samples.size() || !copy(sample, samples[count]) ||
-            (count && !clears(samples[count].read, samples[count-1].read))) return -1;
-        ++count;
-        return 1;
-    }
-
-    bool copy(const Sample& sample, CropSample& row)
-    {
-        auto access = sample.frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-        winrt::com_ptr<ID3D11Texture2D> src;
-        winrt::check_hresult(access->GetInterface(__uuidof(ID3D11Texture2D), src.put_void()));
-        D3D11_TEXTURE2D_DESC desc{}; src->GetDesc(&desc);
-        if (desc.Width != UINT(session.visible.right - session.visible.left) ||
-            desc.Height != UINT(session.visible.bottom - session.visible.top) ||
-            desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || desc.SampleDesc.Count != 1) return false;
-        const auto x = UINT(session.origin.x - session.visible.left);
-        const auto y = UINT(session.origin.y - session.visible.top);
-        auto copy_roi = [&](Region r, UINT dst) {
-            const D3D11_BOX box{x+r.x, y+r.y, 0, x+r.x+r.w, y+r.y+r.h, 1};
-            context->CopySubresourceRegion(staging.get(), 0, dst, 0, 0, src.get(), 0, &box);
-        };
-        copy_roi(score_roi, 0);
-        copy_roi(staff_roi, score_roi.w);
-        D3D11_MAPPED_SUBRESOURCE map{};
-        context->Flush();
-        const auto start = qpc100ns();
-        if (start <= 0) return false;
-        const auto deadline = start + 8 * ms;
-        auto hr = context->Map(staging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map);
-        while (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-            const auto now = qpc100ns();
-            if (now < start || now >= deadline) break;
-            Sleep(0);
-            hr = context->Map(staging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map);
-        }
-        if (FAILED(hr)) return false;
-        const bool valid = map.pData && map.RowPitch >= stage_w * 4;
-        if (valid) {
-            auto cpu = static_cast<const std::uint8_t*>(map.pData);
-            for (UINT j = 0; j < score_roi.h; ++j)
-                std::memcpy(row.score.data() + j*score_roi.w, cpu + j*map.RowPitch, score_roi.w*4);
-            for (UINT j = 0; j < staff_roi.h; ++j)
-                std::memcpy(row.staff.data() + j*staff_roi.w, cpu + j*map.RowPitch + score_roi.w*4, staff_roi.w*4);
-        }
-        context->Unmap(staging.get(), 0);
-        row.source = sample.source; row.read = qpc100ns();
-        const auto nonflat = [](const auto& pixels) {
-            for (const auto p : pixels) if ((p ^ pixels[0]) & 0xffffff) return true;
-            return false;
-        };
-        return valid && nonflat(row.score) && nonflat(row.staff) &&
-            clears(row.read, row.source) && session.current() == Probe::sample;
-    }
-
-    int finish(std::int64_t lower, std::int64_t upper, std::int64_t end) const
-    {
-        if (failed || !clears(lower, arm) || !clears(upper, lower) || !clears(end, upper) ||
-            end - lower > 200 * ms || !clears(qpc100ns(), end) || session.current() != Probe::sample)
-            return -1;
-        const CropSample* baseline = nullptr;
-        CropComparison proof;
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto& row = samples[i];
-            const auto at = side(row.source, row.read, arm, lower, upper, end);
-            if (!at) continue;
-            if (!baseline) baseline = &row;
-            proof.add(at, row.score == baseline->score, row.staff == baseline->staff);
-        }
-        return proof.result();
-    }
-};
 }
 
 extern "C" __declspec(dllexport) Launch* __cdecl UrgalWgcHoldTitle(DWORD pid, const wchar_t* path) noexcept
@@ -486,28 +329,3 @@ extern "C" __declspec(dllexport) int __cdecl UrgalWgcTitleFrames(const Launch* l
 }
 
 extern "C" __declspec(dllexport) void __cdecl UrgalWgcReleaseTitle(Launch* launch) noexcept { delete launch; }
-
-extern "C" __declspec(dllexport) Sequence* __cdecl UrgalWgcBeginNatural(const Launch* held, HWND window) noexcept
-{
-    try {
-        if (!held) return nullptr;
-        auto run = std::make_unique<Sequence>(*held);
-        return run->start(window) ? run.release() : nullptr;
-    } catch (...) { return nullptr; }
-}
-
-extern "C" __declspec(dllexport) int __cdecl UrgalWgcPollNatural(Sequence* run, std::int64_t mark) noexcept
-{
-    if (!run || run->failed) return -1;
-    try { const auto result = run->poll(mark); if (result >= 0) return result; } catch (...) {}
-    run->failed = true;
-    return -1;
-}
-
-extern "C" __declspec(dllexport) int __cdecl UrgalWgcFinishNatural(
-    const Sequence* run, std::int64_t lower, std::int64_t upper, std::int64_t end) noexcept
-{
-    return run ? run->finish(lower, upper, end) : -1;
-}
-
-extern "C" __declspec(dllexport) void __cdecl UrgalWgcEndNatural(Sequence* run) noexcept { delete run; }

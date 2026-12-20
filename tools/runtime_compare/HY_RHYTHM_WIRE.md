@@ -308,29 +308,3 @@ window ownership, then verifies the actual cursor landed at the exact point.
 A [Win32 motion event](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput)
 is not proof of engine acceptance: the same newer typed native hover and the
 post-hover ownership and geometry checks still gate the single Play click.
-
-### Fixed-region natural-miss control
-
-On the existing owner-dispatched canonical-main `hy-sr-rhythm-natural`
-exact-cache lane, opt into `hy_observe_natural_wgc` alone. The default
-no-graphics route and zero-input title option are unchanged; the options
-exclude each other and the predictive selector route. This trial uses
-only the existing Free Play and Play clicks, no note key or retry.
-
-The same launch-pinned WGC session begins after the checked Play release.
-Native code marks the pinned SR01 first-row approach before the target,
-takes process QPC before the actual timeout score call and after its
-same-row commit, then closes on checked same-chart progress before the
-following authored cursor. WGC accepts only fresh compositor stamps
-with at least two qualified pre samples and one qualified post sample
-(the latter no more than 100 ms after the commit). Both GPU crops are
-fixed, mapped to the owned client, checked for nonflat content and kept
-only in private memory. No frame, clock, coordinates or identity is
-published. An ordering gap or changed score region refuses the trial.
-
-`HY_NATURAL_WGC` reports first-row native timeout score 0→0 separately
-from unchanged score-region pixels and whether the staff region changed.
-This is an independent no-note control, not a decoded visible score,
-unique L glyph, bounce comparison, or parity verdict. Keyed qualification
-still needs the verified normal owned down/up, actual next-poll/row
-commit, and authored glyph/score references at both clients.

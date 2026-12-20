@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}, naturalWgc = false) {
+function setup(overrides = {}, alter = () => {}) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -32,10 +32,9 @@ function setup(overrides = {}, alter = () => {}, naturalWgc = false) {
     const START = 0x421be4, FRAME = 0x441200, KEY = 0x44183c, SCORE = 0x4410e8;
     const PATH = 'C:\\test\\SR.exe';
     const UNIT = 0x10010000, CHART = 0x10020000, EBP = 0x10030000;
-    const SLICE = UNIT + 0x1d08, lane = naturalWgc ? 6 : 4, scan = naturalWgc ? 0x26 : 0x24;
-    const clock = naturalWgc ? 869395 : 100000, nextClock = naturalWgc ? 888294 : clock + 20000;
-    const role = {mode:'keyboard', count:naturalWgc ? 252 : 2, tag:naturalWgc ? 'SR01' : 'FAKE', scan,
-        target:{index:0, clock,lane}, next:{index:1,clock:nextClock,lane:5}, ...overrides};
+    const SLICE = UNIT + 0x1d08, lane = 4, scan = 0x24, clock = 100000;
+    const role = {mode:'keyboard', count:2, tag:'FAKE', scan,
+        target:{index:0, clock,lane}, next:{index:1,clock:clock+20000,lane:5}, ...overrides};
     const pcode = [
         [START, [0x55,0x8b,0xec,0x83,0xc4,0xc8,0x53,0x56,0x57]],
         [FRAME, [0x55,0x8b,0xec,0x81,0xc4,0x60,0xff,0xff,0xff,0x53,0x56,0x57]],
@@ -55,35 +54,23 @@ function setup(overrides = {}, alter = () => {}, naturalWgc = false) {
     word(0x57dc7c+scan*4,lane);
     const PROCESS = {mainModule:{base:ptr(0x400000),size:0x251000,path:PATH},
         platform:'windows',arch:'ia32',pointerSize:4,
-        getModuleByName: name => {
-            assert.equal(name, 'kernel32.dll');
-            return {getExportByName: n => n};
-        },
         findModuleByAddress: p => p.toUInt32() === 0x1200ac44 ?
             {name:'dinput.dll',path:'C:\\Windows\\SysWOW64\\dinput.dll'} : null};
     const mutation = {Process: PROCESS, installPath: PATH, byte, word, role};
     alter(mutation);
-    let qpc = 99000;
     const v = {Process:mutation.Process, ptr, rpc:{},
-        Memory: {alloc: () => ({readS64() { return this.value; }})},
-        NativeFunction: function (name) {
-            return p => {
-                p.value = name === 'QueryPerformanceFrequency' ? 10000000 : (qpc += 1000);
-                return 1;
-            };
-        },
         Interceptor:{attach(p, h) { hooks.set(p.toUInt32(),h); return {detach:() => hooks.delete(p.toUInt32())}; },
                      flush() {}},
         send: x => results.push(JSON.parse(JSON.stringify(x)))};
     vm.runInNewContext(source,v);
-    const installed = v.rpc.exports.install(mutation.installPath, role, naturalWgc);
+    const installed = v.rpc.exports.install(mutation.installPath, role);
     word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
     byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
-    word(UNIT+0xbe0,CHART); word(UNIT+0xbe4,role.count); word(UNIT+0x229,naturalWgc ? 0x31305253 : 0x454b4146);
+    word(UNIT+0xbe0,CHART); word(UNIT+0xbe4,2); word(UNIT+0x229,0x454b4146);
     word(UNIT+0xbf0,0); word(UNIT+0x2018,0); word(UNIT+0x2014,20); word(UNIT+0x201c,0);
-    for (const [offset, n] of [[0,clock],[8,1],[12,lane],[24,0],[28,nextClock],[28+8,1],[28+12,5],[28+24,0]])
+    for (const [offset, n] of [[0,clock],[8,1],[12,lane],[24,0],[28,clock+20000],[28+12,5]])
         word(CHART+offset,n);
-    byte(CHART+0x14,0); byte(CHART+28+0x14,0);
+    byte(CHART+0x14,0);
     word(UNIT+0x1c14+lane*4,0);
     word(SLICE-4,scan); byte(SLICE,0x80);
 
@@ -306,33 +293,5 @@ test('passive-only instruction signatures and keyboard GUID are checked', () => 
         const change = m => m.byte(at,0xaa);
         assert.equal(setup({mode:'predictive'},change).installed,false);
         assert.equal(setup({mode:'natural'},change).installed,true);
-    }
-});
-
-test('no-note WGC requires an early exact-row arm and a later same-chart post fence', () => {
-    for (const mutation of ['none','no_arm','wrong_row','late_post','wrong_next']) {
-        const f = setup({mode:'natural'}, () => {}, true);
-        assert.equal(f.installed,true);
-        f.prerun();
-        if (mutation !== 'no_arm') {
-            f.word(f.UNIT+0xbf0,f.clock-16000);
-            f.frame()();
-            assert.deepEqual(f.results, [{schema:1, event:'hy.rhythm.natural-wgc-arm',
-                fields:{target:{index:0,clock:f.clock,lane:6},arm:'100000'}}]);
-        }
-        f.miss({row: mutation === 'wrong_row' ? 1 : 0});
-        if (mutation === 'no_arm' || mutation === 'wrong_row') {
-            assert.equal(f.results.at(-1),'context_unavailable');
-            continue;
-        }
-        assert.equal(f.results.length,1); // The miss/receipt alone is not a post-capture fence.
-        if (mutation === 'wrong_next') f.word(f.CHART+28,888295);
-        f.word(f.UNIT+0xbf0,mutation === 'late_post' ? 888294 : 886000);
-        f.frame()();
-        if (mutation !== 'none') assert.equal(f.results.at(-1),'context_unavailable');
-        else assert.deepEqual(f.results.at(-1),{schema:1,event:'hy.rhythm.natural-wgc',fields:{
-            target:{index:0,clock:f.clock,lane:6},lower:'101000',upper:'102000',end:'103000',
-            trigger:'timeout',tier:0,score_before:0,score_after:0,motion:'unresolved'
-        }});
     }
 });
