@@ -100,7 +100,7 @@ func save_store() -> bool:
 	return true
 
 
-func upsert_game(uri: String, title: String, engine_id := "", now_unix := -1) -> Dictionary:
+func upsert_game(uri: String, title: String, engine_id := "", now_unix := -1, touch_last_played := false) -> Dictionary:
 	if uri.is_empty():
 		return {}
 	var stamp := now_unix if now_unix >= 0 else int(Time.get_unix_time_from_system())
@@ -118,6 +118,8 @@ func upsert_game(uri: String, title: String, engine_id := "", now_unix := -1) ->
 		entry["engine_id"] = engine_id
 	if int(entry.get("added_unix", 0)) <= 0:
 		entry["added_unix"] = stamp
+	if touch_last_played:
+		entry["last_played_unix"] = stamp
 	games[uri] = entry
 	save_store()
 	return entry
@@ -145,7 +147,19 @@ func record_play_session(uri: String, elapsed_seconds: int, now_unix := -1) -> D
 func remove_game(uri: String) -> bool:
 	if not games.has(uri):
 		return false
+	var previous: Dictionary = games[uri]
 	games.erase(uri)
+	if not save_store():
+		games[uri] = previous
+		return false
+	return true
+
+
+func restore_game(entry: Dictionary) -> bool:
+	var uri := String(entry.get("uri", ""))
+	if uri.is_empty():
+		return false
+	games[uri] = entry.duplicate(true)
 	return save_store()
 
 

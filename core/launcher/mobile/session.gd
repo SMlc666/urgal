@@ -6,16 +6,20 @@ extends Control
 const Library := preload("res://core/launcher/mobile/library.gd")
 const ThemeUtil := preload("res://core/launcher/mobile/theme_palette.gd")
 const DOUBLE_BACK_WINDOW_MS := 2000
+const PLAYTIME_CHECKPOINT_MS := 30000
 
 var library := Library.new()
 var overlay: UrgalMobileOverlay
 var host: UrgalLauncher
+var clock_msec: Callable = func() -> int: return Time.get_ticks_msec()
 var _rollback := false
 var _active_path := ""
 var _session_accum_ms := 0
 var _resume_ticks_ms := 0
+var _last_checkpoint_ms := 0
 var _foreground := false
-var _last_back_ms := -10000
+var _last_back_exit_ms := -10000
+var _back_dispatch_frame := -1
 var _toast_panel := PanelContainer.new()
 var _toast_label := Label.new()
 var _toast_hide_ms := 0
@@ -36,6 +40,10 @@ func _ready() -> void:
 	_request_insets.call_deferred()
 	get_tree().quit_on_go_back = false
 	_orientation(false)
+
+
+func _now_msec() -> int:
+	return int(clock_msec.call())
 
 
 func _build_toast() -> void:
@@ -86,8 +94,11 @@ func _position_toast() -> void:
 
 
 func _process(_delta: float) -> void:
-	if _toast_panel.visible and Time.get_ticks_msec() >= _toast_hide_ms:
+	var now := _now_msec()
+	if _toast_panel.visible and now >= _toast_hide_ms:
 		_hide_toast()
+	if _foreground and not _active_path.is_empty() and now - _last_checkpoint_ms >= PLAYTIME_CHECKPOINT_MS:
+		_persist_playtime(false, now)
 
 
 func _on_preferences_changed() -> void:
@@ -145,11 +156,14 @@ func _play(path: String) -> void:
 	var title := String(det.get("title", library._heading.text))
 	var eid := String(result.get("engine_id", det.get("engine_id", "")))
 	library.record_launch_success(path, title, eid)
+	var now := _now_msec()
 	_active_path = path
 	_session_accum_ms = 0
-	_resume_ticks_ms = Time.get_ticks_msec()
+	_resume_ticks_ms = now
+	_last_checkpoint_ms = now
 	_foreground = true
-	_last_back_ms = -10000
+	_last_back_exit_ms = -10000
+	_back_dispatch_frame = -1
 	_hide_toast()
 
 	overlay = host.active_engine.create_mobile_overlay(library)
@@ -164,25 +178,58 @@ func _play(path: String) -> void:
 	_fit_game()
 
 
-func _flush_playtime() -> void:
-	if _foreground and not _active_path.is_empty():
-		var now := Time.get_ticks_msec()
-		if now > _resume_ticks_ms:
-			_session_accum_ms += now - _resume_ticks_ms
-		_resume_ticks_ms = now
+func _accumulate_playtime(now_ms := -1) -> void:
+	if not _foreground or _active_path.is_empty():
+		return
+	var now := now_ms if now_ms >= 0 else _now_msec()
+	if now > _resume_ticks_ms:
+		_session_accum_ms += now - _resume_ticks_ms
+	_resume_ticks_ms = now
+
+
+func _persist_playtime(force_touch := false, now_ms := -1) -> void:
+	if _rollback or _active_path.is_empty():
+		return
+	var now := now_ms if now_ms >= 0 else _now_msec()
+	_accumulate_playtime(now)
+	var whole_sec := int(_session_accum_ms / 1000)
+	if whole_sec > 0:
+		_session_accum_ms -= whole_sec * 1000
+		library.record_session_duration(_active_path, whole_sec)
+		_last_checkpoint_ms = now
+	elif force_touch:
+		library.record_session_duration(_active_path, 0)
+		_last_checkpoint_ms = now
+
+
+func should_close_session(engine: UrgalEngine) -> bool:
+	if not library.store.double_back_exit:
+		return true
+	var from_back := _back_dispatch_frame == Engine.get_process_frames()
+	if not from_back:
+		return true
+	if engine != null:
+		var status := engine.get_runtime_status()
+		if status.has("running") and not bool(status["running"]):
+			return true
+	var now := _now_msec()
+	if now - _last_back_exit_ms > DOUBLE_BACK_WINDOW_MS:
+		_last_back_exit_ms = now
+		_show_back_toast(now)
+		return false
+	_last_back_exit_ms = -10000
+	_hide_toast()
+	return true
 
 
 func returned() -> void:
-	_flush_playtime()
-	var finished_path := _active_path
-	var elapsed_sec := int(_session_accum_ms / 1000)
+	_persist_playtime(true)
 	_active_path = ""
 	_session_accum_ms = 0
 	_foreground = false
-	_last_back_ms = -10000
+	_last_back_exit_ms = -10000
+	_back_dispatch_frame = -1
 	_hide_toast()
-	if not _rollback and not finished_path.is_empty():
-		library.record_session_duration(finished_path, elapsed_sec)
 	if overlay != null:
 		var ending := overlay
 		overlay = null
@@ -210,13 +257,7 @@ func _notification(what: int) -> void:
 		return
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		if host.active_engine != null:
-			if library.store.double_back_exit:
-				var now := Time.get_ticks_msec()
-				if now - _last_back_ms > DOUBLE_BACK_WINDOW_MS:
-					_last_back_ms = now
-					_show_back_toast(now)
-					return
-				_hide_toast()
+			_back_dispatch_frame = Engine.get_process_frames()
 			if overlay != null:
 				overlay.platform_event(what)
 			else:
@@ -234,14 +275,20 @@ func _notification(what: int) -> void:
 		overlay.platform_event(what)
 
 	if what == NOTIFICATION_APPLICATION_PAUSED:
-		_flush_playtime()
-		_foreground = false
+		if _foreground:
+			_persist_playtime(false)
+			_foreground = false
 	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		library.sync_system_theme()
 		if host.active_engine != null and not _active_path.is_empty():
-			_resume_ticks_ms = Time.get_ticks_msec()
-			_foreground = true
-		elif host.active_engine == null and not library._busy and not library.freshly_picked and not library.current.is_empty() \
-				and not library.grants.has_read_grant(library.current):
-			library.reload()
+			if not _foreground:
+				var now := _now_msec()
+				_resume_ticks_ms = now
+				_last_checkpoint_ms = now
+				_foreground = true
+		elif host.active_engine == null and not library._busy:
+			library.refresh_grants()
 		_request_insets.call_deferred()
 		_fit_game.call_deferred()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		library.sync_system_theme()

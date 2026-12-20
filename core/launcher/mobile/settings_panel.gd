@@ -9,6 +9,7 @@ const ThemeUtil := preload("res://core/launcher/mobile/theme_palette.gd")
 
 var store: UrgalMobileLibraryStore
 var _heading := Label.new()
+var _error_label := Label.new()
 var _theme_title := Label.new()
 var _theme_hint := Label.new()
 var _theme_light := Button.new()
@@ -28,6 +29,9 @@ var _palette: Dictionary = ThemeUtil.LIGHT
 func _ready() -> void:
 	add_theme_constant_override("separation", 14)
 	_setup_label(_heading, "游玩与外观设置", 28, false)
+	_setup_label(_error_label, "", 15, false)
+	_error_label.set_meta("error", true)
+	_error_label.hide()
 	_setup_label(_theme_title, "书架主题", 17, false)
 	var theme_row := HBoxContainer.new()
 	theme_row.add_theme_constant_override("separation", 8)
@@ -41,7 +45,7 @@ func _ready() -> void:
 	_setup_label(_keep_on_hint, "游玩视觉小说期间保持屏幕常亮，避免自动息屏。", 14, true)
 
 	_setup_button(_double_back_btn, "", _toggle_double_back)
-	_setup_label(_double_back_hint, "开启后，在游戏内需连续按两次系统返回键才会退回书架。", 14, true)
+	_setup_label(_double_back_hint, "开启后，通过系统返回键退回书架时需连续按两次确认，不影响游戏内的返回操作。", 14, true)
 
 	_setup_button(_cutout_btn, "", _toggle_cutout)
 	_setup_label(_cutout_hint, "控制横屏游玩时画面是避让挖孔/手势区，还是居中铺满屏幕。", 14, true)
@@ -51,6 +55,7 @@ func _ready() -> void:
 
 
 func open() -> void:
+	_clear_error()
 	show()
 	_refresh()
 
@@ -64,6 +69,17 @@ func apply_appearance(pal: Dictionary, large: bool) -> void:
 	_palette = pal
 	_large = large
 	_refresh()
+
+
+func _show_error(message: String) -> void:
+	_error_label.text = message
+	_error_label.add_theme_color_override("font_color", _palette["invalid"])
+	_error_label.show()
+
+
+func _clear_error() -> void:
+	_error_label.text = ""
+	_error_label.hide()
 
 
 func _setup_label(item: Label, words: String, base_px: int, soft: bool) -> void:
@@ -87,16 +103,28 @@ func _setup_button(button: Button, words: String, callback: Callable, parent: Co
 func _set_theme(mode: String) -> void:
 	if store == null or store.theme_mode == mode:
 		return
+	var previous := store.theme_mode
 	store.theme_mode = mode
-	store.save_store()
+	if not store.save_store():
+		store.theme_mode = previous
+		_show_error("无法保存主题设置，请检查存储空间后重试。")
+		_refresh()
+		return
+	_clear_error()
 	preferences_changed.emit()
 
 
 func _toggle_keep_screen_on() -> void:
 	if store == null:
 		return
-	store.keep_screen_on = not store.keep_screen_on
-	store.save_store()
+	var previous := store.keep_screen_on
+	store.keep_screen_on = not previous
+	if not store.save_store():
+		store.keep_screen_on = previous
+		_show_error("无法保存屏幕常亮设置，请检查存储空间后重试。")
+		_refresh()
+		return
+	_clear_error()
 	_refresh()
 	preferences_changed.emit()
 
@@ -104,8 +132,14 @@ func _toggle_keep_screen_on() -> void:
 func _toggle_double_back() -> void:
 	if store == null:
 		return
-	store.double_back_exit = not store.double_back_exit
-	store.save_store()
+	var previous := store.double_back_exit
+	store.double_back_exit = not previous
+	if not store.save_store():
+		store.double_back_exit = previous
+		_show_error("无法保存返回键防误触设置，请检查存储空间后重试。")
+		_refresh()
+		return
+	_clear_error()
 	_refresh()
 	preferences_changed.emit()
 
@@ -113,8 +147,14 @@ func _toggle_double_back() -> void:
 func _toggle_cutout() -> void:
 	if store == null:
 		return
-	store.cutout_mode = "centered_full" if store.cutout_mode == "safe_area" else "safe_area"
-	store.save_store()
+	var previous := store.cutout_mode
+	store.cutout_mode = "centered_full" if previous == "safe_area" else "safe_area"
+	if not store.save_store():
+		store.cutout_mode = previous
+		_show_error("无法保存横屏区域设置，请检查存储空间后重试。")
+		_refresh()
+		return
+	_clear_error()
 	_refresh()
 	preferences_changed.emit()
 
@@ -149,7 +189,10 @@ func _apply_node_typography(node: Node) -> void:
 		var px := ThemeUtil.scale_px(int(node.get_meta("pixels")), _large)
 		node.add_theme_font_size_override("font_size", px)
 		if node is Label:
-			var is_soft := bool(node.get_meta("soft", false))
-			node.add_theme_color_override("font_color", _palette["soft"] if is_soft else _palette["ink"])
+			if bool(node.get_meta("error", false)):
+				node.add_theme_color_override("font_color", _palette["invalid"])
+			else:
+				var is_soft := bool(node.get_meta("soft", false))
+				node.add_theme_color_override("font_color", _palette["soft"] if is_soft else _palette["ink"])
 	for child: Node in node.get_children():
 		_apply_node_typography(child)

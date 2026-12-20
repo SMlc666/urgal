@@ -40,7 +40,10 @@ func _save_config(metadata: ConfigFile) -> bool:
 	var temporary := path + ".new"
 	if metadata.save(temporary) != OK:
 		return false
-	return DirAccess.rename_absolute(ProjectSettings.globalize_path(temporary), ProjectSettings.globalize_path(path)) == OK
+	if DirAccess.rename_absolute(ProjectSettings.globalize_path(temporary), ProjectSettings.globalize_path(path)) != OK:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary))
+		return false
+	return true
 
 
 func selected_root() -> String:
@@ -93,20 +96,33 @@ static func _java_uri(uri: String) -> Variant:
 	return uri_class.parse(uri) if uri_class != null else null
 
 
-static func _already_persisted(resolver: Variant, uri: String) -> bool:
+static func _collect_persisted_read_grants(resolver: Variant) -> Dictionary:
+	var result := {}
+	if resolver == null:
+		return result
 	var permissions: Variant = resolver.getPersistedUriPermissions()
 	if permissions == null:
-		return false
+		return result
 	var cursor: Variant = permissions.iterator()
 	if cursor == null:
-		return false
+		return result
 	while cursor.hasNext():
 		var permission: Variant = cursor.next()
 		if permission != null and permission.isReadPermission():
 			var granted: Variant = permission.getUri()
-			if granted != null and str(granted.toString()) == uri:
-				return true
-	return false
+			if granted != null:
+				var uri := str(granted.toString())
+				if ResourcePath.is_tree(uri):
+					result[uri] = true
+	return result
+
+
+static func _already_persisted(resolver: Variant, uri: String) -> bool:
+	return _collect_persisted_read_grants(resolver).has(uri)
+
+
+func persisted_read_grants() -> Dictionary:
+	return _collect_persisted_read_grants(_resolver())
 
 
 func has_read_grant(uri: String) -> bool:
@@ -146,10 +162,11 @@ func release_tree(uri: String) -> bool:
 	if not next_active.is_empty():
 		metadata.set_value("game", "tree", next_active)
 	metadata.set_value("game", "trees", kept)
-	var saved := _save_config(metadata)
+	if not _save_config(metadata):
+		return false
 	var resolver: Variant = _resolver()
 	if resolver != null and _already_persisted(resolver, uri):
 		var doc: Variant = _java_uri(uri)
 		if doc != null:
 			resolver.releasePersistableUriPermission(doc, READ_GRANT)
-	return saved
+	return true

@@ -8,6 +8,7 @@ extends UrgalEngine
 
 const Profile = preload("res://engines/entis_gls/profiles/yosuga_profile.gd")
 var _player: Control = null
+var _pending_mobile_bounds := Rect2()
 
 const DEFAULT_WIDTH := 1280
 const DEFAULT_HEIGHT := 800
@@ -50,9 +51,11 @@ func mobile_back() -> void:
 	pass
 
 
-func layout_mobile_player(_bounds: Rect2) -> void:
-	# AdvPlayer owns exact safe-area mapping for its authored canvas.
-	pass
+func layout_mobile_player(bounds: Rect2) -> void:
+	_pending_mobile_bounds = bounds
+	var player := get_player()
+	if player != null and player.has_method("set_host_layout_bounds"):
+		player.call("set_host_layout_bounds", bounds)
 
 
 func get_engine_id() -> String:
@@ -165,6 +168,8 @@ func attach_player(parent: Control) -> Error:
 		_host_error = String(_player.get("runtime_error"))
 		shutdown()
 		return ERR_FILE_CORRUPT
+	if _pending_mobile_bounds.has_area() and _player.has_method("set_host_layout_bounds"):
+		_player.call("set_host_layout_bounds", _pending_mobile_bounds)
 	_player.connect("exit_requested", request_close)
 	return OK
 
@@ -180,6 +185,7 @@ func host_tick(_delta_sec: float) -> Dictionary:
 
 
 func shutdown() -> void:
+	_pending_mobile_bounds = Rect2()
 	var player := get_player()
 	_player = null
 	if player != null:

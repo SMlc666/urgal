@@ -34,6 +34,7 @@ var _stack := VBoxContainer.new()
 var _brand_label := Label.new()
 var _status_badge := PanelContainer.new()
 var _status_badge_label := Label.new()
+var _status_badge_kind := ""
 var _heading := Label.new()
 var _description := Label.new()
 var _message := Label.new()
@@ -51,6 +52,7 @@ var _font_panel := preload("res://core/launcher/mobile/font_panel.gd").new()
 var _settings_panel := preload("res://core/launcher/mobile/settings_panel.gd").new()
 var _large := false
 var _palette: Dictionary = ThemeUtil.LIGHT
+var _applied_dark := false
 var _last_title := ""
 var _last_engine_id := ""
 var gesture_insets := Vector4i.ZERO
@@ -91,10 +93,19 @@ func reload() -> void:
 			_error("已失去上次的目录权限。请重新选择游戏文件夹，存档仍保留在本机。")
 
 
+func refresh_grants() -> void:
+	if _busy or _picker:
+		return
+	if not freshly_picked and not current.is_empty() and (grants == null or not grants.has_read_grant(current)):
+		reload()
+		return
+	_rebuild_shelf()
+
+
 func record_launch_success(path: String, title: String, engine_id := "") -> void:
 	var resolved_title := title if not title.is_empty() else _last_title
 	var resolved_engine := engine_id if not engine_id.is_empty() else _last_engine_id
-	store.upsert_game(path, resolved_title, resolved_engine)
+	store.upsert_game(path, resolved_title, resolved_engine, -1, true)
 	_rebuild_shelf()
 
 
@@ -107,6 +118,15 @@ func record_session_duration(path: String, elapsed_seconds: int) -> void:
 
 func is_dark_theme() -> bool:
 	return ThemeUtil.resolve_dark(store.theme_mode)
+
+
+func sync_system_theme() -> void:
+	if store.theme_mode != "system":
+		return
+	var dark := is_dark_theme()
+	if dark != _applied_dark:
+		_apply_appearance()
+		preferences_changed.emit()
 
 
 func _present(title := "") -> void:
@@ -122,7 +142,7 @@ func _present(title := "") -> void:
 		_description.text = "选择解压后的游戏文件夹，不用逐个选择文件。游戏从原位置读取，存档另存于本机。"
 		_primary.text = "选择游戏文件夹" if current.is_empty() else "重新选择文件夹"
 		if current.is_empty():
-			_set_status_badge("", "new")
+			_set_status_badge("", "")
 		else:
 			_set_status_badge("SAF 权限已失效", "warn")
 	else:
@@ -153,6 +173,7 @@ func _present(title := "") -> void:
 
 
 func _set_status_badge(text: String, kind: String) -> void:
+	_status_badge_kind = kind
 	if text.is_empty():
 		_status_badge.hide()
 		return
@@ -228,16 +249,31 @@ func _select_saved_game(uri: String, launch_now := false) -> void:
 func _remove_saved_game(uri: String) -> void:
 	if _busy or _picker:
 		return
-	store.remove_game(uri)
+	var backup: Dictionary = store.get_game(uri).duplicate(true)
+	if backup.is_empty():
+		return
+	if not store.remove_game(uri):
+		_error("无法移除书架条目：保存配置失败，目录授权未改动。")
+		return
 	if grants != null and grants.has_method("release_tree"):
-		grants.release_tree(uri)
+		if not bool(grants.release_tree(uri)):
+			store.restore_game(backup)
+			_rebuild_shelf()
+			_error("无法释放目录授权配置，已保留该书架条目。")
+			return
+	var removed_current := current == uri
 	if candidate == uri:
 		candidate = ""
 		freshly_picked = false
-	if current == uri:
+	if removed_current:
 		current = "" if grants == null else grants.selected_root()
 	_present()
 	_rebuild_shelf()
+	if removed_current and candidate.is_empty() and not current.is_empty():
+		if grants != null and grants.has_read_grant(current):
+			_validate(current)
+		else:
+			_error("已失去上次的目录权限。请重新选择游戏文件夹，存档仍保留在本机。")
 
 
 func _validate(path: String, launch := false, picked := false) -> void:
@@ -393,12 +429,19 @@ func _rebuild_shelf() -> void:
 	if entries.is_empty():
 		_shelf_box.hide()
 		return
+	var grant_set: Variant = null
+	if grants != null and grants.has_method("persisted_read_grants"):
+		grant_set = grants.persisted_read_grants()
 	_shelf_title.text = "游戏书架（%d）" % entries.size()
 	for entry: Dictionary in entries:
 		var uri := String(entry.get("uri", ""))
 		if uri.is_empty():
 			continue
-		var has_grant: bool = grants != null and bool(grants.has_read_grant(uri))
+		var has_grant := false
+		if grant_set is Dictionary:
+			has_grant = grant_set.has(uri)
+		elif grants != null:
+			has_grant = bool(grants.has_read_grant(uri))
 		var is_active := (uri == candidate) or (candidate.is_empty() and uri == current)
 		var card := PanelContainer.new()
 		ThemeUtil.style_card(card, _palette, 16, 12, is_active)
@@ -507,12 +550,15 @@ func _toggle_type() -> void:
 
 
 func _apply_appearance() -> void:
-	_palette = ThemeUtil.palette(is_dark_theme())
+	_applied_dark = is_dark_theme()
+	_palette = ThemeUtil.palette(_applied_dark)
 	_fill.color = _palette["bg"]
 
 	_brand_label.add_theme_font_size_override("font_size", ThemeUtil.scale_px(16, _large))
 	_brand_label.add_theme_color_override("font_color", _palette["soft"])
 	_status_badge_label.add_theme_font_size_override("font_size", ThemeUtil.scale_px(13, _large))
+	if _status_badge.visible and not _status_badge_kind.is_empty():
+		ThemeUtil.style_badge(_status_badge, _status_badge_label, _status_badge_kind, _palette)
 	_shelf_title.add_theme_font_size_override("font_size", ThemeUtil.scale_px(18, _large))
 	_shelf_title.add_theme_color_override("font_color", _palette["ink"])
 
