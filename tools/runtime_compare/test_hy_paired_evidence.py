@@ -381,6 +381,86 @@ class SealedReaderTests(unittest.TestCase):
             with self.assertRaises(self.reader["Refusal"]):
                 summarize(blob)
 
+    def test_keyed_trace_diagnostic_keeps_displacement_before_first_unknown_without_claiming_parity(self):
+        def frame(t, seq, dy=None):
+            return {"kind": "frame", "t_us": t, "seq": seq, **({} if dy is None else {"note_dy": dy})}
+
+        def anchor(t, name, **extra):
+            return {"kind": "anchor", "t_us": t, "action_id": "first_l", "name": name, **extra}
+
+        before = frame(61023, 0, 0)
+        received = anchor(65026, "input_received")
+        judged = anchor(75091, "judgment", score_delta=35)
+        displaced = frame(86088, 1, 16)
+        unknown = frame(99006, 2)
+        later = frame(120091, 3, -4)
+        end = anchor(later["t_us"], "window_end")
+        original = [before, received, judged, displaced, unknown, later, end]
+
+        def fixture(a, b=None, extra=None, side="godot"):
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w") as bundle:
+                for name, source, rows in (("original", "original", a), ("godot", side, b)):
+                    if rows is not None:
+                        data = {**self.reader["TRACE_HEADER"], "source": source, "records": rows}
+                        bundle.writestr(name + ".json", json.dumps(data))
+                if extra:
+                    bundle.writestr(extra, "fixture-only not admissible")
+            return output.getvalue()
+
+        summarize = self.reader["summarize_traces"]
+        single = summarize(fixture(original), True)
+        self.assertEqual((single["status"], single["scope"], single["godot_status"], single["godot"]),
+                         ("verified", "keyed_trace_diagnostic_only", "absent", None))
+        result = single["original"]
+        self.assertEqual((result["last_pre_input_frame"], result["first_unknown"]),
+                         ("zero", "after_judgment"))
+        self.assertEqual((result["post_displaced_before_unknown"], result["post_displaced_total"]), (1, 2))
+        self.assertEqual((result["post_frames"], result["post_omitted"], result["reports_elapsed_gap"]), (3, 1, False))
+        for key, value in (("earliest after", "after_judgment"), ("none", "none")):
+            rows = original if key == "earliest after" else original[:4] + [{**unknown, "note_dy": 0}] + original[5:]
+            pair = summarize(fixture(original, rows), True)
+            self.assertEqual(pair["godot"]["first_unknown"], value)
+            self.assertEqual(pair["original"], result)
+            self.assertEqual(pair["godot_status"], "verified")
+            self.assertNotIn("note_dy", json.dumps(pair))
+            for t in (61023, 65026, 75091, 86088, 99006, 120091):
+                self.assertNotIn(str(t), json.dumps(pair))
+        for name, bad, expected in (
+                ("baseline", [{k: v for k, v in before.items() if k != "note_dy"}, *original[1:]], "baseline"),
+                ("pre-judgment", [before, received, frame(71500, 1), judged,
+                                 *[{**row, "seq": row["seq"] + 1} for row in original[3:-1]], end],
+                 "before_judgment"),
+                ("at judgment", [before, received, judged, {**unknown, "seq": 1, "t_us": judged["t_us"]},
+                                 {**later, "seq": 2}, end], "at_judgment"),
+                ("no baseline", [received, judged, {**displaced, "seq": 0}, {**unknown, "seq": 1},
+                                 anchor(unknown["t_us"], "window_end")], "no_baseline")):
+            with self.subTest(name=name):
+                got = summarize(fixture(bad), True)["original"]
+                self.assertEqual(got["first_unknown"], expected)
+                self.assertEqual(got["post_displaced_before_unknown"], 0)
+        gap = summarize(fixture(original[:-2] + [{**later, "t_us": 205091}, anchor(205091, "window_end")]),
+                        True)["original"]
+        self.assertTrue(gap["reports_elapsed_gap"])
+        different_godot_clock = [{**received, "t_us": judged["t_us"]}, *original[2:-1],
+                                anchor(end["t_us"] + 100, "window_end")]
+        self.assertEqual(summarize(fixture(original, [before, *different_godot_clock]), True)["godot_status"],
+                         "verified")  # Godot finish can follow its final submitted frame.
+        invalid_peer = summarize(fixture(original, original, side="original"), True)
+        self.assertEqual((invalid_peer["original"], invalid_peer["godot_status"], invalid_peer["godot"]),
+                         (result, "invalid", None))
+        for blob in (fixture(None, original), fixture(original, extra="private.json"),
+                     fixture([before, {**received, "t_us": judged["t_us"]}, *original[2:]]),
+                     fixture(original[:-1] + [anchor(end["t_us"] + 100, "window_end")]),
+                     fixture(None), fixture([before, *original[2:]]),
+                     fixture([before, received, {**judged, "score_delta": 0}, *original[3:]]),
+                     fixture([before, received, {**judged, "score_delta": 8}, *original[3:]]),
+                     fixture([before, received, received, *original[2:]])):
+            with self.assertRaises(self.reader["Refusal"]):
+                summarize(blob, True)
+        with self.assertRaises(self.reader["Refusal"]):
+            summarize(fixture(original, original))  # Natural is still the default and rejects keyed.
+
     def test_original_optics_requires_clean_single_original_stderr_and_complete_natural_receipts(self):
         prefix = b"HY_PAIR_ORIGINAL_OPTICS="
         base = {"schema": 1, "last_pre": "no_pre_frame", "post_total": 1, "post": {"no_crop": 1}}
