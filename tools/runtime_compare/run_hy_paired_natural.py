@@ -1,0 +1,388 @@
+"""Run the checked-in original and Godot SR01 natural-miss probes concurrently."""
+import argparse
+import ctypes as C
+from ctypes import wintypes as W
+import hashlib
+from importlib.util import find_spec
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from threading import Event, Thread
+from time import monotonic, monotonic_ns, sleep
+import zipfile
+
+from compare_hy_first_l_frames import TraceError, compare, validate, _obj
+from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+DRIVER = "res://tools/runtime_compare/drivers/hy_rhythm_natural.gd"
+PREFIX = b"HY_COMPOSITE_TRACE="
+EVENTS = tuple(b"HY_PAIR_WINDOW=" + label for label in (b"ready", b"open", b"closed"))
+PORT_FILES = ("SR.exe", "SR.pak", "Script.pak", "Song/SR01/Key.pak",
+              "Song/SR01/Song.pak", "Song/SR01/song.adp")
+MAX_OUTPUT = 128 * 1024
+PAIR_TIMEOUT = 290
+# Members of the 4.7 Windows ZIP pinned in native-runtime-profile.yml.
+# Keep these installed-file pins in lockstep with that archive pin.
+GODOT_CONSOLE = "Godot_v4.7-stable_win64_console.exe"
+GODOT_BINARIES = {
+    GODOT_CONSOLE: (198152, "d8055fb8c7e7f5010d7439ec69be051554055dae55a265f8647bd7301c34161c"),
+    "Godot_v4.7-stable_win64.exe": (178485256, "b2ca888d5115a6cedee564764a2ee494a625f2ec2edbabd010fe33c9a88a6bf8"),
+}
+WORKER_ENV = {key.upper() for key in HOME_KEYS} | {
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "OS",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "SESSIONNAME",
+}
+
+
+
+def _win_api():
+    api = C.WinDLL("kernel32", use_last_error=True)
+    for name, result, args in (
+        ("CreateJobObjectW", W.HANDLE, [C.c_void_p, W.LPCWSTR]),
+        ("OpenProcess", W.HANDLE, [W.DWORD, W.BOOL, W.DWORD]),
+        ("AssignProcessToJobObject", W.BOOL, [W.HANDLE, W.HANDLE]),
+        ("IsProcessInJob", W.BOOL, [W.HANDLE, W.HANDLE, C.POINTER(W.BOOL)]),
+        ("TerminateJobObject", W.BOOL, [W.HANDLE, W.UINT]),
+        ("CloseHandle", W.BOOL, [W.HANDLE]),
+        ("GetFileType", W.DWORD, [W.HANDLE]),
+    ):
+        fn = getattr(api, name)
+        fn.restype, fn.argtypes = result, args
+    return api
+
+
+def _assign(api, job, pid):
+    # The PID comes exclusively from Popen or the owned, still-suspended
+    # Frida launch. No process lookup by game name or unrelated cleanup.
+    process = api.OpenProcess(0x1101, False, pid)  # QUOTA | QUERY_LIMITED | TERMINATE
+    if not process:
+        return False
+    try:
+        assigned = W.BOOL()
+        return bool(api.IsProcessInJob(process, job, C.byref(assigned)) and assigned.value
+                    or api.AssignProcessToJobObject(job, process))
+    finally:
+        api.CloseHandle(process)
+
+
+class _Job:
+    def __init__(self):
+        self.api = _win_api()
+        self.handle = self.api.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise OSError("job_unavailable")
+        try:
+            os.set_handle_inheritable(self.handle, True)
+        except OSError:
+            self.api.CloseHandle(self.handle)
+            raise
+
+    def options(self):
+        return {"startupinfo": subprocess.STARTUPINFO(
+            lpAttributeList={"handle_list": [self.handle]})}
+
+    def add(self, pid):
+        return _assign(self.api, self.handle, pid)
+
+    def close(self):
+        try:
+            if not self.api.TerminateJobObject(self.handle, 2):
+                raise OSError("job_cleanup_unverified")
+        finally:
+            self.api.CloseHandle(self.handle)
+
+
+class _Output:
+    def __init__(self, pipe):
+        self.events, self.packets = [], []
+        self.fault = False
+        self.done = Event()
+        Thread(target=self._read, args=(pipe,), daemon=True).start()
+
+    def _read(self, pipe):
+        size = 0
+        try:
+            with pipe:
+                while line := pipe.readline(MAX_OUTPUT + 1):
+                    size += len(line)
+                    if size > MAX_OUTPUT:
+                        self.fault = True
+                        continue
+                    if not line.endswith(b"\n"):
+                        self.fault = True  # do not accept a partial terminal record
+                        continue
+                    line = line.rstrip(b"\r\n")
+                    if line in EVENTS:
+                        i = len(self.events)
+                        if i >= len(EVENTS) or line != EVENTS[i]:
+                            self.fault = True
+                        else:
+                            self.events.append(monotonic_ns())
+                    elif line.startswith(PREFIX):
+                        self.packets.append(line[len(PREFIX):])
+                        if len(self.packets) != 1 or len(self.events) != 3:
+                            self.fault = True
+        except OSError:
+            self.fault = True
+        finally:
+            self.done.set()
+
+    def natural_trace(self, side):
+        if len(self.packets) != 1 or self.fault:
+            raise TraceError("packet_missing")
+        packet = json.loads(self.packets[0], object_pairs_hook=_obj)
+        if type(packet) is not dict or "records" not in packet:
+            raise TraceError("packet_unverified")
+        header = {k: v for k, v in packet.items() if k != "records"}
+        trace = validate(header, packet["records"])
+        # Scope is narrow; an absent/failed receipt is not a natural zero.
+        if (trace[0] != side or trace[3] != 0 or "input_received" in trace[2]
+                or not {"judgment", "window_end"} <= trace[2].keys()):
+            raise TraceError("natural_route_unverified")
+        return trace
+
+
+def _unavailable(reason):
+    return {"status": "not_run", "reason": reason}, 2
+
+
+def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT):
+    """Only main supplies the fixed checked-in Windows worker commands."""
+    procs, outputs = {}, {}
+    job = _Job() if os.name == "nt" else None
+    try:
+        for side, (argv, cwd, env) in specs.items():
+            if job is not None:
+                env = {**env, "URGAL_HY_PAIR_JOB": str(job.handle)}
+            p = procs[side] = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                **(job.options() if job else {}))
+            if job is not None and not job.add(p.pid):
+                return _unavailable(side + "_job_unavailable")
+            outputs[side] = _Output(p.stdout)
+        deadline = monotonic() + timeout
+        (gate / "launch").touch(exist_ok=False)
+        released = None
+        while True:
+            codes = {side: p.poll() for side, p in procs.items()}
+            for side, code in codes.items():
+                if code not in (None, 0):
+                    return _unavailable(side + "_child_failed")
+                if outputs[side].fault:
+                    return _unavailable(side + "_output_unverified")
+            if not released and all(len(o.events) >= 1 for o in outputs.values()):
+                released = monotonic_ns()
+                (gate / "go").touch(exist_ok=False)
+            if all(code == 0 for code in codes.values()) and all(o.done.is_set() for o in outputs.values()):
+                break
+            if monotonic() >= deadline:
+                return _unavailable("capture_timeout" if released else "selector_ready_timeout")
+            sleep(.01)
+        traces = {}
+        for side in ("original", "godot"):
+            try:
+                traces[side] = outputs[side].natural_trace(side)
+            except (TraceError, ValueError, RecursionError):
+                return _unavailable(side + "_trace_unverified")
+        verdict = compare(*traces.values())
+        if not released or any(len(o.events) != 3 or not o.events[0] <= released <= o.events[1]
+                               for o in outputs.values()):
+            return _unavailable("window_markers_unverified")
+        start = max(o.events[1] for o in outputs.values())
+        end = min(o.events[2] for o in outputs.values())
+        overlap_us = max(0, (end - start) // 1000)
+        relation = verdict["relation"]
+        if not overlap_us:
+            relation = "host_observation_overlap_unverified"
+        result = {"status": relation, "host_receipt_overlap_us": overlap_us,
+                  "scores": {side: verdict[side]["score_delta"] for side in outputs},
+                  "motion": {side: verdict[side]["motion"] for side in outputs},
+                  "issues": {side: verdict[side]["issues"] for side in outputs}}
+        return result, {"no_resolved_difference_observed": 0, "observed_difference": 1,
+                        "observed_timing_difference": 1,
+                        "natural_judgment_agrees_visual_unverified": 3}.get(relation, 2)
+    finally:
+        try:
+            if job is not None:
+                job.close()
+        finally:
+            for p in procs.values():
+                if p.poll() is None:
+                    p.kill()
+            for side, p in procs.items():
+                p.wait(timeout=3)
+                # A reader owns the pipe unless startup failed before it.
+                if side not in outputs:
+                    p.stdout.close()
+
+
+def _wait(gate, name, seconds):
+    until = monotonic() + seconds
+    while not (gate / name).is_file():
+        if monotonic() >= until:
+            return False
+        sleep(.01)
+    return True
+
+
+def _mark(name):
+    print("HY_PAIR_WINDOW=" + name, flush=True)
+
+
+def _original(gate, game, reader, api, job):
+    from capture_hy_rhythm_natural import capture
+    from native.hy_sr_canvas import CanvasCollector
+
+    class PairedCanvas(CanvasCollector):
+        opened, closed = False, False
+
+        def accept(self, message, data):
+            handled = super().accept(message, data)
+            if handled and not self.opened and self.summary()["handoffs"]:
+                self.opened = True
+                _mark("open")
+            if handled and self.opened and not self.closed and self.done.is_set():
+                self.closed = True
+                _mark("closed")
+            return handled
+
+    def paired_start():
+        _mark("ready")
+        return _wait(gate, "go", PAIR_TIMEOUT)
+
+    canvas = PairedCanvas()
+    verdict, _ = capture(game, lambda _: None, canvas=canvas, canvas_reader=reader,
+                         paired_start=paired_start, own_child=lambda pid: _assign(api, job, pid))
+    packet = canvas.packet() if verdict is not None else None
+    if packet is None:
+        return 2
+    print(PREFIX.decode("ascii") + json.dumps(packet, separators=(",", ":")), flush=True)
+    return 0
+
+
+def _worker(role, gate, thing, reader):
+    # A worker is only reached with an inherited job handle and the unique
+    # gate from this parent. No flag is available on a standalone stock run.
+    if os.name != "nt" or not gate.is_absolute() or not sys.stdout:
+        return 2
+    import msvcrt
+    api, job = _win_api(), int(os.environ.get("URGAL_HY_PAIR_JOB", "0"))
+    if api.GetFileType(msvcrt.get_osfhandle(sys.stdout.fileno())) != 3:  # FILE_TYPE_PIPE
+        return 2
+    assigned = W.BOOL()
+    if not job or not api.IsProcessInJob(W.HANDLE(-1), job, C.byref(assigned)) or not assigned.value:
+        return 2
+    if not _wait(gate, "launch", 5):
+        return 2
+    if role == "original":
+        return _original(gate, thing, reader, api, job)
+    base = [str(thing), "--headless", "--audio-driver", "Dummy", "--max-fps", "120", "--path", str(reader)]
+    return subprocess.run(base + ["--script", DRIVER], stdin=subprocess.DEVNULL, check=False).returncode
+
+
+def _verified_godot(console):
+    if console.name != GODOT_CONSOLE:
+        return False
+    for name, (size, digest) in GODOT_BINARIES.items():
+        path = console.with_name(name)
+        if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size != size:
+            return False
+        with path.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                return False
+    return True
+
+
+def _prepare(game, godot, codec, run, env):
+    def quiet(argv, timeout, cwd=ROOT):
+        return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout).returncode == 0
+
+    version = subprocess.run([str(godot), "--version"], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
+    if version.returncode or version.stdout.strip() != b"4.7.stable.official.5b4e0cb0f":
+        return "godot_version_unverified"
+    archive, project = run / "project.zip", run / "project"
+    if not quiet(["git", "diff", "--quiet", "HEAD", "--"], 10):
+        return "port_source_unverified"
+    if not quiet(["git", "archive", "--format=zip", "-o", str(archive), "HEAD"], 30):
+        return "port_source_unavailable"
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(project)
+    archive.unlink()
+    library = project / "native/bin/windows/urgal_native.dll"
+    library.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(codec, library)
+    if (not quiet([sys.executable, "-B", "tools/prepare_entis_player.py"], 40, project)
+            or not quiet([str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project),
+                          "--editor", "--import", "--quit"], 105, project)):
+        return "port_import_failed"
+    for relative in PORT_FILES:
+        source, dest = game / relative, run / "port-game" / relative
+        if source.resolve(strict=True) != source or not source.is_file():
+            return "port_fixture_unverified"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+    return None
+
+
+def main():
+    if len(sys.argv) == 6 and sys.argv[1] == "_worker" and sys.argv[2] in ("original", "godot"):
+        try:
+            # Avoid Frida/COM teardown holding a launcher after normal close.
+            code = _worker(sys.argv[2], *(Path(v) for v in sys.argv[3:]))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            code = 2
+        os._exit(code)
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("game", "godot", "codec", "canvas_reader"):
+        parser.add_argument(name, type=Path)
+    a = parser.parse_args()
+    result, code = _unavailable("windows_x64_required")
+    if os.name == "nt" and struct.calcsize("P") == 8:
+        try:
+            game, godot, codec, reader = (p.resolve(strict=True) for p in
+                (a.game, a.godot, a.codec, a.canvas_reader))
+            if find_spec("frida") is None:
+                print('HY_PAIRED_NATURAL={"status":"not_run","reason":"original_provider_unavailable"}')
+                return 2
+            if (codec.name, reader.name) != ("urgal_native.dll", "urgal_hy_first_l_refs.dll"):
+                raise ValueError("fixture_unverified")
+            with tempfile.TemporaryDirectory(prefix="urgal-hy-pair-") as d:
+                run = Path(d).resolve()
+                gate = run / "gate"
+                gate.mkdir()
+                saves = run / "saves"
+                saves.mkdir()
+                base = [sys.executable, "-B", str(Path(__file__).resolve()), "_worker"]
+                def profile_env(role):
+                    return {k: v for k, v in isolated_env(run, role).items() if k.upper() in WORKER_ENV}
+
+                original, port = profile_env("original"), profile_env("godot")
+                error = (_prepare(game, godot, codec, run, port) if _verified_godot(godot)
+                         else "godot_install_unverified")
+                if error:
+                    result, code = _unavailable(error)
+                else:
+                    port.update(URGAL_HY_COMPOSITE_TRACE="1", URGAL_HY_PAIRED_DIR=gate.as_posix(),
+                                URGAL_PRIVATE_HY_GAME=(run / "port-game").as_posix(),
+                                URGAL_PRIVATE_HY_SAVES=saves.as_posix())
+                    result, code = _run_pair({
+                        "original": (base + ["original", str(gate), str(game), str(reader)], ROOT, original),
+                        "godot": (base + ["godot", str(gate), str(godot), str(run / "project")], ROOT, port),
+                    }, gate)
+        except (OSError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError):
+            result, code = _unavailable("paired_host_unavailable")
+    print("HY_PAIRED_NATURAL=" + json.dumps(result, separators=(",", ":")), flush=True)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -22,6 +22,10 @@ const SCORE_CAP := 999999999
 
 enum Judgment { MISS = 0, BAD = 1, GOOD = 2, GREAT = 3 }
 
+## Optional diagnostics at the engine's input and score-commit boundaries.
+signal key_received(key: String, t_us: int)
+signal note_committed(pcm_pos: int, key: String, tier: int, score_delta: int, t_us: int)
+
 var song_title: String = ""
 var notes: Array[Dictionary] = []
 var lyrics: Array[Dictionary] = []
@@ -247,7 +251,9 @@ func _sync_clock_state() -> Array[Dictionary]:
 				n["judgment"] = Judgment.MISS
 				last_judgment = Judgment.MISS
 				_set_clef(Judgment.MISS)
+				var previous_score := score
 				var res := apply_judgment(Judgment.MISS)
+				_observe_note_commit(n, Judgment.MISS, previous_score)
 				missed.append(res)
 			else:
 				all_judged = false
@@ -272,6 +278,8 @@ func handle_key_press(key_char: String) -> Dictionary:
 	## Judges a live QWERTY key press against the highest tier, preserving chart order on ties.
 	if not is_playing or is_finished:
 		return {"matched": false}
+	if key_received.has_connections():
+		key_received.emit(key_char, Time.get_ticks_usec())
 	var target := key_char.to_lower()
 	var tile := HyOriginalLayout.get_qwerty_tile(target)
 	if tile.x >= 0:
@@ -307,12 +315,20 @@ func handle_key_press(key_char: String) -> Dictionary:
 	last_judgment = j
 	if j == Judgment.GREAT or j == Judgment.GOOD:
 		hit_lamp_timer = 0.14
+	var previous_score := score
 	var res := apply_judgment(j)
+	_observe_note_commit(note, j, previous_score)
 	res["matched"] = true
 	res["keysound"] = String(note["keysound"])
 	res["key"] = target
 	res["diff_units"] = best_diff
 	return res
+
+
+func _observe_note_commit(note: Dictionary, tier: int, previous_score: int) -> void:
+	if note_committed.has_connections():
+		note_committed.emit(int(note.pcm_pos), String(note.key), tier,
+			score - previous_score, Time.get_ticks_usec())
 
 
 func get_visible_notes(lookahead_units: int = 264600, lookbehind_units: int = 44100) -> Array[Dictionary]:

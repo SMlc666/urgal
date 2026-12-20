@@ -36,6 +36,8 @@ func _observe(p: KogadoHyMainPlayer, profile: Dictionary, track: String,
 				return {"stage": "chart"}
 			if not p.musicu_renderer.uses_authored_form:
 				return {"stage": "authored_form"}
+			if not _arm_trace(p, mc, profile):
+				return {"stage": "render_trace_unavailable"}
 			capture.clear_buffer()
 		if p.engine.musicu != mc or not mc.is_playing or mc.is_finished:
 			return {"stage": "session"}
@@ -78,19 +80,13 @@ func _keyed_frame(p: KogadoHyMainPlayer, mc: HyMusicuController,
 	# Build the expected opaque glyph mask independently from the original
 	# atlas tile (top-left colour key), not the composited framebuffer.
 	var glyph := glyph_src.image.get_region(Rect2i(tile * R.LETTER_SIZE, R.LETTER_SIZE))
-	var points: Array[Vector2i] = []
-	var key_color := glyph.get_pixel(0, 0)
-	for y in glyph.get_height():
-		for x in glyph.get_width():
-			var color := glyph.get_pixel(x, y)
-			if color != key_color and color.a > 0.999:
-				points.append(Vector2i(x, y))
+	var points := RenderTrace.glyph_points(glyph)
 	if points.size() < 20:
 		return {"stage": "glyph_mask"}
-	var base := _glyph_pos(sheet.position, tile.x, int(row.pcm_pos), sample)
+	var base := RenderTrace.glyph_pos(sheet.position, tile.x, int(row.pcm_pos), sample)
 	var clip := sheet.intersection(Rect2i(sheet.position + Vector2i(9, 0), Vector2i(477, 180)))
-	var before := _positions(p.framebuffer.surface.image, glyph, points, base, clip)
-	if before != Vector2i(MOTION_SETTLED, -1):
+	var before := RenderTrace.displacements(p.framebuffer.surface.image, glyph, points, base, clip)
+	if before != [MOTION_SETTLED]:
 		return {"stage": "glyph_before_unresolved"}
 	var seq := p.framebuffer.perf_submit_sequence
 	var hit_tick := mc._visual_tick
@@ -114,49 +110,14 @@ func _keyed_frame(p: KogadoHyMainPlayer, mc: HyMusicuController,
 		return {"stage": "draw_unsubmitted"}
 	# The native chart clock can advance at dispatch. Realign x from the
 	# newly sampled cursor; any horizontal scroll can't be called bounce.
-	var after_base := _glyph_pos(sheet.position, tile.x, int(row.pcm_pos), mc.current_pcm_pos)
-	var moved := _positions(p.framebuffer.surface.image, glyph, points, after_base, clip)
+	var after_base := RenderTrace.glyph_pos(sheet.position, tile.x, int(row.pcm_pos), mc.current_pcm_pos)
+	var moved := RenderTrace.displacements(p.framebuffer.surface.image, glyph, points, after_base, clip)
 	var motion := "unresolved"
-	if moved == Vector2i(MOTION_FIRST_DRAW, -1) and armed:
+	if moved == [MOTION_FIRST_DRAW] and armed:
 		motion = "bounced"
-	elif moved == Vector2i(MOTION_SETTLED, -1):
+	elif moved == [MOTION_SETTLED]:
 		motion = "stationary_first_draw"
 	return {"trigger": "key", "tier": int(row.judgment),
 		"score_before": score, "score_after": mc.score, "bounce_armed": armed,
-		"motion": motion, "first_draw_dy": moved.x if moved.y == -1 else -1,
+		"motion": motion, "first_draw_dy": moved[0] if moved.size() == 1 else -1,
 		"submit_delta": p.framebuffer.perf_submit_sequence - seq}
-
-
-func _glyph_pos(origin: Vector2i, lane: int, note: int, clock: int) -> Vector2i:
-	var x := int(note / R.PCM_PER_PIXEL) - int(clock / R.PCM_PER_PIXEL) + R.NOTE_ORIGIN_X
-	var pattern := HyOriginalLayout.MUSIC_NOTE_PATTERN[lane]
-	var y := int(HyOriginalLayout.MUSIC_NOTE_Y[lane])
-	if pattern < 5:
-		y += R.NOTE_SIZE.y - R.LETTER_SIZE.y
-	return origin + Vector2i(x, y)
-
-
-func _positions(frame: Image, glyph: Image, points: Array[Vector2i],
-		base: Vector2i, clip: Rect2i) -> Vector2i:
-	# Resolve a unique offset, never a nearest guess. Both endpoints
-	# must be in the staff clip with strong ink and no duplicate match.
-	var hits := Vector2i(-1, -1)
-	for dy in range(0, MOTION_FIRST_DRAW + 1):
-		var pos := base + Vector2i(0, dy)
-		if not clip.encloses(Rect2i(pos, glyph.get_size())):
-			continue
-		var matched := 0
-		for q in points:
-			var expected := glyph.get_pixelv(q)
-			var actual := frame.get_pixelv(pos + q)
-			if maxf(absf(expected.r - actual.r),
-					maxf(absf(expected.g - actual.g), absf(expected.b - actual.b))) <= 1.0 / 255.0:
-				matched += 1
-		if matched * 100 < points.size() * 95:
-			continue
-		if hits.x < 0:
-			hits.x = dy
-		else:
-			hits.y = dy
-			break
-	return hits

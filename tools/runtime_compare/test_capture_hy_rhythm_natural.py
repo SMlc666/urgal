@@ -67,7 +67,8 @@ class HostTests(unittest.TestCase):
               refused_before_hover=None, refused_after_hover=None,
               detach_before_hover=False, phase_before_press=None, hover_details=None,
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
-              arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17}):
+              arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
+              canvas=None):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp = 1000
@@ -130,6 +131,15 @@ class HostTests(unittest.TestCase):
                 if not coincident:
                     stamp += 100
                 notify(payload)
+                if canvas is not None:
+                    for record, layout, data in (
+                        (dict(kind="frame",seq=0,t_us=5), "rgb565le", b"\x00" * 118 * 82 * 2),
+                        (dict(kind="anchor",name="judgment",action_id="first_l",score_delta=0,t_us=10), None, None),
+                        (dict(kind="frame",seq=1,t_us=200010), None, None),
+                        (dict(kind="anchor",name="window_end",action_id="first_l",t_us=200010), None, None),
+                    ):
+                        device.handlers["message"]({"type":"send","payload":{"schema":1,
+                            "event":"hy.canvas.record","layout":layout,"record":record}},data)
             return "native_input_up_unverified" if point == failure_edge else None
 
         def select_key(pid, *, expected_window, before_press):
@@ -164,7 +174,9 @@ class HostTests(unittest.TestCase):
               patch.object(host, "foreground_owned_client", return_value=99),
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
-                                 progress=stages.append, now=now, wait=lambda _:None, timeout=5)
+                                 progress=stages.append, now=now, wait=lambda _:None, timeout=5, canvas=canvas)
+        if canvas is not None:
+            self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
         self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
         self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
         self.assertEqual(stages[-1], "closed")
@@ -174,6 +186,14 @@ class HostTests(unittest.TestCase):
         (award, failure), pressed, stages = self.drive()
         self.assertEqual((award,failure,pressed),(MISS,None,[TITLE,SELECTOR]))
         self.assertEqual(stages,["attach","wait_title","wait_selector","wait_first_timeout","closed"])
+
+    def test_opt_in_final_canvas_is_local_and_does_not_send_a_rhythm_key(self):
+        canvas = host.canvas_wire.CanvasCollector()
+        (award, failure), pressed, _ = self.drive(canvas=canvas)
+        self.assertEqual((award, failure, pressed), (MISS, None, [TITLE, SELECTOR]))
+        self.assertEqual(canvas.summary()["fresh_crops"], 1)
+        self.assertEqual(canvas.summary()["note"], "unidentified")
+        self.assertEqual(canvas.packet()["records"][0], {"kind":"frame","seq":0,"t_us":5})
 
     def test_selector_binding_refusal_never_taps_play(self):
         result, pressed, stages = self.drive(arm_selector=False)

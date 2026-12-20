@@ -68,7 +68,7 @@ const rowState = p => s32(p + 0x18);
 const fresh = unit => s32(unit + 0x2018) === 0 && s32(unit + 0x2014) === 20
     && s32(unit + 0x201c) === 0;
 
-function install(path, config) {
+function install(path, config, captureCanvas = false) {
     const module = Process.mainModule;
     const winPath = s => s.replace(/^\\\\\?\\/, '').toLowerCase();
     if (stage !== 'not_installed' || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -76,11 +76,18 @@ function install(path, config) {
         || typeof path !== 'string' || !/^[a-z]:\\.+\\sr\.exe$/i.test(winPath(path))
         || winPath(path) !== winPath(module.path) || !valid(config))
         return false;
+    // The input/score hook remains general. This optional canvas trial has its
+    // own exact chart identity and must be staged by the authenticated host.
+    if (typeof captureCanvas !== 'boolean' || (captureCanvas &&
+        (config.tag !== 'SR01' || config.mode === 'predictive' || config.count !== 252
+            || config.scan !== 0x26 || config.target.index !== 0 || config.target.lane !== 6
+            || config.target.clock !== 869395 || config.next.index !== 1
+            || config.next.clock !== 888294 || config.next.lane !== 5))) return false;
     const tag = chartTag(config.tag);
     const {target, next, count, scan, mode} = config;
     const predictive = mode === 'predictive';
     const forecast = {best: 0, inside_good: false, device_refused: false};
-    let session = null;
+    let session = null, canvas = null;
     function finish(value) {
         if (!terminal) {
             stage = typeof value === 'string' ? value : 'complete';
@@ -185,6 +192,21 @@ function install(path, config) {
             || !matches(0x5cd720, KEYBOARD_GUID)))
             return false;
         if (predictive) registered.push(Interceptor.attach(ptr(POLL_RETURN), guarded(observePoll)));
+        if (captureCanvas) {
+            canvas = hySrCanvasTrace();
+            const enabled = tid => !!session && session.capture && session.thread === tid
+                && canvas.active() && typedUnit(session.unit) && u8(session.unit + 0x135) === 3
+                && u32(session.unit + 0xbe0) === session.chart && u32(session.unit + 0x229) === tag;
+            registered.push(...hySrCanvas(canvas.now, enabled, (record, crop, tid) => {
+                let cursor;
+                try {
+                    // Exact chart already joined; this is its committed timing
+                    // cursor for horizontal alignment, not a rendered X/Y list.
+                    if (crop && enabled(tid)) cursor = u32(session.unit + 0xbf0);
+                } catch (_) { /* No optical match without the frame's cursor. */ }
+                canvas.frame(record, crop, cursor);
+            })());
+        }
         hook(START, function() {
             if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;
             invariant(session === null);
@@ -225,6 +247,8 @@ function install(path, config) {
                 invariant(frame.poll !== undefined && u32(frame.unit + 0xbf0) === frame.poll);
                 session.committed = frame.poll;
             }
+            if (canvas && u32(frame.unit + 0xbf0) >= target.clock - 17640)
+                session.capture = true;
             if (!frame.award) {
                 invariant(rowState(frame.row) === 0);
                 return;
@@ -246,6 +270,7 @@ function install(path, config) {
                 finish('trial_mismatch');
                 return;
             }
+            if (canvas) canvas.judgment(a.inputUs, a.timeUs, a.after - a.before);
             finish({schema: 1, event: 'hy.rhythm.judgment', fields: {
                 trigger: a.trigger, tier: a.tier, score_before: a.before,
                 score_after: a.after, motion: 'unresolved'
@@ -270,7 +295,7 @@ function install(path, config) {
             const distance = timing(frame, reg(c, 'ebp'));
             invariant(tier === tierFor(distance)
                 && integer(tier, 1, 3));
-            frame.key = this.key = {tier};
+            frame.key = this.key = {tier, inputUs: canvas ? canvas.now() : undefined};
         }, function() {
             if (!this.key) return;
             const frame = context(this);
@@ -308,6 +333,10 @@ function install(path, config) {
             const frame = context(this);
             invariant(frame === this.frame && frame.award === null && sameFrame(frame));
             this.award.after = s32(frame.unit + 0x2018);
+            if (canvas) {
+                this.award.timeUs = canvas.now();
+                this.award.inputUs = frame.key?.inputUs;
+            }
             invariant(this.award.before === 0 && this.award.after === [0, 0, 8, 35][this.award.tier]);
             frame.award = this.award;
         });

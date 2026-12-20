@@ -64,3 +64,33 @@ removed from the note renderer produced the same award and bounce state but
 zero displacement (`stationary_first_draw`). The test records software audio
 and CPU image submissions, not OS keyboard input, display scanout, physical
 audio, the entire bounce trajectory, or Windows-original parity.
+
+
+## Opt-in dual-end canvas trace producer
+
+Add `URGAL_HY_COMPOSITE_TRACE=1` and use `--max-fps 120` for either command above. The normal
+natural/keyed receipt is unchanged. The driver also emits one
+`HY_COMPOSITE_TRACE=` JSON packet containing chronological frames and
+actual engine-input/score-commit timestamps. It samples the CPU game canvas
+as it is passed to `ImageTexture`; it does not query the controller for
+what displacement was supposed to be drawn. It retains a 27×71 rectangle
+around the first-row L glyph, covering signed vertical offsets from −24 to
++24 pixels. This measures a moderate wrong-direction/overshoot, not an
+unbounded search across the frame.
+Pixel comparisons happen after the short capture window closes. No pixels,
+paths, buffers or asset bytes are emitted. Ambiguous or out-of-clip glyphs
+omit `note_dy`, never claim a stationary note. An overflow emits a gap; no
+samples are invented or resampled. The trace ends by the next row's authored
+cursor, not a claim that all second-row eligibility begins at that point.
+
+`tests/kogado_hy/test_hy_composite_trace.gd` checks freshness by retaining
+multiple submitted frames and then changing the borrowed image without
+submitting it. Generated natural, keyed recovery, keyed-flat, reversed and
+overshoot cases separate actual score commits from submitted pixels. The existing
+asset-free Musicu visual test independently drives the normal Window input
+entry and enforces five fresh renderer submissions in its deterministic
+30 Hz control. Neither control proves stock-game behavior or display output.
+The final-canvas producer can run alongside the original process; its tiny
+packet is flushed after the window, so no comparison or output is on the
+capture hot path. On a host where two live windows interfere with playback or
+input, repeat the same case separately to establish an independent baseline.

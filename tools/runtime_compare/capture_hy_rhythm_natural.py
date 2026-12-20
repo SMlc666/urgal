@@ -13,7 +13,9 @@ from time import monotonic, monotonic_ns, sleep
 
 from capture_hy_inline import TITLE_TIMEOUT, VERSION, verified_game
 from native import hy_sr_rhythm as rhythm, hy_sr_ui_pump as ui
+from native import hy_sr_canvas as canvas_wire
 from native.hy_rhythm_receipt import Row
+from native.hy_first_l_optics import load_optics
 from native.hy_sr_freeplay_navigation import Target, run_free_play_route
 from native.windows_game_input import foreground_owned_client, press_owned_selector_space, tap_owned_client
 
@@ -69,11 +71,14 @@ class _TitleWgc:
 
 
 def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
-            wait=sleep, timeout=TITLE_TIMEOUT, title_wgc=None):
+            wait=sleep, timeout=TITLE_TIMEOUT, title_wgc=None, canvas=None,
+            paired_start=None, own_child=None):
     mode = config["mode"]
     if mode not in ("natural", "predictive"):
         return None, "stock_fixture_unverified"
     predictive = mode == "predictive"
+    if canvas is not None and (title_wgc is not None or predictive):
+        return None, "canvas_scope_unavailable"
     if title_wgc is not None and predictive:
         return None, "title_wgc_scope_unavailable"
     inbox, overflow, detached, dead = Queue(maxsize=2), Event(), Event(), Event()
@@ -87,6 +92,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         return overflow.is_set() or detached.is_set()
 
     def receipt(message, data):
+        if canvas is not None and canvas.accept(message, data):
+            return
         try:
             inbox.put_nowait((message, data, monotonic_ns() - start))
         except Full:
@@ -98,6 +105,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         detached.set()
 
     try:
+        if own_child is not None and not own_child(child):
+            return None, "paired_child_unavailable"
         if title_wgc is not None:
             held_title = title_wgc.hold(child, str(exe))
             if not held_title:
@@ -109,13 +118,17 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         nav = session.create_script(probe + "\n" + ui.SCRIPT.read_text(encoding="utf-8"))
         native = None
         if title_wgc is None:
-            native = session.create_script(rhythm.SCRIPT.read_text(encoding="utf-8"))
+            source = rhythm.SCRIPT.read_text(encoding="utf-8")
+            if canvas is not None:
+                source = canvas_wire.SCRIPT.read_text(encoding="utf-8") + "\n" + source
+            native = session.create_script(source)
             native.on("message", receipt)
         nav.load()
         if native is not None:
             native.load()
+        extras = (True,) if canvas is not None else ()
         if (nav.exports_sync.install(str(exe), config["tag"], predictive) is not True
-                or (native is not None and native.exports_sync.install(str(exe), config) is not True)):
+                or (native is not None and native.exports_sync.install(str(exe), config, *extras) is not True)):
             return None, "site_unavailable"
         progress("wait_title")
         device.resume(child)
@@ -172,6 +185,9 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             nonlocal play_arm_ns, bound_window
             playing = tap.count == 1
             tap.count += 1
+            if playing and paired_start is not None and not paired_start():
+                progress("paired_start_unavailable")
+                return "paired_start_unavailable"
             refusal = "other"
             hover_admitted = False
 
@@ -322,6 +338,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                                         else "observer_refused")
                     return False
                 award = dict(message["payload"]["fields"])
+                if canvas is not None:
+                    canvas.done.wait(timeout=1)  # drain the bounded post-judgment observation
                 return not unreadable()
             return False
 
@@ -380,10 +398,17 @@ def _protected_title_wgc(env):
     return None
 
 
-def capture(game, progress, *, predictive=False):
+def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None,
+            paired_start=None, own_child=None):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "host_unavailable"
     title_wgc = None
+    if (paired_start is not None or own_child is not None) and (predictive or canvas is None):
+        return None, "canvas_scope_unavailable"
+    if canvas_reader is not None and canvas is None:
+        return None, "canvas_scope_unavailable"
+    if canvas is not None and (predictive or os.environ.get("HY_OBSERVE_TITLE_WGC") == "true"):
+        return None, "canvas_scope_unavailable"
     if os.environ.get("HY_OBSERVE_TITLE_WGC") == "true":
         try:
             helper = None if predictive else _protected_title_wgc(os.environ)
@@ -400,12 +425,19 @@ def capture(game, progress, *, predictive=False):
             config = {**config, "mode": "predictive"}
     except (OSError, ValueError, KeyError):
         return None, "stock_fixture_unverified"
+    if canvas_reader is not None:
+        try:
+            canvas.optics = load_optics(cwd, canvas_reader)
+            progress("canvas_references_verified")
+        except (OSError, ValueError, AttributeError):
+            return None, "canvas_references_unavailable"
     try:
         import frida
         if frida.__version__ != VERSION:
             return None, "provider_unavailable"
         return observe(frida.get_local_device(), cwd, exe, config, frida.ProcessNotFoundError,
-                       progress=progress, title_wgc=title_wgc)
+                       progress=progress, title_wgc=title_wgc, canvas=canvas,
+                       paired_start=paired_start, own_child=own_child)
     except ImportError:
         return None, "provider_unavailable"
     except Exception:
@@ -417,7 +449,16 @@ def main():
     parser.add_argument("game", type=Path)
     parser.add_argument("--observe-first-key-window", action="store_true",
                         help="start selector with Space; observe chart eligibility without rhythm keys")
+    parser.add_argument("--observe-final-canvas", action="store_true",
+                        help="read-only SR01 local canvas, print scalar counts only")
+    parser.add_argument("--canvas-reference-reader", type=Path,
+                        help="locally built in-process HyPack bridge for original note matching")
     args = parser.parse_args()
+    if args.canvas_reference_reader is not None and not args.observe_final_canvas:
+        parser.error("canvas reference reader requires --observe-final-canvas")
+    canvas = canvas_wire.CanvasCollector() if args.observe_final_canvas else None
+    if canvas is not None and args.observe_first_key_window:
+        parser.error("final canvas observation is separate from the passive key-window route")
     closed = False
 
     def progress(category):
@@ -430,10 +471,15 @@ def main():
         verdict, failure = capture(args.game, progress, predictive=True)
         label = "HY_RHYTHM_KEY_WINDOW="
     else:
-        verdict, failure = capture(args.game, progress)
+        verdict, failure = capture(args.game, progress, canvas=canvas, canvas_reader=args.canvas_reference_reader)
         label = "HY_TITLE_WGC=" if os.environ.get("HY_OBSERVE_TITLE_WGC") == "true" else "HY_RHYTHM_NATURAL="
     print(label + (failure if verdict is None else json.dumps(verdict, separators=(",",":"))), flush=True)
     code = 2 if verdict is None else 0
+    if canvas is not None:
+        summary = canvas.summary()
+        print("HY_FINAL_CANVAS=" + json.dumps(summary, separators=(",", ":")), flush=True)
+        if summary["state"] != "complete" or summary["fresh_crops"] == 0:
+            code = 2
     if closed and os.name == "nt":
         os._exit(code)
     return code

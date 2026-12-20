@@ -1,0 +1,252 @@
+import ast
+import hashlib
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from run_hy_paired_natural import GODOT_CONSOLE, _run_pair, _verified_godot
+
+# Two real sibling stand-ins, separate lifetimes and protocol epochs. Only
+# the public launcher fixes the command; tests inject stand-ins internally.
+CHILD = r"""
+import json
+import os
+from pathlib import Path
+import sys
+from time import monotonic, sleep
+p, side, case = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+(p / (side + '.pid')).write_text(str(os.getpid()), encoding='ascii')
+def wait(name):
+    limit = monotonic() + 3
+    while not (p / name).is_file():
+        if monotonic() > limit: sys.exit(3)
+        sleep(.005)
+def out(name):
+    print('HY_PAIR_WINDOW=' + name, flush=True)
+wait('launch')
+if os.name == 'nt':
+    import ctypes as C
+    from ctypes import wintypes as W
+    api = C.WinDLL('kernel32', use_last_error=True)
+    in_job = api.IsProcessInJob
+    in_job.argtypes = [W.HANDLE, W.HANDLE, C.POINTER(W.BOOL)]
+    in_job.restype = W.BOOL
+    assigned = W.BOOL()
+    job = W.HANDLE(int(os.environ['URGAL_HY_PAIR_JOB']))
+    assert in_job(W.HANDLE(-1), job, C.byref(assigned)) and assigned.value
+if case == 'hang_before_ready': sleep(40)
+if case == 'exit_failure': sys.exit(5)
+if case == 'slow_ready': sleep(.10)
+(p / (side + '.ready')).touch()
+out('ready')
+wait('go')
+assert all((p / (name + '.ready')).is_file() for name in ('original', 'godot'))
+peer = 'godot' if side == 'original' else 'original'
+if case == 'start_after_peer': wait(peer + '.closed')
+out('open')
+(p / (side + '.open')).touch()
+if case != 'end_early': wait(peer + '.open')
+if case == 'overflow': print('x' * 160000, flush=True)
+sleep(.06)
+out('closed')
+(p / (side + '.closed')).touch()
+if case == 'missing': sys.exit(0)
+if case == 'late': sleep(40)
+offset = 1000 if side == 'original' else 500000
+def frame(i, t):
+    return {'kind': 'frame', 't_us': t + offset, 'seq': i, 'note_dy': 0}
+def anchor(name, t, **extra):
+    return {'kind': 'anchor', 'name': name, 'action_id':'first_l', 't_us': t+offset, **extra}
+rows = [frame(0, 0), anchor('judgment', 20000, score_delta=0), frame(1, 30000),
+        frame(2, 60000), anchor('window_end', 61000)]
+if case in ('flat', 'move'):
+    rows = rows[:2]
+    rows += [frame(i, i * 30000) for i in range(1, 8)]
+    rows += [anchor('window_end', 215000)]
+    if case == 'move': rows[2]['note_dy'] = 16
+if case == 'malformed': rows = []
+if case == 'foreign_source': side = peer
+print('HY_COMPOSITE_TRACE=' + json.dumps({
+ 'schema': 1, 'profile': 'hy_sr01_first_l', 'source': side, 'surface': 'final_game_canvas',
+ 'clock': 'monotonic_us', 'records': rows}), flush=True)
+"""
+
+
+class ConcurrentNaturalTests(unittest.TestCase):
+    def pair(self, original="slow_ready", godot="normal", timeout=6):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            specs = {}
+            for side, case in (("original", original), ("godot", godot)):
+                cwd = root / side
+                cwd.mkdir()
+                specs[side] = ([sys.executable, "-B", "-c", CHILD, tmp, side, case], cwd, os.environ.copy())
+            result = _run_pair(specs, root, timeout=timeout)
+            if os.name == "posix":
+                # Parent-owned handles have been waited; failing/late children
+                # don't remain alive as a background workload.
+                for path in root.glob("*.pid"):
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(path.read_text()), 0)
+            return result
+
+    def test_existing_install_requires_both_verified_executables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp).resolve()
+            console = p / GODOT_CONSOLE
+            sibling = p / "Godot.exe"
+            manifest = {path.name: (len(data), hashlib.sha256(data).hexdigest())
+                        for path, data in ((console, b"console"), (sibling, b"engine"))}
+            console.write_bytes(b"console")
+            sibling.write_bytes(b"engine")
+            with patch("run_hy_paired_natural.GODOT_BINARIES", manifest):
+                self.assertTrue(_verified_godot(console))
+                sibling.write_bytes(b"forged")
+                self.assertFalse(_verified_godot(console))
+
+    def test_true_overlap_and_missing_optical_coverage_not_parity(self):
+        result, code = self.pair()
+        self.assertGreater(result["host_receipt_overlap_us"], 10_000)
+        self.assertEqual(result["scores"], {"original": 0, "godot": 0})
+        self.assertEqual(result["status"], "natural_judgment_agrees_visual_unverified")
+        self.assertEqual(code, 3)
+
+    def test_qualified_agreement_and_visual_difference_keep_existing_codes(self):
+        agreement, code = self.pair("flat", "flat")
+        self.assertEqual((agreement["status"], code), ("no_resolved_difference_observed", 0))
+        difference, code = self.pair("move", "flat")
+        self.assertEqual((difference["status"], code), ("observed_difference", 1))
+
+    def test_same_script_with_disjoint_observation_is_not_concurrent(self):
+        result, code = self.pair("end_early", "start_after_peer")
+        self.assertEqual(result["host_receipt_overlap_us"], 0)
+        self.assertEqual(result["status"], "host_observation_overlap_unverified")
+        self.assertEqual(code, 2)
+
+    def test_failure_kills_other_owned_child_before_gate(self):
+        self.assertEqual(self.pair("exit_failure", "hang_before_ready")[0]["reason"],
+                         "original_child_failed")
+
+    def test_late_packet_cannot_be_treated_as_zero(self):
+        result, code = self.pair("normal", "late", timeout=4 if os.name == "nt" else .6)
+        self.assertEqual((result, code), ({"status": "not_run", "reason": "capture_timeout"}, 2))
+
+    def test_missing_wrong_or_invalid_packet_fails_closed(self):
+        for case in ("missing", "malformed", "foreign_source"):
+            with self.subTest(case=case):
+                result, code = self.pair("normal", case)
+                self.assertEqual((result, code), ({"status": "not_run", "reason": "godot_trace_unverified"}, 2))
+
+    def test_output_overrun_fails_closed(self):
+        result, code = self.pair("normal", "overflow")
+        self.assertEqual((result, code), ({"status": "not_run", "reason": "godot_output_unverified"}, 2))
+
+
+WORKFLOW = (Path(__file__).resolve().parents[2] / ".github/workflows/native-runtime-profile.yml").read_text()
+AUTH = {"event_name": "workflow_dispatch", "repository": "SMlc666/urgal", "ref": "refs/heads/main",
+        "actor": "SMlc666", "triggering_actor": "SMlc666", "repository_owner": "SMlc666"}
+INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
+          **{key: False for key in ("hy_observe_first_key_window", "hy_observe_title_wgc",
+             "hy_observe_final_canvas", "entis_compare_continue", "entis_compare_new_game",
+             "entis_return_from_config", "entis_measure_bgm")},
+          "entis_config_source": "drive"}
+
+
+def gh(source, **state):
+    """Small interpreter for the boolean expression subset at this gate."""
+    source = re.sub(r"!(?!=)", " not ", source.replace("&&", " and ").replace("||", " or "))
+    source = source.replace(".cache-hit", ".cache_hit").replace(".cache-matched-key", ".cache_matched_key")
+    tree = ast.parse(" ".join(source.split()), mode="eval")
+
+    def visit(node):
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in state:
+            return state[node.id]
+        if isinstance(node, ast.Attribute):
+            return visit(node.value)[node.attr]
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not visit(node.operand)
+        if isinstance(node, ast.BoolOp):
+            for part in node.values:
+                value = visit(part)
+                if isinstance(node.op, ast.And) and not value or isinstance(node.op, ast.Or) and value:
+                    return value
+            return value
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            eq = visit(node.left) == visit(node.comparators[0])
+            if isinstance(node.ops[0], ast.Eq):
+                return eq
+            if isinstance(node.ops[0], ast.NotEq):
+                return not eq
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "cancelled"
+                and not (node.args or node.keywords)):
+            return state.get("cancelled", False)
+        raise AssertionError(ast.dump(node))
+
+    return visit(tree.body)
+
+
+class ProtectedPairedRouteTests(unittest.TestCase):
+    def gate(self, job, *, auth=None, settings=None, relay="success", cancelled=False):
+        job_yaml = WORKFLOW.split(f"\n  {job}:\n", 1)[1].split("\n    environment:", 1)[0]
+        expr = job_yaml.split("${{", 1)[1].split("}}", 1)[0]
+        return gh(expr, github={**AUTH, **(auth or {})}, inputs={**INPUTS, **(settings or {})},
+                  needs={"hy_cache_relay": {"result": relay}, "entis_cache_seed": {"result": "skipped"}},
+                  cancelled=cancelled)
+
+    def test_only_owner_main_exact_cache_without_conflicting_modes(self):
+        for job in ("hy_cache_relay", "capture"):
+            with self.subTest(job=job):
+                self.assertTrue(self.gate(job))
+                for auth in ({"event_name": "pull_request"}, {"ref": "refs/heads/draft"},
+                             {"repository": "fork/urgal"}, {"actor": "someone"},
+                             {"triggering_actor": "someone"}):
+                    self.assertFalse(self.gate(job, auth=auth), auth)
+                for settings in ({"hy_rhythm_source": "third"}, {"hy_rhythm_source": "alternate"},
+                                 {"hy_rhythm_source": "primary"}, {"hy_observe_title_wgc": True},
+                                 {"hy_observe_final_canvas": True}, {"hy_observe_first_key_window": True}):
+                    self.assertFalse(self.gate(job, settings=settings), settings)
+        self.assertFalse(self.gate("capture", relay="failure"))
+        self.assertFalse(self.gate("capture", relay="skipped"))
+        self.assertFalse(self.gate("capture", cancelled=True))
+
+    def test_existing_standalone_modes_still_admit_normal_inputs(self):
+        base = {"profile": "hy-sr-rhythm-natural"}
+        for extra in ({}, {"hy_observe_final_canvas": True}, {"hy_observe_title_wgc": True},
+                      {"hy_observe_first_key_window": True}):
+            self.assertTrue(self.gate("capture", settings={**base, **extra}))
+            self.assertTrue(self.gate("hy_cache_relay", settings={**base, **extra}))
+        direct = {**base, "hy_rhythm_source": "third"}
+        self.assertTrue(self.gate("capture", settings=direct, relay="skipped"))
+        self.assertFalse(self.gate("hy_cache_relay", settings=direct))
+
+    def test_pair_cannot_fallback_or_get_drive_secret(self):
+        steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},
+                 "keys": {"outputs": {"portable": "pinned"}}}
+        names = ("Restore the existing encrypted Linux cache exactly",
+                 "Authenticate and copy only the existing ciphertext", "Save only portable ciphertext")
+        for name in names:
+            expr = WORKFLOW.split(f"- name: {name}\n        if: ", 1)[1].splitlines()[0]
+            self.assertFalse(gh(expr, inputs=INPUTS, steps=steps))
+            self.assertTrue(gh(expr, inputs={**INPUTS, "profile": "hy-sr-rhythm-natural"}, steps=steps))
+        guard = WORKFLOW.split("- name: Require existing exact portable ciphertext for paired natural miss\n        if: ", 1)[1].splitlines()[0]
+        self.assertTrue(gh(guard, inputs=INPUTS, steps=steps))
+        for key, val in (("cache_hit", "true"), ("cache_matched_key", "pinned")):
+            steps["portable"]["outputs"][key] = val
+            self.assertEqual(gh(guard, inputs=INPUTS, steps=steps), key == "cache_hit")
+        for env in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID"):
+            expr = WORKFLOW.split(f"          {env}: ${{{{ ", 1)[1].split(" }}", 1)[0]
+            self.assertEqual(gh(expr, inputs=INPUTS, secrets={}), "")
+        self.assertEqual(WORKFLOW.count("tools/runtime_compare/run_hy_paired_natural.py"), 1)
+        self.assertIn("exit $pairedExit", WORKFLOW)
+        self.assertIn("no parity verdict. This is a completed diagnostic, not a timeout.", WORKFLOW)
+        self.assertNotIn("continue-on-error:", WORKFLOW)
+
+
+if __name__ == "__main__":
+    unittest.main()

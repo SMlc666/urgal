@@ -91,6 +91,18 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/checkout_siglus_ci_source.sh`: Siglus CI retrieves the reviewed source-only gitlink.
 - `tools/ci_route.py`: Platform and Android CI select changed-file routes locally.
 - `tools/ci_route_policy.json`: shared input policy for the grouped workflow selectors.
+- `tools/runtime_compare/drivers/hy_rhythm_render_trace.gd`: bounded Hy profile used by the natural/keyed SR01 port drivers and the generated renderer canary.
+- `tools/runtime_compare/run_hy_paired_natural.py`: same-host Hy SR01 joint probe, opt-in under the existing protected owner/main exact-cache native-profile job.
+- `tools/runtime_compare/test_run_hy_paired_natural.py`: generated Runtime/native-profile contracts cover concurrent owned-process cleanup, result status and protected route admission.
+- `tools/runtime_compare/compare_hy_first_l_frames.py`: compares source-stamped final-frame render trace packets for the pinned Hy SR01 first-note profile.
+- `tools/runtime_compare/test_compare_hy_first_l_frames.py`: Runtime CI generated trace controls for missing frames, input timing, and independently measured score and animation.
+- `tools/runtime_compare/native/hy_first_l_optics.py`: private local Hy SR01 letter/stem and staff matcher for the original canvas.
+- `tools/runtime_compare/native/hy_first_l_refs.cpp`: opt-in in-process pinned HyPack reference bridge, used only by the natural-canvas check.
+- `tools/runtime_compare/test_hy_first_l_optics.py`: asset-free SR01 reference layout, quantization, occlusion and frame-identity controls.
+- `tools/runtime_compare/native/hy_sr_canvas.js`: opt-in owned stock Hy canvas hook in the native rhythm profile.
+- `tools/runtime_compare/native/hy_sr_canvas.py`: local original-frame collector exposing only scalar comparison records.
+- `tools/runtime_compare/test_hy_sr_canvas.js`: generated active-lock, pixel-stride, frame marker and native transport controls.
+- `tools/runtime_compare/test_hy_sr_canvas.py`: asset-free scalar wire and raw-byte exclusion tests for the original Hy adapter.
 - `tools/runtime_compare/siglus_publisher_replay.py`: bounded manual replay for an independently authenticated publisher archive.
 - `tools/runtime_compare/test_siglus_publisher_replay.py`: runtime regression tests for the publisher archive loader.
 - `tools/runtime_compare/windows_save_contract.ps1`: Platform Probes verifies Windows Reader and native save contracts.

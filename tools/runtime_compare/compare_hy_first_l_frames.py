@@ -1,0 +1,248 @@
+"""Compare locally matched SR01 first-L final-frame traces; never reads images or sends input."""
+import argparse
+import json
+from pathlib import Path
+
+
+PROFILE = "hy_sr01_first_l"
+HEADER = {"schema": 1, "profile": PROFILE, "surface": "final_game_canvas", "clock": "monotonic_us"}
+SOURCES = ("original", "godot")
+PREFIX = "HY_COMPOSITE_TRACE="
+MAX_BYTES = 2 * 1024 * 1024
+MAX_RECORDS = 4096
+MAX_GAP_US = 50_000
+FLAT_FOLLOWUP_US = 175_000
+TIMING_REPORTING_FLOOR_US = 1_000
+ANCHORS = ("input_received", "judgment", "window_end")
+
+
+class TraceError(ValueError):
+    """Fixed diagnostic category, safe to report without input data."""
+
+
+def _obj(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise TraceError("duplicate_field")
+    return result
+
+
+def _integer(value, low=0, high=(1 << 63) - 1):
+    return type(value) is int and low <= value <= high
+
+
+def read_trace(path):
+    with Path(path).open("rb") as stream:
+        raw = stream.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise TraceError("trace_too_large")
+    try:
+        text = raw.decode("utf-8").strip()
+        # A packet is convenient for a generated driver; raw JSONL is equivalent.
+        if text.startswith(PREFIX) or "\n" not in text:
+            packet = json.loads(text.removeprefix(PREFIX), object_pairs_hook=_obj)
+            if type(packet) is not dict or "records" not in packet:
+                raise TraceError("trace_packet_unverified")
+            return validate({k: v for k, v in packet.items() if k != "records"}, packet["records"])
+        if text.count("\n") > MAX_RECORDS:
+            raise TraceError("trace_too_large")
+        header, *records = (json.loads(line, object_pairs_hook=_obj) for line in text.splitlines())
+        return validate(header, records)
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as error:
+        raise TraceError("trace_json_unverified") from error
+
+
+def validate(header, records):
+    if (type(header) is not dict or header.keys() != {"source", *HEADER} or
+            type(header["schema"]) is not int or header["source"] not in SOURCES or
+            any(header[k] != v for k, v in HEADER.items())):
+        raise TraceError("trace_header_unverified")
+    if type(records) is not list or not records or len(records) > MAX_RECORDS:
+        raise TraceError("trace_records_unverified")
+
+    frames, anchors, gaps = [], {}, set()
+    last_t = last_frame_t = last_seq = -1
+    score = None
+    for row in records:
+        if type(row) is not dict or not _integer(t := row.get("t_us")):
+            raise TraceError("record_unverified")
+        if t < last_t or "window_end" in anchors:
+            raise TraceError("record_order_unverified")
+        last_t = t
+        if row.get("kind") == "frame":
+            base = {"t_us", "seq", "kind"}
+            seq = row.get("seq")
+            dy = row.get("note_dy")
+            if (row.keys() not in (base, base | {"note_dy"}) or not _integer(seq) or
+                    ("note_dy" in row and not _integer(dy, -480, 480))):
+                raise TraceError("frame_unverified")
+            if seq <= last_seq or t <= last_frame_t:
+                raise TraceError("frame_order_unverified")
+            if seq != last_seq + 1:
+                gaps.add("frame_sequence_gap")
+            last_seq, last_frame_t = seq, t
+            frames.append((t, dy))
+        elif row.get("kind") == "anchor":
+            name = row.get("name")
+            base = {"kind", "name", "t_us", "action_id"}
+            expected = base | {"score_delta"} if name == "judgment" else base
+            if name not in ANCHORS or row.keys() != expected or row["action_id"] != "first_l":
+                raise TraceError("anchor_unverified")
+            if name in anchors or (anchors and ANCHORS.index(name) <= ANCHORS.index(next(reversed(anchors)))):
+                raise TraceError("anchor_order_unverified")
+            anchors[name] = t
+            if name == "judgment":
+                score = row["score_delta"]
+                if not _integer(score, high=999_999_999):
+                    raise TraceError("score_unverified")
+        elif row.get("kind") == "gap" and row.keys() == {"kind", "t_us"}:
+            gaps.add("producer_reported_gap")
+        else:
+            raise TraceError("record_unverified")
+    return header["source"], frames, anchors, score, sorted(gaps)
+
+
+def analyze(trace):
+    _, frames, anchors, score, gaps = trace
+    received, judged, end = (anchors.get(name) for name in ANCHORS)
+    natural = received is None and score == 0
+    outcome = {"score_delta": score, "native_outcome": (
+        "unverified" if score is None else "natural_miss" if natural else
+        "input_unobserved" if received is None else "keyed_zero" if score == 0 else "keyed_score"),
+        "motion": "inconclusive", "issues": [], "max_gap_us": None, "input_to_judgment_us": (
+            judged - received if judged is not None and received is not None else None),
+        "input_to_first_visual_change_us": None, "judgment_to_first_visual_change_us": None,
+        "input_to_return_us": None, "judgment_to_return_us": None, "peak_note_dy": None,
+        "observed_displacement_changes": [], "first_visual_bracket_us": None, "return_bracket_us": None,
+        "qualified_through_judgment_us": None}
+
+    def refuse(*why):
+        outcome["issues"] = list(why)
+        return outcome
+
+    if judged is None or end is None:
+        return refuse("anchor_missing", *gaps)
+    if not judged < end or (received is not None and received > judged):
+        return refuse("anchor_order_unverified", *gaps)
+    if received is None and score != 0:
+        return refuse("input_anchor_missing", *gaps)
+    if gaps:
+        return refuse(*gaps)
+
+    beginning = judged if natural else received
+    before = next((i for i in range(len(frames) - 1, -1, -1) if frames[i][0] < beginning), None)
+    if before is None:
+        return refuse("baseline_frame_missing")
+    window = frames[before:]
+    ticks = [t for t, _ in window] + [end]
+    outcome["max_gap_us"] = max(b - a for a, b in zip(ticks, ticks[1:]))
+    if not any(t >= judged for t, _ in window) or outcome["max_gap_us"] > MAX_GAP_US:
+        return refuse("temporal_coverage_missing")
+    if window[0][1] != 0:
+        return refuse("baseline_note_unverified")
+    first_unknown = next((i for i, (_, dy) in enumerate(window) if dy is None), len(window))
+    missing_tail = first_unknown != len(window)
+    window = window[:first_unknown]
+
+    shifts = [(t, dy) for t, dy in window[1:] if dy]
+    origin = judged if natural else received
+    changes = [(t - origin, dy) for (_, previous), (t, dy) in zip(window, window[1:]) if dy != previous]
+    outcome["observed_displacement_changes"] = changes
+    if not shifts:
+        if missing_tail:
+            return refuse("note_sample_unobserved")
+        if window[-1][0] - judged < FLAT_FOLLOWUP_US or sum(t >= judged for t, _ in window) < 3:
+            return refuse("flat_followup_short")
+        outcome.update(motion="observed_flat", peak_note_dy=0,
+                       qualified_through_judgment_us=window[-1][0] - judged)
+        return outcome
+
+    def bracket(upper):
+        # A change occurred after the previous unchanged observation, and no
+        # later than the first changed sample. This is not a pixel submit clock.
+        prior = max(t for t, _ in window if t < upper)
+        return {"anchor": "judgment" if natural else "input_received",
+                "after": prior - origin, "at_or_before": upper - origin}
+
+    first = shifts[0][0]
+    outcome.update(first_visual_bracket_us=bracket(first), input_to_first_visual_change_us=None if natural else first - received,
+                   judgment_to_first_visual_change_us=first - judged,
+                   peak_note_dy=max((dy for _, dy in shifts), key=abs))
+    if first < judged:
+        return refuse("visual_precedes_judgment")
+    recovery = next((t for t, dy in window if t > shifts[-1][0] and dy == 0), None)
+    if recovery is None or not any(t > recovery and dy == 0 for t, dy in window):
+        return refuse("note_sample_unobserved" if missing_tail else "return_unverified")
+    outcome.update(motion="observed_excursion_return", return_bracket_us=bracket(recovery),
+                   qualified_through_judgment_us=window[-1][0] - judged,
+                   input_to_return_us=None if natural else recovery - received,
+                   judgment_to_return_us=recovery - judged)
+    if missing_tail:
+        outcome["issues"] = ["note_sample_unobserved_after_recovery"]
+    return outcome
+
+
+def compare(a, b):
+    traces = {trace[0]: trace for trace in (a, b)}
+    if traces.keys() != set(SOURCES):
+        raise TraceError("comparison_sources_unverified")
+    original, godot = (analyze(traces[name]) for name in SOURCES)
+
+    def delta(key):
+        a, b = original[key], godot[key]
+        return b - a if a is not None and b is not None else None
+
+    differences = []
+    if delta("score_delta") not in (None, 0):
+        differences.append("score_delta")
+    if ({original["native_outcome"], godot["native_outcome"]} <= {"natural_miss", "keyed_zero", "keyed_score"}
+            and original["native_outcome"] != godot["native_outcome"]):
+        differences.append("native_outcome")
+    visual = all(row["motion"] != "inconclusive" for row in (original, godot))
+    if visual:
+        differences += [k for k in ("motion", "peak_note_dy") if original[k] != godot[k]]
+        seq = lambda row: [dy for _, dy in row["observed_displacement_changes"]]
+        if seq(original) != seq(godot):
+            differences.append("sampled_displacement_sequence")
+    timing = {k: delta(k) for k in ("input_to_judgment_us", "input_to_first_visual_change_us",
+                                    "judgment_to_first_visual_change_us", "input_to_return_us",
+                                    "judgment_to_return_us")}
+    timing_resolved = []
+    native = timing["input_to_judgment_us"]
+    if native is not None and abs(native) > TIMING_REPORTING_FLOOR_US:
+        timing_resolved.append("input_to_judgment")
+    if visual:
+        for key in ("first_visual_bracket_us", "return_bracket_us"):
+            a, b = original[key], godot[key]
+            if (a is not None and b is not None and a["anchor"] == b["anchor"] and
+                    abs(a["at_or_before"] - b["at_or_before"]) > TIMING_REPORTING_FLOOR_US and
+                    (a["at_or_before"] <= b["after"] or b["at_or_before"] <= a["after"])):
+                timing_resolved.append(key)
+        relation = ("observed_difference" if differences else "observed_timing_difference"
+                    if timing_resolved else "no_resolved_difference_observed")
+    elif original["native_outcome"] == godot["native_outcome"] == "natural_miss":
+        relation = "natural_judgment_agrees_visual_unverified"
+    else:
+        relation = "inconclusive"
+    return {"profile": PROFILE, "relation": relation, "differences": differences,
+            "original": original, "godot": godot, "godot_minus_original_us": timing,
+            "resolved_timing_differences": timing_resolved}
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("trace", nargs=2, type=Path)
+    args = cli.parse_args()
+    try:
+        result = compare(*(read_trace(p) for p in args.trace))
+    except (TraceError, OSError) as error:
+        print(json.dumps({"relation": "inconclusive",
+                          "error": str(error) if isinstance(error, TraceError) else "trace_read_unavailable"}))
+        return 2
+    print(json.dumps(result, separators=(",", ":")))
+    return {"observed_difference": 1, "observed_timing_difference": 1, "inconclusive": 2,
+            "natural_judgment_agrees_visual_unverified": 2}.get(result["relation"], 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
