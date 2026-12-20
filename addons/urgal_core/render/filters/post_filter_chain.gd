@@ -42,16 +42,12 @@ static func has_enabled_nodes(chain_config: Array) -> bool:
 
 
 static func can_compile_any(chain_config: Array) -> bool:
-	var enabled_checked := 0
 	for item: Variant in chain_config:
-		if enabled_checked >= MAX_CHAIN_NODES:
-			break
 		if not (item is Dictionary):
 			continue
 		var cfg: Dictionary = item
 		if not bool(cfg.get("enabled", true)):
 			continue
-		enabled_checked += 1
 		var nid := String(cfg.get("id", "")).strip_edges()
 		var custom_glsl := String(cfg.get("custom_glsl", ""))
 		if not custom_glsl.is_empty():

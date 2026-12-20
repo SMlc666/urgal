@@ -425,6 +425,40 @@ func _test_pr491_review_regressions() -> void:
 	_check(Chain.can_compile_any(disabled_prefix),
 		"can_compile_any() finds 9th enabled node after 8 disabled nodes")
 
+	var invalid_prefix: Array[Dictionary] = []
+	for i in 8:
+		invalid_prefix.append({"id": "nonexistent_filter_%d" % i, "enabled": true, "params": {}})
+	invalid_prefix.append({"id": "lanczos", "enabled": true, "params": {"scale": 2.0}})
+	_check(Chain.can_compile_any(invalid_prefix),
+		"can_compile_any() finds 9th valid enabled node after 8 invalid enabled nodes")
+
+	# 2b. Filter host recovers and updates _last_status after SIZE_LIMIT degrade when bounds shrink
+	var rec_fallback := Control.new()
+	root.add_child(rec_fallback)
+	var rec_host := FilterHost.new()
+	root.add_child(rec_host)
+	var rec_mount := rec_host.prepare_mount_parent(
+		[{"id": "vnsr_c08", "enabled": true, "params": {}}],
+		Rect2(Vector2.ZERO, Vector2(1920, 1200)),
+		rec_fallback
+	)
+	var rec_eng := DummyEngine.new()
+	var rec_player := ColorRect.new()
+	rec_mount.add_child(rec_player)
+	var st_big := rec_host.activate_mounted(rec_eng, rec_player, Rect2(Vector2.ZERO, Vector2(1920, 1200)))
+	_check(not bool(st_big.get("has_active_filters", true)), "host degrades vnsr_c08 at 1920x1200")
+	_check(not rec_host._output_rect.visible, "host hides output rect on 1920x1200 SIZE_LIMIT")
+	rec_host.layout_bounds(Rect2(Vector2.ZERO, Vector2(640, 360)))
+	var st_rec := rec_host.get_status()
+	_check(bool(st_rec.get("has_active_filters", false)), "host re-enables vnsr_c08 after shrinking to 640x360")
+	_check(rec_host._output_rect.visible and rec_host._output_rect.texture != null,
+		"host shows output rect with texture after recovery")
+	_check(st_rec.get("output_size", Vector2i.ZERO) == Vector2i(1280, 720),
+		"host _last_status updates output_size to 1280x720 after recovery (got %s)" % str(st_rec.get("output_size")))
+	rec_host.detach()
+	rec_host.queue_free()
+	rec_fallback.queue_free()
+
 	# 3. Exact 2x super-resolution SIZE_LIMIT on 1920x1200 (3840x2400 > 3840x2160)
 	var sz_chain := Chain.new()
 	root.add_child(sz_chain)

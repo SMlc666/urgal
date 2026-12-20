@@ -108,23 +108,7 @@ func activate_mounted(engine: UrgalEngine, player: Control, bounds: Rect2) -> Di
 	_engine.layout_mobile_player(Rect2(Vector2.ZERO, Vector2(sz)))
 
 	var status := _chain.configure(_chain_config, _source_vp.get_texture(), sz, disp_sz)
-	if not bool(status.get("has_active_filters", false)):
-		# All nodes failed/degraded at runtime (e.g. VRAM budget exceeded):
-		# hide filter output overlay and let SubViewportContainer render the
-		# raw source SubViewport directly — zero reparent(), zero black screen.
-		_output_rect.texture = null
-		_output_rect.hide()
-		status["bypassed"] = false
-		status["degraded_passthrough"] = true
-		_last_status = status
-		return get_status()
-
-	_output_rect.texture = _chain.output_texture
-	_output_rect.show()
-	status["bypassed"] = false
-	status["degraded_passthrough"] = false
-	_last_status = status
-	return get_status()
+	return _sync_output_from_chain(status)
 
 
 func layout_bounds(bounds: Rect2) -> void:
@@ -143,9 +127,30 @@ func layout_bounds(bounds: Rect2) -> void:
 	_output_rect.position = _bounds.position
 	_output_rect.size = _bounds.size
 	_engine.layout_mobile_player(Rect2(Vector2.ZERO, Vector2(sz)))
-	if _chain != null and _output_rect.visible:
+	if _chain != null:
 		_chain.set_input(_source_vp.get_texture(), sz, disp_sz)
+		_sync_output_from_chain(_chain.get_status())
+
+
+func _sync_output_from_chain(status: Dictionary) -> Dictionary:
+	if _output_rect == null or _chain == null:
+		return get_status()
+	var st := status.duplicate(true)
+	if not bool(st.get("has_active_filters", false)):
+		# All nodes failed/degraded at runtime (e.g. VRAM budget or size limit):
+		# hide filter output overlay and let SubViewportContainer render the
+		# raw source SubViewport directly — zero reparent(), zero black screen.
+		_output_rect.texture = null
+		_output_rect.hide()
+		st["bypassed"] = false
+		st["degraded_passthrough"] = true
+	else:
 		_output_rect.texture = _chain.output_texture
+		_output_rect.show()
+		st["bypassed"] = false
+		st["degraded_passthrough"] = false
+	_last_status = st
+	return get_status()
 
 
 ## Translates root-viewport pointer/touch coordinates into the wrapped
