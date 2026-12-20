@@ -9,7 +9,11 @@ does not start an external capture, request Android permissions, or need
 credentials.
 
 In the library, tap **下次启动测一次性能**, then open Symphonic Rain normally.
-The probe only accepts these two situations:
+This choice keeps the exact Japanese A01 image requirement. If A01 was
+rewritten by a text patch, explicitly choose **下次测书信（兼容文本补丁）**
+instead. A changed image can only be measured when the settled A01 wait
+and the next newline/newline/voice/TEXT instruction sequence are intact.
+A different route remains unmeasured. The probe accepts these two situations:
 
 - **Letter:** At the pinned Japanese SR01 A01 story wait (PC 230, normal text
   speed, visible book), tap once after the current text finishes. Keep hands
@@ -20,6 +24,13 @@ The probe only accepts these two situations:
   that prefix. Neither mark proves physical visibility or display latency;
   a missing glyph cannot be diagnosed by this probe. A very fast complete
   reveal can submit during the input dispatch rather than after it.
+  A modified script is labeled `source=modified_a01_edge`, never an exact
+  original result. `voice_call` times the one synchronous voice handler
+  before TEXT, including any archive read/decode and stream setup it
+  performs; it does not measure actual playback. `voice=no_stream` means
+  the call returned no decoded stream (not proof of silence or a storage
+  cause). `compose` and `update_call` bound the CPU work of the first
+  resulting texture submission, not GPU time.
 - **Room:** At an ordinary fully revealed dialogue wait on 11/28 at 09:00
   within A02, leave it untouched for at least three seconds. Input, loss of
   focus or other scene/control state changes invalidate the idle window.

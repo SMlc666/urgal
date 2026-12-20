@@ -7,6 +7,7 @@ const IDLE_US := 3_000_000
 const TAP_US := 3_000_000
 const LIMIT := 512
 var arm := false
+var arm_modified := false
 var owner := false
 var android_arm64 := false
 var native_alpha := false
@@ -23,6 +24,8 @@ var _compose := PackedInt64Array()
 var _update := PackedInt64Array()
 var _route := NONE
 var _in_route := false
+var _allow_modified := false
+var _script_scope := ""
 var _vm_owner := 0
 var _accept := NONE
 var _text := NONE
@@ -31,18 +34,25 @@ var _prefix := NONE
 var _dispatch := NONE
 var _first_submit := NONE
 var _first_update := NONE
+var _first_compose := NONE
+var _voice_us := NONE
+var _voice_result := "unobserved"
 var _switch := Button.new()
+var _modified_switch: Button
 var _copy := Button.new()
 
 
 func install(library: Variant) -> void:
-	library._button(_switch, false, _toggle)
+	_modified_switch = Button.new()
+	library._button(_switch, false, _toggle.bind(false))
+	library._button(_modified_switch, false, _toggle.bind(true))
 	library._button(_copy, false, copy_result)
 	_refresh()
 
 
-func _toggle() -> void:
-	arm = not arm
+func _toggle(modified: bool) -> void:
+	arm = not (arm and arm_modified == modified)
+	arm_modified = arm and modified
 	idle = ""
 	tap = ""
 	break_capture()
@@ -61,14 +71,18 @@ func copy_result() -> void:
 
 
 func _refresh() -> void:
-	_switch.text = "取消下次性能取样" if arm else "下次启动测一次性能"
+	_switch.text = "取消下次性能取样" if arm and not arm_modified else "下次启动测一次性能"
+	if _modified_switch != null:
+		_modified_switch.text = "取消下次兼容取样" if arm and arm_modified else "下次测书信（兼容文本补丁）"
 	_copy.text = "复制性能结果"
 	_copy.visible = not idle.is_empty() or not tap.is_empty()
 
 
 func bind_player(p: KogadoHyMainPlayer) -> void:
 	owner = arm
+	_allow_modified = owner and arm_modified
 	arm = false
+	arm_modified = false
 	_refresh()
 	if not owner:
 		return
@@ -87,6 +101,7 @@ func returned() -> void:
 			tap = "tap=NOT_RUN_TARGET"
 	break_capture()
 	owner = false
+	_allow_modified = false
 	_refresh()
 
 
@@ -156,14 +171,37 @@ func route_in(p: KogadoHyMainPlayer, event: InputEvent, us: int = NONE) -> void:
 			or event.device != InputEvent.DEVICE_ID_EMULATION or not _avg(p):
 		return
 	var vm := p.engine.vm
-	if vm.novel_mode and vm.script_id == 1 and vm.pc == 230 and vm.waiting_click and vm.pause_phase == vm.Pause.NONE \
-			and vm.script_checksum == 0x306b85e3 and vm.authored_image_sha.hex_encode() == A01_SHA \
-			and vm.message_visible and not vm.revealing_text and p.avg_visible_chars == float(vm.message_buffer.length()) \
-			and vm.text_speed == 60 and p.config_state.text_speed == 100 \
-			and p.surface_renderer._avg_panels().tree.visible("NovelWait"):
-		_route = _now(us)
-		_in_route = true
-		_vm_owner = vm.get_instance_id()
+	if vm.novel_mode and vm.script_id == 1 and vm.pc == 230 and vm.waiting_click and not vm.waiting_choice \
+			and vm.pause_phase == vm.Pause.NONE and vm.message_visible and not vm.revealing_text \
+			and p.avg_visible_chars == float(vm.message_buffer.length()) and vm.text_speed == 60 \
+			and p.config_state.text_speed == 100 and p.surface_renderer._avg_panels().tree.visible("NovelWait"):
+		_script_scope = _source_scope(vm)
+		if not _script_scope.is_empty():
+			_route = _now(us)
+			_in_route = true
+			_vm_owner = vm.get_instance_id()
+
+
+func _source_scope(vm: SR01ScriptVM) -> String:
+	if vm.authored_image_sha.hex_encode() == A01_SHA:
+		return "authored_a01" if vm.script_checksum == 0x306b85e3 else ""
+	if not _allow_modified or vm.authored_image_sha.size() != 32 or not _matches_modified_edge(vm):
+		return ""
+	return "modified_a01_edge"
+
+
+static func _matches_modified_edge(vm: SR01ScriptVM) -> bool:
+	# Guard the actual WAIT -> newline/newline -> voice -> first TEXT edge.
+	# This is a local shape, not a proof that the modified script is original
+	# or that the rewritten string has the same contents or glyphs.
+	var code := vm.code
+	if code.size() < 250 or code.decode_u16(228) != 0x49 or code.decode_u16(230) != 0x41 \
+			or code.decode_u16(232) != 0x41 or code.decode_u16(234) != 0x01 \
+			or code.decode_s32(236) != 1004 or code.decode_u16(240) != 0x4b \
+			or code.decode_u16(242) != 0x01 or code.decode_u16(248) != 0x40:
+		return false
+	var index := code.decode_s32(244)
+	return index > 0 and index < vm.strings.size() and not vm.strings[index].is_empty()
 
 
 func accepted(us: int = NONE) -> void:
@@ -180,6 +218,20 @@ func route_out(us: int = NONE) -> void:
 		_maybe_tap_receipt()
 	else:
 		_reset_tap()
+
+
+func begin_voice(p: KogadoHyMainPlayer, id: int) -> int:
+	# The VM advances past the opcode before emitting its synchronous signal.
+	if _in_route and _accept >= 0 and _text < 0 and _voice_us == NONE and id == 1004 \
+			and _same_vm(p) and p.engine.vm.pc == 242:
+		return Time.get_ticks_usec()
+	return NONE
+
+
+func end_voice(start: int, returned_stream: bool) -> void:
+	if _in_route and _accept >= 0 and _text < 0 and start >= _accept and _voice_us == NONE:
+		_voice_us = Time.get_ticks_usec() - start
+		_voice_result = "stream_returned" if returned_stream else "no_stream"
 
 
 func authored_text(p: KogadoHyMainPlayer, prefix: int, us: int = NONE) -> void:
@@ -216,6 +268,7 @@ func submitted(p: KogadoHyMainPlayer, compose_start: int, before_sequence: int) 
 	if _first_submit < 0 and _logical >= 0 and _text >= 0 and _avg(p) \
 			and _same_vm(p) and p.engine.vm.pc == 250 and int(p.avg_visible_chars) > _prefix and now >= _logical:
 		_first_submit = now
+		_first_compose = fb.perf_submit_begin - compose_start
 		_first_update = now - fb.perf_submit_begin
 		_maybe_tap_receipt()
 
@@ -223,9 +276,10 @@ func submitted(p: KogadoHyMainPlayer, compose_start: int, before_sequence: int) 
 func _maybe_tap_receipt() -> void:
 	if _dispatch < 0 or _first_submit < 0:
 		return
-	tap = "tap route=%d text_at=%d dispatch_at=%d logical_at=%d submit_at=%d update_call=%d" % [
+	tap = ("tap route=%d text_at=%d dispatch_at=%d logical_at=%d submit_at=%d update_call=%d" +
+		" compose=%d source=%s voice_call=%d voice=%s") % [
 		_accept - _route, _text - _route, _dispatch - _route, _logical - _route, _first_submit - _route,
-		_first_update]
+		_first_update, _first_compose, _script_scope, _voice_us, _voice_result]
 	_reset_tap()
 
 
@@ -265,6 +319,7 @@ func _reset_tap() -> void:
 	_in_route = false
 	_vm_owner = 0
 	_route = NONE
+	_script_scope = ""
 	_accept = NONE
 	_text = NONE
 	_logical = NONE
@@ -272,3 +327,6 @@ func _reset_tap() -> void:
 	_dispatch = NONE
 	_first_submit = NONE
 	_first_update = NONE
+	_first_compose = NONE
+	_voice_us = NONE
+	_voice_result = "unobserved"
