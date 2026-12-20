@@ -1,0 +1,175 @@
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from hy_paired_evidence import BoundedStream, PairEvidence, package
+from native_hy_cache import CANARY_KEY, GPG, KEY_ENV, _command
+from run_hy_paired_natural import WORKER_ENV, _run_pair
+from test_run_hy_paired_natural import CHILD, WORKFLOW
+
+
+class PairEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        env = patch.dict(os.environ, {"RUNNER_TEMP": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_generated(self, missing=False):
+        gate = self.root / "gate"
+        gate.mkdir()
+        evidence = PairEvidence(self.root / "private")
+        child = CHILD.replace("wait('go')", """wait('go')
+print('generated stdout only', flush=True)
+print('generated stderr only', file=sys.stderr, flush=True)""")
+        specs = {
+            side: ([sys.executable, "-B", "-c", child, str(gate), side,
+                    "missing" if missing and side == "godot" else "normal"],
+                   self.root, os.environ.copy())
+            for side in ("original", "godot")
+        }
+        result, code = _run_pair(specs, gate, timeout=6, evidence=evidence,
+                                 progress=lambda phase: evidence.phase("coordinator", phase))
+        evidence.finish(result, code)
+        return evidence.root, result, code
+
+    def open_zip(self, cipher, key):
+        with tempfile.TemporaryDirectory(dir=self.root) as home:
+            done = subprocess.run(_command() + [
+                "--status-fd", "2", "--max-output", str(1024 * 1024),
+                "--output", "-", "--decrypt", cipher.as_posix(),
+            ], input=(key + "\n").encode("ascii"), capture_output=True,
+                cwd=home, timeout=20, check=False)
+        lines = done.stderr.splitlines()
+        if done.returncode or b"[GNUPG:] DECRYPTION_INFO 2 9 0" not in lines or b"[GNUPG:] GOODMDC" not in lines:
+            return None
+        return zipfile.ZipFile(io.BytesIO(done.stdout))
+
+    def test_bounded_logs_route_trace_fragments_out_and_report_truncation(self):
+        log = BoundedStream(limit=8)
+        log.feed(b"012345\n")
+        log.feed(b"HY_COMPOSITE_TRACE={secret")
+        log.feed(b" trace fragment}\n")
+        log.feed(b"not retained\n")
+        log.finish(False)
+        data, status = log.snapshot()
+        self.assertEqual(data, b"012345\nn")
+        self.assertFalse(status["eof"])
+        self.assertTrue(status["truncated"])
+        self.assertEqual(status["trace_lines_routed"], 1)
+        self.assertEqual(status["trace_bytes_routed"], len(b"HY_COMPOSITE_TRACE={secret trace fragment}\n"))
+
+    def test_real_worker_pipes_are_private_and_missing_side_is_not_padded(self):
+        source, result, code = self.run_generated(missing=True)
+        self.assertEqual((result["reason"], code), ("godot_trace_unverified", 2))
+        self.assertEqual({p.name for p in (source / "traces").iterdir()}, {"original.json"})
+        manifest = json.loads((source / "logs/manifest.json").read_text())
+        for side in ("original", "godot"):
+            self.assertEqual((source / f"logs/{side}.stdout").read_bytes().count(b"generated stdout only"), 1)
+            self.assertEqual((source / f"logs/{side}.stderr").read_bytes().strip(), b"generated stderr only")
+            self.assertNotIn(b"HY_COMPOSITE_TRACE=", (source / f"logs/{side}.stdout").read_bytes())
+            self.assertTrue(manifest["streams"][f"{side}.stderr"]["eof"])
+        phases = json.loads((source / "logs/phases.json").read_text())["milestones"]
+        self.assertIn({"scope": "coordinator", "phase": "paired_play_released"},
+                      [{k: v for k, v in row.items() if k != "elapsed_us"} for row in phases])
+
+    @unittest.skipUnless(GPG.is_file(), "requires the existing portable GnuPG provider")
+    def test_categories_decrypt_independently_without_crossing_data_or_password(self):
+        source, result, code = self.run_generated()
+        self.assertEqual((result["status"], code), ("natural_judgment_agrees_visual_unverified", 3))
+        destination = self.root / "published"
+        self.assertEqual(package(source, destination, CANARY_KEY),
+                         {"logs": "ready", "traces": "ready", "screenshots": "absent"})
+        self.assertEqual({p.name for p in destination.iterdir()}, {"logs.zip.gpg", "traces.zip.gpg"})
+        logs, traces = (destination / (name + ".zip.gpg") for name in ("logs", "traces"))
+        for cipher in (logs, traces):
+            self.assertNotIn(CANARY_KEY.encode(), cipher.read_bytes())
+            self.assertNotIn(b"generated stdout only", cipher.read_bytes())
+            self.assertIsNone(self.open_zip(cipher, "wrong-test-value"))
+        with self.open_zip(logs, CANARY_KEY) as decoded:
+            self.assertEqual(set(decoded.namelist()), {
+                "manifest.json", "phases.json", "outcome.json", "original.stdout",
+                "original.stderr", "godot.stdout", "godot.stderr",
+            })
+            self.assertIn(b"generated stderr only", decoded.read("original.stderr"))
+            self.assertNotIn(b"HY_COMPOSITE_TRACE=", decoded.read("original.stdout"))
+        with self.open_zip(traces, CANARY_KEY) as decoded:
+            self.assertEqual(set(decoded.namelist()), {"original.json", "godot.json"})
+            self.assertEqual(json.loads(decoded.read("original.json"))["source"], "original")
+            self.assertNotIn(b"generated stdout only", decoded.read("original.json"))
+
+    @unittest.skipUnless(GPG.is_file(), "requires the existing portable GnuPG provider")
+    def test_failed_category_does_not_publish_plaintext_or_mask_the_other(self):
+        source, _, _ = self.run_generated()
+        (source / "traces/unapproved.bin").write_bytes(b"prohibited extra fake payload")
+        published = self.root / "published"
+        self.assertEqual(package(source, published, CANARY_KEY),
+                         {"logs": "ready", "traces": "failed", "screenshots": "absent"})
+        self.assertEqual({p.name for p in published.iterdir()}, {"logs.zip.gpg"})
+        wrong = self.root / "bad-secret"
+        self.assertEqual(package(source, wrong, "")["logs"], "failed")
+        self.assertEqual(list(wrong.iterdir()), [])
+        absent = self.root / "absent"
+        self.assertEqual(package(absent, wrong, CANARY_KEY),
+                         {"logs": "absent", "traces": "absent", "screenshots": "absent"})
+
+    @unittest.skipUnless(GPG.is_file(), "requires the existing portable GnuPG provider")
+    def test_fake_passphrase_in_log_refuses_only_that_category(self):
+        source, _, _ = self.run_generated()
+        with (source / "logs/original.stderr").open("ab") as out:
+            out.write(CANARY_KEY.encode("ascii"))
+        destination = self.root / "published"
+        self.assertEqual(package(source, destination, CANARY_KEY),
+                         {"logs": "failed", "traces": "ready", "screenshots": "absent"})
+        self.assertEqual({p.name for p in destination.iterdir()}, {"traces.zip.gpg"})
+
+    def test_seal_cli_public_output_contains_only_fixed_states(self):
+        source, _, _ = self.run_generated()
+        out = subprocess.run([sys.executable, "-B", "-m", "hy_paired_evidence",
+                              str(source), str(self.root / "published")],
+                             cwd=Path(__file__).resolve().parent,
+                             env={**os.environ, KEY_ENV: "invalid-secret", "GITHUB_OUTPUT": str(self.root / "out")},
+                             capture_output=True, timeout=15, check=False)
+        self.assertEqual(out.returncode, 2)
+        self.assertEqual(out.stderr, b"")
+        self.assertEqual(json.loads(out.stdout.split(b"=", 1)[1]),
+                         {"logs": "failed", "traces": "failed", "screenshots": "absent"})
+        self.assertEqual((self.root / "out").read_text(), "logs=failed\ntraces=failed\nscreenshots=absent\n")
+
+
+    def test_completed_recorder_admits_current_evidence_with_only_fixed_output(self):
+        report = self.root / "job-out"
+        evidence = PairEvidence(self.root / "private-result")
+        evidence.finish({"status": "not_run", "reason": "synthetic_only"}, 2)
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(report)}):
+            evidence.announce()
+        self.assertEqual(report.read_text().splitlines(), ["paired_evidence_ready=true"])
+
+    def test_protected_job_can_upload_only_authorized_ciphertext_files(self):
+        job = WORKFLOW.split("\n  capture:\n", 1)[1]
+        self.assertIn("environment: first-opening-approved", job)
+        self.assertIn("exit $pairedExit", job)
+        self.assertIn("hy-paired-private-", job)
+        self.assertIn("Remove-Item -LiteralPath $plain -Recurse -Force", job)
+        self.assertIn("steps.owned_capture.outputs.paired_evidence_ready", job)
+        self.assertNotIn(KEY_ENV, WORKER_ENV)
+        upload_paths = [line.strip() for line in job.splitlines()
+                        if line.strip().startswith("path:") and "hy-paired-" in line]
+        self.assertEqual([path.rsplit("/", 1)[1] for path in upload_paths], ["logs.zip.gpg", "traces.zip.gpg"])
+        for category in ("logs", "traces"):
+            self.assertIn(f"steps.paired_evidence.outputs.{category} == 'ready'", job)
+        self.assertIn("always() && inputs.profile == 'hy-sr-paired-natural'", job)
+        self.assertNotIn("outputs.screenshots == 'ready'", job)
+
+
+if __name__ == "__main__":
+    unittest.main()
