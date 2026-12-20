@@ -114,7 +114,7 @@ if case.startswith('opportunity:'):
 class ConcurrentNaturalTests(unittest.TestCase):
     def pair(self, original="slow_ready", godot="normal", timeout=6, bad_exe=None, opportunity=False):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             specs = {}
             for side, case in (("original", original), ("godot", godot)):
                 cwd = root / side
