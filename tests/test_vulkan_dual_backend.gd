@@ -17,6 +17,12 @@ const MpvParser := preload("res://addons/urgal_core/render/filters/mpv_hook_pars
 const ComputeTranspiler := preload("res://addons/urgal_core/render/filters/mpv_hook_compute_transpiler.gd")
 const RdComputeFilter := preload("res://addons/urgal_core/render/filters/rd_compute_filter.gd")
 const PostFilterChain := preload("res://addons/urgal_core/render/filters/post_filter_chain.gd")
+const PostFilterHost := preload("res://addons/urgal_core/render/filters/post_filter_host.gd")
+
+class ParityDummyEngine:
+	extends UrgalEngine
+	func get_engine_id() -> String:
+		return "parity_dummy"
 const SiglusEngine := preload("res://engines/siglus/siglus_engine.gd")
 
 const PRODUCTION_SHADERS := [
@@ -281,14 +287,49 @@ func _test_filter_chain_dual_backend() -> void:
 			_check(not rd_f.has_runtime_error(), "%s live GPU dispatch has zero runtime errors (%s)" % [nid, rd_f.runtime_error])
 			rd_f.dispose()
 
-		# 2. Full-image pixel-level parity: VN-SR C08 MRT (7-pass) vs VN-SR C08 single-output (10-pass)
+		# 2. Vulkan RD fusion parity: VN-SR C08 MRT (7-pass) vs single-output (10-pass) on offline RD
 		var c08_meta := FilterCatalog.get_node("vnsr_c08")
 		var mrt_exec := RdComputeFilter.execute_file_offline(String(c08_meta["mrt_shader_path"]), src_img, 2.0)
-		var gles_exec := RdComputeFilter.execute_file_offline(String(c08_meta["shader_path"]), src_img, 2.0)
-		_check(bool(mrt_exec.get("ok", false)) and bool(gles_exec.get("ok", false)), "offline MRT and GLES reference both execute")
-		if bool(mrt_exec.get("ok", false)) and bool(gles_exec.get("ok", false)):
-			var mae := _mean_abs_rgb_diff(mrt_exec["image"], gles_exec["image"])
-			_check(mae < 0.015, "VN-SR C08 MRT 7-pass matches GLES 10-pass pixels (MAE=%.5f < 0.015)" % mae)
+		var single_exec := RdComputeFilter.execute_file_offline(String(c08_meta["shader_path"]), src_img, 2.0)
+		_check(bool(mrt_exec.get("ok", false)) and bool(single_exec.get("ok", false)), "offline Vulkan MRT and single-output shaders both execute")
+		if bool(mrt_exec.get("ok", false)) and bool(single_exec.get("ok", false)):
+			var mae := _mean_abs_rgb_diff(mrt_exec["image"], single_exec["image"])
+			_check(mae < 0.015, "VN-SR C08 Vulkan MRT 7-pass matches Vulkan single-output 10-pass (MAE=%.5f < 0.015)" % mae)
+
+		# 2b. Optional real cross-backend capture: production main-RD Texture2DRD output for VN-SR C08
+		var vk_out_path := OS.get_environment("URGAL_PARITY_VK_OUT")
+		if not vk_out_path.is_empty():
+			var prod_chain := PostFilterChain.new()
+			root.add_child(prod_chain)
+			var pst := prod_chain.configure([{"id": "vnsr_c08", "enabled": true, "params": {}}], src_tex, Vector2i(32, 32))
+			_check(String(pst.get("execution_backend", "")) == "vulkan_compute", "parity capture uses production vulkan_compute")
+			_check(prod_chain.step_compute_nodes(), "parity capture dispatches production compute")
+			await process_frame
+			await process_frame
+			var out_tex := prod_chain.output_texture
+			if out_tex is Texture2DRD:
+				var main_rd := RenderingServer.get_rendering_device()
+				var rd_rid := (out_tex as Texture2DRD).texture_rd_rid
+				if main_rd != null and rd_rid.is_valid():
+					var raw := main_rd.texture_get_data(rd_rid, 0)
+					var pimg := Image.create_from_data(64, 64, false, Image.FORMAT_RGBA8, raw)
+					if pimg != null and not pimg.is_empty():
+						_check(pimg.save_png(vk_out_path) == OK, "saved production Vulkan Texture2DRD parity PNG")
+						if bool(mrt_exec.get("ok", false)):
+							var off_mae := _mean_abs_rgb_diff(pimg, mrt_exec["image"])
+							_check(off_mae < 0.015, "production Texture2DRD matches offline Vulkan MRT (MAE=%.5f < 0.015)" % off_mae)
+			prod_chain.clear()
+			prod_chain.queue_free()
+
+		# 2c. Rapid compile -> dispatch -> dispose lifecycle check on main RD
+		var lc_f := RdComputeFilter.new()
+		for _i in 3:
+			var lc := lc_f.compile_file(String(c08_meta["mrt_shader_path"]), Vector2i(32, 32), 2.0)
+			_check(bool(lc.get("ok", false)), "lifecycle recompile succeeds")
+			_check(lc_f.schedule_gpu_dispatch(src_tex), "lifecycle dispatch schedules")
+			lc_f.dispose()
+		await process_frame
+		_check(not lc_f.is_ready(), "disposed RdComputeFilter reports not ready")
 
 		# 3. PostFilterChain uses GPU-resident vulkan_compute (7 passes) & auto-degrades on runtime error
 		var chain := PostFilterChain.new()
@@ -310,6 +351,35 @@ func _test_filter_chain_dual_backend() -> void:
 		_check(int(st_deg.get("pass_count", 0)) == 15, "degraded vnsr_c12 runs 15 GLES single-output passes (got %d)" % int(st_deg.get("pass_count", 0)))
 		chain.clear()
 		chain.queue_free()
+
+		# 4. Real UrgalPostFilterHost atomic fallback rebinding regression test
+		var host_fb := Control.new()
+		root.add_child(host_fb)
+		var host := PostFilterHost.new()
+		root.add_child(host)
+		var mount := host.prepare_mount_parent(
+			[{"id": "vnsr_c12", "enabled": true, "params": {}}],
+			Rect2(Vector2.ZERO, Vector2(64, 64)),
+			host_fb
+		)
+		var p_rect := ColorRect.new()
+		mount.add_child(p_rect)
+		var eng := ParityDummyEngine.new()
+		var hst := host.activate_mounted(eng, p_rect, Rect2(Vector2.ZERO, Vector2(64, 64)))
+		_check(String(hst.get("execution_backend", "")) == "vulkan_compute", "host activates on vulkan_compute")
+		var old_tex: Texture2D = host._output_rect.texture
+		_check(old_tex is Texture2DRD, "host initially binds Texture2DRD")
+		host._chain._compute_nodes[0]["rd_filter"].runtime_error = "simulated_host_device_lost"
+		host._chain.step_compute_nodes()
+		var hst_after := host.get_status()
+		_check(bool(hst_after.get("runtime_degraded_to_gles", false)), "host _last_status updates runtime_degraded_to_gles=true")
+		_check(String(hst_after.get("execution_backend", "")) == "gles_multipass", "host _last_status updates execution_backend=gles_multipass")
+		_check(host._output_rect.visible, "host keeps output_rect visible after fallback")
+		_check(host._output_rect.texture != null and host._output_rect.texture != old_tex and not (host._output_rect.texture is Texture2DRD),
+			"host atomically rebinds output_rect from disposed Texture2DRD to live GLES texture")
+		host.detach()
+		host.queue_free()
+		host_fb.queue_free()
 	else:
 		var rd_f := RdComputeFilter.new()
 		var comp := rd_f.compile_file(String(FilterCatalog.get_node("vnsr_c12").get("mrt_shader_path", "")), Vector2i(32, 32), 2.0)
@@ -324,3 +394,19 @@ func _test_filter_chain_dual_backend() -> void:
 		_check(chain.output_size == Vector2i(64, 64), "PostFilterChain GLES3 vnsr_c12 output is 64x64")
 		chain.clear()
 		chain.queue_free()
+
+		# Optional real cross-backend capture: live GLES SubViewport multi-pass output for VN-SR C08
+		var gles_out_path := OS.get_environment("URGAL_PARITY_GLES_OUT")
+		if not gles_out_path.is_empty() and DisplayServer.get_name() != "headless":
+			var g_chain := PostFilterChain.new()
+			root.add_child(g_chain)
+			var gst := g_chain.configure([{"id": "vnsr_c08", "enabled": true, "params": {}}], src_tex, Vector2i(32, 32))
+			_check(String(gst.get("execution_backend", "")) == "gles_multipass", "GLES parity capture uses gles_multipass")
+			await process_frame
+			await process_frame
+			await process_frame
+			var gimg: Image = g_chain.output_texture.get_image()
+			if gimg != null and not gimg.is_empty():
+				_check(gimg.save_png(gles_out_path) == OK, "saved real GLES SubViewport parity PNG")
+			g_chain.clear()
+			g_chain.queue_free()

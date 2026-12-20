@@ -132,6 +132,10 @@ func layout_bounds(bounds: Rect2) -> void:
 		_sync_output_from_chain(_chain.get_status())
 
 
+func _on_chain_output_changed(status: Dictionary) -> void:
+	_sync_output_from_chain(status)
+
+
 func _sync_output_from_chain(status: Dictionary) -> Dictionary:
 	if _output_rect == null or _chain == null:
 		return get_status()
@@ -245,6 +249,7 @@ func _ensure_pipeline() -> void:
 
 	_chain = Chain.new()
 	_chain.name = "FilterPassChain"
+	_chain.output_changed.connect(_on_chain_output_changed)
 	add_child(_chain)
 
 	_output_rect = TextureRect.new()

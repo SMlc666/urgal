@@ -436,7 +436,7 @@ jobs:
           test -s /etc/apt/sources.list.d/ubuntu.sources
           apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
           sudo apt-get "${apt_sources[@]}" update -qq
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-vulkan-drivers
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers vulkan-tools libxcb-dri3-0 libxcb-present0 libxshmfence1
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_opening.py
@@ -461,13 +461,34 @@ jobs:
       - name: Verify Vulkan mobile (Lavapipe) and OpenGL3 fallback dual-backend pipeline
         run: |
           set -euo pipefail
-          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
-          URGAL_REQUIRE_BACKEND=vulkan_mobile \
-            timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
-            "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --audio-driver Dummy --path . \
-            --script res://tests/test_vulkan_dual_backend.gd
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n1 || true)"
+          echo "Detected Lavapipe ICD: ${LVP_ICD:-NONE}"
+          ls -la /usr/share/vulkan/icd.d/ || true
+          if [ -n "$LVP_ICD" ]; then
+            export VK_ICD_FILENAMES="$LVP_ICD"
+          fi
+          vulkaninfo --summary 2>&1 | head -n 40 || true
+          rm -f /tmp/urgal_vnsr_parity_gles.png /tmp/urgal_vnsr_parity_vk.png
           LIBGL_ALWAYS_SOFTWARE=1 \
           URGAL_REQUIRE_BACKEND=gl_compatibility \
+          URGAL_PARITY_GLES_OUT=/tmp/urgal_vnsr_parity_gles.png \
             timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
             "$GODOT_BIN" --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy --path . \
             --script res://tests/test_vulkan_dual_backend.gd
+          URGAL_REQUIRE_BACKEND=vulkan_mobile \
+          URGAL_PARITY_VK_OUT=/tmp/urgal_vnsr_parity_vk.png \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
+            "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tests/test_vulkan_dual_backend.gd
+          python3 - << 'PYEOF'
+          import os, numpy as np
+          from PIL import Image
+          gp, vp = "/tmp/urgal_vnsr_parity_gles.png", "/tmp/urgal_vnsr_parity_vk.png"
+          assert os.path.exists(gp) and os.path.exists(vp), f"Missing parity captures: {gp}={os.path.exists(gp)}, {vp}={os.path.exists(vp)}"
+          g = np.asarray(Image.open(gp).convert("RGB"), dtype=np.float32) / 255.0
+          v = np.asarray(Image.open(vp).convert("RGB"), dtype=np.float32) / 255.0
+          assert g.shape == v.shape, f"Shape mismatch: GLES={g.shape} vs VK={v.shape}"
+          mae = float(np.mean(np.abs(g - v)))
+          print(f"Real cross-backend parity (Vulkan Texture2DRD vs GLES SubViewport): shape={g.shape} MAE={mae:.6f}")
+          assert mae < 0.025, f"Cross-backend MAE too high: {mae:.6f}"
+          PYEOF

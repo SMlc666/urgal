@@ -28,6 +28,7 @@ var _pass_pipelines: Array[Dictionary] = []
 var _tex_pool: Dictionary = {} # pool_key -> {"rid": RID, "size": Vector2i, "is_hdr": bool}
 var _uniform_buffers: Array[RID] = []
 var _cached_in_rd_rid: RID = RID()
+var _generation := 0
 var _cached_uniform_sets: Array[RID] = []
 
 var input_size := Vector2i(1280, 720)
@@ -285,12 +286,12 @@ func schedule_gpu_dispatch(in_texture: Texture2D) -> bool:
 	if not tex_rid.is_valid():
 		runtime_error = "Input Texture2D RID is invalid"
 		return false
-	RenderingServer.call_on_render_thread(_dispatch_on_render_thread.bind(tex_rid))
+	RenderingServer.call_on_render_thread(_dispatch_on_render_thread.bind(tex_rid, _generation))
 	return true
 
 
-func _dispatch_on_render_thread(in_tex_rid: RID) -> void:
-	if _rd == null or _pass_pipelines.is_empty():
+func _dispatch_on_render_thread(in_tex_rid: RID, expected_gen: int) -> void:
+	if expected_gen != _generation or _rd == null or _pass_pipelines.is_empty():
 		return
 	var in_rd_rid := RenderingServer.texture_get_rd_texture(in_tex_rid)
 	if not in_rd_rid.is_valid():
@@ -539,34 +540,37 @@ static func execute_file_offline(shader_path: String, src_image: Image, p_scale 
 
 
 func dispose() -> void:
+	_generation += 1
 	if output_texture != null:
 		output_texture.texture_rd_rid = RID()
 		output_texture = null
-	if _rd != null:
-		_free_cached_uniform_sets()
-		for ubo: RID in _uniform_buffers:
-			if ubo.is_valid():
-				_rd.free_rid(ubo)
-		for prec: Dictionary in _pass_pipelines:
-			var p: RID = prec.get("pipeline_rid", RID())
-			var s: RID = prec.get("shader_rid", RID())
-			if p.is_valid():
-				_rd.free_rid(p)
-			if s.is_valid():
-				_rd.free_rid(s)
-		for k: Variant in _tex_pool.keys():
-			var entry: Variant = _tex_pool[k]
-			if entry is Dictionary and entry.has("rid"):
-				var rid: RID = entry["rid"]
-				if rid.is_valid():
-					_rd.free_rid(rid)
-		if _sampler_rid.is_valid():
-			_rd.free_rid(_sampler_rid)
-		if _owns_rd:
-			_rd.free()
+	var rd_ref := _rd
+	var owns_ref := _owns_rd
+	var usets_snap: Array[RID] = _cached_uniform_sets.duplicate()
+	var ubos_snap: Array[RID] = _uniform_buffers.duplicate()
+	var pipes_snap: Array[RID] = []
+	var shaders_snap: Array[RID] = []
+	for prec: Dictionary in _pass_pipelines:
+		var p: RID = prec.get("pipeline_rid", RID())
+		var s: RID = prec.get("shader_rid", RID())
+		if p.is_valid():
+			pipes_snap.append(p)
+		if s.is_valid():
+			shaders_snap.append(s)
+	var tex_snap: Array[RID] = []
+	for k: Variant in _tex_pool.keys():
+		var entry: Variant = _tex_pool[k]
+		if entry is Dictionary and entry.has("rid"):
+			var rid: RID = entry["rid"]
+			if rid.is_valid():
+				tex_snap.append(rid)
+	var sampler_snap := _sampler_rid
+
 	_rd = null
 	_owns_rd = false
 	_sampler_rid = RID()
+	_cached_uniform_sets.clear()
+	_cached_in_rd_rid = RID()
 	_pass_pipelines.clear()
 	_tex_pool.clear()
 	_uniform_buffers.clear()
@@ -576,6 +580,45 @@ func dispose() -> void:
 	estimated_vram_bytes = 0
 	is_gpu_resident = false
 	runtime_error = ""
+
+	if rd_ref != null:
+		if not owns_ref:
+			RenderingServer.call_on_render_thread(_free_rids_snapshot.bind(
+				rd_ref, false, usets_snap, ubos_snap, pipes_snap, shaders_snap, tex_snap, sampler_snap
+			))
+		else:
+			_free_rids_snapshot(rd_ref, true, usets_snap, ubos_snap, pipes_snap, shaders_snap, tex_snap, sampler_snap)
+
+
+static func _free_rids_snapshot(
+	rd_ref: RenderingDevice,
+	owns_ref: bool,
+	usets_snap: Array[RID],
+	ubos_snap: Array[RID],
+	pipes_snap: Array[RID],
+	shaders_snap: Array[RID],
+	tex_snap: Array[RID],
+	sampler_snap: RID
+) -> void:
+	for r: RID in usets_snap:
+		if r.is_valid():
+			rd_ref.free_rid(r)
+	for r: RID in ubos_snap:
+		if r.is_valid():
+			rd_ref.free_rid(r)
+	for r: RID in pipes_snap:
+		if r.is_valid():
+			rd_ref.free_rid(r)
+	for r: RID in shaders_snap:
+		if r.is_valid():
+			rd_ref.free_rid(r)
+	for r: RID in tex_snap:
+		if r.is_valid():
+			rd_ref.free_rid(r)
+	if sampler_snap.is_valid():
+		rd_ref.free_rid(sampler_snap)
+	if owns_ref:
+		rd_ref.free()
 
 
 func _alloc_texture(key: String, sz: Vector2i, is_hdr: bool) -> bool:

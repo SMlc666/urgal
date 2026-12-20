@@ -18,6 +18,8 @@ const MAX_RENDER_HEIGHT := 2160
 const MAX_CHAIN_NODES := 8
 const DEFAULT_VRAM_BUDGET_BYTES := 192 * 1024 * 1024 # 192 MiB total RT budget
 
+signal output_changed(status: Dictionary)
+
 var input_texture: Texture2D = null
 var input_size := Vector2i(1280, 720)
 var display_size := Vector2i(1280, 720)
@@ -220,7 +222,9 @@ func configure(
 	set_process(not _compute_nodes.is_empty())
 	output_texture = current_tex if current_tex != null else input_texture
 	output_size = current_size
-	return get_status()
+	var st := get_status()
+	output_changed.emit(st)
+	return st
 
 
 func set_input(p_input_texture: Texture2D, p_input_size: Vector2i, p_display_size := Vector2i.ZERO) -> void:
@@ -245,6 +249,7 @@ func set_input(p_input_texture: Texture2D, p_input_size: Vector2i, p_display_siz
 		output_size = input_size
 		return
 	_rebind_all_sizes_and_textures()
+	output_changed.emit(get_status())
 
 
 func update_node_params(chain_index: int, params: Dictionary) -> void:
