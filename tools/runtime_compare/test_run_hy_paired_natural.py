@@ -1,5 +1,7 @@
 import ast
+from contextlib import redirect_stdout
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -9,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from run_hy_paired_natural import (GODOT_CONSOLE, _cleanup_processes, _in_scratch,
+from run_hy_paired_natural import (GODOT_CONSOLE, _child_phase, _cleanup_processes, _in_scratch,
                                    _prepare, _run_pair, _verified_godot)
 
 # Two real sibling stand-ins, separate lifetimes and protocol epochs. Only
@@ -50,8 +52,22 @@ if case == 'private_failure':
 if case == 'slow_ready': sleep(.10)
 (p / (side + '.ready')).touch()
 out('ready')
+if case == 'selector_early':
+    print('HY_PAIR_CHILD=selector_input_foreground_owner', flush=True)
+    print('HY_PAIR_CHILD=free_play_selector_input_refused', flush=True)
+    sys.exit(2)
 wait('go')
 assert all((p / (name + '.ready')).is_file() for name in ('original', 'godot'))
+if case.startswith('selector:'):
+    chunks = case.split(';')
+    reason = chunks[0].removeprefix('selector:')
+    print('HY_PAIR_CHILD=selector_input_' + reason, flush=True)
+    for extra in chunks[1:]:
+        print(('x' * 160000 if extra == 'overflow_selector' else 'HY_PAIR_CHILD=' + extra), flush=True)
+    print('HY_PAIR_CHILD=closed', flush=True)
+    print('HY_PAIR_CHILD=' + ('host_unavailable' if 'wrong_terminal' in chunks else
+                            'free_play_selector_input_refused'), flush=True)
+    sys.exit(2)
 peer = 'godot' if side == 'original' else 'original'
 if case == 'start_after_peer': wait(peer + '.closed')
 out('open')
@@ -175,6 +191,59 @@ class ConcurrentNaturalTests(unittest.TestCase):
         result, code = self.pair("private_failure", "hang_before_ready")
         self.assertEqual((result, code), ({"status": "not_run", "reason": "original_child_failed",
                                           "last_child_phase": {"original": "wait_title"}}, 2))
+
+
+    def test_worker_forwards_only_exact_probe_categories_and_no_payload_text(self):
+        with io.StringIO() as wire, redirect_stdout(wire):
+            for item in ("selector_input_foreground_owner", "selector_input_PII",
+                         "selector_hover_evidence:point:target:exact",
+                         "selector_hover_evidence:point:target:exact:C:/private", None):
+                _child_phase(item)
+            self.assertEqual(wire.getvalue().splitlines(), [
+                "HY_PAIR_CHILD=selector_input_foreground_owner",
+                "HY_PAIR_CHILD=selector_hover_evidence:point:target:exact",
+            ])
+
+    def test_selector_failure_keeps_distinct_native_phase_after_terminal_summary(self):
+        for reason in ("foreground_owner", "client_geometry", "cursor_placement",
+                       "hover_binding_unavailable", "same_window_recheck",
+                       "mouse_down", "mouse_up_or_focus"):
+            with self.subTest(reason=reason):
+                result, code = self.pair("selector:" + reason, "normal")
+                self.assertEqual(code, 2)
+                self.assertEqual(result["reason"], "original_child_failed")
+                self.assertEqual(result["last_child_phase"]["original"], "free_play_selector_input_refused")
+                self.assertEqual(result["original_selector"], {"reason": reason})
+                self.assertNotIn("scores", result)
+
+    def test_selector_hover_witness_keeps_only_three_categorical_buckets(self):
+        result, code = self.pair("selector:hover_not_target;"
+                                 "selector_hover_evidence:point:selector_other:exact;"
+                                 "selector_hover_evidence:point:target:exact:C:/private", "normal")
+        self.assertEqual(code, 2)
+        self.assertEqual(result["original_selector"], {
+            "reason": "hover_not_target",
+            "hover": {"cursor": "point", "route": "selector_other", "queue": "exact"},
+        })
+        self.assertNotIn("private", repr(result))
+
+    def test_unlinked_ambiguous_or_wrong_side_selector_details_are_not_reported(self):
+        for original, godot in (
+                ("selector:foreground_owner;wrong_terminal", "normal"),
+                ("selector:foreground_owner;selector_input_mouse_down", "normal"),
+                ("selector:arbitrary-private-string", "normal"),
+                ("selector:foreground_owner;overflow_selector", "normal"),
+                ("normal", "selector:foreground_owner"),
+                ("selector_early", "hang_before_ready")):
+            with self.subTest(original=original, godot=godot):
+                result, code = self.pair(original, godot)
+                self.assertEqual(code, 2)
+                self.assertNotIn("original_selector", result)
+                self.assertNotIn("arbitrary-private", repr(result))
+        result, code = self.pair("selector:mouse_down;"
+                                 "selector_hover_evidence:point:target:exact", "normal")
+        self.assertEqual(code, 2)
+        self.assertEqual(result["original_selector"], {"reason": "mouse_down"})
 
     def test_cleanup_attempts_every_owned_child_after_failures(self):
         job, original, godot = Mock(), Mock(), Mock()
