@@ -8,7 +8,7 @@ config_version=5
 config/name="Urgal Multi-Engine Runtime"
 run/main_scene="res://scenes/urgal_main.tscn"
 config/icon.android="res://core/launcher/mobile/book.svg"
-config/features=PackedStringArray("4.7", "GL Compatibility")
+config/features=PackedStringArray("4.7", "Mobile")
 
 [display]
 
@@ -27,7 +27,10 @@ pointing/emulate_mouse_from_touch=true
 
 [rendering]
 
-renderer/rendering_method="gl_compatibility"
-renderer/rendering_method.mobile="gl_compatibility"
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"
+rendering_device/fallback_to_opengl3=true
+rendering_device/fallback_to_vulkan=true
+gl_compatibility/fallback_to_gles=true
 textures/default_filters/use_nearest_mipmap_filter=false
 textures/vram_compression/import_etc2_astc=true

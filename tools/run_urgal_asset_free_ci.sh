@@ -52,6 +52,7 @@ for test in \
     tests/test_mobile_phase2.gd \
     tests/test_mobile_phase3.gd \
     tests/test_mobile_phase4.gd \
+    tests/test_vulkan_dual_backend.gd \
     tests/test_mobile_fonts.gd \
     tests/test_hy_perf_probe.gd \
     tests/test_gdext_hy_codec.gd \

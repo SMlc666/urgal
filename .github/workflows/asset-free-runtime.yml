@@ -410,7 +410,7 @@ jobs:
           fi
 
   build-and-test:
-    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
     defaults:
       run:
         working-directory: .
@@ -436,7 +436,7 @@ jobs:
           test -s /etc/apt/sources.list.d/ubuntu.sources
           apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
           sudo apt-get "${apt_sources[@]}" update -qq
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth libgl1-mesa-dri libglx-mesa0
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-vulkan-drivers
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_opening.py
@@ -458,3 +458,16 @@ jobs:
           timeout --kill-after=5s 60s xvfb-run -a --server-args="-screen 0 1280x960x24" \
             "$GODOT_BIN" --display-driver x11 --audio-driver Dummy --path . \
             --script res://tests/test_hy_title_music_visibility.gd
+      - name: Verify Vulkan mobile (Lavapipe) and OpenGL3 fallback dual-backend pipeline
+        run: |
+          set -euo pipefail
+          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+          URGAL_REQUIRE_BACKEND=vulkan_mobile \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
+            "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tests/test_vulkan_dual_backend.gd
+          LIBGL_ALWAYS_SOFTWARE=1 \
+          URGAL_REQUIRE_BACKEND=gl_compatibility \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
+            "$GODOT_BIN" --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy --path . \
+            --script res://tests/test_vulkan_dual_backend.gd

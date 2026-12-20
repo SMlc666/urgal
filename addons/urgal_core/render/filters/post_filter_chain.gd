@@ -10,6 +10,8 @@ extends Node
 const Catalog := preload("res://addons/urgal_core/render/filters/filter_catalog.gd")
 const Parser := preload("res://addons/urgal_core/render/filters/mpv_hook_parser.gd")
 const Transpiler := preload("res://addons/urgal_core/render/filters/mpv_hook_transpiler.gd")
+const RenderBackend := preload("res://addons/urgal_core/render/render_backend.gd")
+const RdComputeFilter := preload("res://addons/urgal_core/render/filters/rd_compute_filter.gd")
 
 const MAX_RENDER_WIDTH := 3840
 const MAX_RENDER_HEIGHT := 2160
@@ -26,12 +28,53 @@ var vram_budget_bytes := DEFAULT_VRAM_BUDGET_BYTES
 var used_vram_bytes := 0
 
 var active_node_ids := PackedStringArray()
+var compute_node_ids := PackedStringArray()
 var skipped_nodes: Array[Dictionary] = []
 var pass_count := 0
+var execution_backend := "gles_multipass"
+var prefer_vulkan_compute := true
+var runtime_degraded_to_gles := false
 
 var _chain_config: Array[Dictionary] = []
 var _pass_records: Array[Dictionary] = []
 var _node_records: Array[Dictionary] = []
+var _compute_nodes: Array[Dictionary] = []
+
+
+func _exit_tree() -> void:
+	_dispose_compute_nodes()
+
+
+func _process(_delta: float) -> void:
+	if not _compute_nodes.is_empty():
+		step_compute_nodes()
+
+
+func step_compute_nodes() -> bool:
+	var ran_any := false
+	var failed_reason := ""
+	for crec: Dictionary in _compute_nodes:
+		var rd_filter: RdComputeFilter = crec.get("rd_filter")
+		var in_tex: Texture2D = crec.get("in_tex")
+		if rd_filter == null:
+			failed_reason = "Compute filter instance missing"
+			break
+		if rd_filter.has_runtime_error():
+			failed_reason = rd_filter.runtime_error
+			break
+		if not rd_filter.is_ready() or in_tex == null:
+			continue
+		if not rd_filter.schedule_gpu_dispatch(in_tex):
+			failed_reason = rd_filter.runtime_error if not rd_filter.runtime_error.is_empty() else "GPU compute dispatch failed"
+			break
+		ran_any = true
+	if not failed_reason.is_empty():
+		push_warning("[UrgalPostFilterChain] Vulkan compute runtime failure (%s); degrading to GLES multi-pass" % failed_reason)
+		prefer_vulkan_compute = false
+		runtime_degraded_to_gles = true
+		configure(_chain_config.duplicate(true), input_texture, input_size, display_size)
+		return false
+	return ran_any
 
 
 static func has_enabled_nodes(chain_config: Array) -> bool:
@@ -125,7 +168,9 @@ func configure(
 
 		var node_bytes := int(built.get("vram_bytes", 0))
 		if vram_budget_bytes > 0 and used_vram_bytes + node_bytes > vram_budget_bytes:
-			_free_temp_records(built["passes"])
+			_free_temp_records(built.get("passes", []))
+			if built.has("rd_filter") and built["rd_filter"] != null:
+				built["rd_filter"].dispose()
 			var reason := "GPU VRAM budget exceeded (need %.1f MiB, remaining %.1f MiB)" % [
 				float(node_bytes) / 1048576.0,
 				float(maxi(0, vram_budget_bytes - used_vram_bytes)) / 1048576.0,
@@ -134,14 +179,32 @@ func configure(
 			push_warning("[UrgalPostFilterChain] Skipped filter '%s': %s" % [nid, reason])
 			continue
 
-		var committed: Array = built["passes"]
-		for rec: Dictionary in committed:
-			var vp: SubViewport = rec["vp"]
-			add_child(vp)
-			_pass_records.append(rec)
+		var is_compute := bool(built.get("is_compute", false))
+		var committed: Array = built.get("passes", [])
+		if is_compute:
+			var rd_filter: RdComputeFilter = built["rd_filter"]
+			_compute_nodes.append({
+				"index": idx,
+				"id": nid,
+				"rd_filter": rd_filter,
+				"in_tex": current_tex,
+				"shader_path": String(built.get("shader_path", "")),
+				"scale": float(built.get("scale", 1.0)),
+			})
+			compute_node_ids.append(nid)
+			pass_count += rd_filter.pass_count
+		else:
+			for rec: Dictionary in committed:
+				var vp: SubViewport = rec["vp"]
+				add_child(vp)
+				_pass_records.append(rec)
+			pass_count += committed.size()
 		_node_records.append({
 			"index": idx,
 			"id": nid,
+			"is_compute": is_compute,
+			"rd_filter": built.get("rd_filter"),
+			"shader_path": String(built.get("shader_path", "")),
 			"passes": committed,
 			"scale": float(built.get("scale", 1.0)),
 			"scale_to_display": bool(built.get("scale_to_display", false)),
@@ -153,7 +216,8 @@ func configure(
 		current_tex = built["out_tex"]
 		current_size = built["out_size"]
 
-	pass_count = _pass_records.size()
+	execution_backend = "vulkan_compute" if not compute_node_ids.is_empty() else "gles_multipass"
+	set_process(not _compute_nodes.is_empty())
 	output_texture = current_tex if current_tex != null else input_texture
 	output_size = current_size
 	return get_status()
@@ -176,7 +240,7 @@ func set_input(p_input_texture: Texture2D, p_input_size: Vector2i, p_display_siz
 	if size_changed:
 		configure(_chain_config.duplicate(true), input_texture, input_size, display_size)
 		return
-	if _pass_records.is_empty():
+	if _pass_records.is_empty() and _compute_nodes.is_empty():
 		output_texture = input_texture
 		output_size = input_size
 		return
@@ -208,8 +272,12 @@ func update_node_params(chain_index: int, params: Dictionary) -> void:
 func get_status() -> Dictionary:
 	return {
 		"active_nodes": active_node_ids.duplicate(),
+		"compute_nodes": compute_node_ids.duplicate(),
 		"skipped_nodes": skipped_nodes.duplicate(true),
 		"pass_count": pass_count,
+		"execution_backend": execution_backend,
+		"render_backend": RenderBackend.get_active_backend(),
+		"runtime_degraded_to_gles": runtime_degraded_to_gles,
 		"output_size": output_size,
 		"display_size": display_size,
 		"used_vram_bytes": used_vram_bytes,
@@ -226,14 +294,26 @@ func clear() -> void:
 			if vp_node.get_parent() != null:
 				vp_node.get_parent().remove_child(vp_node)
 			vp_node.queue_free()
+	_dispose_compute_nodes()
 	_pass_records.clear()
 	_node_records.clear()
 	active_node_ids = PackedStringArray()
+	compute_node_ids = PackedStringArray()
 	skipped_nodes.clear()
 	pass_count = 0
 	used_vram_bytes = 0
+	execution_backend = "gles_multipass"
+	set_process(false)
 	output_texture = input_texture
 	output_size = input_size
+
+
+func _dispose_compute_nodes() -> void:
+	for crec: Dictionary in _compute_nodes:
+		var rd_filter: Variant = crec.get("rd_filter")
+		if rd_filter != null and rd_filter.has_method("dispose"):
+			rd_filter.dispose()
+	_compute_nodes.clear()
 
 
 func _compute_builtin_out_size(in_size: Vector2i, node_scale: float, scale_to_display: bool) -> Vector2i:
@@ -297,7 +377,42 @@ func _build_node(chain_index: int, cfg: Dictionary, node_in_tex: Texture2D, node
 			"vram_bytes": _estimate_pass_bytes(out_sz, false),
 		}
 
-	# mpv-hook multi-pass shader (bundled or custom)
+	# Vulkan RenderingDevice Compute / MRT GPU-resident path (Plan-Before-Allocate)
+	if prefer_vulkan_compute and custom_glsl.is_empty() and bool(meta.get("compute_eligible", false)) and RenderBackend.supports_compute():
+		var mrt_path := String(meta.get("mrt_shader_path", ""))
+		var compute_path := mrt_path if (not mrt_path.is_empty() and FileAccess.file_exists(mrt_path)) else String(meta.get("shader_path", ""))
+		var plan := RdComputeFilter.plan_file(compute_path, node_in_size, node_scale)
+		if not bool(plan.get("ok", false)):
+			if String(plan.get("code", "")) == "SIZE_LIMIT":
+				return plan
+		else:
+			var planned_vram := int(plan.get("vram_bytes", 0))
+			if remaining_budget >= 0 and planned_vram > remaining_budget:
+				return {
+					"ok": false,
+					"error": "GPU VRAM budget exceeded (need %.1f MiB, remaining %.1f MiB)" % [
+						float(planned_vram) / 1048576.0, float(maxi(0, remaining_budget)) / 1048576.0
+					],
+					"code": "VRAM_BUDGET",
+				}
+			var rd_filter := RdComputeFilter.new()
+			var rd_res := rd_filter.compile_file(compute_path, node_in_size, node_scale)
+			if bool(rd_res.get("ok", false)):
+				return {
+					"ok": true,
+					"is_compute": true,
+					"rd_filter": rd_filter,
+					"shader_path": compute_path,
+					"passes": [],
+					"out_tex": rd_filter.output_texture,
+					"out_size": rd_filter.output_size,
+					"scale": node_scale,
+					"scale_to_display": false,
+					"vram_bytes": rd_filter.estimated_vram_bytes,
+				}
+			push_warning("[UrgalPostFilterChain] Compute path failed for '%s', falling back to GLES multi-pass: %s" % [nid, String(rd_res.get("error", ""))])
+
+	# mpv-hook multi-pass shader (GLES3 single-output path or custom GLSL)
 	var parsed := Parser.parse(custom_glsl) if not custom_glsl.is_empty() else Parser.parse_file(String(meta.get("shader_path", "")))
 	if not bool(parsed.get("ok", false)):
 		return {"ok": false, "error": String(parsed.get("error", "mpv-hook parse error")), "code": "PARSE_ERROR"}
@@ -401,6 +516,16 @@ func _rebind_all_sizes_and_textures() -> void:
 	used_vram_bytes = 0
 
 	for nrec: Dictionary in _node_records:
+		if bool(nrec.get("is_compute", false)):
+			var rd_filter: RdComputeFilter = nrec.get("rd_filter")
+			if rd_filter != null:
+				for crec: Dictionary in _compute_nodes:
+					if crec.get("rd_filter") == rd_filter:
+						crec["in_tex"] = current_tex
+				used_vram_bytes += rd_filter.estimated_vram_bytes
+				current_tex = rd_filter.output_texture
+				current_size = rd_filter.output_size
+			continue
 		var passes: Array = nrec.get("passes", [])
 		var node_scale := float(nrec.get("scale", 1.0))
 		var scale_to_display := bool(nrec.get("scale_to_display", false))
@@ -524,7 +649,7 @@ static func _compile_shader(code: String) -> Shader:
 	return sh
 
 
-static func _free_temp_records(records: Array[Dictionary]) -> void:
+static func _free_temp_records(records: Array) -> void:
 	for rec: Dictionary in records:
 		var vp: Variant = rec.get("vp")
 		if vp is Node and is_instance_valid(vp):
