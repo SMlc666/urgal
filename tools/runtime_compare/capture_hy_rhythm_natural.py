@@ -445,7 +445,10 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                             award, times = rhythm.decode_keyed(message, data, target=row, offer=offer, dispatch=dispatch)
                         if offer_receipt != "delivered_fresh":
                             raise rhythm.RhythmUnavailable("first_l_receipt_unverified")
-                        packet = canvas.packet() if canvas.done.wait(timeout=1) else None
+                        packet = None
+                        if canvas.done.wait(timeout=1):
+                            packet = (canvas.packet(keyed_observation_anchors=times) if first_l_keyed_observation
+                                      else canvas.packet())
                         anchors = [record for record in packet["records"] if record["kind"] == "anchor"] if packet else []
                         paired_canvas = ([r["name"] for r in anchors] == ["input_received", "judgment", "window_end"]
                                          and (anchors[0]["t_us"], anchors[1]["t_us"]) == times
@@ -631,7 +634,7 @@ def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None
         return None, "stock_fixture_unverified"
     if canvas_reader is not None:
         try:
-            canvas.optics = load_optics(cwd, canvas_reader)
+            canvas.optics = load_optics(cwd, canvas_reader, keyed_observation=first_l_keyed_observation)
             progress("canvas_references_verified")
         except (OSError, ValueError, AttributeError):
             return None, "canvas_references_unavailable"

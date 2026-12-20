@@ -127,7 +127,7 @@ if keyed_case:
         for f, dy in zip(rows[3:8], [16, 12, 8, 4, 0]):
             f['note_dy'] = dy
     if kind == 'short_flat': rows = rows[:5] + [anchor('window_end', 70000)]
-    if kind == 'zero': rows[2]['score_delta'] = 0
+    if kind in ('zero', 'delayed_zero'): rows[2]['score_delta'] = 0
     if kind == 'no_input': del rows[1]
     if kind == 'wrong_action': rows[1]['action_id'] = 'later_l'
     if kind == 'early_receipt':
@@ -170,7 +170,12 @@ if observation:
         print('HY_PAIR_FIRST_L_RECEIPT=buffered_edge', flush=True)
     print('HY_PAIR_CHILD=' + ('first_l_opportunity_unavailable' if kind == 'wrong_phase' else
                              'first_l_receipt_unverified'), flush=True)
+    if kind == 'note_missing':
+        (p / 'original.observation_done').touch()
     sys.exit(2)
+if keyed_case and kind.startswith('delayed_'):
+    wait('original.observation_done')
+    sleep(.30)  # Longer than the immediate failure cleanup allowance.
 if case == 'malformed': rows = []
 if case == 'foreign_source': side = peer
 if case == 'early_opportunity':
@@ -183,7 +188,7 @@ if case.startswith('opportunity:'):
         print('HY_PAIR_FIRST_L_OPPORTUNITY=' + value, flush=True)
 if keyed_case and optics_marker == 'good':
     print('HY_COMPOSITE_TRACE=optical-witness:transparent_underlay_changed', flush=True)
-if keyed_case and kind not in ('missing_receipt', 'early_receipt'):
+if keyed_case and kind not in ('missing_receipt', 'early_receipt', 'delayed_no_receipt'):
     label = key_receipts[peer] if kind == 'wrong_side' else key_receipts[side]
     print('HY_PAIR_FIRST_L_RECEIPT=' + label, flush=True)
     if kind == 'duplicate_receipt':
@@ -497,6 +502,26 @@ class ConcurrentNaturalTests(unittest.TestCase):
         result, code = self.pair("great:bounce", "great:bounce", keyed=True, observational=True)
         self.assertEqual((result["status"], code), ("not_run", 2))
         self.assertNotIn("key_receipts", result)
+
+    def test_closed_godot_can_flush_verified_peer_after_original_observation_exit(self):
+        for peer, present in (("delayed_valid", True), ("delayed_no_receipt", False),
+                              ("delayed_zero", False)):
+            with self.subTest(peer=peer):
+                def evidence(root):
+                    trace = root / "traces" / "godot.json"
+                    self.assertEqual(trace.exists(), present)
+                    if present:
+                        packet = json.loads(trace.read_text())
+                        self.assertEqual(packet["source"], "godot")
+                        score = next(r["score_delta"] for r in packet["records"]
+                                     if r.get("name") == "judgment")
+                        self.assertEqual(score, 35)
+                result, code = self.pair("observation:note_missing", "great:" + peer, keyed=True,
+                                         observational=True, inspect_evidence=evidence)
+                self.assertEqual((result["status"], result["reason"], code),
+                                 ("not_run", "original_child_failed", 2))
+                self.assertNotIn("scores", result)
+                self.assertNotIn("key_receipts", result)
 
     def test_keyed_optics_witness_is_opt_in_and_never_exported_without_admitted_missed_frame(self):
         def evidence(root):

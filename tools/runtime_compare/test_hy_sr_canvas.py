@@ -294,6 +294,56 @@ class CanvasWireTests(unittest.TestCase):
         self.assertEqual(c.summary()["state"],"canvas_clock")
         self.assertIsNone(c.packet())
 
+    def test_exact_clef_recovery_only_after_join_and_strict_visible_excursion(self):
+        from unittest.mock import patch
+        from compare_hy_first_l_frames import analyze, validate
+        from test_hy_first_l_optics import (
+            LETTER, STEM, _CLEF_MARKS, _clef_canvas, StagedClefCompositorTests, models, sample)
+
+        def collect(*, enabled=True, pin=True, score=35, scope=(20000,25000),
+                    excursion=True, corrupt=False, other_x_witness=False):
+            optics = models()
+            staged = StagedClefCompositorTests.model()
+            if pin:
+                optics.clef_composite = staged
+            c = CanvasCollector(optics,defer_optics=True,keyed_optics_diagnostics=enabled)
+            for i,(t,x,dy,phase) in enumerate(((0,242,0,2),(30000,240,16,6),
+                    (60000,238,12,6),(90000,237,8,6),(120000,235,4,6),
+                    (150000,229,0,6),(180000,226,0,6),(210000,223,0,2))):
+                if i == 1:
+                    c.accept(anchor("input_received",20000),None)
+                    c.accept(anchor("judgment",25000,score_delta=score),None)
+                if not excursion:
+                    dy = 0
+                changed = {(233,350):(8,9,12)} if corrupt and i == 5 else None
+                crop = _clef_canvas("bgr24",[(x,dy,LETTER,STEM)],phase,_CLEF_MARKS,changes=changed)
+                row = message("frame",t,"bgr24",seq=i)
+                row["payload"]["pcm_cursor"] = sample(x)
+                c.accept(row,crop)
+            c.accept(anchor("window_end",210000),None)
+            with (patch.object(optics, "unmatched_witness",
+                               return_value="projected_x_mismatch") if other_x_witness else
+                  patch.object(optics, "unmatched_witness", wraps=optics.unmatched_witness)):
+                with patch.object(staged,"probe",wraps=staged.probe) as probe:
+                    pack = c.packet(keyed_observation_anchors=scope)
+            text = json.dumps(pack)
+            for private in ("pcm_cursor","matched_overwrite","clef_composite","optical-witness","bgr24"):
+                self.assertNotIn(private,text)
+            trial = analyze(validate({k:v for k,v in pack.items() if k != "records"},pack["records"]))
+            return trial,probe.call_count
+
+        positive, calls = collect()
+        self.assertEqual((positive["motion"],calls),("observed_excursion_return",2))
+        for kwargs in (
+                {"enabled":False}, {"pin":False}, {"scope":None}, {"scope":(20000,25001)},
+                {"score":8}, {"excursion":False}, {"corrupt":True}, {"other_x_witness":True},
+        ):
+            with self.subTest(kwargs=kwargs):
+                failed,calls = collect(**kwargs)
+                self.assertEqual((failed["motion"],failed["issues"]),
+                                 ("inconclusive",["note_sample_unobserved"]))
+                self.assertEqual(calls,int("corrupt" in kwargs or "other_x_witness" in kwargs))
+
 
 if __name__ == "__main__":
     unittest.main()

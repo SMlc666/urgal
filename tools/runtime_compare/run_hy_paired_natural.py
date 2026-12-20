@@ -445,6 +445,10 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
         for side, out in outputs.items():
             if out.done.is_set() and not out.observational:
                 try:
+                    if side == "godot" and keyed and outputs["original"].observational:
+                        if not out.eof:
+                            continue
+                        out.great_trace(side)
                     evidence.trace(side, out.packet())
                 except (TraceError, ValueError, RecursionError):
                     pass  # Keep valid peers independently; never archive rejected records.
@@ -488,6 +492,22 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence,
             if code not in (None, 0):
                 out = outputs[side]
                 out.done.wait(timeout=.1)  # bounded final breadcrumb drain
+                if (side == "original" and code == 2 and evidence is not None
+                        and out.observational and out.done.is_set() and out.eof and not out.fault
+                        and out.play_released_at is not None and len(out.events) == 3
+                        and out.phase == "first_l_receipt_unverified" and len(out.packets) == 1
+                        and out.key_admission and out.key_admission["host"] == "delivered_fresh"
+                        and out.key_admission["native"] in KEYED_OBSERVED.values()
+                        and out.key_admission["dispatch"] == "submitted"
+                        and out.key_admission["submission"] == "returned_full"):
+                    # This observation deliberately exits nonzero. Let an already
+                    # closed Godot window finish reducing and flushing its scalars
+                    # before owned cleanup, without extending the pair deadline.
+                    peer = outputs["godot"]
+                    if peer.phase == "capture_closed" and not peer.fault and not peer.done.is_set():
+                        remaining = deadline - monotonic()
+                        if remaining > 0:
+                            peer.done.wait(timeout=min(1., remaining))
                 return _unavailable(side + "_child_failed")
             if outputs[side].fault:
                 return _unavailable(side + "_output_unverified")

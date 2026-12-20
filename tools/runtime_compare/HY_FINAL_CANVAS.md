@@ -207,6 +207,16 @@ only the exact .zip.gpg file for each ready category is uploaded.
   transparent underlay, or a recognized pose at another x. The latter two
   are not proof of clef pixels or a stale cursor. Neither changes the match,
   attribution, or comparison.
+  A separately pinned SongGclef bitmap can augment only the authenticated
+  +35 original observation. Without that member pin or valid bitmap, the
+  original three references still operate normally. The bounded in-process
+  fourth-member reader checks the exact v3 member, length and CRC; Python
+  independently verifies its raw digest and shape after the archive is
+  reopened. On completed, matching anchors and a strict zero→displacement
+  precursor, the deferred pass can fill a still-unrecognized sample only
+  with a unique exact quantized clef composite and independent visible
+  evidence for both the L glyph and stem. It never bridges an unresolved
+  sample, emits an attribution, or changes natural and strict captures.
 - **Traces** contains only the independently validated scalar
   final-canvas packets that actually arrived; one side on its own is not
   a paired result. Missing or invalid packets are not archived as a
@@ -219,3 +229,5 @@ ZIP ciphertext with GnuPG before opening it. Do not pass the evidence
 passphrase as a command-line argument or place the decrypted material in
 the repository. A packaging or upload failure does not change the
 capture's earlier score, diagnosis or typed exit.
+
+The raw clef SHA-256 pin is from the authenticated Windows port-only smoke [run 316](https://github.com/SMlc666/urgal/actions/runs/50662371581). It validates reference identity, not original-game frame recognition.

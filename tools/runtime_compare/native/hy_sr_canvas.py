@@ -2,7 +2,7 @@
 from pathlib import Path
 from threading import Event, Lock
 
-from .hy_first_l_optics import BPP, NOTE_CELL_W, ROI, projected_note_x
+from .hy_first_l_optics import BPP, ClefCompositedFirstL, DY_MAX, NOTE_CELL_W, ROI, projected_note_x
 
 
 SCRIPT = Path(__file__).with_suffix(".js")
@@ -166,7 +166,7 @@ class CanvasCollector:
             if self._pending_optics is not None and not self._failure:
                 self._fail("canvas_canceled")
 
-    def packet(self):
+    def packet(self, *, keyed_observation_anchors=None):
         """Comparator input, not a visual verdict. Never contains byte data."""
         with self._lock:
             if self._failure or not self._ended or self._matching:
@@ -175,6 +175,7 @@ class CanvasCollector:
                 return {**HEADER, "records": [dict(record) for record in self._rows]}
             pending, self._pending_optics = self._pending_optics, []
             self._matching = True
+            clef_scope = self._clef_scope(keyed_observation_anchors)
 
         # Do not hold the callback lock while matching. In the keyed worker
         # this runs only after native evidence and the complete frame stream.
@@ -190,6 +191,14 @@ class CanvasCollector:
         except Exception:
             with self._lock:
                 self._fail("canvas_optics")
+
+        # Optional exact composite proof is deferred, after native judgment
+        # and window close. Neither a matching clock nor a bbox supplies Y.
+        if clef_scope is not None:
+            try:
+                matches.extend(self._clef_recovery(clef_scope, pending, matches))
+            except Exception:
+                pass  # Optional atlas or proof failure cannot affect the strict receipt.
 
         # There is no second matcher pass on recognized or unrelated frames.
         try:
@@ -210,6 +219,44 @@ class CanvasCollector:
                         row["t_us"], "matched_zero" if dy == 0 else "matched_displaced")
             self._identified += len(matches)
             return {**HEADER, "records": [dict(record) for record in self._rows]}
+
+    def _clef_scope(self, times):
+        """Call under the collector lock; frame copies never include crop bytes."""
+        if (not self._keyed_optics_pending or type(times) is not tuple or len(times) != 2
+                or any(type(t) is not int for t in times) or not times[0] < times[1]
+                or type(getattr(self.optics, "clef_composite", None)) is not ClefCompositedFirstL
+                or self._anchors != ["input_received", "judgment", "window_end"]):
+            return None
+        anchors = [r for r in self._rows if r["kind"] == "anchor"]
+        if ((anchors[0]["t_us"], anchors[1]["t_us"]) != times or anchors[1]["score_delta"] != 35
+                or not times[1] < anchors[2]["t_us"]):
+            return None
+        frames = [(i, r["t_us"]) for i, r in enumerate(self._rows) if r["kind"] == "frame"]
+        baseline = next((i for i in range(len(frames)-1, -1, -1) if frames[i][1] < times[0]), None)
+        return (frames[baseline:], times[1]) if baseline is not None else None
+
+    @staticmethod
+    def _clef_recovery(scope, pending, matches):
+        frames, judged = scope
+        known = {i: dy for i, _, dy in matches}
+        if known.get(frames[0][0]) != 0:
+            return []
+        queued = {i: (diagnostic, optics, layout, data, cursor)
+                  for i, diagnostic, optics, layout, data, cursor in pending}
+        recovered, strict_excursion = [], False
+        for i, stamp in frames:
+            if i in known:
+                strict_excursion |= stamp >= judged and known[i] > 0
+                continue
+            if not strict_excursion or stamp < judged or i not in queued:
+                break
+            diagnostic, optics, layout, data, cursor = queued[i]
+            state, dy = optics.clef_composite.probe(layout, data, cursor)
+            if (state != "matched_overwrite" or type(dy) is not int or not 0 <= dy <= DY_MAX
+                    or optics.unmatched_witness(layout, data, cursor) != "opaque_unmatched_in_scope"):
+                break  # The comparer cannot bridge an unobserved frame.
+            recovered.append((i, diagnostic, dy))
+        return recovered
 
     def _first_unknown_witness(self, pending, matches):
         # Follow the keyed aligner's exact last-pre-input baseline and first hole.
