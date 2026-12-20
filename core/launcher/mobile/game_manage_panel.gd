@@ -206,10 +206,7 @@ func _engine_supports_hosted_patches() -> bool:
 	var eng := registry.create_engine(_resolved_engine_id)
 	if eng == null:
 		return true
-	var dummy := UrgalPatchManifest.new()
-	dummy.id = "_probe"
-	var probe_arr: Array[UrgalPatchManifest] = [dummy]
-	return eng.configure_hosted_patches(probe_arr) == OK
+	return eng.supports_hosted_patches()
 
 
 func _rebuild_patch_list() -> void:
@@ -446,9 +443,9 @@ func add_external_patch_dir(dir_uri: String) -> Dictionary:
 		return {"ok": false, "error": msg}
 
 	var remembered_here := false
-	if grants != null and UrgalResourcePath.is_tree(dir_uri) and grants.has_method("remember_tree"):
+	if grants != null and UrgalResourcePath.is_tree(dir_uri) and (grants.has_method("remember_auxiliary_tree") or grants.has_method("remember_tree")):
 		var had_before := bool(grants.has_read_grant(dir_uri))
-		var reason := String(grants.remember_tree(dir_uri))
+		var reason := String(grants.remember_auxiliary_tree(dir_uri)) if grants.has_method("remember_auxiliary_tree") else String(grants.remember_tree(dir_uri))
 		if not reason.is_empty():
 			_show_status(reason, true)
 			return {"ok": false, "error": reason}

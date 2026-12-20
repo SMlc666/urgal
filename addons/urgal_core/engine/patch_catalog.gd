@@ -1,6 +1,8 @@
 class_name UrgalPatchCatalog
 extends RefCounted
 
+const PATCH_LAYER_STRIDE := 100000
+
 static func resolve(
 	game_dir: String,
 	engine_id: String,
@@ -67,9 +69,13 @@ static func inspect(
 	var items: Array[Dictionary] = []
 	var enabled_manifests: Array = []
 	var load_errors: PackedStringArray = PackedStringArray()
+	var matched_extra_dirs := {}
 
 	for mp: String in manifest_paths:
-		var is_external := _is_from_extra_dir(mp, extra_dirs)
+		var src_root := _source_root_for(mp, extra_dirs)
+		var is_external := not src_root.is_empty()
+		if is_external:
+			matched_extra_dirs[src_root] = true
 		var load_res: Dictionary = UrgalPatchManifest.load_from_file(mp)
 		if not bool(load_res.get("ok", false)):
 			var err_msg := String(load_res.get("error", "invalid manifest"))
@@ -83,7 +89,7 @@ static func inspect(
 				"valid": false,
 				"error": err_msg,
 				"manifest_path": mp,
-				"source_root": _source_root_for(mp, extra_dirs),
+				"source_root": src_root,
 				"external": is_external,
 				"overlay_count": 0,
 			})
@@ -103,11 +109,31 @@ static func inspect(
 			"valid": true,
 			"error": "",
 			"manifest_path": mp,
-			"source_root": _source_root_for(mp, extra_dirs),
+			"source_root": src_root,
 			"external": is_external,
 			"overlay_count": manifest.file_overlays.size() + manifest.archive_overlays.size(),
 			"requires": Array(manifest.requires),
 			"conflicts_with": Array(manifest.conflicts_with),
+		})
+
+	# Keep missing/revoked external patch directories visible so the user can remove them from UI.
+	for extra: String in extra_dirs:
+		if extra.is_empty() or matched_extra_dirs.has(extra):
+			continue
+		var missing_msg := "外部补丁目录失效或缺少 urgal_patch.toml（可移除后重新添加）。"
+		load_errors.append(missing_msg)
+		items.append({
+			"id": "missing:" + extra.get_file(),
+			"name": extra.get_file() if not extra.get_file().is_empty() else "已失效的外部补丁目录",
+			"version": "",
+			"priority": -1,
+			"enabled": false,
+			"valid": false,
+			"error": missing_msg,
+			"manifest_path": "",
+			"source_root": extra,
+			"external": true,
+			"overlay_count": 0,
 		})
 
 	_apply_priority_order(enabled_manifests, priority_order)
@@ -118,7 +144,6 @@ static func inspect(
 			for err_item: Variant in res.get("errors", []):
 				resolve_errors.append(str(err_item))
 
-	# Sort items according to user priority_order first, then manifest priority, then id
 	items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		var ia := priority_order.find(String(a["id"]))
 		var ib := priority_order.find(String(b["id"]))
@@ -179,17 +204,54 @@ static func apply(
 static func _apply_priority_order(manifests: Array, priority_order: PackedStringArray) -> void:
 	if priority_order.is_empty():
 		return
-	var base := 1000
-	for i in priority_order.size():
-		var pid := priority_order[i]
+	# Build total deterministic layer order: explicit priority_order first, then remaining manifests by (priority, id).
+	var ordered: Array[UrgalPatchManifest] = []
+	var seen := {}
+	for pid: String in priority_order:
 		for m: UrgalPatchManifest in manifests:
-			if m.id == pid:
-				var delta := (base + i * 10) - m.priority
-				m.priority = base + i * 10
-				for ov: Dictionary in m.file_overlays:
-					ov["priority"] = int(ov.get("priority", m.priority)) + delta
-				for aov: Dictionary in m.archive_overlays:
-					aov["priority"] = int(aov.get("priority", m.priority)) + delta
+			if m.id == pid and not seen.has(m.id):
+				ordered.append(m)
+				seen[m.id] = true
+	var rest: Array[UrgalPatchManifest] = []
+	for m: UrgalPatchManifest in manifests:
+		if not seen.has(m.id):
+			rest.append(m)
+	rest.sort_custom(func(a: UrgalPatchManifest, b: UrgalPatchManifest) -> bool:
+		if a.priority == b.priority:
+			return a.id < b.id
+		return a.priority < b.priority
+	)
+	ordered.append_array(rest)
+
+	# Assign strictly non-overlapping layer bands [band_base, band_base + PATCH_LAYER_STRIDE - 1]
+	# while preserving intra-patch overlay relative priority order.
+	for layer_idx in ordered.size():
+		var m := ordered[layer_idx]
+		var band_base := (layer_idx + 1) * PATCH_LAYER_STRIDE
+		m.priority = band_base
+		_reband_overlays(m.file_overlays, band_base)
+		_reband_overlays(m.archive_overlays, band_base)
+
+
+static func _reband_overlays(overlays: Array[Dictionary], band_base: int) -> void:
+	if overlays.is_empty():
+		return
+	var indexed: Array[Dictionary] = []
+	for i in overlays.size():
+		indexed.append({"idx": i, "prio": int(overlays[i].get("priority", 0))})
+	indexed.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if int(a["prio"]) == int(b["prio"]):
+			return int(a["idx"]) < int(b["idx"])
+		return int(a["prio"]) < int(b["prio"])
+	)
+	var rank := 0
+	var prev_prio := int(indexed[0]["prio"])
+	for item: Dictionary in indexed:
+		var p := int(item["prio"])
+		if p != prev_prio:
+			rank = mini(rank + 1, PATCH_LAYER_STRIDE - 1)
+			prev_prio = p
+		overlays[int(item["idx"])]["priority"] = band_base + rank
 
 
 static func _discover_all_manifests(game_dir: String, extra_dirs: PackedStringArray) -> PackedStringArray:
@@ -207,10 +269,6 @@ static func _discover_all_manifests(game_dir: String, extra_dirs: PackedStringAr
 				seen[mp] = true
 				out.append(mp)
 	return out
-
-
-static func _is_from_extra_dir(manifest_path: String, extra_dirs: PackedStringArray) -> bool:
-	return not _source_root_for(manifest_path, extra_dirs).is_empty()
 
 
 static func _source_root_for(manifest_path: String, extra_dirs: PackedStringArray) -> String:

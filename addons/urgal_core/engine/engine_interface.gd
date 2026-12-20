@@ -59,6 +59,10 @@ func patch_target_id(_detection: Dictionary) -> String:
 	return get_engine_id()
 
 
+func supports_hosted_patches() -> bool:
+	return false
+
+
 func configure_hosted_patches(patches: Array[UrgalPatchManifest]) -> Error:
 	if not patches.is_empty():
 		_host_error = "This player does not support hosted patches"

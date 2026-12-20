@@ -47,6 +47,10 @@ func patch_target_id(detection: Dictionary) -> String:
 	return String(details.get("family", get_engine_id()))
 
 
+func supports_hosted_patches() -> bool:
+	return true
+
+
 func configure_hosted_patches(patches: Array[UrgalPatchManifest]) -> Error:
 	resolved_launch_patches = patches
 	return OK

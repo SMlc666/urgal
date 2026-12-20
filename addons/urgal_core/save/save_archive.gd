@@ -8,7 +8,7 @@ extends RefCounted
 const MANIFEST_NAME := "urgal_save_backup.json"
 const SCHEMA_VERSION := 1
 const MAX_FILES := 512
-const MAX_TOTAL_BYTES := 64 * 1024 * 1024 # 64 MiB uncompressed safety cap
+const MAX_TOTAL_BYTES := 64 * 1024 * 1024 # 64 MiB uncompressed & archive safety cap
 
 
 static func summarize_sandbox(sandbox: UrgalSaveSandbox) -> Dictionary:
@@ -28,14 +28,22 @@ static func summarize_sandbox(sandbox: UrgalSaveSandbox) -> Dictionary:
 static func export_sandbox(
 	sandbox: UrgalSaveSandbox,
 	dest_zip_path: String,
-	metadata: Dictionary = {}
+	metadata: Dictionary = {},
+	limits: Dictionary = {}
 ) -> Dictionary:
 	if sandbox == null or dest_zip_path.is_empty():
 		return _fail("无效的存档目录或导出路径。")
+	var max_files := maxi(1, int(limits.get("max_files", MAX_FILES)))
+	var max_bytes := maxi(1, int(limits.get("max_total_bytes", MAX_TOTAL_BYTES)))
+
 	var summary := summarize_sandbox(sandbox)
 	var files: PackedStringArray = summary["files"]
 	if files.is_empty():
 		return _fail("当前游戏还没有可导出的本机存档。")
+	if files.size() > max_files:
+		return _fail("存档文件数量超过备份上限（%d），无法导出。" % max_files)
+	if int(summary["total_bytes"]) > max_bytes:
+		return _fail("存档总大小超过备份上限（%d MB），无法导出。" % maxi(1, int(max_bytes / (1024 * 1024))))
 
 	var root := sandbox.get_game_dir()
 	var temp_zip := _temp_path("export")
@@ -67,12 +75,16 @@ static func export_sandbox(
 			packer.close()
 			_remove_if_exists(temp_zip)
 			return _fail("读取存档文件失败：%s" % rel)
+		total_bytes += raw.size()
+		if total_bytes > max_bytes:
+			packer.close()
+			_remove_if_exists(temp_zip)
+			return _fail("存档总大小超过备份上限，无法导出。")
 		err = _pack_entry(packer, rel, raw)
 		if err != OK:
 			packer.close()
 			_remove_if_exists(temp_zip)
 			return _fail("压缩存档文件失败：%s" % rel)
-		total_bytes += raw.size()
 
 	err = packer.close()
 	if err != OK:
@@ -83,6 +95,8 @@ static func export_sandbox(
 	_remove_if_exists(temp_zip)
 	if zip_bytes.is_empty():
 		return _fail("生成的存档备份为空。")
+	if zip_bytes.size() > max_bytes:
+		return _fail("生成的压缩包超过体积上限，无法确保后续可恢复。")
 
 	var write_err := _write_destination_bytes(dest_zip_path, zip_bytes)
 	if write_err != OK:
@@ -100,14 +114,18 @@ static func export_sandbox(
 static func import_to_sandbox(
 	sandbox: UrgalSaveSandbox,
 	src_zip_path: String,
-	expected_meta: Dictionary = {}
+	expected_meta: Dictionary = {},
+	limits: Dictionary = {},
+	writer_override := Callable()
 ) -> Dictionary:
 	if sandbox == null or src_zip_path.is_empty():
 		return _fail("无效的存档目录或备份文件路径。")
+	var max_files := maxi(1, int(limits.get("max_files", MAX_FILES)))
+	var max_bytes := maxi(1, int(limits.get("max_total_bytes", MAX_TOTAL_BYTES)))
 
-	var raw_zip := _read_source_bytes(src_zip_path)
+	var raw_zip := _read_source_bytes(src_zip_path, max_bytes)
 	if raw_zip.is_empty():
-		return _fail("无法读取所选备份文件，或文件为空。")
+		return _fail("无法读取所选备份文件，或文件为空/超出体积上限。")
 
 	var temp_zip := _temp_path("import")
 	var tf := FileAccess.open(temp_zip, FileAccess.WRITE)
@@ -161,7 +179,7 @@ static func import_to_sandbox(
 			_remove_if_exists(temp_zip)
 			return _fail("该备份属于《%s》，与当前游戏不匹配，已取消导入。" % got_title)
 
-	# Extract and validate all payload entries into memory before touching sandbox.
+	# Extract and validate all payload entries before touching sandbox.
 	var payloads: Dictionary = {} # rel_path -> PackedByteArray
 	var total_bytes := 0
 	for raw_name: String in entries:
@@ -172,16 +190,16 @@ static func import_to_sandbox(
 			reader.close()
 			_remove_if_exists(temp_zip)
 			return _fail("备份包含不安全的文件路径：%s" % raw_name)
-		if payloads.size() >= MAX_FILES:
+		if payloads.size() >= max_files:
 			reader.close()
 			_remove_if_exists(temp_zip)
-			return _fail("备份文件数量超过安全上限（%d）。" % MAX_FILES)
+			return _fail("备份文件数量超过安全上限（%d）。" % max_files)
 		var data := reader.read_file(raw_name)
 		total_bytes += data.size()
-		if total_bytes > MAX_TOTAL_BYTES:
+		if total_bytes > max_bytes:
 			reader.close()
 			_remove_if_exists(temp_zip)
-			return _fail("备份解压后体积超过安全上限（64 MB）。")
+			return _fail("备份解压后体积超过安全上限。")
 		payloads[norm] = data
 
 	reader.close()
@@ -190,26 +208,55 @@ static func import_to_sandbox(
 	if payloads.is_empty():
 		return _fail("备份压缩包内没有可恢复的存档文件。")
 
-	# Snapshot existing files for rollback if any write fails mid-import.
 	var target_root := sandbox.get_game_dir()
 	var mk_err := DirAccess.make_dir_recursive_absolute(target_root)
 	if mk_err != OK:
 		return _fail("无法创建本机存档目录（%s）。" % error_string(mk_err))
 
-	var backup_existing: Dictionary = {} # rel_path -> PackedByteArray
-	var written_paths: Array[String] = []
-	for rel: String in payloads.keys():
+	# Stage on-disk backup copies of all files that will be overwritten before any mutation.
+	var backup_dir := target_root.path_join(".urgal-restore-bak-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var backed_up: PackedStringArray = PackedStringArray()
+	var payload_keys := PackedStringArray()
+	for k: String in payloads.keys():
+		payload_keys.append(k)
+	payload_keys.sort()
+
+	for rel: String in payload_keys:
 		var full := target_root.path_join(rel)
 		if FileAccess.file_exists(full):
-			backup_existing[rel] = FileAccess.get_file_as_bytes(full)
+			var existing := FileAccess.get_file_as_bytes(full)
+			if existing.is_empty() and FileAccess.get_open_error() != OK:
+				_remove_tree(backup_dir)
+				return _fail("无法读取原有存档进行恢复前备份：%s" % rel)
+			var bak_path := backup_dir.path_join(rel)
+			var bak_err := _write_raw_file(bak_path, existing)
+			if bak_err != OK:
+				_remove_tree(backup_dir)
+				return _fail("无法创建恢复前本地备份（%s），原存档未改动。" % error_string(bak_err))
+			backed_up.append(rel)
 
-	for rel: String in payloads.keys():
-		var err := _write_sandbox_entry(sandbox, rel, payloads[rel])
+	var writer := writer_override if writer_override.is_valid() else Callable(UrgalSaveArchive, "_write_sandbox_entry")
+	var written_paths: Array[String] = []
+	for rel: String in payload_keys:
+		var err: Error = writer.call(sandbox, rel, payloads[rel])
 		if err != OK:
-			_rollback_sandbox(sandbox, written_paths, backup_existing)
-			return _fail("写入存档文件失败（%s），已自动回滚原有存档。" % rel)
+			var rb_ok := _rollback_sandbox(sandbox, written_paths, backed_up, backup_dir, writer)
+			if rb_ok:
+				_remove_tree(backup_dir)
+				return {
+					"ok": false,
+					"error": "写入存档文件失败（%s），已完整回滚原有存档。" % rel,
+					"rolled_back": true,
+				}
+			return {
+				"ok": false,
+				"error": "写入存档文件失败（%s），且自动回滚未能完全恢复；原存档备份仍保留在沙箱恢复目录中。" % rel,
+				"rolled_back": false,
+				"backup_dir": backup_dir,
+			}
 		written_paths.append(rel)
 
+	_remove_tree(backup_dir)
 	return {
 		"ok": true,
 		"error": "",
@@ -217,6 +264,23 @@ static func import_to_sandbox(
 		"total_bytes": total_bytes,
 		"manifest": manifest_info,
 	}
+
+
+static func _write_raw_file(full_path: String, data: PackedByteArray) -> Error:
+	var parent := full_path.get_base_dir()
+	var err := DirAccess.make_dir_recursive_absolute(parent)
+	if err != OK:
+		return err
+	var f := FileAccess.open(full_path, FileAccess.WRITE)
+	if f == null:
+		return FileAccess.get_open_error() if FileAccess.get_open_error() != OK else ERR_CANT_OPEN
+	var ok := f.store_buffer(data)
+	f.flush()
+	err = f.get_error()
+	f.close()
+	if err == OK and (not ok or FileAccess.get_size(full_path) != data.size()):
+		return ERR_FILE_CANT_WRITE
+	return err
 
 
 static func _write_sandbox_entry(sandbox: UrgalSaveSandbox, rel_path: String, data: PackedByteArray) -> Error:
@@ -247,16 +311,49 @@ static func _write_sandbox_entry(sandbox: UrgalSaveSandbox, rel_path: String, da
 static func _rollback_sandbox(
 	sandbox: UrgalSaveSandbox,
 	written_paths: Array[String],
-	backup_existing: Dictionary
-) -> void:
+	backed_up: PackedStringArray,
+	backup_dir: String,
+	writer: Callable
+) -> bool:
 	var target_root := sandbox.get_game_dir()
+	var all_ok := true
 	for rel: String in written_paths:
-		if backup_existing.has(rel):
-			_write_sandbox_entry(sandbox, rel, backup_existing[rel])
+		if backed_up.has(rel):
+			var bak_path := backup_dir.path_join(rel)
+			var raw := FileAccess.get_file_as_bytes(bak_path)
+			if raw.is_empty() and FileAccess.get_open_error() != OK:
+				all_ok = false
+				continue
+			var restore_err: Error = writer.call(sandbox, rel, raw)
+			if restore_err != OK:
+				all_ok = false
 		else:
 			var full := target_root.path_join(rel)
-			if FileAccess.file_exists(full):
-				DirAccess.remove_absolute(full)
+			if FileAccess.file_exists(full) and DirAccess.remove_absolute(full) != OK:
+				all_ok = false
+	return all_ok
+
+
+static func _remove_tree(dir_path: String) -> void:
+	if dir_path.is_empty() or not DirAccess.dir_exists_absolute(dir_path):
+		return
+	var d := DirAccess.open(dir_path)
+	if d == null:
+		return
+	d.list_dir_begin()
+	while true:
+		var fn := d.get_next()
+		if fn.is_empty():
+			break
+		if fn == "." or fn == "..":
+			continue
+		var full := dir_path.path_join(fn)
+		if d.current_is_dir():
+			_remove_tree(full)
+		else:
+			DirAccess.remove_absolute(full)
+	d.list_dir_end()
+	DirAccess.remove_absolute(dir_path)
 
 
 static func _collect_relative_files(root: String, prefix := "") -> PackedStringArray:
@@ -270,7 +367,8 @@ static func _collect_relative_files(root: String, prefix := "") -> PackedStringA
 		var fn := d.get_next()
 		if fn.is_empty():
 			break
-		if fn == "." or fn == ".." or fn.begins_with(".urgal-save-") or d.is_link(fn):
+		if fn == "." or fn == ".." or fn.begins_with(".urgal-save-") \
+				or fn.begins_with(".urgal-restore-bak-") or d.is_link(fn):
 			continue
 		var rel := fn if prefix.is_empty() else prefix + "/" + fn
 		if d.current_is_dir():
@@ -325,12 +423,12 @@ static func _write_destination_bytes(dest_path: String, data: PackedByteArray) -
 	return ren
 
 
-static func _read_source_bytes(src_path: String) -> PackedByteArray:
+static func _read_source_bytes(src_path: String, max_bytes := MAX_TOTAL_BYTES) -> PackedByteArray:
 	var f := FileAccess.open(src_path, FileAccess.READ)
 	if f == null:
 		return PackedByteArray()
 	var length := f.get_length()
-	if length <= 0 or length > MAX_TOTAL_BYTES:
+	if length <= 0 or length > max_bytes:
 		f.close()
 		return PackedByteArray()
 	var bytes := f.get_buffer(length)

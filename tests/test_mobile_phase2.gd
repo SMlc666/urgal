@@ -2,11 +2,13 @@ extends SceneTree
 
 ## Unit and integration checks for Issue #484 Phase 2 mobile features:
 ## one-click ZIP save backup & transactional restore (UrgalSaveArchive) and
-## VFS overlay patch management (enable/disable, priority ordering, external
-## patch directories, SAF grant lifecycle, and GameManagePanel UI).
+## VFS overlay patch management (enable/disable, layer-isolated priority
+## ordering, external patch directories, SAF grant lifecycle, engine capability
+## declaration, and GameManagePanel UI).
 
 const Store := preload("res://core/launcher/mobile/library_store.gd")
 const SaveArchive := preload("res://addons/urgal_core/save/save_archive.gd")
+const Grant := preload("res://addons/urgal_core/platform/android_tree_grant.gd")
 const Launcher := preload("res://scenes/urgal_main.tscn")
 const Pe := preload("res://tests/kogado_hy/fixture_pe_forms.gd")
 const Hy := preload("res://tests/kogado_hy/test_hy_launcher.gd")
@@ -34,10 +36,14 @@ class MockGrants:
 	func has_read_grant(path: String) -> bool:
 		return bool(valid_trees.get(path, false))
 
-	func remember_tree(path: String) -> String:
-		active = path
+	func remember_tree(path: String, make_active := true) -> String:
+		if make_active:
+			active = path
 		valid_trees[path] = true
 		return ""
+
+	func remember_auxiliary_tree(path: String) -> String:
+		return remember_tree(path, false)
 
 	func release_tree(path: String) -> bool:
 		if fail_release:
@@ -79,7 +85,7 @@ static func _write_text(path: String, content: String) -> void:
 	f.close()
 
 
-func _test_save_archive_roundtrip_and_security(tmp: String) -> void:
+func _test_save_archive_roundtrip_limits_and_rollback(tmp: String) -> void:
 	var save_root := tmp.path_join("saves")
 	var sb_src := UrgalSaveSandbox.new()
 	_check(sb_src.configure_installation("kogado_hy", "symphonic_rain", "content://synthetic/tree/storage%3Ag1", save_root) == OK,
@@ -91,11 +97,17 @@ func _test_save_archive_roundtrip_and_security(tmp: String) -> void:
 	_check(not bool(empty_res["ok"]), "Refuse to export empty save sandbox")
 
 	# Populate root + nested save files
-	_check(sb_src.write_bytes_atomic("slot01.sav", "SAVE-ALPHA".to_utf8_buffer()) == OK, "Write root save file")
-	_write_text(sb_src.get_game_dir().path_join("sub/config.dat"), "CFG-BETA")
+	_check(sb_src.write_bytes_atomic("a_slot01.sav", "SAVE-ALPHA".to_utf8_buffer()) == OK, "Write root save file")
+	_write_text(sb_src.get_game_dir().path_join("sub/b_config.dat"), "CFG-BETA")
 	var summary := SaveArchive.summarize_sandbox(sb_src)
 	_check(int(summary["file_count"]) == 2 and int(summary["total_bytes"]) == 18,
 		"Summarize root and nested save files")
+
+	# P1-1: Export enforces identical file-count and total-byte limits as import
+	var over_count := SaveArchive.export_sandbox(sb_src, tmp.path_join("over_cnt.zip"), {}, {"max_files": 1})
+	_check(not bool(over_count["ok"]), "Export rejects sandbox exceeding max_files limit")
+	var over_bytes := SaveArchive.export_sandbox(sb_src, tmp.path_join("over_bytes.zip"), {}, {"max_total_bytes": 10})
+	_check(not bool(over_bytes["ok"]), "Export rejects sandbox exceeding max_total_bytes limit")
 
 	var zip_path := tmp.path_join("backup.zip")
 	var exp := SaveArchive.export_sandbox(sb_src, zip_path, {
@@ -115,9 +127,44 @@ func _test_save_archive_roundtrip_and_security(tmp: String) -> void:
 		"game_id": "symphonic_rain",
 	})
 	_check(bool(imp["ok"]) and int(imp["file_count"]) == 2, "Import ZIP backup into destination sandbox")
-	_check(sb_dst.read_bytes("slot01.sav").get_string_from_utf8() == "SAVE-ALPHA", "Restored root save matches byte-for-byte")
-	_check(FileAccess.get_file_as_string(sb_dst.get_game_dir().path_join("sub/config.dat")) == "CFG-BETA",
+	_check(sb_dst.read_bytes("a_slot01.sav").get_string_from_utf8() == "SAVE-ALPHA", "Restored root save matches byte-for-byte")
+	_check(FileAccess.get_file_as_string(sb_dst.get_game_dir().path_join("sub/b_config.dat")) == "CFG-BETA",
 		"Restored nested save matches byte-for-byte")
+
+	# P1-3: Mid-import write failure rolls back overwritten file cleanly via on-disk backup
+	_check(sb_dst.write_bytes_atomic("a_slot01.sav", "ORIGINAL-BEFORE-IMPORT".to_utf8_buffer()) == OK,
+		"Seed existing save before simulated write failure")
+	DirAccess.remove_absolute(sb_dst.get_game_dir().path_join("sub/b_config.dat"))
+	var fail_second := func(sb: UrgalSaveSandbox, rel: String, data: PackedByteArray) -> Error:
+		if rel == "sub/b_config.dat":
+			return ERR_FILE_CANT_WRITE
+		return SaveArchive._write_sandbox_entry(sb, rel, data)
+	var rb_res := SaveArchive.import_to_sandbox(sb_dst, zip_path, {
+		"engine_id": "kogado_hy",
+		"game_id": "symphonic_rain",
+	}, {}, fail_second)
+	_check(not bool(rb_res["ok"]) and bool(rb_res.get("rolled_back", false)),
+		"Mid-import write failure reports verified rollback")
+	_check(sb_dst.read_bytes("a_slot01.sav").get_string_from_utf8() == "ORIGINAL-BEFORE-IMPORT",
+		"Verified rollback restores exact pre-import save bytes")
+
+	# P1-3: If rollback itself also fails, report rolled_back=false and preserve on-disk backup dir
+	var fail_both_calls := [0]
+	var fail_rollback := func(sb: UrgalSaveSandbox, rel: String, data: PackedByteArray) -> Error:
+		fail_both_calls[0] += 1
+		if fail_both_calls[0] == 1:
+			return SaveArchive._write_sandbox_entry(sb, rel, data)
+		return ERR_FILE_CANT_WRITE
+	var rb_fail := SaveArchive.import_to_sandbox(sb_dst, zip_path, {
+		"engine_id": "kogado_hy",
+		"game_id": "symphonic_rain",
+	}, {}, fail_rollback)
+	var preserved_bak := String(rb_fail.get("backup_dir", ""))
+	_check(not bool(rb_fail["ok"]) and not bool(rb_fail.get("rolled_back", true))
+		and not preserved_bak.is_empty() and DirAccess.dir_exists_absolute(preserved_bak)
+		and FileAccess.get_file_as_bytes(preserved_bak.path_join("a_slot01.sav")).get_string_from_utf8() == "ORIGINAL-BEFORE-IMPORT",
+		"Failed rollback reports honestly and preserves on-disk backup directory")
+	SaveArchive._remove_tree(preserved_bak)
 
 	# Mismatched game_id or engine_id must be rejected without modifying existing saves
 	var sb_other := UrgalSaveSandbox.new()
@@ -161,11 +208,23 @@ func _test_save_archive_roundtrip_and_security(tmp: String) -> void:
 		"Allow importing safe raw ZIP without manifest")
 
 
-func _test_patch_catalog_options_and_store_rollback(tmp: String) -> void:
+func _test_patch_layers_auxiliary_grants_and_rollback(tmp: String) -> void:
+	# P1-2: UrgalAndroidTreeGrant.store_tree(patch_uri, false) must NOT overwrite selected_root()
+	var gcfg := tmp.path_join("aux-grants.cfg")
+	var g := Grant.new(gcfg)
+	var game_uri := "content://synthetic/tree/storage%3Agame_main"
+	var patch_uri := "content://synthetic/tree/storage%3Apatch_aux"
+	_check(g.store_root(game_uri) and g.store_tree(patch_uri, false), "Store main game root and auxiliary patch tree")
+	var g_reload := Grant.new(gcfg)
+	_check(g_reload.selected_root() == game_uri and g_reload.remembered_trees().has(patch_uri),
+		"Auxiliary patch tree persists without overwriting selected_root() across restart")
+
+	# P2-4: Multi-layer overlays with large intra-patch priority gap (+400 >> 10)
 	var game_dir := tmp.path_join("patch_game")
 	var p1_dir := game_dir.path_join("patches/base_tl")
 	var p2_dir := tmp.path_join("external_patch_hi")
-	_write_text(p1_dir.path_join("overlay/script.txt"), "BASE-TEXT")
+	_write_text(p1_dir.path_join("ov_low/script.txt"), "BASE-LOW")
+	_write_text(p1_dir.path_join("ov_high/script.txt"), "BASE-HIGH")
 	_write_text(p1_dir.path_join("urgal_patch.toml"), """
 schema_version = 1
 id = "base_tl"
@@ -175,11 +234,16 @@ engine = "any"
 priority = 100
 
 [[file_overlays]]
-path = "overlay"
+path = "ov_low"
 mount_point = ""
 priority = 100
+
+[[file_overlays]]
+path = "ov_high"
+mount_point = ""
+priority = 500
 """)
-	_write_text(p2_dir.path_join("overlay/script.txt"), "OVERRIDE-TEXT")
+	_write_text(p2_dir.path_join("overlay/script.txt"), "HI-FIX-TEXT")
 	_write_text(p2_dir.path_join("urgal_patch.toml"), """
 schema_version = 1
 id = "hi_fix"
@@ -191,40 +255,42 @@ priority = 200
 [[file_overlays]]
 path = "overlay"
 mount_point = ""
-priority = 200
+priority = 100
 """)
 
-	# Validate external patch dir
 	_check(bool(UrgalPatchCatalog.validate_patch_dir(p2_dir)["ok"]), "Valid external patch directory passes validation")
 	var empty_dir := tmp.path_join("not_a_patch")
 	DirAccess.make_dir_recursive_absolute(empty_dir)
 	_check(not bool(UrgalPatchCatalog.validate_patch_dir(empty_dir)["ok"]), "Directory without urgal_patch.toml fails validation")
 
-	# Resolve with external dir & default priority (hi_fix wins over base_tl)
-	var res_default := UrgalPatchCatalog.resolve(game_dir, "siglus", "demo", {"extra_dirs": [p2_dir]})
-	_check(bool(res_default["ok"]) and (res_default["ordered"] as Array).size() == 2,
+	# Layer order ["base_tl", "hi_fix"]: hi_fix MUST beat base_tl even though base_tl has overlay priority 500
+	var res_hi_wins := UrgalPatchCatalog.resolve(game_dir, "siglus", "demo", {
+		"extra_dirs": [p2_dir],
+		"priority_order": ["base_tl", "hi_fix"],
+	})
+	_check(bool(res_hi_wins["ok"]) and (res_hi_wins["ordered"] as Array).size() == 2,
 		"Resolve game-local and external patch manifests together")
 	var vfs1 := UrgalVFS.new()
 	var typed1: Array[UrgalPatchManifest] = []
-	for m: UrgalPatchManifest in res_default["ordered"]:
+	for m: UrgalPatchManifest in res_hi_wins["ordered"]:
 		typed1.append(m)
-	_check(bool(UrgalPatchCatalog.apply(vfs1, typed1, "siglus")["ok"]), "Apply default-ordered patches to VFS")
-	_check(vfs1.read_bytes("script.txt").get_string_from_utf8() == "OVERRIDE-TEXT",
-		"Higher priority patch wins in VFS by default")
+	_check(bool(UrgalPatchCatalog.apply(vfs1, typed1, "siglus")["ok"]), "Apply layer-ordered patches to VFS")
+	_check(vfs1.read_bytes("script.txt").get_string_from_utf8() == "HI-FIX-TEXT",
+		"Higher-ranked patch beats lower-ranked patch even with wide intra-patch overlay offset")
 
-	# Reverse priority order via priority_order (base_tl now overrides hi_fix)
-	var res_reordered := UrgalPatchCatalog.resolve(game_dir, "siglus", "demo", {
+	# Layer order ["hi_fix", "base_tl"]: base_tl's internal high overlay (500) beats its low overlay (100) AND hi_fix
+	var res_base_wins := UrgalPatchCatalog.resolve(game_dir, "siglus", "demo", {
 		"extra_dirs": [p2_dir],
 		"priority_order": ["hi_fix", "base_tl"],
 	})
-	_check(bool(res_reordered["ok"]), "Resolve reordered patches")
+	_check(bool(res_base_wins["ok"]), "Resolve reversed layer order")
 	var vfs2 := UrgalVFS.new()
 	var typed2: Array[UrgalPatchManifest] = []
-	for m: UrgalPatchManifest in res_reordered["ordered"]:
+	for m: UrgalPatchManifest in res_base_wins["ordered"]:
 		typed2.append(m)
 	UrgalPatchCatalog.apply(vfs2, typed2, "siglus")
-	_check(vfs2.read_bytes("script.txt").get_string_from_utf8() == "BASE-TEXT",
-		"User-reordered priority_order overrides manifest default priority in VFS")
+	_check(vfs2.read_bytes("script.txt").get_string_from_utf8() == "BASE-HIGH",
+		"Reversed layer order lets higher-ranked patch win while preserving intra-patch overlay order")
 
 	# Disable hi_fix -> only base_tl active
 	var res_disabled := UrgalPatchCatalog.resolve(game_dir, "siglus", "demo", {
@@ -245,7 +311,6 @@ priority = 200
 	_check(st.move_patch_priority(u, "hi_fix", -1, PackedStringArray(["base_tl", "hi_fix"])),
 		"Persist patch priority move")
 
-	# Rollback when store path becomes unwritable
 	st.path = tmp.path_join("no_such_dir/p2-store.cfg")
 	_check(not st.set_patch_enabled(u, "hi_fix", true), "set_patch_enabled fails on unwritable store")
 	_check(st.get_patch_options(u)["disabled_ids"].has("hi_fix"), "Failed set_patch_enabled rolls back memory")
@@ -304,6 +369,15 @@ priority = 150
 			return ext_patch
 		return ""
 	)
+
+	# P2-5: Engine capability declarations for hosted patches
+	_check(host.registry.create_engine("kogado_hy").supports_hosted_patches(),
+		"Hy engine declares hosted patch support")
+	_check(host.registry.create_engine("siglus").supports_hosted_patches(),
+		"Siglus engine declares hosted patch support")
+	_check(not host.registry.create_engine("entis_gls").supports_hosted_patches(),
+		"Entis engine accurately declares hosted patches not yet connected")
+
 	var view: Variant = host.mobile.library
 	view.store = Store.new(tmp.path_join("m2-lib.cfg"), tmp.path_join("m2-leg.cfg"))
 	view._settings_panel.store = view.store
@@ -331,7 +405,7 @@ priority = 150
 	_check(not panel._export_btn.disabled and panel._save_summary_label.text.contains("1 个存档文件"),
 		"Manage panel displays live save count and enables export")
 
-	# Export ZIP, corrupt/overwrite sandbox save, then restore via import
+	# Export ZIP, overwrite sandbox save, then restore via import
 	var exported := tmp.path_join("hy_backup.zip")
 	var exp_res: Dictionary = panel.export_saves_to_path(exported)
 	_check(bool(exp_res["ok"]) and FileAccess.file_exists(exported), "Panel exports Hy saves to ZIP")
@@ -343,16 +417,25 @@ priority = 150
 	_check(bool(imp_res["ok"]) and sb_check.read_bytes("save01.dat").get_string_from_utf8() == "MY-HY-PROGRESS",
 		"Panel restores Hy save from exported ZIP")
 
-	# Add external SAF patch directory, verify grant + card, toggle disable, test rollback on release failure, then remove
+	# P1-2 + P2-5: Add external SAF patch dir; active game root must stay tree_hy, and Hy must NOT show unsupported notice
 	var add_res: Dictionary = panel.add_external_patch_dir(tree_patch)
 	await process_frame
-	_check(bool(add_res["ok"]) and grants.has_read_grant(tree_patch) and panel._patch_items.size() == 1,
-		"Add external SAF patch directory and render patch card")
+	_check(bool(add_res["ok"]) and grants.has_read_grant(tree_patch) and grants.selected_root() == tree_hy
+		and panel._patch_items.size() == 1 and not panel._patch_notice.visible,
+		"External patch dir preserves active game root and Hy shows no false unsupported warning")
 
 	panel._toggle_patch("hy_zh", false)
 	await process_frame
 	_check(view.store.get_patch_options(tree_hy)["disabled_ids"].has("hy_zh"),
 		"Toggle patch disabled from manage panel")
+
+	# P2-6: Delete manifest from external patch dir -> panel still shows stale external entry so user can remove it
+	DirAccess.remove_absolute(ext_patch.path_join("urgal_patch.toml"))
+	panel.refresh()
+	await process_frame
+	_check(panel._patch_items.size() == 1 and not bool(panel._patch_items[0]["valid"])
+		and bool(panel._patch_items[0]["external"]) and String(panel._patch_items[0]["extra_uri"]) == tree_patch,
+		"Stale/revoked external patch directory remains visible for user removal")
 
 	# Failed SAF release rolls back removal of external patch dir
 	grants.fail_release = true
@@ -363,12 +446,16 @@ priority = 150
 
 	_check(panel.remove_external_patch_dir(tree_patch) and grants.released.has(tree_patch)
 		and not view.store.get_patch_options(tree_hy)["extra_dirs"].has(tree_patch),
-		"Remove external patch directory cleanly and release SAF grant")
+		"Remove stale external patch directory cleanly and release SAF grant")
 
-	# Back closes GameManagePanel
+	# Back closes GameManagePanel; simulated app restart (view.reload) still resolves tree_hy
 	host.mobile._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
 	await process_frame
 	_check(not panel.visible and view._stack.visible, "Back closes GameManagePanel to bookshelf")
+	view.reload()
+	await _wait_ready(view)
+	_check(view.current == tree_hy and view.candidate == tree_hy,
+		"Simulated restart after external patch lifecycle keeps active game intact")
 
 	host.free()
 
@@ -376,8 +463,8 @@ priority = 150
 func _run() -> void:
 	var temp := DirAccess.create_temp("urgal-mobile-phase2")
 	var tmp := temp.get_current_dir()
-	_test_save_archive_roundtrip_and_security(tmp)
-	_test_patch_catalog_options_and_store_rollback(tmp)
+	_test_save_archive_roundtrip_limits_and_rollback(tmp)
+	_test_patch_layers_auxiliary_grants_and_rollback(tmp)
 	await _test_mobile_manage_panel_end_to_end(tmp)
 	print("Phase 2 mobile checks: ", checks, "; failures=", failures)
 	quit(1 if failures else 0)

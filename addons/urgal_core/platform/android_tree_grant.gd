@@ -71,13 +71,19 @@ func remembered_trees() -> PackedStringArray:
 
 
 func store_root(uri: String) -> bool:
+	return store_tree(uri, true)
+
+
+func store_tree(uri: String, make_active := true) -> bool:
 	if not ResourcePath.is_tree(uri):
 		return false
 	var trees := remembered_trees()
 	if not trees.has(uri):
 		trees.append(uri)
+	var active := uri if make_active else selected_root()
 	var metadata := ConfigFile.new()
-	metadata.set_value("game", "tree", uri)
+	if not active.is_empty():
+		metadata.set_value("game", "tree", active)
 	metadata.set_value("game", "trees", trees)
 	return _save_config(metadata)
 
@@ -130,7 +136,7 @@ func has_read_grant(uri: String) -> bool:
 	return resolver != null and ResourcePath.is_tree(uri) and _already_persisted(resolver, uri)
 
 
-func remember_tree(uri: String) -> String:
+func remember_tree(uri: String, make_active := true) -> String:
 	var resolver: Variant = _resolver()
 	var document: Variant = _java_uri(uri)
 	if resolver == null or document == null:
@@ -140,11 +146,15 @@ func remember_tree(uri: String) -> String:
 		resolver.takePersistableUriPermission(document, READ_GRANT)
 		if not _already_persisted(resolver, uri):
 			return "无法保留此目录的读取权限。请用系统文件选择器选本机目录。"
-	if not store_root(uri):
+	if not store_tree(uri, make_active):
 		if not existing:
 			resolver.releasePersistableUriPermission(document, READ_GRANT)
 		return "无法保存目录选择。原文件和存档都没有改动。"
 	return ""
+
+
+func remember_auxiliary_tree(uri: String) -> String:
+	return remember_tree(uri, false)
 
 
 func release_tree(uri: String) -> bool:
