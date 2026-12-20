@@ -73,13 +73,13 @@ print('generated stderr only', file=sys.stderr, flush=True)""")
 
         evidence = PairEvidence(self.root / "prep")
         command = [sys.executable, "-c",
-                   "import sys; print('overlay loaded'); "
+                   "import sys; sys.stdout.buffer.write(b'overlay loaded\\r\\n'); "
                    "sys.stderr.write('begin' + 'x'*300_000 + 'last import error'); sys.exit(17)"]
         self.assertFalse(_run_preparation("port_editor_import", command, 5, self.root,
                                           os.environ.copy(), evidence))
         evidence.finish({"status": "not_run", "reason": "port_import_failed"}, 2)
         path = evidence.root / "logs"
-        self.assertEqual((path / "port_editor_import.stdout").read_bytes(), b"overlay loaded\n")
+        self.assertEqual((path / "port_editor_import.stdout").read_bytes(), b"overlay loaded\r\n")
         retained = (path / "port_editor_import.stderr").read_bytes()
         self.assertTrue(retained.startswith(b"begin"))
         self.assertTrue(retained.endswith(b"last import error"))
