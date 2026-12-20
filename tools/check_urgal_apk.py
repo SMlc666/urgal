@@ -97,9 +97,9 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False):
                          "assets/addons/urgal_core/render/filters/mpv_hook_transpiler.gdc",
                          "assets/addons/urgal_core/render/filters/post_filter_chain.gdc",
                          "assets/addons/urgal_core/render/filters/post_filter_host.gdc",
-                         "assets/addons/urgal_core/render/filters/shaders/vnsr/vnsr-c08-x2.glsl",
+                         "assets/addons/urgal_core/render/filters/shaders/vnsr/vnsr-c08-x2.mpv.txt",
                          "assets/addons/urgal_core/render/filters/shaders/vnsr/LICENSE.txt",
-                         "assets/addons/urgal_core/render/filters/shaders/anime4k/Anime4K_Clamp_Highlights.glsl",
+                         "assets/addons/urgal_core/render/filters/shaders/anime4k/Anime4K_Clamp_Highlights.mpv.txt",
                          "assets/addons/urgal_core/render/filters/shaders/anime4k/LICENSE.txt",
                          "assets/addons/urgal_core/text/game_fonts.gdc"))
         required.update("assets/" + item for item in EXTENSIONS)

@@ -3,8 +3,9 @@ extends Node
 
 ## Multi-pass GPU post-processing filter chain runtime.
 ## Executes ordered built-in and mpv-hook multi-pass filters over SubViewports
-## with RGBA16F (use_hdr_2d) intermediate buffers, per-node compile-error
-## degradation, and zero-overhead pass-through when empty.
+## with RGBA16F (use_hdr_2d) intermediate buffers, explicit GPU VRAM budget
+## enforcement, display-aware scaling, per-node compile/budget degradation, and
+## zero-overhead pass-through when empty.
 
 const Catalog := preload("res://addons/urgal_core/render/filters/filter_catalog.gd")
 const Parser := preload("res://addons/urgal_core/render/filters/mpv_hook_parser.gd")
@@ -12,11 +13,17 @@ const Transpiler := preload("res://addons/urgal_core/render/filters/mpv_hook_tra
 
 const MAX_RENDER_WIDTH := 3840
 const MAX_RENDER_HEIGHT := 2160
+const MAX_CHAIN_NODES := 8
+const DEFAULT_VRAM_BUDGET_BYTES := 192 * 1024 * 1024 # 192 MiB total RT budget
 
 var input_texture: Texture2D = null
 var input_size := Vector2i(1280, 720)
+var display_size := Vector2i(1280, 720)
 var output_texture: Texture2D = null
 var output_size := Vector2i(1280, 720)
+
+var vram_budget_bytes := DEFAULT_VRAM_BUDGET_BYTES
+var used_vram_bytes := 0
 
 var active_node_ids := PackedStringArray()
 var skipped_nodes: Array[Dictionary] = []
@@ -27,10 +34,64 @@ var _pass_records: Array[Dictionary] = []
 var _node_records: Array[Dictionary] = []
 
 
-func configure(chain_config: Array, p_input_texture: Texture2D, p_input_size: Vector2i) -> Dictionary:
+static func has_enabled_nodes(chain_config: Array) -> bool:
+	for item: Variant in chain_config:
+		if item is Dictionary and bool((item as Dictionary).get("enabled", true)):
+			return true
+	return false
+
+
+static func can_compile_any(chain_config: Array) -> bool:
+	for idx in mini(chain_config.size(), MAX_CHAIN_NODES):
+		var item: Variant = chain_config[idx]
+		if not (item is Dictionary):
+			continue
+		var cfg: Dictionary = item
+		if not bool(cfg.get("enabled", true)):
+			continue
+		var nid := String(cfg.get("id", "")).strip_edges()
+		var custom_glsl := String(cfg.get("custom_glsl", ""))
+		if not custom_glsl.is_empty():
+			var parsed := Parser.parse(custom_glsl)
+			if bool(parsed.get("ok", false)) and _can_compile_passes(parsed.get("passes", [])):
+				return true
+			continue
+		var meta := Catalog.get_node(nid)
+		if meta.is_empty():
+			continue
+		if String(meta.get("kind", "")) == "builtin":
+			if _compile_shader(Catalog.builtin_shader_code(nid)) != null:
+				return true
+		else:
+			var parsed := Parser.parse_file(String(meta.get("shader_path", "")))
+			if bool(parsed.get("ok", false)) and _can_compile_passes(parsed.get("passes", [])):
+				return true
+	return false
+
+
+static func _can_compile_passes(passes_desc: Array) -> bool:
+	if passes_desc.is_empty():
+		return false
+	for p_idx in passes_desc.size():
+		var tr := Transpiler.transpile_pass(passes_desc[p_idx], p_idx == passes_desc.size() - 1)
+		if not bool(tr.get("ok", false)):
+			return false
+		if _compile_shader(String(tr.get("code", ""))) == null:
+			return false
+	return true
+
+
+func configure(
+	chain_config: Array,
+	p_input_texture: Texture2D,
+	p_input_size: Vector2i,
+	p_display_size := Vector2i.ZERO
+) -> Dictionary:
 	clear()
 	input_texture = p_input_texture
 	input_size = Vector2i(maxi(1, p_input_size.x), maxi(1, p_input_size.y))
+	display_size = Vector2i(maxi(1, p_display_size.x), maxi(1, p_display_size.y)) \
+		if p_display_size.x > 0 and p_display_size.y > 0 else input_size
 	output_texture = input_texture
 	output_size = input_size
 	_chain_config.clear()
@@ -41,16 +102,35 @@ func configure(chain_config: Array, p_input_texture: Texture2D, p_input_size: Ve
 
 	var current_tex := input_texture
 	var current_size := input_size
+	var active_count := 0
 
 	for idx in _chain_config.size():
 		var cfg: Dictionary = _chain_config[idx]
 		if not bool(cfg.get("enabled", true)):
 			continue
 		var nid := String(cfg.get("id", "")).strip_edges()
+		if active_count >= MAX_CHAIN_NODES:
+			var reason := "Chain depth limit (%d) exceeded" % MAX_CHAIN_NODES
+			skipped_nodes.append({"id": nid, "index": idx, "reason": reason, "code": "CHAIN_LIMIT"})
+			push_warning("[UrgalPostFilterChain] Skipped filter '%s': %s" % [nid, reason])
+			continue
+
 		var built := _build_node(idx, cfg, current_tex, current_size)
 		if not bool(built.get("ok", false)):
 			var reason := String(built.get("error", "Shader build failed"))
-			skipped_nodes.append({"id": nid, "index": idx, "reason": reason})
+			var code := String(built.get("code", "COMPILE_ERROR"))
+			skipped_nodes.append({"id": nid, "index": idx, "reason": reason, "code": code})
+			push_warning("[UrgalPostFilterChain] Skipped filter '%s': %s" % [nid, reason])
+			continue
+
+		var node_bytes := int(built.get("vram_bytes", 0))
+		if vram_budget_bytes > 0 and used_vram_bytes + node_bytes > vram_budget_bytes:
+			_free_temp_records(built["passes"])
+			var reason := "GPU VRAM budget exceeded (need %.1f MiB, remaining %.1f MiB)" % [
+				float(node_bytes) / 1048576.0,
+				float(maxi(0, vram_budget_bytes - used_vram_bytes)) / 1048576.0,
+			]
+			skipped_nodes.append({"id": nid, "index": idx, "reason": reason, "code": "VRAM_BUDGET"})
 			push_warning("[UrgalPostFilterChain] Skipped filter '%s': %s" % [nid, reason])
 			continue
 
@@ -64,7 +144,11 @@ func configure(chain_config: Array, p_input_texture: Texture2D, p_input_size: Ve
 			"id": nid,
 			"passes": committed,
 			"scale": float(built.get("scale", 1.0)),
+			"scale_to_display": bool(built.get("scale_to_display", false)),
+			"vram_bytes": node_bytes,
 		})
+		used_vram_bytes += node_bytes
+		active_count += 1
 		active_node_ids.append(nid)
 		current_tex = built["out_tex"]
 		current_size = built["out_size"]
@@ -75,9 +159,13 @@ func configure(chain_config: Array, p_input_texture: Texture2D, p_input_size: Ve
 	return get_status()
 
 
-func set_input(p_input_texture: Texture2D, p_input_size: Vector2i) -> void:
+func set_input(p_input_texture: Texture2D, p_input_size: Vector2i, p_display_size := Vector2i.ZERO) -> void:
 	input_texture = p_input_texture
 	input_size = Vector2i(maxi(1, p_input_size.x), maxi(1, p_input_size.y))
+	if p_display_size.x > 0 and p_display_size.y > 0:
+		display_size = Vector2i(maxi(1, p_display_size.x), maxi(1, p_display_size.y))
+	else:
+		display_size = input_size
 	if _pass_records.is_empty():
 		output_texture = input_texture
 		output_size = input_size
@@ -89,13 +177,17 @@ func update_node_params(chain_index: int, params: Dictionary) -> void:
 	for nrec: Dictionary in _node_records:
 		if int(nrec.get("index", -1)) != chain_index:
 			continue
+		if params.has("scale"):
+			nrec["scale"] = clampf(float(params["scale"]), 1.0, 2.0)
+			_rebind_all_sizes_and_textures()
 		var passes: Array = nrec.get("passes", [])
 		for rec: Dictionary in passes:
 			var mat: ShaderMaterial = rec.get("mat")
 			if mat == null:
 				continue
 			for k: String in params.keys():
-				mat.set_shader_parameter(k, float(params[k]))
+				if k != "scale":
+					mat.set_shader_parameter(k, float(params[k]))
 
 
 func get_status() -> Dictionary:
@@ -104,6 +196,9 @@ func get_status() -> Dictionary:
 		"skipped_nodes": skipped_nodes.duplicate(true),
 		"pass_count": pass_count,
 		"output_size": output_size,
+		"display_size": display_size,
+		"used_vram_bytes": used_vram_bytes,
+		"vram_budget_bytes": vram_budget_bytes,
 		"has_active_filters": not active_node_ids.is_empty(),
 	}
 
@@ -121,8 +216,18 @@ func clear() -> void:
 	active_node_ids = PackedStringArray()
 	skipped_nodes.clear()
 	pass_count = 0
+	used_vram_bytes = 0
 	output_texture = input_texture
 	output_size = input_size
+
+
+func _compute_builtin_out_size(in_size: Vector2i, node_scale: float, scale_to_display: bool) -> Vector2i:
+	var target_w := int(round(float(in_size.x) * node_scale))
+	var target_h := int(round(float(in_size.y) * node_scale))
+	if scale_to_display and display_size.x > target_w and display_size.y > target_h:
+		target_w = display_size.x
+		target_h = display_size.y
+	return _clamp_size(Vector2i(target_w, target_h))
 
 
 func _build_node(chain_index: int, cfg: Dictionary, node_in_tex: Texture2D, node_in_size: Vector2i) -> Dictionary:
@@ -132,43 +237,46 @@ func _build_node(chain_index: int, cfg: Dictionary, node_in_tex: Texture2D, node
 		"id": nid if not nid.is_empty() else "custom_%d" % chain_index,
 		"kind": "mpv_hook",
 		"scale": float(cfg.get("scale", 1.0)),
+		"scale_to_display": false,
 		"params": [],
 	}
 	if meta.is_empty():
-		return {"ok": false, "error": "Unknown filter node id: %s" % nid}
+		return {"ok": false, "error": "Unknown filter node id: %s" % nid, "code": "UNKNOWN_NODE"}
 
 	var kind := String(meta.get("kind", ""))
-	var node_scale := maxf(0.25, float(meta.get("scale", 1.0)))
 	var user_params: Dictionary = cfg.get("params", {}) if cfg.get("params") is Dictionary else {}
+	var base_scale := float(meta.get("scale", 1.0))
+	var node_scale := maxf(0.25, float(user_params.get("scale", base_scale)))
+	var scale_to_display := bool(meta.get("scale_to_display", false))
 
 	if kind == "builtin":
 		var code := Catalog.builtin_shader_code(nid)
 		if code.is_empty():
-			return {"ok": false, "error": "Missing built-in shader code for %s" % nid}
+			return {"ok": false, "error": "Missing built-in shader code for %s" % nid, "code": "MISSING_SHADER"}
 		var sh := _compile_shader(code)
 		if sh == null:
-			return {"ok": false, "error": "Built-in shader failed to compile: %s" % nid}
-		var out_sz := _clamp_size(Vector2i(
-			int(round(float(node_in_size.x) * node_scale)),
-			int(round(float(node_in_size.y) * node_scale))
-		))
+			return {"ok": false, "error": "Built-in shader failed to compile: %s" % nid, "code": "COMPILE_ERROR"}
+		var out_sz := _compute_builtin_out_size(node_in_size, node_scale, scale_to_display)
 		var rec := _make_pass_record(sh, out_sz, false, PackedStringArray(["MAIN"]), "", "", "", node_scale, true)
 		_apply_pass_bindings(rec, {"MAIN": node_in_tex}, {"MAIN": Vector2(node_in_size)})
 		var defaults := Catalog.default_params_for(nid)
 		for k: String in defaults.keys():
-			rec["mat"].set_shader_parameter(k, float(user_params.get(k, defaults[k])))
+			if k != "scale":
+				rec["mat"].set_shader_parameter(k, float(user_params.get(k, defaults[k])))
 		return {
 			"ok": true,
 			"passes": [rec],
 			"out_tex": rec["vp"].get_texture(),
 			"out_size": out_sz,
 			"scale": node_scale,
+			"scale_to_display": scale_to_display,
+			"vram_bytes": _estimate_pass_bytes(out_sz, false),
 		}
 
 	# mpv-hook multi-pass shader (bundled or custom)
 	var parsed := Parser.parse(custom_glsl) if not custom_glsl.is_empty() else Parser.parse_file(String(meta.get("shader_path", "")))
 	if not bool(parsed.get("ok", false)):
-		return {"ok": false, "error": String(parsed.get("error", "mpv-hook parse error"))}
+		return {"ok": false, "error": String(parsed.get("error", "mpv-hook parse error")), "code": "PARSE_ERROR"}
 
 	var passes_desc: Array = parsed.get("passes", [])
 	var temp_records: Array[Dictionary] = []
@@ -176,6 +284,7 @@ func _build_node(chain_index: int, cfg: Dictionary, node_in_tex: Texture2D, node
 	var dim_map: Dictionary = {"MAIN": Vector2(node_in_size)}
 	var last_tex := node_in_tex
 	var last_size := node_in_size
+	var total_bytes := 0
 
 	for p_idx in passes_desc.size():
 		var pdesc: Dictionary = passes_desc[p_idx]
@@ -183,19 +292,17 @@ func _build_node(chain_index: int, cfg: Dictionary, node_in_tex: Texture2D, node
 		var tr := Transpiler.transpile_pass(pdesc, is_last)
 		if not bool(tr.get("ok", false)):
 			_free_temp_records(temp_records)
-			return {"ok": false, "error": "Transpile failed on pass %d: %s" % [p_idx, String(tr.get("error", ""))]}
+			return {"ok": false, "error": "Transpile failed on pass %d: %s" % [p_idx, String(tr.get("error", ""))], "code": "TRANSPILE_ERROR"}
 
 		var sh := _compile_shader(String(tr.get("code", "")))
 		if sh == null:
 			_free_temp_records(temp_records)
-			return {"ok": false, "error": "Shader compile failed on pass %d (%s)" % [p_idx, String(pdesc.get("desc", ""))]}
+			return {"ok": false, "error": "Shader compile failed on pass %d (%s)" % [p_idx, String(pdesc.get("desc", ""))], "code": "COMPILE_ERROR"}
 
 		var w_expr := String(pdesc.get("width_expr", ""))
 		var h_expr := String(pdesc.get("height_expr", ""))
 		var pass_w := Parser.eval_dim_expr(w_expr, dim_map, float(node_in_size.x))
 		var pass_h := Parser.eval_dim_expr(h_expr, dim_map, float(node_in_size.y))
-		# For 2X super-resolution shaders (e.g. VN-SR GLES target where the final
-		# subpixel shuffle pass specifies MAIN.w/MAIN.h), scale the final pass by node_scale.
 		if is_last and node_scale > 1.01 and pass_w == node_in_size.x and pass_h == node_in_size.y:
 			pass_w = int(round(float(node_in_size.x) * node_scale))
 			pass_h = int(round(float(node_in_size.y) * node_scale))
@@ -204,6 +311,8 @@ func _build_node(chain_index: int, cfg: Dictionary, node_in_tex: Texture2D, node
 		var bindings: PackedStringArray = tr.get("bindings", PackedStringArray(["MAIN"]))
 		var save_name := String(pdesc.get("save", "")).strip_edges()
 		var use_hdr := not is_last
+		total_bytes += _estimate_pass_bytes(pass_sz, use_hdr)
+
 		var rec := _make_pass_record(sh, pass_sz, use_hdr, bindings, save_name, w_expr, h_expr, node_scale, is_last)
 		_apply_pass_bindings(rec, tex_map, dim_map)
 		temp_records.append(rec)
@@ -225,36 +334,46 @@ func _build_node(chain_index: int, cfg: Dictionary, node_in_tex: Texture2D, node
 		"out_tex": last_tex,
 		"out_size": last_size,
 		"scale": node_scale,
+		"scale_to_display": false,
+		"vram_bytes": total_bytes,
 	}
 
 
 func _rebind_all_sizes_and_textures() -> void:
 	var current_tex := input_texture
 	var current_size := input_size
+	used_vram_bytes = 0
 
 	for nrec: Dictionary in _node_records:
 		var passes: Array = nrec.get("passes", [])
 		var node_scale := float(nrec.get("scale", 1.0))
+		var scale_to_display := bool(nrec.get("scale_to_display", false))
 		var tex_map: Dictionary = {"MAIN": current_tex}
 		var dim_map: Dictionary = {"MAIN": Vector2(current_size)}
 		var last_tex := current_tex
 		var last_size := current_size
+		var node_bytes := 0
 
 		for rec_var: Variant in passes:
 			var rec: Dictionary = rec_var
 			var is_last := bool(rec.get("is_last", false))
 			var w_expr := String(rec.get("width_expr", ""))
 			var h_expr := String(rec.get("height_expr", ""))
-			var pass_w := Parser.eval_dim_expr(w_expr, dim_map, float(current_size.x))
-			var pass_h := Parser.eval_dim_expr(h_expr, dim_map, float(current_size.y))
-			if is_last and node_scale > 1.01 and pass_w == current_size.x and pass_h == current_size.y:
-				pass_w = int(round(float(current_size.x) * node_scale))
-				pass_h = int(round(float(current_size.y) * node_scale))
-			var pass_sz := _clamp_size(Vector2i(pass_w, pass_h))
+			var pass_sz: Vector2i
+			if passes.size() == 1 and w_expr.is_empty() and h_expr.is_empty():
+				pass_sz = _compute_builtin_out_size(current_size, node_scale, scale_to_display)
+			else:
+				var pass_w := Parser.eval_dim_expr(w_expr, dim_map, float(current_size.x))
+				var pass_h := Parser.eval_dim_expr(h_expr, dim_map, float(current_size.y))
+				if is_last and node_scale > 1.01 and pass_w == current_size.x and pass_h == current_size.y:
+					pass_w = int(round(float(current_size.x) * node_scale))
+					pass_h = int(round(float(current_size.y) * node_scale))
+				pass_sz = _clamp_size(Vector2i(pass_w, pass_h))
 			var vp: SubViewport = rec["vp"]
 			var rect: ColorRect = rec["rect"]
 			vp.size = pass_sz
 			rect.size = Vector2(pass_sz)
+			node_bytes += _estimate_pass_bytes(pass_sz, vp.use_hdr_2d)
 			_apply_pass_bindings(rec, tex_map, dim_map)
 			var pass_tex := vp.get_texture()
 			var save_name := String(rec.get("save", ""))
@@ -267,11 +386,19 @@ func _rebind_all_sizes_and_textures() -> void:
 			last_tex = pass_tex
 			last_size = pass_sz
 
+		nrec["vram_bytes"] = node_bytes
+		used_vram_bytes += node_bytes
 		current_tex = last_tex
 		current_size = last_size
 
 	output_texture = current_tex if current_tex != null else input_texture
 	output_size = current_size
+
+
+static func _estimate_pass_bytes(sz: Vector2i, use_hdr: bool) -> int:
+	# RGBA16F = 8 bytes/px, RGBA8 = 4 bytes/px
+	var bpp := 8 if use_hdr else 4
+	return maxi(1, sz.x) * maxi(1, sz.y) * bpp
 
 
 static func _make_pass_record(
@@ -336,7 +463,6 @@ static func _compile_shader(code: String) -> Shader:
 		return null
 	var sh := Shader.new()
 	sh.code = code
-	# In Godot 4, a shader with compile errors exposes an empty uniform list.
 	if sh.get_shader_uniform_list().is_empty():
 		return null
 	return sh

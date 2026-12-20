@@ -1,9 +1,10 @@
 extends SceneTree
 
 ## Phase 4 verification: mpv-hook parser/transpiler, all 23 built-in GPU filter
-## nodes (119 passes), 5 presets, multi-pass runtime & single-node degradation,
-## host output layer zero-overhead bypass, transactional store persistence, and
-## mobile filter_panel UI interactions.
+## nodes (119 passes), 5 presets, real scaling filters, GPU VRAM budget & chain
+## depth degradation, pre-mount zero-reparent host lifecycle (no spurious
+## _exit_tree()), non-zero offset host_input coordinate translation, zero .glsl
+## importer files, transactional store persistence, and mobile filter_panel UI.
 
 const Catalog := preload("res://addons/urgal_core/render/filters/filter_catalog.gd")
 const Parser := preload("res://addons/urgal_core/render/filters/mpv_hook_parser.gd")
@@ -17,10 +18,21 @@ var _pass := 0
 var _fail := 0
 
 
+class ExitSensitivePlayer:
+	extends ColorRect
+	var exit_count := 0
+	var runtime_shutdown := false
+
+	func _exit_tree() -> void:
+		exit_count += 1
+		runtime_shutdown = true
+
+
 class DummyEngine:
 	extends UrgalEngine
-	var dummy_player: Control = null
+	var dummy_player: ExitSensitivePlayer = null
 	var last_bounds := Rect2()
+	var last_input_pos := Vector2(-1, -1)
 
 	func get_engine_id() -> String:
 		return "dummy"
@@ -31,6 +43,15 @@ class DummyEngine:
 	func layout_mobile_player(bounds: Rect2) -> void:
 		last_bounds = bounds
 		super.layout_mobile_player(bounds)
+
+	func host_input(event: InputEvent) -> bool:
+		if event is InputEventMouse:
+			last_input_pos = (event as InputEventMouse).position
+			return true
+		if event is InputEventScreenTouch:
+			last_input_pos = (event as InputEventScreenTouch).position
+			return true
+		return false
 
 
 func _check(cond: bool, label: String) -> void:
@@ -48,12 +69,37 @@ func _init() -> void:
 
 
 func _run() -> void:
+	_test_no_glsl_importer_files()
 	_test_catalog_and_presets()
 	_test_parser_and_compile_all_shaders()
-	await _test_chain_runtime_and_degradation()
-	_test_host_bypass_and_lifecycle()
+	await _test_chain_runtime_scaling_vram_and_degradation()
+	_test_host_premount_no_exit_tree_and_input_transform()
 	_test_store_persistence_and_rollback()
 	await _test_filter_panel_ui()
+
+
+func _test_no_glsl_importer_files() -> void:
+	# Ensure bundled mpv-hook shaders use .mpv.txt (not .glsl) so Godot's native
+	# RDShaderFile importer never aborts Android APK export CI.
+	for sub: String in ["vnsr", "anime4k"]:
+		var dir_path := ProjectSettings.globalize_path(Catalog.SHADER_ROOT + sub)
+		var d := DirAccess.open(dir_path)
+		_check(d != null, "shader dir readable: " + sub)
+		if d == null:
+			continue
+		d.list_dir_begin()
+		var fname := d.get_next()
+		var mpv_count := 0
+		var glsl_count := 0
+		while not fname.is_empty():
+			if fname.ends_with(".mpv.txt"):
+				mpv_count += 1
+			elif fname.ends_with(".glsl"):
+				glsl_count += 1
+			fname = d.get_next()
+		d.list_dir_end()
+		_check(glsl_count == 0, "zero raw .glsl files in " + sub)
+		_check(mpv_count > 0, "has .mpv.txt shaders in " + sub)
 
 
 func _test_catalog_and_presets() -> void:
@@ -66,12 +112,11 @@ func _test_catalog_and_presets() -> void:
 	_check(Catalog.preset_chain(Catalog.PRESET_ANIME_SR).size() == 3, "anime_sr preset has 3 nodes")
 	_check(Catalog.preset_chain(Catalog.PRESET_NIGHT_CARE).size() == 2, "night_care preset has 2 nodes")
 
-	var cas := Catalog.get_node("cas")
-	_check(not cas.is_empty() and String(cas["kind"]) == "builtin", "cas node exists as builtin")
-	var vnsr := Catalog.get_node("vnsr_c08")
-	_check(not vnsr.is_empty() and float(vnsr["scale"]) == 2.0, "vnsr_c08 has 2.0 scale")
+	for scale_id: String in ["lanczos", "bicubic", "bilinear", "sharp_bilinear"]:
+		var meta := Catalog.get_node(scale_id)
+		_check(float(meta.get("scale", 1.0)) == 2.0 and bool(meta.get("scale_to_display", false)),
+			"%s supports real scaling & display target" % scale_id)
 
-	# Parameter clamping in normalize_chain
 	var norm := Catalog.normalize_chain([
 		{"id": "cas", "enabled": true, "params": {"sharpness": 99.0}},
 		{"id": "unknown_fake_node", "enabled": true, "params": {}},
@@ -81,7 +126,6 @@ func _test_catalog_and_presets() -> void:
 
 
 func _test_parser_and_compile_all_shaders() -> void:
-	# Dimension expression evaluator (both RPN and infix)
 	var dims := {"MAIN": Vector2(640, 480)}
 	_check(Parser.eval_dim_expr("MAIN.w 2 *", dims, 640.0) == 1280, "RPN MAIN.w 2 * == 1280")
 	_check(Parser.eval_dim_expr("MAIN.h * 2", dims, 480.0) == 960, "infix MAIN.h * 2 == 960")
@@ -97,7 +141,6 @@ func _test_parser_and_compile_all_shaders() -> void:
 			total_passes += 1
 			if sh.get_shader_uniform_list().is_empty():
 				compile_failures += 1
-				printerr("  compile failed builtin: ", nid)
 		else:
 			var parsed := Parser.parse_file(String(n["shader_path"]))
 			_check(bool(parsed["ok"]), "mpv-hook parse ok: " + nid)
@@ -111,13 +154,12 @@ func _test_parser_and_compile_all_shaders() -> void:
 				total_passes += 1
 				if sh.get_shader_uniform_list().is_empty():
 					compile_failures += 1
-					printerr("  compile failed mpv_hook: %s pass %d" % [nid, idx])
 
 	_check(total_passes == 119, "all 23 nodes expand to 119 shader passes (got %d)" % total_passes)
 	_check(compile_failures == 0, "all 119 shader passes compile with 0 errors")
 
 
-func _test_chain_runtime_and_degradation() -> void:
+func _test_chain_runtime_scaling_vram_and_degradation() -> void:
 	var img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.4, 0.5, 0.7, 1.0))
 	var tex := ImageTexture.create_from_image(img)
@@ -131,7 +173,33 @@ func _test_chain_runtime_and_degradation() -> void:
 	_check(not bool(st_empty["has_active_filters"]), "empty chain reports no active filters")
 	_check(chain.output_texture == tex, "empty chain output_texture == input_texture")
 
-	# 2. Mixed valid + broken middle node -> broken node auto-skipped, valid nodes run
+	# 2. Traditional scaling filters (Lanczos / Sharp Bilinear) actually upscale!
+	var st_lanczos := chain.configure(
+		[{"id": "lanczos", "enabled": true, "params": {"scale": 2.0, "anti_ringing": 0.65}}],
+		tex, Vector2i(32, 32), Vector2i(96, 96)
+	)
+	_check(Vector2i(st_lanczos["output_size"]) == Vector2i(96, 96),
+		"lanczos scales to display_size 96x96 when larger than 2x input")
+
+	var st_sb := chain.configure(
+		[{"id": "sharp_bilinear", "enabled": true, "params": {"scale": 2.0, "sharpness": 3.0}}],
+		tex, Vector2i(32, 32)
+	)
+	_check(Vector2i(st_sb["output_size"]) == Vector2i(64, 64),
+		"sharp_bilinear upscales 32x32 -> 64x64")
+
+	# 3. GPU VRAM budget enforcement: stacking two VN-SR C16 at 1280x800 exceeds 192 MiB budget
+	var st_vram := chain.configure([
+		{"id": "vnsr_c16", "enabled": true, "params": {}},
+		{"id": "vnsr_c16", "enabled": true, "params": {}},
+	], tex, Vector2i(1280, 800))
+	_check(st_vram["active_nodes"].size() == 1, "VRAM budget allows first VN-SR C16 and blocks second")
+	_check(st_vram["skipped_nodes"].size() == 1 and String(st_vram["skipped_nodes"][0].get("code", "")) == "VRAM_BUDGET",
+		"over-budget second VN-SR C16 is skipped with VRAM_BUDGET code")
+	_check(int(st_vram["used_vram_bytes"]) <= int(st_vram["vram_budget_bytes"]),
+		"used_vram_bytes stays within vram_budget_bytes")
+
+	# 4. Mixed valid + broken middle node -> broken node auto-skipped, valid nodes run
 	var st_mixed := chain.configure([
 		{"id": "vnsr_c08", "enabled": true, "params": {}},
 		{"id": "broken_mid", "enabled": true, "custom_glsl": "//!HOOK MAIN\nvec4 hook() { SYNTAX_ERR( }"},
@@ -141,7 +209,6 @@ func _test_chain_runtime_and_degradation() -> void:
 	_check(st_mixed["skipped_nodes"].size() == 1, "mixed chain records 1 skipped broken node")
 	_check(Vector2i(st_mixed["output_size"]) == Vector2i(64, 64), "vnsr_c08 scales 32x32 -> 64x64")
 
-	# Real GPU pixel check when running under opengl3/xvfb
 	if DisplayServer.get_name() != "headless":
 		await process_frame
 		await process_frame
@@ -153,65 +220,84 @@ func _test_chain_runtime_and_degradation() -> void:
 			_check(px.r > 0.25 and px.g > 0.30 and px.b > 0.40 and px.b < 0.65,
 				"rendered VN-SR + Warm Night pixel is non-black and warmed (got %s)" % str(px))
 
-	# 3. All-broken chain -> degrades cleanly to input_texture
+	# 5. All-broken chain -> degrades cleanly to input_texture
 	var st_all_bad := chain.configure([
 		{"id": "bad_only", "enabled": true, "custom_glsl": "//!HOOK MAIN\nvec4 hook() { BROKEN( }"},
 	], tex, Vector2i(32, 32))
 	_check(not bool(st_all_bad["has_active_filters"]), "all-broken chain has no active filters")
-	_check(st_all_bad["skipped_nodes"].size() == 1, "all-broken chain records skipped node")
 	_check(chain.output_texture == tex, "all-broken chain degrades directly to input_texture")
 
 	chain.clear()
 	chain.queue_free()
 
 
-func _test_host_bypass_and_lifecycle() -> void:
+func _test_host_premount_no_exit_tree_and_input_transform() -> void:
 	var home := Control.new()
 	root.add_child(home)
 	var filter_host := FilterHost.new()
 	home.add_child(filter_host)
 
+	var bounds := Rect2(Vector2(100, 50), Vector2(640, 360))
+
+	# 1. Empty chain -> returns home directly (zero-overhead bypass)
+	var mount_empty := filter_host.prepare_mount_parent([], bounds, home)
+	_check(mount_empty == home, "empty chain mounts directly under home")
+	_check(filter_host.is_bypassed(), "empty chain keeps FilterHost bypassed")
+
+	# 2. All-broken chain -> pre-check rejects before creating SubViewport (zero reparent)
+	var mount_bad := filter_host.prepare_mount_parent([
+		{"id": "bad_pre", "enabled": true, "custom_glsl": "//!HOOK MAIN\nvec4 hook() { ERR( }"},
+	], bounds, home)
+	_check(mount_bad == home and filter_host.is_bypassed(),
+		"all-broken chain bypasses at prepare_mount_parent without creating SubViewport")
+
+	# 3. Active filter chain (CAS) -> pre-mounts ExitSensitivePlayer inside SubViewport
+	#    with ZERO reparent() and ZERO spurious _exit_tree() calls!
+	var mount_active := filter_host.prepare_mount_parent(
+		[{"id": "cas", "enabled": true, "params": {"sharpness": 0.6}}],
+		bounds, home
+	)
+	_check(mount_active != home and not filter_host.is_bypassed(),
+		"active chain prepares SubViewport mount parent before engine boot")
+
 	var eng := DummyEngine.new()
-	var player := ColorRect.new()
+	var player := ExitSensitivePlayer.new()
 	eng.dummy_player = player
-	home.add_child(player)
+	mount_active.add_child(player)
 
-	var bounds := Rect2(Vector2(10, 20), Vector2(320, 180))
+	var st_active := filter_host.activate_mounted(eng, player, bounds)
+	_check(not bool(st_active["bypassed"]) and bool(st_active["has_active_filters"]),
+		"activate_mounted activates CAS filter chain")
+	_check(player.exit_count == 0 and not player.runtime_shutdown,
+		"pre-mount activation NEVER triggers _exit_tree() or runtime shutdown")
+	_check(eng.last_bounds == Rect2(Vector2.ZERO, bounds.size),
+		"wrapped player laid out at SubViewport origin")
 
-	# Empty chain -> zero-overhead bypass
-	var st_pass := filter_host.attach(eng, player, home, [], bounds)
-	_check(bool(st_pass["bypassed"]), "empty chain keeps FilterHost bypassed")
-	_check(filter_host.is_bypassed(), "is_bypassed() == true on empty chain")
-	_check(not filter_host.visible and filter_host.mouse_filter == Control.MOUSE_FILTER_IGNORE,
-		"bypassed FilterHost is hidden and ignores mouse")
-	_check(player.get_parent() == home, "bypassed player stays direct child of home")
-	_check(eng.last_bounds == bounds, "bypassed layout passes exact bounds to engine")
+	# 4. Non-zero offset input coordinate translation (for Siglus host_input)
+	var click := InputEventMouseButton.new()
+	click.position = Vector2(140, 100)
+	click.global_position = Vector2(140, 100)
+	var mapped_click := filter_host.transform_host_input(click)
+	eng.host_input(mapped_click)
+	_check(eng.last_input_pos.is_equal_approx(Vector2(40, 50)),
+		"mouse click (140,100) with offset (100,50) maps to (40,50) (got %s)" % str(eng.last_input_pos))
 
-	# Activate CAS filter -> wraps player in SubViewport
-	var st_active := filter_host.set_chain([{"id": "cas", "enabled": true, "params": {"sharpness": 0.6}}])
-	_check(not bool(st_active["bypassed"]), "active chain disables bypass")
-	_check(filter_host.visible, "active FilterHost is visible")
-	_check(player.get_parent() != home, "active chain reparents player into source SubViewport")
-	_check(eng.last_bounds == Rect2(Vector2.ZERO, bounds.size), "wrapped player laid out at origin of SubViewport")
+	var touch := InputEventScreenTouch.new()
+	touch.position = Vector2(220, 130)
+	var mapped_touch := filter_host.transform_host_input(touch)
+	eng.host_input(mapped_touch)
+	_check(eng.last_input_pos.is_equal_approx(Vector2(120, 80)),
+		"screen touch (220,130) with offset (100,50) maps to (120,80) (got %s)" % str(eng.last_input_pos))
 
-	# Resize bounds
-	var new_bounds := Rect2(Vector2(0, 0), Vector2(640, 360))
-	filter_host.layout_bounds(new_bounds)
-	_check(eng.last_bounds == Rect2(Vector2.ZERO, new_bounds.size), "layout_bounds updates wrapped player size")
+	# 5. Layout resize keeps player alive without _exit_tree()
+	filter_host.layout_bounds(Rect2(Vector2(20, 10), Vector2(800, 450)))
+	_check(player.exit_count == 0 and not player.runtime_shutdown,
+		"layout_bounds resize never triggers _exit_tree()")
 
-	# All-broken chain -> degrades back to bypass & restores player
-	var st_degraded := filter_host.set_chain([
-		{"id": "broken_host_test", "enabled": true, "custom_glsl": "//!HOOK MAIN\nvec4 hook() { ERR( }"},
-	])
-	_check(bool(st_degraded["bypassed"]), "all-broken chain auto-degrades FilterHost to bypass")
-	_check(player.get_parent() == home, "degraded FilterHost restores player to home")
-
-	# Re-activate then detach -> cleanly restores player before shutdown
-	filter_host.set_chain([{"id": "warm_night", "enabled": true, "params": {"warmth": 0.3, "dim": 0.1}}])
-	_check(player.get_parent() != home, "player wrapped before detach")
+	# 6. Normal shutdown retires player first, then detach tears down filter host
+	UrgalEngine.retire_hosted_player(player)
 	filter_host.detach()
 	_check(filter_host.is_bypassed(), "detach resets FilterHost to bypassed")
-	_check(player.get_parent() == home, "detach restores player to home")
 
 	home.queue_free()
 
@@ -235,7 +321,6 @@ func _test_store_persistence_and_rollback() -> void:
 	_check(String(loaded_cfg["preset"]) == Catalog.PRESET_ANIME_SR, "persisted preset reloads as anime_sr")
 	_check((loaded_cfg["chain"] as Array).size() == 3, "persisted anime_sr chain reloads with 3 nodes")
 
-	# Custom chain with params round-trip
 	var custom_chain := [
 		{"id": "deband", "enabled": true, "params": {"threshold": 0.04, "range": 3.0}},
 		{"id": "cas", "enabled": false, "params": {"sharpness": 0.75}},
@@ -249,7 +334,6 @@ func _test_store_persistence_and_rollback() -> void:
 	_check(bool(c3["chain"][1]["enabled"]) == false, "disabled node state reloads accurately")
 	_check(is_equal_approx(float(c3["chain"][1]["params"]["sharpness"]), 0.75), "custom param reloads accurately")
 
-	# Transactional rollback when save_store() fails
 	s3.path = tmp_dir + "/nonexistent_dir/cannot_write.cfg"
 	var ok_fail := s3.set_game_filter_preset(uri, Catalog.PRESET_NIGHT_CARE)
 	_check(not ok_fail, "set_game_filter_preset returns false on save failure")
@@ -257,7 +341,6 @@ func _test_store_persistence_and_rollback() -> void:
 	_check(String(after_fail["preset"]) == Catalog.PRESET_CUSTOM, "failed preset save rolls back in-memory preset")
 	_check((after_fail["chain"] as Array).size() == 2, "failed preset save rolls back in-memory chain")
 
-	# Cleanup
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(cfg_path))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_dir))
 
@@ -279,12 +362,10 @@ func _test_filter_panel_ui() -> void:
 	panel.open_game(uri)
 	_check(panel._chain_empty_label.visible, "empty chain shows passthrough hint in UI")
 
-	# Apply preset via button callback
 	panel._apply_preset(Catalog.PRESET_NIGHT_CARE)
 	_check(store.get_effective_filter_chain(uri).size() == 2, "UI preset applies 2 nodes for night_care")
 	_check(not panel._chain_empty_label.visible, "non-empty chain hides empty hint")
 
-	# Add CAS node, move up, toggle, update param via slider callback signature, remove
 	panel._add_node("cas")
 	_check(store.get_effective_filter_chain(uri).size() == 3, "UI _add_node appends CAS")
 	panel._move_node(2, -1)
@@ -292,7 +373,6 @@ func _test_filter_panel_ui() -> void:
 	panel._toggle_node(1)
 	_check(bool(store.get_effective_filter_chain(uri)[1]["enabled"]) == false, "UI _toggle_node disables CAS")
 
-	# Verify exact HSlider.value_changed.connect(_update_param.bind(idx, pid, vlbl)) argument order
 	var dummy_lbl := Label.new()
 	panel._update_param(0.85, 1, "sharpness", dummy_lbl)
 	_check(is_equal_approx(float(store.get_effective_filter_chain(uri)[1]["params"]["sharpness"]), 0.85),

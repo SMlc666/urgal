@@ -63,7 +63,7 @@ static func all_presets() -> Array[Dictionary]:
 			"desc": "像素艺术与低分辨率文字边缘保护",
 			"perf": PERF_LIGHT,
 			"chain": [
-				{"id": "sharp_bilinear", "enabled": true, "params": {"sharpness": 3.0}},
+				{"id": "sharp_bilinear", "enabled": true, "params": {"scale": 2.0, "sharpness": 3.0}},
 			],
 		},
 		{
@@ -121,62 +121,67 @@ static func all_nodes() -> Array[Dictionary]:
 	return [
 		# --- 1. True 2X AI Super-Resolution (VN-SR, MIT) ---
 		_mpv_node("vnsr_c08", "VN-SR C08 (2X)", CAT_SR, PERF_MEDIUM, 2.0,
-			SHADER_ROOT + "vnsr/vnsr-c08-x2.glsl", "轻量级二次元 2X 超分神经网络"),
+			SHADER_ROOT + "vnsr/vnsr-c08-x2.mpv.txt", "轻量级二次元 2X 超分神经网络"),
 		_mpv_node("vnsr_c12", "VN-SR C12 (2X)", CAT_SR, PERF_HEAVY, 2.0,
-			SHADER_ROOT + "vnsr/vnsr-c12-x2.glsl", "均衡质量二次元 2X 超分神经网络"),
+			SHADER_ROOT + "vnsr/vnsr-c12-x2.mpv.txt", "均衡质量二次元 2X 超分神经网络"),
 		_mpv_node("vnsr_c16", "VN-SR C16 (2X)", CAT_SR, PERF_HEAVY, 2.0,
-			SHADER_ROOT + "vnsr/vnsr-c16-x2.glsl", "高质量二次元 2X 超分神经网络"),
+			SHADER_ROOT + "vnsr/vnsr-c16-x2.mpv.txt", "高质量二次元 2X 超分神经网络"),
 
 		# --- 2. Anime4K CNN Line Reconstruction (1X, MIT) ---
 		_mpv_node("a4k_cnn_s", "Anime4K CNN Fast (S)", CAT_CNN, PERF_LIGHT, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_S.glsl", "快速 CNN 线条重建与压缩伪影修复"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_S.mpv.txt", "快速 CNN 线条重建与压缩伪影修复"),
 		_mpv_node("a4k_cnn_m", "Anime4K CNN Balanced (M)", CAT_CNN, PERF_MEDIUM, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_M.glsl", "均衡 CNN 线条重建"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_M.mpv.txt", "均衡 CNN 线条重建"),
 		_mpv_node("a4k_cnn_l", "Anime4K CNN High Quality (L)", CAT_CNN, PERF_HEAVY, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_L.glsl", "高质量 CNN 线条重建"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_L.mpv.txt", "高质量 CNN 线条重建"),
 		_mpv_node("a4k_cnn_soft_s", "Anime4K CNN Soft Fast (S)", CAT_CNN, PERF_LIGHT, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_S.glsl", "柔和快速 CNN 线条重建，减少过锐"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_S.mpv.txt", "柔和快速 CNN 线条重建，减少过锐"),
 		_mpv_node("a4k_cnn_soft_m", "Anime4K CNN Soft Balanced (M)", CAT_CNN, PERF_MEDIUM, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_M.glsl", "柔和均衡 CNN 线条重建"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_M.mpv.txt", "柔和均衡 CNN 线条重建"),
 		_mpv_node("a4k_cnn_soft_l", "Anime4K CNN Soft High Quality (L)", CAT_CNN, PERF_HEAVY, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_L.glsl", "柔和高质量 CNN 线条重建"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_L.mpv.txt", "柔和高质量 CNN 线条重建"),
 
 		# --- 3. Anime4K Auxiliary Enhancement (1X, MIT) ---
 		_mpv_node("a4k_clamp_highlights", "Clamp Highlights", CAT_AUX, PERF_LIGHT, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Clamp_Highlights.glsl", "前置高光钳位，抑制振铃与黑边"),
+			SHADER_ROOT + "anime4k/Anime4K_Clamp_Highlights.mpv.txt", "前置高光钳位，抑制振铃与黑边"),
 		_mpv_node("a4k_deblur_dog", "Deblur DoG", CAT_AUX, PERF_LIGHT, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Deblur_DoG.glsl", "高斯差分去模糊"),
+			SHADER_ROOT + "anime4k/Anime4K_Deblur_DoG.mpv.txt", "高斯差分去模糊"),
 		_mpv_node("a4k_denoise_mean", "Bilateral Mean 降噪", CAT_AUX, PERF_LIGHT, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Denoise_Bilateral_Mean.glsl", "双边均值保边降噪"),
+			SHADER_ROOT + "anime4k/Anime4K_Denoise_Bilateral_Mean.mpv.txt", "双边均值保边降噪"),
 		_mpv_node("a4k_denoise_median", "Bilateral Median 降噪", CAT_AUX, PERF_MEDIUM, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Denoise_Bilateral_Median.glsl", "双边中值降噪，去除颗粒噪点"),
+			SHADER_ROOT + "anime4k/Anime4K_Denoise_Bilateral_Median.mpv.txt", "双边中值降噪，去除颗粒噪点"),
 		_mpv_node("a4k_denoise_mode", "Bilateral Mode 降噪", CAT_AUX, PERF_MEDIUM, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Denoise_Bilateral_Mode.glsl", "双边众数降噪，平滑大面积色块"),
+			SHADER_ROOT + "anime4k/Anime4K_Denoise_Bilateral_Mode.mpv.txt", "双边众数降噪，平滑大面积色块"),
 		_mpv_node("a4k_thin_hq", "Thin Lines HQ", CAT_AUX, PERF_MEDIUM, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Thin_HQ.glsl", "高质量线条细化"),
+			SHADER_ROOT + "anime4k/Anime4K_Thin_HQ.mpv.txt", "高质量线条细化"),
 		_mpv_node("a4k_darken_hq", "Darken Lines HQ", CAT_AUX, PERF_MEDIUM, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Darken_HQ.glsl", "高质量线条加深"),
+			SHADER_ROOT + "anime4k/Anime4K_Darken_HQ.mpv.txt", "高质量线条加深"),
 
 		# --- 4. Sharpening, Traditional Scaling & Night Care ---
 		_builtin_node("cas", "CAS 对比度锐化", CAT_SCALE, PERF_LIGHT, 1.0,
 			"Contrast Adaptive Sharpening 锐化", [
 				{"id": "sharpness", "label": "锐化强度", "min": 0.0, "max": 1.0, "default": 0.5, "step": 0.05},
 			]),
-		_builtin_node("lanczos", "Lanczos 缩放", CAT_SCALE, PERF_MEDIUM, 1.0,
-			"Lanczos2 卷积核与防振铃钳位", [
+		_builtin_node("lanczos", "Lanczos 缩放", CAT_SCALE, PERF_MEDIUM, 2.0,
+			"Lanczos2 卷积核重采样缩放与防振铃钳位", [
+				{"id": "scale", "label": "缩放倍率", "min": 1.0, "max": 2.0, "default": 2.0, "step": 0.25},
 				{"id": "anti_ringing", "label": "防振铃强度", "min": 0.0, "max": 1.0, "default": 0.65, "step": 0.05},
-			]),
-		_builtin_node("bicubic", "Bicubic 双三次", CAT_SCALE, PERF_LIGHT, 1.0,
-			"Mitchell-Netravali 可调 B/C 参数双三次滤波", [
+			], true),
+		_builtin_node("bicubic", "Bicubic 双三次", CAT_SCALE, PERF_LIGHT, 2.0,
+			"Mitchell-Netravali 可调 B/C 参数双三次缩放", [
+				{"id": "scale", "label": "缩放倍率", "min": 1.0, "max": 2.0, "default": 2.0, "step": 0.25},
 				{"id": "param_b", "label": "参数 B", "min": 0.0, "max": 1.0, "default": 0.33, "step": 0.05},
 				{"id": "param_c", "label": "参数 C", "min": 0.0, "max": 1.0, "default": 0.33, "step": 0.05},
-			]),
-		_builtin_node("bilinear", "Bilinear 双线性", CAT_SCALE, PERF_LIGHT, 1.0,
-			"标准双线性平滑缩放", []),
-		_builtin_node("sharp_bilinear", "Sharp Bilinear", CAT_SCALE, PERF_LIGHT, 1.0,
+			], true),
+		_builtin_node("bilinear", "Bilinear 双线性", CAT_SCALE, PERF_LIGHT, 2.0,
+			"标准双线性平滑缩放", [
+				{"id": "scale", "label": "缩放倍率", "min": 1.0, "max": 2.0, "default": 2.0, "step": 0.25},
+			], true),
+		_builtin_node("sharp_bilinear", "Sharp Bilinear", CAT_SCALE, PERF_LIGHT, 2.0,
 			"像素艺术与清晰边缘保护缩放", [
+				{"id": "scale", "label": "缩放倍率", "min": 1.0, "max": 2.0, "default": 2.0, "step": 0.25},
 				{"id": "sharpness", "label": "锐利度", "min": 1.0, "max": 8.0, "default": 3.0, "step": 0.5},
-			]),
+			], true),
 		_builtin_node("deband", "Deband 去色带", CAT_SCALE, PERF_LIGHT, 1.0,
 			"平滑渐变色阶断层，消除暗部色带", [
 				{"id": "threshold", "label": "去色带阈值", "min": 0.005, "max": 0.08, "default": 0.025, "step": 0.005},
@@ -290,7 +295,8 @@ static func _builtin_node(
 	perf: String,
 	scale: float,
 	desc: String,
-	params: Array
+	params: Array,
+	scale_to_display := false
 ) -> Dictionary:
 	return {
 		"id": id,
@@ -298,6 +304,7 @@ static func _builtin_node(
 		"category": category,
 		"perf": perf,
 		"scale": scale,
+		"scale_to_display": scale_to_display,
 		"kind": "builtin",
 		"shader_path": "",
 		"desc": desc,

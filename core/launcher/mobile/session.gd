@@ -151,7 +151,8 @@ func _play(path: String) -> void:
 		"priority_order": raw_patch_opts.get("priority_order", PackedStringArray()),
 		"extra_dirs": mapped_extras,
 	}
-	var result := host.boot_game_dir(library.read_root.call(path), path, patch_opts)
+	var filter_chain := library.store.get_effective_filter_chain(path)
+	var result := host.boot_game_dir(library.read_root.call(path), path, patch_opts, filter_chain, _compute_game_bounds())
 	if not result.ok:
 		library._error("游戏未能启动：%s" % result.get("message", "请检查原版文件夹是否完整。"))
 		return
@@ -188,8 +189,6 @@ func _play(path: String) -> void:
 	library.freshly_picked = false
 	library.hide()
 	_orientation(true)
-	var init_bounds := _compute_game_bounds()
-	host.configure_post_filters(library.store.get_effective_filter_chain(path), init_bounds)
 	_fit_game()
 
 
