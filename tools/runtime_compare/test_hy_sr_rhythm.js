@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false} = {}) {
+function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false} = {}) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -63,14 +63,23 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         Interceptor:{attach(p, h) { hooks.set(p.toUInt32(),h); return {detach:() => hooks.delete(p.toUInt32())}; },
                      flush() {}},
         send: x => results.push(JSON.parse(JSON.stringify(x)))};
-    let qpc = 1000000;
+    let qpc = 1000000, hwnd = 99;
+    if (keyed) {
+        mutation.Process.getModuleByName = () => ({getExportByName:name => name});
+        v.Memory = {alloc: () => ({readU64:() => BigInt(qpc) * 10n})};
+        v.NativeFunction = function(name) {
+            if (name === 'QueryInterruptTimePrecise') return () => {};
+            if (name === 'GetForegroundWindow') return () => ptr(hwnd);
+            throw new Error('unmodeled native API');
+        };
+    }
     const judgments = [];
     if (captureCanvas) {
         v.hySrCanvasTrace = () => ({now:() => qpc, active:() => true, judgment:(...args) => judgments.push(args)});
         v.hySrCanvas = () => () => []; // Generated context: no native drawing or input.
     }
     vm.runInNewContext(source,v);
-    const installed = v.rpc.exports.install(mutation.installPath, role, captureCanvas, opportunity);
+    const installed = v.rpc.exports.install(mutation.installPath, role, captureCanvas, opportunity, keyed);
     word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
     byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
     const tag = [...role.tag].reduce((n, ch, i) => n | ch.charCodeAt(0) << (8*i), 0);
@@ -117,6 +126,37 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         word(UNIT+0xbf0,options.commit ?? current);
         exit();
     }
+    function playedL({count=2, close=true, result=0, tier=3, lostFocus=false, wrongWorker=false,
+                      corruptRecord=false}={}) {
+        qpc += 13000;
+        const endFrame = frame();
+        word(EBP-0x30, clock + 600);
+        word(UNIT+0x1c8c+lane*4,tier);
+        const fillEdge = (index, keyDown, tick, seq) => {
+            const data=SLICE+index*16;
+            word(data-4,scan); word(data,keyDown ? 0x80 : 0);
+            word(data+4,tick); word(data+8,seq);
+        };
+        fillEdge(0,true,1007,70); fillEdge(1,false,1007,72);
+        if (lostFocus) hwnd++;
+        poll({count,result,tid:wrongWorker ? 13 : 11});
+        if (corruptRecord) word(SLICE+8,80); // Same slot with different immutable identity.
+        qpc += 10;
+        word(EBP-0x44,count);
+        const endKey = enter(KEY,0x4415d2,{eax:UNIT,edx:lane,esi:SLICE,ebp:EBP,edi:0});
+        word(CHART+0x18,5);
+        const endScore = enter(SCORE,[0,0x441920,0x441954,0x441977][tier],
+            {eax:UNIT,ebx:UNIT,edx:tier,esi:lane,edi:0,ebp:0});
+        qpc += 30;
+        word(UNIT+0x2018,[0,0,8,35][tier]);
+        endScore();
+        word(UNIT+0x1c8c+lane*4,-1);
+        endKey();
+        qpc += 10;
+        if (close) poll();
+        word(UNIT+0xbf0,clock+600);
+        endFrame();
+    }
     function observeWindow() {
         start(); observeFrame(clock-20000,0); observeFrame(clock-4000,2);
     }
@@ -139,7 +179,7 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         endFrame();
     }
     return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
-        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,judgments};
+        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,playedL,judgments};
 }
 
 const verdict = (trigger,tier,score_after) => ({schema:1,event:'hy.rhythm.judgment',
@@ -363,6 +403,41 @@ test('early-GREAT offer refuses old, nonempty, changed and uncommitted observati
                 {...verdict('timeout',0,0).fields, opportunity}, scenario);
         }
     }
+});
+
+test('keyed pilot reads one exact buffered poll, actual consumption, score and closing drain', () => {
+    const f=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true});
+    assert.equal(f.installed,true);
+    f.start(); f.observeFrame(f.clock-1600,3);
+    f.observeFrame(f.clock-600,3,{commitDelayUs:250});
+    assert.deepEqual(f.results[0].fields,{worker:11,sequence:2,window:99,tick:1000,
+        sampled_us:1000000,previous:867795,current:868795});
+    f.playedL();
+    const terminal=f.results[1], proof=terminal?.fields?.keyed_receipt;
+    assert.equal(terminal.event,'hy.rhythm.judgment');
+    assert.deepEqual({...terminal.fields,keyed_receipt:undefined},
+        {...verdict('buffered_edge',3,35).fields,keyed_receipt:undefined});
+    assert.deepEqual(proof.consumed,[3,0,0,[0x26,true,1007,70]]);
+    assert.deepEqual(proof.polls.map(r => [r[0],r[1],r[4].length]),[[2,0,0],[3,0,2],[3,1,0]]);
+    assert.deepEqual(f.judgments,[[proof.input_us,proof.judgment_us,35]]);
+});
+
+test('keyed pilot cannot fabricate GREAT or canvas anchors after native refusal', () => {
+    for (const options of [
+        {close:false}, {result:1}, {result:0x8007001e}, {corruptRecord:true}, {lostFocus:true},
+        {wrongWorker:true}, {count:3}, {tier:1},
+    ]) {
+        const f=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true});
+        f.start(); f.observeFrame(f.clock-1600,3); f.observeFrame(f.clock-600,3);
+        f.playedL(options);
+        assert.deepEqual(f.results.slice(1), ['context_unavailable']);
+        assert.deepEqual(f.judgments,[]);
+    }
+    for (const [role, flags] of [
+        [{mode:'natural'},{captureCanvas:true,opportunity:true,keyed:true}],
+        [{},{captureCanvas:true,keyed:true}],
+        [{tag:'ALIA'},{captureCanvas:true,opportunity:true,keyed:true}],
+    ]) assert.equal(setup(role,undefined,flags).installed,false);
 });
 
 test('device loss and buffer overflow are never classified as clean reads', () => {

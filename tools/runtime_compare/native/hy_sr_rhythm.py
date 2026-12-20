@@ -1,6 +1,8 @@
 """Scalar wire for the owned, pinned Hy observer. Does not launch/attach."""
 from pathlib import Path
 
+from hy_first_l_provenance import Attempt, Edge, NativeCommit, Poll, certify
+from .windows_game_input import FirstLDispatch
 from .hy_rhythm_receipt import Judgment, Result, Row, Score, Tier, Trigger, reduce_note
 
 SCRIPT = Path(__file__).with_name("hy_sr_rhythm.js")
@@ -16,7 +18,7 @@ class RhythmUnavailable(ValueError):
     """Only emits fixed diagnostics; native exception content is never forwarded."""
 
 
-def decode_message(message, data, *, target: Row, mode: str, opportunity=False) -> Result:
+def decode_message(message, data, *, target: Row, mode: str, opportunity=False, keyed=False) -> Result:
     if type(message) is not dict or message.get("type") != "send" or data is not None:
         raise RhythmUnavailable("rhythm_message_unavailable")
     payload = message.get("payload")
@@ -30,7 +32,8 @@ def decode_message(message, data, *, target: Row, mode: str, opportunity=False) 
     base = {"trigger", "tier", "score_before", "score_after", "motion"}
     if (type(fields) is not dict
             or not (fields.keys() == base or (opportunity and mode == "natural"
-                                             and fields.keys() == base | {"opportunity"}))
+                                             and fields.keys() == base | {"opportunity"})
+                    or (keyed and mode == "keyboard" and fields.keys() == base | {"keyed_receipt"}))
             or fields["motion"] != "unresolved" or type(fields["tier"]) is not int
             or type(fields["score_before"]) is not int or type(fields["score_after"]) is not int):
         raise RhythmUnavailable("rhythm_state_unavailable")
@@ -49,8 +52,8 @@ def decode_message(message, data, *, target: Row, mode: str, opportunity=False) 
         raise RhythmUnavailable("rhythm_state_unavailable") from None
 
 
-def decode_opportunity(message, data):
-    """Validate the pinned SR01 pre-actuation sample; return its local QPC only."""
+def decode_opportunity(message, data, *, keyed=False):
+    """Validate the pinned SR01 sample, keeping keyed proof strictly local."""
     if type(message) is not dict or message.get("type") != "send" or data is not None:
         raise RhythmUnavailable("rhythm_message_unavailable")
     p = message.get("payload")
@@ -58,13 +61,84 @@ def decode_opportunity(message, data):
             or type(p["schema"]) is not int or p["schema"] != 1 or p["event"] != OPPORTUNITY_EVENT):
         raise RhythmUnavailable("rhythm_message_unavailable")
     f = p["fields"]
-    if (type(f) is not dict or f.keys() != {"worker", "sequence", "sampled_us", "previous", "current"}
+    keys = {"worker", "sequence", "sampled_us", "previous", "current"}
+    if (type(f) is not dict or f.keys() != (keys | {"window", "tick"} if keyed else keys)
             or any(type(v) is not int for v in f.values())
             or not all(0 < f[k] < 2**32 for k in ("worker", "sequence"))
             or not 0 <= f["sampled_us"] < 2**53
             or not 869395 - 1764 <= f["previous"] < f["current"] <= 869395):
         raise RhythmUnavailable("rhythm_state_unavailable")
+    if keyed:
+        if not 0 < f["window"] < 2**32 or not 0 <= f["tick"] < 2**32:
+            raise RhythmUnavailable("rhythm_state_unavailable")
+        return dict(f)
     return f["sampled_us"]
+
+
+def _integer(value, maximum=0xffffffff):
+    return type(value) is int and 0 <= value <= maximum
+
+
+def _edge(value):
+    if (type(value) is not list or len(value) != 4 or value[0] != 0x26
+            or type(value[0]) is not int or type(value[1]) is not bool
+            or not all(_integer(x) for x in value[2:])):
+        raise RhythmUnavailable("first_l_receipt_unverified")
+    return Edge(*value)
+
+
+def decode_keyed(message, data, *, target, offer, dispatch):
+    """Join the typed local native record to our bounded one-dose dispatch."""
+    score = decode_message(message, data, target=target, mode="keyboard", keyed=True)
+    fields = message["payload"]["fields"]
+    r = fields.get("keyed_receipt")
+    if (score.tier is not Tier.GREAT or score.score_delta != 35 or type(dispatch) is not FirstLDispatch
+            or not all(_integer(n, 2**53 - 1) for n in (dispatch.start_us, dispatch.end_us))
+            or not _integer(dispatch.lower_tick) or type(offer) is not dict
+            or not all(_integer(offer.get(k)) for k in ("worker", "window", "sequence", "tick"))
+            or not _integer(offer.get("sampled_us"), 2**53 - 1)
+            or type(r) is not dict or r.keys() !=
+            {"worker", "window", "polls", "consumed", "input_us", "judgment_us"}
+            or not all(_integer(r[k]) and r[k] == offer[k] for k in ("worker", "window"))
+            or not all(_integer(r[k], 2**53 - 1) for k in ("input_us", "judgment_us"))
+            or not dispatch.start_us < r["input_us"] < r["judgment_us"] <= dispatch.start_us + 50_000
+            or not 0 <= dispatch.start_us - offer["sampled_us"] <= 8000
+            or not 0 <= dispatch.end_us - dispatch.start_us <= 8000):
+        raise RhythmUnavailable("first_l_receipt_unverified")
+    rows, consumed = r["polls"], r["consumed"]
+    if (type(rows) is not list or not 3 <= len(rows) <= 12
+            or type(consumed) is not list or len(consumed) != 4
+            or not all(_integer(x) for x in consumed[:3])):
+        raise RhythmUnavailable("first_l_receipt_unverified")
+    polls, matching_stamp, last_us = [], None, offer["sampled_us"]
+    for row in rows:
+        if (type(row) is not list or len(row) != 5 or not all(_integer(x) for x in row[:3])
+                or not _integer(row[3], 2**53 - 1) or not last_us <= row[3] <= dispatch.start_us + 50_000
+                or type(row[4]) is not list or len(row[4]) > 2):
+            raise RhythmUnavailable("first_l_receipt_unverified")
+        frame, ordinal, tick, last_us, edges = row
+        # Guard coherence of the two independently sampled clock families.
+        elapsed_ms = (tick - offer["tick"]) & 0xffffffff
+        if abs(elapsed_ms * 1000 - (last_us - offer["sampled_us"])) > 2500:
+            raise RhythmUnavailable("first_l_receipt_unverified")
+        polls.append(Poll(1, frame, ordinal, tick, 0, tuple(_edge(e) for e in edges)))
+        if [frame, ordinal] == consumed[:2]:
+            matching_stamp = last_us
+    if (rows[0] != [offer["sequence"], 0, offer["tick"], offer["sampled_us"], []]
+            or matching_stamp is None or not dispatch.start_us < matching_stamp <= r["input_us"]
+            or r["judgment_us"] > last_us):
+        raise RhythmUnavailable("first_l_receipt_unverified")
+    frame, ordinal, slot, edge = consumed
+    # The last successful drain is observed after the real event. This
+    # closes the interval, without guessing delivery latency or adding a tick
+    # to the game's event. Equality at the actual request stays inconclusive.
+    result = certify(Attempt(1, dispatch.lower_tick, (polls[-1].tick + 1) & 0xffffffff, True, True),
+                     tuple(polls), NativeCommit(1, frame, "buffered_edge", 3, 0, 35, 5,
+                                                 (ordinal, slot, _edge(edge))))
+    if not result.attributed_hit:
+        raise RhythmUnavailable("first_l_receipt_unverified")
+    return ({k: v for k, v in fields.items() if k != "keyed_receipt"},
+            (r["input_us"], r["judgment_us"]))
 
 
 def opportunity_result(source, receipt):

@@ -1,5 +1,7 @@
-"""Single normal pointer pair for the trusted, launch-owned Windows game."""
+"""Normal pointer and key pairs for the trusted, launch-owned Windows game."""
 import ctypes as C
+from dataclasses import dataclass
+from threading import Lock
 import time
 
 LONG, DWORD, HANDLE = C.c_int32, C.c_uint32, C.c_void_p
@@ -226,16 +228,81 @@ class _KeyboardInput(C.Structure):
     _fields_ = [("type", DWORD), ("payload", _InputPayload)]
 
 
+@dataclass(frozen=True)
+class FirstLWindow:
+    """Producer's current clean SR01 first-row poll, not an input receipt.
+
+    The caller must join the owned chart/worker and real DirectInput poll.
+    The sample timestamp is native QPC converted to microseconds.
+    """
+
+    window: int
+    worker: int
+    sampled_us: int
+    previous: int
+    current: int
+    tick: int
+
+
+@dataclass(frozen=True)
+class FirstLDispatch:
+    """Host submission bounds, not proof that the game got an event."""
+
+    start_us: int
+    end_us: int
+    lower_tick: int
+
+
+def owned_first_l_once(pid, *, expected_window, before_press, qpc_us, event_tick,
+                       size=(640, 480), api=None):
+    """Bound attempt at the fixed first chart L, with no retry or retarget.
+
+    The callback returns a qualified FirstLWindow or refuses. The clock
+    must share its producer's QPC epoch; it is not a schedule or a bound
+    on future polling. FirstLDispatch means Windows accepted the pair;
+    the caller must separately certify the buffered edge/target-row score.
+    """
+    if not callable(qpc_us) or not callable(event_tick):
+        raise TypeError("first_l_clock_unavailable")
+    api = api if api is not None else _keyboard_user(first_l=True)
+    spent, lock = False, Lock()
+
+    def attempt():
+        nonlocal spent
+        with lock:
+            if spent:
+                return "first_l_attempt_used"
+            spent = True
+        return _owned_keyboard_pair(pid, expected_window, before_press, size, api, qpc_us, event_tick)
+
+    return attempt
+
+
 def press_owned_selector_space(pid, *, expected_window, before_press, size=(640, 480), api=None):
     """One normal Space pair on the owned focused chart selector; never retry a down."""
-    u = api if api is not None else _user()
-    if api is None:
-        u.GetGUIThreadInfo.argtypes = [DWORD, C.POINTER(_GuiThreadInfo)]
-        u.GetGUIThreadInfo.restype = C.c_int
-        u.GetAsyncKeyState.argtypes = [C.c_int]
-        u.GetAsyncKeyState.restype = C.c_int16
+    return _owned_keyboard_pair(pid, expected_window, before_press, size, api)
 
-    def ready():
+
+def _keyboard_user(*, first_l):
+    u = _user()
+    u.GetGUIThreadInfo.argtypes = [DWORD, C.POINTER(_GuiThreadInfo)]
+    u.GetGUIThreadInfo.restype = C.c_int
+    u.GetAsyncKeyState.argtypes = [C.c_int]
+    u.GetAsyncKeyState.restype = C.c_int16
+    if first_l:
+        u.GetKeyboardLayout.argtypes = [DWORD]
+        u.GetKeyboardLayout.restype = HANDLE
+        u.MapVirtualKeyExW.argtypes = [C.c_uint, C.c_uint, HANDLE]
+        u.MapVirtualKeyExW.restype = C.c_uint
+    return u
+
+
+def _owned_keyboard_pair(pid, expected_window, before_press, size, api, qpc_us=None, event_tick=None):
+    first_l = qpc_us is not None
+    prefix, held_key = ("first_l", 0x4c) if first_l else ("selector_key", 0x20)
+    u = api if api is not None else _keyboard_user(first_l=first_l)
+
+    def ready(*, check_keys=True):
         pid_out, rect = DWORD(), _Rect()
         if not expected_window or u.GetForegroundWindow() != expected_window:
             return None
@@ -247,30 +314,95 @@ def press_owned_selector_space(pid, *, expected_window, before_press, size=(640,
                 or info.capture or info.menu or info.move_size
                 or not u.GetClientRect(expected_window, C.byref(rect))
                 or (rect.left, rect.top, rect.right, rect.bottom) != (0, 0, *size)
-                or any(u.GetAsyncKeyState(vk) & 0x8000 for vk in (0x20, 0x10, 0x11, 0x12, 0x5b, 0x5c))):
+                or (check_keys and any(u.GetAsyncKeyState(vk) & 0x8000
+                                       for vk in (held_key, 0x10, 0x11, 0x12, 0x5b, 0x5c)))):
             return None
+        if first_l:
+            layout = u.GetKeyboardLayout(thread)
+            if not layout or u.MapVirtualKeyExW(0x26, 3, layout) != held_key:
+                return None  # Do not change layout to make the held-key guard work.
         return thread
 
     thread = ready()
     if thread is None:
-        return "selector_key_focus_refused"
-    provenance = before_press()
+        return prefix + "_focus_refused"
+    evidence = before_press()
+    if first_l:
+        # Pinned chart first L. Require a nonempty interval wholly inside
+        # the early half of GREAT. A coarse crossing is not current proof.
+        if (type(evidence) is not FirstLWindow
+                or type(evidence.sampled_us) is not int or not 0 <= evidence.sampled_us < 2**53
+                or type(evidence.tick) is not int or not 0 <= evidence.tick < 2**32
+                or type(evidence.previous) is not int or type(evidence.current) is not int
+                or not 869395 - 1764 <= evidence.previous < evidence.current <= 869395):
+            return prefix + "_native_refused"
+        provenance = evidence.window, evidence.worker
+    else:
+        provenance = evidence
     if (type(provenance) is not tuple or len(provenance) != 2
             or any(type(v) is not int or not 0 < v < 2**32 for v in provenance)
             or provenance[0] != expected_window):
-        return "selector_key_native_refused"
+        return prefix + "_native_refused"
     if provenance[1] == thread:
-        return "selector_key_worker_is_gui"
+        return prefix + "_worker_is_gui"
     if ready() != thread or u.GetForegroundWindow() != expected_window:
-        return "selector_key_focus_refused"
-    down, up = (_KeyboardInput(1, _InputPayload(key=_Key(vk=0x20, flags=flags))) for flags in (0, 2))
+        return prefix + "_focus_refused"
+    # Physical L scan key (not text or an application-specific message),
+    # versus the unchanged normal selector Space virtual-key pair.
+    vk, scan, down_flag = (0, 0x26, 0x0008) if first_l else (0x20, 0, 0)
+    down, up = (_KeyboardInput(1, _InputPayload(key=_Key(vk=vk, scan=scan, flags=down_flag | flags)))
+                for flags in (0, 2))
     pair = (_KeyboardInput * 2)(down, up)
     length = C.sizeof(_KeyboardInput)
     if length != C.sizeof(_Input):
-        return "selector_key_layout_refused"
+        return prefix + "_layout_refused"
+    if first_l:
+        tick = event_tick()
+        now = qpc_us()
+        if type(now) is not int or not 0 <= now - evidence.sampled_us <= 8000:
+            return prefix + "_opportunity_stale"
+        if type(tick) is not int or not 0 <= tick < 2**32:
+            return prefix + "_clock_refused"
+        delay = (tick - evidence.tick) & 0xffffffff
+        if not 0 < delay <= 10 or abs(delay * 1000 - (now - evidence.sampled_us)) > 2500:
+            return prefix + "_clock_refused"
+        if u.GetForegroundWindow() != expected_window:
+            return prefix + "_focus_refused"
     count = u.SendInput(2, C.cast(pair, C.POINTER(_Input)), length)
     if count == 1:  # Cleanup of our down only; no second down and never a pass.
         u.SendInput(1, C.cast(C.byref(up), C.POINTER(_Input)), length)
     if count != 2 or u.GetForegroundWindow() != expected_window:
-        return "selector_key_pair_unverified"
+        return prefix + "_pair_unverified"
+    if first_l:
+        end = qpc_us()
+        if type(end) is not int or not 0 <= end - now <= 8000 or ready(check_keys=False) != thread:
+            return prefix + "_pair_unverified"
+        return FirstLDispatch(now, end, tick)
     return None
+
+
+def first_l_event_clock():
+    kernel = C.WinDLL("kernel32.dll", winmode=0x800)
+    precise = kernel.QueryInterruptTimePrecise
+    precise.argtypes, precise.restype = [C.POINTER(C.c_uint64)], None
+    legacy = C.WinDLL("winmm.dll", winmode=0x800).timeGetTime
+    legacy.argtypes, legacy.restype = [], DWORD
+
+    def qualified_tick():
+        slot = C.c_uint64()
+        precise(C.byref(slot))
+        before = slot.value
+        coarse = legacy()
+        precise(C.byref(slot))
+        return _checked_first_l_tick(before, coarse, slot.value)
+
+    return qualified_tick
+
+
+def _checked_first_l_tick(before, coarse, after):
+    # Match the documented DirectInput clock family against precise
+    # interrupt uptime at this request; never credit that same bucket.
+    lo, hi = (before // 10000) & 0xffffffff, (after // 10000) & 0xffffffff
+    if not 0 <= after - before <= 10000 or coarse not in (lo, hi):
+        return None
+    return hi

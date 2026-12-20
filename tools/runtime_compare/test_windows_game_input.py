@@ -1,4 +1,5 @@
 import ctypes as C
+from dataclasses import replace
 import unittest
 from native import windows_game_input as action
 
@@ -278,3 +279,103 @@ class SelectorSpaceTests(unittest.TestCase):
         f.accepted = 1
         self.assertEqual(self.execute(f),"selector_key_pair_unverified")
         self.assertEqual(f.flags,[((1,0x20,0),(1,0x20,2)), ((1,0x20,2),)])
+
+
+class FirstLOwnedPairTests(unittest.TestCase):
+    sample = action.FirstLWindow(8, 17, 100000, 868600, 869300, 1700)
+
+    class Keyboard(SelectorSpaceTests.Keyboard):
+        layout = 5
+        mapped = 0x4c
+
+        def GetKeyboardLayout(self, thread):
+            assert thread == self.thread
+            return self.layout
+
+        def MapVirtualKeyExW(self, scan, kind, layout):
+            assert (scan, kind, layout) == (0x26, 3, self.layout)
+            return self.mapped
+
+        def SendInput(self, n, input_ptr, size):
+            assert size == C.sizeof(action._Input) == C.sizeof(action._KeyboardInput)
+            inputs = C.cast(input_ptr, C.POINTER(action._KeyboardInput))
+            self.flags.append(tuple((inputs[i].type, inputs[i].payload.key.vk,
+                                     inputs[i].payload.key.scan, inputs[i].payload.key.flags)
+                                    for i in range(n)))
+            return self.accepted if n == 2 else 1
+
+    def bound(self, f, read=None, clock=lambda:104000, tick=lambda:1704):
+        return action.owned_first_l_once(33, expected_window=8, before_press=read or (lambda: self.sample),
+                                         qpc_us=clock, event_tick=tick, size=(800, 600), api=f)
+
+    def test_dispatch_one_fixed_scan_pair_is_not_buffered_delivery(self):
+        from hy_first_l_provenance import Attempt, Edge, NativeCommit, Poll, certify
+        f = self.Keyboard()
+        once = self.bound(f)
+        self.assertEqual(once(), action.FirstLDispatch(104000, 104000, 1704))  # Fake Win32 only.
+        self.assertEqual(once(), "first_l_attempt_used")
+        self.assertEqual((f.moves, f.flags), ([], [((1, 0, 0x26, 8), (1, 0, 0x26, 10))]))
+
+        # Independent generated poll and committed first-row receipts. A
+        # native +35 with no attributed edge cannot prove our requested L.
+        attempt = Attempt(9, 1010, 1040, True, True)
+        down, up = Edge(0x26, True, 1012, 70), Edge(0x26, False, 1015, 71)
+        pre = Poll(9, 21, 0, 1008, 0, ())
+        active = Poll(9, 22, 0, 1020, 0, (down, up))
+        empty = Poll(9, 22, 1, 1022, 0, ())
+        commit = NativeCommit(9, 22, "buffered_edge", 3, 0, 35, 5, (0, 0, down))
+        absent = certify(attempt, (pre, replace(active, edges=())), commit)
+        self.assertEqual((absent.delivery, absent.score_after, absent.attributed_hit),
+                         ("not_observed", 35, False))
+        accepted = certify(attempt, (pre, active, empty), commit)
+        self.assertEqual((accepted.delivery, accepted.score_after, accepted.attributed_hit, accepted.release_observed),
+                         ("delivered", 35, True, True))
+        self.assertFalse(certify(attempt, (pre, active, empty),
+                                 replace(commit, consumed=(0, 1, down))).attributed_hit)
+
+    def test_stale_or_noninterior_poll_cannot_send_and_is_not_retargeted(self):
+        for sample, stamp in (
+            (self.sample, 108001), (self.sample, 99999),
+            (replace(self.sample, previous=867630), 104000),  # Coarse past lower bound.
+            (replace(self.sample, current=869396), 104000),  # Already on the late side.
+            (replace(self.sample, current=self.sample.previous), 104000),
+            (replace(self.sample, window=9), 104000),
+            (replace(self.sample, worker=23), 104000),
+            (None, 104000),
+        ):
+            with self.subTest(sample=sample, stamp=stamp):
+                f = self.Keyboard()
+                once = self.bound(f, lambda:sample, lambda:stamp)
+                self.assertIsNotNone(once())
+                self.assertEqual(once(), "first_l_attempt_used")
+                self.assertEqual(f.flags, [])
+        for name, value in (("foreground", 9), ("focus", 9), ("thread", 24),
+                            ("held", 0x4c), ("mapped", 0x51), ("layout", 0)):
+            with self.subTest(name=name):
+                f = self.Keyboard()
+                def changed():
+                    setattr(f, name, value)
+                    return self.sample
+                self.assertIsNotNone(self.bound(f, changed)())
+                self.assertEqual(f.flags, [])
+
+    def test_coarse_or_inconsistent_event_clock_cannot_send(self):
+        for tick in (None, True, 1699, 1700, 1711, 1709):
+            with self.subTest(tick=tick):
+                f = self.Keyboard()
+                self.assertEqual(self.bound(f, tick=lambda:tick)(), "first_l_clock_refused")
+                self.assertEqual(f.flags, [])
+        guard = action._checked_first_l_tick
+        self.assertEqual(guard(123001, 12, 124999), 12)
+        self.assertEqual(guard(129999, 13, 130001), 13)
+        self.assertIsNone(guard(123000, 11, 123100))
+        self.assertIsNone(guard(123002, 12, 123001))
+        self.assertIsNone(guard(123000, 12, 133001))
+
+    def test_partial_pair_can_only_release_its_own_down(self):
+        f = self.Keyboard()
+        f.accepted = 1
+        once = self.bound(f)
+        self.assertEqual(once(), "first_l_pair_unverified")
+        self.assertEqual(once(), "first_l_attempt_used")
+        self.assertEqual(f.flags, [((1, 0, 0x26, 8), (1, 0, 0x26, 10)), ((1, 0, 0x26, 10),)])

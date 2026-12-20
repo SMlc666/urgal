@@ -94,3 +94,17 @@ The final-canvas producer can run alongside the original process; its tiny
 packet is flushed after the window, so no comparison or output is on the
 capture hot path. On a host where two live windows interfere with playback or
 input, repeat the same case separately to establish an independent baseline.
+
+## Protected same-run keyed check
+
+The canonical owner/main exact-cache paired workflow defaults to natural
+miss. Explicitly selecting `hy_paired_first_l_great` runs the first SR01 L
+case instead; it excludes the no-input opportunity probe, WGC, and every
+other observer option. Both owned workers must complete a ready/open/closed
+window and return independently verified first-L input and +35 commit
+receipts. Missing, mistimed, or unobservable opportunities refuse rather
+than retrying a key. This is distinct from standalone port input and the
+natural canary. Output is the existing scalar comparison, not screenshots
+or raw timings. A scored flat observation still needs the existing 175 ms
+qualification, an unverified bounce/lookalike is never parity, and receipt
+window overlap does not align independent clocks.

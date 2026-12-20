@@ -1,4 +1,5 @@
 import contextlib
+from copy import deepcopy
 import io
 import json
 import os
@@ -54,7 +55,7 @@ class Device:
                 self.paired = paired
             else:
                 self.rhythm_options = (use_space, *paired)
-            return nav and cfg == "SR01" or not nav and cfg["mode"] in ("natural", "predictive")
+            return nav and cfg == "SR01" or not nav and cfg["mode"] in ("natural", "predictive", "keyboard")
         return SimpleNamespace(exports_sync=SimpleNamespace(
             install=install, progress=lambda: self.phase,
             latest_target=lambda: next(self.snapshots, None)),
@@ -73,7 +74,8 @@ class HostTests(unittest.TestCase):
               mode="natural", wire_event="hy.rhythm.judgment", late_selector_rpc=False,
               arm_selector=True, space_admission={"observation": 4, "window": 99, "worker": 17},
               canvas=None, paired_hover_probe=None, hover_evidence_reads=None,
-              ended_preview=False, owned_mouse=None, opportunity=None):
+              ended_preview=False, owned_mouse=None, opportunity=None, keyed=False,
+              key_dispatch=None, canvas_judgment_delta=35, canvas_input_us=1013261, late_focus=False):
         device = Device(targets, final_stage)
         pressed, stages = [], []
         stamp, qpc_us = 1000, 900000
@@ -168,7 +170,16 @@ class HostTests(unittest.TestCase):
                 offers("before_timeout")
                 notify(payload)
                 offers("after_timeout")
-                if canvas is not None:
+                if canvas is not None and keyed:
+                    canvas_event = lambda row: device.handlers["message"]({"type":"send","payload":{
+                        "schema":1,"event":"hy.canvas.record","layout":None,"record":row}}, None)
+                    canvas_event(dict(kind="frame", seq=0, t_us=1000000))
+                    canvas_event(dict(kind="anchor", name="input_received", action_id="first_l", t_us=canvas_input_us))
+                    canvas_event(dict(kind="anchor", name="judgment", action_id="first_l",
+                                      score_delta=canvas_judgment_delta, t_us=1013280))
+                    canvas_event(dict(kind="frame", seq=1, t_us=1213280))
+                    canvas_event(dict(kind="anchor", name="window_end", action_id="first_l", t_us=1213280))
+                elif canvas is not None:
                     for record, layout, data in (
                         (dict(kind="frame",seq=0,t_us=5), "rgb565le", b"\x00" * 118 * 82 * 2),
                         (dict(kind="anchor",name="judgment",action_id="first_l",score_delta=0,t_us=10), None, None),
@@ -198,6 +209,21 @@ class HostTests(unittest.TestCase):
             notify(payload)
             return "selector_key_pair_unverified" if failure_edge == "space" else None
 
+        def own_l(pid, *, expected_window, before_press, qpc_us, event_tick):
+            self.assertEqual((pid, expected_window), (41,99))
+            spent = False
+            def act():
+                nonlocal spent
+                self.assertFalse(spent)
+                spent = True
+                witness = before_press()
+                self.assertIsInstance(witness, host.FirstLWindow)
+                self.assertEqual(witness.window, expected_window)
+                self.assertGreater(qpc_us(), witness.sampled_us)
+                pressed.append("L")
+                return key_dispatch
+            return act
+
         tick = 0
         def now():
             nonlocal tick
@@ -208,20 +234,23 @@ class HostTests(unittest.TestCase):
         code["mode"] = mode
         with (patch.object(host, "tap_owned_client", side_effect=tap),
               patch.object(host, "press_owned_selector_space", side_effect=select_key),
-              patch.object(host, "foreground_owned_client", return_value=99),
+              patch.object(host, "owned_first_l_once", side_effect=own_l),
+              patch.object(host, "foreground_owned_client",
+                           side_effect=lambda _: 90 if late_focus and "L" in pressed else 99),
               patch.object(host, "monotonic_ns", side_effect=now_ns)):
             paired = paired_hover_probe is not None or opportunity is not None
             value = host.observe(device, Path("/fixture"), Path("/fixture/SR.exe"), code, ValueError,
                                  progress=stages.append, now=now, wait=lambda _:None, timeout=5, canvas=canvas,
                                  paired_start=(lambda: True) if paired else None,
                                  own_child=(lambda pid: pid == 41) if opportunity is not None else None,
-                                 opportunity_clock=(lambda: qpc_us) if opportunity is not None else None)
+                                 opportunity_clock=(lambda: qpc_us) if opportunity is not None else None,
+                                 keyed_event_clock=(lambda: 1003) if keyed else None)
         if canvas is not None:
             self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
         self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
         self.assertEqual(device.paired, (True,) if paired else ())
         if opportunity is not None:
-            self.assertEqual(device.rhythm_options, (True, True))
+            self.assertEqual(device.rhythm_options, (True, True, True) if keyed else (True, True))
         self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
         self.assertEqual(stages[-1], "closed")
         return value, pressed, stages
@@ -262,6 +291,52 @@ class HostTests(unittest.TestCase):
                     ({**MISS, "opportunity":expected}, None, [TITLE,SELECTOR]))
                 self.assertEqual([r["name"] for r in canvas.packet()["records"] if "name" in r],
                                  ["judgment","window_end"])
+
+    def test_owned_first_l_requires_window_provenance_dispatch_and_same_native_commit(self):
+        offer = dict(worker=11, sequence=2, window=99, tick=1000, sampled_us=1000000,
+                     previous=867795, current=868795)
+        greatest = dict(trigger="buffered_edge", tier=3, score_before=0, score_after=35, motion="unresolved")
+        down, up = [0x26, True, 1007, 70], [0x26, False, 1007, 72]
+        receipt = dict(worker=11, window=99, input_us=1013261, judgment_us=1013280,
+                       consumed=[3,0,0,down], polls=[[2,0,1000,1000000,[]],
+                       [3,0,1013,1013250,[down,up]],[3,1,1013,1013300,[]]])
+        dispatch = host.FirstLDispatch(1003250,1003500,1003)
+        def drive(*, native=receipt, source=greatest, age=200, action=dispatch,
+                  expected="first_l_receipt_unverified", spent=True, **options):
+            canvas = host.canvas_wire.CanvasCollector()
+            payload = {**source,"keyed_receipt":native} if type(source) is dict else source
+            (award, failure), pressed, _ = self.drive(mode="keyboard", canvas=canvas, keyed=True,
+                payload=payload, opportunity=(("before_timeout", age, offer),), key_dispatch=action, **options)
+            self.assertEqual((award,failure,pressed),
+                (greatest if expected is None else None, expected, [TITLE,SELECTOR] + (["L"] if spent else [])))
+            self.assertNotIn("keyed_receipt", award or {})
+
+        drive(expected=None)
+        drive(age=8001, expected="first_l_opportunity_unavailable", spent=False)
+        drive(age=32_000_001, expected="first_l_opportunity_unavailable", spent=False)
+        drive(action="first_l_pair_unverified", expected="first_l_dispatch_refused")
+        drive(native=None)
+        drive(source=MISS)
+        drive(source={**greatest,"tier":1,"score_after":0})
+        drive(source="context_unavailable")
+        drive(canvas_judgment_delta=8)
+        drive(canvas_input_us=1013260)
+        drive(late_focus=True)
+        for mutate in (
+            lambda r: r["consumed"].__setitem__(2,1),
+            lambda r: r["consumed"].__setitem__(3,[0x26,True,1007,71]),
+            lambda r: r["polls"][1][4][0].__setitem__(2,1003),  # Same ms as our dispatch.
+            lambda r: r["polls"][1].__setitem__(3,1003200),  # Already fetched before dispatch.
+            lambda r: r["polls"][2].__setitem__(1,2),  # Missing re-poll.
+            lambda r: r["polls"][1][4].append([0x26,True,1009,74]),
+            lambda r: r["polls"].pop(),
+            lambda r: r.__setitem__("worker",17),
+            lambda r: r.__setitem__("window",90),
+            lambda r: r.__setitem__("judgment_us",1055000),
+        ):
+            corrupt = deepcopy(receipt)
+            mutate(corrupt)
+            drive(native=corrupt)
 
     def test_ended_preview_uses_only_the_paired_owned_click_before_deadline(self):
         from test_windows_game_input import UncoalescedMoveTests

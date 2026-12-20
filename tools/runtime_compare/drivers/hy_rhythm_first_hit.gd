@@ -8,6 +8,8 @@ const MOTION_FIRST_DRAW := 16
 func _end(stage: String, receipt: Dictionary = {}) -> void:
 	if _host != null:
 		_host.stop_game()
+	if not receipt.is_empty() and _paired_open and OS.get_environment("URGAL_HY_PAIR_FIRST_L_GREAT") == "1":
+		print("HY_PAIR_FIRST_L_RECEIPT=viewport_edge")
 	print("HY_RHYTHM_PORT_KEY=" + (stage if receipt.is_empty() else JSON.stringify(receipt)))
 	quit(2 if receipt.is_empty() else 0)
 
@@ -56,12 +58,16 @@ func _observe(p: KogadoHyMainPlayer, profile: Dictionary, track: String,
 				if maxf(absf(frame.x), absf(frame.y)) > 0.0001:
 					pcm_ready = true
 					break
+		if not _paired_dir.is_empty() and not _paired_open and _render_trace != null and _render_trace.has_frames():
+			_paired_open = true
+			print("HY_PAIR_WINDOW=open")
 		# Wait for the live clock to enter the best bucket, with time on
 		# both sides; never write the clock or press twice on a late draw.
 		var diff := sample - int(row.pcm_pos)
 		if diff >= M.WIN_GREAT:
 			return {"stage": "great_window_unobserved"}
-		if not advanced or not pcm_ready or diff < -M.WIN_GREAT + 100 or diff > 1000:
+		if not advanced or not pcm_ready or diff < -M.WIN_GREAT + 100 or diff > 1000 \
+				or (not _paired_dir.is_empty() and not _paired_open):
 			continue
 		return _keyed_frame(p, mc, row, sample)
 	return {"stage": "key_unobserved"}

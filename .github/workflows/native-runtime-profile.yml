@@ -39,6 +39,10 @@ on:
         description: Observe SR01 natural miss on the original game canvas (exact Hy cache, scalar output)
         type: boolean
         default: false
+      hy_paired_first_l_great:
+        description: Send one timed L request per side in the protected exact-cache SR01 pair
+        type: boolean
+        default: false
       hy_observe_first_l_opportunity:
         description: Observe SR01 first-L early-GREAT delivery in paired natural miss; no note key
         type: boolean
@@ -131,6 +135,7 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       (inputs.profile == 'hy-sr-port-authored-smoke' || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) &&
+      (!inputs.hy_paired_first_l_great || (inputs.profile == 'hy-sr-paired-natural' && !inputs.hy_observe_first_l_opportunity)) &&
       (inputs.profile != 'hy-sr-paired-natural' || (inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas)) }}
     environment: first-opening-approved
     runs-on: ubuntu-24.04
@@ -269,6 +274,7 @@ jobs:
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       inputs.profile != 'hy-sr-inspect-sealed-logs' &&
       (inputs.profile != 'hy-sr-paired-natural' || (inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas)) &&
+      (!inputs.hy_paired_first_l_great || (inputs.profile == 'hy-sr-paired-natural' && !inputs.hy_observe_first_l_opportunity)) &&
       (!inputs.hy_observe_first_l_opportunity || inputs.profile == 'hy-sr-paired-natural') &&
       (!inputs.hy_observe_final_canvas || (inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_title_wgc && !inputs.hy_observe_first_key_window)) &&
       (!inputs.entis_compare_continue || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
@@ -345,6 +351,7 @@ jobs:
           HY_OBSERVE_FIRST_KEY_WINDOW: ${{ inputs.hy_observe_first_key_window }}
           HY_OBSERVE_TITLE_WGC: ${{ inputs.hy_observe_title_wgc }}
           HY_OBSERVE_FINAL_CANVAS: ${{ inputs.hy_observe_final_canvas }}
+          HY_PAIRED_FIRST_L_GREAT: ${{ inputs.hy_paired_first_l_great }}
           HY_OBSERVE_FIRST_L_OPPORTUNITY: ${{ inputs.hy_observe_first_l_opportunity }}
           HY_PRIMARY_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'primary' && secrets.SR_OPENING_DRIVE_FILE_ID || '' }}
           HY_ALTERNATE_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'alternate' && secrets.SR_OPENING_ALTERNATE_DRIVE_FILE_ID || '' }}
@@ -369,6 +376,11 @@ jobs:
           }
           $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
           $hyPairedNatural = $env:GAME_PROFILE -ceq 'hy-sr-paired-natural'
+          $hyPairedGreat = $env:HY_PAIRED_FIRST_L_GREAT -ceq 'true'
+          if ($hyPairedGreat -and (!$hyPairedNatural -or $env:HY_OBSERVE_FIRST_L_OPPORTUNITY -ceq 'true')) {
+            Write-Output 'HY_PAIRED_GREAT=EXACT_CACHE_PAIR_ONLY'
+            exit 2
+          }
           $observeTitleWgc = $env:HY_OBSERVE_TITLE_WGC -ceq 'true'
           $observeFinalCanvas = $env:HY_OBSERVE_FINAL_CANVAS -ceq 'true'
           if ($hyPairedNatural -and ($env:HY_RHYTHM_SOURCE -cne 'cache' -or $observeFinalCanvas -or $observeTitleWgc -or $env:HY_OBSERVE_FIRST_KEY_WINDOW -ceq 'true')) {
@@ -562,7 +574,7 @@ jobs:
                 $evidence = Join-Path $env:RUNNER_TEMP ('hy-paired-private-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT)
                 & py -3.12 -B tools/runtime_compare/run_hy_paired_natural.py "$game" "$godot" "$codec" "$references" --evidence-dir "$evidence"
                 $pairedExit = $LASTEXITCODE
-                if ($pairedExit -eq 3 -and $env:GITHUB_STEP_SUMMARY) {
+                if ($pairedExit -eq 3 -and !$hyPairedGreat -and $env:GITHUB_STEP_SUMMARY) {
                   Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @(
                     '### SR01 paired natural miss',
                     'Both authenticated runs yielded 0 on the target note. The visual evidence was insufficient: no parity verdict. This is a completed diagnostic, not a timeout.'
