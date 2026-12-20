@@ -50,6 +50,7 @@ for test in \
     tests/test_mobile_launcher.gd \
     tests/test_mobile_phase1.gd \
     tests/test_mobile_phase2.gd \
+    tests/test_mobile_phase3.gd \
     tests/test_mobile_fonts.gd \
     tests/test_hy_perf_probe.gd \
     tests/test_gdext_hy_codec.gd \
