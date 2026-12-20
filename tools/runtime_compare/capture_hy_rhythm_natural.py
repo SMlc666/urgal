@@ -71,7 +71,8 @@ class _TitleWgc:
 
 
 def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
-            wait=sleep, timeout=TITLE_TIMEOUT, title_wgc=None, canvas=None):
+            wait=sleep, timeout=TITLE_TIMEOUT, title_wgc=None, canvas=None,
+            paired_start=None, own_child=None):
     mode = config["mode"]
     if mode not in ("natural", "predictive"):
         return None, "stock_fixture_unverified"
@@ -104,6 +105,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         detached.set()
 
     try:
+        if own_child is not None and not own_child(child):
+            return None, "paired_child_unavailable"
         if title_wgc is not None:
             held_title = title_wgc.hold(child, str(exe))
             if not held_title:
@@ -182,6 +185,9 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
             nonlocal play_arm_ns, bound_window
             playing = tap.count == 1
             tap.count += 1
+            if playing and paired_start is not None and not paired_start():
+                progress("paired_start_unavailable")
+                return "paired_start_unavailable"
             refusal = "other"
             hover_admitted = False
 
@@ -392,10 +398,13 @@ def _protected_title_wgc(env):
     return None
 
 
-def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None):
+def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None,
+            paired_start=None, own_child=None):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "host_unavailable"
     title_wgc = None
+    if (paired_start is not None or own_child is not None) and (predictive or canvas is None):
+        return None, "canvas_scope_unavailable"
     if canvas_reader is not None and canvas is None:
         return None, "canvas_scope_unavailable"
     if canvas is not None and (predictive or os.environ.get("HY_OBSERVE_TITLE_WGC") == "true"):
@@ -427,7 +436,8 @@ def capture(game, progress, *, predictive=False, canvas=None, canvas_reader=None
         if frida.__version__ != VERSION:
             return None, "provider_unavailable"
         return observe(frida.get_local_device(), cwd, exe, config, frida.ProcessNotFoundError,
-                       progress=progress, title_wgc=title_wgc, canvas=canvas)
+                       progress=progress, title_wgc=title_wgc, canvas=canvas,
+                       paired_start=paired_start, own_child=own_child)
     except ImportError:
         return None, "provider_unavailable"
     except Exception:

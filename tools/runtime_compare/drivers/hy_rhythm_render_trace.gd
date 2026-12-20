@@ -89,6 +89,10 @@ func _anchor(name: String, t_us: int, values: Dictionary = {}) -> void:
 	_samples.append(out)
 
 
+func has_frames() -> bool:
+	return _frame_count > 0
+
+
 func collecting() -> bool:
 	return not _closed and _mc != null and _mc.is_playing and not _mc.is_finished \
 		and _mc.current_pcm_pos < _next

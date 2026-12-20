@@ -92,6 +92,8 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/ci_route.py`: Platform and Android CI select changed-file routes locally.
 - `tools/ci_route_policy.json`: shared input policy for the grouped workflow selectors.
 - `tools/runtime_compare/drivers/hy_rhythm_render_trace.gd`: bounded Hy profile used by the natural/keyed SR01 port drivers and the generated renderer canary.
+- `tools/runtime_compare/run_hy_paired_natural.py`: opt-in same-host Windows launcher for the two maintained Hy SR01 natural-miss final-canvas producers.
+- `tools/runtime_compare/test_run_hy_paired_natural.py`: Runtime CI exercises concurrent process overlap, refusal, bounded output, and teardown with owned stand-ins.
 - `tools/runtime_compare/compare_hy_first_l_frames.py`: compares source-stamped final-frame render trace packets for the pinned Hy SR01 first-note profile.
 - `tools/runtime_compare/test_compare_hy_first_l_frames.py`: Runtime CI generated trace controls for missing frames, input timing, and independently measured score and animation.
 - `tools/runtime_compare/native/hy_first_l_optics.py`: private local Hy SR01 letter/stem and staff matcher for the original canvas.

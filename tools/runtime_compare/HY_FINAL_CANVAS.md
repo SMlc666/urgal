@@ -78,3 +78,45 @@ Windows stock frame or keyed original
 result has been collected with this adapter, and the original timing cost
 of the bounded ROI copy is unmeasured. The WGC title prerequisite is not
 used by this profile.
+
+
+## Same-host natural-miss comparison (explicit Windows launch)
+
+Use a separate exact-cache staged original with no previous saves, a
+clean Git checkout of the desired port revision, the Godot 4.7 Windows
+console executable and its sibling from the already-pinned official
+installation, and both x64 Release CMake targets
+(`urgal_native` and `urgal_hy_first_l_refs`) from that checkout:
+
+```powershell
+py -3.12 -B tools/runtime_compare/run_hy_paired_natural.py <staged-game> <Godot_v4.7-stable_win64_console.exe> <urgal_native.dll> <urgal_hy_first_l_refs.dll>
+```
+
+The launcher does not download or install Godot. When changing the
+Windows Godot ZIP pin in `native-runtime-profile.yml`, also extract that
+verified ZIP once and update the lengths and SHA-256 of both executables
+in `GODOT_BINARIES`, plus the version check if the version changed.
+
+The launcher exports the checked-in port into a writable temporary runtime
+and stages only its needed game files, separate from the original's working
+directory and config. The Godot child is headless to keep focus on the
+original. Both take the regular title and Free Play paths; neither clicks
+Play until both report their own verified selector. This matters because
+the stock opening movie can otherwise outlast the entire Godot test. Both
+performances run without pressing the first note. The coordinator owns the
+launches, starts work only after assigning its Windows job, and cleans up
+on failure or timeout instead of killing game processes by name.
+
+Child output is private and bounded. Only the strict scalar trace packets
+are compared; no trace records, paths, raw frames or PCM are printed by the
+coordinator. Host receipt overlap measures when the two collectors signal
+open/closed around actual submissions on this host; it does not assert
+exact cross-clock or display-frame simultaneity. Disjoint or unverified
+collector windows are not a simultaneous result. Natural score agreement
+with insufficient optical coverage is distinct from visual PASS. Both
+actors' monotonic trace anchors remain independent.
+
+This is an explicit local runner, not a new workflow or permission. The
+existing owner/main exact-cache dispatch still uses its normal scalar-only
+output unless changed separately. Generated stand-ins prove the launcher
+contract, not Windows graphics, audio, or stock behavior.

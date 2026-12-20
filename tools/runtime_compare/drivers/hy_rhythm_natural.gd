@@ -8,6 +8,8 @@ const M := preload("res://engines/kogado_hy/musicu_controller.gd")
 const RenderTrace := preload("res://tools/runtime_compare/drivers/hy_rhythm_render_trace.gd")
 var _render_trace: RenderTrace
 var _host: UrgalLauncher
+var _paired_dir := ""
+var _paired_open := false
 
 
 func _initialize() -> void:
@@ -23,6 +25,13 @@ func _end(stage: String, receipt: Dictionary = {}) -> void:
 
 func _run() -> void:
 	var profile: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(PROFILE))
+	_paired_dir = OS.get_environment("URGAL_HY_PAIRED_DIR")
+	if not _paired_dir.is_empty() and (not _paired_dir.is_absolute_path()
+			or OS.get_environment("URGAL_HY_COMPOSITE_TRACE") != "1"
+			or not FileAccess.file_exists(_paired_dir.path_join("launch"))
+			or FileAccess.file_exists(_paired_dir.path_join("go"))):
+		_end("paired_configuration")
+		return
 	var game := OS.get_environment("URGAL_PRIVATE_HY_GAME")
 	var saves := OS.get_environment("URGAL_PRIVATE_HY_SAVES")
 	var dir := DirAccess.open(saves) if saves.is_absolute_path() else null
@@ -67,6 +76,9 @@ func _run() -> void:
 			or extra.hit_test_song_select(play.get_center()) != "play"):
 		_end("selector")
 		return
+	if not _paired_dir.is_empty() and not await _paired_start(p):
+		_end("paired_start_unavailable")
+		return
 	if (p.config_state.rank != 1 or p.config_state.auto_free != 0 or p.config_state.timing_mode != 0
 			or not _tap(fs, play.get_center()) or p.app_state != S.MUSICU):
 		_end("play")
@@ -83,6 +95,8 @@ func _run() -> void:
 		while (not receipt.has("stage") and p.app_state == S.MUSICU
 				and _render_trace.collecting() and Time.get_ticks_msec() < trace_deadline):
 			await process_frame
+		if _paired_open:
+			print("HY_PAIR_WINDOW=closed")
 		var records := _render_trace.finish()
 		if not receipt.has("stage"):
 			_emit_trace(records)
@@ -102,6 +116,9 @@ func _observe(p: KogadoHyMainPlayer, profile: Dictionary, track: String,
 	var previous_sample := -1
 	while Time.get_ticks_msec() < deadline:
 		await process_frame
+		if not _paired_dir.is_empty() and not _paired_open and _render_trace != null and _render_trace.has_frames():
+			_paired_open = true
+			print("HY_PAIR_WINDOW=open")
 		if p.app_state != S.MUSICU or not p._performance.error.is_empty():
 			return {"stage": "playback"}
 		var player := p.audio_mgr.bgm_player
@@ -211,3 +228,19 @@ func _arm_trace(p: KogadoHyMainPlayer, mc: HyMusicuController, profile: Dictiona
 func _emit_trace(records: Array[Dictionary]) -> void:
 	print("HY_COMPOSITE_TRACE=" + JSON.stringify({"schema": 1, "profile": RenderTrace.PROFILE,
 		"source": "godot", "surface": "final_game_canvas", "clock": "monotonic_us", "records": records}))
+
+
+func _paired_start(p: KogadoHyMainPlayer) -> bool:
+	print("HY_PAIR_WINDOW=ready")
+	var deadline := Time.get_ticks_msec() + 265000
+	while p.app_state == S.SONG_SELECT and Time.get_ticks_msec() < deadline:
+		if FileAccess.file_exists(_paired_dir.path_join("go")):
+			# After a possible long original intro, still require the same
+			# manual selector and its normal Play action.
+			var ui := p.extra_ui_renderer
+			var button := ui.component_rect("TSongSelectMenu", "BtnPlay")
+			return p.selected_song_code() == "SR01" and not p._page_wipe.active() \
+				and ui.song_action_enabled("play") and button.has_area() \
+				and ui.hit_test_song_select(button.get_center()) == "play"
+		await process_frame
+	return false
