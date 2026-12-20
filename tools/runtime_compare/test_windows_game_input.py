@@ -505,6 +505,96 @@ class CrossBitnessClockContract(unittest.TestCase):
         # Both WinMM and precise clocks return valid times but millisecond buckets disagree.
         self.assertIsNone(action._checked_first_l_tick(10070000, 1000, 10070020))
 
+    @staticmethod
+    def host_clock_shape(rows):
+        """Summarize only read-only local bracket and adjacent-step evidence."""
+        from collections import Counter
+
+        counts, residuals = Counter(), Counter()
+        buckets = set()
+        previous = None
+        for before, coarse, after in rows:
+            if (not 0 < before <= after < 2**64 or not 0 <= coarse < 2**32):
+                counts["invalid"] += 1
+                previous = None
+                continue
+            if after - before > 10000:
+                counts["wide"] += 1
+                previous = None
+                continue
+            precise = after // 10000
+            buckets.add(precise)
+            if action._checked_first_l_tick(before, coarse, after) is not None:
+                counts["within"] += 1
+                residual = 0
+            else:
+                residual = ((coarse - precise + 2**31) & 0xffffffff) - 2**31
+                counts["behind" if residual < 0 else "ahead"] += 1
+            residuals[residual] += 1  # Keep residual values local; export concentration, not a correction.
+            if previous is not None:
+                interval = precise - previous[0]
+                step = (coarse - previous[1]) & 0xffffffff
+                if interval < 0 or step >= 2**31:
+                    counts["regressed"] += 1
+                elif interval > 2:
+                    counts["sparse"] += 1
+                elif interval > 0 and step == 0:
+                    counts["plateau"] += 1
+                elif interval > 0 and step > interval:
+                    counts["step_ahead"] += 1
+            previous = (precise, coarse)
+        counts["precise_buckets"] = len(buckets)
+        counts["residual_distinct"] = len(residuals)
+        counts["residual_mode_count"] = max(residuals.values(), default=0)
+        return counts
+
+    def test_host_clock_shape_does_not_confuse_bias_quantization_or_sparse_samples(self):
+        def triplet(ms, coarse, width=100):
+            return ms * 10000 + 20, coarse, ms * 10000 + 20 + width
+
+        constant = self.host_clock_shape(triplet(ms, ms - 7) for ms in range(100, 110))
+        self.assertEqual((constant["behind"], constant["residual_distinct"],
+                          constant["residual_mode_count"], constant["plateau"],
+                          constant["step_ahead"]), (10, 1, 10, 0, 0))
+        quantized = self.host_clock_shape(
+            triplet(ms, 96 if ms < 105 else 104) for ms in range(100, 110))
+        self.assertEqual((quantized["behind"], quantized["precise_buckets"], quantized["plateau"],
+                          quantized["step_ahead"], quantized["residual_distinct"]), (10, 10, 8, 1, 8))
+        sparse = self.host_clock_shape((triplet(100, 95), triplet(107, 95), triplet(110, 95),
+                                        triplet(111, 111, 10001), (133001, 133, 133000),
+                                        triplet(114, 115), triplet(115, 114)))
+        self.assertEqual((sparse["sparse"], sparse["plateau"], sparse["wide"],
+                          sparse["invalid"], sparse["ahead"], sparse["regressed"]), (2, 0, 1, 1, 1, 1))
+        wrap = self.host_clock_shape((triplet(2**32 - 1, 0xffffffff), triplet(2**32, 0)))
+        self.assertEqual((wrap["within"], wrap["regressed"], wrap["residual_distinct"]), (2, 0, 1))
+
+    @unittest.skipUnless(os.name == "nt" and os.environ.get("URGAL_TEST_X86_CLOCK_PROBE"),
+                         "ordinary native Windows clock contract")
+    def test_x64_intra_host_clock_sample_shape(self):
+        from time import perf_counter_ns
+
+        precise, winmm = action._first_l_precise_clock(), action._first_l_legacy_clock()
+        slot = C.c_uint64()
+        rows = []
+        target = perf_counter_ns()
+        for i in range(128):
+            # Spread reads across sub-ms phases without requesting timer resolution.
+            target += (500000, 800000, 1100000, 1400000)[i % 4]
+            while perf_counter_ns() < target:
+                pass
+            precise(C.byref(slot))
+            before = slot.value
+            coarse = winmm()
+            precise(C.byref(slot))
+            rows.append((before, coarse, slot.value))
+        counts = self.host_clock_shape(rows)
+        fields = ("invalid", "wide", "within", "behind", "ahead", "plateau", "step_ahead", "sparse",
+                  "regressed", "precise_buckets", "residual_distinct", "residual_mode_count")
+        print("HY_WINDOWS_CLOCK_HOST_SHAPE " + " ".join(f"{k}={counts[k]}" for k in fields), flush=True)
+        self.assertEqual(sum(counts[k] for k in fields[:5]), 128)
+        self.assertLess(counts["invalid"], 128, "no usable local clock response")
+        # This observation never substitutes for live per-event qualification.
+
     @unittest.skipUnless(os.name == "nt" and os.environ.get("URGAL_TEST_X86_CLOCK_PROBE"),
                          "Win32 code-page runner supplies its generated executable")
     def test_x86_qpc_brackets_cross_to_x64_host_clock(self):
