@@ -304,7 +304,11 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
     except _StageError as error:
         outcome = _failed_stage(error)
     finally:
+        before = {side: proc.returncode for side, proc in procs.items()} if evidence is not None else {}
         problems = _cleanup_processes(job, procs, outputs)
+        if evidence is not None:
+            for side, proc in procs.items():
+                evidence.exits[side] = {"before_cleanup": before[side], "after_cleanup": proc.returncode}
     if evidence is not None:
         for side, out in outputs.items():
             if out.done.is_set():
@@ -482,7 +486,29 @@ def _verified_godot(console):
     return True
 
 
-def _prepare(game, godot, codec, run, env, progress):
+def _run_preparation(stage, argv, timeout, cwd, env, evidence):
+    if evidence is None:
+        return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout).returncode == 0
+    # Files, not pipes: a preparation tool's descendant must not hold a
+    # reader open or extend the preparation timeout.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        try:
+            code = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=stdout, stderr=stderr, timeout=timeout).returncode
+            evidence.exits[stage] = {"state": "exited", "exit_code": code}
+            return code == 0
+        except subprocess.TimeoutExpired:
+            evidence.exits[stage] = {"state": "timed_out", "exit_code": None}
+            raise
+        finally:
+            for kind, stream in (("stdout", stdout), ("stderr", stderr)):
+                stream.seek(0)
+                evidence.stream(stage, kind).drain(stream)
+
+
+def _prepare(game, godot, codec, run, env, progress, evidence=None):
     def quiet(argv, timeout, cwd=ROOT):
         return subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout).returncode == 0
@@ -510,12 +536,13 @@ def _prepare(game, godot, codec, run, env, progress):
 
     _at("port_project_extract", extract)
     progress("port_project_staged")
-    if not _at("port_overlay_stage", lambda: quiet(
-            [sys.executable, "-B", "tools/prepare_entis_player.py"], 40, project)):
+    if not _at("port_overlay_stage", lambda: _run_preparation(
+            "port_overlay_stage", [sys.executable, "-B", "tools/prepare_entis_player.py"],
+            40, project, env, evidence)):
         return "port_overlay_failed"
-    if not _at("port_editor_import", lambda: quiet(
-            [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project),
-             "--editor", "--import", "--quit"], 105, project)):
+    if not _at("port_editor_import", lambda: _run_preparation(
+            "port_editor_import", [str(godot), "--headless", "--audio-driver", "Dummy",
+             "--path", str(project), "--editor", "--import", "--quit"], 105, project, env, evidence)):
         return "port_import_failed"
     progress("port_imported")
 
@@ -578,7 +605,7 @@ def _profile(a, progress, evidence=None):
             return {k: v for k, v in isolated_env(run, role).items() if k.upper() in WORKER_ENV}
 
         original, port = _at("scratch_env", lambda: (profile_env("original"), profile_env("godot")))
-        error = _prepare(game, godot, codec, run, port, progress)
+        error = _prepare(game, godot, codec, run, port, progress, evidence)
         if error:
             return _unavailable(error)
         port.update(URGAL_HY_COMPOSITE_TRACE="1", URGAL_HY_PAIRED_DIR=gate.as_posix(),
