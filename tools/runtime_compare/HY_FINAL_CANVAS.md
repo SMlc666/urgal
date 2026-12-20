@@ -175,10 +175,12 @@ failed), not evidence bytes. The existing authenticated AES256 ZIP
 sealing path verifies a round trip before a category becomes uploadable;
 only the exact .zip.gpg file for each ready category is uploaded.
 
-- **Logs** has the bounded original/Godot worker stdout and stderr,
-  coordinator and accepted worker phase timeline, and terminal result.
-  Per-stream readers retain up to 128 KiB and record both truncation and
-  whether EOF was verified. Scalar trace protocol lines are routed out
+- **Logs** has bounded stdout and stderr for both workers and for the
+  port overlay/editor import, the phase timeline, the preparation and
+  worker exit codes, and the original comparison result. Per-stream
+  readers retain up to 128 KiB, preserving both the beginning and the
+  end of an oversized stream. The manifest identifies the split,
+  omitted byte count, and whether EOF was verified. Scalar trace protocol lines are routed out
   of those logs and accounted for in the manifest, not duplicated there.
   If no workers started, this category can still contain coordinator
   phases and the failed outcome. The workflow's existing preflight/build
