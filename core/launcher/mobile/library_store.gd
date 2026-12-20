@@ -225,7 +225,7 @@ func set_game_cover(uri: String, cover_path: String, cover_source := "") -> bool
 	var prev_path := String(entry.get("cover_path", ""))
 	var prev_source := String(entry.get("cover_source", ""))
 	entry["cover_path"] = cover_path
-	entry["cover_source"] = cover_source if not cover_path.is_empty() else ""
+	entry["cover_source"] = cover_source if (not cover_path.is_empty() or cover_source == "cleared") else ""
 	if not save_store():
 		entry["cover_path"] = prev_path
 		entry["cover_source"] = prev_source
@@ -234,7 +234,7 @@ func set_game_cover(uri: String, cover_path: String, cover_source := "") -> bool
 
 
 func clear_game_cover(uri: String) -> bool:
-	return set_game_cover(uri, "", "")
+	return set_game_cover(uri, "", "cleared")
 
 
 func is_cover_referenced_elsewhere(exclude_uri: String, cover_path: String) -> bool:

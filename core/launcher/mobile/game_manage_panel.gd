@@ -14,6 +14,9 @@ const CoverCache := preload("res://core/launcher/mobile/cover_cache.gd")
 const CoverSearch := preload("res://core/launcher/mobile/cover_search.gd")
 
 const HTTP_TIMEOUT_SEC := 12.0
+const SEARCH_BODY_LIMIT_BYTES := 2 * 1024 * 1024 # 2 MiB JSON API limit
+const THUMB_BODY_LIMIT_BYTES := 4 * 1024 * 1024 # 4 MiB thumbnail limit
+const MAX_CONCURRENT_THUMBS := 2
 
 var store: UrgalMobileLibraryStore
 var registry: UrgalEngineRegistry
@@ -31,9 +34,15 @@ var _patch_items: Array[Dictionary] = []
 var _picker_active := false
 
 var _selected_source := CoverSearch.SOURCE_VNDB
+var _raw_search_candidates: Array[Dictionary] = []
 var _search_candidates: Array[Dictionary] = []
+var _last_search_source := ""
 var _search_gen := 0
-var _active_http: Array[HTTPRequest] = []
+var _cover_op_gen := 0
+var _active_search_http: Array[HTTPRequest] = []
+var _active_thumb_http: Array[HTTPRequest] = []
+var _thumb_queue: Array[Dictionary] = []
+var _cover_download_http: HTTPRequest = null
 
 var _heading := Label.new()
 var _subtitle := Label.new()
@@ -154,12 +163,14 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	_cancel_http_requests()
+	_cancel_all_http()
 
 
 func open_game(uri: String) -> void:
-	_cancel_http_requests()
+	_cancel_all_http()
+	_raw_search_candidates.clear()
 	_search_candidates.clear()
+	_last_search_source = ""
 	_cover_search_status.hide()
 	active_uri = uri
 	_clear_status()
@@ -172,7 +183,7 @@ func open_game(uri: String) -> void:
 func cancel() -> void:
 	if _picker_active:
 		return
-	_cancel_http_requests()
+	_cancel_all_http()
 	hide()
 	closed.emit()
 
@@ -233,8 +244,36 @@ func _resolve_game_context() -> void:
 
 
 # ---------------------------------------------------------------------------
-# Cover art management
+# Cover art management (transactional replacement + independent op generation)
 # ---------------------------------------------------------------------------
+
+func _begin_cover_op() -> int:
+	_cover_op_gen += 1
+	if _cover_download_http != null:
+		if is_instance_valid(_cover_download_http):
+			_cover_download_http.cancel_request()
+			_cover_download_http.queue_free()
+		_cover_download_http = null
+	return _cover_op_gen
+
+
+func _commit_cover_result(res: Dictionary, source_id: String, success_msg: String) -> Dictionary:
+	var prev_path := String(store.get_game(active_uri).get("cover_path", ""))
+	var new_path := String(res["path"])
+	if not store.set_game_cover(active_uri, new_path, source_id):
+		# Roll back ONLY the newly written cache file; previous cover remains untouched.
+		if new_path != prev_path:
+			CoverCache.remove_cover(new_path, cover_cache_dir)
+		_show_status("封面已缓存但无法写入书架配置，已保留原有封面。", true)
+		return {"ok": false, "error": "配置保存失败。"}
+	# Store committed; safely recycle previous cover file if replaced & unreferenced.
+	if not prev_path.is_empty() and prev_path != new_path and not store.is_cover_referenced_elsewhere(active_uri, prev_path):
+		CoverCache.remove_cover(prev_path, cover_cache_dir)
+	_refresh_cover_summary()
+	_show_status(success_msg, false)
+	cover_changed.emit()
+	return res
+
 
 func _refresh_cover_summary() -> void:
 	var entry := store.get_game(active_uri) if store != null else {}
@@ -255,6 +294,7 @@ func _refresh_cover_summary() -> void:
 
 
 func extract_local_cover_now() -> Dictionary:
+	_begin_cover_op()
 	if store == null or active_uri.is_empty():
 		var fail := {"ok": false, "error": "游戏条目无效。"}
 		_show_status(fail["error"], true)
@@ -264,17 +304,11 @@ func extract_local_cover_now() -> Dictionary:
 	if not bool(res.get("ok", false)):
 		_show_status(String(res.get("error", "未找到可用本地封面。")), true)
 		return res
-	var prev_path := String(store.get_game(active_uri).get("cover_path", ""))
-	var path := String(res["path"])
-	if not store.set_game_cover(active_uri, path, "local"):
-		if prev_path.is_empty():
-			CoverCache.remove_cover(path, cover_cache_dir)
-		_show_status("封面已缓存但无法写入书架配置，请检查存储空间。", true)
-		return {"ok": false, "error": "配置保存失败。"}
-	_refresh_cover_summary()
-	_show_status("已从游戏目录提取封面（%s）并缓存为离线 WebP。" % String(res.get("matched_file", "")), false)
-	cover_changed.emit()
-	return res
+	return _commit_cover_result(
+		res,
+		"local",
+		"已从游戏目录提取封面（%s）并缓存为离线 WebP。" % String(res.get("matched_file", ""))
+	)
 
 
 func _request_upload_cover_dialog() -> void:
@@ -300,6 +334,7 @@ func _on_upload_cover_selected(accepted: bool, paths: PackedStringArray, _index:
 
 
 func import_cover_from_path(src_path: String) -> Dictionary:
+	_begin_cover_op()
 	if store == null or active_uri.is_empty():
 		var fail := {"ok": false, "error": "游戏条目无效。"}
 		_show_status(fail["error"], true)
@@ -308,20 +343,23 @@ func import_cover_from_path(src_path: String) -> Dictionary:
 	if not bool(res.get("ok", false)):
 		_show_status(String(res.get("error", "导入自定义封面失败。")), true)
 		return res
-	var prev_path := String(store.get_game(active_uri).get("cover_path", ""))
-	var path := String(res["path"])
-	if not store.set_game_cover(active_uri, path, "upload"):
-		if prev_path.is_empty():
-			CoverCache.remove_cover(path, cover_cache_dir)
-		_show_status("封面已缓存但无法写入书架配置，请检查存储空间。", true)
-		return {"ok": false, "error": "配置保存失败。"}
-	_refresh_cover_summary()
-	_show_status("已导入自定义封面并压缩为离线 WebP 缓存。", false)
-	cover_changed.emit()
-	return res
+	return _commit_cover_result(res, "upload", "已导入自定义封面并压缩为离线 WebP 缓存。")
 
 
 func apply_downloaded_cover_bytes(bytes: PackedByteArray, source_id: String, hint := "") -> Dictionary:
+	var op_gen := _begin_cover_op()
+	return complete_cover_download(op_gen, active_uri, bytes, source_id, hint)
+
+
+func complete_cover_download(
+	op_gen: int,
+	target_uri: String,
+	bytes: PackedByteArray,
+	source_id: String,
+	hint := ""
+) -> Dictionary:
+	if op_gen != _cover_op_gen or target_uri != active_uri:
+		return {"ok": false, "stale": true, "error": "封面下载已过期，已忽略。"}
 	if store == null or active_uri.is_empty():
 		var fail := {"ok": false, "error": "游戏条目无效。"}
 		_show_status(fail["error"], true)
@@ -330,20 +368,15 @@ func apply_downloaded_cover_bytes(bytes: PackedByteArray, source_id: String, hin
 	if not bool(res.get("ok", false)):
 		_show_status(String(res.get("error", "封面图片解码失败。")), true)
 		return res
-	var prev_path := String(store.get_game(active_uri).get("cover_path", ""))
-	var path := String(res["path"])
-	if not store.set_game_cover(active_uri, path, source_id):
-		if prev_path.is_empty():
-			CoverCache.remove_cover(path, cover_cache_dir)
-		_show_status("封面已缓存但无法写入书架配置，请检查存储空间。", true)
-		return {"ok": false, "error": "配置保存失败。"}
-	_refresh_cover_summary()
-	_show_status("已保存来自 %s 的离线封面。" % CoverSearch.source_label(source_id), false)
-	cover_changed.emit()
-	return res
+	return _commit_cover_result(
+		res,
+		source_id,
+		"已保存来自 %s 的离线封面。" % CoverSearch.source_label(source_id)
+	)
 
 
 func clear_cover_now() -> bool:
+	_begin_cover_op()
 	if store == null or active_uri.is_empty():
 		return false
 	var entry := store.get_game(active_uri)
@@ -370,29 +403,67 @@ func _toggle_nsfw_filter() -> void:
 	if not store.set_cover_nsfw_filter(not store.cover_nsfw_filter):
 		_show_status("无法保存敏感封面过滤设置。", true)
 		return
+	# Cancel any in-flight search using the previous filter setting and re-filter immediately.
+	_cancel_search_http()
 	_refresh_styles()
+	if not _raw_search_candidates.is_empty():
+		_apply_current_nsfw_filter(-1)
 
 
-func _cancel_http_requests() -> void:
+func _apply_current_nsfw_filter(fetch_thumbs_gen: int) -> void:
+	var nsfw_on := true if store == null else store.cover_nsfw_filter
+	var filtered := CoverSearch.filter_candidates(_raw_search_candidates, nsfw_on)
+	var visible_items: Array[Dictionary] = filtered["items"]
+	var hidden_count := int(filtered["filtered_nsfw"])
+	var src_label := CoverSearch.source_label(_last_search_source) if not _last_search_source.is_empty() else "搜索结果"
+	if visible_items.is_empty():
+		if hidden_count > 0:
+			_cover_search_status.text = "%s 返回的 %d 项结果均被敏感过滤隐藏，可关闭敏感过滤后重试。" % [src_label, hidden_count]
+		else:
+			_cover_search_status.text = "%s 未找到匹配封面，可尝试精简关键词或切换数据源。" % src_label
+	else:
+		var suffix := "（已过滤 %d 项敏感结果）" % hidden_count if hidden_count > 0 else ""
+		_cover_search_status.text = "%s 找到 %d 个候选封面%s：" % [src_label, visible_items.size(), suffix]
+	_cover_search_status.show()
+	_search_candidates = visible_items
+	_rebuild_cover_results(fetch_thumbs_gen)
+
+
+func _cancel_search_http() -> void:
 	_search_gen += 1
-	for req: HTTPRequest in _active_http:
+	_thumb_queue.clear()
+	for req: HTTPRequest in _active_search_http:
 		if is_instance_valid(req):
 			req.cancel_request()
 			req.queue_free()
-	_active_http.clear()
+	_active_search_http.clear()
+	for req: HTTPRequest in _active_thumb_http:
+		if is_instance_valid(req):
+			req.cancel_request()
+			req.queue_free()
+	_active_thumb_http.clear()
 
 
-func _spawn_http() -> HTTPRequest:
+func _cancel_all_http() -> void:
+	_cancel_search_http()
+	_begin_cover_op()
+
+
+func has_active_http() -> bool:
+	return not _active_search_http.is_empty() or not _active_thumb_http.is_empty() or _cover_download_http != null
+
+
+func _spawn_http(body_limit: int) -> HTTPRequest:
 	var req := HTTPRequest.new()
 	req.timeout = HTTP_TIMEOUT_SEC
 	req.max_redirects = 4
+	req.body_size_limit = body_limit
 	add_child(req)
-	_active_http.append(req)
 	return req
 
 
-func _release_http(req: HTTPRequest) -> void:
-	_active_http.erase(req)
+func _release_search_http(req: HTTPRequest) -> void:
+	_active_search_http.erase(req)
 	if is_instance_valid(req):
 		req.queue_free()
 
@@ -406,9 +477,11 @@ func _start_online_search() -> void:
 		_show_status("请先输入作品名称再搜索。", true)
 		return
 
-	_cancel_http_requests()
+	_cancel_search_http()
 	var gen := _search_gen
+	_raw_search_candidates.clear()
 	_search_candidates.clear()
+	_last_search_source = _selected_source
 	_rebuild_cover_results()
 
 	var opts := {
@@ -424,10 +497,11 @@ func _start_online_search() -> void:
 	_cover_search_status.text = "正在从 %s 搜索「%s」…" % [CoverSearch.source_label(_selected_source), query]
 	_cover_search_status.show()
 
-	var req := _spawn_http()
+	var req := _spawn_http(SEARCH_BODY_LIMIT_BYTES)
+	_active_search_http.append(req)
 	var source_id := _selected_source
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-		_release_http(req)
+		_release_search_http(req)
 		if gen != _search_gen:
 			return
 		if result != HTTPRequest.RESULT_SUCCESS:
@@ -454,7 +528,7 @@ func _start_online_search() -> void:
 	)
 	var err := req.request(String(spec["url"]), spec["headers"], int(spec["method"]), String(spec["body"]))
 	if err != OK:
-		_release_http(req)
+		_release_search_http(req)
 		_cover_search_status.text = "无法发起网络请求（错误码 %d）。" % err
 		_cover_search_status.show()
 
@@ -465,9 +539,10 @@ func _fetch_steamgriddb_grids(game_id: int, game_name: String, opts: Dictionary,
 		_cover_search_status.text = String(spec.get("error", "无法获取 SteamGridDB 封面列表。"))
 		_cover_search_status.show()
 		return
-	var req := _spawn_http()
+	var req := _spawn_http(SEARCH_BODY_LIMIT_BYTES)
+	_active_search_http.append(req)
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-		_release_http(req)
+		_release_search_http(req)
 		if gen != _search_gen:
 			return
 		if result != HTTPRequest.RESULT_SUCCESS:
@@ -481,7 +556,7 @@ func _fetch_steamgriddb_grids(game_id: int, game_name: String, opts: Dictionary,
 	)
 	var err := req.request(String(spec["url"]), spec["headers"], int(spec["method"]), "")
 	if err != OK:
-		_release_http(req)
+		_release_search_http(req)
 		_cover_search_status.text = "无法发起 SteamGridDB 封面请求（错误码 %d）。" % err
 		_cover_search_status.show()
 
@@ -491,28 +566,20 @@ func _present_search_result(source_id: String, parsed: Dictionary, gen: int) -> 
 		_cover_search_status.text = String(parsed.get("error", "搜索失败。"))
 		_cover_search_status.show()
 		return
-	var items_var: Variant = parsed.get("items", [])
-	var items: Array[Dictionary] = []
-	if items_var is Array:
-		for it: Variant in items_var:
+	var raw_var: Variant = parsed.get("raw_items", parsed.get("items", []))
+	var raw_items: Array[Dictionary] = []
+	if raw_var is Array:
+		for it: Variant in raw_var:
 			if it is Dictionary:
-				items.append(it as Dictionary)
-	var filtered := int(parsed.get("filtered_nsfw", 0))
-	if items.is_empty():
-		if filtered > 0:
-			_cover_search_status.text = "%s 返回的 %d 项结果均被敏感过滤隐藏，可关闭敏感过滤后重试。" % [CoverSearch.source_label(source_id), filtered]
-		else:
-			_cover_search_status.text = "%s 未找到匹配封面，可尝试精简关键词或切换数据源。" % CoverSearch.source_label(source_id)
-	else:
-		var suffix := "（已过滤 %d 项敏感结果）" % filtered if filtered > 0 else ""
-		_cover_search_status.text = "%s 找到 %d 个候选封面%s：" % [CoverSearch.source_label(source_id), items.size(), suffix]
-	_cover_search_status.show()
-	render_search_candidates(items, gen)
+				raw_items.append(it as Dictionary)
+	_last_search_source = source_id
+	_raw_search_candidates = raw_items
+	_apply_current_nsfw_filter(gen)
 
 
 func render_search_candidates(items: Array[Dictionary], fetch_thumbs_gen := -1) -> void:
-	_search_candidates = items
-	_rebuild_cover_results(fetch_thumbs_gen)
+	_raw_search_candidates = items.duplicate(true)
+	_apply_current_nsfw_filter(fetch_thumbs_gen)
 
 
 func _rebuild_cover_results(fetch_thumbs_gen := -1) -> void:
@@ -535,7 +602,6 @@ func _rebuild_cover_results(fetch_thumbs_gen := -1) -> void:
 		thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		if is_nsfw:
-			# Dim sensitive preview when NSFW filter is off.
 			thumb.modulate = Color(0.35, 0.35, 0.35, 0.55)
 		row.add_child(thumb)
 
@@ -577,23 +643,38 @@ func _rebuild_cover_results(fetch_thumbs_gen := -1) -> void:
 		if fetch_thumbs_gen == _search_gen and fetch_thumbs_gen > 0:
 			var thumb_url := String(item.get("thumb_url", ""))
 			if not thumb_url.is_empty():
-				_fetch_thumbnail(thumb_url, thumb, fetch_thumbs_gen)
+				_enqueue_thumbnail(thumb_url, thumb, fetch_thumbs_gen)
 
 
-func _fetch_thumbnail(url: String, target: TextureRect, gen: int) -> void:
-	var req := _spawn_http()
-	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-		_release_http(req)
+func _enqueue_thumbnail(url: String, target: TextureRect, gen: int) -> void:
+	_thumb_queue.append({"url": url, "target": target, "gen": gen})
+	_pump_thumb_queue()
+
+
+func _pump_thumb_queue() -> void:
+	while _active_thumb_http.size() < MAX_CONCURRENT_THUMBS and not _thumb_queue.is_empty():
+		var job: Dictionary = _thumb_queue.pop_front()
+		var gen := int(job["gen"])
+		var target: Variant = job["target"]
 		if gen != _search_gen or not is_instance_valid(target):
-			return
-		if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
-			return
-		var img := CoverCache.decode_image_bytes(body, url.get_file())
-		if img != null and not img.is_empty():
-			target.texture = ImageTexture.create_from_image(img)
-	)
-	if req.request(url, PackedStringArray(["User-Agent: " + CoverSearch.USER_AGENT])) != OK:
-		_release_http(req)
+			continue
+		var url := String(job["url"])
+		var req := _spawn_http(THUMB_BODY_LIMIT_BYTES)
+		_active_thumb_http.append(req)
+		req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+			_active_thumb_http.erase(req)
+			if is_instance_valid(req):
+				req.queue_free()
+			if gen == _search_gen and is_instance_valid(target) and result == HTTPRequest.RESULT_SUCCESS \
+					and response_code >= 200 and response_code < 300:
+				var img := CoverCache.decode_image_bytes(body, url.get_file())
+				if img != null and not img.is_empty() and img.get_width() * img.get_height() <= CoverCache.MAX_DECODED_PIXELS:
+					(target as TextureRect).texture = ImageTexture.create_from_image(img)
+			_pump_thumb_queue()
+		)
+		if req.request(url, PackedStringArray(["User-Agent: " + CoverSearch.USER_AGENT])) != OK:
+			_active_thumb_http.erase(req)
+			req.queue_free()
 
 
 func _download_and_apply_cover(item: Dictionary) -> void:
@@ -602,20 +683,28 @@ func _download_and_apply_cover(item: Dictionary) -> void:
 	if image_url.is_empty():
 		_show_status("该候选条目没有可用的图片链接。", true)
 		return
-	var gen := _search_gen
+	var op_gen := _begin_cover_op()
+	var target_uri := active_uri
 	_show_status("正在下载封面并写入本地离线缓存…", false)
-	var req := _spawn_http()
+	var req := _spawn_http(CoverCache.MAX_INPUT_BYTES)
+	_cover_download_http = req
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-		_release_http(req)
-		if gen != _search_gen:
+		if _cover_download_http == req:
+			_cover_download_http = null
+		if is_instance_valid(req):
+			req.queue_free()
+		if op_gen != _cover_op_gen or target_uri != active_uri:
 			return
 		if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
-			_show_status("下载封面失败（HTTP %d），请重试或更换候选。" % response_code, true)
+			var reason := "图片超过 16 MB 限制" if result == HTTPRequest.RESULT_BODY_SIZE_LIMIT_EXCEEDED else "HTTP %d" % response_code
+			_show_status("下载封面失败（%s），请重试或更换候选。" % reason, true)
 			return
-		apply_downloaded_cover_bytes(body, source_id, image_url.get_file())
+		complete_cover_download(op_gen, target_uri, body, source_id, image_url.get_file())
 	)
 	if req.request(image_url, PackedStringArray(["User-Agent: " + CoverSearch.USER_AGENT])) != OK:
-		_release_http(req)
+		if _cover_download_http == req:
+			_cover_download_http = null
+		req.queue_free()
 		_show_status("无法发起封面下载请求。", true)
 
 

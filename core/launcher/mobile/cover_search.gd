@@ -21,6 +21,22 @@ const USER_AGENT := "Urgal/1.0 (https://github.com/SMlc666/urgal)"
 const DEFAULT_LIMIT := 8
 
 
+static func _opt_str(v: Variant) -> String:
+	if v == null:
+		return ""
+	if v is String:
+		return (v as String).strip_edges()
+	if v is int or v is float or v is bool:
+		return str(v)
+	return ""
+
+
+static func _opt_float(v: Variant) -> float:
+	if v is int or v is float:
+		return float(v)
+	return 0.0
+
+
 static func source_label(source_id: String) -> String:
 	match source_id:
 		SOURCE_VNDB:
@@ -47,7 +63,7 @@ static func clean_search_query(engine_title: String, folder_uri_or_path := "") -
 		return ""
 
 	var cleaned := raw
-	# Remove bracketed release/translation tags: [...], (...), 【...】, （...）, 『...』
+	# Remove bracketed release/translation tags: [...], (...), 【...】, （...）
 	var bracket_re := RegEx.new()
 	bracket_re.compile("[\\[\\(【（][^[\\]\\)】）]{1,48}[\\]\\)】）]")
 	var stripped := bracket_re.sub(cleaned, " ", true).strip_edges()
@@ -62,6 +78,7 @@ static func clean_search_query(engine_title: String, folder_uri_or_path := "") -
 	var denoised := noise_re.sub(cleaned, " ", true).strip_edges()
 	if not denoised.is_empty():
 		cleaned = denoised
+
 	var ws_re := RegEx.new()
 	ws_re.compile("\\s+")
 	cleaned = ws_re.sub(cleaned, " ", true).strip_edges()
@@ -130,11 +147,12 @@ static func build_request(source_id: String, query: String, opts := {}) -> Dicti
 				"body": JSON.stringify(payload),
 			}
 		SOURCE_NEXTMOE:
+			var nsfw_param := "false" if nsfw_filter else "true"
 			return {
 				"ok": true,
 				"source": SOURCE_NEXTMOE,
 				"method": HTTPClient.METHOD_GET,
-				"url": "%s?q=%s&limit=%d" % [NEXTMOE_ENDPOINT, q.uri_encode(), limit],
+				"url": "%s?q=%s&limit=%d&include=titles&nsfw=%s" % [NEXTMOE_ENDPOINT, q.uri_encode(), limit, nsfw_param],
 				"headers": PackedStringArray([
 					"Accept: application/json",
 					"User-Agent: " + USER_AGENT,
@@ -142,7 +160,7 @@ static func build_request(source_id: String, query: String, opts := {}) -> Dicti
 				"body": "",
 			}
 		SOURCE_STEAMGRIDDB:
-			var api_key := String(opts.get("steamgriddb_api_key", "")).strip_edges()
+			var api_key := _opt_str(opts.get("steamgriddb_api_key", ""))
 			if api_key.is_empty():
 				return {"ok": false, "error": "未配置 SteamGridDB API Key，请在「游玩设置」中填写后使用。"}
 			return {
@@ -162,7 +180,7 @@ static func build_request(source_id: String, query: String, opts := {}) -> Dicti
 
 
 static func build_steamgriddb_grids_request(game_id: int, opts := {}) -> Dictionary:
-	var api_key := String(opts.get("steamgriddb_api_key", "")).strip_edges()
+	var api_key := _opt_str(opts.get("steamgriddb_api_key", ""))
 	if api_key.is_empty() or game_id <= 0:
 		return {"ok": false, "error": "SteamGridDB 请求参数无效。"}
 	var nsfw_filter := bool(opts.get("nsfw_filter", true))
@@ -171,7 +189,7 @@ static func build_steamgriddb_grids_request(game_id: int, opts := {}) -> Diction
 		"ok": true,
 		"source": SOURCE_STEAMGRIDDB,
 		"method": HTTPClient.METHOD_GET,
-		"url": "%s%d?types=static&nsfw=%s&limit=6" % [STEAMGRIDDB_GRIDS_BASE, game_id, nsfw_param],
+		"url": "%s%d?dimensions=600x900&types=static&nsfw=%s&limit=6" % [STEAMGRIDDB_GRIDS_BASE, game_id, nsfw_param],
 		"headers": PackedStringArray([
 			"Authorization: Bearer " + api_key,
 			"Accept: application/json",
@@ -187,6 +205,7 @@ static func parse_response(source_id: String, status_code: int, body_text: Strin
 			"ok": false,
 			"error": "%s 请求失败（HTTP %d）" % [source_label(source_id), status_code],
 			"items": [],
+			"raw_items": [],
 			"filtered_nsfw": 0,
 		}
 	var parsed: Variant = JSON.parse_string(body_text)
@@ -195,21 +214,47 @@ static func parse_response(source_id: String, status_code: int, body_text: Strin
 			"ok": false,
 			"error": "%s 返回的数据格式无效。" % source_label(source_id),
 			"items": [],
+			"raw_items": [],
 			"filtered_nsfw": 0,
 		}
 
 	var nsfw_filter := bool(opts.get("nsfw_filter", true))
+	var raw_res: Dictionary
 	match source_id:
 		SOURCE_VNDB:
-			return _parse_vndb(parsed as Dictionary, nsfw_filter)
+			raw_res = _parse_vndb(parsed as Dictionary)
 		SOURCE_BANGUMI:
-			return _parse_bangumi(parsed as Dictionary, nsfw_filter)
+			raw_res = _parse_bangumi(parsed as Dictionary)
 		SOURCE_NEXTMOE:
-			return _parse_nextmoe(parsed as Dictionary, nsfw_filter)
+			raw_res = _parse_nextmoe(parsed as Dictionary)
 		SOURCE_STEAMGRIDDB:
-			return _parse_steamgriddb_grids(parsed as Dictionary, String(opts.get("game_name", "")), nsfw_filter)
+			raw_res = _parse_steamgriddb_grids(parsed as Dictionary, _opt_str(opts.get("game_name", "")))
 		_:
-			return {"ok": false, "error": "未知数据源：" + source_id, "items": [], "filtered_nsfw": 0}
+			return {"ok": false, "error": "未知数据源：" + source_id, "items": [], "raw_items": [], "filtered_nsfw": 0}
+
+	if not bool(raw_res.get("ok", false)):
+		return raw_res
+	var all_items: Array[Dictionary] = raw_res.get("raw_items", [])
+	var filtered := filter_candidates(all_items, nsfw_filter)
+	return {
+		"ok": true,
+		"error": "",
+		"items": filtered["items"],
+		"raw_items": all_items,
+		"filtered_nsfw": int(filtered["filtered_nsfw"]),
+	}
+
+
+static func filter_candidates(raw_items: Array[Dictionary], nsfw_filter: bool) -> Dictionary:
+	var visible: Array[Dictionary] = []
+	var filtered_nsfw := 0
+	for item: Dictionary in raw_items:
+		var is_nsfw := bool(item.get("nsfw", false))
+		if nsfw_filter and is_nsfw:
+			filtered_nsfw += 1
+			continue
+		visible.append(item)
+	return {"items": visible, "filtered_nsfw": filtered_nsfw}
 
 
 static func parse_steamgriddb_autocomplete(status_code: int, body_text: String) -> Dictionary:
@@ -228,19 +273,18 @@ static func parse_steamgriddb_autocomplete(status_code: int, body_text: String) 
 			if not (raw_item is Dictionary):
 				continue
 			var item := raw_item as Dictionary
-			var gid := int(item.get("id", 0))
+			var gid := int(item.get("id", 0)) if item.get("id") != null else 0
 			if gid <= 0:
 				continue
 			games.append({
 				"id": gid,
-				"name": String(item.get("name", "")),
+				"name": _opt_str(item.get("name", "")),
 			})
 	return {"ok": true, "error": "", "games": games}
 
 
-static func _parse_vndb(root: Dictionary, nsfw_filter: bool) -> Dictionary:
+static func _parse_vndb(root: Dictionary) -> Dictionary:
 	var items: Array[Dictionary] = []
-	var filtered_nsfw := 0
 	var results_var: Variant = root.get("results", [])
 	if results_var is Array:
 		for raw: Variant in results_var:
@@ -251,36 +295,32 @@ static func _parse_vndb(root: Dictionary, nsfw_filter: bool) -> Dictionary:
 			if not (img_var is Dictionary):
 				continue
 			var img := img_var as Dictionary
-			var full_url := String(img.get("url", "")).strip_edges()
-			var thumb_url := String(img.get("thumbnail", full_url)).strip_edges()
+			var full_url := _opt_str(img.get("url", ""))
+			var thumb_url := _opt_str(img.get("thumbnail", ""))
 			if full_url.is_empty():
 				continue
-			var sexual := float(img.get("sexual", 0.0)) if img.get("sexual") != null else 0.0
-			var violence := float(img.get("violence", 0.0)) if img.get("violence") != null else 0.0
+			var sexual := _opt_float(img.get("sexual", 0.0))
+			var violence := _opt_float(img.get("violence", 0.0))
 			var is_nsfw := sexual >= 1.0 or violence >= 1.0
-			if nsfw_filter and is_nsfw:
-				filtered_nsfw += 1
-				continue
-			var title := String(vn.get("alttitle", "")).strip_edges()
-			var orig := String(vn.get("title", "")).strip_edges()
+			var title := _opt_str(vn.get("alttitle", ""))
+			var orig := _opt_str(vn.get("title", ""))
 			if title.is_empty():
 				title = orig
 			items.append({
 				"source": SOURCE_VNDB,
 				"source_label": "VNDB",
-				"id": String(vn.get("id", "")),
+				"id": _opt_str(vn.get("id", "")),
 				"title": title,
 				"subtitle": orig if orig != title else "",
 				"thumb_url": thumb_url if not thumb_url.is_empty() else full_url,
 				"image_url": full_url,
 				"nsfw": is_nsfw,
 			})
-	return {"ok": true, "error": "", "items": items, "filtered_nsfw": filtered_nsfw}
+	return {"ok": true, "error": "", "raw_items": items}
 
 
-static func _parse_bangumi(root: Dictionary, nsfw_filter: bool) -> Dictionary:
+static func _parse_bangumi(root: Dictionary) -> Dictionary:
 	var items: Array[Dictionary] = []
-	var filtered_nsfw := 0
 	var data_var: Variant = root.get("data", [])
 	if data_var is Array:
 		for raw: Variant in data_var:
@@ -288,36 +328,42 @@ static func _parse_bangumi(root: Dictionary, nsfw_filter: bool) -> Dictionary:
 				continue
 			var subj := raw as Dictionary
 			var is_nsfw := bool(subj.get("nsfw", false))
-			if nsfw_filter and is_nsfw:
-				filtered_nsfw += 1
-				continue
 			var imgs_var: Variant = subj.get("images", null)
 			if not (imgs_var is Dictionary):
 				continue
 			var imgs := imgs_var as Dictionary
-			var full_url := String(imgs.get("large", imgs.get("common", ""))).strip_edges()
-			var thumb_url := String(imgs.get("common", imgs.get("medium", full_url))).strip_edges()
+			var full_url := _opt_str(imgs.get("large", ""))
+			if full_url.is_empty():
+				full_url = _opt_str(imgs.get("common", ""))
+			var thumb_url := _opt_str(imgs.get("common", ""))
+			if thumb_url.is_empty():
+				thumb_url = _opt_str(imgs.get("medium", ""))
 			if full_url.is_empty():
 				continue
-			var name_cn := String(subj.get("name_cn", "")).strip_edges()
-			var name_orig := String(subj.get("name", "")).strip_edges()
+			var name_cn := _opt_str(subj.get("name_cn", ""))
+			var name_orig := _opt_str(subj.get("name", ""))
 			var title := name_cn if not name_cn.is_empty() else name_orig
 			items.append({
 				"source": SOURCE_BANGUMI,
 				"source_label": "Bangumi",
-				"id": str(subj.get("id", "")),
+				"id": _opt_str(subj.get("id", "")),
 				"title": title,
 				"subtitle": name_orig if name_orig != title else "",
 				"thumb_url": thumb_url if not thumb_url.is_empty() else full_url,
 				"image_url": full_url,
 				"nsfw": is_nsfw,
 			})
-	return {"ok": true, "error": "", "items": items, "filtered_nsfw": filtered_nsfw}
+	return {"ok": true, "error": "", "raw_items": items}
 
 
-static func _parse_nextmoe(root: Dictionary, nsfw_filter: bool) -> Dictionary:
+static func _extract_localized_value(entry: Variant) -> String:
+	if entry is Dictionary:
+		return _opt_str((entry as Dictionary).get("value", ""))
+	return _opt_str(entry)
+
+
+static func _parse_nextmoe(root: Dictionary) -> Dictionary:
 	var items: Array[Dictionary] = []
-	var filtered_nsfw := 0
 	var raw_items: Variant = root.get("items", [])
 	if raw_items is Array:
 		for raw: Variant in raw_items:
@@ -328,26 +374,25 @@ static func _parse_nextmoe(root: Dictionary, nsfw_filter: bool) -> Dictionary:
 			if not (cover_var is Dictionary):
 				continue
 			var cover := cover_var as Dictionary
-			var full_url := String(cover.get("url", "")).strip_edges()
+			var full_url := _opt_str(cover.get("url", ""))
 			if full_url.is_empty():
 				continue
-			var content_limit := String(work.get("content_limit", "")).to_lower()
-			var content_rating := String(work.get("content_rating", "")).to_lower()
-			var sexual := float(cover.get("sexual", 0.0)) if cover.get("sexual") != null else 0.0
-			var violence := float(cover.get("violence", 0.0)) if cover.get("violence") != null else 0.0
+			var content_limit := _opt_str(work.get("content_limit", "")).to_lower()
+			var content_rating := _opt_str(work.get("content_rating", "")).to_lower()
+			var sexual := _opt_float(cover.get("sexual", 0.0))
+			var violence := _opt_float(cover.get("violence", 0.0))
 			var is_nsfw := content_limit == "nsfw" \
 				or content_rating in ["r18", "adult", "nsfw", "18+"] \
 				or sexual >= 1.0 or violence >= 1.0
-			if nsfw_filter and is_nsfw:
-				filtered_nsfw += 1
-				continue
-			var display := String(work.get("display_name", "")).strip_edges()
+			var display := _opt_str(work.get("display_name", ""))
 			var localized_title := ""
 			var loc_var: Variant = work.get("localized", null)
 			if loc_var is Dictionary:
 				var loc := loc_var as Dictionary
-				for key: String in ["zh-CN", "zh-Hans", "zh", "zh-TW"]:
-					var cand := String(loc.get(key, "")).strip_edges()
+				for key: String in ["zh-Hans", "zh-CN", "zh", "zh-Hant", "zh-TW"]:
+					if not loc.has(key):
+						continue
+					var cand := _extract_localized_value(loc[key])
 					if not cand.is_empty():
 						localized_title = cand
 						break
@@ -355,21 +400,20 @@ static func _parse_nextmoe(root: Dictionary, nsfw_filter: bool) -> Dictionary:
 			items.append({
 				"source": SOURCE_NEXTMOE,
 				"source_label": "NextMoe",
-				"id": str(work.get("id", "")),
+				"id": _opt_str(work.get("id", "")),
 				"title": title,
 				"subtitle": display if display != title else "",
 				"thumb_url": full_url,
 				"image_url": full_url,
 				"nsfw": is_nsfw,
 			})
-	return {"ok": true, "error": "", "items": items, "filtered_nsfw": filtered_nsfw}
+	return {"ok": true, "error": "", "raw_items": items}
 
 
-static func _parse_steamgriddb_grids(root: Dictionary, game_name: String, nsfw_filter: bool) -> Dictionary:
+static func _parse_steamgriddb_grids(root: Dictionary, game_name: String) -> Dictionary:
 	if not bool(root.get("success", false)):
-		return {"ok": false, "error": "SteamGridDB 封面列表获取失败。", "items": [], "filtered_nsfw": 0}
+		return {"ok": false, "error": "SteamGridDB 封面列表获取失败。", "items": [], "raw_items": [], "filtered_nsfw": 0}
 	var items: Array[Dictionary] = []
-	var filtered_nsfw := 0
 	var data_var: Variant = root.get("data", [])
 	if data_var is Array:
 		for raw: Variant in data_var:
@@ -377,22 +421,21 @@ static func _parse_steamgriddb_grids(root: Dictionary, game_name: String, nsfw_f
 				continue
 			var grid := raw as Dictionary
 			var is_nsfw := bool(grid.get("nsfw", false)) or bool(grid.get("epilepsy", false))
-			if nsfw_filter and is_nsfw:
-				filtered_nsfw += 1
-				continue
-			var full_url := String(grid.get("url", "")).strip_edges()
-			var thumb_url := String(grid.get("thumb", full_url)).strip_edges()
+			var full_url := _opt_str(grid.get("url", ""))
+			var thumb_url := _opt_str(grid.get("thumb", ""))
 			if full_url.is_empty():
 				continue
-			var dims := "%dx%d" % [int(grid.get("width", 0)), int(grid.get("height", 0))]
+			var w := int(grid.get("width", 0)) if grid.get("width") != null else 0
+			var h := int(grid.get("height", 0)) if grid.get("height") != null else 0
+			var dims := "%dx%d" % [w, h]
 			items.append({
 				"source": SOURCE_STEAMGRIDDB,
 				"source_label": "SteamGridDB",
-				"id": str(grid.get("id", "")),
+				"id": _opt_str(grid.get("id", "")),
 				"title": game_name if not game_name.is_empty() else "SteamGridDB 封面",
 				"subtitle": dims,
 				"thumb_url": thumb_url if not thumb_url.is_empty() else full_url,
 				"image_url": full_url,
 				"nsfw": is_nsfw,
 			})
-	return {"ok": true, "error": "", "items": items, "filtered_nsfw": filtered_nsfw}
+	return {"ok": true, "error": "", "raw_items": items}

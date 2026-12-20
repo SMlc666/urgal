@@ -2,10 +2,11 @@ class_name UrgalMobileCoverCache
 extends RefCounted
 
 ## Offline-first local cover extraction, manual image import, WebP normalization,
-## and safe cache cleanup under user://urgal_covers/.
+## transactional unique cache paths, and safe cache cleanup under user://urgal_covers/.
 
 const DEFAULT_CACHE_DIR := "user://urgal_covers"
 const MAX_INPUT_BYTES := 16 * 1024 * 1024 # 16 MiB
+const MAX_DECODED_PIXELS := 16 * 1024 * 1024 # 16 MP (e.g. 4096x4096)
 const MAX_DIMENSION := 512
 const MIN_DIMENSION := 24
 const WEBP_QUALITY := 0.85
@@ -40,11 +41,16 @@ const PREFERRED_NAMES := [
 
 const IMAGE_EXTENSIONS := [".webp", ".png", ".jpg", ".jpeg", ".bmp", ".ico"]
 
+static var _seq := 0
 
-static func cache_path_for_uri(uri: String, cache_dir := DEFAULT_CACHE_DIR) -> String:
+
+static func cache_path_for_uri(uri: String, cache_dir := DEFAULT_CACHE_DIR, unique := true) -> String:
 	var base := cache_dir.rstrip("/")
 	var digest := uri.sha256_text().substr(0, 24)
-	return "%s/%s.webp" % [base, digest]
+	if not unique:
+		return "%s/%s.webp" % [base, digest]
+	_seq += 1
+	return "%s/%s_%d_%d.webp" % [base, digest, Time.get_ticks_usec(), _seq]
 
 
 static func ensure_cache_dir(cache_dir := DEFAULT_CACHE_DIR) -> bool:
@@ -126,6 +132,8 @@ static func save_normalized_cover(
 	var h := image.get_height()
 	if w < MIN_DIMENSION or h < MIN_DIMENSION:
 		return {"ok": false, "error": "图片分辨率过小（%dx%d），请选择清晰封面。" % [w, h], "path": ""}
+	if w * h > MAX_DECODED_PIXELS:
+		return {"ok": false, "error": "图片像素尺寸过大（%dx%d），超出安全限制。" % [w, h], "path": ""}
 
 	if not ensure_cache_dir(cache_dir):
 		return {"ok": false, "error": "无法创建封面缓存目录。", "path": ""}
@@ -145,7 +153,9 @@ static func save_normalized_cover(
 	if webp_bytes.is_empty():
 		return {"ok": false, "error": "WebP 封面压缩失败。", "path": ""}
 
-	var target := cache_path_for_uri(uri, cache_dir)
+	# Always allocate a fresh unique cache file so replacing an existing cover
+	# never overwrites the previous file before the store commits.
+	var target := cache_path_for_uri(uri, cache_dir, true)
 	var temp := target + ".new"
 	var f := FileAccess.open(temp, FileAccess.WRITE)
 	if f == null:
@@ -259,9 +269,8 @@ static func discover_local_candidates(game_root: String) -> PackedStringArray:
 				seen[actual] = true
 				ordered.append(actual)
 		elif dir == null:
-			# Direct probe fallback for tree/virtual paths where listing may be restricted
 			var probed := _join_path(game_root, pref)
-			if FileAccess.file_exists(probed) and not seen.has(pref):
+			if not probed.is_empty() and FileAccess.file_exists(probed) and not seen.has(pref):
 				seen[pref] = true
 				ordered.append(pref)
 

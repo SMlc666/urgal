@@ -110,7 +110,27 @@ func record_launch_success(path: String, title: String, engine_id := "", game_id
 	var resolved_title := title if not title.is_empty() else _last_title
 	var resolved_engine := engine_id if not engine_id.is_empty() else _last_engine_id
 	store.upsert_game(path, resolved_title, resolved_engine, -1, true, game_id)
+	_maybe_auto_extract_local_cover(path)
 	_rebuild_shelf()
+
+
+func _maybe_auto_extract_local_cover(uri: String) -> void:
+	var entry := store.get_game(uri)
+	if entry.is_empty():
+		return
+	var existing_path := String(entry.get("cover_path", ""))
+	var existing_source := String(entry.get("cover_source", ""))
+	if not existing_path.is_empty() or existing_source == "cleared":
+		return
+	var mapped_root := String(read_root.call(uri))
+	if mapped_root.is_empty():
+		return
+	var res := CoverCache.extract_local_cover(uri, mapped_root, cover_cache_dir)
+	if not bool(res.get("ok", false)):
+		return
+	var new_path := String(res["path"])
+	if not store.set_game_cover(uri, new_path, "local"):
+		CoverCache.remove_cover(new_path, cover_cache_dir)
 
 
 func record_session_duration(path: String, elapsed_seconds: int) -> void:
