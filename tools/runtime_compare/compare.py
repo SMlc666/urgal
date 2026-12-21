@@ -220,10 +220,14 @@ def _mismatch(profile, rows, i):
     return ("wrong_payload", {"fields": wrong}) if wrong else None
 
 
+def _result(profile):
+    return {"profile": profile["id"], "status": "not_run",
+            "counts": {"expected": len(profile["route"]), "left": None, "right": None, "compared": 0},
+            "first": None}
+
+
 def compare(profile, left, right):
-    result = {"profile": profile["id"], "status": "not_run",
-              "counts": {"expected": len(profile["route"]), "left": None, "right": None, "compared": 0},
-              "first": None}
+    result = _result(profile)
     traces = {}
     for side, stream in zip(SIDES, (left, right)):
         try:
@@ -231,6 +235,12 @@ def compare(profile, left, right):
         except (Refused, OSError) as err:
             result["first"] = {"kind": str(err) if isinstance(err, Refused) else "read_error", "side": side}
             return result
+        result["counts"][side] = len(traces[side])
+    return _compare_traces(profile, result, traces)
+
+
+def _compare_traces(profile, result, traces):
+    for side in SIDES:
         result["counts"][side] = len(traces[side])
 
     def diff(kind, i, event, **extra):
@@ -290,6 +300,157 @@ def replay(profile, side, stream, actions):
             actions[step["then"]]()
     _require(_done(next(rows, _EOF)) and next(rows, _EOF) is _EOF, "replay_bad_terminal")
     return events
+
+
+# Keep generated/live harnesses bounded independently of the fixed-route CLI.
+MAX_EXPLORE_EDGES = 64
+MAX_EXPLORE_DEPTH = 8
+MAX_ENABLED = 16
+MAX_ACTION_EVENTS = 128
+EXPLORE_REASONS = frozenset({
+    "trace_header", "unsupported_schema", "unsupported_adapter", "unsupported_fingerprint",
+    "trace_status", "adapter_unavailable", "explore_action_registry", "explore_view",
+    "explore_state", "explore_enabled", "event_record", "unsupported_event", "trace_clock",
+    "event_fields", "trace_missing_end", "trace_record_boundary", "trace_too_large",
+    "trace_after_end", "unavailable_has_records", "duplicate_keys", "invalid_json",
+    "explore_window_size", "explore_action_receipt", "explore_settlement",
+    "explore_unobserved_frontier",
+})
+
+
+def _explore_error(err):
+    # A user-supplied adapter/stream may carry an exception message. Report
+    # only known diagnostics, never raw output or an OS error message.
+    reason = str(err) if isinstance(err, Refused) else None
+    return reason if reason in EXPLORE_REASONS else "adapter_error"
+
+
+def _state_key(row):
+    return row["event"], tuple(sorted(row["fields"].items()))
+
+
+def _discovery_view(profile, session):
+    """Read attested stable state and enabled actions without sending input."""
+    view = session.observe()
+    _require(_keys(view, ("state", "enabled", "terminal")), "explore_view")
+    # The existing trace validator requires t_us=0 for a first row.
+    row = _event(profile, view["state"], None)
+    _require(row["event"] != "action.accepted", "explore_state")
+    enabled, terminal = view["enabled"], view["terminal"]
+    _require(type(enabled) is list and len(enabled) <= MAX_ENABLED
+             and all(_match(NAME, action) for action in enabled)
+             and type(terminal) is bool and not (terminal and enabled), "explore_enabled")
+    _require(enabled or terminal, "explore_unobserved_frontier")
+    # Preserve duplicates so they cannot collapse into a trusted singleton.
+    return _state_key(row), tuple(sorted(enabled)), terminal
+
+
+def _explore_action(profile, sessions, views, action):
+    callbacks = {side: sessions[side].actions.get(action) for side in SIDES}
+    for side, fn in callbacks.items():
+        if not callable(fn):
+            return "not_run", {"kind": "unsupported_action", "side": side}, None
+    for side in SIDES:
+        count = views[side][1].count(action)
+        if count != 1:
+            kind = "ambiguous_action" if count > 1 else "action_missing"
+            return ("not_run" if count else "diff"), {"kind": kind, "side": side}, None
+
+    traces, reached = {}, {}
+    for side in SIDES:
+        try:
+            # The other side may have moved while this one was collecting.
+            if _discovery_view(profile, sessions[side]) != views[side]:
+                return "not_run", {"kind": "action_view_changed", "side": side}, None
+            with callbacks[side]() as stream:
+                rows = read_trace(profile, side, stream)
+            _require(2 <= len(rows) <= MAX_ACTION_EVENTS, "explore_window_size")
+            _require(rows[0] == {"event": "action.accepted", "t_us": 0,
+                                  "fields": {"name": action}}
+                     and all(row["event"] != "action.accepted" for row in rows[1:]),
+                     "explore_action_receipt")
+            reached[side] = _discovery_view(profile, sessions[side])
+            _require(_state_key(rows[-1]) == reached[side][0], "explore_settlement")
+            traces[side] = rows
+        except (Refused, OSError) as err:
+            return "not_run", {"kind": _explore_error(err), "side": side}, None
+
+    # Use the observed reference event order, not the profile's handwritten
+    # route. The typed event schema and optional time tolerances are unchanged.
+    dynamic = {**profile, "route": [{"expect": row["event"]} for row in traces["left"]]}
+    result = _compare_traces(dynamic, _result(dynamic), traces)
+    return result["status"], result["first"], reached
+
+
+def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH):
+    """Discover and compare a bounded original-led action tree.
+
+    Only a trusted local harness calls this API. The factories return context
+    managers that own a fresh, prepared reference/port session per branch.
+    A session supplies its normalized v1 `header`, `observe()` (one
+    validated state row at t_us=0, complete enabled-action list, and a
+    `terminal` attestation for a known leaf), and a dict of code-bound
+    zero-argument `actions`. Each action returns a context-managed v1
+    trace for exactly that accepted action, closed at the next stable
+    state. Its first row is `action.accepted` at t_us=0 with fields
+    {"name": action}; the final row matches the fresh stable state. Adapters own
+    provenance, timeouts, complete observations, and cleanup. Profiles
+    never supply executable actions. No state merging or unbounded search.
+    """
+    _require(type(max_edges) is int and 0 <= max_edges <= MAX_EXPLORE_EDGES
+             and type(max_depth) is int and 0 <= max_depth <= MAX_EXPLORE_DEPTH, "explore_budget")
+    _require(profile["events"].get("action.accepted", {}).get("fields") == {"name": "str"},
+             "explore_receipt_schema")
+
+    def attempt(path):
+        try:
+            with start_left() as left, start_right() as right:
+                sessions = {"left": left, "right": right}
+                for side, session in sessions.items():
+                    _require(_header(profile, side, session.header) == "ready", "adapter_unavailable")
+                    _require(type(session.actions) is dict, "explore_action_registry")
+                views = {side: _discovery_view(profile, session) for side, session in sessions.items()}
+                for step, action in enumerate(path):
+                    if views != checkpoints[path[:step]]:
+                        return "not_run", {"kind": "replay_changed"}, None, ()
+                    status, reason, reached = _explore_action(profile, sessions, views, action)
+                    if status != "pass":
+                        if step != len(path) - 1:
+                            return "not_run", {"kind": "replay_changed"}, None, ()
+                        return status, reason, None, ()
+                    views = reached
+                if (views["left"][0], views["left"][2]) != (views["right"][0], views["right"][2]):
+                    return "diff", {"kind": "state_mismatch"}, None, ()
+                # Do not disclose or queue reference names with no local
+                # code-bound handler. Continue unrelated, admitted branches.
+                enabled = sorted(set(views["left"][1]))
+                unknown = sum(not callable(left.actions.get(name)) for name in enabled)
+                admitted = tuple(name for name in enabled if callable(left.actions.get(name)))
+                return "pass", None, views, (admitted, unknown)
+        except (Refused, OSError) as err:
+            return "not_run", {"kind": _explore_error(err)}, None, ()
+
+    queue, results, frontier, checkpoints = [()], [], [], {}
+    while queue and len(results) <= max_edges:
+        path = queue.pop(0)
+        status, reason, views, actions = attempt(path)
+        results.append({"path": path, "status": status, "first": reason})
+        if status != "pass":
+            frontier.append({"at": path, "kind": "blocked_branch"})
+            continue
+        checkpoints[path] = views
+        admitted, unknown = actions
+        if unknown:
+            frontier.append({"at": path, "kind": "unsupported_action", "count": unknown})
+        children = [path + (action,) for action in admitted]
+        if len(path) == max_depth:
+            frontier.extend({"path": child, "kind": "depth_limit"} for child in children)
+        else:
+            queue.extend(children)
+    frontier.extend({"path": path, "kind": "edge_limit"} for path in queue)
+    statuses = {r["status"] for r in results}
+    status = "diff" if "diff" in statuses else "not_run" if frontier or "not_run" in statuses else "pass"
+    return {"profile": profile["id"], "status": status, "results": results, "frontier": frontier}
 
 
 def main(argv=None):

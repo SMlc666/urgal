@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
@@ -6,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from compare import Refused, compare, load_profile, replay
+from compare import Refused, compare, explore, load_profile, replay
 from demo import CASES, ROOT, demo_rows
 
 
@@ -170,6 +171,247 @@ class ComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "unsupported_adapter"):
             replay(p, "right", stream(*left), actions)
         self.assertFalse(calls)
+
+
+
+class ExplorationTests(unittest.TestCase):
+    def setUp(self):
+        self.p = load_profile(stream({
+            "schema": 1, "id": "generated.workshop",
+            "left": {"adapter": "reference_fixture", "fingerprint": "A-build"},
+            "right": {"adapter": "port_fixture", "fingerprint": "B-build"},
+            "events": {"scene.ready": {"fields": {"place": "str"}},
+                       "action.accepted": {"fields": {"name": "str"}},
+                       "visual.begin": {"fields": {"active": "bool"}, "max_delta_us": 200},
+                       "audio.on": {"fields": {"bus": "int"}},
+                       "visual.end": {"fields": {"active": "bool"}}},
+            # No authored order, no route steps specific to any discovered action.
+            "route": [{"expect": "scene.ready"}],
+        }))
+        self.graph = {
+            "shelf": {"enter_shop": "workshop", "enter_attic": "attic"},
+            "attic": {},
+            "workshop": {"show_film": "screen"},
+            "screen": {},
+        }
+        self.calls, self.closed = [], []
+        self.faults = set()
+
+    @staticmethod
+    def event(kind, t=0, **fields):
+        return {"event": kind, "t_us": t, "fields": fields}
+
+    def factory(self, side):
+        t = self
+
+        class Session:
+            def __init__(self):
+                self.place = "shelf"
+                self.header = {"schema": 1, **t.p[side], "status": "ready"}
+                if (side, "identity") in t.faults:
+                    self.header["fingerprint"] = "unknown"
+                self.actions = {name: (lambda n=name: self.run(n)) for edges in t.graph.values()
+                                for name in edges if (side, "handler_" + name) not in t.faults}
+
+            def observe(self):
+                if (side, "view_error") in t.faults:
+                    raise Refused("opaque-observer-data")
+                act = list(t.graph[self.place])
+                terminal = not act
+                if (side, "blank_frontier") in t.faults:
+                    act.clear()
+                    terminal = False
+                if self.place == "attic" and (side, "blank_attic") in t.faults:
+                    terminal = False
+                if side == "right" and self.place == "shelf":
+                    if (side, "duplicate") in t.faults:
+                        act += ["enter_attic"]
+                    if (side, "missing") in t.faults:
+                        act.remove("enter_attic")
+                if side == "left" and self.place == "shelf" and (side, "unknown") in t.faults:
+                    act += ["copied.unmapped.opaque"]
+                stamp = 22 if (side, "bad_clock") in t.faults else 0
+                return {"state": t.event("scene.ready", stamp, place=self.place),
+                        "enabled": act, "terminal": terminal}
+
+            def run(self, name):
+                t.calls.append((side, self.place, name))
+                if (side, "error_" + name) in t.faults:
+                    raise Refused("opaque-adapter-message")
+                self.place = t.graph[self.place][name]
+                identity = "another" if (side, "receipt_" + name) in t.faults else name
+                rows = [self.header, t.event("action.accepted", name=identity)]
+                if name == "show_film":
+                    delay = 300 if (side, "delay") in t.faults else 0
+                    if (side, "omit_visual") not in t.faults:
+                        rows.append(t.event("visual.begin", 100 + delay, active=True))
+                    if (side, "omit_audio") not in t.faults:
+                        rows.append(t.event("audio.on", 500, bus=1))
+                    rows.append(t.event("visual.end", 900, active=False))
+                if (side, "wrong_end_" + name) in t.faults:
+                    rows.append(t.event("scene.ready", 1000, place="stale"))
+                elif (side, "omit_end_" + name) not in t.faults:
+                    rows.append(t.event("scene.ready", 1000, place=self.place))
+                if (side, "truncated_" + name) not in t.faults:
+                    rows.append({"end": True})
+                return stream(*rows)
+
+        @contextmanager
+        def start():
+            try:
+                yield Session()
+            finally:
+                self.closed.append(side)
+
+        return start
+
+    def run_explorer(self, **limits):
+        return explore(self.p, self.factory("left"), self.factory("right"), **limits)
+
+    def test_generated_unseen_route_is_discovered_and_scoped(self):
+        r = self.run_explorer()
+        self.assertEqual(r["status"], "pass")
+        self.assertEqual(r["frontier"], [])
+        self.assertEqual([n["path"] for n in r["results"]],
+                         [(), ("enter_attic",), ("enter_shop",), ("enter_shop", "show_film")])
+        self.assertEqual(self.calls.count(("left", "shelf", "enter_shop")), 2)
+        self.assertEqual(self.calls.count(("right", "workshop", "show_film")), 1)
+        self.assertEqual(self.closed, ["right", "left"] * 4)
+
+    def test_closed_missing_effect_and_late_effect_are_differences(self):
+        for fault, kind, event in (("omit_audio", "missing_event", "audio.on"),
+                                   ("omit_visual", "missing_event", "visual.begin"),
+                                   ("delay", "late_event", "visual.begin")):
+            with self.subTest(fault=fault):
+                self.faults = {("right", fault)}
+                r = self.run_explorer()
+                d = r["results"][-1]
+                self.assertEqual((r["status"], d["path"], d["first"]["kind"], d["first"]["event"]),
+                                 ("diff", ("enter_shop", "show_film"), kind, event))
+
+    def test_failure_does_not_block_sibling_or_dispatch_untrusted_action(self):
+        self.faults.update({("left", "unknown"), ("right", "duplicate")})
+        r = self.run_explorer()
+        self.assertEqual(r["status"], "not_run")
+        self.assertEqual(r["results"][1]["first"], {"kind": "ambiguous_action", "side": "right"})
+        self.assertEqual(r["results"][-1]["status"], "pass")
+        self.assertTrue(any(n["kind"] == "unsupported_action" for n in r["frontier"]))
+        self.assertNotIn("copied.unmapped.opaque", repr(r))
+        self.assertFalse(any(call[-1] == "enter_attic" for call in self.calls))
+
+    def test_unverified_receipt_and_truncation_are_not_differences(self):
+        for fault, kind in (("truncated_enter_attic", "trace_missing_end"),
+                            ("receipt_enter_attic", "explore_action_receipt"),
+                            ("error_enter_attic", "adapter_error"),
+                            ("wrong_end_enter_attic", "explore_settlement"),
+                            ("omit_end_enter_attic", "explore_window_size")):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.faults = {("left", fault)}
+                r = self.run_explorer()
+                self.assertEqual(r["status"], "not_run")
+                self.assertEqual(r["results"][1]["first"], {"kind": kind, "side": "left"})
+                self.assertNotIn(("right", "shelf", "enter_attic"), self.calls)
+                self.assertNotIn("opaque-adapter-message", repr(r))
+                self.assertEqual(r["results"][-1]["status"], "pass")
+
+    def test_valid_missing_action_differs_from_missing_code_binding(self):
+        for fault, status, kind in (("missing", "diff", "action_missing"),
+                                    ("handler_enter_attic", "not_run", "unsupported_action")):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.faults = {("right", fault)}
+                r = self.run_explorer()
+                self.assertEqual(r["status"], status)
+                self.assertEqual(r["results"][1]["first"]["kind"], kind)
+                self.assertFalse(any(call[-1] == "enter_attic" for call in self.calls))
+
+    def test_identity_and_limits_fail_safe(self):
+        r = self.run_explorer(max_depth=1)
+        self.assertEqual(r["status"], "not_run")
+        self.assertEqual(r["frontier"], [{"path": ("enter_shop", "show_film"), "kind": "depth_limit"}])
+        self.calls.clear()
+        r = self.run_explorer(max_edges=0)
+        self.assertEqual(r["status"], "not_run")
+        self.assertEqual(r["frontier"], [{"path": ("enter_attic",), "kind": "edge_limit"},
+                                         {"path": ("enter_shop",), "kind": "edge_limit"}])
+        self.assertEqual(self.calls, [])
+        self.faults.add(("right", "identity"))
+        r = self.run_explorer()
+        self.assertEqual(r["status"], "not_run")
+        self.assertEqual(r["results"][0]["first"]["kind"], "unsupported_fingerprint")
+        self.assertEqual(self.calls, [])
+
+    def test_replay_cannot_open_branch_after_checkpoint_changes(self):
+        source = self.factory("left")
+
+        @contextmanager
+        def drifting_source():
+            with source() as session:
+                original = session.observe
+
+                def observe():
+                    report = original()
+                    if self.calls.count(("left", "shelf", "enter_shop")) == 2 and session.place == "workshop":
+                        report["state"]["fields"]["place"] = "unfinished"
+                    return report
+
+                session.observe = observe
+                yield session
+
+        r = explore(self.p, drifting_source, self.factory("right"))
+        self.assertEqual(r["status"], "not_run")
+        self.assertEqual(r["results"][-1]["first"], {"kind": "replay_changed"})
+        self.assertFalse(any(call[-1] == "show_film" for call in self.calls))
+
+    def test_unverified_readiness_and_empty_nonterminal_are_not_pass(self):
+        for side, fault, kind in (("left", "blank_frontier", "explore_unobserved_frontier"),
+                                  ("right", "blank_frontier", "explore_unobserved_frontier"),
+                                  ("left", "view_error", "adapter_error"),
+                                  ("right", "bad_clock", "trace_clock")):
+            with self.subTest(side=side, fault=fault):
+                self.faults = {(side, fault)}
+                r = self.run_explorer()
+                self.assertEqual(r["status"], "not_run")
+                self.assertEqual(r["results"][0]["first"]["kind"], kind)
+                self.assertNotIn("opaque-observer-data", repr(r))
+                self.assertFalse(self.calls)
+        self.faults = {("right", "blank_attic")}
+        r = self.run_explorer()
+        self.assertEqual(r["results"][1]["first"],
+                         {"kind": "explore_unobserved_frontier", "side": "right"})
+        self.assertEqual(r["results"][-1]["status"], "pass")
+
+    def test_port_readiness_is_rechecked_after_reference_dispatch(self):
+        original_port = self.factory("right")
+
+        @contextmanager
+        def drifting_port():
+            with original_port() as session:
+                original = session.observe
+                calls_before = self.calls.count(("left", "shelf", "enter_attic"))
+
+                def observe():
+                    report = original()
+                    if self.calls.count(("left", "shelf", "enter_attic")) > calls_before:
+                        report["enabled"].remove("enter_attic")
+                    return report
+
+                session.observe = observe
+                yield session
+
+        r = explore(self.p, self.factory("left"), drifting_port)
+        self.assertEqual(r["status"], "not_run")
+        self.assertEqual(r["results"][1]["first"], {"kind": "action_view_changed", "side": "right"})
+        self.assertNotIn(("right", "shelf", "enter_attic"), self.calls)
+        self.assertEqual(r["results"][-1]["status"], "pass")
+
+    def test_cycles_are_not_treated_as_complete_coverage(self):
+        self.graph["workshop"] = {"return_to_shelf": "shelf"}
+        r = self.run_explorer(max_depth=2)
+        self.assertEqual(r["status"], "not_run")
+        self.assertIn({"path": ("enter_shop", "return_to_shelf", "enter_shop"), "kind": "depth_limit"},
+                      r["frontier"])
 
 
 if __name__ == "__main__":
