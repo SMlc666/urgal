@@ -196,6 +196,7 @@ rpc.exports = {
     titleCensusProgress() { return censusStatus; },
     titleOffer() { return titlePointer?.offer() ?? null; },
     titleOfferAudit() { return titlePointer?.offerAudit() ?? null; },
+    titleArmAudit() { return titlePointer?.armAudit() ?? null; },
     armTitleAction(id, action, window) { return titlePointer?.arm(id, action, window) ?? null; },
     admitTitleDown(id) { return titlePointer?.down(id) === true; },
     admitTitleUp(id) { return titlePointer?.up(id) === true; },

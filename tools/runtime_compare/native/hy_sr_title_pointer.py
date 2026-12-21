@@ -36,7 +36,10 @@ _PUMP_BLOCKS = CENSUS_REASONS | frozenset({"other_wrapper", "wrapper_context", "
 
 def read_title_offer_audit(api):
     """Fixed post-offer diagnostics, never a source of input admission."""
-    value = api.title_offer_audit()
+    return _offer_audit(api.title_offer_audit())
+
+
+def _offer_audit(value):
     counts = ("polls", "resamples", "reoffered")
     if (type(value) is not dict or value.keys() != {*counts, "first_loss", "poll_blocks", "pump_blocks"}
             or any(type(value[key]) is not int or not 0 <= value[key] <= _OFFER_AUDIT_CAP for key in counts)
@@ -52,6 +55,31 @@ def read_title_offer_audit(api):
     return value
 
 
+_ARM_REASONS = frozenset({
+    "pump_busy", "not_offering", "no_candidate", "generation_mismatch", "invalid_request",
+    "snapshot_read_error", "snapshot_refused", "native_window_read_error", "native_window_mismatch",
+    "click_range_missing", "click_range_exception", "click_protection", "click_attach_unavailable",
+    "click_attach_exception", "click_flush_exception", "armed",
+})
+
+
+def read_title_arm_audit(api):
+    """Discriminate a refused arm without disclosing the HWND, address or point."""
+    value = api.title_arm_audit()
+    if (type(value) is not dict or value.keys() != {"reason", "snapshot", "offer_audit"}
+            or type(value["reason"]) is not str or value["reason"] not in _ARM_REASONS):
+        raise ValueError("unverified_title_arm_audit")
+    snapshot = value["snapshot"]
+    if (value["reason"] == "snapshot_refused"
+            and (type(snapshot) is not str or snapshot not in CENSUS_REASONS)
+            or value["reason"] != "snapshot_refused" and snapshot is not None):
+        raise ValueError("unverified_title_arm_audit")
+    # This reader is called only after the host rejected the returned arm
+    # point. A native success here is not host acceptance or a sent gesture.
+    reason = "point_unverified" if value["reason"] == "armed" else value["reason"]
+    return {"reason": reason, "snapshot": snapshot, "offer_audit": _offer_audit(value["offer_audit"])}
+
+
 def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
                      *, expected_offer=None, now=monotonic, wait=sleep):
     """Use one semantic offer in a fresh owned child, never retry a dose."""
@@ -61,14 +89,24 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
     def poll(check, seconds):
         return live_poll(check, seconds, alive, now=now, wait=wait)
 
+    def owned_window():
+        if observe_owned_window(pid, size=(640, 480)) != "foreground_expected":
+            return None
+        return foreground_owned_client(pid)
+
+    # A scoped caller already observed this title. Do the Windows queries
+    # before the final native revalidation; the normal tap still verifies
+    # the same owned window and client before it sends any movement.
+    window = owned_window() if expected_offer is not None else None
+    if expected_offer is not None and not window:
+        return None, "inline_title_action_window_unverified"
     current = poll(lambda: read_title_offer(api), timeout)
     if current is not None and expected_offer is not None and current["id"] != expected_offer:
         return None, "inline_title_offer_changed"
     if current is None or action not in current["controls"]:
         return None, "inline_title_offer_unavailable"
-    if observe_owned_window(pid, size=(640, 480)) != "foreground_expected":
-        return None, "inline_title_action_window_unverified"
-    window = foreground_owned_client(pid)
+    if expected_offer is None:
+        window = owned_window()
     if not window or not alive():
         return None, "inline_title_action_window_unverified"
     generation = current["id"]

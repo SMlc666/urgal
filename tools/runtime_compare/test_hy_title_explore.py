@@ -134,11 +134,33 @@ class HyOriginalExplorerTests(unittest.TestCase):
                     state.actions["free_play"]()
                 actual.assert_not_called()
 
+    def test_actual_facade_reports_allowlisted_arm_failure_without_generating_an_accepted_action(self):
+        audit = {"reason": "native_window_mismatch", "snapshot": None, "offer_audit": {
+            "polls": 2, "resamples": 1, "reoffered": 1, "first_loss": "none",
+            "poll_blocks": {"pump_busy": 1}, "pump_blocks": {}}}
+        original = self.owned
+
+        @contextmanager
+        def owned_with_audit(*args, **kwargs):
+            with original(*args, **kwargs) as live:
+                live.ui.exports_sync.title_arm_audit.return_value = audit
+                yield live
+
+        with patch.object(self, "owned", side_effect=owned_with_audit):
+            result = self.run_integration((None, "inline_title_action_arm_refused"))
+        self.assertEqual(self.diag["action"], {"status": "unverified", "action": "free_play",
+                                              "reason": "inline_title_action_arm_refused", "arm_audit": audit})
+        self.assertEqual(result["results"][1]["first"], {"kind": "explore_action_receipt", "side": "left"})
+        self.assertEqual(adapter.smoke_exit(result, self.diag), 2)
+
     def test_host_rechecks_lease_again_when_requested_offer_rotates(self):
         api = Mock()
         api.title_offer.return_value = {"id": 2, "controls": ["start", "free_play"]}
-        self.assertEqual(run_title_action(91, api, "free_play", 1, 1, lambda: True, lambda _: None,
-                                         expected_offer=1), (None, "inline_title_offer_changed"))
+        from native import hy_sr_title_pointer as native_pointer
+        with patch.object(native_pointer, "observe_owned_window", return_value="foreground_expected"), \
+                patch.object(native_pointer, "foreground_owned_client", return_value=8):
+            self.assertEqual(run_title_action(91, api, "free_play", 1, 1, lambda: True, lambda _: None,
+                                             expected_offer=1), (None, "inline_title_offer_changed"))
         api.arm_title_action.assert_not_called()
 
     def test_park_before_live_offer_avoids_age_but_never_rebinds_a_rotated_offer(self):
