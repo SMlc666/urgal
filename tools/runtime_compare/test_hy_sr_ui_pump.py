@@ -833,6 +833,72 @@ class HyTitleActionHookTests(unittest.TestCase):
                       observed["returns"][-1]]
         self.assertEqual({**observed, "returns": normalized}, plain)
 
+    def test_authored_capture_detail_distinguishes_shape_and_independent_pressed_bit(self):
+        common = [census_call(), rpc("titleOffer"), closed_arm(), census_call(),
+                  closed_hover(), title_hover()]
+        probe = rpc("admitTitleUp", 1, True)
+        for sample, expected in (
+                (census_call((FREE + 0x51, [0])), ("root", "empty", "all_empty", False)),
+                (census_call((FREE + 0x51, [1]), (PANEL + 0x54, u32(MENU)), (MENU + 0x54, u32(FREE))),
+                 ("root", "empty", "partial", True)),
+                (census_call((FREE + 0x51, [0]), (ROOT + 0x54, u32(RANK))),
+                 ("root", "other", "other_link", False)),
+                (census_call((FREE + 0x51, [0]), (ROOT + 0x54, u32(PANEL))),
+                 ("panel", "empty", "partial", False)),
+                (census_call((FREE + 0x51, [1]), (ROOT + 0x54, u32(PANEL)), (PANEL + 0x54, u32(MENU))),
+                 ("menu", "empty", "partial", True)),
+                (census_call((FREE + 0x51, [1]), (ROOT + 0x54, u32(PANEL)), (PANEL + 0x54, u32(MENU)),
+                             (MENU + 0x54, u32(FREE)), (START + 0x54, u32(RANK))),
+                 ("start", "other", "other_link", True)),
+        ):
+            with self.subTest(expected=expected):
+                out = title_pointer(*common, probe, sample, sample, probe, rpc("titleActionResult"))
+                result = out["returns"][-2]
+                self.assertFalse(result["admitted"])
+                # Even a previously observed pressed bit does not latch held.
+                self.assertEqual((result["sample"], result["closes"], result["matches"]),
+                                 ("capture_route_mismatch", 2, 0))
+                keys = ("link", "mismatch", "layout", "pressed")
+                self.assertEqual(result["route"], {"status": "consistent", "attempts": 2, **dict(zip(keys, expected))})
+                self.assertEqual(out["returns"][-1], {"observed": False, "selector_ready": False, "refused": False})
+                self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+
+    def test_capture_detail_excludes_prior_open_bracket_and_drops_torn_or_foreign_reads(self):
+        head = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), closed_hover(), title_hover()]
+        probe = rpc("admitTitleUp", 1, True)
+        early = dict(census_call((FREE + 0x51, [1])), during=[probe])
+        stable = census_call((FREE + 0x51, [0]))
+        out = title_pointer(*head, early, probe, stable, probe)
+        self.assertNotIn("route", out["returns"][-2])
+        self.assertEqual(out["returns"][-1]["route"]["pressed"], False)
+        invalid = (
+            census_call((FREE + 0xB4, u32(OWNER)), (FREE + 0x51, [1])),
+            census_call((ROOT + 0x54, u32(RANK)), (FREE + 0x51, [1]),
+                        tear={"at": ROOT + 0x54, "n": 3, "rows": [(ROOT + 0x54, u32(START))]}),
+            census_call((FREE + 0x51, [2])),
+            census_call(),  # no readable independent pressed byte
+        )
+        for bad in invalid:
+            with self.subTest(bad=bad):
+                out = title_pointer(*head, probe, bad, probe)
+                got = out["returns"][-1]
+                self.assertEqual(got["route"], {"status": "unverified", "attempts": 1})
+                self.assertEqual((got["reason"], got["sample"], got["admitted"]),
+                                 ("no_latched_capture", "capture_route_mismatch", False))
+
+    def test_capture_detail_retains_only_agreement_and_has_nine_bounded_samples(self):
+        head = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), closed_hover(), title_hover()]
+        probe = rpc("admitTitleUp", 1, True)
+        empty = census_call((FREE + 0x51, [0]))
+        changed = census_call((FREE + 0x51, [1]), (PANEL + 0x54, u32(MENU)))
+        mixed = title_pointer(*head, probe, empty, probe, changed, *[empty] * 5, probe)["returns"]
+        self.assertEqual(mixed[-2]["route"]["status"], "consistent")
+        self.assertEqual(mixed[-1]["route"], {"status": "ambiguous", "attempts": 2})
+        self.assertEqual((mixed[-1]["closes"], mixed[-1]["matches"], mixed[-1]["admitted"]), (7, 0, False))
+        long = title_pointer(*head, probe, *[empty] * 260, probe)["returns"][-1]
+        self.assertEqual((long["closes"], long["matches"], long["route"]["attempts"]), (255, 0, 9))
+        self.assertEqual(long["route"]["status"], "consistent")
+
     def test_capture_audit_keeps_press_loss_and_never_latches_from_bad_scope(self):
         initial = [census_call(), rpc("titleOffer"), closed_arm(), census_call(),
                    title_hover(), rpc("admitTitleDown", 1)]
@@ -1073,6 +1139,35 @@ class HyTitleActionHostTests(unittest.TestCase):
                 self.assertIs(got, granted)
                 self.assertEqual(details["polls"], {label: 1})
                 self.assertNotIn("private", json.dumps(details))
+
+    def test_capture_route_fields_are_read_only_and_unknowns_stay_private(self):
+        stable = {"status": "consistent", "attempts": 1, "link": "root", "mismatch": "empty",
+                  "layout": "partial", "pressed": True}
+        model = {"admitted": False, "reason": "pump_busy", "closes": 8, "matches": 0,
+                 "sample": "capture_route_mismatch", "loss": "none", "current": None}
+        for route, accepted in (
+                (stable, True), (dict(stable, pressed=1), False), (dict(stable, attempts=10), False),
+                (dict(stable, link="/private"), False), (dict(stable, link="free_play"), False),
+                (dict(stable, mismatch="other"), False), (dict(stable, raw=TITLE_HWND), False),
+                ({"status": "unverified", "attempts": 1}, True),
+                ({"status": "ambiguous", "attempts": 1}, False),
+                ({"status": "ambiguous", "attempts": 2}, True)):
+            with self.subTest(route=route):
+                audit = {}
+                self.assertFalse(pointer._capture_poll(Mock(return_value={**model, "route": route}), 1,
+                    lambda: True, audit, now=Mock(side_effect=[0.,0.,1.5,1.5]), wait=lambda _: None))
+                self.assertEqual(audit.get("route"), route if accepted else None)
+                self.assertNotIn("private", json.dumps(audit))
+        self.assertFalse(pointer._valid_capture_route(dict(stable, pressed=False, attempts=2), stable, 8))
+        self.assertTrue(pointer._valid_capture_route({"status": "ambiguous", "attempts": 2}, stable, 8))
+        self.assertFalse(pointer._valid_capture_route(dict(stable, attempts=3),
+                                                      {"status": "ambiguous", "attempts": 2}, 8))
+        audit = {}
+        granted = dict(model, admitted=True, reason="admitted", route=dict(stable, link="private"))
+        self.assertTrue(pointer._capture_poll(Mock(return_value=granted), 1, lambda: True, audit,
+                                             now=Mock(side_effect=[0.,0.]), wait=lambda _: None))
+        self.assertNotIn("route", audit)
+        self.assertEqual(audit["polls"], {"malformed_reply": 1})
 
     def test_stalled_provider_has_one_bounded_wait_reaped_by_owned_destroy(self):
         api = Mock()

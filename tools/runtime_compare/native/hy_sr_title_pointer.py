@@ -270,6 +270,35 @@ def _capture_poll(check_api, generation, alive, audit, *, now, wait):
     return _admission_poll(check_api, generation, alive, audit, now=now, wait=wait, capture=True)
 
 
+_CAPTURE_LINKS = frozenset({"root", "panel", "menu", "start", "free_play"})
+_CAPTURE_LAYOUTS = frozenset({"all_empty", "other_link", "partial"})
+
+
+def _valid_capture_route(route, previous, closes):
+    if (type(route) is not dict or type(route.get("attempts")) is not int
+            or not 1 <= route["attempts"] <= min(closes, 9) or type(route.get("status")) is not str):
+        return False
+    status = route["status"]
+    if status == "consistent":
+        if (route.keys() != {"status", "attempts", "link", "mismatch", "layout", "pressed"}
+                or type(route["link"]) is not str or route["link"] not in _CAPTURE_LINKS
+                or type(route["mismatch"]) is not str or route["mismatch"] not in {"empty", "other"}
+                or type(route["layout"]) is not str or route["layout"] not in _CAPTURE_LAYOUTS
+                or type(route["pressed"]) is not bool
+                or (route["mismatch"] == "other" and route["layout"] != "other_link")
+                or (route["mismatch"] == "empty" and route["link"] in {"start", "free_play"})
+                or (route["layout"] == "all_empty" and route["link"] != "root")):
+            return False
+    elif (status not in {"unverified", "ambiguous"} or route.keys() != {"status", "attempts"}
+          or (status == "ambiguous" and route["attempts"] < 2)):
+        return False
+    if previous is None or route == previous:
+        return True
+    if route["attempts"] <= previous["attempts"] or previous["status"] == "ambiguous":
+        return False
+    return status == "ambiguous" or dict(route, attempts=previous["attempts"]) == previous
+
+
 def _admission_poll(check_api, generation, alive, audit, *, now, wait, capture=False):
     """Same admission polls, with scalars from the existing provider reads."""
     audit.update(status="deadline", polls={}, closes=0, matches=0)
@@ -301,7 +330,8 @@ def _admission_poll(check_api, generation, alive, audit, *, now, wait, capture=F
         except Exception:
             audit["status"] = "rpc_error"
             raise
-        envelope = type(value) is dict and value.keys() == fields
+        envelope = type(value) is dict and (value.keys() == fields
+            or (capture and value.keys() == fields | {"route"}))
         admitted = envelope and value["admitted"] is True
         reason = "malformed_reply"
         if (envelope and type(value["admitted"]) is bool
@@ -309,11 +339,15 @@ def _admission_poll(check_api, generation, alive, audit, *, now, wait, capture=F
                 and admitted == (value["reason"] == "admitted")
                 and type(value["closes"]) is int and audit["closes"] <= value["closes"] <= _AUDIT_CAP
                 and type(value["matches"]) is int and audit["matches"] <= value["matches"] <= value["closes"]
-                and (not capture or held_observation(value))):
+                and (not capture or (held_observation(value)
+                    and (_valid_capture_route(value["route"], audit.get("route"), value["closes"])
+                         if "route" in value else "route" not in audit)))):
             reason = value["reason"]
             audit.update(closes=value["closes"], matches=value["matches"])
             if capture:
                 audit.update(sample=value["sample"], loss=value["loss"], current=value["current"])
+                if "route" in value:
+                    audit["route"] = dict(value["route"])
         counts = audit["polls"]
         counts[reason] = min(_AUDIT_CAP, counts.get(reason, 0) + 1)
         # Counts never provide or revoke the provider's existing admission.

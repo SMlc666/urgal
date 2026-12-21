@@ -7,6 +7,8 @@ function hySrTitlePointer() {
     let phase = 'offer', receipt = false, ready = false, closedArmRequested = false;
     let clickListener, audit = null, hoverAudit = null, armReason = 'not_attempted', armSnapshot = null, waiting = null;
     let captureAudit = null, pressLoss = 'none', closedHoverRequested = false;
+    const CAPTURE_ROLES = ['root', 'panel', 'menu', 'start', 'free_play'];
+    const CAPTURE_CHECKPOINTS = [1, 2, 4, 8, 16, 32, 64, 128, 255];
 
     // Scalar observations from the first good RPC offer onward. No new
     // memory reads, clocks, or entitlement to use an older offer.
@@ -117,6 +119,44 @@ function hySrTitlePointer() {
         }, note);
         return ok ? null : reason;
     }
+    function observeCaptureMismatch(s, thread) {
+        // Independently bind the same live tree twice without requiring
+        // its capture links to match. This result is never used by up().
+        const sample = () => {
+            if (!boundWorker(s, thread)) return null;
+            const links = [];
+            const observed = readTitleCensus(s.owner, s.hyp, thread, true, false, links);
+            if (!good(s, observed) || links.length !== CAPTURE_ROLES.length) return null;
+            const flag = u8(s.path[3] + 0x51);
+            return flag !== 0 && flag !== 1 ? null : {links, flag};
+        };
+        try {
+            const a = sample(), b = sample();
+            if (!a || !b || a.flag !== b.flag || !sameFields(a.links, b.links) || !boundWorker(s, thread))
+                return null;
+            const expected = [s.path[1], s.path[2], s.path[3], 0, 0];
+            const first = a.links.findIndex((link, i) => link !== expected[i]);
+            if (first < 0) return null;  // The strict reducer's mismatch was not reproduced.
+            const layout = a.links.every(link => link === 0) ? 'all_empty'
+                : a.links.some((link, i) => link !== 0 && link !== expected[i]) ? 'other_link' : 'partial';
+            return {link: CAPTURE_ROLES[first], mismatch: a.links[first] === 0 ? 'empty' : 'other',
+                layout, pressed: a.flag === 1};
+        } catch (_) { return null; }  // Observations cannot revoke the real ticket.
+    }
+
+    function noteCaptureMismatch(s, thread) {
+        const before = captureAudit.route;
+        if (before?.status === 'ambiguous') return;
+        const attempts = (before?.attempts ?? 0) + 1;
+        const got = observeCaptureMismatch(s, thread);
+        if (got && (!before || (before.status === 'consistent'
+            && Object.keys(got).every(key => got[key] === before[key]))))
+            captureAudit.route = {status: 'consistent', attempts, ...got};
+        else if (!got && (!before || before.status === 'unverified'))
+            captureAudit.route = {status: 'unverified', attempts};
+        else captureAudit.route = {status: 'ambiguous', attempts};
+    }
+
     function offerProblem(s) {
         if (!audit) return stable(s, false) ? null : 'generation_changed';
         for (let i = 0; i < 2; i++) {
@@ -271,9 +311,13 @@ function hySrTitlePointer() {
                 else {
                     const reason = heldProblem(s, false);
                     ticket.pressed = reason === null;
-                    captureAudit.closes = inc(captureAudit.closes);
+                    const previous = captureAudit.closes;
+                    captureAudit.closes = inc(previous);
                     if (ticket.pressed) captureAudit.matches = inc(captureAudit.matches);
                     captureAudit.sample = reason ?? 'matched';
+                    if (closedHoverRequested && before !== captureAudit.priorOpen
+                        && reason === 'capture_route_mismatch' && captureAudit.closes !== previous
+                        && CAPTURE_CHECKPOINTS.includes(captureAudit.closes)) noteCaptureMismatch(s, thread);
                 }
             } else if (phase === 'release' && before.release) {
                 if (before.callbacks !== 1 || !before.closed || u32(s.hyp + 0x388) !== 0
@@ -451,11 +495,13 @@ function hySrTitlePointer() {
             // The first such host RPC follows a successful Win32 DOWN
             // submission. Older held closes cannot inflate these counts.
             const watch = diagnose === true && closedArmRequested && ticket?.id === id;
-            if (watch && !captureAudit) captureAudit = {closes: 0, matches: 0, sample: 'none'};
+            if (watch && !captureAudit)
+                captureAudit = {closes: 0, matches: 0, sample: 'none', priorOpen: opened, route: null};
             const reply = (reason, current = null) => diagnose === true
                 ? {admitted: reason === 'admitted', reason,
                     closes: watch ? captureAudit.closes : 0, matches: watch ? captureAudit.matches : 0,
-                    sample: watch ? captureAudit.sample : 'none', loss: watch ? pressLoss : 'none', current}
+                    sample: watch ? captureAudit.sample : 'none', loss: watch ? pressLoss : 'none', current,
+                    ...(watch && captureAudit.route !== null ? {route: captureAudit.route} : {})}
                 : reason === 'admitted';
             if (busy) return reply('pump_busy');
             if (phase !== 'press') return reply('not_press_phase');
