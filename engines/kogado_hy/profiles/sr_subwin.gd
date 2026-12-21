@@ -33,6 +33,7 @@ var _mes_text_result: Image
 var _mes_frame_rect := Rect2i()
 var _mes_frame_source := PackedByteArray()
 var _mes_frame_base := PackedByteArray()
+var _mes_frame_back_key := []
 var _mes_frame_result: Image
 
 
@@ -41,6 +42,7 @@ func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> voi
 	_clear_mes_text_cache()
 	_mes_frame_source = PackedByteArray()
 	_mes_frame_base = PackedByteArray()
+	_mes_frame_back_key.clear()
 	_mes_frame_result = null
 	_tone_codec = codec
 	_load = load_surface
@@ -459,7 +461,6 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 			return
 	elif tree.visible("MesWin"):
 		tree.set_state("MesBack", {"alpha": clampi(int(state.get("mes_alpha", 191)), 0, 255)})
-		_paint("MesBack", dst)
 		_draw_mes_frame(dst, bool(state.get("waiting_click", false)))
 		tree.set_state("MesRain", {"blit": dst.image.blit_rect})
 		_paint("MesRain", dst)
@@ -497,8 +498,8 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 
 
 func _draw_mes_frame(dst: UrgalSurface, settled: bool) -> void:
-	# Avoid a full 545×120 Godot blend on repeated room waits, but retain
-	# normal paint for unusual DFM forms, transitions, clips and aliases.
+	# The existing exact MesFrame cache can include the immediately
+	# preceding MesBack blend when both use the same bounded input ROI.
 	var id := "MesFrame"
 	var panel := tree.node(id)
 	var settings: Dictionary = panel.state
@@ -507,30 +508,64 @@ func _draw_mes_frame(dst: UrgalSurface, settled: bool) -> void:
 			or int(settings.blocks) != 1 or String(settings.asset).is_empty() \
 			or settings.has("tile") or settings.has("blit") or settings.get("offset", Vector2i.ZERO) != Vector2i.ZERO \
 			or int(settings.get("alpha", 255)) != 255 or image.get_format() != Image.FORMAT_RGBA8 or image.has_mipmaps():
+		_paint("MesBack", dst)
 		_paint(id, dst)
 		return
 	var bounds := tree.rect(id)
 	var art: UrgalSurface = _load.call(settings.asset)
 	if art == null or not art.is_valid() or art.image == image or art.image.get_format() != Image.FORMAT_RGBA8 \
 			or art.get_width() > 640 or art.get_height() > 120 or art.image.has_mipmaps():
+		_paint("MesBack", dst)
 		_paint(id, dst)
 		return
 	bounds.size = bounds.size.min(art.image.get_size())
 	if not bounds.has_area() or not Rect2i(Vector2i.ZERO, image.get_size()).encloses(bounds):
+		_paint("MesBack", dst)
 		_paint(id, dst)
 		return
+	var back := tree.node("MesBack")
+	var back_settings: Dictionary = back.get("state", {})
+	var back_area := tree.rect("MesBack")
+	var back_alpha := int(back_settings.get("alpha", 255))
+	var codec := dst.partial_alpha_codec
+	var back_art: UrgalSurface
+	var back_key := []
+	if back.get("class", "") == "THyRGBPanel" and tree.visible("MesBack") and back_area.has_area() \
+			and bounds.encloses(back_area) and back_alpha > 0 and back_alpha < 255 \
+			and int(back_settings.blocks) == 1 and not String(back_settings.asset).is_empty() \
+			and not back_settings.has("tile") and not back_settings.has("blit") \
+			and back_settings.get("offset", Vector2i.ZERO) == Vector2i.ZERO \
+			and (codec == null or codec.get_class() == "UrgalHyCodec"):
+		back_art = _load.call(back_settings.asset)
+		if back_art != null and back_art.is_valid() and back_art.image != image \
+				and back_art.image.get_format() == Image.FORMAT_RGBA8 and not back_art.image.has_mipmaps() \
+				and back_art.image.get_size() == back_area.size:
+			# Whole source only: no second region capture. Include the
+			# blender and bytes so in-place art and style changes miss.
+			back_key = [back_area, back_alpha, codec, back_art.image.get_data()]
+	var combined := not back_key.is_empty()
+	if not combined:
+		_paint("MesBack", dst)
+	else:
+		tree.set_state("MesBack", {"frame": 0})
 	var source_rect := Rect2i(Vector2i.ZERO, bounds.size)
 	var source := art.image.get_data() if bounds.size == art.image.get_size() else art.image.get_region(source_rect).get_data()
 	var before := image.get_region(bounds).get_data()
-	var repeats := _mes_frame_rect == bounds and _mes_frame_source == source and _mes_frame_base == before
+	var repeats := _mes_frame_rect == bounds and _mes_frame_source == source and _mes_frame_base == before \
+		and _mes_frame_back_key == back_key
 	if repeats and _mes_frame_result != null:
 		tree.set_state(id, {"frame": 0})
 		image.blit_rect(_mes_frame_result, source_rect, bounds.position)
 		return
+	if combined:
+		# A visible simple frame-0 THyRGBPanel with one exact-size tile.
+		# This is the same call and composition order as paint_node.
+		dst.blit_alpha(back_art, Rect2i(Vector2i.ZERO, back_area.size), back_area.position, back_alpha)
 	_paint(id, dst)
 	_mes_frame_rect = bounds
 	_mes_frame_source = source
 	_mes_frame_base = before
+	_mes_frame_back_key = back_key
 	# Animated art or motion under the frame frequently misses. Promote
 	# only after the identical input repeats; do not capture every miss.
 	_mes_frame_result = image.get_region(bounds) if repeats else null
