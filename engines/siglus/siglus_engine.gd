@@ -416,6 +416,10 @@ func boot(p_game_dir: String) -> Error:
 	var created: bool = bool(core_host.call("create_instance", game_dir, save_dir, resolved_render_mode, logical_width, logical_height))
 	if not created or not bool(core_host.call("is_instance_active")):
 		last_error = String(core_host.call("get_last_error"))
+		if _vfs_delegate != null and _vfs_delegate.has_method("get_last_saf_error"):
+			var saf_err := String(_vfs_delegate.call("get_last_saf_error"))
+			if not saf_err.is_empty():
+				last_error += " [saf: %s]" % saf_err
 		core_host = null
 		return ERR_INVALID_DATA
 
