@@ -52,7 +52,9 @@ use crate::abi::{
     UrgalCreateDescV1, UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1,
     UrgalStepResultV1, UrgalTextureViewV1,
 };
-use crate::render_backend::{ImageHashCache, translate_flat_rgba_frame, translate_siglus_render_frame_with_options};
+use crate::render_backend::{
+    ImageHashCache, translate_flat_rgba_frame, translate_siglus_render_frame_with_options,
+};
 use crate::vfs_bridge::{SAVE_NAMESPACE, UrgalGameFsAdapter, UrgalVfsClient};
 
 const MAX_VIEWPORT_DIM: u32 = 8192;

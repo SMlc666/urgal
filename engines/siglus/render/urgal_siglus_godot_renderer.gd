@@ -291,7 +291,7 @@ static func _validate_clip_opt(clip_var: Variant, path: String) -> Dictionary:
 	return {"ok": true, "clip": vr["value"]}
 
 
-static func _clear_rgba8_buffer(width: int, height: int, clear_color_var: Variant) -> PackedByteArray:
+static func _clear_rgba8_buffer_readonly(width: int, height: int, clear_color_var: Variant) -> PackedByteArray:
 	var r8: int = 0
 	var g8: int = 0
 	var b8: int = 0
@@ -318,6 +318,10 @@ static func _clear_rgba8_buffer(width: int, height: int, clear_color_var: Varian
 		_clear_rgba8_cache.clear()
 	_clear_rgba8_cache[cache_key] = buf
 	return buf
+
+
+static func _clear_rgba8_buffer(width: int, height: int, clear_color_var: Variant) -> PackedByteArray:
+	return _clear_rgba8_buffer_readonly(width, height, clear_color_var).duplicate()
 
 
 static func _compute_sha256(bytes: PackedByteArray) -> String:
@@ -857,7 +861,7 @@ func _execute_draw_plan_rd_vulkan(
 			rt_h = maxi(1, int((tsize_var as Array)[1]))
 
 		if not rt_rids.has(rt_name) or clear_var != null:
-			var init_bytes: PackedByteArray = _clear_rgba8_buffer(rt_w, rt_h, clear_var)
+			var init_bytes: PackedByteArray = _clear_rgba8_buffer_readonly(rt_w, rt_h, clear_var)
 			rt_rids[rt_name] = _rd_backend.acquire_rt_buffer(rt_name, init_bytes)
 		var target_rid: RID = rt_rids[rt_name]
 
@@ -873,7 +877,7 @@ func _execute_draw_plan_rd_vulkan(
 
 			if ckind == "clear":
 				var u_clear: Dictionary = c_dict["uniforms"]
-				target_rid = _rd_backend.acquire_rt_buffer(rt_name, _clear_rgba8_buffer(lw, lh, u_clear.get("clear_color", clear_var)))
+				target_rid = _rd_backend.acquire_rt_buffer(rt_name, _clear_rgba8_buffer_readonly(lw, lh, u_clear.get("clear_color", clear_var)))
 				rt_rids[rt_name] = target_rid
 			elif ckind == "sprite_2d":
 				var b_res: Dictionary = _resolve_blend_code(c_dict["blend_state"], "%s.blend_state" % cpath)
@@ -900,11 +904,11 @@ func _execute_draw_plan_rd_vulkan(
 				var curr_key: String = String(tex_keys.get("current", "rt_current"))
 				var next_key: String = String(tex_keys.get("next", "rt_next"))
 				if not rt_rids.has(under_key):
-					rt_rids[under_key] = _rd_backend.acquire_rt_buffer(under_key, _clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 1.0]))
+					rt_rids[under_key] = _rd_backend.acquire_rt_buffer(under_key, _clear_rgba8_buffer_readonly(lw, lh, [0.0, 0.0, 0.0, 1.0]))
 				if not rt_rids.has(curr_key):
-					rt_rids[curr_key] = _rd_backend.acquire_rt_buffer(curr_key, _clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+					rt_rids[curr_key] = _rd_backend.acquire_rt_buffer(curr_key, _clear_rgba8_buffer_readonly(lw, lh, [0.0, 0.0, 0.0, 0.0]))
 				if not rt_rids.has(next_key):
-					rt_rids[next_key] = _rd_backend.acquire_rt_buffer(next_key, _clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+					rt_rids[next_key] = _rd_backend.acquire_rt_buffer(next_key, _clear_rgba8_buffer_readonly(lw, lh, [0.0, 0.0, 0.0, 0.0]))
 				var mask_key: String = ""
 				var mask_w: int = 1
 				var mask_h: int = 1

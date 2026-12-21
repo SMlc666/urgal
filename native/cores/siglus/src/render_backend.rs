@@ -269,7 +269,10 @@ fn append_siglus_sprite_command(
     ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
     let sp = &item.sprite;
-    let img = sp.image_id.as_ref().and_then(|h| ctx.images.get(h).map(|im| (h, im)));
+    let img = sp
+        .image_id
+        .as_ref()
+        .and_then(|h| ctx.images.get(h).map(|im| (h, im)));
     let (img_w, img_h, img_hash_str, tex0_key) = match &img {
         Some((h, im)) => {
             let hash = ctx.hash_image(h, im);
@@ -287,7 +290,10 @@ fn append_siglus_sprite_command(
             None => (0, 0, None, None),
         },
     };
-    let mask_img = sp.mask_image_id.as_ref().and_then(|h| ctx.images.get(h).map(|im| (h, im)));
+    let mask_img = sp
+        .mask_image_id
+        .as_ref()
+        .and_then(|h| ctx.images.get(h).map(|im| (h, im)));
     let (mask_key, mask_center_x, mask_center_y) = match &mask_img {
         Some((h, im)) => {
             let hash = ctx.hash_image(h, im);
