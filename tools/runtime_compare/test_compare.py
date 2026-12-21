@@ -285,6 +285,26 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(self.calls.count(("right", "workshop", "show_film")), 1)
         self.assertEqual(self.closed, ["right", "left"] * 4)
 
+    def test_right_first_preparation_keeps_left_first_actions_and_reverses_cleanup(self):
+        result = self.run_explorer(prepare_right_first=True)
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(self.calls[0:2], [("left", "shelf", "enter_attic"), ("right", "shelf", "enter_attic")])
+        self.assertEqual(self.closed, ["left", "right"] * 4)
+
+    def test_unavailable_prepared_right_refuses_before_starting_reference(self):
+        @contextmanager
+        def not_ready():
+            raise Refused("adapter_unavailable")
+            yield
+
+        def should_not_open():
+            self.fail("Right preparation failed: reference must not start")
+
+        report = explore(self.p, should_not_open, not_ready, prepare_right_first=True)
+        self.assertEqual(report["results"], [{"path": (), "status": "not_run", "first": {
+            "kind": "adapter_unavailable", "side": "right"}}])
+        self.assertEqual(self.calls, [])
+
     def test_closed_missing_effect_and_late_effect_are_differences(self):
         for fault, kind, event in (("omit_audio", "missing_event", "audio.on"),
                                    ("omit_visual", "missing_event", "visual.begin"),
@@ -520,6 +540,25 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
 
 
 class GeneratedTitleFramingTests(unittest.TestCase):
+    def test_parked_title_offer_is_not_ready_after_exit_eof_or_unsolicited_packet(self):
+        nonce = "a" * 32
+        for fault in ("live", "exit", "eof", "traffic", "spent"):
+            with self.subTest(fault=fault), patch.object(TitlePort, "_read_pipe", lambda _: None):
+                proc = SimpleNamespace(poll=lambda: 2 if fault == "exit" else None)
+                port = TitlePort(proc, _HY_CHANNEL, nonce, {}, None)
+                port.output.put(json.dumps({"nonce": nonce, "kind": "offer", "enabled": ["start"]}).encode())
+                port.read_offer()
+                if fault in ("eof", "traffic"):
+                    port.output.put(None if fault == "eof" else b"unsolicited")
+                port.sent = fault == "spent"
+                if fault == "live":
+                    self.assertEqual(port.observe()["enabled"], ["start"])
+                    self.assertFalse(port.sent)
+                else:
+                    with self.assertRaisesRegex(Refused, "^explore_view$"):
+                        port.observe()
+                port.reader.join(timeout=_CHANNEL_TIMEOUT)
+
     def test_foreign_unknown_and_incomplete_replies_never_attest(self):
         nonce = "a" * 32
         reply = {"nonce": nonce, "kind": "action", "accepted": "start", "scene": "story_wait"}

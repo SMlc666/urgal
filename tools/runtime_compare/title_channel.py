@@ -102,8 +102,10 @@ class TitlePort:
 
     def observe(self):
         terminal = self.scene != "title"
-        # While awaiting our one request, the Godot script is parked at the
-        # exact offer that supplied this list; it rechecks before a press.
+        # A parked child may wait while the reference starts. EOF, unexpected
+        # channel output, or exit invalidates the old offer; no request is sent.
+        if not terminal and (self.sent or self.proc.poll() is not None or not self.output.empty()):
+            raise Refused("explore_view")
         return {"state": scene_state(self.scene), "enabled": [] if terminal else self.enabled,
                 "terminal": terminal}
 

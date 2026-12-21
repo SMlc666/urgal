@@ -332,6 +332,29 @@ same seed ranges and wrapper limits, does not join calls across a
 return, tail jump or known padding boundary, and preserves decoder
 failures separately. Neither outcome identifies the owned WindowProc,
 proves any paint was delivered, or means a relevant path is absent.
+[Run #374](https://github.com/SMlc666/urgal/actions/runs/50875524858/job/157033449250)
+found the ordered pair without the original three-test stencil on the
+authenticated original. Neither queue receiver syntax nor an exact paint
+owner was resolved.
+
+The reference `glssprite.cpp:1418–1468` separates an early paint/timer
+**event wait** from the later `Lock()`, view selection, and paint dispatch.
+It pairs the Win32 paint calls, signals completion, then unlocks. An
+alternative review locator therefore uses the same bounded decoded
+body, but looks for an equality-to-`WM_PAINT` branch that falls through to
+both paint calls and the direct completion signal. Its opposite edge
+must skip that local sequence to a decoded boundary. Any intervening
+modeled forward choices must reconverge at the required calls. The local
+check accepts register compare/subtract or a stack compare, rather than
+demanding all three source predicates reuse one register. Multiple
+qualifying bodies are ambiguous; a plain paint pair still grants no
+candidate. The optional attached-view-looking load is just an instruction
+locator. The alternative does not annotate the early wait as a lock, or
+report a mutex identity. These are local code-shape facts, not a proof
+that the compared value is the Win32 message, that the signal is for the
+current owned HWND, that the queue `this` is the paint receiver, or that
+the lock held. The existing `manual_review` summary shape and exact-stage
+scope are unchanged. No memory read, game launch or action is enabled.
 
 Then the smallest live discriminator is **one natural `WM_PAINT` or
 `WM_TIMER` owner sample inside that already-held lock**, between fresh
