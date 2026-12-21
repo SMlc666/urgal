@@ -46,6 +46,7 @@ func _run() -> void:
 	if p != null:
 		p.vfs.mount_provider("SR", Pak.new())
 		_exercise(p, false)
+		_clamped_scroll_paints(p)
 		p.free()
 	var real := OS.get_environment("URGAL_SR_DIR")
 	if not real.is_empty():
@@ -245,6 +246,100 @@ func _window_mouse(pos: Vector2, button: int, down: bool = true) -> void:
 	e.button_index = button
 	e.pressed = down
 	root.push_input(e, true)
+
+
+func _clamped_scroll_paints(p: Player) -> void:
+	var fb := p.framebuffer
+	var layout := p.system_ui_renderer.save_layout
+	var tree := layout.tree
+	fb.perf_sample = true
+	for save_mode: bool in [true, false]:
+		for at_top: bool in [true, false]:
+			var limit := 0 if at_top else HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS
+			var action := "scroll_up" if at_top else "scroll_down"
+			var outward := MOUSE_BUTTON_WHEEL_UP if at_top else MOUSE_BUTTON_WHEEL_DOWN
+			var inward := MOUSE_BUTTON_WHEEL_DOWN if at_top else MOUSE_BUTTON_WHEEL_UP
+			var arrow := Vector2(tree.rect("UpButton" if at_top else "DownButton").get_center())
+			var label := " (%s %s)" % ["Save" if save_mode else "Load", "top" if at_top else "bottom"]
+			p.save_scroll_top = limit
+			if save_mode:
+				p.open_save_menu(p.AppState.TITLE)
+			else:
+				p.open_load_menu()
+			var slot := limit + 1
+			var fingerprint := "fixture-%d" % slot
+			p.save_slots_meta[slot] = {"exists": true, "loadable": true, "fingerprint": fingerprint}
+			var calls := Vector2i(p.writes, p.loads)
+			_window_mouse(Points.slot(p, 1), MOUSE_BUTTON_LEFT)
+			_window_mouse(Points.slot(p, 1), MOUSE_BUTTON_LEFT, false)
+			var target := p._actions.slot_target({"type": "action"})
+			check(p.save_selected_slot == slot and target.get("fingerprint") == fingerprint,
+				"real row press arms the expected slot identity" + label)
+
+			_move(p, arrow)
+			var before := fb.perf_submit_sequence
+			var pixels := fb.surface.image.get_data()
+			for _pulse in 8:
+				_window_mouse(arrow, outward)
+			check(p.handle_logical_click(Vector2i(arrow), outward) == action
+				and p._actions.slot_picker({"type": action}) == action, "clamp retains both semantic routes" + label)
+			check(fb.perf_submit_sequence == before,
+				"clamped wheel and semantic actions submit 0, got %d" % (fb.perf_submit_sequence - before) + label)
+			check(p.save_scroll_top == limit and p.save_hovered_id == action and fb.surface.image.get_data() == pixels,
+				"clamped scrolling leaves hover and the full CPU frame identical" + label)
+
+			before = fb.perf_submit_sequence
+			_window_mouse(arrow, MOUSE_BUTTON_LEFT)
+			check(fb.perf_submit_sequence == before + 1 and fb.surface.image.get_pixelv(Vector2i(arrow)) == Color.LIME,
+				"arrow down submits actual pressed artwork" + label)
+			before = fb.perf_submit_sequence
+			_window_mouse(arrow, MOUSE_BUTTON_LEFT, false)
+			check(fb.perf_submit_sequence == before + 1 and p.save_scroll_top == limit
+				and fb.surface.image.get_pixelv(Vector2i(arrow)) == Color.WHITE and not layout.has_capture(),
+				"clamped matching release submits the unpressed focus tile exactly once" + label)
+
+			var commit := Points.save_button(p)
+			_window_mouse(commit, MOUSE_BUTTON_LEFT)
+			check(fb.surface.image.get_pixelv(Vector2i(commit)) == Color.LIME and layout.has_capture(),
+				"Save or Load action really owns a pressed tile" + label)
+			before = fb.perf_submit_sequence
+			check(p.handle_logical_click(Vector2i(arrow), outward) == action and layout.has_capture()
+				and fb.perf_submit_sequence == before, "synthetic scroll does not cancel a physical button" + label)
+			before = fb.perf_submit_sequence
+			_window_mouse(arrow, outward)
+			check(fb.perf_submit_sequence == before + 1 and not layout.has_capture()
+				and fb.surface.image.get_pixelv(Vector2i(commit)) == Color.BLUE,
+				"clamped physical wheel cancels capture and submits its neutral tile" + label)
+			before = fb.perf_submit_sequence
+			_window_mouse(commit, MOUSE_BUTTON_LEFT, false)
+			check(fb.perf_submit_sequence == before, "stale release cannot dispatch or submit" + label)
+
+			pixels = fb.surface.image.get_data()
+			_window_mouse(arrow, inward)
+			check(fb.perf_submit_sequence == before + 1 and p.save_scroll_top == limit + (1 if at_top else -1)
+				and fb.surface.image.get_data() != pixels, "real scroll into range paints a different frame" + label)
+			_window_mouse(arrow, outward)
+			check(fb.perf_submit_sequence == before + 2 and p.save_scroll_top == limit
+				and fb.surface.image.get_data() == pixels, "scrolling back paints the previous frame" + label)
+			if not save_mode:
+				var empty := Points.slot(p, 2)
+				before = fb.perf_submit_sequence
+				_window_mouse(empty, MOUSE_BUTTON_LEFT)
+				_window_mouse(empty, MOUSE_BUTTON_LEFT, false)
+				check(p.handle_logical_click(Vector2i(empty)) == "action_noop" and fb.perf_submit_sequence == before,
+					"empty Load row remains unselectable" + label)
+			check(p._actions.slot_target({"type": "action"}) == target and Vector2i(p.writes, p.loads) == calls
+				and p.saves.list_files().is_empty(), "scroll and canceled input preserve slot fingerprint without I/O" + label)
+
+			if save_mode and at_top:
+				var thumb := Vector2(layout.thumb_rect(limit).get_center())
+				_window_mouse(thumb, MOUSE_BUTTON_LEFT)
+				before = fb.perf_submit_sequence
+				_window_mouse(thumb, outward)
+				check(p._save_scroll_dragging and p.save_scroll_top == limit and fb.perf_submit_sequence == before,
+					"clamped wheel neither redraws nor disarms the held scrollbar")
+				_window_mouse(thumb, MOUSE_BUTTON_LEFT, false)
+	fb.perf_sample = false
 
 
 func _slot_safety(p: Player) -> void:
