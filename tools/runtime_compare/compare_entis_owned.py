@@ -11,7 +11,8 @@ import sys
 import tempfile
 
 from adapters import entis_yosuga_native as native
-from compare import Refused, _mismatch, compare, load_profile, read_trace
+from compare import Refused, _discovery_view, _header, _mismatch, _state_key, compare, load_profile, read_trace
+from title_channel import ENTIS_AUTHORED_ADAPTER, accepted_action, scene_state, start_entis_authored_title_port
 from native.windows_yosuga_inline import (DIALOGUE_EMPTY_LATCH_REASONS, DIALOGUE_PHASE_PREFIX,
                                           DIALOGUE_PHASES, DIALOGUE_WITNESS_REASONS)
 
@@ -26,6 +27,8 @@ ROUTE_PROFILES = {
     "config_return": "entis_yosuga_config_return_r1.template.json",
 }
 
+
+RIGHT_TITLE_ROUTE = "port_title"
 
 NATIVE_RECEIPT_LIMIT = 8192
 NATIVE_DIAGNOSTICS_LIMIT = 4096
@@ -154,8 +157,51 @@ def _port_first_page_cpu(stdout):
     return markers[0].decode("ascii")
 
 
+def _port_env(run):
+    env = os.environ | {"URGAL_SR_DIR": "", "KOGADO_SR_DIR": "", "YOSUGA_GAME_DIR": ""}
+    for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
+                 "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        location = run / name.lower()
+        location.mkdir()
+        env[name] = str(location)
+    return env
+
+
+def _port_title_only(game, godot, run, tree):
+    profile = {
+        "id": "entis_yosuga_title_channel_r1",
+        "right": {"adapter": ENTIS_AUTHORED_ADAPTER, "fingerprint": tree},
+        "events": {"scene.ready": {"fields": {"scene": "str"}},
+                   "action.accepted": {"fields": {"name": "str"}}},
+    }
+    env = _port_env(run)
+    imported = command([str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(ROOT),
+                        "--editor", "--import", "--quit"], 115, env=env)
+    if imported.returncode:
+        return {"status": "not_run", "first": {"kind": "port_import_failed"}}, 2
+    with start_entis_authored_title_port(godot, profile, game, port_tree=tree) as port:
+        state, offers, terminal = _discovery_view(profile, port)
+        if (_header(profile, "right", port.header) != "ready" or terminal
+                or state != _state_key(scene_state("title")) or len(set(offers)) != len(offers)):
+            raise Refused("explore_view")
+        # Choose from the actual freshly declared projection, never a fixed route.
+        action = offers[0]
+        callback = port.actions.get(action)
+        if not callable(callback):
+            raise Refused("explore_action_registry")
+        with callback() as stream:
+            rows = read_trace(profile, "right", stream)
+        after, _, terminal = _discovery_view(profile, port)
+        if len(rows) != 2 or rows[0] != accepted_action(action) or not terminal or _state_key(rows[-1]) != after:
+            raise Refused("explore_settlement")
+    return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
+            "right": {"status": "observed", "enabled": list(offers), "accepted": rows[0]["fields"]["name"],
+                      "scene": rows[-1]["fields"]["scene"]}}, 3
+
+
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):
-    if route not in ROUTE_PROFILES:
+    right_title = route == RIGHT_TITLE_ROUTE
+    if (route not in ROUTE_PROFILES and not right_title) or (right_title and prior_original_trace is not None):
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
     # Preserve historical timeout behavior for existing profiles. In the
     # opt-in first-dialogue profile label timeouts at their own subprocess
@@ -173,9 +219,10 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         return {"status": "not_run", "first": {"kind": "unexpected_port_codec"}}, 2
     if needs_codec and os.name == "nt" and windows_codec is None:
         return {"status": "not_run", "first": {"kind": "entis_codec_unavailable"}}, 2
-    profile_path = HERE / "profiles" / ROUTE_PROFILES[route]
-    with profile_path.open("rb") as f:
-        profile = load_profile(f)
+    if not right_title:
+        profile_path = HERE / "profiles" / ROUTE_PROFILES[route]
+        with profile_path.open("rb") as f:
+            profile = load_profile(f)
     candidate = command(["git", "rev-parse", "HEAD^{tree}"], 10, capture=True)
     tree = candidate.stdout.strip().decode("ascii", errors="replace")
     if candidate.returncode or not re.fullmatch(r"[0-9a-f]{40}", tree):
@@ -183,7 +230,8 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     clean = command(["git", "diff", "--quiet", "HEAD", "--"], 10)
     if clean.returncode:
         return {"status": "not_run", "first": {"kind": "unverified_port_tree"}}, 2
-    profile["right"]["fingerprint"] = tree
+    if not right_title:
+        profile["right"]["fingerprint"] = tree
     for relative, expected in (("yosuga.exe", native.EXE_SHA256),
                                ("system/yosuga.csx", native.CSX_SHA256)):
         with (game / relative).open("rb") as f:
@@ -197,6 +245,8 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         return {"status": "not_run", "first": {"kind": "port_prepare_timeout"}}, 2
     if prepared.returncode:
         return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
+    if right_title:
+        return _port_title_only(game, godot, run, tree)
     trace_dir = run / "port"
     isolated_port = None
     trace_dir.mkdir()
@@ -252,12 +302,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             return isolated_port, 2
         return {"status": "not_run", "first": {"kind": kind}}, 2
 
-    env = os.environ | {"URGAL_SR_DIR": "", "KOGADO_SR_DIR": "", "YOSUGA_GAME_DIR": ""}
-    for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
-                 "XDG_DATA_HOME", "XDG_CACHE_HOME"):
-        location = run / name.lower()
-        location.mkdir()
-        env[name] = str(location)
+    env = _port_env(run)
     base = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(ROOT)]
     imported = attempt(base + ["--editor", "--import", "--quit"], 115, env=env)
     if isinstance(imported, subprocess.TimeoutExpired):
@@ -317,7 +362,7 @@ def main():
     cli.add_argument("game", type=Path)
     cli.add_argument("godot", type=Path)
     cli.add_argument("run", type=Path)
-    cli.add_argument("--route", choices=tuple(ROUTE_PROFILES), default="title")
+    cli.add_argument("--route", choices=(*ROUTE_PROFILES, RIGHT_TITLE_ROUTE), default="title")
     cli.add_argument("--windows-codec", type=Path)
     cli.add_argument("--prior-original-trace", type=Path)
     a = cli.parse_args()

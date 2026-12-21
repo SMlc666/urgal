@@ -29,6 +29,7 @@ class TitleChannel:
     codes: dict[str, bytes]
     scenes: tuple[str, ...]
     timed: bool
+    trace_scene_ready: bool = False
 
 
 _CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_")
@@ -42,6 +43,12 @@ HY_AUTHORED_ADAPTER = "hy_port_title"
 _HY_AUTHORED = TitleChannel(
     HY_PREFIX, "tools/runtime_compare/drivers/hy_title_channel.gd", "--hy-title-channel-v1",
     HY_CODES, HY_STATES, False)
+
+ENTIS_AUTHORED_ADAPTER = "entis_port_title"
+_ENTIS_AUTHORED = TitleChannel(
+    b"ENTIS_TITLE_CHANNEL_V1 ", "tools/runtime_compare/drivers/entis_config.gd",
+    "--entis-authored-title-channel-v1", {"config": b"C", "continue": b"L"},
+    ("config", "load"), False, trace_scene_ready=True)
 
 
 class TitlePort:
@@ -162,6 +169,12 @@ def start_title_port(godot, channel, header, args, accepts=None, *, project=PROJ
             folder = Path(temporary.name) / key
             folder.mkdir()
             env[key] = str(folder)
+        if channel.trace_scene_ready:
+            trace_dir = Path(temporary.name) / "trace"
+            trace_dir.mkdir()
+            env.update(URGAL_RUNTIME_TRACE_DIR=trace_dir.as_posix(),
+                       URGAL_RUNTIME_TRACE_BUILD=header["fingerprint"],
+                       URGAL_RUNTIME_TRACE_EVENTS="scene.ready")
         progress("port_spawn")
         proc = subprocess.Popen(
             [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
@@ -207,7 +220,19 @@ def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PRO
     adapter owns the actual Godot boot, gesture, settled CPU receipt and exit.
     The tree label binds that caller's verification to the separate Hy profile.
     """
-    identity = {"adapter": HY_AUTHORED_ADAPTER, "fingerprint": port_tree}
+    return _start_authored_title_port(godot, profile, game, port_tree, project, progress,
+                                      _HY_AUTHORED, HY_AUTHORED_ADAPTER)
+
+
+def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT,
+                                    progress=lambda _: None):
+    """Right factory for the independently pinned Entis fixture, never a native launcher."""
+    return _start_authored_title_port(godot, profile, game, port_tree, project, progress,
+                                      _ENTIS_AUTHORED, ENTIS_AUTHORED_ADAPTER)
+
+
+def _start_authored_title_port(godot, profile, game, port_tree, project, progress, channel, adapter):
+    identity = {"adapter": adapter, "fingerprint": port_tree}
     if (type(port_tree) is not str or re.fullmatch(r"[0-9a-f]{40}", port_tree) is None
             or profile.get("right") != identity):
         raise Refused("unsupported_fingerprint")
@@ -216,7 +241,7 @@ def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PRO
     godot = Path(godot).resolve(strict=True)
     if not game.is_dir() or not (project / "project.godot").is_file() or not godot.is_file():
         raise Refused("adapter_unavailable")
-    return start_title_port(godot, _HY_AUTHORED, {"schema": 1, **identity, "status": "ready"},
+    return start_title_port(godot, channel, {"schema": 1, **identity, "status": "ready"},
                             (str(game),), project=project, timeout=65, progress=progress)
 
 

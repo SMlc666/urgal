@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -22,6 +23,91 @@ class EntisOwnedTests(unittest.TestCase):
         with patch.object(owned, "os", SimpleNamespace(name="nt")), patch.object(owned, "command") as command:
             result, status = owned.compare_owned(None, None, None, route="config")
         self.assertEqual((status, result["first"]["kind"]), (2, "entis_codec_unavailable"))
+        command.assert_not_called()
+
+    def test_authored_right_title_uses_actual_declared_channel_and_is_not_paired(self):
+        tree = "a" * 40
+        header = {"schema": 1, "adapter": owned.ENTIS_AUTHORED_ADAPTER,
+                  "fingerprint": tree, "status": "ready"}
+        sent = []
+
+        @contextmanager
+        def choose():
+            sent.append("continue")
+            port.scene = "load"
+            yield io.BytesIO(trace(header, (owned.accepted_action("continue"), owned.scene_state("load"))))
+
+        class Port:
+            scene = "title"
+            actions = {"continue": choose}
+
+            def observe(self):
+                return {"state": owned.scene_state(self.scene),
+                        "enabled": ["continue"] if self.scene == "title" else [],
+                        "terminal": self.scene != "title"}
+
+        port = Port()
+        port.header = header
+
+        @contextmanager
+        def start(_godot, profile, _game, *, port_tree):
+            self.assertEqual(profile["right"]["fingerprint"], port_tree)
+            self.assertNotIn("left", profile)
+            yield port
+
+        with patch.object(owned, "start_entis_authored_title_port", start), \
+             patch.object(owned, "_port_env", return_value={}), \
+             patch.object(owned, "command", return_value=SimpleNamespace(returncode=0)) as command:
+            outcome, rc = owned._port_title_only(Path("game"), Path("godot"), Path("run"), tree)
+            self.assertEqual((rc, outcome["status"], outcome["original"]), (3, "not_run", "not_run"))
+            self.assertEqual(outcome["right"], {"status": "observed", "enabled": ["continue"],
+                                                "accepted": "continue", "scene": "load"})
+            self.assertEqual(sent, ["continue"])
+            self.assertEqual(command.call_count, 1)  # editor import only, never capture/stock
+            self.assertIn("--import", command.call_args.args[0])
+            # A receipt alone cannot claim a settled branch if the live state
+            # remains Title, even when the stream contains a destination row.
+            port.scene = "title"
+
+            @contextmanager
+            def unchanged():
+                yield io.BytesIO(trace(header, (owned.accepted_action("continue"), owned.scene_state("load"))))
+
+            port.actions = {"continue": unchanged}
+            with self.assertRaisesRegex(owned.Refused, "^explore_settlement$"):
+                owned._port_title_only(Path("game"), Path("godot"), Path("run"), tree)
+
+    def test_right_title_hard_pins_before_port_and_never_invokes_stock(self):
+        tree = "b" * 40
+
+        class Stage:
+            def __truediv__(self, filename):
+                return SimpleNamespace(open=lambda _mode: io.BytesIO(filename.encode("ascii")))
+
+        def digest(reader, _codec):
+            expected = {"yosuga.exe": owned.native.EXE_SHA256,
+                        "system/yosuga.csx": owned.native.CSX_SHA256}
+            return SimpleNamespace(hexdigest=lambda: expected[reader.getvalue().decode("ascii")])
+
+        result = {"status": "not_run", "first": {"kind": "original_not_run"}}
+        game, godot, run, codec = Stage(), Path("godot"), Path("run"), Path("fixture.dll")
+        with patch.object(owned, "os", SimpleNamespace(name="nt")), \
+             patch.object(owned.hashlib, "file_digest", side_effect=digest), \
+             patch.object(owned, "_port_title_only", return_value=(result, 3)) as port, \
+             patch.object(owned, "command", side_effect=[
+                 SimpleNamespace(returncode=0, stdout=tree.encode("ascii")),
+                 SimpleNamespace(returncode=0), SimpleNamespace(returncode=0)]) as command:
+            self.assertEqual(owned.compare_owned(game, godot, run, route=owned.RIGHT_TITLE_ROUTE,
+                                                windows_codec=codec), (result, 3))
+            port.assert_called_once_with(game, godot, run, tree)
+            self.assertEqual([call.args[0][0] for call in command.call_args_list], ["git", "git", sys.executable])
+            self.assertIn("--windows-codec", command.call_args_list[-1].args[0])
+
+    def test_right_title_never_reads_a_prior_original_trace(self):
+        with patch.object(owned, "command") as command:
+            report, code = owned.compare_owned(None, None, None, route=owned.RIGHT_TITLE_ROUTE,
+                                                prior_original_trace=Path("not-approved"))
+            self.assertEqual((code, report["first"]["kind"]), (2, "profile_unavailable"))
         command.assert_not_called()
 
     def test_file_capture_waits_for_primary_not_inherited_pipe_eof(self):

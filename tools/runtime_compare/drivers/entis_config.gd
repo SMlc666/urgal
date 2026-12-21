@@ -2,6 +2,7 @@ extends SceneTree
 
 const CpuText = preload("res://engines/entis_gls/generated/scripts/native_window_text_readback.gd")
 const CpuBitmap = preload("res://engines/entis_gls/generated/scripts/native_bitmap_compositor.gd")
+const CsxVMReader = preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 ## Drive one authored title action; the hosted player attests the scene boundaries.
 const CHOOSER := preload("res://scenes/urgal_main.tscn")
 
@@ -24,6 +25,8 @@ static func _find_controls(player: Variant, sprites: Array, id: String, out: Arr
 # Opt-in port exploration only. Keep the ordinary authored driver below.
 # A snapshot names only the controls supported by this exact profile.
 const TITLE_DISCOVERY := {"config": "ID_CONFIG", "continue": "ID_CONTINUE"}
+const CHANNEL_PREFIX := "ENTIS_TITLE_CHANNEL_V1 "
+const CHANNEL_CODES := {"C": "config", "L": "continue"}
 
 
 static func observe_title_actions(player: Variant) -> Dictionary:
@@ -99,8 +102,156 @@ static func submit_title_action(player: Variant, offer: Dictionary, name: String
 	return {"name": name}
 
 
+# The queue sequence makes a copied WndSpriteCmd attributable to this one
+# viewport gesture, not another identical ID or a later command generation.
+static func watch_title_receipt(player: Variant, offer: Dictionary, selected: String) -> Dictionary:
+	if offer.get("spent") != true or not offer.get("targets") is Dictionary or not offer.targets.has(selected) \
+			or not offer.get("owner") is Array or offer.owner.size() != 8 or not is_instance_valid(player):
+		return {}
+	var vm: Variant = player.vm
+	var command_host: Variant = player.host
+	if vm == null or command_host == null or vm.call_stack.size() < 2 \
+			or player.get_instance_id() != offer.owner[0] or vm.get_instance_id() != offer.owner[1] \
+			or command_host.current_command_scope() != offer.owner[3] \
+			or vm.call_stack[-1].get_instance_id() != offer.owner[4]:
+		return {}
+	var window_id: int = offer.owner[2]
+	var scope: int = offer.owner[3]
+	var source: int = offer.targets[selected][1]
+	var queued: Dictionary = command_host.peek_command_for_window(window_id)
+	if command_host.pending_command_count() != 1 or queued.get("scope_generation") != scope \
+			or queued.get("source_sprite_id") != source or queued.get("id") != TITLE_DISCOVERY[selected] \
+			or queued.get("notification") != 0 or not queued.get("sequence") is int or queued.sequence <= 0:
+		return {}
+	var sequence: int = queued.sequence
+	var title: int = vm.call_stack[-2].get_instance_id()
+	var continuation: int = vm.call_stack[-1].return_ip
+	var state := {"seen": 0, "name": ""}
+	var listener := func(owner: int, seq: int, sprite: int, output: Object) -> void:
+		state.seen += 1
+		state.name = ""
+		if state.seen != 1 or owner != window_id or seq != sequence or sprite != source \
+				or not is_instance_valid(player) or not player.is_running or player.vm != vm \
+				or player.host != command_host or command_host.current_command_scope() != scope \
+				or vm.call_stack.size() < 2 or vm.call_stack[-2].get_instance_id() != title \
+				or vm.call_stack[-1].name != "GetCommand" or vm.call_stack[-1].return_ip != continuation \
+				or not output is CsxVMReader.CsxInstance or output.get_field("nNotification") != 0:
+			return
+		var actual: Variant = TITLE_DISCOVERY.find_key(output.get_field("strID"))
+		if actual == selected:
+			state.name = actual
+	return {"listener": listener, "state": state}
+
+
+# Require a whole, single nonce-bound request. One-byte reads also avoid the
+# Win32 Godot stdin padded-buffer behavior at EOF.
+static func read_title_request(reader: Callable, nonce: String) -> String:
+	for expected: int in (nonce + ":").to_ascii_buffer():
+		var byte: PackedByteArray = reader.call(1)
+		if byte.size() != 1 or byte[0] != expected:
+			return ""
+	var opcode: PackedByteArray = reader.call(1)
+	if opcode.size() != 1:
+		return ""
+	var extra: PackedByteArray = reader.call(1)
+	var code := opcode.get_string_from_ascii()
+	return code if extra.is_empty() and (code == "X" or CHANNEL_CODES.has(code)) else ""
+
+
+static func seal_title_action(tracked: Dictionary, scene: String) -> Dictionary:
+	if scene not in ["config", "load"] or tracked.state.seen != 1 or not TITLE_DISCOVERY.has(tracked.state.name):
+		return {}
+	return {"kind": "action", "accepted": tracked.state.name, "scene": scene}
+
+
+func _authored_title_channel(args: PackedStringArray) -> void:
+	if args.size() != 2 or args[0].length() != 32 or not args[1].is_absolute_path():
+		quit(2)
+		return
+	var nonce := args[0]
+	for byte: int in nonce.to_ascii_buffer():
+		if not (byte >= 48 and byte <= 57 or byte >= 97 and byte <= 102):
+			quit(2)
+			return
+	root.size = Vector2i(1280, 800)
+	var host := CHOOSER.instantiate() as UrgalLauncher
+	root.add_child(host)
+	var result := {}
+	if host.boot_game_dir(args[1]).ok and host.active_patches.is_empty():
+		var player: Variant = host.active_player
+		var deadline := Time.get_ticks_msec() + 45_000
+		while Time.get_ticks_msec() < deadline:
+			await process_frame
+			if not is_instance_valid(player) or host.active_player != player or not player.is_running:
+				break
+			if not player._runtime_trace_title or player._runtime_trace_config or player._runtime_trace_continue_load:
+				continue
+			var offer := observe_title_actions(player)
+			if offer.is_empty() or offer.targets.is_empty() \
+					or player.vm.call_stack[-1].return_ip != player.YOSUGA_TITLE_POLL_RETURN:
+				continue
+			print(CHANNEL_PREFIX + JSON.stringify({"kind": "offer", "nonce": nonce, "enabled": offer.targets.keys()}))
+			# Park the exact projection until the owned parent chooses an offered action.
+			var code := read_title_request(OS.read_buffer_from_stdin, nonce)
+			if code == "X":
+				result = {"kind": "closed"}
+			elif CHANNEL_CODES.has(code):
+				result = await _authored_title_action(host, player, offer, CHANNEL_CODES[code])
+			break
+	host.stop_game()
+	if host.active_engine != null or host.active_player != null or result.is_empty():
+		quit(2)
+		return
+	result["nonce"] = nonce
+	print(CHANNEL_PREFIX + JSON.stringify(result))
+	quit(0)
+
+
+func _authored_title_action(host: UrgalLauncher, player: Variant, offer: Dictionary, selected: String) -> Dictionary:
+	if submit_title_action(player, offer, selected).get("name") != selected:
+		return {}
+	var tracked := watch_title_receipt(player, offer, selected)
+	if tracked.is_empty():
+		return {}
+	var signal_: Signal = player.host.native_command_consumed
+	signal_.connect(tracked.listener)
+	var deadline := Time.get_ticks_msec() + 20_000
+	var result := {}
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		if not is_instance_valid(player) or host.active_player != player or not player.is_running \
+				or tracked.state.seen > 1 or (tracked.state.seen == 1 and tracked.state.name.is_empty()):
+			break
+		if tracked.state.seen != 1 or player._presentation_held \
+				or player._runtime_trace_config == player._runtime_trace_continue_load:
+			continue
+		# Completion is a previously unobserved, published VM checkpoint and
+		# that same live modal. It is not inferred from the accepted ID.
+		var vm: Variant = player.vm
+		var window: Variant = vm.native_ui_host_window()
+		if window == null or not player._native_window_ready_for_input(window) or vm.call_stack.size() < 3 \
+				or vm.front_native_modal_frame() != vm.call_stack[-2] \
+				or player.host.pending_command_count() != 0 or player.host.is_native_command_dispatch_pending():
+			continue
+		var scene := ""
+		if player._runtime_trace_config and vm.call_stack[-2].name == "ConfigWindow::run" \
+				and vm.call_stack[-1].name == "GetCommand" and vm.call_stack[-1].return_ip == player.YOSUGA_CONFIG_POLL_RETURN:
+			scene = "config"
+		elif player._runtime_trace_continue_load and player._is_continue_load_poll(vm.call_stack):
+			scene = "load"
+		if not scene.is_empty():
+			result = seal_title_action(tracked, scene)
+			break
+	if not signal_.is_null() and signal_.is_connected(tracked.listener):
+		signal_.disconnect(tracked.listener)
+	return result
+
+
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
+	if not args.is_empty() and args[0] == "--entis-authored-title-channel-v1":
+		await _authored_title_channel(args.slice(1))
+		return
 	if args.is_empty() or args.size() > 2 or args[0].is_empty() \
 			or (args.size() == 2 and args[1] not in ["--return", "--new-game", "--first-dialogue", "--continue"]):
 		quit(2)

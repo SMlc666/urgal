@@ -27,6 +27,9 @@ signal movie_close_requested
 signal movie_seek_requested(frame_index: int)
 signal tone_filter_updated(filter_type: String)
 signal confirmation_requested(prompt: String)
+## Optional local diagnostic; only emitted for a consuming, typed command copy-back.
+signal native_command_consumed(window_id: int, sequence: int, source_sprite_id: int, output: Object)
+var _notifying_native_command := false
 
 const NoaArchiveReader = preload("res://scripts/noa_archive.gd")
 const ArchiveVfs = preload("res://scripts/archive_vfs.gd")
@@ -3603,10 +3606,18 @@ class HostWindow extends RefCounted:
 					host.set_command_cursor_override(event_cursor)
 			if p_cmd is Object:
 				if p_cmd.has_method("set_field"):
-					p_cmd.set_field("strID", cmd_id)
-					p_cmd.set_field("strFullID", full_id)
-					p_cmd.set_field("nNotification", notification)
-					p_cmd.set_field("nParameter", parameter)
+					var copied_id: Variant = p_cmd.set_field("strID", cmd_id)
+					var copied_full: Variant = p_cmd.set_field("strFullID", full_id)
+					var copied_notice: Variant = p_cmd.set_field("nNotification", notification)
+					var copied_parameter: Variant = p_cmd.set_field("nParameter", parameter)
+					if consume != 0 and host.native_command_consumed.has_connections() \
+							and not host._notifying_native_command and copied_id == true and copied_full == true \
+							and copied_notice == true and copied_parameter == true:
+						var observer_host := host
+						observer_host._notifying_native_command = true
+						observer_host.native_command_consumed.emit(window_id, int(event.get("sequence", -1)), \
+							int(event.get("source_sprite_id", -1)), p_cmd)
+						observer_host._notifying_native_command = false
 				elif "fields" in p_cmd:
 					p_cmd.fields["strID"] = cmd_id
 					p_cmd.fields["strFullID"] = full_id
