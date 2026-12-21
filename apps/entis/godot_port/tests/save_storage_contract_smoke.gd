@@ -45,7 +45,8 @@ class AnimationFixtureHost extends "res://scripts/csx_host.gd":
 			return "se"
 		return super.resolve_audio_channel(filename, _archive_hint)
 
-	func set_resource_audio_volume(channel: String, resource_volume: float, resource_volume_right: float = -1.0, play_type: int = -2, resource_name: String = "") -> bool:
+	func set_resource_audio_volume(channel: String, resource_volume: float, resource_volume_right: float = -1.0,
+			play_type: int = -2, resource_name: String = "", _owner_id: int = 0) -> bool:
 		resource_audio_volume_updates.append({
 			"channel": channel,
 			"left": resource_volume,

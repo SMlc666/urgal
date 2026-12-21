@@ -454,7 +454,8 @@ class HostResource extends RefCounted:
 		cancel_volume_envelope()
 		volume_left = normalized_left
 		volume_right = normalized_right
-		if play_type != AUDIO_PLAY_TYPE_NONE and not host.set_resource_audio_volume(audio_channel, volume_left, volume_right, play_type, name):
+		if play_type != AUDIO_PLAY_TYPE_NONE \
+				and not host.set_resource_audio_volume(audio_channel, volume_left, volume_right, play_type, name, get_instance_id()):
 			return 0
 		return 1
 
@@ -476,12 +477,9 @@ class HostResource extends RefCounted:
 			if not is_finite(p.x) or not is_finite(p.y):
 				return 0
 			points.append(p)
-		var has_asymmetric_points := false
-		for point: Vector2 in points:
-			if not is_equal_approx(point.x, point.y):
-				has_asymmetric_points = true
-				break
-		if has_asymmetric_points and is_playing and not host.ensure_dual_channel_playback(audio_channel):
+		var has_asymmetric_points := points.any(func(point: Vector2) -> bool: return not is_equal_approx(point.x, point.y))
+		if has_asymmetric_points and is_playing and host._owned_audio_player(name, audio_channel, get_instance_id()) != null \
+				and not host.ensure_dual_channel_playback(audio_channel):
 			host._audio_error("无法为音量包络准备左右独立声道: %s" % name)
 			return -1
 		volume_envelope = points
@@ -537,7 +535,7 @@ class HostResource extends RefCounted:
 			+ volume_envelope[3] * t * t * t
 		var left := clampf(value.x, 0.0, 1.0)
 		var right := clampf(value.y, 0.0, 1.0)
-		if host.set_resource_audio_volume(audio_channel, left, right, play_type, name):
+		if host.set_resource_audio_volume(audio_channel, left, right, play_type, name, get_instance_id()):
 			volume_left = left
 			volume_right = right
 
@@ -5017,14 +5015,16 @@ func _default_audio_play_type(channel: String) -> int:
 		_: return AUDIO_PLAY_TYPE_NONE
 
 
-func set_resource_audio_volume(channel: String, resource_volume: float, resource_volume_right: float = -1.0, play_type: int = -2, resource_name: String = "") -> bool:
-	if play_type == -2:
-		play_type = _default_audio_play_type(channel)
+func set_resource_audio_volume(channel: String, resource_volume: float, resource_volume_right: float = -1.0,
+		play_type: int = -2, resource_name: String = "", owner_id: int = 0) -> bool:
+	play_type = _default_audio_play_type(channel) if play_type == -2 else play_type
 	var factor := _effective_audio_category_gain(play_type)
 	var player := _audio_player_for_channel(channel)
 	if player == null:
 		return false
-	if not resource_name.is_empty() and str(player.get_meta("csx_audio_name", "")) != resource_name.to_lower():
+	# Keep stale setters local, even if the replacement uses the same name.
+	if (owner_id != 0 and int(player.get_meta("csx_audio_owner", 0)) != owner_id) \
+			or (not resource_name.is_empty() and str(player.get_meta("csx_audio_name", "")) != resource_name.to_lower()):
 		return true
 	var left_volume := clampf(resource_volume, 0.0, 1.0)
 	var right_volume := left_volume if resource_volume_right < 0.0 else clampf(resource_volume_right, 0.0, 1.0)
