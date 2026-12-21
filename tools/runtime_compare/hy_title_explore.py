@@ -27,7 +27,7 @@ LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 REFUSALS = frozenset({
     "inline_title_offer_changed", "inline_title_offer_unavailable", "inline_title_offer_host_deadline",
     "inline_title_action_unsupported",
-    "inline_title_action_window_unverified", "inline_title_action_arm_refused",
+    "inline_title_action_window_unverified", "inline_title_action_arm_refused", "inline_title_action_arm_timeout",
     "inline_title_action_pointer_refused", "inline_title_action_native_unverified",
 })
 

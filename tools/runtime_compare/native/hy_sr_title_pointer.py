@@ -37,11 +37,15 @@ class TitleOfferChanged(ValueError):
 
 
 class TitleOfferHostDeadline(TimeoutError):
-    """A provider reply is still pending; close the owned child, do not retry."""
+    """A reply missed the host deadline; close the owned child, do not retry."""
 
 
 def _closed_offer_rpc(api, expected, seconds):
     return api.await_closed_title_offer(expected, int(seconds * 1000))
+
+
+def _closed_arm_rpc(api, expected, action, window, seconds):
+    return api.await_closed_title_arm(expected, action, window, int(seconds * 1000))
 
 
 class ClosedOfferWaiter:
@@ -54,6 +58,12 @@ class ClosedOfferWaiter:
         self.thread = None
 
     def request(self, api, expected, seconds):
+        return self._request(seconds, _closed_offer_rpc, api, expected)
+
+    def request_arm(self, api, expected, action, window, seconds):
+        return self._request(seconds, _closed_arm_rpc, api, expected, action, window)
+
+    def _request(self, seconds, provider, *args):
         if self.thread is not None:
             raise TitleOfferHostDeadline("closed_title_rpc_still_pending")
         deadline = monotonic() + seconds
@@ -61,7 +71,7 @@ class ClosedOfferWaiter:
 
         def read_once():
             try:
-                reply.append((None, _closed_offer_rpc(api, expected, seconds)))
+                reply.append((None, provider(*args, seconds)))
             except BaseException as exc:
                 error = exc if isinstance(exc, Exception) else RuntimeError("closed_title_worker_unavailable")
                 reply.append((error, None))
@@ -112,6 +122,31 @@ def wait_closed_title_offer(api, timeout, alive, *, waiter, expected=None, now=m
         if status == "timeout":
             return None
     raise ValueError("unverified_closed_title_offer")
+
+
+def _wait_closed_title_arm(api, expected, action, window, seconds, alive, waiter, now):
+    if not alive():
+        return None, "inline_title_action_window_unverified"
+    deadline = now() + seconds
+    result = waiter.request_arm(api, expected, action, window, seconds)
+    if now() >= deadline:
+        raise TitleOfferHostDeadline("closed_title_arm_host_deadline")
+    if not alive():
+        return None, "inline_title_action_window_unverified"
+    if type(result) is dict:
+        status = result.get("status")
+        if status == "armed" and result.keys() == {"status", "id", "point"}:
+            if type(result["id"]) is not int or result["id"] != expected:
+                return None, "inline_title_offer_changed"
+            return result["point"], None
+        if result.keys() == {"status"}:
+            if status == "changed":
+                return None, "inline_title_offer_changed"
+            if status == "timeout":
+                return None, "inline_title_action_arm_timeout"
+            if status == "refused":
+                return None, "inline_title_action_arm_refused"
+    raise ValueError("unverified_closed_title_arm")
 
 
 _OFFER_AUDIT_CAP = 255
@@ -185,24 +220,29 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
     window = owned_window() if expected_offer is not None else None
     if expected_offer is not None and not window:
         return None, "inline_title_action_window_unverified"
-    try:
-        current = (wait_closed_title_offer(api, timeout, alive, waiter=closed_offers,
-                                           expected=expected_offer, now=now)
-                   if closed_offers is not None else poll(lambda: read_title_offer(api), timeout))
-    except TitleOfferHostDeadline:
-        return None, "inline_title_offer_host_deadline"
-    except TitleOfferChanged:
-        return None, "inline_title_offer_changed"
-    if current is not None and expected_offer is not None and current["id"] != expected_offer:
-        return None, "inline_title_offer_changed"
-    if current is None or action not in current["controls"]:
-        return None, "inline_title_offer_unavailable"
-    if expected_offer is None:
-        window = owned_window()
-    if not window or not alive():
-        return None, "inline_title_action_window_unverified"
-    generation = current["id"]
-    point = api.arm_title_action(generation, action, window)
+    if closed_offers is not None:
+        if type(expected_offer) is not int or not 0 < expected_offer < 2**32 - 1:
+            return None, "inline_title_offer_unavailable"
+        generation = expected_offer
+        try:
+            point, refusal = _wait_closed_title_arm(
+                api, generation, action, window, timeout, alive, closed_offers, now)
+        except TitleOfferHostDeadline:
+            return None, "inline_title_offer_host_deadline"
+        if refusal is not None:
+            return None, refusal
+    else:
+        current = poll(lambda: read_title_offer(api), timeout)
+        if current is not None and expected_offer is not None and current["id"] != expected_offer:
+            return None, "inline_title_offer_changed"
+        if current is None or action not in current["controls"]:
+            return None, "inline_title_offer_unavailable"
+        if expected_offer is None:
+            window = owned_window()
+        if not window or not alive():
+            return None, "inline_title_action_window_unverified"
+        generation = current["id"]
+        point = api.arm_title_action(generation, action, window)
     if (type(point) is not list or len(point) != 2
             or any(type(v) is not int or not 0 < v < lim for v, lim in zip(point, (639, 479)))):
         return None, "inline_title_action_arm_refused"

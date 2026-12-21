@@ -122,6 +122,66 @@ class HyOriginalExplorerTests(unittest.TestCase):
         self.assertEqual(self.diag["action"], packet)
         self.assertEqual(adapter.smoke_exit(result, self.diag), 2)
 
+    def test_actual_explorer_closed_arm_keeps_host_dose_unattributed(self):
+        for status, expected in (("armed", {"status": "native_observed", "action": "free_play",
+                                             "selector_ready": True, "host_attributed": False}),
+                                 ("timeout", {"status": "unverified", "action": "free_play",
+                                              "reason": "inline_title_action_arm_timeout"}),
+                                 ("host_deadline", {"status": "unverified", "action": "free_play",
+                                                    "reason": "inline_title_offer_host_deadline"})):
+            with self.subTest(status=status):
+                self.pids.clear()
+                self.closed.clear()
+                self.apis.clear()
+                self.diag["action"] = None
+                right = RightTitle(self.profile, ["start", "free_play"])
+
+                @contextmanager
+                def open_right():
+                    yield right
+
+                @contextmanager
+                def owned_with_arm(*args, **kwargs):
+                    with self.owned(*args, **kwargs) as live:
+                        api = live.ui.exports_sync
+                        if status == "armed":
+                            api.await_closed_title_arm.return_value = {"status": "armed", "id": live.pid,
+                                                                      "point": [61, 212]}
+                        elif status == "host_deadline":
+                            api.await_closed_title_arm.side_effect = adapter.TitleOfferHostDeadline("fixture")
+                        else:
+                            api.await_closed_title_arm.return_value = {"status": "timeout"}
+                        api.admit_title_down.return_value = api.admit_title_up.return_value = True
+                        api.title_action_result.return_value = {"observed": True, "selector_ready": True,
+                                                                "refused": False}
+                        yield live
+
+                def scoped_pair(pid, **kw):
+                    self.assertEqual((pid, kw["expected_window"], kw["point"]), (92, 8, (61, 212)))
+                    self.assertTrue(kw["recheck"] and kw["uncoalesced_move"])
+                    self.assertTrue(kw["before_press"]() and kw["before_release"]())
+
+                with patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
+                        patch.object(adapter, "owned_hy_child", side_effect=owned_with_arm), \
+                        patch.object(native_pointer, "observe_owned_window", return_value="foreground_expected"), \
+                        patch.object(native_pointer, "foreground_owned_client", return_value=8), \
+                        patch.object(native_pointer, "tap_owned_client", side_effect=scoped_pair) as tap:
+                    result = explore(self.profile, lambda: adapter.start_hy_original_title(
+                        "staged", self.profile, self.diag, lambda _: None), open_right, max_edges=1, max_depth=1)
+                self.assertEqual((self.pids, self.closed), ([91, 92], [91, 92]))
+                self.apis[0].await_closed_title_arm.assert_not_called()
+                branch = self.apis[1]
+                branch.await_closed_title_arm.assert_called_once_with(92, "free_play", 8, 1500)
+                branch.arm_title_action.assert_not_called()
+                branch.title_arm_audit.assert_not_called()
+                right.never_send.assert_not_called()
+                self.assertEqual(tap.call_count, int(status == "armed"))
+                self.assertEqual(branch.title_action_result.call_count, int(status == "armed"))
+                self.assertEqual(self.diag["action"], expected)
+                self.assertEqual(result["status"], "not_run")
+                self.assertEqual(result["results"][1]["first"], {"kind": "explore_action_receipt", "side": "left"})
+                self.assertEqual(adapter.smoke_exit(result, self.diag), 3 if status == "armed" else 2)
+
     def test_reference_offer_missing_in_port_is_not_acted_on(self):
         result = self.run_integration((None, None), right_buttons=["start"])
         self.assertEqual(result["results"][1]["first"], {"kind": "action_missing", "side": "right"})

@@ -198,6 +198,9 @@ rpc.exports = {
     awaitClosedTitleOffer(id, timeoutMs) {
         return titlePointer?.awaitClosedOffer(id, timeoutMs) ?? {status: 'unavailable'};
     },
+    awaitClosedTitleArm(id, action, window, timeoutMs) {
+        return titlePointer?.awaitClosedArm(id, action, window, timeoutMs) ?? {status: 'unavailable'};
+    },
     titleOfferAudit() { return titlePointer?.offerAudit() ?? null; },
     titleArmAudit() { return titlePointer?.armAudit() ?? null; },
     armTitleAction(id, action, window) { return titlePointer?.arm(id, action, window) ?? null; },

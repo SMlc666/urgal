@@ -21,7 +21,7 @@ _FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]};
-let tear, hook, click, timerId=0;
+let tear, hook, click, timerId=0, clock=10000;
 const timers = new Map();
 function load(rows) {
     for (const [at, bytes] of rows) bytes.forEach((b, i) => cells.set(at+i, b));
@@ -37,7 +37,7 @@ function ptr(at) {
         readU32:()=>read(4).readUInt32LE(), readByteArray:read};
 }
 const path = 'C:\\Fixtures\\SR.exe';
-const scope = {ptr, send: p=>out.messages.push(p), rpc:{},
+const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
     setTimeout: fn=>{timers.set(++timerId,fn); return timerId;}, clearTimeout: id=>timers.delete(id),
     Interceptor:{attach(at, callbacks){
         const site=at.toUInt32();
@@ -46,6 +46,8 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{},
             if (sample.clickAttach === 'throw') throw Error('private attach error');
             if (sample.clickAttach === 'missing') return null;
             click=callbacks;
+            load(sample.clickAttachRows || []);
+            clock += sample.clickAttachMs || 0;
         } else hook=callbacks;
         return {};
     },flush(){
@@ -78,6 +80,7 @@ function invoke(request) {
 async function runCalls() {
 if (out.ready) for (const call of sample.calls) {
     if (call.rpc) { invoke(call); continue; }
+    if (call.advance !== undefined) { clock += call.advance; continue; }
     if (call.expire) {
         for (const timer of [...timers.values()]) timer();
         continue;
@@ -418,6 +421,10 @@ def title_arm(action="free_play"):
     return [census_call(), rpc("titleOffer"), rpc("armTitleAction", 1, action, TITLE_HWND)]
 
 
+def closed_arm(gen=1, action="free_play", hwnd=TITLE_HWND, timeout=1500):
+    return rpc("awaitClosedTitleArm", gen, action, hwnd, timeout)
+
+
 def title_hover(target=FREE):
     return census_call((ROOT + 0x58, u32(PANEL)), (PANEL + 0x58, u32(MENU)), (MENU + 0x58, u32(target)),
                        (HYP + 0x328, u32(0)), (HYP + 0x32C, u32(70)), (HYP + 0x330, u32(151)))
@@ -601,6 +608,94 @@ class HyTitleActionHookTests(unittest.TestCase):
             {"id": 1, "controls": ["start", "free_play"]}, {"status": "timeout"}, "pending"]})
         self.assertEqual((out["sites"], out["messages"]), ([PUMP], []))
 
+    def test_closed_arm_waits_for_a_new_close_then_one_normal_chain(self):
+        out = title_pointer(census_call(), rpc("titleOffer"),
+                            dict(census_call(), during=[closed_arm(), closed_arm(),
+                                 rpc("awaitClosedTitleOffer", 1, 1500),
+                                 rpc("armTitleAction", 1, "free_play", TITLE_HWND)]),
+                            {"checkpoint": True},
+                            dict(census_call(), during=[rpc("titleOffer")] * 188),
+                            rpc("admitTitleDown", 1), rpc("titleActionResult"),
+                            title_hover(), rpc("admitTitleDown", 1), title_press(), rpc("admitTitleUp", 1),
+                            title_release(), rpc("titleActionResult"), title_selector(), rpc("titleActionResult"))
+        offer = {"id": 1, "controls": ["start", "free_play"]}
+        unused = {"status": "unavailable"}
+        self.assertEqual(out["returns"][:6], [offer, {"status": "armed", "id": 1, "point": [70, 151]},
+                         unused, unused, None, {"pending": 1, "replies": [offer, "pending", unused, unused, None]}])
+        self.assertEqual(out["returns"][6:-6], [None] * 188)
+        self.assertEqual(out["returns"][-6:], [False,
+            {"observed": False, "selector_ready": False, "refused": False}, True, True,
+            {"observed": True, "selector_ready": False, "refused": False},
+            {"observed": True, "selector_ready": True, "refused": False}])
+        self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+
+    def test_closed_arm_is_bound_to_issued_generation_and_next_valid_close(self):
+        cases = [
+            ([], closed_arm(), census_call(), "changed", None),  # No issued id.
+            ([rpc("titleOffer")], closed_arm(gen=2), census_call(), "changed", None),
+            ([rpc("titleOffer")], closed_arm(action="start"), census_call(), "unavailable", None),
+            ([rpc("titleOffer")], closed_arm(hwnd=0), census_call(), "unavailable", None),
+            ([rpc("titleOffer")], closed_arm(timeout=1501), census_call(), "unavailable", None),
+            ([rpc("titleOffer")], closed_arm(), census_call(caller=WRAPPER + 1), "changed", None),
+            ([rpc("titleOffer")], closed_arm(), census_call(edx=ROOT), "changed", None),
+            ([rpc("titleOffer")], closed_arm(), census_call(reenter=True), "changed", None),
+            ([rpc("titleOffer")], closed_arm(), census_call((TITLE_GLOBAL, u32(ALT_FREE))), "changed", None),
+            ([rpc("titleOffer")], closed_arm(), census_call(between=((FREE + 0x25, [0]),)), "changed", None),
+            ([rpc("titleOffer")], closed_arm(), census_call(between=((HYP + 0x388, u32(1)),)), "changed", None),
+            ([rpc("titleOffer")], closed_arm(), census_call(between=(
+                (TITLE + 0x68, u32(ALT_FREE)), (MENU_MEMBERS + 4, u32(ALT_FREE)))), "changed", None),
+            ([rpc("titleOffer")], closed_arm(hwnd=TITLE_HWND + 1), census_call(), "refused", "native_window_mismatch"),
+        ]
+        for head, request, boundary, status, audit_reason in cases:
+            with self.subTest(request=request, boundary=boundary):
+                out = title_pointer(census_call(), *head, request, boundary, rpc("admitTitleDown", 1))
+                self.assertEqual((out["sites"], out["messages"]), ([PUMP], []))
+                self.assertEqual(out["returns"][-2:], [{"status": status}, False])
+                if audit_reason:
+                    out = title_pointer(census_call(), *head, request, boundary, rpc("titleArmAudit"))
+                    self.assertEqual(out["returns"][-1]["reason"], audit_reason)
+
+    def test_closed_arm_refuses_early_or_late_clock_and_cannot_be_replaced(self):
+        for expiry, settings, sites in (
+                ({"expire": True}, {}, [PUMP]), ({"advance": 1500}, {}, [PUMP]),
+                ({"advance": -1}, {}, [PUMP]),
+                ({"advance": 1499}, {"clickAttachMs": 1}, [PUMP, 0x443070])):
+            with self.subTest(expiry=expiry, settings=settings):
+                out = title_pointer(census_call(), rpc("titleOffer"), closed_arm(), expiry,
+                                    census_call(), closed_arm(), rpc("armTitleAction", 1, "free_play", TITLE_HWND),
+                                    rpc("admitTitleDown", 1), rpc("titleActionResult"), {"checkpoint": True},
+                                    **settings)
+                self.assertEqual((out["sites"], out["messages"]), (sites, []))
+                self.assertEqual(out["returns"][1:6], [{"status": "timeout"}, {"status": "unavailable"}, None,
+                                 False, {"observed": False, "selector_ready": False, "refused": False}])
+                self.assertEqual(out["returns"][-1]["pending"], 0)
+
+    def test_closed_arm_reports_listener_failure_or_post_install_change_not_readiness(self):
+        for settings, reason, snapshot, attached in (
+            ({"clickRange": "throw"}, "click_range_exception", None, False),
+            ({"clickRange": "missing"}, "click_range_missing", None, False),
+            ({"clickRange": "rwx"}, "click_protection", None, False),
+            ({"clickAttach": "throw"}, "click_attach_exception", None, True),
+            ({"clickAttach": "missing"}, "click_attach_unavailable", None, True),
+            ({"clickFlush": True}, "click_flush_exception", None, True),
+            ({"clickAttachRows": [(OWNER + 0x34, [1])]}, "snapshot_refused", "title_scope", True),
+            ({"clickAttachRows": [(HYP + 0x14C, u32(3))]}, "native_window_mismatch", None, True),
+            ({"clickAttachRows": [(TITLE + 0x68, u32(3))]}, "snapshot_refused", "component_binding", True),
+        ):
+            with self.subTest(reason=reason, settings=settings):
+                out = title_pointer(census_call(), rpc("titleOffer"), closed_arm(), census_call(),
+                                    rpc("titleArmAudit"), rpc("admitTitleDown", 1), rpc("titleActionResult"),
+                                    closed_arm(), **settings)
+                self.assertEqual(out["sites"], [PUMP, 0x443070] if attached else [PUMP])
+                self.assertEqual(out["messages"], [])
+                self.assertEqual(out["returns"][1], {"status": "refused"})
+                audit = out["returns"][2]
+                self.assertEqual((audit["reason"], audit["snapshot"]), (reason, snapshot))
+                self.assertEqual(pointer.read_title_arm_audit(Mock(title_arm_audit=lambda: audit)), audit)
+                self.assertEqual(out["returns"][3:], [False,
+                    {"observed": False, "selector_ready": False, "refused": False}, {"status": "unavailable"}])
+                self.assertNotIn("private", json.dumps(out))
+
     def test_normal_native_chain_then_independent_selector(self):
         sequence = [*title_arm(), rpc("admitTitleDown", 1), title_hover(), rpc("admitTitleDown", 1),
                     rpc("admitTitleDown", 1), rpc("admitTitleUp", 1), title_press(),
@@ -709,31 +804,95 @@ class HyTitleActionHostTests(unittest.TestCase):
                 pointer.wait_closed_title_offer(Mock(), 1.5, lambda: True,
                                                 waiter=pointer.ClosedOfferWaiter(), expected=1)
 
-    def test_final_closed_offer_returns_before_one_existing_arm(self):
+    def test_owned_scope_precedes_one_closed_arm_with_no_legacy_fallback(self):
         api = Mock()
-        api.arm_title_action.return_value = None
         call_order = []
+        foreground = Mock(side_effect=lambda *_a, **_kw: call_order.append("foreground") or "foreground_expected")
+        handle = Mock(side_effect=lambda *_a: call_order.append("handle") or TITLE_HWND)
 
-        def waited(*args, **kwargs):
-            call_order.append(("closed", kwargs["expected"]))
-            return {"id": 7, "controls": ["start", "free_play"]}
+        def armed(gen, action, window, ms):
+            call_order.append("closed_arm")
+            self.assertEqual((gen, action, window, ms), (7, "free_play", TITLE_HWND, 1500))
+            return {"status": "refused"}
 
-        def armed(gen, action, window):
-            call_order.append(("arm", gen))
-            self.assertEqual((action, window), ("free_play", TITLE_HWND))
-
-        api.arm_title_action.side_effect = armed
-        with patch.object(pointer, "observe_owned_window", return_value="foreground_expected"), \
-                patch.object(pointer, "foreground_owned_client", return_value=TITLE_HWND), \
-                patch.object(pointer, "wait_closed_title_offer", side_effect=waited), \
+        api.await_closed_title_arm.side_effect = armed
+        with patch.object(pointer, "observe_owned_window", foreground), \
+                patch.object(pointer, "foreground_owned_client", handle), \
                 patch.object(pointer, "tap_owned_client") as tap:
             self.assertEqual(pointer.run_title_action(7, api, "free_play", 1.5, 1, lambda: True,
                              lambda _: None, expected_offer=7, closed_offers=pointer.ClosedOfferWaiter()),
                              (None, "inline_title_action_arm_refused"))
-        self.assertEqual(call_order, [("closed", 7), ("arm", 7)])
+            foreground.side_effect = None
+            foreground.return_value = "background_expected"
+            self.assertEqual(pointer.run_title_action(7, api, "free_play", 1.5, 1, lambda: True,
+                             lambda _: None, expected_offer=7, closed_offers=pointer.ClosedOfferWaiter()),
+                             (None, "inline_title_action_window_unverified"))
+        self.assertEqual(call_order, ["foreground", "handle", "closed_arm"])
+        api.await_closed_title_arm.assert_called_once()
+        api.await_closed_title_offer.assert_not_called()
         api.title_offer.assert_not_called()
-        api.arm_title_action.assert_called_once()
+        api.arm_title_action.assert_not_called()
         tap.assert_not_called()
+
+    def test_closed_arm_late_stale_dead_and_malformed_replies_never_move_pointer(self):
+        positive = {"status": "armed", "id": 7, "point": [61, 212]}
+        for reply, elapsed, alive, reason in (
+            (positive, 1.5, True, "inline_title_offer_host_deadline"),
+            (positive, 1.51, True, "inline_title_offer_host_deadline"),
+            (positive, .01, False, "inline_title_action_window_unverified"),
+            (dict(positive, id=8), .01, True, "inline_title_offer_changed"),
+            (dict(positive, id=True), .01, True, "inline_title_offer_changed"),
+            (dict(positive, point=[True, 212]), .01, True, "inline_title_action_arm_refused"),
+            ({"status": "changed"}, .01, True, "inline_title_offer_changed"),
+            ({"status": "timeout"}, .01, True, "inline_title_action_arm_timeout"),
+            (dict(positive, status="timeout"), .01, True, None),
+            (dict(positive, raw=TITLE_HWND), .01, True, None),
+        ):
+            api = Mock()
+            api.await_closed_title_arm.return_value = reply
+            with self.subTest(reply=reply, elapsed=elapsed, alive=alive), \
+                    patch.object(pointer, "observe_owned_window", return_value="foreground_expected"), \
+                    patch.object(pointer, "foreground_owned_client", return_value=TITLE_HWND), \
+                    patch.object(pointer, "tap_owned_client") as tap:
+                go = lambda: pointer.run_title_action(7, api, "free_play", 1.5, 1,
+                    Mock(side_effect=[True, alive]), lambda _: None, expected_offer=7,
+                    closed_offers=pointer.ClosedOfferWaiter(), now=Mock(side_effect=[0., elapsed]))
+                if reason is None:
+                    with self.assertRaisesRegex(ValueError, "^unverified_closed_title_arm$"):
+                        go()
+                else:
+                    self.assertEqual(go(), (None, reason))
+                tap.assert_not_called()
+            api.await_closed_title_arm.assert_called_once_with(7, "free_play", TITLE_HWND, 1500)
+            self.assertEqual(len(api.mock_calls), 1)
+
+    def test_closed_arm_host_timeout_reaps_provider_without_followup_or_motion(self):
+        api, waiter = Mock(), pointer.ClosedOfferWaiter()
+        started, destroyed = Event(), Event()
+
+        def delayed(*_args):
+            started.set()
+            destroyed.wait(1)
+            return {"status": "armed", "id": 7, "point": [61, 212]}
+
+        api.await_closed_title_arm.side_effect = delayed
+        try:
+            with patch.object(pointer, "observe_owned_window", return_value="foreground_expected"), \
+                    patch.object(pointer, "foreground_owned_client", return_value=TITLE_HWND), \
+                    patch.object(pointer, "tap_owned_client") as tap:
+                self.assertEqual(pointer.run_title_action(7, api, "free_play", .02, 1, lambda: True,
+                                 lambda _: None, expected_offer=7, closed_offers=waiter),
+                                 (None, "inline_title_offer_host_deadline"))
+                self.assertTrue(started.wait(.5))
+                with self.assertRaises(pointer.TitleOfferHostDeadline):
+                    waiter.request(api, 7, .02)
+                api.await_closed_title_arm.assert_called_once_with(7, "free_play", TITLE_HWND, 20)
+                self.assertEqual(len(api.mock_calls), 1)
+                tap.assert_not_called()
+        finally:
+            destroyed.set()
+            self.assertTrue(waiter.reap_after_close())
+        self.assertIsNone(waiter.thread)
 
     def test_offer_audit_decoder_rejects_unbounded_unknown_or_inconsistent_data(self):
         start = {"polls": 1, "resamples": 0, "reoffered": 0, "first_loss": "other_wrapper",
@@ -804,16 +963,23 @@ class HyTitleActionHostTests(unittest.TestCase):
             fixture.foreground = 50  # non-owner now, before actual tap checks it
             return [61, 212]
 
+        def closed_sample_then_arm(*args):
+            return {"status": "armed", "id": 1, "point": last_sample_then_arm(*args)}
+
         api.arm_title_action.side_effect = last_sample_then_arm
-        with patch.object(pointer, "observe_owned_window", return_value="foreground_expected"), \
-                patch.object(pointer, "foreground_owned_client", return_value=8), \
-                patch.object(pointer, "tap_owned_client",
-                             side_effect=lambda *args, **kwargs: windows_game_input.tap_owned_client(
-                                 *args, api=fixture, **kwargs)):
-            result = pointer.run_title_action(33, api, "free_play", 1, 1, lambda: True, lambda _: None,
-                                              expected_offer=1)
-        self.assertEqual(result, (None, "inline_title_action_pointer_refused"))
-        self.assertEqual((fixture.moves, fixture.flags), ([], []))
+        api.await_closed_title_arm.side_effect = closed_sample_then_arm
+        for waiter in (None, pointer.ClosedOfferWaiter()):
+            fixture = WindowFixture()
+            with self.subTest(closed=waiter is not None), \
+                    patch.object(pointer, "observe_owned_window", return_value="foreground_expected"), \
+                    patch.object(pointer, "foreground_owned_client", return_value=8), \
+                    patch.object(pointer, "tap_owned_client",
+                                 side_effect=lambda *args, **kwargs: windows_game_input.tap_owned_client(
+                                     *args, api=fixture, **kwargs)):
+                result = pointer.run_title_action(33, api, "free_play", 1, 1, lambda: True, lambda _: None,
+                                                  expected_offer=1, closed_offers=waiter)
+            self.assertEqual(result, (None, "inline_title_action_pointer_refused"))
+            self.assertEqual((fixture.moves, fixture.flags), ([], []))
         api.admit_title_down.assert_not_called()
 
     @patch.object(pointer, "foreground_owned_client", return_value=TITLE_HWND)

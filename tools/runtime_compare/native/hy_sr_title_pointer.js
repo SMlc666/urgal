@@ -4,7 +4,7 @@
 function hySrTitlePointer() {
     const CONTROLS = ['start', 'free_play'], CLICK = 0x443070;
     let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
-    let phase = 'offer', receipt = false, ready = false;
+    let phase = 'offer', receipt = false, ready = false, closedArmRequested = false;
     let clickListener, audit = null, armReason = 'not_attempted', armSnapshot = null, waiting = null;
 
     // Scalar observations from the first good RPC offer onward. No new
@@ -13,7 +13,7 @@ function hySrTitlePointer() {
     const bump = (table, reason) => { if (audit) table[reason] = inc(table[reason] || 0); };
     const problem = value => typeof value === 'string' ? value : 'generation_changed';
 
-    function finishOffer(request, result) {
+    function finishClosed(request, result) {
         if (waiting !== request) return;
         waiting = null;
         clearTimeout(request.timer);
@@ -22,7 +22,7 @@ function hySrTitlePointer() {
     function lost(reason) {
         if (audit && phase === 'offer' && candidate && audit.first_loss === 'none')
             audit.first_loss = reason;
-        if (waiting && waiting.id !== null) finishOffer(waiting, {status: 'changed'});
+        if (waiting && waiting.id !== null) finishClosed(waiting, {status: 'changed'});
     }
     function publishOffer(polled) {
         if (!audit) audit = {polls: 0, resamples: 0, reoffered: 0, first_loss: 'none',
@@ -31,17 +31,26 @@ function hySrTitlePointer() {
         issued = candidate.id;
         return {id: issued, controls: CONTROLS.slice()};
     }
-    function awaitClosedOffer(id, timeoutMs) {
+    function awaitClosed(id, timeoutMs, window = null) {
         if (waiting || phase !== 'offer' || !Number.isInteger(timeoutMs) || timeoutMs < 1
-            || timeoutMs > 230000 || (id !== null && (!Number.isInteger(id) || id < 1 || id > 0xfffffffe)))
+            || timeoutMs > (window === null ? 230000 : 1500)
+            || (id !== null && (!Number.isInteger(id) || id < 1 || id > 0xfffffffe)))
             return {status: 'unavailable'};
         if (id !== null && (!candidate || candidate.id !== id || issued !== id))
             return {status: 'changed'};
+        if (window !== null) closedArmRequested = true;
         return new Promise(resolve => {
-            const request = {id, previousOpen: opened, resolve, timer: null};
+            const request = {id, window, previousOpen: opened, resolve, timer: null,
+                started: window === null ? null : Date.now(), timeoutMs};
             waiting = request;
-            request.timer = setTimeout(() => finishOffer(request, {status: 'timeout'}), timeoutMs);
+            request.timer = setTimeout(() => finishClosed(request, {status: 'timeout'}), timeoutMs);
         });
+    }
+    function armExpired(request) {
+        // The timer callback can lag behind this pump. The host retains a
+        // separate monotonic deadline that alone can authorize later input.
+        const elapsed = Date.now() - request.started;
+        return elapsed < 0 || elapsed >= request.timeoutMs;
     }
     function badPump(reason) {
         if (audit && phase === 'offer') bump(audit.pump_blocks, reason);
@@ -188,8 +197,10 @@ function hySrTitlePointer() {
                     const request = waiting;
                     if (request && candidate && request.previousOpen !== before) {
                         if (request.id !== null && request.id !== candidate.id)
-                            finishOffer(request, {status: 'changed'});
-                        else finishOffer(request, {status: 'ok', offer: publishOffer(false)});
+                            finishClosed(request, {status: 'changed'});
+                        else if (request.window === null)
+                            finishClosed(request, {status: 'ok', offer: publishOffer(false)});
+                        else finishArm(request, a, thread);
                     }
                 }
             } else if (phase === 'press') {
@@ -237,7 +248,56 @@ function hySrTitlePointer() {
         return clickListener ? null : 'click_attach_unavailable';
     }
 
-    return {enterPump, enter, leave, reject, awaitClosedOffer,
+    const requestValid = (action, window) => action === 'free_play'
+        && Number.isInteger(window) && window >= 1 && window <= 0xffffffff;
+
+    function armAt(s, id, window, request = null) {
+        armReason = 'native_window_read_error';
+        if (u32(s.hyp + 0x14c) !== window) return armRefused('native_window_mismatch');
+        if (request && armExpired(request)) return 'timeout';
+        const click = installClick();
+        if (click !== null) return armRefused(click);
+        if (request) {
+            if (armExpired(request)) return 'timeout';
+            if (waiting !== request || busy || opened || phase !== 'offer'
+                || candidate?.id !== id || issued !== id) return armRefused('generation_mismatch');
+            // Attach/flush can be slow; do not commit a ticket for an owner,
+            // HWND or path that changed after the qualified close.
+            armReason = 'snapshot_read_error';
+            const last = sample(s);
+            if (!good(s, last)) return armRefused('snapshot_refused', problem(last));
+            armReason = 'native_window_read_error';
+            if (u32(s.hyp + 0x14c) !== window) return armRefused('native_window_mismatch');
+            if (armExpired(request)) return 'timeout';
+        }
+        candidate = null;
+        ticket = {id, window, sample: s, hovered: false, pressed: false};
+        phase = 'hover';
+        armReason = 'armed';
+        armSnapshot = null;
+        return s.point.slice();
+    }
+
+    function finishArm(request, s, thread) {
+        if (armExpired(request)) return finishClosed(request, {status: 'timeout'});
+        if (issued !== request.id || s.thread !== thread)
+            return finishClosed(request, {status: 'changed'});
+        let point;
+        try { point = armAt(s, request.id, request.window, request); }
+        catch (_) { point = armRefused(armReason); }
+        // A refused arm does not produce a point or a hover/press ticket.
+        if (point === 'timeout' || point === null)
+            finishClosed(request, {status: point === 'timeout' ? 'timeout' : 'refused'});
+        else finishClosed(request, {status: 'armed', id: request.id, point});
+    }
+
+    return {enterPump, enter, leave, reject,
+        awaitClosedOffer(id, timeoutMs) { return awaitClosed(id, timeoutMs); },
+        awaitClosedArm(id, action, window, timeoutMs) {
+            if (closedArmRequested || id === null || !requestValid(action, window))
+                return {status: 'unavailable'};
+            return awaitClosed(id, timeoutMs, window);
+        },
         offer() {
             if (audit) audit.polls = inc(audit.polls);
             if (busy) return badPoll('pump_busy');
@@ -255,27 +315,19 @@ function hySrTitlePointer() {
         offerAudit() { return audit; },
         armAudit() { return {reason: armReason, snapshot: armSnapshot, offer_audit: audit}; },
         arm(id, action, window) {
+            // Legacy immediate arm is not a fallback for an authored request.
+            if (waiting || closedArmRequested) return null;
             if (busy) return armRefused('pump_busy');
             if (phase !== 'offer') return armRefused('not_offering');
             if (!candidate) return armRefused('no_candidate');
             if (id !== issued || id !== candidate.id) return armRefused('generation_mismatch');
-            if (action !== 'free_play' || !Number.isInteger(window) || window < 1 || window > 0xffffffff)
-                return armRefused('invalid_request');
+            if (!requestValid(action, window)) return armRefused('invalid_request');
             const s = candidate.sample;
             try {
                 armReason = 'snapshot_read_error';
                 const snapshot = offerProblem(s);
                 if (snapshot !== null) return armRefused('snapshot_refused', snapshot);
-                armReason = 'native_window_read_error';
-                if (u32(s.hyp + 0x14c) !== window) return armRefused('native_window_mismatch');
-                const click = installClick();
-                if (click !== null) return armRefused(click);
-                candidate = null;
-                ticket = {id, window, sample: s, hovered: false, pressed: false};
-                phase = 'hover';
-                armReason = 'armed';
-                armSnapshot = null;
-                return s.point.slice();
+                return armAt(s, id, window);
             } catch (_) { reject(); return armRefused(armReason); }
         },
         down(id) {
