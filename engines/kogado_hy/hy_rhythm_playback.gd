@@ -70,6 +70,10 @@ func _init(player: KogadoHyMainPlayer) -> void:
 	host = player
 
 
+func invalidate_output_delay() -> void:
+	_output_delay = -1.0
+
+
 func retire() -> void:
 	_request += 1
 	host.audio_mgr.replace_keysound_bank()
