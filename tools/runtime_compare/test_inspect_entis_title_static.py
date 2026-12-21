@@ -25,7 +25,8 @@ DATA_RVA, DATA_RAW = 0x62000, 0x18400
 
 def fixture(*, windows=(0x51000,), queue_mutation=None, view=True, repeated=True,
             begin=True, end=True, split_timer=False, change_ecx=False, source_import_mutation=False,
-            code_label=b".text", zero_fill=False, timer=True, paint_reversed=False, paint_gap=b""):
+            code_label=b".text", zero_fill=False, timer=True, paint_reversed=False, paint_gap=b"",
+            user32_names=(), foreign_names=()):
     image = bytearray(DATA_RAW + 0x1000)
     image[:2] = b"MZ"
     struct.pack_into("<I", image, 0x3C, 0x80)
@@ -53,14 +54,17 @@ def fixture(*, windows=(0x51000,), queue_mutation=None, view=True, repeated=True
         raw = DATA_RAW + rva - DATA_RVA if rva >= DATA_RVA else TEXT_RAW + rva - TEXT_RVA
         image[raw:raw + len(bytes_)] = bytes_
 
-    dll_sets = [(b"user32.dll", 0x62060, 0x62100, 0x62200, (b"BeginPaint", b"EndPaint")),
+    assert len(user32_names) <= 5  # one terminating slot before the next import table
+    dll_sets = [(b"user32.dll", 0x62060, 0x62100, 0x62200, (b"BeginPaint", b"EndPaint") + user32_names),
                 (b"kernel32.dll", 0x62080, 0x62120, 0x62220,
-                 (b"GetCurrentThreadId", b"WaitForSingleObject", b"ReleaseMutex", b"SetEvent"))]
+                 (b"GetCurrentThreadId", b"WaitForSingleObject", b"ReleaseMutex", b"SetEvent") + foreign_names)]
     for i, (dll, nrva, lookup, iat, names) in enumerate(dll_sets):
         put(DATA_RVA + 20 * i, struct.pack("<IIIII", lookup, 0, 0, nrva, iat))
         put(nrva, dll + b"\0")
         for j, name in enumerate(names):
             name_rva = 0x62300 + i * 0x100 + 0x28 * j
+            if i == 0 and j >= 2:
+                name_rva += 0x200  # Keep additional names outside kernel32's fixture names.
             if source_import_mutation and name == b"BeginPaint":
                 name_rva = 0x70000
             else:
@@ -342,6 +346,43 @@ class StaticLocatorTests(unittest.TestCase):
         data = data.replace(b"SetEvent\0", b"SetOther\0")
         with generated_disassembly(data) as decode:
             self.assertEqual(inspect(data, decode), self.run_fixture())
+
+    def test_user32_named_queue_receipt_never_anchors_a_dispatch_site(self):
+        baseline = self.run_fixture()
+        cases = (
+            ((b"DispatchMessageW", b"GetMessageW", b"PeekMessageW"), (), ("unicode", "unicode", "unicode")),
+            ((b"DispatchMessageA", b"GetMessageA", b"PeekMessageA"), (), ("ansi", "ansi", "ansi")),
+            ((b"DispatchMessageA", b"DispatchMessageW", b"GetMessageA", b"GetMessageW", b"PeekMessageW"),
+             (), ("both", "both", "unicode")),
+            ((b"DispatchMessageW",), (), ("unicode", "none", "none")),
+            ((b"DispatchMessageA", b"GetMessageW", b"PeekMessageW"), (), ("ansi", "unicode", "unicode")),
+            ((b"DispatchMessageWExtra", b"DispatchMessage", b"PeekMessage"),
+             (b"DispatchMessageW", b"GetMessageW", b"PeekMessageW"), ("none", "none", "none")),
+        )
+        for user32, foreign, expected in cases:
+            with self.subTest(user32=user32, foreign=foreign):
+                got = self.run_fixture(user32_names=user32, foreign_names=foreign)
+                self.assertEqual(tuple(got[field] for field in ("user32_dispatch", "user32_get", "user32_peek")),
+                                 expected)
+                self.assertEqual(got["queue_dispatch_site"], "not_anchored")
+                for field in ("status", "reason", "queue", "queue_ecx", "paint"):
+                    self.assertEqual(got[field], baseline[field])
+
+    def test_paint_refusal_does_not_erase_a_named_import_receipt(self):
+        got = self.run_fixture(windows=(), user32_names=(b"DispatchMessageW", b"PeekMessageW"))
+        self.assertEqual(got["status"], "unavailable")
+        self.assertEqual(got["reason"], "paint_thread_anchor_unverified")
+        self.assertEqual(got["user32_dispatch"], "unicode")
+        self.assertEqual(got["user32_peek"], "unicode")
+        self.assertEqual(got["queue_dispatch_site"], "not_anchored")
+
+    def test_duplicate_dispatch_import_only_refuses_the_new_receipt(self):
+        got = self.run_fixture(user32_names=(b"DispatchMessageW", b"DispatchMessageW"))
+        for field in ("user32_dispatch", "user32_get", "user32_peek"):
+            self.assertEqual(got[field], "unverified")
+        self.assertEqual(got["queue_dispatch_site"], "not_anchored")
+        self.assertEqual(got["status"], "manual_review")
+        self.assertEqual(got["reason"], "exact_owner_and_lock_unverified")
 
     def test_malformed_file_and_missing_decoder_report_sanitized(self):
         self.assertEqual(inspect(bytes(0x100), None)["reason"], "pe_dos_header_unverified")

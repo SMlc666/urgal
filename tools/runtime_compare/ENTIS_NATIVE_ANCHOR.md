@@ -359,6 +359,23 @@ scope are unchanged. No memory read, game launch or action is enabled.
 still did not qualify that branch on the exact original. This is not a
 reason to infer the owner from lexical code shape.
 
+The [official legacy GLS3 reference](https://www.entis.jp/gls/download.html)
+has a separate window-creating thread (`glscsobj_window.cpp:185–218`).
+Its message loop passes a retrieved MSG to `ESLThread::DispatchMessage`
+(`glscsobj_window.cpp:254–308`, `eslthread.cpp:355–371`), which calls the
+ordinary Win32 API. That same source can also use a synchronous timer
+and UpdateWindow, bypassing queued dispatch. These are reference paths,
+not a pinned call site for this original.
+
+The exact static route also reports normal named main-image USER32 imports
+in `user32_dispatch`, `user32_get`, and `user32_peek`: `ansi`, `unicode`,
+`both`, `none`, or `unverified`. A compatible retrieval and dispatch pair
+is a reason to review the bounded exact call path, not evidence that
+both calls use the same MSG or run on the creator thread.
+`queue_dispatch_site` remains `not_anchored`; this diagnostic does not
+search alternate modules, delay/dynamic or ordinal imports, or change
+the existing paint result. No game is launched.
+
 The separate `--title-window-entry` experiment is off by default. For
 an owner-dispatched main run of Native runtime profile, select
 `profile=entis-yosuga-config`, `entis_config_source=cache`, and
