@@ -297,8 +297,19 @@ No game, Frida, Godot or codec is started. Review the fixed JSON summary:
 `both_calls_verified` refers only to the two known compiled call targets;
 `manual_review/exact_owner_and_lock_unverified` is a locator, not a
 validated WindowProc or attachment offset. Other statuses mean the
-static evidence could not be qualified. No Windows stock run of this
-locator has been verified yet.
+static evidence could not be qualified.
+[Run #361](https://github.com/SMlc666/urgal/actions/runs/50862482653/job/156987840239)
+verified the exact cache and staged source, but the first locator returned
+`pe_shape_unverified` before checking either native queue call. It did not
+launch the game. Separate fixed reasons now identify the first refused
+PE header, extent, overlap or code-mapping check.
+[PE/COFF](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#section-table-section-headers)
+does not make a section name a code identity: require the entire pinned
+GetCommand callback slice and poll head to map into one executable,
+file-backed code section and verify both targets within it. The LLVM query
+uses only bounded addresses and [requires the COFF code flag](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Object/COFFObjectFile.cpp),
+not a section name. A raw span outside the loaded code extent or a section
+of the wrong type still cannot qualify.
 
 Then the smallest live discriminator is **one natural `WM_PAINT` or
 `WM_TIMER` owner sample inside that already-held lock**, between fresh

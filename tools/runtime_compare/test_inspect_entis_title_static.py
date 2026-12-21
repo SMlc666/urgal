@@ -24,11 +24,12 @@ TEXT_RVA, TEXT_RAW = 0x48000, 0x400
 DATA_RVA, DATA_RAW = 0x62000, 0x18400
 
 def fixture(*, windows=(0x51000,), queue_mutation=None, view=True, repeated=True,
-            begin=True, end=True, split_timer=False, change_ecx=False, source_import_mutation=False):
+            begin=True, end=True, split_timer=False, change_ecx=False, source_import_mutation=False,
+            code_label=b".text", zero_fill=False):
     image = bytearray(DATA_RAW + 0x1000)
     image[:2] = b"MZ"
     struct.pack_into("<I", image, 0x3C, 0x80)
-    struct.pack_into("<4sHHIIIHH", image, 0x80, b"PE\0\0", 0x14C, 2, 0, 0, 0, 0xe0, 0x102)
+    struct.pack_into("<4sHHIIIHH", image, 0x80, b"PE\0\0", 0x14C, 2 + zero_fill, 0, 0, 0, 0xe0, 0x102)
     op = 0x98
     struct.pack_into("<H", image, op, 0x10B)
     struct.pack_into("<IIIIII", image, op + 4, DATA_RAW - TEXT_RAW, 0x1000, 0, 0x51000, TEXT_RVA, DATA_RVA)
@@ -39,10 +40,13 @@ def fixture(*, windows=(0x51000,), queue_mutation=None, view=True, repeated=True
     struct.pack_into("<IIIII", image, op + 72, 0x100000, 0x1000, 0x100000, 0x1000, 0)
     struct.pack_into("<I", image, op + 92, 16)
     struct.pack_into("<II", image, op + 104, DATA_RVA, 60)
-    struct.pack_into("<8sIIIIIIHHI", image, 0x178, b".text", 0x18000, TEXT_RVA,
+    struct.pack_into("<8sIIIIIIHHI", image, 0x178, code_label, 0x18000, TEXT_RVA,
                      0x18000, TEXT_RAW, 0, 0, 0, 0, 0x60000020)
     struct.pack_into("<8sIIIIIIHHI", image, 0x1A0, b".rdata", 0x1000, DATA_RVA,
                      0x1000, DATA_RAW, 0, 0, 0, 0, 0x40000040)
+    if zero_fill:
+        struct.pack_into("<8sIIIIIIHHI", image, 0x1C8, b".bss", 0x100, 0x63000,
+                         0, 0, 0, 0, 0, 0, 0xC0000080)
     image[TEXT_RAW:DATA_RAW] = b"\x90" * (DATA_RAW - TEXT_RAW)
 
     def put(rva, bytes_):
@@ -187,7 +191,7 @@ class StaticLocatorTests(unittest.TestCase):
         self.assertEqual(got["reason"], "imports_unverified", got)
 
     def test_malformed_file_and_missing_decoder_report_sanitized(self):
-        self.assertEqual(inspect(bytes(0x100), None)["reason"], "pe_shape_unverified")
+        self.assertEqual(inspect(bytes(0x100), None)["reason"], "pe_dos_header_unverified")
         def stop(*_):
             raise Refused("bundled_disassembler_unavailable")
         got = inspect(fixture(), stop)
@@ -202,6 +206,40 @@ class StaticLocatorTests(unittest.TestCase):
         path.open.return_value = io.BytesIO(fixture())
         with self.assertRaisesRegex(Refused, "^unsupported_original_build$"):
             owned_bytes(path)
+
+    def test_renamed_executable_section_and_normal_zero_fill_are_valid(self):
+        result = self.run_fixture(code_label=b".wndcode", zero_fill=True)
+        self.assertEqual(result, self.run_fixture())
+        self.assertEqual(result["status"], "manual_review")
+        self.assertNotIn(".wndcode", json.dumps(result))
+        broken = self.run_fixture(code_label=b".wndcode", queue_mutation=1)
+        self.assertEqual(broken["reason"], "queue_anchor_unverified")
+
+    def test_first_pe_guard_names_do_not_relax_ranges_or_flags(self):
+        cases = (
+            (0x3C, 0x1001, "pe_coff_offset_unverified"),
+            (0x98 + 28, BASE + 0x10000, "pe_optional_header_unverified"),
+            (0x98 + 56, 0x1100000, "pe_image_extent_over_budget"),
+            (0x1A0 + 12, 0x64000, "pe_section_virtual_extent_unverified"),
+            (0x1A0 + 20, 1, "pe_section_raw_extent_unverified"),
+            (0x1A0 + 12, TEXT_RVA + 0x1000, "pe_section_virtual_overlap"),
+            (0x1A0 + 20, TEXT_RAW, "pe_section_raw_overlap"),
+            # The poll's bytes remain on disk here, but are outside
+            # the declared virtual code extent, so cannot anchor it.
+            (0x178 + 8, 0x5000, "pe_queue_code_mapping_unverified"),
+            (0x178 + 36, 0x40000020, "pe_queue_code_mapping_unverified"),
+            (0x178 + 36, 0x60000000, "pe_decoder_code_flag_unverified"),
+        )
+        for offset, value, reason in cases:
+            with self.subTest(reason=reason, offset=offset):
+                data = bytearray(fixture())
+                struct.pack_into("<I", data, offset, value)
+                decode = MagicMock(side_effect=AssertionError("shape check must precede decoder"))
+                self.assertEqual(inspect(bytes(data), decode), {"status": "unavailable", "reason": reason})
+                decode.assert_not_called()
+        data = bytearray(fixture())
+        struct.pack_into("<IIIII", data, 0x1A0 + 8, 0, 0, 0, 0, 0)
+        self.assertEqual(inspect(bytes(data), None)["reason"], "pe_section_empty_extent")
 
     def test_decode_rejects_wrong_start_or_rogue_address(self):
         a, b = 0x51000, 0x51009
