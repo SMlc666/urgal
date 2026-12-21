@@ -1,3 +1,6 @@
+import base64
+from contextlib import contextmanager
+import os
 import json
 from pathlib import Path
 import sys
@@ -63,8 +66,18 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), scope);
 output.ready = scope.rpc.exports.install(input.wrongPath ? 'C:\\Other\\yosuga.exe' : path,
                                          input.rules, input.diagnostic);
 if (output.ready) {
+    let deferred = null;
     for (const step of input.steps) {
+        if (step.phase !== undefined) {
+            (output.phases ??= []).push(scope.rpc.exports.accessibilityphase(step.phase));
+            continue;
+        }
         load(step.mem);
+        if (step.closeDeferred !== undefined) {
+            hooks.get(0x45bcc0).onLeave.call(deferred, ptr(step.closeDeferred));
+            deferred = null;
+            continue;
+        }
         if (step.family === 'script.call') {
             hooks.get(0x41aa50).call({context: {eax: ptr(step.entry), ebp: ptr(step.ctx)}});
         } else {
@@ -72,6 +85,7 @@ if (output.ready) {
             const invocation = {returnAddress: ptr(step.caller), context: {edi: ptr(step.ctx),
                 ecx: ptr(step.window ?? 0x50100), esp: ptr(step.esp ?? 0x70000)}};
             listener.onEnter.call(invocation);
+            if (step.defer) deferred = invocation;
             if (step.leaveMem !== undefined) load(step.leaveMem);
             if (step.retval !== undefined) listener.onLeave.call(invocation, ptr(step.retval));
         }
@@ -667,6 +681,171 @@ class YosugaInlineTests(unittest.TestCase):
                          ["title", "title_command_context_unavailable"])
         self.assertEqual(run(dict(idle, leaveMem=poll(parent=0x20600)["mem"]), poll())["messages"],
                          ["title", "title_command_context_unavailable"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
+    def test_passive_title_accessibility_earns_fresh_before_and_after(self):
+        rules = json.loads(inline.RULES.read_text(encoding="utf-8"))
+        site = [[0x45BCC0, list(bytes.fromhex("518b4424108b54240c"))],
+                [0x41AA50, list(bytes.fromhex("8b456485c0760f"))]]
+        s = _Snapshot()
+        s.words(s.frames + 8, 0x20500)
+        s.words(0x20500, 0x52CC54)
+        s.words(0x2052C, 0x529518, 0x70500, 5, 5)
+        s.mem[0x70500] = "Title".encode("utf-16le")
+        s.words(0x2053C, 4)
+        s.words(s.values + 12, 0x30500)
+        s.words(0x30500, 0x529DA0, 4)
+        s.words(0x3051C, 0x25196)
+        # No output argument/record exists in these snapshots; the census
+        # must never access command bytes even on an unexpected success.
+        poll = {"ctx": s.edi, "caller": 0x448615, "retval": 4,
+                "mem": [[address, list(data)] for address, data in s.mem.items()]}
+        pending = {k: v for k, v in poll.items() if k != "retval"} | {"defer": True}
+        close = {"mem": poll["mem"], "closeDeferred": 4}
+
+        def run(*steps):
+            wire = {"siteBytes": site, "arch": "ia32", "rules": rules[:1],
+                    "diagnostic": "title_accessibility", "steps": steps}
+            proc = subprocess.run(["node", "-e", _GUM_FIXTURE, str(inline.SCRIPT)],
+                                  input=json.dumps(wire), text=True, capture_output=True, check=True)
+            return json.loads(proc.stdout)
+
+        ready, before, after = ["title_accessibility_" + name for name in ("ready", "before", "after")]
+        result = run({"phase": 1}, poll, {"phase": 2}, pending, {"phase": 1}, close,
+                     poll, pending, {"phase": 2}, close, poll, {"phase": 2})
+        self.assertEqual(result["installs"], [0x45BCC0])
+        self.assertEqual(result["phases"], [False, False, True, True, False])
+        self.assertEqual(result["messages"], [ready, before, after])
+        self.assertEqual(run(poll, {"phase": 1}, poll, pending, {"phase": 2}, close)["messages"],
+                         [ready, before])  # a poll that began before the request cannot seal
+        for invalid in (dict(poll, retval=0), dict(poll, window=0x50104), dict(poll, ctx=0x40004)):
+            with self.subTest(mode=list(invalid.keys())):
+                self.assertEqual(run(poll, {"phase": 1}, poll, invalid, {"phase": 2}, poll)["messages"],
+                                 [ready, before, "title_accessibility_scope_lost"])
+
+    def test_passive_title_accessibility_host_never_clicks_and_closes(self):
+        exe = Path("fixture") / "yosuga.exe"
+        for mode, expected in (
+                ("pair", ({"status": "candidate_pair", "controls": ["config", "continue"]}, None)),
+                ("no_supported_pair", ({"status": "unavailable", "reason": "no_supported_pair"}, None)),
+                ("provider_changed", ({"status": "unavailable", "reason": "provider_changed"}, None)),
+                ("focus_lost", (None, "inline_title_accessibility_focus_unavailable")),
+                ("focus_cleanup", (None, "inline_title_accessibility_focus_unavailable")),
+                ("scope_lost", (None, "inline_title_accessibility_scope_unavailable")),
+                ("premature", (None, "inline_title_accessibility_scope_unavailable")),
+                ("unsealed", (None, "inline_title_accessibility_scope_timeout"))):
+            with self.subTest(mode=mode):
+                dev = Mock()
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                script = session.create_script.return_value
+                script.exports_sync.install.return_value = True
+                history = []
+
+                def emit(name):
+                    script.on.call_args.args[1]({"type": "send", "payload": "title_accessibility_" + name}, None)
+
+                def request(stage):
+                    history.append(stage)
+                    if stage != 2 or mode != "unsealed":
+                        emit("before" if stage == 1 else "after")
+                    return True
+
+                def resume(_):
+                    emit("ready")
+                    if mode == "premature":
+                        emit("before")
+
+                def snapshot(*_):
+                    history.append("census")
+                    if mode == "scope_lost":
+                        emit("scope_lost")
+                    return mode if mode in ("no_supported_pair", "provider_changed") else "pair"
+
+                @contextmanager
+                def guard(*_):
+                    yield lambda: not (mode == "focus_lost" and "census" in history)
+                    if mode == "focus_cleanup":
+                        raise OSError("private diagnostic")
+
+                script.exports_sync.accessibilityphase.side_effect = request
+                dev.resume.side_effect = resume
+                with patch.object(inline, "tap_owned_client") as tap, patch.object(inline, "tap_owned_escape") as escape, \
+                        patch.object(inline, "foreground_owned_client", return_value=91), \
+                        patch.object(inline.accessibility, "watch_focus", side_effect=guard), \
+                        patch.object(inline.accessibility, "snapshot", side_effect=snapshot):
+                    got = inline._owned(dev, exe.parent, exe, .05, ProcessLookupError, title_accessibility=True)
+                self.assertEqual(got, expected)
+                tap.assert_not_called()
+                escape.assert_not_called()
+                dev.kill.assert_called_once_with(123)
+                session.detach.assert_called_once()
+                if mode in ("pair", "no_supported_pair", "provider_changed"):
+                    self.assertEqual(history, [1, "census", 2])
+
+    def test_passive_title_accessibility_requires_owned_cleanup_and_provider_close(self):
+        for cleanup, provider_close in ((True, True), (True, False), (False, True)):
+            with self.subTest(cleanup=cleanup, provider_close=provider_close):
+                frida = Mock(__version__=inline.FRIDA_VERSION, ProcessNotFoundError=ProcessLookupError)
+                observed = {"status": "candidate_pair", "controls": ["config", "continue"]}
+
+                def _owned(*_, title_accessibility, progress, **_opts):
+                    self.assertIs(title_accessibility, True)
+                    if cleanup:
+                        progress("cleanup_done")
+                    return observed, None
+
+                if not provider_close:
+                    frida.shutdown.side_effect = OSError("ignored private detail")
+                with patch.dict(sys.modules, {"frida": frida}), patch.object(inline.os, "name", "nt"), \
+                        patch.object(inline, "_verify", return_value=("fixture", "yosuga.exe")), \
+                        patch.object(inline, "_owned", side_effect=_owned):
+                    result = inline.observe("fixture", title_accessibility=True, close_provider=True)
+                self.assertEqual(frida.shutdown.call_count, int(cleanup))
+                if not cleanup:
+                    self.assertEqual(result, (None, "inline_cleanup_unavailable"))
+                elif not provider_close:
+                    self.assertEqual(result, (None, "inline_provider_close_unavailable"))
+                else:
+                    self.assertEqual(result, (observed, None))
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell/UIAutomation contract")
+    def test_accessibility_worker_script_parses_on_hosted_windows(self):
+        # Parse the exact embedded worker without asking any process for UI data.
+        payload = base64.b64encode(inline.accessibility._PROBE.encode("utf-8")).decode("ascii")
+        powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        script = (
+            "$ErrorActionPreference='Stop'; Add-Type -AssemblyName UIAutomationClient;"
+            "Add-Type -AssemblyName UIAutomationTypes;"
+            f"$src=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{payload}'));"
+            "$tokens=$null; $errors=$null;"
+            "[void][System.Management.Automation.Language.Parser]::ParseInput($src,[ref]$tokens,[ref]$errors);"
+            "if($errors.Count -ne 0){exit 2}; exit 0"
+        )
+        proc = subprocess.run(
+            [str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        self.assertEqual(proc.returncode, 0, "expected PowerShell UIAutomation and a syntactically valid passive worker")
+
+    def test_accessibility_worker_reports_only_fixed_scoped_results(self):
+        worker = inline.accessibility
+        for reply, result in ((b"pair\r\n", "pair"), (b"provider_changed", "provider_changed"),
+                              (b"facility private string", "provider_unavailable"),
+                              (b"pair\x00", "provider_unavailable"), (b"x"*200, "provider_unavailable")):
+            with self.subTest(result=result), patch.object(worker, "foreground_owned_client", return_value=91), \
+                    patch.dict(worker.os.environ, {"SystemRoot": r"C:\Windows"}), \
+                    patch.object(worker.subprocess, "run", return_value=Mock(returncode=0, stdout=reply)) as run:
+                self.assertEqual(worker.snapshot(123, 91, 10), result)
+                self.assertEqual(run.call_args.kwargs["timeout"], 8)
+                self.assertEqual(run.call_args.kwargs["stderr"], worker.subprocess.DEVNULL)
+        with patch.object(worker, "foreground_owned_client", return_value=92), patch.object(worker.subprocess, "run") as run:
+            self.assertEqual(worker.snapshot(123, 91, 10), "owner_unavailable")
+            run.assert_not_called()
+        with patch.object(worker, "foreground_owned_client", return_value=91), \
+                patch.dict(worker.os.environ, {"SystemRoot": r"C:\Windows"}), \
+                patch.object(worker.subprocess, "run", side_effect=worker.subprocess.TimeoutExpired("owned", 8)):
+            self.assertEqual(worker.snapshot(123, 91, 10), "provider_timeout")
 
     def test_passive_title_command_diagnostic_has_no_input_side_effect(self):
         exe = Path("fixture") / "yosuga.exe"

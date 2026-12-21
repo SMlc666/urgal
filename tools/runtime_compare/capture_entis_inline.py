@@ -14,7 +14,19 @@ def main():
     route = cli.add_mutually_exclusive_group()
     route.add_argument("--route", choices=tuple(win.ROUTES), default="title")
     route.add_argument("--new-game", action="store_true", help=argparse.SUPPRESS)
+    route.add_argument("--title-accessibility", action="store_true",
+                       help="passively test whether the owned Title exposes supported UIA button properties")
     args = cli.parse_args()
+    if args.title_accessibility:
+        phases = []
+        result, reason = win.observe(args.game_dir, title_accessibility=True,
+                                     close_provider=True, progress=phases.append)
+        summary = result if result is not None else {"status": "unavailable", "reason": reason}
+        status = 0 if summary["status"] == "candidate_pair" else 2
+        print(json.dumps(summary, separators=(",", ":")), flush=True)
+        if __name__ == "__main__" and phases and phases[-1] == "provider_closed":
+            os._exit(status)
+        return status
     selected = "new_game" if args.new_game else args.route
     last = None
     if selected == "first_dialogue":

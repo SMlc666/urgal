@@ -219,6 +219,35 @@ observer, then correlate an ordinary press/release with its live
 receiver and subsequent command. The new diagnostic has generated
 positive and rejection controls only; no new stock run is implied.
 
+## Passive Title accessibility census
+
+`capture_entis_inline.py <owned-game-root> --title-accessibility` runs only
+the authenticated Title child, without sending input. The existing Title
+queue hook requires a freshly requested closed poll before and after
+reading accessibility, with the same interpreter, queue receiver and
+Title owner. Every poll in that scope must close without successfully
+returning a command. Win32 foreground and delivered focus-change checks
+can revoke the bracket. Neither a failed poll nor a timeout proves an
+empty queue or an empty menu.
+
+The UI Automation worker uses
+[FromHandle](https://learn.microsoft.com/en-us/dotnet/api/system.windows.automation.automationelement.fromhandle?view=netframework-4.8)
+on the current owned foreground HWND. It walks at most 64 control-view
+nodes at bounded depth, stops before reading foreign controls' properties,
+and ignores unsupported property defaults. A candidate requires two
+agreeing bounded samples of unique exact `ID_CONFIG` and `ID_CONTINUE`
+provider IDs, both Button, enabled, and not offscreen. The worker does
+not read labels or coordinates, invoke a pattern, or report a raw tree.
+A separate worker timeout is capped at eight seconds.
+
+The JSON is either `candidate_pair` with the two normalized names, or
+`unavailable` with a fixed reason. A candidate means those accessible
+properties were observed within the bracket, **not** a hit/readiness
+receipt or a list of all game controls. A custom Sprite UI may expose
+only its container. Do not infer that either button is absent, use
+coordinates to fill gaps, or dispatch based on this diagnostic. Current
+validation is generated only; a real exact-cache Windows run is separate.
+
 ## Title Continue to Load-ready
 
 The paired `continue_load` route stops at the authored Load menu's active

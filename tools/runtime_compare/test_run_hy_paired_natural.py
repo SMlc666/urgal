@@ -744,7 +744,7 @@ INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
              "hy_observe_final_canvas", "hy_observe_first_l_opportunity", "hy_paired_first_l_great",
              "hy_paired_first_l_observation", "entis_compare_continue",
              "entis_compare_new_game",
-             "entis_return_from_config", "entis_measure_bgm")},
+             "entis_return_from_config", "entis_measure_bgm", "entis_title_accessibility")},
           "entis_config_source": "drive"}
 
 
@@ -784,11 +784,12 @@ def gh(source, **state):
 
 
 class ProtectedPairedRouteTests(unittest.TestCase):
-    def gate(self, job, *, auth=None, settings=None, relay="success", cancelled=False):
+    def gate(self, job, *, auth=None, settings=None, relay="success", entis_cache="skipped", cancelled=False):
         job_yaml = WORKFLOW.split(f"\n  {job}:\n", 1)[1].split("\n    environment:", 1)[0]
-        expr = job_yaml.split("${{", 1)[1].split("}}", 1)[0]
+        condition = job_yaml.split("    if: ", 1)[1]
+        expr = condition.split("${{", 1)[1].split("}}", 1)[0] if "${{" in condition else condition.splitlines()[0]
         return gh(expr, github={**AUTH, **(auth or {})}, inputs={**INPUTS, **(settings or {})},
-                  needs={"hy_cache_relay": {"result": relay}, "entis_cache_seed": {"result": "skipped"}},
+                  needs={"hy_cache_relay": {"result": relay}, "entis_cache_seed": {"result": entis_cache}},
                   cancelled=cancelled)
 
     def test_only_owner_main_exact_cache_without_conflicting_modes(self):
@@ -855,6 +856,32 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         direct = {**base, "hy_rhythm_source": "third"}
         self.assertTrue(self.gate("capture", settings=direct, relay="skipped"))
         self.assertFalse(self.gate("hy_cache_relay", settings=direct))
+
+    def test_entis_title_census_is_default_off_and_requires_owned_exact_cache(self):
+        declaration = WORKFLOW.split("      entis_title_accessibility:", 1)[1].split(
+            "      entis_measure_bgm:", 1)[0]
+        self.assertEqual(declaration.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        config = {"profile": "entis-yosuga-config", "entis_config_source": "cache",
+                  "entis_title_accessibility": True}
+        for job in ("entis_cache_seed", "capture"):
+            self.assertTrue(self.gate(job, settings=config, entis_cache="success"), job)
+            for bad in ({"entis_config_source": "drive"}, {"entis_config_source": "warm-cache"},
+                        {"entis_config_source": "warm-draft"}, {"profile": "hy-sr-paired-natural"},
+                        {"profile": "entis-yosuga-first-dialogue"}, {"entis_compare_continue": True},
+                        {"entis_compare_new_game": True}, {"entis_return_from_config": True},
+                        {"entis_measure_bgm": True}):
+                self.assertFalse(self.gate(job, settings={**config, **bad}, entis_cache="success"), (job, bad))
+            for auth in ({"event_name": "pull_request"}, {"actor": "other"}, {"triggering_actor": "other"},
+                         {"ref": "refs/heads/other"}, {"repository": "fork/urgal"}):
+                self.assertFalse(self.gate(job, settings=config, auth=auth, entis_cache="success"), (job, auth))
+        self.assertFalse(self.gate("capture", settings=config, entis_cache="failure"))
+        self.assertFalse(self.gate("capture", settings=config, entis_cache="skipped"))
+        self.assertFalse(self.gate("capture", settings=config, entis_cache="success", cancelled=True))
+        drive = WORKFLOW.split("          ENTIS_DRIVE_ID: ${{ ", 1)[1].split(" }}", 1)[0]
+        self.assertEqual(gh(drive, inputs={**INPUTS, **config}, secrets={}), "")
+        script = WORKFLOW.split("            if ($entisTitleAccessibility) {", 1)[1]
+        self.assertIn('capture_entis_inline.py "$game" --title-accessibility', script.split("}", 1)[0])
+        self.assertIn("exit $LASTEXITCODE", script.split("}", 1)[0])
 
     def test_pair_cannot_fallback_or_get_drive_secret(self):
         steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},
