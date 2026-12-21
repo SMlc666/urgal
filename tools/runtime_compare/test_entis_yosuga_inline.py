@@ -60,7 +60,8 @@ const scope = {
 };
 load(input.siteBytes);
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), scope);
-output.ready = scope.rpc.exports.install(input.wrongPath ? 'C:\\Other\\yosuga.exe' : path, input.rules);
+output.ready = scope.rpc.exports.install(input.wrongPath ? 'C:\\Other\\yosuga.exe' : path,
+                                         input.rules, input.diagnostic);
 if (output.ready) {
     for (const step of input.steps) {
         load(step.mem);
@@ -71,6 +72,7 @@ if (output.ready) {
             const invocation = {returnAddress: ptr(step.caller), context: {edi: ptr(step.ctx),
                 ecx: ptr(step.window ?? 0x50100), esp: ptr(step.esp ?? 0x70000)}};
             listener.onEnter.call(invocation);
+            if (step.leaveMem !== undefined) load(step.leaveMem);
             if (step.retval !== undefined) listener.onLeave.call(invocation, ptr(step.retval));
         }
     }
@@ -595,6 +597,117 @@ class YosugaInlineTests(unittest.TestCase):
                 invalid = dict(bgm_rule, where={**bgm_rule["where"], **altered})
                 self.assertEqual(run(route=config_route + [invalid]),
                                  dict(ready=False, installs=[], messages=[], detached=[]))
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
+    def test_passive_title_command_requires_its_live_queue_and_owner(self):
+        rules = json.loads(inline.RULES.read_text(encoding="utf-8"))
+        sites = [[0x45BCC0, list(bytes.fromhex("518b4424108b54240c"))],
+                 [0x41AA50, list(bytes.fromhex("8b456485c0760f"))]]
+
+        def poll(*, command="ID_CONFIG", retval=0, window=0x50100, parent=0x20500,
+                 frame_name="Title", resume=0x25196, caller=0x448615, ctx=None,
+                 wrong_tag=False, continuation=0x2702F):
+            s = _Snapshot()
+            s.words(s.frames + 8, parent)
+            s.words(parent, 0x52CC54)
+            s.words(parent + 0x2C, 0x529518, 0x70500, len(frame_name), len(frame_name))
+            s.mem[0x70500] = frame_name.encode("utf-16le")
+            s.words(parent + 0x3C, 4)
+            s.words(s.values + 12, 0x30500)
+            s.words(0x30500, 0x529DA0, 4)
+            s.words(0x3051C, resume)
+            s.words(s.saved + 0x1C, continuation)
+            s.words(s.esp + 4, 0x70300)
+            if command is not None:
+                s.words(0x70300, 0x52AF20 + int(wrong_tag))
+                s.words(0x70308, 0x70400, len(command))
+                s.mem[0x70400] = (command + "\0").encode("utf-16le")
+            step = {"ctx": s.edi if ctx is None else ctx, "caller": caller, "window": window,
+                    "mem": [[address, list(data)] for address, data in s.mem.items()]}
+            if retval is not None:
+                step["retval"] = retval
+            return step
+
+        def run(*steps, mode="title_command", route=None):
+            wire = {"siteBytes": sites, "arch": "ia32", "rules": rules[:1] if route is None else route,
+                    "steps": steps}
+            if mode is not None:
+                wire["diagnostic"] = mode
+            proc = subprocess.run(["node", "-e", _GUM_FIXTURE, str(inline.SCRIPT)],
+                                  input=json.dumps(wire), text=True, capture_output=True, check=True)
+            return json.loads(proc.stdout)
+
+        idle = poll(command=None, retval=4)
+        for raw, control in (("ID_CONFIG", "config"), ("ID_CONTINUE", "continue")):
+            with self.subTest(control=control):
+                recognized = {"marker": "title_command_seen", "control": control}
+                self.assertEqual(run(idle, poll(command=raw), poll())["messages"], ["title", recognized])
+        self.assertEqual(run(idle, poll())["installs"], [0x45BCC0])
+        self.assertEqual(run(idle, poll(), mode=None)["messages"], ["title"])
+        self.assertEqual(run(idle, poll(), mode=None)["installs"], [0x45BCC0, 0x41AA50])
+        for mode, route in (("any_command", None), ("title_command", rules[:2]), (False, None)):
+            with self.subTest(mode=mode, route=route):
+                self.assertFalse(run(mode=mode, route=route)["ready"])
+        self.assertEqual(run(poll(), idle, poll())["messages"], ["title", "title_command_prebaseline"])
+        self.assertEqual(run(idle, poll(retval=4, wrong_tag=True))["messages"], ["title"])
+        self.assertEqual(run(idle, poll(caller=0x448FF0), poll())["messages"],
+                         ["title", {"marker": "title_command_seen", "control": "config"}])
+        self.assertEqual(run(idle, poll(command="ID_EXITGAME"), poll())["messages"],
+                         ["title", "title_command_other"])
+        self.assertEqual(run(idle, poll(command="ID_HIDDEN"), poll())["messages"],
+                         ["title", "title_command_other"])
+        for invalid in (poll(window=0x50104), poll(parent=0x20600), poll(frame_name="Alien"),
+                        poll(resume=0x27233), poll(wrong_tag=True), poll(ctx=0x40004),
+                        poll(continuation=0x37622), poll(command=None),
+                        dict(poll(), leaveMem=poll(parent=0x20600)["mem"])):
+            with self.subTest(index=repr(invalid)[:60]):
+                self.assertEqual(run(idle, invalid, poll())["messages"],
+                                 ["title", "title_command_context_unavailable"])
+        self.assertEqual(run(poll(retval=None), poll())["messages"],
+                         ["title", "title_command_context_unavailable"])
+        self.assertEqual(run(dict(idle, leaveMem=poll(parent=0x20600)["mem"]), poll())["messages"],
+                         ["title", "title_command_context_unavailable"])
+
+    def test_passive_title_command_diagnostic_has_no_input_side_effect(self):
+        exe = Path("fixture") / "yosuga.exe"
+        candidate = {"marker": "title_command_seen", "control": "continue"}
+        for sequence, expected in (
+            (["title", candidate], ({"title": inline.TITLE, "command_seen": "continue"}, None)),
+            ([candidate, "title"], (None, "inline_title_command_message_unavailable")),
+            (["title", dict(candidate, control="unknown")], (None, "inline_title_command_message_unavailable")),
+            (["title", dict(candidate, coordinate=[1, 2])], (None, "inline_title_command_message_unavailable")),
+            (["title", "title_command_prebaseline"], (None, "inline_title_command_prebaseline")),
+            (["title", "title_command_other"], (None, "inline_title_command_other")),
+            (["title"], (None, "inline_title_command_unobserved")),
+        ):
+            with self.subTest(sequence=sequence):
+                dev = Mock()
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                script = session.create_script.return_value
+                script.exports_sync.install.return_value = True
+
+                def resume(_):
+                    for value in sequence:
+                        script.on.call_args.args[1]({"type": "send", "payload": value}, None)
+
+                dev.resume.side_effect = resume
+                with patch.object(inline, "tap_owned_client") as tap, patch.object(inline, "tap_owned_escape") as escape:
+                    actual = inline._owned(dev, exe.parent, exe, 0, ProcessLookupError, title_command=True)
+                self.assertEqual(actual, expected)
+                tap.assert_not_called()
+                escape.assert_not_called()
+                dev.kill.assert_called_once_with(123)
+                session.detach.assert_called_once()
+                script.exports_sync.install.assert_called_once_with(str(exe),
+                    json.loads(inline.RULES.read_text())[:1], "title_command")
+
+        dev = Mock()
+        self.assertEqual(inline._owned(dev, exe.parent, exe, 0, ProcessLookupError,
+                                       route="config", title_command=True),
+                         (None, "inline_profile_unavailable"))
+        dev.spawn.assert_not_called()
 
     def test_owned_lifecycle(self):
         class AlreadyExited(Exception):

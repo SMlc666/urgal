@@ -79,6 +79,11 @@ ROUTES = {
     "config_bgm": ("entis_yosuga_config_bgm_r1.template.json", (401, 398)),
 }
 TITLE = {"event": "scene.ready", "t_us": 0, "fields": {"scene": "title"}}
+_TITLE_COMMAND_FAILURES = {
+    "title_command_context_unavailable": "inline_title_command_context_unavailable",
+    "title_command_prebaseline": "inline_title_command_prebaseline",
+    "title_command_other": "inline_title_command_other",
+}
 
 
 class CleanupUnavailable(Exception):
@@ -98,8 +103,15 @@ def _verify(game, *, route="title"):
     return base, base / FILES[0][0]
 
 
-def observe(game, timeout=90, *, route="title", progress=None, close_provider=False):
-    """Never attaches by an external process id or name; no hardware fallback."""
+def observe(game, timeout=90, *, route="title", progress=None, close_provider=False, title_command=False):
+    """Never attaches by an external process id or name; no hardware fallback.
+
+    title_command opts into a passive Title-only diagnostic. It sends no
+    input, and reports a known command consumed, not a witnessed offer or
+    attribution to a host press.
+    """
+    if type(title_command) is not bool or (title_command and route != "title"):
+        return None, "inline_profile_unavailable"
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
     try:
@@ -115,7 +127,7 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
     try:
         if route != "first_dialogue" or not close_provider:
             return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
-                          route=route, progress=progress)
+                          route=route, progress=progress, title_command=title_command)
 
         child_clean = False
 
@@ -146,8 +158,8 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
         return None, "inline_host_unavailable"
 
 
-def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress=None):
-    if route not in ROUTES:
+def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress=None, title_command=False):
+    if route not in ROUTES or type(title_command) is not bool or (title_command and route != "title"):
         return None, "inline_profile_unavailable"
     profile_name, point = ROUTES[route]
     returning = route == "config_return"
@@ -208,6 +220,20 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
             marker = None
         with lock:
             if settled:
+                return
+            if title_command:
+                if received == 0 and marker == "title":
+                    received = 1
+                    results.put_nowait(("title", None, None))
+                    return
+                settled = True
+                if (received == 1 and type(payload) is dict and payload.keys() == {"marker", "control"}
+                        and payload["marker"] == "title_command_seen" and type(payload["control"]) is str
+                        and payload["control"] in ("config", "continue")):
+                    results.put_nowait(("title_command_seen", payload["control"], None))
+                else:
+                    reason = _TITLE_COMMAND_FAILURES.get(marker, "inline_title_command_message_unavailable")
+                    results.put_nowait((None, None, reason))
                 return
             if bgm and type(payload) is dict and payload.get("marker") == "bgm_command":
                 valid = (payload.keys() == {"marker", "notification"}
@@ -275,7 +301,10 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         script.on("message", message)
         script.load()
         phase("script_loaded")
-        if script.exports_sync.install(str(exe), rules) is not True:
+        # Leave all existing installs untouched. Only the disabled-by-default
+        # passive Title diagnostic passes the fixed third argument.
+        params = (str(exe), rules, "title_command") if title_command else (str(exe), rules)
+        if script.exports_sync.install(*params) is not True:
             return None, "inline_site_unavailable"
         phase("installed")
         device.resume(pid)
@@ -291,7 +320,15 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
                 if reason or marker != marker_expected:
                     return None, reason or "inline_message_unavailable"
                 if profile is None:
-                    return TITLE, None
+                    if not title_command:
+                        return TITLE, None
+                    try:
+                        outcome, control, failure = results.get(timeout=max(0, until - monotonic()))
+                    except Empty:
+                        return None, "inline_title_command_unobserved"
+                    if failure or outcome != "title_command_seen":
+                        return None, failure or "inline_title_command_message_unavailable"
+                    return {"title": TITLE, "command_seen": control}, None
                 tick = monotonic_ns()
                 if first is None:
                     first = tick
