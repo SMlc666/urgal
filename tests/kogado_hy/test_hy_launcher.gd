@@ -5,6 +5,7 @@ extends SceneTree
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
+const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_channel.gd")
 var failures := 0
 var extra_input := 0
 var _title_discovery_exercised := false
@@ -14,6 +15,8 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if not args.is_empty() and args[0] == "--generated-hy-title-channel-v1":
 		call_deferred("_run_title_channel", args.slice(1))
+	elif args.size() == 2 and args[0] == "--stage-generated-hy-title-fixture":
+		call_deferred("_stage_title_fixture", args[1])
 	else:
 		call_deferred("_run")
 
@@ -234,7 +237,7 @@ func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 	root.push_input(mouse, true)
 
 
-static func _make_title_offer_fixture(game: String, free_enabled: bool) -> void:
+static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed := false) -> void:
 	_make_fixture(game, false, true)
 	var form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
 	for node: Dictionary in form.children:
@@ -250,77 +253,50 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool) -> void:
 	stream.store_buffer(TitleFixture.serialize(preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form("TSongSelectMenu")))
 	stream.close()
 	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
-	_write_pack_entries(game.path_join("SR.pak"), {
+	var art := {
 		"TitleBack": UrgalSurface.new(640, 480, Color.CORNFLOWER_BLUE).image.save_png_to_buffer(),
 		"TitleStart": button, "TitleFree": button,
 		"SSelBG": UrgalSurface.new(640, 480, Color.DARK_SLATE_GRAY).image.save_png_to_buffer(),
 		"SSelBtnPlay": UrgalSurface.new(48, 180, Color.ORANGE).image.save_png_to_buffer(),
-	})
+	}
+	if delayed:
+		# Generated assets activate the actual Start Wait and Free Play wipe;
+		# no callback, timing hook, or destination in the channel is replaced.
+		art["Wait"] = UrgalSurface.new(240, 352, Color.CORAL).image.save_png_to_buffer()
+		art["FadeMask14_Windmill.bmp"] = UrgalSurface.new(640, 480, Color.GRAY).image.save_png_to_buffer()
+	_write_pack_entries(game.path_join("SR.pak"), art)
 	var song := game.path_join("Song/SR01")
 	DirAccess.make_dir_recursive_absolute(song)
 	_write_pack(song.path_join("Song.pak"), "songtitle", button)
 
 
-# Opt-in, asset-free owned channel. Like the ordinary hosted test, this uses
-# the real authored DFM controls, matched viewport release and CPU readiness.
-const TITLE_CHANNEL_PREFIX := "HY_TITLE_CHANNEL_V1 "
-
-
-func _run_title_channel(args: PackedStringArray) -> void:
-	if args.size() != 2 or args[0].length() != 32 or args[1] not in ["both", "start-only"]:
+# One-way setup for testing the real child entry on the same generated assets.
+func _stage_title_fixture(folder: String) -> void:
+	var dir := DirAccess.open(folder) if folder.is_absolute_path() else null
+	if not folder.get_file().begins_with("urgal-hy-authored-fixture-") or dir == null \
+			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return
-	var nonce := args[0]
-	for byte: int in nonce.to_utf8_buffer():
-		if not (byte >= 48 and byte <= 57 or byte >= 97 and byte <= 102):
-			quit(2)
-			return
-	var temp := DirAccess.create_temp("urgal-hy-title-channel")
+	_make_title_offer_fixture(folder.path_join("game"), true, true)
+	print("HY_GENERATED_TITLE_FIXTURE=READY")
+	quit(0)
+
+
+# Generated assets exercise exactly the same owned channel as a staged install.
+func _run_title_channel(args: PackedStringArray) -> void:
+	if args.size() != 2 or args[1] not in ["both", "start-only", "both-delayed"]:
+		quit(2)
+		return
+	var temp := DirAccess.create_temp("urgal-hy-title-fixture")
 	if temp == null:
 		quit(2)
 		return
 	var fixture := temp.get_current_dir()
 	var game := fixture.path_join("game")
-	_make_title_offer_fixture(game, args[1] == "both")
-	var host := LAUNCHER.instantiate() as UrgalLauncher
-	host.save_root = fixture.path_join("saves")
-	root.add_child(host)
-	var result := {}
-	var saves: UrgalSaveSandbox
-	if host.boot_game_dir(game).ok:
-		var p := host.active_player as KogadoHyMainPlayer
-		saves = p.saves if p != null else null
-		var deadline := Time.get_ticks_msec() + 1000
-		while Time.get_ticks_msec() < deadline:
-			await process_frame
-			var offer := TitleDriver.observe_title_actions(host)
-			if offer.is_empty():
-				continue
-			print(TITLE_CHANNEL_PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))
-			var raw := OS.read_buffer_from_stdin(35)
-			if raw.size() == 34:
-				var request := raw.get_string_from_ascii()
-				if request.begins_with(nonce + ":"):
-					var op := request.substr(33, 1)
-					if op == "X":
-						result = {"kind": "closed"}
-					elif op in ["S", "F"]:
-						var action := "start" if op == "S" else "free_play"
-						var receipt := TitleDriver.submit_title_action(host, offer, action)
-						if receipt.get("accepted") == action and receipt.get("scene") in ["story_wait", "song_select"]:
-							# Both witnesses came back together. Do not invent timing between them.
-							result = {"kind": "action", "accepted": receipt.accepted, "scene": receipt.scene}
-			break
-	host.stop_game()
-	var clean := host.active_player == null and host.active_engine == null and saves != null and saves.list_files().is_empty()
-	host.free()
+	_make_title_offer_fixture(game, args[1] != "start-only", args[1] == "both-delayed")
+	var result := await TitleChannel.serve(self, game, args[0])
 	temp = null
-	if not result.is_empty() and clean and not DirAccess.dir_exists_absolute(fixture):
-		result["nonce"] = nonce
-		print(TITLE_CHANNEL_PREFIX + JSON.stringify(result))
-		quit(0)
-	else:
-		quit(2)
+	TitleChannel.finish(self, args[0], result if not DirAccess.dir_exists_absolute(fixture) else {})
 
 
 func _check_title_discovery(host: UrgalLauncher) -> void:

@@ -61,7 +61,7 @@ step's action. Process ownership, timeouts, safe action semantics, and terminal
 emission are the adapter's responsibility. The comparison CLI never executes
 an action, even if its profile names one.
 
-## Reference-led exploration (generated fixture)
+## Reference-led exploration
 
 `explore(profile, start_left, start_right)` is a Python API for a trusted
 test harness. Unlike the fixed-route CLI, it discovers enabled semantic
@@ -112,6 +112,31 @@ URGAL_GENERATED_CHANNEL_GODOT="$(command -v godot)" PYTHONPATH=tools/runtime_com
 
 These cases do not run the originals, establish multi-action session
 coverage, or compare images, audio, hardware presentation, or timing.
+
+### Authored Hy port title-entry window
+
+The trusted pair launcher can use `title_channel.start_hy_authored_title_port`
+as the right session factory for `explore`. Supply the prepared Godot binary
+and imported project, a verified staged game directory, and the verified
+project tree as `port_tree`. The separate Hy profile's right adapter is
+`hy_port_title` and its fingerprint is that tree. Verification and staging
+remain with the caller; this adapter downloads nothing and does not run
+the original executable.
+
+The child boots the ordinary launcher with an empty temporary save
+root, parks at the real title offer, accepts one normal viewport gesture
+and requires its matched release plus a current CPU submission. For
+Free Play's page wipe, the terminal CPU submission must be observed
+before the later input unlock. There is no prescribed Start/Free Play
+order or expected destination per action. The generated Hy test exercises
+both delayed production paths using generated assets through the same
+entry point and factory.
+
+Limit the profile to one title action per fresh branch and the next stable
+`story_wait` or `song_select` output. These are terminal for this window,
+not for the whole game. Other controls and deeper branches are not
+covered. This port entry alone is not an authored pair result and reports
+no pixel, sound, frame-cadence, timing or hardware equivalence.
 
 ## Authored checkpoint: Entis/Yosuga
 

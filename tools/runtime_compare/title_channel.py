@@ -1,0 +1,212 @@
+"""Bounded, owned Godot child sessions for the local semantic explorer."""
+from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import partial
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import re
+import subprocess
+import tempfile
+from threading import Thread
+import uuid
+
+from compare import Refused, _json
+
+PROJECT = Path(__file__).resolve().parents[2]
+_BASE_ENV = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL"})
+_ISOLATED = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
+             "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TEMP", "TMP", "TMPDIR")
+
+
+@dataclass(frozen=True)
+class TitleChannel:
+    prefix: bytes
+    script: str
+    flag: str
+    codes: dict[str, bytes]
+    scenes: tuple[str, ...]
+    timed: bool
+
+
+_CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_")
+TIMEOUT = 8
+_CHANNEL_BAD_PIPE = object()
+
+HY_PREFIX = b"HY_TITLE_CHANNEL_V1 "
+HY_CODES = {"start": b"S", "free_play": b"F"}
+HY_STATES = ("story_wait", "song_select")
+HY_AUTHORED_ADAPTER = "hy_port_title"
+_HY_AUTHORED = TitleChannel(
+    HY_PREFIX, "tools/runtime_compare/drivers/hy_title_channel.gd", "--hy-title-channel-v1",
+    HY_CODES, HY_STATES, False)
+
+
+class TitlePort:
+    def __init__(self, proc, channel, nonce, header, accepts, *, timeout=TIMEOUT):
+        self.proc, self.channel, self.nonce, self.header, self.accepts = proc, channel, nonce, header, accepts
+        self.timeout = timeout
+        self.sent = False
+        self.scene = "title"
+        self.output = Queue()
+        self.reader = Thread(target=self._read_pipe, daemon=True)
+        self.reader.start()
+
+    def read_offer(self):
+        offer = self._record("offer", {"enabled"})
+        self.enabled = offer["enabled"]
+        if (type(self.enabled) is not list or len(self.enabled) > len(self.channel.codes)
+                or any(type(name) is not str or name not in self.channel.codes for name in self.enabled)):
+            raise Refused("explore_enabled")
+        self.actions = {name: partial(self._action, name) for name in self.channel.codes}
+
+    def _read_pipe(self):
+        try:
+            marked = 0
+            for _ in range(48):
+                line = self.proc.stdout.readline(2049)
+                if not line:
+                    self.output.put(None)
+                    return
+                if (len(line) > 2048 or not line.endswith(b"\n") or b"SCRIPT ERROR:" in line
+                        or b"Parse Error:" in line):
+                    break
+                if line.startswith(self.channel.prefix):
+                    marked += 1
+                    if marked > 2:
+                        break
+                    self.output.put(line[len(self.channel.prefix):])
+                elif line.startswith(_CHANNEL_FAMILIES):
+                    break
+        except (OSError, ValueError):
+            pass
+        self.output.put(_CHANNEL_BAD_PIPE)
+
+    def _next(self):
+        try:
+            return self.output.get(timeout=self.timeout)
+        except Empty as exc:
+            raise Refused("explore_action_receipt") from exc
+
+    def _record(self, kind, fields):
+        raw = self._next()
+        if type(raw) is not bytes:
+            raise Refused("explore_action_receipt")
+        row = _json(raw)
+        if (type(row) is not dict or set(row) != fields | {"kind", "nonce"}
+                or row["kind"] != kind or row["nonce"] != self.nonce):
+            raise Refused("explore_action_receipt")
+        return row
+
+    def observe(self):
+        terminal = self.scene != "title"
+        # While awaiting our one request, the Godot script is parked at the
+        # exact offer that supplied this list; it rechecks before a press.
+        return {"state": scene_state(self.scene), "enabled": [] if terminal else self.enabled,
+                "terminal": terminal}
+
+    def _finish(self, code, kind, fields):
+        if self.sent:
+            raise Refused("explore_action_receipt")
+        self.sent = True
+        pipe = self.proc.stdin
+        request = self.nonce.encode("ascii") + b":" + code
+        if pipe.write(request) != len(request):
+            raise Refused("explore_action_receipt")
+        pipe.close()  # the child requires exactly one whole request and EOF
+        row = self._record(kind, fields)
+        if self._next() is not None:
+            raise Refused("explore_action_receipt")
+        try:
+            if self.proc.wait(timeout=self.timeout) != 0:
+                raise Refused("explore_action_receipt")
+        except subprocess.TimeoutExpired as exc:
+            raise Refused("explore_action_receipt") from exc
+        return row
+
+    def close(self):
+        if not self.sent:
+            self._finish(b"X", "closed", set())
+
+    @contextmanager
+    def _action(self, name):
+        fields = {"accepted", "scene", "after_us"} if self.channel.timed else {"accepted", "scene"}
+        row = self._finish(self.channel.codes[name], "action", fields)
+        if row["accepted"] != name:
+            raise Refused("explore_action_receipt")
+        # Hy's two same-callback witnesses do not establish elapsed time.
+        relative = row.get("after_us", 0)
+        if row["scene"] not in self.channel.scenes or type(relative) is not int or not 0 <= relative <= 5_000_000:
+            raise Refused("explore_settlement")
+        self.scene = row["scene"]
+        if self.accepts is not None:
+            self.accepts.append(name)
+        yield _stream(self.header, accepted_action(name), scene_state(self.scene, relative), {"end": True})
+
+
+
+@contextmanager
+def start_title_port(godot, channel, header, args, accepts=None, *, project=PROJECT, timeout=TIMEOUT):
+    """One trusted diagnostic child; profile/trace data cannot choose argv."""
+    nonce = uuid.uuid4().hex
+    with tempfile.TemporaryDirectory(prefix="urgal-title-channel-") as root:
+        env = {k: v for k, v in os.environ.items() if k.upper() in _BASE_ENV}
+        for key in _ISOLATED:
+            folder = Path(root) / key
+            folder.mkdir()
+            env[key] = str(folder)
+        proc = subprocess.Popen(
+            [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
+             "res://" + channel.script, "--", channel.flag, nonce, *args],
+            cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        port = None
+        try:
+            port = TitlePort(proc, channel, nonce, header, accepts, timeout=timeout)
+            port.read_offer()
+            yield port
+            port.close()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            try:
+                proc.wait(timeout=TIMEOUT)
+            except subprocess.TimeoutExpired as exc:
+                raise Refused("explore_action_receipt") from exc
+            if port is not None:
+                port.reader.join(timeout=TIMEOUT)
+            proc.stdin.close()
+            proc.stdout.close()
+
+
+def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT):
+    """Right factory for an already verified staged, unpatched Hy installation.
+
+    The caller verifies the staged bytes and exact imported project tree; this
+    adapter owns the actual Godot boot, gesture, settled CPU receipt and exit.
+    The tree label binds that caller's verification to the separate Hy profile.
+    """
+    identity = {"adapter": HY_AUTHORED_ADAPTER, "fingerprint": port_tree}
+    if (type(port_tree) is not str or re.fullmatch(r"[0-9a-f]{40}", port_tree) is None
+            or profile.get("right") != identity):
+        raise Refused("unsupported_fingerprint")
+    game = Path(game).resolve(strict=True)
+    project = Path(project).resolve(strict=True)
+    godot = Path(godot).resolve(strict=True)
+    if not game.is_dir() or not (project / "project.godot").is_file() or not godot.is_file():
+        raise Refused("adapter_unavailable")
+    return start_title_port(godot, _HY_AUTHORED, {"schema": 1, **identity, "status": "ready"},
+                            (str(game),), project=project, timeout=65)
+
+
+def scene_state(scene, t_us=0):
+    return {"event": "scene.ready", "t_us": t_us, "fields": {"scene": scene}}
+
+
+def accepted_action(name):
+    return {"event": "action.accepted", "t_us": 0, "fields": {"name": name}}
+
+
+def _stream(*rows):
+    return BytesIO(b"".join(json.dumps(row, separators=(",", ":")).encode("ascii") + b"\n" for row in rows))
