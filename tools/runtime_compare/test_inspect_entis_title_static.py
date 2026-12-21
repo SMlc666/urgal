@@ -25,7 +25,7 @@ DATA_RVA, DATA_RAW = 0x62000, 0x18400
 
 def fixture(*, windows=(0x51000,), queue_mutation=None, view=True, repeated=True,
             begin=True, end=True, split_timer=False, change_ecx=False, source_import_mutation=False,
-            code_label=b".text", zero_fill=False):
+            code_label=b".text", zero_fill=False, timer=True, paint_reversed=False, paint_gap=b""):
     image = bytearray(DATA_RAW + 0x1000)
     image[:2] = b"MZ"
     struct.pack_into("<I", image, 0x3C, 0x80)
@@ -86,12 +86,17 @@ def fixture(*, windows=(0x51000,), queue_mutation=None, view=True, repeated=True
     for start in windows:
         raw = bytearray(external(b"GetCurrentThreadId"))
         raw += b"\x83\xff\x0f\x74\x01\x90"
-        raw += (b"\x81\xfe" if split_timer else b"\x81\xff") + b"\x13\x01\x00\x00\x75\x01\x90"
+        raw += ((b"\x81\xfe" if split_timer else b"\x81\xff") + b"\x13\x01\x00\x00\x75\x01\x90"
+                if timer else b"\x90" * 9)
         raw += call(start + len(raw), 0x50200)
         raw += bytes.fromhex("8b592485db750289cb") if view else b"\x90" * 9
         raw += b"\x83\xff\x0f\x75\x01\x90" if repeated else b"\x90" * 6
-        raw += external(b"BeginPaint") if begin else b"\x90" * 6
-        raw += call(start + len(raw), 0x50240) if end else b"\x90" * 5
+        for name in ("end", "begin") if paint_reversed else ("begin", "end"):
+            if name == "begin":
+                raw += external(b"BeginPaint") if begin else b"\x90" * 6
+                raw += paint_gap
+            else:
+                raw += call(start + len(raw), 0x50240) if end else b"\x90" * 5
         raw += call(start + len(raw), 0x50220) + b"\xc3"
         put(start, raw)
     return bytes(image)
@@ -167,13 +172,54 @@ class StaticLocatorTests(unittest.TestCase):
                 got = self.run_fixture(queue_mutation=target)
                 self.assertEqual(got, {"reason": "queue_anchor_unverified", "status": "unavailable"})
 
-    def test_missing_paths_do_not_report_type_absence(self):
-        controls = ({"begin": False}, {"end": False}, {"split_timer": True}, {"repeated": False})
+    def test_missing_or_reversed_calls_and_distinct_bodies_do_not_form_a_pair(self):
+        controls = ({"begin": False}, {"end": False}, {"paint_reversed": True},
+                    {"paint_gap": b"\xc3"}, {"paint_gap": b"\xeb\x06"}, {"paint_gap": b"\xcc"})
         for control in controls:
             with self.subTest(control=control):
-                got = self.run_fixture(**control)
-                self.assertEqual(got["reason"], "paint_shape_not_observed", got)
+                got = self.run_fixture(timer=False, **control)
+                self.assertEqual(got["reason"], "paint_pair_not_observed", got)
                 self.assertEqual(got["queue"], "both_calls_verified")
+                self.assertNotIn("paint", got)
+
+    def test_decoded_pair_without_stencil_is_only_a_negative_diagnostic(self):
+        for variant in ({"timer": False}, {"split_timer": True}, {"repeated": False}):
+            with self.subTest(variant=variant):
+                got = self.run_fixture(**variant)
+                self.assertEqual(got["status"], "unavailable")
+                self.assertEqual(got["reason"], "paint_pair_without_dispatch_stencil", got)
+                self.assertEqual(got["queue"], "both_calls_verified")
+                self.assertNotIn("paint", got)
+
+    def test_independent_check_reuses_decoding_and_does_not_run_after_a_candidate(self):
+        data = fixture(split_timer=True)
+        with generated_disassembly(data) as decode:
+            read = MagicMock(side_effect=decode)
+            self.assertEqual(inspect(data, read)["reason"], "paint_pair_without_dispatch_stencil")
+            self.assertEqual(sum(call.args[0] == 0x51000 for call in read.call_args_list), 1)
+
+        data = bytearray(fixture(windows=(0x51000, 0x52000)))
+        # Leave a second seed but remove its original literal prefilter match.
+        struct.pack_into("<I", data, TEXT_RAW + 0x52000 - TEXT_RVA + 14, 0x114)
+        data = bytes(data)
+        with generated_disassembly(data) as decode:
+            read = MagicMock(side_effect=decode)
+            self.assertEqual(inspect(data, read)["status"], "manual_review")
+            self.assertFalse(any(call.args[0] == 0x52000 for call in read.call_args_list))
+
+    def test_decoder_failure_during_independent_pair_check_stays_distinct(self):
+        data = fixture(timer=False)
+        with generated_disassembly(data) as decode:
+            for reason in ("disassembly_unverified", "disassembly_budget"):
+                def failed(start, stop):
+                    if start == 0x51000:
+                        raise Refused(reason)
+                    return decode(start, stop)
+
+                got = inspect(data, failed)
+                self.assertEqual(got["reason"], reason, got)
+                self.assertEqual(got["queue"], "both_calls_verified")
+                self.assertNotIn("paint", got)
 
     def test_fallback_and_receiver_no_overclaims(self):
         got = self.run_fixture(view=False, change_ecx=True)

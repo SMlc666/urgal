@@ -1,5 +1,6 @@
 """Exercise the real explorer and original session facade without stock assets."""
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 import json
 import subprocess
@@ -238,6 +239,99 @@ class HyExplorerFailureTests(unittest.TestCase):
                 self.assertNotIn("/private", json.dumps(self.diagnostic))
 
 
+    def test_original_revalidation_distinguishes_changed_timeout_rpc_and_window(self):
+        api = Mock()
+        api.title_offer.return_value = {"id": 1, "controls": ["start", "free_play"]}
+        api.progress.return_value = "wait_context"
+        live = SimpleNamespace(pid=9, ui=SimpleNamespace(exports_sync=api), overflow=Event(),
+                               detached=Event(), inbox=Queue())
+        state = adapter.OriginalTitle(live, {}, self.diagnostic, self.progress)
+        self.assertEqual(state.observe()["state"]["fields"]["scene"], "title")
+        self.progress.assert_called_with("title_revalidated")
+        for status, result, window in [
+                ("offer_changed", {"id": 2, "controls": ["start", "free_play"]}, "foreground_expected"),
+                ("offer_timeout", None, "background_expected"),
+                ("offer_detached", None, "absent"),
+                ("offer_rpc", OSError("/private/rpc"), "/private/raw_window")]:
+            with self.subTest(status=status), patch.object(adapter, "live_poll") as poll, \
+                    patch.object(adapter, "observe_owned_window", return_value=window) as observe_window:
+                live.detached.set() if status == "offer_detached" else live.detached.clear()
+                if isinstance(result, Exception):
+                    poll.side_effect = result
+                else:
+                    poll.return_value = result
+                with self.assertRaisesRegex(Refused, "^explore_view$"):
+                    state.actions["free_play"]()
+                failure = self.diagnostic["original_failure"]
+                self.assertEqual((failure["phase"], failure["reason"]), ("original_revalidate", status))
+                if status == "offer_timeout":
+                    self.assertEqual(failure["pump"], "wait_context")
+                if status == "offer_rpc":
+                    self.assertEqual(failure["exception"], "os_error")
+                    self.assertNotIn("window", failure)
+                else:
+                    self.assertEqual(failure["window"], window)
+                observe_window.assert_called_once_with(9, size=(640, 480))
+                self.assertNotIn("/private", json.dumps(self.diagnostic))
+                self.assertEqual(poll.call_args.args[1], 1.5)  # No admission or timeout change.
+                api.arm_title_action.assert_not_called()
+        self.assertFalse(state.spent)
+
+    def test_actual_comparator_refusal_uses_authenticated_right_abort_close(self):
+        tree = self.profile["right"]["fingerprint"]
+        nonce = "a" * 32
+        left = Mock(header={"schema": 1, **self.profile["left"], "status": "ready"}, actions={})
+        left.observe.side_effect = Refused("explore_view")
+
+        @contextmanager
+        def reference():
+            yield left
+
+        def row(**fields):
+            return title_channel.HY_PREFIX + json.dumps({"nonce": nonce, **fields}).encode() + b"\n"
+
+        for failure in (None, "broken_x", "premature_exit", "forced_cleanup"):
+            self.diagnostic.clear()
+            self.progress.reset_mock()
+            temporary = Mock()
+            temporary.name = "/private/temp"
+            proc = Mock()
+            proc.poll.return_value = proc.wait.return_value = 0 if failure is None else 2
+            first = row(kind="offer", enabled=["start", "free_play"])
+            last = row(kind="closed")
+            proc.stdout.readline.side_effect = [first] + ([last] if failure is None else []) + [b""]
+            if failure in ("broken_x", "forced_cleanup"):
+                proc.stdin.write.side_effect = BrokenPipeError("/private/pipe")
+            if failure == "forced_cleanup":
+                proc.stdout.close.side_effect = PermissionError("/private/cleanup")
+            proc.stdin.write.return_value = 34
+            with self.subTest(failure=failure), patch.object(Path, "mkdir"), \
+                    patch.object(title_channel.uuid, "uuid4", return_value=SimpleNamespace(hex=nonce)), \
+                    patch.object(title_channel.tempfile, "TemporaryDirectory", return_value=temporary), \
+                    patch.object(title_channel.subprocess, "Popen", return_value=proc):
+                report = explore(self.profile, reference, partial(
+                    adapter._observed_port, Path(adapter.__file__), self.profile, adapter.ROOT,
+                    port_tree=tree, project=adapter.ROOT, diagnostics=self.diagnostic,
+                    progress=self.progress), max_edges=1, max_depth=1)
+            self.assertEqual(report["results"], [
+                {"path": (), "status": "not_run", "first": {"kind": "explore_view"}}])
+            proc.stdin.write.assert_called_once_with(nonce.encode() + b":X")
+            proc.kill.assert_not_called()
+            self.assertIn("port_abort_close", [call.args[0] for call in self.progress.call_args_list])
+            if failure is None:
+                self.assertEqual(self.diagnostic, {})
+                self.assertIn("port_abort_closed", [call.args[0] for call in self.progress.call_args_list])
+                self.assertEqual(proc.wait.call_count, 2)  # Receipt wait, then owned process cleanup.
+            else:
+                kind = "refused" if failure == "premature_exit" else "broken_pipe"
+                note = self.diagnostic["port_abort_close_failure"]
+                self.assertEqual((note["phase"], note["exception"]), ("port_abort_close", kind))
+                if failure == "forced_cleanup":
+                    self.assertEqual(self.diagnostic["port_failure"]["phase"], "port_process_cleanup")
+                self.assertEqual(adapter.smoke_exit({"status": "diff"}, self.diagnostic), 2)
+            self.assertNotIn("/private", json.dumps(self.diagnostic))
+
+
 class HyExplorerBootstrapTests(unittest.TestCase):
     def outcome(self, *, invokes=(), explore=None, unlink=None):
         root = Path("/generated")
@@ -289,4 +383,7 @@ class HyExplorerBootstrapTests(unittest.TestCase):
                 self.assertEqual(raises, "failure" in result)
                 if raises:
                     self.assertEqual(result["failure"]["phase"], "explore")
+                    self.assertEqual(result["comparison"]["first"], {"kind": "smoke_unavailable"})
+                else:
+                    self.assertEqual(result["comparison"], {"status": "not_run", "results": [deliberate]})
                 self.assertNotIn("/private", json.dumps(result))
