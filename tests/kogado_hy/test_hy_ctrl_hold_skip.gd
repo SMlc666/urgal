@@ -24,6 +24,62 @@ func _ctrl(down: bool, side := KEY_LOCATION_LEFT, repeat := false) -> void:
 	root.push_input(key, true)
 
 
+func _pause_resume(player: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:
+	player.avg_auto_mode = false
+	player.engine._hosted_player = player
+	var overlay := player.engine.create_mobile_overlay(player)
+	root.add_child(overlay)
+
+	# Exercise the production overlay's tree pause. The key can go up while
+	# the player cannot receive viewport input, without a focus-out first.
+	var pc := vm.pc
+	_ctrl(true)
+	player._process(0.04)
+	_expect(player._forms.ctrl_skip_held() and vm.pc == pc
+		and is_equal_approx(player.avg_skip_accum, 0.04), "Ctrl has charged part of the wait before suspend")
+	overlay.platform_event(Node.NOTIFICATION_APPLICATION_PAUSED)
+	_expect(paused and not player.can_process(), "Mobile overlay pauses the actual player")
+	_ctrl(false)
+	overlay.platform_event(Node.NOTIFICATION_APPLICATION_RESUMED)
+	_expect(not paused and player.can_process(), "Mobile overlay restores the actual player")
+	player._process(0.5)
+	_expect(vm.waiting_click and vm.pc == pc and not player._skip_unprotected()
+		and is_zero_approx(player.avg_skip_accum), "A keyup lost during suspend cannot skip another wait after resume")
+
+	# A fresh physical hold works again without a synthetic focus-in.
+	_ctrl(false)
+	pc = vm.pc
+	_ctrl(true)
+	player._process(0.061)
+	_expect(vm.pc == pc + 2 and player._forms.ctrl_skip_held(), "A fresh post-resume Ctrl press still advances")
+	_ctrl(false)
+
+	player._actions.avg_command("skip")
+	_ctrl(true)
+	overlay.platform_event(Node.NOTIFICATION_APPLICATION_PAUSED)
+	overlay.platform_event(Node.NOTIFICATION_APPLICATION_RESUMED)
+	_expect(player.avg_skip_mode and not player._forms.ctrl_skip_held(),
+		"Suspend cancels only the momentary hold, preserving the Skip button")
+	pc = vm.pc
+	player._process(0.061)
+	_expect(vm.waiting_click and vm.pc == pc + 2, "Latched Skip still advances after resume")
+	player._actions.avg_command("skip")
+
+	overlay.retire()
+	overlay.free()
+	player.engine._hosted_player = null
+
+	# A standalone application can receive the suspend notification even
+	# without an overlay changing SceneTree.paused.
+	pc = vm.pc
+	_ctrl(true)
+	player.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	player.notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	player._process(0.5)
+	_expect(vm.waiting_click and vm.pc == pc and not player._skip_unprotected(),
+		"Standalone suspend also retires a Ctrl hold without a focus-out")
+
+
 func _run() -> void:
 	var player := KogadoHyMainPlayer.new()
 	var env := OS.get_environment("KOGADO_SR_DIR")
@@ -39,7 +95,7 @@ func _run() -> void:
 	player.set_process(false)
 	player.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
 	var vm := SR01ScriptVM.new()
-	vm.code = PackedByteArray([0x49, 0, 0x49, 0, 0x49, 0, 0x49, 0])
+	vm.code = PackedByteArray([0x49, 0, 0x49, 0, 0x49, 0, 0x49, 0, 0x49, 0, 0x49, 0])
 	vm.waiting_click = true
 	player.engine.vm = vm
 	player.app_state = player.AppState.AVG
@@ -115,6 +171,7 @@ func _run() -> void:
 	_ctrl(true)
 	_ctrl(false)
 	_expect(player.avg_auto_mode and not player.avg_skip_mode, "Ctrl never toggles the independent Auto button")
+	_pause_resume(player, vm)
 	player.free()
 	print("Hy Ctrl hold failures=", failures)
 	quit(0 if failures == 0 else 1)
