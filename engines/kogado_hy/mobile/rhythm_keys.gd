@@ -7,6 +7,8 @@ var _held := {}
 
 
 func _ready() -> void:
+	# The overlay stays active to handle resume, but its touch strip must not.
+	process_mode = PROCESS_MODE_PAUSABLE
 	visibility_changed.connect(_clear)
 
 
@@ -16,7 +18,8 @@ func _clear() -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+	if what in [NOTIFICATION_PAUSED, NOTIFICATION_APPLICATION_PAUSED,
+			NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT]:
 		_clear()
 
 
