@@ -120,3 +120,28 @@ is not an identity join. This host receipt is not stock gameplay proof,
 nor authority to loosen the production gate. No-input, partial, wrong
 owner, duplicate/foreign events or a single verified channel cannot
 produce the two-channel receipt.
+
+## Creator-thread dispatch canary
+
+Native runtime PR CI runs the generated-only x86 canary with:
+
+```powershell
+./tools/runtime_compare/windows_codepage/run.ps1 -CreatorDispatchFixture
+```
+
+It can also be built directly, without the code-page fixtures:
+
+```powershell
+cmake -S tools/runtime_compare/windows_codepage -B build/owned-creator -A Win32
+cmake --build build/owned-creator --config Release --target owned_creator_dispatch_fixture
+./build/owned-creator/Release/owned_creator_dispatch_fixture.exe
+```
+
+Three hidden windows prove actual queued dispatch on the selected creator,
+the other HWND on that creator, and another creator in the same process.
+A layout notification verifies the direct-message control independently.
+A fixed same-process, thread-only observer is compared with that baseline.
+Both `queued_hook_observed` and `dispatch_only_sent_control_observed` are
+successful measurements, not product acceptance. A missing baseline,
+ambiguous result, failed hook or failed cleanup does not pass. No game,
+input, address disclosure, or stock diagnostic is involved.

@@ -137,6 +137,11 @@ jobs:
       - name: Measure Japanese code-page compatibility in Win32
         shell: pwsh
         run: ./tools/runtime_compare/windows_codepage/run.ps1
+      - name: Discriminate creator-thread Win32 dispatch with generated windows
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_codepage/run.ps1 -CreatorDispatchFixture
       - name: Build the Windows Hy codec
         shell: pwsh
         run: |
