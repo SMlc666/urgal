@@ -372,6 +372,14 @@ fn append_siglus_sprite_command(
         "\"explicit_height\":{explicit_h},\"explicit_width\":{explicit_w},\"fit\":"
     );
     push_json_escaped(json, sprite_fit_name(sp.fit));
+    let _ = write!(
+        json,
+        ",\"object_anchor\":{},\"pivot_x\":",
+        if sp.object_anchor { "true" } else { "false" }
+    );
+    push_json_f32(json, sp.pivot_x)?;
+    json.push_str(",\"pivot_y\":");
+    push_json_f32(json, sp.pivot_y)?;
     json.push_str(",\"rotate\":");
     push_json_f32(json, sp.rotate)?;
     json.push_str(",\"scale_x\":");
@@ -382,6 +390,10 @@ fn append_siglus_sprite_command(
     push_json_escaped(json, sprite_size_mode_name(sp.size_mode));
     json.push_str(",\"src_clip\":");
     push_json_clip(json, sp.src_clip);
+    json.push_str(",\"texture_center_x\":");
+    push_json_f32(json, sp.texture_center_x)?;
+    json.push_str(",\"texture_center_y\":");
+    push_json_f32(json, sp.texture_center_y)?;
     if sp.mesh_kind != 0 {
         json.push_str(",\"view_angle_deg\":");
         push_json_f32(json, sp.camera_view_angle_deg)?;
@@ -1073,13 +1085,46 @@ fn composite_siglus_sprite(
         return;
     }
 
-    let (base_x, base_y, dst_w_u, dst_h_u) = match sprite.fit {
-        SpriteFit::FullScreen => (0i32, 0i32, fb_w, fb_h),
+    let (
+        logical_w,
+        logical_h,
+        anchor_x,
+        anchor_y,
+        rect_l,
+        rect_t,
+        rect_w,
+        rect_h,
+        uv_u0,
+        uv_v0,
+        uv_u1,
+        uv_v1,
+        rot,
+    ) = match sprite.fit {
+        SpriteFit::FullScreen => (
+            fb_w as f32,
+            fb_h as f32,
+            0.0f32,
+            0.0f32,
+            0.0f32,
+            0.0f32,
+            fb_w as f32,
+            fb_h as f32,
+            0.0f32,
+            0.0f32,
+            1.0f32,
+            1.0f32,
+            0.0f32,
+        ),
         SpriteFit::PixelRect => {
             let (raw_w, raw_h) = match sprite.size_mode {
                 SpriteSizeMode::Intrinsic => (img.width, img.height),
                 SpriteSizeMode::Explicit { width, height } => (width, height),
             };
+            if raw_w == 0 || raw_h == 0 {
+                return;
+            }
+            let lw = raw_w as f32;
+            let lh = raw_h as f32;
             let sx = if sprite.scale_x.is_finite() && sprite.scale_x > 0.0 {
                 sprite.scale_x
             } else {
@@ -1090,33 +1135,88 @@ fn composite_siglus_sprite(
             } else {
                 1.0
             };
-            let sw = ((raw_w as f32) * sx).round().max(0.0) as u32;
-            let sh = ((raw_h as f32) * sy).round().max(0.0) as u32;
-            (sprite.x, sprite.y, sw, sh)
+            let pivot_x = if sprite.pivot_x.is_finite() {
+                sprite.pivot_x
+            } else {
+                0.0
+            };
+            let pivot_y = if sprite.pivot_y.is_finite() {
+                sprite.pivot_y
+            } else {
+                0.0
+            };
+            let tex_cx = if sprite.texture_center_x.is_finite() {
+                sprite.texture_center_x
+            } else {
+                0.0
+            };
+            let tex_cy = if sprite.texture_center_y.is_finite() {
+                sprite.texture_center_y
+            } else {
+                0.0
+            };
+            let center_x = pivot_x + if sprite.object_anchor { tex_cx } else { 0.0 };
+            let center_y = pivot_y + if sprite.object_anchor { tex_cy } else { 0.0 };
+            let mut local_l = -center_x;
+            let mut local_t = -center_y;
+            let mut local_r = lw - center_x;
+            let mut local_b = lh - center_y;
+            if let Some(c) = sprite.src_clip {
+                local_l = local_l.max(c.left as f32);
+                local_t = local_t.max(c.top as f32);
+                local_r = local_r.min(c.right as f32);
+                local_b = local_b.min(c.bottom as f32);
+            }
+            if local_r <= local_l || local_b <= local_t {
+                return;
+            }
+            let ax = (sprite.x as f32) + if sprite.object_anchor { 0.0 } else { pivot_x };
+            let ay = (sprite.y as f32) + if sprite.object_anchor { 0.0 } else { pivot_y };
+            let r_l = local_l * sx;
+            let r_t = local_t * sy;
+            let r_w = (local_r - local_l) * sx;
+            let r_h = (local_b - local_t) * sy;
+            let u0 = (local_l + center_x) / lw;
+            let v0 = (local_t + center_y) / lh;
+            let u1 = (local_r + center_x) / lw;
+            let v1 = (local_b + center_y) / lh;
+            let r_angle = if sprite.rotate.is_finite() {
+                sprite.rotate
+            } else {
+                0.0
+            };
+            (lw, lh, ax, ay, r_l, r_t, r_w, r_h, u0, v0, u1, v1, r_angle)
         }
     };
-    if dst_w_u == 0 || dst_h_u == 0 {
+    let _ = (logical_w, logical_h);
+    if rect_w <= 0.0 || rect_h <= 0.0 {
         return;
     }
 
-    let (src_l, src_t, src_w, src_h) = match sprite.src_clip {
-        Some(c) => {
-            let l = c.left.clamp(0, img.width as i32) as u32;
-            let t = c.top.clamp(0, img.height as i32) as u32;
-            let r = c.right.clamp(l as i32, img.width as i32) as u32;
-            let b = c.bottom.clamp(t as i32, img.height as i32) as u32;
-            (l, t, r.saturating_sub(l), b.saturating_sub(t))
-        }
-        None => (0, 0, img.width, img.height),
-    };
-    if src_w == 0 || src_h == 0 {
-        return;
+    let (sin_r, cos_r) = rot.sin_cos();
+    let corners = [
+        (rect_l, rect_t),
+        (rect_l + rect_w, rect_t),
+        (rect_l, rect_t + rect_h),
+        (rect_l + rect_w, rect_t + rect_h),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (lx, ly) in corners {
+        let sx = anchor_x + lx * cos_r - ly * sin_r;
+        let sy = anchor_y + lx * sin_r + ly * cos_r;
+        min_x = min_x.min(sx);
+        min_y = min_y.min(sy);
+        max_x = max_x.max(sx);
+        max_y = max_y.max(sy);
     }
 
-    let x0 = base_x.max(0);
-    let y0 = base_y.max(0);
-    let x1 = base_x.saturating_add(dst_w_u as i32).min(fb_w as i32);
-    let y1 = base_y.saturating_add(dst_h_u as i32).min(fb_h as i32);
+    let x0 = (min_x.floor() as i32).max(0);
+    let y0 = (min_y.floor() as i32).max(0);
+    let x1 = (max_x.ceil() as i32).min(fb_w as i32);
+    let y1 = (max_y.ceil() as i32).min(fb_h as i32);
     let (cx0, cy0, cx1, cy1) = match sprite.dst_clip {
         Some(c) => (
             x0.max(c.left),
@@ -1130,22 +1230,30 @@ fn composite_siglus_sprite(
         return;
     }
 
-    let dst_w_f = u64::from(dst_w_u);
-    let dst_h_f = u64::from(dst_h_u);
-    let src_w_u = u64::from(src_w);
-    let src_h_u = u64::from(src_h);
     let fb_stride = (fb_w as usize) * 4;
     let img_stride = (img.width as usize) * 4;
+    let img_w_f = img.width as f32;
+    let img_h_f = img.height as f32;
+    let img_w_max = img.width - 1;
+    let img_h_max = img.height - 1;
+    let du = uv_u1 - uv_u0;
+    let dv = uv_v1 - uv_v0;
 
     for py in cy0..cy1 {
-        let local_y = (py - base_y) as u64;
-        let sy = src_t + ((local_y * src_h_u) / dst_h_f).min(src_h_u - 1) as u32;
+        let rel_y = (py as f32 + 0.5) - anchor_y;
         let dst_row = (py as usize) * fb_stride;
-        let src_row = (sy as usize) * img_stride;
         for px in cx0..cx1 {
-            let local_x = (px - base_x) as u64;
-            let sx = src_l + ((local_x * src_w_u) / dst_w_f).min(src_w_u - 1) as u32;
-            let s_idx = src_row + (sx as usize) * 4;
+            let rel_x = (px as f32 + 0.5) - anchor_x;
+            let ux = rel_x * cos_r + rel_y * sin_r;
+            let uy = -rel_x * sin_r + rel_y * cos_r;
+            if ux < rect_l || ux >= rect_l + rect_w || uy < rect_t || uy >= rect_t + rect_h {
+                continue;
+            }
+            let u = (uv_u0 + ((ux - rect_l) / rect_w) * du).clamp(0.0, 1.0);
+            let v = (uv_v0 + ((uy - rect_t) / rect_h) * dv).clamp(0.0, 1.0);
+            let sx = ((u * img_w_f).floor() as u32).min(img_w_max);
+            let sy = ((v * img_h_f).floor() as u32).min(img_h_max);
+            let s_idx = (sy as usize) * img_stride + (sx as usize) * 4;
             let d_idx = dst_row + (px as usize) * 4;
             let sa = ((u16::from(img.rgba[s_idx + 3]) * u16::from(eff_a)) / 255) as u8;
             if sa == 0 {

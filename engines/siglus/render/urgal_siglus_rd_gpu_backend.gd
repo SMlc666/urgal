@@ -67,7 +67,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
 layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
 layout(set = 0, binding = 2, std430) readonly buffer MaskBuf { uint mask_px[]; };
-layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[11]; };
+layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[12]; };
 
 """ + _GLSL_COMMON + """
 
@@ -128,10 +128,16 @@ void main() {
 	float rect_h = p[2].w;
 	float fx_center = float(px) + 0.5;
 	float fy_center = float(py) + 0.5;
-	if (fx_center < rect_l || fx_center >= rect_l + rect_w || fy_center < rect_t || fy_center >= rect_t + rect_h) return;
+	float anchor_x = p[11].x;
+	float anchor_y = p[11].y;
+	float cos_r = p[11].z;
+	float sin_r = p[11].w;
+	vec2 rel = vec2(fx_center - anchor_x, fy_center - anchor_y);
+	vec2 unrot = vec2(rel.x * cos_r + rel.y * sin_r, -rel.x * sin_r + rel.y * cos_r);
+	if (unrot.x < rect_l || unrot.x >= rect_l + rect_w || unrot.y < rect_t || unrot.y >= rect_t + rect_h) return;
 
-	float uv_u = p[3].x + ((fx_center - rect_l) / rect_w) * (p[3].z - p[3].x);
-	float uv_v = p[3].y + ((fy_center - rect_t) / rect_h) * (p[3].w - p[3].y);
+	float uv_u = p[3].x + ((unrot.x - rect_l) / rect_w) * (p[3].z - p[3].x);
+	float uv_v = p[3].y + ((unrot.y - rect_t) / rect_h) * (p[3].w - p[3].y);
 
 	int tex_w = int(p[0].z);
 	int tex_h = int(p[0].w);

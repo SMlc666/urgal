@@ -25,6 +25,7 @@ var save_root := "user://urgal_launcher_saves"
 
 
 func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	compositor = UrgalLayerCompositor.new()
 	compositor.name = "LayerCompositor"
 	add_child(compositor)

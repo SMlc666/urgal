@@ -199,62 +199,36 @@ func _rasterize_sprite_2d(
 	var mask_center_x: float = float(int(uniforms.get("mask_center_x", 0)))
 	var mask_center_y: float = float(int(uniforms.get("mask_center_y", 0)))
 
-	var fit_str: String = String(tr_dict.get("fit", "PixelRect"))
-	var size_mode: String = String(tr_dict.get("size_mode", "Intrinsic"))
-	var dst_x: float = float(int(tr_dict.get("x", 0)))
-	var dst_y: float = float(int(tr_dict.get("y", 0)))
-	var scale_x: float = float(tr_dict.get("scale_x", 1.0))
-	var scale_y: float = float(tr_dict.get("scale_y", 1.0))
-	if scale_x <= 0.0:
-		scale_x = 1.0
-	if scale_y <= 0.0:
-		scale_y = 1.0
-
-	var logical_w: float = float(target_w)
-	var logical_h: float = float(target_h)
-	if fit_str == "FullScreen":
-		dst_x = 0.0
-		dst_y = 0.0
-		scale_x = 1.0
-		scale_y = 1.0
-		logical_w = float(target_w)
-		logical_h = float(target_h)
-	elif size_mode == "Explicit":
-		logical_w = float(int(tr_dict.get("explicit_width", 0)))
-		logical_h = float(int(tr_dict.get("explicit_height", 0)))
-	elif has_tex:
-		logical_w = float(tex_w)
-		logical_h = float(tex_h)
-	else:
-		logical_w = float(int(tr_dict.get("explicit_width", target_w)))
-		logical_h = float(int(tr_dict.get("explicit_height", target_h)))
-
-	if logical_w <= 0.0 or logical_h <= 0.0:
+	var xf: Dictionary = _extract_sprite_2d_transform(target_w, target_h, tr_dict, cmd, has_tex, tex_w, tex_h)
+	if not bool(xf.get("ok", false)):
+		return xf
+	if bool(xf.get("skip", false)):
 		return {"ok": true}
+	var rect_l: float = float(xf["rect_l"])
+	var rect_t: float = float(xf["rect_t"])
+	var rect_w: float = float(xf["rect_w"])
+	var rect_h: float = float(xf["rect_h"])
+	var uv_u0: float = float(xf["uv_u0"])
+	var uv_v0: float = float(xf["uv_v0"])
+	var uv_u1: float = float(xf["uv_u1"])
+	var uv_v1: float = float(xf["uv_v1"])
+	var anchor_x: float = float(xf["anchor_x"])
+	var anchor_y: float = float(xf["anchor_y"])
+	var cos_r: float = float(xf["cos_r"])
+	var sin_r: float = float(xf["sin_r"])
 
-	# Match upstream render_plan::tona_src_clip_local_rect for PixelRect.
-	var local_left: float = 0.0
-	var local_top: float = 0.0
-	var local_right: float = logical_w
-	var local_bottom: float = logical_h
-	var src_clip_var: Variant = cmd.get("src_clip", tr_dict.get("src_clip", null))
-	if src_clip_var != null:
-		var sc_res: Dictionary = _validate_clip_opt(src_clip_var, "sprite_2d.src_clip")
-		if not bool(sc_res.get("ok", false)):
-			return sc_res
-		var sc_dict: Dictionary = sc_res["clip"]
-		if fit_str == "PixelRect":
-			local_left = maxf(0.0, float(int(sc_dict["left"])))
-			local_top = maxf(0.0, float(int(sc_dict["top"])))
-			local_right = minf(logical_w, float(int(sc_dict["right"])))
-			local_bottom = minf(logical_h, float(int(sc_dict["bottom"])))
-			if local_right <= local_left or local_bottom <= local_top:
-				return {"ok": true}
-
-	var quad_x0: float = dst_x + local_left * scale_x
-	var quad_y0: float = dst_y + local_top * scale_y
-	var quad_x1: float = dst_x + local_right * scale_x
-	var quad_y1: float = dst_y + local_bottom * scale_y
+	var c0x: float = anchor_x + rect_l * cos_r - rect_t * sin_r
+	var c0y: float = anchor_y + rect_l * sin_r + rect_t * cos_r
+	var c1x: float = anchor_x + (rect_l + rect_w) * cos_r - rect_t * sin_r
+	var c1y: float = anchor_y + (rect_l + rect_w) * sin_r + rect_t * cos_r
+	var c2x: float = anchor_x + rect_l * cos_r - (rect_t + rect_h) * sin_r
+	var c2y: float = anchor_y + rect_l * sin_r + (rect_t + rect_h) * cos_r
+	var c3x: float = anchor_x + (rect_l + rect_w) * cos_r - (rect_t + rect_h) * sin_r
+	var c3y: float = anchor_y + (rect_l + rect_w) * sin_r + (rect_t + rect_h) * cos_r
+	var quad_x0: float = minf(minf(c0x, c1x), minf(c2x, c3x))
+	var quad_y0: float = minf(minf(c0y, c1y), minf(c2y, c3y))
+	var quad_x1: float = maxf(maxf(c0x, c1x), maxf(c2x, c3x))
+	var quad_y1: float = maxf(maxf(c0y, c1y), maxf(c2y, c3y))
 
 	var clip_l: int = 0
 	var clip_t: int = 0
@@ -295,16 +269,20 @@ func _rasterize_sprite_2d(
 			solid_g = float(ct[1]) / 255.0
 			solid_b = float(ct[2]) / 255.0
 
+	var du: float = uv_u1 - uv_u0
+	var dv: float = uv_v1 - uv_v0
 	for py in range(y0, y1):
 		var cy: float = float(py) + 0.5
-		if cy < quad_y0 or cy >= quad_y1:
-			continue
-		var v: float = ((cy - dst_y) / scale_y) / logical_h
+		var rel_y: float = cy - anchor_y
 		for px in range(x0, x1):
 			var cx: float = float(px) + 0.5
-			if cx < quad_x0 or cx >= quad_x1:
+			var rel_x: float = cx - anchor_x
+			var ux: float = rel_x * cos_r + rel_y * sin_r
+			var uy: float = -rel_x * sin_r + rel_y * cos_r
+			if ux < rect_l or ux >= rect_l + rect_w or uy < rect_t or uy >= rect_t + rect_h:
 				continue
-			var u: float = ((cx - dst_x) / scale_x) / logical_w
+			var u: float = uv_u0 + ((ux - rect_l) / rect_w) * du
+			var v: float = uv_v0 + ((uy - rect_t) / rect_h) * dv
 			var sr: float = solid_r
 			var sg: float = solid_g
 			var sb: float = solid_b

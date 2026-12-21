@@ -420,6 +420,65 @@ func _test_siglus_engine_and_patch_vfs() -> void:
 	print("[PASS] UrgalSiglusEngine 4-family detection & UrgalVFS patch mount")
 
 
+func _test_sprite_anchor_and_launcher_input_passthrough() -> void:
+	var r := preload("res://tests/siglus/siglus_reference_renderer.gd").new()
+	assert(bool(r.register_solid_texture("quad4", 4, 4, Color(1.0, 0.2, 0.4, 1.0)).get("ok", false)))
+	var plan: Dictionary = {
+		"schema_version": 1,
+		"logical_size": [8, 8],
+		"passes": [{
+			"name": "main",
+			"render_target": "swapchain",
+			"clear_color": [0.0, 0.0, 0.0, 1.0],
+			"commands": [{
+				"kind": "sprite_2d",
+				"pass_name": "main",
+				"render_target": "swapchain",
+				"scissor_rect": null,
+				"blend_state": {"blend": "Normal", "blend_code": 0, "alpha_blend": true, "alpha_test": false, "culling": false},
+				"depth_state": {"depth_test": false, "depth_write": false},
+				"texture_keys": {"tex0": "quad4"},
+				"transform": {
+					"x": 2,
+					"y": 2,
+					"z": 0.0,
+					"fit": "PixelRect",
+					"size_mode": "Intrinsic",
+					"explicit_width": 4,
+					"explicit_height": 4,
+					"scale_x": 1.0,
+					"scale_y": 1.0,
+					"rotate": 0.0,
+					"object_anchor": true,
+					"pivot_x": 2.0,
+					"pivot_y": 2.0,
+					"texture_center_x": 0.0,
+					"texture_center_y": 0.0,
+					"src_clip": null,
+				},
+				"uniforms": {"alpha": 255, "tr": 255},
+			}],
+		}],
+	}
+	var res: Dictionary = r.execute_draw_plan(plan)
+	assert(bool(res.get("ok", false)), "object_anchor render failed: %s" % str(res.get("error", "")))
+	var px: PackedByteArray = res["rgba8"]
+	# (0, 0) must be covered by the anchored 4x4 sprite (top-left = pos(2,2) - pivot(2,2) = (0,0)).
+	assert(px[0] == 255 and px[1] == 51 and px[2] == 102, "Expected anchored sprite at (0,0), got (%d,%d,%d)" % [px[0], px[1], px[2]])
+	# (5, 5) must stay black background (not shifted down-right into [2..6, 2..6]).
+	var idx55: int = (5 * 8 + 5) * 4
+	assert(px[idx55] == 0 and px[idx55 + 1] == 0 and px[idx55 + 2] == 0, "Expected background at (5,5)")
+
+	var main_scene := load("res://scenes/urgal_main.tscn") as PackedScene
+	assert(main_scene != null, "Failed to load urgal_main.tscn")
+	var launcher := main_scene.instantiate() as Control
+	assert(launcher.mouse_filter == Control.MOUSE_FILTER_IGNORE, "UrgalMain root must not swallow game pointer/touch input")
+	launcher.free()
+
+	_passed_sections += 1
+	print("[PASS] Siglus object_anchor/pivot/texture_center transform & UrgalLauncher input passthrough")
+
+
 func _initialize() -> void:
 	print("=== Urgal Core Host & Siglus Renderer E2E Test ===")
 	_tmp_root = OS.get_cache_dir().path_join("urgal_core_host_e2e_%d" % OS.get_process_id())
@@ -429,9 +488,10 @@ func _initialize() -> void:
 	_test_ir_step_has_no_fallback()
 	_test_renderer_2d_blends_clip_wipe_and_fail_closed()
 	_test_siglus_engine_and_patch_vfs()
+	_test_sprite_anchor_and_launcher_input_passthrough()
 
 	_remove_dir_recursive(_tmp_root)
-	if _passed_sections != 4:
+	if _passed_sections != 5:
 		printerr("Core host regression stopped before all assertions completed")
 		quit(1)
 		return

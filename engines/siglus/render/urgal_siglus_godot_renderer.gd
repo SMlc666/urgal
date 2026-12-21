@@ -460,6 +460,136 @@ func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 
 
 
+static func _extract_sprite_2d_transform(
+	target_w: int,
+	target_h: int,
+	tr_dict: Dictionary,
+	cmd: Dictionary,
+	has_tex: bool,
+	tex_w: int,
+	tex_h: int
+) -> Dictionary:
+	var fit_str: String = String(tr_dict.get("fit", "PixelRect"))
+	var size_mode: String = String(tr_dict.get("size_mode", "Intrinsic"))
+	var dst_x: float = float(int(tr_dict.get("x", 0)))
+	var dst_y: float = float(int(tr_dict.get("y", 0)))
+
+	var scale_x: float = float(tr_dict.get("scale_x", 1.0))
+	var scale_y: float = float(tr_dict.get("scale_y", 1.0))
+	var scale_arr_var: Variant = tr_dict.get("scale", null)
+	if typeof(scale_arr_var) == TYPE_ARRAY and (scale_arr_var as Array).size() >= 2:
+		scale_x = float((scale_arr_var as Array)[0])
+		scale_y = float((scale_arr_var as Array)[1])
+	if scale_x <= 0.0:
+		scale_x = 1.0
+	if scale_y <= 0.0:
+		scale_y = 1.0
+
+	var pivot_x: float = float(tr_dict.get("pivot_x", 0.0))
+	var pivot_y: float = float(tr_dict.get("pivot_y", 0.0))
+	var pivot_arr_var: Variant = tr_dict.get("pivot", null)
+	if typeof(pivot_arr_var) == TYPE_ARRAY and (pivot_arr_var as Array).size() >= 2:
+		pivot_x = float((pivot_arr_var as Array)[0])
+		pivot_y = float((pivot_arr_var as Array)[1])
+
+	var tex_cx: float = float(tr_dict.get("texture_center_x", 0.0))
+	var tex_cy: float = float(tr_dict.get("texture_center_y", 0.0))
+	var tex_c_var: Variant = tr_dict.get("texture_center", null)
+	if typeof(tex_c_var) == TYPE_ARRAY and (tex_c_var as Array).size() >= 2:
+		tex_cx = float((tex_c_var as Array)[0])
+		tex_cy = float((tex_c_var as Array)[1])
+
+	var rot: float = 0.0
+	var rot_var: Variant = tr_dict.get("rotate", 0.0)
+	if typeof(rot_var) == TYPE_ARRAY and (rot_var as Array).size() >= 3:
+		rot = float((rot_var as Array)[2])
+	elif typeof(rot_var) == TYPE_FLOAT or typeof(rot_var) == TYPE_INT:
+		rot = float(rot_var)
+
+	var object_anchor: bool = bool(tr_dict.get("object_anchor", false))
+
+	var logical_w: float = float(target_w)
+	var logical_h: float = float(target_h)
+	if fit_str == "FullScreen":
+		return {
+			"ok": true,
+			"skip": false,
+			"anchor_x": 0.0,
+			"anchor_y": 0.0,
+			"rect_l": 0.0,
+			"rect_t": 0.0,
+			"rect_w": float(target_w),
+			"rect_h": float(target_h),
+			"uv_u0": 0.0,
+			"uv_v0": 0.0,
+			"uv_u1": 1.0,
+			"uv_v1": 1.0,
+			"cos_r": 1.0,
+			"sin_r": 0.0,
+			"rot": 0.0,
+		}
+	elif size_mode == "Explicit":
+		logical_w = float(int(tr_dict.get("explicit_width", 0)))
+		logical_h = float(int(tr_dict.get("explicit_height", 0)))
+	elif has_tex:
+		logical_w = float(tex_w)
+		logical_h = float(tex_h)
+	else:
+		logical_w = float(int(tr_dict.get("explicit_width", target_w)))
+		logical_h = float(int(tr_dict.get("explicit_height", target_h)))
+
+	if logical_w <= 0.0 or logical_h <= 0.0:
+		return {"ok": true, "skip": true}
+
+	# Match upstream render_plan::tona_src_clip_local_rect & render_math::transform_local_point.
+	var center_x: float = pivot_x + (tex_cx if object_anchor else 0.0)
+	var center_y: float = pivot_y + (tex_cy if object_anchor else 0.0)
+	var local_left: float = -center_x
+	var local_top: float = -center_y
+	var local_right: float = logical_w - center_x
+	var local_bottom: float = logical_h - center_y
+	var src_clip_var: Variant = cmd.get("src_clip", tr_dict.get("src_clip", null))
+	if src_clip_var != null:
+		var sc_res: Dictionary = _validate_clip_opt(src_clip_var, "sprite_2d.src_clip")
+		if not bool(sc_res.get("ok", false)):
+			return sc_res
+		var sc_dict: Dictionary = sc_res["clip"]
+		if fit_str == "PixelRect":
+			local_left = maxf(local_left, float(int(sc_dict["left"])))
+			local_top = maxf(local_top, float(int(sc_dict["top"])))
+			local_right = minf(local_right, float(int(sc_dict["right"])))
+			local_bottom = minf(local_bottom, float(int(sc_dict["bottom"])))
+			if local_right <= local_left or local_bottom <= local_top:
+				return {"ok": true, "skip": true}
+
+	var anchor_x: float = dst_x if object_anchor else (dst_x + pivot_x)
+	var anchor_y: float = dst_y if object_anchor else (dst_y + pivot_y)
+	var rect_l: float = local_left * scale_x
+	var rect_t: float = local_top * scale_y
+	var rect_w: float = (local_right - local_left) * scale_x
+	var rect_h: float = (local_bottom - local_top) * scale_y
+	if rect_w <= 0.0 or rect_h <= 0.0:
+		return {"ok": true, "skip": true}
+
+	return {
+		"ok": true,
+		"skip": false,
+		"anchor_x": anchor_x,
+		"anchor_y": anchor_y,
+		"rect_l": rect_l,
+		"rect_t": rect_t,
+		"rect_w": rect_w,
+		"rect_h": rect_h,
+		"uv_u0": (local_left + center_x) / logical_w,
+		"uv_v0": (local_top + center_y) / logical_h,
+		"uv_u1": (local_right + center_x) / logical_w,
+		"uv_v1": (local_bottom + center_y) / logical_h,
+		"cos_r": cos(rot),
+		"sin_r": sin(rot),
+		"rot": rot,
+	}
+
+
 static func _pack_sprite_2d_rd_params(
 	target_w: int,
 	target_h: int,
@@ -499,68 +629,23 @@ static func _pack_sprite_2d_rd_params(
 		mask_w = maxi(1, int(me["width"]))
 		mask_h = maxi(1, int(me["height"]))
 
-	var fit_str: String = String(tr_dict.get("fit", "PixelRect"))
-	var size_mode: String = String(tr_dict.get("size_mode", "Intrinsic"))
-	var dst_x: float = float(int(tr_dict.get("x", 0)))
-	var dst_y: float = float(int(tr_dict.get("y", 0)))
-	var scale_x: float = float(tr_dict.get("scale_x", 1.0))
-	var scale_y: float = float(tr_dict.get("scale_y", 1.0))
-	if scale_x <= 0.0:
-		scale_x = 1.0
-	if scale_y <= 0.0:
-		scale_y = 1.0
-
-	var logical_w: float = float(target_w)
-	var logical_h: float = float(target_h)
-	if fit_str == "FullScreen":
-		dst_x = 0.0
-		dst_y = 0.0
-		scale_x = 1.0
-		scale_y = 1.0
-		logical_w = float(target_w)
-		logical_h = float(target_h)
-	elif size_mode == "Explicit":
-		logical_w = float(int(tr_dict.get("explicit_width", 0)))
-		logical_h = float(int(tr_dict.get("explicit_height", 0)))
-	elif has_tex:
-		logical_w = float(tex_w)
-		logical_h = float(tex_h)
-	else:
-		logical_w = float(int(tr_dict.get("explicit_width", target_w)))
-		logical_h = float(int(tr_dict.get("explicit_height", target_h)))
-
-	if logical_w <= 0.0 or logical_h <= 0.0:
+	var xf: Dictionary = _extract_sprite_2d_transform(target_w, target_h, tr_dict, cmd, has_tex, tex_w, tex_h)
+	if not bool(xf.get("ok", false)):
+		return xf
+	if bool(xf.get("skip", false)):
 		return {"ok": true, "skip": true}
-
-	var local_left: float = 0.0
-	var local_top: float = 0.0
-	var local_right: float = logical_w
-	var local_bottom: float = logical_h
-	var src_clip_var: Variant = cmd.get("src_clip", tr_dict.get("src_clip", null))
-	if src_clip_var != null:
-		var sc_res: Dictionary = _validate_clip_opt(src_clip_var, "sprite_2d.src_clip")
-		if not bool(sc_res.get("ok", false)):
-			return sc_res
-		var sc_dict: Dictionary = sc_res["clip"]
-		if fit_str == "PixelRect":
-			local_left = maxf(0.0, float(int(sc_dict["left"])))
-			local_top = maxf(0.0, float(int(sc_dict["top"])))
-			local_right = minf(logical_w, float(int(sc_dict["right"])))
-			local_bottom = minf(logical_h, float(int(sc_dict["bottom"])))
-			if local_right <= local_left or local_bottom <= local_top:
-				return {"ok": true, "skip": true}
-
-	var quad_x0: float = dst_x + local_left * scale_x
-	var quad_y0: float = dst_y + local_top * scale_y
-	var quad_w: float = (local_right - local_left) * scale_x
-	var quad_h: float = (local_bottom - local_top) * scale_y
-	if quad_w <= 0.0 or quad_h <= 0.0:
-		return {"ok": true, "skip": true}
-
-	var uv_u0: float = local_left / logical_w
-	var uv_v0: float = local_top / logical_h
-	var uv_u1: float = local_right / logical_w
-	var uv_v1: float = local_bottom / logical_h
+	var quad_x0: float = float(xf["rect_l"])
+	var quad_y0: float = float(xf["rect_t"])
+	var quad_w: float = float(xf["rect_w"])
+	var quad_h: float = float(xf["rect_h"])
+	var uv_u0: float = float(xf["uv_u0"])
+	var uv_v0: float = float(xf["uv_v0"])
+	var uv_u1: float = float(xf["uv_u1"])
+	var uv_v1: float = float(xf["uv_v1"])
+	var anchor_x: float = float(xf["anchor_x"])
+	var anchor_y: float = float(xf["anchor_y"])
+	var cos_r: float = float(xf["cos_r"])
+	var sin_r: float = float(xf["sin_r"])
 
 	var clip_l: int = 0
 	var clip_t: int = 0
@@ -651,6 +736,8 @@ static func _pack_sprite_2d_rd_params(
 		float(int(uniforms.get("mask_offset_x", 0))), float(int(uniforms.get("mask_offset_y", 0))), solid_r, solid_g,
 		# p[10]
 		solid_b, float(int(uniforms.get("mask_center_x", 0))), float(int(uniforms.get("mask_center_y", 0))), 0.0,
+		# p[11]
+		anchor_x, anchor_y, cos_r, sin_r,
 	])
 	return {"ok": true, "skip": false, "tex_key": tex_key, "mask_key": mask_key, "params": params}
 

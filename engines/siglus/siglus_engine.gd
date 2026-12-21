@@ -570,6 +570,11 @@ func tick(delta_sec: float) -> void:
 		if not bool(exec_res.get("ok", false)):
 			_fail_step(String(exec_res.get("error", "RenderingDevice refused Render IR")))
 			return
+		var plan_w: int = int(exec_res.get("width", 0))
+		var plan_h: int = int(exec_res.get("height", 0))
+		if plan_w > 0 and plan_h > 0:
+			logical_width = plan_w
+			logical_height = plan_h
 	elif (last_step_flags & FRAME_DIRTY) != 0:
 		var rgba: PackedByteArray = core_host.call("acquire_framebuffer_rgba8")
 		var fbw: int = int(core_host.call("get_framebuffer_width"))
@@ -577,6 +582,8 @@ func tick(delta_sec: float) -> void:
 		if fbw < 1 or fbh < 1 or fbw > 16384 or fbh > 16384 or rgba.size() != fbw * fbh * 4:
 			_fail_step("Native core produced an invalid RGBA framebuffer")
 			return
+		logical_width = fbw
+		logical_height = fbh
 		if framebuffer != null:
 			if framebuffer.logical_size.x != fbw or framebuffer.logical_size.y != fbh or framebuffer.surface == null:
 				framebuffer.configure(fbw, fbh)
