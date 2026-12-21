@@ -416,6 +416,10 @@ func window_event(what: int) -> void:
 		Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT, Node.NOTIFICATION_APPLICATION_FOCUS_OUT:
 			_focused = false
 			clear_ctrl_skip()
+		Node.NOTIFICATION_PAUSED, Node.NOTIFICATION_APPLICATION_PAUSED:
+			# A suspended player can miss the viewport's matching key-up.
+			clear_ctrl_skip()
+			return
 		Node.NOTIFICATION_WM_MOUSE_EXIT:
 			pass
 		Node.NOTIFICATION_EXIT_TREE:
