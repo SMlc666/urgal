@@ -114,7 +114,8 @@ class EntisOwnedTests(unittest.TestCase):
             ("port_response", owned.TitlePortFailure("private/secret/path"), "port_response_unverified"),
             ("port_response", owned.TitlePortFailure("port_child_exit_unverified"), "port_child_exit_unverified"),
             ("port_response", owned.TitlePortFailure("port_action_unverified"), "port_action_unverified"),
-            ("port_response", owned.TitlePortFailure("port_consume_unverified"), "port_consume_unverified"),
+            ("port_response", owned.TitlePortFailure("port_consume_arm_unverified"), "port_consume_arm_unverified"),
+            ("port_response", owned.TitlePortFailure("port_consume_not_observed"), "port_consume_not_observed"),
             ("port_response", owned.TitlePortFailure("port_ready_unverified"), "port_ready_unverified"),
             ("port_temp_cleanup", owned.TitlePortFailure("port_codec_not_loaded"), "port_cleanup_unverified"),
         )

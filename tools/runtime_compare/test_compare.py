@@ -620,17 +620,17 @@ sys.exit(0 if case == 'wrong_exit' else 2)
             ("offer", "port_title_owner_unverified", "closed", "port_title_owner_unverified"),
             ("offer", "port_title_targets_unavailable", "closed", "port_title_targets_unavailable"),
             ("action", "port_title_owner_unverified", "closed", None),
-            ("action", "port_consume_unverified", "closed", "port_consume_unverified"),
+            ("action", "port_consume_output_unverified", "closed", "port_consume_output_unverified"),
             ("action", "port_ready_unverified", "closed", "port_ready_unverified"),
-            ("offer", "port_consume_unverified", "closed", None),
+            ("offer", "port_consume_output_unverified", "closed", None),
             ("action", "port_codec_not_loaded", "closed", None),
             ("offer", "private/path", "closed", None),
             ("offer", "port_game_boot_unverified", "wrong_nonce", None),
-            ("action", "port_consume_unverified", "extra_field", None),
+            ("action", "port_consume_output_unverified", "extra_field", None),
             ("offer", "port_game_boot_unverified", "duplicate_key", None),
             ("offer", "port_game_boot_unverified", "extra_row", "port_child_exit_unverified"),
-            ("action", "port_consume_unverified", "late_error", "port_child_exit_unverified"),
-            ("action", "port_consume_unverified", "wrong_exit", "port_child_exit_unverified"),
+            ("action", "port_consume_output_unverified", "late_error", "port_child_exit_unverified"),
+            ("action", "port_consume_output_unverified", "wrong_exit", "port_child_exit_unverified"),
         )
         nonce = "a" * 32
         for phase, reason, case, classified in cases:

@@ -4,8 +4,13 @@ extends SceneTree
 ## launcher, file loader, prologues, main entry, cooperative wait and teardown.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const CSX_VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
+const CSX_HOST := preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
 const ENTIS_COMPARE := preload("res://tools/runtime_compare/drivers/entis_config.gd")
 var failures := 0
+
+
+class CommandFieldBag extends RefCounted:
+	var fields := {}
 
 
 func _initialize() -> void:
@@ -95,6 +100,8 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 	var code := _csx_enter("main") + _csx_call("Title", 0) + PackedByteArray([9, 1])
 	entries["Title"] = code.size()
 	code += _csx_enter("Title")
+	# A CSX object literal invokes the same factory as new WndSpriteCmd.
+	code += _csx_data("receipt") + PackedByteArray([2, 0, 0]) + _name("WndSpriteCmd") + PackedByteArray([3, 255, 1])
 	if form_owner == "title":
 		code += _csx_title_form()
 	var poll := code.size()
@@ -153,13 +160,11 @@ func _boot_discovery(launcher: Variant, game: String, include_continue: bool, in
 	var p: Variant = launcher.active_player
 	var vm: Variant = p.vm
 	var window: Variant = vm.create_object("Window")
-	var receipt: Variant = vm.create_object("Command")
-	receipt.set_field("strID", "")
 	vm.data_vars.resize(5)
 	vm.data_vars[4] = {"name": "window", "value": window}
 	vm.data_by_name["window"] = window
-	vm.data_by_name["receipt"] = receipt
-	vm.data_by_name["next_command"] = vm.create_object("Command")
+	vm.data_by_name["receipt"] = null
+	vm.data_by_name["next_command"] = vm.create_object("WndSpriteCmd")
 	vm.data_by_name["config"] = _discovery_sprite(vm, Vector2i(16, 16), Color.GOLD)
 	vm.data_by_name["continue"] = _discovery_sprite(vm, Vector2i(16, 16), Color.CORNFLOWER_BLUE)
 	var skin: Variant = vm.create_object("ResourceManager")
@@ -191,13 +196,15 @@ func _settle_discovery(p: Variant, timeout_ms := 2000) -> Dictionary:
 	var vm: Variant = p.vm
 	var window: Variant = vm.native_ui_host_window()
 	var receipt: Variant = vm.data_by_name["receipt"]
+	if not receipt is CSX_HOST.HostWndSpriteCmd or receipt.host != p.host:
+		return {}
 	var accepted_at := -1
 	var deadline := Time.get_ticks_msec() + timeout_ms
 	while Time.get_ticks_msec() < deadline:
 		await process_frame
 		if not is_instance_valid(p) or not p.is_running or p.vm != vm or vm.native_ui_host_window() != window:
 			return {}
-		if accepted_at < 0 and not str(receipt.get_field("strID")).is_empty() and p.host.pending_command_count() == 0:
+		if accepted_at < 0 and receipt.fields.has("strID") and p.host.pending_command_count() == 0:
 			accepted_at = Time.get_ticks_usec()
 		if accepted_at < 0 or vm.call_stack.is_empty() or p._presentation_held:
 			continue
@@ -214,7 +221,7 @@ func _settle_discovery(p: Variant, timeout_ms := 2000) -> Dictionary:
 			continue
 		var image: Image = window.readback_bitmap().image
 		var expected := Color.GOLD if branch == "config" else Color.CORNFLOWER_BLUE
-		var accepted: Variant = ENTIS_COMPARE.TITLE_DISCOVERY.find_key(receipt.get_field("strID"))
+		var accepted: Variant = ENTIS_COMPARE.TITLE_DISCOVERY.find_key(receipt.fields.get("strID"))
 		if not accepted is String or image == null or not Rect2i(Vector2i.ZERO, image.get_size()).has_point(Vector2i(32, 32)) \
 				or image.get_pixel(32, 32).to_rgba32() != expected.to_rgba32():
 			return {}
@@ -293,10 +300,14 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 		if p == null:
 			_check(false, "Generated title exploration application boots")
 			break
-		var receipt: Variant = p.vm.data_by_name["receipt"]
 		var offer := await _wait_discovery_offer(p)
 		if offer.is_empty():
 			_check(false, "Generated title published an authored command poll")
+			launcher.stop_game()
+			continue
+		var receipt: Variant = p.vm.data_by_name["receipt"]
+		if not receipt is CSX_HOST.HostWndSpriteCmd or receipt.host != p.host:
+			_check(false, "Generated CSX must have constructed its owned native WndSpriteCmd")
 			launcher.stop_game()
 			continue
 		_check(offer.targets.keys() == (["config", "continue"] if include_continue else ["config"]),
@@ -329,7 +340,8 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 			offer = ENTIS_COMPARE.observe_title_actions(p)
 		retired = ENTIS_COMPARE.observe_title_actions(p)
 		var queued := ENTIS_COMPARE.submit_title_action(p, offer, branch)
-		_check(queued == {"name": branch} and receipt.get_field("strID") == "", "Actual pointer queues one command, not an acceptance")
+		_check(queued == {"name": branch} and receipt is CSX_HOST.HostWndSpriteCmd \
+			and not receipt.fields.has("strID"), "Pointer queues one command; the CSX factory record has not been filled")
 		_check(ENTIS_COMPARE.submit_title_action(p, offer, branch).is_empty(), "The same offer is never spent twice")
 		var watch := ENTIS_COMPARE.watch_title_receipt(p, offer, branch)
 		if watch.is_empty():
@@ -338,36 +350,28 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 			continue
 		var window: int = offer.owner[2]
 		var source: int = offer.targets[branch][1]
-		var seq: int = p.host.peek_command_for_window(window).sequence
+		var pending: Dictionary = p.host.peek_command_for_window(window)
+		var seq: int = pending.sequence
 		if trial == 0 or trial == 4:
-			var correct: Variant = p.vm.create_object("Command")
-			correct.set_field("strID", ENTIS_COMPARE.TITLE_DISCOVERY[branch])
-			correct.set_field("nNotification", 0)
+			var correct: Variant = p.vm.create_object("WndSpriteCmd")
+			correct.fields = {"strID": pending.id, "strFullID": pending.full_id,
+				"nNotification": pending.notification, "nParameter": pending.parameter}
 			if trial == 0:
-				var wrong: Variant = p.vm.create_object("Command")
-				wrong.set_field("strID", ENTIS_COMPARE.TITLE_DISCOVERY[branch])
-				wrong.set_field("nNotification", 1)
-				for foreign: Array in [[window + 1, seq, source, correct], [window, seq + 1, source, correct],
-						[window, seq, source + 1, correct], [window, seq, source, wrong]]:
-					var negative := ENTIS_COMPARE.watch_title_receipt(p, offer, branch)
-					negative.listener.callv(foreign)
-					_check(negative.state.seen == 1 and negative.state.name.is_empty(),
-						"Wrong window, sequence, sprite or notification cannot attest acceptance")
-					_check(ENTIS_COMPARE._unsettled_title_action(negative, branch) == {
-						"kind": "refused", "reason": "port_consume_unverified"}, "Wrong typed receipt is a consumption refusal")
+				_exercise_title_command_refusals(p, offer, branch, [window, seq, source], correct)
 			else:
 				p.host.begin_command_scope("retired_title_fixture")
 				watch.listener.call(window, seq, source, correct)
-				_check(watch.state.seen == 1 and watch.state.name.is_empty(),
-					"An authentic-looking receipt cannot revive a retired command generation")
+				_check(ENTIS_COMPARE._unsettled_title_action(watch, branch).get("reason") == "port_consume_context_unverified"
+					and ENTIS_COMPARE.watch_title_receipt(p, offer, branch).is_empty(),
+					"Neither an authentic-looking callback nor arming can revive the retired command generation")
 				launcher.stop_game()
 				continue
 		p.host.native_command_consumed.connect(watch.listener)
 		var settled := await _settle_discovery(p, 250 if trial == 3 else 2000)
 		p.host.native_command_consumed.disconnect(watch.listener)
-		_check(receipt.get_field("strID") == ENTIS_COMPARE.TITLE_DISCOVERY[branch] and p.host.pending_command_count() == 0 \
+		_check(ENTIS_COMPARE._matches_title_command_fields(receipt.fields, pending) and p.host.pending_command_count() == 0 \
 			and watch.state.seen == 1 and watch.state.name == branch,
-			"Only CSX GetCommand consumes the specific scoped viewport command and copies its actual ID")
+			"Only CSX GetCommand consumes the scoped viewport command and fills its factory WndSpriteCmd")
 		var sealed := ENTIS_COMPARE.seal_title_action(watch, settled.get("scene", ""))
 		if trial == 3:
 			_check(settled.is_empty() and sealed.is_empty(),
@@ -382,6 +386,36 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 	await _exercise_title_projection_refusals(launcher, game, path, retired)
 	if failures == 0:
 		print("PASS generated Entis title discovery: two live offers, viewport queue, CSX acceptance, two independent ready branches; retired and missing offers refuse")
+
+
+func _exercise_title_command_refusals(p: Variant, offer: Dictionary, branch: String, binding: Array, correct: CSX_HOST.HostWndSpriteCmd) -> void:
+	var wrong_notice: Variant = p.vm.create_object("WndSpriteCmd")
+	wrong_notice.fields = correct.fields.duplicate()
+	wrong_notice.fields.nNotification = false # Numeric equality is not a typed field.
+	var incomplete: Variant = p.vm.create_object("WndSpriteCmd")
+	incomplete.fields = correct.fields.duplicate()
+	incomplete.fields.erase("strFullID")
+	var plain: Variant = p.vm.create_object("Window")
+	plain.fields = correct.fields.duplicate()
+	for index in range(3):
+		var shifted := binding.duplicate()
+		shifted[index] += 1
+		var foreign := ENTIS_COMPARE.watch_title_receipt(p, offer, branch)
+		foreign.listener.callv(shifted + [correct])
+		_check(ENTIS_COMPARE._unsettled_title_action(foreign, branch).get("reason") == "port_consume_command_unverified",
+			"Wrong window, sequence or sprite is not the scoped command")
+	for output: Object in [wrong_notice, incomplete, plain]:
+		var rejected := ENTIS_COMPARE.watch_title_receipt(p, offer, branch)
+		rejected.listener.callv(binding + [output])
+		_check(ENTIS_COMPARE._unsettled_title_action(rejected, branch).get("reason") == "port_consume_output_unverified",
+			"Malformed fields and a plain Window cannot attest typed command output")
+	var duplicate := ENTIS_COMPARE.watch_title_receipt(p, offer, branch)
+	_check(ENTIS_COMPARE._unsettled_title_action(duplicate, branch).get("reason") == "port_consume_not_observed",
+		"Not observing a typed callback is not evidence that the queue did not advance")
+	duplicate.listener.callv(binding + [correct])
+	duplicate.listener.callv(binding + [correct])
+	_check(ENTIS_COMPARE._unsettled_title_action(duplicate, branch).get("reason") == "port_consume_duplicate",
+		"Repeated typed callbacks cannot attest a unique command")
 
 
 func _exercise_title_projection_refusals(launcher: Variant, game: String, path: String, prior: Dictionary) -> void:
@@ -444,7 +478,11 @@ func _exercise_choice(player: Variant, filename: String) -> bool:
 		and bitmap.get_pixel(0, 0).a == 0 and button.texture_normal == sprite.texture, "Wrong native window image")
 	_check(button.is_visible_in_tree() and not button.disabled, "Projected choice must be interactive")
 	var commits: Array[int] = []
-	var note := func(_window: int, seq: int, _sprite: int, _output: Object) -> void: commits.append(seq)
+	var typed: Variant = vm.create_object("WndSpriteCmd")
+	var observed_outputs: Array[Object] = []
+	var note := func(_window: int, seq: int, _sprite: int, output: Object) -> void:
+		commits.append(seq)
+		observed_outputs.append(output)
 	player.host.native_command_consumed.connect(note)
 	var tap := func() -> void:
 		for pressed: bool in [true, false]:
@@ -455,15 +493,30 @@ func _exercise_choice(player: Variant, filename: String) -> bool:
 			root.push_input(event, true)
 	tap.call()
 	_check(player.host.pending_command_count() == 1, "Click must generate one command")
-	_check(vm._dispatch_window_method(window, "GetCommand", [cmd, 0, 0]) == 1 \
-		and player.host.pending_command_count() == 1 and commits.is_empty(), "Peek is not consumption")
+	_check(vm._dispatch_window_method(window, "GetCommand", [typed, 0, 0]) == 1 \
+		and typed.fields.get("strID") == sprite.btn_id \
+		and player.host.pending_command_count() == 1 and commits.is_empty(), "Typed peek copies but does not consume")
 	window.flush_command_queue()
 	_check(player.host.pending_command_count() == 0 and commits.is_empty(), "Flush is not consumption")
+	for fallback: Variant in [vm.create_object("Window"), CommandFieldBag.new()]:
+		tap.call()
+		_check(vm._dispatch_window_method(window, "GetCommand", [fallback, 0]) == 1 \
+			and fallback.fields.get("strID") == sprite.btn_id and commits.is_empty(),
+			"A plain Window or field bag retains the old copy-back but does not emit a typed receipt")
+		vm._dispatch_window_method(window, "GetCommand", [typed, 0])
+	tap.call()
+	var native_pending: Dictionary = player.host.peek_command_for_window(window.get_instance_id())
+	_check(vm._dispatch_window_method(window, "GetCommand", [typed, 0]) == 1 \
+		and ENTIS_COMPARE._matches_title_command_fields(typed.fields, native_pending) \
+		and player.host.pending_command_count() == 0 and commits == [native_pending.get("sequence")] \
+		and observed_outputs == [typed], "Native typed receipt names the exact post-copy-back WndSpriteCmd")
+	vm._dispatch_window_method(window, "GetCommand", [typed, 0])
 	tap.call()
 	var pending: Dictionary = player.host.peek_command_for_window(window.get_instance_id())
 	_check(vm._dispatch_window_method(window, "GetCommand", [cmd, 0]) == 1 \
 		and cmd.get_field("strID") == sprite.btn_id and player.host.pending_command_count() == 0 \
-		and commits == [pending.get("sequence")], "Consume and copy back exactly the queued sequence")
+		and commits == [native_pending.get("sequence"), pending.get("sequence")] \
+		and observed_outputs == [typed, cmd], "Previously typed CsxInstance receipts are unchanged")
 	player.host.native_command_consumed.disconnect(note)
 	return player.host.save_object_file(filename, cmd, {"ok": true, "has_image": false})
 

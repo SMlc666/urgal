@@ -1,8 +1,9 @@
 extends RefCounted
 
 ## Copy a selected native Window command and its cursor to the existing script receiver.
-## Return true only for a complete typed copy-back, not the legacy fields fallback.
-static func copy_to_receiver(host: Variant, event: Dictionary, output: Variant) -> bool:
+## Only a complete typed copy-back is observable. The caller recognizes
+## its native WndSpriteCmd; arbitrary bags still use the legacy writes.
+static func copy_to_receiver(host: Variant, event: Dictionary, output: Variant, native_record := false) -> bool:
 	var cmd_id: String = event.get("id", "")
 	var full_id: String = event.get("full_id", cmd_id)
 	var notification: int = int(event.get("notification", event.get("command", 0)))
@@ -23,4 +24,5 @@ static func copy_to_receiver(host: Variant, event: Dictionary, output: Variant) 
 		output.fields["strFullID"] = full_id
 		output.fields["nNotification"] = notification
 		output.fields["nParameter"] = parameter
+		return native_record
 	return false

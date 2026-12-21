@@ -478,9 +478,17 @@ end of this test boundary, not the end of the game. No fixed screen point,
 direct command injection, or native screenshot is needed.
 
 The host receipt binds the consuming queue sequence to the actual typed
-command copy-back in the same Title continuation. Peek, flush, a missing
-command, an unexpected source, or a retired scope is not acceptance. Only a
-fresh published Config or Load readiness witness closes the action. The
+command copy-back in the same Title continuation. The CSX factory's
+`WndSpriteCmd` has the same historical HostWindow field behavior, but only
+that factory type can supply the authored receipt; an ordinary Window or
+field bag can receive the legacy copy-back without certifying it. The exact
+ID, full ID, notification and parameter must all agree with the owned queue.
+Peek, flush, no typed callback, a foreign/early command, retired scope, bad
+output and duplicate callbacks are not acceptance. The diagnostic reports
+arm/refusal, missing typed callback, command binding, retiring context,
+invalid output and duplicate callback separately. A missing typed callback
+does not prove the game failed to consume a command. Only a fresh published
+Config or Load readiness witness closes the action. The
 child reports fixed semantic records through its private pipe; it does not
 export engine or fixture data. Even a verified right receipt returns
 `status: not_run`, `original: not_run`, and exit 3. The synthetic channel
