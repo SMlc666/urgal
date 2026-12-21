@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import capture_hy_inline as capture
-from native import hy_sr_ui_pump as pump, hy_sr_title_pointer as pointer
+from native import hy_sr_ui_pump as pump, hy_sr_title_pointer as pointer, windows_game_input
+from test_windows_game_input import WindowFixture
 
 BASE, PUMP, WRAPPER, TITLE_RETURN = 0x400000, 0x4167E4, 0x41F123, 0x41FED0
 STACK, OWNER, HYP, TITLE, ROOT, PANEL, START, MENU = range(0x700000, 0x708000, 0x1000)
@@ -38,12 +39,21 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{},
     Interceptor:{attach(at, callbacks){
         const site=at.toUInt32();
         out.sites.push(site);
-        if (site===0x443070) click=callbacks;
-        else hook=callbacks;
+        if (site===0x443070) {
+            if (sample.clickAttach === 'throw') throw Error('private attach error');
+            if (sample.clickAttach === 'missing') return null;
+            click=callbacks;
+        } else hook=callbacks;
         return {};
-    },flush(){}},
+    },flush(){
+        if (sample.clickFlush && click) throw Error('private flush error');
+    }},
     Process:{platform:sample.platform,arch:sample.arch,
-             findRangeByAddress:()=>({protection:'r-x'}),
+             findRangeByAddress:()=>{
+                 if (sample.clickRange === 'throw') throw Error('private range error');
+                 if (sample.clickRange === 'missing') return null;
+                 return {protection:sample.clickRange || 'r-x'};
+             },
              mainModule:{base:ptr(0x400000),size:sample.size,path}}};
 load(sample.init);
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8')
@@ -472,6 +482,49 @@ class HyTitleActionHookTests(unittest.TestCase):
         self.assertEqual((audit["polls"], audit["poll_blocks"]), (255, {"no_candidate": 255}))
         self.assertEqual(pointer.read_title_offer_audit(Mock(title_offer_audit=lambda: audit)), audit)
 
+    def test_arm_refusal_diagnoses_site_without_a_retry_or_motion(self):
+        cases = [
+            (dict(clickRange="throw"), "click_range_exception", False),
+            (dict(clickRange="missing"), "click_range_missing", False),
+            (dict(clickRange="rwx"), "click_protection", False),
+            (dict(clickAttach="throw"), "click_attach_exception", True),
+            (dict(clickAttach="missing"), "click_attach_unavailable", True),
+            (dict(clickFlush=True), "click_flush_exception", True),
+        ]
+        for options, reason, attempted in cases:
+            with self.subTest(reason=reason):
+                result = title_pointer(*title_arm(), rpc("titleArmAudit"), rpc("admitTitleDown", 1), **options)
+                self.assertIsNone(result["returns"][1])
+                self.assertIs(result["returns"][3], False)
+                audit = result["returns"][2]
+                self.assertEqual(audit["reason"], reason)
+                self.assertIsNone(audit["snapshot"])
+                self.assertEqual(audit["offer_audit"]["polls"], 0)
+                self.assertEqual(result["sites"], [PUMP, 0x443070] if attempted else [PUMP])
+                self.assertNotIn("private", json.dumps(result))
+
+    def test_arm_refusal_separates_offer_and_native_window_gates(self):
+        variants = [
+            ([census_call(unclosed=True)], rpc("armTitleAction", 1, "free_play", TITLE_HWND),
+             "pump_busy", None),
+            ([census_call(caller=WRAPPER + 1)], rpc("armTitleAction", 1, "free_play", TITLE_HWND),
+             "no_candidate", None),
+            ([census_call(caller=WRAPPER + 1), census_call()],
+             rpc("armTitleAction", 1, "free_play", TITLE_HWND), "generation_mismatch", None),
+            ([], rpc("armTitleAction", 1, "free_play", TITLE_HWND + 1), "native_window_mismatch", None),
+            ([], rpc("armTitleAction", 1, "free_play", 0), "invalid_request", None),
+            ([], dict(rpc("armTitleAction", 1, "free_play", TITLE_HWND), rows=[(HYP + 0x388, u32(1))]),
+             "snapshot_refused", "input_not_idle"),
+        ]
+        for middle, command, reason, sample in variants:
+            with self.subTest(reason=reason):
+                out = title_pointer(census_call(), rpc("titleOffer"), *middle, command, rpc("titleArmAudit"))
+                self.assertEqual(out["sites"], [PUMP])
+                self.assertIsNone(out["returns"][1])
+                self.assertEqual((out["returns"][2]["reason"], out["returns"][2]["snapshot"]), (reason, sample))
+                self.assertEqual(out["returns"][2]["offer_audit"]["first_loss"],
+                                 "other_wrapper" if middle and middle[0]["caller"] != WRAPPER else "none")
+
     def test_normal_native_chain_then_independent_selector(self):
         sequence = [*title_arm(), rpc("admitTitleDown", 1), title_hover(), rpc("admitTitleDown", 1),
                     rpc("admitTitleDown", 1), rpc("admitTitleUp", 1), title_press(),
@@ -541,6 +594,69 @@ class HyTitleActionHostTests(unittest.TestCase):
             api.title_offer_audit.return_value = value
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "^unverified_title_offer_audit$"):
                 pointer.read_title_offer_audit(api)
+
+    def test_arm_audit_decoder_is_fixed_and_maps_a_rejected_point_to_host_scope(self):
+        offer = {"polls": 0, "resamples": 0, "reoffered": 0, "first_loss": "none",
+                 "poll_blocks": {}, "pump_blocks": {}}
+        audit = {"reason": "snapshot_refused", "snapshot": "input_not_idle", "offer_audit": offer}
+        api = Mock()
+        api.title_arm_audit.return_value = audit
+        self.assertEqual(pointer.read_title_arm_audit(api), audit)
+        api.title_arm_audit.return_value = {**audit, "reason": "armed", "snapshot": None}
+        self.assertEqual(pointer.read_title_arm_audit(api)["reason"], "point_unverified")
+        for bad in ({**audit, "reason": "private/value"}, {**audit, "snapshot": "private/location"},
+                    {**audit, "snapshot": None}, {**audit, "reason": "armed"},
+                    {**audit, "offer_audit": {**offer, "polls": 2}}, {**audit, "window": 123}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^unverified_title_(arm|offer)_audit$"):
+                api.title_arm_audit.return_value = bad
+                pointer.read_title_arm_audit(api)
+
+    def test_scoped_owner_check_precedes_adjacent_offer_and_arm(self):
+        api = Mock()
+        order = []
+        def witness(name, result):
+            def call(*args, **kwargs):
+                order.append(name)
+                return result
+            return call
+        api.title_offer.side_effect = witness("offer", {"id": 1, "controls": ["start", "free_play"]})
+        api.arm_title_action.side_effect = witness("arm", None)
+        for foreground, handle, expected in [
+                ("foreground_expected", TITLE_HWND, ["foreground", "handle", "offer", "arm"]),
+                ("background_expected", TITLE_HWND, ["foreground"]),
+                ("foreground_expected", None, ["foreground", "handle"])]:
+            with self.subTest(foreground=foreground, handle=handle), \
+                    patch.object(pointer, "observe_owned_window", side_effect=witness("foreground", foreground)), \
+                    patch.object(pointer, "foreground_owned_client", side_effect=witness("handle", handle)), \
+                    patch.object(pointer, "tap_owned_client") as tap:
+                order.clear()
+                result = pointer.run_title_action(7, api, "free_play", 1, 1, lambda: True, lambda _: None,
+                                                  expected_offer=1)
+                self.assertEqual(order, expected)
+                self.assertEqual(result, (None, "inline_title_action_arm_refused" if handle and foreground == "foreground_expected"
+                                          else "inline_title_action_window_unverified"))
+                tap.assert_not_called()
+
+    def test_after_scope_confirmation_window_loss_still_refuses_even_pointer_motion(self):
+        api = Mock()
+        api.title_offer.return_value = {"id": 1, "controls": ["start", "free_play"]}
+        fixture = WindowFixture()
+
+        def last_sample_then_arm(*args):
+            fixture.foreground = 50  # non-owner now, before actual tap checks it
+            return [61, 212]
+
+        api.arm_title_action.side_effect = last_sample_then_arm
+        with patch.object(pointer, "observe_owned_window", return_value="foreground_expected"), \
+                patch.object(pointer, "foreground_owned_client", return_value=8), \
+                patch.object(pointer, "tap_owned_client",
+                             side_effect=lambda *args, **kwargs: windows_game_input.tap_owned_client(
+                                 *args, api=fixture, **kwargs)):
+            result = pointer.run_title_action(33, api, "free_play", 1, 1, lambda: True, lambda _: None,
+                                              expected_offer=1)
+        self.assertEqual(result, (None, "inline_title_action_pointer_refused"))
+        self.assertEqual((fixture.moves, fixture.flags), ([], []))
+        api.admit_title_down.assert_not_called()
 
     @patch.object(pointer, "foreground_owned_client", return_value=TITLE_HWND)
     @patch.object(pointer, "observe_owned_window", return_value="foreground_expected")

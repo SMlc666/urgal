@@ -5,7 +5,7 @@ function hySrTitlePointer() {
     const CONTROLS = ['start', 'free_play'], CLICK = 0x443070;
     let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
     let phase = 'offer', receipt = false, ready = false;
-    let clickListener, audit = null;
+    let clickListener, audit = null, armReason = 'not_attempted', armSnapshot = null;
 
     // Scalar observations from the first good RPC offer onward. No new
     // memory reads, clocks, or entitlement to use an older offer.
@@ -171,9 +171,17 @@ function hySrTitlePointer() {
             }
         } catch (_) { badPump('read_unavailable'); reject(); }
     }
+    function armRefused(reason, snapshot = null) {
+        armReason = reason;
+        armSnapshot = snapshot;
+        return null;
+    }
     function installClick() {
+        armReason = 'click_range_exception';
         const range = Process.findRangeByAddress(ptr(CLICK));
-        if (!range || range.protection !== 'r-x') return false;
+        if (!range) return 'click_range_missing';
+        if (range.protection !== 'r-x') return 'click_protection';
+        armReason = 'click_attach_exception';
         clickListener = Interceptor.attach(ptr(CLICK), {
             onEnter() {
                 try {
@@ -190,8 +198,9 @@ function hySrTitlePointer() {
                 if (this.titleRelease && this.titleRelease === opened) opened.closed = true;
             }
         });
+        armReason = 'click_flush_exception';
         Interceptor.flush();
-        return Boolean(clickListener);
+        return clickListener ? null : 'click_attach_unavailable';
     }
 
     return {enterPump, enter, leave, reject,
@@ -214,18 +223,30 @@ function hySrTitlePointer() {
             } catch (_) { reject(); return badPoll('read_unavailable'); }
         },
         offerAudit() { return audit; },
+        armAudit() { return {reason: armReason, snapshot: armSnapshot, offer_audit: audit}; },
         arm(id, action, window) {
-            if (busy || phase !== 'offer' || !candidate || id !== issued || id !== candidate.id
-                || action !== 'free_play' || !Number.isInteger(window) || window < 1 || window > 0xffffffff)
-                return null;
+            if (busy) return armRefused('pump_busy');
+            if (phase !== 'offer') return armRefused('not_offering');
+            if (!candidate) return armRefused('no_candidate');
+            if (id !== issued || id !== candidate.id) return armRefused('generation_mismatch');
+            if (action !== 'free_play' || !Number.isInteger(window) || window < 1 || window > 0xffffffff)
+                return armRefused('invalid_request');
             const s = candidate.sample;
             try {
-                if (!stable(s, false) || u32(s.hyp + 0x14c) !== window || !installClick()) return null;
+                armReason = 'snapshot_read_error';
+                const snapshot = offerProblem(s);
+                if (snapshot !== null) return armRefused('snapshot_refused', snapshot);
+                armReason = 'native_window_read_error';
+                if (u32(s.hyp + 0x14c) !== window) return armRefused('native_window_mismatch');
+                const click = installClick();
+                if (click !== null) return armRefused(click);
                 candidate = null;
                 ticket = {id, window, sample: s, hovered: false, pressed: false};
                 phase = 'hover';
+                armReason = 'armed';
+                armSnapshot = null;
                 return s.point.slice();
-            } catch (_) { reject(); return null; }
+            } catch (_) { reject(); return armRefused(armReason); }
         },
         down(id) {
             if (busy || phase !== 'hover' || ticket.id !== id || !ticket.hovered) return false;

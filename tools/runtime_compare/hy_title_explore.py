@@ -15,8 +15,8 @@ from capture_hy_inline import (TITLE_TIMEOUT, WAIT_TIMEOUT, NativeLaunchRefused,
                                verified_runtime)
 from compare import EXPLORE_REASONS, Refused, explore, load_profile
 from native.hy_sr_dispatch import FINGERPRINT
-from native.hy_sr_title_pointer import (SUPPORTED_ACTIONS, live_poll, read_title_offer, read_title_offer_audit,
-                                        run_title_action)
+from native.hy_sr_title_pointer import (SUPPORTED_ACTIONS, live_poll, read_title_arm_audit, read_title_offer,
+                                        read_title_offer_audit, run_title_action)
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import observe_owned_window
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
@@ -158,6 +158,11 @@ class OriginalTitle:
         else:
             self.diagnostics["action"] = {"status": "unverified", "action": name,
                 "reason": why if type(why) is str and why in REFUSALS else "native_action_unavailable"}
+            if self.diagnostics["action"]["reason"] == "inline_title_action_arm_refused":
+                try:
+                    self.diagnostics["action"]["arm_audit"] = read_title_arm_audit(self.api)
+                except Exception:
+                    self.diagnostics["action"]["arm_audit"] = "unavailable"
 
         # Native semantic observation does not certify which host input was
         # consumed or a complete comparable delivered window. Do not invent
