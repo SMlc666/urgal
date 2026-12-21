@@ -145,7 +145,69 @@ func _sample(text: String, novel: bool, eager: bool) -> Dictionary:
 	return out
 
 
+func _check_novel_submission() -> void:
+	# The generated _open script executes 0x40 and a separate 0x49.
+	# This witnesses only the port CPU frame/texture upload, not stock A01
+	# timing or what a display scanned out.
+	var p := _open("あい", true)
+	check(p != null, "generated Novel submit route")
+	if p == null:
+		return
+	var vm := p.engine.vm
+	vm.active_bg = -3 # Built-in white; no original letter art.
+	var rect := p.surface_renderer.subwin_rect("NovelText")
+	var first := rect.position + Vector2i(0, p.surface_renderer.font._font_size - 3) + FIXTURE_GLYPH_OFFSET
+	var second := first + Vector2i(20, 0)
+	var marker := rect.position + Vector2i(40, 0)
+	var control := marker + Vector2i(24, 0)
+	var marker_color := Color8(43, 137, 81)
+	p.surface_renderer._surface_cache["SR/MesWait"] = UrgalSurface.new(20, 140, marker_color)
+
+	# The Image is borrowed; copy the independent generated masks and blank
+	# controls inside the callback, before a later draw can change it.
+	var stencil := func(image: Image) -> Array:
+		return [image.get_pixelv(first), image.get_pixelv(first + Vector2i(3, 3)),
+			image.get_pixelv(first + Vector2i(3, 1)), image.get_pixelv(second),
+			image.get_pixelv(marker), image.get_pixelv(control)]
+	var blank := []
+	blank.resize(6)
+	blank.fill(Color8(123, 125, 123)) # RGB565 half-tone of the white stage.
+	var samples := []
+	var uploads := [0]
+	var initial_seq := p.framebuffer.perf_submit_sequence
+	var changed := func() -> void: uploads[0] += 1
+	var submitted := func(seq: int, _stamp: int, image: Image) -> void:
+		samples.append([seq - initial_seq, uploads[0], vm.pc, int(p.avg_visible_chars), vm.waiting_click, stencil.call(image)])
+	p.framebuffer.texture.changed.connect(changed)
+	p.framebuffer.canvas_submitted.connect(submitted)
+
+	p._render_current_state() # Observe the already prepared, zero-glyph canvas.
+	p._process(0.050)
+	check(samples.size() == 1, "fractional no-ink tick does not submit a new canvas")
+	p._process(0.055) # Cross the first cell without reaching the second.
+	p._process(0.100) # The last glyph has its own submit before 0x49.
+	p._process(0.0)
+	check(samples.size() == 3, "zero delivery cannot consume the first NovelWait")
+	p._process(1.0 / 30.0)
+
+	p.framebuffer.canvas_submitted.disconnect(submitted)
+	p.framebuffer.texture.changed.disconnect(changed)
+	var first_ink: Array = blank.duplicate()
+	first_ink[0] = Color.WHITE
+	first_ink[1] = Color.WHITE
+	var full_ink: Array = first_ink.duplicate()
+	full_ink[3] = Color.WHITE
+	var wait_ink: Array = full_ink.duplicate()
+	wait_ink[4] = marker_color
+	check(samples == [
+		[1, 1, 8, 0, false, blank], [2, 2, 8, 1, false, first_ink],
+		[3, 3, 8, 2, false, full_ink], [4, 4, 10, 2, true, wait_ink]],
+		"fresh uploaded Novel canvases must show blank, first glyph, full line, then wait marker")
+	p.free()
+
+
 func _run() -> void:
+	_check_novel_submission()
 	for novel: bool in [false, true]:
 		var text: String = NOVEL_TEXT if novel else STATIC_TEXT
 		var gated := _sample(text, novel, false)
