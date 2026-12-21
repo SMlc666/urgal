@@ -118,8 +118,9 @@ func slot_target(hit: Dictionary) -> Dictionary:
 	return hit if hit.type in ["close", "scroll_up", "scroll_down"] else {}
 
 
-func slot_picker(hit: Dictionary) -> String:
-	match String(hit.get("type", "")):
+func slot_picker(hit: Dictionary, repaint := false) -> String:
+	var action := String(hit.get("type", ""))
+	match action:
 		"slot":
 			var slot := int(hit.get("slot", -1))
 			# 444578 plays at the raw row down before 4444E0 decides if
@@ -132,14 +133,16 @@ func slot_picker(hit: Dictionary) -> String:
 			player.save_selected_slot = slot
 			player._render_current_state()
 			return "select_slot_%d" % player.save_selected_slot
-		"scroll_up":
-			player.save_scroll_top = maxi(0, player.save_scroll_top - 1)
-			player._render_current_state()
-			return "scroll_up"
-		"scroll_down":
-			player.save_scroll_top = mini(HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS, player.save_scroll_top + 1)
-			player._render_current_state()
-			return "scroll_down"
+		"scroll_up", "scroll_down":
+			var previous := player.save_scroll_top
+			if action == "scroll_up":
+				player.save_scroll_top = maxi(0, previous - 1)
+			else:
+				player.save_scroll_top = mini(HyOriginalLayout.SAVE_TOTAL_SLOTS - HyOriginalLayout.SAVE_VISIBLE_ROWS, previous + 1)
+			# A clamped wheel still paints if it canceled a held button.
+			if repaint or player.save_scroll_top != previous:
+				player._render_current_state()
+			return action
 		"action":
 			var selected := player.save_selected_slot
 			if not _can_target_slot(selected):

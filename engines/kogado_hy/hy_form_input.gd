@@ -473,9 +473,14 @@ func cancel_save_pointer() -> bool:
 func _save_pointer_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	if mb.button_index != MOUSE_BUTTON_LEFT:
 		if mb.pressed and mb.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			var repaint := false
 			if player.system_ui_renderer.save_layout.has_capture() and not player._save_scroll_dragging:
-				cancel_save_pointer()
-			handle_logical_click(pos, mb.button_index)
+				repaint = cancel_save_pointer()
+			if mb.button_index == MOUSE_BUTTON_RIGHT:
+				handle_logical_click(pos, mb.button_index)
+			else:
+				var action := "scroll_up" if mb.button_index == MOUSE_BUTTON_WHEEL_UP else "scroll_down"
+				commands.slot_picker({"type": action}, repaint)
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_MIDDLE and not player.system_ui_renderer.save_layout.has_capture():
 			# 444578 SaveDataMouseDown ignores the button; 4D87E0 forwards
 			# raw middle down. Never arm an OnClick action or the rail here.
