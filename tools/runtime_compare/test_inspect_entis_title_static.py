@@ -187,8 +187,12 @@ class StaticLocatorTests(unittest.TestCase):
         self.assertEqual(got["reason"], "paint_thread_anchor_unverified")
 
     def test_corrupt_import_is_unverified_not_missing(self):
-        got = self.run_fixture(source_import_mutation=True)
-        self.assertEqual(got["reason"], "imports_unverified", got)
+        def must_not_disassemble(*_):
+            self.fail("invalid imports must be refused before opening the decoder")
+
+        got = inspect(fixture(source_import_mutation=True), must_not_disassemble)
+        self.assertEqual(got, {"status": "unavailable", "queue": "both_calls_verified",
+                               "reason": "imports_unverified"})
 
     def test_malformed_file_and_missing_decoder_report_sanitized(self):
         self.assertEqual(inspect(bytes(0x100), None)["reason"], "pe_dos_header_unverified")

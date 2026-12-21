@@ -337,11 +337,13 @@ def inspect(data, disasm):
         pe = PE(data)
         known_calls(pe)
         out["queue"] = "both_calls_verified"
-        out["queue_ecx"] = local_receiver_shape(disasm(CALLBACK, RETURNS[-1]))
+        # Validate the import table before passing a PE to a decoder. LLVM can
+        # reject corrupted imports globally even for a bounded code query.
         try:
             imports = pe.named_imports()
         except Refused:
             raise Refused("imports_unverified") from None
+        out["queue_ecx"] = local_receiver_shape(disasm(CALLBACK, RETURNS[-1]))
         out["paint"] = paint_topology(pe, disasm, imports)
         out.update(status="manual_review", reason="exact_owner_and_lock_unverified")
     except Refused as exc:
