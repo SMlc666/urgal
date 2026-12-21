@@ -11,7 +11,11 @@ var _title_discovery_exercised := false
 
 
 func _initialize() -> void:
-	call_deferred("_run")
+	var args := OS.get_cmdline_user_args()
+	if not args.is_empty() and args[0] == "--generated-hy-title-channel-v1":
+		call_deferred("_run_title_channel", args.slice(1))
+	else:
+		call_deferred("_run")
 
 
 func _check(ok: bool, message: String) -> void:
@@ -255,6 +259,68 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool) -> void:
 	var song := game.path_join("Song/SR01")
 	DirAccess.make_dir_recursive_absolute(song)
 	_write_pack(song.path_join("Song.pak"), "songtitle", button)
+
+
+# Opt-in, asset-free owned channel. Like the ordinary hosted test, this uses
+# the real authored DFM controls, matched viewport release and CPU readiness.
+const TITLE_CHANNEL_PREFIX := "HY_TITLE_CHANNEL_V1 "
+
+
+func _run_title_channel(args: PackedStringArray) -> void:
+	if args.size() != 2 or args[0].length() != 32 or args[1] not in ["both", "start-only"]:
+		quit(2)
+		return
+	var nonce := args[0]
+	for byte: int in nonce.to_utf8_buffer():
+		if not (byte >= 48 and byte <= 57 or byte >= 97 and byte <= 102):
+			quit(2)
+			return
+	var temp := DirAccess.create_temp("urgal-hy-title-channel")
+	if temp == null:
+		quit(2)
+		return
+	var fixture := temp.get_current_dir()
+	var game := fixture.path_join("game")
+	_make_title_offer_fixture(game, args[1] == "both")
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = fixture.path_join("saves")
+	root.add_child(host)
+	var result := {}
+	var saves: UrgalSaveSandbox
+	if host.boot_game_dir(game).ok:
+		var p := host.active_player as KogadoHyMainPlayer
+		saves = p.saves if p != null else null
+		var deadline := Time.get_ticks_msec() + 1000
+		while Time.get_ticks_msec() < deadline:
+			await process_frame
+			var offer := TitleDriver.observe_title_actions(host)
+			if offer.is_empty():
+				continue
+			print(TITLE_CHANNEL_PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))
+			var raw := OS.read_buffer_from_stdin(35)
+			if raw.size() == 34:
+				var request := raw.get_string_from_ascii()
+				if request.begins_with(nonce + ":"):
+					var op := request.substr(33, 1)
+					if op == "X":
+						result = {"kind": "closed"}
+					elif op in ["S", "F"]:
+						var action := "start" if op == "S" else "free_play"
+						var receipt := TitleDriver.submit_title_action(host, offer, action)
+						if receipt.get("accepted") == action and receipt.get("scene") in ["story_wait", "song_select"]:
+							# Both witnesses came back together. Do not invent timing between them.
+							result = {"kind": "action", "accepted": receipt.accepted, "scene": receipt.scene}
+			break
+	host.stop_game()
+	var clean := host.active_player == null and host.active_engine == null and saves != null and saves.list_files().is_empty()
+	host.free()
+	temp = null
+	if not result.is_empty() and clean and not DirAccess.dir_exists_absolute(fixture):
+		result["nonce"] = nonce
+		print(TITLE_CHANNEL_PREFIX + JSON.stringify(result))
+		quit(0)
+	else:
+		quit(2)
 
 
 func _check_title_discovery(host: UrgalLauncher) -> void:
