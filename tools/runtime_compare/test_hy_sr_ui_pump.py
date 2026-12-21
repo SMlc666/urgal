@@ -838,18 +838,18 @@ class HyTitleActionHookTests(unittest.TestCase):
                   closed_hover(), title_hover()]
         probe = rpc("admitTitleUp", 1, True)
         for sample, expected in (
-                (census_call((FREE + 0x51, [0])), ("root", "empty", "all_empty", False)),
+                (census_call((FREE + 0x51, [0])), ("root", "empty", "all_empty", False, ["empty"] * 5)),
                 (census_call((FREE + 0x51, [1]), (PANEL + 0x54, u32(MENU)), (MENU + 0x54, u32(FREE))),
-                 ("root", "empty", "partial", True)),
+                 ("root", "empty", "partial", True, ["empty", "menu", "free_play", "empty", "empty"])),
                 (census_call((FREE + 0x51, [0]), (ROOT + 0x54, u32(RANK))),
-                 ("root", "other", "other_link", False)),
+                 ("root", "other", "other_link", False, ["unidentified"] + ["empty"] * 4)),
                 (census_call((FREE + 0x51, [0]), (ROOT + 0x54, u32(PANEL))),
-                 ("panel", "empty", "partial", False)),
+                 ("panel", "empty", "partial", False, ["panel"] + ["empty"] * 4)),
                 (census_call((FREE + 0x51, [1]), (ROOT + 0x54, u32(PANEL)), (PANEL + 0x54, u32(MENU))),
-                 ("menu", "empty", "partial", True)),
+                 ("menu", "empty", "partial", True, ["panel", "menu"] + ["empty"] * 3)),
                 (census_call((FREE + 0x51, [1]), (ROOT + 0x54, u32(PANEL)), (PANEL + 0x54, u32(MENU)),
                              (MENU + 0x54, u32(FREE)), (START + 0x54, u32(RANK))),
-                 ("start", "other", "other_link", True)),
+                 ("start", "other", "other_link", True, ["panel", "menu", "free_play", "unidentified", "empty"])),
         ):
             with self.subTest(expected=expected):
                 out = title_pointer(*common, probe, sample, sample, probe, rpc("titleActionResult"))
@@ -858,10 +858,48 @@ class HyTitleActionHookTests(unittest.TestCase):
                 # Even a previously observed pressed bit does not latch held.
                 self.assertEqual((result["sample"], result["closes"], result["matches"]),
                                  ("capture_route_mismatch", 2, 0))
-                keys = ("link", "mismatch", "layout", "pressed")
-                self.assertEqual(result["route"], {"status": "consistent", "attempts": 2, **dict(zip(keys, expected))})
+                keys = ("link", "mismatch", "layout", "pressed", "targets")
+                self.assertEqual(result["route"], {"status": "consistent", "attempts": 2, "cursor": "target",
+                                                   **dict(zip(keys, expected))})
                 self.assertEqual(out["returns"][-1], {"observed": False, "selector_ready": False, "refused": False})
                 self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+
+    def test_capture_role_equality_distinguishes_flattened_intermediate_and_competing_shapes(self):
+        head = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), closed_hover(), title_hover()]
+        probe = rpc("admitTitleUp", 1, True)
+        arbitrary = 0x777000
+        for target, role in ((FREE, "free_play"), (MENU, "menu"), (START, "start"),
+                             (ROOT, "root"), (arbitrary, "unidentified")):
+            with self.subTest(role=role):
+                sample = census_call((ROOT + 0x54, u32(target)), (FREE + 0x51, [1]))
+                out = title_pointer(*head, probe, sample, sample, probe, rpc("titleActionResult"), traceReads=True)
+                held, result = out["returns"][-2:]
+                self.assertEqual(held["route"], {"status": "consistent", "attempts": 2,
+                    "link": "root", "mismatch": "other", "layout": "other_link", "pressed": True,
+                    "targets": [role] + ["empty"] * 4, "cursor": "target"})
+                self.assertFalse(held["admitted"])
+                self.assertEqual(held["matches"], 0)
+                self.assertFalse(result["observed"])
+                self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+                self.assertFalse(any(arbitrary <= at < arbitrary + 0x180 for at, _ in out["reads"]))
+
+    def test_capture_roles_cannot_drift_and_cursor_corroboration_degrades_separately(self):
+        head = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), closed_hover(), title_hover()]
+        probe = rpc("admitTitleUp", 1, True)
+        leaf = census_call((ROOT + 0x54, u32(FREE)), (FREE + 0x51, [1]))
+        other = census_call((ROOT + 0x54, u32(MENU)), (FREE + 0x51, [1]))
+        out = title_pointer(*head, probe, leaf, probe, other, probe)
+        self.assertEqual(out["returns"][-2]["route"]["targets"][0], "free_play")
+        self.assertEqual(out["returns"][-1]["route"], {"status": "ambiguous", "attempts": 2})
+        away = census_call((HYP + 0x32C, u32(71)), *(leaf["rows"]))
+        tear = dict(leaf, tear={"at": HYP + 0x32C, "n": 2, "rows": [(HYP + 0x32C, u32(71))]})
+        for events, exact in (([away], "elsewhere"), ([leaf, away], "unverified"), ([tear], "unverified")):
+            with self.subTest(exact=exact):
+                out = title_pointer(*head, probe, *events, probe)
+                result = out["returns"][-1]
+                self.assertEqual((result["route"]["status"], result["route"]["targets"][0],
+                                  result["route"]["cursor"], result["admitted"], result["matches"]),
+                                 ("consistent", "free_play", exact, False, 0))
 
     def test_capture_detail_excludes_prior_open_bracket_and_drops_torn_or_foreign_reads(self):
         head = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), closed_hover(), title_hover()]
@@ -1142,13 +1180,19 @@ class HyTitleActionHostTests(unittest.TestCase):
 
     def test_capture_route_fields_are_read_only_and_unknowns_stay_private(self):
         stable = {"status": "consistent", "attempts": 1, "link": "root", "mismatch": "empty",
-                  "layout": "partial", "pressed": True}
+                  "layout": "partial", "pressed": True, "cursor": "target",
+                  "targets": ["empty", "menu", "free_play", "empty", "empty"]}
         model = {"admitted": False, "reason": "pump_busy", "closes": 8, "matches": 0,
                  "sample": "capture_route_mismatch", "loss": "none", "current": None}
         for route, accepted in (
                 (stable, True), (dict(stable, pressed=1), False), (dict(stable, attempts=10), False),
                 (dict(stable, link="/private"), False), (dict(stable, link="free_play"), False),
                 (dict(stable, mismatch="other"), False), (dict(stable, raw=TITLE_HWND), False),
+                (dict(stable, targets=[TITLE_HWND] + ["empty"] * 4), False),
+                (dict(stable, cursor="/private"), False),
+                (dict(stable, targets=["/private"] + ["empty"] * 4), False),
+                (dict(stable, targets=["panel", "menu", "start", "empty", "empty"]), False),
+                (dict(stable, targets=["panel", "menu", "free_play", "empty", "empty"]), False),
                 ({"status": "unverified", "attempts": 1}, True),
                 ({"status": "ambiguous", "attempts": 1}, False),
                 ({"status": "ambiguous", "attempts": 2}, True)):
@@ -1159,6 +1203,8 @@ class HyTitleActionHostTests(unittest.TestCase):
                 self.assertEqual(audit.get("route"), route if accepted else None)
                 self.assertNotIn("private", json.dumps(audit))
         self.assertFalse(pointer._valid_capture_route(dict(stable, pressed=False, attempts=2), stable, 8))
+        self.assertFalse(pointer._valid_capture_route(dict(stable, cursor="elsewhere", attempts=2), stable, 8))
+        self.assertTrue(pointer._valid_capture_route(dict(stable, cursor="unverified", attempts=2), stable, 8))
         self.assertTrue(pointer._valid_capture_route({"status": "ambiguous", "attempts": 2}, stable, 8))
         self.assertFalse(pointer._valid_capture_route(dict(stable, attempts=3),
                                                       {"status": "ambiguous", "attempts": 2}, 8))

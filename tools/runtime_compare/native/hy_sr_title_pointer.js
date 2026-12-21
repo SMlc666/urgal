@@ -128,7 +128,13 @@ function hySrTitlePointer() {
             const observed = readTitleCensus(s.owner, s.hyp, thread, true, false, links);
             if (!good(s, observed) || links.length !== CAPTURE_ROLES.length) return null;
             const flag = u8(s.path[3] + 0x51);
-            return flag !== 0 && flag !== 1 ? null : {links, flag};
+            if (flag !== 0 && flag !== 1) return null;
+            // Already typed and proved members by the full census. Only
+            // compare capture values to these, never follow a link value.
+            const members = observed.witness.slice(3, 8);  // Root/Panel/Menu/Start/FreePlay.
+            let cursor = null;
+            try { cursor = cursorAt(observed); } catch (_) { /* independent corroboration */ }
+            return {links, flag, members, cursor};
         };
         try {
             const a = sample(), b = sample();
@@ -139,8 +145,12 @@ function hySrTitlePointer() {
             if (first < 0) return null;  // The strict reducer's mismatch was not reproduced.
             const layout = a.links.every(link => link === 0) ? 'all_empty'
                 : a.links.some((link, i) => link !== 0 && link !== expected[i]) ? 'other_link' : 'partial';
+            const targets = a.links.map(value =>
+                value === 0 ? 'empty' : CAPTURE_ROLES[a.members.indexOf(value)] ?? 'unidentified');
+            const cursor = a.cursor === b.cursor && a.cursor !== null
+                ? (a.cursor ? 'target' : 'elsewhere') : 'unverified';
             return {link: CAPTURE_ROLES[first], mismatch: a.links[first] === 0 ? 'empty' : 'other',
-                layout, pressed: a.flag === 1};
+                layout, pressed: a.flag === 1, targets, cursor};
         } catch (_) { return null; }  // Observations cannot revoke the real ticket.
     }
 
@@ -150,8 +160,11 @@ function hySrTitlePointer() {
         const attempts = (before?.attempts ?? 0) + 1;
         const got = observeCaptureMismatch(s, thread);
         if (got && (!before || (before.status === 'consistent'
-            && Object.keys(got).every(key => got[key] === before[key]))))
-            captureAudit.route = {status: 'consistent', attempts, ...got};
+            && sameFields(got.targets, before.targets)
+            && Object.keys(got).every(key => key === 'targets' || key === 'cursor' || got[key] === before[key])))) {
+            const cursor = !before || before.cursor === got.cursor ? got.cursor : 'unverified';
+            captureAudit.route = {status: 'consistent', attempts, ...got, cursor};
+        }
         else if (!got && (!before || before.status === 'unverified'))
             captureAudit.route = {status: 'unverified', attempts};
         else captureAudit.route = {status: 'ambiguous', attempts};
