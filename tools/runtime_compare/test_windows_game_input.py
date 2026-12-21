@@ -237,6 +237,106 @@ class UncoalescedMoveTests(unittest.TestCase):
             self.assertEqual(self.click(f,hover),expected)
             self.assertEqual(f.flags,[0xe001])
 
+    def test_pointer_receipt_splits_failures_without_changing_calls_or_sending_down(self):
+        class Motion(self.Motion):
+            def __init__(self, fault):
+                super().__init__()
+                self.fault, self.reads, self.trace = fault, 0, []
+                if fault == "foreground":
+                    self.foreground = 50
+                if fault == "desktop":
+                    self.desktop = (-300, 40, 65537, 900)
+                if fault in {"stage_other", "stage_unconfirmed", "stationary"}:
+                    self.point = (301, 376)
+
+            def __getattribute__(self, name):
+                fn = super().__getattribute__(name)
+                if name.startswith(("Get", "Client", "Send", "WindowFrom", "Set")):
+                    def observed(*args):
+                        self.trace.append(name)
+                        return fn(*args)
+                    return observed
+                return fn
+
+            def GetClientRect(self, window, rect):
+                if self.fault == "geometry" or (self.fault == "pre_recheck" and self.trace.count("GetClientRect") == 2):
+                    return 0
+                return super().GetClientRect(window, rect)
+
+            def WindowFromPoint(self, p):
+                return 50 if self.fault == "hit" else super().WindowFromPoint(p)
+
+            def GetCursorPos(self, p):
+                self.reads += 1
+                if self.fault == "cursor" or (self.fault == "arrival_read" and self.reads == 2):
+                    return 0
+                if self.fault == "arrival_other" and self.reads == 2:
+                    self.point = (51, 51)
+                if self.fault == "post_recheck" and self.reads == 3:
+                    self.foreground = 50
+                return super().GetCursorPos(p)
+
+            def SetCursorPos(self, x, y):
+                return 0 if self.fault == "stage_unconfirmed" else super().SetCursorPos(x, y)
+
+            def SendInput(self, n, input_ptr, size):
+                result = super().SendInput(n, input_ptr, size)
+                return 0 if self.fault == "down_rejected" and self.flags[-1] == 2 else result
+
+            def GetAsyncKeyState(self, _):
+                return 0x8000 if self.fault == "held" else 0
+
+        cases = (
+            ("foreground", "foreground_window", "not_attempted", "not_attempted", []),
+            ("geometry", "client_geometry", "not_attempted", "not_attempted", []),
+            ("hit", "initial_hit_window", "not_attempted", "not_attempted", []),
+            ("desktop", "desktop_mapping", "not_attempted", "not_attempted", []),
+            ("cursor", "initial_cursor_read", "not_attempted", "not_attempted", []),
+            ("stage_other", "staging_target", "not_attempted", "not_attempted", []),
+            ("stage_unconfirmed", "staging_unconfirmed", "not_attempted", "attempted", []),
+            ("pre_recheck", "pre_move_recheck", "not_attempted", "not_attempted", []),
+            ("send", "move_submission", "submission_refused", "not_attempted", [0xe001]),
+            ("arrival_read", "arrival_scope_or_read", "queued", "not_attempted", [0xe001]),
+            ("arrival_other", "arrival_intervened", "queued", "not_attempted", [0xe001]),
+            ("position", "arrival_not_seen", "queued", "not_attempted", [0xe001]),
+            ("post_recheck", "post_move_recheck", "position_seen", "not_attempted", [0xe001]),
+            ("hover", "native_hover_gate", "position_seen", "not_attempted", [0xe001]),
+            ("before_down", "pre_down_recheck", "position_seen", "not_attempted", [0xe001]),
+            ("held", "existing_button", "position_seen", "not_attempted", [0xe001]),
+            ("down_rejected", "down_submission", "position_seen", "not_attempted", [0xe001, 2]),
+            ("stationary", "completed", "position_seen", "position_seen", [0xe001, 2, 4]),
+        )
+
+        def run(fault, receipt):
+            f = Motion(fault)
+
+            def hover():
+                f.trace.append("hover")
+                if fault == "before_down":
+                    f.foreground = 50
+                return fault != "hover"
+
+            def capture():
+                f.trace.append("capture")
+                return True
+
+            result = action.tap_owned_client(33, size=(800, 600), point=(401, 336), api=f,
+                before_press=hover, before_release=capture, recheck=True, expected_window=8,
+                uncoalesced_move=True, sleep=lambda secs: f.trace.append(secs), attempt=receipt)
+            return result, f.trace, f.flags, f.moves
+
+        for fault, boundary, move, staging, flags in cases:
+            with self.subTest(fault=fault):
+                receipt = action.PointerAttempt()
+                observed = run(fault, receipt)
+                self.assertEqual(observed, run(fault, None))
+                self.assertEqual(receipt, action.PointerAttempt(boundary, move, staging))
+                self.assertEqual(observed[2], flags)
+                if boundary not in {"completed", "down_submission"}:
+                    self.assertFalse(set(flags) & {2, 4})
+                if fault == "position":
+                    self.assertEqual(observed[1].count(.005), 4)
+
     def test_virtual_axis_endpoints_round_trip_and_outside_refuses(self):
         for extent in (1, 1920, 65536):
             for offset in (0, extent//2, extent-1):

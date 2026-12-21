@@ -12,8 +12,9 @@ from unittest.mock import Mock, patch
 
 from compare import Refused, explore
 import hy_title_explore as adapter
-from native import hy_sr_title_pointer as native_pointer
+from native import hy_sr_title_pointer as native_pointer, windows_game_input
 from native.hy_sr_title_pointer import run_title_action
+from test_windows_game_input import UncoalescedMoveTests
 import title_channel
 from title_channel import scene_state
 
@@ -151,7 +152,9 @@ class HyOriginalExplorerTests(unittest.TestCase):
                             api.await_closed_title_arm.side_effect = adapter.TitleOfferHostDeadline("fixture")
                         else:
                             api.await_closed_title_arm.return_value = {"status": "timeout"}
-                        api.admit_title_down.return_value = api.admit_title_up.return_value = True
+                        api.admit_title_down.return_value = {"admitted": True, "reason": "admitted",
+                                                              "closes": 1, "matches": 1}
+                        api.admit_title_up.return_value = True
                         api.title_action_result.return_value = {"observed": True, "selector_ready": True,
                                                                 "refused": False}
                         yield live
@@ -181,6 +184,65 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 self.assertEqual(result["status"], "not_run")
                 self.assertEqual(result["results"][1]["first"], {"kind": "explore_action_receipt", "side": "left"})
                 self.assertEqual(adapter.smoke_exit(result, self.diag), 3 if status == "armed" else 2)
+
+    def test_real_host_failure_preserves_only_scoped_pointer_evidence(self):
+        class Window(UncoalescedMoveTests.Motion):
+            def GetClientRect(self, _, rect):
+                rect._obj.right, rect._obj.bottom = 640, 480
+                return 1
+
+            def GetWindowThreadProcessId(self, window, result):
+                result._obj.value = 92 if window in (8, 9) else 999
+                return 1
+
+        for fault, boundary, move, kind in (
+                ("send", "move_submission", "submission_refused", "inline_title_action_pointer_refused"),
+                (None, "native_hover_gate", "position_seen", "native_action_unavailable")):
+            self.pids.clear()
+            self.closed.clear()
+            self.apis.clear()
+            self.diag.clear()
+            win = Window()
+            win.fault = fault
+            right = RightTitle(self.profile, ["start", "free_play"])
+
+            @contextmanager
+            def open_right():
+                yield right
+
+            @contextmanager
+            def own(*args, **kwargs):
+                with self.owned(*args, **kwargs) as live:
+                    api = live.ui.exports_sync
+                    api.await_closed_title_arm.return_value = {"status": "armed", "id": live.pid,
+                                                                  "point": [401, 336]}
+                    api.admit_title_down.side_effect = OSError("private test details")
+                    yield live
+
+            def tap(*args, **kwargs):
+                return windows_game_input.tap_owned_client(*args, api=win, sleep=lambda _: None, **kwargs)
+
+            with self.subTest(fault=fault), patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
+                    patch.object(adapter, "owned_hy_child", side_effect=own), \
+                    patch.object(native_pointer, "observe_owned_window", return_value="foreground_expected"), \
+                    patch.object(native_pointer, "foreground_owned_client", return_value=8), \
+                    patch.object(native_pointer, "tap_owned_client", side_effect=tap):
+                result = explore(self.profile, lambda: adapter.start_hy_original_title(
+                    "staged", self.profile, self.diag, lambda _: None), open_right, max_edges=1, max_depth=1)
+            evidence = {"boundary": boundary, "move": move, "staging": "not_attempted"}
+            if fault is None:
+                evidence["hover"] = {"status": "rpc_error", "polls": {}, "closes": 0, "matches": 0}
+                self.apis[1].admit_title_down.assert_called_once_with(92, True)
+            else:
+                self.apis[1].admit_title_down.assert_not_called()
+            self.assertEqual(self.diag["action"], {"status": "unverified", "action": "free_play",
+                                                   "reason": kind, "pointer_audit": evidence})
+            self.assertNotIn("private", json.dumps(self.diag))
+            self.assertEqual((self.pids, self.closed, win.flags), ([91, 92], [91, 92], [0xe001]))
+            self.apis[1].admit_title_up.assert_not_called()
+            self.apis[1].title_action_result.assert_not_called()
+            right.never_send.assert_not_called()
+            self.assertEqual(result["status"], "not_run")
 
     def test_reference_offer_missing_in_port_is_not_acted_on(self):
         result = self.run_integration((None, None), right_buttons=["start"])

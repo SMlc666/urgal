@@ -5,7 +5,7 @@ function hySrTitlePointer() {
     const CONTROLS = ['start', 'free_play'], CLICK = 0x443070;
     let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
     let phase = 'offer', receipt = false, ready = false, closedArmRequested = false;
-    let clickListener, audit = null, armReason = 'not_attempted', armSnapshot = null, waiting = null;
+    let clickListener, audit = null, hoverAudit = null, armReason = 'not_attempted', armSnapshot = null, waiting = null;
 
     // Scalar observations from the first good RPC offer onward. No new
     // memory reads, clocks, or entitlement to use an older offer.
@@ -184,7 +184,13 @@ function hySrTitlePointer() {
                 }
                 if (ticket) {
                     if (!good(s, a)) reject();
-                    else ticket.hovered = hover(a);
+                    else {
+                        ticket.hovered = hover(a);
+                        if (hoverAudit) {
+                            hoverAudit.closes = inc(hoverAudit.closes);
+                            if (ticket.hovered) hoverAudit.matches = inc(hoverAudit.matches);
+                        }
+                    }
                 } else {
                     if (audit) audit.resamples = inc(audit.resamples);
                     if (!candidate || !good(a, candidate.sample)) {
@@ -330,13 +336,26 @@ function hySrTitlePointer() {
                 return armAt(s, id, window);
             } catch (_) { reject(); return armRefused(armReason); }
         },
-        down(id) {
-            if (busy || phase !== 'hover' || ticket.id !== id || !ticket.hovered) return false;
+        down(id, diagnose = false) {
+            // The authored host calls this only after Win32 observes and
+            // rechecks the target position. Count no earlier closed pump.
+            const watch = diagnose === true && closedArmRequested && ticket?.id === id;
+            if (watch && !hoverAudit) hoverAudit = {closes: 0, matches: 0};
+            const reply = reason => diagnose === true
+                ? {admitted: reason === 'admitted', reason,
+                    closes: watch ? hoverAudit.closes : 0, matches: watch ? hoverAudit.matches : 0}
+                : reason === 'admitted';
+            if (busy) return reply('pump_busy');
+            if (phase !== 'hover') return reply('not_hover_phase');
+            if (ticket.id !== id) return reply('generation_mismatch');
+            if (!ticket.hovered) return reply('no_latched_hover');
             try {
-                if (!windowStillOwns(ticket.sample) || !stable(ticket.sample, false, s => windowStillOwns(s) && hover(s))) return false;
+                if (!windowStillOwns(ticket.sample)) return reply('native_window_mismatch');
+                if (!stable(ticket.sample, false, s => windowStillOwns(s) && hover(s)))
+                    return reply('live_sample_refused');
                 phase = 'press';
-                return true;
-            } catch (_) { reject(); return false; }
+                return reply('admitted');
+            } catch (_) { reject(); return reply('read_unavailable'); }
         },
         up(id) {
             if (busy || phase !== 'press' || ticket.id !== id || !ticket.pressed) return false;

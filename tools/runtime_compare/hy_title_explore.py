@@ -157,10 +157,11 @@ class OriginalTitle:
             raise Refused("explore_action_receipt")
         self.observe()
         self.spent = True
+        pointer_audit = {}
         try:
             got, why = run_title_action(self.live.pid, self.api, name, 1.5, WAIT_TIMEOUT,
                                         self._alive, self.progress, expected_offer=self.bound["id"],
-                                        closed_offers=self.offers)
+                                        closed_offers=self.offers, pointer_audit=pointer_audit)
         except Exception:
             got, why = None, None
         if (type(got) is dict and got.keys() == {"status", "action", "selector_ready", "host_attributed"}
@@ -175,6 +176,9 @@ class OriginalTitle:
                     self.diagnostics["action"]["arm_audit"] = read_title_arm_audit(self.api)
                 except Exception:
                     self.diagnostics["action"]["arm_audit"] = "unavailable"
+            if pointer_audit and self.diagnostics["action"]["reason"] in {
+                    "inline_title_action_pointer_refused", "native_action_unavailable"}:
+                self.diagnostics["action"]["pointer_audit"] = pointer_audit
 
         # Native semantic observation does not certify which host input was
         # consumed or a complete comparable delivered window. Do not invent
