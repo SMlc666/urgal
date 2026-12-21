@@ -655,6 +655,7 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
         set_return_string(r_ret, "");
         return;
     }
+    auto prev_textures = std::move(inst->cached_ir_textures);
     inst->cached_ir_textures.clear();
     inst->cached_ir_generation = 0;
 
@@ -695,29 +696,47 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
                     inst->last_error = "acquire_render_ir_json: texture payload exceeds 128 MiB limit";
                     break;
                 }
-                UrgalCoreHostInstance::CachedIrTexture cached{};
-                cached.texture_id = tv.texture_id;
-                cached.width = tv.width;
-                cached.height = tv.height;
-                cached.rgba8.resize(packed_bytes);
-                for (uint32_t y = 0; y < tv.height; ++y) {
-                    const uint8_t* src_row = tv.pixels + static_cast<size_t>(y) * static_cast<size_t>(tv.stride_bytes);
-                    uint8_t* dst_row = cached.rgba8.data() + static_cast<size_t>(y) * row_bytes;
-                    if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888) {
-                        std::memcpy(dst_row, src_row, row_bytes);
-                    } else {
-                        for (uint32_t x = 0; x < tv.width; ++x) {
-                            dst_row[x * 4u + 0u] = src_row[x * 4u + 2u];
-                            dst_row[x * 4u + 1u] = src_row[x * 4u + 1u];
-                            dst_row[x * 4u + 2u] = src_row[x * 4u + 0u];
-                            dst_row[x * 4u + 3u] = src_row[x * 4u + 3u];
+                bool reused = false;
+                if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888 && tv.stride_bytes == row_bytes) {
+                    for (auto& prev : prev_textures) {
+                        if (prev.texture_id == tv.texture_id &&
+                            prev.width == tv.width &&
+                            prev.height == tv.height &&
+                            prev.rgba8.size() == packed_bytes &&
+                            !prev.key.empty() &&
+                            std::memcmp(prev.rgba8.data(), tv.pixels, packed_bytes) == 0) {
+                            total_tex_bytes += packed_bytes;
+                            inst->cached_ir_textures.push_back(std::move(prev));
+                            reused = true;
+                            break;
                         }
                     }
                 }
-                cached.hash_hex = compute_fnv1a_rgba_hex(cached.width, cached.height, cached.rgba8);
-                cached.key = "img_" + cached.hash_hex;
-                total_tex_bytes += packed_bytes;
-                inst->cached_ir_textures.push_back(std::move(cached));
+                if (!reused) {
+                    UrgalCoreHostInstance::CachedIrTexture cached{};
+                    cached.texture_id = tv.texture_id;
+                    cached.width = tv.width;
+                    cached.height = tv.height;
+                    cached.rgba8.resize(packed_bytes);
+                    for (uint32_t y = 0; y < tv.height; ++y) {
+                        const uint8_t* src_row = tv.pixels + static_cast<size_t>(y) * static_cast<size_t>(tv.stride_bytes);
+                        uint8_t* dst_row = cached.rgba8.data() + static_cast<size_t>(y) * row_bytes;
+                        if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888) {
+                            std::memcpy(dst_row, src_row, row_bytes);
+                        } else {
+                            for (uint32_t x = 0; x < tv.width; ++x) {
+                                dst_row[x * 4u + 0u] = src_row[x * 4u + 2u];
+                                dst_row[x * 4u + 1u] = src_row[x * 4u + 1u];
+                                dst_row[x * 4u + 2u] = src_row[x * 4u + 0u];
+                                dst_row[x * 4u + 3u] = src_row[x * 4u + 3u];
+                            }
+                        }
+                    }
+                    cached.hash_hex = compute_fnv1a_rgba_hex(cached.width, cached.height, cached.rgba8);
+                    cached.key = "img_" + cached.hash_hex;
+                    total_tex_bytes += packed_bytes;
+                    inst->cached_ir_textures.push_back(std::move(cached));
+                }
             }
             inst->cached_ir_generation = view.generation;
         }

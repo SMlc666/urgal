@@ -18,7 +18,7 @@ use eluna::{
     EmoteDrawFrameInfo, EmoteDrawPass, EmoteMeshPatch, EmoteStaticScene, EmoteStaticSprite,
 };
 use siglus_scene_vm::emote::EmoteRenderPacket;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use siglus_scene_vm::assets::RgbaImage;
 use siglus_scene_vm::image_manager::{ImageHandle, ImageManager};
@@ -234,24 +234,45 @@ fn push_json_clip(out: &mut String, clip: Option<ClipRect>) {
     }
 }
 
+pub type ImageHashCache = HashMap<u32, (Weak<RgbaImage>, u64)>;
+
 struct TranslateCtx<'a> {
     images: &'a ImageManager,
     logical_width: u32,
     logical_height: u32,
     frame_index: u64,
+    hash_cache: Option<&'a mut ImageHashCache>,
+}
+
+impl TranslateCtx<'_> {
+    fn hash_image(&mut self, handle: &ImageHandle, img: &Arc<RgbaImage>) -> u64 {
+        if let Some(cache) = self.hash_cache.as_deref_mut() {
+            let key = handle.key().0;
+            if let Some((weak, cached_hash)) = cache.get(&key)
+                && weak.strong_count() > 0
+                && Weak::as_ptr(weak) == Arc::as_ptr(img)
+            {
+                return *cached_hash;
+            }
+            let computed = hash_rgba_image(img.width, img.height, &img.rgba);
+            cache.insert(key, (Arc::downgrade(img), computed));
+            return computed;
+        }
+        hash_rgba_image(img.width, img.height, &img.rgba)
+    }
 }
 
 fn append_siglus_sprite_command(
     json: &mut String,
     pass_kind: RenderPassKind,
     item: &RenderSprite,
-    ctx: &TranslateCtx<'_>,
+    ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
     let sp = &item.sprite;
-    let img = sp.image_id.as_ref().and_then(|h| ctx.images.get(h));
-    let (img_w, img_h, img_hash_str, tex0_key) = match img.as_deref() {
-        Some(im) => {
-            let hash = hash_rgba_image(im.width, im.height, &im.rgba);
+    let img = sp.image_id.as_ref().and_then(|h| ctx.images.get(h).map(|im| (h, im)));
+    let (img_w, img_h, img_hash_str, tex0_key) = match &img {
+        Some((h, im)) => {
+            let hash = ctx.hash_image(h, im);
             let h_str = format!("{hash:016x}");
             let key = format!("img_{h_str}");
             (im.width, im.height, Some(h_str), Some(key))
@@ -266,14 +287,15 @@ fn append_siglus_sprite_command(
             None => (0, 0, None, None),
         },
     };
-    let mask_img = sp.mask_image_id.as_ref().and_then(|h| ctx.images.get(h));
-    let (mask_key, mask_center_x, mask_center_y) = match mask_img.as_deref() {
-        Some(im) => {
-            let hash = hash_rgba_image(im.width, im.height, &im.rgba);
+    let mask_img = sp.mask_image_id.as_ref().and_then(|h| ctx.images.get(h).map(|im| (h, im)));
+    let (mask_key, mask_center_x, mask_center_y) = match &mask_img {
+        Some((h, im)) => {
+            let hash = ctx.hash_image(h, im);
             (Some(format!("img_{hash:016x}")), im.center_x, im.center_y)
         }
         None => (None, 0, 0),
     };
+    let img = img.map(|(_, im)| im);
     let (explicit_w, explicit_h) = resolve_sprite_dimensions(
         sp,
         img.as_deref()
@@ -450,12 +472,12 @@ fn append_siglus_sprite_command(
 fn append_wipe_composite_command(
     json: &mut String,
     wipe: &WipeRenderPlan,
-    ctx: &TranslateCtx<'_>,
+    ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
     let mask_hash = wipe.mask_image_id.as_ref().and_then(|h| {
         ctx.images
             .get(h)
-            .map(|im| format!("{:016x}", hash_rgba_image(im.width, im.height, &im.rgba)))
+            .map(|im| format!("{:016x}", ctx.hash_image(h, &im)))
     });
     let pass_name = RenderPassKind::WipeComposite.pass_name();
     let target = RenderPassKind::WipeComposite.render_target();
@@ -954,7 +976,7 @@ fn append_pass_from_sprites(
     pass_kind: RenderPassKind,
     clear_color: Option<[f32; 4]>,
     sprites: &[RenderSprite],
-    ctx: &TranslateCtx<'_>,
+    ctx: &mut TranslateCtx<'_>,
     total_cmds: &mut u32,
 ) -> Result<(), String> {
     json.push_str("{\"clear_color\":");
@@ -1179,15 +1201,40 @@ pub fn translate_siglus_render_frame(
     logical_height: u32,
     frame_index: u64,
 ) -> Result<TranslatedRenderOutput, String> {
-    if logical_width == 0 || logical_height == 0 {
-        return Err("logical dimensions must be positive".to_string());
-    }
-
-    let ctx = TranslateCtx {
+    translate_siglus_render_frame_with_options(
+        frame,
         images,
         logical_width,
         logical_height,
         frame_index,
+        true,
+        None,
+    )
+}
+
+/// Translate an upstream `siglus_scene_vm::layer::RenderFrame` and `ImageManager`
+/// into canonical Schema v1 `UrgalRenderIR` JSON, optionally skipping the CPU
+/// software framebuffer rasterization (for GPU Render IR mode) and reusing a
+/// per-host image hash cache.
+pub fn translate_siglus_render_frame_with_options(
+    frame: &RenderFrame,
+    images: &ImageManager,
+    logical_width: u32,
+    logical_height: u32,
+    frame_index: u64,
+    composite_cpu: bool,
+    hash_cache: Option<&mut ImageHashCache>,
+) -> Result<TranslatedRenderOutput, String> {
+    if logical_width == 0 || logical_height == 0 {
+        return Err("logical dimensions must be positive".to_string());
+    }
+
+    let mut ctx = TranslateCtx {
+        images,
+        logical_width,
+        logical_height,
+        frame_index,
+        hash_cache,
     };
 
     let mut json = String::with_capacity(512 + frame.submitted_sprite_count() * 384);
@@ -1216,7 +1263,7 @@ pub fn translate_siglus_render_frame(
             RenderPassKind::WipeUnder,
             Some([0.0, 0.0, 0.0, 1.0]),
             &wipe.under,
-            &ctx,
+            &mut ctx,
             &mut total_cmds,
         )?;
         json.push(',');
@@ -1225,7 +1272,7 @@ pub fn translate_siglus_render_frame(
             RenderPassKind::WipeCurrent,
             Some([0.0, 0.0, 0.0, 0.0]),
             &wipe.current,
-            &ctx,
+            &mut ctx,
             &mut total_cmds,
         )?;
         json.push(',');
@@ -1234,12 +1281,12 @@ pub fn translate_siglus_render_frame(
             RenderPassKind::WipeNext,
             Some([0.0, 0.0, 0.0, 0.0]),
             &wipe.next,
-            &ctx,
+            &mut ctx,
             &mut total_cmds,
         )?;
         json.push(',');
         json.push_str("{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[");
-        append_wipe_composite_command(&mut json, wipe, &ctx)?;
+        append_wipe_composite_command(&mut json, wipe, &mut ctx)?;
         total_cmds = total_cmds.saturating_add(1);
         json.push_str("],\"name\":\"wipe_composite\",\"render_target\":\"swapchain\"}");
         if !wipe.over.is_empty() {
@@ -1249,7 +1296,7 @@ pub fn translate_siglus_render_frame(
                 RenderPassKind::Main,
                 None,
                 &wipe.over,
-                &ctx,
+                &mut ctx,
                 &mut total_cmds,
             )?;
         }
@@ -1269,43 +1316,47 @@ pub fn translate_siglus_render_frame(
             RenderPassKind::Main,
             Some([0.0, 0.0, 0.0, 1.0]),
             &frame.sprites,
-            &ctx,
+            &mut ctx,
             &mut total_cmds,
         )?;
     }
     json.push_str("],\"schema_version\":1}");
 
-    // Composite RGBA8 framebuffer from decoded upstream textures.
-    let byte_len = (logical_width as usize)
-        .saturating_mul(logical_height as usize)
-        .saturating_mul(4);
-    let mut fb = vec![0u8; byte_len];
-    for px in fb.as_chunks_mut::<4>().0 {
-        px[3] = 255;
-    }
-
-    if let Some(wipe) = &frame.wipe {
-        let lw = logical_width;
-        let lh = logical_height;
-        composite_sprite_slice(&mut fb, lw, lh, &wipe.under, images, 255);
-        let p = wipe.progress.clamp(0.0, 1.0);
-        // Matches upstream wipe.wgsl: kind 0 transitions NEXT (old) -> CURRENT (new).
-        let (cur_a, next_a) = match wipe.wipe_type {
-            1 => (255u8, 0u8),
-            2 => (0u8, 255u8),
-            _ => {
-                let ca = (p * 255.0).round() as u8;
-                (ca, 255u8.saturating_sub(ca))
-            }
-        };
-        composite_sprite_slice(&mut fb, lw, lh, &wipe.next, images, next_a);
-        composite_sprite_slice(&mut fb, lw, lh, &wipe.current, images, cur_a);
-        composite_sprite_slice(&mut fb, lw, lh, &wipe.over, images, 255);
+    // Composite RGBA8 framebuffer only when the caller needs CPU framebuffer output.
+    let fb = if composite_cpu {
+        let byte_len = (logical_width as usize)
+            .saturating_mul(logical_height as usize)
+            .saturating_mul(4);
+        let mut fb = vec![0u8; byte_len];
+        for px in fb.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        if let Some(wipe) = &frame.wipe {
+            let lw = logical_width;
+            let lh = logical_height;
+            composite_sprite_slice(&mut fb, lw, lh, &wipe.under, images, 255);
+            let p = wipe.progress.clamp(0.0, 1.0);
+            // Matches upstream wipe.wgsl: kind 0 transitions NEXT (old) -> CURRENT (new).
+            let (cur_a, next_a) = match wipe.wipe_type {
+                1 => (255u8, 0u8),
+                2 => (0u8, 255u8),
+                _ => {
+                    let ca = (p * 255.0).round() as u8;
+                    (ca, 255u8.saturating_sub(ca))
+                }
+            };
+            composite_sprite_slice(&mut fb, lw, lh, &wipe.next, images, next_a);
+            composite_sprite_slice(&mut fb, lw, lh, &wipe.current, images, cur_a);
+            composite_sprite_slice(&mut fb, lw, lh, &wipe.over, images, 255);
+        } else {
+            let lw = logical_width;
+            let lh = logical_height;
+            composite_sprite_slice(&mut fb, lw, lh, &frame.sprites, images, 255);
+        }
+        fb
     } else {
-        let lw = logical_width;
-        let lh = logical_height;
-        composite_sprite_slice(&mut fb, lw, lh, &frame.sprites, images, 255);
-    }
+        Vec::new()
+    };
 
     // Collect distinct referenced textures so C ABI `acquire_texture` can expose them.
     let mut referenced_images: Vec<(u32, Arc<RgbaImage>)> = Vec::new();

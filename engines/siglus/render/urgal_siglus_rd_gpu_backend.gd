@@ -623,7 +623,11 @@ var _emote_shader: RID = RID()
 var _emote_pipeline: RID = RID()
 
 var _tex_rids: Dictionary = {} # key -> RID (storage buffer)
+var _rt_pool: Dictionary = {} # rt_name -> {"rid": RID, "size": int}
 var _dummy_rid: RID = RID()
+var _in_batch: bool = false
+var _batch_has_work: bool = false
+var _pending_free_rids: Array[RID] = []
 
 
 func is_ready() -> bool:
@@ -739,15 +743,74 @@ static func _make_storage_uniform(binding: int, rid: RID) -> RDUniform:
 	return u
 
 
+func begin_batch() -> void:
+	_in_batch = true
+
+
+func flush_batch() -> void:
+	if _rd == null:
+		_batch_has_work = false
+		_pending_free_rids.clear()
+		return
+	if _batch_has_work:
+		_rd.submit()
+		_rd.sync()
+		_batch_has_work = false
+	if not _pending_free_rids.is_empty():
+		for rid: RID in _pending_free_rids:
+			if rid.is_valid():
+				_rd.free_rid(rid)
+		_pending_free_rids.clear()
+
+
+func end_batch() -> void:
+	flush_batch()
+	_in_batch = false
+
+
+func _finish_dispatch(temp_rids: Array[RID]) -> void:
+	if _in_batch:
+		_batch_has_work = true
+		for rid: RID in temp_rids:
+			_pending_free_rids.append(rid)
+	else:
+		_rd.submit()
+		_rd.sync()
+		for rid: RID in temp_rids:
+			if rid.is_valid():
+				_rd.free_rid(rid)
+
+
+func acquire_rt_buffer(rt_name: String, rgba8: PackedByteArray) -> RID:
+	if _batch_has_work:
+		flush_batch()
+	var byte_size: int = rgba8.size()
+	if _rt_pool.has(rt_name):
+		var entry: Dictionary = _rt_pool[rt_name]
+		var existing: RID = entry["rid"]
+		if existing.is_valid() and int(entry["size"]) == byte_size:
+			_rd.buffer_update(existing, 0, byte_size, rgba8)
+			return existing
+		if existing.is_valid():
+			_rd.free_rid(existing)
+	var created: RID = _rd.storage_buffer_create(byte_size, rgba8)
+	_rt_pool[rt_name] = {"rid": created, "size": byte_size}
+	return created
+
+
 func create_rt_buffer(rgba8: PackedByteArray) -> RID:
 	return _rd.storage_buffer_create(rgba8.size(), rgba8)
 
 
 func readback_rt_buffer(rt_rid: RID) -> PackedByteArray:
+	if _batch_has_work:
+		flush_batch()
 	return _rd.buffer_get_data(rt_rid)
 
 
 func free_rt_buffer(rt_rid: RID) -> void:
+	if _batch_has_work:
+		flush_batch()
 	if _rd != null and rt_rid.is_valid():
 		_rd.free_rid(rt_rid)
 
@@ -779,10 +842,7 @@ func dispatch_sprite_2d(
 	_rd.compute_list_bind_uniform_set(cl, uset, 0)
 	_rd.compute_list_dispatch(cl, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
 	_rd.compute_list_end()
-	_rd.submit()
-	_rd.sync()
-	_rd.free_rid(uset)
-	_rd.free_rid(p_rid)
+	_finish_dispatch([uset, p_rid])
 	return {"ok": true}
 
 
@@ -816,10 +876,7 @@ func dispatch_wipe_composite(
 	_rd.compute_list_bind_uniform_set(cl, uset, 0)
 	_rd.compute_list_dispatch(cl, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
 	_rd.compute_list_end()
-	_rd.submit()
-	_rd.sync()
-	_rd.free_rid(uset)
-	_rd.free_rid(p_rid)
+	_finish_dispatch([uset, p_rid])
 	return {"ok": true}
 
 
@@ -853,11 +910,7 @@ func dispatch_mesh_3d(
 	_rd.compute_list_bind_uniform_set(cl, uset, 0)
 	_rd.compute_list_dispatch(cl, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
 	_rd.compute_list_end()
-	_rd.submit()
-	_rd.sync()
-	_rd.free_rid(uset)
-	_rd.free_rid(v_rid)
-	_rd.free_rid(p_rid)
+	_finish_dispatch([uset, v_rid, p_rid])
 	return {"ok": true}
 
 
@@ -913,17 +966,20 @@ func dispatch_emote_sprite(
 	_rd.compute_list_bind_uniform_set(cl, uset, 0)
 	_rd.compute_list_dispatch(cl, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
 	_rd.compute_list_end()
-	_rd.submit()
-	_rd.sync()
-	_rd.free_rid(uset)
-	_rd.free_rid(v_rid)
-	_rd.free_rid(p_rid)
+	_finish_dispatch([uset, v_rid, p_rid])
 	return {"ok": true}
 
 
 func dispose() -> void:
 	if _rd == null:
 		return
+	end_batch()
+	for k in _rt_pool.keys():
+		var entry: Dictionary = _rt_pool[k]
+		var rid: RID = entry["rid"]
+		if rid.is_valid():
+			_rd.free_rid(rid)
+	_rt_pool.clear()
 	for k in _tex_rids.keys():
 		var rid: RID = _tex_rids[k]
 		if rid.is_valid():

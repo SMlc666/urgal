@@ -428,6 +428,7 @@ func boot(p_game_dir: String) -> Error:
 	_sub_ms = 0.0
 	_uploaded_ir_texture_keys.clear()
 	renderer.clear_textures()
+	renderer.compute_capture_sha256 = false
 	if audio_clock != null:
 		audio_clock.configure(48000, 48000, 0.0)
 	is_booted = true

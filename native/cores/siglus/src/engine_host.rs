@@ -52,7 +52,7 @@ use crate::abi::{
     UrgalCreateDescV1, UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1,
     UrgalStepResultV1, UrgalTextureViewV1,
 };
-use crate::render_backend::{translate_flat_rgba_frame, translate_siglus_render_frame};
+use crate::render_backend::{ImageHashCache, translate_flat_rgba_frame, translate_siglus_render_frame_with_options};
 use crate::vfs_bridge::{SAVE_NAMESPACE, UrgalGameFsAdapter, UrgalVfsClient};
 
 const MAX_VIEWPORT_DIM: u32 = 8192;
@@ -468,6 +468,7 @@ pub struct EngineHost {
     fb_generation: u64,
     retained_images: Vec<(u32, Arc<RgbaImage>)>,
     texture_views: Vec<UrgalTextureViewV1>,
+    image_hash_cache: ImageHashCache,
 }
 
 impl EngineHost {
@@ -674,6 +675,7 @@ impl EngineHost {
             fb_generation: 0,
             retained_images: Vec::new(),
             texture_views: Vec::new(),
+            image_hash_cache: ImageHashCache::new(),
         };
 
         with_runtime_io(
@@ -767,12 +769,15 @@ impl EngineHost {
                 let render_frame = rt.vm.ctx.render_frame_with_effects();
                 let lw = rt.vm.ctx.screen_w.max(1);
                 let lh = rt.vm.ctx.screen_h.max(1);
-                let out = translate_siglus_render_frame(
+                let composite_cpu = self.render_mode != URGAL_RENDER_MODE_RENDER_IR;
+                let out = translate_siglus_render_frame_with_options(
                     &render_frame,
                     &rt.vm.ctx.images,
                     lw,
                     lh,
                     frame_index,
+                    composite_cpu,
+                    Some(&mut self.image_hash_cache),
                 )
                 .map_err(|err| {
                     self.set_error(&err);

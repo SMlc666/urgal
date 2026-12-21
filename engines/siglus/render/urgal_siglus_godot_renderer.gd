@@ -55,6 +55,9 @@ var _textures: Dictionary = {} # key -> {"width": int, "height": int, "rgba8": P
 var _last_capture: Dictionary = {}
 var _last_execution_backend: String = ""
 var _rd_backend: Object = null
+var compute_capture_sha256: bool = true
+
+static var _clear_rgba8_cache: Dictionary = {}
 
 
 static func _fail(msg: String) -> Dictionary:
@@ -289,8 +292,6 @@ static func _validate_clip_opt(clip_var: Variant, path: String) -> Dictionary:
 
 
 static func _clear_rgba8_buffer(width: int, height: int, clear_color_var: Variant) -> PackedByteArray:
-	var buf: PackedByteArray = PackedByteArray()
-	buf.resize(width * height * 4)
 	var r8: int = 0
 	var g8: int = 0
 	var b8: int = 0
@@ -302,14 +303,20 @@ static func _clear_rgba8_buffer(width: int, height: int, clear_color_var: Varian
 			g8 = clampi(int(round(float(cc[1]) * 255.0)), 0, 255)
 			b8 = clampi(int(round(float(cc[2]) * 255.0)), 0, 255)
 			a8 = clampi(int(round(float(cc[3]) * 255.0)), 0, 255)
-	var i: int = 0
-	var total: int = buf.size()
-	while i < total:
-		buf[i] = r8
-		buf[i + 1] = g8
-		buf[i + 2] = b8
-		buf[i + 3] = a8
-		i += 4
+	var cache_key: String = "%d:%d:%d:%d:%d:%d" % [width, height, r8, g8, b8, a8]
+	if _clear_rgba8_cache.has(cache_key):
+		return _clear_rgba8_cache[cache_key]
+	var buf: PackedByteArray
+	if r8 == 0 and g8 == 0 and b8 == 0 and a8 == 0:
+		buf = PackedByteArray()
+		buf.resize(width * height * 4)
+	else:
+		var img: Image = Image.create_empty(width, height, false, Image.FORMAT_RGBA8)
+		img.fill(Color8(r8, g8, b8, a8))
+		buf = img.get_data()
+	if _clear_rgba8_cache.size() >= 16:
+		_clear_rgba8_cache.clear()
+	_clear_rgba8_cache[cache_key] = buf
 	return buf
 
 
@@ -830,6 +837,7 @@ func _execute_draw_plan_rd_vulkan(
 	var rt_rids: Dictionary = {} # rt_name -> RID
 	var executed_passes: PackedStringArray = PackedStringArray()
 	var err_out: String = ""
+	_rd_backend.begin_batch()
 
 	for pi in range(passes.size()):
 		var p_dict: Dictionary = passes[pi]
@@ -849,10 +857,8 @@ func _execute_draw_plan_rd_vulkan(
 			rt_h = maxi(1, int((tsize_var as Array)[1]))
 
 		if not rt_rids.has(rt_name) or clear_var != null:
-			if rt_rids.has(rt_name):
-				_rd_backend.free_rt_buffer(rt_rids[rt_name])
 			var init_bytes: PackedByteArray = _clear_rgba8_buffer(rt_w, rt_h, clear_var)
-			rt_rids[rt_name] = _rd_backend.create_rt_buffer(init_bytes)
+			rt_rids[rt_name] = _rd_backend.acquire_rt_buffer(rt_name, init_bytes)
 		var target_rid: RID = rt_rids[rt_name]
 
 		var cmds: Array = p_dict["commands"]
@@ -867,8 +873,7 @@ func _execute_draw_plan_rd_vulkan(
 
 			if ckind == "clear":
 				var u_clear: Dictionary = c_dict["uniforms"]
-				_rd_backend.free_rt_buffer(target_rid)
-				target_rid = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, u_clear.get("clear_color", clear_var)))
+				target_rid = _rd_backend.acquire_rt_buffer(rt_name, _clear_rgba8_buffer(lw, lh, u_clear.get("clear_color", clear_var)))
 				rt_rids[rt_name] = target_rid
 			elif ckind == "sprite_2d":
 				var b_res: Dictionary = _resolve_blend_code(c_dict["blend_state"], "%s.blend_state" % cpath)
@@ -895,11 +900,11 @@ func _execute_draw_plan_rd_vulkan(
 				var curr_key: String = String(tex_keys.get("current", "rt_current"))
 				var next_key: String = String(tex_keys.get("next", "rt_next"))
 				if not rt_rids.has(under_key):
-					rt_rids[under_key] = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 1.0]))
+					rt_rids[under_key] = _rd_backend.acquire_rt_buffer(under_key, _clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 1.0]))
 				if not rt_rids.has(curr_key):
-					rt_rids[curr_key] = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+					rt_rids[curr_key] = _rd_backend.acquire_rt_buffer(curr_key, _clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
 				if not rt_rids.has(next_key):
-					rt_rids[next_key] = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+					rt_rids[next_key] = _rd_backend.acquire_rt_buffer(next_key, _clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
 				var mask_key: String = ""
 				var mask_w: int = 1
 				var mask_h: int = 1
@@ -1059,8 +1064,7 @@ func _execute_draw_plan_rd_vulkan(
 		else:
 			err_out = "Render IR provided no presentable swapchain"
 
-	for k in rt_rids.keys():
-		_rd_backend.free_rt_buffer(rt_rids[k])
+	_rd_backend.end_batch()
 
 	if not err_out.is_empty():
 		return _fail(err_out)
@@ -1082,7 +1086,7 @@ func _execute_draw_plan_rd_vulkan(
 		"format": "RGBA8",
 		"byte_len": final_rgba.size(),
 		"rgba8": final_rgba,
-		"sha256": _compute_sha256(final_rgba),
+		"sha256": _compute_sha256(final_rgba) if compute_capture_sha256 else "",
 	}
 	return {
 		"ok": true,
