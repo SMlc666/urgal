@@ -185,6 +185,35 @@ The [generated Option Return control](https://github.com/SMlc666/urgal/pull/509)
 rejects starting the wipe clock before preparation and submitting the target
 prematurely. It does not settle the original/port onset or input-unlock timing.
 
+The [Album and story return regression](https://github.com/SMlc666/urgal/pull/529)
+checks the port's actual input-to-CPU-texture path through release, the
+Loading heartbeat, the first Noise wipe frame, and the terminal frame.
+The [Ctrl suspend fix](https://github.com/SMlc666/urgal/pull/530) clears a
+lost hold without changing the Skip latch or unread policy. The
+[mobile rhythm suspend fix](https://github.com/SMlc666/urgal/pull/531)
+preserves the same track and observes one GREAT (+35) on a fresh touch
+after resume. These are port-side software checks, not original or handset
+parity.
+
+### What still needs a run
+
+- **Hy Free Play first L:** Qualify input attribution on the same runner image
+  before repeating the original chart. Require a host press joined to actual
+  original input consumption and judgment-relative frames at equivalent output
+  boundaries. A score and visible bounce alone cannot identify the input.
+- **Hy opening and title return:** On the same authored route, observe the
+  original and port at equivalent completed frame boundaries. Separate actual
+  input release, the last outgoing frame, the first change, and the settled
+  frame; use a first-glyph witness for the opening. Window capture is only a
+  cross-check if final composition disagrees.
+- **Entis first dialogue:** Identify the same output owner at authored output
+  entry, normal return, and the wait. Compare glyph/ink only after both sides
+  identify the page; an empty original latch alone is still unverified.
+- **Android letter continuation:** Run the [compatible-text diagnostic](../../docs/HY_ANDROID_PERF_PROBE.md)
+  on a handset at the same Simplified Chinese letter wait. Separate accepted
+  input, voice loading, logical reveal, and CPU submission. Measure visible
+  ink separately before claiming on-screen delay.
+
 In [#51](https://github.com/SMlc666/urgal/issues/51), keep comparisons,
 port-only control tests, and unverified outcomes separate. An automatic
 comparison is not a finished end-to-end route just because one checkpoint
