@@ -80,6 +80,57 @@ func host_input(event: InputEvent) -> bool:
 	return forward_viewport_input(event)
 
 
+func matches_mobile_directory(path: String) -> bool:
+	var probe := probe_game_dir(path)
+	if not bool(probe.get("matched", false)):
+		return false
+	var family := String(probe.get("details", {}).get("family", ""))
+	return family in ["siglus", "reallive", "avg32"]
+
+
+func validate_mobile_directory(path: String) -> Dictionary:
+	var probe := probe_game_dir(path)
+	if not bool(probe.get("matched", false)):
+		return {"ok": false, "reason": "未找到 Siglus/RealLive/AVG32 游戏文件，请选择包含 Scene.pck 与 Gameexe.dat 的数据目录。"}
+	var family := String(probe.get("details", {}).get("family", ""))
+	if family == "uk2":
+		return {"ok": false, "reason": "检测到 UK2 引擎格式，移动端暂不支持播放。"}
+	if not ClassDB.class_exists("UrgalCoreHost"):
+		return {"ok": false, "reason": "此安装包缺少原生核心宿主组件（UrgalCoreHost）。"}
+	if family == "siglus":
+		for required_name: String in ["Scene.pck", "Gameexe.dat"]:
+			var resolved := _resolve_root_file(path, required_name)
+			if resolved.is_empty():
+				return {"ok": false, "reason": "缺少 %s。请选择同时包含 Scene.pck 与 Gameexe.dat 的目录（例如 data 文件夹）。" % required_name}
+			var f := FileAccess.open(resolved, FileAccess.READ)
+			if f == null:
+				return {"ok": false, "reason": "无法读取 %s，请重新授权游戏目录。" % required_name}
+			var length := f.get_length()
+			if length < 16:
+				f.close()
+				return {"ok": false, "reason": "文件不完整：%s。请确认游戏已完整解压。" % required_name}
+			f.seek(length - 1)
+			if f.get_position() != length - 1 or f.get_buffer(1).size() != 1:
+				f.close()
+				return {"ok": false, "reason": "无法随机读取 %s，请先将游戏保存到本机存储。" % required_name}
+			f.close()
+	var title := String({"siglus": "SiglusEngine", "reallive": "RealLive", "avg32": "AVG32"}.get(family, "SiglusEngine"))
+	return {"ok": true, "title": title}
+
+
+static func _resolve_root_file(dir_path: String, filename: String) -> String:
+	var base := dir_path.rstrip("/")
+	for candidate: String in [filename, filename.to_lower(), filename.to_upper()]:
+		var uri := UrgalResourcePath.child(base, candidate)
+		if not uri.is_empty() and FileAccess.file_exists(uri):
+			return uri
+	var root_files := _files_by_lowercase(base)
+	var actual := String(root_files.get(filename.to_lower(), ""))
+	if not actual.is_empty():
+		return UrgalResourcePath.child(base, actual)
+	return ""
+
+
 func get_engine_id() -> String:
 	return "siglus"
 
@@ -114,10 +165,12 @@ func probe_game_dir(dir_path: String) -> Dictionary:
 		# Resolve SAF tree roots via UrgalResourcePath so probe_game_dir
 		# detects layouts before the native VFS delegate is mounted.
 		if matched.is_empty() and UrgalResourcePath.is_tree(base):
-			var filename := "Scene.pck" if name == "scene.pck" else "Gameexe.dat"
-			var uri := UrgalResourcePath.child(base, filename)
-			if not uri.is_empty() and FileAccess.file_exists(uri):
-				matched = filename
+			var canonical_name := "Scene.pck" if name == "scene.pck" else "Gameexe.dat"
+			for candidate: String in [canonical_name, name, canonical_name.to_upper()]:
+				var uri := UrgalResourcePath.child(base, candidate)
+				if not uri.is_empty() and FileAccess.file_exists(uri):
+					matched = candidate
+					break
 		if not matched.is_empty():
 			markers.append(matched)
 	if not markers.is_empty():
