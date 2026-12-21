@@ -35,8 +35,14 @@ use siglus_scene_vm::resource::{
     find_initial_gameexe_path, find_scene_pck_path, load_gameexe_decode_options,
     load_scene_pck_decode_options, read_file_bytes,
 };
-use siglus_scene_vm::runtime::CommandContext;
+use siglus_scene_vm::runtime::forms::syscom as syscom_form;
+use siglus_scene_vm::runtime::globals::{
+    SyscomPendingProc, SyscomPendingProcKind, SystemMessageBoxButton, SystemMessageBoxModalState,
+    WipeState,
+};
 use siglus_scene_vm::runtime::input::{VmKey, VmMouseButton};
+use siglus_scene_vm::runtime::wait::VmWait;
+use siglus_scene_vm::runtime::{CommandContext, ProcKind};
 use siglus_scene_vm::scene_stream::SceneStream;
 use siglus_scene_vm::vm::{SceneVm, VmConfig};
 
@@ -179,6 +185,58 @@ impl HostCallbackSink {
 struct SiglusBootConfig {
     start_scene: String,
     start_z: i32,
+    menu_scene: String,
+    menu_z: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SiglusProcType {
+    Script,
+    StartWarning,
+    SyscomWarning,
+    MsgBack,
+    ReturnToMenu,
+    GameEndWipe,
+    Disp,
+    EndGame,
+    GameTimerStart,
+    TimeWait,
+}
+
+#[derive(Debug, Clone)]
+struct SiglusProcFrame {
+    ty: SiglusProcType,
+    option: i32,
+    deadline_frame: Option<u32>,
+}
+
+#[derive(Debug, Default)]
+struct SiglusProcFlow {
+    stack: Vec<SiglusProcFrame>,
+    booted_menu: bool,
+    pending_syscom_proc: Option<SyscomPendingProc>,
+}
+
+impl SiglusProcFlow {
+    fn push(&mut self, ty: SiglusProcType, option: i32) {
+        self.stack.push(SiglusProcFrame {
+            ty,
+            option,
+            deadline_frame: None,
+        });
+    }
+
+    fn pop(&mut self) {
+        let _ = self.stack.pop();
+    }
+
+    fn top(&self) -> Option<&SiglusProcFrame> {
+        self.stack.last()
+    }
+
+    fn top_mut(&mut self) -> Option<&mut SiglusProcFrame> {
+        self.stack.last_mut()
+    }
 }
 
 fn try_load_gameexe(project_dir: &Path) -> Option<GameexeConfig> {
@@ -233,14 +291,29 @@ fn resolve_boot_config(project_dir: &Path) -> SiglusBootConfig {
         .as_ref()
         .and_then(|c| gameexe_scene_entry(c, "START_SCENE"))
         .unwrap_or_else(|| ("_start".to_string(), 0));
+    let (menu_scene, menu_z) = cfg
+        .as_ref()
+        .and_then(|c| gameexe_scene_entry(c, "MENU_SCENE"))
+        .unwrap_or_else(|| ("_menu".to_string(), 0));
     SiglusBootConfig {
         start_scene,
         start_z,
+        menu_scene,
+        menu_z,
     }
 }
 
 struct SiglusRuntime {
+    boot: SiglusBootConfig,
+    has_menu_scene: bool,
+    flow: SiglusProcFlow,
     vm: SceneVm<'static>,
+    redraw_count: u32,
+    script_needs_pump: bool,
+    script_resume_after_redraw: bool,
+    suppress_render_once: bool,
+    syscom_suspended_waits: Vec<(usize, VmWait, String)>,
+    pending_exit: bool,
 }
 
 impl SiglusRuntime {
@@ -259,6 +332,7 @@ impl SiglusRuntime {
             .with_context(|| format!("open Scene.pck: {}", pck_path.display()))?;
 
         let matched_start = pck.find_scene_no(&boot.start_scene);
+        let has_menu_scene = pck.find_scene_no(&boot.menu_scene).is_some();
         let scene_no = matched_start.unwrap_or(0);
         let (owner, range) = pck
             .scn_data_shared(scene_no)
@@ -279,10 +353,777 @@ impl SiglusRuntime {
 
         let mut vm = SceneVm::with_config(VmConfig::from_env(), stream, ctx);
         vm.install_initial_scene_pck(pck, active_append);
+        let _ = syscom_form::load_global_save(&mut vm.ctx);
         if matched_start.is_some() {
             vm.restart_scene_name(&boot.start_scene, boot.start_z)?;
         }
-        Ok((Self { vm }, initial_size))
+
+        let mut flow = SiglusProcFlow::default();
+        flow.push(SiglusProcType::Script, 0);
+        flow.push(SiglusProcType::StartWarning, 0);
+
+        Ok((
+            Self {
+                boot,
+                has_menu_scene,
+                flow,
+                vm,
+                redraw_count: 0,
+                script_needs_pump: true,
+                script_resume_after_redraw: false,
+                suppress_render_once: false,
+                syscom_suspended_waits: Vec::new(),
+                pending_exit: false,
+            },
+            initial_size,
+        ))
+    }
+
+    fn suspend_wait_for_syscom_excall(&mut self, key: &str) {
+        let flow_depth = self.flow.stack.len();
+        let saved_wait = std::mem::take(&mut self.vm.ctx.wait);
+        self.vm.ctx.input.use_current();
+        self.vm.ctx.script_input.use_current();
+        self.syscom_suspended_waits
+            .push((flow_depth, saved_wait, key.to_string()));
+    }
+
+    fn restore_wait_after_syscom_excall(&mut self, popped_depth: usize) {
+        let should_restore = self
+            .syscom_suspended_waits
+            .last()
+            .map(|(depth, _, _)| *depth == popped_depth)
+            .unwrap_or(false);
+        if !should_restore {
+            return;
+        }
+        let Some((_depth, saved_wait, key)) = self.syscom_suspended_waits.pop() else {
+            return;
+        };
+        self.vm.ctx.wait = saved_wait;
+        self.vm.ctx.input.clear_all();
+        self.vm.ctx.script_input.clear_all();
+        if key == "SAVE_SCENE" {
+            syscom_form::free_runtime_save_thumb_capture(
+                &mut self.vm.ctx,
+                syscom_form::CAPTURE_PRIOR_SAVE,
+            );
+        }
+    }
+
+    fn ensure_requested_script_proc(&mut self) {
+        if self.vm.take_script_proc_request() {
+            self.flow.push(SiglusProcType::Script, 0);
+        }
+    }
+
+    fn syscom_warning_text(&self, kind: SyscomPendingProcKind) -> String {
+        let keys: &[&str] = match kind {
+            SyscomPendingProcKind::EndGame => &[
+                "#WARNINGINFO.GAMEEND_WARNING_STR",
+                "WARNINGINFO.GAMEEND_WARNING_STR",
+            ],
+            SyscomPendingProcKind::ReturnToSel => &[
+                "#WARNINGINFO.RETURNSEL_WARNING_STR",
+                "WARNINGINFO.RETURNSEL_WARNING_STR",
+                "#WARNINGINFO.RETURNMENU_WARNING_STR",
+                "WARNINGINFO.RETURNMENU_WARNING_STR",
+            ],
+            SyscomPendingProcKind::RestartScene => &[
+                "#WARNINGINFO.SCENESTART_WARNING_STR",
+                "WARNINGINFO.SCENESTART_WARNING_STR",
+            ],
+            SyscomPendingProcKind::Save | SyscomPendingProcKind::QuickSave => &[
+                "#WARNINGINFO.SAVE_WARNING_STR",
+                "WARNINGINFO.SAVE_WARNING_STR",
+            ],
+            SyscomPendingProcKind::Load | SyscomPendingProcKind::QuickLoad => &[
+                "#WARNINGINFO.LOAD_WARNING_STR",
+                "WARNINGINFO.LOAD_WARNING_STR",
+            ],
+            SyscomPendingProcKind::ReturnToMenu
+            | SyscomPendingProcKind::BacklogLoad
+            | SyscomPendingProcKind::MsgBack
+            | SyscomPendingProcKind::OpenSyscomMenu
+            | SyscomPendingProcKind::OpenSave
+            | SyscomPendingProcKind::OpenLoad
+            | SyscomPendingProcKind::OpenConfig
+            | SyscomPendingProcKind::OpenConfigDialog => &[
+                "#WARNINGINFO.RETURNMENU_WARNING_STR",
+                "WARNINGINFO.RETURNMENU_WARNING_STR",
+            ],
+        };
+        let default = match kind {
+            SyscomPendingProcKind::EndGame => "終了してもよろしいですか？",
+            SyscomPendingProcKind::ReturnToSel => "前の選択肢に戻ってもよろしいですか？",
+            SyscomPendingProcKind::RestartScene => "途中から始めてもよろしいですか？",
+            SyscomPendingProcKind::Save | SyscomPendingProcKind::QuickSave => {
+                "セーブデータを上書きしてもよろしいですか？"
+            }
+            SyscomPendingProcKind::Load | SyscomPendingProcKind::QuickLoad => {
+                "セーブデータをロードしてもよろしいですか？"
+            }
+            SyscomPendingProcKind::ReturnToMenu
+            | SyscomPendingProcKind::BacklogLoad
+            | SyscomPendingProcKind::MsgBack
+            | SyscomPendingProcKind::OpenSyscomMenu
+            | SyscomPendingProcKind::OpenSave
+            | SyscomPendingProcKind::OpenLoad
+            | SyscomPendingProcKind::OpenConfig
+            | SyscomPendingProcKind::OpenConfigDialog => "タイトルに戻ってもよろしいですか？",
+        };
+        let cfg = self.vm.ctx.tables.gameexe.as_ref();
+        keys.iter()
+            .find_map(|key| cfg.and_then(|c| c.get_unquoted(key)))
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| default.to_string())
+    }
+
+    fn begin_syscom_warning(&mut self, mut proc: SyscomPendingProc) {
+        let kind = proc.kind;
+        proc.warning = false;
+        self.flow.pending_syscom_proc = Some(proc);
+        self.vm.ctx.globals.system.messagebox_modal_result = None;
+        let request_id = self.vm.ctx.native_ui.next_messagebox_request_id();
+        let buttons = vec![
+            SystemMessageBoxButton {
+                label: "YES".to_string(),
+                value: 0,
+            },
+            SystemMessageBoxButton {
+                label: "NO".to_string(),
+                value: 1,
+            },
+        ];
+        let text = self.syscom_warning_text(kind);
+        self.vm.ctx.globals.system.messagebox_modal = Some(SystemMessageBoxModalState {
+            request_id,
+            kind: 19,
+            text,
+            debug_only: false,
+            buttons,
+            cursor: 1,
+            native_pending: false,
+            complete_wait_with_value: false,
+        });
+        self.flow.push(SiglusProcType::SyscomWarning, 0);
+    }
+
+    fn load_wipe_params(&self) -> (i32, i32) {
+        fn parse_pair(raw: &str) -> Option<(i32, i32)> {
+            let nums: Vec<i32> = raw
+                .split(|c: char| !(c == '-' || c.is_ascii_digit()))
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse::<i32>().ok())
+                .collect();
+            if nums.len() >= 2 {
+                Some((nums[0], nums[1]))
+            } else {
+                None
+            }
+        }
+        let cfg = self.vm.ctx.tables.gameexe.as_ref();
+        for key in ["LOAD.WIPE", "LOAD . WIPE", "#LOAD.WIPE", "#LOAD . WIPE"] {
+            if let Some(pair) = cfg.and_then(|c| c.get_value(key)).and_then(parse_pair) {
+                return pair;
+            }
+        }
+        (0, 1000)
+    }
+
+    fn queue_end_game_proc(&mut self, proc: SyscomPendingProc) {
+        let _ = self.vm.save_before_exit();
+        self.flow.pending_syscom_proc = None;
+        self.flow.push(SiglusProcType::Disp, 0);
+        self.flow.push(SiglusProcType::EndGame, 0);
+        if proc.fade_out {
+            self.flow.push(SiglusProcType::GameEndWipe, 0);
+        }
+    }
+
+    fn queue_return_to_menu_proc(&mut self, proc: SyscomPendingProc) {
+        syscom_form::write_global_save(&self.vm.ctx);
+        let option = if proc.leave_msgbk { 1 } else { 0 };
+        self.flow.pending_syscom_proc = Some(proc.clone());
+        self.flow.push(SiglusProcType::ReturnToMenu, option);
+        if proc.fade_out {
+            self.flow.push(SiglusProcType::GameEndWipe, 0);
+            self.flow.push(SiglusProcType::Disp, 0);
+        }
+    }
+
+    fn start_game_end_wipe(&mut self) {
+        let (wipe_type, wipe_time) = self.load_wipe_params();
+        if self.vm.ctx.globals.wipe.is_some() {
+            self.vm.ctx.finish_wipe_runtime();
+        }
+        let stage_form_id = if self.vm.ctx.ids.form_global_stage != 0 {
+            self.vm.ctx.ids.form_global_stage
+        } else {
+            siglus_scene_vm::runtime::forms::codes::FORM_GLOBAL_STAGE
+        };
+        self.vm.ctx.globals.start_wipe(WipeState::new(
+            stage_form_id,
+            None,
+            None,
+            wipe_type,
+            wipe_time,
+            0,
+            0,
+            Vec::new(),
+            i32::MIN,
+            i32::MAX,
+            i32::MIN,
+            i32::MAX,
+            false,
+            0,
+            0,
+        ));
+    }
+
+    fn finish_runtime_load(&mut self) {
+        self.flow.stack.clear();
+        self.flow.pending_syscom_proc = None;
+        self.syscom_suspended_waits.clear();
+        self.script_resume_after_redraw = false;
+        self.suppress_render_once = true;
+        self.vm.ctx.globals.syscom.pending_proc = None;
+        self.vm.ctx.globals.syscom.menu_open = false;
+        self.vm.ctx.globals.syscom.menu_kind = None;
+        self.vm.ctx.globals.syscom.msg_back_open = false;
+        self.flow.push(SiglusProcType::GameTimerStart, 0);
+        self.flow.push(SiglusProcType::Script, 0);
+        self.script_needs_pump = true;
+    }
+
+    fn perform_return_to_menu(&mut self, leave_msgbk: bool) -> Result<()> {
+        let target_scene = self.boot.menu_scene.clone();
+        let target_z = self.boot.menu_z;
+        let saved_msgbk = if leave_msgbk {
+            Some(self.vm.ctx.globals.msgbk_forms.clone())
+        } else {
+            None
+        };
+        self.vm.ctx.reset_active_append_to_initial();
+        self.vm.restart_scene_name(&target_scene, target_z)?;
+        if let Some(msgbk) = saved_msgbk {
+            self.vm.ctx.globals.msgbk_forms = msgbk;
+        }
+        self.vm.ctx.globals.finish_wipe();
+        self.flow.stack.clear();
+        self.flow.pending_syscom_proc = None;
+        self.flow.booted_menu = true;
+        self.flow.push(SiglusProcType::Script, 0);
+        self.flow.push(SiglusProcType::GameTimerStart, 0);
+        Ok(())
+    }
+
+    fn perform_restart_from_scene(&mut self) -> Result<()> {
+        let (target_scene, target_z) = self
+            .vm
+            .ctx
+            .pending_scene_restart
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("GLOBAL.RETURNMENU scene restart missing target"))?;
+        syscom_form::write_global_save(&self.vm.ctx);
+        self.vm.restart_scene_name(&target_scene, target_z)?;
+        self.vm.ctx.globals.finish_wipe();
+        self.flow.stack.clear();
+        self.flow.pending_syscom_proc = None;
+        self.flow.push(SiglusProcType::Script, 0);
+        self.script_needs_pump = true;
+        Ok(())
+    }
+
+    fn consume_syscom_pending_proc(&mut self) -> Result<bool> {
+        let Some(proc) = self.vm.ctx.globals.syscom.pending_proc.take() else {
+            return Ok(false);
+        };
+        self.vm.ctx.globals.syscom.menu_open = false;
+        self.vm.ctx.globals.syscom.menu_kind = None;
+        if proc.kind != SyscomPendingProcKind::MsgBack {
+            self.vm.ctx.globals.syscom.msg_back_open = false;
+        }
+
+        match proc.kind {
+            SyscomPendingProcKind::EndGame => {
+                if proc.warning {
+                    self.begin_syscom_warning(proc);
+                } else {
+                    self.queue_end_game_proc(proc);
+                }
+                Ok(true)
+            }
+            SyscomPendingProcKind::ReturnToMenu => {
+                if proc.warning {
+                    self.begin_syscom_warning(proc);
+                } else {
+                    self.queue_return_to_menu_proc(proc);
+                }
+                Ok(true)
+            }
+            SyscomPendingProcKind::RestartScene => {
+                if proc.warning {
+                    self.begin_syscom_warning(proc);
+                } else {
+                    self.perform_restart_from_scene()?;
+                }
+                Ok(true)
+            }
+            SyscomPendingProcKind::ReturnToSel => {
+                if self.vm.restore_last_sel_point() {
+                    self.flow.stack.clear();
+                    self.flow.push(SiglusProcType::GameTimerStart, 0);
+                    self.flow.push(SiglusProcType::Script, 0);
+                    Ok(true)
+                } else {
+                    self.vm.ctx.unknown.record_note(
+                        "SYSCOM.RETURN_TO_SEL requested without an in-memory SELPOINT snapshot",
+                    );
+                    Ok(false)
+                }
+            }
+            SyscomPendingProcKind::Save => {
+                if proc.warning {
+                    self.begin_syscom_warning(proc);
+                } else {
+                    syscom_form::menu_save_slot(
+                        &mut self.vm.ctx,
+                        false,
+                        proc.save_id.max(0) as usize,
+                    );
+                    syscom_form::write_global_save(&self.vm.ctx);
+                }
+                Ok(true)
+            }
+            SyscomPendingProcKind::Load => {
+                if proc.warning {
+                    self.begin_syscom_warning(proc);
+                } else {
+                    syscom_form::menu_load_slot(
+                        &mut self.vm.ctx,
+                        false,
+                        proc.save_id.max(0) as usize,
+                    );
+                }
+                Ok(true)
+            }
+            SyscomPendingProcKind::QuickSave => {
+                if proc.warning {
+                    self.begin_syscom_warning(proc);
+                } else {
+                    syscom_form::menu_save_slot(
+                        &mut self.vm.ctx,
+                        true,
+                        proc.save_id.max(0) as usize,
+                    );
+                    syscom_form::write_global_save(&self.vm.ctx);
+                }
+                Ok(true)
+            }
+            SyscomPendingProcKind::QuickLoad => {
+                if proc.warning {
+                    self.begin_syscom_warning(proc);
+                } else {
+                    syscom_form::menu_load_slot(
+                        &mut self.vm.ctx,
+                        true,
+                        proc.save_id.max(0) as usize,
+                    );
+                }
+                Ok(true)
+            }
+            SyscomPendingProcKind::BacklogLoad => {
+                if self.vm.restore_last_sel_point() {
+                    self.flow.stack.clear();
+                    self.flow.push(SiglusProcType::GameTimerStart, 0);
+                    self.flow.push(SiglusProcType::Script, 0);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            SyscomPendingProcKind::MsgBack => {
+                if self.vm.ctx.globals.syscom.msg_back_open {
+                    self.flow.push(SiglusProcType::MsgBack, 0);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            SyscomPendingProcKind::OpenSyscomMenu => {
+                if self.vm.call_syscom_configured_scene("CANCEL_SCENE")? {
+                    self.ensure_requested_script_proc();
+                    self.suspend_wait_for_syscom_excall("CANCEL_SCENE");
+                    Ok(true)
+                } else {
+                    syscom_form::open_fallback_dialog(
+                        &mut self.vm.ctx,
+                        SyscomPendingProcKind::OpenSyscomMenu,
+                    );
+                    Ok(true)
+                }
+            }
+            SyscomPendingProcKind::OpenSave => {
+                if self.vm.call_syscom_configured_scene("SAVE_SCENE")? {
+                    self.ensure_requested_script_proc();
+                    self.suspend_wait_for_syscom_excall("SAVE_SCENE");
+                    Ok(true)
+                } else {
+                    syscom_form::open_fallback_dialog(
+                        &mut self.vm.ctx,
+                        SyscomPendingProcKind::OpenSave,
+                    );
+                    Ok(true)
+                }
+            }
+            SyscomPendingProcKind::OpenLoad => {
+                if self.vm.call_syscom_configured_scene("LOAD_SCENE")? {
+                    self.ensure_requested_script_proc();
+                    self.suspend_wait_for_syscom_excall("LOAD_SCENE");
+                    Ok(true)
+                } else {
+                    syscom_form::open_fallback_dialog(
+                        &mut self.vm.ctx,
+                        SyscomPendingProcKind::OpenLoad,
+                    );
+                    Ok(true)
+                }
+            }
+            SyscomPendingProcKind::OpenConfig | SyscomPendingProcKind::OpenConfigDialog => {
+                if proc.kind == SyscomPendingProcKind::OpenConfig
+                    && self.vm.call_syscom_configured_scene("CONFIG_SCENE")?
+                {
+                    self.ensure_requested_script_proc();
+                    self.suspend_wait_for_syscom_excall("CONFIG_SCENE");
+                    Ok(true)
+                } else {
+                    syscom_form::open_fallback_dialog(&mut self.vm.ctx, proc.kind);
+                    Ok(true)
+                }
+            }
+        }
+    }
+
+    fn pump_vm(&mut self) -> Result<()> {
+        self.script_needs_pump = false;
+        self.ensure_requested_script_proc();
+
+        self.vm.process_pending_button_actions()?;
+        if self.vm.ctx.globals.syscom.pending_proc.is_some() {
+            self.consume_syscom_pending_proc()?;
+            self.ensure_requested_script_proc();
+        }
+
+        self.vm.begin_script_proc_pump();
+
+        while let Some(proc) = self.flow.top().cloned() {
+            match proc.ty {
+                SiglusProcType::Script => {
+                    let proc_gen_before = self.vm.proc_generation();
+                    let running = self.vm.run_script_proc_continue()?;
+                    if self.vm.take_runtime_load_completed() {
+                        self.finish_runtime_load();
+                        continue;
+                    }
+                    let proc_boundary = self.vm.proc_generation() != proc_gen_before;
+                    let boundary_kind = self.vm.last_proc_kind();
+                    let pop_script_proc = self.vm.take_script_proc_pop_request();
+                    let halted = self.vm.is_halted();
+                    let cur_scene = self
+                        .vm
+                        .current_scene_name()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| self.boot.start_scene.clone());
+                    let pending = self.vm.ctx.globals.syscom.pending_proc.is_some();
+                    let blocked = if pending { false } else { self.vm.is_blocked() };
+
+                    self.ensure_requested_script_proc();
+                    if pop_script_proc {
+                        let popped_depth = self.flow.stack.len();
+                        self.flow.pop();
+                        self.restore_wait_after_syscom_excall(popped_depth);
+                        continue;
+                    }
+                    if !running || halted {
+                        self.flow.pop();
+                        if !self.flow.booted_menu
+                            && self.has_menu_scene
+                            && cur_scene == self.boot.start_scene
+                        {
+                            self.flow.push(SiglusProcType::ReturnToMenu, 0);
+                        }
+                        continue;
+                    }
+                    if pending {
+                        if self.consume_syscom_pending_proc()? {
+                            continue;
+                        }
+                        if self.vm.is_blocked() {
+                            break;
+                        }
+                    } else if proc_boundary {
+                        match boundary_kind {
+                            ProcKind::Disp => {
+                                self.script_resume_after_redraw = true;
+                                break;
+                            }
+                            ProcKind::Frame => {
+                                self.script_resume_after_redraw = true;
+                                self.suppress_render_once = true;
+                                break;
+                            }
+                            ProcKind::Command
+                            | ProcKind::MessageBlock
+                            | ProcKind::MessageWait
+                            | ProcKind::KeyWait
+                            | ProcKind::TimeWait
+                            | ProcKind::MovieWait
+                            | ProcKind::WipeWait
+                            | ProcKind::AudioWait
+                            | ProcKind::EventWait
+                            | ProcKind::Selection
+                            | ProcKind::SystemModal
+                            | ProcKind::Script => {
+                                if blocked {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                    } else if blocked {
+                        break;
+                    }
+                }
+                SiglusProcType::StartWarning => {
+                    let warning_exists = siglus_scene_vm::resource::game_file_exists(
+                        &self
+                            .vm
+                            .ctx
+                            .images
+                            .project_dir()
+                            .join("g00")
+                            .join("___SYSEVE_WARNING.g00"),
+                    ) || siglus_scene_vm::resource::game_file_exists(
+                        &self
+                            .vm
+                            .ctx
+                            .images
+                            .project_dir()
+                            .join("g00")
+                            .join("___SYSEVE_WARNING.g01"),
+                    );
+                    if !warning_exists {
+                        self.flow.pop();
+                        continue;
+                    }
+                    let cur = self.redraw_count;
+                    if let Some(top) = self.flow.top_mut() {
+                        match top.option {
+                            0 => {
+                                top.option = 1;
+                                self.flow.push(SiglusProcType::TimeWait, 0);
+                                if let Some(wait) = self.flow.top_mut() {
+                                    wait.deadline_frame = Some(cur.saturating_add(60));
+                                }
+                            }
+                            _ => {
+                                self.flow.pop();
+                            }
+                        }
+                    }
+                    break;
+                }
+                SiglusProcType::SyscomWarning => {
+                    if self.vm.ctx.globals.system.messagebox_modal.is_some() {
+                        break;
+                    }
+                    let result = self
+                        .vm
+                        .ctx
+                        .globals
+                        .system
+                        .messagebox_modal_result
+                        .take()
+                        .unwrap_or(1);
+                    let pending = self.flow.pending_syscom_proc.take();
+                    self.flow.pop();
+                    if result == 0 {
+                        if let Some(proc) = pending {
+                            match proc.kind {
+                                SyscomPendingProcKind::EndGame => {
+                                    self.queue_end_game_proc(proc);
+                                }
+                                SyscomPendingProcKind::ReturnToMenu => {
+                                    self.queue_return_to_menu_proc(proc);
+                                }
+                                SyscomPendingProcKind::RestartScene => {
+                                    self.perform_restart_from_scene()?;
+                                }
+                                SyscomPendingProcKind::Save => {
+                                    syscom_form::menu_save_slot(
+                                        &mut self.vm.ctx,
+                                        false,
+                                        proc.save_id.max(0) as usize,
+                                    );
+                                    syscom_form::write_global_save(&self.vm.ctx);
+                                }
+                                SyscomPendingProcKind::Load => {
+                                    syscom_form::menu_load_slot(
+                                        &mut self.vm.ctx,
+                                        false,
+                                        proc.save_id.max(0) as usize,
+                                    );
+                                }
+                                SyscomPendingProcKind::QuickSave => {
+                                    syscom_form::menu_save_slot(
+                                        &mut self.vm.ctx,
+                                        true,
+                                        proc.save_id.max(0) as usize,
+                                    );
+                                    syscom_form::write_global_save(&self.vm.ctx);
+                                }
+                                SyscomPendingProcKind::QuickLoad => {
+                                    syscom_form::menu_load_slot(
+                                        &mut self.vm.ctx,
+                                        true,
+                                        proc.save_id.max(0) as usize,
+                                    );
+                                }
+                                SyscomPendingProcKind::ReturnToSel
+                                | SyscomPendingProcKind::BacklogLoad
+                                | SyscomPendingProcKind::MsgBack
+                                | SyscomPendingProcKind::OpenSyscomMenu
+                                | SyscomPendingProcKind::OpenSave
+                                | SyscomPendingProcKind::OpenLoad
+                                | SyscomPendingProcKind::OpenConfig
+                                | SyscomPendingProcKind::OpenConfigDialog => {}
+                            }
+                        }
+                    } else if matches!(
+                        pending.as_ref().map(|proc| proc.kind),
+                        Some(SyscomPendingProcKind::RestartScene)
+                    ) {
+                        self.vm.ctx.pending_scene_restart = None;
+                    } else if matches!(
+                        pending.as_ref().map(|proc| proc.kind),
+                        Some(SyscomPendingProcKind::Save)
+                    ) {
+                        syscom_form::free_runtime_save_thumb_capture(
+                            &mut self.vm.ctx,
+                            syscom_form::CAPTURE_PRIOR_SAVE,
+                        );
+                    }
+                    continue;
+                }
+                SiglusProcType::MsgBack => {
+                    if !self.vm.ctx.globals.syscom.msg_back_open {
+                        self.flow.pop();
+                        continue;
+                    }
+                    break;
+                }
+                SiglusProcType::Disp => {
+                    self.flow.pop();
+                    self.script_resume_after_redraw = true;
+                    break;
+                }
+                SiglusProcType::GameEndWipe => {
+                    let mut start = false;
+                    if let Some(top) = self.flow.top_mut()
+                        && top.option == 0
+                    {
+                        top.option = 1;
+                        start = true;
+                    }
+                    if start {
+                        self.start_game_end_wipe();
+                        break;
+                    }
+                    if self.vm.ctx.globals.wipe_done() {
+                        self.flow.pop();
+                        continue;
+                    }
+                    break;
+                }
+                SiglusProcType::ReturnToMenu => {
+                    let leave_msgbk = proc.option != 0;
+                    self.perform_return_to_menu(leave_msgbk)?;
+                    self.script_resume_after_redraw = true;
+                    break;
+                }
+                SiglusProcType::EndGame => {
+                    self.flow.pop();
+                    syscom_form::write_global_save(&self.vm.ctx);
+                    self.vm.ctx.globals.system.active_flag = false;
+                    self.pending_exit = true;
+                    break;
+                }
+                SiglusProcType::GameTimerStart => {
+                    self.flow.pop();
+                    continue;
+                }
+                SiglusProcType::TimeWait => {
+                    let deadline = proc.deadline_frame.unwrap_or(self.redraw_count);
+                    if self.redraw_count >= deadline {
+                        self.flow.pop();
+                        continue;
+                    }
+                    break;
+                }
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    /// Step one frame matching upstream `host.rs::step` + `redraw`.
+    /// Returns `(should_render, exit_requested)`.
+    fn step_frame(&mut self) -> Result<(bool, bool)> {
+        if self.pending_exit {
+            return Ok((false, true));
+        }
+        if self.script_needs_pump || self.vm.ctx.wait.needs_runtime_poll() {
+            self.pump_vm()?;
+        }
+        if self.pending_exit {
+            return Ok((false, true));
+        }
+        if self.script_needs_pump {
+            self.pump_vm()?;
+        }
+        if self.pending_exit {
+            return Ok((false, true));
+        }
+
+        let wait_poll_needed = self.vm.ctx.wait.needs_runtime_poll();
+        self.vm.tick_frame()?;
+        if self.vm.take_runtime_load_completed() {
+            self.finish_runtime_load();
+            return Ok((false, false));
+        }
+        if self.vm.ctx.globals.syscom.pending_proc.is_some() {
+            self.consume_syscom_pending_proc()?;
+            self.ensure_requested_script_proc();
+            self.script_needs_pump = true;
+        }
+        if wait_poll_needed && !self.vm.is_blocked() {
+            self.script_needs_pump = true;
+        }
+        self.ensure_requested_script_proc();
+
+        let render_suppressed = self.suppress_render_once;
+        self.suppress_render_once = false;
+        if self.script_resume_after_redraw {
+            self.script_resume_after_redraw = false;
+            self.script_needs_pump = true;
+        }
+        self.redraw_count = self.redraw_count.saturating_add(1);
+        Ok((
+            !render_suppressed,
+            self.pending_exit || !self.vm.ctx.globals.system.active_flag,
+        ))
     }
 }
 
@@ -871,6 +1712,7 @@ impl EngineHost {
                             } else if kind == URGAL_POINTER_WHEEL && wheel_delta_y.is_finite() {
                                 rt.vm.ctx.on_mouse_wheel(wheel_delta_y.round() as i32);
                             }
+                            rt.script_needs_pump = true;
                         }
                         ActiveRuntime::RealLive(engine) => {
                             if kind == URGAL_POINTER_MOVE
@@ -935,6 +1777,7 @@ impl EngineHost {
                             } else if kind == URGAL_KEY_UP {
                                 rt.vm.ctx.on_key_up(vm_key);
                             }
+                            rt.script_needs_pump = true;
                         }
                     }
                     ActiveRuntime::RealLive(engine) => {
@@ -957,6 +1800,7 @@ impl EngineHost {
                 InputEvent::Resize { width, height } => {
                     if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
                         rt.vm.ctx.set_screen_size(width, height);
+                        rt.script_needs_pump = true;
                         self.logical_width = width;
                         self.logical_height = height;
                     }
@@ -976,20 +1820,22 @@ impl EngineHost {
         let frame_index = self.clock.advance(dt_us);
         let dt_ms: u32 = ((dt_us.saturating_add(500)) / 1000).min(u64::from(u32::MAX)) as u32;
 
+        let mut should_render = true;
         match &mut self.runtime {
             ActiveRuntime::Siglus(rt) => {
                 advance_virtual_clock(Duration::from_millis(u64::from(dt_ms)));
-                if let Err(err) = rt.vm.run_script_proc() {
-                    self.set_error(&format!("Siglus run_script_proc error: {err:#}"));
-                    return Err(URGAL_CORE_ERR_INTERNAL);
-                }
-                if let Err(err) = rt.vm.tick_frame() {
-                    self.set_error(&format!("Siglus tick_frame error: {err:#}"));
-                    return Err(URGAL_CORE_ERR_INTERNAL);
-                }
-                if !rt.vm.ctx.globals.system.active_flag && !self.quit_requested {
-                    self.quit_requested = true;
-                    self.host.request_quit(0);
+                match rt.step_frame() {
+                    Ok((render_now, exit_now)) => {
+                        should_render = render_now;
+                        if exit_now && !self.quit_requested {
+                            self.quit_requested = true;
+                            self.host.request_quit(0);
+                        }
+                    }
+                    Err(err) => {
+                        self.set_error(&format!("Siglus step_frame error: {err:#}"));
+                        return Err(URGAL_CORE_ERR_INTERNAL);
+                    }
                 }
             }
             ActiveRuntime::RealLive(engine) => {
@@ -1009,7 +1855,9 @@ impl EngineHost {
             }
         }
 
-        self.capture_current_frame()?;
+        if should_render {
+            self.capture_current_frame()?;
+        }
 
         let mut flags = match self.render_mode {
             URGAL_RENDER_MODE_CPU_FRAMEBUFFER => URGAL_STEP_FLAG_FRAME_DIRTY,

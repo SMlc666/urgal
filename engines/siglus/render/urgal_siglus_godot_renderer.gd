@@ -660,6 +660,30 @@ static func _pack_sprite_2d_rd_params(
 	if clip_l >= clip_r or clip_t >= clip_b:
 		return {"ok": true, "skip": true}
 
+	# Compute tight screen-space bounding box of the (possibly rotated) quad
+	# clamped to the active scissor rect so Vulkan compute dispatch only runs
+	# over pixels this sprite can actually cover.
+	var qx1: float = quad_x0 + quad_w
+	var qy1: float = quad_y0 + quad_h
+	var c0x: float = anchor_x + quad_x0 * cos_r - quad_y0 * sin_r
+	var c0y: float = anchor_y + quad_x0 * sin_r + quad_y0 * cos_r
+	var c1x: float = anchor_x + qx1 * cos_r - quad_y0 * sin_r
+	var c1y: float = anchor_y + qx1 * sin_r + quad_y0 * cos_r
+	var c2x: float = anchor_x + quad_x0 * cos_r - qy1 * sin_r
+	var c2y: float = anchor_y + quad_x0 * sin_r + qy1 * cos_r
+	var c3x: float = anchor_x + qx1 * cos_r - qy1 * sin_r
+	var c3y: float = anchor_y + qx1 * sin_r + qy1 * cos_r
+	var min_sx: float = minf(minf(c0x, c1x), minf(c2x, c3x))
+	var max_sx: float = maxf(maxf(c0x, c1x), maxf(c2x, c3x))
+	var min_sy: float = minf(minf(c0y, c1y), minf(c2y, c3y))
+	var max_sy: float = maxf(maxf(c0y, c1y), maxf(c2y, c3y))
+	var bbox_l: int = maxi(clip_l, int(floor(min_sx)))
+	var bbox_t: int = maxi(clip_t, int(floor(min_sy)))
+	var bbox_r: int = mini(clip_r, int(ceil(max_sx)))
+	var bbox_b: int = mini(clip_b, int(ceil(max_sy)))
+	if bbox_l >= bbox_r or bbox_t >= bbox_b:
+		return {"ok": true, "skip": true}
+
 	var u_alpha: float = clampf(float(int(uniforms.get("alpha", 255))) / 255.0, 0.0, 1.0)
 	var u_tr: float = clampf(float(int(uniforms.get("tr", 255))) / 255.0, 0.0, 1.0)
 	var eff_alpha: float = u_alpha * u_tr
@@ -738,6 +762,8 @@ static func _pack_sprite_2d_rd_params(
 		solid_b, float(int(uniforms.get("mask_center_x", 0))), float(int(uniforms.get("mask_center_y", 0))), 0.0,
 		# p[11]
 		anchor_x, anchor_y, cos_r, sin_r,
+		# p[12] screen-space dispatch bbox
+		float(bbox_l), float(bbox_t), float(bbox_r), float(bbox_b),
 	])
 	return {"ok": true, "skip": false, "tex_key": tex_key, "mask_key": mask_key, "params": params}
 

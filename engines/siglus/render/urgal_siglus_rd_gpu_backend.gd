@@ -67,7 +67,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
 layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
 layout(set = 0, binding = 2, std430) readonly buffer MaskBuf { uint mask_px[]; };
-layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[12]; };
+layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[13]; };
 
 """ + _GLSL_COMMON + """
 
@@ -112,9 +112,13 @@ vec4 sample_mask(int mw, int mh, float u, float v) {
 void main() {
 	int fb_w = int(p[0].x);
 	int fb_h = int(p[0].y);
-	int px = int(gl_GlobalInvocationID.x);
-	int py = int(gl_GlobalInvocationID.y);
-	if (px >= fb_w || py >= fb_h) return;
+	int bbox_l = int(p[12].x);
+	int bbox_t = int(p[12].y);
+	int bbox_r = int(p[12].z);
+	int bbox_b = int(p[12].w);
+	int px = bbox_l + int(gl_GlobalInvocationID.x);
+	int py = bbox_t + int(gl_GlobalInvocationID.y);
+	if (px >= bbox_r || py >= bbox_b || px >= fb_w || py >= fb_h) return;
 
 	int sc_l = int(p[1].x);
 	int sc_t = int(p[1].y);
@@ -846,7 +850,13 @@ func dispatch_sprite_2d(
 	var cl: int = _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _sprite_pipeline)
 	_rd.compute_list_bind_uniform_set(cl, uset, 0)
-	_rd.compute_list_dispatch(cl, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
+	var disp_w: int = fb_w
+	var disp_h: int = fb_h
+	if params_f32.size() >= 52:
+		disp_w = maxi(0, int(params_f32[50]) - int(params_f32[48]))
+		disp_h = maxi(0, int(params_f32[51]) - int(params_f32[49]))
+	if disp_w > 0 and disp_h > 0:
+		_rd.compute_list_dispatch(cl, int(ceil(float(disp_w) / 8.0)), int(ceil(float(disp_h) / 8.0)), 1)
 	_rd.compute_list_end()
 	_finish_dispatch([uset, p_rid])
 	return {"ok": true}
