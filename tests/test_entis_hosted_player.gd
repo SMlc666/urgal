@@ -96,6 +96,154 @@ func _exercise_choice(player: Variant, filename: String) -> bool:
 	return player.host.save_object_file(filename, cmd, {"ok": true, "has_image": false})
 
 
+# Generated stereo PCM: music occupies the left lane, the separate SE the right.
+# No MIO decode, authored game data, or hardware playback is assumed here.
+func _test_sound(vm: Variant, name: String, channel: String, left: bool) -> Variant:
+	var sound: Variant = vm.create_object("Resource")
+	sound.name = name
+	sound.audio_channel = channel
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = roundi(AudioServer.get_mix_rate())
+	stream.stereo = true
+	var pcm := PackedByteArray()
+	pcm.resize(4096 * 4)
+	for i in 4096:
+		pcm.encode_s16(i * 4 + (0 if left else 2), roundi(sin(TAU * i / 64.0) * 9830.0))
+	stream.data = pcm
+	sound.audio_stream = stream
+	return sound
+
+
+func _gain_curve(from: Vector2, to: Vector2) -> CSX_VM.CsxInstance:
+	var curve := CSX_VM.CsxInstance.new("Bezier2D")
+	var points: Array = []
+	for i in 4:
+		var point := CSX_VM.CsxInstance.new("Point")
+		var value := from.lerp(to, i / 3.0)
+		point.set_field("x", value.x)
+		point.set_field("y", value.y)
+		points.append(point)
+	curve.set_field("parent", points)
+	return curve
+
+
+func _expect_pcm(capture: AudioEffectCapture, expected: Vector2, stage: String) -> void:
+	capture.clear_buffer()
+	var limit := Time.get_ticks_msec() + 2000
+	while not capture.can_get_buffer(8192) and Time.get_ticks_msec() < limit:
+		await process_frame
+	if not capture.can_get_buffer(8192):
+		_check(false, stage + ": mixer did not deliver fresh PCM")
+		return
+	# Discard the initial buffer so an AudioServer volume ramp cannot masquerade
+	# as the settled gain. Normalize RMS back to the sinusoid's peak amplitude.
+	var frames := capture.get_buffer(8192)
+	var squares := Vector2.ZERO
+	for i in range(4096, frames.size()):
+		squares += frames[i] * frames[i]
+	var observed := Vector2(sqrt(squares.x / 2048.0), sqrt(squares.y / 2048.0))
+	var delta := (observed - expected).abs()
+	_check(delta.x < 0.007 and delta.y < 0.007,
+		"%s: observed mixed PCM %s, expected %s" % [stage, observed, expected])
+
+
+func _exercise_bgm_rail(player: Variant) -> void:
+	var start_failures := failures
+	var vm: Variant = player.vm
+	var host: Variant = player.host
+	var window: Variant = vm.native_ui_host_window()
+	if window == null:
+		_check(false, "Missing owned window for generated Entis BGM rail")
+		return
+	var rail: Variant = vm.create_object("Sprite")
+	rail.create_sprite(0x04000001, 216, 20)
+	rail.position = Vector2i(96, 40)
+	rail.is_visible = true
+	var track := Image.create(216, 20, false, Image.FORMAT_RGBA8)
+	var thumb := Image.create(12, 20, false, Image.FORMAT_RGBA8)
+	track.fill(Color.DARK_BLUE)
+	thumb.fill(Color.GOLD)
+	rail.fields.merge({"control_type": "scroll_bar", "form_item_id": "ID_VOL_BGM",
+		"scroll_axis": "horz", "scroll_horz_range": 256, "scroll_horz_pos": 192,
+		"scroll_normal_column": ImageTexture.create_from_image(track),
+		"scroll_normal_bar": ImageTexture.create_from_image(thumb)}, true)
+	window.add_sprite(2, rail)
+	player._sync_host_window_canvas()
+	var wrapper: Control = player.host_sprite_controls.get(rail.get_instance_id())
+	var slider := wrapper.get_node_or_null("NativeScroll") as Slider if wrapper else null
+	if slider == null or not slider.is_visible_in_tree() or not slider.editable:
+		_check(false, "Generated owned Entis rail was not projected for pointer input")
+		return
+
+	# This fixture replaces only the proprietary Config form/handler. The
+	# projected pointer, scoped Window.GetCommand and CSX Resource dispatch
+	# belong to production. Freeze VM/scene ticks to step just the envelope.
+	player.set_process(false)
+	var capture := AudioEffectCapture.new()
+	capture.buffer_length = 0.5
+	var effect := AudioServer.get_bus_effect_count(0)
+	AudioServer.add_bus_effect(0, capture)
+	var old: Variant = _test_sound(vm, "BGM_Fixture.mio", "bgm", true)
+	var bgm: Variant = _test_sound(vm, old.name, "bgm", true)
+	var se: Variant = _test_sound(vm, "SE_Fixture.mio", "se", false)
+	_check(vm._dispatch_resource_method(old, "SetTotalVolume", [0, 0.5]) == 0, "Music category gain")
+	_check(vm._dispatch_resource_method(se, "SetTotalVolume", [1, 0.75]) == 0, "Sound category gain")
+	_check(se.play_from(0, -1, true, -1, 1) == 1 and vm._dispatch_resource_method(old, "Play", [-1, 0]) == 0,
+		"Generated BGM and SE started on their own hosted players")
+	var fade := _gain_curve(Vector2(0.75, 0.75), Vector2(0.25, 0.25))
+	_check(vm._dispatch_resource_method(old, "SetVolumeEnvelope", [fade, 1000]) == 0, "Live BGM envelope armed")
+	host.advance_audio_envelopes(0.5)
+	await _expect_pcm(capture, Vector2(0.075, 0.225), "Owning BGM envelope is audible")
+
+	_check(vm._dispatch_resource_method(bgm, "SetVolume", [0.75, 0.75]) == 0 \
+		and vm._dispatch_resource_method(bgm, "Play", [-1, 0]) == 0, "Same-name replacement takes ownership")
+	var playback: AudioStreamPlayback = host.bgm_player.get_stream_playback()
+	_check(bgm.is_playback_active() and not old.is_playback_active() and playback != null, "Retired BGM is no longer the owner")
+	host.advance_audio_envelopes(0.5)
+	await _expect_pcm(capture, Vector2(0.1125, 0.225), "Retired BGM envelope cannot change the replacement")
+	_check(vm._dispatch_resource_method(old, "SetVolume", [0.125, 0.125]) == 0 \
+		and old.volume_left == 0.125, "Retired BGM still stores its own requested gain")
+	await _expect_pcm(capture, Vector2(0.1125, 0.225), "Retired BGM SetVolume cannot change the replacement")
+
+	var half := slider.get_theme_icon("grabber").get_width() / 2.0
+	var target := Vector2(half + (slider.size.x - half * 2.0) * 0.25, slider.size.y / 2.0)
+	for pressed in [true, false]:
+		var edge := InputEventMouseButton.new()
+		edge.button_index = MOUSE_BUTTON_LEFT
+		edge.pressed = pressed
+		edge.position = slider.get_global_transform() * target
+		root.push_input(edge, true)
+	var command: Variant = vm.create_object("Command")
+	var pending: Dictionary = host.peek_last_command_for_window(window.get_instance_id())
+	var delivered: int = vm._dispatch_window_method(window, "GetCommand", [command, 0])
+	var position := int(command.get_field("nParameter"))
+	_check(delivered == 1 and command.get_field("strID") == "ID_VOL_BGM" and command.get_field("nNotification") == 4 \
+		and pending.get("source_sprite_id") == rail.get_instance_id() and absi(position - 64) <= 2 \
+		and position == int(slider.value) and host.pending_command_count() == 0,
+		"Viewport rail click delivered its own native command and projected value")
+	# Stand-in for the game's Config handler; it uses the real SetVolume dispatch.
+	var gain := position / 256.0
+	_check(vm._dispatch_resource_method(bgm, "SetVolume", [gain, gain]) == 0, "Current Sound.SetVolume applied the rail command")
+	await _expect_pcm(capture, Vector2(0.15 * gain, 0.225), "Rail changes only the current BGM's mixed samples")
+
+	var split := _gain_curve(Vector2(0.125, 0.875), Vector2(0.625, 0.75))
+	_check(vm._dispatch_resource_method(old, "SetVolumeEnvelope", [split, 0]) == 0 \
+		and host.bgm_player.get_stream_playback() == playback and not host.bgm_player.get_meta("csx_dual_channel", false),
+		"Retired asymmetric envelope cannot split or restart the replacement")
+	await _expect_pcm(capture, Vector2(0.15 * gain, 0.225), "Retired asymmetric request leaves both mixed lanes intact")
+	AudioServer.remove_bus_effect(0, effect)
+	bgm.stop()
+	se.stop()
+	old.release()
+	window.detach_sprite(rail)
+	vm._dispatch_window_method(window, "GetCommand", [command, 0])
+	player._sync_host_window_canvas()
+	player.set_process(true)
+	if failures == start_failures:
+		print("PASS hosted Entis BGM rail: step %d, five fresh PCM windows and same-name playback ownership" % position)
+
+
 func _exercise_continue_load_classifier(player: Variant) -> void:
 	var title := CSX_VM.StackFrame.new("Title", 0x25196)
 	var poll := CSX_VM.StackFrame.new("GetCommand", 0x33cba)
@@ -385,6 +533,7 @@ func _run() -> void:
 	_exercise_new_game_trace(player, game.path_join("new_game_trace.jsonl"))
 	await _exercise_first_dialogue_trace(player, game.path_join("first_dialogue_trace.jsonl"))
 	var saved := _exercise_choice(player, filename)
+	await _exercise_bgm_rail(player)
 	_check(player.vm.ip == 51 and player.vm.executed_instructions == 6, "Host input must not double-step the VM")
 	_check(saved, "Failed to save selected command")
 	var bad := FileAccess.open(path, FileAccess.WRITE)
