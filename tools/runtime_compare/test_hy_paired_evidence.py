@@ -230,7 +230,8 @@ class SealedReaderTests(unittest.TestCase):
         self.assertIn("if: github.event_name == 'pull_request'", headers["cache_canary_seed"])
         for name, allowed in (("hy_cache_relay", ("hy-sr-port-authored-smoke", "hy-sr-rhythm-natural",
                                                   "hy-sr-paired-natural", "hy-sr-title-census", "hy-sr-title-explore")),
-                              ("entis_cache_seed", ("entis-yosuga-first-dialogue", "entis-yosuga-config", "entis-yosuga-title-static"))):
+                              ("entis_cache_seed", ("entis-yosuga-first-dialogue", "entis-yosuga-config",
+                                                    "entis-yosuga-title-static", "entis-yosuga-port-title"))):
             self.assertEqual(set(re.findall(r"inputs[.]profile == '([^']+)'", headers[name])), set(allowed))
             self.assertNotIn(profile, headers[name])
 
