@@ -12,7 +12,7 @@ func _finish(host: UrgalLauncher, status: int) -> void:
 	host.stop_game()
 	quit(status)
 
-func _find_controls(player: Variant, sprites: Array, id: String, out: Array[TextureButton]) -> void:
+static func _find_controls(player: Variant, sprites: Array, id: String, out: Array[TextureButton]) -> void:
 	for sprite: Variant in sprites:
 		if sprite.is_button and sprite.btn_id == id and player._can_deliver_native_sprite_input(sprite):
 			var wrapper := player.host_sprite_controls.get(sprite.get_instance_id()) as Control
@@ -20,6 +20,84 @@ func _find_controls(player: Variant, sprites: Array, id: String, out: Array[Text
 			if button != null and button.is_visible_in_tree() and not button.disabled:
 				out.append(button)
 		_find_controls(player, sprite.children, id, out)
+
+# Opt-in port exploration only. Keep the ordinary authored driver below.
+# A snapshot names only the controls supported by this exact profile.
+const TITLE_DISCOVERY := {"config": "ID_CONFIG", "continue": "ID_CONTINUE"}
+
+
+static func observe_title_actions(player: Variant) -> Dictionary:
+	if not is_instance_valid(player) or not player.is_running or not player.is_title_mode \
+			or player.runtime_shutdown or player._presentation_held or not player.is_visible_in_tree():
+		return {}
+	var vm: Variant = player.vm
+	if vm == null or vm.is_halted or vm.call_stack.size() < 2 or vm.front_native_modal_frame() != null \
+			or vm.call_stack[-2].name != "Title" or vm.call_stack[-1].name != "GetCommand":
+		return {}
+	var window: Variant = vm.native_ui_host_window()
+	if window == null or not player._native_window_ready_for_input(window) \
+			or player.host.pending_command_count() != 0 \
+			or player.host.is_native_command_dispatch_pending(window.get_instance_id()):
+		return {}
+	var targets := {}
+	for name: String in TITLE_DISCOVERY:
+		var controls: Array[TextureButton] = []
+		_find_controls(player, window.root_sprites, TITLE_DISCOVERY[name], controls)
+		if controls.size() > 1:
+			return {}
+		if controls.is_empty():
+			continue
+		var button := controls[0]
+		var sprite_ref := button.get("sprite_ref") as WeakRef
+		var sprite: Variant = sprite_ref.get_ref() if sprite_ref != null else null
+		if sprite == null or sprite.get_root_window() != window:
+			return {}
+		var point := button.get_global_rect().get_center()
+		if not button.get_global_rect().has_area() or not player.get_viewport().get_visible_rect().has_point(point):
+			return {}
+		var local := button.get_global_transform_with_canvas().affine_inverse() * point
+		if not button.has_method("_has_point") or not bool(button.call("_has_point", local)):
+			return {}
+		targets[name] = [button.get_instance_id(), sprite.get_instance_id(), point]
+	return {
+		"owner": [player.get_instance_id(), vm.get_instance_id(), window.get_instance_id(),
+			player.host.current_command_scope(), vm.call_stack[-1].get_instance_id(), vm.ip, window.redraw_revision, Engine.get_process_frames()],
+		"targets": targets, "spent": false,
+	}
+
+
+# This receipt proves queuing, NOT VM consumption. The live typed CSX output
+# and a fresh independently ready destination must still be observed.
+static func submit_title_action(player: Variant, offer: Dictionary, name: String) -> Dictionary:
+	if offer.get("spent") != false or not offer.get("owner") is Array or not offer.get("targets") is Dictionary:
+		return {}
+	offer.spent = true
+	var live := observe_title_actions(player)
+	if live.is_empty() or live.owner != offer.owner or live.targets != offer.targets or not live.targets.has(name):
+		return {}
+	var target: Array = live.targets[name]
+	var viewport: Viewport = player.get_viewport()
+	var hover := InputEventMouseMotion.new()
+	hover.position = target[2]
+	viewport.push_input(hover, true)
+	var hovered := viewport.gui_get_hovered_control()
+	if hovered == null or hovered.get_instance_id() != target[0]:
+		return {}
+	var after_hover := observe_title_actions(player)
+	if after_hover.is_empty() or after_hover.owner != live.owner or after_hover.targets != live.targets:
+		return {}
+	for pressed: bool in [true, false]:
+		var e := InputEventMouseButton.new()
+		e.position = target[2]
+		e.button_index = MOUSE_BUTTON_LEFT
+		e.pressed = pressed
+		viewport.push_input(e, true)
+	var command: Dictionary = player.host.peek_command_for_window(live.owner[2])
+	if player.host.pending_command_count() != 1 or command.get("id") != TITLE_DISCOVERY[name] \
+			or command.get("source_sprite_id") != target[1] or command.get("notification") != 0:
+		return {}
+	return {"name": name}
+
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
