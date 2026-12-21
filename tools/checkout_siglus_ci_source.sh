@@ -45,6 +45,7 @@ else
 !/platform/
 !/icon/
 !/crates/uk2/assets/shinonome_jis16.bin
+!/crates/siglus_scene_vm/assets/Icon.png
 PATHS
     git -C "$rel" -c protocol.allow=never -c protocol.https.allow=always \
         fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$revision"
