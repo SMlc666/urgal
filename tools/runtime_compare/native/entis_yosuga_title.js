@@ -385,9 +385,69 @@ function validRules(rules) {
     });
 }
 
+// This uses only Win32 metadata returned to our own scratch buffers. The
+// known queue receiver is not an HWND, and a returned procedure value can
+// be an opaque A/W token. Do not call or dereference either candidate.
+function titleWindowEntry(module, expected, callbackThread) {
+    try {
+        const win = Process.getModuleByName('user32.dll'), kernel = Process.getModuleByName('kernel32.dll');
+        const api = (lib, name, ret, args) => new NativeFunction(lib.getExportByName(name), ret, args,
+            {abi: 'stdcall', traps: 'none'});
+        const foreground = api(win, 'GetForegroundWindow', 'pointer', []);
+        const owner = api(win, 'GetWindowThreadProcessId', 'uint32', ['pointer', 'pointer']);
+        const ancestor = api(win, 'GetAncestor', 'pointer', ['pointer', 'uint32']);
+        const nativeUnicode = api(win, 'IsWindowUnicode', 'int', ['pointer']);
+        const metadata = Memory.alloc(4);
+
+        function snapshot() {
+            const hwnd = foreground();
+            if (hwnd.toUInt32() !== expected) return 'window_changed';
+            metadata.writeU32(0);
+            const creator = owner(hwnd, metadata);
+            if (!creator || metadata.readU32() !== Process.id) return 'owner_unverified';
+            if (creator !== callbackThread) return 'scope_mismatch';
+            if (ancestor(hwnd, 2).toUInt32() !== expected || ancestor(hwnd, 3).toUInt32() !== expected)
+                return 'child_or_owned_window';
+            const wide = nativeUnicode(hwnd) !== 0;
+            // On Win32 the Ptr macros name GetWindowLong/GetClassLong.
+            const suffix = wide ? 'W' : 'A';
+            const getClass = api(win, 'GetClassLong' + suffix, 'uint32', ['pointer', 'int']);
+            const atom = getClass(hwnd, -32);
+            if (!atom || atom > 0xffff) return 'class_unverified';
+            return [atom, wide, api(win, 'GetWindowLong' + suffix, 'int32', ['pointer', 'int'])(hwnd, -4) >>> 0,
+                getClass(hwnd, -24)];
+        }
+
+        const a = snapshot();
+        if (typeof a === 'string') return a;
+        const b = snapshot();
+        if (typeof b === 'string' || a.some((value, i) => value !== b[i])) return 'window_changed';
+
+        // Native IA32 MEMORY_BASIC_INFORMATION is seven DWORDs (no PartitionId).
+        // Check only values numerically inside the already pinned main image.
+        const base = module.base.toUInt32();
+        const query = api(kernel, 'VirtualQuery', 'uint32', ['pointer', 'pointer', 'uint32']);
+        const region = Memory.alloc(28);
+        const main = address => {
+            if (address < base || address - base >= module.size || query(ptr(address), region, 28) !== 28)
+                return false;
+            const protect = region.add(20).readU32();
+            return region.add(4).readU32() === base && region.add(16).readU32() === 0x1000 &&
+                region.add(24).readU32() === 0x1000000 && (protect === 0x10 || protect === 0x20);
+        };
+        const [, , current, registered] = a;
+        const instanceCode = main(current), classCode = main(registered);
+        if (!instanceCode && !classCode) return 'no_game_entry_candidate';
+        return !instanceCode ? 'class_only' : !classCode ? 'instance_only' :
+            current === registered ? 'same_entry' : 'distinct_entries';
+    } catch (_) {
+        return 'window_metadata_unavailable';
+    }
+}
+
 rpc.exports = {
-    accessibilityphase(phase) {
-        return requestAccessibilityPhase?.(phase) === true;
+    accessibilityphase(phase, expectedWindow) {
+        return requestAccessibilityPhase?.(phase, expectedWindow) === true;
     },
     install(expectedPath, rules, diagnostic) {
         const module = Process.mainModule;
@@ -397,14 +457,15 @@ rpc.exports = {
             !validRules(rules) || !SITES.every(([site, bytes]) =>
                 site - BASE + bytes.length / 2 <= module.size && matches(site, bytes))) return false;
         const watchTitleCommand = diagnostic === 'title_command';
-        const watchAccessibility = diagnostic === 'title_accessibility';
-        const watchTitle = watchTitleCommand || watchAccessibility;
-        const scopeLost = watchAccessibility ? 'title_accessibility_scope_lost' : 'title_command_context_unavailable';
+        const watchWindowEntry = diagnostic === 'title_window_entry';
+        const watchPassive = watchWindowEntry || diagnostic === 'title_accessibility';
+        const watchTitle = watchTitleCommand || watchPassive;
+        const scopeLost = watchPassive ? 'title_accessibility_scope_lost' : 'title_command_context_unavailable';
         if (diagnostic !== undefined && (!watchTitle || rules.length !== 1 ||
             rules[0].family !== 'window.poll' || rules[0].marker !== 'title' ||
             !keys(rules[0].where, 'continuation') || rules[0].where.continuation !== TITLE_POLL)) return false;
         let title = null, titleClosed = false, titlePending = null, titleRetired = false;
-        let accessibilityPhase = 0, requestedPhase = 0;
+        let accessibilityPhase = 0, requestedPhase = 0, requestedWindow = 0;
 
         function retireTitle(reason) {
             titleRetired = true;
@@ -443,7 +504,7 @@ rpc.exports = {
             titlePending = null;
             try {
                 if (!windowPoll(ctx, {continuation: TITLE_POLL}) || titleOwner(ctx, window) !== key) throw new Error();
-                if (watchAccessibility) {
+                if (watchPassive) {
                     if (result.toInt32() === 0) {
                         // A command in the bracket invalidates the passive
                         // owner observation. Never read its output slot.
@@ -455,7 +516,19 @@ rpc.exports = {
                         requestedPhase = 0;
                         accessibilityPhase = phase;
                         if (phase === 1) send('title_accessibility_before');
-                        else retireTitle('title_accessibility_after');
+                        else if (watchWindowEntry) {
+                            // Close the same authored poll first. Do not schedule
+                            // a call on the window thread if this callback differs.
+                            titleRetired = true;
+                            const savedError = invocation.lastError;
+                            let entry;
+                            try {
+                                entry = titleWindowEntry(module, requestedWindow, Process.getCurrentThreadId());
+                            } finally {
+                                invocation.lastError = savedError;
+                            }
+                            retireTitle({marker: 'title_accessibility_after', entry});
+                        } else retireTitle('title_accessibility_after');
                     }
                     return;
                 }
@@ -596,10 +669,15 @@ rpc.exports = {
             // The passive Title command witness only needs the queue listener.
             if (watchTitle) {
                 Interceptor.flush();
-                if (watchAccessibility) {
-                    requestAccessibilityPhase = phase => {
+                if (watchPassive) {
+                    requestAccessibilityPhase = (phase, expectedWindow) => {
                         if (titleRetired || !titleClosed || requestedPhase ||
                             (phase !== 1 && phase !== 2) || phase !== accessibilityPhase + 1) return false;
+                        if (watchWindowEntry && phase === 2) {
+                            if (!Number.isInteger(expectedWindow) || expectedWindow <= 0 ||
+                                expectedWindow > 0xffffffff) return false;
+                            requestedWindow = expectedWindow;
+                        } else if (expectedWindow !== undefined) return false;
                         requestedPhase = phase;
                         return true;
                     };

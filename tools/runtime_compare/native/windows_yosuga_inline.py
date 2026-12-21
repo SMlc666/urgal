@@ -87,6 +87,11 @@ _TITLE_COMMAND_FAILURES = {
 }
 
 
+_TITLE_ENTRY_CANDIDATES = frozenset({"class_only", "instance_only", "same_entry", "distinct_entries"})
+_TITLE_ENTRY_REASONS = frozenset({"window_changed", "owner_unverified", "scope_mismatch", "child_or_owned_window",
+                                  "class_unverified", "no_game_entry_candidate", "window_metadata_unavailable"})
+
+
 class CleanupUnavailable(Exception):
     pass
 
@@ -105,15 +110,17 @@ def _verify(game, *, route="title"):
 
 
 def observe(game, timeout=90, *, route="title", progress=None, close_provider=False,
-            title_command=False, title_accessibility=False):
+            title_command=False, title_accessibility=False, title_window_entry=False):
     """Never attaches by an external process id or name; no hardware fallback.
 
     title_command opts into a passive Title-only diagnostic. It sends no
     input, and reports a known command consumed, not a witnessed offer or
     attribution to a host press. title_accessibility is a separate passive
     examiner of OS-provided button properties between scoped Title polls.
+    title_window_entry reuses that bracket without UIA, reporting only
+    a class/current Win32 procedure candidate classification.
     """
-    if not _valid_title_modes(route, title_command, title_accessibility):
+    if not _valid_title_modes(route, title_command, title_accessibility, title_window_entry):
         return None, "inline_profile_unavailable"
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
@@ -127,11 +134,12 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
         return None, "inline_dependency_unavailable"
     if frida.__version__ != FRIDA_VERSION:
         return None, "inline_dependency_unavailable"
+    passive = title_accessibility or title_window_entry
     try:
-        if (route != "first_dialogue" and not title_accessibility) or not close_provider:
+        if (route != "first_dialogue" and not passive) or not close_provider:
             return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
                           route=route, progress=progress, title_command=title_command,
-                          title_accessibility=title_accessibility)
+                          title_accessibility=title_accessibility, title_window_entry=title_window_entry)
 
         child_clean = False
 
@@ -143,7 +151,8 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
                 progress(label)
 
         result = _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
-                        route=route, progress=report, title_accessibility=title_accessibility)
+                        route=route, progress=report, title_accessibility=title_accessibility,
+                        title_window_entry=title_window_entry)
         if not child_clean:
             return result if result[0] is None else (None, "inline_cleanup_unavailable")
         # The pinned Frida wheel's public shutdown closes its process-global
@@ -162,19 +171,23 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
         return None, "inline_host_unavailable"
 
 
-def _valid_title_modes(route, command, uia):
-    return (type(command) is bool and type(uia) is bool and not (command and uia)
-            and (route == "title" or not (command or uia)))
+def _valid_title_modes(route, command, uia, entry=False):
+    flags = (command, uia, entry)
+    return (all(type(value) is bool for value in flags) and sum(flags) <= 1
+            and (route == "title" or not any(flags)))
 
 
-def _title_accessibility(script, results, pid, deadline, arm):
-    """Census only between closed polls earned after each host request."""
+def _title_accessibility(script, results, pid, deadline, arm, *, window_entry=False):
+    """Passively sample only between closed polls earned after each host request."""
     def wait(expected):
-        marker, _, reason = results.get(timeout=max(0, deadline - monotonic()))
-        return None if marker == expected and reason is None else "inline_title_accessibility_scope_unavailable"
+        marker, value, reason = results.get(timeout=max(0, deadline - monotonic()))
+        if marker != expected or reason is not None:
+            return None, "inline_title_accessibility_scope_unavailable"
+        return value, None
 
     try:
-        if failure := wait("title_accessibility_ready"):
+        _, failure = wait("title_accessibility_ready")
+        if failure:
             return None, failure
         window = foreground_owned_client(pid)
         if window is None:
@@ -184,16 +197,21 @@ def _title_accessibility(script, results, pid, deadline, arm):
                 return None, "inline_title_accessibility_focus_unavailable"
             if not arm(1) or script.exports_sync.accessibilityphase(1) is not True:
                 return None, "inline_title_accessibility_scope_unavailable"
-            if failure := wait("title_accessibility_before"):
+            _, failure = wait("title_accessibility_before")
+            if failure:
                 return None, failure
             if not intact():
                 return None, "inline_title_accessibility_focus_unavailable"
-            sample = accessibility.snapshot(pid, window, deadline - monotonic())
+            sample = None if window_entry else accessibility.snapshot(pid, window, deadline - monotonic())
             if not intact():
                 return None, "inline_title_accessibility_focus_unavailable"
-            if not arm(2) or script.exports_sync.accessibilityphase(2) is not True:
+            # The new opt-in binds the exact host-owned HWND internally, never
+            # in a receipt. The agent independently checks it is still owned.
+            args = (2, window) if window_entry else (2,)
+            if not arm(2) or script.exports_sync.accessibilityphase(*args) is not True:
                 return None, "inline_title_accessibility_scope_unavailable"
-            if failure := wait("title_accessibility_after"):
+            entry, failure = wait("title_accessibility_after")
+            if failure:
                 return None, failure
             if not intact():
                 return None, "inline_title_accessibility_focus_unavailable"
@@ -201,6 +219,12 @@ def _title_accessibility(script, results, pid, deadline, arm):
         return None, "inline_title_accessibility_scope_timeout"
     except OSError:
         return None, "inline_title_accessibility_focus_unavailable"
+    if window_entry:
+        if type(entry) is str and entry in _TITLE_ENTRY_CANDIDATES:
+            return {"status": "review_candidate", "entry": entry, "scope": "single_poll_lifetime_unverified"}, None
+        if type(entry) is str and entry in _TITLE_ENTRY_REASONS:
+            return {"status": "unavailable", "reason": entry}, None
+        return None, "inline_title_accessibility_scope_unavailable"
     if sample == "pair":
         return {"status": "candidate_pair", "controls": ["config", "continue"]}, None
     if type(sample) is not str or (sample not in accessibility.STATUSES and sample != "provider_timeout"):
@@ -209,16 +233,17 @@ def _title_accessibility(script, results, pid, deadline, arm):
 
 
 def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress=None,
-           title_command=False, title_accessibility=False):
-    if route not in ROUTES or not _valid_title_modes(route, title_command, title_accessibility):
+           title_command=False, title_accessibility=False, title_window_entry=False):
+    if route not in ROUTES or not _valid_title_modes(route, title_command, title_accessibility, title_window_entry):
         return None, "inline_profile_unavailable"
     profile_name, point = ROUTES[route]
     returning = route == "config_return"
     bgm = route == "config_bgm"
     first_dialogue = route == "first_dialogue"
+    passive = title_accessibility or title_window_entry
 
     def phase(label):
-        if (first_dialogue or title_accessibility) and progress is not None:
+        if (first_dialogue or passive) and progress is not None:
             progress(label)
     expected = (["title", "config", "bgm_submitted"] if bgm else
                 ["title", "config", "title_return"] if returning else
@@ -238,7 +263,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         with (PROFILES / profile_name).open("rb") as f:
             profile = load_profile(f)
     accessibility_markers = ("title_accessibility_ready", "title_accessibility_before", "title_accessibility_after")
-    results = Queue(maxsize=4 if title_accessibility else len(expected)+1)
+    results = Queue(maxsize=4 if passive else len(expected)+1)
     lock = Lock()
     received = 0
     settled = False
@@ -273,11 +298,19 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         with lock:
             if settled:
                 return
-            if title_accessibility:
-                if (marker == accessibility_markers[received] and received == armed_for):
+            if passive:
+                entry = None
+                if title_window_entry and received == 2:
+                    if (type(payload) is dict and payload.keys() == {"marker", "entry"}
+                            and type(payload["marker"]) is str and type(payload["entry"]) is str
+                            and (payload["entry"] in _TITLE_ENTRY_CANDIDATES or payload["entry"] in _TITLE_ENTRY_REASONS)):
+                        marker, entry = payload["marker"], payload["entry"]
+                    else:
+                        marker = None
+                if marker == accessibility_markers[received] and received == armed_for:
                     received += 1
                     settled = received == len(accessibility_markers)
-                    results.put_nowait((marker, None, None))
+                    results.put_nowait((marker, entry, None))
                 else:
                     settled = True
                     results.put_nowait((None, None, "inline_title_accessibility_scope_unavailable"))
@@ -364,7 +397,8 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         phase("script_loaded")
         # Leave all existing installs untouched. Only the disabled-by-default
         # passive Title diagnostic passes the fixed third argument.
-        diagnostic = "title_command" if title_command else "title_accessibility" if title_accessibility else None
+        diagnostic = ("title_command" if title_command else "title_accessibility" if title_accessibility else
+                      "title_window_entry" if title_window_entry else None)
         params = (str(exe), rules, diagnostic) if diagnostic is not None else (str(exe), rules)
         if script.exports_sync.install(*params) is not True:
             return None, "inline_site_unavailable"
@@ -373,8 +407,8 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         phase("resumed")
         if until is None:
             until = monotonic() + timeout
-        if title_accessibility:
-            return _title_accessibility(script, results, pid, until, arm_stage)
+        if passive:
+            return _title_accessibility(script, results, pid, until, arm_stage, window_entry=title_window_entry)
         flow = []
         first = None
         bound_window = None

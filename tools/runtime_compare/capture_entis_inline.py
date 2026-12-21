@@ -16,13 +16,16 @@ def main():
     route.add_argument("--new-game", action="store_true", help=argparse.SUPPRESS)
     route.add_argument("--title-accessibility", action="store_true",
                        help="passively test whether the owned Title exposes supported UIA button properties")
+    route.add_argument("--title-window-entry", action="store_true",
+                       help="passively qualify the owned Title window's native procedure metadata")
     args = cli.parse_args()
-    if args.title_accessibility:
+    if args.title_accessibility or args.title_window_entry:
         phases = []
-        result, reason = win.observe(args.game_dir, title_accessibility=True,
+        result, reason = win.observe(args.game_dir, title_accessibility=args.title_accessibility,
+                                     title_window_entry=args.title_window_entry,
                                      close_provider=True, progress=phases.append)
         summary = result if result is not None else {"status": "unavailable", "reason": reason}
-        status = 0 if summary["status"] == "candidate_pair" else 2
+        status = 0 if summary["status"] in ("candidate_pair", "review_candidate") else 2
         print(json.dumps(summary, separators=(",", ":")), flush=True)
         if __name__ == "__main__" and phases and phases[-1] == "provider_closed":
             os._exit(status)
