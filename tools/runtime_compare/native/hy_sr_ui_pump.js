@@ -73,7 +73,7 @@ function titleReady(owner, hyp) {
 // Read the current child vectors instead of accepting a detached object
 // with an old parent pointer. The title fields identify the two meanings;
 // neither an authored coordinate nor the previous pump is an offer.
-function readTitleCensus(owner, hyp, thread, held = false, detail = false) {
+function readTitleCensus(owner, hyp, thread, held = false, detail = false, diagnosticLinks = null) {
     const base = titleReady(owner, hyp);
     if (base === null || !typed(hyp, 0x58369c, 0x508)
         || !Number.isInteger(thread) || thread <= 0 || u32(owner + 8) !== thread)
@@ -100,7 +100,11 @@ function readTitleCensus(owner, hyp, thread, held = false, detail = false) {
         if (!typed(p, type, callback === null ? 0x78 : 0x149) || u32(p + 0x2c) !== parent)
             return 'component_binding';
         if (!active(p) || u8(p + 0x27) !== 1) return 'component_inactive';
-        if (u32(p + 0x54) !== (capture.get(p) || 0))
+        const link = u32(p + 0x54);
+        // The receipt-only census keeps observing the typed tree. All
+        // admission calls omit diagnosticLinks and keep the old refusal.
+        if (diagnosticLinks !== null) diagnosticLinks.push(link);
+        else if (link !== (capture.get(p) || 0))
             return held && detail ? 'capture_route_mismatch' : 'component_inactive';
         if (callback !== null && (u32(p + 0xb0) !== callback || u32(p + 0xb4) !== title
             || u8(p + 0x148) !== 1)) return 'button_binding';
