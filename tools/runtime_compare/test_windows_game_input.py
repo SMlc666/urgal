@@ -100,6 +100,42 @@ class OwnedInputTests(unittest.TestCase):
         self.assertEqual((f.moves,f.flags),([],[]))
 
 
+class OwnedReleaseWitnessTests(unittest.TestCase):
+    class Mouse(WindowFixture):
+        held = False
+
+        def GetAsyncKeyState(self, vk):
+            return -0x8000 if self.held and vk == 1 else 0
+
+    def test_held_witness_only_after_local_down_and_always_releases_once(self):
+        for accepted, focus_lost in ((True, False), (False, False), (True, True)):
+            f = self.Mouse()
+
+            def captured():
+                self.assertEqual(f.flags, [2])
+                if focus_lost:
+                    f.foreground = 50
+                return accepted
+
+            error = action.tap_owned_client(33, size=(800, 600), point=(401, 336), api=f,
+                                            before_press=lambda: True, before_release=captured,
+                                            expected_window=8, recheck=True)
+            self.assertEqual(f.flags, [2, 4])
+            self.assertEqual(error, None if accepted and not focus_lost else "native_input_release_unverified")
+
+    def test_no_down_if_left_already_held_or_release_gate_unscoped(self):
+        f = self.Mouse()
+        f.held = True
+        for options, reason in (({}, "native_input_release_unverified"),
+                                ({"expected_window": 8, "recheck": True}, "native_input_down_refused")):
+            with self.subTest(options=options):
+                held = Mock()
+                self.assertEqual(action.tap_owned_client(33, size=(800, 600), point=(401, 336), api=f,
+                                 before_press=lambda: True, before_release=held, **options), reason)
+                held.assert_not_called()
+                self.assertEqual(f.flags, [])
+
+
 class UncoalescedMoveTests(unittest.TestCase):
     class Motion(WindowFixture):
         desktop = (-1920, -200, 3200, 1280)

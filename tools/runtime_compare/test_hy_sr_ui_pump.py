@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import capture_hy_inline as capture
-from native import hy_sr_ui_pump as pump
+from native import hy_sr_ui_pump as pump, hy_sr_title_pointer as pointer
 
 BASE, PUMP, WRAPPER, TITLE_RETURN = 0x400000, 0x4167E4, 0x41F123, 0x41FED0
 STACK, OWNER, HYP, TITLE, ROOT, PANEL, START, MENU = range(0x700000, 0x708000, 0x1000)
@@ -19,7 +19,7 @@ _FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]};
-let tear, hook;
+let tear, hook, click;
 function load(rows) {
     for (const [at, bytes] of rows) bytes.forEach((b, i) => cells.set(at+i, b));
 }
@@ -35,21 +35,40 @@ function ptr(at) {
 }
 const path = 'C:\\Fixtures\\SR.exe';
 const scope = {ptr, send: p=>out.messages.push(p), rpc:{},
-    Interceptor:{attach(at, callbacks){out.sites.push(at.toUInt32()); hook=callbacks; return {};},flush(){}},
+    Interceptor:{attach(at, callbacks){
+        const site=at.toUInt32();
+        out.sites.push(site);
+        if (site===0x443070) click=callbacks;
+        else hook=callbacks;
+        return {};
+    },flush(){}},
     Process:{platform:sample.platform,arch:sample.arch,
+             findRangeByAddress:()=>({protection:'r-x'}),
              mainModule:{base:ptr(0x400000),size:sample.size,path}}};
 load(sample.init);
-vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), scope);
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8')
+    + (sample.pointer ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_title_pointer.js'),'utf8') : ''), scope);
 const executable = sample.wrongPath ? 'C:\\Other\\SR.exe' : '\\\\?\\'+path;
-out.ready = sample.passive ? scope.rpc.exports.install(executable, sample.navigation ?? null, false, false, true)
+out.ready = sample.pointer ? scope.rpc.exports.install(executable, null, false, false, sample.passive === true, true)
+    : sample.passive ? scope.rpc.exports.install(executable, sample.navigation ?? null, false, false, true)
     : scope.rpc.exports.install(executable);
+if (sample.pointer) out.returns = [];
 if (out.ready) for (const call of sample.calls) {
+    if (call.rpc) {
+        out.returns.push(scope.rpc.exports[call.rpc](...call.args));
+        continue;
+    }
     load(call.rows);
     tear = call.tear;
     const invocation = {returnAddress:ptr(call.caller), context:
         Object.fromEntries(Object.entries(call.context).map(([reg, at])=>[reg, ptr(at)])),
         threadId:call.thread};
     hook.onEnter.call(invocation);
+    if (call.click) for (const button of call.click) {
+        const invocation = {context:{eax:ptr(button.receiver)},threadId:button.thread};
+        click.onEnter.call(invocation);
+        if (!button.unclosed) click.onLeave.call(invocation);
+    }
     load(call.between || []);
     if (call.reenter) hook.onEnter.call({...invocation, returnAddress:ptr(call.caller+3)});
     if (!call.unclosed) hook.onLeave.call(invocation);
@@ -349,3 +368,143 @@ class HyTitleCensusHookTests(unittest.TestCase):
         bad = census(census_call((MENU + 0x34, u32(0x710000)), (MENU + 0x38, u32(0x710008))))
         self.assertEqual(bad["messages"], [])
         self.assertEqual(bad["census"], "read_unavailable")
+
+
+TITLE_HWND, SEL, SEL_PANEL, RELEASE = 0x5ABC, 0x710000, 0x711000, 0x712000
+
+
+def rpc(name, *args):
+    return {"rpc": name, "args": args}
+
+
+def title_pointer(*calls, **options):
+    return run(*calls, pointer=True, rows=census_memory() + [(HYP + 0x14C, u32(TITLE_HWND))], **options)
+
+
+def title_arm(action="free_play"):
+    return [census_call(), rpc("titleOffer"), rpc("armTitleAction", 1, action, TITLE_HWND)]
+
+
+def title_hover(target=FREE):
+    return census_call((ROOT + 0x58, u32(PANEL)), (PANEL + 0x58, u32(MENU)), (MENU + 0x58, u32(target)),
+                       (HYP + 0x328, u32(0)), (HYP + 0x32C, u32(70)), (HYP + 0x330, u32(151)))
+
+
+def title_press(capture_owner=FREE):
+    return census_call(between=((ROOT + 0x54, u32(PANEL)), (PANEL + 0x54, u32(MENU)),
+                                (MENU + 0x54, u32(capture_owner)), (FREE + 0x51, [1])))
+
+
+def title_release(kind=2, y=151, count=1, click=1, receiver=TITLE, unclosed=False):
+    return dict(census_call((HYP + 0x360, u32(RELEASE)), (HYP + 0x388, u32(count)), (RELEASE, [kind]),
+                            (RELEASE + 4, u32(70)), (RELEASE + 8, u32(y)),
+                            between=((ROOT + 0x54, u32(0)), (PANEL + 0x54, u32(0)),
+                                     (MENU + 0x54, u32(0)), (FREE + 0x51, [0]),
+                                     (HYP + 0x388, u32(0)))),
+                click=[dict(receiver=receiver, thread=17, unclosed=unclosed)] * click)
+
+
+def title_selector(handler=0x449390):
+    return census_call(
+        (0x5DC76C, u32(0x58C624)), (0x58C624, u32(SEL)), (SEL, u32(0x58CBAC)),
+        (SEL + 0x70, [1]), (SEL + 0x50, u32(SEL_PANEL)), (SEL_PANEL, u32(0x5C9D20)),
+        (SEL_PANEL + 0x2C, u32(ROOT)), (SEL_PANEL + 0x54, u32(0)),
+        (SEL_PANEL + 0x24, [1, 1, 1]), (SEL_PANEL + 0x108, u32(handler)),
+        (SEL_PANEL + 0x10C, u32(SEL)), (ROOT + 0x38, u32(ROOT_MEMBERS + 4)),
+        (ROOT_MEMBERS, u32(SEL_PANEL)))
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
+class HyTitleActionHookTests(unittest.TestCase):
+    def test_normal_native_chain_then_independent_selector(self):
+        sequence = [*title_arm(), rpc("admitTitleDown", 1), title_hover(), rpc("admitTitleDown", 1),
+                    rpc("admitTitleDown", 1), rpc("admitTitleUp", 1), title_press(),
+                    rpc("admitTitleUp", 1), rpc("admitTitleUp", 1)]
+        out = title_pointer(*sequence, title_release(), rpc("titleActionResult"),
+                            title_selector(), rpc("titleActionResult"))
+        self.assertEqual(out["sites"], [PUMP, 0x443070])
+        self.assertEqual(out["messages"], [])
+        self.assertEqual(out["returns"], [{"id": 1, "controls": ["start", "free_play"]}, [70, 151],
+                                          False, True, False, False, True, False,
+                                          {"observed": True, "selector_ready": False, "refused": False},
+                                          {"observed": True, "selector_ready": True, "refused": False}])
+
+    def test_unoffered_wrong_generation_or_window_cannot_arm(self):
+        for changes in (
+            [*title_arm("start")],
+            [census_call(), rpc("armTitleAction", 1, "free_play", TITLE_HWND)],
+            [census_call(), rpc("titleOffer"), rpc("armTitleAction", 1, "free_play", TITLE_HWND + 1)],
+            [census_call(), rpc("titleOffer"), census_call((TITLE + 0x68, u32(ALT_FREE)),
+                                                         (MENU_MEMBERS + 4, u32(ALT_FREE))),
+             rpc("armTitleAction", 1, "free_play", TITLE_HWND)],
+        ):
+            with self.subTest(changes=changes):
+                out = title_pointer(*changes)
+                self.assertEqual(out["sites"], [PUMP])
+                self.assertIsNone(out["returns"][-1])
+        self.assertFalse(title_pointer(passive=True)["ready"])
+
+    def test_wrong_hit_or_native_capture_never_admits_corresponding_edge(self):
+        for transient in (title_hover(RANK), census_call(edx=ROOT), census_call(caller=WRAPPER + 1)):
+            with self.subTest(transient=transient):
+                self.assertIs(title_pointer(*title_arm(), transient, rpc("admitTitleDown", 1))["returns"][-1], False)
+        out = title_pointer(*title_arm(), title_hover(), rpc("admitTitleDown", 1),
+                            title_press(RANK), rpc("admitTitleUp", 1))
+        self.assertIs(out["returns"][-1], False)
+
+    def test_no_release_credit_from_wrong_slot_receiver_or_duplicate_callbacks(self):
+        body = [*title_arm(), title_hover(), rpc("admitTitleDown", 1), title_press(), rpc("admitTitleUp", 1)]
+        for release in (title_release(kind=1), title_release(y=152), title_release(count=2),
+                        title_release(receiver=ROOT), title_release(click=2), title_release(click=0),
+                        title_release(unclosed=True)):
+            with self.subTest(release=release):
+                state = title_pointer(*body, release, title_selector(), rpc("titleActionResult"))["returns"][-1]
+                self.assertFalse(state["observed"])
+                self.assertFalse(state["selector_ready"])
+        state = title_pointer(*body, title_release(), title_selector(handler=0x44924C),
+                              rpc("titleActionResult"))["returns"][-1]
+        self.assertTrue(state["observed"])
+        self.assertFalse(state["selector_ready"])
+
+
+class HyTitleActionHostTests(unittest.TestCase):
+    @patch.object(pointer, "foreground_owned_client", return_value=TITLE_HWND)
+    @patch.object(pointer, "observe_owned_window", return_value="foreground_expected")
+    @patch.object(pointer, "tap_owned_client")
+    def test_host_uses_one_private_derived_pair_and_does_not_credit_delivery(self, tap, _, window):
+        api = Mock()
+        api.title_offer.return_value = {"id": 1, "controls": ["start", "free_play"]}
+        api.arm_title_action.return_value = [61, 212]  # unrelated to generated native geometry
+        api.admit_title_down.return_value = api.admit_title_up.return_value = True
+        api.title_action_result.return_value = {"observed": True, "selector_ready": True, "refused": False}
+
+        def normal_pair(pid, **request):
+            self.assertEqual(pid, 7)
+            self.assertEqual(request["expected_window"], TITLE_HWND)
+            self.assertEqual(request["point"], (61, 212))
+            self.assertTrue(request["recheck"] and request["uncoalesced_move"])
+            self.assertTrue(request["before_press"]())
+            self.assertTrue(request["before_release"]())
+            return None
+
+        tap.side_effect = normal_pair
+        self.assertEqual(pointer.run_title_action(7, api, "free_play", 1, 1, lambda: True, lambda _: None),
+                         ({"status": "native_observed", "action": "free_play", "selector_ready": True,
+                           "host_attributed": False}, None))
+        tap.assert_called_once()
+        api.arm_title_action.assert_called_once_with(1, "free_play", TITLE_HWND)
+        for action in ("start", "rank", ""):
+            self.assertEqual(pointer.run_title_action(7, api, action, 1, 1, lambda: True, lambda _: None),
+                             (None, "inline_title_action_unsupported"))
+        tap.assert_called_once()
+
+    @patch.object(pointer, "foreground_owned_client", return_value=TITLE_HWND)
+    @patch.object(pointer, "observe_owned_window", return_value="foreground_expected")
+    @patch.object(pointer, "tap_owned_client", return_value="native_input_release_unverified")
+    def test_host_cleanup_is_not_native_receipt(self, tap, *_):
+        api = Mock()
+        api.title_offer.return_value = {"id": 1, "controls": ["start", "free_play"]}
+        api.arm_title_action.return_value = [61, 212]
+        self.assertEqual(pointer.run_title_action(7, api, "free_play", 1, 1, lambda: True, lambda _: None),
+                         (None, "inline_title_action_pointer_refused"))
+        api.title_action_result.assert_not_called()

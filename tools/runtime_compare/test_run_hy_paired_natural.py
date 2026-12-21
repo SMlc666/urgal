@@ -1002,6 +1002,43 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                         WORKFLOW.index('capture_hy_inline.py "$game" --title-census'))
         self.assertNotIn("godotZip", WORKFLOW.split('capture_hy_inline.py "$game" --title-census', 1)[0])
 
+    def test_authored_title_explorer_uses_same_restricted_existing_cache_as_title_census(self):
+        config = {**INPUTS, "profile": "hy-sr-title-explore"}
+        for job in ("hy_cache_relay", "capture"):
+            self.assertTrue(self.gate(job, settings=config))
+            for source in ("primary", "alternate", "third"):
+                self.assertFalse(self.gate(job, settings={**config, "hy_rhythm_source": source}))
+            for flag, value in INPUTS.items():
+                if value is False:
+                    self.assertFalse(self.gate(job, settings={**config, flag: True}), (job, flag))
+            for auth in ({"event_name": "pull_request"}, {"repository": "elsewhere/urgal"},
+                         {"actor": "other"}, {"triggering_actor": "other"}, {"ref": "refs/heads/draft"}):
+                self.assertFalse(self.gate(job, settings=config, auth=auth), (job, auth))
+        self.assertFalse(self.gate("capture", settings=config, relay="failure"))
+        self.assertFalse(self.gate("capture", settings=config, relay="skipped"))
+        self.assertFalse(self.gate("capture", settings=config, cancelled=True))
+        self.assertFalse(self.gate("entis_cache_seed", settings=config))
+        steps = {"portable": {"outputs": {"cache_hit": "true", "cache_matched_key": "wrong"}},
+                 "keys": {"outputs": {"portable": "pinned"}}}
+        for name in ("Restore the existing encrypted Linux cache exactly",
+                     "Authenticate and copy only the existing ciphertext", "Save only portable ciphertext"):
+            expr = WORKFLOW.split(f"- name: {name}\n        if: ", 1)[1].splitlines()[0]
+            self.assertFalse(gh(expr, inputs=config, steps=steps), name)
+            steps["portable"]["outputs"]["cache_hit"] = "false"
+            self.assertFalse(gh(expr, inputs=config, steps=steps), name)
+            steps["portable"]["outputs"]["cache_hit"] = "true"
+        gate = WORKFLOW.split("- name: Require existing exact portable ciphertext for title census\n        if: ", 1)[1]
+        self.assertTrue(gh(gate.splitlines()[0], inputs=config, steps=steps))
+        for name in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID"):
+            expr = WORKFLOW.split("          " + name + ": ${{ ", 1)[1].split(" }}", 1)[0]
+            self.assertEqual(gh(expr, inputs=config, secrets={}), "")
+        run = 'hy_title_explore.py "$game" "$godot" "$run" "$codec"'
+        self.assertEqual(WORKFLOW.count(run), 1)
+        specific = WORKFLOW.split("              if ($hyTitleExplore) {", 1)[1]
+        self.assertIn(run, specific)
+        self.assertIn("exit $titleExploreExit", specific)
+        self.assertIn("no parity verdict.", specific)
+
     def test_pair_cannot_fallback_or_get_drive_secret(self):
         steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},
                  "keys": {"outputs": {"portable": "pinned"}}}
