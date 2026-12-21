@@ -299,6 +299,29 @@ func _run_title_channel(args: PackedStringArray) -> void:
 	TitleChannel.finish(self, args[0], result if not DirAccess.dir_exists_absolute(fixture) else {})
 
 
+func _check_title_request_framing() -> void:
+	var nonce := "a".repeat(32)
+	var valid := (nonce + ":X").to_ascii_buffer()
+	var cases := [
+		[valid, "X"], [(nonce + ":S").to_ascii_buffer(), "S"], [(nonce + ":F").to_ascii_buffer(), "F"],
+		[valid.slice(0, 33), ""], [valid + PackedByteArray([0]), ""],
+		[valid + PackedByteArray([10]), ""], [valid + valid, ""],
+		[("b" + nonce.substr(1) + ":X").to_ascii_buffer(), ""], [(nonce + ":C").to_ascii_buffer(), ""],
+	]
+	for win_padding: bool in [false, true]:
+		for entry: Array in cases:
+			var payload: PackedByteArray = entry[0]
+			var offset: Array[int] = [0]
+			var reader := func(count: int) -> PackedByteArray:
+				var finish := mini(offset[0] + count, payload.size())
+				var block := payload.slice(offset[0], finish)
+				offset[0] = finish
+				if win_padding and not block.is_empty():
+					block.resize(count)
+				return block
+			_check(TitleChannel._read_request(reader, nonce) == entry[1], "Require one exact title request and EOF")
+
+
 func _check_title_discovery(host: UrgalLauncher) -> void:
 	var before := failures
 	var temp := DirAccess.create_temp("urgal-hy-title-offer")
@@ -357,6 +380,7 @@ func _check_title_discovery(host: UrgalLauncher) -> void:
 
 
 func _run() -> void:
+	_check_title_request_framing()
 	var host := LAUNCHER.instantiate() as UrgalLauncher
 	root.add_child(host)
 	var fixture := OS.get_cache_dir().path_join("urgal_launcher_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])

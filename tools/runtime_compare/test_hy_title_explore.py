@@ -1,5 +1,8 @@
 """Exercise the real explorer and original session facade without stock assets."""
 from contextlib import contextmanager
+from pathlib import Path
+import json
+import subprocess
 from queue import Queue
 from threading import Event
 from types import SimpleNamespace
@@ -9,6 +12,7 @@ from unittest.mock import Mock, patch
 from compare import Refused, explore
 import hy_title_explore as adapter
 from native.hy_sr_title_pointer import run_title_action
+import title_channel
 from title_channel import scene_state
 
 
@@ -143,3 +147,146 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 with adapter.start_hy_original_title("staged", bad, self.diag, lambda _: None):
                     self.fail("wrong identity opened")
             launch.assert_not_called()
+
+
+class HyExplorerFailureTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = adapter.title_profile("1" * 40)
+        self.diagnostic = {}
+        self.progress = Mock()
+
+    def test_original_offer_refusal_does_not_erase_its_finished_close(self):
+        live = SimpleNamespace(overflow=Event(), detached=Event(), inbox=Queue(),
+                               ui=SimpleNamespace(exports_sync=Mock()))
+        live.ui.exports_sync.progress.return_value = "title_verified"
+
+        @contextmanager
+        def owned(*args, progress, **kwargs):
+            try:
+                yield live
+            finally:
+                progress("stop_child")
+                progress("closed")
+
+        for stopped, status in [(False, "offer_timeout"), (True, "offer_detached")]:
+            live.detached.set() if stopped else live.detached.clear()
+            with self.subTest(stopped=stopped), \
+                    patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
+                    patch.object(adapter, "owned_hy_child", side_effect=owned), \
+                    patch.object(adapter, "live_poll", return_value=None):
+                with self.assertRaisesRegex(Refused, "^explore_unobserved_frontier$"), \
+                        adapter.start_hy_original_title("staged", self.profile, self.diagnostic, self.progress):
+                    self.fail("No original offer")
+                self.assertIs(self.diagnostic["owned_close_completed"], True)
+                error = self.diagnostic["original_failure"]
+                self.assertEqual((error["phase"], error["reason"]), ("original_offer", status))
+                self.assertEqual(error.get("pump"), None if stopped else "title_verified")
+
+    def test_original_provider_failure_is_distinct_from_owned_close_failure(self):
+        with patch.object(adapter, "verified_runtime", side_effect=adapter.NativeLaunchRefused(
+                "inline_dependency_unavailable")):
+            with self.assertRaises(Refused), adapter.start_hy_original_title(
+                    "staged", self.profile, self.diagnostic, self.progress):
+                self.fail("Dependency unavailable")
+        self.assertEqual(self.diagnostic["original_failure"],
+                         {"phase": "original_verify", "reason": "inline_dependency_unavailable",
+                          "exception": "native_launch_refused"})
+        self.diagnostic.clear()
+        api = Mock()
+        api.title_offer.return_value = {"id": 1, "controls": ["start", "free_play"]}
+        live = SimpleNamespace(ui=SimpleNamespace(exports_sync=api), overflow=Event(),
+                               detached=Event(), inbox=Queue())
+
+        @contextmanager
+        def owned(*args, progress, **kwargs):
+            yield live
+            progress("stop_child")
+            raise PermissionError("/private/original-cleanup")
+
+        with patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
+                patch.object(adapter, "owned_hy_child", side_effect=owned):
+            with self.assertRaises(Refused), adapter.start_hy_original_title(
+                    "staged", self.profile, self.diagnostic, self.progress):
+                self.progress.assert_called_with("title_offer_ready")
+        self.assertIs(self.diagnostic["owned_close_completed"], False)
+        self.assertEqual(self.diagnostic["title_candidates"], ["start", "free_play"])
+        self.assertEqual(self.diagnostic["original_cleanup_failure"]["phase"], "original_close")
+        self.assertNotIn("/private", json.dumps(self.diagnostic))
+
+    def test_actual_port_factory_distinguishes_spawn_offer_and_each_close_boundary(self):
+        tree = self.profile["right"]["fingerprint"]
+        for expected in ("port_spawn", "port_offer", "port_close", "port_process_cleanup", "port_temp_cleanup"):
+            self.diagnostic.clear()
+            temporary = Mock()
+            temporary.name = "/private/temp"
+            proc, port = Mock(), Mock()
+            proc.poll.return_value = 0
+            with self.subTest(phase=expected), patch.object(Path, "mkdir"), \
+                    patch.object(title_channel.tempfile, "TemporaryDirectory", return_value=temporary), \
+                    patch.object(title_channel.subprocess, "Popen", return_value=proc) as popen, \
+                    patch.object(title_channel, "TitlePort", return_value=port):
+                error = PermissionError("/private/message")
+                failure = {"port_spawn": popen, "port_offer": port.read_offer, "port_close": port.close,
+                           "port_process_cleanup": proc.stdout.close, "port_temp_cleanup": temporary.cleanup}
+                failure[expected].side_effect = error
+                with self.assertRaises(Refused), adapter._observed_port(
+                        Path(adapter.__file__), self.profile, adapter.ROOT, port_tree=tree, project=adapter.ROOT,
+                        diagnostics=self.diagnostic, progress=self.progress):
+                    pass
+                self.assertEqual(self.diagnostic["port_failure"], {"phase": expected,
+                                 "reason": "unavailable", "exception": "permission_error"})
+                self.assertNotIn("/private", json.dumps(self.diagnostic))
+
+
+class HyExplorerBootstrapTests(unittest.TestCase):
+    def outcome(self, *, invokes=(), explore=None, unlink=None):
+        root = Path("/generated")
+        temp = root / "temp"
+        run = temp / "lane"
+        codec = run / "urgal-native/Release/urgal_native.dll"
+        godot = run / "godot/Godot_v4.7-stable_win64_console.exe"
+        with patch.dict(adapter.os.environ, {"RUNNER_TEMP": str(temp)}), \
+                patch.object(Path, "resolve", lambda path, strict: path), \
+                patch.object(Path, "exists", return_value=False), patch.object(Path, "mkdir"), \
+                patch.object(Path, "unlink", side_effect=unlink), \
+                patch.object(adapter, "isolated_env", return_value={}), \
+                patch.object(adapter, "invoke", side_effect=iter(invokes)), \
+                patch.object(adapter.shutil, "copyfile"), patch.object(adapter, "explore", side_effect=explore):
+            return adapter.outcome(run / "game", godot, run, codec, root=root)
+
+    def test_bootstrap_import_timeout_retains_fixed_stage_and_class(self):
+        receipt = (0, b"1" * 40)
+        result, code = self.outcome(invokes=[receipt, (0, b""), (0, b""),
+                                           subprocess.TimeoutExpired(["/private/arg"], 120)])
+        self.assertEqual(code, 2)
+        self.assertEqual(result["failure"], {"phase": "bootstrap_import", "reason": "unavailable",
+                                             "exception": "process_timeout"})
+        self.assertEqual(result["native"]["title_candidates"], [])
+        self.assertNotIn("/private", json.dumps(result))
+
+    def test_both_explorer_and_codec_cleanup_failures_preserve_native_evidence(self):
+        permission = PermissionError("/private/locked")
+        permission.winerror = 32
+        deliberate = {"path": ("free_play",), "status": "not_run",
+                      "first": {"kind": "explore_action_receipt", "side": "left"}}
+        for raises in (False, True):
+            def compare(*args, **kwargs):
+                args[1].args[2].update(title_candidates=["start", "free_play"], owned_close_completed=True,
+                                       action={"status": "native_observed", "action": "free_play",
+                                               "selector_ready": True, "host_attributed": False})
+                if raises:
+                    raise ValueError("/private/explore")
+                return {"status": "not_run", "results": [deliberate]}
+
+            with self.subTest(raises=raises):
+                result, code = self.outcome(invokes=[(0, b"1" * 40)] * 4, explore=compare, unlink=permission)
+                self.assertEqual(code, 2)  # Neither a pass nor the diagnostic-success exit.
+                self.assertEqual(result["comparison"]["status"], "not_run")
+                self.assertIs(result["native"]["action"]["host_attributed"], False)
+                self.assertEqual(result["native"]["title_candidates"], ["start", "free_play"])
+                self.assertEqual(result["cleanup_failure"], {"phase": "codec_cleanup",
+                                 "reason": "sharing_violation", "exception": "permission_error"})
+                self.assertEqual(raises, "failure" in result)
+                if raises:
+                    self.assertEqual(result["failure"]["phase"], "explore")
+                self.assertNotIn("/private", json.dumps(result))

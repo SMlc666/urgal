@@ -65,14 +65,18 @@ class PE:
         for i in range(count):
             _, virtual, rva, size, raw, _, _, _, _, flags = struct.unpack_from(
                 "<8sIIIIIIHHI", data, off + optional + 40 * i)
-            bound = max(virtual, size)
-            require(bound, "pe_section_empty_extent")
-            require(header <= rva < rva + bound <= extent, "pe_section_virtual_extent_unverified")
-            virtual_spans.append((rva, rva + bound))
+            require(virtual or size, "pe_section_empty_extent")
+            require(rva >= header, "pe_section_start_in_headers")
+            require(rva < extent, "pe_section_start_outside_image")
+            require(virtual, "pe_section_loaded_extent_missing")
+            require(virtual <= extent - rva, "pe_section_loaded_extent_exceeds_image")
+            # Raw file alignment does not extend the declared loaded span.
+            # A loaded tail with no raw bytes is still part of overlap checks.
+            virtual_spans.append((rva, rva + virtual))
             if not size:
                 continue
             require(header <= raw < raw + size <= len(data), "pe_section_raw_extent_unverified")
-            self.sections.append(Section(rva, rva + min(virtual or size, size), raw,
+            self.sections.append(Section(rva, rva + min(virtual, size), raw,
                                          bool(flags & 0x20000000), bool(flags & 0x20)))
             raw_spans.append((raw, raw + size))
         for spans, reason in ((virtual_spans, "pe_section_virtual_overlap"),
