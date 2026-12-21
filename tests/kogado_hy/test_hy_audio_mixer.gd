@@ -16,11 +16,15 @@ var _observations := 0
 var _capture := AudioEffectCapture.new()
 
 class Art extends RefCounted:
+	var return_click: PackedByteArray
+
 	func has_entry(id: String) -> bool:
-		return id in ["FixtureBackground", "FixtureButton", "ExitYes", "ExitNo", "Wait", "CfgParts"]
+		return id in ["FixtureBackground", "FixtureButton", "ExitYes", "ExitNo", "Wait", "CfgParts", "SysSEClick06.adp"]
 
 	func read_entry(id: String) -> PackedByteArray:
 		match id:
+			"SysSEClick06.adp":
+				return return_click
 			"FixtureBackground":
 				return UrgalSurface.new(200, 100, Color.CORNFLOWER_BLUE).image.save_png_to_buffer()
 			"FixtureButton", "ExitYes", "ExitNo":
@@ -176,12 +180,15 @@ func _player(base: String) -> KogadoHyMainPlayer:
 	p.engine.vm = SR01ScriptVM.new()
 	p.audio_mgr.configure(p.engine.codec, p.vfs, p.engine.profile)
 	p._connect_vm_signals()
-	p.vfs.mount_provider("SR", Art.new())
+	var art := Art.new()
+	art.return_click = _tone(BINS[3], 16) # Generated PCM routed through the native-named Config Return sample.
+	p.vfs.mount_provider("SR", art)
 	p.vfs.mount_directory("EvSE", base.path_join("EvSE"))
 	p.vfs.mount_directory("Script", base.path_join("Script"))
 	Forms.supply_title_modal_art(p)
 	p.surface_renderer.set_title_form(Forms.with_title_modals(HyDfmLoader.parse_tpf0_bytes(TitleFixture.form_bytes())))
 	p.config_state.bgm_vol = 100
+	p.config_state.se_vol = 100
 	p.apply_config()
 	return p
 
@@ -330,6 +337,33 @@ func _run() -> void:
 		and initial.stream == initial_stream, "back retains the scaled Title stream")
 	await _probe("back has no spurious script/voice/SE tone", [FULL, 0.0, 0.0, 0.0])
 
+	var running := initial.get_stream_playback()
+	_click(p, option)
+	_click(p, Vector2i(rail.position.x, rail.get_center().y))
+	_check(p.app_state == p.AppState.CONFIG_MENU and p.config_state.bgm_vol == 0,
+		"actual BGM rail reaches mute")
+	a._process(2.0)
+	_check(running != null and initial.playing and initial.get_stream_playback() == running,
+		"mute does not stop or replace the playing Title instance")
+	var return_button := p.system_ui_renderer.config_layout.rect("cfg_exit")
+	_check(return_button.has_area(), "Config Return button is available")
+	_click(p, return_button.get_center())
+	_check(p.app_state == p.AppState.TITLE, "actual Config Return closes while BGM is muted")
+	# Bin 3 is the generated system click here; the script SE is not active until Start.
+	await _probe("Config Return remains audible while only Title BGM is muted", [0.0, 0.0, 0.0, FULL])
+	a.ui_se_player.stop() # Finish the deliberately long observation tone before the next probe.
+
+	_click(p, option)
+	_click(p, Vector2i(rail.end.x - 1, rail.get_center().y))
+	_check(p.app_state == p.AppState.CONFIG_MENU and p.config_state.bgm_vol == 100,
+		"actual BGM rail restores full volume")
+	a._process(2.0)
+	_key(KEY_ESCAPE)
+	await _probe("unmuting restores Title without a spurious system click", [FULL, 0.0, 0.0, 0.0])
+	_check(p.app_state == p.AppState.TITLE and a.bgm_player == initial and initial.stream == initial_stream
+		and initial.playing and initial.get_stream_playback() == running,
+		"unmute and return retain the same Title playback, not merely the same decoded buffer")
+
 	_click(p, _title_control(p, "start"))
 	_check(p.app_state == p.AppState.TITLE_ENTRY and a._fading_bgm == initial
 		and not a.bgm_player.playing, "actual Start owns Wait page and the outgoing player")
@@ -396,4 +430,4 @@ func _run() -> void:
 	p.free()
 	await create_timer(0.15).timeout # Allow the mixer to retire stopped streams.
 	print("Hy mixed audio: observations=", _observations, " samples_per_observation=", SPAN, " failures=", _failures)
-	quit(0 if _failures == 0 and _observations == 15 else 1)
+	quit(0 if _failures == 0 and _observations == 17 else 1)
