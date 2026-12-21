@@ -370,7 +370,13 @@ void call_core_host_step(void*, GDExtensionClassInstancePtr instance, const GDEx
     int32_t rc = inst->api->step(inst->core_instance, dt_us, &res);
     if (rc != URGAL_CORE_OK) {
         std::string detail;
-        {
+        if (inst->api && inst->api->last_error) {
+            const char* core_err = inst->api->last_error(inst->core_instance);
+            if (core_err && core_err[0] != '\0') {
+                detail = core_err;
+            }
+        }
+        if (detail.empty()) {
             std::lock_guard<std::mutex> lk(inst->msg_mutex);
             if (!inst->message_boxes.empty()) {
                 detail = inst->message_boxes.back();
