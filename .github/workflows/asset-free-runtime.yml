@@ -361,7 +361,7 @@ jobs:
   result:
     name: Runtime CI result
     if: always()
-    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64]
+    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64, build-and-test]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every selected phase to pass
@@ -374,6 +374,7 @@ jobs:
           RUN_CODEC_SANITIZERS: ${{ needs.scope.outputs.run_codec_sanitizers }}
           CODEC_SANITIZERS_RESULT: ${{ needs.codec-sanitizers.result }}
           CODEC_ARM64_RESULT: ${{ needs.codec-arm64.result }}
+          BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}
         # This summary job deliberately does not check out the workspace.
         working-directory: ${{ runner.temp }}
         run: |
@@ -398,6 +399,10 @@ jobs:
             echo "Native ARM64 codec comparison did not pass: $CODEC_ARM64_RESULT" >&2
             exit 1
           fi
+          if [[ "$BUILD_AND_TEST_RESULT" != success && "$BUILD_AND_TEST_RESULT" != skipped ]]; then
+            echo "Build and dual-backend runtime tests did not pass: $BUILD_AND_TEST_RESULT" >&2
+            exit 1
+          fi
           if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true ]]; then
             echo 'Markdown-only change: heavy Runtime CI phases were intentionally skipped.'
           elif [[ "$RUN_FULL_REGRESSION" != true ]]; then
@@ -410,7 +415,7 @@ jobs:
           fi
 
   build-and-test:
-    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.regression_mode == 'full-regression') }}
     defaults:
       run:
         working-directory: .
@@ -436,7 +441,7 @@ jobs:
           test -s /etc/apt/sources.list.d/ubuntu.sources
           apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
           sudo apt-get "${apt_sources[@]}" update -qq
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth libgl1-mesa-dri libglx-mesa0
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers vulkan-tools libxcb-dri3-0 libxcb-present0 libxshmfence1
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_opening.py
@@ -458,3 +463,41 @@ jobs:
           timeout --kill-after=5s 60s xvfb-run -a --server-args="-screen 0 1280x960x24" \
             "$GODOT_BIN" --display-driver x11 --audio-driver Dummy --path . \
             --script res://tests/test_hy_title_music_visibility.gd
+      - name: Verify Vulkan mobile (Lavapipe) and OpenGL3 fallback dual-backend pipeline
+        run: |
+          set -euo pipefail
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n1 || true)"
+          echo "Detected Lavapipe ICD: ${LVP_ICD:-NONE}"
+          ls -la /usr/share/vulkan/icd.d/ || true
+          if [ -n "$LVP_ICD" ]; then
+            export VK_ICD_FILENAMES="$LVP_ICD"
+          fi
+          vulkaninfo --summary 2>&1 | head -n 40 || true
+          rm -f /tmp/urgal_vnsr_parity_gles.png /tmp/urgal_vnsr_parity_vk.png
+          LIBGL_ALWAYS_SOFTWARE=1 \
+          URGAL_REQUIRE_BACKEND=gl_compatibility \
+          URGAL_PARITY_GLES_OUT=/tmp/urgal_vnsr_parity_gles.png \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
+            "$GODOT_BIN" --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy --path . \
+            --script res://tests/test_vulkan_dual_backend.gd
+          URGAL_REQUIRE_BACKEND=vulkan_mobile \
+          URGAL_PARITY_VK_OUT=/tmp/urgal_vnsr_parity_vk.png \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
+            "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tests/test_vulkan_dual_backend.gd
+          URGAL_REQUIRE_BACKEND=vulkan_mobile \
+            timeout --kill-after=5s 90s xvfb-run -a --server-args="-screen 0 1280x720x24" \
+            "$GODOT_BIN" --rendering-method mobile --rendering-driver vulkan --render-thread separate --audio-driver Dummy --path . \
+            --script res://tests/test_vulkan_dual_backend.gd
+          python3 - << 'PYEOF'
+          import os, numpy as np
+          from PIL import Image
+          gp, vp = "/tmp/urgal_vnsr_parity_gles.png", "/tmp/urgal_vnsr_parity_vk.png"
+          assert os.path.exists(gp) and os.path.exists(vp), f"Missing parity captures: {gp}={os.path.exists(gp)}, {vp}={os.path.exists(vp)}"
+          g = np.asarray(Image.open(gp).convert("RGB"), dtype=np.float32) / 255.0
+          v = np.asarray(Image.open(vp).convert("RGB"), dtype=np.float32) / 255.0
+          assert g.shape == v.shape, f"Shape mismatch: GLES={g.shape} vs VK={v.shape}"
+          mae = float(np.mean(np.abs(g - v)))
+          print(f"Real cross-backend parity (Vulkan Texture2DRD vs GLES SubViewport): shape={g.shape} MAE={mae:.6f}")
+          assert mae < 0.025, f"Cross-backend MAE too high: {mae:.6f}"
+          PYEOF

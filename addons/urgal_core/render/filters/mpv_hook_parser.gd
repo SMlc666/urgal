@@ -49,6 +49,11 @@ static func parse(source: String) -> Dictionary:
 						current["binds"] = binds
 				"SAVE":
 					current["save"] = val
+					if not val.is_empty():
+						var saves: PackedStringArray = current["saves"]
+						if not saves.has(val):
+							saves.append(val)
+						current["saves"] = saves
 				"WIDTH":
 					current["width_expr"] = val
 				"HEIGHT":
@@ -148,6 +153,8 @@ static func _new_pass() -> Dictionary:
 		"hooks": PackedStringArray(),
 		"binds": PackedStringArray(),
 		"save": "",
+		"saves": PackedStringArray(),
+		"is_mrt": false,
 		"width_expr": "",
 		"height_expr": "",
 		"components": 4,
@@ -166,4 +173,6 @@ static func _has_code(lines: PackedStringArray) -> bool:
 
 static func _finalize_pass(pass_dict: Dictionary, body_lines: PackedStringArray, out: Array[Dictionary]) -> void:
 	pass_dict["body"] = "\n".join(body_lines)
+	var saves: PackedStringArray = pass_dict.get("saves", PackedStringArray())
+	pass_dict["is_mrt"] = saves.size() > 1
 	out.append(pass_dict)

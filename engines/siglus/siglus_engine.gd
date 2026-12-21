@@ -5,6 +5,8 @@ extends UrgalEngine
 ## Integrates UrgalVFS + UrgalPatchManifest + UrgalCoreHost (on-demand dlopen of
 ## liburgal_siglus_core) + UrgalSiglusGodotRenderer with zero self-implemented game UI.
 
+const _RenderBackend := preload("res://addons/urgal_core/render/render_backend.gd")
+
 const DEFAULT_WIDTH: int = 1280
 const DEFAULT_HEIGHT: int = 720
 const DEFAULT_CORE_BASE_NAME: String = "urgal_siglus_core"
@@ -31,6 +33,9 @@ var core_search_dirs: PackedStringArray = PackedStringArray()
 var logical_width: int = DEFAULT_WIDTH
 var logical_height: int = DEFAULT_HEIGHT
 var render_mode: int = RENDER_MODE_CPU_FRAMEBUFFER
+var auto_select_render_mode: bool = true
+var resolved_render_mode: int = RENDER_MODE_CPU_FRAMEBUFFER
+var render_backend_reason: String = ""
 var virtual_clock_ms: int = 0
 var last_step_flags: int = 0
 var last_error: String = ""
@@ -40,6 +45,8 @@ var _input_bridge := UrgalSiglusInputBridge.new()
 var _audio_host := UrgalSiglusAudioHost.new()
 var _audio_player: AudioStreamPlayer
 var _sub_ms := 0.0
+var _render_mode_explicit := false
+var _uploaded_ir_texture_keys: Dictionary = {}
 
 
 func patch_target_id(detection: Dictionary) -> String:
@@ -334,9 +341,14 @@ func boot(p_game_dir: String) -> Error:
 		core_host = null
 		return ERR_CANT_OPEN
 
+	var supported_modes: int = int(core_host.call("get_supported_render_modes")) 		if core_host.has_method("get_supported_render_modes") else ((1 << RENDER_MODE_CPU_FRAMEBUFFER) | (1 << RENDER_MODE_RENDER_IR))
+	var mode_decision: Dictionary = resolve_render_mode(true, supported_modes)
+	resolved_render_mode = int(mode_decision.get("mode", RENDER_MODE_CPU_FRAMEBUFFER))
+	render_backend_reason = String(mode_decision.get("reason", ""))
+
 	var raw_save_dir: String = save_sandbox.get_game_dir() if save_sandbox != null else ""
 	var save_dir: String = ProjectSettings.globalize_path(raw_save_dir).rstrip("/") if not raw_save_dir.is_empty() else ""
-	var created: bool = bool(core_host.call("create_instance", game_dir, save_dir, render_mode, logical_width, logical_height))
+	var created: bool = bool(core_host.call("create_instance", game_dir, save_dir, resolved_render_mode, logical_width, logical_height))
 	if not created or not bool(core_host.call("is_instance_active")):
 		last_error = String(core_host.call("get_last_error"))
 		core_host = null
@@ -345,10 +357,81 @@ func boot(p_game_dir: String) -> Error:
 	virtual_clock_ms = 0
 	last_step_flags = 0
 	_sub_ms = 0.0
+	_uploaded_ir_texture_keys.clear()
+	renderer.clear_textures()
 	if audio_clock != null:
 		audio_clock.configure(48000, 48000, 0.0)
 	is_booted = true
 	return OK
+
+
+func set_render_mode(mode: int) -> void:
+	render_mode = mode
+	_render_mode_explicit = true
+	auto_select_render_mode = false
+
+
+func has_native_render_ir_texture_bridge() -> bool:
+	return core_host != null \
+		and core_host.has_method("get_render_ir_texture_count") \
+		and core_host.has_method("get_render_ir_texture_key") \
+		and core_host.has_method("get_render_ir_texture_width") \
+		and core_host.has_method("get_render_ir_texture_height") \
+		and core_host.has_method("get_render_ir_texture_rgba8")
+
+
+func resolve_render_mode(probe_rd := true, supported_modes_mask := -1, require_texture_bridge := true) -> Dictionary:
+	if not auto_select_render_mode or _render_mode_explicit or render_mode != RENDER_MODE_CPU_FRAMEBUFFER:
+		resolved_render_mode = render_mode
+		render_backend_reason = "explicit_render_mode" if (_render_mode_explicit or render_mode != RENDER_MODE_CPU_FRAMEBUFFER) else "default_cpu_framebuffer_until_texture_bridge"
+		return {
+			"mode": resolved_render_mode,
+			"reason": render_backend_reason,
+			"backend": _RenderBackend.get_active_backend(),
+		}
+	if require_texture_bridge and not has_native_render_ir_texture_bridge():
+		resolved_render_mode = RENDER_MODE_CPU_FRAMEBUFFER
+		render_backend_reason = "native_texture_bridge_unavailable_fallback_cpu"
+		return {
+			"mode": resolved_render_mode,
+			"reason": render_backend_reason,
+			"backend": _RenderBackend.get_active_backend(),
+		}
+	var core_supports_ir: bool = supported_modes_mask < 0 		or (supported_modes_mask & (1 << RENDER_MODE_RENDER_IR)) != 0
+	if not core_supports_ir:
+		resolved_render_mode = RENDER_MODE_CPU_FRAMEBUFFER
+		render_backend_reason = "core_lacks_render_ir_fallback_cpu"
+		return {
+			"mode": resolved_render_mode,
+			"reason": render_backend_reason,
+			"backend": _RenderBackend.get_active_backend(),
+		}
+	if not _RenderBackend.supports_compute():
+		resolved_render_mode = RENDER_MODE_CPU_FRAMEBUFFER
+		render_backend_reason = "gles3_or_headless_fallback_cpu"
+		return {
+			"mode": resolved_render_mode,
+			"reason": render_backend_reason,
+			"backend": _RenderBackend.get_active_backend(),
+		}
+	if probe_rd:
+		var rd_res: Dictionary = renderer.set_backend_mode("rd_vulkan")
+		if not bool(rd_res.get("ok", false)):
+			resolved_render_mode = RENDER_MODE_CPU_FRAMEBUFFER
+			render_backend_reason = "rd_init_failed_fallback_cpu: %s" % String(rd_res.get("error", ""))
+			return {
+				"mode": resolved_render_mode,
+				"reason": render_backend_reason,
+				"backend": _RenderBackend.get_active_backend(),
+			}
+	resolved_render_mode = RENDER_MODE_RENDER_IR
+	render_backend_reason = "vulkan_rd_compute_ready"
+	return {
+		"mode": resolved_render_mode,
+		"reason": render_backend_reason,
+		"backend": _RenderBackend.get_active_backend(),
+		"rd_device_name": renderer.get_rd_device_name(),
+	}
 
 
 func attach_player(parent: Control) -> Error:
@@ -409,6 +492,10 @@ func tick(delta_sec: float) -> void:
 		if not bool(norm.get("ok", false)):
 			_fail_step(String(norm.get("error", "Invalid Render IR frame")))
 			return
+		var sync_res := _sync_render_ir_textures(norm["plan"])
+		if not bool(sync_res.get("ok", false)):
+			_fail_step(String(sync_res.get("error", "Failed to transfer native Render IR textures")))
+			return
 		var exec_res: Dictionary = renderer.execute_draw_plan(norm["plan"], framebuffer)
 		if not bool(exec_res.get("ok", false)):
 			_fail_step(String(exec_res.get("error", "RenderingDevice refused Render IR")))
@@ -439,6 +526,64 @@ func tick(delta_sec: float) -> void:
 			_fail_step(String(pump.get("error", "Unable to deliver native audio")))
 
 
+func _sync_render_ir_textures(plan: Dictionary) -> Dictionary:
+	if not has_native_render_ir_texture_bridge():
+		return {"ok": true, "uploaded": 0}
+	var tex_count: int = int(core_host.call("get_render_ir_texture_count"))
+	if tex_count <= 0:
+		return {"ok": true, "uploaded": 0}
+
+	# Collect non-img_ aliases (e.g. reallive_<hash>, avg32_<hash>) referenced by commands.
+	var hash_aliases: Dictionary = {}
+	for pass_item: Variant in plan.get("passes", []):
+		if not (pass_item is Dictionary):
+			continue
+		for cmd_item: Variant in (pass_item as Dictionary).get("commands", []):
+			if not (cmd_item is Dictionary):
+				continue
+			var tkeys: Variant = (cmd_item as Dictionary).get("texture_keys", {})
+			if not (tkeys is Dictionary):
+				continue
+			var ih: String = String((tkeys as Dictionary).get("image_hash", ""))
+			var t0: String = String((tkeys as Dictionary).get("tex0", ""))
+			if not ih.is_empty() and not t0.is_empty() and t0 != ("img_" + ih):
+				var arr: PackedStringArray = hash_aliases.get(ih, PackedStringArray())
+				if not arr.has(t0):
+					arr.append(t0)
+					hash_aliases[ih] = arr
+
+	var uploaded := 0
+	var has_hash_fn := core_host.has_method("get_render_ir_texture_hash")
+	for i in tex_count:
+		var key: String = String(core_host.call("get_render_ir_texture_key", i))
+		var hash_hex: String = String(core_host.call("get_render_ir_texture_hash", i)) if has_hash_fn else ""
+		var tw: int = int(core_host.call("get_render_ir_texture_width", i))
+		var th: int = int(core_host.call("get_render_ir_texture_height", i))
+		if key.is_empty() or tw <= 0 or th <= 0:
+			continue
+
+		var targets := PackedStringArray()
+		if not _uploaded_ir_texture_keys.has(key):
+			targets.append(key)
+		if not hash_hex.is_empty() and hash_aliases.has(hash_hex):
+			for alias_key: String in (hash_aliases[hash_hex] as PackedStringArray):
+				if not _uploaded_ir_texture_keys.has(alias_key) and not targets.has(alias_key):
+					targets.append(alias_key)
+		if targets.is_empty():
+			continue
+
+		var rgba8: PackedByteArray = core_host.call("get_render_ir_texture_rgba8", i)
+		if rgba8.size() != tw * th * 4:
+			return {"ok": false, "error": "Native Render IR texture '%s' size mismatch (%d != %d)" % [key, rgba8.size(), tw * th * 4]}
+		for tkey: String in targets:
+			var reg := renderer.register_texture(tkey, tw, th, rgba8)
+			if not bool(reg.get("ok", false)):
+				return reg
+			_uploaded_ir_texture_keys[tkey] = true
+			uploaded += 1
+	return {"ok": true, "uploaded": uploaded}
+
+
 func _fail_step(message: String) -> void:
 	last_step_flags = -1
 	last_error = message
@@ -465,6 +610,10 @@ func get_runtime_status() -> Dictionary:
 	base["virtual_clock_ms"] = virtual_clock_ms
 	base["last_step_flags"] = last_step_flags
 	base["last_error"] = last_error
+	base["render_mode"] = render_mode
+	base["resolved_render_mode"] = resolved_render_mode
+	base["render_backend_reason"] = render_backend_reason
+	base["render_backend"] = _RenderBackend.get_adapter_info()
 	base["software_audio_frames"] = _audio_host.get_total_frames_pushed()
 	base["software_audio_consumed_frames"] = _audio_host.get_sample_position()
 	base["software_audio_peak"] = _audio_host.get_last_peak()
@@ -479,6 +628,8 @@ func shutdown() -> void:
 	framebuffer = null
 	retire_hosted_player(_player)
 	_player = null
+	_uploaded_ir_texture_keys.clear()
+	renderer.clear_textures()
 	renderer.dispose_rd()
 	_input_bridge = UrgalSiglusInputBridge.new()
 	if core_host != null:

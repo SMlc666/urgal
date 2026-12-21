@@ -120,25 +120,28 @@ static func all_nodes() -> Array[Dictionary]:
 	return [
 		# --- 1. True 2X AI Super-Resolution (VN-SR, MIT) ---
 		_mpv_node("vnsr_c08", "VN-SR C08 (2X)", CAT_SR, PERF_MEDIUM, 2.0,
-			SHADER_ROOT + "vnsr/vnsr-c08-x2.mpv.txt", "轻量级二次元 2X 超分神经网络"),
+			SHADER_ROOT + "vnsr/vnsr-c08-x2.mpv.txt", "轻量级二次元 2X 超分神经网络",
+			SHADER_ROOT + "vnsr-mrt/vnsr-c08-x2.mpv.txt", true),
 		_mpv_node("vnsr_c12", "VN-SR C12 (2X)", CAT_SR, PERF_HEAVY, 2.0,
-			SHADER_ROOT + "vnsr/vnsr-c12-x2.mpv.txt", "均衡质量二次元 2X 超分神经网络"),
+			SHADER_ROOT + "vnsr/vnsr-c12-x2.mpv.txt", "均衡质量二次元 2X 超分神经网络",
+			SHADER_ROOT + "vnsr-mrt/vnsr-c12-x2.mpv.txt", true),
 		_mpv_node("vnsr_c16", "VN-SR C16 (2X)", CAT_SR, PERF_HEAVY, 2.0,
-			SHADER_ROOT + "vnsr/vnsr-c16-x2.mpv.txt", "高质量二次元 2X 超分神经网络"),
+			SHADER_ROOT + "vnsr/vnsr-c16-x2.mpv.txt", "高质量二次元 2X 超分神经网络",
+			SHADER_ROOT + "vnsr-mrt/vnsr-c16-x2.mpv.txt", true),
 
 		# --- 2. Anime4K CNN Line Reconstruction (1X, MIT) ---
 		_mpv_node("a4k_cnn_s", "Anime4K CNN Fast (S)", CAT_CNN, PERF_LIGHT, 1.0,
 			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_S.mpv.txt", "快速 CNN 线条重建与压缩伪影修复"),
 		_mpv_node("a4k_cnn_m", "Anime4K CNN Balanced (M)", CAT_CNN, PERF_MEDIUM, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_M.mpv.txt", "均衡 CNN 线条重建"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_M.mpv.txt", "均衡 CNN 线条重建", "", true),
 		_mpv_node("a4k_cnn_l", "Anime4K CNN High Quality (L)", CAT_CNN, PERF_HEAVY, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_L.mpv.txt", "高质量 CNN 线条重建"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_L.mpv.txt", "高质量 CNN 线条重建", "", true),
 		_mpv_node("a4k_cnn_soft_s", "Anime4K CNN Soft Fast (S)", CAT_CNN, PERF_LIGHT, 1.0,
 			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_S.mpv.txt", "柔和快速 CNN 线条重建，减少过锐"),
 		_mpv_node("a4k_cnn_soft_m", "Anime4K CNN Soft Balanced (M)", CAT_CNN, PERF_MEDIUM, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_M.mpv.txt", "柔和均衡 CNN 线条重建"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_M.mpv.txt", "柔和均衡 CNN 线条重建", "", true),
 		_mpv_node("a4k_cnn_soft_l", "Anime4K CNN Soft High Quality (L)", CAT_CNN, PERF_HEAVY, 1.0,
-			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_L.mpv.txt", "柔和高质量 CNN 线条重建"),
+			SHADER_ROOT + "anime4k/Anime4K_Restore_CNN_Soft_L.mpv.txt", "柔和高质量 CNN 线条重建", "", true),
 
 		# --- 3. Anime4K Auxiliary Enhancement (1X, MIT) ---
 		_mpv_node("a4k_clamp_highlights", "Clamp Highlights", CAT_AUX, PERF_LIGHT, 1.0,
@@ -272,7 +275,9 @@ static func _mpv_node(
 	perf: String,
 	scale: float,
 	shader_path: String,
-	desc: String
+	desc: String,
+	mrt_shader_path := "",
+	compute_eligible := false
 ) -> Dictionary:
 	return {
 		"id": id,
@@ -282,6 +287,8 @@ static func _mpv_node(
 		"scale": scale,
 		"kind": "mpv_hook",
 		"shader_path": shader_path,
+		"mrt_shader_path": mrt_shader_path,
+		"compute_eligible": compute_eligible,
 		"desc": desc,
 		"params": [],
 	}

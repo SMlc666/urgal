@@ -941,12 +941,14 @@ func dispose() -> void:
 	_mesh3d_shader = RID()
 	_emote_pipeline = RID()
 	_emote_shader = RID()
-	_rd.free()
+	var rd_to_free := _rd
 	_rd = null
+	RenderingServer.call_on_render_thread(rd_to_free.free)
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and _rd != null:
 		# Normal owners dispose explicitly. A failed headless init must not
 		# call another instance method while this script is being destroyed.
-		_rd.free()
+		var rd_to_free := _rd
+		RenderingServer.call_on_render_thread(rd_to_free.free)
