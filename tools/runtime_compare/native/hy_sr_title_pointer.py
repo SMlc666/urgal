@@ -1,0 +1,97 @@
+"""One native Hy title observation; not an input or render comparator."""
+from time import monotonic, sleep
+
+from .windows_game_input import foreground_owned_client, observe_owned_window, tap_owned_client
+
+PAIR = ["start", "free_play"]
+SUPPORTED_ACTIONS = frozenset({"free_play"})
+
+
+def live_poll(check, seconds, alive, *, now=monotonic, wait=sleep):
+    end = now() + seconds
+    while alive() and now() < end:
+        value = check()
+        if value:
+            return value
+        wait(min(.02, max(0, end - now())))
+    return None
+
+
+def read_title_offer(api):
+    value = api.title_offer()
+    if value is None:
+        return None
+    if (type(value) is not dict or value.keys() != {"id", "controls"}
+            or type(value["id"]) is not int or not 0 < value["id"] < 2**32
+            or type(value["controls"]) is not list or value["controls"] != PAIR):
+        raise ValueError("unverified_title_offer")
+    return value
+
+
+def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
+                     *, expected_offer=None, now=monotonic, wait=sleep):
+    """Use one semantic offer in a fresh owned child, never retry a dose."""
+    if type(action) is not str or action not in SUPPORTED_ACTIONS:
+        return None, "inline_title_action_unsupported"
+
+    def poll(check, seconds):
+        return live_poll(check, seconds, alive, now=now, wait=wait)
+
+    current = poll(lambda: read_title_offer(api), timeout)
+    if current is not None and expected_offer is not None and current["id"] != expected_offer:
+        return None, "inline_title_offer_changed"
+    if current is None or action not in current["controls"]:
+        return None, "inline_title_offer_unavailable"
+    if observe_owned_window(pid, size=(640, 480)) != "foreground_expected":
+        return None, "inline_title_action_window_unverified"
+    window = foreground_owned_client(pid)
+    if not window or not alive():
+        return None, "inline_title_action_window_unverified"
+    generation = current["id"]
+    point = api.arm_title_action(generation, action, window)
+    if (type(point) is not list or len(point) != 2
+            or any(type(v) is not int or not 0 < v < lim for v, lim in zip(point, (639, 479)))):
+        return None, "inline_title_action_arm_refused"
+    progress("title_action_armed")
+
+    def before_press():
+        ok = poll(lambda: api.admit_title_down(generation) is True, 1.5) is True
+        if ok:
+            progress("title_native_hover_verified")
+        return ok
+
+    def before_release():
+        ok = poll(lambda: api.admit_title_up(generation) is True, 1.5) is True
+        if ok:
+            progress("title_native_capture_observed")
+        return ok
+
+    failure = tap_owned_client(pid, size=(640, 480), point=tuple(point), expected_window=window,
+                               before_press=before_press, before_release=before_release,
+                               recheck=True, uncoalesced_move=True)
+    if failure is not None:
+        return None, "inline_title_action_pointer_refused"
+
+    observed = False
+
+    def native():
+        nonlocal observed
+        value = api.title_action_result()
+        if (type(value) is not dict or value.keys() != {"observed", "selector_ready", "refused"}
+                or any(type(v) is not bool for v in value.values())
+                or (value["selector_ready"] and (not value["observed"] or value["refused"]))):
+            raise ValueError("unverified_title_result")
+        if value["observed"]:
+            if not observed:
+                progress("title_native_callback_observed")
+            observed = True
+        return value if value["selector_ready"] or value["refused"] else None
+
+    terminal = poll(native, next_timeout)
+    if not observed or not alive():
+        return None, "inline_title_action_native_unverified"
+    selector_ready = bool(terminal and terminal["selector_ready"] and foreground_owned_client(pid) == window)
+    if selector_ready:
+        progress("title_selector_input_ready")
+    return {"status": "native_observed", "action": action,
+            "selector_ready": selector_ready, "host_attributed": False}, None

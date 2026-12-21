@@ -12,7 +12,7 @@ on:
         description: Game probe profile (title static, first dialogue, title census, Hy port smoke and paired natural use exact cache)
         type: choice
         required: true
-        options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, entis-yosuga-title-static, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-title-census, hy-sr-inspect-sealed-logs]
+        options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, entis-yosuga-title-static, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-title-census, hy-sr-title-explore, hy-sr-inspect-sealed-logs]
       hy_sealed_logs_run_id:
         description: Completed owner-dispatched main run ID (sealed Hy paired evidence reader only)
         type: number
@@ -100,7 +100,7 @@ jobs:
           enableCrossOsArchive: true
   contract:
     needs: cache_canary_seed
-    if: ${{ !cancelled() && inputs.profile != 'hy-sr-inspect-sealed-logs' && inputs.profile != 'hy-sr-title-census' && inputs.profile != 'entis-yosuga-title-static' && (github.event_name != 'pull_request' || needs.cache_canary_seed.result == 'success') }}
+    if: ${{ !cancelled() && inputs.profile != 'hy-sr-inspect-sealed-logs' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && inputs.profile != 'entis-yosuga-title-static' && (github.event_name != 'pull_request' || needs.cache_canary_seed.result == 'success') }}
     runs-on: windows-2025
     timeout-minutes: 9
     steps:
@@ -146,8 +146,8 @@ jobs:
   hy_cache_relay:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
-      (inputs.profile == 'hy-sr-port-authored-smoke' || inputs.profile == 'hy-sr-title-census' || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) &&
-      (inputs.profile != 'hy-sr-title-census' || (inputs.hy_rhythm_source == 'cache' && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
+      (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) &&
+      ((inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') || (inputs.hy_rhythm_source == 'cache' && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.hy_paired_first_l_great && !inputs.hy_paired_first_l_observation && !inputs.hy_observe_first_l_opportunity && !inputs.entis_compare_continue &&
       !inputs.entis_compare_new_game && !inputs.entis_title_accessibility && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
@@ -187,12 +187,12 @@ jobs:
           echo 'HY_PAIRED_NATURAL=EXACT_CACHE_MISS'
           exit 2
       - name: Require existing exact portable ciphertext for title census
-        if: inputs.profile == 'hy-sr-title-census' && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
+        if: (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') && (steps.portable.outputs.cache-hit != 'true' || steps.portable.outputs.cache-matched-key != steps.keys.outputs.portable)
         run: |
           echo 'HY_TITLE_CENSUS=EXACT_CACHE_MISS'
           exit 2
       - name: Restore the existing encrypted Linux cache exactly
-        if: inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && inputs.profile != 'hy-sr-title-census' && steps.portable.outputs.cache-hit != 'true'
+        if: inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && steps.portable.outputs.cache-hit != 'true'
         id: original
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         env:
@@ -201,7 +201,7 @@ jobs:
           path: ${{ runner.temp }}/opening-original.zip.gpg
           key: ${{ steps.keys.outputs.legacy }}
       - name: Authenticate and copy only the existing ciphertext
-        if: inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && inputs.profile != 'hy-sr-title-census' && steps.portable.outputs.cache-hit != 'true'
+        if: inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && steps.portable.outputs.cache-hit != 'true'
         env:
           CACHE_EXACT: ${{ steps.original.outputs.cache-hit == 'true' && steps.original.outputs.cache-matched-key == steps.keys.outputs.legacy }}
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ secrets.SR_OPENING_EVIDENCE_PASSPHRASE }}
@@ -210,7 +210,7 @@ jobs:
           umask 077
           python3 -B tools/runtime_compare/native_hy_cache.py relay "$RUNNER_TEMP/opening-original.zip.gpg" .urgal-native-hy-cache/opening-original.zip.gpg
       - name: Save only portable ciphertext
-        if: inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && inputs.profile != 'hy-sr-title-census' && steps.portable.outputs.cache-hit != 'true'
+        if: inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && steps.portable.outputs.cache-hit != 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: .urgal-native-hy-cache/opening-original.zip.gpg
@@ -305,7 +305,7 @@ jobs:
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.hy_paired_first_l_great && !inputs.hy_paired_first_l_observation && !inputs.hy_observe_first_l_opportunity && !inputs.entis_compare_continue &&
       !inputs.entis_compare_new_game && !inputs.entis_title_accessibility && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
-      (inputs.profile != 'hy-sr-title-census' || (inputs.hy_rhythm_source == 'cache' && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
+      ((inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') || (inputs.hy_rhythm_source == 'cache' && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.hy_paired_first_l_great && !inputs.hy_paired_first_l_observation && !inputs.hy_observe_first_l_opportunity && !inputs.entis_compare_continue &&
       !inputs.entis_compare_new_game && !inputs.entis_title_accessibility && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
@@ -318,7 +318,7 @@ jobs:
       (!inputs.entis_compare_continue || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_compare_new_game || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_measure_bgm || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) &&
-      (!(inputs.profile == 'hy-sr-port-authored-smoke' || inputs.profile == 'hy-sr-title-census' || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || needs.hy_cache_relay.result == 'success') &&
+      (!(inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || needs.hy_cache_relay.result == 'success') &&
       (!(inputs.profile == 'entis-yosuga-first-dialogue' || inputs.profile == 'entis-yosuga-title-static' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) || needs.entis_cache_seed.result == 'success') &&
       !( inputs.profile == 'entis-yosuga-config' && (inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft') ) }}
     environment: first-opening-approved
@@ -329,11 +329,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Select bundled Windows cache tools
-        if: (inputs.profile == 'hy-sr-port-authored-smoke' || inputs.profile == 'hy-sr-title-census' || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-first-dialogue' || ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-title-static') && inputs.entis_config_source == 'cache'))
+        if: (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-first-dialogue' || ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-title-static') && inputs.entis_config_source == 'cache'))
         shell: pwsh
         run: ./tools/runtime_compare/native/windows_cache_tools.ps1
       - name: Restore the exact portable ciphertext
-        if: (inputs.profile == 'hy-sr-port-authored-smoke' || inputs.profile == 'hy-sr-title-census' || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache'))
+        if: (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache'))
         id: hy_cache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         env:
@@ -343,7 +343,7 @@ jobs:
           key: ${{ needs.hy_cache_relay.outputs.portable_key }}
           enableCrossOsArchive: true
       - name: Refuse a missing or non-exact cache before running the game
-        if: (inputs.profile == 'hy-sr-port-authored-smoke' || inputs.profile == 'hy-sr-title-census' || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache'))
+        if: (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache'))
         env:
           CACHE_EXACT: ${{ steps.hy_cache.outputs.cache-hit == 'true' && steps.hy_cache.outputs.cache-matched-key == needs.hy_cache_relay.outputs.portable_key }}
         shell: pwsh
@@ -369,7 +369,7 @@ jobs:
           if ($env:CACHE_EXACT -cne 'true') { Write-Output 'ENTIS_CACHE=PORTABLE_MISS'; exit 2 }
           Write-Output 'ENTIS_CACHE=EXACT_HIT'
       - name: Provision and preflight the Windows render endpoint
-        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility' || inputs.profile == 'hy-sr-voiced-ja-jp-compatibility' || inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural' || inputs.profile == 'hy-sr-title-census'
+        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility' || inputs.profile == 'hy-sr-voiced-ja-jp-compatibility' || inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore')
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
       - name: Run the selected owned game profile
@@ -377,15 +377,15 @@ jobs:
         shell: pwsh
         env:
           GAME_PROFILE: ${{ inputs.profile }}
-          ENTIS_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && inputs.profile != 'hy-sr-title-census' && !(inputs.profile == 'entis-yosuga-first-dialogue' || ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-title-static') && inputs.entis_config_source == 'cache')) && secrets.ENTIS_YOSUGA_TEST_FILE_ID || '' }}
+          ENTIS_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && !(inputs.profile == 'entis-yosuga-first-dialogue' || ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-title-static') && inputs.entis_config_source == 'cache')) && secrets.ENTIS_YOSUGA_TEST_FILE_ID || '' }}
           ENTIS_CONFIG_SOURCE: ${{ inputs.profile == 'entis-yosuga-first-dialogue' && 'cache' || inputs.entis_config_source }}
           ENTIS_COMPARE_CONTINUE: ${{ inputs.entis_compare_continue }}
           ENTIS_COMPARE_NEW_GAME: ${{ inputs.entis_compare_new_game }}
           ENTIS_TITLE_ACCESSIBILITY: ${{ inputs.entis_title_accessibility }}
           ENTIS_MEASURE_BGM: ${{ inputs.entis_measure_bgm }}
           ENTIS_RETURN_FROM_CONFIG: ${{ inputs.entis_return_from_config }}
-          HY_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && inputs.profile != 'hy-sr-title-census' && inputs.profile != 'entis-yosuga-first-dialogue' && inputs.profile != 'entis-yosuga-title-static' && secrets.SR_OPENING_THIRD_DRIVE_FILE_ID || '' }}
-          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-port-authored-smoke' || inputs.profile == 'hy-sr-title-census' || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-first-dialogue' || ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-title-static') && inputs.entis_config_source == 'cache'))) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
+          HY_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && inputs.profile != 'entis-yosuga-first-dialogue' && inputs.profile != 'entis-yosuga-title-static' && secrets.SR_OPENING_THIRD_DRIVE_FILE_ID || '' }}
+          SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-first-dialogue' || ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-title-static') && inputs.entis_config_source == 'cache'))) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
           HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
           HY_OBSERVE_FIRST_KEY_WINDOW: ${{ inputs.hy_observe_first_key_window }}
           HY_OBSERVE_TITLE_WGC: ${{ inputs.hy_observe_title_wgc }}
@@ -399,7 +399,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $id = ''
           $compatProfiles = @('hy-sr-next-ja-jp-compatibility', 'hy-sr-voiced-ja-jp-compatibility')
-          $hyProfiles = @('hy-sr', 'hy-sr-next', 'hy-sr-rhythm-natural', 'hy-sr-paired-natural', 'hy-sr-port-authored-smoke', 'hy-sr-title-census') + $compatProfiles
+          $hyProfiles = @('hy-sr', 'hy-sr-next', 'hy-sr-rhythm-natural', 'hy-sr-paired-natural', 'hy-sr-port-authored-smoke', 'hy-sr-title-census', 'hy-sr-title-explore') + $compatProfiles
           $compat = @()
           if ($env:GAME_PROFILE -cin $compatProfiles) {
             $compat = @('--ja-jp-compatibility')
@@ -441,11 +441,12 @@ jobs:
           }
           $hyPortSmoke = $env:GAME_PROFILE -ceq 'hy-sr-port-authored-smoke'
           $hyTitleCensus = $env:GAME_PROFILE -ceq 'hy-sr-title-census'
-          if ($hyTitleCensus -and ($env:HY_RHYTHM_SOURCE -cne 'cache' -or ![string]::IsNullOrEmpty($id) -or ![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID))) {
+          $hyTitleExplore = $env:GAME_PROFILE -ceq 'hy-sr-title-explore'
+          if (($hyTitleCensus -or $hyTitleExplore) -and ($env:HY_RHYTHM_SOURCE -cne 'cache' -or ![string]::IsNullOrEmpty($id) -or ![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID))) {
             Write-Output 'HY_TITLE_CENSUS=EXACT_CACHE_ONLY'
             exit 2
           }
-          $fromCache = $hyTitleCensus -or $hyPortSmoke -or $hyPairedNatural -or ($hyRhythm -and $env:HY_RHYTHM_SOURCE -ceq 'cache')
+          $fromCache = $hyTitleCensus -or $hyTitleExplore -or $hyPortSmoke -or $hyPairedNatural -or ($hyRhythm -and $env:HY_RHYTHM_SOURCE -ceq 'cache')
           $firstDialogue = $env:GAME_PROFILE -ceq 'entis-yosuga-first-dialogue'
           $entisTitleStatic = $env:GAME_PROFILE -ceq 'entis-yosuga-title-static'
           $entisFromCache = ($firstDialogue -or $entisTitleStatic -or $env:GAME_PROFILE -ceq 'entis-yosuga-config') -and $env:ENTIS_CONFIG_SOURCE -ceq 'cache'
@@ -664,6 +665,17 @@ jobs:
                   )
                 }
                 exit $pairedExit
+              }
+              if ($hyTitleExplore) {
+                & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec"
+                $titleExploreExit = $LASTEXITCODE
+                if ($titleExploreExit -eq 3 -and $env:GITHUB_STEP_SUMMARY) {
+                  Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @(
+                    '### Hy original-led title observation',
+                    'The original Free Play callback and its input-ready selector were observed. The accepted comparison window is unverified; no parity verdict.'
+                  )
+                }
+                exit $titleExploreExit
               }
               if ($hyPortSmoke) {
                 & py -3.12 -B tools/runtime_compare/run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec"

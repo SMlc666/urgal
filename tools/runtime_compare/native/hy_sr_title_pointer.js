@@ -1,0 +1,197 @@
+'use strict';
+// Optional diagnostic for one ordinary title gesture on an owned exact SR.
+// No input API here. A native chain is not a Win32 sender attribution.
+function hySrTitlePointer() {
+    const CONTROLS = ['start', 'free_play'], CLICK = 0x443070;
+    let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
+    let phase = 'offer', receipt = false, ready = false;
+    let clickListener;
+
+    const good = (a, b) => a && b && typeof a !== 'string' && typeof b !== 'string'
+        && sameFields(a.witness, b.witness);
+    const sample = (s, held = false) => readTitleCensus(s.owner, s.hyp, s.thread, held);
+    function cursorAt(s) {
+        const shift = (u32(s.hyp + 0x328) | 0) >= 4 ? 15 : 0;
+        return s.point[0] === (u32(s.hyp + 0x32c) | 0) + shift
+            && s.point[1] === (u32(s.hyp + 0x330) | 0) + shift;
+    }
+    const windowStillOwns = s => u32(s.hyp + 0x14c) === ticket.window;
+    // +58 links only the most recent real HitTest result; need a fresh
+    // pump after arm and another current read at the actual admission.
+    const hover = s => cursorAt(s) && s.path.slice(0, -1).every((p,i) => u32(p + 0x58) === s.path[i+1]);
+    // 4D87BE sets the actual button's down flag; array/capture links alone
+    // are not a press. readTitleCensus requires the exact +54 capture route.
+    const down = s => cursorAt(s) && u8(s.path[3] + 0x51) === 1;
+    function stable(s, held, readExtra = () => true) {
+        return good(s, sample(s, held)) && readExtra(s)
+            && good(s, sample(s, held)) && readExtra(s);
+    }
+    function boundWorker(s, thread) {
+        return s.thread === thread && u32(s.owner + 8) === thread
+            && boundGlobal(OWNER_SLOT, OWNER_GLOBAL) === s.owner
+            && boundGlobal(HYP_SLOT, HYP_GLOBAL) === s.hyp && windowStillOwns(s);
+    }
+    function selectorReady(s, thread) {
+        if (!boundWorker(s, thread) || u8(s.owner + 0x0c) !== 0 || u8(s.owner + 0x34) !== 0
+            || ![2, 4].includes(u8(s.hyp + 0x2d8)) || u32(s.hyp + 0x388) !== 0) return null;
+        const form = boundGlobal(0x5dc76c, 0x58c624), root = u32(s.hyp + 0x4d8);
+        if (!typed(form, 0x58cbac, 0x85) || u8(form + 0x70) !== 1
+            || !typed(root, PANEL_TYPE, 0x78) || !active(root) || u32(root + 0x54) !== 0) return null;
+        const panel = u32(form + 0x50);
+        if (panel === root || !typed(panel, PANEL_TYPE, 0x110) || u32(panel + 0x2c) !== root
+            || !active(panel) || u32(panel + 0x54) !== 0 || u8(panel + 0x26) !== 1
+            || u32(panel + 0x108) !== 0x449390 || u32(panel + 0x10c) !== form) return null;
+        const begin = u32(root + 0x34), end = u32(root + 0x38), len = end - begin;
+        if (len <= 0 || len > 256 || len % 4 !== 0 || !data(begin, len)) return null;
+        // Same native top keyboard route (4D66D0), no Play, preview or chart requirement.
+        const seen = new Set();
+        let activeChild = 0;
+        for (let p = end - 4; p >= begin; p -= 4) {
+            const child = u32(p);
+            if (child === root || seen.has(child) || !data(child, 0x30)
+                || u32(child + 0x2c) !== root) return null;
+            seen.add(child);
+            if (!activeChild && active(child)) activeChild = child;
+        }
+        return activeChild === panel ? [form, root, panel, begin, end] : null;
+    }
+
+    function reject() {
+        if (ticket) phase = 'unverified';
+        candidate = opened = null;
+    }
+    function enterPump() {
+        if (busy) reject();  // No callback can borrow an outer/reentrant pump.
+        busy = true;
+    }
+    function enter(owner, hyp, thread) {
+        if (phase === 'offer' || phase === 'hover')
+            return opened = {offer: readTitleCensus(owner, hyp, thread)};
+        if (!ticket || phase === 'unverified' || ready) return null;
+        const s = ticket.sample;
+        if (owner !== s.owner || hyp !== s.hyp || thread !== s.thread || !boundWorker(s, thread)) {
+            reject();
+            return null;
+        }
+        if (phase === 'press') return opened = {};
+        if (phase === 'selector') return opened = {selector: selectorReady(s, thread)};
+        // 416DAA -> 4D8800 drains the actual type-2 release and resolves
+        // capture. Credit just the one same-target record in this pump.
+        const count = u32(hyp + 0x388);
+        if (!count) return null;
+        const front = u32(hyp + 0x360);
+        if (count !== 1 || !data(front, 24) || u8(front) !== 2
+            || (u32(front + 4) | 0) !== s.point[0] || (u32(front + 8) | 0) !== s.point[1]
+            || !stable(s, true, down)) {
+            reject();
+            return null;
+        }
+        return opened = {release: true, callbacks: 0, closed: false};
+    }
+    function leave(before, thread) {
+        busy = false;
+        if (!before || before !== opened) {
+            // A wrong wrapper may not keep an old offer alive. An expected
+            // release with no queued record is simply not evidence yet.
+            if (phase === 'offer') candidate = null;
+            if (phase === 'hover') reject();
+            return;
+        }
+        opened = null;
+        try {
+            const s = ticket?.sample;
+            if (phase === 'offer' || phase === 'hover') {
+                const a = before.offer;
+                if (!a || typeof a === 'string' || !stable(a, false)) {
+                    candidate = null;
+                    if (ticket) {
+                        ticket.hovered = false;
+                        if (a !== 'input_not_idle') reject();
+                    }
+                    return;
+                }
+                if (ticket) {
+                    if (!good(s, a)) reject();
+                    else ticket.hovered = hover(a);
+                } else if (!candidate || !good(a, candidate.sample)) {
+                    if (sequence < 0xfffffffe) candidate = {id: ++sequence, sample: a};
+                    else candidate = null;
+                }
+            } else if (phase === 'press') {
+                // This is an observed native press, not a credited release.
+                ticket.pressed = stable(s, true, down);
+            } else if (phase === 'release' && before.release) {
+                if (before.callbacks !== 1 || !before.closed || u32(s.hyp + 0x388) !== 0
+                    || !boundWorker(s, thread)) reject();
+                else { receipt = true; phase = 'selector'; }
+            } else if (phase === 'selector' && before.selector) {
+                const after = selectorReady(s, thread);
+                ready = after !== null && sameFields(before.selector, after);
+            }
+        } catch (_) { reject(); }
+    }
+    function installClick() {
+        const range = Process.findRangeByAddress(ptr(CLICK));
+        if (!range || range.protection !== 'r-x') return false;
+        clickListener = Interceptor.attach(ptr(CLICK), {
+            onEnter() {
+                try {
+                    const b = opened, s = ticket?.sample;
+                    if (phase !== 'release' || !b?.release || !boundWorker(s, this.threadId)
+                        || this.context.eax.toUInt32() !== s.title || ++b.callbacks !== 1) {
+                        reject();
+                        return;
+                    }
+                    this.titleRelease = b;
+                } catch (_) { reject(); }
+            },
+            onLeave() {
+                if (this.titleRelease && this.titleRelease === opened) opened.closed = true;
+            }
+        });
+        Interceptor.flush();
+        return Boolean(clickListener);
+    }
+
+    return {enterPump, enter, leave, reject,
+        offer() {
+            if (busy || phase !== 'offer' || !candidate) return null;
+            try {
+                if (!stable(candidate.sample, false)) { reject(); return null; }
+                issued = candidate.id;
+                return {id: issued, controls: CONTROLS.slice()};
+            } catch (_) { reject(); return null; }
+        },
+        arm(id, action, window) {
+            if (busy || phase !== 'offer' || !candidate || id !== issued || id !== candidate.id
+                || action !== 'free_play' || !Number.isInteger(window) || window < 1 || window > 0xffffffff)
+                return null;
+            const s = candidate.sample;
+            try {
+                if (!stable(s, false) || u32(s.hyp + 0x14c) !== window || !installClick()) return null;
+                candidate = null;
+                ticket = {id, window, sample: s, hovered: false, pressed: false};
+                phase = 'hover';
+                return s.point.slice();
+            } catch (_) { reject(); return null; }
+        },
+        down(id) {
+            if (busy || phase !== 'hover' || ticket.id !== id || !ticket.hovered) return false;
+            try {
+                if (!windowStillOwns(ticket.sample) || !stable(ticket.sample, false, s => windowStillOwns(s) && hover(s))) return false;
+                phase = 'press';
+                return true;
+            } catch (_) { reject(); return false; }
+        },
+        up(id) {
+            if (busy || phase !== 'press' || ticket.id !== id || !ticket.pressed) return false;
+            try {
+                if (!windowStillOwns(ticket.sample) || u32(ticket.sample.hyp + 0x388) !== 0
+                    || !stable(ticket.sample, true, s => windowStillOwns(s) && down(s))) return false;
+                phase = 'release';
+                return true;
+            } catch (_) { reject(); return false; }
+        },
+        result() { return {observed: receipt, selector_ready: ready, refused: phase === 'unverified'}; }
+    };
+}
