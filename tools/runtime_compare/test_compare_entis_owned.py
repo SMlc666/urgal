@@ -441,6 +441,14 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
 
         for label, options, want in (
             *((reason, {"reason": reason}, "logical_wait_observed") for reason in reasons),
+            ("CPU ink", {"cpu": b"unreported\r\nENTIS_PORT_FIRST_PAGE_CPU=ink_present\r\n",
+                         "cpu_expected": "ink_present"}, "logical_wait_observed"),
+            ("logical wait but blank CPU", {"cpu": b"ENTIS_PORT_FIRST_PAGE_CPU=no_ink\n",
+                                            "cpu_expected": "no_ink"}, "logical_wait_observed"),
+            ("contradictory CPU", {"cpu": b"ENTIS_PORT_FIRST_PAGE_CPU=no_ink\n"
+                                         b"ENTIS_PORT_FIRST_PAGE_CPU=ink_present\n"}, "logical_wait_observed"),
+            ("partial CPU", {"cpu": b"ENTIS_PORT_FIRST_PAGE_CPU=ink_present"}, "logical_wait_observed"),
+            ("unknown CPU", {"cpu": b"ENTIS_PORT_FIRST_PAGE_CPU=private\n"}, "logical_wait_observed"),
             ("wrong source fingerprint", {"stdout": json.dumps({**owned.native.header(False),
                                                                   "fingerprint": "sha256:wrong"}).encode()+b"\n"}, None),
             ("source extra records", {"stdout": unavailable + b'{"end":true}\n'}, None),
@@ -497,11 +505,12 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
                     self.assertEqual(argv[-3:], ["--", "game", "--first-dialogue"])
                     self.assertEqual(args["env"]["URGAL_RUNTIME_TRACE_EVENTS"],
                                      "scene.ready,scene.entered,dialogue.ready")
+                    self.assertTrue(args["file_capture"])
                     if options.get("right_failure") == "trace_timeout":
                         raise subprocess.TimeoutExpired(argv, timeout)
                     if (packet := options.get("port", source)) is not None:
                         files["run/port/runtime.jsonl"] = packet
-                    return SimpleNamespace(returncode=0)
+                    return SimpleNamespace(returncode=0, stdout=options.get("cpu"))
 
                 with patch.object(owned, "os", SimpleNamespace(name="nt", environ=options.get("env", scoped_env))), \
                         patch.object(owned, "command", command), \
@@ -511,6 +520,12 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
                                                         windows_codec=MemoryPath("codec"))
                 self.assertEqual((outcome["status"], code), ("not_run", 2))
                 self.assertNotIn("dialogue.ready", json.dumps(outcome))
+                self.assertNotIn("unreported", json.dumps(outcome))
+                self.assertNotIn("private", json.dumps(outcome))
+                if want == "logical_wait_observed":
+                    self.assertEqual(outcome["port_first_page_cpu"], options.get("cpu_expected", "unverified"))
+                else:
+                    self.assertNotIn("port_first_page_cpu", outcome)
                 if want is None:
                     self.assertEqual(calls, ["original"])
                     self.assertNotIn("port_dialogue", outcome)
