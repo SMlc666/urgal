@@ -270,8 +270,12 @@ def _capture_poll(check_api, generation, alive, audit, *, now, wait):
     return _admission_poll(check_api, generation, alive, audit, now=now, wait=wait, capture=True)
 
 
-_CAPTURE_LINKS = frozenset({"root", "panel", "menu", "start", "free_play"})
+_CAPTURE_ROLES = ("root", "panel", "menu", "start", "free_play")
+_CAPTURE_LINKS = frozenset(_CAPTURE_ROLES)
+_CAPTURE_TARGETS = _CAPTURE_LINKS | {"empty", "unidentified"}
+_CAPTURE_CHILDREN = ("panel", "menu", "free_play", "empty", "empty")
 _CAPTURE_LAYOUTS = frozenset({"all_empty", "other_link", "partial"})
+_CAPTURE_CURSOR = frozenset({"target", "elsewhere", "unverified"})
 
 
 def _valid_capture_route(route, previous, closes):
@@ -280,14 +284,29 @@ def _valid_capture_route(route, previous, closes):
         return False
     status = route["status"]
     if status == "consistent":
-        if (route.keys() != {"status", "attempts", "link", "mismatch", "layout", "pressed"}
+        if (route.keys() != {"status", "attempts", "link", "mismatch", "layout", "pressed", "targets", "cursor"}
                 or type(route["link"]) is not str or route["link"] not in _CAPTURE_LINKS
                 or type(route["mismatch"]) is not str or route["mismatch"] not in {"empty", "other"}
                 or type(route["layout"]) is not str or route["layout"] not in _CAPTURE_LAYOUTS
                 or type(route["pressed"]) is not bool
                 or (route["mismatch"] == "other" and route["layout"] != "other_link")
                 or (route["mismatch"] == "empty" and route["link"] in {"start", "free_play"})
-                or (route["layout"] == "all_empty" and route["link"] != "root")):
+                or (route["layout"] == "all_empty" and route["link"] != "root")
+                or type(route["cursor"]) is not str or route["cursor"] not in _CAPTURE_CURSOR):
+            return False
+        targets = route["targets"]
+        if (type(targets) is not list or len(targets) != len(_CAPTURE_ROLES)
+                or any(type(target) is not str or target not in _CAPTURE_TARGETS for target in targets)):
+            return False
+        wrong = [(role, actual) for role, actual, expected in zip(_CAPTURE_ROLES, targets, _CAPTURE_CHILDREN)
+                 if actual != expected]
+        if not wrong:
+            return False
+        first, actual = wrong[0]
+        layout = ("all_empty" if all(target == "empty" for target in targets) else
+                  "other_link" if any(target != "empty" for _, target in wrong) else "partial")
+        if (route["link"], route["mismatch"], route["layout"]) != (
+                first, "empty" if actual == "empty" else "other", layout):
             return False
     elif (status not in {"unverified", "ambiguous"} or route.keys() != {"status", "attempts"}
           or (status == "ambiguous" and route["attempts"] < 2)):
@@ -296,7 +315,12 @@ def _valid_capture_route(route, previous, closes):
         return True
     if route["attempts"] <= previous["attempts"] or previous["status"] == "ambiguous":
         return False
-    return status == "ambiguous" or dict(route, attempts=previous["attempts"]) == previous
+    if status == "ambiguous":
+        return True
+    unchanged = dict(route, attempts=previous["attempts"])
+    if route.get("cursor") == "unverified" and "cursor" in previous:
+        unchanged["cursor"] = previous["cursor"]
+    return unchanged == previous
 
 
 def _admission_poll(check_api, generation, alive, audit, *, now, wait, capture=False):
