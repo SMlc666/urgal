@@ -50,9 +50,10 @@ class EntisOwnedTests(unittest.TestCase):
         port.header = header
 
         @contextmanager
-        def start(_godot, profile, _game, *, port_tree):
+        def start(_godot, profile, _game, *, port_tree, progress):
             self.assertEqual(profile["right"]["fingerprint"], port_tree)
             self.assertNotIn("left", profile)
+            progress("port_offer_ready")
             yield port
 
         with patch.object(owned, "start_entis_authored_title_port", start), \
@@ -74,8 +75,8 @@ class EntisOwnedTests(unittest.TestCase):
                 yield io.BytesIO(trace(header, (owned.accepted_action("continue"), owned.scene_state("load"))))
 
             port.actions = {"continue": unchanged}
-            with self.assertRaisesRegex(owned.Refused, "^explore_settlement$"):
-                owned._port_title_only(Path("game"), Path("godot"), Path("run"), tree)
+            self.assertEqual(owned._port_title_only(Path("game"), Path("godot"), Path("run"), tree),
+                             ({"status": "not_run", "first": {"kind": "port_ready_unverified"}}, 2))
 
     def test_right_title_hard_pins_before_port_and_never_invokes_stock(self):
         tree = "b" * 40
@@ -102,6 +103,77 @@ class EntisOwnedTests(unittest.TestCase):
             port.assert_called_once_with(game, godot, run, tree)
             self.assertEqual([call.args[0][0] for call in command.call_args_list], ["git", "git", sys.executable])
             self.assertIn("--windows-codec", command.call_args_list[-1].args[0])
+
+    def test_right_title_failure_is_fixed_and_keeps_phase_or_cleanup(self):
+        cases = (
+            ("port_spawn", OSError("private child path"), "port_launch_unverified"),
+            ("port_offer", owned.TitlePortFailure("channel_timeout"), "port_offer_timeout"),
+            ("port_offer", owned.Refused("bad row private"), "port_offer_unverified"),
+            ("port_offer", owned.TitlePortFailure("port_codec_not_loaded"), "port_codec_not_loaded"),
+            ("port_response", owned.TitlePortFailure("channel_timeout"), "port_response_timeout"),
+            ("port_response", owned.TitlePortFailure("private/secret/path"), "port_response_unverified"),
+            ("port_response", owned.TitlePortFailure("port_child_exit_unverified"), "port_child_exit_unverified"),
+            ("port_response", owned.TitlePortFailure("port_action_unverified"), "port_action_unverified"),
+            ("port_response", owned.TitlePortFailure("port_consume_unverified"), "port_consume_unverified"),
+            ("port_response", owned.TitlePortFailure("port_ready_unverified"), "port_ready_unverified"),
+            ("port_temp_cleanup", owned.TitlePortFailure("port_codec_not_loaded"), "port_cleanup_unverified"),
+        )
+        for stage, error, reason in cases:
+            with self.subTest(stage=stage, reason=reason):
+                @contextmanager
+                def start(godot, profile, game, *, port_tree, progress):
+                    progress(stage)
+                    progress("private/unsupported/phase")
+                    raise error
+                    yield  # Context entry fails before a port is yielded.
+
+                with patch.object(owned, "_port_env", return_value={}), \
+                     patch.object(owned, "command", return_value=SimpleNamespace(returncode=0)), \
+                     patch.object(owned, "start_entis_authored_title_port", start):
+                    report, status = owned._port_title_only(None, None, None, "a" * 40)
+                self.assertEqual((report, status), ({"status": "not_run", "first": {"kind": reason}}, 2))
+
+    def test_right_title_distinguishes_bootstrap_and_import_without_a_stock_launch(self):
+        tree = "b" * 40
+
+        class Stage:
+            def __truediv__(self, filename):
+                return SimpleNamespace(open=lambda _mode: io.BytesIO(filename.encode("ascii")))
+
+        def digest(reader, _algorithm):
+            expected = {"yosuga.exe": owned.native.EXE_SHA256,
+                        "system/yosuga.csx": owned.native.CSX_SHA256}
+            return SimpleNamespace(hexdigest=lambda: expected[reader.getvalue().decode("ascii")])
+
+        for failing, exception, reason in (
+            ("tree", OSError("private git invocation"), "unverified_port_tree"),
+            ("pin", OSError("private staged paths"), "unsupported_game_build"),
+            ("prepare", OSError("private preparer"), "port_prepare_failed"),
+            ("prepare", subprocess.TimeoutExpired(["private"], 55), "port_prepare_timeout"),
+            ("import", OSError("private import error"), "port_import_failed"),
+            ("import", subprocess.TimeoutExpired(["private"], 115), "port_import_timeout"),
+        ):
+            with self.subTest(reason=reason):
+                reached = []
+
+                def command(argv, _timeout, **kwargs):
+                    kind = ("tree" if argv[0] == "git" else "import" if "--import" in argv else "prepare")
+                    self.assertNotIn("capture_entis_inline.py", " ".join(argv))
+                    reached.append(kind)
+                    if kind == failing:
+                        raise exception
+                    return SimpleNamespace(returncode=0, stdout=tree.encode("ascii"))
+
+                with patch.object(owned, "os", SimpleNamespace(name="nt")), \
+                     patch.object(owned, "command", side_effect=command), \
+                     patch.object(owned.hashlib, "file_digest", side_effect=exception if failing == "pin" else digest), \
+                     patch.object(owned, "_port_env", return_value={}), \
+                     patch.object(owned, "start_entis_authored_title_port") as launch:
+                    report, status = owned.compare_owned(Stage(), Path("godot"), Path("run"),
+                                                         route=owned.RIGHT_TITLE_ROUTE, windows_codec=Path("codec.dll"))
+                launch.assert_not_called()
+                self.assertEqual((report, status), ({"status": "not_run", "first": {"kind": reason}}, 2))
+                self.assertEqual(reached[-1], "tree" if failing == "pin" else failing)
 
     def test_right_title_never_reads_a_prior_original_trace(self):
         with patch.object(owned, "command") as command:

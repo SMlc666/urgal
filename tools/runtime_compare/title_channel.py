@@ -30,6 +30,7 @@ class TitleChannel:
     scenes: tuple[str, ...]
     timed: bool
     trace_scene_ready: bool = False
+    closed_refusals: dict[str, frozenset[str]] | None = None
 
 
 _CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_")
@@ -45,10 +46,22 @@ _HY_AUTHORED = TitleChannel(
     HY_CODES, HY_STATES, False)
 
 ENTIS_AUTHORED_ADAPTER = "entis_port_title"
+_ENTIS_REFUSALS = {
+    "offer": frozenset({"port_codec_not_loaded", "port_game_boot_unverified", "port_title_wait_unverified",
+                        "port_title_projection_unverified", "port_game_close_unverified"}),
+    "action": frozenset({"port_request_unverified", "port_action_unverified", "port_consume_unverified",
+                         "port_ready_unverified", "port_game_close_unverified"}),
+    "closed": frozenset({"port_request_unverified", "port_game_close_unverified"}),
+}
+ENTIS_PORT_REFUSALS = frozenset().union(*_ENTIS_REFUSALS.values(), {"port_child_exit_unverified"})
 _ENTIS_AUTHORED = TitleChannel(
     b"ENTIS_TITLE_CHANNEL_V1 ", "tools/runtime_compare/drivers/entis_config.gd",
     "--entis-authored-title-channel-v1", {"config": b"C", "continue": b"L"},
-    ("config", "load"), False, trace_scene_ready=True)
+    ("config", "load"), False, trace_scene_ready=True, closed_refusals=_ENTIS_REFUSALS)
+
+
+class TitlePortFailure(Refused):
+    """Opt-in closed child refusal or a bounded transport failure."""
 
 
 class TitlePort:
@@ -95,6 +108,8 @@ class TitlePort:
         try:
             return self.output.get(timeout=self.timeout)
         except Empty as exc:
+            if self.channel.closed_refusals is not None:
+                raise TitlePortFailure("channel_timeout") from exc
             raise Refused("explore_action_receipt") from exc
 
     def _record(self, kind, fields):
@@ -102,6 +117,14 @@ class TitlePort:
         if type(raw) is not bytes:
             raise Refused("explore_action_receipt")
         row = _json(raw)
+        refusals = self.channel.closed_refusals
+        if (refusals is not None and type(row) is dict and set(row) == {"kind", "nonce", "reason"}
+                and row["kind"] == "refused" and row["nonce"] == self.nonce
+                and type(row["reason"]) is str and row["reason"] in refusals.get(kind, ())):
+            # An advertised failure is only evidence after one complete
+            # terminal record, pipe EOF and the expected owned child exit.
+            self._wait_closed(2)
+            raise TitlePortFailure(row["reason"])
         if (type(row) is not dict or set(row) != fields | {"kind", "nonce"}
                 or row["kind"] != kind or row["nonce"] != self.nonce):
             raise Refused("explore_action_receipt")
@@ -126,14 +149,20 @@ class TitlePort:
             raise Refused("explore_action_receipt")
         pipe.close()  # the child requires exactly one whole request and EOF
         row = self._record(kind, fields)
-        if self._next() is not None:
-            raise Refused("explore_action_receipt")
-        try:
-            if self.proc.wait(timeout=self.timeout) != 0:
-                raise Refused("explore_action_receipt")
-        except subprocess.TimeoutExpired as exc:
-            raise Refused("explore_action_receipt") from exc
+        self._wait_closed(0)
         return row
+
+    def _wait_closed(self, code):
+        try:
+            # Do not report an unsealed action or refusal as observed.
+            if self._next() is not None or self.proc.wait(timeout=self.timeout) != code:
+                raise Refused("explore_action_receipt")
+        except (Refused, subprocess.TimeoutExpired) as exc:
+            if self.channel.closed_refusals is not None:
+                raise TitlePortFailure("port_child_exit_unverified") from exc
+            if isinstance(exc, Refused):
+                raise
+            raise Refused("explore_action_receipt") from exc
 
     def close(self):
         if not self.sent:

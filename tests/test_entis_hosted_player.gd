@@ -331,6 +331,8 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 					negative.listener.callv(foreign)
 					_check(negative.state.seen == 1 and negative.state.name.is_empty(),
 						"Wrong window, sequence, sprite or notification cannot attest acceptance")
+					_check(ENTIS_COMPARE._unsettled_title_action(negative, branch) == {
+						"kind": "refused", "reason": "port_consume_unverified"}, "Wrong typed receipt is a consumption refusal")
 			else:
 				p.host.begin_command_scope("retired_title_fixture")
 				watch.listener.call(window, seq, source, correct)
@@ -348,6 +350,8 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 		if trial == 3:
 			_check(settled.is_empty() and sealed.is_empty(),
 				"Accepted command without a new destination is not a settled action")
+			_check(ENTIS_COMPARE._unsettled_title_action(watch, branch) == {
+				"kind": "refused", "reason": "port_ready_unverified"}, "Typed acceptance without a fresh destination is not ready")
 		else:
 			_check(sealed.get("scene") == ("config" if branch == "config" else "load") \
 				and ENTIS_COMPARE.observe_title_actions(p).is_empty(),
