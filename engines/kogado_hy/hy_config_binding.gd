@@ -135,6 +135,11 @@ func captured_slider() -> String:
 	return command.id if command.get("type") == "slider_set" else ""
 
 
+func hover_may_change_frame(id: String) -> bool:
+	# A track has a single fixed knob frame; only its value moves it.
+	return not id.is_empty() and not _tracks.has(id)
+
+
 func value_at(sid: String, x: int) -> int:
 	var track := rect(sid)
 	if not track.has_area() or not _tracks.has(sid) or not tree.interactive(_ids[sid]):
