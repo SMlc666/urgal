@@ -15,7 +15,8 @@ from capture_hy_inline import (TITLE_TIMEOUT, WAIT_TIMEOUT, NativeLaunchRefused,
                                verified_runtime)
 from compare import EXPLORE_REASONS, Refused, explore, load_profile
 from native.hy_sr_dispatch import FINGERPRINT
-from native.hy_sr_title_pointer import SUPPORTED_ACTIONS, live_poll, read_title_offer, run_title_action
+from native.hy_sr_title_pointer import (SUPPORTED_ACTIONS, live_poll, read_title_offer, read_title_offer_audit,
+                                        run_title_action)
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import observe_owned_window
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
@@ -103,6 +104,11 @@ class OriginalTitle:
             except Exception:
                 pass
         if phase == "original_revalidate":
+            if reason == "offer_timeout":
+                try:
+                    failure["offer_audit"] = read_title_offer_audit(self.api)
+                except Exception:
+                    failure["offer_audit"] = "unavailable"
             # Independent snapshot only, never a condition or a claimed cause
             # of the refusal. The usual foreground check is still at input.
             try:

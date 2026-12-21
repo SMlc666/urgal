@@ -15,3 +15,8 @@ target_link_options(codepage_probe PRIVATE /MANIFEST:NO)
 add_executable(first_l_buffered_fixture EXCLUDE_FROM_ALL first_l_buffered_fixture.cpp)
 target_compile_features(first_l_buffered_fixture PRIVATE cxx_std_17)
 target_link_libraries(first_l_buffered_fixture PRIVATE user32 dinput8 dxguid winmm)
+
+# Asset-free same-thread HWND and class/instance procedure canary. No game or input.
+add_executable(owned_hwnd_fixture EXCLUDE_FROM_ALL owned_hwnd_fixture.cpp)
+target_compile_features(owned_hwnd_fixture PRIVATE cxx_std_17)
+target_link_libraries(owned_hwnd_fixture PRIVATE user32 psapi)

@@ -32,6 +32,15 @@ try {
         Write-Output ('HY_WINDOWS_FIRST_L_BUFFERED ' + $line[0] + ' ORIGINAL_PAIR=NOT_RUN')
         exit $code
     }
+    cmake --build "$build" --config Release --target owned_hwnd_fixture
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the generated Win32 HWND canary' }
+    $window = @(& (Join-Path $build 'Release/owned_hwnd_fixture.exe'))
+    if ($LASTEXITCODE -ne 0 -or $window.Count -ne 1 -or
+        $window[0] -cnotmatch '^HWND_CANARY_PASS:[1-9][0-9]{0,2}$') {
+        throw 'Generated Win32 HWND or procedure provenance canary did not qualify'
+    }
+    Write-Output ('ENTIS_WINDOWS_HWND ' + $window[0] + ' ORIGINAL=NOT_RUN')
+
     New-Item -ItemType Directory -Path $plainDir, $localDir | Out-Null
     $source = Join-Path $build 'Release/codepage_probe.exe'
     $plain = Join-Path $plainDir 'codepage_probe.exe'
