@@ -3,7 +3,7 @@ from threading import Event, Thread
 from time import monotonic, sleep
 
 from .hy_sr_ui_pump import CENSUS_REASONS
-from .windows_game_input import foreground_owned_client, observe_owned_window, tap_owned_client
+from .windows_game_input import PointerAttempt, foreground_owned_client, observe_owned_window, tap_owned_client
 
 PAIR = ["start", "free_play"]
 SUPPORTED_ACTIONS = frozenset({"free_play"})
@@ -149,7 +149,7 @@ def _wait_closed_title_arm(api, expected, action, window, seconds, alive, waiter
     raise ValueError("unverified_closed_title_arm")
 
 
-_OFFER_AUDIT_CAP = 255
+_AUDIT_CAP = 255
 _POLL_BLOCKS = frozenset({"pump_busy", "not_offering", "no_candidate", "sample_refused", "read_unavailable"})
 _PUMP_BLOCKS = CENSUS_REASONS | frozenset({"other_wrapper", "wrapper_context", "unclosed_bracket", "reentrant_pump"})
 
@@ -162,15 +162,15 @@ def read_title_offer_audit(api):
 def _offer_audit(value):
     counts = ("polls", "resamples", "reoffered")
     if (type(value) is not dict or value.keys() != {*counts, "first_loss", "poll_blocks", "pump_blocks"}
-            or any(type(value[key]) is not int or not 0 <= value[key] <= _OFFER_AUDIT_CAP for key in counts)
+            or any(type(value[key]) is not int or not 0 <= value[key] <= _AUDIT_CAP for key in counts)
             or type(value["first_loss"]) is not str or value["first_loss"] not in _PUMP_BLOCKS | {"none"}):
         raise ValueError("unverified_title_offer_audit")
     for name, allowed in (("poll_blocks", _POLL_BLOCKS), ("pump_blocks", _PUMP_BLOCKS)):
         row = value[name]
         if (type(row) is not dict or not row.keys() <= allowed
-                or any(type(n) is not int or not 1 <= n <= _OFFER_AUDIT_CAP for n in row.values())):
+                or any(type(n) is not int or not 1 <= n <= _AUDIT_CAP for n in row.values())):
             raise ValueError("unverified_title_offer_audit")
-    if value["polls"] != min(_OFFER_AUDIT_CAP, value["reoffered"] + sum(value["poll_blocks"].values())):
+    if value["polls"] != min(_AUDIT_CAP, value["reoffered"] + sum(value["poll_blocks"].values())):
         raise ValueError("unverified_title_offer_audit")
     return value
 
@@ -200,8 +200,49 @@ def read_title_arm_audit(api):
     return {"reason": reason, "snapshot": snapshot, "offer_audit": _offer_audit(value["offer_audit"])}
 
 
+_HOVER_REASONS = frozenset({"pump_busy", "not_hover_phase", "generation_mismatch", "no_latched_hover",
+                            "native_window_mismatch", "live_sample_refused", "read_unavailable", "admitted"})
+
+
+def _hover_poll(check_api, generation, alive, audit, *, now, wait):
+    """Same admission polls, with scalars from the existing provider reads."""
+    audit.update(status="deadline", polls={}, closes=0, matches=0)
+
+    def owned():
+        available = alive()
+        if not available:
+            audit["status"] = "child_unavailable"
+        return available
+
+    def check():
+        try:
+            value = check_api(generation, True)
+        except Exception:
+            audit["status"] = "rpc_error"
+            raise
+        envelope = type(value) is dict and value.keys() == {"admitted", "reason", "closes", "matches"}
+        admitted = envelope and value["admitted"] is True
+        reason = "malformed_reply"
+        if (envelope and type(value["admitted"]) is bool
+                and type(value["reason"]) is str and value["reason"] in _HOVER_REASONS
+                and admitted == (value["reason"] == "admitted")
+                and type(value["closes"]) is int and audit["closes"] <= value["closes"] <= _AUDIT_CAP
+                and type(value["matches"]) is int and audit["matches"] <= value["matches"] <= value["closes"]):
+            reason = value["reason"]
+            audit.update(closes=value["closes"], matches=value["matches"])
+        counts = audit["polls"]
+        counts[reason] = min(_AUDIT_CAP, counts.get(reason, 0) + 1)
+        # Counts never provide or revoke the provider's existing admission.
+        if admitted:
+            audit["status"] = "admitted"
+            return True
+        return False
+
+    return live_poll(check, 1.5, owned, now=now, wait=wait) is True
+
+
 def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
-                     *, expected_offer=None, closed_offers=None, now=monotonic, wait=sleep):
+                     *, expected_offer=None, closed_offers=None, pointer_audit=None, now=monotonic, wait=sleep):
     """Use one semantic offer in a fresh owned child, never retry a dose."""
     if type(action) is not str or action not in SUPPORTED_ACTIONS:
         return None, "inline_title_action_unsupported"
@@ -247,9 +288,14 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
             or any(type(v) is not int or not 0 < v < lim for v, lim in zip(point, (639, 479)))):
         return None, "inline_title_action_arm_refused"
     progress("title_action_armed")
+    attempt = PointerAttempt() if closed_offers is not None and pointer_audit is not None else None
 
     def before_press():
-        ok = poll(lambda: api.admit_title_down(generation) is True, 1.5) is True
+        if attempt is None:
+            ok = poll(lambda: api.admit_title_down(generation) is True, 1.5) is True
+        else:
+            ok = _hover_poll(api.admit_title_down, generation, alive, pointer_audit.setdefault("hover", {}),
+                             now=now, wait=wait)
         if ok:
             progress("title_native_hover_verified")
         return ok
@@ -260,9 +306,14 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
             progress("title_native_capture_observed")
         return ok
 
-    failure = tap_owned_client(pid, size=(640, 480), point=tuple(point), expected_window=window,
-                               before_press=before_press, before_release=before_release,
-                               recheck=True, uncoalesced_move=True)
+    try:
+        failure = tap_owned_client(pid, size=(640, 480), point=tuple(point), expected_window=window,
+                                   before_press=before_press, before_release=before_release,
+                                   recheck=True, uncoalesced_move=True,
+                                   **({"attempt": attempt} if attempt is not None else {}))
+    finally:
+        if attempt is not None:
+            pointer_audit.update(boundary=attempt.boundary, move=attempt.move, staging=attempt.staging)
     if failure is not None:
         return None, "inline_title_action_pointer_refused"
 

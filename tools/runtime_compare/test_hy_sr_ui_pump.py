@@ -696,6 +696,38 @@ class HyTitleActionHookTests(unittest.TestCase):
                     {"observed": False, "selector_ready": False, "refused": False}, {"status": "unavailable"}])
                 self.assertNotIn("private", json.dumps(out))
 
+    def test_hover_diagnostics_only_count_current_closes_after_the_first_request(self):
+        observed = rpc("admitTitleDown", 1, True)
+        out = title_pointer(census_call(), rpc("titleOffer"), closed_arm(), census_call(),
+            title_hover(),  # A pre-diagnostic matching closure must not count.
+            dict(title_hover(RANK), during=[observed]), observed,
+            dict(title_hover(), during=[observed]),
+            rpc("admitTitleDown", 2, True),
+            dict(observed, rows=[(HYP + 0x14C, u32(TITLE_HWND + 1))]),
+            dict(observed, rows=[(HYP + 0x14C, u32(TITLE_HWND)), (HYP + 0x32C, u32(71))]),
+            dict(observed, rows=[(HYP + 0x32C, u32(70))]), observed)
+        self.assertEqual(out["returns"][2:], [
+            {"admitted": False, "reason": "pump_busy", "closes": 0, "matches": 0},
+            {"admitted": False, "reason": "no_latched_hover", "closes": 1, "matches": 0},
+            {"admitted": False, "reason": "pump_busy", "closes": 1, "matches": 0},
+            {"admitted": False, "reason": "generation_mismatch", "closes": 0, "matches": 0},
+            {"admitted": False, "reason": "native_window_mismatch", "closes": 2, "matches": 1},
+            {"admitted": False, "reason": "live_sample_refused", "closes": 2, "matches": 1},
+            {"admitted": True, "reason": "admitted", "closes": 2, "matches": 1},
+            {"admitted": False, "reason": "not_hover_phase", "closes": 2, "matches": 1},
+        ])
+        self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+
+    def test_hover_counts_saturate_under_busy_and_disallow_wrong_wrappers(self):
+        observed = rpc("admitTitleDown", 1, True)
+        out = title_pointer(census_call(), rpc("titleOffer"), closed_arm(), census_call(), observed,
+            *[title_hover()] * 260, dict(census_call(caller=WRAPPER + 1), during=[observed]), observed)
+        self.assertEqual(out["returns"][-2:], [
+            {"admitted": False, "reason": "pump_busy", "closes": 255, "matches": 255},
+            {"admitted": False, "reason": "not_hover_phase", "closes": 255, "matches": 255},
+        ])
+        self.assertEqual(out["messages"], [])
+
     def test_normal_native_chain_then_independent_selector(self):
         sequence = [*title_arm(), rpc("admitTitleDown", 1), title_hover(), rpc("admitTitleDown", 1),
                     rpc("admitTitleDown", 1), rpc("admitTitleUp", 1), title_press(),
@@ -748,6 +780,58 @@ class HyTitleActionHookTests(unittest.TestCase):
 
 
 class HyTitleActionHostTests(unittest.TestCase):
+    def test_hover_witness_reuses_existing_poll_schedule_and_separates_fixed_outcomes(self):
+        def clock():
+            elapsed, sleeps = [0.], []
+            def wait(seconds):
+                sleeps.append(seconds)
+                elapsed[0] += seconds
+            return lambda: elapsed[0], wait, sleeps
+
+        now, wait, legacy = clock()
+        checks = Mock(return_value=False)
+        self.assertIsNone(pointer.live_poll(checks, 1.5, lambda: True, now=now, wait=wait))
+        now, wait, seen = clock()
+        api = Mock(return_value={"admitted": False, "reason": "pump_busy", "closes": 2, "matches": 1})
+        audit = {}
+        self.assertFalse(pointer._hover_poll(api, 7, lambda: True, audit, now=now, wait=wait))
+        self.assertEqual((seen, api.call_count), (legacy, checks.call_count))
+        api.assert_called_with(7, True)
+        self.assertEqual(audit, {"status": "deadline", "polls": {"pump_busy": checks.call_count},
+                                 "closes": 2, "matches": 1})
+
+        now, wait, _ = clock()
+        api.reset_mock()
+        self.assertFalse(pointer._hover_poll(api, 7, lambda: False, audit, now=now, wait=wait))
+        api.assert_not_called()
+        self.assertEqual(audit["status"], "child_unavailable")
+
+        api.side_effect = OSError("private hwnd detail")
+        with self.assertRaises(OSError):
+            pointer._hover_poll(api, 7, lambda: True, audit, now=now, wait=wait)
+        api.assert_called_once_with(7, True)
+        self.assertEqual(audit, {"status": "rpc_error", "polls": {}, "closes": 0, "matches": 0})
+
+    def test_hover_receipt_never_logs_raw_scalars_or_uses_them_as_admission(self):
+        for contents, admitted, reason in [
+            ({"admitted": False, "reason": "private", "closes": 0, "matches": 0}, False, "malformed_reply"),
+            ({"admitted": False, "reason": "admitted", "closes": 0, "matches": 0}, False, "malformed_reply"),
+            ({"admitted": False, "reason": "pump_busy", "closes": 256, "matches": 0}, False, "malformed_reply"),
+            ({"admitted": 1, "reason": "admitted", "closes": 0, "matches": 0}, False, "malformed_reply"),
+            ({"admitted": True, "reason": "admitted", "closes": 0, "matches": 0}, True, "admitted"),
+            ({"admitted": True, "reason": "admitted", "closes": 256, "matches": 0}, True, "malformed_reply"),
+            ({"admitted": False, "reason": "pump_busy", "closes": True, "matches": 0}, False, "malformed_reply"),
+            ({"admitted": False, "reason": "pump_busy", "closes": 2, "matches": 3}, False, "malformed_reply"),
+            ({"admitted": False, "reason": "pump_busy", "closes": 0, "matches": 0, "private": TITLE_HWND},
+             False, "malformed_reply"),
+        ]:
+            with self.subTest(contents=contents):
+                audit = {}
+                self.assertIs(pointer._hover_poll(Mock(return_value=contents), 7, lambda: True, audit,
+                              now=Mock(side_effect=[0., 0., 1.5, 1.5]), wait=lambda _: None), admitted)
+                self.assertEqual(audit["polls"], {reason: 1})
+                self.assertEqual((audit["closes"], audit["matches"]), (0, 0))
+                self.assertNotIn("private", json.dumps(audit))
     def test_stalled_provider_has_one_bounded_wait_reaped_by_owned_destroy(self):
         api = Mock()
         started, destroyed = Event(), Event()

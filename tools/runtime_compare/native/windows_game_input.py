@@ -107,28 +107,41 @@ def _absolute_coordinate(pixel, origin, extent):
     return value if value < 65536 and (value * extent) // 65536 == offset else None
 
 
+@dataclass
+class PointerAttempt:
+    """Optional fixed host observations; none is native input delivery."""
+    boundary: str = "unobserved"
+    move: str = "not_attempted"
+    staging: str = "not_attempted"
+
+
 def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_press=None, recheck=False,
-                     expected_window=None, uncoalesced_move=False, before_release=None):
+                     expected_window=None, uncoalesced_move=False, before_release=None, attempt=None):
     """Send one pointer pair, only inside the expected foreground client size."""
+    def refused(reason, boundary):
+        if attempt is not None:
+            attempt.boundary = boundary
+        return reason
+
     if before_release is not None and (expected_window is None or not recheck or before_press is None):
-        return "native_input_release_unverified"
+        return refused("native_input_release_unverified", "release_scope")
     u = api if api is not None else _user()
     w, h = size
     x, y = point
     if not 0 < x < w - 1 or not 0 < y < h - 1:
-        return "native_input_point_refused"
+        return refused("native_input_point_refused", "point_bounds")
     window = u.GetForegroundWindow()
     if not _belongs(u, window, pid) or (expected_window is not None and window != expected_window):
-        return "native_input_foreground_refused"
+        return refused("native_input_foreground_refused", "foreground_window")
     rect = _Rect()
     p = _Point(x, y)
     if (not u.GetClientRect(window, C.byref(rect))
             or (rect.left, rect.top, rect.right, rect.bottom) != (0, 0, w, h)
             or not u.ClientToScreen(window, C.byref(p))):
-        return "native_input_geometry_refused"
+        return refused("native_input_geometry_refused", "client_geometry")
     hit_window = u.WindowFromPoint(p)
     if not _belongs(u, hit_window, pid):
-        return "native_input_target_refused"
+        return refused("native_input_target_refused", "initial_hit_window")
     actual = _Point()
 
     def send(flags, dx=0, dy=0):
@@ -137,22 +150,29 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
 
     if uncoalesced_move:
         if expected_window is None or not recheck or before_press is None:
-            return "native_input_move_refused"
+            return refused("native_input_move_refused", "move_scope")
         # SM_X/Y/CX/CYVIRTUALSCREEN, including negative monitor origins.
         desktop = tuple(u.GetSystemMetrics(metric) for metric in (76, 77, 78, 79))
         vx, vy, vw, vh = desktop
         dx, dy = _absolute_coordinate(p.x, vx, vw), _absolute_coordinate(p.y, vy, vh)
-        if dx is None or dy is None or not u.GetCursorPos(C.byref(actual)):
-            return "native_input_move_refused"
+        if dx is None or dy is None:
+            return refused("native_input_move_refused", "desktop_mapping")
+        if not u.GetCursorPos(C.byref(actual)):
+            return refused("native_input_move_refused", "initial_cursor_read")
         if (actual.x, actual.y) == (p.x, p.y):
             # Only stage when already stationary. x-1 is in the client and
             # adjacent to the typed interior point; require the same hit window.
             stage = _Point(x - 1, y)
             if (u.GetForegroundWindow() != window or not u.ClientToScreen(window, C.byref(stage))
-                    or (stage.x, stage.y) == (p.x, p.y) or u.WindowFromPoint(stage) != hit_window
-                    or not u.SetCursorPos(stage.x, stage.y) or not u.GetCursorPos(C.byref(actual))
+                    or (stage.x, stage.y) == (p.x, p.y) or u.WindowFromPoint(stage) != hit_window):
+                return refused("native_input_move_refused", "staging_target")
+            if attempt is not None:
+                attempt.staging = "attempted"
+            if (not u.SetCursorPos(stage.x, stage.y) or not u.GetCursorPos(C.byref(actual))
                     or (actual.x, actual.y) != (stage.x, stage.y)):
-                return "native_input_move_refused"
+                return refused("native_input_move_refused", "staging_unconfirmed")
+            if attempt is not None:
+                attempt.staging = "position_seen"
         mapped = _Point(x, y)
         if (u.GetForegroundWindow() != window or not _belongs(u, window, pid)
                 or not u.GetClientRect(window, C.byref(rect))
@@ -160,9 +180,14 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
                 or not u.ClientToScreen(window, C.byref(mapped))
                 or (mapped.x, mapped.y) != (p.x, p.y)
                 or u.WindowFromPoint(mapped) != hit_window or not _belongs(u, hit_window, pid)
-                or tuple(u.GetSystemMetrics(metric) for metric in (76, 77, 78, 79)) != desktop
-                or not send(_ABSOLUTE_UNCOALESCED_MOVE, dx, dy)):
-            return "native_input_move_refused"
+                or tuple(u.GetSystemMetrics(metric) for metric in (76, 77, 78, 79)) != desktop):
+            return refused("native_input_move_refused", "pre_move_recheck")
+        if not send(_ABSOLUTE_UNCOALESCED_MOVE, dx, dy):
+            if attempt is not None:
+                attempt.move = "submission_refused"
+            return refused("native_input_move_refused", "move_submission")
+        if attempt is not None:
+            attempt.move = "queued"
         # SendInput confirms insertion into the input stream, not that
         # GetCursorPos has observed the queued move. Never reissue it.
         # Wait only while the pointer is still at its previous position
@@ -171,23 +196,31 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
         for observation in range(5):
             if (u.GetForegroundWindow() != window or not _belongs(u, window, pid)
                     or not u.GetCursorPos(C.byref(actual))):
-                return "native_input_target_refused"
+                return refused("native_input_target_refused", "arrival_scope_or_read")
             position = actual.x, actual.y
             if position == (p.x, p.y):
                 break
-            if position != previous or observation == 4:
-                return "native_input_target_refused"
+            if position != previous:
+                return refused("native_input_target_refused", "arrival_intervened")
+            if observation == 4:
+                return refused("native_input_target_refused", "arrival_not_seen")
             sleep(.005)
+        if attempt is not None:
+            attempt.move = "position_seen"
     elif not u.SetCursorPos(p.x, p.y):
-        return "native_input_target_refused"
+        return refused("native_input_target_refused", "position_set")
 
     if (not u.GetCursorPos(C.byref(actual)) or (actual.x, actual.y) != (p.x, p.y)
             or u.GetForegroundWindow() != window or not _belongs(u, u.WindowFromPoint(actual), pid)
             or (uncoalesced_move and u.WindowFromPoint(actual) != hit_window)):
-        return "native_input_target_refused"
+        return refused("native_input_target_refused", "post_move_recheck")
 
-    if before_press is not None and not before_press():
-        return "native_input_unexpected_prior_event"
+    if before_press is not None:
+        if attempt is not None:
+            attempt.boundary = "native_hover_gate"
+        if not before_press():
+            return refused("native_input_unexpected_prior_event", "native_hover_gate")
+
     def same_receiver():
         rect2 = _Rect()
         same_point = _Point(x, y)
@@ -203,11 +236,11 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
     # The native hover/same-owner check can wait. Recheck after it, not
     # just before. For the opt-in held observer also require no existing buttons.
     if recheck and not same_receiver():
-        return "native_input_target_refused"
+        return refused("native_input_target_refused", "pre_down_recheck")
     if before_release is not None and any(u.GetAsyncKeyState(vk) & 0x8000 for vk in (1, 2, 4)):
-        return "native_input_down_refused"
+        return refused("native_input_down_refused", "existing_button")
     if not send(0x0002):  # MOUSEEVENTF_LEFTDOWN
-        return "native_input_down_refused"
+        return refused("native_input_down_refused", "down_submission")
     release_qualified = False
     try:
         if before_release is None:
@@ -218,8 +251,12 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
     finally:
         success = send(0x0004)  # Cleanup even on a refused held witness; never retry.
     if not release_qualified:
-        return "native_input_release_unverified"
-    return None if success and u.GetForegroundWindow() == window else "native_input_up_unverified"
+        return refused("native_input_release_unverified", "native_capture_or_recheck")
+    if not success or u.GetForegroundWindow() != window:
+        return refused("native_input_up_unverified", "release_submission_or_focus")
+    if attempt is not None:
+        attempt.boundary = "completed"
+    return None
 
 
 class _GuiThreadInfo(C.Structure):
