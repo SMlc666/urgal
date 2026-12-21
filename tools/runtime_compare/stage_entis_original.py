@@ -1,4 +1,4 @@
-"""Stage the pinned Entis test fixture and, when requested, its input filter."""
+"""Stage the pinned Entis fixture, or only its executable for offline analysis."""
 import hashlib
 from pathlib import Path, PurePosixPath
 import shutil
@@ -12,7 +12,9 @@ MEMBERS = ("yosuga.exe", "system/yosuga.csx", "system/title.noa", "system/frame.
            "system/option.noa", "data1.noa", "data2.noa", "sound.noa", "voice.noa", "opening.mei")
 
 
-def stage(archive, output, *, include_input_filter=False):
+def stage(archive, output, *, include_input_filter=False, native_static_only=False):
+    if include_input_filter and native_static_only:
+        raise ValueError("stage_mode")
     if archive.is_symlink() or archive.stat().st_size != ZIP_SIZE:
         raise ValueError("source_size")
     with archive.open("rb") as f:
@@ -26,7 +28,8 @@ def stage(archive, output, *, include_input_filter=False):
             if len(roots) != 1 or len(table) != 45 or roots[0].is_absolute() or ".." in roots[0].parts:
                 raise ValueError("source_root")
             files = {}
-            members = MEMBERS + (("system/input.xml",) if include_input_filter else ())
+            members = (("yosuga.exe",) if native_static_only else
+                       MEMBERS + (("system/input.xml",) if include_input_filter else ()))
             for name in members:
                 found = [i for i in table if i.filename == str(roots[0] / name)]
                 if len(found) != 1 or found[0].flag_bits & 1 or stat.S_ISLNK(found[0].external_attr >> 16):
@@ -45,10 +48,13 @@ def stage(archive, output, *, include_input_filter=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--include-input-filter"):
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in (
+            "--include-input-filter", "--native-static-only")):
         raise SystemExit(2)
+    mode = sys.argv[3] if len(sys.argv) == 4 else ""
     try:
-        stage(Path(sys.argv[1]), Path(sys.argv[2]), include_input_filter=len(sys.argv) == 4)
+        stage(Path(sys.argv[1]), Path(sys.argv[2]),
+              include_input_filter=mode == "--include-input-filter", native_static_only=mode == "--native-static-only")
     except (OSError, ValueError, zipfile.BadZipFile):
         print("ENTIS_SOURCE=UNVERIFIED")
         raise SystemExit(2)

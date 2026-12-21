@@ -884,6 +884,64 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertIn('capture_entis_inline.py "$game" --title-accessibility', script.split("}", 1)[0])
         self.assertIn("exit $LASTEXITCODE", script.split("}", 1)[0])
 
+    def test_entis_static_requires_owner_main_lookup_and_no_other_modes(self):
+        config = {"profile": "entis-yosuga-title-static", "entis_config_source": "cache",
+                  "hy_rhythm_source": "third"}
+        self.assertIn("entis-yosuga-first-dialogue, entis-yosuga-title-static,", WORKFLOW)
+        for job in ("entis_cache_seed", "capture"):
+            self.assertTrue(self.gate(job, settings=config, entis_cache="success"))
+            bad = [{"entis_config_source": source} for source in ("drive", "warm-cache", "warm-draft")]
+            bad += [{"hy_rhythm_source": source} for source in ("cache", "primary", "alternate")]
+            bad += [{"hy_sealed_logs_run_id": 1}]
+            bad += [{flag: True} for flag, default in INPUTS.items() if default is False]
+            for conflict in bad:
+                self.assertFalse(self.gate(job, settings={**config, **conflict}, entis_cache="success"),
+                                 (job, conflict))
+            for auth in ({"event_name": "pull_request"}, {"repository": "fork/urgal"},
+                         {"ref": "refs/heads/draft"}, {"actor": "other"}, {"triggering_actor": "other"}):
+                self.assertFalse(self.gate(job, settings=config, auth=auth, entis_cache="success"), (job, auth))
+        for status in ("failure", "skipped", "cancelled"):
+            self.assertFalse(self.gate("capture", settings=config, entis_cache=status))
+        self.assertFalse(self.gate("capture", settings=config, entis_cache="success", cancelled=True))
+        for off in ("hy_cache_relay", "contract", "read_sealed_hy_logs"):
+            self.assertFalse(self.gate(off, settings=config, entis_cache="success"))
+
+    def test_entis_static_cannot_warm_or_get_drive_and_exits_before_inline(self):
+        config = {**INPUTS, "profile": "entis-yosuga-title-static",
+                  "entis_config_source": "cache", "hy_rhythm_source": "third"}
+        steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},
+                 "keys": {"outputs": {"portable": "pinned"}}}
+
+        def condition(name):
+            return WORKFLOW.split(f"- name: {name}\n        if: ", 1)[1].splitlines()[0]
+
+        for name in ("Warm the Entis cache explicitly from the alternate ZIP",
+                     "Import only the exact draft ciphertext on cache miss",
+                     "Save only authenticated portable Entis ciphertext", "Verify the saved cache through an exact lookup"):
+            self.assertFalse(gh(condition(name), inputs=config, steps=steps), name)
+        self.assertTrue(gh(condition("Restore the exact portable Entis ciphertext"), inputs=config))
+        self.assertTrue(gh(condition("Refuse a missing or non-exact Entis cache before running the game"),
+                           inputs=config))
+        self.assertFalse(gh(condition("Provision and preflight the Windows render endpoint"), inputs=config))
+        fake = {name: "must-not-be-provided-to-static" for name in
+                ("ENTIS_YOSUGA_TEST_FILE_ID", "SR_OPENING_THIRD_DRIVE_FILE_ID",
+                 "SR_OPENING_DRIVE_FILE_ID", "SR_OPENING_ALTERNATE_DRIVE_FILE_ID")}
+        for name in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID"):
+            expr = WORKFLOW.split(f"          {name}: ${{{{ ", 1)[1].split(" }}", 1)[0]
+            self.assertEqual(gh(expr, inputs=config, secrets=fake), "")
+        self.assertIn("$pairedConfig = ($firstDialogue -or $env:GAME_PROFILE -ceq 'entis-yosuga-config')"
+                      " -and !$measureBgm -and !$entisTitleAccessibility -and !$entisTitleStatic", WORKFLOW)
+        after_stage = WORKFLOW.split('tools/runtime_compare/$stage', 1)[1]
+        static_branch = after_stage.split("            if ($entisTitleStatic) {", 1)[1].split(
+            "            if (!$hyPortSmoke) {", 1)[0]
+        self.assertIn("[IO.FileAccess]::Read, [IO.FileShare]::Read", static_branch)
+        self.assertIn('inspect_entis_title_static.py "$game" 2>$null', static_branch)
+        self.assertIn("$source.Dispose()", static_branch)
+        self.assertIn("exit $staticExit", static_branch)
+        self.assertNotIn("capture_entis_inline.py", static_branch)
+        self.assertNotIn("upload-artifact", static_branch)
+        self.assertIn("if ($entisTitleStatic) { $entisStageOptions += '--native-static-only' }", WORKFLOW)
+
     def test_hy_title_census_requires_owned_existing_cache_without_other_modifiers(self):
         config = {"profile": "hy-sr-title-census"}
         self.assertIn("        options: [entis-yosuga, entis-yosuga-config,", WORKFLOW)

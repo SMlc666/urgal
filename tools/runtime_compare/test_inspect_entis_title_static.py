@@ -1,0 +1,257 @@
+"""Generated Windows x86 static locator controls; nothing is executed."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+import zipfile
+
+from inspect_entis_title_static import (
+    BASE, POLL, POLL_HEAD, RETURNS, Refused, decode_rows, decoder, inspect, main, owned_bytes,
+)
+import stage_entis_original as staging
+
+TABI = {b"BeginPaint": 0x62200, b"EndPaint": 0x62204, b"GetCurrentThreadId": 0x62220,
+        b"WaitForSingleObject": 0x62224, b"ReleaseMutex": 0x62228}
+TEXT_RVA, TEXT_RAW = 0x48000, 0x400
+DATA_RVA, DATA_RAW = 0x62000, 0x18400
+
+def fixture(*, windows=(0x51000,), queue_mutation=None, view=True, repeated=True,
+            begin=True, end=True, split_timer=False, change_ecx=False, source_import_mutation=False):
+    image = bytearray(DATA_RAW + 0x1000)
+    image[:2] = b"MZ"
+    struct.pack_into("<I", image, 0x3C, 0x80)
+    struct.pack_into("<4sHHIIIHH", image, 0x80, b"PE\0\0", 0x14C, 2, 0, 0, 0, 0xe0, 0x102)
+    op = 0x98
+    struct.pack_into("<H", image, op, 0x10B)
+    struct.pack_into("<IIIIII", image, op + 4, DATA_RAW - TEXT_RAW, 0x1000, 0, 0x51000, TEXT_RVA, DATA_RVA)
+    struct.pack_into("<III", image, op + 28, BASE, 0x1000, 0x200)
+    struct.pack_into("<HHHHHH", image, op + 40, 6, 0, 0, 0, 6, 0)
+    struct.pack_into("<II", image, op + 56, 0x64000, 0x400)
+    struct.pack_into("<HH", image, op + 68, 3, 0)
+    struct.pack_into("<IIIII", image, op + 72, 0x100000, 0x1000, 0x100000, 0x1000, 0)
+    struct.pack_into("<I", image, op + 92, 16)
+    struct.pack_into("<II", image, op + 104, DATA_RVA, 60)
+    struct.pack_into("<8sIIIIIIHHI", image, 0x178, b".text", 0x18000, TEXT_RVA,
+                     0x18000, TEXT_RAW, 0, 0, 0, 0, 0x60000020)
+    struct.pack_into("<8sIIIIIIHHI", image, 0x1A0, b".rdata", 0x1000, DATA_RVA,
+                     0x1000, DATA_RAW, 0, 0, 0, 0, 0x40000040)
+    image[TEXT_RAW:DATA_RAW] = b"\x90" * (DATA_RAW - TEXT_RAW)
+
+    def put(rva, bytes_):
+        raw = DATA_RAW + rva - DATA_RVA if rva >= DATA_RVA else TEXT_RAW + rva - TEXT_RVA
+        image[raw:raw + len(bytes_)] = bytes_
+
+    dll_sets = [(b"user32.dll", 0x62060, 0x62100, 0x62200, (b"BeginPaint", b"EndPaint")),
+                (b"kernel32.dll", 0x62080, 0x62120, 0x62220,
+                 (b"GetCurrentThreadId", b"WaitForSingleObject", b"ReleaseMutex"))]
+    for i, (dll, nrva, lookup, iat, names) in enumerate(dll_sets):
+        put(DATA_RVA + 20 * i, struct.pack("<IIIII", lookup, 0, 0, nrva, iat))
+        put(nrva, dll + b"\0")
+        for j, name in enumerate(names):
+            name_rva = 0x62300 + i * 0x100 + 0x28 * j
+            if source_import_mutation and name == b"BeginPaint":
+                name_rva = 0x70000
+            else:
+                put(name_rva, b"\0\0" + name + b"\0")
+            put(lookup + 4 * j, struct.pack("<I", name_rva))
+            put(iat + 4 * j, struct.pack("<I", name_rva))
+
+    def call(pc, target):
+        return b"\xe8" + struct.pack("<i", target - pc - 5)
+    def external(name):
+        return b"\xff\x15" + struct.pack("<I", BASE + TABI[name])
+
+    put(POLL, POLL_HEAD)
+    for i, ret in enumerate(RETURNS):
+        offset = 0x10 if i != 1 or not change_ecx else 0x14
+        put(ret - 9, bytes((0x8B,0x4B,offset,0x51)) +
+            call(ret - 5, POLL + (1 if queue_mutation == i else 0)))
+    # Deliberately small callback and lock wrapper that exercises the locator,
+    # not a reproduction of the actual compiled original function.
+    put(0x50200, external(b"WaitForSingleObject") + b"\xc3")
+    put(0x50220, external(b"ReleaseMutex") + b"\xc3")
+    put(0x50240, external(b"EndPaint") + b"\xc3")
+    for start in windows:
+        raw = bytearray(external(b"GetCurrentThreadId"))
+        raw += b"\x83\xff\x0f\x74\x01\x90"
+        raw += (b"\x81\xfe" if split_timer else b"\x81\xff") + b"\x13\x01\x00\x00\x75\x01\x90"
+        raw += call(start + len(raw), 0x50200)
+        raw += bytes.fromhex("8b592485db750289cb") if view else b"\x90" * 9
+        raw += b"\x83\xff\x0f\x75\x01\x90" if repeated else b"\x90" * 6
+        raw += external(b"BeginPaint") if begin else b"\x90" * 6
+        raw += call(start + len(raw), 0x50240) if end else b"\x90" * 5
+        raw += call(start + len(raw), 0x50220) + b"\xc3"
+        put(start, raw)
+    return bytes(image)
+
+@contextlib.contextmanager
+def generated_disassembly(data):
+    if os.name == "nt":
+        # The normal Windows PR contract proves the production decoder's
+        # file-mode invocation against its bundled LLVM, on generated data.
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "generated.exe"
+            path.write_bytes(data)
+            # Same Win32 read/deny-write-and-delete sharing as the workflow.
+            import ctypes as ct
+            from ctypes import wintypes as win
+            kernel = ct.WinDLL("kernel32", use_last_error=True)
+            open_file = kernel.CreateFileW
+            open_file.argtypes = (win.LPCWSTR, win.DWORD, win.DWORD, win.LPVOID,
+                                  win.DWORD, win.DWORD, win.HANDLE)
+            open_file.restype = win.HANDLE
+            close_file = kernel.CloseHandle
+            close_file.argtypes = (win.HANDLE,)
+            close_file.restype = win.BOOL
+            handle = open_file(str(path), 0x80000000, 1, None, 3, 0, None)
+            if handle in (None, ct.c_void_p(-1).value):
+                raise ct.WinError(ct.get_last_error())
+            try:
+                yield decoder(path)
+            finally:
+                close_file(handle)
+        return
+    if not hasattr(os, "memfd_create") or not Path("/usr/bin/objdump").is_file():
+        raise unittest.SkipTest("needs the GNU objdump generated PE fallback")
+    fd = os.memfd_create("generated-urgal-offline-pe")
+    try:
+        assert os.write(fd, data) == len(data)
+        def decode(start, stop):
+            cmd = ["/usr/bin/objdump", "-d", "-M", "intel", "--no-show-raw-insn",
+                   "--start-address=" + hex(BASE + start), "--stop-address=" + hex(BASE + stop),
+                   "/proc/self/fd/" + str(fd)]
+            proc = subprocess.run(cmd, pass_fds=(fd,), check=True, capture_output=True, timeout=3)
+            return decode_rows(proc.stdout.decode(), start, stop)
+        yield decode
+    finally:
+        os.close(fd)
+
+class StaticLocatorTests(unittest.TestCase):
+    def run_fixture(self, **kwargs):
+        data = fixture(**kwargs)
+        with generated_disassembly(data) as decode:
+            return inspect(data, decode)
+
+    def test_unique_paint_view_shape_still_manual_only(self):
+        got = self.run_fixture()
+        self.assertEqual(got["status"], "manual_review", got)
+        self.assertEqual(got["reason"], "exact_owner_and_lock_unverified")
+        self.assertEqual(got["queue"], "both_calls_verified")
+        self.assertEqual(got["queue_ecx"], "same_syntactic_member_operand")
+        self.assertEqual(got["paint"]["thread_call_rva"], 0x51000)
+        self.assertIn("view_fallback_load_rva", got["paint"])
+        self.assertIn("wait_wrapper_call_rva", got["paint"])
+        self.assertIn("release_wrapper_call_rva", got["paint"])
+        self.assertNotIn("offset", json.dumps(got))
+
+    def test_two_ordinary_paint_candidates_fail_closed(self):
+        got = self.run_fixture(windows=(0x51000, 0x52000))
+        self.assertEqual(got["reason"], "paint_path_ambiguous", got)
+        self.assertNotIn("paint", got)
+
+    def test_both_real_queue_targets_required(self):
+        for target in (0, 1):
+            with self.subTest(target=target):
+                got = self.run_fixture(queue_mutation=target)
+                self.assertEqual(got, {"reason": "queue_anchor_unverified", "status": "unavailable"})
+
+    def test_missing_paths_do_not_report_type_absence(self):
+        controls = ({"begin": False}, {"end": False}, {"split_timer": True}, {"repeated": False})
+        for control in controls:
+            with self.subTest(control=control):
+                got = self.run_fixture(**control)
+                self.assertEqual(got["reason"], "paint_shape_not_observed", got)
+                self.assertEqual(got["queue"], "both_calls_verified")
+
+    def test_fallback_and_receiver_no_overclaims(self):
+        got = self.run_fixture(view=False, change_ecx=True)
+        self.assertEqual(got["status"], "manual_review", got)
+        self.assertNotIn("view_fallback_load_rva", got["paint"])
+        self.assertEqual(got["queue_ecx"], "different_syntactic_member_operands")
+
+    def test_no_thread_anchor_still_preserves_verified_queue(self):
+        got = self.run_fixture(windows=())
+        self.assertEqual(got["queue"], "both_calls_verified")
+        self.assertEqual(got["reason"], "paint_thread_anchor_unverified")
+
+    def test_corrupt_import_is_unverified_not_missing(self):
+        got = self.run_fixture(source_import_mutation=True)
+        self.assertEqual(got["reason"], "imports_unverified", got)
+
+    def test_malformed_file_and_missing_decoder_report_sanitized(self):
+        self.assertEqual(inspect(bytes(0x100), None)["reason"], "pe_shape_unverified")
+        def stop(*_):
+            raise Refused("bundled_disassembler_unavailable")
+        got = inspect(fixture(), stop)
+        self.assertEqual(got["reason"], "bundled_disassembler_unavailable")
+        self.assertEqual(got["queue"], "both_calls_verified")
+
+    def test_generated_image_is_not_admitted_by_production_hash(self):
+        path = MagicMock()
+        path.name = "yosuga.exe"
+        path.resolve.return_value = path
+        path.is_file.return_value = True
+        path.open.return_value = io.BytesIO(fixture())
+        with self.assertRaisesRegex(Refused, "^unsupported_original_build$"):
+            owned_bytes(path)
+
+    def test_decode_rejects_wrong_start_or_rogue_address(self):
+        a, b = 0x51000, 0x51009
+        self.assertEqual(decode_rows("00451000: cmp edi, 0xf\n00451003:\tcmp edi, 275\n", a, b),
+                         [(a, "cmp", "edi,0xf"), (a + 3, "cmp", "edi,275")])
+        for bad in ("00451001: cmp edi, 0xf", "00451000: nop\n00451010: jmp invalid string"):
+            with self.assertRaisesRegex(Refused, "^disassembly_unverified$"):
+                decode_rows(bad, a, b)
+
+    def test_cli_handles_missing_stage_without_raw_path_or_output(self):
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(main(["/no/approved/path"]), 2)
+        got = json.loads(stdout.getvalue())
+        self.assertEqual(got, {"status": "unavailable", "reason": "source_or_decoder_unverified"})
+        self.assertNotIn("/no/approved/path", stdout.getvalue())
+
+class StaticStageTests(unittest.TestCase):
+    def test_only_exact_exe_is_staged_and_old_routes_keep_their_members(self):
+        image = io.BytesIO()
+        members = staging.MEMBERS + ("system/input.xml",)
+        with zipfile.ZipFile(image, "w") as z:
+            for name in members + tuple(f"extra_{i}" for i in range(45 - len(members))):
+                z.writestr(f"fixture/{name}", name.encode())
+        image = image.getvalue()
+        digest = hashlib.sha256(image).hexdigest()
+        for mode, expected in (({}, staging.MEMBERS),
+                               ({"include_input_filter": True}, members),
+                               ({"native_static_only": True}, ("yosuga.exe",))):
+            with self.subTest(mode=mode):
+                archive, output, written = MagicMock(), MagicMock(), {}
+                archive.is_symlink.return_value = False
+                archive.stat.return_value.st_size = len(image)
+                archive.open.return_value = io.BytesIO(image)
+
+                def dest(*parts):
+                    dest_path, content = MagicMock(), io.BytesIO()
+                    name = "/".join(parts)
+                    dest_path.open.return_value.__enter__.return_value = content
+                    dest_path.stat.return_value.st_size = len(name)
+                    written[name] = content
+                    return dest_path
+
+                output.joinpath.side_effect = dest
+                with patch.multiple(staging, ZIP_SIZE=len(image), ZIP_SHA256=digest):
+                    staging.stage(archive, output, **mode)
+                self.assertEqual(tuple(written), expected)
+                self.assertEqual({k: f.getvalue() for k, f in written.items()},
+                                 {k: k.encode() for k in expected})
+        with self.assertRaisesRegex(ValueError, "^stage_mode$"):
+            staging.stage(None, None, include_input_filter=True, native_static_only=True)
+
+if __name__ == "__main__":
+    unittest.main()
