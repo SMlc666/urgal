@@ -466,6 +466,26 @@ candidate tree before a dual-end comparison. Generated controls alone
 are not proof of the new original Windows route.
 
 
+### Owned right-only title discovery
+
+On an already authenticated, staged Entis fixture and prepared runner, the
+explicit `compare_entis_owned.py GAME GODOT RUN --route port_title` route
+uses the same Authored codec prerequisites as Config (supply the existing
+`--windows-codec` on Windows). It does not start the original and rejects an
+original trace input. It selects one action from the enabled, independently
+projected Config/Continue controls; the custom channel's known leaf is the
+end of this test boundary, not the end of the game. No fixed screen point,
+direct command injection, or native screenshot is needed.
+
+The host receipt binds the consuming queue sequence to the actual typed
+command copy-back in the same Title continuation. Peek, flush, a missing
+command, an unexpected source, or a retired scope is not acceptance. Only a
+fresh published Config or Load readiness witness closes the action. The
+child reports fixed semantic records through its private pipe; it does not
+export engine or fixture data. Even a verified right receipt returns
+`status: not_run`, `original: not_run`, and exit 3. The synthetic channel
+does not certify this authored app or a paired comparison.
+
 ## Title, Config, and return to Title
 
 In the title-owned Config, the Story-only `ID_TITLE` and `ID_END` actions

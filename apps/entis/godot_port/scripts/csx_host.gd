@@ -27,6 +27,9 @@ signal movie_close_requested
 signal movie_seek_requested(frame_index: int)
 signal tone_filter_updated(filter_type: String)
 signal confirmation_requested(prompt: String)
+## Optional local diagnostic; only emitted for a consuming, typed command copy-back.
+signal native_command_consumed(window_id: int, sequence: int, source_sprite_id: int, output: Object)
+var _notifying_native_command := false
 
 const NoaArchiveReader = preload("res://scripts/noa_archive.gd")
 const ArchiveVfs = preload("res://scripts/archive_vfs.gd")
@@ -39,6 +42,7 @@ const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
 const NativeSaveContext = preload("res://scripts/native_save_context.gd")
 const SaveThumbnailPng = preload("res://scripts/save_thumbnail_png.gd")
 const HostCommandQueueClass = preload("res://scripts/host_command_queue.gd")
+const HostWindowCommandOutput = preload("res://scripts/host_window_command_output.gd")
 const MAX_INPUT_CONFIG_BYTES := 4 * 1024 * 1024
 const MAX_TONE_FILTER_BYTES := 32 * 1024 * 1024
 const MAX_THUMBNAIL_BYTES := 16 * 1024 * 1024
@@ -3589,29 +3593,14 @@ class HostWindow extends RefCounted:
 				return 0
 			host.mark_native_command_dispatch(get_instance_id())
 			host.clear_command_cursor_override()
-			var cmd_id: String = ""
-			var full_id: String = ""
-			var notification: int = 0
-			var parameter: int = 0
-			if event is Dictionary:
-				cmd_id = event.get("id", "")
-				full_id = event.get("full_id", cmd_id)
-				notification = int(event.get("notification", event.get("command", 0)))
-				parameter = int(event.get("parameter", 0))
-				var event_cursor: Variant = event.get("cursor_position", null)
-				if event_cursor is Vector2i or event_cursor is Vector2:
-					host.set_command_cursor_override(event_cursor)
-			if p_cmd is Object:
-				if p_cmd.has_method("set_field"):
-					p_cmd.set_field("strID", cmd_id)
-					p_cmd.set_field("strFullID", full_id)
-					p_cmd.set_field("nNotification", notification)
-					p_cmd.set_field("nParameter", parameter)
-				elif "fields" in p_cmd:
-					p_cmd.fields["strID"] = cmd_id
-					p_cmd.fields["strFullID"] = full_id
-					p_cmd.fields["nNotification"] = notification
-					p_cmd.fields["nParameter"] = parameter
+			var typed_copyback := HostWindowCommandOutput.copy_to_receiver(host, event, p_cmd)
+			if typed_copyback and consume != 0 and host.native_command_consumed.has_connections() \
+					and not host._notifying_native_command:
+				var observer_host := host
+				observer_host._notifying_native_command = true
+				observer_host.native_command_consumed.emit(window_id, int(event.get("sequence", -1)), \
+					int(event.get("source_sprite_id", -1)), p_cmd)
+				observer_host._notifying_native_command = false
 			return 1
 		return 0
 

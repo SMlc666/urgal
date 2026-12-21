@@ -85,7 +85,7 @@ static func _csx_poll(output: String) -> PackedByteArray:
 	return _csx_data("window") + _csx_data(output) + _csx_int(0) + _csx_call("GetCommand", 3, true)
 
 
-static func _write_discovery_fixture(path: String) -> void:
+static func _write_discovery_fixture(path: String, keep_title := false) -> void:
 	var entries := {"main": 0}
 	var code := _csx_enter("main") + _csx_call("Title", 0) + PackedByteArray([9, 1])
 	entries["Title"] = code.size()
@@ -94,6 +94,8 @@ static func _write_discovery_fixture(path: String) -> void:
 	code += _csx_call("GetCommand", 0)
 	code += PackedByteArray([7, 0]) + _u32((poll - code.size() - 6) & 0xffffffff)
 	for choice: String in ["config", "continue"]:
+		if keep_title and choice == "config":
+			continue
 		var id: String = ENTIS_COMPARE.TITLE_DISCOVERY[choice]
 		var destination := _csx_data("window") + _csx_call("DetachAllSprite", 1, true) + PackedByteArray([1])
 		destination += _csx_data("window") + _csx_int(1) + _csx_data(choice) + _csx_call("AddSprite", 3, true)
@@ -168,12 +170,12 @@ func _wait_discovery_offer(p: Variant) -> Dictionary:
 
 # The destination comes from the executing CSX stack and its independently
 # ready projection. Do not infer it from the selected control or receipt.
-func _settle_discovery(p: Variant) -> Dictionary:
+func _settle_discovery(p: Variant, timeout_ms := 2000) -> Dictionary:
 	var vm: Variant = p.vm
 	var window: Variant = vm.native_ui_host_window()
 	var receipt: Variant = vm.data_by_name["receipt"]
 	var accepted_at := -1
-	var deadline := Time.get_ticks_msec() + 2000
+	var deadline := Time.get_ticks_msec() + timeout_ms
 	while Time.get_ticks_msec() < deadline:
 		await process_frame
 		if not is_instance_valid(p) or not p.is_running or p.vm != vm or vm.native_ui_host_window() != window:
@@ -234,19 +236,22 @@ func _run_discovery_channel(args: PackedStringArray) -> void:
 		var offer := await _wait_discovery_offer(p)
 		if not offer.is_empty():
 			print(CHANNEL_PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))
-			var raw := OS.read_buffer_from_stdin(35)
-			if raw.size() == 34:
-				var request := raw.get_string_from_ascii()
-				if request.begins_with(nonce + ":"):
-					var op := request.substr(33, 1)
-					if op == "X":
-						result = {"kind": "closed"}
-					elif op in ["C", "L"]:
-						var name := "config" if op == "C" else "continue"
-						if ENTIS_COMPARE.submit_title_action(p, offer, name) == {"name": name}:
-							result = await _settle_discovery(p)
-							if not result.is_empty():
-								result["kind"] = "action"
+			var op := ENTIS_COMPARE.read_title_request(OS.read_buffer_from_stdin, nonce)
+			if op == "X":
+				result = {"kind": "closed"}
+			elif ENTIS_COMPARE.CHANNEL_CODES.has(op):
+				var name: String = ENTIS_COMPARE.CHANNEL_CODES[op]
+				if ENTIS_COMPARE.submit_title_action(p, offer, name) == {"name": name}:
+					var watch := ENTIS_COMPARE.watch_title_receipt(p, offer, name)
+					if not watch.is_empty():
+						p.host.native_command_consumed.connect(watch.listener)
+						result = await _settle_discovery(p)
+						p.host.native_command_consumed.disconnect(watch.listener)
+						var sealed := ENTIS_COMPARE.seal_title_action(watch, result.get("scene", ""))
+						if not sealed.is_empty() and result.get("accepted") == sealed.accepted:
+							result["kind"] = sealed.kind
+						else:
+							result = {}
 	launcher.stop_game()
 	launcher.free()
 	var clean := DirAccess.remove_absolute(path) == OK and DirAccess.remove_absolute(system) == OK \
@@ -262,9 +267,11 @@ func _run_discovery_channel(args: PackedStringArray) -> void:
 func _exercise_title_discovery(launcher: Variant, game: String, path: String) -> void:
 	_write_discovery_fixture(path)
 	var retired := {}
-	for trial: int in 3:
+	for trial: int in 5:
 		var branch := "continue" if trial == 1 else "config"
 		var include_continue := trial != 2
+		if trial >= 3:
+			_write_discovery_fixture(path, trial == 3)
 		var p: Variant = _boot_discovery(launcher, game, include_continue)
 		if p == null:
 			_check(false, "Generated title exploration application boots")
@@ -302,12 +309,49 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 		var queued := ENTIS_COMPARE.submit_title_action(p, offer, branch)
 		_check(queued == {"name": branch} and receipt.get_field("strID") == "", "Actual pointer queues one command, not an acceptance")
 		_check(ENTIS_COMPARE.submit_title_action(p, offer, branch).is_empty(), "The same offer is never spent twice")
-		var settled := await _settle_discovery(p)
-		_check(receipt.get_field("strID") == ENTIS_COMPARE.TITLE_DISCOVERY[branch] and p.host.pending_command_count() == 0,
-			"Only CSX GetCommand consumes the actual scoped viewport command")
-		_check(settled.get("scene") == ("config" if branch == "config" else "load") \
-			and ENTIS_COMPARE.observe_title_actions(p).is_empty(),
-			"The independently ready projection shows the branch output and retires both title actions")
+		var watch := ENTIS_COMPARE.watch_title_receipt(p, offer, branch)
+		if watch.is_empty():
+			_check(false, "The owned viewport queue arms its exact pending command receipt")
+			launcher.stop_game()
+			continue
+		var window: int = offer.owner[2]
+		var source: int = offer.targets[branch][1]
+		var seq: int = p.host.peek_command_for_window(window).sequence
+		if trial == 0 or trial == 4:
+			var correct: Variant = p.vm.create_object("Command")
+			correct.set_field("strID", ENTIS_COMPARE.TITLE_DISCOVERY[branch])
+			correct.set_field("nNotification", 0)
+			if trial == 0:
+				var wrong: Variant = p.vm.create_object("Command")
+				wrong.set_field("strID", ENTIS_COMPARE.TITLE_DISCOVERY[branch])
+				wrong.set_field("nNotification", 1)
+				for foreign: Array in [[window + 1, seq, source, correct], [window, seq + 1, source, correct],
+						[window, seq, source + 1, correct], [window, seq, source, wrong]]:
+					var negative := ENTIS_COMPARE.watch_title_receipt(p, offer, branch)
+					negative.listener.callv(foreign)
+					_check(negative.state.seen == 1 and negative.state.name.is_empty(),
+						"Wrong window, sequence, sprite or notification cannot attest acceptance")
+			else:
+				p.host.begin_command_scope("retired_title_fixture")
+				watch.listener.call(window, seq, source, correct)
+				_check(watch.state.seen == 1 and watch.state.name.is_empty(),
+					"An authentic-looking receipt cannot revive a retired command generation")
+				launcher.stop_game()
+				continue
+		p.host.native_command_consumed.connect(watch.listener)
+		var settled := await _settle_discovery(p, 250 if trial == 3 else 2000)
+		p.host.native_command_consumed.disconnect(watch.listener)
+		_check(receipt.get_field("strID") == ENTIS_COMPARE.TITLE_DISCOVERY[branch] and p.host.pending_command_count() == 0 \
+			and watch.state.seen == 1 and watch.state.name == branch,
+			"Only CSX GetCommand consumes the specific scoped viewport command and copies its actual ID")
+		var sealed := ENTIS_COMPARE.seal_title_action(watch, settled.get("scene", ""))
+		if trial == 3:
+			_check(settled.is_empty() and sealed.is_empty(),
+				"Accepted command without a new destination is not a settled action")
+		else:
+			_check(sealed.get("scene") == ("config" if branch == "config" else "load") \
+				and ENTIS_COMPARE.observe_title_actions(p).is_empty(),
+				"The independently ready projection shows the branch output and retires both title actions")
 		launcher.stop_game()
 	if failures == 0:
 		print("PASS generated Entis title discovery: two live offers, viewport queue, CSX acceptance, two independent ready branches; retired and missing offers refuse")
@@ -343,15 +387,28 @@ func _exercise_choice(player: Variant, filename: String) -> bool:
 	_check(bitmap != null and bitmap.get_pixel(32, 32).to_rgba32() == Color.CORNFLOWER_BLUE.to_rgba32() \
 		and bitmap.get_pixel(0, 0).a == 0 and button.texture_normal == sprite.texture, "Wrong native window image")
 	_check(button.is_visible_in_tree() and not button.disabled, "Projected choice must be interactive")
-	for pressed in [true, false]:
-		var event := InputEventMouseButton.new()
-		event.button_index = MOUSE_BUTTON_LEFT
-		event.pressed = pressed
-		event.position = button.get_global_rect().get_center()
-		root.push_input(event, true)
+	var commits: Array[int] = []
+	var note := func(_window: int, seq: int, _sprite: int, _output: Object) -> void: commits.append(seq)
+	player.host.native_command_consumed.connect(note)
+	var tap := func() -> void:
+		for pressed: bool in [true, false]:
+			var event := InputEventMouseButton.new()
+			event.button_index = MOUSE_BUTTON_LEFT
+			event.pressed = pressed
+			event.position = button.get_global_rect().get_center()
+			root.push_input(event, true)
+	tap.call()
 	_check(player.host.pending_command_count() == 1, "Click must generate one command")
+	_check(vm._dispatch_window_method(window, "GetCommand", [cmd, 0, 0]) == 1 \
+		and player.host.pending_command_count() == 1 and commits.is_empty(), "Peek is not consumption")
+	window.flush_command_queue()
+	_check(player.host.pending_command_count() == 0 and commits.is_empty(), "Flush is not consumption")
+	tap.call()
+	var pending: Dictionary = player.host.peek_command_for_window(window.get_instance_id())
 	_check(vm._dispatch_window_method(window, "GetCommand", [cmd, 0]) == 1 \
-		and cmd.get_field("strID") == sprite.btn_id and player.host.pending_command_count() == 0, "Wrong selection")
+		and cmd.get_field("strID") == sprite.btn_id and player.host.pending_command_count() == 0 \
+		and commits == [pending.get("sequence")], "Consume and copy back exactly the queued sequence")
+	player.host.native_command_consumed.disconnect(note)
 	return player.host.save_object_file(filename, cmd, {"ok": true, "has_image": false})
 
 
