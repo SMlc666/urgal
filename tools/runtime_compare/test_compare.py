@@ -1,21 +1,21 @@
 from contextlib import contextmanager
-from dataclasses import dataclass
 from functools import partial
 import io
 import json
 import os
 from pathlib import Path
-from queue import Empty, Queue
 import subprocess
 import sys
 import tempfile
-from threading import Thread
 from types import SimpleNamespace
 import unittest
-import uuid
+from unittest.mock import patch
 
-from compare import Refused, _json, compare, explore, load_profile, replay
+from compare import Refused, compare, explore, load_profile, read_trace, replay
 from demo import CASES, ROOT, demo_rows
+from title_channel import (HY_AUTHORED_ADAPTER, HY_CODES, HY_PREFIX, HY_STATES, TIMEOUT as _CHANNEL_TIMEOUT,
+                           TitleChannel, TitlePort, accepted_action as _accepted_action, scene_state as _scene_state,
+                           start_hy_authored_title_port, start_title_port)
 
 
 def file_for(name):
@@ -421,168 +421,18 @@ class ExplorationTests(unittest.TestCase):
                       r["frontier"])
 
 
-# Single-action generated port channels. The runner shares framing, not
-# the two engines' action or settlement semantics.
-@dataclass(frozen=True)
-class _TitleChannel:
-    prefix: bytes
-    script: str
-    flag: str
-    codes: dict[str, bytes]
-    scenes: tuple[str, ...]
-    timed: bool
-
-
-_ENTIS_CHANNEL = _TitleChannel(
+# Both fixtures exercise the same framing, not the same authored profile.
+_ENTIS_CHANNEL = TitleChannel(
     b"ENTIS_TITLE_CHANNEL_V1 ", "tests/test_entis_hosted_player.gd", "--generated-entis-title-channel-v1",
     {"config": b"C", "continue": b"L"}, ("config", "load"), True)
-_HY_CHANNEL = _TitleChannel(
-    b"HY_TITLE_CHANNEL_V1 ", "tests/kogado_hy/test_hy_launcher.gd", "--generated-hy-title-channel-v1",
-    {"start": b"S", "free_play": b"F"}, ("story_wait", "song_select"), False)
-_CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_")
-_CHANNEL_TIMEOUT = 8
-_CHANNEL_BAD_PIPE = object()
+_HY_CHANNEL = TitleChannel(
+    HY_PREFIX, "tests/kogado_hy/test_hy_launcher.gd", "--generated-hy-title-channel-v1",
+    HY_CODES, HY_STATES, False)
 _CHANNEL_GODOT = os.environ.get("URGAL_GENERATED_CHANNEL_GODOT") or os.environ.get("URGAL_ENTIS_CHANNEL_GODOT")
 
 
-class _GeneratedTitlePort:
-    def __init__(self, proc, channel, nonce, header, accepts):
-        self.proc, self.channel, self.nonce, self.header, self.accepts = proc, channel, nonce, header, accepts
-        self.sent = False
-        self.scene = "title"
-        self.output = Queue()
-        self.reader = Thread(target=self._read_pipe, daemon=True)
-        self.reader.start()
-
-    def read_offer(self):
-        offer = self._record("offer", {"enabled"})
-        self.enabled = offer["enabled"]
-        if (type(self.enabled) is not list or len(self.enabled) > len(self.channel.codes)
-                or any(type(name) is not str or name not in self.channel.codes for name in self.enabled)):
-            raise Refused("explore_enabled")
-        self.actions = {name: partial(self._action, name) for name in self.channel.codes}
-
-    def _read_pipe(self):
-        try:
-            marked = 0
-            for _ in range(48):
-                line = self.proc.stdout.readline(2049)
-                if not line:
-                    self.output.put(None)
-                    return
-                if (len(line) > 2048 or not line.endswith(b"\n") or b"SCRIPT ERROR:" in line
-                        or b"Parse Error:" in line):
-                    break
-                if line.startswith(self.channel.prefix):
-                    marked += 1
-                    if marked > 2:
-                        break
-                    self.output.put(line[len(self.channel.prefix):])
-                elif line.startswith(_CHANNEL_FAMILIES):
-                    break
-        except (OSError, ValueError):
-            pass
-        self.output.put(_CHANNEL_BAD_PIPE)
-
-    def _next(self):
-        try:
-            return self.output.get(timeout=_CHANNEL_TIMEOUT)
-        except Empty as exc:
-            raise Refused("explore_action_receipt") from exc
-
-    def _record(self, kind, fields):
-        raw = self._next()
-        if type(raw) is not bytes:
-            raise Refused("explore_action_receipt")
-        row = _json(raw)
-        if (type(row) is not dict or set(row) != fields | {"kind", "nonce"}
-                or row["kind"] != kind or row["nonce"] != self.nonce):
-            raise Refused("explore_action_receipt")
-        return row
-
-    def observe(self):
-        terminal = self.scene != "title"
-        # While awaiting our one request, the Godot script is parked at the
-        # exact offer that supplied this list; it rechecks before a press.
-        return {"state": _scene_state(self.scene), "enabled": [] if terminal else self.enabled,
-                "terminal": terminal}
-
-    def _finish(self, code, kind, fields):
-        if self.sent:
-            raise Refused("explore_action_receipt")
-        self.sent = True
-        pipe = self.proc.stdin
-        pipe.write(self.nonce.encode("ascii") + b":" + code)
-        pipe.close()  # the child requires exactly one whole request and EOF
-        row = self._record(kind, fields)
-        if self._next() is not None:
-            raise Refused("explore_action_receipt")
-        try:
-            if self.proc.wait(timeout=_CHANNEL_TIMEOUT) != 0:
-                raise Refused("explore_action_receipt")
-        except subprocess.TimeoutExpired as exc:
-            raise Refused("explore_action_receipt") from exc
-        return row
-
-    def close(self):
-        if not self.sent:
-            self._finish(b"X", "closed", set())
-
-    @contextmanager
-    def _action(self, name):
-        fields = {"accepted", "scene", "after_us"} if self.channel.timed else {"accepted", "scene"}
-        row = self._finish(self.channel.codes[name], "action", fields)
-        if row["accepted"] != name:
-            raise Refused("explore_action_receipt")
-        # Hy's two same-callback witnesses do not establish elapsed time.
-        relative = row.get("after_us", 0)
-        if row["scene"] not in self.channel.scenes or type(relative) is not int or not 0 <= relative <= 5_000_000:
-            raise Refused("explore_settlement")
-        self.scene = row["scene"]
-        self.accepts.append(name)
-        yield stream(self.header, _accepted_action(name), _scene_state(self.scene, relative), {"end": True})
-
-
-@contextmanager
 def _start_generated_title_port(godot, profile, channel, mode, accepts):
-    project = ROOT.parent.parent
-    nonce = uuid.uuid4().hex
-    with tempfile.TemporaryDirectory(prefix="urgal-title-channel-") as root:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("URGAL_")}
-        for key in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "APPDATA",
-                    "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR"):
-            folder = Path(root) / key
-            folder.mkdir()
-            env[key] = str(folder)
-        proc = subprocess.Popen(
-            [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
-             "res://" + channel.script, "--", channel.flag, nonce, mode],
-            cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        port = None
-        try:
-            port = _GeneratedTitlePort(proc, channel, nonce, _channel_header(profile, "right"), accepts)
-            port.read_offer()
-            yield port
-            port.close()
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-            try:
-                proc.wait(timeout=_CHANNEL_TIMEOUT)
-            except subprocess.TimeoutExpired as exc:
-                raise Refused("explore_action_receipt") from exc
-            if port is not None:
-                port.reader.join(timeout=_CHANNEL_TIMEOUT)
-            proc.stdin.close()
-            proc.stdout.close()
-
-
-def _scene_state(scene, t_us=0):
-    return {"event": "scene.ready", "t_us": t_us, "fields": {"scene": scene}}
-
-
-def _accepted_action(name):
-    return {"event": "action.accepted", "t_us": 0, "fields": {"name": name}}
+    return start_title_port(godot, channel, _channel_header(profile, "right"), (mode,), accepts)
 
 
 def _channel_header(profile, side):
@@ -691,7 +541,7 @@ class GeneratedTitleFramingTests(unittest.TestCase):
             with self.subTest(case=i):
                 proc = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(pre + tail), wait=lambda timeout: 0)
                 received = []
-                port = _GeneratedTitlePort(proc, _HY_CHANNEL, nonce, {}, received)
+                port = TitlePort(proc, _HY_CHANNEL, nonce, {}, received)
                 port.read_offer()
                 with self.assertRaises(Refused), port.actions["start"]():
                     self.fail("Unverified packet was accepted")
@@ -726,7 +576,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                        max_depth=1, max_edges=2)
 
     def test_hy_live_port_follows_independent_reference_offers(self):
-        full = self.run_pair(None, "both")
+        full = self.run_pair(None, "both-delayed")
         self.assertEqual(full["status"], "pass", full)
         self.assertEqual([r["path"] for r in full["results"]], [(), ("free_play",), ("start",)])
         self.assertEqual(self.accepted, ["free_play", "start"])
@@ -743,12 +593,52 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                                                "first": {"kind": "action_missing", "side": "right"}})
         self.assertEqual(self.accepted, ["start"])
 
+    def test_actual_authored_endpoint_with_generated_data(self):
+        project = ROOT.parent.parent
+        with tempfile.TemporaryDirectory(prefix="urgal-hy-authored-fixture-") as workspace:
+            folder = Path(workspace).resolve(strict=True)
+            prep = subprocess.run(
+                [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
+                 "res://" + _HY_CHANNEL.script, "--", "--stage-generated-hy-title-fixture", folder.as_posix()],
+                cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+            self.assertTrue(len(prep.stdout) <= 8192 and prep.returncode == 0
+                            and prep.stdout.splitlines().count(b"HY_GENERATED_TITLE_FIXTURE=READY") == 1
+                            and b"SCRIPT ERROR:" not in prep.stdout and b"Parse Error:" not in prep.stdout,
+                            "Generated game directory was not staged")
+            tree = "b" * 40  # Test stamp, not an authored installation or attestation.
+            profile = {**self.profile, "right": {"adapter": HY_AUTHORED_ADAPTER, "fingerprint": tree}}
+            for name, scene in {"start": "story_wait", "free_play": "song_select"}.items():
+                with start_hy_authored_title_port(self.godot, profile, folder / "game",
+                                                 port_tree=tree, project=project) as session:
+                    self.assertEqual(set(session.observe()["enabled"]), {"start", "free_play"})
+                    with session.actions[name]() as window:
+                        self.assertEqual(read_trace(profile, "right", window),
+                                         [_accepted_action(name), _scene_state(scene)])
+                    self.assertEqual(session.observe(), {"state": _scene_state(scene), "enabled": [], "terminal": True})
+
     def test_hy_refuses_an_entis_only_action_code(self):
         with _start_generated_title_port(self.godot, self.profile, _HY_CHANNEL, "both", self.accepted) as port:
             with self.assertRaisesRegex(Refused, "explore_action_receipt"):
                 port._finish(_ENTIS_CHANNEL.codes["config"], "action", {"accepted", "scene"})
             self.assertEqual(port.proc.wait(timeout=_CHANNEL_TIMEOUT), 2)
         self.assertEqual(self.accepted, [])
+
+
+class AuthoredTitleFactoryTests(unittest.TestCase):
+    def test_authored_session_uses_prepared_project_and_separate_identity(self):
+        tree = "a" * 40
+        identity = {"adapter": HY_AUTHORED_ADAPTER, "fingerprint": tree}
+        with patch("title_channel.start_title_port") as launch:
+            with self.assertRaisesRegex(Refused, "unsupported_fingerprint"):
+                start_hy_authored_title_port(sys.executable, _hy_generated_profile(), ROOT, port_tree=tree)
+            launch.assert_not_called()
+            result = start_hy_authored_title_port(sys.executable, {"right": identity}, ROOT, port_tree=tree)
+            positional, kwargs = launch.call_args
+            self.assertIs(result, launch.return_value)
+            self.assertEqual(positional[1].script, "tools/runtime_compare/drivers/hy_title_channel.gd")
+            self.assertEqual(positional[2], {"schema": 1, **identity, "status": "ready"})
+            self.assertEqual(positional[3], (str(ROOT.resolve()),))
+            self.assertEqual(kwargs["project"] / "project.godot", ROOT.parent.parent / "project.godot")
 
 
 if __name__ == "__main__":
