@@ -410,6 +410,106 @@ func _actors() -> void:
 		_need(actual == expected, "%s must be picked up by only its own ROI/pose oracle" % mutation)
 
 
+func _select_weather_mode(p: KogadoHyMainPlayer, id: String, mode: int) -> bool:
+	for pressed in [true, false]:
+		var event := InputEventKey.new()
+		event.keycode = KEY_ESCAPE
+		event.pressed = pressed
+		root.push_input(event, true)
+	Isolation.deliver_menu_phases(p)
+	var menu := p.system_ui_renderer.menu_win
+	if not p.avg_menu_open or not menu.is_ready():
+		return false
+	var rows := menu.get_paint_rows().filter(func(row: Dictionary) -> bool: return row.id == "config" and row.interactive)
+	if rows.size() != 1:
+		return false
+	var option: Vector2i = rows[0].rect.get_center()
+	_click(option, true)
+	_click(option, false)
+	Isolation.deliver_menu_phases(p)
+	if p.app_state != p.AppState.CONFIG_MENU:
+		return false
+	_click_config(p, id)
+	_click_config(p, "cfg_exit")
+	return p.app_state == p.AppState.AVG and not p.avg_menu_open and p.config_state.effect_mode == mode
+
+
+func _window_weather_delivery() -> void:
+	var p := _new_player()
+	if p == null:
+		return
+	var sr := p.surface_renderer
+	var pane := Rect2i(8, 80, 144, 240)
+	var room := UrgalSurface.new(640, 480, Color8(100, 120, 248, 0))
+	room.image.fill_rect(pane, Color8(100, 120, 248, 96))
+	sr._surface_cache["EvBG/srbg265"] = room
+	sr._surface_cache["SR/CalColon"] = UrgalSurface.new(11, 21, Color.YELLOW)
+	var vm := p.engine.vm
+	vm.active_bg = 1260
+	vm.place_id = 2
+	vm.time_hour = 18
+	vm.time_minute = 0
+	vm.screen_fx2 = true
+	vm.message_visible = false
+	vm.waiting_click = true
+	p._on_vm_stage("STAGE_DRAW", [1260, [-1, -1, -1], -1])
+	p._render_current_state()
+	var pc := vm.pc
+	var colon := sr._avg_panels().tree.rect("TimeSep").position
+	var guard := pane.position + Vector2i(pane.size.x, 0)
+	var stencil := func(image: Image) -> Array:
+		return [image.get_region(pane).get_data(), image.get_pixelv(colon), image.get_pixelv(guard)]
+	var first: Array = stencil.call(p.framebuffer.surface.image)
+	var seeded_ink := false
+	for i in range(0, first[0].size(), 4):
+		if first[0][i] > 100: # Red lift, not just an alpha difference from the asset mask.
+			seeded_ink = true
+			break
+	_need(seeded_ink and first[1] == Color.YELLOW and not vm.rain_active,
+		"bound masked rain and clock are visible on the same generated wet room")
+
+	# Capture borrowed pixels at the CPU submission and independently require
+	# the texture's update notification. This is not display readback.
+	var frames := []
+	var uploads: Array[int] = [0]
+	var changed := func() -> void: uploads[0] += 1
+	var submitted := func(_seq: int, _stamp: int, image: Image) -> void:
+		if p.app_state == p.AppState.AVG and not p.avg_menu_open:
+			frames.append([uploads[0], stencil.call(image)])
+	p.framebuffer.texture.changed.connect(changed)
+	p.framebuffer.canvas_submitted.connect(submitted)
+
+	_need(_select_weather_mode(p, "fx_simple", 1) and frames.size() == 1 and frames[0][1] == first,
+		"Esc > Option > Simple > Return restores the same rain and clock pixels")
+	frames.clear()
+	var before := uploads[0]
+	p._process(14.0 / 30.0)
+	_need(frames.is_empty() and uploads[0] == before, "Simple emits no window-only updates")
+	p._process(1.0 / 30.0)
+	var erased := first.duplicate()
+	erased[1] = first[2]
+	_need(frames == [[before + 1, erased]] and uploads[0] == before + 1,
+		"Simple freezes masked rain, but the clock separator still erases in a real texture update")
+
+	frames.clear()
+	_need(_select_weather_mode(p, "fx_normal", 0) and frames.size() == 1 and frames[0][1] == erased,
+		"Esc > Option > Normal > Return neither reseeds rain nor advances the independent clock")
+	frames.clear()
+	before = uploads[0]
+	p._process(0.0)
+	p._process(1.0 / 30.0)
+	_need(frames.is_empty() and uploads[0] == before, "no pre-aged Normal rain submission on zero/first tick")
+	p._process(1.0 / 30.0)
+	_need(frames.size() == 1 and uploads[0] == before + 1 and frames[0][0] == before + 1
+		and frames[0][1][0] != erased[0] and frames[0][1].slice(1) == erased.slice(1),
+		"Normal resumes masked rain in a fresh texture update, with the guard and clock unchanged")
+	_need(p.engine.vm == vm and vm.pc == pc and vm.waiting_click and vm.active_bg == 1260
+		and vm.time_hour == 18 and vm.time_minute == 0, "weather modes and Option do not advance the suspended story")
+	p.framebuffer.canvas_submitted.disconnect(submitted)
+	p.framebuffer.texture.changed.disconnect(changed)
+	p.free()
+
+
 func _stage_pixels(p: KogadoHyMainPlayer) -> Array[Color]:
 	var row: Array[Color] = []
 	for point: Vector2i in MARKS:
@@ -502,6 +602,7 @@ func _run() -> void:
 	_auto()
 	_long_auto()
 	_actors()
+	_window_weather_delivery()
 	_transitions()
 	print("Hy motion matrix: failure count=", failures)
 	quit(int(failures > 0))
