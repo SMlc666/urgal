@@ -1,4 +1,7 @@
 extends SceneTree
+
+const CpuText = preload("res://engines/entis_gls/generated/scripts/native_window_text_readback.gd")
+const CpuBitmap = preload("res://engines/entis_gls/generated/scripts/native_bitmap_compositor.gd")
 ## Drive one authored title action; the hosted player attests the scene boundaries.
 const CHOOSER := preload("res://scenes/urgal_main.tscn")
 
@@ -69,6 +72,8 @@ func _run() -> void:
 				break
 			if new_game:
 				if player._runtime_trace_story and (not first_dialogue or player._runtime_trace_dialogue):
+					if first_dialogue:
+						print("ENTIS_PORT_FIRST_PAGE_CPU=", first_page_cpu(player))
 					_finish(host, 0)
 					return
 				continue
@@ -85,6 +90,33 @@ func _run() -> void:
 				return
 		break
 	_finish(host, 2)
+
+
+# At the existing logical wait, inspect just the same body's CPU text layer.
+# Do not alter the logical trace or sample a later page if the owner changed.
+static func first_page_cpu(player: Variant) -> String:
+	if not player._runtime_trace_dialogue:
+		return "unverified"
+	var owner: Array = player._first_dialogue_owner()
+	if owner.size() != 7 or player._dialogue_owner.size() != owner.size():
+		return "unverified"
+	for index in owner.size():
+		if player._dialogue_owner[index].get_ref() != owner[index]:
+			return "unverified"
+	var sprite: Variant = owner[6]
+	var window: Variant = player.vm.native_ui_host_window()
+	if window == null or sprite.get_root_window() != window or sprite.message_pending \
+			or sprite.message_paint_revision != player._dialogue_paint or not sprite.message_retained_runs.is_empty():
+		return "unverified"
+	var parent: Variant = sprite.parent_sprite if sprite.parent_sprite != null else window
+	var layer: CpuBitmap.Layer = window._describe_window_readback_layer(sprite, parent, CpuText.Budget.new())
+	if layer == null or not layer.visible or layer.transparency >= 256 \
+			or (layer.omitted_features & CpuBitmap.Omission.TEXT) != 0:
+		return "unverified"
+	var bitmap := layer.text_bitmap
+	if bitmap == null:
+		return "unverified"
+	return "ink_present" if bitmap.get_used_rect().has_area() else "no_ink"
 
 
 func _return_title(host: UrgalLauncher, player: Variant) -> void:

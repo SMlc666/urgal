@@ -4,6 +4,7 @@ extends SceneTree
 ## launcher, file loader, prologues, main entry, cooperative wait and teardown.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const CSX_VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
+const ENTIS_COMPARE := preload("res://tools/runtime_compare/drivers/entis_config.gd")
 var failures := 0
 
 
@@ -182,6 +183,13 @@ func _exercise_first_dialogue_trace(player: Variant, path: String) -> void:
 	var message := CSX_VM.CsxInstance.new("MessageFrame")
 	var sprite: Variant = vm.create_object("MessageSprite")
 	_check(sprite.create_message(120, 28) == 1, "Fixture message sprite must be initialized")
+	var saved_vars: Array = vm.data_vars.duplicate()
+	var window: Variant = vm.create_object("Window")
+	vm.data_vars.resize(5)
+	vm.data_vars[4] = {"name": "window", "value": window}
+	sprite.is_visible = true
+	window.add_sprite(1, sprite)
+	sprite.output_message("ABC")
 	screen.set_field("msgFrame", message)
 	message.set_field("msprMess", sprite)
 	message.set_field("isShowBlinkHit", 0)
@@ -255,6 +263,13 @@ func _exercise_first_dialogue_trace(player: Variant, path: String) -> void:
 		var event = JSON.parse_string(lines[0])
 		_check(event is Dictionary and event.get("event") == "dialogue.ready" \
 			and event.get("fields") == {"scene": "00_Z000", "wait": "first_user_advance"}, "Wrong receipt")
+	_check(ENTIS_COMPARE.first_page_cpu(player) == "ink_present", "Owned body must yield real CPU glyph ink")
+	sprite.message_style = {"text": {"transparency": "256"}}
+	_check(player._runtime_trace_dialogue and ENTIS_COMPARE.first_page_cpu(player) == "no_ink",
+		"Suppressing ink must not erase the independent logical receipt")
+	window.detach_sprite(sprite)
+	_check(ENTIS_COMPARE.first_page_cpu(player) == "unverified", "Detached glyph receiver is not evidence")
+	vm.data_vars.assign(saved_vars)
 	vm.call_stack.assign(saved_frames)
 	vm.ip = saved_ip
 	vm.cooperative_sleep_deadline_usec = saved_sleep

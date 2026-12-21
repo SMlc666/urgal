@@ -491,3 +491,11 @@ right-side route. It does not advance the original or retry it. The original
 reason remains the primary result and the comparison remains `not_run` with
 zero compared events. `port_dialogue: logical_wait_observed` is not a statement
 about glyph rendering, a physical display, or original behavior.
+
+The explicit first-dialogue driver can separately report
+`port_first_page_cpu`: it reads only the same still-owned message sprite's
+CPU text layer at the settled wait. Retained runs and partial or missing
+rasters are unverified; a completed transparent raster is `no_ink`. This diagnostic
+does not affect `dialogue.ready`, the native failure seal, or comparison
+status, and does not report the first appearance time, the final
+composited screen, or GPU/display parity. No asset pixels are exported.

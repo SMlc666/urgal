@@ -141,6 +141,19 @@ def _verified_port_dialogue(profile, stream):
         _mismatch(profile, events, i) is None for i in range(len(events)))
 
 
+def _port_first_page_cpu(stdout):
+    prefix = b"ENTIS_PORT_FIRST_PAGE_CPU="
+    if type(stdout) is not bytes or len(stdout) > NATIVE_RECEIPT_LIMIT:
+        return "unverified"
+    *rows, tail = stdout.split(b"\n")
+    if tail.startswith(prefix):
+        return "unverified"
+    markers = [row.removesuffix(b"\r")[len(prefix):] for row in rows if row.startswith(prefix)]
+    if len(markers) != 1 or markers[0] not in (b"ink_present", b"no_ink"):
+        return "unverified"
+    return markers[0].decode("ascii")
+
+
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):
     if route not in ROUTE_PROFILES:
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
@@ -273,7 +286,8 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             args.append("--continue")
     else:
         args = ["--quit-after", "4500", "--", f"--game-dir={game}"]
-    port = attempt(base + ["--max-fps", "90"] + args, 105 if route == "config_return" else 85, env=env)
+    port = attempt(base + ["--max-fps", "90"] + args, 105 if route == "config_return" else 85,
+                   env=env, **({"file_capture": True} if route == "first_dialogue" else {}))
     if isinstance(port, subprocess.TimeoutExpired):
         return port_failure("port_trace_timeout")
     if port.returncode or not (trace_dir / "runtime.jsonl").is_file():
@@ -287,11 +301,14 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         if not verified:
             return port_failure("port_trace_unverified")
         isolated_port["port_dialogue"] = "logical_wait_observed"
+        isolated_port["port_first_page_cpu"] = _port_first_page_cpu(port.stdout)
         return isolated_port, 2
     with (trace_dir / "runtime.jsonl").open("rb") as right:
         outcome = compare(profile, io.BytesIO(source_trace), right)
     outcome["original"] = "provided_receipt" if prior_original_trace is not None else "owned_windows_inline"
     outcome["port_tree"] = tree
+    if route == "first_dialogue" and outcome["status"] == "pass":
+        outcome["port_first_page_cpu"] = _port_first_page_cpu(port.stdout)
     return outcome, {"pass": 0, "diff": 1, "not_run": 2}[outcome["status"]]
 
 
