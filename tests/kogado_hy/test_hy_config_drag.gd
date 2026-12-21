@@ -30,8 +30,46 @@ class Parts extends RefCounted:
 		return atlas.image.save_png_to_buffer()
 
 
+class ReleaseProbePlayer extends KogadoHyMainPlayer:
+	var observe: Callable
+
+	func _input(event: InputEvent) -> void:
+		if observe.is_valid() and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			observe.call("receipt")
+		super._input(event)
+
+	func apply_config() -> void:
+		if observe.is_valid():
+			observe.call("apply_begin")
+		super.apply_config()
+		if observe.is_valid():
+			observe.call("apply_end")
+
+
+class ReleaseProbeSave extends UrgalSaveSandbox:
+	var observe: Callable
+
+	func write_bytes_atomic(filename: String, _data: PackedByteArray) -> Error:
+		observe.call(filename)
+		return OK
+
+
+class ReleaseProbeWipe extends "res://tests/kogado_hy/manual_page_wipe.gd":
+	var observe: Callable
+
+	func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable, publish_terminal := false) -> bool:
+		if not observe.is_valid():
+			return super.begin(fb, mask, draw_offscreen, publish_terminal)
+		var wrapped := func() -> bool:
+			observe.call("target_begin")
+			var drawn: bool = draw_offscreen.call()
+			observe.call("target_end")
+			return drawn
+		return super.begin(fb, mask, wrapped, publish_terminal)
+
+
 var _failures := 0
-var _wipe := preload("res://tests/kogado_hy/manual_page_wipe.gd").new()
+var _wipe := ReleaseProbeWipe.new()
 
 
 func _initialize() -> void:
@@ -317,11 +355,64 @@ func _check_released_option_return(p: KogadoHyMainPlayer, synthetic: bool) -> vo
 		"First composite retains the released tile outside the star")
 	_settle_page(p)
 	if synthetic:
+		_check_close_preparation(p as ReleaseProbePlayer)
 		cache.erase("SR/CfgParts")
 
 
+func _check_close_preparation(p: ReleaseProbePlayer) -> void:
+	# Three takes on the same input and actual Config render path. Advance
+	# only the fixture clock, not the product timer or the host wall clock.
+	for costs: Vector2i in [Vector2i.ZERO, Vector2i(40000, 0), Vector2i(0, 22000)]:
+		p.open_config_menu()
+		_settle_page(p)
+		var point := _point(p, "cfg_exit")
+		_move(p, point)
+		var hover := p.framebuffer.surface.image.get_data()
+		var rows: Array = []
+		var watch := func(phase: String) -> void:
+			rows.append([phase, _wipe.usec])
+			if phase == "SR.ini":
+				_wipe.usec += costs.x
+			elif phase == "target_begin":
+				_wipe.usec += costs.y
+		var original_store := p.saves
+		var store := ReleaseProbeSave.new()
+		store.observe = watch
+		p.saves = store
+		p.observe = watch
+		_wipe.observe = watch
+		var submit := func(_seq: int, _stamp: int, image: Image) -> void:
+			watch.call("released_submit" if image.get_data() == hover else "wipe_submit")
+		p.framebuffer.canvas_submitted.connect(submit)
+		_mouse(p, point, MOUSE_BUTTON_LEFT, false)
+		_expect(rows == [["receipt", _wipe.usec]] and not _wipe.active() and p.app_state == p.AppState.CONFIG_MENU,
+			"Unowned release reaches the window but never persists or prepares a wipe")
+		_mouse(p, point, MOUSE_BUTTON_LEFT)
+		rows.clear()
+		var received := _wipe.usec
+		var saved := received + costs.x
+		var prepared := saved + costs.y
+		_mouse(p, point, MOUSE_BUTTON_LEFT, false)
+		_expect(rows == [["receipt", received], ["released_submit", received], ["SR.ini", received],
+			[HyConfigState.CONFIG_FILENAME, saved], ["apply_begin", saved], ["apply_end", saved],
+			["target_begin", saved], ["target_end", prepared]],
+			"Only released Config is submitted during persistence, apply and offscreen preparation")
+		_expect(_wipe._prepared_usec == prepared and _wipe.active(), "Wipe clock starts after all synchronous preparation")
+		rows.clear()
+		_wipe.advance(p, 0.180, 29999)
+		_expect(rows.is_empty() and _wipe._last_step == 0, "No preparation delay is charged to motion")
+		_wipe.advance(p, 0.001, 1)
+		_expect(rows == [["wipe_submit", prepared + 30000]] and _wipe._last_step == 8,
+			"CPU first changed submission is independently 30 ms after preparation")
+		p.framebuffer.canvas_submitted.disconnect(submit)
+		p.saves = original_store
+		p.observe = Callable()
+		_wipe.observe = Callable()
+		_settle_page(p)
+
+
 func _case(game: String) -> void:
-	var p := KogadoHyMainPlayer.new()
+	var p: KogadoHyMainPlayer = ReleaseProbePlayer.new() if game.is_empty() else KogadoHyMainPlayer.new()
 	p._page_wipe = _wipe
 	var old := OS.get_environment("KOGADO_SR_DIR")
 	var had_old := OS.has_environment("KOGADO_SR_DIR")
