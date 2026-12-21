@@ -54,6 +54,7 @@ var _settings_button := Button.new()
 var _font_panel := preload("res://core/launcher/mobile/font_panel.gd").new()
 var _settings_panel := preload("res://core/launcher/mobile/settings_panel.gd").new()
 var _manage_panel := preload("res://core/launcher/mobile/game_manage_panel.gd").new()
+var _filter_panel := preload("res://core/launcher/mobile/filter_panel.gd").new()
 var _large := false
 var _palette: Dictionary = ThemeUtil.LIGHT
 var _applied_dark := false
@@ -393,6 +394,12 @@ func _build() -> void:
 	center.add_child(_manage_panel)
 	_manage_panel.closed.connect(_close_subpanel)
 	_manage_panel.cover_changed.connect(_rebuild_shelf)
+	_manage_panel.filter_panel_requested.connect(_open_filter_panel)
+
+	_filter_panel.store = store
+	_filter_panel.hide()
+	center.add_child(_filter_panel)
+	_filter_panel.closed.connect(_close_filter_panel)
 
 	_stack.add_theme_constant_override("separation", 14)
 
@@ -585,6 +592,7 @@ func _open_fonts() -> void:
 	_stack.hide()
 	_settings_panel.hide()
 	_manage_panel.hide()
+	_filter_panel.hide()
 	_font_panel.open()
 	_scroll.scroll_vertical = 0
 
@@ -595,6 +603,7 @@ func _open_settings() -> void:
 	_stack.hide()
 	_font_panel.hide()
 	_manage_panel.hide()
+	_filter_panel.hide()
 	_settings_panel.open()
 	_scroll.scroll_vertical = 0
 
@@ -610,6 +619,7 @@ func _open_manage(uri: String) -> void:
 	_stack.hide()
 	_font_panel.hide()
 	_settings_panel.hide()
+	_filter_panel.hide()
 	_manage_panel.open_game(uri)
 	_scroll.scroll_vertical = 0
 
@@ -618,6 +628,7 @@ func _close_subpanel() -> void:
 	_font_panel.hide()
 	_settings_panel.hide()
 	_manage_panel.hide()
+	_filter_panel.hide()
 	_stack.show()
 	_scroll.scroll_vertical = 0
 
@@ -635,6 +646,24 @@ func _toggle_type() -> void:
 		_message.text = "本次字号已调整，但无法保存偏好。"
 		_message.show()
 
+
+
+func _open_filter_panel(uri: String) -> void:
+	_filter_panel.store = store
+	_stack.hide()
+	_font_panel.hide()
+	_settings_panel.hide()
+	_manage_panel.hide()
+	_filter_panel.open_game(uri)
+
+
+func _close_filter_panel() -> void:
+	_filter_panel.hide()
+	if not _manage_panel.active_uri.is_empty():
+		_manage_panel.show()
+		_manage_panel.refresh()
+	else:
+		_close_subpanel()
 
 func _apply_appearance() -> void:
 	_applied_dark = is_dark_theme()
@@ -675,6 +704,7 @@ func _apply_appearance() -> void:
 	_font_panel.apply_appearance(_palette, _large)
 	_settings_panel.apply_appearance(_palette, _large)
 	_manage_panel.apply_appearance(_palette, _large)
+	_filter_panel.apply_appearance(_palette, _large)
 	_rebuild_shelf()
 
 
@@ -685,6 +715,7 @@ func _fit() -> void:
 	_font_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
 	_settings_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
 	_manage_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
+	_filter_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
 	_scroll.size = (safe.size - Vector2(32, 24)).max(Vector2.ONE)
 
 

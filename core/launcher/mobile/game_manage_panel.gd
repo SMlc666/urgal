@@ -6,12 +6,14 @@ extends VBoxContainer
 
 signal closed
 signal cover_changed
+signal filter_panel_requested(uri: String)
 
 const ThemeUtil := preload("res://core/launcher/mobile/theme_palette.gd")
 const Store := preload("res://core/launcher/mobile/library_store.gd")
 const SaveArchive := preload("res://addons/urgal_core/save/save_archive.gd")
 const CoverCache := preload("res://core/launcher/mobile/cover_cache.gd")
 const CoverSearch := preload("res://core/launcher/mobile/cover_search.gd")
+const FilterPanel := preload("res://core/launcher/mobile/filter_panel.gd")
 
 const HTTP_TIMEOUT_SEC := 12.0
 const SEARCH_BODY_LIMIT_BYTES := 2 * 1024 * 1024 # 2 MiB JSON API limit
@@ -73,6 +75,9 @@ var _patch_section_title := Label.new()
 var _patch_notice := Label.new()
 var _patch_list := VBoxContainer.new()
 var _add_patch_btn := Button.new()
+var _filter_section_title := Label.new()
+var _filter_summary_label := Label.new()
+var _filter_btn := Button.new()
 var _back_btn := Button.new()
 var _large := false
 var _palette: Dictionary = ThemeUtil.LIGHT
@@ -158,6 +163,11 @@ func _ready() -> void:
 	add_child(_patch_list)
 	_setup_button(_add_patch_btn, "添加外部补丁目录", _request_add_patch_dialog, self)
 
+	# --- Post-Processing Filter & SR Section ---
+	_add_label(_filter_section_title, "画面滤镜与超分（GPU 离线）", 19, false)
+	_add_label(_filter_summary_label, "", 14, true)
+	_setup_button(_filter_btn, "配置画面滤镜与超分", _request_filter_panel, self)
+
 	_setup_button(_back_btn, "返回书架", cancel, self)
 	_refresh_styles()
 
@@ -210,6 +220,7 @@ func refresh() -> void:
 	_rebuild_cover_results()
 	_refresh_save_summary()
 	_refresh_patches()
+	_refresh_filter_summary()
 	_refresh_styles()
 
 
@@ -1104,6 +1115,7 @@ func _refresh_styles() -> void:
 	ThemeUtil.style_button(_export_btn, true, _palette, 16)
 	ThemeUtil.style_button(_import_btn, false, _palette, 16)
 	ThemeUtil.style_button(_add_patch_btn, false, _palette, 16)
+	ThemeUtil.style_button(_filter_btn, false, _palette, 16)
 	ThemeUtil.style_button(_back_btn, true, _palette, 18)
 	for child: Node in get_children():
 		_apply_node_typography(child)
@@ -1131,3 +1143,14 @@ static func _format_bytes(total: int) -> String:
 	if total < 1024 * 1024:
 		return "%.1f KB" % (float(total) / 1024.0)
 	return "%.2f MB" % (float(total) / (1024.0 * 1024.0))
+
+func _refresh_filter_summary() -> void:
+	if store == null or active_uri.is_empty():
+		_filter_summary_label.text = "当前：原版直通（零开销）"
+		return
+	_filter_summary_label.text = "当前：" + FilterPanel.summarize_config(store.get_filter_config(active_uri))
+
+
+func _request_filter_panel() -> void:
+	if not active_uri.is_empty():
+		filter_panel_requested.emit(active_uri)

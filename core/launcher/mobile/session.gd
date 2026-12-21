@@ -151,7 +151,8 @@ func _play(path: String) -> void:
 		"priority_order": raw_patch_opts.get("priority_order", PackedStringArray()),
 		"extra_dirs": mapped_extras,
 	}
-	var result := host.boot_game_dir(library.read_root.call(path), path, patch_opts)
+	var filter_chain := library.store.get_effective_filter_chain(path)
+	var result := host.boot_game_dir(library.read_root.call(path), path, patch_opts, filter_chain, _compute_game_bounds())
 	if not result.ok:
 		library._error("游戏未能启动：%s" % result.get("message", "请检查原版文件夹是否完整。"))
 		return
@@ -254,15 +255,19 @@ func returned() -> void:
 		library.reload()
 
 
-func _fit_game() -> void:
-	_position_toast()
-	if not is_instance_valid(host) or host.active_engine == null:
-		return
+func _compute_game_bounds() -> Rect2:
 	var bounds := Rect2(Vector2.ZERO, size) if library.store.cutout_mode == "centered_full" \
 		else Library.safe_rect(self, library.gesture_insets)
 	if overlay != null:
 		bounds = overlay.adjust_game_bounds(bounds)
-	host.active_engine.layout_mobile_player(bounds)
+	return bounds
+
+
+func _fit_game() -> void:
+	_position_toast()
+	if not is_instance_valid(host) or host.active_engine == null:
+		return
+	host.layout_post_filters(_compute_game_bounds())
 
 
 func _notification(what: int) -> void:
@@ -280,6 +285,8 @@ func _notification(what: int) -> void:
 				library._font_panel.cancel()
 			elif library._settings_panel.visible:
 				library._settings_panel.cancel()
+			elif library._filter_panel.visible:
+				library._filter_panel.cancel()
 			elif library._manage_panel.visible:
 				library._manage_panel.cancel()
 			else:

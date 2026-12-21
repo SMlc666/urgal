@@ -101,3 +101,9 @@ paths; no shared offset, full-archive copy or libc access to a URI.
   providers, cancel/reselect, revoked/moved folders, restart after process death,
   Back, cutouts and gestures, large text, pause/audio recovery, rhythm latency
   and multi-touch, movie playback and save persistence.
+
+## Post-processing filter chain and built-in super-resolution
+
+- Each library entry can select one of five built-in presets (`原版直通`, `像素锐利`, `CAS 清晰`, `二次元超分`, `夜间护眼`) or build a custom ordered filter chain with per-node toggles, reordering, parameter sliders, and light/medium/heavy performance tags from the per-game management panel.
+- All 23 built-in GPU filter nodes — including MIT-licensed VN-SR (`C08`/`C12`/`C16` 2X AI super-resolution), Anime4K CNN (`S`/`M`/`L` and `Soft S`/`M`/`L`), Anime4K auxiliary filters (`Clamp Highlights`, `Deblur DoG`, `Bilateral Mean/Median/Mode`, `Thin Lines HQ`, `Darken Lines HQ`), and built-in `CAS`, `Lanczos`, `Bicubic`, `Bilinear`, `Sharp Bilinear`, `Deband`, and `Warm Night` — are bundled offline directly in the APK (~201 KB compressed) with no runtime model downloads or NPU dependencies.
+- Filters attach strictly at the host screen output layer (`UrgalPostFilterHost`) without modifying engine-authored in-game UI. An empty chain stays in zero-overhead direct pass-through (no extra `SubViewport`), and any node that fails to parse or compile is skipped automatically so playback degrades safely without black screens.
