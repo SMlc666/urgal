@@ -154,7 +154,8 @@ class HyOriginalExplorerTests(unittest.TestCase):
                             api.await_closed_title_arm.return_value = {"status": "timeout"}
                         api.admit_title_down.return_value = {"admitted": True, "reason": "admitted",
                                                               "closes": 1, "matches": 1}
-                        api.admit_title_up.return_value = True
+                        api.admit_title_up.return_value = {"admitted": True, "reason": "admitted",
+                            "closes": 1, "matches": 1, "sample": "matched", "loss": "none", "current": None}
                         api.title_action_result.return_value = {"observed": True, "selector_ready": True,
                                                                 "refused": False}
                         yield live
@@ -195,9 +196,13 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 result._obj.value = 92 if window in (8, 9) else 999
                 return 1
 
+            def GetAsyncKeyState(self, _):
+                return 0
+
         for fault, boundary, move, kind in (
                 ("send", "move_submission", "submission_refused", "inline_title_action_pointer_refused"),
-                (None, "native_hover_gate", "position_seen", "native_action_unavailable")):
+                ("hover_rpc", "native_hover_gate", "position_seen", "native_action_unavailable"),
+                ("held_rpc", "native_capture_gate", "position_seen", "native_action_unavailable")):
             self.pids.clear()
             self.closed.clear()
             self.apis.clear()
@@ -216,7 +221,12 @@ class HyOriginalExplorerTests(unittest.TestCase):
                     api = live.ui.exports_sync
                     api.await_closed_title_arm.return_value = {"status": "armed", "id": live.pid,
                                                                   "point": [401, 336]}
-                    api.admit_title_down.side_effect = OSError("private test details")
+                    if fault == "held_rpc":
+                        api.admit_title_down.return_value = {"admitted": True, "reason": "admitted",
+                                                             "closes": 1, "matches": 1}
+                        api.admit_title_up.side_effect = OSError("private held details")
+                    else:
+                        api.admit_title_down.side_effect = OSError("private hover details")
                     yield live
 
             def tap(*args, **kwargs):
@@ -230,16 +240,24 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 result = explore(self.profile, lambda: adapter.start_hy_original_title(
                     "staged", self.profile, self.diag, lambda _: None), open_right, max_edges=1, max_depth=1)
             evidence = {"boundary": boundary, "move": move, "staging": "not_attempted"}
-            if fault is None:
-                evidence["hover"] = {"status": "rpc_error", "polls": {}, "closes": 0, "matches": 0}
+            if fault == "held_rpc":
+                evidence.update(hover={"status": "admitted", "polls": {"admitted": 1}, "closes": 1, "matches": 1},
+                    capture={"status": "rpc_error", "polls": {}, "closes": 0, "matches": 0,
+                             "sample": "none", "loss": "none", "current": None}, down="queued", up="queued")
                 self.apis[1].admit_title_down.assert_called_once_with(92, True)
+                self.apis[1].admit_title_up.assert_called_once_with(92, True)
             else:
-                self.apis[1].admit_title_down.assert_not_called()
+                if fault == "hover_rpc":
+                    evidence["hover"] = {"status": "rpc_error", "polls": {}, "closes": 0, "matches": 0}
+                    self.apis[1].admit_title_down.assert_called_once_with(92, True)
+                else:
+                    self.apis[1].admit_title_down.assert_not_called()
+                self.apis[1].admit_title_up.assert_not_called()
             self.assertEqual(self.diag["action"], {"status": "unverified", "action": "free_play",
                                                    "reason": kind, "pointer_audit": evidence})
             self.assertNotIn("private", json.dumps(self.diag))
-            self.assertEqual((self.pids, self.closed, win.flags), ([91, 92], [91, 92], [0xe001]))
-            self.apis[1].admit_title_up.assert_not_called()
+            flags = [0xe001, 2, 4] if fault == "held_rpc" else [0xe001]
+            self.assertEqual((self.pids, self.closed, win.flags), ([91, 92], [91, 92], flags))
             self.apis[1].title_action_result.assert_not_called()
             right.never_send.assert_not_called()
             self.assertEqual(result["status"], "not_run")

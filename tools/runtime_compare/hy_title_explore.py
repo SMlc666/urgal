@@ -177,7 +177,8 @@ class OriginalTitle:
                 except Exception:
                     self.diagnostics["action"]["arm_audit"] = "unavailable"
             if pointer_audit and self.diagnostics["action"]["reason"] in {
-                    "inline_title_action_pointer_refused", "native_action_unavailable"}:
+                    "inline_title_action_pointer_refused", "inline_title_action_native_unverified",
+                    "native_action_unavailable"}:
                 self.diagnostics["action"]["pointer_audit"] = pointer_audit
 
         # Native semantic observation does not certify which host input was

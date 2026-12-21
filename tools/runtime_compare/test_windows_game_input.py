@@ -281,7 +281,13 @@ class UncoalescedMoveTests(unittest.TestCase):
 
             def SendInput(self, n, input_ptr, size):
                 result = super().SendInput(n, input_ptr, size)
-                return 0 if self.fault == "down_rejected" and self.flags[-1] == 2 else result
+                if self.fault == "down_rejected" and self.flags[-1] == 2:
+                    return 0
+                if self.fault in {"up_rejected", "both_refused"} and self.flags[-1] == 4:
+                    return 0
+                if self.fault == "up_rpc" and self.flags[-1] == 4:
+                    raise OSError("fixture UP failed")
+                return result
 
             def GetAsyncKeyState(self, _):
                 return 0x8000 if self.fault == "held" else 0
@@ -304,6 +310,12 @@ class UncoalescedMoveTests(unittest.TestCase):
             ("before_down", "pre_down_recheck", "position_seen", "not_attempted", [0xe001]),
             ("held", "existing_button", "position_seen", "not_attempted", [0xe001]),
             ("down_rejected", "down_submission", "position_seen", "not_attempted", [0xe001, 2]),
+            ("capture_refused", "native_capture_gate", "position_seen", "not_attempted", [0xe001, 2, 4]),
+            ("capture_rpc", "native_capture_gate", "position_seen", "not_attempted", [0xe001, 2, 4]),
+            ("post_capture", "post_capture_recheck", "position_seen", "not_attempted", [0xe001, 2, 4]),
+            ("up_rpc", "release_submission_or_focus", "position_seen", "not_attempted", [0xe001, 2, 4]),
+            ("up_rejected", "release_submission_or_focus", "position_seen", "not_attempted", [0xe001, 2, 4]),
+            ("both_refused", "native_capture_gate", "position_seen", "not_attempted", [0xe001, 2, 4]),
             ("stationary", "completed", "position_seen", "position_seen", [0xe001, 2, 4]),
         )
 
@@ -318,11 +330,18 @@ class UncoalescedMoveTests(unittest.TestCase):
 
             def capture():
                 f.trace.append("capture")
-                return True
+                if fault == "capture_rpc":
+                    raise OSError("fixture capture RPC failed")
+                if fault == "post_capture":
+                    f.foreground = 50
+                return fault not in {"capture_refused", "both_refused"}
 
-            result = action.tap_owned_client(33, size=(800, 600), point=(401, 336), api=f,
-                before_press=hover, before_release=capture, recheck=True, expected_window=8,
-                uncoalesced_move=True, sleep=lambda secs: f.trace.append(secs), attempt=receipt)
+            try:
+                result = action.tap_owned_client(33, size=(800, 600), point=(401, 336), api=f,
+                    before_press=hover, before_release=capture, recheck=True, expected_window=8,
+                    uncoalesced_move=True, sleep=lambda secs: f.trace.append(secs), attempt=receipt)
+            except OSError as exc:
+                result = str(exc)
             return result, f.trace, f.flags, f.moves
 
         for fault, boundary, move, staging, flags in cases:
@@ -330,10 +349,19 @@ class UncoalescedMoveTests(unittest.TestCase):
                 receipt = action.PointerAttempt()
                 observed = run(fault, receipt)
                 self.assertEqual(observed, run(fault, None))
-                self.assertEqual(receipt, action.PointerAttempt(boundary, move, staging))
+                self.assertEqual((receipt.boundary, receipt.move, receipt.staging), (boundary, move, staging))
                 self.assertEqual(observed[2], flags)
-                if boundary not in {"completed", "down_submission"}:
-                    self.assertFalse(set(flags) & {2, 4})
+                if 2 not in flags:
+                    self.assertEqual((receipt.down, receipt.up), ("not_attempted", "not_attempted"))
+                elif 4 not in flags:
+                    self.assertEqual((receipt.down, receipt.up), ("submission_refused", "not_attempted"))
+                    self.assertNotIn("capture", observed[1])
+                else:
+                    up = "attempted" if fault == "up_rpc" else (
+                        "submission_refused" if fault in {"up_rejected", "both_refused"} else "queued")
+                    self.assertEqual((receipt.down, receipt.up), ("queued", up))
+                    self.assertEqual((flags.count(2), flags.count(4)), (1, 1))
+                    self.assertLess(observed[1].index("capture"), len(observed[1]) - 1)
                 if fault == "position":
                     self.assertEqual(observed[1].count(.005), 4)
 
