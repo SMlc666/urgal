@@ -184,6 +184,41 @@ current clean tracked port Git tree, not the historical port fingerprint
 in the profile. This is script entry, not rendered readiness or timing.
 
 
+## Passive Title command diagnostic (generated validation)
+
+`windows_yosuga_inline.observe(game, title_command=True)` is an internal
+opt-in diagnostic for the existing owned and fingerprinted Title source.
+It installs only the existing Window.GetCommand queue listener and never
+sends an input. The default route and its message schema are unchanged.
+
+The immediate Title GetCommand return must be `0x2702f`. The candidate
+raises the owner bar for this diagnostic: the next enclosing typed VM
+frame must be named `Title` with its saved Starting continuation
+`0x25196`. Recheck that live interpreter, native queue receiver, and
+owning frame at return, not the temporary shared GetCommand frame
+address between polls. Require a prior closed poll without a successful
+output before admitting the next successful result. Nonzero return is
+not a proof of an empty queue.
+
+A successful queue return publishes the same typed `WndSpriteCmd`
+structure used by the Config BGM observation. Only compare the two
+fixed UTF-16 IDs `ID_CONFIG` and `ID_CONTINUE`. The diagnostic returns
+`command_seen: config|continue`; it does not publish notifications,
+input positions, raw IDs, or pointers. A first queued command before
+the baseline, a foreign command, owner drift, and malformed/overlapping
+samples are non-passes. Nobody should interpret a timeout as a mismatch.
+
+This is a command-consumption witness, **not** an accepted receipt
+attributable to a host click. The previous Config and Continue CI jobs
+prove selected paths in different sessions, not that both controls were
+offered from one live native Title. Static form coordinates and a Title
+poll cannot identify currently visible, enabled, front-owner controls.
+Before automated exploration may dispatch either action, first establish
+that same-poll owned control snapshot through a source-pinned passive
+observer, then correlate an ordinary press/release with its live
+receiver and subsequent command. The new diagnostic has generated
+positive and rejection controls only; no new stock run is implied.
+
 ## Title Continue to Load-ready
 
 The paired `continue_load` route stops at the authored Load menu's active

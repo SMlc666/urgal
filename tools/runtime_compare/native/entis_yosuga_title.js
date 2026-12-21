@@ -11,6 +11,13 @@ const GET_COMMAND = '47006500740043006f006d006d0061006e006400';
 // One source-proven call argument: Config's ID_VOL_BGM -> SetBgmVolume.
 // No profile-specified pointer/stack index/range/type layout.
 const CONFIG_POLL_CONTINUATION = 0x37622;
+const TITLE_POLL = 0x2702f;
+const TITLE_RETURN_TO_STARTING = 0x25196;
+// These are two known Title command IDs, not an inventory of controls.
+const TITLE_COMMANDS = [
+    ['config', 9, '490044005f0043004f004e004600490047000000'],
+    ['continue', 11, '490044005f0043004f004e00540049004e00550045000000']
+];
 // Continue creates LoadSaveWindow with fLoad=-1, then calls run from Title.
 const TITLE_LOAD_CREATE = '020004ffffffff08020200000006000000630072006500610074006500';
 const TITLE_LOAD_RUN = '0201040a00000008020100000003000000720075006e00';
@@ -226,6 +233,32 @@ function dialogueInputBuffer(sprite) {
     }
 }
 
+// Take a stronger owner sample only for the opt-in diagnostic. The shared
+// GetCommand frame can be allocated afresh each poll. Require its direct
+// enclosing Title frame, not a deeper unrelated frame with a familiar name.
+function titleOwner(ctx, window) {
+    if (!bounded(window, 4) || (window & 3)) throw new Error();
+    const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
+    if (depth < 2 || depth > 128 || !bounded(frames, depth * 4)) throw new Error();
+    const wrapper = namedObject(u32(frames + (depth - 1) * 4), 0x52cc54, 0x40);
+    const title = namedObject(u32(frames + (depth - 2) * 4), 0x52cc54, 0x40);
+    const boundary = u32(title + 0x3c);
+    if (!boundary || boundary >= u32(wrapper + 0x3c) || wideCompare(title + 0x2c, 'Title') ||
+        typedContinuation(ctx, boundary) !== TITLE_RETURN_TO_STARTING) throw new Error();
+    return [ctx, window, title, boundary].join(':');
+}
+
+function titleCommand(command) {
+    if (!bounded(command, 0x2c) || u32(command) !== BASE + 0x12af20) throw new Error();
+    const units = u32(command + 0x0c);
+    // No free-form string, notification, parameter, pointer or queue contents
+    // leave this process. Read only bytes needed to verify known exact IDs.
+    for (const [alias, size, hex] of TITLE_COMMANDS) {
+        if (units === size && matches(u32(command + 8), hex)) return alias;
+    }
+    return null;
+}
+
 // The two Window.GetCommand callers pass the address of their own typed
 // WndSpriteCmd output at [ESP+4]. 45bcc0 publishes it only on success;
 // 44861b..44865e copies ID, notification and parameter back to the CSX object.
@@ -324,7 +357,9 @@ function validRules(rules) {
     const markers = new Set();
     return rules.every(rule => {
         if (!keys(rule, 'family,marker,where') || typeof rule.marker !== 'string' ||
-            !/^[a-z][a-z0-9_]{0,31}$/.test(rule.marker) || ['context_unavailable', 'bgm_command_context_unavailable', 'bgm_command'].includes(rule.marker) ||
+            !/^[a-z][a-z0-9_]{0,31}$/.test(rule.marker) || ['context_unavailable', 'bgm_command_context_unavailable', 'bgm_command',
+                 'title_command_seen', 'title_command_context_unavailable', 'title_command_prebaseline',
+                 'title_command_other'].includes(rule.marker) ||
             markers.has(rule.marker)) return false;
         markers.add(rule.marker);
         if (rule.family === 'window.poll') {
@@ -349,13 +384,73 @@ function validRules(rules) {
 }
 
 rpc.exports = {
-    install(expectedPath, rules) {
+    install(expectedPath, rules, diagnostic) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
         if (listeners.length || Process.platform !== 'windows' || Process.arch !== 'ia32' ||
             module.base.toUInt32() !== BASE || windowsPath(module.path) !== windowsPath(expectedPath) ||
             !validRules(rules) || !SITES.every(([site, bytes]) =>
                 site - BASE + bytes.length / 2 <= module.size && matches(site, bytes))) return false;
+        const watchTitleCommand = diagnostic === 'title_command';
+        if (diagnostic !== undefined && (!watchTitleCommand || rules.length !== 1 ||
+            rules[0].family !== 'window.poll' || rules[0].marker !== 'title' ||
+            !keys(rules[0].where, 'continuation') || rules[0].where.continuation !== TITLE_POLL)) return false;
+        let title = null, titleClosed = false, titlePending = null, titleRetired = false;
+
+        function retireTitle(reason) {
+            titleRetired = true;
+            titlePending = null;
+            send(reason);
+        }
+
+        function enterTitlePoll(invocation, ctx) {
+            if (titleRetired) return;
+            const window = invocation.context.ecx.toUInt32();
+            try {
+                if (!windowPoll(ctx, {continuation: TITLE_POLL})) {
+                    // A different script poll in the bound interpreter means
+                    // we cannot assume the old Title lifetime still exists.
+                    if (title?.ctx === ctx) retireTitle('title_command_context_unavailable');
+                    return;
+                }
+                const key = titleOwner(ctx, window);
+                if (titlePending || (title && title.key !== key)) throw new Error();
+                const token = {ctx, window, key,
+                    command: titleClosed ? u32(invocation.context.esp.toUInt32() + 4) : null};
+                titlePending = token;
+                invocation.titleReceipt = token;
+                if (title === null) {
+                    title = {ctx, key};
+                    send('title');
+                }
+            } catch (_) {
+                retireTitle('title_command_context_unavailable');
+            }
+        }
+
+        function leaveTitlePoll(invocation, result) {
+            if (titleRetired || !titlePending || invocation.titleReceipt !== titlePending) return;
+            const {command, ctx, window, key} = titlePending;
+            titlePending = null;
+            try {
+                if (!windowPoll(ctx, {continuation: TITLE_POLL}) || titleOwner(ctx, window) !== key) throw new Error();
+                if (result.toInt32() !== 0) {
+                    // No successful output from this poll. This is not a claim
+                    // that every queue was empty or that any control was ready.
+                    titleClosed = true;
+                    return;
+                }
+                if (command === null) {
+                    retireTitle('title_command_prebaseline');
+                    return;
+                }
+                const control = titleCommand(command);
+                retireTitle(control === null ? 'title_command_other' : {marker: 'title_command_seen', control});
+            } catch (_) {
+                retireTitle('title_command_context_unavailable');
+            }
+        }
+
         let next = 0, configWindow = 0, configContext = 0;
         let startContext = 0, dialogue = null, dialogueRetired = false, lastDialogueProbe = -1, page = null;
         const observePage = rules.length === 3 && rules[0].marker === 'title' &&
@@ -390,6 +485,10 @@ rpc.exports = {
                     const caller = this.returnAddress.toUInt32();
                     if (caller !== BASE + 0x485d5 && caller !== BASE + 0x48615) return;
                     const ctx = this.context.edi.toUInt32();
+                    if (watchTitleCommand) {
+                        enterTitlePoll(this, ctx);
+                        return;
+                    }
                     const wantsBgm = rules[next]?.where.value === 'bgm_step';
                     if (wantsBgm) {
                         // Reuse only this existing poll callback. An unrelated
@@ -456,6 +555,10 @@ rpc.exports = {
                     });
                 },
                 onLeave(result) {
+                    if (watchTitleCommand) {
+                        leaveTitlePoll(this, result);
+                        return;
+                    }
                     if (this.commandOrdinal !== next || result.toInt32() !== 0) return;
                     try {
                         const receipt = bgmCommand(this.bgmCommand);
@@ -465,6 +568,12 @@ rpc.exports = {
                     }
                 }
             }));
+            // The passive Title command witness only needs the queue listener.
+            if (watchTitleCommand) {
+                Interceptor.flush();
+                return true;
+            }
+
             // Frida's instruction-probe form: EAX = committed CSX entry and
             // EBP = interpreter. No function-argument or return-address view.
             listeners.push(Interceptor.attach(ptr(CALL_COMMIT), function () {
