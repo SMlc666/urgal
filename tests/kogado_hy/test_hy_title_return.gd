@@ -41,6 +41,30 @@ class Art extends RefCounted:
 		return image.save_png_to_buffer()
 
 
+class CanvasProbe extends RefCounted:
+	# Observe the pixels handed to ImageTexture, not merely the mutable
+	# backing canvas. This is a CPU submission check, not display readback.
+	var counts := Vector2i.ZERO
+	var paired := true
+	var pixels := PackedByteArray()
+
+	func _init(fb: UrgalFramebuffer) -> void:
+		fb.texture.changed.connect(_texture_changed)
+		fb.canvas_submitted.connect(_canvas_submitted)
+
+	func _texture_changed() -> void:
+		counts.x += 1
+
+	func _canvas_submitted(_sequence: int, _stamp: int, image: Image) -> void:
+		counts.y += 1
+		paired = paired and counts.x == counts.y
+		pixels = image.get_data()
+
+	func matches(before: Vector2i, deliveries: int, expected: Image) -> bool:
+		return counts == before + Vector2i.ONE * deliveries and paired \
+			and pixels == expected.get_data()
+
+
 func _initialize() -> void:
 	call_deferred("_run")
 
@@ -105,7 +129,7 @@ func _player(game: String, bad_mask := false) -> KogadoHyMainPlayer:
 	return p
 
 
-func _album(p: KogadoHyMainPlayer) -> Image:
+func _album(p: KogadoHyMainPlayer, probe: CanvasProbe) -> Image:
 	p.open_album_menu()
 	var at := Vector2(p.extra_ui_renderer.component_rect("TAlbumMenu", "ExitBtn").get_center())
 	for button in [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_WHEEL_UP]:
@@ -117,14 +141,19 @@ func _album(p: KogadoHyMainPlayer) -> Image:
 	_button(at, true)
 	_button(Vector2(641, 480), false)
 	_expect(p.app_state == p.AppState.ALBUM_MENU, "non-left, cancellation and clipped release cannot leave Album")
+	var before := probe.counts
 	_button(at, true)
 	var held := _copy(p)
-	_expect(p.app_state == p.AppState.ALBUM_MENU, "Album Exit press alone does not leave")
+	_expect(p.app_state == p.AppState.ALBUM_MENU and probe.matches(before, 1, held),
+		"Album Exit press submits the held frame without leaving")
+	before = probe.counts
 	_button(at, false)
+	_expect(p.app_state == p.AppState.TITLE_RETURN and probe.matches(before, 0, held),
+		"Album Exit release retains the already submitted source")
 	return held
 
 
-func _avg(p: KogadoHyMainPlayer) -> Image:
+func _avg(p: KogadoHyMainPlayer, probe: CanvasProbe) -> Image:
 	var vm := SR01ScriptVM.new()
 	vm.waiting_stage = true
 	p.engine.vm = vm
@@ -147,17 +176,26 @@ func _avg(p: KogadoHyMainPlayer) -> Image:
 	_expect(not p.avg_menu_open and p.app_state == p.AppState.AVG, "cancel closes MenuWin without a supervisor return")
 	_button(Vector2(5, 5), true, MOUSE_BUTTON_RIGHT)
 	Isolation.deliver_menu_phases(p)
+	var before := probe.counts
 	_button(leave, true)
 	p._process(20.0 / 30.0)
-	_expect(p.avg_menu_open and p.system_ui_renderer.menu_win.is_ready(), "AVG Title press waits for release")
+	_expect(p.avg_menu_open and p.system_ui_renderer.menu_win.is_ready() and probe.matches(before, 0, _copy(p)),
+		"AVG Title press retains the settled menu frame until release")
 	_button(leave, false)
+	_expect(p.app_state == p.AppState.AVG and probe.matches(before, 1, _copy(p)),
+		"AVG Title release submits the start of menu close before the return")
+	before = probe.counts
 	Isolation.deliver_menu_phases(p, 12)
 	var held := _copy(p)
+	_expect(probe.matches(before, 12, held), "AVG menu close submits its last outgoing frame")
+	before = probe.counts
 	p._process(1.0 / 30.0)
+	_expect(p.app_state == p.AppState.TITLE_RETURN and probe.matches(before, 0, held),
+		"AVG supervisor handoff retains the last submitted outgoing frame")
 	return held
 
 
-func _phase_pixels(p: KogadoHyMainPlayer, outgoing: Image, title: Image, label: String) -> void:
+func _phase_pixels(p: KogadoHyMainPlayer, probe: CanvasProbe, outgoing: Image, title: Image, label: String) -> void:
 	var atlas := p.surface_renderer.load_surface("SR/Wait")
 	var noise := p.surface_renderer.load_surface("SR/" + NOISE)
 	if atlas == null or noise == null:
@@ -166,46 +204,62 @@ func _phase_pixels(p: KogadoHyMainPlayer, outgoing: Image, title: Image, label: 
 	var load_at := Vector2(p.surface_renderer.title_rect("load").get_center())
 	_expect(p.app_state != p.AppState.TITLE and _copy(p).get_data() == outgoing.get_data(),
 		label + " release retains frozen outgoing before first tick")
+	var before := probe.counts
 	_button(load_at, true)
 	_button(load_at, false)
 	_key(KEY_ESCAPE)
-	_expect(p.app_state != p.AppState.LOAD_MENU, label + " ignores early title input")
+	p._process(0.0)
+	_expect(p.app_state == p.AppState.TITLE_RETURN and probe.matches(before, 0, outgoing),
+		label + " ignores early input and a zero-delta delivery")
 	var previous_tick := 0
 	for tick in [1, 16, 32]:
+		before = probe.counts
 		p._process(float(tick - previous_tick) / 30.0)
 		previous_tick = tick
 		var frame := _copy(p)
+		_expect(probe.matches(before, 1, frame), label + " source→Wait tick%d submits its own texture update" % tick)
 		for loc in WATCH:
 			_expect(frame.get_pixelv(loc) == _rgb(outgoing.get_pixelv(loc), _wait_at(atlas.image, loc, 0), tick * 4),
 				label + " source→Wait tick%d pixel %s" % [tick, loc])
-		p._render_current_state()
 	var wait0 := _copy(p)
+	before = probe.counts
 	var offscreen := UrgalSurface.new(640, 480, Color.WHITE)
 	_expect(p.surface_renderer.paint_title_base_into(offscreen) and offscreen.image.get_data() == title.get_data(),
 		label + " offscreen Title contains the complete image including alpha buttons")
-	_expect(_copy(p).get_data() == wait0.get_data(), label + " offscreen draw cannot alter the live Wait surface")
+	_expect(_copy(p).get_data() == wait0.get_data() and probe.matches(before, 0, wait0),
+		label + " offscreen Title assembly neither changes nor submits the live Wait surface")
 	# A delayed preparation tick shows heartbeat 1 before the Noise stage.
 	p._process(1.0)
 	var expected_wait := UrgalSurface.new(640, 480, Color.BLACK).image
 	expected_wait.blit_rect(atlas.image, Rect2i(0, 0, 240, 72), WAIT_ORIGIN)
 	expected_wait.blit_rect(atlas.image, Rect2i(0, 72, 240, 28), WAIT_ORIGIN + Vector2i(0, 44))
-	_expect(_copy(p).get_data() == expected_wait.get_data(), label + " preparation publishes only the complete heartbeat")
+	_expect(_copy(p).get_data() == expected_wait.get_data() and probe.matches(before, 1, expected_wait),
+		label + " preparation submits only the complete heartbeat")
+	before = probe.counts
 	p._process(0.0)
-	_expect(_copy(p).get_data() == expected_wait.get_data(), label + " no elapsed reveal cannot publish preassembled Title")
-	p._process(16.0 / 30.0)
-	var reveal := _copy(p)
-	for loc in WATCH:
-		var mask := noise.image.get_pixelv(loc)
-		var m := int((mask.r8 + mask.g8 + mask.b8) / 3)
-		var w := (17 * clampi(m + 128 - 240, 0, 15) + 1) >> 1
-		_expect(reveal.get_pixelv(loc) == _rgb(_wait_at(atlas.image, loc, 1), title.get_pixelv(loc), w),
-			label + " Noise removes Wait pixels by native mask at " + str(loc))
+	_expect(probe.matches(before, 0, expected_wait), label + " no elapsed reveal cannot submit preassembled Title")
+	previous_tick = 0
+	for tick in [1, 16]:
+		before = probe.counts
+		p._process(float(tick - previous_tick) / 30.0)
+		previous_tick = tick
+		var reveal := _copy(p)
+		_expect(probe.matches(before, 1, reveal), label + " Noise tick%d submits its own texture update" % tick)
+		for loc in WATCH:
+			var mask := noise.image.get_pixelv(loc)
+			var m := int((mask.r8 + mask.g8 + mask.b8) / 3)
+			var w := (17 * clampi(m + tick * 8 - 240, 0, 15) + 1) >> 1
+			_expect(reveal.get_pixelv(loc) == _rgb(_wait_at(atlas.image, loc, 1), title.get_pixelv(loc), w),
+				label + " Noise tick%d removes Wait pixels by native mask at %s" % [tick, loc])
 	_button(load_at, true) # No matching press can leak from inside the wipe.
+	before = probe.counts
 	p._process(16.0 / 30.0)
-	_expect(p.app_state == p.AppState.TITLE and _copy(p).get_data() == title.get_data(),
-		label + " terminal Title pixels become the only active page")
+	_expect(p.app_state == p.AppState.TITLE and _copy(p).get_data() == title.get_data() and probe.matches(before, 1, title),
+		label + " terminal Title pixels become the only active page and texture")
+	before = probe.counts
 	_button(load_at, false)
-	_expect(p.app_state == p.AppState.TITLE, label + " late release cannot retarget the new Title")
+	_expect(p.app_state == p.AppState.TITLE and probe.matches(before, 0, title),
+		label + " late release cannot retarget or repaint the new Title")
 	_button(load_at, true)
 	_button(load_at, false)
 	_expect(p.app_state == p.AppState.LOAD_MENU, label + " fresh matching action works after presentation")
@@ -217,7 +271,7 @@ func _missing_rule_fallback() -> void:
 		_expect(false, "Malformed Noise fixture cannot boot")
 		return
 	var title := _copy(p)
-	_album(p)
+	_album(p, CanvasProbe.new(p.framebuffer))
 	p._process(12.0) # A late frame must still publish the whole Wait0 first.
 	var wait := p.surface_renderer.load_surface("SR/Wait")
 	_expect(p.app_state != p.AppState.TITLE and _copy(p).get_pixelv(WAIT_ORIGIN) == wait.image.get_pixel(0, 0),
@@ -242,8 +296,9 @@ func _run() -> void:
 				_expect(false, route + " cannot boot")
 				continue
 			var title := _copy(p)
-			var outgoing := _album(p) if route == "Album" else _avg(p)
-			_phase_pixels(p, outgoing, title, route)
+			var probe := CanvasProbe.new(p.framebuffer)
+			var outgoing := _album(p, probe) if route == "Album" else _avg(p, probe)
+			_phase_pixels(p, probe, outgoing, title, route)
 			p.free()
 	print("Hy Title return failures=", _failures)
 	quit(1 if _failures else 0)
