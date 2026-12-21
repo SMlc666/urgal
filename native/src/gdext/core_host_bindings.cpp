@@ -308,7 +308,17 @@ void call_core_host_create_instance(void*, GDExtensionClassInstancePtr instance,
     });
     int32_t rc = inst->api->create(&desc, &created);
     if (rc != URGAL_CORE_OK || !created) {
+        std::string detail;
+        {
+            std::lock_guard<std::mutex> lk(inst->msg_mutex);
+            if (!inst->message_boxes.empty()) {
+                detail = inst->message_boxes.back();
+            }
+        }
         inst->last_error = "create_instance: core create failed with status " + std::to_string(rc);
+        if (!detail.empty()) {
+            inst->last_error += " (" + detail + ")";
+        }
         set_return_bool(r_ret, false);
         return;
     }
@@ -359,7 +369,17 @@ void call_core_host_step(void*, GDExtensionClassInstancePtr instance, const GDEx
     res.struct_size = static_cast<uint32_t>(sizeof(UrgalStepResultV1));
     int32_t rc = inst->api->step(inst->core_instance, dt_us, &res);
     if (rc != URGAL_CORE_OK) {
+        std::string detail;
+        {
+            std::lock_guard<std::mutex> lk(inst->msg_mutex);
+            if (!inst->message_boxes.empty()) {
+                detail = inst->message_boxes.back();
+            }
+        }
         inst->last_error = "step: core step failed with status " + std::to_string(rc);
+        if (!detail.empty()) {
+            inst->last_error += " (" + detail + ")";
+        }
         set_return_int(r_ret, rc);
         return;
     }
