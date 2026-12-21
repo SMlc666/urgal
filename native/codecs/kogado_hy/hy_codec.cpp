@@ -695,8 +695,14 @@ bool HyPackArchive::open(const std::string& path, std::string* err_out) {
         if (err_out) *err_out = "Failed to open archive: " + path;
         return false;
     }
+    if (!read_directory(*f, err_out)) return false;
+    path_ = path;
+    return true;
+}
+
+bool HyPackArchive::read_directory(Reader& reader, std::string* err_out) {
     uint8_t hdr[16];
-    if (f->read(hdr, 16) != 16 || std::memcmp(hdr, "HyPack", 6) != 0) {
+    if (reader.read(hdr, 16) != 16 || std::memcmp(hdr, "HyPack", 6) != 0) {
         if (err_out) *err_out = "Invalid HyPack magic";
         return false;
     }
@@ -705,19 +711,19 @@ bool HyPackArchive::open(const std::string& path, std::string* err_out) {
     uint32_t file_count = read_u32_le(hdr + 12);
 
     const uint64_t table_offset = 16ull + data_size_;
-    if (table_offset > f->length || file_count > (f->length - table_offset) / 48 ||
-        file_count > 1000000 || !f->seek(table_offset)) {
+    if (table_offset > reader.length || file_count > (reader.length - table_offset) / 48 ||
+        file_count > 1000000 || !reader.seek(table_offset)) {
         if (err_out) *err_out = "Invalid HyPack table range";
         return false;
     }
     std::vector<uint8_t> tbl(static_cast<size_t>(file_count) * 48);
-    if (f->read(tbl.data(), tbl.size()) != tbl.size()) {
+    if (reader.read(tbl.data(), tbl.size()) != tbl.size()) {
         if (err_out) *err_out = "Truncated HyPack entry table";
         return false;
     }
     uint8_t crc_buf[2] = {0, 0};
     archive_crc_ = 0;
-    if (f->read(crc_buf, 2) == 2) {
+    if (reader.read(crc_buf, 2) == 2) {
         archive_crc_ = read_u16_le(crc_buf);
     }
 
@@ -753,7 +759,6 @@ bool HyPackArchive::open(const std::string& path, std::string* err_out) {
         entries_.push_back(std::move(e));
     }
 
-    path_ = path;
     return true;
 }
 
@@ -784,14 +789,19 @@ std::vector<uint8_t> HyPackArchive::read_entry(const HyPackEntry& entry, bool ve
         if (err_out) *err_out = "Failed to reopen archive";
         return {};
     }
+    return read_payload(*f, entry, verify_crc, err_out);
+}
+
+std::vector<uint8_t> HyPackArchive::read_payload(Reader& reader, const HyPackEntry& entry, bool verify_crc,
+                                                  std::string* err_out) {
     if (entry.psize > MAX_DECODE_BYTES || entry.usize > MAX_DECODE_BYTES ||
-        entry.offset > f->length || entry.psize > f->length - entry.offset ||
-        !f->seek(entry.offset)) {
+        entry.offset > reader.length || entry.psize > reader.length - entry.offset ||
+        !reader.seek(entry.offset)) {
         if (err_out) *err_out = "HyPack entry exceeds archive or decode bounds";
         return {};
     }
     std::vector<uint8_t> raw(entry.psize);
-    if (f->read(raw.data(), raw.size()) != raw.size()) {
+    if (reader.read(raw.data(), raw.size()) != raw.size()) {
         if (err_out) *err_out = "Truncated entry payload";
         return {};
     }
@@ -820,6 +830,20 @@ std::vector<uint8_t> HyPackArchive::read_file(const std::string& name, bool veri
         return {};
     }
     return read_entry(*e, verify_crc, err_out);
+}
+
+std::vector<uint8_t> HyPackArchive::read_first_nonempty(const std::string& path, const std::string& first,
+                                                        const std::string& second) {
+    auto reader = Reader::open(path);
+    HyPackArchive archive;
+    if (!reader || !archive.read_directory(*reader, nullptr)) return {};
+    for (const auto* name : {&first, &second}) {
+        if (const auto* entry = archive.find_entry(*name)) {
+            auto data = read_payload(*reader, *entry, true, nullptr);
+            if (!data.empty()) return data;
+        }
+    }
+    return {};
 }
 
 std::string HyPackArchive::to_tsv_manifest() const {

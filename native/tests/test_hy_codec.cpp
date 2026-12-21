@@ -1,6 +1,8 @@
 #include "../codecs/kogado_hy/hy_codec.hpp"
 #include "../include/urgal_rgba.hpp"
+#include "../include/urgal_reader.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -44,6 +46,131 @@ static bool qualified_names() {
     fs::remove(dir);
     return ok;
 }
+
+
+namespace {
+using urgal::Reader;
+
+constexpr char voice_test_path[] = "content://urgal-fixture/voice.pak";
+struct VoiceEntry {
+    std::string name;
+    std::vector<uint8_t> bytes;
+    bool bad_crc = false;
+    uint8_t comp_type = 0;
+};
+struct VoiceReadCounts {
+    size_t opens = 0, directories = 0, directory_bytes = 0, payload_reads = 0;
+    bool operator==(const VoiceReadCounts&) const = default;
+};
+std::vector<uint8_t> voice_fixture;
+size_t voice_table;
+VoiceReadCounts voice_counts;
+
+void write_u32(uint8_t* out, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) out[i] = static_cast<uint8_t>(value >> (8 * i));
+}
+
+void voice_pack(std::initializer_list<VoiceEntry> entries) {
+    // Count actual Reader calls without timing assumptions or disk/system noise.
+    voice_table = 16;
+    for (const auto& e : entries) voice_table += e.bytes.size();
+    voice_fixture.assign(voice_table + entries.size() * 48 + 2, 0);
+    std::memcpy(voice_fixture.data(), "HyPack", 6);
+    voice_fixture[6] = 3;
+    write_u32(voice_fixture.data() + 8, static_cast<uint32_t>(voice_table - 16));
+    write_u32(voice_fixture.data() + 12, static_cast<uint32_t>(entries.size()));
+    size_t at = 16, row = voice_table;
+    for (const auto& e : entries) {
+        std::copy(e.bytes.begin(), e.bytes.end(), voice_fixture.begin() + at);
+        std::copy(e.name.begin(), e.name.end(), voice_fixture.begin() + row);
+        write_u32(&voice_fixture[row + 24], static_cast<uint32_t>(at - 16));
+        write_u32(&voice_fixture[row + 28], static_cast<uint32_t>(e.bytes.size()));
+        write_u32(&voice_fixture[row + 32], static_cast<uint32_t>(e.bytes.size()));
+        voice_fixture[row + 36] = e.comp_type;
+        if (e.bad_crc) {
+            const auto wrong = crc16(e.bytes.data(), e.bytes.size()) ^ 1;
+            voice_fixture[row + 37] = 1;
+            voice_fixture[row + 38] = static_cast<uint8_t>(wrong);
+            voice_fixture[row + 39] = static_cast<uint8_t>(wrong >> 8);
+        }
+        at += e.bytes.size();
+        row += 48;
+    }
+}
+
+class VoiceCountReader final : public Reader {
+public:
+    VoiceCountReader() { length = voice_fixture.size(); }
+    bool seek(uint64_t offset) override {
+        if (offset > length) return false;
+        position_ = static_cast<size_t>(offset);
+        return true;
+    }
+    size_t read(uint8_t* dst, size_t count) override {
+        const auto n = std::min(count, voice_fixture.size() - position_);
+        if (position_ == voice_table && n >= 48) {
+            ++voice_counts.directories;
+            voice_counts.directory_bytes += n;
+        } else if (position_ >= 16 && position_ < voice_table && n) {
+            ++voice_counts.payload_reads;
+        }
+        if (n) std::copy_n(voice_fixture.begin() + position_, n, dst);
+        position_ += n;
+        return n;
+    }
+private:
+    size_t position_ = 0;
+};
+
+bool voice_first_nonempty() {
+    const auto old_open_virtual = Reader::open_virtual;
+    struct Restore {
+        decltype(Reader::open_virtual) saved;
+        ~Restore() { Reader::open_virtual = saved; }
+    } restore{old_open_virtual};
+    Reader::open_virtual = [](const std::string& path) -> Reader::Ptr {
+        if (path != voice_test_path) return {};
+        ++voice_counts.opens;
+        return std::make_unique<VoiceCountReader>();
+    };
+    const std::string first = "001004", second = "001004.wav";
+    const auto compare = [&](std::vector<uint8_t> expected, VoiceReadCounts before,
+                              VoiceReadCounts after, const char* name) {
+        voice_counts = {};
+        std::vector<uint8_t> prior;
+        for (const auto* entry : {&first, &second}) {
+            HyPackArchive archive;
+            if (archive.open(voice_test_path)) prior = archive.read_file(*entry);
+            if (!prior.empty()) break;
+        }
+        const auto prior_counts = voice_counts;
+        voice_counts = {};
+        const auto actual = HyPackArchive::read_first_nonempty(voice_test_path, first, second);
+        std::cout << "[Hy voice pack] " << name
+                  << " opens=" << prior_counts.opens << "->" << voice_counts.opens
+                  << " directories=" << prior_counts.directories << "->" << voice_counts.directories
+                  << " directory_bytes=" << prior_counts.directory_bytes << "->" << voice_counts.directory_bytes
+                  << " payload_reads=" << prior_counts.payload_reads << "->" << voice_counts.payload_reads << '\n';
+        return prior == expected && actual == expected && prior_counts == before && voice_counts == after;
+    };
+    // Even non-audio bytes are selected if nonempty: WAV validation remains
+    // the existing caller's job. Case-folded .wav is still the alternate.
+    voice_pack({{first, {14}}, {"001004.WAV", {21, 22}}});
+    if (!compare({14}, {2, 1, 96, 1}, {1, 1, 96, 1}, "nonempty primary")) return false;
+    voice_pack({{"001004.WAV", {32}}}); // Same path reopened; no cached old directory/payload.
+    if (!compare({32}, {3, 2, 96, 1}, {1, 1, 48, 1}, "qualified fallback")) return false;
+    voice_pack({{first, {}}, {second, {43}}});
+    if (!compare({43}, {4, 2, 192, 1}, {1, 1, 96, 1}, "empty primary")) return false;
+    voice_pack({{first, {54}, true}, {second, {65}}});
+    if (!compare({65}, {4, 2, 192, 2}, {1, 1, 96, 2}, "CRC refusal")) return false;
+    voice_pack({{first, {76}, false, 2}, {second, {87}}}); // Truncated Cocotte entry.
+    if (!compare({87}, {4, 2, 192, 2}, {1, 1, 96, 2}, "decode refusal")) return false;
+    voice_pack({{"other", {98}}});
+    if (!compare({}, {2, 2, 96, 0}, {1, 1, 48, 0}, "missing aliases")) return false;
+    voice_fixture.resize(voice_table + 47); // Complete header, truncated table.
+    return compare({}, {2, 0, 0, 0}, {1, 0, 0, 0}, "malformed directory");
+}
+} // namespace
 
 
 static bool masked_rgba_domain() {
@@ -193,6 +320,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::cout << "[PASS] HyPack qualified filenames and 21+3 boundary\n";
+    if (!voice_first_nonempty()) {
+        std::cerr << "[FAIL] HyPack ordered voice entries and single-reader bounds\n";
+        return 1;
+    }
+    std::cout << "[PASS] HyPack ordered first nonempty bytes with one request-local reader\n";
     // 1. Mariel + NotCoding + RangeCoder synthetic round-trip tests
     {
         std::vector<uint8_t> sample;

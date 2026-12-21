@@ -235,6 +235,15 @@ void call_hypack_read_entry(void*, GDExtensionClassInstancePtr, const GDExtensio
     set_return_bytes(r_ret, out);
 }
 
+void call_hypack_read_first_nonempty(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args,
+                                    GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 3) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    const auto path = variant_to_std_string(args[0]);
+    const auto first = variant_to_std_string(args[1]);
+    const auto second = variant_to_std_string(args[2]);
+    set_return_bytes(r_ret, urgal::hy::HyPackArchive::read_first_nonempty(path, first, second));
+}
+
 } // namespace
 
 void register_hy_codec_bindings() {
@@ -289,6 +298,10 @@ void register_hy_codec_bindings() {
         register_method(cls, "hypack_read_entry_bounded", call_hypack_read_entry, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}, {"entry_name", GDEXTENSION_VARIANT_TYPE_STRING},
              {"limit", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "hypack_read_first_nonempty", call_hypack_read_first_nonempty,
+            GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+            {{"pak_path", GDEXTENSION_VARIANT_TYPE_STRING}, {"first", GDEXTENSION_VARIANT_TYPE_STRING},
+             {"second", GDEXTENSION_VARIANT_TYPE_STRING}});
     });
 }
 
