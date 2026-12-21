@@ -486,6 +486,15 @@ export engine or fixture data. Even a verified right receipt returns
 `status: not_run`, `original: not_run`, and exit 3. The synthetic channel
 does not certify this authored app or a paired comparison.
 
+Hosted qualification is the owner-dispatched **Native runtime profile**
+`entis-yosuga-port-title` with `entis_config_source=cache` and all other
+options at their defaults. An exact authenticated cache miss stops without
+warming or downloading. The same existing Entis codec and staged fixture
+are used, no original or Frida is started, and no artifacts are uploaded.
+The fixed `ENTIS_PORT_TITLE` receipt reports only allowed action, enabled set,
+and ready scene for an observed right; original and comparison remain
+`not_run` even when the owned diagnostic succeeds.
+
 ## Title, Config, and return to Title
 
 In the title-owned Config, the Story-only `ID_TITLE` and `ID_END` actions
