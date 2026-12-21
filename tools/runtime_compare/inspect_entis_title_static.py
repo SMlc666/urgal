@@ -21,6 +21,13 @@ WANTED = {
     b"user32.dll": {b"BeginPaint", b"EndPaint"},
     b"kernel32.dll": {b"GetCurrentThreadId", b"WaitForSingleObject", b"ReleaseMutex", b"SetEvent"},
 }
+QUEUE_IMPORT_FIELDS = (
+    ("user32_dispatch", b"DispatchMessage"),
+    ("user32_get", b"GetMessage"),
+    ("user32_peek", b"PeekMessage"),
+)
+QUEUE_IMPORTS = {b"user32.dll": {name + variant for _, name in QUEUE_IMPORT_FIELDS
+                                for variant in (b"A", b"W")}}
 LINE = re.compile(r"^\s*([0-9a-f]+):\s*([a-z.][a-z0-9.]*|<unknown>|\(bad\))\s*(.*?)\s*$", re.I)
 REG = r"e(?:ax|bx|cx|dx|si|di)"
 MEMBER = re.compile(rf"({REG}),dwordptr\[\s*({REG})(?:\+((?:0x[0-9a-f]+|\d+)))?\]", re.I)
@@ -114,7 +121,7 @@ class PE:
         require(end and value and all(32 <= b <= 126 for b in value), "imports_unverified")
         return value
 
-    def named_imports(self):
+    def named_imports(self, wanted=WANTED):
         start, size = self.import_directory
         require(start and 20 <= size <= 0x20000, "imports_unverified")
         result = {}
@@ -124,7 +131,7 @@ class PE:
                 return result
             table, _, _, dll, iat = record
             require(dll and iat, "imports_unverified")
-            names = WANTED.get(self.asciiz(dll).lower())
+            names = wanted.get(self.asciiz(dll).lower())
             if names is None:
                 continue
             for j in range(768):
@@ -449,6 +456,25 @@ def paint_topology(pe, disasm, imports):
         return results[0]
     raise Refused("paint_pair_without_dispatch_stencil" if pair_seen else "paint_pair_not_observed")
 
+def queue_import_receipt(pe):
+    # Only regular named USER32 imports in this exact PE; never a caller,
+    # owning HWND/thread, shared MSG, or proof of queuing or delivery.
+    result = {"queue_dispatch_site": "not_anchored"}
+    try:
+        names = set(pe.named_imports(QUEUE_IMPORTS).values())
+    except Refused:
+        result.update({field: "unverified" for field, _ in QUEUE_IMPORT_FIELDS})
+        return result
+    for field, name in QUEUE_IMPORT_FIELDS:
+        ansi = name + b"A" in names
+        wide = name + b"W" in names
+        if ansi:
+            result[field] = "both" if wide else "ansi"
+        else:
+            result[field] = "unicode" if wide else "none"
+    return result
+
+
 def inspect(data, disasm):
     out = {"status": "unavailable"}
     try:
@@ -461,6 +487,7 @@ def inspect(data, disasm):
             imports = pe.named_imports()
         except Refused:
             raise Refused("imports_unverified") from None
+        out.update(queue_import_receipt(pe))
         out["queue_ecx"] = local_receiver_shape(disasm(CALLBACK, RETURNS[-1]))
         out["paint"] = paint_topology(pe, disasm, imports)
         out.update(status="manual_review", reason="exact_owner_and_lock_unverified")
