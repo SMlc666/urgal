@@ -19,6 +19,24 @@ func _run() -> void:
 	finish(self, args[1], result)
 
 
+# Godot 4.7 on Windows returns the allocated buffer, not ReadFile's
+# actual byte count. Single-byte reads avoid a padded length or a
+# fabricated opcode from an unread final byte, on either OS.
+static func _read_request(reader: Callable, nonce: String) -> String:
+	for expected: int in (nonce + ":").to_ascii_buffer():
+		var byte: PackedByteArray = reader.call(1)
+		if byte.size() != 1 or byte[0] != expected:
+			return ""
+	var opcode: PackedByteArray = reader.call(1)
+	if opcode.size() != 1:
+		return ""
+	var extra: PackedByteArray = reader.call(1)
+	if not extra.is_empty():
+		return ""
+	var code := opcode.get_string_from_ascii()
+	return code if code == "X" or ACTIONS.has(code) else ""
+
+
 static func serve(tree: SceneTree, game: String, nonce: String) -> Dictionary:
 	if not game.is_absolute_path() or not DirAccess.dir_exists_absolute(game) or nonce.length() != 32:
 		return {}
@@ -50,14 +68,11 @@ static func serve(tree: SceneTree, game: String, nonce: String) -> Dictionary:
 				print(PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))
 				# Park at this exact frame. Python owns the child and bounds this
 				# blocking read; it submits one code and closes its write pipe.
-				var raw := OS.read_buffer_from_stdin(35)
-				var request := raw.get_string_from_ascii()
-				if raw.size() == 34 and request.begins_with(nonce + ":"):
-					var code := request.substr(33, 1)
-					if code == "X":
-						result = {"kind": "closed"}
-					elif ACTIONS.has(code):
-						result = await _observe_branch(tree, host, player, offer, ACTIONS[code])
+				var code := _read_request(OS.read_buffer_from_stdin, nonce)
+				if code == "X":
+					result = {"kind": "closed"}
+				elif ACTIONS.has(code):
+					result = await _observe_branch(tree, host, player, offer, ACTIONS[code])
 				break
 	host.stop_game()
 	var saved := DirAccess.open(saves.get_game_dir()) if saves != null else null

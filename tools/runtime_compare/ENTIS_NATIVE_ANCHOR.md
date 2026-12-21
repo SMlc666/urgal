@@ -310,6 +310,16 @@ file-backed code section and verify both targets within it. The LLVM query
 uses only bounded addresses and [requires the COFF code flag](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Object/COFFObjectFile.cpp),
 not a section name. A raw span outside the loaded code extent or a section
 of the wrong type still cannot qualify.
+[Run #368](https://github.com/SMlc666/urgal/actions/runs/50868619742/job/157009407986)
+verified the exact cache and staged source, then refused the earlier
+combined section virtual-extent check before checking the queue. This
+did not identify which part of that check failed. The locator now
+bounds loaded spans by `VirtualSize` within `SizeOfImage` and
+checks file bytes by `PointerToRawData` and `SizeOfRawData`
+independently. File padding cannot enlarge a loaded span or qualify
+code; a zero-filled loaded span still participates in overlap checks.
+Starts in the headers or outside the image, missing declared loaded
+extent, and loaded ends beyond the image have separate fixed reasons.
 
 Then the smallest live discriminator is **one natural `WM_PAINT` or
 `WM_TIMER` owner sample inside that already-held lock**, between fresh

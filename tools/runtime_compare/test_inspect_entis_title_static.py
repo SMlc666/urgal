@@ -219,12 +219,47 @@ class StaticLocatorTests(unittest.TestCase):
         broken = self.run_fixture(code_label=b".wndcode", queue_mutation=1)
         self.assertEqual(broken["reason"], "queue_anchor_unverified")
 
+    def test_file_only_padding_does_not_extend_the_loaded_image_or_overlap_bss(self):
+        expected = self.run_fixture()
+        self.assertEqual(expected["status"], "manual_review", expected)
+        for zero_fill in (False, True):
+            with self.subTest(zero_fill=zero_fill):
+                data = bytearray(fixture(zero_fill=zero_fill))
+                # Keep the declared loaded range [0x62000, 0x63000).
+                # Add one entirely file-only block to this section's raw data.
+                data.extend(bytes(0x200))
+                struct.pack_into("<I", data, 0x1A0 + 16, 0x1200)
+                if not zero_fill:
+                    # Using max(virtual, raw) used to reach beyond SizeOfImage.
+                    struct.pack_into("<I", data, 0x98 + 56, 0x63000)
+                # With BSS, the old max also overlapped the adjacent zero-fill
+                # section even though the declared loaded intervals touch only.
+                image = bytes(data)
+                with generated_disassembly(image) as decode:
+                    self.assertEqual(inspect(image, decode), expected)
+
+    def test_checks_keep_raw_padding_and_loaded_bss_in_their_own_overlap_sets(self):
+        call = MagicMock(side_effect=AssertionError("layout must precede decoding"))
+        data = bytearray(fixture())
+        # The code section's raw padding collides with the next file range.
+        struct.pack_into("<I", data, 0x178 + 16, 0x18200)
+        self.assertEqual(inspect(bytes(data), call)["reason"], "pe_section_raw_overlap")
+        data = bytearray(fixture(zero_fill=True))
+        # Even with no file bytes, moving BSS inside the preceding loaded
+        # section must still refuse the image before opening the decoder.
+        struct.pack_into("<I", data, 0x1C8 + 12, 0x62F00)
+        self.assertEqual(inspect(bytes(data), call)["reason"], "pe_section_virtual_overlap")
+        call.assert_not_called()
+
     def test_first_pe_guard_names_do_not_relax_ranges_or_flags(self):
         cases = (
             (0x3C, 0x1001, "pe_coff_offset_unverified"),
             (0x98 + 28, BASE + 0x10000, "pe_optional_header_unverified"),
             (0x98 + 56, 0x1100000, "pe_image_extent_over_budget"),
-            (0x1A0 + 12, 0x64000, "pe_section_virtual_extent_unverified"),
+            (0x1A0 + 12, 0x100, "pe_section_start_in_headers"),
+            (0x1A0 + 12, 0x64000, "pe_section_start_outside_image"),
+            (0x1A0 + 8, 0, "pe_section_loaded_extent_missing"),
+            (0x1A0 + 8, 0x3000, "pe_section_loaded_extent_exceeds_image"),
             (0x1A0 + 20, 1, "pe_section_raw_extent_unverified"),
             (0x1A0 + 12, TEXT_RVA + 0x1000, "pe_section_virtual_overlap"),
             (0x1A0 + 20, TEXT_RAW, "pe_section_raw_overlap"),

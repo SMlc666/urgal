@@ -148,39 +148,57 @@ class TitlePort:
 
 
 @contextmanager
-def start_title_port(godot, channel, header, args, accepts=None, *, project=PROJECT, timeout=TIMEOUT):
+def start_title_port(godot, channel, header, args, accepts=None, *, project=PROJECT, timeout=TIMEOUT,
+                     progress=lambda _: None):
     """One trusted diagnostic child; profile/trace data cannot choose argv."""
     nonce = uuid.uuid4().hex
-    with tempfile.TemporaryDirectory(prefix="urgal-title-channel-") as root:
+    progress("port_temp")
+    temporary = tempfile.TemporaryDirectory(prefix="urgal-title-channel-")
+    try:
         env = {k: v for k, v in os.environ.items() if k.upper() in _BASE_ENV}
         for key in _ISOLATED:
-            folder = Path(root) / key
+            folder = Path(temporary.name) / key
             folder.mkdir()
             env[key] = str(folder)
+        progress("port_spawn")
         proc = subprocess.Popen(
             [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
              "res://" + channel.script, "--", channel.flag, nonce, *args],
             cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
         port = None
         try:
+            progress("port_offer")
             port = TitlePort(proc, channel, nonce, header, accepts, timeout=timeout)
             port.read_offer()
+            progress("port_offer_ready")
             yield port
+            progress("port_close")
             port.close()
         finally:
-            if proc.poll() is None:
-                proc.kill()
             try:
-                proc.wait(timeout=TIMEOUT)
-            except subprocess.TimeoutExpired as exc:
-                raise Refused("explore_action_receipt") from exc
-            if port is not None:
-                port.reader.join(timeout=TIMEOUT)
-            proc.stdin.close()
-            proc.stdout.close()
+                if proc.poll() is None:
+                    proc.kill()
+                try:
+                    proc.wait(timeout=TIMEOUT)
+                except subprocess.TimeoutExpired as exc:
+                    raise Refused("explore_action_receipt") from exc
+                if port is not None:
+                    port.reader.join(timeout=TIMEOUT)
+                proc.stdin.close()
+                proc.stdout.close()
+            except Exception:
+                progress("port_process_cleanup")
+                raise
+    finally:
+        try:
+            temporary.cleanup()
+        except Exception:
+            progress("port_temp_cleanup")
+            raise
 
 
-def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT):
+def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT,
+                                 progress=lambda _: None):
     """Right factory for an already verified staged, unpatched Hy installation.
 
     The caller verifies the staged bytes and exact imported project tree; this
@@ -197,7 +215,7 @@ def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PRO
     if not game.is_dir() or not (project / "project.godot").is_file() or not godot.is_file():
         raise Refused("adapter_unavailable")
     return start_title_port(godot, _HY_AUTHORED, {"schema": 1, **identity, "status": "ready"},
-                            (str(game),), project=project, timeout=65)
+                            (str(game),), project=project, timeout=65, progress=progress)
 
 
 def scene_state(scene, t_us=0):
