@@ -20,3 +20,8 @@ target_link_libraries(first_l_buffered_fixture PRIVATE user32 dinput8 dxguid win
 add_executable(owned_hwnd_fixture EXCLUDE_FROM_ALL owned_hwnd_fixture.cpp)
 target_compile_features(owned_hwnd_fixture PRIVATE cxx_std_17)
 target_link_libraries(owned_hwnd_fixture PRIVATE user32 psapi)
+
+# Generated creator-thread dispatch versus thread-local observer; no game/input.
+add_executable(owned_creator_dispatch_fixture EXCLUDE_FROM_ALL owned_creator_dispatch_fixture.cpp)
+target_compile_features(owned_creator_dispatch_fixture PRIVATE cxx_std_17)
+target_link_libraries(owned_creator_dispatch_fixture PRIVATE user32)

@@ -1,6 +1,7 @@
-param([switch] $FirstLBufferedFixture)
+param([switch] $FirstLBufferedFixture, [switch] $CreatorDispatchFixture)
 
 $ErrorActionPreference = 'Stop'
+if ($FirstLBufferedFixture -and $CreatorDispatchFixture) { throw 'Select only one generated Win32 fixture' }
 $root = Join-Path $env:RUNNER_TEMP ('urgal-codepage-' + [Guid]::NewGuid())
 $build = Join-Path $root 'build'
 $plainDir = Join-Path $root 'plain'
@@ -18,7 +19,7 @@ function Write-Receipt([string] $Mode, [string] $Exe) {
 try {
     cmake -S "$PSScriptRoot" -B "$build" -A Win32
     if ($LASTEXITCODE -ne 0) { throw 'Could not configure the Win32 code-page canary' }
-    $target = if ($FirstLBufferedFixture) { 'first_l_buffered_fixture' } else { 'codepage_probe' }
+    $target = if ($FirstLBufferedFixture) { 'first_l_buffered_fixture' } elseif ($CreatorDispatchFixture) { 'owned_creator_dispatch_fixture' } else { 'codepage_probe' }
     cmake --build "$build" --config Release --target $target
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the selected Win32 canary' }
     if ($FirstLBufferedFixture) {
@@ -31,6 +32,22 @@ try {
         }
         Write-Output ('HY_WINDOWS_FIRST_L_BUFFERED ' + $line[0] + ' ORIGINAL_PAIR=NOT_RUN')
         exit $code
+    }
+    if ($CreatorDispatchFixture) {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $line = @(& (Join-Path $build 'Release/owned_creator_dispatch_fixture.exe') 2>$null)
+        $code = $LASTEXITCODE
+        $grammar = '^ENTIS_CREATOR_DISPATCH=(?<result>queued_hook_observed|dispatch_only_sent_control_observed|fixture_requires_x86|fixture_setup_unverified|fixture_cleanup_unverified|fixture_delivery_or_scope_unverified|hook_unavailable|direct_control_unobserved|queued_hook_partial) ORIGINAL=NOT_RUN$'
+        if ($line.Count -eq 1 -and $line[0] -cmatch $grammar) {
+            $result = $Matches.result
+            $measured = $result -cin @('queued_hook_observed', 'dispatch_only_sent_control_observed')
+            if (($code -eq 0 -and $measured) -or ($code -eq 2 -and !$measured)) {
+                Write-Output ('ENTIS_CREATOR_DISPATCH=' + $result + ' ORIGINAL=NOT_RUN')
+                exit $code
+            }
+        }
+        Write-Output 'ENTIS_CREATOR_DISPATCH=receipt_unverified ORIGINAL=NOT_RUN'
+        exit 2
     }
     cmake --build "$build" --config Release --target owned_hwnd_fixture
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the generated Win32 HWND canary' }
