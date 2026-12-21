@@ -7,6 +7,113 @@ const IMAGE := "ac7b07850037480e80204287116ce5bbb35fd7590479c801149d474ca7f3da09
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const VOICED_INK := preload("res://tools/runtime_compare/drivers/hy_voiced_ink.gd")
 
+# The scoped live port offer is independent of any reference's choices.
+# Addresses, positions and owner identities never leave the adapter.
+static func observe_title_actions(host: UrgalLauncher) -> Dictionary:
+	var player := host.active_player as KogadoHyMainPlayer
+	var owner := _title_owner(host, player)
+	if owner.is_empty() or not player.title_pressed.is_empty():
+		return {}
+	var fb := player.framebuffer
+	var box := fb.get_global_rect()
+	var size := Vector2(fb.logical_size)
+	var scale := minf(box.size.x / size.x, box.size.y / size.y)
+	if scale <= 0.0:
+		return {}
+	var targets := {}
+	for name: String in ["start", "free_play"]:
+		if not player.surface_renderer.has_touch_title_action(name, "", true):
+			continue
+		var logical := player.surface_renderer.title_rect(name).get_center()
+		var position := box.get_center() + (Vector2(logical) + Vector2(0.5, 0.5) - size * 0.5) * scale
+		if not player.get_viewport().get_visible_rect().has_point(position) or fb.screen_to_logical(position) != logical:
+			return {}
+		targets[name] = [logical, position]
+	return {"owner": owner, "targets": targets, "spent": false}
+
+
+static func _title_owner(host: UrgalLauncher, player: KogadoHyMainPlayer) -> Array:
+	if (not is_instance_valid(player) or host.active_player != player or host.active_engine != player.engine
+			or not player.is_visible_in_tree() or not player.can_process() or not player._forms._focused
+			or player._page_wipe.active() or not player.title_modal.is_empty() or player._actions.title_exit_sent
+			or not player.is_title_boot_ready() or not player.surface_renderer.has_authored_title_layer("")):
+		return []
+	return [player.get_instance_id(), player.engine.vm.get_instance_id(), player.framebuffer.get_instance_id(),
+		player.surface_renderer._title_layer("").get_instance_id(), Engine.get_process_frames()]
+
+
+# One ordinary viewport gesture. The receipt is emitted by HyFormInput after
+# its real matched release called HyFormActions, independently of the canvas.
+static func submit_title_action(host: UrgalLauncher, offer: Dictionary, name: String) -> Dictionary:
+	if offer.get("spent") != false or not offer.get("owner") is Array or not offer.get("targets") is Dictionary:
+		return {}
+	offer.spent = true
+	var player := host.active_player as KogadoHyMainPlayer
+	var live := observe_title_actions(host)
+	if live.is_empty() or live.owner != offer.owner or live.targets != offer.targets or not live.targets.has(name):
+		return {}
+	var viewport := player.get_viewport()
+	var fb := player.framebuffer
+	var point: Vector2 = live.targets[name][1]
+	var move := InputEventMouseMotion.new()
+	move.position = point
+	viewport.push_input(move, true)
+	var hover_offer := observe_title_actions(host)
+	if hover_offer.is_empty() or hover_offer.owner != live.owner or hover_offer.targets != live.targets \
+			or viewport.gui_get_hovered_control() != fb or player.title_hovered != name:
+		return {}
+	var accepted: Array[Array] = []
+	var witness := func(action: String, ok: bool) -> void: accepted.append([action, ok])
+	var forms := player._forms
+	forms.title_pointer_dispatched.connect(witness)
+	_title_button(viewport, point, true)
+	var owned: bool = (_title_owner(host, player) == live.owner and player.title_pressed == name
+		and player.surface_renderer.hit_test_title(fb.screen_to_logical(point)) == name and accepted.is_empty())
+	var canvas := {"scene": -1}
+	var submitted := func(_seq: int, _t_us: int, image: Image) -> void:
+		if is_instance_valid(player) and image.get_size() == fb.logical_size:
+			canvas.scene = player.app_state
+	if owned:
+		fb.canvas_submitted.connect(submitted)
+		_title_button(viewport, point, false)
+		fb.canvas_submitted.disconnect(submitted)
+	elif _title_owner(host, player) == live.owner:
+		_title_button(viewport, point, false, true)
+	forms.title_pointer_dispatched.disconnect(witness)
+	if not owned or accepted != [[name, true]]:
+		return {}
+	return {"accepted": name, "scene": _observed_title_branch(host, player, canvas.scene)}
+
+
+static func _title_button(viewport: Viewport, position: Vector2, pressed: bool, canceled := false) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.position = position
+	event.pressed = pressed
+	event.canceled = canceled
+	viewport.push_input(event, true)
+
+
+# Scope deliberately ends at a fresh, independently observed ready branch.
+# A dispatch with an ongoing transition has no settled observation yet.
+static func _observed_title_branch(host: UrgalLauncher, player: KogadoHyMainPlayer, submitted_scene: int) -> String:
+	if not is_instance_valid(player) or host.active_player != player or host.active_engine != player.engine \
+			or submitted_scene != player.app_state or player._page_wipe.active() or not player.title_pressed.is_empty():
+		return ""
+	var vm := player.engine.vm
+	if (player.app_state == player.AppState.AVG and vm != null and vm.waiting_click
+			and not vm.revealing_text and vm.pause_phase == vm.Pause.NONE and not player._presented_avg.is_empty()
+			and not player.surface_renderer.is_transition_active()):
+		return "story_wait"
+	if player.app_state == player.AppState.SONG_SELECT and not player.selected_song_code().is_empty():
+		var ui := player.extra_ui_renderer
+		var play := ui.component_rect("TSongSelectMenu", "BtnPlay")
+		if ui.uses_authored_form("TSongSelectMenu") and ui.song_action_enabled("play") \
+				and play.has_area() and ui.hit_test_song_select(play.get_center()) == "play":
+			return "song_select"
+	return ""
+
+
 func _initialize() -> void:
 	call_deferred("_run")
 

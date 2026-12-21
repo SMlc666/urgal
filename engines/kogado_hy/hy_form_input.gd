@@ -1,6 +1,9 @@
 extends RefCounted
 
 ## Route gestures and focus lifetime before dispatching semantic actions.
+## Opt-in receipt of a matched title release, not a destination readiness signal.
+signal title_pointer_dispatched(action: String, accepted: bool)
+
 const AppState = KogadoHyMainPlayer.AppState
 const OpeningStop = KogadoHyMainPlayer.OpeningStop
 
@@ -375,12 +378,23 @@ func _title_button(pos: Vector2i, down: bool) -> void:
 		player.title_hovered = renderer.hit_test_title(pos, modal)
 	# The transition or modal owns the release frame and cursor handoff.
 	if action in ["load", "config", "free_play"]:
-		commands.title(action)
+		_dispatch_title_pointer(action)
 		return
 	renderer.render_title_screen(player.title_hovered, player.title_pressed, modal)
 	_move_title_cursor(pos)
 	if not action.is_empty():
-		commands.title(action)
+		_dispatch_title_pointer(action)
+
+
+func _dispatch_title_pointer(action: String) -> void:
+	var result := commands.title(action)
+	if not title_pointer_dispatched.has_connections():
+		return
+	match action:
+		"start":
+			title_pointer_dispatched.emit(action, result in ["start_dacapo", "open_side"])
+		"free_play":
+			title_pointer_dispatched.emit(action, result == "open_song_select")
 
 
 func _keycode_to_musicu_char(ke: InputEventKey) -> String:

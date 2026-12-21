@@ -4,8 +4,10 @@ extends SceneTree
 ## synthetic packs, never requiring or storing the original game's assets.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
+const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 var failures := 0
 var extra_input := 0
+var _title_discovery_exercised := false
 
 
 func _initialize() -> void:
@@ -45,7 +47,7 @@ static func _write_pack_entries(path: String, entries: Dictionary) -> void:
 	f.close()
 
 
-static func _make_fixture(path: String, authored := true) -> void:
+static func _make_fixture(path: String, authored := true, wait_click := false) -> void:
 	DirAccess.make_dir_recursive_absolute(path)
 	var img := Image.create(640, 480, false, Image.FORMAT_RGBA8)
 	img.fill(Color.CORNFLOWER_BLUE)
@@ -58,7 +60,7 @@ static func _make_fixture(path: String, authored := true) -> void:
 		var stream := FileAccess.open(path.path_join("FixtureRuntime.exe"), FileAccess.WRITE)
 		stream.store_buffer(TitleFixture.serialize(forms.title()))
 		stream.close()
-	# One function "main", containing only HALT. Resolve through the
+	# One function "main", containing one HALT or click wait. Resolve through the
 	# documented alias fallback so the fixture needs no external scene index.
 	var data := "SR01".to_ascii_buffer()
 	data.resize(52)
@@ -72,7 +74,7 @@ static func _make_fixture(path: String, authored := true) -> void:
 	data.encode_u16(56, 5)
 	data.encode_u32(60, 2)
 	data.append_array("main".to_ascii_buffer())
-	data.append_array(PackedByteArray([0, 0x0f, 0]))
+	data.append_array(PackedByteArray([0, 0x49 if wait_click else 0x0f, 0]))
 	_write_pack(path.path_join("Script.pak"), "a01", data)
 
 
@@ -228,6 +230,90 @@ func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 	root.push_input(mouse, true)
 
 
+static func _make_title_offer_fixture(game: String, free_enabled: bool) -> void:
+	_make_fixture(game, false, true)
+	var form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
+	for node: Dictionary in form.children:
+		if node.name == "TitleStart":
+			node.props.OffsetX = 357
+			node.props.OffsetY = 148
+		elif node.name == "TitleFree":
+			node.props.OffsetX = 411
+			node.props.OffsetY = 276
+			node.props.Enabled = free_enabled
+	var stream := FileAccess.open(game.path_join("FixtureRuntime.exe"), FileAccess.WRITE)
+	stream.store_buffer(TitleFixture.serialize(form))
+	stream.store_buffer(TitleFixture.serialize(preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form("TSongSelectMenu")))
+	stream.close()
+	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
+	_write_pack_entries(game.path_join("SR.pak"), {
+		"TitleBack": UrgalSurface.new(640, 480, Color.CORNFLOWER_BLUE).image.save_png_to_buffer(),
+		"TitleStart": button, "TitleFree": button,
+		"SSelBG": UrgalSurface.new(640, 480, Color.DARK_SLATE_GRAY).image.save_png_to_buffer(),
+		"SSelBtnPlay": UrgalSurface.new(48, 180, Color.ORANGE).image.save_png_to_buffer(),
+	})
+	var song := game.path_join("Song/SR01")
+	DirAccess.make_dir_recursive_absolute(song)
+	_write_pack(song.path_join("Song.pak"), "songtitle", button)
+
+
+func _check_title_discovery(host: UrgalLauncher) -> void:
+	var before := failures
+	var temp := DirAccess.create_temp("urgal-hy-title-offer")
+	if temp == null:
+		_check(false, "Create owned title-discovery fixture")
+		return
+	var fixture := temp.get_current_dir()
+	for selected: String in ["start", "free_play"]:
+		var game := fixture.path_join(selected)
+		_make_title_offer_fixture(game, true)
+		host.save_root = fixture.path_join(selected + "-saves")
+		if not host.boot_game_dir(game).ok:
+			_check(false, "Independent live game boot for each title branch")
+			return
+		await process_frame
+		var p := host.active_player as KogadoHyMainPlayer
+		var offer := TitleDriver.observe_title_actions(host)
+		_check(offer.get("targets", {}).keys() == ["start", "free_play"], "One live title exposes both supported choices")
+		if offer.is_empty() or not offer.targets.has(selected):
+			host.stop_game()
+			continue
+		var layer := p.surface_renderer._title_layer("")
+		var id: String = layer.buttons.find_key(selected)
+		var original: Rect2i = layer.tree.node(id).local
+		layer.tree.set_rect(id, Rect2i(original.position + Vector2i(40, 0), original.size))
+		_check(TitleDriver.submit_title_action(host, offer, selected).is_empty()
+			and p.app_state == p.AppState.TITLE and p.title_pressed.is_empty(),
+			"Old moved target must not receive input and its offer is spent")
+		layer.tree.set_rect(id, original)
+		var fresh := TitleDriver.observe_title_actions(host)
+		var receipt := TitleDriver.submit_title_action(host, fresh, selected)
+		var expected := "story_wait" if selected == "start" else "song_select"
+		_check(receipt == {"accepted": selected, "scene": expected},
+			"Actual release and independently observed branch agree")
+		_check(TitleDriver.submit_title_action(host, fresh, selected).is_empty()
+			and p.saves.list_files().is_empty(), "Spent offers cannot replay, no saves touched")
+		host.stop_game()
+
+	var game := fixture.path_join("one-offer")
+	_make_title_offer_fixture(game, false)
+	host.save_root = fixture.path_join("one-offer-saves")
+	if not host.boot_game_dir(game).ok:
+		_check(false, "Boot disabled-title-button fixture")
+		return
+	await process_frame
+	var p := host.active_player as KogadoHyMainPlayer
+	var live := TitleDriver.observe_title_actions(host)
+	_check(live.get("targets", {}).keys() == ["start"]
+		and TitleDriver.submit_title_action(host, live, "free_play").is_empty()
+		and p.app_state == p.AppState.TITLE and p.title_pressed.is_empty(),
+		"Authored disabled Free Play is an absent scoped offer, not a failed dispatch")
+	host.stop_game()
+	if failures == before:
+		_title_discovery_exercised = true
+		print("HY_PORT_TITLE_DISCOVERY=PASS branches=2")
+
+
 func _run() -> void:
 	var host := LAUNCHER.instantiate() as UrgalLauncher
 	root.add_child(host)
@@ -313,6 +399,8 @@ func _run() -> void:
 		DirAccess.remove_absolute(fixture.path_join(file))
 	_check_bound_title_readiness(host, fixture)
 	_check_startup_patch(host)
+	await _check_title_discovery(host)
+	_check(_title_discovery_exercised, "Title discovery did not finish both branches and refusal controls")
 
 	var sr := OS.get_environment("URGAL_SR_DIR")
 	if sr.is_empty():
