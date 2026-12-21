@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 import io
 import json
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
+from types import SimpleNamespace
 import unittest
 import uuid
 
@@ -419,17 +421,33 @@ class ExplorationTests(unittest.TestCase):
                       r["frontier"])
 
 
-# A one-action generated port session, not an original-game adapter. Keep
-# the transport beside the integration test that owns both fixture providers.
-_ENTIS_PREFIX = b"ENTIS_TITLE_CHANNEL_V1 "
-_ENTIS_CODES = {"config": b"C", "continue": b"L"}
-_ENTIS_TIMEOUT = 8
-_ENTIS_BAD_PIPE = object()
+# Single-action generated port channels. The runner shares framing, not
+# the two engines' action or settlement semantics.
+@dataclass(frozen=True)
+class _TitleChannel:
+    prefix: bytes
+    script: str
+    flag: str
+    codes: dict[str, bytes]
+    scenes: tuple[str, ...]
+    timed: bool
 
 
-class _EntisGeneratedPort:
-    def __init__(self, proc, nonce, header, accepts):
-        self.proc, self.nonce, self.header, self.accepts = proc, nonce, header, accepts
+_ENTIS_CHANNEL = _TitleChannel(
+    b"ENTIS_TITLE_CHANNEL_V1 ", "tests/test_entis_hosted_player.gd", "--generated-entis-title-channel-v1",
+    {"config": b"C", "continue": b"L"}, ("config", "load"), True)
+_HY_CHANNEL = _TitleChannel(
+    b"HY_TITLE_CHANNEL_V1 ", "tests/kogado_hy/test_hy_launcher.gd", "--generated-hy-title-channel-v1",
+    {"start": b"S", "free_play": b"F"}, ("story_wait", "song_select"), False)
+_CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_")
+_CHANNEL_TIMEOUT = 8
+_CHANNEL_BAD_PIPE = object()
+_CHANNEL_GODOT = os.environ.get("URGAL_GENERATED_CHANNEL_GODOT") or os.environ.get("URGAL_ENTIS_CHANNEL_GODOT")
+
+
+class _GeneratedTitlePort:
+    def __init__(self, proc, channel, nonce, header, accepts):
+        self.proc, self.channel, self.nonce, self.header, self.accepts = proc, channel, nonce, header, accepts
         self.sent = False
         self.scene = "title"
         self.output = Queue()
@@ -439,10 +457,10 @@ class _EntisGeneratedPort:
     def read_offer(self):
         offer = self._record("offer", {"enabled"})
         self.enabled = offer["enabled"]
-        if (type(self.enabled) is not list or len(self.enabled) > len(_ENTIS_CODES)
-                or any(type(name) is not str or name not in _ENTIS_CODES for name in self.enabled)):
+        if (type(self.enabled) is not list or len(self.enabled) > len(self.channel.codes)
+                or any(type(name) is not str or name not in self.channel.codes for name in self.enabled)):
             raise Refused("explore_enabled")
-        self.actions = {name: partial(self._action, name) for name in _ENTIS_CODES}
+        self.actions = {name: partial(self._action, name) for name in self.channel.codes}
 
     def _read_pipe(self):
         try:
@@ -452,20 +470,23 @@ class _EntisGeneratedPort:
                 if not line:
                     self.output.put(None)
                     return
-                if len(line) > 2048 or not line.endswith(b"\n"):
+                if (len(line) > 2048 or not line.endswith(b"\n") or b"SCRIPT ERROR:" in line
+                        or b"Parse Error:" in line):
                     break
-                if line.startswith(_ENTIS_PREFIX):
+                if line.startswith(self.channel.prefix):
                     marked += 1
                     if marked > 2:
                         break
-                    self.output.put(line[len(_ENTIS_PREFIX):])
+                    self.output.put(line[len(self.channel.prefix):])
+                elif line.startswith(_CHANNEL_FAMILIES):
+                    break
         except (OSError, ValueError):
             pass
-        self.output.put(_ENTIS_BAD_PIPE)
+        self.output.put(_CHANNEL_BAD_PIPE)
 
     def _next(self):
         try:
-            return self.output.get(timeout=_ENTIS_TIMEOUT)
+            return self.output.get(timeout=_CHANNEL_TIMEOUT)
         except Empty as exc:
             raise Refused("explore_action_receipt") from exc
 
@@ -497,7 +518,7 @@ class _EntisGeneratedPort:
         if self._next() is not None:
             raise Refused("explore_action_receipt")
         try:
-            if self.proc.wait(timeout=_ENTIS_TIMEOUT) != 0:
+            if self.proc.wait(timeout=_CHANNEL_TIMEOUT) != 0:
                 raise Refused("explore_action_receipt")
         except subprocess.TimeoutExpired as exc:
             raise Refused("explore_action_receipt") from exc
@@ -509,35 +530,37 @@ class _EntisGeneratedPort:
 
     @contextmanager
     def _action(self, name):
-        row = self._finish(_ENTIS_CODES[name], "action", {"accepted", "scene", "after_us"})
+        fields = {"accepted", "scene", "after_us"} if self.channel.timed else {"accepted", "scene"}
+        row = self._finish(self.channel.codes[name], "action", fields)
         if row["accepted"] != name:
             raise Refused("explore_action_receipt")
-        if (row["scene"] not in ("config", "load") or type(row["after_us"]) is not int
-                or not 0 <= row["after_us"] <= 5_000_000):
+        # Hy's two same-callback witnesses do not establish elapsed time.
+        relative = row.get("after_us", 0)
+        if row["scene"] not in self.channel.scenes or type(relative) is not int or not 0 <= relative <= 5_000_000:
             raise Refused("explore_settlement")
         self.scene = row["scene"]
         self.accepts.append(name)
-        yield stream(self.header, _accepted_action(name), _scene_state(self.scene, row["after_us"]), {"end": True})
+        yield stream(self.header, _accepted_action(name), _scene_state(self.scene, relative), {"end": True})
 
 
 @contextmanager
-def _start_entis_generated_port(godot, profile, mode, accepts):
+def _start_generated_title_port(godot, profile, channel, mode, accepts):
     project = ROOT.parent.parent
     nonce = uuid.uuid4().hex
     with tempfile.TemporaryDirectory(prefix="urgal-title-channel-") as root:
         env = {k: v for k, v in os.environ.items() if not k.startswith("URGAL_")}
-        for key in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA"):
+        for key in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "APPDATA",
+                    "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR"):
             folder = Path(root) / key
             folder.mkdir()
             env[key] = str(folder)
         proc = subprocess.Popen(
             [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
-             "res://tests/test_entis_hosted_player.gd",
-             "--", "--generated-entis-title-channel-v1", nonce, mode],
-            cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+             "res://" + channel.script, "--", channel.flag, nonce, mode],
+            cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
         port = None
         try:
-            port = _EntisGeneratedPort(proc, nonce, _entis_header(profile, "right"), accepts)
+            port = _GeneratedTitlePort(proc, channel, nonce, _channel_header(profile, "right"), accepts)
             port.read_offer()
             yield port
             port.close()
@@ -545,11 +568,11 @@ def _start_entis_generated_port(godot, profile, mode, accepts):
             if proc.poll() is None:
                 proc.kill()
             try:
-                proc.wait(timeout=_ENTIS_TIMEOUT)
+                proc.wait(timeout=_CHANNEL_TIMEOUT)
             except subprocess.TimeoutExpired as exc:
                 raise Refused("explore_action_receipt") from exc
             if port is not None:
-                port.reader.join(timeout=_ENTIS_TIMEOUT)
+                port.reader.join(timeout=_CHANNEL_TIMEOUT)
             proc.stdin.close()
             proc.stdout.close()
 
@@ -562,7 +585,7 @@ def _accepted_action(name):
     return {"event": "action.accepted", "t_us": 0, "fields": {"name": name}}
 
 
-def _entis_header(profile, side):
+def _channel_header(profile, side):
     return {"schema": 1, **profile[side], "status": "ready"}
 
 
@@ -578,16 +601,14 @@ def _entis_generated_profile():
     return load_profile(stream(doc))
 
 
-class _EntisGeneratedReference:
-    # Independent reference fixture. Its live offer is constrained by its
-    # own active choices, not derived from any port packet or route list.
-    def __init__(self, profile, reference_continue):
-        self.header = _entis_header(profile, "left")
+class _GeneratedTitleReference:
+    # The two callers supply independently authored fixture choices. Nothing
+    # in a port packet or fixed route can determine the reference catalog.
+    def __init__(self, profile, plans, omitted=None):
+        self.header = _channel_header(profile, "left")
         self.scene = "title"
-        self.buttons = {"config": "config"}
-        if reference_continue:
-            self.buttons["continue"] = "load"
-        self.actions = {name: partial(self._select, name) for name in _ENTIS_CODES}
+        self.buttons = {name: scene for name, scene in plans.items() if name != omitted}
+        self.actions = {name: partial(self._select, name) for name in plans}
 
     def observe(self):
         terminal = self.scene != "title"
@@ -602,19 +623,20 @@ class _EntisGeneratedReference:
         yield stream(self.header, _accepted_action(name), _scene_state(self.scene), {"end": True})
 
 
-@unittest.skipUnless(os.environ.get("URGAL_ENTIS_CHANNEL_GODOT"), "opt-in generated Godot channel")
+@unittest.skipUnless(_CHANNEL_GODOT, "opt-in generated Godot channel")
 class EntisGeneratedPortChannelTests(unittest.TestCase):
     def setUp(self):
         self.profile = _entis_generated_profile()
-        self.godot = Path(os.environ["URGAL_ENTIS_CHANNEL_GODOT"]).resolve(strict=True)
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
         self.accepted = []
 
     def run_pair(self, reference_continue, port_mode):
         @contextmanager
         def reference():
-            yield _EntisGeneratedReference(self.profile, reference_continue)
+            yield _GeneratedTitleReference(self.profile, {"config": "config", "continue": "load"},
+                                           None if reference_continue else "continue")
         return explore(self.profile, reference,
-                       partial(_start_entis_generated_port, self.godot, self.profile, port_mode, self.accepted),
+                       partial(_start_generated_title_port, self.godot, self.profile, _ENTIS_CHANNEL, port_mode, self.accepted),
                        max_depth=1, max_edges=2)
 
     def test_explorer_dispatches_only_observed_reference_offers(self):
@@ -637,13 +659,95 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
 
     def test_stale_and_overlong_requests_do_not_produce_action_windows(self):
         for stale in (True, False):
-            with self.subTest(stale=stale), _start_entis_generated_port(
-                    self.godot, self.profile, "both", self.accepted) as port:
+            with self.subTest(stale=stale), _start_generated_title_port(
+                    self.godot, self.profile, _ENTIS_CHANNEL, "both", self.accepted) as port:
                 if stale:
                     port.nonce = ("0" if port.nonce[0] != "0" else "1") + port.nonce[1:]
                 with self.assertRaisesRegex(Refused, "explore_action_receipt"):
                     port._finish(b"C" if stale else b"Cx", "action", {"accepted", "scene", "after_us"})
-                self.assertEqual(port.proc.wait(timeout=_ENTIS_TIMEOUT), 2)
+                self.assertEqual(port.proc.wait(timeout=_CHANNEL_TIMEOUT), 2)
+        self.assertEqual(self.accepted, [])
+
+
+class GeneratedTitleFramingTests(unittest.TestCase):
+    def test_foreign_unknown_and_incomplete_replies_never_attest(self):
+        nonce = "a" * 32
+        reply = {"nonce": nonce, "kind": "action", "accepted": "start", "scene": "story_wait"}
+        offer = {"nonce": nonce, "kind": "offer", "enabled": ["start"]}
+        def pack(prefix, row):
+            return prefix + json.dumps(row).encode() + b"\n"
+        pre = pack(_HY_CHANNEL.prefix, offer)
+        valid = pack(_HY_CHANNEL.prefix, reply)
+        rejects = (
+            pack(_ENTIS_CHANNEL.prefix, reply),
+            pack(b"HY_TITLE_CHANNEL_V2 ", reply),
+            pack(_HY_CHANNEL.prefix, {**reply, "kind": "unknown"}),
+            pack(_HY_CHANNEL.prefix, {**reply, "scene": "load"}),
+            valid + valid,
+            valid + b"SCRIPT ERROR: generated failure after response\n",
+            b"",
+        )
+        for i, tail in enumerate(rejects):
+            with self.subTest(case=i):
+                proc = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(pre + tail), wait=lambda timeout: 0)
+                received = []
+                port = _GeneratedTitlePort(proc, _HY_CHANNEL, nonce, {}, received)
+                port.read_offer()
+                with self.assertRaises(Refused), port.actions["start"]():
+                    self.fail("Unverified packet was accepted")
+                port.reader.join(timeout=_CHANNEL_TIMEOUT)
+                self.assertEqual(received, [])
+
+
+def _hy_generated_profile():
+    # A distinct local build/profile, not Entis's scene map or original SR.
+    doc = {"schema": 1, "id": "hy_generated_owned_port",
+           "left": {"adapter": "hy_reference_fixture", "fingerprint": "reference-title-v1"},
+           "right": {"adapter": "hy_port_fixture", "fingerprint": "generated-dfm-sr01-v1"},
+           "events": {"scene.ready": {"fields": {"scene": "str"}},
+                      "action.accepted": {"fields": {"name": "str"}}},
+           "route": [{"expect": "scene.ready"}]}
+    return load_profile(stream(doc))
+
+
+@unittest.skipUnless(_CHANNEL_GODOT, "opt-in generated Godot channel")
+class HyGeneratedPortChannelTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = _hy_generated_profile()
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        self.accepted = []
+
+    def run_pair(self, omitted, mode):
+        @contextmanager
+        def reference():
+            yield _GeneratedTitleReference(self.profile, {"start": "story_wait", "free_play": "song_select"}, omitted)
+        return explore(self.profile, reference,
+                       partial(_start_generated_title_port, self.godot, self.profile, _HY_CHANNEL, mode, self.accepted),
+                       max_depth=1, max_edges=2)
+
+    def test_hy_live_port_follows_independent_reference_offers(self):
+        full = self.run_pair(None, "both")
+        self.assertEqual(full["status"], "pass", full)
+        self.assertEqual([r["path"] for r in full["results"]], [(), ("free_play",), ("start",)])
+        self.assertEqual(self.accepted, ["free_play", "start"])
+        self.accepted.clear()
+        narrow = self.run_pair("free_play", "both")
+        self.assertEqual(narrow["status"], "pass", narrow)
+        self.assertEqual([r["path"] for r in narrow["results"]], [(), ("start",)])
+        self.assertEqual(self.accepted, ["start"])
+
+    def test_hy_missing_free_play_is_a_diff_and_start_remains(self):
+        result = self.run_pair(None, "start-only")
+        self.assertEqual(result["status"], "diff", result)
+        self.assertEqual(result["results"][1], {"path": ("free_play",), "status": "diff",
+                                               "first": {"kind": "action_missing", "side": "right"}})
+        self.assertEqual(self.accepted, ["start"])
+
+    def test_hy_refuses_an_entis_only_action_code(self):
+        with _start_generated_title_port(self.godot, self.profile, _HY_CHANNEL, "both", self.accepted) as port:
+            with self.assertRaisesRegex(Refused, "explore_action_receipt"):
+                port._finish(_ENTIS_CHANNEL.codes["config"], "action", {"accepted", "scene"})
+            self.assertEqual(port.proc.wait(timeout=_CHANNEL_TIMEOUT), 2)
         self.assertEqual(self.accepted, [])
 
 
