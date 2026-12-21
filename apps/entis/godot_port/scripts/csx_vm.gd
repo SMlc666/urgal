@@ -730,7 +730,7 @@ func create_object(target_class: String, constructor_max_steps: int = 1_000_000)
 		"Sprite", "SuperSprite", "MessageSprite", "MovieSprite":
 			return CsxHostClass.HostSprite.new(0, host)
 		"Window", "WndSpriteCmd":
-			return CsxHostClass.HostWindow.new(host)
+			return CsxHostClass.HostWndSpriteCmd.new(host) if target_class == "WndSpriteCmd" else CsxHostClass.HostWindow.new(host)
 		"InputFilter":
 			return CsxHostClass.HostInputFilter.new(host)
 		"ToneFilter":

@@ -3,6 +3,7 @@ extends SceneTree
 const CpuText = preload("res://engines/entis_gls/generated/scripts/native_window_text_readback.gd")
 const CpuBitmap = preload("res://engines/entis_gls/generated/scripts/native_bitmap_compositor.gd")
 const CsxVMReader = preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
+const CsxHostClass = preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
 ## Drive one authored title action; the hosted player attests the scene boundaries.
 const CHOOSER := preload("res://scenes/urgal_main.tscn")
 
@@ -147,33 +148,54 @@ static func watch_title_receipt(player: Variant, offer: Dictionary, selected: St
 			or _title_modal_identity(vm) != offer.owner[8]:
 		return {}
 	var window_id: int = offer.owner[2]
+	var window: Variant = vm.native_ui_host_window()
+	if window == null or window.get_instance_id() != window_id:
+		return {}
 	var scope: int = offer.owner[3]
 	var source: int = offer.targets[selected][1]
 	var queued: Dictionary = command_host.peek_command_for_window(window_id)
-	if command_host.pending_command_count() != 1 or queued.get("scope_generation") != scope \
-			or queued.get("source_sprite_id") != source or queued.get("id") != TITLE_DISCOVERY[selected] \
-			or queued.get("notification") != 0 or not queued.get("sequence") is int or queued.sequence <= 0:
+	if command_host.pending_command_count() != 1 or queued.get("window_id") != window_id \
+			or queued.get("scope_generation") != scope or queued.get("source_sprite_id") != source \
+			or queued.get("id") != TITLE_DISCOVERY[selected] or queued.get("notification") != 0 \
+			or not queued.get("full_id") is String or not queued.get("parameter") is int \
+			or not queued.get("sequence") is int or queued.sequence <= 0:
 		return {}
 	var sequence: int = queued.sequence
 	var title: int = vm.call_stack[-2].get_instance_id()
 	var continuation: int = offer.owner[9]
 	var modal: int = offer.owner[8]
-	var state := {"seen": 0, "name": ""}
+	var state := {"seen": 0, "name": "", "reason": "port_consume_not_observed"}
 	var listener := func(owner: int, seq: int, sprite: int, output: Object) -> void:
 		state.seen += 1
 		state.name = ""
-		if state.seen != 1 or owner != window_id or seq != sequence or sprite != source \
-				or not is_instance_valid(player) or not player.is_running or player.vm != vm \
+		if state.seen != 1:
+			state.reason = "port_consume_duplicate"
+			return
+		if owner != window_id or seq != sequence or sprite != source:
+			state.reason = "port_consume_command_unverified"
+			return
+		if not is_instance_valid(player) or not player.is_running or player.vm != vm \
 				or player.host != command_host or command_host.current_command_scope() != scope \
+				or vm.native_ui_host_window() != window \
 				or vm.call_stack.size() < 2 or vm.call_stack[-2].get_instance_id() != title \
 				or vm.call_stack[-1].name != "GetCommand" or vm.call_stack[-1].return_ip != continuation \
-				or _title_modal_identity(vm) != modal \
-				or not output is CsxVMReader.CsxInstance or output.get_field("nNotification") != 0:
+				or _title_modal_identity(vm) != modal:
+			state.reason = "port_consume_context_unverified"
 			return
-		var actual: Variant = TITLE_DISCOVERY.find_key(output.get_field("strID"))
-		if actual == selected:
-			state.name = actual
+		var record := output as CsxHostClass.HostWndSpriteCmd
+		if record == null or record.host != command_host or not _matches_title_command_fields(record.fields, queued):
+			state.reason = "port_consume_output_unverified"
+			return
+		state.name = selected
+		state.reason = ""
 	return {"listener": listener, "state": state}
+
+
+static func _matches_title_command_fields(fields: Dictionary, queued: Dictionary) -> bool:
+	return fields.get("strID") is String and fields.strID == queued.id \
+		and fields.get("strFullID") is String and fields.strFullID == queued.full_id \
+		and fields.get("nNotification") is int and fields.nNotification == queued.notification \
+		and fields.get("nParameter") is int and fields.nParameter == queued.parameter
 
 
 # Require a whole, single nonce-bound request. One-byte reads also avoid the
@@ -203,7 +225,7 @@ static func _title_refusal(reason: String) -> Dictionary:
 
 static func _unsettled_title_action(tracked: Dictionary, selected: String) -> Dictionary:
 	if tracked.state.seen != 1 or tracked.state.name != selected:
-		return _title_refusal("port_consume_unverified")
+		return _title_refusal(tracked.state.reason)
 	return _title_refusal("port_ready_unverified")
 
 
@@ -270,9 +292,10 @@ func _authored_title_action(host: UrgalLauncher, player: Variant, offer: Diction
 		return _title_refusal("port_action_unverified")
 	var tracked := watch_title_receipt(player, offer, selected)
 	if tracked.is_empty():
-		return _title_refusal("port_consume_unverified")
+		return _title_refusal("port_consume_arm_unverified")
 	var signal_: Signal = player.host.native_command_consumed
-	signal_.connect(tracked.listener)
+	if signal_.connect(tracked.listener) != OK:
+		return _title_refusal("port_consume_arm_unverified")
 	var deadline := Time.get_ticks_msec() + 20_000
 	var result := {}
 	while Time.get_ticks_msec() < deadline:

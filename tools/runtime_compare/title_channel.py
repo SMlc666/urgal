@@ -51,8 +51,10 @@ _ENTIS_REFUSALS = {
                         "port_title_poll_unverified", "port_title_return_unverified", "port_title_owner_unverified",
                         "port_title_targets_unavailable", "port_title_projection_unverified",
                         "port_game_close_unverified"}),
-    "action": frozenset({"port_request_unverified", "port_action_unverified", "port_consume_unverified",
-                         "port_ready_unverified", "port_game_close_unverified"}),
+    "action": frozenset({"port_request_unverified", "port_action_unverified", "port_consume_arm_unverified",
+                         "port_consume_not_observed", "port_consume_command_unverified",
+                         "port_consume_context_unverified", "port_consume_output_unverified",
+                         "port_consume_duplicate", "port_ready_unverified", "port_game_close_unverified"}),
     "closed": frozenset({"port_request_unverified", "port_game_close_unverified"}),
 }
 ENTIS_PORT_REFUSALS = frozenset().union(*_ENTIS_REFUSALS.values(), {"port_child_exit_unverified"})

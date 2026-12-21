@@ -3593,7 +3593,8 @@ class HostWindow extends RefCounted:
 				return 0
 			host.mark_native_command_dispatch(get_instance_id())
 			host.clear_command_cursor_override()
-			var typed_copyback := HostWindowCommandOutput.copy_to_receiver(host, event, p_cmd)
+			var native_record: bool = p_cmd is HostWndSpriteCmd and p_cmd != self and p_cmd.host == host
+			var typed_copyback := HostWindowCommandOutput.copy_to_receiver(host, event, p_cmd, native_record)
 			if typed_copyback and consume != 0 and host.native_command_consumed.has_connections() \
 					and not host._notifying_native_command:
 				var observer_host := host
@@ -3603,6 +3604,12 @@ class HostWindow extends RefCounted:
 				observer_host._notifying_native_command = false
 			return 1
 		return 0
+
+
+## WndSpriteCmd keeps all historical HostWindow behavior and field access.
+## A factory type, not a writable CSX field, distinguishes its command record.
+class HostWndSpriteCmd extends HostWindow:
+	pass
 
 
 class HostFile extends RefCounted:
