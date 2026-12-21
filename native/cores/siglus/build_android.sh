@@ -12,9 +12,11 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 toolchain="$ndk/toolchains/llvm/prebuilt/$host_tag/bin"
 cc="$toolchain/aarch64-linux-android24-clang"
+cxx="$toolchain/aarch64-linux-android24-clang++"
 ar="$toolchain/llvm-ar"
 ranlib="$toolchain/llvm-ranlib"
 test -x "$cc"
+test -x "$cxx"
 test -x "$ar"
 
 target_dir="${CARGO_TARGET_DIR:-$PWD/target-android}"
@@ -22,6 +24,8 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$cc"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
 export CC_aarch64_linux_android="$cc"
+export CXX_aarch64_linux_android="$cxx"
+export CXXSTDLIB_aarch64_linux_android="c++_static"
 export AR_aarch64_linux_android="$ar"
 export RANLIB_aarch64_linux_android="$ranlib"
 
