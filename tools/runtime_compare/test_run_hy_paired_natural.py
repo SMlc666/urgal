@@ -744,7 +744,8 @@ INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
              "hy_observe_final_canvas", "hy_observe_first_l_opportunity", "hy_paired_first_l_great",
              "hy_paired_first_l_observation", "entis_compare_continue",
              "entis_compare_new_game",
-             "entis_return_from_config", "entis_measure_bgm", "entis_title_accessibility")},
+             "entis_return_from_config", "entis_measure_bgm", "entis_title_accessibility",
+             "entis_title_window_entry")},
           "entis_config_source": "drive", "hy_sealed_logs_run_id": 0,
           "hy_sealed_inspect_traces": False, "hy_sealed_keyed_trace": False}
 
@@ -761,7 +762,7 @@ def gh(source, **state):
         if isinstance(node, ast.Name) and node.id in state:
             return state[node.id]
         if isinstance(node, ast.Attribute):
-            return visit(node.value)[node.attr]
+            return visit(node.value).get(node.attr)  # Missing contexts are false/empty in this subset.
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return not visit(node.operand)
         if isinstance(node, ast.BoolOp):
@@ -883,6 +884,95 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         script = WORKFLOW.split("            if ($entisTitleAccessibility) {", 1)[1]
         self.assertIn('capture_entis_inline.py "$game" --title-accessibility', script.split("}", 1)[0])
         self.assertIn("exit $LASTEXITCODE", script.split("}", 1)[0])
+
+    def test_entis_window_entry_is_only_explicit_owned_main_exact_cache(self):
+        declaration = WORKFLOW.split("      entis_title_window_entry:", 1)[1].split("permissions:", 1)[0]
+        self.assertEqual(declaration.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        option = "entis_title_window_entry"
+        selected = {"profile": "entis-yosuga-config", "entis_config_source": "cache",
+                    "hy_rhythm_source": "third", option: True}
+        conflicts = [{key: True} for key, default in INPUTS.items() if default is False and key != option]
+        conflicts += [{"entis_config_source": mode} for mode in ("drive", "warm-cache", "warm-draft")]
+        conflicts += [{"hy_rhythm_source": mode} for mode in ("cache", "primary", "alternate")]
+        conflicts += [{"hy_sealed_logs_run_id": 1}, {"profile": "entis-yosuga"},
+                      {"profile": "entis-yosuga-title-static"}, {"profile": "hy-sr-paired-natural"}]
+        auth_failures = ({"event_name": "pull_request"}, {"repository": "other/urgal"},
+                         {"ref": "refs/heads/other"}, {"actor": "other"}, {"triggering_actor": "other"})
+        for job in ("entis_cache_seed", "capture"):
+            self.assertTrue(self.gate(job, settings=selected, entis_cache="success", relay="skipped"))
+            for conflict in conflicts:
+                self.assertFalse(self.gate(job, settings={**selected, **conflict}, entis_cache="success"),
+                                 (job, conflict))
+            for auth in auth_failures:
+                self.assertFalse(self.gate(job, settings=selected, auth=auth, entis_cache="success"), (job, auth))
+        for status in ("failure", "cancelled", "skipped"):
+            self.assertFalse(self.gate("capture", settings=selected, entis_cache=status))
+        self.assertFalse(self.gate("capture", settings=selected, entis_cache="success", cancelled=True))
+        for job, profile in (("hy_cache_relay", "hy-sr-paired-natural"),
+                             ("read_sealed_hy_logs", "hy-sr-inspect-sealed-logs")):
+            self.assertTrue(self.gate(job, settings={"profile": profile}))
+            self.assertFalse(self.gate(job, settings={"profile": profile, option: True}))
+
+    def test_entis_window_entry_only_restores_and_validates_scalar_receipts(self):
+        selected = {**INPUTS, "profile": "entis-yosuga-config", "entis_config_source": "cache",
+                    "hy_rhythm_source": "third", "entis_title_window_entry": True}
+        steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},
+                 "keys": {"outputs": {"portable": "pinned"}}}
+
+        def condition(name):
+            return WORKFLOW.split(f"- name: {name}\n        if: ", 1)[1].splitlines()[0]
+
+        def env(name):
+            return WORKFLOW.split(f"          {name}: ${{{{ ", 1)[1].split(" }}", 1)[0]
+
+        for name in ("Warm the Entis cache explicitly from the alternate ZIP",
+                     "Import only the exact draft ciphertext on cache miss",
+                     "Save only authenticated portable Entis ciphertext", "Verify the saved cache through an exact lookup",
+                     "Provision and preflight the Windows render endpoint"):
+            self.assertFalse(gh(condition(name), inputs=selected, steps=steps), name)
+        self.assertTrue(gh(condition("Restore the exact portable Entis ciphertext"), inputs=selected))
+        self.assertTrue(gh(condition("Refuse a missing or non-exact Entis cache before running the game"),
+                           inputs=selected))
+        fake = {secret: "must-not-be-provided" for secret in
+                ("ENTIS_YOSUGA_TEST_FILE_ID", "SR_OPENING_THIRD_DRIVE_FILE_ID",
+                 "SR_OPENING_DRIVE_FILE_ID", "SR_OPENING_ALTERNATE_DRIVE_FILE_ID")}
+        for name in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID"):
+            self.assertEqual(gh(env(name), inputs=selected, secrets=fake), "")
+        # The unused old Hy Drive env value is unchanged when not opting in.
+        self.assertEqual(gh(env("HY_DRIVE_ID"), inputs={**selected, "entis_title_window_entry": False}, secrets=fake),
+                         fake["SR_OPENING_THIRD_DRIVE_FILE_ID"])
+        for hit, got, expected, valid in (("true", "pinned", "pinned", True),
+                                         ("true", "wrong", "pinned", False), ("false", "pinned", "pinned", False),
+                                         ("true", "", "", False)):
+            self.assertEqual(gh(env("ENTIS_TITLE_WINDOW_ENTRY_CACHE_EXACT"), inputs=selected,
+                                needs={"entis_cache_seed": {"outputs": {"portable_key": expected}}},
+                                steps={"entis_cache": {"outputs": {"cache_hit": hit, "cache_matched_key": got}}}),
+                             valid)
+
+        guard = WORKFLOW.split("          if ($entisTitleWindowEntry -and", 1)[1].split("          if ($entisTitleStatic", 1)[0]
+        for required in ("$env:ENTIS_TITLE_WINDOW_ENTRY_CACHE_EXACT -cne 'true'",
+                         "![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID)", "![string]::IsNullOrEmpty($env:HY_DRIVE_ID)"):
+            self.assertIn(required, guard)
+        self.assertIn("-and !$entisTitleStatic -and !$entisTitleWindowEntry", WORKFLOW)
+        branch = WORKFLOW.split("            if ($entisTitleWindowEntry) {", 1)[1].split(
+            "            if ($entisTitleAccessibility) {", 1)[0]
+        self.assertIn('capture_entis_inline.py "$game" --title-window-entry 2>$null', branch)
+        self.assertIn("$entryResult.Count -eq 1", branch)
+        self.assertNotIn("Write-Output $entryResult", branch)
+        for forbidden in ("--route", "upload-artifact", "curl.exe", "godot.exe", "GITHUB_OUTPUT"):
+            self.assertNotIn(forbidden, branch)
+        # Exact receipt grammar, not permissive JSON decoding or raw stdout.
+        positive = branch.split("$candidate = '", 1)[1].split("'\n", 1)[0].replace("(?<entry>", "(?P<entry>")
+        negative = branch.split("$unavailable = '", 1)[1].split("'\n", 1)[0].replace("(?<reason>", "(?P<reason>")
+        literal = '{"status":"review_candidate","entry":"same_entry","scope":"single_poll_lifetime_unverified"}'
+        refusal = '{"status":"unavailable","reason":"scope_mismatch"}'
+        self.assertEqual(re.fullmatch(positive, literal).group("entry"), "same_entry")
+        self.assertEqual(re.fullmatch(negative, refusal).group("reason"), "scope_mismatch")
+        for untrusted in (literal[:-1] + ',"rva":123}', literal[:-1] + ',"entry":"same_entry"}',
+                          literal + "\n" + literal, refusal[:-1] + ',"reason":"scope_mismatch"}',
+                          '{"status":"unavailable","reason":"private/path"}'):
+            self.assertIsNone(re.fullmatch(positive, untrusted), untrusted)
+            self.assertIsNone(re.fullmatch(negative, untrusted), untrusted)
 
     def test_entis_static_requires_owner_main_lookup_and_no_other_modes(self):
         config = {"profile": "entis-yosuga-title-static", "entis_config_source": "cache",

@@ -61,6 +61,64 @@ const scope = {
         flush() {}
     }
 };
+let activeInvocation;
+if (input.nativeEntry) {
+    let sample = -1;
+    output.winCalls = [];
+    output.lastErrors = [];
+    Object.assign(scope.Process, {
+        id: 123, getCurrentThreadId: () => 456, getModuleByName: lib => ({getExportByName: name => lib + ':' + name}),
+    });
+    scope.Memory = {alloc(size) {
+        const words = new Uint32Array(size / 4);
+        const ptrAt = i => ({
+            readU32: () => words[i], writeU32: x => { words[i] = x; }, add: byte => ptrAt(i + byte / 4),
+        });
+        return ptrAt(0);
+    }};
+    scope.NativeFunction = function (symbol, _ret, _args, options) {
+        if (options?.abi !== 'stdcall' || options?.traps !== 'none') throw Error('native ABI');
+        const [lib, fn] = symbol.split(':');
+        if (lib !== (fn === 'VirtualQuery' ? 'kernel32.dll' : 'user32.dll')) throw Error('unexpected module');
+        return (...args) => {
+            output.winCalls.push(fn);
+            activeInvocation.lastError = 99;
+            if (fn === 'GetForegroundWindow') sample++;
+            const s = input.nativeEntry.samples?.[sample] ?? {};
+            if (fn === 'GetForegroundWindow') return ptr(s.window ?? 91);
+            if (args[0]?.toUInt32() !== 91 && fn !== 'VirtualQuery') throw Error('foreign handle queried');
+            if (fn === 'GetWindowThreadProcessId') {
+                args[1].writeU32(s.pid ?? 123);
+                return s.creator ?? 456;
+            }
+            if (fn === 'GetAncestor') return ptr((args[1] === 2 ? s.root : s.rootOwner) ?? 91);
+            if (fn === 'IsWindowUnicode') return s.ansi ? 0 : 1;
+            if (fn === 'GetClassLongW' || fn === 'GetClassLongA') {
+                if (fn.endsWith('A') !== !!s.ansi) throw Error('wrong A/W');
+                return args[1] === -32 ? s.atom ?? 274 : s.class ?? 0x420000;
+            }
+            if (fn === 'GetWindowLongW' || fn === 'GetWindowLongA') {
+                if (fn.endsWith('A') !== !!s.ansi || args[1] !== -4) throw Error('wrong A/W or index');
+                return s.current ?? 0x420000;
+            }
+            if (fn === 'VirtualQuery' && args[0].toUInt32() >= 0x400000 &&
+                args[0].toUInt32() < 0x5d0000 && args[2] === 28) {
+                args[1].add(4).writeU32(s.imageBase ?? 0x400000);
+                args[1].add(16).writeU32(0x1000);
+                args[1].add(20).writeU32(s.protect ?? 0x20);
+                args[1].add(24).writeU32(0x1000000);
+                return s.querySize ?? 28;
+            }
+            throw Error('unexpected native call');
+        };
+    };
+}
+function leave(listener, invocation, result) {
+    activeInvocation = invocation;
+    listener.onLeave.call(invocation, ptr(result));
+    if (input.nativeEntry) output.lastErrors.push(invocation.lastError);
+    activeInvocation = null;
+}
 load(input.siteBytes);
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), scope);
 output.ready = scope.rpc.exports.install(input.wrongPath ? 'C:\\Other\\yosuga.exe' : path,
@@ -69,12 +127,12 @@ if (output.ready) {
     let deferred = null;
     for (const step of input.steps) {
         if (step.phase !== undefined) {
-            (output.phases ??= []).push(scope.rpc.exports.accessibilityphase(step.phase));
+            (output.phases ??= []).push(scope.rpc.exports.accessibilityphase(step.phase, step.expectedWindow));
             continue;
         }
         load(step.mem);
         if (step.closeDeferred !== undefined) {
-            hooks.get(0x45bcc0).onLeave.call(deferred, ptr(step.closeDeferred));
+            leave(hooks.get(0x45bcc0), deferred, step.closeDeferred);
             deferred = null;
             continue;
         }
@@ -82,12 +140,12 @@ if (output.ready) {
             hooks.get(0x41aa50).call({context: {eax: ptr(step.entry), ebp: ptr(step.ctx)}});
         } else {
             const listener = hooks.get(0x45bcc0);
-            const invocation = {returnAddress: ptr(step.caller), context: {edi: ptr(step.ctx),
+            const invocation = {lastError: 171, returnAddress: ptr(step.caller), context: {edi: ptr(step.ctx),
                 ecx: ptr(step.window ?? 0x50100), esp: ptr(step.esp ?? 0x70000)}};
             listener.onEnter.call(invocation);
             if (step.defer) deferred = invocation;
             if (step.leaveMem !== undefined) load(step.leaveMem);
-            if (step.retval !== undefined) listener.onLeave.call(invocation, ptr(step.retval));
+            if (step.retval !== undefined) leave(listener, invocation, step.retval);
         }
     }
 }
@@ -723,6 +781,154 @@ class YosugaInlineTests(unittest.TestCase):
                 self.assertEqual(run(poll, {"phase": 1}, poll, invalid, {"phase": 2}, poll)["messages"],
                                  [ready, before, "title_accessibility_scope_lost"])
 
+    @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
+    def test_owned_entry_is_sampled_once_at_closed_exact_title_poll(self):
+        site = [[0x45BCC0, list(bytes.fromhex("518b4424108b54240c"))],
+                [0x41AA50, list(bytes.fromhex("8b456485c0760f"))]]
+        rules = json.loads(inline.RULES.read_text(encoding="utf-8"))
+        vm = _Snapshot()
+        vm.words(vm.frames + 8, 0x20500)
+        vm.words(0x20500, 0x52CC54)
+        vm.words(0x2052C, 0x529518, 0x70500, 5, 5)
+        vm.mem[0x70500] = "Title".encode("utf-16le")
+        vm.words(0x2053C, 4)
+        vm.words(vm.values + 12, 0x30500)
+        vm.words(0x30500, 0x529DA0, 4)
+        vm.words(0x3051C, 0x25196)
+        poll = {"ctx": vm.edi, "caller": 0x448615, "retval": 4,
+                "mem": [[address, list(data)] for address, data in vm.mem.items()]}
+        ready, before, after = ["title_accessibility_" + x for x in ("ready", "before", "after")]
+        armed = {"phase": 2, "expectedWindow": 91}
+
+        def run(*steps, sightings=(), mode="title_window_entry"):
+            data = dict(siteBytes=site, arch="ia32", rules=rules[:1], diagnostic=mode, steps=steps,
+                        nativeEntry={"samples": sightings})
+            if mode is None:
+                data.pop("diagnostic")
+            proc = subprocess.run(["node", "-e", _GUM_FIXTURE, str(inline.SCRIPT)], input=json.dumps(data),
+                                  text=True, capture_output=True, check=True)
+            return json.loads(proc.stdout)
+
+        for sightings, entry, procedure_reads in (
+                ((), "same_entry", True),
+                (({"ansi": True}, {"ansi": True}), "same_entry", True),
+                (({"class": 0x430000}, {"class": 0x430000}), "distinct_entries", True),
+                (({"class": 0xFFFF1000}, {"class": 0xFFFF1000}), "instance_only", True),
+                (({"current": 0xFFFF1000, "class": 1}, {"current": 0xFFFF1000, "class": 1}),
+                 "no_game_entry_candidate", True),
+                (({"window": 90},), "window_changed", False),
+                (({"pid": 122},), "owner_unverified", False),
+                (({"creator": 457},), "scope_mismatch", False),
+                (({"root": 92},), "child_or_owned_window", False),
+                (({"rootOwner": 93},), "child_or_owned_window", False),
+                (({}, {"window": 0}), "window_changed", True),
+                (({}, {"atom": 275}), "window_changed", True),
+                (({}, {"protect": 0x104}), "no_game_entry_candidate", True),
+                (({}, {"querySize": 0}), "no_game_entry_candidate", True)):
+            with self.subTest(entry=entry, sightings=sightings):
+                result = run(poll, {"phase": 1}, poll, armed, poll, poll, sightings=sightings)
+                self.assertEqual(result["messages"], [ready, before, {"marker": after, "entry": entry}], result)
+                self.assertEqual(result["installs"], [0x45BCC0])
+                self.assertEqual(result["phases"], [True, True])
+                self.assertTrue(all(x == 171 for x in result["lastErrors"]))
+                self.assertEqual(any(j.startswith("GetWindowLong") for j in result["winCalls"]), procedure_reads)
+                self.assertLessEqual(result["winCalls"].count("VirtualQuery"), 2)
+                if sightings and sightings[0].get("class") == 1:
+                    self.assertNotIn("VirtualQuery", result["winCalls"])
+        result = run(poll, {"phase": 1}, poll, {"phase": 2}, poll)
+        self.assertEqual(result["messages"], [ready, before])
+        self.assertEqual(result["phases"], [True, False])
+        self.assertEqual(result["winCalls"], [])
+        for invalid in (dict(poll, retval=0), dict(poll, window=0x50104)):
+            result = run(poll, {"phase": 1}, poll, armed, invalid)
+            self.assertEqual(result["messages"], [ready, before, "title_accessibility_scope_lost"])
+            self.assertEqual(result["winCalls"], [])
+        result = run(poll, {"phase": 1}, poll, {"phase": 2}, poll, mode="title_accessibility")
+        self.assertEqual(result["messages"], [ready, before, after])
+        self.assertEqual(result["winCalls"], [])
+        result = run(poll, mode=None)
+        self.assertEqual(result["messages"], ["title"])
+        self.assertEqual(result["winCalls"], [])
+
+    def test_window_entry_cli_requires_its_own_explicit_switch(self):
+        import capture_entis_inline as cli
+        from contextlib import redirect_stderr, redirect_stdout
+
+        result = {"status": "review_candidate", "entry": "same_entry", "scope": "single_poll_lifetime_unverified"}
+        unsupported = {"status": "unavailable", "reason": "no_supported_pair"}
+        env = {"ENTIS_TITLE_WINDOW_ENTRY": "true", "URGAL_ENTIS_TITLE_WINDOW_ENTRY": "1",
+               "GAME_PROFILE": "entis-yosuga-title-static"}
+        for flags, observation, expected, entry, uia in (
+                ([], (None, "inline_title_timeout"), 2, False, False),
+                (["--title-accessibility"], (unsupported, None), 2, False, True),
+                (["--title-window-entry"], (result, None), 0, True, False),
+        ):
+            with self.subTest(flags=flags), patch.dict(os.environ, env), \
+                    patch.object(sys, "argv", ["capture", "owned", *flags]), \
+                    patch.object(cli.win, "observe", return_value=observation) as observe, redirect_stdout(io.StringIO()) as stdout, \
+                    redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(), expected)
+                observe.assert_called_once()
+                self.assertIs(observe.call_args.kwargs.get("title_window_entry", False), entry)
+                self.assertIs(observe.call_args.kwargs.get("title_accessibility", False), uia)
+                if flags:
+                    self.assertEqual(json.loads(stdout.getvalue()), observation[0])
+        with patch.object(sys, "argv", ["capture", "owned", "--title-window-entry", "--title-accessibility"]), \
+                patch.object(cli.win, "observe") as observe, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                cli.main()
+            observe.assert_not_called()
+
+    def test_window_entry_host_accepts_only_scalar_bracket_receipt_and_never_clicks(self):
+        exe = Path("fixture") / "yosuga.exe"
+        prefix = "title_accessibility_"
+        summary = {"status": "review_candidate", "entry": "same_entry", "scope": "single_poll_lifetime_unverified"}
+        for outcome, expected in (
+                ({"marker": prefix + "after", "entry": "same_entry"}, (summary, None)),
+                ({"marker": prefix + "after", "entry": "scope_mismatch"},
+                 ({"status": "unavailable", "reason": "scope_mismatch"}, None)),
+                ({"marker": prefix + "after", "entry": "same_entry", "hwnd": 91},
+                 (None, "inline_title_accessibility_scope_unavailable")),
+                ({"marker": prefix + "after", "entry": ["same_entry"]},
+                 (None, "inline_title_accessibility_scope_unavailable")),
+                (prefix + "after", (None, "inline_title_accessibility_scope_unavailable"))):
+            with self.subTest(outcome=outcome):
+                dev = Mock()
+                dev.spawn.return_value = 123
+                session = dev.attach.return_value
+                session.is_detached = False
+                script = session.create_script.return_value
+                script.exports_sync.install.return_value = True
+                history = []
+
+                def send(payload):
+                    script.on.call_args.args[1]({"type": "send", "payload": payload}, None)
+
+                def request(*args):
+                    history.append(args)
+                    send(prefix + "before" if args == (1,) else outcome)
+                    return True
+
+                @contextmanager
+                def focus(*_):
+                    yield lambda: True
+
+                script.exports_sync.accessibilityphase.side_effect = request
+                dev.resume.side_effect = lambda _: send(prefix + "ready")
+                with patch.object(inline, "tap_owned_client") as tap, patch.object(inline, "tap_owned_escape") as esc, \
+                        patch.object(inline, "foreground_owned_client", return_value=91), \
+                        patch.object(inline.accessibility, "watch_focus", side_effect=focus), \
+                        patch.object(inline.accessibility, "snapshot") as uia:
+                    got = inline._owned(dev, exe.parent, exe, .05, ProcessLookupError, title_window_entry=True)
+                self.assertEqual(got, expected)
+                self.assertEqual(history, [(1,), (2, 91)])
+                self.assertEqual(script.exports_sync.install.call_args.args[-1], "title_window_entry")
+                tap.assert_not_called()
+                esc.assert_not_called()
+                uia.assert_not_called()
+                dev.kill.assert_called_once_with(123)
+                session.detach.assert_called_once()
+
     def test_passive_title_accessibility_host_never_clicks_and_closes(self):
         exe = Path("fixture") / "yosuga.exe"
         for mode, expected in (
@@ -784,31 +990,36 @@ class YosugaInlineTests(unittest.TestCase):
                 if mode in ("pair", "no_supported_pair", "provider_changed"):
                     self.assertEqual(history, [1, "census", 2])
 
-    def test_passive_title_accessibility_requires_owned_cleanup_and_provider_close(self):
-        for cleanup, provider_close in ((True, True), (True, False), (False, True)):
-            with self.subTest(cleanup=cleanup, provider_close=provider_close):
-                frida = Mock(__version__=inline.FRIDA_VERSION, ProcessNotFoundError=ProcessLookupError)
-                observed = {"status": "candidate_pair", "controls": ["config", "continue"]}
+    def test_passive_title_diagnostics_require_owned_cleanup_and_provider_close(self):
+        for entry in (False, True):
+            for cleanup, provider_close in ((True, True), (True, False), (False, True)):
+                with self.subTest(entry=entry, cleanup=cleanup, provider_close=provider_close):
+                    frida = Mock(__version__=inline.FRIDA_VERSION, ProcessNotFoundError=ProcessLookupError)
+                    observed = ({"status": "review_candidate", "entry": "same_entry",
+                                 "scope": "single_poll_lifetime_unverified"} if entry else
+                                {"status": "candidate_pair", "controls": ["config", "continue"]})
 
-                def _owned(*_, title_accessibility, progress, **_opts):
-                    self.assertIs(title_accessibility, True)
-                    if cleanup:
-                        progress("cleanup_done")
-                    return observed, None
+                    def _owned(*_, title_accessibility, title_window_entry, progress, **_opts):
+                        self.assertIs(title_accessibility, not entry)
+                        self.assertIs(title_window_entry, entry)
+                        if cleanup:
+                            progress("cleanup_done")
+                        return observed, None
 
-                if not provider_close:
-                    frida.shutdown.side_effect = OSError("ignored private detail")
-                with patch.dict(sys.modules, {"frida": frida}), patch.object(inline.os, "name", "nt"), \
-                        patch.object(inline, "_verify", return_value=("fixture", "yosuga.exe")), \
-                        patch.object(inline, "_owned", side_effect=_owned):
-                    result = inline.observe("fixture", title_accessibility=True, close_provider=True)
-                self.assertEqual(frida.shutdown.call_count, int(cleanup))
-                if not cleanup:
-                    self.assertEqual(result, (None, "inline_cleanup_unavailable"))
-                elif not provider_close:
-                    self.assertEqual(result, (None, "inline_provider_close_unavailable"))
-                else:
-                    self.assertEqual(result, (observed, None))
+                    if not provider_close:
+                        frida.shutdown.side_effect = OSError("ignored private detail")
+                    with patch.dict(sys.modules, {"frida": frida}), patch.object(inline.os, "name", "nt"), \
+                            patch.object(inline, "_verify", return_value=("fixture", "yosuga.exe")), \
+                            patch.object(inline, "_owned", side_effect=_owned):
+                        result = inline.observe("fixture", title_accessibility=not entry, title_window_entry=entry,
+                                                close_provider=True)
+                    self.assertEqual(frida.shutdown.call_count, int(cleanup))
+                    if not cleanup:
+                        self.assertEqual(result, (None, "inline_cleanup_unavailable"))
+                    elif not provider_close:
+                        self.assertEqual(result, (None, "inline_provider_close_unavailable"))
+                    else:
+                        self.assertEqual(result, (observed, None))
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell/UIAutomation contract")
     def test_accessibility_worker_script_parses_on_hosted_windows(self):

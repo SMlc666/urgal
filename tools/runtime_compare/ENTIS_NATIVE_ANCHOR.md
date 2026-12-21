@@ -355,6 +355,30 @@ that the compared value is the Win32 message, that the signal is for the
 current owned HWND, that the queue `this` is the paint receiver, or that
 the lock held. The existing `manual_review` summary shape and exact-stage
 scope are unchanged. No memory read, game launch or action is enabled.
+[Run #377](https://github.com/SMlc666/urgal/actions/runs/50880378986/job/157050218029)
+still did not qualify that branch on the exact original. This is not a
+reason to infer the owner from lexical code shape.
+
+The separate `--title-window-entry` experiment is off by default. For
+an owner-dispatched main run of Native runtime profile, select
+`profile=entis-yosuga-config`, `entis_config_source=cache`, and
+`entis_title_window_entry=true`, leaving the other options at their
+defaults. The job requires the exact authenticated cache and never
+falls back to a download. It emits a fixed summary, not an artifact.
+It uses the existing closed Title
+poll and the same authorized foreground bracket, with no UIA request,
+new code interception, input, or procedure invocation. One synchronous
+sample binds the HWND privately to the owned child process, requires
+the current callback and HWND-creating threads to agree, and rejects
+owned popups and children. It samples native-encoding class and instance
+Win32 procedure metadata separately. Only executable mappings in the
+pinned main image can be review candidates; a returned value can instead
+be an opaque token. It emits only fixed classifications, not handles,
+module addresses, or RVAs. Equal metadata is not a cross-poll window
+lifetime witness. No candidate identifies the Sprite receiver, attachment
+or lock, and none proves a live offer. The generated x86 HWND canary
+[passed on Windows](https://github.com/SMlc666/urgal/actions/runs/50883048590/job/157059510062)
+without the original. It does not qualify this stock callback or its thread.
 
 Then the smallest live discriminator is **one natural `WM_PAINT` or
 `WM_TIMER` owner sample inside that already-held lock**, between fresh
