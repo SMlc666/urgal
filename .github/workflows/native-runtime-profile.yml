@@ -72,6 +72,10 @@ on:
         description: Compare Title to New Game (Entis Config cache only)
         type: boolean
         default: false
+      entis_title_accessibility:
+        description: Passively census Entis Title accessibility (Entis Config exact cache, no input)
+        type: boolean
+        default: false
       entis_measure_bgm:
         description: Measure original BGM slider submission (Entis Config cache only)
         type: boolean
@@ -204,7 +208,7 @@ jobs:
           key: ${{ steps.keys.outputs.portable }}
           enableCrossOsArchive: true
   entis_cache_seed:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.profile == 'entis-yosuga-first-dialogue' && !inputs.entis_compare_continue && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm) || (inputs.profile == 'entis-yosuga-config' && (!inputs.entis_measure_bgm || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) && (!inputs.entis_compare_continue || (inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (!inputs.entis_compare_new_game || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft')))
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((inputs.profile == 'entis-yosuga-first-dialogue' && !inputs.entis_compare_continue && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm) || (inputs.profile == 'entis-yosuga-config' && (!inputs.entis_measure_bgm || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) && (!inputs.entis_compare_continue || (inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (!inputs.entis_compare_new_game || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft'))) && (!inputs.entis_title_accessibility || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_continue && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm))
     environment: first-opening-approved
     concurrency:
       group: native-entis-yosuga-encrypted-cache
@@ -282,6 +286,7 @@ jobs:
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       inputs.profile != 'hy-sr-inspect-sealed-logs' &&
+      (!inputs.entis_title_accessibility || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_continue && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (inputs.profile != 'hy-sr-paired-natural' || (inputs.hy_rhythm_source == 'cache' && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas)) &&
       (!inputs.hy_paired_first_l_great || (inputs.profile == 'hy-sr-paired-natural' && !inputs.hy_observe_first_l_opportunity)) &&
       (!inputs.hy_paired_first_l_observation || inputs.hy_paired_first_l_great) &&
@@ -353,6 +358,7 @@ jobs:
           ENTIS_CONFIG_SOURCE: ${{ inputs.profile == 'entis-yosuga-first-dialogue' && 'cache' || inputs.entis_config_source }}
           ENTIS_COMPARE_CONTINUE: ${{ inputs.entis_compare_continue }}
           ENTIS_COMPARE_NEW_GAME: ${{ inputs.entis_compare_new_game }}
+          ENTIS_TITLE_ACCESSIBILITY: ${{ inputs.entis_title_accessibility }}
           ENTIS_MEASURE_BGM: ${{ inputs.entis_measure_bgm }}
           ENTIS_RETURN_FROM_CONFIG: ${{ inputs.entis_return_from_config }}
           HY_DRIVE_ID: ${{ inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && !(inputs.profile == 'entis-yosuga-first-dialogue') && secrets.SR_OPENING_THIRD_DRIVE_FILE_ID || '' }}
@@ -418,6 +424,11 @@ jobs:
           $measureBgm = $env:ENTIS_MEASURE_BGM -ceq 'true'
           $compareNewGame = $env:ENTIS_COMPARE_NEW_GAME -ceq 'true'
           $compareContinue = $env:ENTIS_COMPARE_CONTINUE -ceq 'true'
+          $entisTitleAccessibility = $env:ENTIS_TITLE_ACCESSIBILITY -ceq 'true'
+          if ($entisTitleAccessibility -and ($env:GAME_PROFILE -cne 'entis-yosuga-config' -or !$entisFromCache -or $compareContinue -or $compareNewGame -or $returnFromConfig -or $measureBgm)) {
+            Write-Output 'NATIVE_PROFILE=ENTIS_TITLE_ACCESSIBILITY_EXACT_CACHE_ONLY'
+            exit 2
+          }
           if ($firstDialogue -and (!$entisFromCache -or $compareContinue -or $compareNewGame -or $returnFromConfig -or $measureBgm)) {
             Write-Output 'NATIVE_PROFILE=ENTIS_FIRST_DIALOGUE_REQUIRES_EXACT_CACHE'
             exit 2
@@ -461,7 +472,7 @@ jobs:
           New-Item -ItemType Directory -Path $run | Out-Null
           $codecRoot = $null
           try {
-            $pairedConfig = ($firstDialogue -or $env:GAME_PROFILE -ceq 'entis-yosuga-config') -and !$measureBgm
+            $pairedConfig = ($firstDialogue -or $env:GAME_PROFILE -ceq 'entis-yosuga-config') -and !$measureBgm -and !$entisTitleAccessibility
             if ($pairedConfig) {
               $codecRoot = Join-Path $env:RUNNER_TEMP 'entis-codec-smoke'
               try {
@@ -524,6 +535,10 @@ jobs:
                 Write-Output 'NATIVE_PROFILE=INLINE_PROVIDER_UNAVAILABLE'
                 exit 2
               }
+            }
+            if ($entisTitleAccessibility) {
+              & py -3.12 -B tools/runtime_compare/capture_entis_inline.py "$game" --title-accessibility
+              exit $LASTEXITCODE
             }
             if ($measureBgm) {
               & py -3.12 -B tools/runtime_compare/capture_entis_inline.py "$game" --route config_bgm

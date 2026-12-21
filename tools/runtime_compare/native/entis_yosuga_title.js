@@ -50,6 +50,7 @@ const SET_BGM = '530065007400420067006d0056006f006c0075006d006500';
 const BGM_CALL = '02000500000000000070400c030805010000000c000000' + SET_BGM;
 const BGM_PARAMETER = '040c000000' + SET_BGM + '01000000050300000076006f006c00';
 let listeners = [];
+let requestAccessibilityPhase = null;
 
 function bounded(address, size) {
     return Number.isInteger(address) && address >= 0x10000 && address <= 0x100000000 - size;
@@ -359,7 +360,8 @@ function validRules(rules) {
         if (!keys(rule, 'family,marker,where') || typeof rule.marker !== 'string' ||
             !/^[a-z][a-z0-9_]{0,31}$/.test(rule.marker) || ['context_unavailable', 'bgm_command_context_unavailable', 'bgm_command',
                  'title_command_seen', 'title_command_context_unavailable', 'title_command_prebaseline',
-                 'title_command_other'].includes(rule.marker) ||
+                 'title_command_other', 'title_accessibility_ready', 'title_accessibility_before',
+                 'title_accessibility_after', 'title_accessibility_scope_lost'].includes(rule.marker) ||
             markers.has(rule.marker)) return false;
         markers.add(rule.marker);
         if (rule.family === 'window.poll') {
@@ -384,6 +386,9 @@ function validRules(rules) {
 }
 
 rpc.exports = {
+    accessibilityphase(phase) {
+        return requestAccessibilityPhase?.(phase) === true;
+    },
     install(expectedPath, rules, diagnostic) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
@@ -392,10 +397,14 @@ rpc.exports = {
             !validRules(rules) || !SITES.every(([site, bytes]) =>
                 site - BASE + bytes.length / 2 <= module.size && matches(site, bytes))) return false;
         const watchTitleCommand = diagnostic === 'title_command';
-        if (diagnostic !== undefined && (!watchTitleCommand || rules.length !== 1 ||
+        const watchAccessibility = diagnostic === 'title_accessibility';
+        const watchTitle = watchTitleCommand || watchAccessibility;
+        const scopeLost = watchAccessibility ? 'title_accessibility_scope_lost' : 'title_command_context_unavailable';
+        if (diagnostic !== undefined && (!watchTitle || rules.length !== 1 ||
             rules[0].family !== 'window.poll' || rules[0].marker !== 'title' ||
             !keys(rules[0].where, 'continuation') || rules[0].where.continuation !== TITLE_POLL)) return false;
         let title = null, titleClosed = false, titlePending = null, titleRetired = false;
+        let accessibilityPhase = 0, requestedPhase = 0;
 
         function retireTitle(reason) {
             titleRetired = true;
@@ -410,30 +419,46 @@ rpc.exports = {
                 if (!windowPoll(ctx, {continuation: TITLE_POLL})) {
                     // A different script poll in the bound interpreter means
                     // we cannot assume the old Title lifetime still exists.
-                    if (title?.ctx === ctx) retireTitle('title_command_context_unavailable');
+                    if (title?.ctx === ctx) retireTitle(scopeLost);
                     return;
                 }
                 const key = titleOwner(ctx, window);
                 if (titlePending || (title && title.key !== key)) throw new Error();
-                const token = {ctx, window, key,
-                    command: titleClosed ? u32(invocation.context.esp.toUInt32() + 4) : null};
+                const token = {ctx, window, key, phase: requestedPhase,
+                    command: watchTitleCommand && titleClosed ? u32(invocation.context.esp.toUInt32() + 4) : null};
                 titlePending = token;
                 invocation.titleReceipt = token;
                 if (title === null) {
                     title = {ctx, key};
-                    send('title');
+                    if (watchTitleCommand) send('title');
                 }
             } catch (_) {
-                retireTitle('title_command_context_unavailable');
+                retireTitle(scopeLost);
             }
         }
 
         function leaveTitlePoll(invocation, result) {
             if (titleRetired || !titlePending || invocation.titleReceipt !== titlePending) return;
-            const {command, ctx, window, key} = titlePending;
+            const {command, ctx, window, key, phase} = titlePending;
             titlePending = null;
             try {
                 if (!windowPoll(ctx, {continuation: TITLE_POLL}) || titleOwner(ctx, window) !== key) throw new Error();
+                if (watchAccessibility) {
+                    if (result.toInt32() === 0) {
+                        // A command in the bracket invalidates the passive
+                        // owner observation. Never read its output slot.
+                        retireTitle(scopeLost);
+                    } else if (!titleClosed) {
+                        titleClosed = true;
+                        send('title_accessibility_ready');
+                    } else if (phase && phase === requestedPhase) {
+                        requestedPhase = 0;
+                        accessibilityPhase = phase;
+                        if (phase === 1) send('title_accessibility_before');
+                        else retireTitle('title_accessibility_after');
+                    }
+                    return;
+                }
                 if (result.toInt32() !== 0) {
                     // No successful output from this poll. This is not a claim
                     // that every queue was empty or that any control was ready.
@@ -485,7 +510,7 @@ rpc.exports = {
                     const caller = this.returnAddress.toUInt32();
                     if (caller !== BASE + 0x485d5 && caller !== BASE + 0x48615) return;
                     const ctx = this.context.edi.toUInt32();
-                    if (watchTitleCommand) {
+                    if (watchTitle) {
                         enterTitlePoll(this, ctx);
                         return;
                     }
@@ -555,7 +580,7 @@ rpc.exports = {
                     });
                 },
                 onLeave(result) {
-                    if (watchTitleCommand) {
+                    if (watchTitle) {
                         leaveTitlePoll(this, result);
                         return;
                     }
@@ -569,8 +594,16 @@ rpc.exports = {
                 }
             }));
             // The passive Title command witness only needs the queue listener.
-            if (watchTitleCommand) {
+            if (watchTitle) {
                 Interceptor.flush();
+                if (watchAccessibility) {
+                    requestAccessibilityPhase = phase => {
+                        if (titleRetired || !titleClosed || requestedPhase ||
+                            (phase !== 1 && phase !== 2) || phase !== accessibilityPhase + 1) return false;
+                        requestedPhase = phase;
+                        return true;
+                    };
+                }
                 return true;
             }
 
