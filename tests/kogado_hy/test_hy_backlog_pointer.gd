@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 const Points := preload("res://tests/kogado_hy/form_points.gd")
 const A01_DRIVER_STEP := 1.0 / 30.0
 const A01_STAGE_DELIVERY_LIMIT := 128
@@ -49,6 +50,8 @@ func _case(game: String) -> void:
 		vm.dialogue_log.append({"text": "message %d" % i})
 	p.engine.vm = vm
 	_shortcuts(p, vm)
+	if game.is_empty():
+		_scroll_limits(p)
 	p.open_backlog()
 	var ui := p.system_ui_renderer.backlog
 	_check(ui.uses_authored_form, "Backlog uses the parsed or explicitly generated form")
@@ -116,6 +119,79 @@ func _case(game: String) -> void:
 	p.free()
 
 
+func _scroll_limits(p: KogadoHyMainPlayer) -> void:
+	# Give the generated arrows a real, visibly different pressed tile.
+	var form := Forms.subwin()
+	for node: Dictionary in form.children:
+		if node.name in ["BacklogUp", "BacklogDown"]:
+			node.props.merge({"NumBlock": 2, "PatDown": 1}, true)
+	p.system_ui_renderer.set_subwin_form(form)
+	var ui := p.system_ui_renderer.backlog
+	for id in ["BacklogUp", "BacklogDown"]:
+		var size := ui.tree.rect(id).size
+		var art := UrgalSurface.new(size.x, size.y * 2, Color.BLUE)
+		art.image.fill_rect(Rect2i(0, size.y, size.x, size.y), Color.RED)
+		p.surface_renderer._surface_cache["SR/" + id] = art
+
+	var fb := p.framebuffer
+	var prior_sample := fb.perf_sample
+	fb.perf_sample = true
+	p.open_backlog()
+	var bar := ui.tree.rect("BacklogBar")
+	for latest: bool in [false, true]:
+		var end := 37 if latest else 0
+		var adjacent := end - 1 if latest else end + 1
+		var bar_end := Vector2i(bar.get_center().x, bar.end.y - 1 if latest else bar.position.y)
+		var arrow := ui.tree.rect("BacklogDown" if latest else "BacklogUp").get_center()
+		var wheel := MOUSE_BUTTON_WHEEL_DOWN if latest else MOUSE_BUTTON_WHEEL_UP
+		var inward := MOUSE_BUTTON_WHEEL_UP if latest else MOUSE_BUTTON_WHEEL_DOWN
+		var action := "backlog_down" if latest else "backlog_up"
+		_button(p, bar_end)
+		_button(p, bar_end, false)
+		_check(p.backlog_scroll == end and fb.surface.image.get_pixelv(arrow) == Color.BLUE,
+			"history clamp and neutral arrow %d" % end)
+		var pixels := fb.surface.image.get_data()
+		var seq := fb.perf_submit_sequence
+		for _event in range(8):
+			_wheel(wheel)
+		_key(KEY_DOWN if latest else KEY_UP)
+		_check(p.handle_logical_click(arrow, wheel) == action and p.handle_logical_click(arrow) == action,
+			"direct wheel and arrow retain the same action names at %d" % end)
+		_check(p.backlog_scroll == end and fb.perf_submit_sequence == seq and fb.surface.image.get_data() == pixels,
+			"unheld clamped wheel, key and direct actions don't present at %d" % end)
+
+		_wheel(inward)
+		_check(p.backlog_scroll == adjacent and fb.perf_submit_sequence == seq + 1,
+			"actual wheel scroll presents once away from %d" % end)
+		_wheel(wheel)
+		_check(p.backlog_scroll == end and fb.perf_submit_sequence == seq + 2 and fb.surface.image.get_data() == pixels,
+			"wheel returning to %d presents same pixels" % end)
+
+		_button(p, arrow)
+		_check(ui.has_capture() and fb.perf_submit_sequence == seq + 3
+			and fb.surface.image.get_pixelv(arrow) == Color.RED, "press paints the down tile at %d" % end)
+		_wheel(wheel)
+		_button(p, arrow, false)
+		_check(not ui.has_capture() and p.backlog_scroll == end and fb.perf_submit_sequence == seq + 4
+			and fb.surface.image.get_data() == pixels, "clamped wheel cancels a press, paints once, stale release is inert")
+
+		_button(p, arrow)
+		_check(ui.has_capture() and fb.surface.image.get_pixelv(arrow) == Color.RED,
+			"matching-release control paints the down tile at %d" % end)
+		_button(p, arrow, false)
+		_check(not ui.has_capture() and p.backlog_scroll == end and fb.perf_submit_sequence == seq + 6
+			and fb.surface.image.get_data() == pixels, "matching clamped release still restores neutral artwork")
+
+		_button(p, bar_end)
+		_check(ui.captured_scroll() and fb.perf_submit_sequence == seq + 6, "stationary bar begins a drag at %d" % end)
+		_wheel(wheel)
+		_move(p, Vector2i(bar_end.x, bar.get_center().y), true)
+		_check(not ui.has_capture() and p.backlog_scroll == end and fb.perf_submit_sequence == seq + 7
+			and fb.surface.image.get_data() == pixels, "clamped wheel cancels bar drag without moving thumb")
+	p.close_system_screen()
+	fb.perf_sample = prior_sample
+
+
 func _button(p: KogadoHyMainPlayer, pos: Vector2i, pressed := true, button := MOUSE_BUTTON_LEFT) -> void:
 	var event := InputEventMouseButton.new()
 	event.position = Vector2(pos)
@@ -140,10 +216,10 @@ func _key(code: Key, down := true) -> void:
 	root.push_input(event, true)
 
 
-func _wheel() -> void:
+func _wheel(button: MouseButton = MOUSE_BUTTON_WHEEL_UP) -> void:
 	var event := InputEventMouseButton.new()
 	event.position = Vector2(120, 110)
-	event.button_index = MOUSE_BUTTON_WHEEL_UP
+	event.button_index = button
 	event.pressed = true
 	root.push_input(event, true)
 
