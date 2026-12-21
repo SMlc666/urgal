@@ -13,6 +13,7 @@ let listener = null;
 let navigationSnapshot = null, navigationSequence = 0;
 let selectorBinding = null, offeredSelector = null, selectorHover = null;
 let selectorSpaceEnabled = false, selectorSpaceSpent = false;
+let censusStatus = 'no_pump';
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
@@ -68,6 +69,97 @@ function titleReady(owner, hyp) {
     return [owner, hyp, title, root, panel, menu, start];
 }
 
+// Passive pair only. No input/clickable point or complete menu claim.
+// Read the current child vectors instead of accepting a detached object
+// with an old parent pointer. The title fields identify the two meanings;
+// neither an authored coordinate nor the previous pump is an offer.
+function readTitleCensus(owner, hyp, thread) {
+    const base = titleReady(owner, hyp);
+    if (base === null || !typed(hyp, 0x58369c, 0x508)
+        || !Number.isInteger(thread) || thread <= 0 || u32(owner + 8) !== thread)
+        return 'title_scope';
+    const [, , title, root, panel, menu, start] = base;
+    const freePlay = u32(title + 0x68), mode = u8(hyp + 0x2d8);
+    if ((mode !== 2 && mode !== 4) || u32(hyp + 0x388) !== 0) return 'input_not_idle';
+    const components = [...base, freePlay];
+    if (new Set(components).size !== components.length) return 'component_alias';
+    const witness = [...components, thread, mode];
+
+    function box(p, outer) {
+        const x = u32(p + 0x68) | 0, y = u32(p + 0x6c) | 0;
+        const w = u32(p + 0x70) | 0, h = u32(p + 0x74) | 0;
+        if (Math.abs(x) > 640 || Math.abs(y) > 480 || w < 1 || w > 640 || h < 1 || h > 480)
+            return null;
+        witness.push(x, y, w, h);
+        const ox = outer.x + x, oy = outer.y + y;
+        return {x: ox, y: oy, l: Math.max(outer.l, ox), t: Math.max(outer.t, oy),
+            r: Math.min(outer.r, ox + w), b: Math.min(outer.b, oy + h)};
+    }
+    function node(p, parent, type, callback = null) {
+        if (!typed(p, type, callback === null ? 0x78 : 0x149) || u32(p + 0x2c) !== parent)
+            return 'component_binding';
+        if (!active(p) || u8(p + 0x27) !== 1 || u32(p + 0x54) !== 0)
+            return 'component_inactive';
+        if (callback !== null && (u32(p + 0xb0) !== callback || u32(p + 0xb4) !== title
+            || u8(p + 0x148) !== 1)) return 'button_binding';
+        return null;
+    }
+    const full = {x: 0, y: 0, l: 0, t: 0, r: 640, b: 480};
+    const required = [[root, 0, PANEL_TYPE], [panel, root, PANEL_TYPE], [menu, panel, PANEL_TYPE],
+        [start, menu, BUTTON_TYPE, 0x442ea8], [freePlay, menu, BUTTON_TYPE, 0x443070]];
+    const rect = new Map([[0, full]]);
+    for (const [p, parent, type, callback] of required) {
+        const problem = node(p, parent, type, callback);
+        if (problem) return problem;
+        const q = box(p, rect.get(parent));
+        if (q === null || q.r - q.l < 3 || q.b - q.t < 3) return 'geometry_unverified';
+        if (p === root && (q.x !== 0 || q.y !== 0 || q.r !== full.r || q.b !== full.b))
+            return 'geometry_unverified';
+        rect.set(p, q);
+    }
+    const hitOverlap = (a, b) => Math.max(a.l, b.l) < Math.min(a.r, b.r)
+        && Math.max(a.t, b.t) < Math.min(a.b, b.b);
+    if (hitOverlap(rect.get(start), rect.get(freePlay))) return 'potential_overlap';
+
+    // 4D839D walks this live child vector in reverse. If a possible
+    // higher-priority sibling covers either candidate, do not guess the
+    // virtual HitTest result. This is still not a pointer-route proof.
+    const checks = [[root, [panel]], [panel, [menu]], [menu, [start, freePlay]]];
+    for (const [p, targets] of checks) {
+        const begin = u32(p + 0x34), end = u32(p + 0x38), len = end - begin;
+        if (len === 0) return 'missing_membership';
+        if (len < 0 || len > 64 * 4 || len % 4 || !data(begin, len))
+            return 'child_vector_unverified';
+        const ids = [];
+        witness.push(begin, end);
+        for (let at = begin; at < end; at += 4) ids.push(u32(at));
+        if (new Set(ids).size !== ids.length || ids.some(id => id === 0 || id === p))
+            return 'child_vector_unverified';
+        const positions = targets.map(t => ids.indexOf(t));
+        if (positions.includes(-1)) return 'missing_membership';
+        witness.push(...ids);
+        for (let i = Math.min(...positions) + 1; i < ids.length; i++) {
+            const sibling = ids[i];
+            if (targets.includes(sibling)) continue;
+            if (components.includes(sibling) || !data(sibling, 0x78)
+                || u32(sibling + 0x2c) !== p) return 'sibling_unverified';
+            // 4D7F30 reads these common flags before the rectangle. A
+            // hidden/non-hit-tested decorative child cannot compete here.
+            const type = u32(sibling);
+            const flags = [u8(sibling + 0x24), u8(sibling + 0x25), u8(sibling + 0x27)];
+            if (flags.some(v => v !== 0 && v !== 1)) return 'sibling_unverified';
+            witness.push(type, ...flags);
+            if (flags.includes(0)) continue;
+            if (type !== BUTTON_TYPE && type !== PANEL_TYPE) return 'sibling_unverified';
+            const q = box(sibling, rect.get(p));
+            if (q === null) return 'sibling_unverified';
+            const shadowed = p === menu ? targets.filter((_, j) => positions[j] < i) : [start, freePlay];
+            if (shadowed.some(s => hitOverlap(q, rect.get(s)))) return 'potential_overlap';
+        }
+    }
+    return witness;
+}
+
 function matches(site, expected) {
     const bytes = new Uint8Array(ptr(site).readByteArray(expected.length));
     return bytes.length === expected.length && bytes.every((byte, index) => byte === expected[index]);
@@ -98,6 +190,7 @@ function rememberSelectorHit(arm, cursor, route, witness) {
 
 rpc.exports = {
     progress() { return STAGES[stage]; },
+    titleCensusProgress() { return censusStatus; },
     latestTarget() {
         const arm = selectorHover;
         if (arm === null) {
@@ -197,7 +290,7 @@ rpc.exports = {
         const evidence = {cursor: observed.cursor, route: observed.route, queue: observed.queue};
         return includeProbe === true ? {...evidence, probe: observed.probe, hit: observed.hit} : evidence;
     },
-    install(expectedPath, navTag, useSpace = false, pairedNatural = false) {
+    install(expectedPath, navTag, useSpace = false, pairedNatural = false, passiveTitle = false) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
         if (listener !== null || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -207,6 +300,8 @@ rpc.exports = {
             || !matches(WAIT_RETURN - 5, [0xe8, 0xc1, 0x76, 0xff, 0xff]))
             return false;
 
+        // JSON RPC represents the unused optional chart argument as null.
+        if (passiveTitle === true && navTag === null) navTag = undefined;
         if (navTag !== undefined && (typeof navTag !== 'string' || !/^[A-Za-z0-9]{4}$/.test(navTag)
             || typeof hySrFreePlayProbe !== 'function')) return false;
         const chartTag = navTag === undefined ? null
@@ -214,11 +309,13 @@ rpc.exports = {
         if (typeof useSpace !== 'boolean' || (useSpace && (chartTag === null
             || typeof hySrSelectorKeyWitness !== 'function'))
             || typeof pairedNatural !== 'boolean' || (pairedNatural && (useSpace || navTag !== 'SR01'))) return false;
+        if (typeof passiveTitle !== 'boolean' || (passiveTitle && chartTag !== null)) return false;
         selectorSpaceEnabled = useSpace;
-        let terminal = false;
+        let terminal = false, openCensus = null;
         listener = Interceptor.attach(ptr(PUMP), {
             onEnter() {
                 if (terminal) return;
+                if (passiveTitle) openCensus = null;
                 navigationSnapshot = null;
                 selectorBinding = null;
                 reached(1);
@@ -234,6 +331,16 @@ rpc.exports = {
                         || !data(hyp, 0x4dc) || hyp === owner)
                         return;
                     reached(3);
+                    if (passiveTitle) {
+                        const witness = readTitleCensus(owner, hyp, this.threadId);
+                        if (typeof witness === 'string') {
+                            censusStatus = witness;
+                            return;
+                        }
+                        censusStatus = 'sample_unclosed';
+                        this.titleCensus = openCensus = {owner, hyp, witness};
+                        return;
+                    }
                     if (chartTag !== null) {
                         const ctx = {hyp, owner, ebx: ebx.toUInt32(), returnAddress: WAIT_RETURN,
                             thread: this.threadId, allowEndedPreview: pairedNatural};
@@ -282,11 +389,38 @@ rpc.exports = {
                     reached(9);
                     send({schema: 1, event: 'hy.ui.pump', fields: {surface: 'title', start_ready: true}});
                 } catch (_) {
+                    if (passiveTitle) {
+                        censusStatus = 'read_unavailable';
+                        return;
+                    }
                     terminal = true;
                     send('context_unavailable');
                 }
             },
             onLeave() {
+                if (passiveTitle) {
+                    const bracket = this.titleCensus;
+                    if (terminal || !bracket || openCensus !== bracket) return;
+                    openCensus = null;
+                    try {
+                        const after = readTitleCensus(bracket.owner, bracket.hyp, this.threadId);
+                        if (typeof after === 'string') {
+                            censusStatus = after;
+                            return;
+                        }
+                        if (!sameFields(bracket.witness, after)) {
+                            censusStatus = 'generation_changed';
+                            return;
+                        }
+                        terminal = true;
+                        censusStatus = 'candidate_pair';
+                        send({schema: 1, event: 'hy.ui.title_candidates',
+                            fields: {surface: 'title', controls: ['start', 'free_play']}});
+                    } catch (_) {
+                        censusStatus = 'read_unavailable';
+                    }
+                    return;
+                }
                 const bracket = this.selectorDrain;
                 if (!bracket || terminal || bracket.observed !== selectorHover
                     || selectorHover.queue === 'exact_drained'

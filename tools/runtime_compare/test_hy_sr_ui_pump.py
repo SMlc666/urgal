@@ -3,7 +3,9 @@ import shutil
 import struct
 import subprocess
 import unittest
+from unittest.mock import Mock, patch
 
+import capture_hy_inline as capture
 from native import hy_sr_ui_pump as pump
 
 BASE, PUMP, WRAPPER, TITLE_RETURN = 0x400000, 0x4167E4, 0x41F123, 0x41FED0
@@ -38,14 +40,22 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{},
              mainModule:{base:ptr(0x400000),size:sample.size,path}}};
 load(sample.init);
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), scope);
-out.ready = scope.rpc.exports.install(sample.wrongPath ? 'C:\\Other\\SR.exe' : '\\\\?\\'+path);
+const executable = sample.wrongPath ? 'C:\\Other\\SR.exe' : '\\\\?\\'+path;
+out.ready = sample.passive ? scope.rpc.exports.install(executable, sample.navigation ?? null, false, false, true)
+    : scope.rpc.exports.install(executable);
 if (out.ready) for (const call of sample.calls) {
     load(call.rows);
     tear = call.tear;
-    hook.onEnter.call({returnAddress:ptr(call.caller),context:
-        Object.fromEntries(Object.entries(call.context).map(([reg, at])=>[reg, ptr(at)]))});
+    const invocation = {returnAddress:ptr(call.caller), context:
+        Object.fromEntries(Object.entries(call.context).map(([reg, at])=>[reg, ptr(at)])),
+        threadId:call.thread};
+    hook.onEnter.call(invocation);
+    load(call.between || []);
+    if (call.reenter) hook.onEnter.call({...invocation, returnAddress:ptr(call.caller+3)});
+    if (!call.unclosed) hook.onLeave.call(invocation);
 }
 out.progress = scope.rpc.exports.progress();
+if (sample.passive) out.census = scope.rpc.exports.titleCensusProgress();
 console.log(JSON.stringify(out));
 """
 
@@ -185,3 +195,157 @@ class HyUIPumpHookTests(unittest.TestCase):
     def test_read_fault_emits_fixed_unavailable_only_once_no_raw_error(self):
         bad = call((TITLE_GLOBAL, u32(ROOT)))
         self.assertEqual(run(bad, bad, call(*memory()))["messages"], ["context_unavailable"])
+
+
+FREE, ALT_FREE, RANK, ROOT_MEMBERS, PANEL_MEMBERS, MENU_MEMBERS = range(0x709000, 0x70F000, 0x1000)
+CENSUS_PAYLOAD = {"schema": 1, "event": pump.CENSUS_EVENT,
+                  "fields": {"surface": "title", "controls": ["start", "free_play"]}}
+CANDIDATES = {"status": "candidate_pair", "controls": ["start", "free_play"]}
+
+
+def component(p, type_, parent, bounds, callback=None, children=None):
+    rows = [(p, u32(type_)), (p + 0x24, [1, 1, 0, 1]), (p + 0x2C, u32(parent)),
+            (p + 0x54, u32(0))]
+    rows.extend((p + 0x68 + i * 4, u32(v)) for i, v in enumerate(bounds))
+    if callback is not None:
+        rows += [(p + 0xB0, u32(callback)), (p + 0xB4, u32(TITLE)), (p + 0x148, [1])]
+    if children is not None:
+        begin, *ids = children
+        rows += [(p + 0x34, u32(begin)), (p + 0x38, u32(begin + 4 * len(ids)))]
+        rows.extend((begin + 4 * i, u32(v)) for i, v in enumerate(ids))
+    return rows
+
+
+def census_memory():
+    panel, button = 0x5C9D20, 0x5C9E94
+    return [(HYP, u32(0x58369C)), (HYP + 0x2D8, [2]), (HYP + 0x388, u32(0)),
+            (TITLE + 0x68, u32(FREE)), (OWNER + 8, u32(17))] \
+        + component(ROOT, panel, 0, (0, 0, 640, 480), children=(ROOT_MEMBERS, PANEL)) \
+        + component(PANEL, panel, ROOT, (0, 0, 640, 480), children=(PANEL_MEMBERS, MENU)) \
+        + component(MENU, panel, PANEL, (20, 20, 300, 300),
+                    children=(MENU_MEMBERS, START, FREE, RANK)) \
+        + component(START, button, MENU, (15, 16, 70, 30), callback=0x442EA8) \
+        + component(FREE, button, MENU, (15, 116, 70, 30), callback=0x443070) \
+        + component(ALT_FREE, button, MENU, (15, 116, 70, 30), callback=0x443070) \
+        + component(RANK, button, MENU, (15, 156, 70, 30), callback=0x4430D8)
+
+
+def census_call(*rows, thread=17, between=(), reenter=False, unclosed=False, **scope):
+    return dict(call(*rows, **scope), thread=thread, between=between, reenter=reenter, unclosed=unclosed)
+
+
+def census(*calls, rows=(), **settings):
+    return run(*calls, passive=True, rows=census_memory() + list(rows), **settings)
+
+
+class HyTitleCensusHostTests(unittest.TestCase):
+    def test_separate_bounded_wire(self):
+        self.assertEqual(pump.decode_title_census({"type": "send", "payload": CENSUS_PAYLOAD}, None, 6),
+                         CANDIDATES)
+        for controls in ([], ["start"], ["start", "start"], ["free_play", "start"],
+                         ["start", "free_play", "config"], ["start", FREE]):
+            payload = dict(CENSUS_PAYLOAD, fields=dict(CENSUS_PAYLOAD["fields"], controls=controls))
+            with self.subTest(controls=controls), self.assertRaises(pump.DispatchUnavailable):
+                pump.decode_title_census({"type": "send", "payload": payload}, None, 6)
+        for payload, data, t in ((CENSUS_PAYLOAD, b"A", 0), (PAYLOAD, None, 6),
+                                 (CENSUS_PAYLOAD, None, True),
+                                 (dict(CENSUS_PAYLOAD, fields=dict(CENSUS_PAYLOAD["fields"], owner=OWNER)), None, 0)):
+            with self.subTest(payload=payload), self.assertRaises(pump.DispatchUnavailable):
+                pump.decode_title_census({"type": "send", "payload": payload}, data, t)
+        with self.assertRaises(pump.DispatchUnavailable):
+            pump.decode_message({"type": "send", "payload": CENSUS_PAYLOAD}, None, 6)
+
+    @patch.object(capture, "tap_owned_client", side_effect=AssertionError("unexpected input"))
+    @patch.object(capture, "observe_owned_window", return_value="foreground_expected")
+    def test_passive_entry_only_loads_ui_and_cleans_up(self, window, tap):
+        device, exe = Mock(), "SR.exe"
+        device.spawn.return_value = 78211
+        session = device.attach.return_value
+        session.is_detached = False
+        script = session.create_script.return_value
+        script.exports_sync.install.return_value = True
+        device.resume.side_effect = lambda pid: script.on.call_args.args[1](
+            {"type": "send", "payload": CENSUS_PAYLOAD}, None)
+        self.assertEqual(capture.observe(device, ".", exe, None, (), title_census=True),
+                         (CANDIDATES, None))
+        self.assertEqual(session.create_script.call_count, 1)
+        script.exports_sync.install.assert_called_once_with(exe, None, False, False, True)
+        window.assert_called_once_with(78211, size=(640, 480))
+        tap.assert_not_called()
+        device.kill.assert_called_once_with(78211)
+        session.detach.assert_called_once()
+        device.reset_mock()
+        window.return_value = "background_expected"
+        self.assertEqual(capture.observe(device, ".", exe, None, (), title_census=True),
+                         (None, "inline_title_census_window_unverified"))
+        tap.assert_not_called()
+        self.assertEqual(capture.observe(device, ".", exe, {}, (), title_census=True),
+                         (None, "inline_title_census_scope"))
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
+class HyTitleCensusHookTests(unittest.TestCase):
+    def test_one_bracketed_pair_independent_of_authored_coordinates(self):
+        for rows in ((), ((FREE + 0x68, u32(201)), (FREE + 0x6C, u32(133))),
+                     ((RANK, u32(0x5CAEB0)), (RANK + 0x25, [0]))):
+            with self.subTest(rows=rows):
+                observed = census(census_call(*rows), census_call())
+                self.assertEqual(observed["sites"], [PUMP])
+                self.assertEqual(observed["messages"], [CENSUS_PAYLOAD])
+                self.assertEqual(observed["census"], "candidate_pair")
+
+    def test_never_authorizes_an_action_and_modes_cannot_mix(self):
+        self.assertEqual(census(census_call(unclosed=True))["messages"], [])
+        self.assertEqual(census(census_call(), navigation="SR01")["ready"], False)
+        self.assertEqual(census(census_call(caller=WRAPPER + 1))["messages"], [])
+
+    def test_wrong_or_unavailable_current_controls_look_like_no_pair(self):
+        negatives = (
+            (census_call(thread=18), "title_scope"),
+            (census_call((HYP + 0x388, u32(1))), "input_not_idle"),
+            (census_call((HYP + 0x2D8, [1])), "input_not_idle"),
+            (census_call((TITLE + 0x68, u32(START))), "component_alias"),
+            (census_call((FREE + 0x24, [0])), "component_inactive"),
+            (census_call((FREE + 0x25, [0])), "component_inactive"),
+            (census_call((START + 0x25, [0])), "title_scope"),
+            (census_call((FREE + 0x27, [0])), "component_inactive"),
+            (census_call((MENU + 0x54, u32(START))), "component_inactive"),
+            (census_call((FREE + 0xB0, u32(0x4430D8))), "button_binding"),
+            (census_call((FREE + 0xB4, u32(ROOT))), "button_binding"),
+            (census_call((FREE + 0x148, [0])), "button_binding"),
+            (census_call((FREE + 0x2C, u32(PANEL))), "component_binding"),
+            (census_call((FREE + 0x6C, u32(430))), "geometry_unverified"),
+            (census_call((FREE + 0x6C, u32(25))), "potential_overlap"),
+            (census_call((RANK + 0x6C, u32(120))), "potential_overlap"),
+            (census_call((RANK, u32(0x5CAEB0))), "sibling_unverified"),
+            (census_call((MENU + 0x38, u32(MENU_MEMBERS + 8)),
+                         (MENU_MEMBERS + 4, u32(RANK))), "missing_membership"),
+            (census_call((MENU_MEMBERS + 4, u32(ALT_FREE))), "missing_membership"),
+            (census_call((MENU_MEMBERS + 8, u32(FREE))), "child_vector_unverified"),
+            (census_call((PANEL + 0x38, u32(PANEL_MEMBERS))), "missing_membership"),
+            (census_call((ROOT + 0x38, u32(ROOT_MEMBERS + 260))), "child_vector_unverified"),
+        )
+        for stimulus, reason in negatives:
+            with self.subTest(reason=reason, stimulus=stimulus):
+                observed = census(stimulus)
+                self.assertEqual(observed["messages"], [])
+                self.assertEqual(observed["census"], reason)
+
+    def test_bracket_rejects_new_generation_even_with_identical_screen_geometry(self):
+        swapped = ((TITLE + 0x68, u32(ALT_FREE)), (MENU_MEMBERS + 4, u32(ALT_FREE)))
+        with_swap = census(census_call(between=swapped))
+        self.assertEqual(with_swap["messages"], [])
+        self.assertEqual(with_swap["census"], "generation_changed")
+        self.assertEqual(census(census_call(between=swapped), census_call())["messages"],
+                         [CENSUS_PAYLOAD])  # independently stable new generation
+        for stimulus in (census_call(between=((FREE + 0x6C, u32(119)),)),
+                         census_call(between=((HYP + 0x388, u32(1)),)),
+                         census_call(between=((OWNER + 0x34, [1]),)),
+                         census_call(reenter=True)):
+            self.assertEqual(census(stimulus)["messages"], [])
+
+    def test_read_error_is_bounded_and_never_raw(self):
+        # Aligned but unbacked vector slots: guard at the source read.
+        bad = census(census_call((MENU + 0x34, u32(0x710000)), (MENU + 0x38, u32(0x710008))))
+        self.assertEqual(bad["messages"], [])
+        self.assertEqual(bad["census"], "read_unavailable")

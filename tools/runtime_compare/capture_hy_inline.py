@@ -1,4 +1,4 @@
-"""Play one verified Hy route in its launch-owned Windows child."""
+"""Observe the launch-owned Hy Windows child or play one verified route."""
 import argparse
 import hashlib
 import io
@@ -41,11 +41,13 @@ def verified_game(game, *, adapted=False):
 
 
 def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
-            progress=lambda _phase: None, adapted=False):
-    route = profile["route"]
-    voiced = profile["id"] == VOICED_PROFILE
+            progress=lambda _phase: None, adapted=False, title_census=False):
+    if title_census and (profile is not None or adapted):
+        return None, "inline_title_census_scope"
+    route = () if title_census else profile["route"]
+    voiced = not title_census and profile["id"] == VOICED_PROFILE
     allowed_lengths = (len(VOICED_STOPS),) if voiced else (1, 2)
-    if len(route) not in allowed_lengths:
+    if not title_census and len(route) not in allowed_lengths:
         return None, "inline_unexpected_checkpoint"
     if voiced and not adapted:
         return None, "inline_compatibility_unverified"
@@ -74,13 +76,16 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
         session = device.attach(child)
         session.on("detached", disconnected)
         scripts = []
-        for provider, name in ((ui, "ui"), (vm, "vm")):
+        providers = ((ui, "ui"),) if title_census else ((ui, "ui"), (vm, "vm"))
+        for provider, name in providers:
             progress("load_" + name)
             script = session.create_script(provider.SCRIPT.read_text(encoding="utf-8"))
             script.on("message", lambda m, d, p=provider: received(p, m, d))
             script.load()
             progress("install_" + name)
-            if script.exports_sync.install(str(exe)) is not True:
+            installed = (script.exports_sync.install(str(exe), None, False, False, True)
+                         if title_census else script.exports_sync.install(str(exe)))
+            if installed is not True:
                 return None, "inline_site_unavailable"
             scripts.append(script)
         compat = None
@@ -119,6 +124,13 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                         last_window = window
                         window_reports += 1
                 continue
+            if title_census:
+                result = ui.decode_title_census(msg, data, t_us)
+                if (channel is not ui or overflow.is_set() or detached.is_set() or not inbox.empty()
+                        or observe_owned_window(child, size=(640, 480)) != "foreground_expected"):
+                    return None, "inline_title_census_window_unverified"
+                progress("title_candidates")
+                return result, None
             row = channel.decode_message(msg, data, t_us)
 
             def arm():
@@ -203,6 +215,14 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                         return None, error
                     deadline = monotonic() + WAIT_TIMEOUT
                     progress("wait_after_advance")
+        if title_census:
+            try:
+                reason = scripts[0].exports_sync.title_census_progress()
+                if type(reason) is not str or reason not in ui.CENSUS_REASONS:
+                    reason = "unknown"
+            except Exception:
+                reason = "unknown"
+            return None, "inline_title_census_" + reason
         if not pressed:
             progress("query_ui")
             try:
@@ -227,7 +247,7 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
         progress("closed")
 
 
-def capture(game, profile, *, progress=lambda _phase: None, adapted=False):
+def capture(game, profile, *, progress=lambda _phase: None, adapted=False, title_census=False):
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
     progress("verify")
@@ -244,7 +264,7 @@ def capture(game, profile, *, progress=lambda _phase: None, adapted=False):
     try:
         progress("provider")
         return observe(frida.get_local_device(), cwd, exe, profile, frida.ProcessNotFoundError,
-                       progress=progress, adapted=adapted)
+                       progress=progress, adapted=adapted, title_census=title_census)
     except vm.DispatchUnavailable as err:
         reason = str(err)
         if reason in ("inline_message_unavailable", "inline_state_unavailable", "inline_context_unavailable"):
@@ -257,17 +277,24 @@ def capture(game, profile, *, progress=lambda _phase: None, adapted=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path)
-    parser.add_argument("verified_port_tree")
+    parser.add_argument("verified_port_tree", nargs="?")
+    parser.add_argument("--title-census", action="store_true",
+                        help="observe bounded live Title controls; never send input")
     parser.add_argument("--advance-once", action="store_true")
     parser.add_argument(cp.FLAG, action="store_true")
     parser.add_argument(VOICED_FLAG, action="store_true")
     args = parser.parse_args()
     adapted = args.ja_jp_compatibility
+    if args.title_census:
+        if adapted or args.advance_once or args.voiced_letter or args.verified_port_tree is not None:
+            parser.error("--title-census does not take route or compatibility arguments")
+    elif args.verified_port_tree is None:
+        parser.error("the route requires verified_port_tree")
     if adapted and not args.advance_once:
         parser.error("the compatibility experiment requires --advance-once")
     if args.voiced_letter and not adapted:
         parser.error("the voiced route requires the explicit compatibility flag")
-    p = load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree, advance=args.advance_once,
+    p = None if args.title_census else load_profile(io.BytesIO(json.dumps(bind_port_tree(args.verified_port_tree, advance=args.advance_once,
                                                          adapted=adapted, voiced=args.voiced_letter)).encode()))
     closed = False
 
@@ -277,7 +304,14 @@ def main():
         tag = "HY_COMPATIBILITY_NATIVE_PHASE=" if adapted else "HY_NATIVE_PHASE="
         print(tag + phase, file=sys.stderr, flush=True)
 
-    rows, reason = capture(args.game, p, progress=report, adapted=adapted)
+    rows, reason = capture(args.game, p, progress=report, adapted=adapted, title_census=args.title_census)
+    if args.title_census:
+        print(json.dumps(rows if rows is not None else {"status": "unavailable", "reason": reason},
+                         separators=(",", ":")), flush=True)
+        rc = 2 if rows is None else 0
+        if closed and os.name == "nt":
+            os._exit(rc)
+        return rc
     adapter = cp.ADAPTER if adapted else vm.ADAPTER
     print(json.dumps({"schema":1, "adapter":adapter, "fingerprint":vm.FINGERPRINT,
                       "status":"ready" if rows is not None else "unavailable"}, separators=(",", ":")))
