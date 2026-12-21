@@ -5,7 +5,7 @@ function hySrTitlePointer() {
     const CONTROLS = ['start', 'free_play'], CLICK = 0x443070;
     let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
     let phase = 'offer', receipt = false, ready = false;
-    let clickListener, audit = null, armReason = 'not_attempted', armSnapshot = null;
+    let clickListener, audit = null, armReason = 'not_attempted', armSnapshot = null, waiting = null;
 
     // Scalar observations from the first good RPC offer onward. No new
     // memory reads, clocks, or entitlement to use an older offer.
@@ -13,9 +13,35 @@ function hySrTitlePointer() {
     const bump = (table, reason) => { if (audit) table[reason] = inc(table[reason] || 0); };
     const problem = value => typeof value === 'string' ? value : 'generation_changed';
 
+    function finishOffer(request, result) {
+        if (waiting !== request) return;
+        waiting = null;
+        clearTimeout(request.timer);
+        request.resolve(result);
+    }
     function lost(reason) {
         if (audit && phase === 'offer' && candidate && audit.first_loss === 'none')
             audit.first_loss = reason;
+        if (waiting && waiting.id !== null) finishOffer(waiting, {status: 'changed'});
+    }
+    function publishOffer(polled) {
+        if (!audit) audit = {polls: 0, resamples: 0, reoffered: 0, first_loss: 'none',
+            poll_blocks: {}, pump_blocks: {}};
+        else if (polled) audit.reoffered = inc(audit.reoffered);
+        issued = candidate.id;
+        return {id: issued, controls: CONTROLS.slice()};
+    }
+    function awaitClosedOffer(id, timeoutMs) {
+        if (waiting || phase !== 'offer' || !Number.isInteger(timeoutMs) || timeoutMs < 1
+            || timeoutMs > 230000 || (id !== null && (!Number.isInteger(id) || id < 1 || id > 0xfffffffe)))
+            return {status: 'unavailable'};
+        if (id !== null && (!candidate || candidate.id !== id || issued !== id))
+            return {status: 'changed'};
+        return new Promise(resolve => {
+            const request = {id, previousOpen: opened, resolve, timer: null};
+            waiting = request;
+            request.timer = setTimeout(() => finishOffer(request, {status: 'timeout'}), timeoutMs);
+        });
     }
     function badPump(reason) {
         if (audit && phase === 'offer') bump(audit.pump_blocks, reason);
@@ -157,6 +183,14 @@ function hySrTitlePointer() {
                         if (sequence < 0xfffffffe) candidate = {id: ++sequence, sample: a};
                         else candidate = null;
                     }
+                    // Only a new authenticated close can answer. Do not
+                    // serve a cached offer or the already open invocation.
+                    const request = waiting;
+                    if (request && candidate && request.previousOpen !== before) {
+                        if (request.id !== null && request.id !== candidate.id)
+                            finishOffer(request, {status: 'changed'});
+                        else finishOffer(request, {status: 'ok', offer: publishOffer(false)});
+                    }
                 }
             } else if (phase === 'press') {
                 // This is an observed native press, not a credited release.
@@ -203,7 +237,7 @@ function hySrTitlePointer() {
         return clickListener ? null : 'click_attach_unavailable';
     }
 
-    return {enterPump, enter, leave, reject,
+    return {enterPump, enter, leave, reject, awaitClosedOffer,
         offer() {
             if (audit) audit.polls = inc(audit.polls);
             if (busy) return badPoll('pump_busy');
@@ -215,11 +249,7 @@ function hySrTitlePointer() {
                     reject(reason);
                     return badPoll('sample_refused');
                 }
-                if (audit) audit.reoffered = inc(audit.reoffered);
-                else audit = {polls: 0, resamples: 0, reoffered: 0, first_loss: 'none',
-                    poll_blocks: {}, pump_blocks: {}};
-                issued = candidate.id;
-                return {id: issued, controls: CONTROLS.slice()};
+                return publishOffer(true);
             } catch (_) { reject(); return badPoll('read_unavailable'); }
         },
         offerAudit() { return audit; },

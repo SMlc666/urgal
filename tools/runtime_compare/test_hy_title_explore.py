@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from compare import Refused, explore
 import hy_title_explore as adapter
+from native import hy_sr_title_pointer as native_pointer
 from native.hy_sr_title_pointer import run_title_action
 import title_channel
 from title_channel import scene_state
@@ -28,12 +29,22 @@ class RightTitle:
         return {"state": scene_state("title"), "enabled": self.enabled, "terminal": False}
 
 
+def generated_closed_rpc(api, expected, timeout):
+    current = api.title_offer()
+    if current is None:
+        return {"status": "timeout"}
+    if expected is not None and current["id"] != expected:
+        return {"status": "changed"}
+    return {"status": "ok", "offer": current}
+
+
 class HyOriginalExplorerTests(unittest.TestCase):
     def setUp(self):
         self.profile = adapter.title_profile("1" * 40)
         self.diag = {"title_candidates": [], "unsupported_in_scope": [], "action": None,
                      "owned_close_completed": False}
         self.pids, self.closed, self.apis = [], [], []
+        self.enterContext(patch.object(native_pointer, "_closed_offer_rpc", side_effect=generated_closed_rpc))
 
     @contextmanager
     def owned(self, *_unused, **mode):
@@ -62,6 +73,7 @@ class HyOriginalExplorerTests(unittest.TestCase):
             self.assertEqual(pid, 92)  # first fresh child only inventoried
             self.assertIs(api, self.apis[1])
             self.assertEqual((action, scope["expected_offer"]), ("free_play", 92))
+            self.assertIsInstance(scope["closed_offers"], adapter.ClosedOfferWaiter)
             return result
 
         with patch.object(adapter, "verified_runtime", return_value=(object(), ".", "SR.exe", ())) as auth, \
@@ -156,7 +168,6 @@ class HyOriginalExplorerTests(unittest.TestCase):
     def test_host_rechecks_lease_again_when_requested_offer_rotates(self):
         api = Mock()
         api.title_offer.return_value = {"id": 2, "controls": ["start", "free_play"]}
-        from native import hy_sr_title_pointer as native_pointer
         with patch.object(native_pointer, "observe_owned_window", return_value="foreground_expected"), \
                 patch.object(native_pointer, "foreground_owned_client", return_value=8):
             self.assertEqual(run_title_action(91, api, "free_play", 1, 1, lambda: True, lambda _: None,
@@ -205,7 +216,6 @@ class HyOriginalExplorerTests(unittest.TestCase):
             with self.subTest(right_first=right_first, rotated=rotates), \
                     patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
                     patch.object(adapter, "owned_hy_child", side_effect=short_lived_offer), \
-                    patch.object(adapter, "live_poll", side_effect=lambda check, _timeout, alive: check() if alive() else None), \
                     patch.object(adapter, "run_title_action", return_value=(native, None)) as dispatch:
                 result = explore(self.profile, lambda: adapter.start_hy_original_title(
                     "staged", self.profile, self.diag, lambda _: None), prepare_right,
@@ -245,6 +255,7 @@ class HyExplorerFailureTests(unittest.TestCase):
         self.profile = adapter.title_profile("1" * 40)
         self.diagnostic = {}
         self.progress = Mock()
+        self.enterContext(patch.object(native_pointer, "_closed_offer_rpc", side_effect=generated_closed_rpc))
 
     def test_original_offer_refusal_does_not_erase_its_finished_close(self):
         live = SimpleNamespace(overflow=Event(), detached=Event(), inbox=Queue(),
@@ -264,7 +275,7 @@ class HyExplorerFailureTests(unittest.TestCase):
             with self.subTest(stopped=stopped), \
                     patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
                     patch.object(adapter, "owned_hy_child", side_effect=owned), \
-                    patch.object(adapter, "live_poll", return_value=None):
+                    patch.object(adapter, "wait_closed_title_offer", return_value=None):
                 with self.assertRaisesRegex(Refused, "^explore_unobserved_frontier$"), \
                         adapter.start_hy_original_title("staged", self.profile, self.diagnostic, self.progress):
                     self.fail("No original offer")
@@ -272,6 +283,39 @@ class HyExplorerFailureTests(unittest.TestCase):
                 error = self.diagnostic["original_failure"]
                 self.assertEqual((error["phase"], error["reason"]), ("original_offer", status))
                 self.assertEqual(error.get("pump"), None if stopped else "title_verified")
+
+    def test_original_host_deadline_issues_no_further_rpc_and_reaps_after_owned_close(self):
+        live = SimpleNamespace(overflow=Event(), detached=Event(), inbox=Queue(),
+                               ui=SimpleNamespace(exports_sync=Mock()))
+        sequence = []
+
+        @contextmanager
+        def owned(*args, progress, **kwargs):
+            try:
+                yield live
+            finally:
+                sequence.append("destroyed")
+                progress("stop_child")
+                progress("closed")
+
+        def reap():
+            sequence.append("reaped")
+            return True
+
+        waiter = Mock()
+        waiter.request.side_effect = adapter.TitleOfferHostDeadline("closed_title_host_deadline")
+        waiter.reap_after_close.side_effect = reap
+        with patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
+                patch.object(adapter, "owned_hy_child", side_effect=owned), \
+                patch.object(adapter, "ClosedOfferWaiter", return_value=waiter):
+            with self.assertRaisesRegex(Refused, "^explore_unobserved_frontier$"), \
+                    adapter.start_hy_original_title("staged", self.profile, self.diagnostic, self.progress):
+                self.fail("Timed-out reply cannot be observed")
+        self.assertEqual(sequence, ["destroyed", "reaped"])
+        self.assertEqual(self.diagnostic["original_failure"]["reason"], "offer_host_deadline")
+        self.assertIs(self.diagnostic["owned_close_completed"], True)
+        self.assertEqual(live.ui.exports_sync.mock_calls, [])
+        waiter.request.assert_called_once()
 
     def test_original_provider_failure_is_distinct_from_owned_close_failure(self):
         with patch.object(adapter, "verified_runtime", side_effect=adapter.NativeLaunchRefused(
@@ -346,7 +390,7 @@ class HyExplorerFailureTests(unittest.TestCase):
                 ("offer_timeout", None, "background_expected"),
                 ("offer_detached", None, "absent"),
                 ("offer_rpc", OSError("/private/rpc"), "/private/raw_window")]:
-            with self.subTest(status=status), patch.object(adapter, "live_poll") as poll, \
+            with self.subTest(status=status), patch.object(adapter, "wait_closed_title_offer") as poll, \
                     patch.object(adapter, "observe_owned_window", return_value=window) as observe_window:
                 live.detached.set() if status == "offer_detached" else live.detached.clear()
                 if isinstance(result, Exception):

@@ -968,6 +968,12 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         refusal = '{"status":"unavailable","reason":"scope_mismatch"}'
         self.assertEqual(re.fullmatch(positive, literal).group("entry"), "same_entry")
         self.assertEqual(re.fullmatch(negative, refusal).group("reason"), "scope_mismatch")
+        for suffix in ("ready_unavailable", "arm_unavailable", "close_unavailable", "marker_invalid",
+                       "context_retired", "command_retired"):
+            reason = "inline_title_window_entry_" + suffix
+            self.assertEqual(re.fullmatch(negative, refusal.replace("scope_mismatch", reason)).group("reason"), reason)
+        self.assertIsNone(re.fullmatch(negative, refusal.replace("scope_mismatch",
+                                                                "inline_title_accessibility_scope_unavailable")))
         for untrusted in (literal[:-1] + ',"rva":123}', literal[:-1] + ',"entry":"same_entry"}',
                           literal + "\n" + literal, refusal[:-1] + ',"reason":"scope_mismatch"}',
                           '{"status":"unavailable","reason":"private/path"}'):

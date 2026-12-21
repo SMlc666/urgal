@@ -2,6 +2,7 @@ import json
 import shutil
 import struct
 import subprocess
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -20,7 +21,8 @@ _FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]};
-let tear, hook, click;
+let tear, hook, click, timerId=0;
+const timers = new Map();
 function load(rows) {
     for (const [at, bytes] of rows) bytes.forEach((b, i) => cells.set(at+i, b));
 }
@@ -36,6 +38,7 @@ function ptr(at) {
 }
 const path = 'C:\\Fixtures\\SR.exe';
 const scope = {ptr, send: p=>out.messages.push(p), rpc:{},
+    setTimeout: fn=>{timers.set(++timerId,fn); return timerId;}, clearTimeout: id=>timers.delete(id),
     Interceptor:{attach(at, callbacks){
         const site=at.toUInt32();
         out.sites.push(site);
@@ -63,10 +66,25 @@ out.ready = sample.pointer ? scope.rpc.exports.install(executable, null, false, 
     : sample.passive ? scope.rpc.exports.install(executable, sample.navigation ?? null, false, false, true)
     : scope.rpc.exports.install(executable);
 if (sample.pointer) out.returns = [];
+function invoke(request) {
+    load(request.rows || []);
+    const result = scope.rpc.exports[request.rpc](...request.args);
+    const index = out.returns.length;
+    if (result && typeof result.then === 'function') {
+        out.returns.push('pending');
+        result.then(value=>{out.returns[index]=value;});
+    } else out.returns.push(result);
+}
+async function runCalls() {
 if (out.ready) for (const call of sample.calls) {
-    if (call.rpc) {
-        load(call.rows || []);
-        out.returns.push(scope.rpc.exports[call.rpc](...call.args));
+    if (call.rpc) { invoke(call); continue; }
+    if (call.expire) {
+        for (const timer of [...timers.values()]) timer();
+        continue;
+    }
+    if (call.checkpoint) {
+        await Promise.resolve();
+        out.returns.push({pending:timers.size, replies:out.returns.slice()});
         continue;
     }
     load(call.rows);
@@ -75,6 +93,7 @@ if (out.ready) for (const call of sample.calls) {
         Object.fromEntries(Object.entries(call.context).map(([reg, at])=>[reg, ptr(at)])),
         threadId:call.thread};
     hook.onEnter.call(invocation);
+    for (const request of call.during || []) invoke(request);
     if (call.click) for (const button of call.click) {
         const invocation = {context:{eax:ptr(button.receiver)},threadId:button.thread};
         click.onEnter.call(invocation);
@@ -86,7 +105,10 @@ if (out.ready) for (const call of sample.calls) {
 }
 out.progress = scope.rpc.exports.progress();
 if (sample.passive) out.census = scope.rpc.exports.titleCensusProgress();
+await Promise.resolve();
 console.log(JSON.stringify(out));
+}
+runCalls().catch(err=>{console.error(err); process.exitCode=1;});
 """
 
 
@@ -525,6 +547,60 @@ class HyTitleActionHookTests(unittest.TestCase):
                 self.assertEqual(out["returns"][2]["offer_audit"]["first_loss"],
                                  "other_wrapper" if middle and middle[0]["caller"] != WRAPPER else "none")
 
+    def test_one_future_closed_offer_replies_despite_every_busy_host_sample(self):
+        canary = [rpc("titleOffer")] * 188
+        out = title_pointer(
+            census_call(),  # a valid historical sample cannot satisfy a new request
+            rpc("awaitClosedTitleOffer", None, 1500), {"checkpoint": True},
+            dict(census_call(), during=canary),
+            rpc("awaitClosedTitleOffer", 1, 1500), dict(census_call(), during=canary),
+            rpc("titleOfferAudit"), {"checkpoint": True},
+        )
+        pair = {"status": "ok", "offer": {"id": 1, "controls": ["start", "free_play"]}}
+        head, waiting = out["returns"][:2]
+        self.assertEqual(head, pair)
+        self.assertEqual(waiting, {"pending": 1, "replies": ["pending"]})
+        self.assertEqual(out["returns"][2:190], [None] * 188)
+        self.assertEqual(out["returns"][190], pair)
+        self.assertEqual(out["returns"][191:379], [None] * 188)
+        self.assertEqual(out["returns"][379]["poll_blocks"], {"pump_busy": 188})
+        self.assertEqual(out["returns"][-1]["pending"], 0)
+        self.assertEqual((out["sites"], out["messages"]), ([PUMP], []))
+
+    def test_open_prior_bracket_cannot_answer_and_pending_request_cannot_be_replaced(self):
+        first, same, snap, last = title_pointer(
+            dict(census_call(), during=[rpc("awaitClosedTitleOffer", None, 1500),
+                                       rpc("awaitClosedTitleOffer", None, 1500)]),
+            {"checkpoint": True}, census_call(), rpc("titleOfferAudit"),
+        )["returns"]
+        self.assertEqual(first["status"], "ok")
+        self.assertEqual(same, {"status": "unavailable"})
+        self.assertEqual(snap, {"pending": 1, "replies": ["pending", {"status": "unavailable"}]})
+        self.assertEqual(last["polls"], 0)
+
+    def test_bound_request_refuses_reentry_other_wrapper_and_changed_or_ineligible_sample(self):
+        invalidations = [
+            census_call(reenter=True), census_call(caller=WRAPPER + 1),
+            census_call((ROOT + 0x54, u32(PANEL))), census_call((HYP + 0x388, u32(1))),
+            census_call(between=((TITLE + 0x68, u32(ALT_FREE)), (MENU_MEMBERS + 4, u32(ALT_FREE)))),
+        ]
+        for change in invalidations:
+            with self.subTest(change=change):
+                out = title_pointer(census_call(), rpc("titleOffer"), rpc("awaitClosedTitleOffer", 1, 1500),
+                                    change, rpc("armTitleAction", 1, "free_play", TITLE_HWND))
+                self.assertEqual(out["returns"][1:], [{"status": "changed"}, None])
+                self.assertEqual((out["sites"], out["messages"]), ([PUMP], []))
+
+    def test_timeout_closes_single_pending_promise_without_carrying_a_result(self):
+        out = title_pointer(census_call(), rpc("titleOffer"), rpc("awaitClosedTitleOffer", 1, 1500),
+                            {"expire": True}, census_call(),
+                            rpc("awaitClosedTitleOffer", 1, 1500), {"checkpoint": True}, census_call())
+        self.assertEqual(out["returns"][1], {"status": "timeout"})
+        self.assertEqual(out["returns"][2]["status"], "ok")
+        self.assertEqual(out["returns"][3], {"pending": 1, "replies": [
+            {"id": 1, "controls": ["start", "free_play"]}, {"status": "timeout"}, "pending"]})
+        self.assertEqual((out["sites"], out["messages"]), ([PUMP], []))
+
     def test_normal_native_chain_then_independent_selector(self):
         sequence = [*title_arm(), rpc("admitTitleDown", 1), title_hover(), rpc("admitTitleDown", 1),
                     rpc("admitTitleDown", 1), rpc("admitTitleUp", 1), title_press(),
@@ -577,6 +653,88 @@ class HyTitleActionHookTests(unittest.TestCase):
 
 
 class HyTitleActionHostTests(unittest.TestCase):
+    def test_stalled_provider_has_one_bounded_wait_reaped_by_owned_destroy(self):
+        api = Mock()
+        started, destroyed = Event(), Event()
+
+        def native_wait(*_args):
+            started.set()
+            destroyed.wait(1)
+            raise RuntimeError("fixture script was destroyed")
+
+        api.await_closed_title_offer.side_effect = native_wait
+        waiter = pointer.ClosedOfferWaiter()
+        try:
+            with self.assertRaises(pointer.TitleOfferHostDeadline):
+                waiter.request(api, 7, .02)
+            self.assertTrue(started.wait(.5))
+            self.assertTrue(waiter.thread.is_alive())
+            with self.assertRaises(pointer.TitleOfferHostDeadline):
+                waiter.request(api, 7, .02)
+            api.await_closed_title_offer.assert_called_once_with(7, 20)
+        finally:
+            destroyed.set()
+            self.assertTrue(waiter.reap_after_close())
+        self.assertIsNone(waiter.thread)
+
+    def test_closed_offer_rpc_once_and_independent_host_deadline_and_alive_gate(self):
+        api = Mock()
+        response = {"status": "ok", "offer": {"id": 1, "controls": ["start", "free_play"]}}
+        for elapsed, alive_after, expected in [(1.49, True, response["offer"]),
+                                               (1.5, True, None), (1.51, True, None),
+                                               (0.01, False, None)]:
+            with self.subTest(elapsed=elapsed, alive_after=alive_after), \
+                    patch.object(pointer, "_closed_offer_rpc", return_value=response) as call:
+                self.assertEqual(pointer.wait_closed_title_offer(api, 1.5, Mock(side_effect=[True, alive_after]),
+                                 waiter=pointer.ClosedOfferWaiter(), expected=1,
+                                 now=Mock(side_effect=[0.0, elapsed])), expected)
+                call.assert_called_once_with(api, 1, 1.5)
+        api.title_offer.assert_not_called()
+        api.arm_title_action.assert_not_called()
+        with patch.object(pointer, "_closed_offer_rpc") as call:
+            self.assertIsNone(pointer.wait_closed_title_offer(api, 1.5, lambda: False,
+                                                                waiter=pointer.ClosedOfferWaiter()))
+            call.assert_not_called()
+
+    def test_closed_offer_reports_changed_or_malformed_without_old_ticket_fallback(self):
+        for raw in ({"status": "changed"}, {"status": "ok", "offer": {"id": 2, "controls": ["start", "free_play"]}}):
+            with self.subTest(raw=raw), patch.object(pointer, "_closed_offer_rpc", return_value=raw), \
+                    self.assertRaises(pointer.TitleOfferChanged):
+                pointer.wait_closed_title_offer(Mock(), 1.5, lambda: True,
+                                                waiter=pointer.ClosedOfferWaiter(), expected=1)
+        for raw in ({"status": "late"}, {"status": "ok", "offer": {"id": True, "controls": ["start", "free_play"]}},
+                    {"status": "timeout", "offer": {"id": 1, "controls": ["start", "free_play"]}}):
+            with self.subTest(raw=raw), patch.object(pointer, "_closed_offer_rpc", return_value=raw), \
+                    self.assertRaises(ValueError):
+                pointer.wait_closed_title_offer(Mock(), 1.5, lambda: True,
+                                                waiter=pointer.ClosedOfferWaiter(), expected=1)
+
+    def test_final_closed_offer_returns_before_one_existing_arm(self):
+        api = Mock()
+        api.arm_title_action.return_value = None
+        call_order = []
+
+        def waited(*args, **kwargs):
+            call_order.append(("closed", kwargs["expected"]))
+            return {"id": 7, "controls": ["start", "free_play"]}
+
+        def armed(gen, action, window):
+            call_order.append(("arm", gen))
+            self.assertEqual((action, window), ("free_play", TITLE_HWND))
+
+        api.arm_title_action.side_effect = armed
+        with patch.object(pointer, "observe_owned_window", return_value="foreground_expected"), \
+                patch.object(pointer, "foreground_owned_client", return_value=TITLE_HWND), \
+                patch.object(pointer, "wait_closed_title_offer", side_effect=waited), \
+                patch.object(pointer, "tap_owned_client") as tap:
+            self.assertEqual(pointer.run_title_action(7, api, "free_play", 1.5, 1, lambda: True,
+                             lambda _: None, expected_offer=7, closed_offers=pointer.ClosedOfferWaiter()),
+                             (None, "inline_title_action_arm_refused"))
+        self.assertEqual(call_order, [("closed", 7), ("arm", 7)])
+        api.title_offer.assert_not_called()
+        api.arm_title_action.assert_called_once()
+        tap.assert_not_called()
+
     def test_offer_audit_decoder_rejects_unbounded_unknown_or_inconsistent_data(self):
         start = {"polls": 1, "resamples": 0, "reoffered": 0, "first_loss": "other_wrapper",
                  "poll_blocks": {"no_candidate": 1}, "pump_blocks": {"other_wrapper": 1}}

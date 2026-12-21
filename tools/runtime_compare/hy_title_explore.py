@@ -15,8 +15,9 @@ from capture_hy_inline import (TITLE_TIMEOUT, WAIT_TIMEOUT, NativeLaunchRefused,
                                verified_runtime)
 from compare import EXPLORE_REASONS, Refused, explore, load_profile
 from native.hy_sr_dispatch import FINGERPRINT
-from native.hy_sr_title_pointer import (SUPPORTED_ACTIONS, live_poll, read_title_arm_audit, read_title_offer,
-                                        read_title_offer_audit, run_title_action)
+from native.hy_sr_title_pointer import (SUPPORTED_ACTIONS, ClosedOfferWaiter, TitleOfferChanged,
+                                        TitleOfferHostDeadline, read_title_arm_audit, read_title_offer_audit,
+                                        run_title_action, wait_closed_title_offer)
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import observe_owned_window
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
@@ -24,7 +25,8 @@ from title_channel import HY_AUTHORED_ADAPTER, scene_state, start_hy_authored_ti
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 REFUSALS = frozenset({
-    "inline_title_offer_changed", "inline_title_offer_unavailable", "inline_title_action_unsupported",
+    "inline_title_offer_changed", "inline_title_offer_unavailable", "inline_title_offer_host_deadline",
+    "inline_title_action_unsupported",
     "inline_title_action_window_unverified", "inline_title_action_arm_refused",
     "inline_title_action_pointer_refused", "inline_title_action_native_unverified",
 })
@@ -70,8 +72,9 @@ def title_profile(tree):
 
 
 class OriginalTitle:
-    def __init__(self, live, header, diagnostics, progress, *, timeout=TITLE_TIMEOUT):
+    def __init__(self, live, header, diagnostics, progress, *, timeout=TITLE_TIMEOUT, offers=None):
         self.header = header
+        self.offers = offers if offers is not None else ClosedOfferWaiter()
         self.api = live.ui.exports_sync
         self.live, self.diagnostics, self.progress = live, diagnostics, progress
         self.bound = self._offer(timeout, "original_offer")
@@ -121,7 +124,15 @@ class OriginalTitle:
 
     def _offer(self, timeout, phase):
         try:
-            return live_poll(lambda: read_title_offer(self.api), timeout, self._alive)
+            expected = self.bound["id"] if phase == "original_revalidate" else None
+            return wait_closed_title_offer(self.api, timeout, self._alive, waiter=self.offers, expected=expected)
+        except TitleOfferHostDeadline:
+            # Do not issue another RPC while the abandoned one is pending.
+            self._offer_failure(phase, "offer_host_deadline")
+            raise Refused("explore_view" if expected is not None else "explore_unobserved_frontier") from None
+        except TitleOfferChanged:
+            self._offer_failure(phase, "offer_changed")
+            raise Refused("explore_view") from None
         except Exception as exc:
             self._offer_failure(phase, "offer_rpc", exc)
             raise Refused("explore_view") from exc
@@ -148,7 +159,8 @@ class OriginalTitle:
         self.spent = True
         try:
             got, why = run_title_action(self.live.pid, self.api, name, 1.5, WAIT_TIMEOUT,
-                                        self._alive, self.progress, expected_offer=self.bound["id"])
+                                        self._alive, self.progress, expected_offer=self.bound["id"],
+                                        closed_offers=self.offers)
         except Exception:
             got, why = None, None
         if (type(got) is dict and got.keys() == {"status", "action", "selector_ready", "host_attributed"}
@@ -176,6 +188,7 @@ def start_hy_original_title(game, profile, diagnostics, progress):
         raise Refused("unsupported_fingerprint")
     diagnostics["owned_close_completed"] = False
     phase, stopping = "original_verify", False
+    offers = ClosedOfferWaiter()
 
     def lifecycle(step):
         nonlocal phase, stopping
@@ -192,7 +205,8 @@ def start_hy_original_title(game, profile, diagnostics, progress):
         with owned_hy_child(device, cwd, exe, already_exited, progress=lifecycle,
                             ui_only=True, pointer_title=True) as live:
             phase = "original_offer"
-            title = OriginalTitle(live, {"schema": 1, **LEFT, "status": "ready"}, diagnostics, progress)
+            title = OriginalTitle(live, {"schema": 1, **LEFT, "status": "ready"},
+                                  diagnostics, progress, offers=offers)
             phase = "original_use"
             yield title
         diagnostics["owned_close_completed"] = True
@@ -204,6 +218,11 @@ def start_hy_original_title(game, profile, diagnostics, progress):
         if isinstance(exc, Refused) or (phase == "original_use" and diagnostics["owned_close_completed"]):
             raise
         raise Refused("adapter_unavailable") from exc
+    finally:
+        if not offers.reap_after_close():
+            diagnostics["owned_close_completed"] = False
+            diagnostics["original_cleanup_failure"] = _failure(
+                "original_close", reason="offer_rpc_waiter_unreleased")
 
 
 @contextmanager

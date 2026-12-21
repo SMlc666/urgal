@@ -195,6 +195,9 @@ rpc.exports = {
     progress() { return STAGES[stage]; },
     titleCensusProgress() { return censusStatus; },
     titleOffer() { return titlePointer?.offer() ?? null; },
+    awaitClosedTitleOffer(id, timeoutMs) {
+        return titlePointer?.awaitClosedOffer(id, timeoutMs) ?? {status: 'unavailable'};
+    },
     titleOfferAudit() { return titlePointer?.offerAudit() ?? null; },
     titleArmAudit() { return titlePointer?.armAudit() ?? null; },
     armTitleAction(id, action, window) { return titlePointer?.arm(id, action, window) ?? null; },

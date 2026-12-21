@@ -365,10 +365,21 @@ an owner-dispatched main run of Native runtime profile, select
 `entis_title_window_entry=true`, leaving the other options at their
 defaults. The job requires the exact authenticated cache and never
 falls back to a download. It emits a fixed summary, not an artifact.
-It uses the existing closed Title
-poll and the same authorized foreground bracket, with no UIA request,
-new code interception, input, or procedure invocation. One synchronous
-sample binds the HWND privately to the owned child process, requires
+[Run #384](https://github.com/SMlc666/urgal/actions/runs/50892557899/job/157092382914)
+restored the exact source but returned the earlier generic passive scope
+refusal. It did not identify the failed phase or observe window metadata.
+
+For this mode, one closed Title poll first establishes the scope. The
+host then makes one foreground-checked request for the next fresh
+closed poll of the same Title owner. Only a poll entered after the
+request can spend it. A context change or successful native command
+retires the request without reading that command. The separate UIA
+route still uses its before/after polls around the external lookup.
+The window-entry mode has no UIA lookup, new interception, input or
+procedure invocation. Fixed refusal codes distinguish missing readiness,
+failed arming, unclosed evidence, malformed markers and context/command
+retirement. One synchronous sample binds the HWND privately to the
+owned child process, requires
 the current callback and HWND-creating threads to agree, and rejects
 owned popups and children. It samples native-encoding class and instance
 Win32 procedure metadata separately. Only executable mappings in the

@@ -50,7 +50,7 @@ const SET_BGM = '530065007400420067006d0056006f006c0075006d006500';
 const BGM_CALL = '02000500000000000070400c030805010000000c000000' + SET_BGM;
 const BGM_PARAMETER = '040c000000' + SET_BGM + '01000000050300000076006f006c00';
 let listeners = [];
-let requestAccessibilityPhase = null;
+let requestAccessibilityPhase = null, requestTitleWindowEntry = null;
 
 function bounded(address, size) {
     return Number.isInteger(address) && address >= 0x10000 && address <= 0x100000000 - size;
@@ -449,6 +449,9 @@ rpc.exports = {
     accessibilityphase(phase, expectedWindow) {
         return requestAccessibilityPhase?.(phase, expectedWindow) === true;
     },
+    requesttitlewindowentry(expectedWindow) {
+        return requestTitleWindowEntry?.(expectedWindow) === true;
+    },
     install(expectedPath, rules, diagnostic) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
@@ -458,18 +461,20 @@ rpc.exports = {
                 site - BASE + bytes.length / 2 <= module.size && matches(site, bytes))) return false;
         const watchTitleCommand = diagnostic === 'title_command';
         const watchWindowEntry = diagnostic === 'title_window_entry';
-        const watchPassive = watchWindowEntry || diagnostic === 'title_accessibility';
-        const watchTitle = watchTitleCommand || watchPassive;
-        const scopeLost = watchPassive ? 'title_accessibility_scope_lost' : 'title_command_context_unavailable';
+        const watchAccessibility = diagnostic === 'title_accessibility';
+        const watchTitle = watchTitleCommand || watchAccessibility || watchWindowEntry;
+        const scopeLost = watchWindowEntry ? 'title_window_entry_context_retired' :
+            watchAccessibility ? 'title_accessibility_scope_lost' : 'title_command_context_unavailable';
         if (diagnostic !== undefined && (!watchTitle || rules.length !== 1 ||
             rules[0].family !== 'window.poll' || rules[0].marker !== 'title' ||
             !keys(rules[0].where, 'continuation') || rules[0].where.continuation !== TITLE_POLL)) return false;
         let title = null, titleClosed = false, titlePending = null, titleRetired = false;
-        let accessibilityPhase = 0, requestedPhase = 0, requestedWindow = 0;
+        let accessibilityPhase = 0, requestedPhase = 0, windowRequest = null;
 
         function retireTitle(reason) {
             titleRetired = true;
             titlePending = null;
+            windowRequest = null;
             send(reason);
         }
 
@@ -485,7 +490,7 @@ rpc.exports = {
                 }
                 const key = titleOwner(ctx, window);
                 if (titlePending || (title && title.key !== key)) throw new Error();
-                const token = {ctx, window, key, phase: requestedPhase,
+                const token = {ctx, window, key, phase: requestedPhase, entryRequest: windowRequest,
                     command: watchTitleCommand && titleClosed ? u32(invocation.context.esp.toUInt32() + 4) : null};
                 titlePending = token;
                 invocation.titleReceipt = token;
@@ -500,11 +505,35 @@ rpc.exports = {
 
         function leaveTitlePoll(invocation, result) {
             if (titleRetired || !titlePending || invocation.titleReceipt !== titlePending) return;
-            const {command, ctx, window, key, phase} = titlePending;
+            const {command, ctx, window, key, phase, entryRequest} = titlePending;
             titlePending = null;
             try {
                 if (!windowPoll(ctx, {continuation: TITLE_POLL}) || titleOwner(ctx, window) !== key) throw new Error();
-                if (watchPassive) {
+                if (watchWindowEntry) {
+                    if (result.toInt32() === 0) {
+                        // Do not inspect a successful command, or rearm.
+                        retireTitle('title_window_entry_command_retired');
+                    } else if (!titleClosed) {
+                        titleClosed = true;
+                        send('title_window_entry_ready');
+                    } else if (entryRequest && entryRequest === windowRequest) {
+                        // Only the poll that entered with this one-shot request
+                        // can sample. A pre-request close cannot spend it.
+                        titleRetired = true;
+                        const savedError = invocation.lastError;
+                        let entry;
+                        try {
+                            entry = titleWindowEntry(module, entryRequest.expectedWindow, Process.getCurrentThreadId());
+                            if (!windowPoll(ctx, {continuation: TITLE_POLL}) || titleOwner(ctx, window) !== key)
+                                throw new Error();
+                        } finally {
+                            invocation.lastError = savedError;
+                        }
+                        retireTitle({marker: 'title_window_entry_closed', entry});
+                    }
+                    return;
+                }
+                if (watchAccessibility) {
                     if (result.toInt32() === 0) {
                         // A command in the bracket invalidates the passive
                         // owner observation. Never read its output slot.
@@ -516,19 +545,7 @@ rpc.exports = {
                         requestedPhase = 0;
                         accessibilityPhase = phase;
                         if (phase === 1) send('title_accessibility_before');
-                        else if (watchWindowEntry) {
-                            // Close the same authored poll first. Do not schedule
-                            // a call on the window thread if this callback differs.
-                            titleRetired = true;
-                            const savedError = invocation.lastError;
-                            let entry;
-                            try {
-                                entry = titleWindowEntry(module, requestedWindow, Process.getCurrentThreadId());
-                            } finally {
-                                invocation.lastError = savedError;
-                            }
-                            retireTitle({marker: 'title_accessibility_after', entry});
-                        } else retireTitle('title_accessibility_after');
+                        else retireTitle('title_accessibility_after');
                     }
                     return;
                 }
@@ -545,7 +562,8 @@ rpc.exports = {
                 const control = titleCommand(command);
                 retireTitle(control === null ? 'title_command_other' : {marker: 'title_command_seen', control});
             } catch (_) {
-                retireTitle('title_command_context_unavailable');
+                retireTitle(watchWindowEntry ? (titleClosed ? 'title_window_entry_close_invalid' :
+                    'title_window_entry_ready_invalid') : 'title_command_context_unavailable');
             }
         }
 
@@ -669,16 +687,21 @@ rpc.exports = {
             // The passive Title command witness only needs the queue listener.
             if (watchTitle) {
                 Interceptor.flush();
-                if (watchPassive) {
+                if (watchAccessibility) {
                     requestAccessibilityPhase = (phase, expectedWindow) => {
                         if (titleRetired || !titleClosed || requestedPhase ||
                             (phase !== 1 && phase !== 2) || phase !== accessibilityPhase + 1) return false;
-                        if (watchWindowEntry && phase === 2) {
-                            if (!Number.isInteger(expectedWindow) || expectedWindow <= 0 ||
-                                expectedWindow > 0xffffffff) return false;
-                            requestedWindow = expectedWindow;
-                        } else if (expectedWindow !== undefined) return false;
+                        if (expectedWindow !== undefined) return false;
                         requestedPhase = phase;
+                        return true;
+                    };
+                }
+                if (watchWindowEntry) {
+                    requestTitleWindowEntry = expectedWindow => {
+                        if (titleRetired || !titleClosed || windowRequest ||
+                            !Number.isInteger(expectedWindow) || expectedWindow <= 0 ||
+                            expectedWindow > 0xffffffff) return false;
+                        windowRequest = {expectedWindow};
                         return true;
                     };
                 }
