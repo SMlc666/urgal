@@ -1038,6 +1038,124 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertNotIn("upload-artifact", static_branch)
         self.assertIn("if ($entisTitleStatic) { $entisStageOptions += '--native-static-only' }", WORKFLOW)
 
+    def test_entis_port_title_is_an_explicit_owned_cache_only_profile(self):
+        config = {"profile": "entis-yosuga-port-title", "entis_config_source": "cache",
+                  "hy_rhythm_source": "third"}
+        self.assertIn("entis-yosuga-title-static, entis-yosuga-port-title,", WORKFLOW)
+        for job in ("entis_cache_seed", "capture"):
+            self.assertTrue(self.gate(job, settings=config, entis_cache="success", relay="skipped"))
+            conflicts = [{flag: True} for flag, default in INPUTS.items() if default is False]
+            conflicts += [{"entis_config_source": source} for source in ("drive", "warm-cache", "warm-draft")]
+            conflicts += [{"hy_rhythm_source": source} for source in ("cache", "primary", "alternate")]
+            conflicts += [{"hy_sealed_logs_run_id": 1}]
+            for conflict in conflicts:
+                self.assertFalse(self.gate(job, settings={**config, **conflict}, entis_cache="success"),
+                                 (job, conflict))
+            for auth in ({"event_name": "pull_request"}, {"event_name": "pull_request_target"},
+                         {"repository": "fork/urgal"}, {"ref": "refs/heads/draft"},
+                         {"actor": "other"}, {"triggering_actor": "other"}):
+                self.assertFalse(self.gate(job, settings=config, auth=auth, entis_cache="success"), (job, auth))
+        for status in ("failure", "skipped", "cancelled"):
+            self.assertFalse(self.gate("capture", settings=config, entis_cache=status))
+        self.assertFalse(self.gate("capture", settings=config, entis_cache="success", cancelled=True))
+        for off in ("hy_cache_relay", "contract", "read_sealed_hy_logs"):
+            self.assertFalse(self.gate(off, settings=config, entis_cache="success"))
+
+    def test_entis_port_title_reuses_only_exact_cache_and_exits_before_original(self):
+        config = {**INPUTS, "profile": "entis-yosuga-port-title",
+                  "entis_config_source": "cache", "hy_rhythm_source": "third"}
+        steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},
+                 "keys": {"outputs": {"portable": "pinned"}}}
+
+        def condition(name):
+            return WORKFLOW.split(f"- name: {name}\n        if: ", 1)[1].splitlines()[0]
+
+        def env(name):
+            return WORKFLOW.split(f"          {name}: $" + "{{ ", 1)[1].split(" }}", 1)[0]
+
+        for name in ("Warm the Entis cache explicitly from the alternate ZIP",
+                     "Import only the exact draft ciphertext on cache miss",
+                     "Save only authenticated portable Entis ciphertext",
+                     "Verify the saved cache through an exact lookup", "Provision and preflight the Windows render endpoint"):
+            self.assertFalse(gh(condition(name), inputs=config, steps=steps), name)
+        capture_steps = WORKFLOW.split("\n  capture:\n", 1)[1]
+        for name in ("Select bundled Windows cache tools", "Restore the exact portable Entis ciphertext",
+                     "Refuse a missing or non-exact Entis cache before running the game"):
+            expr = capture_steps.split(f"- name: {name}\n        if: ", 1)[1].splitlines()[0]
+            self.assertTrue(gh(expr, inputs=config), name)
+        fake = {secret: "must-not-be-provided" for secret in
+                ("ENTIS_YOSUGA_TEST_FILE_ID", "SR_OPENING_THIRD_DRIVE_FILE_ID",
+                 "SR_OPENING_DRIVE_FILE_ID", "SR_OPENING_ALTERNATE_DRIVE_FILE_ID")}
+        fake["SR_OPENING_EVIDENCE_PASSPHRASE"] = "same-exact-cache-only"
+        for name in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID"):
+            for source in ("drive", "cache"):
+                self.assertEqual(gh(env(name), inputs={**config, "entis_config_source": source}, secrets=fake), "")
+        self.assertEqual(gh(env("SR_OPENING_EVIDENCE_PASSPHRASE"), inputs=config, secrets=fake),
+                         fake["SR_OPENING_EVIDENCE_PASSPHRASE"])
+        for hit, got, expected, valid in (("true", "pinned", "pinned", True),
+                                         ("true", "wrong", "pinned", False), ("false", "pinned", "pinned", False),
+                                         ("true", "", "", False)):
+            self.assertEqual(gh(env("ENTIS_PORT_TITLE_CACHE_EXACT"), inputs=config,
+                                needs={"entis_cache_seed": {"outputs": {"portable_key": expected}}},
+                                steps={"entis_cache": {"outputs": {"cache_hit": hit, "cache_matched_key": got}}}),
+                             valid)
+
+        after_stage = WORKFLOW.split('tools/runtime_compare/$stage', 1)[1]
+        branch = after_stage.split("            if ($entisPortTitle) {", 1)[1].split(
+            "            if ($entisTitleStatic) {", 1)[0]
+        self.assertIn('compare_entis_owned.py "$game" "$godot" "$run" --route port_title --windows-codec "$codec" 2>$null',
+                      branch)
+        self.assertIn("$portRows.Count -eq 1", branch)
+        self.assertIn("$portExit -eq 3", branch)
+        self.assertNotIn("Write-Output $portRows", branch)
+        for forbidden in ("capture_entis_inline", "pip", "curl.exe", "upload-artifact", "GITHUB_OUTPUT"):
+            self.assertNotIn(forbidden, branch)
+        self.assertIn("'ENTIS_PORT_TITLE={\"comparison\":\"not_run\",\"original\":\"not_run\"", branch)
+        self.assertIn("exit 2", branch)
+        self.assertLess(after_stage.index("--route port_title"), after_stage.index("windows_inline_requirements.txt"))
+        self.assertLess(WORKFLOW.index("ENTIS_PORT_TITLE=PRIVATE_CLEANUP_UNVERIFIED"),
+                        WORKFLOW.index("Write-Output $entisPortReceipt"))
+
+    def test_entis_port_title_admits_only_finite_right_receipt_formats(self):
+        branch = WORKFLOW.split('tools/runtime_compare/$stage', 1)[1].split(
+            "            if ($entisPortTitle) {", 1)[1].split("            if ($entisTitleStatic) {", 1)[0]
+        def expression(name):
+            pattern = branch.split("$" + name + " = '", 1)[1].split("'\n", 1)[0]
+            pattern = re.sub(r"\(\?<(\w+)>", r"(?P<\1>", pattern)
+            return re.compile(pattern.replace(r"\k<action>", r"(?P=action)").replace(r"\z", r"\Z"))
+        seen, refused = expression("seen"), expression("refused")
+
+        def accepted(rows, code):
+            if len(rows) != 1 or len(rows[0]) > 256:
+                return False
+            match = seen.fullmatch(rows[0]) if code == 3 else None
+            return bool(match and (match["action"] == "config" or not match["other"]))
+
+        def encode(action, offered, scene):
+            return json.dumps({"first": {"kind": "original_not_run"}, "original": "not_run",
+                               "right": {"accepted": action, "enabled": offered, "scene": scene,
+                                         "status": "observed"}, "status": "not_run"},
+                              sort_keys=True, separators=(",", ":"))
+
+        literal = encode("config", ["config", "continue"], "config")
+        for good in (literal, encode("config", ["config"], "load"), encode("continue", ["continue"], "load")):
+            self.assertTrue(accepted([good], 3))
+        for bad in (encode("continue", ["config", "continue"], "load"),
+                    encode("continue", ["continue", "continue"], "load"),
+                    encode("config", ["config", "config"], "config"),
+                    encode("config", [], "config"), encode("config", ["config"], "private/path"),
+                    literal + "\n", literal[:-1] + ',"raw":"private"}',
+                    literal[:-1] + ',"original":"not_run"}',
+                    literal.replace('"not_run"', '"pass"')):
+            self.assertFalse(accepted([bad], 3), bad)
+        for rows, code in (([literal], 0), ([literal], 2), ([literal, literal], 3), ([], 3)):
+            self.assertFalse(accepted(rows, code))
+        for reason in ("unsupported_game_build", "port_prepare_failed", "port_import_failed", "capture_unavailable"):
+            refusal = json.dumps({"first": {"kind": reason}, "status": "not_run"}, separators=(",", ":"))
+            self.assertEqual(refused.fullmatch(refusal)["reason"], reason)
+            self.assertFalse(accepted([refusal], 2))
+        self.assertIsNone(refused.fullmatch('{"first":{"kind":"private/path"},"status":"not_run"}'))
+
     def test_hy_title_census_requires_owned_existing_cache_without_other_modifiers(self):
         config = {"profile": "hy-sr-title-census"}
         self.assertIn("        options: [entis-yosuga, entis-yosuga-config,", WORKFLOW)
