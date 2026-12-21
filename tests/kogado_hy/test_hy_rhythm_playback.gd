@@ -317,6 +317,7 @@ func _run() -> void:
 			check(mc.gauge == 22 and mc.score == 0 and mixer.played == ["key1", "key2"], "Free auto across frame gap")
 		key(KEY_ESCAPE)
 	_test_wave(p, mixer, mc)
+	_test_mobile_rhythm_suspend(p, mixer, engine)
 	_test_generated_first_l(p, mixer, engine)
 	DirAccess.remove_absolute(song.path_join("song.adp"))
 	key(KEY_ENTER)
@@ -341,6 +342,77 @@ func _run() -> void:
 	await create_timer(0.6).timeout # Drain queued mixer releases before tearing down the runner.
 	print("Hy rhythm playback failures=", failures)
 	quit(0 if failures == 0 else 1)
+
+func _strip_touch(keys: Control, cell: Vector2, index: int, pressed := true, canceled := false) -> void:
+	var touch := InputEventScreenTouch.new()
+	var rect := keys.get_global_rect()
+	touch.position = rect.position + rect.size * cell / Vector2(10, 3)
+	touch.index = index
+	touch.pressed = pressed
+	touch.canceled = canceled
+	root.push_input(touch, true)
+
+
+func _test_mobile_rhythm_suspend(p: Player, mixer: Mixer, engine: TestEngine) -> void:
+	p.config_state.rank = 1
+	p.config_state.auto_free = 0
+	p.config_state.timing_mode = 1
+	mixer.played.clear()
+	key(KEY_ENTER)
+	mixer.complete(mixer.jobs.size() - 1)
+	var mc := engine.musicu
+	check(p._performance.can_judge() and mc.current_pcm_pos == 0 and mc.score == 0,
+		"generated track started at the first note for the touch lifecycle")
+	engine._hosted_player = p
+	var overlay: Variant = engine.create_mobile_overlay(p)
+	root.add_child(overlay)
+	overlay._process(0.0)
+	overlay.adjust_game_bounds(Rect2(0, 0, 500, 300))
+	var keys: Control = overlay.keys
+	var seen: Array[String] = []
+	keys.connect("key_pressed", func(glyph: String) -> void: seen.append(glyph))
+
+	# Unmapped notes are deliberate so the touches can be observed without scoring.
+	var e := Vector2(2.5, 0.5)
+	var r := Vector2(3.5, 0.5)
+	var d := Vector2(2.5, 1.5)
+	_strip_touch(keys, e, 0)
+	_strip_touch(keys, r, 1)
+	_strip_touch(keys, r, 1)
+	_strip_touch(keys, e, 0, false, true)
+	_strip_touch(keys, e, 0)
+	check(seen == ["e", "r", "e"] and mc.score == 0, "real touch contacts independently deduplicate and cancel")
+	root.propagate_notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	root.propagate_notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	_strip_touch(keys, e, 1)
+	check(seen == ["e", "r", "e", "e"], "new contact can reuse an index after application focus loss")
+
+	var track := mixer.bgm_player.stream
+	var deliveries := seen.size()
+	overlay.platform_event(Node.NOTIFICATION_APPLICATION_PAUSED)
+	root.propagate_notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	check(paused and not p.can_process() and mixer.bgm_player.stream_paused, "overlay pauses both player and transport")
+	# A contact delivered while paused has no foreground owner. Without its up
+	# event, it still must not block the first real contact after returning.
+	_strip_touch(keys, d, 0)
+	check(seen.size() == deliveries and mc.current_pcm_pos == 0 and mc.score == 0
+		and not mc.notes[0].judged and mixer.played.is_empty(), "paused touch reaches neither strip nor chart")
+	overlay.platform_event(Node.NOTIFICATION_APPLICATION_RESUMED)
+	root.propagate_notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	check(not paused and p.can_process() and p._performance.can_judge()
+		and mixer.bgm_player.stream == track, "resume preserves the owned track, not a replacement")
+	_strip_touch(keys, d, 0)
+	check(seen.size() == deliveries + 1 and seen.back() == "d" and mc.score == 35
+		and mc.notes[0].judgment == HyMusicuController.Judgment.GREAT and mixer.played == ["key1"],
+		"fresh same-index touch earns one GREAT after resume")
+	_strip_touch(keys, d, 0, false)
+	p._process(1.0)
+	check(mc.current_pcm_pos == 88200 and not mc.notes[1].judged, "resumed chart advances on the next delivery")
+	overlay.retire()
+	overlay.free()
+	engine._hosted_player = null
+	key(KEY_ESCAPE)
+
 
 func _test_generated_first_l(p: Player, mixer: Mixer, engine: TestEngine) -> void:
 	# Scoped CPU fixture: genuine Godot Window route, modeled mixer time.
