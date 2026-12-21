@@ -27,44 +27,74 @@ static func _find_controls(player: Variant, sprites: Array, id: String, out: Arr
 const TITLE_DISCOVERY := {"config": "ID_CONFIG", "continue": "ID_CONTINUE"}
 const CHANNEL_PREFIX := "ENTIS_TITLE_CHANNEL_V1 "
 const CHANNEL_CODES := {"C": "config", "L": "continue"}
+const TITLE_OBSERVATION_PROGRESS := {
+	"port_title_wait_unverified": 0,
+	"port_title_poll_unverified": 1,
+	"port_title_return_unverified": 2,
+	"port_title_owner_unverified": 3,
+	"port_title_targets_unavailable": 4,
+	"port_title_projection_unverified": 5,
+}
+
+
+static func _title_modal_identity(vm: Variant) -> Variant:
+	var modal: Variant = vm.front_native_modal_frame()
+	if modal == null:
+		return 0
+	# A nested Title may own its own attached CreateFormPage. The runtime
+	# already restricts those controls to that front frame's live surfaces.
+	# Another front frame, even the immediate poll, is not Title's form.
+	return modal.get_instance_id() if modal == vm.call_stack[-2] else null
 
 
 static func observe_title_actions(player: Variant) -> Dictionary:
+	var snapshot := _title_action_snapshot(player)
+	return {} if snapshot.has("reason") else snapshot
+
+
+static func _title_action_snapshot(player: Variant, expected_return := -1) -> Dictionary:
 	if not is_instance_valid(player) or not player.is_running or not player.is_title_mode \
 			or player.runtime_shutdown or player._presentation_held or not player.is_visible_in_tree():
-		return {}
+		return _title_refusal("port_title_poll_unverified")
 	var vm: Variant = player.vm
-	if vm == null or vm.is_halted or vm.call_stack.size() < 2 or vm.front_native_modal_frame() != null \
+	if vm == null or vm.is_halted or vm.call_stack.size() < 2 \
 			or vm.call_stack[-2].name != "Title" or vm.call_stack[-1].name != "GetCommand":
-		return {}
+		return _title_refusal("port_title_poll_unverified")
+	var poll: Variant = vm.call_stack[-1]
+	if expected_return != -1 and poll.return_ip != expected_return:
+		return _title_refusal("port_title_return_unverified")
+	var modal: Variant = _title_modal_identity(vm)
 	var window: Variant = vm.native_ui_host_window()
-	if window == null or not player._native_window_ready_for_input(window) \
+	if modal == null or window == null or not player._native_window_ready_for_input(window) \
 			or player.host.pending_command_count() != 0 \
 			or player.host.is_native_command_dispatch_pending(window.get_instance_id()):
-		return {}
+		return _title_refusal("port_title_owner_unverified")
 	var targets := {}
 	for name: String in TITLE_DISCOVERY:
 		var controls: Array[TextureButton] = []
 		_find_controls(player, window.root_sprites, TITLE_DISCOVERY[name], controls)
 		if controls.size() > 1:
-			return {}
+			return _title_refusal("port_title_projection_unverified")
 		if controls.is_empty():
 			continue
 		var button := controls[0]
 		var sprite_ref := button.get("sprite_ref") as WeakRef
 		var sprite: Variant = sprite_ref.get_ref() if sprite_ref != null else null
 		if sprite == null or sprite.get_root_window() != window:
-			return {}
+			return _title_refusal("port_title_projection_unverified")
 		var point := button.get_global_rect().get_center()
 		if not button.get_global_rect().has_area() or not player.get_viewport().get_visible_rect().has_point(point):
-			return {}
+			return _title_refusal("port_title_projection_unverified")
 		var local := button.get_global_transform_with_canvas().affine_inverse() * point
 		if not button.has_method("_has_point") or not bool(button.call("_has_point", local)):
-			return {}
+			return _title_refusal("port_title_projection_unverified")
 		targets[name] = [button.get_instance_id(), sprite.get_instance_id(), point]
+	if targets.is_empty():
+		return _title_refusal("port_title_targets_unavailable")
 	return {
 		"owner": [player.get_instance_id(), vm.get_instance_id(), window.get_instance_id(),
-			player.host.current_command_scope(), vm.call_stack[-1].get_instance_id(), vm.ip, window.redraw_revision, Engine.get_process_frames()],
+			player.host.current_command_scope(), poll.get_instance_id(), vm.ip, window.redraw_revision,
+			Engine.get_process_frames(), modal, poll.return_ip],
 		"targets": targets, "spent": false,
 	}
 
@@ -106,14 +136,15 @@ static func submit_title_action(player: Variant, offer: Dictionary, name: String
 # viewport gesture, not another identical ID or a later command generation.
 static func watch_title_receipt(player: Variant, offer: Dictionary, selected: String) -> Dictionary:
 	if offer.get("spent") != true or not offer.get("targets") is Dictionary or not offer.targets.has(selected) \
-			or not offer.get("owner") is Array or offer.owner.size() != 8 or not is_instance_valid(player):
+			or not offer.get("owner") is Array or offer.owner.size() != 10 or not is_instance_valid(player):
 		return {}
 	var vm: Variant = player.vm
 	var command_host: Variant = player.host
 	if vm == null or command_host == null or vm.call_stack.size() < 2 \
 			or player.get_instance_id() != offer.owner[0] or vm.get_instance_id() != offer.owner[1] \
 			or command_host.current_command_scope() != offer.owner[3] \
-			or vm.call_stack[-1].get_instance_id() != offer.owner[4]:
+			or vm.call_stack[-1].get_instance_id() != offer.owner[4] or vm.call_stack[-1].return_ip != offer.owner[9] \
+			or _title_modal_identity(vm) != offer.owner[8]:
 		return {}
 	var window_id: int = offer.owner[2]
 	var scope: int = offer.owner[3]
@@ -125,7 +156,8 @@ static func watch_title_receipt(player: Variant, offer: Dictionary, selected: St
 		return {}
 	var sequence: int = queued.sequence
 	var title: int = vm.call_stack[-2].get_instance_id()
-	var continuation: int = vm.call_stack[-1].return_ip
+	var continuation: int = offer.owner[9]
+	var modal: int = offer.owner[8]
 	var state := {"seen": 0, "name": ""}
 	var listener := func(owner: int, seq: int, sprite: int, output: Object) -> void:
 		state.seen += 1
@@ -135,6 +167,7 @@ static func watch_title_receipt(player: Variant, offer: Dictionary, selected: St
 				or player.host != command_host or command_host.current_command_scope() != scope \
 				or vm.call_stack.size() < 2 or vm.call_stack[-2].get_instance_id() != title \
 				or vm.call_stack[-1].name != "GetCommand" or vm.call_stack[-1].return_ip != continuation \
+				or _title_modal_identity(vm) != modal \
 				or not output is CsxVMReader.CsxInstance or output.get_field("nNotification") != 0:
 			return
 		var actual: Variant = TITLE_DISCOVERY.find_key(output.get_field("strID"))
@@ -203,10 +236,12 @@ func _authored_title_channel(args: PackedStringArray) -> void:
 				break
 			if not player._runtime_trace_title or player._runtime_trace_config or player._runtime_trace_continue_load:
 				continue
-			refusal = "port_title_projection_unverified"
-			var offer := observe_title_actions(player)
-			if offer.is_empty() or offer.targets.is_empty() \
-					or player.vm.call_stack[-1].return_ip != player.YOSUGA_TITLE_POLL_RETURN:
+			var offer := _title_action_snapshot(player, player.YOSUGA_TITLE_POLL_RETURN)
+			if offer.has("reason"):
+				# Keep the deepest qualified refusal; never reuse an offer
+				# or override this evidence with a later transient frame.
+				if TITLE_OBSERVATION_PROGRESS[offer.reason] > TITLE_OBSERVATION_PROGRESS[refusal]:
+					refusal = offer.reason
 				continue
 			print(CHANNEL_PREFIX + JSON.stringify({"kind": "offer", "nonce": nonce, "enabled": offer.targets.keys()}))
 			# Park the exact projection until the owned parent chooses an offered action.

@@ -617,6 +617,9 @@ sys.exit(0 if case == 'wrong_exit' else 2)
 """
         cases = (
             ("offer", "port_game_boot_unverified", "closed", "port_game_boot_unverified"),
+            ("offer", "port_title_owner_unverified", "closed", "port_title_owner_unverified"),
+            ("offer", "port_title_targets_unavailable", "closed", "port_title_targets_unavailable"),
+            ("action", "port_title_owner_unverified", "closed", None),
             ("action", "port_consume_unverified", "closed", "port_consume_unverified"),
             ("action", "port_ready_unverified", "closed", "port_ready_unverified"),
             ("offer", "port_consume_unverified", "closed", None),

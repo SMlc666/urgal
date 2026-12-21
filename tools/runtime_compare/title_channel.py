@@ -48,7 +48,9 @@ _HY_AUTHORED = TitleChannel(
 ENTIS_AUTHORED_ADAPTER = "entis_port_title"
 _ENTIS_REFUSALS = {
     "offer": frozenset({"port_codec_not_loaded", "port_game_boot_unverified", "port_title_wait_unverified",
-                        "port_title_projection_unverified", "port_game_close_unverified"}),
+                        "port_title_poll_unverified", "port_title_return_unverified", "port_title_owner_unverified",
+                        "port_title_targets_unavailable", "port_title_projection_unverified",
+                        "port_game_close_unverified"}),
     "action": frozenset({"port_request_unverified", "port_action_unverified", "port_consume_unverified",
                          "port_ready_unverified", "port_game_close_unverified"}),
     "closed": frozenset({"port_request_unverified", "port_game_close_unverified"}),
