@@ -6,6 +6,7 @@ function hySrTitlePointer() {
     let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
     let phase = 'offer', receipt = false, ready = false, closedArmRequested = false;
     let clickListener, audit = null, hoverAudit = null, armReason = 'not_attempted', armSnapshot = null, waiting = null;
+    let captureAudit = null, pressLoss = 'none';
 
     // Scalar observations from the first good RPC offer onward. No new
     // memory reads, clocks, or entitlement to use an older offer.
@@ -63,7 +64,7 @@ function hySrTitlePointer() {
 
     const good = (a, b) => a && b && typeof a !== 'string' && typeof b !== 'string'
         && sameFields(a.witness, b.witness);
-    const sample = (s, held = false) => readTitleCensus(s.owner, s.hyp, s.thread, held);
+    const sample = (s, held = false, detail = false) => readTitleCensus(s.owner, s.hyp, s.thread, held, detail);
     function cursorAt(s) {
         const shift = (u32(s.hyp + 0x328) | 0) >= 4 ? 15 : 0;
         return s.point[0] === (u32(s.hyp + 0x32c) | 0) + shift
@@ -75,10 +76,39 @@ function hySrTitlePointer() {
     const hover = s => cursorAt(s) && s.path.slice(0, -1).every((p,i) => u32(p + 0x58) === s.path[i+1]);
     // 4D87BE sets the actual button's down flag; array/capture links alone
     // are not a press. readTitleCensus requires the exact +54 capture route.
-    const down = s => cursorAt(s) && u8(s.path[3] + 0x51) === 1;
-    function stable(s, held, readExtra = () => true) {
-        return good(s, sample(s, held)) && readExtra(s)
+    function down(s, note = null) {
+        if (!cursorAt(s)) {
+            if (note) note('cursor_mismatch');
+            return false;
+        }
+        if (u8(s.path[3] + 0x51) !== 1) {
+            if (note) note('pressed_flag_missing');
+            return false;
+        }
+        return true;
+    }
+    function stable(s, held, readExtra = () => true, note = null) {
+        if (!note) return good(s, sample(s, held)) && readExtra(s)
             && good(s, sample(s, held)) && readExtra(s);
+        const same = () => {
+            const seen = sample(s, held, true);
+            if (good(s, seen)) return true;
+            note(problem(seen));
+            return false;
+        };
+        return same() && readExtra(s) && same() && readExtra(s);
+    }
+    function heldProblem(s, checkWindow) {
+        let reason = 'scope_or_read_refused';
+        const note = value => { reason = value; };
+        const ok = stable(s, true, current => {
+            if (checkWindow && !windowStillOwns(current)) {
+                note('native_window_mismatch');
+                return false;
+            }
+            return down(current, note);
+        }, note);
+        return ok ? null : reason;
     }
     function offerProblem(s) {
         if (!audit) return stable(s, false) ? null : 'generation_changed';
@@ -88,10 +118,13 @@ function hySrTitlePointer() {
         }
         return null;
     }
-    function boundWorker(s, thread) {
-        return s.thread === thread && u32(s.owner + 8) === thread
-            && boundGlobal(OWNER_SLOT, OWNER_GLOBAL) === s.owner
-            && boundGlobal(HYP_SLOT, HYP_GLOBAL) === s.hyp && windowStillOwns(s);
+    function boundWorker(s, thread, note = null) {
+        if (s.thread !== thread || u32(s.owner + 8) !== thread
+            || boundGlobal(OWNER_SLOT, OWNER_GLOBAL) !== s.owner
+            || boundGlobal(HYP_SLOT, HYP_GLOBAL) !== s.hyp) return false;
+        if (windowStillOwns(s)) return true;
+        if (note) note('native_window_mismatch');
+        return false;
     }
     function selectorReady(s, thread) {
         if (!boundWorker(s, thread) || u8(s.owner + 0x0c) !== 0 || u8(s.owner + 0x34) !== 0
@@ -119,6 +152,8 @@ function hySrTitlePointer() {
     }
 
     function reject(reason = 'read_unavailable') {
+        if (closedArmRequested && phase === 'press' && pressLoss === 'none')
+            pressLoss = reason === 'read_unavailable' ? 'scope_or_read_refused' : reason;
         lost(reason);
         if (ticket) phase = 'unverified';
         candidate = opened = null;
@@ -135,11 +170,14 @@ function hySrTitlePointer() {
             return opened = {offer: readTitleCensus(owner, hyp, thread)};
         if (!ticket || phase === 'unverified' || ready) return null;
         const s = ticket.sample;
-        if (owner !== s.owner || hyp !== s.hyp || thread !== s.thread || !boundWorker(s, thread)) {
-            reject();
+        let loss = 'worker_scope';
+        const inPress = phase === 'press';
+        const note = inPress && closedArmRequested ? value => { loss = value; } : null;
+        if (owner !== s.owner || hyp !== s.hyp || thread !== s.thread || !boundWorker(s, thread, note)) {
+            reject(inPress ? loss : undefined);
             return null;
         }
-        if (phase === 'press') return opened = {};
+        if (inPress) return opened = {};
         if (phase === 'selector') return opened = {selector: selectorReady(s, thread)};
         // 416DAA -> 4D8800 drains the actual type-2 release and resolves
         // capture. Credit just the one same-target record in this pump.
@@ -211,7 +249,14 @@ function hySrTitlePointer() {
                 }
             } else if (phase === 'press') {
                 // This is an observed native press, not a credited release.
-                ticket.pressed = stable(s, true, down);
+                if (!captureAudit) ticket.pressed = stable(s, true, down);
+                else {
+                    const reason = heldProblem(s, false);
+                    ticket.pressed = reason === null;
+                    captureAudit.closes = inc(captureAudit.closes);
+                    if (ticket.pressed) captureAudit.matches = inc(captureAudit.matches);
+                    captureAudit.sample = reason ?? 'matched';
+                }
             } else if (phase === 'release' && before.release) {
                 if (before.callbacks !== 1 || !before.closed || u32(s.hyp + 0x388) !== 0
                     || !boundWorker(s, thread)) reject();
@@ -357,14 +402,32 @@ function hySrTitlePointer() {
                 return reply('admitted');
             } catch (_) { reject(); return reply('read_unavailable'); }
         },
-        up(id) {
-            if (busy || phase !== 'press' || ticket.id !== id || !ticket.pressed) return false;
+        up(id, diagnose = false) {
+            // The first such host RPC follows a successful Win32 DOWN
+            // submission. Older held closes cannot inflate these counts.
+            const watch = diagnose === true && closedArmRequested && ticket?.id === id;
+            if (watch && !captureAudit) captureAudit = {closes: 0, matches: 0, sample: 'none'};
+            const reply = (reason, current = null) => diagnose === true
+                ? {admitted: reason === 'admitted', reason,
+                    closes: watch ? captureAudit.closes : 0, matches: watch ? captureAudit.matches : 0,
+                    sample: watch ? captureAudit.sample : 'none', loss: watch ? pressLoss : 'none', current}
+                : reason === 'admitted';
+            if (busy) return reply('pump_busy');
+            if (phase !== 'press') return reply('not_press_phase');
+            if (ticket.id !== id) return reply('generation_mismatch');
+            if (!ticket.pressed) return reply('no_latched_capture');
             try {
-                if (!windowStillOwns(ticket.sample) || u32(ticket.sample.hyp + 0x388) !== 0
-                    || !stable(ticket.sample, true, s => windowStillOwns(s) && down(s))) return false;
+                const s = ticket.sample;
+                if (!windowStillOwns(s)) return reply('native_window_mismatch');
+                if (u32(s.hyp + 0x388) !== 0) return reply('queue_not_idle');
+                if (watch) {
+                    const reason = heldProblem(s, true);
+                    if (reason !== null) return reply('live_sample_refused', reason);
+                } else if (!stable(s, true, cur => windowStillOwns(cur) && down(cur)))
+                    return reply('live_sample_refused');
                 phase = 'release';
-                return true;
-            } catch (_) { reject(); return false; }
+                return reply('admitted');
+            } catch (_) { reject(); return reply('read_unavailable'); }
         },
         result() { return {observed: receipt, selector_ready: ready, refused: phase === 'unverified'}; }
     };

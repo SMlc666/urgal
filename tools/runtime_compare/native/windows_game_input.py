@@ -113,6 +113,8 @@ class PointerAttempt:
     boundary: str = "unobserved"
     move: str = "not_attempted"
     staging: str = "not_attempted"
+    down: str = "not_attempted"
+    up: str = "not_attempted"
 
 
 def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_press=None, recheck=False,
@@ -239,19 +241,37 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
         return refused("native_input_target_refused", "pre_down_recheck")
     if before_release is not None and any(u.GetAsyncKeyState(vk) & 0x8000 for vk in (1, 2, 4)):
         return refused("native_input_down_refused", "existing_button")
+    if attempt is not None:
+        attempt.down = "attempted"
+        attempt.boundary = "down_submission"
     if not send(0x0002):  # MOUSEEVENTF_LEFTDOWN
+        if attempt is not None:
+            attempt.down = "submission_refused"
         return refused("native_input_down_refused", "down_submission")
+    if attempt is not None:
+        attempt.down = "queued"
     release_qualified = False
     try:
         if before_release is None:
             sleep(.035)
             release_qualified = True
         else:
-            release_qualified = before_release() is True and same_receiver()
+            if attempt is not None:
+                attempt.boundary = "native_capture_gate"
+            if before_release() is True:
+                if attempt is not None:
+                    attempt.boundary = "post_capture_recheck"
+                release_qualified = same_receiver()
     finally:
+        if attempt is not None:
+            if release_qualified:
+                attempt.boundary = "release_submission_or_focus"
+            attempt.up = "attempted"
         success = send(0x0004)  # Cleanup even on a refused held witness; never retry.
+        if attempt is not None:
+            attempt.up = "queued" if success else "submission_refused"
     if not release_qualified:
-        return refused("native_input_release_unverified", "native_capture_or_recheck")
+        return "native_input_release_unverified"
     if not success or u.GetForegroundWindow() != window:
         return refused("native_input_up_unverified", "release_submission_or_focus")
     if attempt is not None:

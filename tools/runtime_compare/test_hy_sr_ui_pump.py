@@ -22,12 +22,14 @@ const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]};
 let tear, hook, click, timerId=0, clock=10000;
+if (sample.traceReads) out.reads=[];
 const timers = new Map();
 function load(rows) {
     for (const [at, bytes] of rows) bytes.forEach((b, i) => cells.set(at+i, b));
 }
 function ptr(at) {
     function read(n) {
+        if (out.reads) out.reads.push([at,n]);
         if (tear && tear.at === at && --tear.n === 0) load(tear.rows);
         const bytes = Array.from({length:n}, (_,i)=>cells.get(at+i));
         if (bytes.some(b=>b===undefined)) throw Error('private error sentinel');
@@ -728,6 +730,62 @@ class HyTitleActionHookTests(unittest.TestCase):
         ])
         self.assertEqual(out["messages"], [])
 
+    def test_capture_audit_matches_legacy_reads_and_distinguishes_held_failures(self):
+        def exercise(audit):
+            admit = rpc("admitTitleUp", 1, True) if audit else rpc("admitTitleUp", 1)
+            cells = dict(title_press(), between=(*title_press()["between"], (FREE + 0x51, [0])))
+            return title_pointer(census_call(), rpc("titleOffer"), closed_arm(), census_call(),
+                title_hover(), rpc("admitTitleDown", 1),
+                title_press(),  # matching but pre-audit/potentially pre-UP-RPC; must not count
+                dict(title_press(RANK), during=[admit]), admit,
+                cells, admit, title_press(),
+                dict(admit, rows=[(HYP + 0x388, u32(1))]),
+                dict(admit, rows=[(HYP + 0x388, u32(0)), (HYP + 0x14C, u32(TITLE_HWND + 1))]),
+                dict(admit, rows=[(HYP + 0x14C, u32(TITLE_HWND)), (FREE + 0x51, [0])]),
+                dict(admit, rows=[(FREE + 0x51, [1])]),
+                title_release(), title_selector(), rpc("titleActionResult"), traceReads=True)
+
+        observed, plain = exercise(True), exercise(False)
+
+        def expected(reason, closes=0, matches=0, sample="none", current=None):
+            return {"admitted": reason == "admitted", "reason": reason, "closes": closes,
+                    "matches": matches, "sample": sample, "loss": "none", "current": current}
+
+        self.assertEqual(observed["returns"][3:-1], [
+            expected("pump_busy"),
+            expected("no_latched_capture", 1, sample="capture_route_mismatch"),
+            expected("no_latched_capture", 2, sample="pressed_flag_missing"),
+            expected("queue_not_idle", 3, 1, "matched"),
+            expected("native_window_mismatch", 3, 1, "matched"),
+            expected("live_sample_refused", 3, 1, "matched", "pressed_flag_missing"),
+            expected("admitted", 3, 1, "matched"),
+        ])
+        self.assertEqual(observed["returns"][-1], {"observed": True, "selector_ready": True, "refused": False})
+        normalized = [*observed["returns"][:3], *(r["admitted"] for r in observed["returns"][3:-1]),
+                      observed["returns"][-1]]
+        self.assertEqual({**observed, "returns": normalized}, plain)
+
+    def test_capture_audit_keeps_press_loss_and_never_latches_from_bad_scope(self):
+        initial = [census_call(), rpc("titleOffer"), closed_arm(), census_call(),
+                   title_hover(), rpc("admitTitleDown", 1)]
+        probe = rpc("admitTitleUp", 1, True)
+        for failure, loss in (
+                (census_call(thread=18), "worker_scope"),
+                (census_call((HYP + 0x14C, u32(TITLE_HWND+1))), "native_window_mismatch"),
+                (census_call(reenter=True), "reentrant_pump"),
+                (census_call((HYP + 0x4D8, u32(0x777000)), (PANEL + 0x2C, u32(0x777000))),
+                 "scope_or_read_refused")):
+            with self.subTest(loss=loss):
+                out = title_pointer(*initial, failure, probe)
+                self.assertEqual(out["returns"][-1],
+                    {"admitted": False, "reason": "not_press_phase", "closes": 0, "matches": 0,
+                     "sample": "none", "loss": loss, "current": None})
+        out = title_pointer(*initial, probe, *[title_press()] * 260,
+                            dict(census_call(), during=[probe]), probe)
+        self.assertEqual(out["returns"][-2]["reason"], "pump_busy")
+        self.assertEqual((out["returns"][-2]["closes"], out["returns"][-2]["matches"]), (255, 255))
+        self.assertTrue(out["returns"][-1]["admitted"])
+
     def test_normal_native_chain_then_independent_selector(self):
         sequence = [*title_arm(), rpc("admitTitleDown", 1), title_hover(), rpc("admitTitleDown", 1),
                     rpc("admitTitleDown", 1), rpc("admitTitleUp", 1), title_press(),
@@ -832,6 +890,42 @@ class HyTitleActionHostTests(unittest.TestCase):
                 self.assertEqual(audit["polls"], {reason: 1})
                 self.assertEqual((audit["closes"], audit["matches"]), (0, 0))
                 self.assertNotIn("private", json.dumps(audit))
+    def test_capture_poll_uses_same_schedule_and_preserves_independent_admission(self):
+        def execute(fn, check, alive, audit):
+            elapsed, sleeps = [0.], []
+            def wait(seconds):
+                elapsed[0] += seconds
+                sleeps.append(seconds)
+            return fn(check, alive, audit, lambda: elapsed[0], wait), sleeps
+
+        plain = Mock(return_value=False)
+        observe = {"admitted": False, "reason": "pump_busy", "closes": 10, "matches": 2,
+                   "sample": "matched", "loss": "none", "current": None}
+        provider, audit = Mock(return_value=observe), {}
+        old, sleeps = execute(lambda c, a, d, n, w: pointer.live_poll(c, 1.5, a, now=n, wait=w),
+                             plain, lambda: True, {})
+        captured, new = execute(lambda c, a, d, n, w: pointer._capture_poll(c, 7, a, d, now=n, wait=w),
+                                provider, lambda: True, audit)
+        self.assertEqual((old, captured, new, provider.call_count), (None, False, sleeps, plain.call_count))
+        provider.assert_called_with(7, True)
+        self.assertEqual(audit, {"status": "deadline", "polls": {"pump_busy": plain.call_count},
+                                 "matches": 2, "closes": 10, "sample": "matched", "loss": "none", "current": None})
+        for raw, granted, label in (
+            ({**observe, "loss": "/private"}, False, "malformed_reply"),
+            ({**observe, "sample": TITLE_HWND}, False, "malformed_reply"),
+            ({**observe, "reason": "live_sample_refused", "current": "cursor_mismatch"}, False, "live_sample_refused"),
+            ({**observe, "reason": "admitted"}, False, "malformed_reply"),
+            ({**observe, "admitted": True, "sample": "private"}, True, "malformed_reply"),
+            ({**observe, "admitted": True, "reason": "admitted"}, True, "admitted"),
+        ):
+            with self.subTest(label=label, granted=granted):
+                details = {}
+                got = pointer._capture_poll(Mock(return_value=raw), 7, lambda: True, details,
+                      now=Mock(side_effect=[0., 0., 1.5, 1.5]), wait=lambda _: None)
+                self.assertIs(got, granted)
+                self.assertEqual(details["polls"], {label: 1})
+                self.assertNotIn("private", json.dumps(details))
+
     def test_stalled_provider_has_one_bounded_wait_reaped_by_owned_destroy(self):
         api = Mock()
         started, destroyed = Event(), Event()

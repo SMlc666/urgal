@@ -73,7 +73,7 @@ function titleReady(owner, hyp) {
 // Read the current child vectors instead of accepting a detached object
 // with an old parent pointer. The title fields identify the two meanings;
 // neither an authored coordinate nor the previous pump is an offer.
-function readTitleCensus(owner, hyp, thread, held = false) {
+function readTitleCensus(owner, hyp, thread, held = false, detail = false) {
     const base = titleReady(owner, hyp);
     if (base === null || !typed(hyp, 0x58369c, 0x508)
         || !Number.isInteger(thread) || thread <= 0 || u32(owner + 8) !== thread)
@@ -99,8 +99,9 @@ function readTitleCensus(owner, hyp, thread, held = false) {
     function node(p, parent, type, callback = null) {
         if (!typed(p, type, callback === null ? 0x78 : 0x149) || u32(p + 0x2c) !== parent)
             return 'component_binding';
-        if (!active(p) || u8(p + 0x27) !== 1 || u32(p + 0x54) !== (capture.get(p) || 0))
-            return 'component_inactive';
+        if (!active(p) || u8(p + 0x27) !== 1) return 'component_inactive';
+        if (u32(p + 0x54) !== (capture.get(p) || 0))
+            return held && detail ? 'capture_route_mismatch' : 'component_inactive';
         if (callback !== null && (u32(p + 0xb0) !== callback || u32(p + 0xb4) !== title
             || u8(p + 0x148) !== 1)) return 'button_binding';
         return null;
@@ -207,7 +208,9 @@ rpc.exports = {
     admitTitleDown(id, diagnose = false) {
         return diagnose === true ? titlePointer?.down(id, true) ?? null : titlePointer?.down(id) === true;
     },
-    admitTitleUp(id) { return titlePointer?.up(id) === true; },
+    admitTitleUp(id, diagnose = false) {
+        return diagnose === true ? titlePointer?.up(id, true) ?? null : titlePointer?.up(id) === true;
+    },
     titleActionResult() { return titlePointer?.result() ?? null; },
     latestTarget() {
         const arm = selectorHover;

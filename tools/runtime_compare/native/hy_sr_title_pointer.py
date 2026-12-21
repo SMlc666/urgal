@@ -204,9 +204,41 @@ _HOVER_REASONS = frozenset({"pump_busy", "not_hover_phase", "generation_mismatch
                             "native_window_mismatch", "live_sample_refused", "read_unavailable", "admitted"})
 
 
+_CAPTURE_REASONS = frozenset({"pump_busy", "not_press_phase", "generation_mismatch", "no_latched_capture",
+                               "native_window_mismatch", "queue_not_idle", "live_sample_refused",
+                               "read_unavailable", "admitted"})
+_HELD_SAMPLE = CENSUS_REASONS | frozenset({"capture_route_mismatch", "cursor_mismatch",
+    "pressed_flag_missing", "scope_or_read_refused", "native_window_mismatch"})
+_PRESS_LOSS = frozenset({"none", "reentrant_pump", "worker_scope", "scope_or_read_refused",
+                         "native_window_mismatch"})
+
+
 def _hover_poll(check_api, generation, alive, audit, *, now, wait):
+    return _admission_poll(check_api, generation, alive, audit, now=now, wait=wait)
+
+
+def _capture_poll(check_api, generation, alive, audit, *, now, wait):
+    return _admission_poll(check_api, generation, alive, audit, now=now, wait=wait, capture=True)
+
+
+def _admission_poll(check_api, generation, alive, audit, *, now, wait, capture=False):
     """Same admission polls, with scalars from the existing provider reads."""
     audit.update(status="deadline", polls={}, closes=0, matches=0)
+    fields = {"admitted", "reason", "closes", "matches"}
+    reasons = _CAPTURE_REASONS if capture else _HOVER_REASONS
+    if capture:
+        fields.update(("sample", "loss", "current"))
+        audit.update(sample="none", loss="none", current=None)
+
+    def held_observation(value):
+        sample, loss, current = value["sample"], value["loss"], value["current"]
+        return (type(sample) is str and sample in _HELD_SAMPLE | {"none", "matched"}
+                and (sample == "none") == (value["closes"] == 0)
+                and (sample != "matched" or value["matches"] > 0)
+                and type(loss) is str and loss in _PRESS_LOSS
+                and (audit["loss"] == "none" or audit["loss"] == loss)
+                and (type(current) is str and current in _HELD_SAMPLE
+                     if value["reason"] == "live_sample_refused" else current is None))
 
     def owned():
         available = alive()
@@ -220,16 +252,19 @@ def _hover_poll(check_api, generation, alive, audit, *, now, wait):
         except Exception:
             audit["status"] = "rpc_error"
             raise
-        envelope = type(value) is dict and value.keys() == {"admitted", "reason", "closes", "matches"}
+        envelope = type(value) is dict and value.keys() == fields
         admitted = envelope and value["admitted"] is True
         reason = "malformed_reply"
         if (envelope and type(value["admitted"]) is bool
-                and type(value["reason"]) is str and value["reason"] in _HOVER_REASONS
+                and type(value["reason"]) is str and value["reason"] in reasons
                 and admitted == (value["reason"] == "admitted")
                 and type(value["closes"]) is int and audit["closes"] <= value["closes"] <= _AUDIT_CAP
-                and type(value["matches"]) is int and audit["matches"] <= value["matches"] <= value["closes"]):
+                and type(value["matches"]) is int and audit["matches"] <= value["matches"] <= value["closes"]
+                and (not capture or held_observation(value))):
             reason = value["reason"]
             audit.update(closes=value["closes"], matches=value["matches"])
+            if capture:
+                audit.update(sample=value["sample"], loss=value["loss"], current=value["current"])
         counts = audit["polls"]
         counts[reason] = min(_AUDIT_CAP, counts.get(reason, 0) + 1)
         # Counts never provide or revoke the provider's existing admission.
@@ -301,7 +336,11 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
         return ok
 
     def before_release():
-        ok = poll(lambda: api.admit_title_up(generation) is True, 1.5) is True
+        if attempt is None:
+            ok = poll(lambda: api.admit_title_up(generation) is True, 1.5) is True
+        else:
+            ok = _capture_poll(api.admit_title_up, generation, alive, pointer_audit.setdefault("capture", {}),
+                               now=now, wait=wait)
         if ok:
             progress("title_native_capture_observed")
         return ok
@@ -314,6 +353,8 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
     finally:
         if attempt is not None:
             pointer_audit.update(boundary=attempt.boundary, move=attempt.move, staging=attempt.staging)
+            if attempt.down != "not_attempted":
+                pointer_audit.update(down=attempt.down, up=attempt.up)
     if failure is not None:
         return None, "inline_title_action_pointer_refused"
 
