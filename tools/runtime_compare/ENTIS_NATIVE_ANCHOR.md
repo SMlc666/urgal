@@ -498,7 +498,14 @@ after private cleanup, not as a raw Godot or Python error. Bootstrap
 (fingerprints, preparation, editor import), child launch and offer/response
 transport each have a fixed failure category. The hosted child separately
 checks codec registration, game boot, published Title and live supported
-projection. After selection it distinguishes the request and viewport
+projection. An attached form may make the immediate `Title` frame its own native
+modal: the player already gates those controls by that frame's live
+surfaces. Any other front frame refuses the offer. The snapshot therefore
+retains the exact front owner (or no modal) and poll return across hover,
+selection and typed copy-back. If published Title cannot offer, report
+the deepest qualified stage: missing live Title/GetCommand, wrong saved
+continuation, unverified front owner/window, missing supported targets,
+or ambiguous/invalid projection. No supported target is not evidence of an empty menu. After selection it distinguishes the request and viewport
 command admission, the scoped typed command copy-back, and the fresh
 independently ready destination. Child refusal records require the same
 nonce, legal phase, sole terminal record, EOF, and exit 2; an unsealed

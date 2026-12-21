@@ -81,15 +81,22 @@ static func _csx_call(name: String, argc: int, member := false) -> PackedByteArr
 	return PackedByteArray([8, 2 if member else 5]) + _u32(argc) + _name(name)
 
 
-static func _csx_poll(output: String) -> PackedByteArray:
-	return _csx_data("window") + _csx_data(output) + _csx_int(0) + _csx_call("GetCommand", 3, true)
+static func _csx_poll(output: String, wait_ms := 0) -> PackedByteArray:
+	return _csx_data("window") + _csx_data(output) + _csx_int(wait_ms) + _csx_call("GetCommand", 3, true)
 
 
-static func _write_discovery_fixture(path: String, keep_title := false) -> void:
+static func _csx_title_form() -> PackedByteArray:
+	return _csx_data("skin") + _csx_data("form") + PackedByteArray([2, 0, 6]) + _name("generated_form") \
+		+ _csx_call("CreateFormPage", 3, true) + PackedByteArray([1])
+
+
+static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title") -> void:
 	var entries := {"main": 0}
 	var code := _csx_enter("main") + _csx_call("Title", 0) + PackedByteArray([9, 1])
 	entries["Title"] = code.size()
 	code += _csx_enter("Title")
+	if form_owner == "title":
+		code += _csx_title_form()
 	var poll := code.size()
 	code += _csx_call("GetCommand", 0)
 	code += PackedByteArray([7, 0]) + _u32((poll - code.size() - 6) & 0xffffffff)
@@ -105,7 +112,10 @@ static func _write_discovery_fixture(path: String, keep_title := false) -> void:
 		code += destination
 	code += PackedByteArray([6]) + _u32((poll - code.size() - 5) & 0xffffffff)
 	entries["GetCommand"] = code.size()
-	code += _csx_enter("GetCommand") + _csx_poll("receipt")
+	code += _csx_enter("GetCommand")
+	if form_owner == "foreign":
+		code += _csx_title_form()
+	code += _csx_poll("receipt", 20 if form_owner != "loose" else 0)
 	code += _csx_int(5) + _csx_call("Sleep", 1) + PackedByteArray([1, 9, 0])
 	for stage: String in ["config", "continue"]:
 		entries[stage + "_ready"] = code.size()
@@ -137,7 +147,7 @@ func _discovery_sprite(vm: Variant, position: Vector2i, color: Color, id := "") 
 
 
 # Both the hosted regression and the owned channel use this one real fixture.
-func _boot_discovery(launcher: Variant, game: String, include_continue: bool) -> Variant:
+func _boot_discovery(launcher: Variant, game: String, include_continue: bool, include_config := true) -> Variant:
 	if not launcher.boot_game_dir(game).ok:
 		return null
 	var p: Variant = launcher.active_player
@@ -152,9 +162,16 @@ func _boot_discovery(launcher: Variant, game: String, include_continue: bool) ->
 	vm.data_by_name["next_command"] = vm.create_object("Command")
 	vm.data_by_name["config"] = _discovery_sprite(vm, Vector2i(16, 16), Color.GOLD)
 	vm.data_by_name["continue"] = _discovery_sprite(vm, Vector2i(16, 16), Color.CORNFLOWER_BLUE)
-	window.add_sprite(1, _discovery_sprite(vm, Vector2i(16, 16), Color.GREEN, "ID_CONFIG"))
+	var skin: Variant = vm.create_object("ResourceManager")
+	skin.skin_pages = {"generated_form": {"width": 192, "height": 96}}
+	vm.data_by_name["skin"] = skin
+	var form: Variant = _discovery_sprite(vm, Vector2i.ZERO, Color.TRANSPARENT)
+	vm.data_by_name["form"] = form
+	window.add_sprite(1, form)
+	if include_config:
+		form.add_sprite(1, _discovery_sprite(vm, Vector2i(16, 16), Color.GREEN, "ID_CONFIG"))
 	if include_continue:
-		window.add_sprite(2, _discovery_sprite(vm, Vector2i(96, 16), Color.RED, "ID_CONTINUE"))
+		form.add_sprite(2, _discovery_sprite(vm, Vector2i(96, 16), Color.RED, "ID_CONTINUE"))
 	return p
 
 
@@ -270,8 +287,8 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 	for trial: int in 5:
 		var branch := "continue" if trial == 1 else "config"
 		var include_continue := trial != 2
-		if trial >= 3:
-			_write_discovery_fixture(path, trial == 3)
+		if trial >= 2:
+			_write_discovery_fixture(path, trial == 3, "loose" if trial == 2 else "title")
 		var p: Variant = _boot_discovery(launcher, game, include_continue)
 		if p == null:
 			_check(false, "Generated title exploration application boots")
@@ -284,6 +301,11 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 			continue
 		_check(offer.targets.keys() == (["config", "continue"] if include_continue else ["config"]),
 			"Live front controls declare both actions, or only Config after Continue is removed")
+		var title_frame: Variant = p.vm.call_stack[-2]
+		var front: Variant = p.vm.front_native_modal_frame()
+		_check((front == null if trial == 2 else front == title_frame),
+			"Real generated CreateFormPage belongs to the immediate Title, not to its GetCommand")
+		_check(ENTIS_COMPARE._title_action_snapshot(p, p.vm.call_stack[-1].return_ip + 1).get("reason") 			== "port_title_return_unverified", "Same live Title owner does not cover a wrong continuation")
 		_check(ENTIS_COMPARE.submit_title_action(p, {"spent": false}, branch).is_empty() \
 			and p.host.pending_command_count() == 0, "A malformed discovery offer cannot dispatch an input")
 		if not retired.is_empty():
@@ -357,8 +379,38 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 				and ENTIS_COMPARE.observe_title_actions(p).is_empty(),
 				"The independently ready projection shows the branch output and retires both title actions")
 		launcher.stop_game()
+	await _exercise_title_projection_refusals(launcher, game, path, retired)
 	if failures == 0:
 		print("PASS generated Entis title discovery: two live offers, viewport queue, CSX acceptance, two independent ready branches; retired and missing offers refuse")
+
+
+func _exercise_title_projection_refusals(launcher: Variant, game: String, path: String, prior: Dictionary) -> void:
+	for form_owner: String in ["foreign", "title"]:
+		var reason := "port_title_owner_unverified" if form_owner == "foreign" else "port_title_targets_unavailable"
+		_write_discovery_fixture(path, false, form_owner)
+		var p: Variant = _boot_discovery(launcher, game, false, form_owner == "foreign")
+		if p == null:
+			_check(false, "Generated title refusal fixture must boot")
+			return
+		var deadline := Time.get_ticks_msec() + 1000
+		var witnessed := false
+		while Time.get_ticks_msec() < deadline:
+			await process_frame
+			var snapshot := ENTIS_COMPARE._title_action_snapshot(p)
+			if snapshot.get("reason", "") != reason:
+				continue
+			var vm: Variant = p.vm
+			var expected_frame: Variant = vm.call_stack[-1] if form_owner == "foreign" else vm.call_stack[-2]
+			if vm.front_native_modal_frame() != expected_frame or not expected_frame.has_native_command_poll:
+				continue
+			witnessed = true
+			break
+		var stale := prior.duplicate(true)
+		_check(witnessed and ENTIS_COMPARE.observe_title_actions(p).is_empty() and stale.get("spent") == false
+			and ENTIS_COMPARE.submit_title_action(p, stale, "config").is_empty()
+			and stale.get("spent") == true and p.host.pending_command_count() == 0,
+			"A different live modal or no supported target refuses even a prior offer without sending input")
+		launcher.stop_game()
 
 
 # Host-side fixture, not additional CSX bytecode. Use the live player's own
