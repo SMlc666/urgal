@@ -540,8 +540,8 @@ class HostResource extends RefCounted:
 			volume_right = right
 
 	func get_playing_position() -> int:
-		if host != null:
-			var position := host.get_audio_position_frames(name, audio_channel)
+		if _playback_bound and host != null:
+			var position := host.get_audio_position_frames(name, audio_channel, get_instance_id())
 			if position >= 0:
 				return position
 		return current_position

@@ -2,6 +2,7 @@ extends "res://tests/smoke_test_base.gd"
 
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxVMClass = preload("res://scripts/csx_vm.gd")
+const TestSupport = preload("res://tests/test_support.gd")
 const AUDIO_PLAYBACK_TIMEOUT_USEC := 3_000_000
 
 var _audio_playback_finished := false
@@ -11,6 +12,7 @@ class VoiceObservationHost extends CsxHostClass:
 	var observed_voice: AudioStreamWAV
 	var voice_loads := 0
 	var archive_voice: AudioStreamWAV
+	var generated_se: AudioStreamWAV
 	var archive_voice_path := ""
 
 	func load_sound(filename: String, archive_hint: String = "") -> Dictionary:
@@ -19,6 +21,8 @@ class VoiceObservationHost extends CsxHostClass:
 			return {"ok": true, "stream": observed_voice}
 		if filename == "ZZ000001.mio" and archive_voice != null:
 			return {"ok": true, "stream": archive_voice, "archive": archive_voice_path}
+		if filename == "SE001.mio" and generated_se != null:
+			return {"ok": true, "stream": generated_se}
 		return super.load_sound(filename, archive_hint)
 
 
@@ -203,13 +207,7 @@ func _run() -> void:
 	else:
 		_disconnect_audio_finished(host.se_player, finished_callback)
 	_record_expectation(vm._dispatch_resource_method(se, "IsPlaying", []) == 0, "Finished audio must not leave the original CSX IsPlaying poll latched")
-	var competing: Variant = _resource(host, se.name, "se")
-	_record_expectation(se.play_from(0, -1, true) == 1 and competing.play_from(0, -1, true) == 1, "Two resources for one name can reuse the same lane")
-	_record_expectation(vm._dispatch_resource_method(se, "IsPlaying", []) == 0 and vm._dispatch_resource_method(competing, "IsPlaying", []) == -1, "Only the latest resource owns a reused same-name lane")
-	_record_expectation(se.stop() == 0 and host.se_player.playing, "A stale resource must not stop the replacement's audio")
-	competing.stop()
-	competing.release()
-	se.stop()
+	await _verify_audio_cursor_ownership(host, vm, se)
 
 	var loop_started: bool = se.play_from(0, 2205, true, 1102) == 1
 	_record_expectation(loop_started, "A short intro and loop must play")
@@ -243,6 +241,70 @@ func _run() -> void:
 	await process_frame
 	await create_timer(0.25).timeout
 	finish_success("PASS HostResource audio routing, PCM playback ranges, pause/resume, volume, and stop contract")
+
+
+func _verify_audio_cursor_ownership(host: VoiceObservationHost, vm: CsxVMClass, retired: CsxHostClass.HostResource) -> void:
+	var retired_start := 1102
+	var replacement_start := 11025
+	var different: CsxHostClass.HostResource = _resource(host, "SE002.mio", "se")
+	var competing: CsxHostClass.HostResource = _resource(host, retired.name, "se")
+	host.generated_se = retired.audio_stream
+	var setup_ok: bool = different.play_from(2205, -1, true) == 1 and retired.play_from(retired_start, 4410, true) == 1
+	_record_expectation(setup_ok, "Distinct-name and same-name sources must each claim the SE lane")
+	var active_intent: Dictionary = CsxHostClass.serialize_value(retired)
+	setup_ok = setup_ok and active_intent.get("is_playing", false) and competing.play_from(replacement_start, -1, true) == 1
+	_record_expectation(setup_ok, "The retained playing intent and replacement must both exist")
+	if not setup_ok:
+		return
+	var owner_id: int = competing.get_instance_id()
+	var deadline_usec := Time.get_ticks_usec() + AUDIO_PLAYBACK_TIMEOUT_USEC
+	while host.get_audio_position_frames(competing.name, "se", owner_id) <= replacement_start and Time.get_ticks_usec() < deadline_usec:
+		await process_frame
+	_record_expectation(vm._dispatch_resource_method(competing, "GetPlayingPosition", []) > replacement_start,
+		"The active owner must report advancing PCM, not its stored start")
+	_record_expectation(vm._dispatch_resource_method(retired, "IsPlaying", []) == 0 and vm._dispatch_resource_method(competing, "IsPlaying", []) == -1,
+		"Only the latest resource owns a reused same-name lane")
+	var retired_read: int = vm._dispatch_resource_method(retired, "GetPlayingPosition", [])
+	_record_expectation(retired_read == retired_start, "Retired same-name cursor: stored %d, observed %d" % [retired_start, retired_read])
+	_record_expectation(vm._dispatch_resource_method(different, "GetPlayingPosition", []) == 2205, "A distinct-name resource must retain its own stored frame")
+	var hydrated := CsxHostClass.deserialize_value(active_intent, vm) as CsxHostClass.HostResource
+	_record_expectation(hydrated != null and hydrated.is_playing and not hydrated.is_playback_active()
+		and vm._dispatch_resource_method(hydrated, "GetPlayingPosition", []) == int(active_intent.position_frames),
+		"A newly hydrated playing intent must not read the replacement's cursor")
+
+	# Godot's playing flag is false while paused. Pause must capture the actual
+	# PCM frame before that transition; subsequent reads use the captured frame.
+	var replacement_stream: AudioStream = host.se_player.stream
+	_record_expectation(competing.pause() == 1, "The replacement owner must be pausable")
+	var paused_cursor := competing.current_position
+	var paused_snapshot: Dictionary = CsxHostClass.serialize_value(competing)
+	_record_expectation(paused_cursor > replacement_start and host.se_player.stream_paused
+		and vm._dispatch_resource_method(competing, "GetPlayingPosition", []) == paused_cursor
+		and paused_snapshot.get("position_frames") == paused_cursor and not paused_snapshot.get("is_playing", true),
+		"The paused owner must retain the captured cursor in script and in a fresh snapshot")
+	_record_expectation(competing.restart() == 1 and host.se_player.stream == replacement_stream
+		and not host.se_player.stream_paused, "Restart while bound must resume the same stream")
+	await process_frame
+
+	var save_file := "retired_audio_cursor.json"
+	var save_dir := TestSupport.new_save_dir("audio_host_cursor")
+	host.save_dir = save_dir
+	var saved := host.save_object_file(save_file, retired)
+	var restored := saved and host.load_object_file(save_file, competing, vm)
+	_record_expectation(restored and competing.current_position == retired_start and not competing.is_playing,
+		"Retired round-trip: stored %d, restored %d" % [retired_start, competing.current_position])
+	_record_expectation(restored and host.se_player.stream == replacement_stream
+		and host.get_audio_position_frames(competing.name, "se", owner_id) >= replacement_start,
+		"In-place hydration must leave the old stream live with the same name and owner metadata")
+	var hydrated_read: int = vm._dispatch_resource_method(competing, "GetPlayingPosition", [])
+	_record_expectation(hydrated_read == retired_start, "Unbound in-place cursor: stored %d, observed %d" % [retired_start, hydrated_read])
+	_record_expectation(competing.restart() == 1 and host.se_player.stream != replacement_stream
+		and host.se_player.stream.loop_begin == retired_start,
+		"Restart after hydration must claim a new stream at the saved rewind frame")
+	_record_expectation(retired.stop() == 0 and host.se_player.playing, "A stale resource must not stop the replacement's audio")
+	competing.stop()
+	competing.release()
+	_record_expectation(TestSupport.remove_test_saves(save_dir), "The audio cursor fixture must clean up its own save directory")
 
 
 func _record_expectation(condition: bool, message: String) -> void:
