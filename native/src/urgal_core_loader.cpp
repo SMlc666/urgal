@@ -434,8 +434,14 @@ CoreLoadResult UrgalCoreLoader::load_from_search_paths(
         first = false;
     }
 
+#if defined(__ANDROID__)
+    // Modern Android APKs (extractNativeLibs=false / 16 KiB aligned) load
+    // packaged native libraries by bare SONAME via the app linker namespace.
+    return load(filename);
+#else
     result.error = "Urgal core '" + filename + "' not found in search paths: [" + tried.str() + "]";
     return result;
+#endif
 }
 
 bool UrgalCoreLoader::is_loaded(const std::string& library_path) const {

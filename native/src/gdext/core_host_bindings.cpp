@@ -160,6 +160,34 @@ void call_core_host_set_overlay_dir(void*, GDExtensionClassInstancePtr instance,
     inst->overlay_dir = std::move(dir);
 }
 
+void call_core_host_set_vfs_delegate(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (inst->core_instance != nullptr) {
+        inst->last_error = "set_vfs_delegate: cannot change delegate while an instance is active";
+        set_return_bool(r_ret, false);
+        return;
+    }
+    auto holder = std::make_unique<GdVariant>();
+    holder->copy_from(args[0]);
+    if (!holder->is_object()) {
+        inst->vfs_delegate.reset();
+        inst->last_error = "set_vfs_delegate: delegate must be a valid Object";
+        set_return_bool(r_ret, false);
+        return;
+    }
+    inst->vfs_delegate = std::move(holder);
+    inst->last_error.clear();
+    set_return_bool(r_ret, true);
+}
+
+void call_core_host_clear_vfs_delegate(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (inst->core_instance == nullptr) {
+        inst->vfs_delegate.reset();
+    }
+}
+
 void call_core_host_validate_local_child(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     const auto root = variant_to_std_string(args[0]);
     const auto raw_relative = variant_to_std_string(args[1]);
@@ -234,20 +262,29 @@ void call_core_host_create_instance(void*, GDExtensionClassInstancePtr instance,
         return;
     }
 
+    const bool use_delegate = inst->vfs_delegate && inst->vfs_delegate->is_object();
     CheckedPath root;
-    if ((!game_dir.empty() && (checked_absolute(game_dir, false, root) != 0 ||
-                               !fs::is_directory(root.status))) ||
-        (!inst->overlay_dir.empty() && (checked_absolute(inst->overlay_dir, false, root) != 0 ||
-                                        !fs::is_directory(root.status))) ||
-        (!save_dir.empty() && (checked_absolute(save_dir, true, root) != 0 ||
-                               (fs::exists(root.status) && !fs::is_directory(root.status))))) {
-        inst->last_error = "create_instance: root must be an absolute, non-linked physical directory";
+    if (!use_delegate) {
+        if ((!game_dir.empty() && (checked_absolute(game_dir, false, root) != 0 ||
+                                   !fs::is_directory(root.status))) ||
+            (!inst->overlay_dir.empty() && (checked_absolute(inst->overlay_dir, false, root) != 0 ||
+                                            !fs::is_directory(root.status)))) {
+            inst->last_error = "create_instance: root must be an absolute, non-linked physical directory";
+            set_return_bool(r_ret, false);
+            return;
+        }
+    }
+    if (!save_dir.empty() && (checked_absolute(save_dir, true, root) != 0 ||
+                              (fs::exists(root.status) && !fs::is_directory(root.status)))) {
+        inst->last_error = "create_instance: save_dir must be an absolute, non-linked physical directory";
         set_return_bool(r_ret, false);
         return;
     }
 
     inst->destroy_instance();
-    inst->game_dir = std::move(game_dir);
+    inst->game_dir = (use_delegate && (game_dir.empty() || game_dir.rfind("content://", 0) == 0))
+        ? std::string("/urgal_vfs")
+        : std::move(game_dir);
     inst->save_dir = std::move(save_dir);
     init_host_tables(inst);
 
@@ -430,6 +467,60 @@ void call_core_host_pull_audio_f32_bytes(void*, GDExtensionClassInstancePtr inst
     }
     uint32_t out_frames = static_cast<uint32_t>(got) > clamped ? clamped : static_cast<uint32_t>(got);
     set_return_raw_bytes(r_ret, reinterpret_cast<const uint8_t*>(pcm.data()), static_cast<size_t>(out_frames) * 2u * sizeof(float));
+}
+
+void call_core_host_pull_audio_stereo_frames(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    int64_t frame_count = variant_to_int64(args[0]);
+    if (!inst->core_instance || !inst->api || !inst->api->audio_pull_f32 || frame_count <= 0) {
+        inst->last_audio_peak = 0.0;
+        inst->last_audio_rms = 0.0;
+        set_return_packed_vector2_array(r_ret, nullptr, 0);
+        return;
+    }
+    uint32_t clamped = frame_count > static_cast<int64_t>(kMaxAudioFramesPerPull)
+        ? kMaxAudioFramesPerPull
+        : static_cast<uint32_t>(frame_count);
+
+    std::vector<float> pcm(static_cast<size_t>(clamped) * 2u, 0.0f);
+    int32_t got = inst->api->audio_pull_f32(inst->core_instance, pcm.data(), clamped, 2u);
+    if (got <= 0) {
+        inst->last_audio_peak = 0.0;
+        inst->last_audio_rms = 0.0;
+        set_return_packed_vector2_array(r_ret, nullptr, 0);
+        return;
+    }
+    const uint32_t out_frames = static_cast<uint32_t>(got) > clamped ? clamped : static_cast<uint32_t>(got);
+    double peak = 0.0;
+    double energy = 0.0;
+    for (size_t i = 0; i < static_cast<size_t>(out_frames) * 2u; ++i) {
+        float v = pcm[i];
+        if (!std::isfinite(v)) {
+            v = 0.0f;
+        } else if (v > 1.0f) {
+            v = 1.0f;
+        } else if (v < -1.0f) {
+            v = -1.0f;
+        }
+        pcm[i] = v;
+        const double av = std::fabs(static_cast<double>(v));
+        if (av > peak) peak = av;
+        energy += static_cast<double>(v) * static_cast<double>(v);
+    }
+    inst->last_audio_peak = peak;
+    inst->last_audio_rms = std::sqrt(energy / static_cast<double>(out_frames * 2u));
+    set_return_packed_vector2_array(r_ret, pcm.data(), out_frames);
+}
+
+void call_core_host_get_last_audio_peak(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    set_return_float(r_ret, inst ? inst->last_audio_peak : 0.0);
+}
+
+void call_core_host_get_last_audio_rms(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    set_return_float(r_ret, inst ? inst->last_audio_rms : 0.0);
 }
 
 void call_core_host_acquire_framebuffer_rgba8(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
@@ -714,6 +805,9 @@ void register_core_host_bindings() {
         register_method(cls, "get_supported_render_modes", call_core_host_get_supported_render_modes, GDEXTENSION_VARIANT_TYPE_INT, {});
         register_method(cls, "set_overlay_dir", call_core_host_set_overlay_dir, GDEXTENSION_VARIANT_TYPE_NIL,
             {{"overlay_dir", GDEXTENSION_VARIANT_TYPE_STRING}});
+        register_method(cls, "set_vfs_delegate", call_core_host_set_vfs_delegate, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"delegate", GDEXTENSION_VARIANT_TYPE_OBJECT}});
+        register_method(cls, "clear_vfs_delegate", call_core_host_clear_vfs_delegate, GDEXTENSION_VARIANT_TYPE_NIL, {});
         register_method(cls, "validate_local_child", call_core_host_validate_local_child, GDEXTENSION_VARIANT_TYPE_BOOL,
             {{"root", GDEXTENSION_VARIANT_TYPE_STRING}, {"relative", GDEXTENSION_VARIANT_TYPE_STRING}}, true);
         register_method(cls, "replace_file_same_fs", call_core_host_replace_file_same_fs, GDEXTENSION_VARIANT_TYPE_INT,
@@ -733,6 +827,10 @@ void register_core_host_bindings() {
              {"pressed", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "pull_audio_f32_bytes", call_core_host_pull_audio_f32_bytes, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"frame_count", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "pull_audio_stereo_frames", call_core_host_pull_audio_stereo_frames, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY,
+            {{"frame_count", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "get_last_audio_peak", call_core_host_get_last_audio_peak, GDEXTENSION_VARIANT_TYPE_FLOAT, {});
+        register_method(cls, "get_last_audio_rms", call_core_host_get_last_audio_rms, GDEXTENSION_VARIANT_TYPE_FLOAT, {});
         register_method(cls, "acquire_framebuffer_rgba8", call_core_host_acquire_framebuffer_rgba8, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, {});
         register_method(cls, "get_framebuffer_width", call_core_host_get_framebuffer_width, GDEXTENSION_VARIANT_TYPE_INT, {});
         register_method(cls, "get_framebuffer_height", call_core_host_get_framebuffer_height, GDEXTENSION_VARIANT_TYPE_INT, {});

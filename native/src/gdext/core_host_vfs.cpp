@@ -63,11 +63,51 @@ std::string save_relative(std::string_view rel) {
     return std::string(rel.substr(kSaveRootPrefix.size() + 1));
 }
 
+bool has_vfs_delegate(const UrgalCoreHostInstance* host) noexcept {
+    return host && host->vfs_delegate && host->vfs_delegate->is_object();
+}
+
+bool parse_i64_token(std::string_view tok, int64_t& out) noexcept {
+    if (tok.empty()) return false;
+    size_t idx = 0;
+    bool neg = false;
+    if (tok[0] == '-') { neg = true; idx = 1; }
+    if (idx >= tok.size()) return false;
+    uint64_t acc = 0;
+    for (; idx < tok.size(); ++idx) {
+        const char c = tok[idx];
+        if (c < '0' || c > '9') return false;
+        const uint64_t d = static_cast<uint64_t>(c - '0');
+        if (acc > (std::numeric_limits<uint64_t>::max() - d) / 10u) return false;
+        acc = acc * 10u + d;
+    }
+    if (neg) {
+        if (acc > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1u) return false;
+        out = acc == static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1u
+            ? std::numeric_limits<int64_t>::min()
+            : -static_cast<int64_t>(acc);
+    } else {
+        if (acc > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) return false;
+        out = static_cast<int64_t>(acc);
+    }
+    return true;
+}
+
 struct HostVfsFile {
     std::FILE* fp = nullptr;
+    UrgalCoreHostInstance* host = nullptr;
+    int64_t delegate_handle = 0;
     uint64_t size = 0;
     uint64_t pos = 0;
-    ~HostVfsFile() { if (fp) std::fclose(fp); }
+    ~HostVfsFile() {
+        if (fp) {
+            std::fclose(fp);
+        } else if (delegate_handle > 0 && has_vfs_delegate(host)) {
+            GdVariant arg, res;
+            arg.set_int(delegate_handle);
+            call_object_method(*host->vfs_delegate, "vfs_close", &arg, 1, res);
+        }
+    }
 };
 
 int64_t file_time_to_unix_ms(const fs::file_time_type& ft) noexcept {
@@ -104,6 +144,34 @@ int32_t vfs_stat(void* ctx, const char* path_utf8, UrgalVfsStat* out_stat) {
     if (!sanitize_relative_path(path_utf8, rel, true)) return -EINVAL;
 
     *out_stat = {};
+    if (!is_save_path(rel) && has_vfs_delegate(host)) {
+        GdVariant arg, res;
+        arg.set_string(rel);
+        if (!call_object_method(*host->vfs_delegate, "vfs_stat", &arg, 1, res) || !res.is_string()) {
+            return -EIO;
+        }
+        const std::string line = res.as_string();
+        if (line.empty()) return -ENOENT;
+        const size_t p1 = line.find('|');
+        const size_t p2 = (p1 == std::string::npos) ? std::string::npos : line.find('|', p1 + 1);
+        const size_t p3 = (p2 == std::string::npos) ? std::string::npos : line.find('|', p2 + 1);
+        if (p1 == std::string::npos || p2 == std::string::npos || p3 == std::string::npos) return -EIO;
+        int64_t kind = 0, sz = 0, mtime = 0, ov = 0;
+        if (!parse_i64_token(std::string_view(line).substr(0, p1), kind) ||
+            !parse_i64_token(std::string_view(line).substr(p1 + 1, p2 - p1 - 1), sz) ||
+            !parse_i64_token(std::string_view(line).substr(p2 + 1, p3 - p2 - 1), mtime) ||
+            !parse_i64_token(std::string_view(line).substr(p3 + 1), ov)) {
+            return -EIO;
+        }
+        if (kind == 1) out_stat->kind = URGAL_VFS_KIND_FILE;
+        else if (kind == 2) out_stat->kind = URGAL_VFS_KIND_DIR;
+        else return -ENOENT;
+        out_stat->size_bytes = sz > 0 ? static_cast<uint64_t>(sz) : 0u;
+        out_stat->mtime_unix_ms = mtime;
+        out_stat->flags = URGAL_VFS_FLAG_READONLY | (ov != 0 ? URGAL_VFS_FLAG_FROM_OVERLAY_PATCH : 0u);
+        return 0;
+    }
+
     CheckedPath resolved;
     bool from_overlay = false;
     const int32_t rc = resolve_read_path(*host, rel, resolved, from_overlay);
@@ -137,6 +205,42 @@ int32_t vfs_read_dir(void* ctx, const char* path_utf8, UrgalVfsDirEntryCb cb, vo
     auto* host = static_cast<UrgalCoreHostInstance*>(ctx);
     std::string rel;
     if (!sanitize_relative_path(path_utf8, rel, true)) return -EINVAL;
+
+    if (!is_save_path(rel) && has_vfs_delegate(host)) {
+        GdVariant arg, res;
+        arg.set_string(rel);
+        if (!call_object_method(*host->vfs_delegate, "vfs_read_dir", &arg, 1, res) || !res.is_string()) {
+            return -EIO;
+        }
+        const std::string listing = res.as_string();
+        if (!listing.empty() && listing[0] == '\x01') {
+            if (listing == "\x01ENOTDIR") return -ENOTDIR;
+            if (listing == "\x01ENOENT") return -ENOENT;
+            return -EIO;
+        }
+        std::unordered_set<std::string> seen;
+        size_t pos = 0;
+        while (pos < listing.size()) {
+            size_t nl = listing.find('\n', pos);
+            std::string_view line = (nl == std::string::npos)
+                ? std::string_view(listing).substr(pos)
+                : std::string_view(listing).substr(pos, nl - pos);
+            pos = (nl == std::string::npos) ? listing.size() : nl + 1;
+            if (line.size() < 3 || line[1] != '\t') continue;
+            uint32_t kind = 0;
+            if (line[0] == 'F') kind = URGAL_VFS_KIND_FILE;
+            else if (line[0] == 'D') kind = URGAL_VFS_KIND_DIR;
+            else continue;
+            std::string name(line.substr(2));
+            if (!name.empty() && !(rel.empty() && is_save_path(name)) &&
+                urgal::local_vfs::safe_segment(name) && std::in_range<uint32_t>(name.size()) &&
+                seen.insert(name).second) {
+                if (cb(cb_user, name.c_str(), static_cast<uint32_t>(name.size()), kind) != 0)
+                    return 0;
+            }
+        }
+        return 0;
+    }
 
     std::vector<fs::path> dirs;
     if (is_save_path(rel)) {
@@ -197,6 +301,34 @@ int32_t vfs_open_read(void* ctx, const char* path_utf8, UrgalVfsFileHandle* out_
     std::string rel;
     if (!sanitize_relative_path(path_utf8, rel, false)) return -EINVAL;
 
+    if (!is_save_path(rel) && has_vfs_delegate(host)) {
+        GdVariant arg, res;
+        arg.set_string(rel);
+        if (!call_object_method(*host->vfs_delegate, "vfs_open", &arg, 1, res) || !res.is_string()) {
+            return -EIO;
+        }
+        const std::string reply = res.as_string();
+        if (reply.empty()) return -ENOENT;
+        const size_t sep = reply.find('|');
+        if (sep == std::string::npos) {
+            int64_t err_code = -ENOENT;
+            if (parse_i64_token(reply, err_code) && err_code < 0) return static_cast<int32_t>(err_code);
+            return -ENOENT;
+        }
+        int64_t handle_id = 0, sz = 0;
+        if (!parse_i64_token(std::string_view(reply).substr(0, sep), handle_id) ||
+            !parse_i64_token(std::string_view(reply).substr(sep + 1), sz) ||
+            handle_id <= 0 || sz < 0) {
+            return -EIO;
+        }
+        auto file = std::make_unique<HostVfsFile>();
+        file->host = host;
+        file->delegate_handle = handle_id;
+        file->size = static_cast<uint64_t>(sz);
+        out_handle->opaque = file.release();
+        return 0;
+    }
+
     CheckedPath resolved;
     bool from_overlay = false;
     const int32_t rc = resolve_read_path(*host, rel, resolved, from_overlay);
@@ -217,7 +349,7 @@ int32_t vfs_open_read(void* ctx, const char* path_utf8, UrgalVfsFileHandle* out_
 
 int64_t vfs_file_read(void*, UrgalVfsFileHandle handle, uint8_t* dst, size_t len) {
     auto* f = static_cast<HostVfsFile*>(handle.opaque);
-    if (!f || !f->fp) return -EBADF;
+    if (!f || (!f->fp && f->delegate_handle <= 0)) return -EBADF;
     if (len == 0) return 0;
     if (!dst) return -EINVAL;
 
@@ -225,6 +357,20 @@ int64_t vfs_file_read(void*, UrgalVfsFileHandle handle, uint8_t* dst, size_t len
     if (f->pos > f->size) return -EIO;
     const auto req = static_cast<size_t>(std::min<uint64_t>(std::min(len, kMaxI64), f->size - f->pos));
     if (req == 0) return 0;
+    if (f->delegate_handle > 0) {
+        if (!has_vfs_delegate(f->host)) return -EIO;
+        GdVariant args[2], res;
+        args[0].set_int(f->delegate_handle);
+        args[1].set_int(static_cast<int64_t>(req));
+        if (!call_object_method(*f->host->vfs_delegate, "vfs_read", args, 2, res) || !res.is_bytes()) {
+            return -EIO;
+        }
+        auto bytes = res.as_bytes();
+        const size_t got = std::min(bytes.size(), req);
+        if (got > 0) std::memcpy(dst, bytes.data(), got);
+        f->pos += got;
+        return static_cast<int64_t>(got);
+    }
     const size_t got = std::fread(dst, 1, req, f->fp);
     if (got == 0 && std::ferror(f->fp)) {
         return -EIO;
@@ -235,7 +381,7 @@ int64_t vfs_file_read(void*, UrgalVfsFileHandle handle, uint8_t* dst, size_t len
 
 int64_t vfs_file_seek(void*, UrgalVfsFileHandle handle, int64_t offset, uint32_t origin) {
     auto* f = static_cast<HostVfsFile*>(handle.opaque);
-    if (!f || !f->fp) return -EBADF;
+    if (!f || (!f->fp && f->delegate_handle <= 0)) return -EBADF;
     constexpr uint64_t kMaxI64 = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
     if (f->pos > kMaxI64 || f->size > kMaxI64) return -EOVERFLOW;
 
@@ -249,6 +395,19 @@ int64_t vfs_file_seek(void*, UrgalVfsFileHandle handle, int64_t offset, uint32_t
     if (!checked_add_i64(base, offset, next)) return -EOVERFLOW;
     if (next < 0 || static_cast<uint64_t>(next) > f->size) return -EINVAL;
 
+    if (f->delegate_handle > 0) {
+        if (!has_vfs_delegate(f->host)) return -EIO;
+        GdVariant args[2], res;
+        args[0].set_int(f->delegate_handle);
+        args[1].set_int(next);
+        if (!call_object_method(*f->host->vfs_delegate, "vfs_seek", args, 2, res) || !res.is_int()) {
+            return -EIO;
+        }
+        const int64_t actual = res.as_int();
+        if (actual < 0 || actual != next) return -EIO;
+        f->pos = static_cast<uint64_t>(next);
+        return next;
+    }
 #if defined(_WIN32)
     if (_fseeki64(f->fp, next, SEEK_SET) != 0) return -EIO;
 #else

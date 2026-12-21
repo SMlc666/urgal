@@ -14,6 +14,7 @@ namespace {
 struct OpaqueStringName { uint64_t data[1]; };
 struct OpaqueString { uint64_t data[1]; };
 struct OpaquePackedByteArray { uint64_t data[2]; };
+struct OpaquePackedVector2Array { uint64_t data[2]; };
 
 GDExtensionInterfaceGetProcAddress g_get_proc = nullptr;
 GDExtensionClassLibraryPtr g_library = nullptr;
@@ -25,6 +26,7 @@ GDExtensionInterfaceStringNewWithUtf8CharsAndLen fn_str_new_len = nullptr;
 GDExtensionInterfaceStringToUtf8Chars fn_str_to_utf8 = nullptr;
 GDExtensionInterfaceVariantDestroy fn_variant_destroy = nullptr;
 GDExtensionInterfaceVariantNewNil fn_variant_new_nil = nullptr;
+GDExtensionInterfaceVariantNewCopy fn_variant_new_copy = nullptr;
 GDExtensionInterfaceVariantGetType fn_variant_type = nullptr;
 GDExtensionInterfaceVariantGetPtrDestructor fn_get_destructor = nullptr;
 GDExtensionInterfaceVariantGetPtrConstructor fn_get_constructor = nullptr;
@@ -33,6 +35,7 @@ GDExtensionInterfaceGetVariantFromTypeConstructor fn_var_from_type = nullptr;
 GDExtensionInterfaceGetVariantToTypeConstructor fn_type_from_var = nullptr;
 GDExtensionInterfacePackedByteArrayOperatorIndex fn_pba_index = nullptr;
 GDExtensionInterfacePackedByteArrayOperatorIndexConst fn_pba_const_index = nullptr;
+GDExtensionInterfacePackedVector2ArrayOperatorIndex fn_pv2a_index = nullptr;
 GDExtensionInterfaceClassdbConstructObject2 fn_construct_obj = nullptr;
 GDExtensionInterfaceObjectSetInstance fn_obj_set_instance = nullptr;
 GDExtensionInterfaceObjectDestroy fn_destroy_obj = nullptr;
@@ -47,11 +50,17 @@ GDExtensionPtrConstructor ctor_pba_default = nullptr;
 GDExtensionPtrBuiltInMethod pba_size_method = nullptr;
 GDExtensionPtrBuiltInMethod pba_resize_method = nullptr;
 
+GDExtensionPtrDestructor dtor_pv2a = nullptr;
+GDExtensionPtrConstructor ctor_pv2a_default = nullptr;
+GDExtensionPtrBuiltInMethod pv2a_size_method = nullptr;
+GDExtensionPtrBuiltInMethod pv2a_resize_method = nullptr;
+
 GDExtensionVariantFromTypeConstructorFunc var_from_bool = nullptr;
 GDExtensionVariantFromTypeConstructorFunc var_from_int = nullptr;
 GDExtensionVariantFromTypeConstructorFunc var_from_float = nullptr;
 GDExtensionVariantFromTypeConstructorFunc var_from_string = nullptr;
 GDExtensionVariantFromTypeConstructorFunc var_from_pba = nullptr;
+GDExtensionVariantFromTypeConstructorFunc var_from_pv2a = nullptr;
 GDExtensionTypeFromVariantConstructorFunc int_from_var = nullptr;
 GDExtensionTypeFromVariantConstructorFunc float_from_var = nullptr;
 GDExtensionTypeFromVariantConstructorFunc string_from_var = nullptr;
@@ -100,6 +109,19 @@ struct ScopedPackedBytes {
     int64_t size() {
         int64_t n = -1;
         pba_size_method(&v, nullptr, &n, 0);
+        return n;
+    }
+};
+
+struct ScopedPackedVector2 {
+    OpaquePackedVector2Array v{};
+    ScopedPackedVector2() { ctor_pv2a_default(&v, nullptr); }
+    ScopedPackedVector2(const ScopedPackedVector2&) = delete;
+    ~ScopedPackedVector2() { dtor_pv2a(&v); }
+
+    int64_t size() {
+        int64_t n = -1;
+        pv2a_size_method(&v, nullptr, &n, 0);
         return n;
     }
 };
@@ -176,6 +198,31 @@ void set_return_raw_bytes(GDExtensionVariantPtr r_ret, const uint8_t* data, size
 
 void set_return_bytes(GDExtensionVariantPtr r_ret, const std::vector<uint8_t>& data) {
     set_return_raw_bytes(r_ret, data.data(), data.size());
+}
+
+void set_return_packed_vector2_array(GDExtensionVariantPtr r_ret, const float* interleaved_xy, size_t count) {
+    ScopedPackedVector2 pv2a;
+    if (count != 0) {
+        int64_t actual = -1;
+        if (interleaved_xy && std::in_range<int64_t>(count)) {
+            const int64_t n = static_cast<int64_t>(count);
+            const GDExtensionConstTypePtr args[] = { &n };
+            int64_t error = -1;
+            pv2a_resize_method(&pv2a.v, args, &error, 1);
+            if (error == 0) actual = pv2a.size();
+            if (error == 0 && actual == n) {
+                if (GDExtensionTypePtr dst = fn_pv2a_index(&pv2a.v, 0)) {
+                    std::memcpy(dst, interleaved_xy, count * 2u * sizeof(float));
+                    replace_return(r_ret, var_from_pv2a, &pv2a.v);
+                    return;
+                }
+            }
+        }
+        ScopedPackedVector2 empty;
+        replace_return(r_ret, var_from_pv2a, &empty.v);
+        return;
+    }
+    replace_return(r_ret, var_from_pv2a, &pv2a.v);
 }
 
 void set_return_string(GDExtensionVariantPtr r_ret, std::string_view str) {
@@ -303,7 +350,7 @@ struct MethodCallSpec {
     size_t argc = 0;
     bool is_static = false;
 };
-std::array<MethodCallSpec, 64> method_specs{};
+std::array<MethodCallSpec, 128> method_specs{};
 size_t method_spec_count = 0;
 
 void guarded_method_call(void* data, GDExtensionClassInstancePtr instance,
@@ -461,6 +508,96 @@ void register_method(
     fn_register_method(g_library, cls_name, &mi);
 }
 
+GdVariant::GdVariant() noexcept {
+    if (fn_variant_new_nil) {
+        fn_variant_new_nil(data);
+        live = true;
+    }
+}
+
+GdVariant::~GdVariant() noexcept {
+    reset();
+}
+
+void GdVariant::reset() noexcept {
+    if (live && fn_variant_destroy) {
+        fn_variant_destroy(data);
+        live = false;
+    }
+}
+
+void GdVariant::copy_from(GDExtensionConstVariantPtr src) noexcept {
+    reset();
+    if (src && fn_variant_new_copy) {
+        fn_variant_new_copy(data, src);
+        live = true;
+    } else if (fn_variant_new_nil) {
+        fn_variant_new_nil(data);
+        live = true;
+    }
+}
+
+void GdVariant::set_string(std::string_view value) {
+    if (!live && fn_variant_new_nil) { fn_variant_new_nil(data); live = true; }
+    set_return_string(data, value);
+}
+
+void GdVariant::set_int(int64_t value) {
+    if (!live && fn_variant_new_nil) { fn_variant_new_nil(data); live = true; }
+    set_return_int(data, value);
+}
+
+bool GdVariant::is_object() const noexcept {
+    return live && fn_variant_type && fn_variant_type(data) == GDEXTENSION_VARIANT_TYPE_OBJECT;
+}
+
+bool GdVariant::is_string() const noexcept {
+    return live && fn_variant_type && fn_variant_type(data) == GDEXTENSION_VARIANT_TYPE_STRING;
+}
+
+bool GdVariant::is_int() const noexcept {
+    return live && fn_variant_type && fn_variant_type(data) == GDEXTENSION_VARIANT_TYPE_INT;
+}
+
+bool GdVariant::is_bytes() const noexcept {
+    return live && fn_variant_type && fn_variant_type(data) == GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY;
+}
+
+std::string GdVariant::as_string() const {
+    return variant_to_std_string(data);
+}
+
+int64_t GdVariant::as_int() const {
+    return variant_to_int64(data);
+}
+
+std::vector<uint8_t> GdVariant::as_bytes() const {
+    return variant_to_bytes(data);
+}
+
+bool call_object_method(const GdVariant& target, const char* method,
+                        const GdVariant* args, size_t argc, GdVariant& out_result) noexcept {
+    if (!target.is_object() || !method || !GodotReader::call || !fn_variant_destroy) return false;
+    try {
+        ScopedStringName mname(method);
+        std::array<GDExtensionConstVariantPtr, 8> arg_ptrs{};
+        if (argc > arg_ptrs.size()) return false;
+        for (size_t i = 0; i < argc; ++i) {
+            arg_ptrs[i] = args[i].data;
+        }
+        out_result.reset();
+        GDExtensionCallError error{};
+        GodotReader::call(const_cast<uint8_t*>(target.data), mname.ptr(),
+                          argc == 0 ? nullptr : arg_ptrs.data(),
+                          static_cast<GDExtensionInt>(argc), out_result.data, &error);
+        out_result.live = true;
+        return error.error == GDEXTENSION_CALL_OK;
+    } catch (...) {
+        out_result.reset();
+        return false;
+    }
+}
+
 } // namespace urgal::gdext
 
 extern "C" {
@@ -483,6 +620,7 @@ GDExtensionBool urgal_native_init(
     g_library = p_library;
     fn_variant_destroy = reinterpret_cast<GDExtensionInterfaceVariantDestroy>(g_get_proc("variant_destroy"));
     fn_variant_new_nil = reinterpret_cast<GDExtensionInterfaceVariantNewNil>(g_get_proc("variant_new_nil"));
+    fn_variant_new_copy = reinterpret_cast<GDExtensionInterfaceVariantNewCopy>(g_get_proc("variant_new_copy"));
     GodotReader::call = reinterpret_cast<GDExtensionInterfaceVariantCall>(g_get_proc("variant_call"));
     fn_variant_type = reinterpret_cast<GDExtensionInterfaceVariantGetType>(g_get_proc("variant_get_type"));
     GodotReader::lookup = reinterpret_cast<GDExtensionInterfaceClassdbGetMethodBind>(g_get_proc("classdb_get_method_bind"));
@@ -499,6 +637,7 @@ GDExtensionBool urgal_native_init(
     fn_type_from_var = reinterpret_cast<GDExtensionInterfaceGetVariantToTypeConstructor>(g_get_proc("get_variant_to_type_constructor"));
     fn_pba_index = reinterpret_cast<GDExtensionInterfacePackedByteArrayOperatorIndex>(g_get_proc("packed_byte_array_operator_index"));
     fn_pba_const_index = reinterpret_cast<GDExtensionInterfacePackedByteArrayOperatorIndexConst>(g_get_proc("packed_byte_array_operator_index_const"));
+    fn_pv2a_index = reinterpret_cast<GDExtensionInterfacePackedVector2ArrayOperatorIndex>(g_get_proc("packed_vector2_array_operator_index"));
     fn_construct_obj = reinterpret_cast<GDExtensionInterfaceClassdbConstructObject2>(g_get_proc("classdb_construct_object2"));
     fn_obj_set_instance = reinterpret_cast<GDExtensionInterfaceObjectSetInstance>(g_get_proc("object_set_instance"));
     fn_destroy_obj = reinterpret_cast<GDExtensionInterfaceObjectDestroy>(g_get_proc("object_destroy"));
@@ -507,10 +646,10 @@ GDExtensionBool urgal_native_init(
     fn_unregister_class = reinterpret_cast<GDExtensionInterfaceClassdbUnregisterExtensionClass>(g_get_proc("classdb_unregister_extension_class"));
 
     if (!fn_sn_new || !fn_str_new || !fn_str_new_len || !fn_str_to_utf8 ||
-        !fn_variant_destroy || !fn_variant_new_nil || !fn_variant_type ||
+        !fn_variant_destroy || !fn_variant_new_nil || !fn_variant_new_copy || !fn_variant_type ||
         !GodotReader::call || !GodotReader::lookup || !GodotReader::invoke ||
         !fn_get_destructor || !fn_get_constructor || !fn_get_builtin_method ||
-        !fn_var_from_type || !fn_type_from_var || !fn_pba_index || !fn_pba_const_index ||
+        !fn_var_from_type || !fn_type_from_var || !fn_pba_index || !fn_pba_const_index || !fn_pv2a_index ||
         !fn_construct_obj || !fn_obj_set_instance || !fn_destroy_obj ||
         !fn_register_class || !fn_register_method || !fn_unregister_class) {
         return 0;
@@ -520,13 +659,16 @@ GDExtensionBool urgal_native_init(
     dtor_string = fn_get_destructor(GDEXTENSION_VARIANT_TYPE_STRING);
     dtor_pba = fn_get_destructor(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
     ctor_pba_default = fn_get_constructor(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, 0);
-    if (!dtor_string_name || !dtor_string || !dtor_pba || !ctor_pba_default) return 0;
+    dtor_pv2a = fn_get_destructor(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY);
+    ctor_pv2a_default = fn_get_constructor(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, 0);
+    if (!dtor_string_name || !dtor_string || !dtor_pba || !ctor_pba_default || !dtor_pv2a || !ctor_pv2a_default) return 0;
 
     var_from_bool = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_BOOL);
     var_from_int = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_INT);
     var_from_float = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_FLOAT);
     var_from_string = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_STRING);
     var_from_pba = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
+    var_from_pv2a = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY);
     int_from_var = fn_type_from_var(GDEXTENSION_VARIANT_TYPE_INT);
     float_from_var = fn_type_from_var(GDEXTENSION_VARIANT_TYPE_FLOAT);
     string_from_var = fn_type_from_var(GDEXTENSION_VARIANT_TYPE_STRING);
@@ -537,11 +679,13 @@ GDExtensionBool urgal_native_init(
         ScopedStringName sn_resize("resize");
         pba_size_method = fn_get_builtin_method(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, sn_size.ptr(), 3173160232);
         pba_resize_method = fn_get_builtin_method(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, sn_resize.ptr(), 848867239);
+        pv2a_size_method = fn_get_builtin_method(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, sn_size.ptr(), 3173160232);
+        pv2a_resize_method = fn_get_builtin_method(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, sn_resize.ptr(), 848867239);
     }
 
-    if (!var_from_bool || !var_from_int || !var_from_float || !var_from_string || !var_from_pba ||
+    if (!var_from_bool || !var_from_int || !var_from_float || !var_from_string || !var_from_pba || !var_from_pv2a ||
         !int_from_var || !float_from_var || !string_from_var || !pba_from_var ||
-        !pba_size_method || !pba_resize_method) {
+        !pba_size_method || !pba_resize_method || !pv2a_size_method || !pv2a_resize_method) {
         return 0;
     }
 

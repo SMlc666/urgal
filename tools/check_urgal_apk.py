@@ -12,11 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ENTIS = "engines/entis_gls/generated/"
 LIBS = {
     "liburgal_native.so": "native/bin/android/arm64-v8a/liburgal_native.so",
+    "liburgal_siglus_core.so": "native/bin/android/arm64-v8a/liburgal_siglus_core.so",
     "libyzk_codec.so": "apps/entis/godot_port/android/libs/arm64-v8a/libyzk_codec.so",
 }
-OPTIONAL_LIBS = {
-    "liburgal_siglus_core.so": "native/bin/android/arm64-v8a/liburgal_siglus_core.so",
-}
+OPTIONAL_LIBS = {}
 EXTENSIONS = ("urgal.gdextension", ENTIS + "tools/yzk_codec.gdextension")
 PROTECTED = (".noa", ".pak", ".bmp", ".csx", ".eri", ".mei", ".mio", ".adp",
              ".exe", ".mpg", ".bgm", ".sav", ".keystore", ".jks", ".zip", ".7z")
@@ -80,6 +79,7 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False):
                     "assets/engines/kogado_hy/mobile/rhythm_recovery.gdc",
                     "assets/addons/urgal_core/platform/android_tree_grant.gdc",
                     "assets/addons/urgal_core/platform/android_safe_area.gdc",
+                    "assets/addons/urgal_core/vfs/urgal_godot_vfs_delegate.gdc",
                     "assets/engines/kogado_hy/hy_pe_forms.gdc",
                     "assets/engines/kogado_hy/main_player.gdc",
                     "assets/engines/kogado_hy/hy_surface_renderer.gdc",
@@ -146,6 +146,8 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False):
             check_elf(lib, elf)
             if lib == "liburgal_native.so" and b"partial_alpha_rgba\x00" not in elf:
                 raise ValueError("ARM64 Urgal native renderer API is missing")
+            if lib == "liburgal_siglus_core.so" and b"urgal_core_get_api\x00" not in elf:
+                raise ValueError("ARM64 Siglus core C ABI entry urgal_core_get_api is missing")
             if apk.read(prefix + lib) != elf:
                 raise ValueError(f"Packaged library differs from build: {lib}")
         for lib, source in active_optional.items():

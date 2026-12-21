@@ -2,6 +2,8 @@
 #define URGAL_GDEXT_CORE_HOST_STATE_HPP
 
 #include "urgal_core_api.h"
+#include "godot_bindings.hpp"
+#include <memory>
 
 #include <atomic>
 #include <deque>
@@ -42,6 +44,9 @@ struct UrgalCoreHostInstance {
     std::string game_dir;
     std::string save_dir;
     std::string overlay_dir;
+    std::unique_ptr<GdVariant> vfs_delegate;
+    double last_audio_peak = 0.0;
+    double last_audio_rms = 0.0;
     UrgalVfsV1 vfs{};
     UrgalHostCallbacksV1 host_cb{};
     std::mutex msg_mutex;

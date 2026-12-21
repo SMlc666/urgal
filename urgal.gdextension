@@ -11,3 +11,11 @@ android.debug.arm64 = "res://native/bin/android/arm64-v8a/liburgal_native.so"
 android.release.arm64 = "res://native/bin/android/arm64-v8a/liburgal_native.so"
 macos.debug = "res://native/bin/macos/liburgal_native.dylib"
 macos.release = "res://native/bin/macos/liburgal_native.dylib"
+
+[dependencies]
+android.debug.arm64 = {
+	"res://native/bin/android/arm64-v8a/liburgal_siglus_core.so": ""
+}
+android.release.arm64 = {
+	"res://native/bin/android/arm64-v8a/liburgal_siglus_core.so": ""
+}

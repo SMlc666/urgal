@@ -76,7 +76,9 @@ static func interleaved_f32_to_stereo_frames(pcm: PackedFloat32Array) -> PackedV
 
 
 func pump_from_core_host(core_host: Object, frame_count: int, playback: AudioStreamGeneratorPlayback) -> Dictionary:
-	if core_host == null or not core_host.has_method("pull_audio_f32_bytes"):
+	var has_native_stereo := core_host != null and core_host.has_method("pull_audio_stereo_frames")
+	var has_raw_bytes := core_host != null and core_host.has_method("pull_audio_f32_bytes")
+	if not has_native_stereo and not has_raw_bytes:
 		return {"ok": false, "error": "Core is missing pull_audio_f32_bytes"}
 	if playback == null or stream == null:
 		return {"ok": false, "error": "No configured Siglus audio playback"}
@@ -90,24 +92,37 @@ func pump_from_core_host(core_host: Object, frame_count: int, playback: AudioStr
 	if requested == 0:
 		return {"ok": true, "frames_pushed": 0, "sample_pos": get_sample_position()}
 
-	var raw: Variant = core_host.call("pull_audio_f32_bytes", requested)
-	if not (raw is PackedByteArray) or raw.size() % 8 != 0 or raw.size() > requested * 8:
-		return {"ok": false, "error": "Core did not return interleaved stereo float32 audio"}
+	var frames: PackedVector2Array
+	if has_native_stereo:
+		var stereo_var: Variant = core_host.call("pull_audio_stereo_frames", requested)
+		if not (stereo_var is PackedVector2Array) or (stereo_var as PackedVector2Array).size() > requested:
+			return {"ok": false, "error": "Core did not return stereo Vector2 audio frames"}
+		frames = stereo_var as PackedVector2Array
+		if frames.is_empty():
+			_underrun_count += 1
+			return {"ok": true, "frames_pushed": 0, "sample_pos": get_sample_position()}
+		if not playback.push_buffer(frames):
+			return {"ok": false, "error": "Godot audio generator refused PCM frames"}
+		_last_peak = float(core_host.call("get_last_audio_peak")) if core_host.has_method("get_last_audio_peak") else 0.0
+		_last_rms = float(core_host.call("get_last_audio_rms")) if core_host.has_method("get_last_audio_rms") else 0.0
+	else:
+		var raw: Variant = core_host.call("pull_audio_f32_bytes", requested)
+		if not (raw is PackedByteArray) or raw.size() % 8 != 0 or raw.size() > requested * 8:
+			return {"ok": false, "error": "Core did not return interleaved stereo float32 audio"}
+		frames = interleaved_f32_to_stereo_frames((raw as PackedByteArray).to_float32_array())
+		if frames.is_empty():
+			_underrun_count += 1
+			return {"ok": true, "frames_pushed": 0, "sample_pos": get_sample_position()}
+		if not playback.push_buffer(frames):
+			return {"ok": false, "error": "Godot audio generator refused PCM frames"}
+		var peak := 0.0
+		var energy := 0.0
+		for sample: Vector2 in frames:
+			peak = maxf(peak, maxf(absf(sample.x), absf(sample.y)))
+			energy += sample.length_squared()
+		_last_peak = peak
+		_last_rms = sqrt(energy / float(frames.size() * 2))
 
-	var frames := interleaved_f32_to_stereo_frames((raw as PackedByteArray).to_float32_array())
-	if frames.is_empty():
-		_underrun_count += 1
-		return {"ok": true, "frames_pushed": 0, "sample_pos": get_sample_position()}
-	if not playback.push_buffer(frames):
-		return {"ok": false, "error": "Godot audio generator refused PCM frames"}
-
-	var peak := 0.0
-	var energy := 0.0
-	for sample: Vector2 in frames:
-		peak = maxf(peak, maxf(absf(sample.x), absf(sample.y)))
-		energy += sample.length_squared()
-	_last_peak = peak
-	_last_rms = sqrt(energy / float(frames.size() * 2))
 	_total_frames_pushed += frames.size()
 	return {
 		"ok": true,

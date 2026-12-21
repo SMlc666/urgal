@@ -4,6 +4,7 @@ const _AudioHost = preload("res://engines/siglus/audio/urgal_siglus_audio_host.g
 const _InputBridge = preload("res://engines/siglus/input/urgal_siglus_input_bridge.gd")
 const _Renderer = preload("res://engines/siglus/render/urgal_siglus_godot_renderer.gd")
 const _Retirement = preload("res://tests/fixture_audio_retirement.gd")
+const _VfsDelegate = preload("res://addons/urgal_core/vfs/urgal_godot_vfs_delegate.gd")
 
 ## End-to-end Godot 4.7 verification of:
 ## 1. UrgalSiglusInputBridge (InputEventKey / MouseButton / MouseMotion -> UrgalCoreHost.push_input_event)
@@ -37,6 +38,37 @@ class _MockSiglusCoreHost:
 			out[i * 2 + 1] = clampf(s, -1.0, 1.0)
 			phase += 1.0
 		return out.to_byte_array()
+
+
+
+class _MockNativeStereoCoreHost:
+	extends RefCounted
+
+	var phase: float = 0.0
+	var _last_peak: float = 0.0
+	var _last_rms: float = 0.0
+
+	func pull_audio_stereo_frames(frame_count: int) -> PackedVector2Array:
+		var out := PackedVector2Array()
+		out.resize(frame_count)
+		var peak: float = 0.0
+		var sum_sq: float = 0.0
+		var sample_rate: float = 48000.0
+		for i in range(frame_count):
+			var s: float = clampf(0.30 * sin(2.0 * PI * 440.0 * phase / sample_rate), -1.0, 1.0)
+			out[i] = Vector2(s, s)
+			peak = maxf(peak, absf(s))
+			sum_sq += s * s * 2.0
+			phase += 1.0
+		_last_peak = peak
+		_last_rms = sqrt(sum_sq / float(maxi(1, frame_count * 2)))
+		return out
+
+	func get_last_audio_peak() -> float:
+		return _last_peak
+
+	func get_last_audio_rms() -> float:
+		return _last_rms
 
 
 func _fail(msg: String) -> void:
@@ -147,6 +179,80 @@ func _run() -> void:
 			sample_pos, pushed_total, free_now, empty_ring_capacity, playback.is_playing(),
 		])
 		return
+
+
+	# 2b. Native C++ pull_audio_stereo_frames fast path check
+	var native_core := _MockNativeStereoCoreHost.new()
+	var native_stats: Dictionary = audio_host.pump_from_core_host(native_core, 256, playback)
+	if not bool(native_stats.get("ok", false)) or int(native_stats.get("frames_pushed", 0)) != 256:
+		_fail("native stereo audio fast path failed: %s" % str(native_stats))
+		return
+	if audio_host.get_last_peak() <= 0.1 or audio_host.get_last_rms() <= 0.05:
+		_fail("native stereo audio fast path metrics invalid: peak=%.4f rms=%.4f" % [
+			audio_host.get_last_peak(), audio_host.get_last_rms(),
+		])
+		return
+
+	# 2c. UrgalGodotVfsDelegate read-only VFS bridge check (overlay + traversal rejection)
+	var vfs_tmp := OS.get_user_data_dir().path_join("urgal_vfs_delegate_test_%d" % Time.get_ticks_usec())
+	var base_dir := vfs_tmp.path_join("base")
+	var ov_dir := vfs_tmp.path_join("overlay")
+	DirAccess.make_dir_recursive_absolute(base_dir.path_join("sub"))
+	DirAccess.make_dir_recursive_absolute(ov_dir)
+	var f_base := FileAccess.open(base_dir.path_join("Gameexe.dat"), FileAccess.WRITE)
+	f_base.store_buffer("BASE1234".to_utf8_buffer())
+	f_base.close()
+	var f_sub := FileAccess.open(base_dir.path_join("sub/info.txt"), FileAccess.WRITE)
+	f_sub.store_buffer("SUBDATA".to_utf8_buffer())
+	f_sub.close()
+	var f_ov := FileAccess.open(ov_dir.path_join("Gameexe.dat"), FileAccess.WRITE)
+	f_ov.store_buffer("OVERLAY99".to_utf8_buffer())
+	f_ov.close()
+	var vfs := _VfsDelegate.new(base_dir, ov_dir)
+	var st_ov: String = vfs.vfs_stat("Gameexe.dat")
+	if not st_ov.begins_with("1|9|") or not st_ov.ends_with("|1"):
+		_fail("vfs_stat overlay precedence failed: %s" % st_ov)
+		return
+	var st_sub: String = vfs.vfs_stat("sub/info.txt")
+	if not st_sub.begins_with("1|7|") or not st_sub.ends_with("|0"):
+		_fail("vfs_stat base fallback failed: %s" % st_sub)
+		return
+	if not vfs.vfs_stat("../escape").is_empty():
+		_fail("vfs_stat must reject path traversal")
+		return
+	var listing: String = vfs.vfs_read_dir("")
+	if not listing.contains("F\tGameexe.dat") or not listing.contains("D\tsub"):
+		_fail("vfs_read_dir missing expected entries: %s" % listing)
+		return
+	var opened: String = vfs.vfs_open("Gameexe.dat")
+	var open_parts := opened.split("|")
+	if open_parts.size() != 2 or int(open_parts[1]) != 9:
+		_fail("vfs_open overlay failed: %s" % opened)
+		return
+	var hid: int = int(open_parts[0])
+	var chunk1: PackedByteArray = vfs.vfs_read(hid, 4)
+	if chunk1.get_string_from_utf8() != "OVER":
+		_fail("vfs_read prefix mismatch: %s" % chunk1.get_string_from_utf8())
+		return
+	if vfs.vfs_seek(hid, 7) != 7:
+		_fail("vfs_seek failed")
+		return
+	var chunk2: PackedByteArray = vfs.vfs_read(hid, 4)
+	if chunk2.get_string_from_utf8() != "99":
+		_fail("vfs_read after seek mismatch: %s" % chunk2.get_string_from_utf8())
+		return
+	vfs.vfs_close(hid)
+	if vfs.get_open_handle_count() != 0:
+		_fail("vfs_close leaked open handle")
+		return
+	vfs.close_all()
+	DirAccess.remove_absolute(base_dir.path_join("sub/info.txt"))
+	DirAccess.remove_absolute(base_dir.path_join("sub"))
+	DirAccess.remove_absolute(base_dir.path_join("Gameexe.dat"))
+	DirAccess.remove_absolute(base_dir)
+	DirAccess.remove_absolute(ov_dir.path_join("Gameexe.dat"))
+	DirAccess.remove_absolute(ov_dir)
+	DirAccess.remove_absolute(vfs_tmp)
 
 	# 3. Real Vulkan RenderingDevice GPU sanity check when requested
 	if backend_mode == "rd_vulkan":

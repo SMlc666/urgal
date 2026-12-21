@@ -26,6 +26,33 @@ void set_return_int(GDExtensionVariantPtr ret, int64_t value);
 void set_return_float(GDExtensionVariantPtr ret, double value);
 void set_return_raw_bytes(GDExtensionVariantPtr ret, const uint8_t* data, size_t size);
 void set_return_bytes(GDExtensionVariantPtr ret, const std::vector<uint8_t>& value);
+void set_return_packed_vector2_array(GDExtensionVariantPtr ret, const float* interleaved_xy, size_t count);
+
+// Owned Godot Variant wrapper for holding a RefCounted VFS delegate object
+// and invoking GDScript/Object methods across the GDExtension boundary.
+struct GdVariant {
+    alignas(8) uint8_t data[40]{};
+    bool live = false;
+    GdVariant() noexcept;
+    GdVariant(const GdVariant&) = delete;
+    GdVariant& operator=(const GdVariant&) = delete;
+    ~GdVariant() noexcept;
+
+    void reset() noexcept;
+    void copy_from(GDExtensionConstVariantPtr src) noexcept;
+    void set_string(std::string_view value);
+    void set_int(int64_t value);
+    bool is_object() const noexcept;
+    bool is_string() const noexcept;
+    bool is_int() const noexcept;
+    bool is_bytes() const noexcept;
+    std::string as_string() const;
+    int64_t as_int() const;
+    std::vector<uint8_t> as_bytes() const;
+};
+
+bool call_object_method(const GdVariant& target, const char* method,
+                        const GdVariant* args, size_t argc, GdVariant& out_result) noexcept;
 
 using BindClassMethods = void (*)(GDExtensionStringNamePtr);
 void register_refcounted_class(const char* name, GDExtensionClassCreateInstance create,

@@ -6,6 +6,7 @@ extends UrgalEngine
 ## liburgal_siglus_core) + UrgalSiglusGodotRenderer with zero self-implemented game UI.
 
 const _RenderBackend := preload("res://addons/urgal_core/render/render_backend.gd")
+const _VfsDelegate := preload("res://addons/urgal_core/vfs/urgal_godot_vfs_delegate.gd")
 
 const DEFAULT_WIDTH: int = 1280
 const DEFAULT_HEIGHT: int = 720
@@ -43,6 +44,7 @@ var last_error: String = ""
 var _player: Control
 var _input_bridge := UrgalSiglusInputBridge.new()
 var _audio_host := UrgalSiglusAudioHost.new()
+var _vfs_delegate: RefCounted = null
 var _audio_player: AudioStreamPlayer
 var _sub_ms := 0.0
 var _render_mode_explicit := false
@@ -109,8 +111,8 @@ func probe_game_dir(dir_path: String) -> Dictionary:
 	var root_files := _files_by_lowercase(base)
 	for name in ["scene.pck", "gameexe.dat"]:
 		var matched := String(root_files.get(name, ""))
-		# The native host cannot open SAF yet, but report known layouts to
-		# callers that use this probe and show the actual transport error.
+		# Resolve SAF tree roots via UrgalResourcePath so probe_game_dir
+		# detects layouts before the native VFS delegate is mounted.
 		if matched.is_empty() and UrgalResourcePath.is_tree(base):
 			var filename := "Scene.pck" if name == "scene.pck" else "Gameexe.dat"
 			var uri := UrgalResourcePath.child(base, filename)
@@ -305,11 +307,7 @@ func boot(p_game_dir: String) -> Error:
 		last_error = "UK2 layout detected; its input and presentation are not implemented in the launcher"
 		return ERR_UNAVAILABLE
 
-	# The current production host uses native filesystem callbacks. Rust's
-	# injected memory-VFS test is not an Android SAF provider.
-	if UrgalResourcePath.is_saf(game_dir):
-		last_error = "Siglus core cannot yet open a folder through Android SAF"
-		return ERR_UNAVAILABLE
+	var needs_vfs_delegate := UrgalResourcePath.is_saf(game_dir)
 
 	if vfs != null:
 		vfs.clear()
@@ -328,7 +326,21 @@ func boot(p_game_dir: String) -> Error:
 		return ERR_CANT_CREATE
 
 	var overlay_dir: String = String(patch_res.get("overlay_dir", ""))
-	if not overlay_dir.is_empty():
+	if UrgalResourcePath.is_saf(overlay_dir):
+		needs_vfs_delegate = true
+	if needs_vfs_delegate:
+		if not core_host.has_method("set_vfs_delegate"):
+			last_error = "UrgalCoreHost is missing set_vfs_delegate required for Android SAF"
+			core_host = null
+			return ERR_UNAVAILABLE
+		_vfs_delegate = _VfsDelegate.new(game_dir, overlay_dir)
+		if not bool(core_host.call("set_vfs_delegate", _vfs_delegate)):
+			last_error = String(core_host.call("get_last_error"))
+			_vfs_delegate.call("close_all")
+			_vfs_delegate = null
+			core_host = null
+			return ERR_CANT_OPEN
+	elif not overlay_dir.is_empty():
 		core_host.call("set_overlay_dir", overlay_dir)
 	var loaded: bool
 	if not core_library_override.is_empty():
@@ -450,7 +462,7 @@ func attach_player(parent: Control) -> Error:
 	_player.add_child(display)
 	bind_framebuffer(display)
 
-	_audio_host.configure(48000, 0.05)
+	_audio_host.configure(48000, 0.15)
 	_audio_player = AudioStreamPlayer.new()
 	_audio_player.stream = _audio_host.stream
 	_player.add_child(_audio_player)
@@ -634,7 +646,13 @@ func shutdown() -> void:
 	_input_bridge = UrgalSiglusInputBridge.new()
 	if core_host != null:
 		core_host.call("destroy_instance")
+		if core_host.has_method("clear_vfs_delegate"):
+			core_host.call("clear_vfs_delegate")
 		core_host = null
+	if _vfs_delegate != null:
+		if _vfs_delegate.has_method("close_all"):
+			_vfs_delegate.call("close_all")
+		_vfs_delegate = null
 	active_patches.clear()
 	super.shutdown()
 
