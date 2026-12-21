@@ -55,6 +55,7 @@ out.ready = sample.pointer ? scope.rpc.exports.install(executable, null, false, 
 if (sample.pointer) out.returns = [];
 if (out.ready) for (const call of sample.calls) {
     if (call.rpc) {
+        load(call.rows || []);
         out.returns.push(scope.rpc.exports[call.rpc](...call.args));
         continue;
     }
@@ -416,6 +417,61 @@ def title_selector(handler=0x449390):
 
 @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
 class HyTitleActionHookTests(unittest.TestCase):
+    def test_offer_audit_is_empty_at_first_positive_and_ignores_intro(self):
+        out = title_pointer(rpc("titleOfferAudit"), census_call(caller=WRAPPER + 1), rpc("titleOffer"),
+                            census_call(), rpc("titleOffer"), rpc("titleOfferAudit"))
+        self.assertEqual(out["returns"][:2], [None, None])
+        self.assertEqual(out["returns"][2], {"id": 1, "controls": ["start", "free_play"]})
+        self.assertEqual(out["returns"][3], {"polls": 0, "resamples": 0, "reoffered": 0,
+                                            "first_loss": "none", "poll_blocks": {}, "pump_blocks": {}})
+        self.assertEqual(out["sites"], [PUMP])
+
+    def test_other_caller_loses_old_offer_but_next_usable_bracket_gets_new_generation(self):
+        out = title_pointer(census_call(), rpc("titleOffer"), census_call(caller=WRAPPER + 1),
+                            rpc("titleOffer"), rpc("armTitleAction", 1, "free_play", TITLE_HWND),
+                            census_call(), rpc("titleOffer"),
+                            rpc("armTitleAction", 1, "free_play", TITLE_HWND), rpc("titleOfferAudit"))
+        self.assertEqual(out["returns"][1:3], [None, None])
+        self.assertEqual(out["returns"][3], {"id": 2, "controls": ["start", "free_play"]})
+        self.assertIsNone(out["returns"][4])
+        self.assertEqual(out["returns"][5], {"polls": 2, "resamples": 1, "reoffered": 1,
+                                            "first_loss": "other_wrapper", "poll_blocks": {"no_candidate": 1},
+                                            "pump_blocks": {"other_wrapper": 1}})
+        self.assertEqual(out["sites"], [PUMP])
+
+    def test_audit_separates_busy_invalid_rpc_and_actual_census_loss(self):
+        cases = [
+            (census_call(unclosed=True), rpc("titleOffer"), "none", "pump_busy", {}),
+            (census_call(edx=ROOT), rpc("titleOffer"), "wrapper_context", "no_candidate", {"wrapper_context": 1}),
+            (census_call((HYP + 0x388, u32(1))), rpc("titleOffer"), "input_not_idle",
+             "no_candidate", {"input_not_idle": 1}),
+            (census_call((ROOT + 0x54, u32(PANEL))), rpc("titleOffer"), "component_inactive",
+             "no_candidate", {"component_inactive": 1}),
+            (census_call((FREE + 0x68, u32(641))), rpc("titleOffer"), "geometry_unverified",
+             "no_candidate", {"geometry_unverified": 1}),
+            (census_call(between=((TITLE + 0x68, u32(ALT_FREE)), (MENU_MEMBERS + 4, u32(ALT_FREE)))),
+             rpc("titleOffer"), "generation_changed", "no_candidate", {"generation_changed": 1}),
+            (None, dict(rpc("titleOffer"), rows=[(HYP + 0x388, u32(1))]), "input_not_idle", "sample_refused", {}),
+        ]
+        for change, poll, loss, blocked, pump_blocks in cases:
+            with self.subTest(loss=loss, blocked=blocked):
+                calls = [census_call(), rpc("titleOffer")] + ([change] if change is not None else [])
+                out = title_pointer(*calls, poll, rpc("titleOfferAudit"), rpc("armTitleAction", 1, "free_play", TITLE_HWND))
+                self.assertIsNone(out["returns"][1])
+                self.assertEqual(out["returns"][2], {"polls": 1, "resamples": 0, "reoffered": 0,
+                                                     "first_loss": loss, "poll_blocks": {blocked: 1},
+                                                     "pump_blocks": pump_blocks})
+                self.assertIsNone(out["returns"][3])
+                self.assertEqual(out["sites"], [PUMP])
+
+    def test_offer_count_saturates_without_changing_denials(self):
+        out = title_pointer(census_call(), rpc("titleOffer"), census_call(caller=WRAPPER + 1),
+                            *[rpc("titleOffer")] * 260, rpc("titleOfferAudit"))
+        self.assertEqual(out["returns"][1:-1], [None] * 260)
+        audit = out["returns"][-1]
+        self.assertEqual((audit["polls"], audit["poll_blocks"]), (255, {"no_candidate": 255}))
+        self.assertEqual(pointer.read_title_offer_audit(Mock(title_offer_audit=lambda: audit)), audit)
+
     def test_normal_native_chain_then_independent_selector(self):
         sequence = [*title_arm(), rpc("admitTitleDown", 1), title_hover(), rpc("admitTitleDown", 1),
                     rpc("admitTitleDown", 1), rpc("admitTitleUp", 1), title_press(),
@@ -468,6 +524,24 @@ class HyTitleActionHookTests(unittest.TestCase):
 
 
 class HyTitleActionHostTests(unittest.TestCase):
+    def test_offer_audit_decoder_rejects_unbounded_unknown_or_inconsistent_data(self):
+        start = {"polls": 1, "resamples": 0, "reoffered": 0, "first_loss": "other_wrapper",
+                 "poll_blocks": {"no_candidate": 1}, "pump_blocks": {"other_wrapper": 1}}
+        api = Mock()
+        api.title_offer_audit.return_value = start
+        self.assertEqual(pointer.read_title_offer_audit(api), start)
+        for value in (None, {**start, "first_loss": "/private/status"},
+                      {**start, "poll_blocks": {"no_candidate": True}},
+                      {**start, "poll_blocks": {"no_candidate": 2}},
+                      {**start, "poll_blocks": {"unknown": 1}},
+                      {**start, "polls": 256},
+                      {**start, "pump_blocks": {"other_wrapper": 260}},
+                      {**start, "pump_blocks": {"other_wrapper": 0}},
+                      {**start, "pump_blocks": {"user_pointer": 1}}):
+            api.title_offer_audit.return_value = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "^unverified_title_offer_audit$"):
+                pointer.read_title_offer_audit(api)
+
     @patch.object(pointer, "foreground_owned_client", return_value=TITLE_HWND)
     @patch.object(pointer, "observe_owned_window", return_value="foreground_expected")
     @patch.object(pointer, "tap_owned_client")

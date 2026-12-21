@@ -1,6 +1,7 @@
 """One native Hy title observation; not an input or render comparator."""
 from time import monotonic, sleep
 
+from .hy_sr_ui_pump import CENSUS_REASONS
 from .windows_game_input import foreground_owned_client, observe_owned_window, tap_owned_client
 
 PAIR = ["start", "free_play"]
@@ -25,6 +26,29 @@ def read_title_offer(api):
             or type(value["id"]) is not int or not 0 < value["id"] < 2**32
             or type(value["controls"]) is not list or value["controls"] != PAIR):
         raise ValueError("unverified_title_offer")
+    return value
+
+
+_OFFER_AUDIT_CAP = 255
+_POLL_BLOCKS = frozenset({"pump_busy", "not_offering", "no_candidate", "sample_refused", "read_unavailable"})
+_PUMP_BLOCKS = CENSUS_REASONS | frozenset({"other_wrapper", "wrapper_context", "unclosed_bracket", "reentrant_pump"})
+
+
+def read_title_offer_audit(api):
+    """Fixed post-offer diagnostics, never a source of input admission."""
+    value = api.title_offer_audit()
+    counts = ("polls", "resamples", "reoffered")
+    if (type(value) is not dict or value.keys() != {*counts, "first_loss", "poll_blocks", "pump_blocks"}
+            or any(type(value[key]) is not int or not 0 <= value[key] <= _OFFER_AUDIT_CAP for key in counts)
+            or type(value["first_loss"]) is not str or value["first_loss"] not in _PUMP_BLOCKS | {"none"}):
+        raise ValueError("unverified_title_offer_audit")
+    for name, allowed in (("poll_blocks", _POLL_BLOCKS), ("pump_blocks", _PUMP_BLOCKS)):
+        row = value[name]
+        if (type(row) is not dict or not row.keys() <= allowed
+                or any(type(n) is not int or not 1 <= n <= _OFFER_AUDIT_CAP for n in row.values())):
+            raise ValueError("unverified_title_offer_audit")
+    if value["polls"] != min(_OFFER_AUDIT_CAP, value["reoffered"] + sum(value["poll_blocks"].values())):
+        raise ValueError("unverified_title_offer_audit")
     return value
 
 

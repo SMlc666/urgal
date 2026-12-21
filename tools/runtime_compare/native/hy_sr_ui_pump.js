@@ -195,6 +195,7 @@ rpc.exports = {
     progress() { return STAGES[stage]; },
     titleCensusProgress() { return censusStatus; },
     titleOffer() { return titlePointer?.offer() ?? null; },
+    titleOfferAudit() { return titlePointer?.offerAudit() ?? null; },
     armTitleAction(id, action, window) { return titlePointer?.arm(id, action, window) ?? null; },
     admitTitleDown(id) { return titlePointer?.down(id) === true; },
     admitTitleUp(id) { return titlePointer?.up(id) === true; },
@@ -331,7 +332,10 @@ rpc.exports = {
                 navigationSnapshot = null;
                 selectorBinding = null;
                 reached(1);
-                if (this.returnAddress.toUInt32() !== WAIT_RETURN) return;
+                if (this.returnAddress.toUInt32() !== WAIT_RETURN) {
+                    if (pointerTitle) this.titlePointerRefusal = 'other_wrapper';
+                    return;
+                }
                 reached(2);
                 try {
                     const {eax, ebx, edx} = this.context;
@@ -340,8 +344,10 @@ rpc.exports = {
                     // Detect the title by its active typed component tree, not
                     // the wrapper's outer caller or a specific stack frame.
                     if (!data(owner, 0x3c) || ebx.toUInt32() !== owner
-                        || !data(hyp, 0x4dc) || hyp === owner)
+                        || !data(hyp, 0x4dc) || hyp === owner) {
+                        if (pointerTitle) this.titlePointerRefusal = 'wrapper_context';
                         return;
+                    }
                     reached(3);
                     if (pointerTitle) {
                         this.titlePointerSample = titlePointer.enter(owner, hyp, this.threadId);
@@ -406,6 +412,7 @@ rpc.exports = {
                     send({schema: 1, event: 'hy.ui.pump', fields: {surface: 'title', start_ready: true}});
                 } catch (_) {
                     if (pointerTitle) {
+                        this.titlePointerRefusal = 'read_unavailable';
                         titlePointer.reject();
                         return;
                     }
@@ -419,7 +426,7 @@ rpc.exports = {
             },
             onLeave() {
                 if (pointerTitle) {
-                    titlePointer.leave(this.titlePointerSample, this.threadId);
+                    titlePointer.leave(this.titlePointerSample, this.threadId, this.titlePointerRefusal);
                     return;
                 }
                 if (passiveTitle) {

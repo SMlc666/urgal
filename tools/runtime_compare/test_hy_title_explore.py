@@ -311,6 +311,9 @@ class HyExplorerFailureTests(unittest.TestCase):
         api = Mock()
         api.title_offer.return_value = {"id": 1, "controls": ["start", "free_play"]}
         api.progress.return_value = "wait_context"
+        audit = {"polls": 2, "resamples": 0, "reoffered": 0, "first_loss": "none",
+                 "poll_blocks": {"pump_busy": 2}, "pump_blocks": {}}
+        api.title_offer_audit.return_value = audit
         live = SimpleNamespace(pid=9, ui=SimpleNamespace(exports_sync=api), overflow=Event(),
                                detached=Event(), inbox=Queue())
         state = adapter.OriginalTitle(live, {}, self.diagnostic, self.progress)
@@ -334,6 +337,9 @@ class HyExplorerFailureTests(unittest.TestCase):
                 self.assertEqual((failure["phase"], failure["reason"]), ("original_revalidate", status))
                 if status == "offer_timeout":
                     self.assertEqual(failure["pump"], "wait_context")
+                    self.assertEqual(failure["offer_audit"], audit)
+                else:
+                    self.assertNotIn("offer_audit", failure)
                 if status == "offer_rpc":
                     self.assertEqual(failure["exception"], "os_error")
                     self.assertNotIn("window", failure)

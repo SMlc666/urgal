@@ -5,7 +5,26 @@ function hySrTitlePointer() {
     const CONTROLS = ['start', 'free_play'], CLICK = 0x443070;
     let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
     let phase = 'offer', receipt = false, ready = false;
-    let clickListener;
+    let clickListener, audit = null;
+
+    // Scalar observations from the first good RPC offer onward. No new
+    // memory reads, clocks, or entitlement to use an older offer.
+    const inc = n => Math.min(n + 1, 255);
+    const bump = (table, reason) => { if (audit) table[reason] = inc(table[reason] || 0); };
+    const problem = value => typeof value === 'string' ? value : 'generation_changed';
+
+    function lost(reason) {
+        if (audit && phase === 'offer' && candidate && audit.first_loss === 'none')
+            audit.first_loss = reason;
+    }
+    function badPump(reason) {
+        if (audit && phase === 'offer') bump(audit.pump_blocks, reason);
+        lost(reason);
+    }
+    function badPoll(reason) {
+        if (audit) bump(audit.poll_blocks, reason);
+        return null;
+    }
 
     const good = (a, b) => a && b && typeof a !== 'string' && typeof b !== 'string'
         && sameFields(a.witness, b.witness);
@@ -25,6 +44,14 @@ function hySrTitlePointer() {
     function stable(s, held, readExtra = () => true) {
         return good(s, sample(s, held)) && readExtra(s)
             && good(s, sample(s, held)) && readExtra(s);
+    }
+    function offerProblem(s) {
+        if (!audit) return stable(s, false) ? null : 'generation_changed';
+        for (let i = 0; i < 2; i++) {
+            const seen = sample(s, false);
+            if (!good(s, seen)) return problem(seen);
+        }
+        return null;
     }
     function boundWorker(s, thread) {
         return s.thread === thread && u32(s.owner + 8) === thread
@@ -56,12 +83,16 @@ function hySrTitlePointer() {
         return activeChild === panel ? [form, root, panel, begin, end] : null;
     }
 
-    function reject() {
+    function reject(reason = 'read_unavailable') {
+        lost(reason);
         if (ticket) phase = 'unverified';
         candidate = opened = null;
     }
     function enterPump() {
-        if (busy) reject();  // No callback can borrow an outer/reentrant pump.
+        if (busy) {
+            badPump('reentrant_pump');
+            reject('reentrant_pump');  // No callback can borrow an outer/reentrant pump.
+        }
         busy = true;
     }
     function enter(owner, hyp, thread) {
@@ -88,12 +119,15 @@ function hySrTitlePointer() {
         }
         return opened = {release: true, callbacks: 0, closed: false};
     }
-    function leave(before, thread) {
+    function leave(before, thread, refusal = 'unclosed_bracket') {
         busy = false;
         if (!before || before !== opened) {
             // A wrong wrapper may not keep an old offer alive. An expected
             // release with no queued record is simply not evidence yet.
-            if (phase === 'offer') candidate = null;
+            if (phase === 'offer') {
+                badPump(refusal);
+                candidate = null;
+            }
             if (phase === 'hover') reject();
             return;
         }
@@ -102,7 +136,10 @@ function hySrTitlePointer() {
             const s = ticket?.sample;
             if (phase === 'offer' || phase === 'hover') {
                 const a = before.offer;
-                if (!a || typeof a === 'string' || !stable(a, false)) {
+                const reason = !a || typeof a === 'string' ? problem(a)
+                    : phase === 'offer' ? offerProblem(a) : stable(a, false) ? null : 'generation_changed';
+                if (reason !== null) {
+                    badPump(reason);
                     candidate = null;
                     if (ticket) {
                         ticket.hovered = false;
@@ -113,9 +150,13 @@ function hySrTitlePointer() {
                 if (ticket) {
                     if (!good(s, a)) reject();
                     else ticket.hovered = hover(a);
-                } else if (!candidate || !good(a, candidate.sample)) {
-                    if (sequence < 0xfffffffe) candidate = {id: ++sequence, sample: a};
-                    else candidate = null;
+                } else {
+                    if (audit) audit.resamples = inc(audit.resamples);
+                    if (!candidate || !good(a, candidate.sample)) {
+                        lost('generation_changed');
+                        if (sequence < 0xfffffffe) candidate = {id: ++sequence, sample: a};
+                        else candidate = null;
+                    }
                 }
             } else if (phase === 'press') {
                 // This is an observed native press, not a credited release.
@@ -128,7 +169,7 @@ function hySrTitlePointer() {
                 const after = selectorReady(s, thread);
                 ready = after !== null && sameFields(before.selector, after);
             }
-        } catch (_) { reject(); }
+        } catch (_) { badPump('read_unavailable'); reject(); }
     }
     function installClick() {
         const range = Process.findRangeByAddress(ptr(CLICK));
@@ -155,13 +196,24 @@ function hySrTitlePointer() {
 
     return {enterPump, enter, leave, reject,
         offer() {
-            if (busy || phase !== 'offer' || !candidate) return null;
+            if (audit) audit.polls = inc(audit.polls);
+            if (busy) return badPoll('pump_busy');
+            if (phase !== 'offer') return badPoll('not_offering');
+            if (!candidate) return badPoll('no_candidate');
             try {
-                if (!stable(candidate.sample, false)) { reject(); return null; }
+                const reason = offerProblem(candidate.sample);
+                if (reason !== null) {
+                    reject(reason);
+                    return badPoll('sample_refused');
+                }
+                if (audit) audit.reoffered = inc(audit.reoffered);
+                else audit = {polls: 0, resamples: 0, reoffered: 0, first_loss: 'none',
+                    poll_blocks: {}, pump_blocks: {}};
                 issued = candidate.id;
                 return {id: issued, controls: CONTROLS.slice()};
-            } catch (_) { reject(); return null; }
+            } catch (_) { reject(); return badPoll('read_unavailable'); }
         },
+        offerAudit() { return audit; },
         arm(id, action, window) {
             if (busy || phase !== 'offer' || !candidate || id !== issued || id !== candidate.id
                 || action !== 'free_play' || !Number.isInteger(window) || window < 1 || window > 0xffffffff)
