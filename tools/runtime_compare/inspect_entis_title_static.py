@@ -235,7 +235,7 @@ def paint_topology(pe, disasm, imports):
     needle = b"\xff\x15" + struct.pack("<I", thread_iat)
     seeds = [bounds.start + x.start() for x in re.finditer(re.escape(needle), text)]
     require(0 < len(seeds) <= 48, "paint_thread_anchor_unverified")
-    results, wrappers = [], {}
+    results, wrappers, slices = [], {}, {}
 
     def simple_api(pc):
         # An import call or one straight-line wrapper, never a computed call.
@@ -272,6 +272,16 @@ def paint_topology(pe, disasm, imports):
         wrappers[target] = None
         return None
 
+    def paint_pair(rows, after):
+        matches = []
+        for pc, mnemonic, _ in rows:
+            if pc > after and mnemonic == "call":
+                if (api := simple_api(pc)) in desired[:2]:
+                    matches.append((pc, api))
+        if [api for _, api in matches] == list(desired[:2]):
+            return matches[0][0], matches[1][0]
+        return None
+
     def paired_native_calls(rows):
         # Require the same register in the initial paint/timer tests and
         # the second paint test, not just the presence of two constants.
@@ -286,14 +296,8 @@ def paint_topology(pe, disasm, imports):
         if len(prelude) != 1:
             return None
         paint = prelude[0]
-        matches = []
-        for pc, mnemonic, _ in rows:
-            if pc > paint and mnemonic == "call":
-                if (api := simple_api(pc)) in desired[:2]:
-                    matches.append((pc, api))
-        if [api for _, api in matches] != list(desired[:2]):
-            return None
-        return paint, matches[0][0], matches[1][0]
+        pair = paint_pair(rows, paint)
+        return (paint, *pair) if pair else None
 
     def fallback(rows, paint):
         chosen = next(i for i, row in enumerate(rows) if row[0] == paint)
@@ -307,17 +311,19 @@ def paint_topology(pe, disasm, imports):
             return pos
         return None
 
+    def seed_rows(start):
+        if start not in slices:
+            rows = disasm(start, min(bounds.stop, start + 0x240))
+            end = next((i for i, r in enumerate(rows) if r[1] in ("ret", "retl")), len(rows))
+            slices[start] = rows[:end] if rows and rows[0][1] == "call" else []
+        return slices[start]
+
     for start in seeds:
         stop = min(bounds.stop, start + 0x240)
-        # Cheap negative before invoking the bounded decoder. This is a
-        # seed requirement, never proof that a WindowProc is absent.
+        # Keep the original literal and predicate requirements for a candidate.
         if b"\x13\x01\x00\x00" not in pe.read(start, stop - start, code=True):
             continue
-        rows = disasm(start, stop)
-        end = next((i for i, r in enumerate(rows) if r[1] in ("ret", "retl")), len(rows))
-        rows = rows[:end]
-        if not rows or rows[0][1] != "call":
-            continue
+        rows = seed_rows(start)
         if triple := paired_native_calls(rows):
             p, b, e = triple
             found = {"thread_call_rva": start, "paint_test_rva": p, "begin_call_rva": b, "end_call_rva": e}
@@ -332,8 +338,20 @@ def paint_topology(pe, disasm, imports):
             if len(before) == len(after) == 1:
                 found.update(wait_wrapper_call_rva=before[0], release_wrapper_call_rva=after[0])
             results.append(found)
-    require(len(results) == 1, "paint_path_ambiguous" if results else "paint_shape_not_observed")
-    return results[0]
+    if results:
+        require(len(results) == 1, "paint_path_ambiguous")
+        return results[0]
+
+    # No gate passed. Look for a decoded pair in the same bounded windows
+    # independent of the compiler's timer/paint predicate shape. Do not
+    # carry a pair across a return, tail jump or instruction padding.
+    for start in seeds:
+        rows = seed_rows(start)
+        end = next((i for i, r in enumerate(rows)
+                    if r[1] in ("jmp", "ljmp", "retf", "iret", "iretd", "int3", "ud2")), len(rows))
+        if paint_pair(rows[:end], start):
+            raise Refused("paint_pair_without_dispatch_stencil")
+    raise Refused("paint_pair_not_observed")
 
 def inspect(data, disasm):
     out = {"status": "unavailable"}

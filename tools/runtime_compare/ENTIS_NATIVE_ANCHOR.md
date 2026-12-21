@@ -320,6 +320,18 @@ independently. File padding cannot enlarge a loaded span or qualify
 code; a zero-filled loaded span still participates in overlap checks.
 Starts in the headers or outside the image, missing declared loaded
 extent, and loaded ends beyond the image have separate fixed reasons.
+[Run #371](https://github.com/SMlc666/urgal/actions/runs/50871802962/job/157020467183)
+then verified both pinned queue calls on the exact staged original. The
+local receiver syntax and the original paint dispatch stencil remained
+unresolved; no game was launched. If the strict stencil fails, the
+locator now distinguishes a decoded, ordered
+[BeginPaint/EndPaint pair](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-beginpaint)
+inside one bounded local decode (`paint_pair_without_dispatch_stencil`)
+from no qualified local pair (`paint_pair_not_observed`). It uses the
+same seed ranges and wrapper limits, does not join calls across a
+return, tail jump or known padding boundary, and preserves decoder
+failures separately. Neither outcome identifies the owned WindowProc,
+proves any paint was delivered, or means a relevant path is absent.
 
 Then the smallest live discriminator is **one natural `WM_PAINT` or
 `WM_TIMER` owner sample inside that already-held lock**, between fresh

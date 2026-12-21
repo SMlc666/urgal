@@ -15,11 +15,11 @@ from capture_hy_inline import (TITLE_TIMEOUT, WAIT_TIMEOUT, NativeLaunchRefused,
                                verified_runtime)
 from compare import EXPLORE_REASONS, Refused, explore, load_profile
 from native.hy_sr_dispatch import FINGERPRINT
-from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, live_poll, read_title_offer,
-                                        run_title_action)
+from native.hy_sr_title_pointer import SUPPORTED_ACTIONS, live_poll, read_title_offer, run_title_action
+from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
+from native.windows_game_input import observe_owned_window
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
 from title_channel import HY_AUTHORED_ADAPTER, scene_state, start_hy_authored_title_port
-from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 REFUSALS = frozenset({
@@ -27,6 +27,10 @@ REFUSALS = frozenset({
     "inline_title_action_window_unverified", "inline_title_action_arm_refused",
     "inline_title_action_pointer_refused", "inline_title_action_native_unverified",
 })
+
+WINDOW_STATES = frozenset({"dialog", "foreground_expected", "background_expected",
+                           "foreground_other", "background_other", "hidden", "unknown", "absent"})
+PORT_CLEANUP_PHASES = frozenset({"port_close", "port_process_cleanup", "port_temp_cleanup"})
 
 
 FAILURE_REASONS = EXPLORE_REASONS | frozenset({
@@ -69,20 +73,9 @@ class OriginalTitle:
         self.header = header
         self.api = live.ui.exports_sync
         self.live, self.diagnostics, self.progress = live, diagnostics, progress
-        self.bound = self._offer(timeout)
+        self.bound = self._offer(timeout, "original_offer")
         if self.bound is None:
-            reason = ("offer_overflow" if live.overflow.is_set() else
-                      "offer_detached" if live.detached.is_set() else
-                      "offer_unexpected_message" if not live.inbox.empty() else "offer_timeout")
-            failure = _failure("original_offer", reason=reason)
-            if reason == "offer_timeout":
-                try:
-                    stage = self.api.progress()
-                    if type(stage) is str and stage in PUMP_PROGRESS:
-                        failure["pump"] = stage
-                except Exception:
-                    pass
-            diagnostics["original_failure"] = failure
+            self._offer_failure("original_offer", self._no_offer_reason())
             raise Refused("explore_unobserved_frontier")
         self.diagnostics["title_candidates"] = list(self.bound["controls"])
         self.progress("title_offer_ready")
@@ -95,18 +88,50 @@ class OriginalTitle:
     def _alive(self):
         return not (self.live.overflow.is_set() or self.live.detached.is_set() or not self.live.inbox.empty())
 
-    def _offer(self, timeout):
+    def _no_offer_reason(self):
+        return ("offer_overflow" if self.live.overflow.is_set() else
+                "offer_detached" if self.live.detached.is_set() else
+                "offer_unexpected_message" if not self.live.inbox.empty() else "offer_timeout")
+
+    def _offer_failure(self, phase, reason, error=None):
+        failure = _failure(phase, error, reason)
+        if reason == "offer_timeout":
+            try:
+                pump = self.api.progress()
+                if type(pump) is str and pump in PUMP_PROGRESS:
+                    failure["pump"] = pump
+            except Exception:
+                pass
+        if phase == "original_revalidate":
+            # Independent snapshot only, never a condition or a claimed cause
+            # of the refusal. The usual foreground check is still at input.
+            try:
+                window = observe_owned_window(self.live.pid, size=(640, 480))
+                if type(window) is str and window in WINDOW_STATES:
+                    failure["window"] = window
+            except Exception:
+                pass
+        self.diagnostics["original_failure"] = failure
+
+    def _offer(self, timeout, phase):
         try:
             return live_poll(lambda: read_title_offer(self.api), timeout, self._alive)
         except Exception as exc:
-            self.diagnostics["original_failure"] = _failure("original_offer", exc, "offer_rpc")
+            self._offer_failure(phase, "offer_rpc", exc)
             raise Refused("explore_view") from exc
 
     def observe(self):
         # Revalidate the same *live* offer generation. A semantic ABA cannot
         # cause this child to arm a newly allocated same-looking title.
-        if self.spent or self._offer(1.5) != self.bound:
+        phase = "original_revalidate"
+        if self.spent:
+            self._offer_failure(phase, "offer_spent")
             raise Refused("explore_view")
+        current = self._offer(1.5, phase)
+        if current != self.bound:
+            self._offer_failure(phase, self._no_offer_reason() if current is None else "offer_changed")
+            raise Refused("explore_view")
+        self.progress("title_revalidated")
         return {"state": scene_state("title"), "enabled": list(self.bound["controls"]),
                 "terminal": False}
 
@@ -173,6 +198,7 @@ def start_hy_original_title(game, profile, diagnostics, progress):
 @contextmanager
 def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, progress):
     phase = "port_validate"
+    body_error = None
 
     def advance(step):
         nonlocal phase
@@ -182,10 +208,28 @@ def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, pro
     try:
         with start_hy_authored_title_port(godot, profile, game, port_tree=port_tree,
                                           project=project, progress=advance) as port:
-            yield port
+            try:
+                yield port
+            except Exception as exc:
+                body_error = exc
+                # The child is parked at the authenticated offer. Request its
+                # existing normal non-action shutdown even on left refusal.
+                # Normal wrapper exit waits for its Godot child to exit too.
+                advance("port_abort_close")
+                try:
+                    port.close()
+                except Exception as close_error:
+                    diagnostics["port_abort_close_failure"] = _failure(phase, close_error)
+                else:
+                    progress("port_abort_closed")
+                raise
     except Exception as exc:
-        # While yielded, an error from explore is not a right adapter error.
-        if phase == "port_offer_ready":
+        if body_error is not None:
+            if exc is not body_error:
+                # A forced process/temporary-directory cleanup may also fail.
+                # Record it without overwriting the actual compare refusal.
+                diagnostics["port_failure"] = _failure(phase, exc)
+                raise body_error from None
             raise
         diagnostics["port_failure"] = _failure(phase, exc)
         if isinstance(exc, Refused):
@@ -198,6 +242,7 @@ def outcome(game, godot, run, codec, *, root=ROOT):
     diagnostic = {"title_candidates": [], "unsupported_in_scope": [], "action": None,
                   "owned_close_completed": False}
     failure, cleanup_failure = None, None
+    report, code = {"status": "not_run", "first": {"kind": "smoke_unavailable"}}, 2
     install_attempted = False
     phase = "bootstrap_paths"
 
@@ -247,10 +292,10 @@ def outcome(game, godot, run, codec, *, root=ROOT):
             except OSError as exc:
                 cleanup_failure = _failure("codec_cleanup", exc)
 
-    # A late cleanup failure cannot make a successful smoke or erase an
-    # already witnessed native state. Keep those two outcomes separate.
+    # Preserve the explorer's report and native evidence even if a later
+    # owned cleanup refuses. The process exit still fails closed.
     if failure or cleanup_failure:
-        report, code = {"status": "not_run", "first": {"kind": "smoke_unavailable"}}, 2
+        code = 2
     result = {"comparison": report, "native": diagnostic}
     if failure:
         result["failure"] = failure
@@ -262,6 +307,9 @@ def outcome(game, godot, run, codec, *, root=ROOT):
 def smoke_exit(report, diagnostic):
     # 3 means native observation plus an intentional comparison refusal,
     # never a paired pass or a cleanup/readiness failure masked as evidence.
+    if (diagnostic.get("original_cleanup_failure") or diagnostic.get("port_abort_close_failure")
+            or (diagnostic.get("port_failure") or {}).get("phase") in PORT_CLEANUP_PHASES):
+        return 2
     if report["status"] == "diff":
         return 1
     action = diagnostic["action"]
