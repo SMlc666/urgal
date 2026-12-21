@@ -7,6 +7,13 @@ const FREE_BG := Color8(37, 83, 146)
 const STORY_BG := Color8(138, 71, 109)
 const NOTE_INK := Color8(231, 22, 195)
 const CLEF_INK := Color8(226, 110, 32)
+# Expected half-open bounds of the generated orange stripe inside GClef.
+# This is an independent fixture oracle, not the renderer's current phase.
+const CLEF_STRIPE_BOUNDS := [
+	Vector4i(36, 82, 51, 138), Vector4i(34, 76, 51, 141), Vector4i(32, 70, 52, 145),
+	Vector4i(30, 64, 53, 149), Vector4i(28, 58, 53, 152), Vector4i(26, 52, 54, 155),
+	Vector4i(24, 45, 54, 158),
+]
 const CHART := "0,0,@,L\n0,0,key1,d\n352800,4,key1,s"
 const BG_SAMPLE := Vector2i(410, 200)
 var failures := 0
@@ -171,6 +178,8 @@ func _motion(p: KogadoHyMainPlayer, early := true, exact_ticks := false) -> Dict
 	var clef := Rect2i(132, 240, 86, 220)
 	var before_clef := image.get_region(clef).get_data()
 	var clean_clef := _count_color(image, clef, CLEF_INK)
+	var clef_bounds := p.musicu_renderer.tree.rect("GClef")
+	var neutral_clef := _clef_pose(image, clef_bounds) if exact_ticks else -1
 	var note_was_visible := image.get_pixel(x, y) == NOTE_INK
 	var cursor := mc.current_pcm_pos
 	var key_voice_before := p.audio_mgr._pool_cursor
@@ -195,9 +204,13 @@ func _motion(p: KogadoHyMainPlayer, early := true, exact_ticks := false) -> Dict
 	if p.framebuffer.perf_submit_sequence == before_key_submit + 1 and at_origin != at_displacement:
 		initial_level = 16 if at_displacement else 0
 	var submitted_levels: Array[int] = [initial_level]
+	var clef_poses: Array[int] = []
 	var hit_tick := mc._visual_tick
 	var submit := p.framebuffer.perf_submit_sequence
-	for i in 8:
+	if exact_ticks:
+		clef_poses.append(_clef_pose(image, clef_bounds) if submit == before_key_submit + 1 else -1)
+	# GREAT needs sixteen ticks to return to center; take one more to prove it stays there.
+	for i in (17 if exact_ticks else 8):
 		p._process(1.0 / 30.0 if exact_ticks else 0.05)
 		x = 154 + 84 + 4 - int(mc.current_pcm_pos / 441)
 		var painted_levels: Array[int] = []
@@ -205,17 +218,41 @@ func _motion(p: KogadoHyMainPlayer, early := true, exact_ticks := false) -> Dict
 			if image.get_pixel(x, y + dy) == NOTE_INK:
 				painted_levels.append(dy)
 		frames.append(painted_levels)
-		if exact_ticks and i < 4:
+		if exact_ticks:
 			var qualified := (mc._visual_tick - hit_tick == i + 1
-				and p.framebuffer.perf_submit_sequence == submit + i + 1
-				and not painted_levels.is_empty())
-			submitted_levels.append(painted_levels.front() if qualified else -99)
+				and p.framebuffer.perf_submit_sequence == submit + i + 1)
+			clef_poses.append(_clef_pose(image, clef_bounds) if qualified else -1)
+			if i < 4:
+				submitted_levels.append(painted_levels.front() if qualified and not painted_levels.is_empty() else -99)
 	return {"visibility":note_was_visible, "judged":mc.notes[0].judged,
 		"score":mc.score, "hit":mc.notes[0].judgment, "moved16": moved, "samples":frames,
 		"clef_changed":clef_bytes != before_clef, "clef_grew":hit_clef > clean_clef,
 		"clef_shrank":hit_clef < clean_clef, "key1_voice":one_key_voice,
 		"cursor_at_key":cursor, "submitted_levels":submitted_levels, "gauge":mc.gauge, "streak":mc.streak, "counts":mc.counts.duplicate(),
-		"staff_before":staff_before, "staff_at_hit":staff_at_hit}
+		"staff_before":staff_before, "staff_at_hit":staff_at_hit,
+		"neutral_clef": neutral_clef, "clef_poses": clef_poses}
+
+
+func _clef_pose(img: Image, bounds: Rect2i) -> int:
+	# Two cross-sections of the fixture's stripe, inside every expected pose.
+	# Neither the scrolled note nor the gauge supplies a clef-color sample.
+	var roi := bounds.intersection(Rect2i(Vector2i.ZERO, img.get_size()))
+	if bounds.size != Vector2i(96, 240) or roi.position != bounds.position or roi.size.x != 96 or roi.size.y < 159:
+		return -1
+	var cols := PackedInt32Array()
+	var rows := PackedInt32Array()
+	for x in roi.size.x:
+		if img.get_pixel(bounds.position.x + x, bounds.position.y + 86) == CLEF_INK:
+			cols.append(x)
+	for y in roi.size.y:
+		if img.get_pixel(bounds.position.x + 42, bounds.position.y + y) == CLEF_INK:
+			rows.append(y)
+	if cols.is_empty() or rows.is_empty():
+		return -1
+	var signature := Vector4i(cols[0], rows[0], cols[-1] + 1, rows[-1] + 1)
+	if cols.size() != signature.z - signature.x or rows.size() != signature.w - signature.y:
+		return -1
+	return CLEF_STRIPE_BOUNDS.find(signature)
 
 
 func _check_anime_option(p: KogadoHyMainPlayer, enabled: bool) -> void:
@@ -324,6 +361,11 @@ func _run() -> void:
 		if exact_ticks:
 			_contract("fresh submitted note pixels are 16,12,8,4,0",
 				story.submitted_levels == [16, 12, 8, 4, 0], true)
+			_need(story.neutral_clef == 2 and free.neutral_clef == 2, "GClef starts at the visible neutral pose")
+			_need(story.clef_poses == [6, 6, 6, 6, 5, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 2, 2],
+				"GREAT freshly submits visible GClef 6→5→4→3→2, then holds neutral")
+			_need(free.clef_poses == [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+				"BAD freshly submits visible GClef 0→1→2, then holds neutral")
 		_contract("GClef GREAT expands and BAD shrinks on actual key route",
 			story.clef_changed and story.clef_grew and free.clef_changed and free.clef_shrank,
 			strict or "--require-clef-motion" in args)
