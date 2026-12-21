@@ -69,6 +69,56 @@ or evidence of hover, input consumption, presentation, or audio. The
 generated Gum test exercises both native brackets, including replacement
 at the same geometry; it does not establish any stock-run result.
 
+## Opt-in title Free Play observation (native receipt, not sender attribution)
+
+A caller with an approved disposable stock fixture may explicitly choose
+`capture(game, None, title_action="free_play")`. This is not enabled in the
+passive workflow or default CLI. A fresh launch only: observe its live
+Title offer first; the scoped action implementation currently supports
+Free Play, not Start. Derive a point from the same live clipped button,
+require a newer actual 4D839D hover path and recheck the owned HWND.
+No fixed click coordinate or second action.
+
+After the single ordinary down, accept only the exact native captured
+path and the button's down byte (+51h, 4D87BE). The normal unretried up
+is released even on an insufficient held witness, but cleanup does not
+earn a receipt. The exact build's common pump must then contain the
+single type-2 release at that point under the same capture and own
+worker. Only the observed entry and normal return of its real
+`BtnFreePlayClick` (443070), on the same Title owner and inside that
+pump's release bracket, followed by queue drain, yields a native
+observation. The hook attaches only after re-finding the authenticated
+live binding; it does not invoke any game method.
+
+The independent sequel checks the newly attached, active
+TSongSelectMenu's own idle input route (422168, 4D66D0, panel key owner
+449390) on a later pump. It neither clicks Play nor selects a chart. A
+native callback can be observed without adequate sequel evidence;
+`selector_ready=false` is not parity. Neither SendInput's return,
+a native press alone, nor the next screen proves the sender of the
+native event. The result deliberately retains `host_attributed=false`;
+no audio, frame, timing equivalence or route completeness is claimed.
+No new protected run is enabled by this adapter.
+
+## Owner-only live original-led diagnostic
+
+Select `hy-sr-title-explore` and `hy_rhythm_source=cache` in the existing
+native-profile workflow, leaving other inputs at their defaults. It uses
+only the exact existing portable fixture and two fresh original launches:
+first discover the scoped Title pair, then let the generic explorer replay
+that live view and select the supported Free Play edge. It starts the
+normal headless Godot title adapter to obtain the independent right view.
+Unknown Start coverage is explicit; the rest of the original Title is
+outside this scope.
+
+The diagnostic reports any captured native Free Play callback and
+independently input-ready selector. It currently withholds the stricter
+comparative action window, so it does not send a corresponding right
+gesture or call the edge a parity pass. Exit 3 means a complete native
+observation with that deliberate comparison refusal, not a test pass.
+No Drive fallback, save-slot operations, WGC, or raw artifacts are added.
+The passive title-census profile remains read-only and unchanged.
+
 ## Hosted route
 
 The shared Native runtime profile workflow selects Hy or Entis, each

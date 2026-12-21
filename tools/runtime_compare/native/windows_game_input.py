@@ -30,6 +30,7 @@ def _user():
     u = C.WinDLL("user32", use_last_error=True)
     apis = {
         "GetForegroundWindow": ([], HANDLE),
+        "GetAsyncKeyState": ([C.c_int], C.c_int16),
         "EnumWindows": ([_ENUM, C.c_ssize_t], C.c_int),
         "IsWindowVisible": ([HANDLE], C.c_int),
         "GetClassNameW": ([HANDLE, C.POINTER(C.c_wchar), C.c_int], C.c_int),
@@ -107,8 +108,10 @@ def _absolute_coordinate(pixel, origin, extent):
 
 
 def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_press=None, recheck=False,
-                     expected_window=None, uncoalesced_move=False):
+                     expected_window=None, uncoalesced_move=False, before_release=None):
     """Send one pointer pair, only inside the expected foreground client size."""
+    if before_release is not None and (expected_window is None or not recheck or before_press is None):
+        return "native_input_release_unverified"
     u = api if api is not None else _user()
     w, h = size
     x, y = point
@@ -185,27 +188,37 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
 
     if before_press is not None and not before_press():
         return "native_input_unexpected_prior_event"
-    if recheck:
-        # A native semantic hover guard may wait; do not send through a moved
-        # client/point or lost focus even if that guard just returned true.
+    def same_receiver():
         rect2 = _Rect()
         same_point = _Point(x, y)
-        if (u.GetForegroundWindow() != window or not _belongs(u, window, pid)
-                or not u.GetClientRect(window, C.byref(rect2))
-                or (rect2.left, rect2.top, rect2.right, rect2.bottom) != (0, 0, w, h)
-                or not u.ClientToScreen(window, C.byref(same_point))
-                or (same_point.x, same_point.y) != (p.x, p.y)
-                or not u.GetCursorPos(C.byref(actual)) or (actual.x, actual.y) != (p.x, p.y)
-                or not _belongs(u, u.WindowFromPoint(actual), pid)
-                or (uncoalesced_move and u.WindowFromPoint(actual) != hit_window)):
-            return "native_input_target_refused"
+        return not (u.GetForegroundWindow() != window or not _belongs(u, window, pid)
+                    or not u.GetClientRect(window, C.byref(rect2))
+                    or (rect2.left, rect2.top, rect2.right, rect2.bottom) != (0, 0, w, h)
+                    or not u.ClientToScreen(window, C.byref(same_point))
+                    or (same_point.x, same_point.y) != (p.x, p.y)
+                    or not u.GetCursorPos(C.byref(actual)) or (actual.x, actual.y) != (p.x, p.y)
+                    or not _belongs(u, u.WindowFromPoint(actual), pid)
+                    or (uncoalesced_move and u.WindowFromPoint(actual) != hit_window))
+
+    # The native hover/same-owner check can wait. Recheck after it, not
+    # just before. For the opt-in held observer also require no existing buttons.
+    if recheck and not same_receiver():
+        return "native_input_target_refused"
+    if before_release is not None and any(u.GetAsyncKeyState(vk) & 0x8000 for vk in (1, 2, 4)):
+        return "native_input_down_refused"
     if not send(0x0002):  # MOUSEEVENTF_LEFTDOWN
         return "native_input_down_refused"
-    success = False
+    release_qualified = False
     try:
-        sleep(.035)
+        if before_release is None:
+            sleep(.035)
+            release_qualified = True
+        else:
+            release_qualified = before_release() is True and same_receiver()
     finally:
-        success = send(0x0004)  # Always release a button pressed by this driver.
+        success = send(0x0004)  # Cleanup even on a refused held witness; never retry.
+    if not release_qualified:
+        return "native_input_release_unverified"
     return None if success and u.GetForegroundWindow() == window else "native_input_up_unverified"
 
 

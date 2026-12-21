@@ -1,5 +1,6 @@
 """Observe the launch-owned Hy Windows child or play one verified route."""
 import argparse
+from contextlib import ExitStack, contextmanager
 import hashlib
 import io
 import json
@@ -10,12 +11,14 @@ import struct
 import sys
 from threading import Event
 from time import monotonic, monotonic_ns
+from types import SimpleNamespace
 
 from bind_hy_letter_profile import bind_port_tree, VOICED_FLAG, VOICED_PROFILE, VOICED_STOPS
 from compare import load_profile, normalize_state
 from native import hy_sr_dispatch as vm, hy_sr_ui_pump as ui
 from native import hy_sr_codepage as cp
 from native.hy_sr_text_ink import TextInk
+from native.hy_sr_title_pointer import SUPPORTED_ACTIONS, run_title_action
 from native.windows_game_input import observe_owned_window, tap_owned_client
 
 VERSION = "17.25.2"
@@ -40,17 +43,14 @@ def verified_game(game, *, adapted=False):
     return game, game / "SR.exe"
 
 
-def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
-            progress=lambda _phase: None, adapted=False, title_census=False):
-    if title_census and (profile is not None or adapted):
-        return None, "inline_title_census_scope"
-    route = () if title_census else profile["route"]
-    voiced = not title_census and profile["id"] == VOICED_PROFILE
-    allowed_lengths = (len(VOICED_STOPS),) if voiced else (1, 2)
-    if not title_census and len(route) not in allowed_lengths:
-        return None, "inline_unexpected_checkpoint"
-    if voiced and not adapted:
-        return None, "inline_compatibility_unverified"
+class NativeLaunchRefused(RuntimeError):
+    """Fixed failure from the owned child bootstrap, not a child log."""
+
+
+@contextmanager
+def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
+                   pointer_title=False, title_census=False, adapted=False, voiced=False):
+    """Reuse the same verified launch and cleanup in both Hy adapters."""
     start = monotonic_ns()
     inbox, overflow, detached, exited = Queue(maxsize=256), Event(), Event(), Event()
     progress("spawn")
@@ -76,17 +76,24 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
         session = device.attach(child)
         session.on("detached", disconnected)
         scripts = []
-        providers = ((ui, "ui"),) if title_census else ((ui, "ui"), (vm, "vm"))
+        providers = ((ui, "ui"),) if ui_only else ((ui, "ui"), (vm, "vm"))
         for provider, name in providers:
             progress("load_" + name)
-            script = session.create_script(provider.SCRIPT.read_text(encoding="utf-8"))
+            source = provider.SCRIPT.read_text(encoding="utf-8")
+            if pointer_title:
+                source += "\n" + ui.SCRIPT.with_name("hy_sr_title_pointer.js").read_text(encoding="utf-8")
+            script = session.create_script(source)
             script.on("message", lambda m, d, p=provider: received(p, m, d))
             script.load()
             progress("install_" + name)
-            installed = (script.exports_sync.install(str(exe), None, False, False, True)
-                         if title_census else script.exports_sync.install(str(exe)))
+            if pointer_title:
+                installed = script.exports_sync.install(str(exe), None, False, False, False, True)
+            elif title_census:
+                installed = script.exports_sync.install(str(exe), None, False, False, True)
+            else:
+                installed = script.exports_sync.install(str(exe))
             if installed is not True:
-                return None, "inline_site_unavailable"
+                raise NativeLaunchRefused("inline_site_unavailable")
             scripts.append(script)
         compat = None
         if adapted:
@@ -95,13 +102,58 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
             compat.load()
             progress("install_compatibility")
             if compat.exports_sync.install(str(exe)) is not True:
-                return None, "inline_compatibility_site_unavailable"
+                raise NativeLaunchRefused("inline_compatibility_site_unavailable")
         ink = TextInk() if voiced else None
         if ink is not None:
             ink.install(session, exe, host_usec)
         progress("resume")
         device.resume(child)
         progress("wait_title")
+        yield SimpleNamespace(pid=child, ui=scripts[0], inbox=inbox,
+                              overflow=overflow, detached=detached, host_usec=host_usec,
+                              compat=compat, ink=ink)
+    finally:
+        progress("stop_child")
+        try:
+            if not exited.is_set():
+                device.kill(child)
+        except already_exited:
+            pass
+        finally:
+            if session is not None and not session.is_detached:
+                progress("detach")
+                session.detach()
+        progress("closed")
+
+
+def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
+            progress=lambda _phase: None, adapted=False, title_census=False, title_action=None):
+    pointer_title = title_action is not None
+    if pointer_title and (type(title_action) is not str or title_action not in SUPPORTED_ACTIONS
+                          or title_census or profile is not None or adapted):
+        return None, "inline_title_action_scope"
+    ui_only = title_census or pointer_title
+    if title_census and (profile is not None or adapted):
+        return None, "inline_title_census_scope"
+    route = () if ui_only else profile["route"]
+    voiced = not ui_only and profile["id"] == VOICED_PROFILE
+    allowed_lengths = (len(VOICED_STOPS),) if voiced else (1, 2)
+    if not ui_only and len(route) not in allowed_lengths:
+        return None, "inline_unexpected_checkpoint"
+    if voiced and not adapted:
+        return None, "inline_compatibility_unverified"
+    owners = ExitStack()
+    try:
+        live = owners.enter_context(owned_hy_child(
+            device, cwd, exe, already_exited, progress=progress, ui_only=ui_only,
+            pointer_title=pointer_title, title_census=title_census, adapted=adapted, voiced=voiced))
+        child, inbox = live.pid, live.inbox
+        overflow, detached, host_usec = live.overflow, live.detached, live.host_usec
+        compat, ink = live.compat, live.ink
+        if pointer_title:
+            return run_title_action(child, live.ui.exports_sync, title_action, timeout, WAIT_TIMEOUT,
+                                    lambda: not (overflow.is_set() or detached.is_set() or not inbox.empty()),
+                                    progress)
         deadline = monotonic() + timeout
         pressed = False
         press_at = None
@@ -217,7 +269,7 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
                     progress("wait_after_advance")
         if title_census:
             try:
-                reason = scripts[0].exports_sync.title_census_progress()
+                reason = live.ui.exports_sync.title_census_progress()
                 if type(reason) is not str or reason not in ui.CENSUS_REASONS:
                     reason = "unknown"
             except Exception:
@@ -226,45 +278,45 @@ def observe(device, cwd, exe, profile, already_exited, *, timeout=TITLE_TIMEOUT,
         if not pressed:
             progress("query_ui")
             try:
-                furthest = scripts[0].exports_sync.progress()
+                furthest = live.ui.exports_sync.progress()
                 if type(furthest) is not str or furthest not in ui.PROGRESS:
                     furthest = "unknown"
             except Exception:
                 furthest = "unknown"
             progress("ui_" + furthest)
         return None, "inline_wait_timeout" if pressed else "inline_title_timeout"
+    except NativeLaunchRefused as err:
+        return None, str(err)
     finally:
-        progress("stop_child")
-        try:
-            if not exited.is_set():
-                device.kill(child)
-        except already_exited:
-            pass
-        finally:
-            if session is not None and not session.is_detached:
-                progress("detach")
-                session.detach()
-        progress("closed")
+        owners.close()
 
 
-def capture(game, profile, *, progress=lambda _phase: None, adapted=False, title_census=False):
+def verified_runtime(game, *, progress, adapted=False):
+    """Authenticate the installed game and exact native provider."""
     if os.name != "nt" or struct.calcsize("P") != 8:
-        return None, "native_host_unavailable"
+        raise NativeLaunchRefused("native_host_unavailable")
     progress("verify")
     try:
         cwd, exe = verified_game(game, adapted=adapted)
     except (OSError, ValueError):
-        return None, "unsupported_native_build"
+        raise NativeLaunchRefused("unsupported_native_build")
     try:
         import frida
     except ImportError:
-        return None, "inline_dependency_unavailable"
+        raise NativeLaunchRefused("inline_dependency_unavailable")
     if frida.__version__ != VERSION:
-        return None, "inline_dependency_unavailable"
+        raise NativeLaunchRefused("inline_dependency_unavailable")
+    progress("provider")
+    return frida.get_local_device(), cwd, exe, frida.ProcessNotFoundError
+
+
+def capture(game, profile, *, progress=lambda _phase: None, adapted=False, title_census=False, title_action=None):
     try:
-        progress("provider")
-        return observe(frida.get_local_device(), cwd, exe, profile, frida.ProcessNotFoundError,
-                       progress=progress, adapted=adapted, title_census=title_census)
+        device, cwd, exe, already_exited = verified_runtime(game, progress=progress, adapted=adapted)
+        return observe(device, cwd, exe, profile, already_exited, progress=progress, adapted=adapted,
+                       title_census=title_census, title_action=title_action)
+    except NativeLaunchRefused as err:
+        return None, str(err)
     except vm.DispatchUnavailable as err:
         reason = str(err)
         if reason in ("inline_message_unavailable", "inline_state_unavailable", "inline_context_unavailable"):

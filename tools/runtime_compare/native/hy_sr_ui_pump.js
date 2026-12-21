@@ -13,7 +13,7 @@ let listener = null;
 let navigationSnapshot = null, navigationSequence = 0;
 let selectorBinding = null, offeredSelector = null, selectorHover = null;
 let selectorSpaceEnabled = false, selectorSpaceSpent = false;
-let censusStatus = 'no_pump';
+let censusStatus = 'no_pump', titlePointer = null;
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
@@ -73,14 +73,15 @@ function titleReady(owner, hyp) {
 // Read the current child vectors instead of accepting a detached object
 // with an old parent pointer. The title fields identify the two meanings;
 // neither an authored coordinate nor the previous pump is an offer.
-function readTitleCensus(owner, hyp, thread) {
+function readTitleCensus(owner, hyp, thread, held = false) {
     const base = titleReady(owner, hyp);
     if (base === null || !typed(hyp, 0x58369c, 0x508)
         || !Number.isInteger(thread) || thread <= 0 || u32(owner + 8) !== thread)
         return 'title_scope';
     const [, , title, root, panel, menu, start] = base;
     const freePlay = u32(title + 0x68), mode = u8(hyp + 0x2d8);
-    if ((mode !== 2 && mode !== 4) || u32(hyp + 0x388) !== 0) return 'input_not_idle';
+    if ((mode !== 2 && mode !== 4) || (!held && u32(hyp + 0x388) !== 0)) return 'input_not_idle';
+    const capture = held ? new Map([[root, panel], [panel, menu], [menu, freePlay]]) : new Map();
     const components = [...base, freePlay];
     if (new Set(components).size !== components.length) return 'component_alias';
     const witness = [...components, thread, mode];
@@ -98,7 +99,7 @@ function readTitleCensus(owner, hyp, thread) {
     function node(p, parent, type, callback = null) {
         if (!typed(p, type, callback === null ? 0x78 : 0x149) || u32(p + 0x2c) !== parent)
             return 'component_binding';
-        if (!active(p) || u8(p + 0x27) !== 1 || u32(p + 0x54) !== 0)
+        if (!active(p) || u8(p + 0x27) !== 1 || u32(p + 0x54) !== (capture.get(p) || 0))
             return 'component_inactive';
         if (callback !== null && (u32(p + 0xb0) !== callback || u32(p + 0xb4) !== title
             || u8(p + 0x148) !== 1)) return 'button_binding';
@@ -157,7 +158,9 @@ function readTitleCensus(owner, hyp, thread) {
             if (shadowed.some(s => hitOverlap(q, rect.get(s)))) return 'potential_overlap';
         }
     }
-    return witness;
+    const q = rect.get(freePlay);
+    return {witness, owner, hyp, thread, title, path: [root, panel, menu, freePlay],
+        point: [Math.floor((q.l + q.r) / 2), Math.floor((q.t + q.b) / 2)]};
 }
 
 function matches(site, expected) {
@@ -191,6 +194,11 @@ function rememberSelectorHit(arm, cursor, route, witness) {
 rpc.exports = {
     progress() { return STAGES[stage]; },
     titleCensusProgress() { return censusStatus; },
+    titleOffer() { return titlePointer?.offer() ?? null; },
+    armTitleAction(id, action, window) { return titlePointer?.arm(id, action, window) ?? null; },
+    admitTitleDown(id) { return titlePointer?.down(id) === true; },
+    admitTitleUp(id) { return titlePointer?.up(id) === true; },
+    titleActionResult() { return titlePointer?.result() ?? null; },
     latestTarget() {
         const arm = selectorHover;
         if (arm === null) {
@@ -290,7 +298,7 @@ rpc.exports = {
         const evidence = {cursor: observed.cursor, route: observed.route, queue: observed.queue};
         return includeProbe === true ? {...evidence, probe: observed.probe, hit: observed.hit} : evidence;
     },
-    install(expectedPath, navTag, useSpace = false, pairedNatural = false, passiveTitle = false) {
+    install(expectedPath, navTag, useSpace = false, pairedNatural = false, passiveTitle = false, pointerTitle = false) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
         if (listener !== null || Process.platform !== 'windows' || Process.arch !== 'ia32'
@@ -301,7 +309,7 @@ rpc.exports = {
             return false;
 
         // JSON RPC represents the unused optional chart argument as null.
-        if (passiveTitle === true && navTag === null) navTag = undefined;
+        if ((passiveTitle === true || pointerTitle === true) && navTag === null) navTag = undefined;
         if (navTag !== undefined && (typeof navTag !== 'string' || !/^[A-Za-z0-9]{4}$/.test(navTag)
             || typeof hySrFreePlayProbe !== 'function')) return false;
         const chartTag = navTag === undefined ? null
@@ -309,13 +317,17 @@ rpc.exports = {
         if (typeof useSpace !== 'boolean' || (useSpace && (chartTag === null
             || typeof hySrSelectorKeyWitness !== 'function'))
             || typeof pairedNatural !== 'boolean' || (pairedNatural && (useSpace || navTag !== 'SR01'))) return false;
-        if (typeof passiveTitle !== 'boolean' || (passiveTitle && chartTag !== null)) return false;
+        if (typeof passiveTitle !== 'boolean' || typeof pointerTitle !== 'boolean'
+            || ((passiveTitle || pointerTitle) && chartTag !== null)
+            || (pointerTitle && (passiveTitle || typeof hySrTitlePointer !== 'function'))) return false;
+        if (pointerTitle) titlePointer = hySrTitlePointer();
         selectorSpaceEnabled = useSpace;
         let terminal = false, openCensus = null;
         listener = Interceptor.attach(ptr(PUMP), {
             onEnter() {
                 if (terminal) return;
                 if (passiveTitle) openCensus = null;
+                titlePointer?.enterPump();
                 navigationSnapshot = null;
                 selectorBinding = null;
                 reached(1);
@@ -331,14 +343,18 @@ rpc.exports = {
                         || !data(hyp, 0x4dc) || hyp === owner)
                         return;
                     reached(3);
+                    if (pointerTitle) {
+                        this.titlePointerSample = titlePointer.enter(owner, hyp, this.threadId);
+                        return;
+                    }
                     if (passiveTitle) {
-                        const witness = readTitleCensus(owner, hyp, this.threadId);
-                        if (typeof witness === 'string') {
-                            censusStatus = witness;
+                        const sample = readTitleCensus(owner, hyp, this.threadId);
+                        if (typeof sample === 'string') {
+                            censusStatus = sample;
                             return;
                         }
                         censusStatus = 'sample_unclosed';
-                        this.titleCensus = openCensus = {owner, hyp, witness};
+                        this.titleCensus = openCensus = {owner, hyp, witness: sample.witness};
                         return;
                     }
                     if (chartTag !== null) {
@@ -389,6 +405,10 @@ rpc.exports = {
                     reached(9);
                     send({schema: 1, event: 'hy.ui.pump', fields: {surface: 'title', start_ready: true}});
                 } catch (_) {
+                    if (pointerTitle) {
+                        titlePointer.reject();
+                        return;
+                    }
                     if (passiveTitle) {
                         censusStatus = 'read_unavailable';
                         return;
@@ -398,6 +418,10 @@ rpc.exports = {
                 }
             },
             onLeave() {
+                if (pointerTitle) {
+                    titlePointer.leave(this.titlePointerSample, this.threadId);
+                    return;
+                }
                 if (passiveTitle) {
                     const bracket = this.titleCensus;
                     if (terminal || !bracket || openCensus !== bracket) return;
@@ -408,7 +432,7 @@ rpc.exports = {
                             censusStatus = after;
                             return;
                         }
-                        if (!sameFields(bracket.witness, after)) {
+                        if (!sameFields(bracket.witness, after.witness)) {
                             censusStatus = 'generation_changed';
                             return;
                         }
