@@ -820,18 +820,18 @@ func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profil
 	if pak_path.is_empty() or not FileAccess.file_exists(pak_path):
 		return null
 	var pak_num := int(voice_id / 1000) if voice_id >= 1000 else maxi(1, script_id)
-	var candidates: PackedStringArray = PackedStringArray()
-	if voice_id >= 1000:
-		candidates.append("%06d" % voice_id)
-		candidates.append("%06d.wav" % voice_id)
-	else:
-		candidates.append("%03d%03d" % [pak_num, voice_id])
-		candidates.append("%03d%03d.wav" % [pak_num, voice_id])
+	var stem := "%06d" % voice_id if voice_id >= 1000 else "%03d%03d" % [pak_num, voice_id]
+	var qualified := stem + ".wav"
 	var raw := PackedByteArray()
-	for entry in candidates:
-		raw = codec.call("hypack_read_entry", pak_path, entry)
-		if not raw.is_empty():
-			break
+	if codec.has_method("hypack_read_first_nonempty"):
+		raw = codec.call("hypack_read_first_nonempty", pak_path, stem, qualified)
+	else:
+		# Older codec builds retain the ordered fallback. A nonempty entry
+		# stays selected even if the audio decoder later refuses its format.
+		for entry in [stem, qualified]:
+			raw = codec.call("hypack_read_entry", pak_path, entry)
+			if not raw.is_empty():
+				break
 	if raw.is_empty():
 		return null
 	var wav := decode_audio_bytes(raw, false)

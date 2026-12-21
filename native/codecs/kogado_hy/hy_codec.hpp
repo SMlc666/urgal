@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+namespace urgal { struct Reader; }
+
 namespace urgal::hy {
 
 struct HyPackEntry {
@@ -61,9 +63,16 @@ public:
     const HyPackEntry* find_entry(const std::string& name) const;
     std::vector<uint8_t> read_entry(const HyPackEntry& entry, bool verify_crc = true, std::string* err_out = nullptr) const;
     std::vector<uint8_t> read_file(const std::string& name, bool verify_crc = true, std::string* err_out = nullptr) const;
+    // One opened reader and directory for two ordered names. Returns the
+    // first nonempty decoded entry bytes, not necessarily a playable WAV.
+    static std::vector<uint8_t> read_first_nonempty(const std::string& path, const std::string& first,
+                                                     const std::string& second);
     std::string to_tsv_manifest() const;
 
 private:
+    bool read_directory(Reader& reader, std::string* err_out);
+    static std::vector<uint8_t> read_payload(Reader& reader, const HyPackEntry& entry, bool verify_crc,
+                                             std::string* err_out);
     std::string path_;
     uint16_t version_ = 0;
     uint32_t data_size_ = 0;

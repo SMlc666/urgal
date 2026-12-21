@@ -35,8 +35,30 @@ class Art extends RefCounted:
 		return PackedByteArray()
 
 
+class LegacyVoiceReads extends RefCounted:
+	var native_codec: Object
+	var legacy_calls := 0
+	func hypack_read_entry(path: String, name: String) -> PackedByteArray:
+		legacy_calls += 1
+		return native_codec.call("hypack_read_entry", path, name)
+
+
+class SingleVoiceRead extends LegacyVoiceReads:
+	var combined_calls := 0
+	func hypack_read_first_nonempty(path: String, first: String, second: String) -> PackedByteArray:
+		combined_calls += 1
+		return native_codec.call("hypack_read_first_nonempty", path, first, second)
+
+
 func _initialize() -> void:
 	call_deferred("_run")
+
+
+func _sha256(bytes: PackedByteArray) -> String:
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	hash.update(bytes)
+	return hash.finish().hex_encode()
 
 
 func _check(ok: bool, label: String) -> void:
@@ -82,7 +104,8 @@ func _voice_pak(file: String, wav: PackedByteArray) -> void:
 	f.store_32(wav.size())
 	f.store_32(1)
 	f.store_buffer(wav)
-	var rec := "001005".to_ascii_buffer()
+	# The native fixture deliberately needs the qualified fallback.
+	var rec := "001005.wav".to_ascii_buffer()
 	rec.resize(48)
 	rec.encode_u32(28, wav.size())
 	rec.encode_u32(32, wav.size())
@@ -316,10 +339,25 @@ func _run() -> void:
 	_check(Isolation.advance_title_entry(p) and p.engine.vm.waiting_click, "Start enters authored script WAIT")
 	await _probe("old Title leaves no PCM after its fade", [0.0, 0.0, 0.0, 0.0])
 
+	var old_codec := a.codec
+	var legacy := OS.get_cmdline_user_args().has("legacy-voice-read")
+	var meter: LegacyVoiceReads = LegacyVoiceReads.new() if legacy else SingleVoiceRead.new()
+	meter.native_codec = old_codec
+	_check(legacy or old_codec.has_method("hypack_read_first_nonempty"), "native combined entry available")
+	if legacy or old_codec.has_method("hypack_read_first_nonempty"):
+		a.codec = meter
 	_key(KEY_SPACE)
+	a.codec = old_codec
+	_check(meter.legacy_calls == (2 if legacy else 0) and (legacy or (meter as SingleVoiceRead).combined_calls == 1),
+		"legacy fallback uses two old calls; combined uses one and no retry")
 	_check(p.engine.vm.waiting_click and a.last_voice_id == 1005 and a.last_se_id == 45,
 		"actual advance dispatched both synthetic native-format assets (pc=%d, voice=%d, se=%d)" % [p.engine.vm.pc, a.last_voice_id, a.last_se_id])
 	var talking_pixels := p.framebuffer.surface.image.get_data()
+	var voice_wav := a.voice_player.stream as AudioStreamWAV
+	if voice_wav != null:
+		print("Hy voice fixture: pc=%d wait=%d pcm=%s rate=%d format=%d stereo=%d rgba=%s" % [
+			p.engine.vm.pc, int(p.engine.vm.waiting_click), _sha256(voice_wav.data), voice_wav.mix_rate,
+			voice_wav.format, int(voice_wav.stereo), _sha256(talking_pixels)])
 	var voice_bus := a.voice_player.bus
 	AudioServer.add_bus()
 	var muted := AudioServer.bus_count - 1
