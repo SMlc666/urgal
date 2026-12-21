@@ -40,11 +40,17 @@ var _saf_docs_cls: Variant = null
 var _saf_tree_uris: Dictionary = {} # tree_uri_str -> Java android.net.Uri
 var _saf_root_doc_ids: Dictionary = {} # tree_uri_str -> String
 var _saf_dir_cache: Dictionary = {} # "tree_uri\ndoc_id" -> Dictionary(name -> entry)
+var _saf_dir_failed: Dictionary = {} # "tree_uri\ndoc_id" -> String diagnostic
+var _last_saf_error: String = ""
 
 
 func _init(p_game_dir: String = "", p_overlay_dir: String = "") -> void:
 	_game_dir = p_game_dir
 	_overlay_dir = p_overlay_dir
+
+
+func get_last_saf_error() -> String:
+	return _last_saf_error
 
 
 func close_all() -> void:
@@ -54,8 +60,10 @@ func close_all() -> void:
 			f.close()
 	_open_files.clear()
 	_saf_dir_cache.clear()
+	_saf_dir_failed.clear()
 	_saf_tree_uris.clear()
 	_saf_root_doc_ids.clear()
+	_last_saf_error = ""
 
 
 func get_open_handle_count() -> int:
@@ -71,12 +79,14 @@ func _ensure_saf_bridge() -> bool:
 		return false
 	var activity: Variant = Engine.get_singleton("AndroidRuntime").getActivity()
 	if activity == null:
+		_last_saf_error = "AndroidRuntime.getActivity() returned null"
 		return false
 	var resolver: Variant = activity.getContentResolver()
 	var jcw: Variant = Engine.get_singleton("JavaClassWrapper")
 	var uri_cls: Variant = jcw.wrap("android.net.Uri")
 	var docs_cls: Variant = jcw.wrap("android.provider.DocumentsContract")
 	if resolver == null or uri_cls == null or docs_cls == null:
+		_last_saf_error = "SAF bridge missing resolver/Uri/DocumentsContract"
 		return false
 	_saf_resolver = resolver
 	_saf_uri_cls = uri_cls
@@ -118,6 +128,26 @@ func _saf_root_doc_id(tree_uri_str: String) -> String:
 	return doc_id
 
 
+func _saf_query_children(children_uri: Variant) -> Variant:
+	# Godot's JavaClassWrapper overload resolution for ContentResolver.query
+	# can reject PackedStringArray or null depending on engine/provider build.
+	# Try standard projection first, then null projection and empty strings.
+	var projection := PackedStringArray(_SAF_PROJECTION)
+	var cursor: Variant = _saf_resolver.query(children_uri, projection, null, null, null)
+	if cursor != null:
+		return cursor
+	cursor = _saf_resolver.query(children_uri, null, null, null, null)
+	if cursor != null:
+		return cursor
+	cursor = _saf_resolver.query(children_uri, null, "", null, "")
+	if cursor != null:
+		return cursor
+	cursor = _saf_resolver.query(children_uri, projection, "", null, "")
+	if cursor != null:
+		return cursor
+	return _saf_resolver.query(children_uri, projection, "", PackedStringArray(), "")
+
+
 func _saf_list_children(tree_uri_str: String, parent_doc_id: String) -> Dictionary:
 	var cache_key := tree_uri_str + "\n" + parent_doc_id
 	if _saf_dir_cache.has(cache_key):
@@ -125,40 +155,47 @@ func _saf_list_children(tree_uri_str: String, parent_doc_id: String) -> Dictiona
 	var entries: Dictionary = {}
 	var tree_uri: Variant = _saf_tree_handle(tree_uri_str)
 	if tree_uri == null or parent_doc_id.is_empty():
+		_saf_dir_failed[cache_key] = "missing tree_uri or parent_doc_id"
+		_last_saf_error = _saf_dir_failed[cache_key]
 		return entries
 	var children_uri: Variant = _saf_docs_cls.buildChildDocumentsUriUsingTree(tree_uri, parent_doc_id)
 	if children_uri == null:
+		_saf_dir_failed[cache_key] = "buildChildDocumentsUriUsingTree returned null"
+		_last_saf_error = _saf_dir_failed[cache_key]
+		push_warning("UrgalGodotVfsDelegate: " + _last_saf_error)
 		return entries
-	var projection := PackedStringArray(_SAF_PROJECTION)
-	var cursor: Variant = _saf_resolver.query(children_uri, projection, null, null, null)
+	var cursor: Variant = _saf_query_children(children_uri)
 	if cursor == null:
-		cursor = _saf_resolver.query(children_uri, projection, "", PackedStringArray(), "")
-	if cursor != null:
-		var col_id := int(cursor.getColumnIndex("document_id"))
-		var col_name := int(cursor.getColumnIndex("_display_name"))
-		var col_mime := int(cursor.getColumnIndex("mime_type"))
-		var col_size := int(cursor.getColumnIndex("_size"))
-		var col_mtime := int(cursor.getColumnIndex("last_modified"))
-		while cursor.moveToNext():
-			if col_id < 0 or col_name < 0:
-				continue
-			var doc_id := str(cursor.getString(col_id))
-			var name := str(cursor.getString(col_name))
-			if doc_id.is_empty() or name.is_empty() or name == "." or name == ".." \
-					or not ResourcePath.is_safe_relative(name):
-				continue
-			var mime := str(cursor.getString(col_mime)) if (col_mime >= 0 and not cursor.isNull(col_mime)) else ""
-			var is_dir := (mime == _SAF_DIR_MIME)
-			var sz := int(cursor.getLong(col_size)) if (col_size >= 0 and not cursor.isNull(col_size)) else 0
-			var mtime := int(cursor.getLong(col_mtime)) if (col_mtime >= 0 and not cursor.isNull(col_mtime)) else 0
-			entries[name] = {
-				"doc_id": doc_id,
-				"is_dir": is_dir,
-				"size": maxi(0, sz),
-				"mtime": mtime,
-			}
-		cursor.close()
-		_saf_dir_cache[cache_key] = entries
+		_saf_dir_failed[cache_key] = "ContentResolver.query returned null for " + parent_doc_id
+		_last_saf_error = _saf_dir_failed[cache_key]
+		push_warning("UrgalGodotVfsDelegate: " + _last_saf_error)
+		return entries
+	var col_id := int(cursor.getColumnIndex("document_id"))
+	var col_name := int(cursor.getColumnIndex("_display_name"))
+	var col_mime := int(cursor.getColumnIndex("mime_type"))
+	var col_size := int(cursor.getColumnIndex("_size"))
+	var col_mtime := int(cursor.getColumnIndex("last_modified"))
+	while cursor.moveToNext():
+		if col_id < 0 or col_name < 0:
+			continue
+		var doc_id := str(cursor.getString(col_id))
+		var name := str(cursor.getString(col_name))
+		if doc_id.is_empty() or name.is_empty() or name == "." or name == ".." \
+				or not ResourcePath.is_safe_relative(name):
+			continue
+		var mime := str(cursor.getString(col_mime)) if (col_mime >= 0 and not cursor.isNull(col_mime)) else ""
+		var is_dir := (mime == _SAF_DIR_MIME)
+		var sz := int(cursor.getLong(col_size)) if (col_size >= 0 and not cursor.isNull(col_size)) else 0
+		var mtime := int(cursor.getLong(col_mtime)) if (col_mtime >= 0 and not cursor.isNull(col_mtime)) else 0
+		entries[name] = {
+			"doc_id": doc_id,
+			"is_dir": is_dir,
+			"size": maxi(0, sz),
+			"mtime": mtime,
+		}
+	cursor.close()
+	_saf_dir_failed.erase(cache_key)
+	_saf_dir_cache[cache_key] = entries
 	return entries
 
 
@@ -207,26 +244,34 @@ func _resolve_path(root: String, rel_path: String) -> String:
 	return ResourcePath.checked_child(root, rel_path)
 
 
+func _stat_saf_via_file_access(root: String, rel_path: String, ov_flag: int) -> String:
+	var saf_full := _resolve_path(root, rel_path)
+	if not saf_full.is_empty() and FileAccess.file_exists(saf_full):
+		var sf := FileAccess.open(saf_full, FileAccess.READ)
+		if sf != null:
+			var slen := sf.get_length()
+			sf.close()
+			return "1|%d|0|%d" % [slen, ov_flag]
+	return ""
+
+
 func _stat_in_root(root: String, rel_path: String, is_overlay: bool) -> String:
 	var ov_flag := 1 if is_overlay else 0
 	if ResourcePath.is_saf(root):
 		if _ensure_saf_bridge():
 			var entry := _saf_resolve_entry(root, rel_path)
-			if entry.is_empty() or bool(entry.get("not_dir", false)):
+			if not entry.is_empty():
+				if bool(entry.get("not_dir", false)):
+					return ""
+				if bool(entry.get("is_dir", false)):
+					return "2|0|0|%d" % ov_flag
+				return "1|%d|%d|%d" % [int(entry.get("size", 0)), int(entry.get("mtime", 0)), ov_flag]
+			if rel_path.is_empty():
 				return ""
-			if bool(entry.get("is_dir", false)):
-				return "2|0|0|%d" % ov_flag
-			return "1|%d|%d|%d" % [int(entry.get("size", 0)), int(entry.get("mtime", 0)), ov_flag]
+			return _stat_saf_via_file_access(root, rel_path, ov_flag)
 		if rel_path.is_empty():
 			return "2|0|0|%d" % ov_flag if ResourcePath.is_tree(root) else ""
-		var saf_full := _resolve_path(root, rel_path)
-		if not saf_full.is_empty() and FileAccess.file_exists(saf_full):
-			var sf := FileAccess.open(saf_full, FileAccess.READ)
-			if sf != null:
-				var slen := sf.get_length()
-				sf.close()
-				return "1|%d|0|%d" % [slen, ov_flag]
-		return ""
+		return _stat_saf_via_file_access(root, rel_path, ov_flag)
 
 	var full := _resolve_path(root, rel_path)
 	if full.is_empty():
@@ -340,12 +385,15 @@ func vfs_open(rel_path: String) -> String:
 			continue
 		if ResourcePath.is_saf(root) and _ensure_saf_bridge():
 			var entry := _saf_resolve_entry(root, rel_path)
-			if entry.is_empty() or bool(entry.get("not_dir", false)):
-				continue
-			if bool(entry.get("is_dir", false)):
-				return "-21" # -EISDIR
+			if not entry.is_empty():
+				if bool(entry.get("not_dir", false)):
+					continue
+				if bool(entry.get("is_dir", false)):
+					return "-21" # -EISDIR
 			var sf := FileAccess.open(full, FileAccess.READ)
 			if sf == null:
+				if entry.is_empty():
+					continue
 				return "-5" # -EIO
 			var slen := sf.get_length()
 			var shandle := _next_handle
