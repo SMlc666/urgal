@@ -120,20 +120,24 @@ not pixel/audio or gameplay coverage.
 | [Title → Config → ESC → Title](https://github.com/SMlc666/urgal/actions/runs/50230652685) | 3/3 logical checkpoints |
 | [Title → normal Start → `00_Z000`](https://github.com/SMlc666/urgal/actions/runs/50253246973) | 2/2; scene entry only, not the first dialogue |
 | [Title → Continue → Load menu](https://github.com/SMlc666/urgal/actions/runs/50258763837) | 2/2; no slot loaded |
-| [First dialogue wait](https://github.com/SMlc666/urgal/actions/runs/50680883402) | **No checkpoints compared.** Original Start and the result flush were observed. The first matching latch had a nonempty text-input descriptor but zero glyph entries. Godot reached a logical dialogue wait. The original sample did not establish the first page's identity, visible text, or readiness. |
+| [First dialogue wait](https://github.com/SMlc666/urgal/actions/runs/50708160863/job/156472447548) | **0/3 checkpoints compared.** Original Start and result flush were observed. Its first matching latch had a nonempty text-input descriptor but zero glyph entries. Godot reached an independent logical wait and its same-owner CPU text layer contained ink. The original sample did not establish the first page's identity, visible text, or readiness. |
 
 These use the existing encrypted cache and verify the original archive.
-They compare logical events only. For an empty latch, keep the result
-unverified; it is not a confirmed gameplay mismatch or evidence that
-authored calls did not execute. [Source and failure boundaries](ENTIS_NATIVE_ANCHOR.md)
+Only logical events are scored. The first-page CPU result is port-only;
+it is not a comparison, a composited screen, or an appearance-time
+measurement. An empty original latch is not a confirmed gameplay
+mismatch or evidence that the authored calls did not execute. [Source and failure boundaries](ENTIS_NATIVE_ANCHOR.md)
 separate script submission, the text pipeline, and advance readiness.
 
 ## Authored checkpoint: Hy/Symphonic Rain Free Play
 
 The [Hy rhythm profiles](HY_RHYTHM_PORT.md) first compared the authored SR01
-note's natural timeout across separate original and port takes. A later
-[same-run natural timeout](https://github.com/SMlc666/urgal/actions/runs/50606883382)
-recorded score 0 on both sides with visual motion inconclusive.
+note's natural timeout across separate original and port takes.
+Two later same-run timeouts ([first](https://github.com/SMlc666/urgal/actions/runs/50606883382/job/156154153433),
+[repeat](https://github.com/SMlc666/urgal/actions/runs/50612931891/job/156175120545))
+recorded score 0 on both sides. The original's unrecognized or out-of-aperture
+samples and the port's short tail cannot establish the note's disappearance
+or a matched stationary trace.
 
 The [stock first-L observation](https://github.com/SMlc666/urgal/actions/runs/50664298072)
 observed an original buffered L-down joined to the scoped GREAT +35. This
@@ -165,7 +169,10 @@ overlapped. Both had dense
 samples and neither showed a sampled repeat spanning 75 ms. This is one
 instrumented desktop transition, not physical display cadence or absence
 of stalls on other devices. The same run's five opening landmarks do not
-measure the true first glyph or settle C10 phase timing.
+measure the true first glyph or settle C10 phase timing. Generated port
+controls distinguish the [Wait fade and first Stage submission](https://github.com/SMlc666/urgal/pull/514)
+and [blank, first-glyph, full-line, and wait-marker texture submissions](https://github.com/SMlc666/urgal/pull/519).
+They do not measure the authored opening's original final frame.
 
 The [Japanese desktop letter continuation](https://github.com/SMlc666/urgal/actions/runs/49730745988)
 observed down-to-first-ink at 214–229 ms on the original and 164–180 ms on
