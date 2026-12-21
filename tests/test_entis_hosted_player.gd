@@ -45,6 +45,10 @@ static func _write_fixture(path: String, finish := false) -> void:
 	# A two-op prologue must not be counted as entry execution.
 	var functions := _u32(1) + _u32(code.size()) + _u32(0) + _u32(1) + _u32(0) + _name("main")
 	code.append_array(push + _u32(7) + PackedByteArray([9, 0]))
+	_write_program(path, code, functions)
+
+
+static func _write_program(path: String, code: PackedByteArray, functions: PackedByteArray) -> void:
 	var body := _section("image", code) + _section("function", functions)
 	var header := "456e7469731a0000".hex_decode() + _u32(0xffffffff) + _u32(0)
 	header.append_array("Cotopha Image file".to_ascii_buffer())
@@ -52,6 +56,167 @@ static func _write_fixture(path: String, finish := false) -> void:
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	file.store_buffer(header + _u32(body.size()) + _u32(0) + body)
 	file.close()
+
+
+# One generated application exposes two projected title controls. The actual
+# CSX scheduler consumes GetCommand and constructs the next screen; the test
+# does not poll the command itself or set an expected destination in the VM.
+static func _csx_enter(name: String) -> PackedByteArray:
+	return PackedByteArray([4]) + _name(name) + _u32(0)
+
+
+static func _csx_data(name: String) -> PackedByteArray:
+	return PackedByteArray([2, 4, 6]) + _name(name)
+
+
+static func _csx_int(value: int) -> PackedByteArray:
+	return PackedByteArray([2, 0, 4]) + _u32(value)
+
+
+static func _csx_call(name: String, argc: int, member := false) -> PackedByteArray:
+	return PackedByteArray([8, 2 if member else 5]) + _u32(argc) + _name(name)
+
+
+static func _csx_poll(output: String) -> PackedByteArray:
+	return _csx_data("window") + _csx_data(output) + _csx_int(0) + _csx_call("GetCommand", 3, true)
+
+
+static func _write_discovery_fixture(path: String) -> void:
+	var entries := {"main": 0}
+	var code := _csx_enter("main") + _csx_call("Title", 0) + PackedByteArray([9, 1])
+	entries["Title"] = code.size()
+	code += _csx_enter("Title")
+	var poll := code.size()
+	code += _csx_call("GetCommand", 0)
+	code += PackedByteArray([7, 0]) + _u32((poll - code.size() - 6) & 0xffffffff)
+	for choice: String in ["config", "continue"]:
+		var id: String = ENTIS_COMPARE.TITLE_DISCOVERY[choice]
+		var destination := _csx_data("window") + _csx_call("DetachAllSprite", 1, true) + PackedByteArray([1])
+		destination += _csx_data("window") + _csx_int(1) + _csx_data(choice) + _csx_call("AddSprite", 3, true)
+		destination += PackedByteArray([1]) + _csx_call(choice + "_ready", 0) + PackedByteArray([9, 1])
+		code += _csx_data("receipt") + PackedByteArray([10, 6]) + _name("strID")
+		code += PackedByteArray([2, 0, 6]) + _name(id) + PackedByteArray([14, 1, 7, 0]) + _u32(destination.size())
+		code += destination
+	code += PackedByteArray([6]) + _u32((poll - code.size() - 5) & 0xffffffff)
+	entries["GetCommand"] = code.size()
+	code += _csx_enter("GetCommand") + _csx_poll("receipt")
+	code += _csx_int(5) + _csx_call("Sleep", 1) + PackedByteArray([1, 9, 0])
+	for stage: String in ["config", "continue"]:
+		entries[stage + "_ready"] = code.size()
+		code += _csx_enter(stage + "_ready")
+		var ready_poll := code.size()
+		code += _csx_poll("next_command") + PackedByteArray([1])
+		code += _csx_int(60000) + _csx_call("Sleep", 1) + PackedByteArray([1])
+		code += PackedByteArray([6]) + _u32((ready_poll - code.size() - 5) & 0xffffffff)
+	var functions := _u32(1) + _u32(code.size()) + _u32(0) + _u32(entries.size())
+	for name: String in entries:
+		functions += _u32(entries[name]) + _name(name)
+	code += _csx_int(7) + PackedByteArray([9, 0])
+	_write_program(path, code, functions)
+
+
+func _discovery_sprite(vm: Variant, position: Vector2i, color: Color, id := "") -> Variant:
+	var sprite: Variant = vm.create_object("Sprite")
+	sprite.create_sprite(0x04000001, 64, 64)
+	sprite.position = position
+	sprite.is_visible = true
+	sprite.image.fill(color)
+	sprite.texture = ImageTexture.create_from_image(sprite.image)
+	if not id.is_empty():
+		sprite.is_button = true
+		sprite.btn_id = id
+		sprite.btn_normal_img = sprite.image
+		sprite.btn_normal_tex = sprite.texture
+	return sprite
+
+
+func _exercise_title_discovery(launcher: Variant, game: String, path: String) -> void:
+	_write_discovery_fixture(path)
+	var retired := {}
+	for trial: int in 3:
+		var branch := "continue" if trial == 1 else "config"
+		var include_continue := trial != 2
+		if not launcher.boot_game_dir(game).ok:
+			_check(false, "Generated title exploration application boots")
+			break
+		var p: Variant = launcher.active_player
+		var vm: Variant = p.vm
+		var window: Variant = vm.create_object("Window")
+		var receipt: Variant = vm.create_object("Command")
+		receipt.set_field("strID", "")
+		vm.data_vars.resize(5)
+		vm.data_vars[4] = {"name": "window", "value": window}
+		vm.data_by_name["window"] = window
+		vm.data_by_name["receipt"] = receipt
+		vm.data_by_name["next_command"] = vm.create_object("Command")
+		vm.data_by_name["config"] = _discovery_sprite(vm, Vector2i(16, 16), Color.GOLD)
+		vm.data_by_name["continue"] = _discovery_sprite(vm, Vector2i(16, 16), Color.CORNFLOWER_BLUE)
+		var config_button: Variant = _discovery_sprite(vm, Vector2i(16, 16), Color.GREEN, "ID_CONFIG")
+		var continue_button: Variant = _discovery_sprite(vm, Vector2i(96, 16), Color.RED, "ID_CONTINUE")
+		window.add_sprite(1, config_button)
+		if include_continue:
+			window.add_sprite(2, continue_button)
+		var offer := {}
+		var offer_deadline := Time.get_ticks_msec() + 1000
+		while Time.get_ticks_msec() < offer_deadline:
+			await process_frame
+			offer = ENTIS_COMPARE.observe_title_actions(p)
+			if not offer.is_empty():
+				break
+		if offer.is_empty():
+			_check(false, "Generated title published an authored command poll")
+			launcher.stop_game()
+			continue
+		_check(offer.targets.keys() == (["config", "continue"] if include_continue else ["config"]),
+			"Live front controls declare both actions, or only Config after Continue is removed")
+		_check(ENTIS_COMPARE.submit_title_action(p, {"spent": false}, branch).is_empty() \
+			and p.host.pending_command_count() == 0, "A malformed discovery offer cannot dispatch an input")
+		if not retired.is_empty():
+			_check(ENTIS_COMPARE.submit_title_action(p, retired, branch).is_empty() \
+				and p.host.pending_command_count() == 0, "An old hosted player offer cannot drive this title")
+		if not include_continue:
+			_check(ENTIS_COMPARE.submit_title_action(p, offer, "continue").is_empty() \
+				and p.host.pending_command_count() == 0, "Missing Continue cannot dispatch an input")
+			offer = ENTIS_COMPARE.observe_title_actions(p)
+		if trial == 0:
+			var blocker := Button.new()
+			blocker.position = offer.targets[branch][2] - Vector2(16, 16)
+			blocker.size = Vector2(32, 32)
+			var blocker_presses: Array[bool] = []
+			blocker.button_down.connect(func() -> void: blocker_presses.append(true))
+			root.add_child(blocker)
+			_check(ENTIS_COMPARE.submit_title_action(p, offer, branch).is_empty() \
+				and p.host.pending_command_count() == 0 and blocker_presses.is_empty(), \
+				"An overlapping widget refuses dispatch before mouse down")
+			blocker.free()
+			offer = ENTIS_COMPARE.observe_title_actions(p)
+		retired = ENTIS_COMPARE.observe_title_actions(p)
+		var queued := ENTIS_COMPARE.submit_title_action(p, offer, branch)
+		_check(queued == {"name": branch} and receipt.get_field("strID") == "", "Actual pointer queues one command, not an acceptance")
+		_check(ENTIS_COMPARE.submit_title_action(p, offer, branch).is_empty(), "The same offer is never spent twice")
+		var settled := false
+		var settle_deadline := Time.get_ticks_msec() + 2000
+		while Time.get_ticks_msec() < settle_deadline:
+			await process_frame
+			if vm.call_stack.is_empty() or vm.call_stack[-1].name != branch + "_ready":
+				continue
+			var sprite: Variant = vm.data_by_name[branch]
+			var wrapper: Control = p.host_sprite_controls.get(sprite.get_instance_id())
+			if wrapper != null and wrapper.is_visible_in_tree() and p._native_window_ready_for_input(window) \
+					and not p.host.is_native_command_dispatch_pending(window.get_instance_id()):
+				settled = true
+				break
+		_check(receipt.get_field("strID") == ENTIS_COMPARE.TITLE_DISCOVERY[branch] and p.host.pending_command_count() == 0,
+			"Only CSX GetCommand consumes the actual scoped viewport command")
+		_check(settled and ENTIS_COMPARE.observe_title_actions(p).is_empty(),
+			"The independently ready destination has retired both title actions")
+		var finished_image: Image = window.readback_bitmap().image if settled else null
+		var expected := Color.GOLD if branch == "config" else Color.CORNFLOWER_BLUE
+		_check(finished_image != null and finished_image.get_pixel(32, 32).to_rgba32() == expected.to_rgba32(),
+			"Next ready projection contains the branch output, not the old title view")
+		launcher.stop_game()
+	if failures == 0:
+		print("PASS generated Entis title discovery: two live offers, viewport queue, CSX acceptance, two independent ready branches; retired and missing offers refuse")
 
 
 # Host-side fixture, not additional CSX bytecode. Use the live player's own
@@ -580,6 +745,7 @@ func _run() -> void:
 	await process_frame
 	_check(launcher.active_engine != null and launcher.active_engine.get_runtime_status().running, "New session did not run")
 	launcher.stop_game()
+	await _exercise_title_discovery(launcher, game, path)
 	DirAccess.remove_absolute(path)
 	launcher.free()
 	DirAccess.remove_absolute(empty)
