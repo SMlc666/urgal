@@ -120,7 +120,7 @@ not pixel/audio or gameplay coverage.
 | [Title → Config → ESC → Title](https://github.com/SMlc666/urgal/actions/runs/50230652685) | 3/3 logical checkpoints |
 | [Title → normal Start → `00_Z000`](https://github.com/SMlc666/urgal/actions/runs/50253246973) | 2/2; scene entry only, not the first dialogue |
 | [Title → Continue → Load menu](https://github.com/SMlc666/urgal/actions/runs/50258763837) | 2/2; no slot loaded |
-| [First dialogue wait](https://github.com/SMlc666/urgal/actions/runs/50325404882) | **Not run as a pair**. Original Start was seen and the receipt returned, but the first matching raised latch had an empty message buffer. No authored-call proof was recorded for that sample. |
+| [First dialogue wait](https://github.com/SMlc666/urgal/actions/runs/50680883402) | **No checkpoints compared.** Original Start and the result flush were observed. The first matching latch had a nonempty text-input descriptor but zero glyph entries. Godot reached a logical dialogue wait. The original sample did not establish the first page's identity, visible text, or readiness. |
 
 These use the existing encrypted cache and verify the original archive.
 They compare logical events only. For an empty latch, keep the result
@@ -130,24 +130,53 @@ separate script submission, the text pipeline, and advance readiness.
 
 ## Authored checkpoint: Hy/Symphonic Rain Free Play
 
-The [Hy rhythm profiles](HY_RHYTHM_PORT.md) compared the first authored SR01
-note's natural timeout on the [Windows original](https://github.com/SMlc666/urgal/actions/runs/50181009665)
-and the Linux Godot port: tier 0 and actual score 0 to 0. A port-only driven
-L test independently measures judgment, score and the first submitted CPU
-glyph movement; removing only the drawing offset still scores but produces
-a stationary first draw. The Windows original's keyed hit and bounce are
-unverified. Neither test compares the full animation, display or audible
-output.
+The [Hy rhythm profiles](HY_RHYTHM_PORT.md) first compared the authored SR01
+note's natural timeout across separate original and port takes. A later
+[same-run natural timeout](https://github.com/SMlc666/urgal/actions/runs/50606883382)
+recorded score 0 on both sides with visual motion inconclusive.
 
-The [passive Windows first-window run](https://github.com/SMlc666/urgal/actions/runs/50293158764)
-entered the stock chart and observed an interior GREAT interval without
-sending a note key. This does not guarantee delivery to the next poll.
+The [stock first-L observation](https://github.com/SMlc666/urgal/actions/runs/50664298072)
+observed an original buffered L-down joined to the scoped GREAT +35. This
+observation-only route does not certify that it was the specific host-submitted
+press. [Offline comparison of that run's sealed traces](https://github.com/SMlc666/urgal/actions/runs/50667091202)
+observed excursion and return on both sides, with overlapping observation
+brackets for first change and return. Exact displacement remained
+incomparable because the samples did not align. This is an optical diagnostic,
+not a verified keyed pair or a full rhythm, physical display, or audible
+output comparison. A separate port control removes only the drawing offset:
+it still scores, but the first submitted CPU glyph remains stationary.
+The [generated clef return regression](https://github.com/SMlc666/urgal/pull/510)
+checks full GREAT/BAD recovery in port CPU submissions separately from note
+bounce; it does not establish a native clef trajectory.
+
 The [authored Hy port smoke](https://github.com/SMlc666/urgal/actions/runs/50277014523)
 tests hover/click audio, room animation, dialogue panel close/reopen, and
 skip/release behavior on the port. The [authored Auto test](https://github.com/SMlc666/urgal/pull/451)
 distinguishes CPU texture submissions under regular and coalesced
 logical ticks. These are not evidence of native-original rendering,
 physical output, timing parity, or Android performance.
+
+## Scoped Hy desktop and Android checks
+
+The [cache-only NoSync Escape pair](https://github.com/SMlc666/urgal/actions/runs/50693807403)
+observed the story panel's first row 25–42 ms after the verified Escape
+delivery on the port, versus 49–66 ms on the original; stable-row intervals
+overlapped. Both had dense
+samples and neither showed a sampled repeat spanning 75 ms. This is one
+instrumented desktop transition, not physical display cadence or absence
+of stalls on other devices. The same run's five opening landmarks do not
+measure the true first glyph or settle C10 phase timing.
+
+The [Japanese desktop letter continuation](https://github.com/SMlc666/urgal/actions/runs/49730745988)
+observed down-to-first-ink at 214–229 ms on the original and 164–180 ms on
+the port. It does not reproduce or diagnose the reported Android Simplified
+Chinese delay. The [separate Android diagnostic](https://github.com/SMlc666/urgal/pull/508)
+separates input and logical glyph timing from synchronous voice/CPU
+submission work, without proving pixels on a phone or a performance fix.
+
+The [generated Option Return control](https://github.com/SMlc666/urgal/pull/509)
+rejects starting the wipe clock before preparation and submitting the target
+prematurely. It does not settle the original/port onset or input-unlock timing.
 
 In [#51](https://github.com/SMlc666/urgal/issues/51), keep comparisons,
 port-only control tests, and unverified outcomes separate. An automatic
