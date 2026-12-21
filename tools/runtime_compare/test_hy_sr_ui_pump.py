@@ -30,7 +30,10 @@ function load(rows) {
 function ptr(at) {
     function read(n) {
         if (out.reads) out.reads.push([at,n]);
-        if (tear && tear.at === at && --tear.n === 0) load(tear.rows);
+        if (tear && tear.at === at && --tear.n === 0) {
+            load(tear.rows);
+            clock += tear.advance || 0;
+        }
         const bytes = Array.from({length:n}, (_,i)=>cells.get(at+i));
         if (bytes.some(b=>b===undefined)) throw Error('private error sentinel');
         return Buffer.from(bytes);
@@ -427,6 +430,10 @@ def closed_arm(gen=1, action="free_play", hwnd=TITLE_HWND, timeout=1500):
     return rpc("awaitClosedTitleArm", gen, action, hwnd, timeout)
 
 
+def closed_hover(gen=1, timeout=1500):
+    return rpc("admitTitleDown", gen, True, timeout)
+
+
 def title_hover(target=FREE):
     return census_call((ROOT + 0x58, u32(PANEL)), (PANEL + 0x58, u32(MENU)), (MENU + 0x58, u32(target)),
                        (HYP + 0x328, u32(0)), (HYP + 0x32C, u32(70)), (HYP + 0x330, u32(151)))
@@ -698,6 +705,67 @@ class HyTitleActionHookTests(unittest.TestCase):
                     {"observed": False, "selector_ready": False, "refused": False}, {"status": "unavailable"}])
                 self.assertNotIn("private", json.dumps(out))
 
+    def test_one_closed_hover_survives_all_busy_host_samples_without_using_the_open_bracket(self):
+        setup = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), title_hover()]
+        old = rpc("admitTitleDown", 1, True)
+        busy = dict(title_hover(), during=[old])
+        previous = title_pointer(*setup, *[busy] * 70, *[title_hover()] * 260, busy)
+        self.assertEqual([v["reason"] for v in previous["returns"][2:]], ["pump_busy"] * 71)
+        self.assertEqual(previous["returns"][-1]["matches"], 255)
+
+        waited = title_pointer(*setup,
+            dict(title_hover(), during=[closed_hover(), closed_hover(), old]), {"checkpoint": True},
+            title_hover(RANK), census_call((HYP + 0x388, u32(1))),
+            {"checkpoint": True},
+            dict(title_hover(), rows=(*title_hover()["rows"], (HYP + 0x388, u32(0))), during=[old]),
+            rpc("titleActionResult"), rpc("admitTitleUp", 1), title_press(),
+            rpc("admitTitleUp", 1), title_release(), title_selector(), rpc("titleActionResult"))
+        rows = waited["returns"]
+        self.assertEqual(rows[2], {"id": 1, "admitted": True, "reason": "admitted", "closes": 2, "matches": 1})
+        self.assertEqual([rows[i]["pending"] for i in (5, 6)], [1, 1])
+        self.assertEqual([rows[i]["replies"][2] for i in (5, 6)], ["pending", "pending"])
+        self.assertTrue(all(rows[i]["reason"] == "unavailable" for i in (3, 4, 7)))
+        self.assertEqual(rows[8:], [
+            {"observed": False, "selector_ready": False, "refused": False},
+            False, True, {"observed": True, "selector_ready": True, "refused": False}])
+        self.assertEqual((waited["sites"], waited["messages"]), ([PUMP, 0x443070], []))
+
+    def test_deferred_hover_never_admits_a_wrong_or_expired_native_sample(self):
+        setup = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), title_hover()]
+        altered = ((TITLE + 0x68, u32(ALT_FREE)), (MENU_MEMBERS + 4, u32(ALT_FREE)))
+        cases = (
+            (closed_hover(2), [], title_hover(), "generation_mismatch"),
+            (closed_hover(timeout=1501), [], title_hover(), "unavailable"),
+            (closed_hover(), [], census_call(*altered), "scope_lost"),
+            (closed_hover(), [], census_call(thread=18), "scope_lost"),
+            (closed_hover(), [], census_call(caller=WRAPPER + 1), "scope_lost"),
+            (closed_hover(), [], dict(title_hover(), reenter=True), "scope_lost"),
+            (closed_hover(), [], dict(title_hover(), rows=(*title_hover()["rows"], (HYP+0x14C, u32(7)))),
+             "native_window_mismatch"),
+            (closed_hover(), [], dict(title_hover(), tear={"at": HYP_GLOBAL, "n": 4,
+                                              "rows": [(HYP + 0x388, u32(1))]}), "live_sample_refused"),
+            (closed_hover(), [], dict(title_hover(), tear={"at": HYP_GLOBAL, "n": 4,
+                           "rows": [(HYP + 0x4D8, u32(0x777000)), (PANEL + 0x2C, u32(0x777000))]}),
+             "read_unavailable"),
+            (closed_hover(), [{"expire": True}], title_hover(), "deadline"),
+            (closed_hover(), [{"advance": -1}], title_hover(), "deadline"),
+            (closed_hover(), [{"advance": 1500}], title_hover(), "deadline"),
+            (closed_hover(), [{"advance": 1499}], dict(title_hover(), tear={"at": HYP_GLOBAL, "n": 4,
+                                                           "rows": [], "advance": 1}), "deadline"),
+        )
+        for request, steps, sample, reason in cases:
+            with self.subTest(reason=reason, sample=sample):
+                out = title_pointer(*setup, request, *steps, sample, rpc("admitTitleUp", 1), {"checkpoint": True})
+                result = out["returns"][2]
+                self.assertEqual((result["admitted"], result["reason"]), (False, reason))
+                self.assertIs(out["returns"][-2], False)
+                self.assertEqual(out["returns"][-1]["pending"], 0)
+                self.assertEqual(out["messages"], [])
+        out = title_pointer(*setup, closed_hover(), {"expire": True}, title_hover(),
+                            closed_hover(), rpc("admitTitleDown", 1))
+        self.assertEqual((out["returns"][2]["reason"], out["returns"][3]["reason"], out["returns"][4]),
+                         ("deadline", "unavailable", False))
+
     def test_hover_diagnostics_only_count_current_closes_after_the_first_request(self):
         observed = rpc("admitTitleDown", 1, True)
         out = title_pointer(census_call(), rpc("titleOffer"), closed_arm(), census_call(),
@@ -838,6 +906,86 @@ class HyTitleActionHookTests(unittest.TestCase):
 
 
 class HyTitleActionHostTests(unittest.TestCase):
+    def test_one_closed_hover_host_requires_exact_scope_fresh_receipt_and_deadline(self):
+        positive = {"id": 7, "admitted": True, "reason": "admitted", "closes": 1, "matches": 1}
+        for value, elapsed, alive, okay, status in (
+            (positive, 1.49, True, True, "admitted"),
+            (positive, 1.5, True, False, "host_deadline"),
+            (positive, 1.51, True, False, "host_deadline"),
+            (positive, .02, False, False, "child_unavailable"),
+            (dict(positive, id=8), .02, True, False, "refused"),
+            (dict(positive, id=True), .02, True, False, "refused"),
+            ({k: v for k, v in positive.items() if k != "id"}, .02, True, False, "refused"),
+            (dict(positive, matches=0), .02, True, False, "refused"),
+            (dict(positive, admitted=False), .02, True, False, "refused"),
+            (dict(positive, admitted=False, reason="private"), .02, True, False, "refused"),
+            (dict(positive, admitted=False, reason="deadline"), .02, True, False, "deadline"),
+        ):
+            with self.subTest(value=value, elapsed=elapsed, alive=alive):
+                api, audit = Mock(), {}
+                api.admit_title_down.return_value = value
+                self.assertIs(pointer._wait_closed_hover(api, 7, Mock(side_effect=[True, alive]),
+                    pointer.ClosedOfferWaiter(), audit, now=Mock(side_effect=[0., elapsed])), okay)
+                self.assertEqual(audit["status"], status)
+                api.admit_title_down.assert_called_once_with(7, True, 1500)
+                self.assertEqual(len(api.mock_calls), 1)
+                self.assertNotIn("private", json.dumps(audit))
+
+    def test_abandoned_hover_transport_never_reissues_and_reaps_only_after_close(self):
+        api, waiter, audit = Mock(), pointer.ClosedOfferWaiter(), {}
+        started, destroyed = Event(), Event()
+
+        def stalled(*_args):
+            started.set()
+            destroyed.wait(1)
+            return {"id": 7, "admitted": True, "reason": "admitted", "closes": 1, "matches": 1}
+
+        api.admit_title_down.side_effect = stalled
+        try:
+            self.assertFalse(pointer._wait_closed_hover(api, 7, lambda: True, waiter, audit,
+                                                        now=pointer.monotonic, seconds=.02))
+            self.assertEqual(audit["status"], "host_deadline")
+            self.assertTrue(started.wait(.5))
+            with self.assertRaises(pointer.TitleOfferHostDeadline):
+                waiter.request_hover(api, 7, .02)
+            api.admit_title_down.assert_called_once_with(7, True, 20)
+        finally:
+            destroyed.set()
+            self.assertTrue(waiter.reap_after_close())
+
+    def test_late_hover_or_lost_window_after_fresh_admission_never_sends_a_button(self):
+        from test_windows_game_input import UncoalescedMoveTests
+
+        class Window(UncoalescedMoveTests.Motion):
+            def GetClientRect(self, _window, rect):
+                rect._obj.right, rect._obj.bottom = 640, 480
+                return 1
+
+        for late, boundary in ((True, "native_hover_gate"), (False, "pre_down_recheck")):
+            win, api, audit = Window(), Mock(), {}
+
+            def receipt(*_args):
+                self.assertEqual(win.flags, [0xe001])  # after the existing move/contact checks
+                if not late:
+                    win.foreground = 50
+                return {"id": 7, "admitted": True, "reason": "admitted", "closes": 1, "matches": 1}
+
+            api.admit_title_down.side_effect = receipt
+            with self.subTest(late=late), patch.object(pointer, "observe_owned_window",
+                                                       return_value="foreground_expected"), \
+                    patch.object(pointer, "foreground_owned_client", return_value=8), \
+                    patch.object(pointer, "_wait_closed_title_arm", return_value=([401,336], None)), \
+                    patch.object(pointer, "tap_owned_client", side_effect=lambda *a, **kw:
+                                  windows_game_input.tap_owned_client(*a, api=win, sleep=lambda _: None, **kw)):
+                self.assertEqual(pointer.run_title_action(33, api, "free_play", 1.5, 1, lambda: True,
+                    lambda _: None, expected_offer=7, closed_offers=pointer.ClosedOfferWaiter(), pointer_audit=audit,
+                    now=Mock(side_effect=[0., 1.5 if late else .01])),
+                    (None, "inline_title_action_pointer_refused"))
+            self.assertEqual((audit["boundary"], win.flags), (boundary, [0xe001]))
+            self.assertEqual(audit["hover"]["status"], "host_deadline" if late else "admitted")
+            api.admit_title_down.assert_called_once_with(7, True, 1500)
+            self.assertEqual(len(api.mock_calls), 1)
+
     def test_hover_witness_reuses_existing_poll_schedule_and_separates_fixed_outcomes(self):
         def clock():
             elapsed, sleeps = [0.], []

@@ -6,7 +6,7 @@ function hySrTitlePointer() {
     let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
     let phase = 'offer', receipt = false, ready = false, closedArmRequested = false;
     let clickListener, audit = null, hoverAudit = null, armReason = 'not_attempted', armSnapshot = null, waiting = null;
-    let captureAudit = null, pressLoss = 'none';
+    let captureAudit = null, pressLoss = 'none', closedHoverRequested = false;
 
     // Scalar observations from the first good RPC offer onward. No new
     // memory reads, clocks, or entitlement to use an older offer.
@@ -23,7 +23,8 @@ function hySrTitlePointer() {
     function lost(reason) {
         if (audit && phase === 'offer' && candidate && audit.first_loss === 'none')
             audit.first_loss = reason;
-        if (waiting && waiting.id !== null) finishClosed(waiting, {status: 'changed'});
+        if (waiting && waiting.kind !== 'hover' && waiting.id !== null)
+            finishClosed(waiting, {status: 'changed'});
     }
     function publishOffer(polled) {
         if (!audit) audit = {polls: 0, resamples: 0, reoffered: 0, first_loss: 'none',
@@ -40,14 +41,20 @@ function hySrTitlePointer() {
         if (id !== null && (!candidate || candidate.id !== id || issued !== id))
             return {status: 'changed'};
         if (window !== null) closedArmRequested = true;
+        return waitForClose(id, timeoutMs, window === null ? 'offer' : 'arm', window);
+    }
+    function waitForClose(id, timeoutMs, kind, window = null) {
         return new Promise(resolve => {
-            const request = {id, window, previousOpen: opened, resolve, timer: null,
-                started: window === null ? null : Date.now(), timeoutMs};
+            const request = {id, kind, window, previousOpen: opened, resolve, timer: null,
+                started: kind === 'offer' ? null : Date.now(), timeoutMs};
             waiting = request;
-            request.timer = setTimeout(() => finishClosed(request, {status: 'timeout'}), timeoutMs);
+            request.timer = setTimeout(() => {
+                if (kind === 'hover') finishHover(request, 'deadline');
+                else finishClosed(request, {status: 'timeout'});
+            }, timeoutMs);
         });
     }
-    function armExpired(request) {
+    function closedExpired(request) {
         // The timer callback can lag behind this pump. The host retains a
         // separate monotonic deadline that alone can authorize later input.
         const elapsed = Date.now() - request.started;
@@ -155,6 +162,7 @@ function hySrTitlePointer() {
         if (closedArmRequested && phase === 'press' && pressLoss === 'none')
             pressLoss = reason === 'read_unavailable' ? 'scope_or_read_refused' : reason;
         lost(reason);
+        if (waiting?.kind === 'hover') finishHover(waiting, 'scope_lost');
         if (ticket) phase = 'unverified';
         candidate = opened = null;
     }
@@ -224,9 +232,19 @@ function hySrTitlePointer() {
                     if (!good(s, a)) reject();
                     else {
                         ticket.hovered = hover(a);
-                        if (hoverAudit) {
-                            hoverAudit.closes = inc(hoverAudit.closes);
-                            if (ticket.hovered) hoverAudit.matches = inc(hoverAudit.matches);
+                        const request = waiting?.kind === 'hover' ? waiting : null;
+                        // This is the old hover sample, but only a bracket
+                        // begun after the one-shot request can authorize it.
+                        if (!request || request.previousOpen !== before) {
+                            if (hoverAudit) {
+                                hoverAudit.closes = inc(hoverAudit.closes);
+                                if (ticket.hovered) hoverAudit.matches = inc(hoverAudit.matches);
+                            }
+                            if (request) {
+                                if (closedExpired(request)) finishHover(request, 'deadline');
+                                else if (a.thread !== thread) finishHover(request, 'scope_lost');
+                                else if (ticket.hovered) finishHover(request, admitPress(request.id, request));
+                            }
                         }
                     }
                 } else {
@@ -305,11 +323,11 @@ function hySrTitlePointer() {
     function armAt(s, id, window, request = null) {
         armReason = 'native_window_read_error';
         if (u32(s.hyp + 0x14c) !== window) return armRefused('native_window_mismatch');
-        if (request && armExpired(request)) return 'timeout';
+        if (request && closedExpired(request)) return 'timeout';
         const click = installClick();
         if (click !== null) return armRefused(click);
         if (request) {
-            if (armExpired(request)) return 'timeout';
+            if (closedExpired(request)) return 'timeout';
             if (waiting !== request || busy || opened || phase !== 'offer'
                 || candidate?.id !== id || issued !== id) return armRefused('generation_mismatch');
             // Attach/flush can be slow; do not commit a ticket for an owner,
@@ -319,7 +337,7 @@ function hySrTitlePointer() {
             if (!good(s, last)) return armRefused('snapshot_refused', problem(last));
             armReason = 'native_window_read_error';
             if (u32(s.hyp + 0x14c) !== window) return armRefused('native_window_mismatch');
-            if (armExpired(request)) return 'timeout';
+            if (closedExpired(request)) return 'timeout';
         }
         candidate = null;
         ticket = {id, window, sample: s, hovered: false, pressed: false};
@@ -330,7 +348,7 @@ function hySrTitlePointer() {
     }
 
     function finishArm(request, s, thread) {
-        if (armExpired(request)) return finishClosed(request, {status: 'timeout'});
+        if (closedExpired(request)) return finishClosed(request, {status: 'timeout'});
         if (issued !== request.id || s.thread !== thread)
             return finishClosed(request, {status: 'changed'});
         let point;
@@ -340,6 +358,36 @@ function hySrTitlePointer() {
         if (point === 'timeout' || point === null)
             finishClosed(request, {status: point === 'timeout' ? 'timeout' : 'refused'});
         else finishClosed(request, {status: 'armed', id: request.id, point});
+    }
+
+    function hoverReply(reason, stats = null) {
+        return {admitted: reason === 'admitted', reason,
+            closes: stats?.closes ?? 0, matches: stats?.matches ?? 0};
+    }
+    function finishHover(request, reason) {
+        finishClosed(request, {id: request.id, ...hoverReply(reason, hoverAudit)});
+    }
+    function admitPress(id, request = null) {
+        if (busy) return 'pump_busy';
+        if (phase !== 'hover') return 'not_hover_phase';
+        if (ticket.id !== id) return 'generation_mismatch';
+        if (!ticket.hovered) return 'no_latched_hover';
+        try {
+            const s = ticket.sample;
+            if (!windowStillOwns(s)) return 'native_window_mismatch';
+            if (!stable(s, false, cur => windowStillOwns(cur) && hover(cur))) return 'live_sample_refused';
+            if (request) {
+                if (waiting !== request || busy || opened || phase !== 'hover' || ticket.id !== id)
+                    return 'scope_lost';
+                if (closedExpired(request)) return 'deadline';
+            }
+            phase = 'press';
+            return 'admitted';
+        } catch (_) {
+            if (request) finishHover(request, 'read_unavailable');
+            reject();
+            return 'read_unavailable';
+        }
     }
 
     return {enterPump, enter, leave, reject,
@@ -381,26 +429,23 @@ function hySrTitlePointer() {
                 return armAt(s, id, window);
             } catch (_) { reject(); return armRefused(armReason); }
         },
+        awaitClosedDown(id, timeoutMs) {
+            if (waiting || closedHoverRequested || !closedArmRequested || !Number.isInteger(timeoutMs)
+                || timeoutMs < 1 || timeoutMs > 1500) return {id, ...hoverReply('unavailable')};
+            if (phase !== 'hover') return {id, ...hoverReply('not_hover_phase')};
+            if (ticket.id !== id) return {id, ...hoverReply('generation_mismatch')};
+            closedHoverRequested = true;
+            // Win32 has observed and rechecked arrival before this RPC.
+            hoverAudit = {closes: 0, matches: 0};
+            return waitForClose(id, timeoutMs, 'hover');
+        },
         down(id, diagnose = false) {
-            // The authored host calls this only after Win32 observes and
-            // rechecks the target position. Count no earlier closed pump.
+            // An older synchronous/latched admission is not a fallback.
+            if (closedHoverRequested) return diagnose === true ? hoverReply('unavailable') : false;
             const watch = diagnose === true && closedArmRequested && ticket?.id === id;
             if (watch && !hoverAudit) hoverAudit = {closes: 0, matches: 0};
-            const reply = reason => diagnose === true
-                ? {admitted: reason === 'admitted', reason,
-                    closes: watch ? hoverAudit.closes : 0, matches: watch ? hoverAudit.matches : 0}
-                : reason === 'admitted';
-            if (busy) return reply('pump_busy');
-            if (phase !== 'hover') return reply('not_hover_phase');
-            if (ticket.id !== id) return reply('generation_mismatch');
-            if (!ticket.hovered) return reply('no_latched_hover');
-            try {
-                if (!windowStillOwns(ticket.sample)) return reply('native_window_mismatch');
-                if (!stable(ticket.sample, false, s => windowStillOwns(s) && hover(s)))
-                    return reply('live_sample_refused');
-                phase = 'press';
-                return reply('admitted');
-            } catch (_) { reject(); return reply('read_unavailable'); }
+            const reason = admitPress(id);
+            return diagnose === true ? hoverReply(reason, watch ? hoverAudit : null) : reason === 'admitted';
         },
         up(id, diagnose = false) {
             // The first such host RPC follows a successful Win32 DOWN
