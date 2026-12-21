@@ -148,9 +148,16 @@ func _draw_text(dst: UrgalSurface, text: String, rect: Rect2i, color: Color, sha
 				var top := cy - (_font_size - 3)
 				if ink.size.y <= line_height:
 					gy = clampi(gy, top - ink.position.y, top + line_height - ink.end.y)
+			var coverage: PackedByteArray
+			if fixed_cell_width > 0 and g.has("coverage_runs"):
+				# The atlas crop is an owned, immutable glyph snapshot.
+				# Keep a single lazy coverage index in the existing record.
+				if g.coverage_runs == null:
+					g.coverage_runs = _fixed_cell_coverage_runs(g_img)
+				coverage = g.coverage_runs
 			if shadow_color.a > 0.01:
-				_blit_glyph_tinted(dst.image, g_img, gx + 1, gy + 1, shadow_color, rect)
-			_blit_glyph_tinted(dst.image, g_img, gx, gy, color, rect)
+				_blit_glyph_tinted(dst.image, g_img, gx + 1, gy + 1, shadow_color, rect, coverage)
+			_blit_glyph_tinted(dst.image, g_img, gx, gy, color, rect, coverage)
 
 		cx += adv
 		drawn += 1
@@ -239,10 +246,47 @@ func _extract_glyph_from_rid(ts: TextServer, rid: RID, size_key: Vector2i, glyph
 			var sub := atlas.get_region(Rect2i(rx, ry, rw, rh))
 			rec["img"] = sub
 			rec["off"] = Vector2i(int(round(off.x)), int(round(off.y)))
+			rec["coverage_runs"] = null
 	return rec
 
 
-static func _blit_glyph_tinted(dst: Image, glyph: Image, dst_x: int, dst_y: int, tint: Color, clip: Rect2i) -> void:
+# Store (row, first column, past-end column) for exactly nonzero alpha.
+# Sparse coverage only removes transparent samples; the blitter still
+# reads every retained Color and uses the same alpha threshold and rounding.
+static func _fixed_cell_coverage_runs(glyph: Image) -> PackedByteArray:
+	var bpp := 2 if glyph.get_format() == Image.FORMAT_LA8 else (
+		4 if glyph.get_format() == Image.FORMAT_RGBA8 else 0)
+	var size := glyph.get_size()
+	var area := size.x * size.y
+	if bpp == 0 or glyph.has_mipmaps() or size.x > 64 or size.y > 64 or area < 64:
+		return PackedByteArray()
+	var data := glyph.get_data()
+	var runs := PackedByteArray()
+	var covered := 0
+	for y in size.y:
+		var first := -1
+		for x in size.x:
+			if data[(y * size.x + x) * bpp + bpp - 1] > 0:
+				if first < 0:
+					first = x
+			elif first >= 0:
+				runs.append(y)
+				runs.append(first)
+				runs.append(x)
+				covered += x - first
+				first = -1
+		if first >= 0:
+			runs.append(y)
+			runs.append(first)
+			runs.append(size.x)
+			covered += size.x - first
+		if runs.size() > area or covered * 5 > area * 4:
+			return PackedByteArray() # Dense/pathological masks use the original scan.
+	return runs
+
+
+static func _blit_glyph_tinted(dst: Image, glyph: Image, dst_x: int, dst_y: int, tint: Color, clip: Rect2i,
+		coverage := PackedByteArray()) -> void:
 	var gw := glyph.get_width()
 	var gh := glyph.get_height()
 	var dw := dst.get_width()
@@ -253,14 +297,16 @@ static func _blit_glyph_tinted(dst: Image, glyph: Image, dst_x: int, dst_y: int,
 	var y1 := mini(clip.position.y + clip.size.y, dh)
 	var fmt := glyph.get_format()
 
-	for y in range(gh):
+	var sparse := dst != glyph and not coverage.is_empty() and is_finite(tint.a)
+	for row in (int(coverage.size() / 3) if sparse else gh):
+		var y := int(coverage[row * 3]) if sparse else row
 		var py := dst_y + y
 		if py < y0 or py >= y1:
 			continue
-		for x in range(gw):
+		var first := int(coverage[row * 3 + 1]) if sparse else 0
+		var end := int(coverage[row * 3 + 2]) if sparse else gw
+		for x in range(maxi(first, x0 - dst_x), mini(end, x1 - dst_x)):
 			var px := dst_x + x
-			if px < x0 or px >= x1:
-				continue
 			var gp := glyph.get_pixel(x, y)
 			var cov := gp.a if (fmt == Image.FORMAT_RGBA8 or fmt == Image.FORMAT_LA8) else gp.r
 			var a := cov * tint.a

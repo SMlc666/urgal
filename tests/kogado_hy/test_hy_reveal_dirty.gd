@@ -206,8 +206,85 @@ func _check_novel_submission() -> void:
 	p.free()
 
 
+func _novel_followup_trace(indexed: bool) -> Array:
+	var p := _open("あい\nうえ", true)
+	if p == null:
+		return []
+	var vm := p.engine.vm
+	vm.active_bg = -3
+	vm.strings.append("おか")
+	vm.code = vm.code.slice(0, 10) + PackedByteArray([0x41, 0, 1, 0, 2, 0, 0, 0, 0x40, 0, 0x49, 0])
+	var font := p.surface_renderer.font
+	var atlas := "あいうえおか"
+	for i in atlas.length():
+		# Both formats used by atlas crops; negative origin and adjacent
+		# shadows overlap. Dim ink must not be mistaken for transparent.
+		var fmt := Image.FORMAT_LA8 if i % 2 == 0 else Image.FORMAT_RGBA8
+		var ink := Image.create_empty(26, 21, false, fmt)
+		for y: int in [0, 2, 7, 20]:
+			for x: int in [0, 1, 5, 6, 7, 23, 24, 25]:
+				ink.set_pixel(x, y, Color8(255, 255, 255, 255 if x == 5 else (8 + i * 7)))
+		var glyph := {"img": ink, "off": Vector2i(-2, -15), "adv": 20}
+		if indexed:
+			glyph.coverage_runs = null
+		font._glyph_cache[atlas.unicode_at(i)] = glyph
+	var fb := p.framebuffer
+	var point := p.surface_renderer.subwin_rect("NovelText").position + Vector2i(3, 52)
+	var trace := []
+	var uploads := [0]
+	var changed := func() -> void: uploads[0] += 1
+	var submitted := func(_seq: int, _stamp: int, image: Image) -> void:
+		trace.append([vm.pc, int(p.avg_visible_chars), vm.waiting_click, uploads[0], image.get_data()])
+	fb.texture.changed.connect(changed)
+	fb.canvas_submitted.connect(submitted)
+	p._process(10.0)
+	p._process(1.0 / 30.0)
+	check(vm.pc == 10 and vm.waiting_click, "generated Novel script is at the first genuine WAIT")
+	var old_pixel := fb.surface.image.get_pixelv(point)
+	_click(true)
+	_click(false)
+	check(vm.pc == 20 and vm.revealing_text and fb.surface.image.get_pixelv(point) == old_pixel,
+		"real click preserves earlier lines before first new ink")
+	p._process(0.050)
+	check(fb.surface.image.get_pixelv(point) == old_pixel, "no first appended ink yet")
+	p._process(0.055)
+	check(old_pixel != Color.WHITE and fb.surface.image.get_pixelv(point) == Color.WHITE,
+		"first appended cell is visible after its own positive delivery")
+	p._process(0.100)
+	p._process(1.0 / 30.0)
+	check(vm.pc == 22 and vm.waiting_click, "new text reaches its own WAIT")
+	var before := fb.surface.image.get_pixel(0, 0)
+	vm.active_bg = -2
+	p._render_current_state()
+	check(fb.surface.image.get_pixel(0, 0) != before, "changed stage must reach the texture beneath the same ink")
+	check(uploads[0] == trace.size() and trace.size() >= 6, "every Novel CPU frame still updates the texture")
+	for i in atlas.length():
+		var glyph: Dictionary = font._glyph_cache[atlas.unicode_at(i)]
+		if indexed:
+			var data: PackedByteArray = glyph.coverage_runs
+			check(data.size() > 0 and data.size() <= 26 * 21,
+				"real Novel draw prepared the bounded index for this glyph")
+	fb.canvas_submitted.disconnect(submitted)
+	fb.texture.changed.disconnect(changed)
+	p.free()
+	return trace
+
+
+func _check_novel_coverage_index() -> void:
+	var dense := _novel_followup_trace(false)
+	var sparse := _novel_followup_trace(true)
+	check(not dense.is_empty() and dense == sparse,
+		"old and sparse glyph traversal agree on each RGBA8 frame, upload, and VM state")
+	var solid := Image.create_empty(20, 20, false, Image.FORMAT_RGBA8)
+	solid.fill(Color.WHITE)
+	check(HyBitmapFont._fixed_cell_coverage_runs(solid).is_empty(), "dense glyph stays on dense traversal")
+	check(HyBitmapFont._fixed_cell_coverage_runs(Image.create_empty(20, 20, false, Image.FORMAT_L8)).is_empty(),
+		"unverified atlas format stays on dense traversal")
+
+
 func _run() -> void:
 	_check_novel_submission()
+	_check_novel_coverage_index()
 	for novel: bool in [false, true]:
 		var text: String = NOVEL_TEXT if novel else STATIC_TEXT
 		var gated := _sample(text, novel, false)
