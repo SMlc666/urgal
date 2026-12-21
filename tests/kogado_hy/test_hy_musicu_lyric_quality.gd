@@ -21,6 +21,23 @@ class FixtureFont extends HyBitmapFont:
 		return FixtureFont.new(px)
 
 
+class SoundClock extends "res://engines/kogado_hy/hy_rhythm_playback.gd":
+	# Only these two driver observations are modeled; the actual
+	# performance clock, chart, and canvas submission stay in use.
+	const BASE_DELAY := 0.040
+	var mix_head := 0.0
+	var output_delay := BASE_DELAY
+
+	func point(pcm: int) -> void:
+		mix_head = BASE_DELAY + float(pcm) / HyMusicuController.AUDIO_UNITS_PER_SEC
+
+	func _mixed_seconds() -> float:
+		return mix_head
+
+	func _driver_delay() -> float:
+		return output_delay
+
+
 func _check_missing_musicu_owner() -> void:
 	var p := KogadoHyMainPlayer.new()
 	if not Isolation.attach(root, p):
@@ -62,30 +79,42 @@ func _check_arithmetic() -> void:
 		"source plane clipping cannot paint beyond the requested rectangle")
 
 
-func _probe(word_mode: int, skip_first := false) -> Dictionary:
+func _open_lyric_song(word_mode: int, sound := false) -> KogadoHyMainPlayer:
 	var p := _new_player()
 	if p == null:
 		_need(false, "isolated actual Musicu player")
-		return {}
+		return null
+	if sound:
+		p._performance = SoundClock.new(p)
 	p.surface_renderer.font = FixtureFont.new()
 	p.open_config_menu(p.AppState.TITLE)
 	_click_config(p, "timing_timer")
+	if sound:
+		_click_config(p, "timing_sound")
 	_click_config(p, "word_off")
 	if word_mode != 2:
 		_click_config(p, "word_normal" if word_mode == 0 else "word_hiqual")
 	_click_config(p, "cfg_exit")
 	var saved := HyConfigState.new()
-	_need(saved.load_from_sandbox(p.saves) and saved.word_mode == word_mode
-		and p.config_state.word_mode == word_mode and p.config_state.timing_mode == 1,
-		"real Config clicks and Exit persist the selected lyrics/Timer options")
+	var timing_mode := 0 if sound else 1
+	_need(saved.load_from_sandbox(p.saves) and saved.word_mode == word_mode and saved.timing_mode == timing_mode
+		and p.config_state.word_mode == word_mode and p.config_state.timing_mode == timing_mode,
+		"real Config clicks and Exit persist the selected lyrics/timing options")
 	_need(p.open_song_select() and p.selected_song_code() == SONG, "same fresh Free Play song for each lyric mode")
 	_key(KEY_ENTER)
 	p._process(33.0 / 30.0)
 	if not await _wait_track(p):
 		_need(false, "the chosen song owns the real track")
 		p.free()
-		return {}
+		return null
 	p._process(0.0)
+	return p
+
+
+func _probe(word_mode: int, skip_first := false) -> Dictionary:
+	var p := await _open_lyric_song(word_mode)
+	if p == null:
+		return {}
 	var mc := p.engine.musicu
 	var pixels := p.framebuffer.surface.image
 	var word := p.musicu_renderer.tree.rect("WordP")
@@ -134,6 +163,49 @@ func _probe(word_mode: int, skip_first := false) -> Dictionary:
 		"second": second}
 
 
+func _sound_delivery(p: KogadoHyMainPlayer, frames: Array[PackedByteArray],
+		pcm: int, line: String, expected: PackedByteArray, label: String, paint := true) -> void:
+	var count := frames.size()
+	# This large host delta would reach both words if Timer were used.
+	p._process(0.20)
+	var mc := p.engine.musicu
+	_need(mc.current_pcm_pos == pcm and mc.active_lyric == line, "Sound High chart: " + label)
+	_need(frames.size() == count + int(paint) and not frames.is_empty() and frames.back() == expected,
+		"Sound High submitted WordP: " + label)
+
+
+func _check_sound(high: Dictionary) -> void:
+	var p := await _open_lyric_song(1, true)
+	if p == null:
+		return
+	var wave := p._performance as SoundClock
+	var word := p.musicu_renderer.tree.rect("WordP")
+	var frames: Array[PackedByteArray] = []
+	p.framebuffer.canvas_submitted.connect(func(_seq: int, _t_us: int, image: Image) -> void:
+		frames.append(image.get_region(word).get_data()))
+	wave.point(881)
+	_sound_delivery(p, frames, 881, "", high.initial, "one audio unit before first line")
+	wave.point(882)
+	_sound_delivery(p, frames, 882, "L", high.live, "first line on the exact audio unit")
+	_sound_delivery(p, frames, 882, "L", high.live, "repeated mix sample")
+	wave.point(880)
+	_sound_delivery(p, frames, 882, "L", high.live, "backward mix sample")
+	wave.point(1764)
+	p.audio_mgr.bgm_player.stream_paused = true
+	_sound_delivery(p, frames, 882, "L", high.live, "paused with mix head past the next line", false)
+	p.audio_mgr.bgm_player.stream_paused = false
+	# More buffering after resume: the same mix head is now 441 units earlier.
+	wave.output_delay = 0.045
+	_sound_delivery(p, frames, 1323, "L", high.live, "resume with refreshed output delay")
+	wave.point(2204)
+	_sound_delivery(p, frames, 1763, "L", high.live, "one audio unit before the second line")
+	wave.point(2205)
+	_sound_delivery(p, frames, 1764, "I", high.second, "second line replaces first on the exact audio unit")
+	p._performance.retire()
+	p.audio_mgr.stop_all()
+	p.free()
+
+
 func _run() -> void:
 	_check_missing_musicu_owner()
 	_check_arithmetic()
@@ -158,6 +230,7 @@ func _run() -> void:
 				for field in ["initial", "staff", "unrelated", "score"]:
 					_need(normal[field] == high[field] and high[field] == off[field],
 						"music lyric mode must not change " + field)
+				await _check_sound(high)
 	await create_timer(0.15).timeout
 	print("Musicu lyric quality: failures=", failures)
 	quit(int(failures > 0))
