@@ -632,7 +632,7 @@ jobs:
               }
               if ($entryResult.Count -eq 1) {
                 $candidate = '^{"status":"review_candidate","entry":"(?<entry>class_only|instance_only|same_entry|distinct_entries)","scope":"single_poll_lifetime_unverified"}$'
-                $unavailable = '^{"status":"unavailable","reason":"(?<reason>window_changed|owner_unverified|scope_mismatch|child_or_owned_window|class_unverified|no_game_entry_candidate|window_metadata_unavailable|native_host_unavailable|unsupported_native_build|inline_(dependency|cleanup|provider_close|host|profile|site)_unavailable|inline_title_accessibility_(scope_unavailable|focus_unavailable|scope_timeout))"}$'
+                $unavailable = '^{"status":"unavailable","reason":"(?<reason>window_changed|owner_unverified|scope_mismatch|child_or_owned_window|class_unverified|no_game_entry_candidate|window_metadata_unavailable|native_host_unavailable|unsupported_native_build|inline_(dependency|cleanup|provider_close|host|profile|site)_unavailable|inline_title_accessibility_focus_unavailable|inline_title_window_entry_((ready|arm|close)_unavailable|marker_invalid|(context|command)_retired))"}$'
                 if ($entryExit -eq 0 -and $entryResult[0] -cmatch $candidate) {
                   Write-Output ('{"status":"review_candidate","entry":"' + $Matches.entry + '","scope":"single_poll_lifetime_unverified"}')
                   exit 0

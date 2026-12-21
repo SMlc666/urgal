@@ -92,6 +92,19 @@ _TITLE_ENTRY_REASONS = frozenset({"window_changed", "owner_unverified", "scope_m
                                   "class_unverified", "no_game_entry_candidate", "window_metadata_unavailable"})
 
 
+_ENTRY_READY, _ENTRY_CLOSED = "title_window_entry_ready", "title_window_entry_closed"
+_ENTRY_READY_UNAVAILABLE = "inline_title_window_entry_ready_unavailable"
+_ENTRY_ARM_UNAVAILABLE = "inline_title_window_entry_arm_unavailable"
+_ENTRY_CLOSE_UNAVAILABLE = "inline_title_window_entry_close_unavailable"
+_ENTRY_MARKER_INVALID = "inline_title_window_entry_marker_invalid"
+_ENTRY_RETIRED = {
+    "title_window_entry_context_retired": "inline_title_window_entry_context_retired",
+    "title_window_entry_command_retired": "inline_title_window_entry_command_retired",
+}
+_ENTRY_FAILURES = frozenset({_ENTRY_READY_UNAVAILABLE, _ENTRY_CLOSE_UNAVAILABLE,
+                             _ENTRY_MARKER_INVALID, *_ENTRY_RETIRED.values()})
+
+
 class CleanupUnavailable(Exception):
     pass
 
@@ -117,8 +130,8 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
     input, and reports a known command consumed, not a witnessed offer or
     attribution to a host press. title_accessibility is a separate passive
     examiner of OS-provided button properties between scoped Title polls.
-    title_window_entry reuses that bracket without UIA, reporting only
-    a class/current Win32 procedure candidate classification.
+    title_window_entry is a one-request, same-owner closed-poll sample;
+    it does not run UIA or report more than a Win32 metadata classification.
     """
     if not _valid_title_modes(route, title_command, title_accessibility, title_window_entry):
         return None, "inline_profile_unavailable"
@@ -177,17 +190,14 @@ def _valid_title_modes(route, command, uia, entry=False):
             and (route == "title" or not any(flags)))
 
 
-def _title_accessibility(script, results, pid, deadline, arm, *, window_entry=False):
-    """Passively sample only between closed polls earned after each host request."""
+def _title_accessibility(script, results, pid, deadline, arm):
+    """Census only between closed polls earned after each host request."""
     def wait(expected):
-        marker, value, reason = results.get(timeout=max(0, deadline - monotonic()))
-        if marker != expected or reason is not None:
-            return None, "inline_title_accessibility_scope_unavailable"
-        return value, None
+        marker, _, reason = results.get(timeout=max(0, deadline - monotonic()))
+        return None if marker == expected and reason is None else "inline_title_accessibility_scope_unavailable"
 
     try:
-        _, failure = wait("title_accessibility_ready")
-        if failure:
+        if failure := wait("title_accessibility_ready"):
             return None, failure
         window = foreground_owned_client(pid)
         if window is None:
@@ -197,21 +207,16 @@ def _title_accessibility(script, results, pid, deadline, arm, *, window_entry=Fa
                 return None, "inline_title_accessibility_focus_unavailable"
             if not arm(1) or script.exports_sync.accessibilityphase(1) is not True:
                 return None, "inline_title_accessibility_scope_unavailable"
-            _, failure = wait("title_accessibility_before")
-            if failure:
+            if failure := wait("title_accessibility_before"):
                 return None, failure
             if not intact():
                 return None, "inline_title_accessibility_focus_unavailable"
-            sample = None if window_entry else accessibility.snapshot(pid, window, deadline - monotonic())
+            sample = accessibility.snapshot(pid, window, deadline - monotonic())
             if not intact():
                 return None, "inline_title_accessibility_focus_unavailable"
-            # The new opt-in binds the exact host-owned HWND internally, never
-            # in a receipt. The agent independently checks it is still owned.
-            args = (2, window) if window_entry else (2,)
-            if not arm(2) or script.exports_sync.accessibilityphase(*args) is not True:
+            if not arm(2) or script.exports_sync.accessibilityphase(2) is not True:
                 return None, "inline_title_accessibility_scope_unavailable"
-            entry, failure = wait("title_accessibility_after")
-            if failure:
+            if failure := wait("title_accessibility_after"):
                 return None, failure
             if not intact():
                 return None, "inline_title_accessibility_focus_unavailable"
@@ -219,17 +224,69 @@ def _title_accessibility(script, results, pid, deadline, arm, *, window_entry=Fa
         return None, "inline_title_accessibility_scope_timeout"
     except OSError:
         return None, "inline_title_accessibility_focus_unavailable"
-    if window_entry:
-        if type(entry) is str and entry in _TITLE_ENTRY_CANDIDATES:
-            return {"status": "review_candidate", "entry": entry, "scope": "single_poll_lifetime_unverified"}, None
-        if type(entry) is str and entry in _TITLE_ENTRY_REASONS:
-            return {"status": "unavailable", "reason": entry}, None
-        return None, "inline_title_accessibility_scope_unavailable"
     if sample == "pair":
         return {"status": "candidate_pair", "controls": ["config", "continue"]}, None
     if type(sample) is not str or (sample not in accessibility.STATUSES and sample != "provider_timeout"):
         sample = "provider_unavailable"
     return {"status": "unavailable", "reason": sample}, None
+
+
+def _title_window_entry(script, results, pid, deadline, arm):
+    """One owned foreground request; only a later closed Title poll can answer."""
+    focus_unavailable = "inline_title_accessibility_focus_unavailable"
+
+    def wait(expected, missing):
+        try:
+            marker, value, reason = results.get(timeout=max(0, deadline - monotonic()))
+        except Empty:
+            return None, missing
+        if reason is not None:
+            return None, reason if reason in _ENTRY_FAILURES else missing
+        if marker != expected:
+            return None, _ENTRY_MARKER_INVALID
+        return value, None
+
+    def arm_failure():
+        # Retirement can be queued after ready but before or during the RPC.
+        # A sample never qualifies after an unconfirmed request.
+        try:
+            _, _, reason = results.get_nowait()
+        except Empty:
+            reason = None
+        return None, reason if reason in _ENTRY_FAILURES else _ENTRY_ARM_UNAVAILABLE
+
+    _, failure = wait(_ENTRY_READY, _ENTRY_READY_UNAVAILABLE)
+    if failure:
+        return None, failure
+    try:
+        window = foreground_owned_client(pid)
+        if window is None:
+            return None, focus_unavailable
+        with accessibility.watch_focus(pid, window) as intact:
+            if not intact():
+                return None, focus_unavailable
+            if deadline <= monotonic() or not arm(1):
+                return arm_failure()
+            try:
+                accepted = script.exports_sync.requesttitlewindowentry(window)
+            except Exception:  # RPC failures may contain private details.
+                return arm_failure()
+            if accepted is not True:
+                return arm_failure()
+            if not intact():
+                return None, focus_unavailable
+            entry, failure = wait(_ENTRY_CLOSED, _ENTRY_CLOSE_UNAVAILABLE)
+            if failure:
+                return None, failure
+            if not intact():
+                return None, focus_unavailable
+    except OSError:
+        return None, focus_unavailable
+    if type(entry) is str and entry in _TITLE_ENTRY_CANDIDATES:
+        return {"status": "review_candidate", "entry": entry, "scope": "single_poll_lifetime_unverified"}, None
+    if type(entry) is str and entry in _TITLE_ENTRY_REASONS:
+        return {"status": "unavailable", "reason": entry}, None
+    return None, _ENTRY_MARKER_INVALID
 
 
 def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress=None,
@@ -298,19 +355,30 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         with lock:
             if settled:
                 return
-            if passive:
-                entry = None
-                if title_window_entry and received == 2:
-                    if (type(payload) is dict and payload.keys() == {"marker", "entry"}
-                            and type(payload["marker"]) is str and type(payload["entry"]) is str
-                            and (payload["entry"] in _TITLE_ENTRY_CANDIDATES or payload["entry"] in _TITLE_ENTRY_REASONS)):
-                        marker, entry = payload["marker"], payload["entry"]
-                    else:
-                        marker = None
-                if marker == accessibility_markers[received] and received == armed_for:
+            if title_window_entry:
+                if received == armed_for == 0 and marker == _ENTRY_READY:
+                    received = 1
+                    results.put_nowait((_ENTRY_READY, None, None))
+                    return
+                settled = True
+                if (received == armed_for == 1 and type(payload) is dict
+                        and payload.keys() == {"marker", "entry"} and payload["marker"] == _ENTRY_CLOSED
+                        and type(payload["entry"]) is str
+                        and (payload["entry"] in _TITLE_ENTRY_CANDIDATES or payload["entry"] in _TITLE_ENTRY_REASONS)):
+                    results.put_nowait((_ENTRY_CLOSED, payload["entry"], None))
+                else:
+                    reason = _ENTRY_RETIRED.get(marker)
+                    if marker == "title_window_entry_ready_invalid":
+                        reason = _ENTRY_READY_UNAVAILABLE
+                    elif marker == "title_window_entry_close_invalid":
+                        reason = _ENTRY_CLOSE_UNAVAILABLE
+                    results.put_nowait((None, None, reason or _ENTRY_MARKER_INVALID))
+                return
+            if title_accessibility:
+                if (marker == accessibility_markers[received] and received == armed_for):
                     received += 1
                     settled = received == len(accessibility_markers)
-                    results.put_nowait((marker, entry, None))
+                    results.put_nowait((marker, None, None))
                 else:
                     settled = True
                     results.put_nowait((None, None, "inline_title_accessibility_scope_unavailable"))
@@ -407,8 +475,10 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         phase("resumed")
         if until is None:
             until = monotonic() + timeout
-        if passive:
-            return _title_accessibility(script, results, pid, until, arm_stage, window_entry=title_window_entry)
+        if title_window_entry:
+            return _title_window_entry(script, results, pid, until, arm_stage)
+        if title_accessibility:
+            return _title_accessibility(script, results, pid, until, arm_stage)
         flow = []
         first = None
         bound_window = None

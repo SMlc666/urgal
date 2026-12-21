@@ -107,6 +107,7 @@ if (input.nativeEntry) {
                 args[1].add(16).writeU32(0x1000);
                 args[1].add(20).writeU32(s.protect ?? 0x20);
                 args[1].add(24).writeU32(0x1000000);
+                if (input.nativeEntry.afterMapping) load(input.nativeEntry.afterMapping);
                 return s.querySize ?? 28;
             }
             throw Error('unexpected native call');
@@ -128,6 +129,10 @@ if (output.ready) {
     for (const step of input.steps) {
         if (step.phase !== undefined) {
             (output.phases ??= []).push(scope.rpc.exports.accessibilityphase(step.phase, step.expectedWindow));
+            continue;
+        }
+        if (step.requestWindow !== undefined) {
+            (output.requests ??= []).push(scope.rpc.exports.requesttitlewindowentry(step.requestWindow));
             continue;
         }
         load(step.mem);
@@ -797,12 +802,16 @@ class YosugaInlineTests(unittest.TestCase):
         vm.words(0x3051C, 0x25196)
         poll = {"ctx": vm.edi, "caller": 0x448615, "retval": 4,
                 "mem": [[address, list(data)] for address, data in vm.mem.items()]}
-        ready, before, after = ["title_accessibility_" + x for x in ("ready", "before", "after")]
-        armed = {"phase": 2, "expectedWindow": 91}
+        ready, closed = "title_window_entry_ready", "title_window_entry_closed"
+        armed = {"requestWindow": 91}
+        pending = {k: v for k, v in poll.items() if k != "retval"} | {"defer": True}
+        close = {"mem": poll["mem"], "closeDeferred": 4}
+        other = [[at, list(struct.pack("<I", 0x37622)) if at == vm.saved + 0x1C else data]
+                 for at, data in poll["mem"]]
 
-        def run(*steps, sightings=(), mode="title_window_entry"):
+        def run(*steps, sightings=(), mode="title_window_entry", after_mapping=None):
             data = dict(siteBytes=site, arch="ia32", rules=rules[:1], diagnostic=mode, steps=steps,
-                        nativeEntry={"samples": sightings})
+                        nativeEntry={"samples": sightings, "afterMapping": after_mapping})
             if mode is None:
                 data.pop("diagnostic")
             proc = subprocess.run(["node", "-e", _GUM_FIXTURE, str(inline.SCRIPT)], input=json.dumps(data),
@@ -826,25 +835,45 @@ class YosugaInlineTests(unittest.TestCase):
                 (({}, {"protect": 0x104}), "no_game_entry_candidate", True),
                 (({}, {"querySize": 0}), "no_game_entry_candidate", True)):
             with self.subTest(entry=entry, sightings=sightings):
-                result = run(poll, {"phase": 1}, poll, armed, poll, poll, sightings=sightings)
-                self.assertEqual(result["messages"], [ready, before, {"marker": after, "entry": entry}], result)
+                result = run(poll, armed, poll, poll, armed, sightings=sightings)
+                self.assertEqual(result["messages"], [ready, {"marker": closed, "entry": entry}], result)
                 self.assertEqual(result["installs"], [0x45BCC0])
-                self.assertEqual(result["phases"], [True, True])
+                self.assertEqual(result["requests"], [True, False])
                 self.assertTrue(all(x == 171 for x in result["lastErrors"]))
                 self.assertEqual(any(j.startswith("GetWindowLong") for j in result["winCalls"]), procedure_reads)
                 self.assertLessEqual(result["winCalls"].count("VirtualQuery"), 2)
                 if sightings and sightings[0].get("class") == 1:
                     self.assertNotIn("VirtualQuery", result["winCalls"])
-        result = run(poll, {"phase": 1}, poll, {"phase": 2}, poll)
-        self.assertEqual(result["messages"], [ready, before])
-        self.assertEqual(result["phases"], [True, False])
+        result = run(armed, poll, {"requestWindow": 0}, {"phase": 1}, poll)
+        self.assertEqual(result["messages"], [ready])
+        self.assertEqual(result["requests"], [False, False])
+        self.assertEqual(result["phases"], [False])
         self.assertEqual(result["winCalls"], [])
-        for invalid in (dict(poll, retval=0), dict(poll, window=0x50104)):
-            result = run(poll, {"phase": 1}, poll, armed, invalid)
-            self.assertEqual(result["messages"], [ready, before, "title_accessibility_scope_lost"])
+        result = run(poll, pending, armed, armed, close)
+        self.assertEqual(result["messages"], [ready])
+        self.assertEqual(result["requests"], [True, False])
+        self.assertEqual(result["winCalls"], [])
+        result = run(poll, pending, armed, close, poll)
+        self.assertEqual(result["messages"], [ready, {"marker": closed, "entry": "same_entry"}])
+        for invalid, retirement in (
+                (dict(poll, retval=0), "command_retired"),
+                (dict(poll, window=0x50104), "context_retired"),
+                (dict(poll, mem=other), "context_retired"),
+                (dict(poll, leaveMem=other), "close_invalid")):
+            result = run(poll, armed, invalid, armed, poll)
+            self.assertEqual(result["messages"], [ready, "title_window_entry_" + retirement])
+            self.assertEqual(result["requests"], [True, False])
             self.assertEqual(result["winCalls"], [])
-        result = run(poll, {"phase": 1}, poll, {"phase": 2}, poll, mode="title_accessibility")
-        self.assertEqual(result["messages"], [ready, before, after])
+        result = run(dict(poll, leaveMem=other), armed)
+        self.assertEqual(result["messages"], ["title_window_entry_ready_invalid"])
+        self.assertEqual(result["requests"], [False])
+        result = run(poll, armed, poll, after_mapping=other)
+        self.assertEqual(result["messages"], [ready, "title_window_entry_close_invalid"])
+        self.assertIn("VirtualQuery", result["winCalls"])
+        self.assertTrue(all(x == 171 for x in result["lastErrors"]))
+        result = run(poll, armed, {"phase": 1}, poll, {"phase": 2}, poll, mode="title_accessibility")
+        self.assertEqual(result["messages"], ["title_accessibility_" + x for x in ("ready", "before", "after")])
+        self.assertEqual(result["requests"], [False])
         self.assertEqual(result["winCalls"], [])
         result = run(poll, mode=None)
         self.assertEqual(result["messages"], ["title"])
@@ -879,20 +908,32 @@ class YosugaInlineTests(unittest.TestCase):
                 cli.main()
             observe.assert_not_called()
 
-    def test_window_entry_host_accepts_only_scalar_bracket_receipt_and_never_clicks(self):
+    def test_window_entry_host_accepts_one_fresh_scalar_reply_and_fails_by_phase(self):
         exe = Path("fixture") / "yosuga.exe"
-        prefix = "title_accessibility_"
+        marker = "title_window_entry_"
+        prefix = "inline_title_window_entry_"
+        candidate = {"marker": marker + "closed", "entry": "same_entry"}
         summary = {"status": "review_candidate", "entry": "same_entry", "scope": "single_poll_lifetime_unverified"}
-        for outcome, expected in (
-                ({"marker": prefix + "after", "entry": "same_entry"}, (summary, None)),
-                ({"marker": prefix + "after", "entry": "scope_mismatch"},
-                 ({"status": "unavailable", "reason": "scope_mismatch"}, None)),
-                ({"marker": prefix + "after", "entry": "same_entry", "hwnd": 91},
-                 (None, "inline_title_accessibility_scope_unavailable")),
-                ({"marker": prefix + "after", "entry": ["same_entry"]},
-                 (None, "inline_title_accessibility_scope_unavailable")),
-                (prefix + "after", (None, "inline_title_accessibility_scope_unavailable"))):
-            with self.subTest(outcome=outcome):
+        for mode, outcome, expected in (
+                ("valid", candidate, (summary, None)),
+                ("valid", dict(candidate, entry="scope_mismatch"), ({"status": "unavailable", "reason": "scope_mismatch"}, None)),
+                ("valid", dict(candidate, hwnd=91), (None, prefix + "marker_invalid")),
+                ("valid", dict(candidate, entry=["same_entry"]), (None, prefix + "marker_invalid")),
+                ("valid", marker + "closed", (None, prefix + "marker_invalid")),
+                ("valid", marker + "close_invalid", (None, prefix + "close_unavailable")),
+                ("valid", marker + "command_retired", (None, prefix + "command_retired")),
+                ("no_ready", None, (None, prefix + "ready_unavailable")),
+                ("bad_ready", None, (None, prefix + "ready_unavailable")),
+                ("wrong_ready", None, (None, prefix + "marker_invalid")),
+                ("premature", None, (None, prefix + "marker_invalid")),
+                ("retired_before_arm", None, (None, prefix + "context_retired")),
+                ("arm_refused", None, (None, prefix + "arm_unavailable")),
+                ("arm_error", None, (None, prefix + "arm_unavailable")),
+                ("arm_refused", candidate, (None, prefix + "arm_unavailable")),
+                ("arm_refused", marker + "command_retired", (None, prefix + "command_retired")),
+                ("valid", None, (None, prefix + "close_unavailable")),
+                ("focus_lost", candidate, (None, "inline_title_accessibility_focus_unavailable"))):
+            with self.subTest(mode=mode, outcome=outcome):
                 dev = Mock()
                 dev.spawn.return_value = 123
                 session = dev.attach.return_value
@@ -904,25 +945,42 @@ class YosugaInlineTests(unittest.TestCase):
                 def send(payload):
                     script.on.call_args.args[1]({"type": "send", "payload": payload}, None)
 
-                def request(*args):
-                    history.append(args)
-                    send(prefix + "before" if args == (1,) else outcome)
-                    return True
+                def resume(_):
+                    if mode == "no_ready":
+                        return
+                    if mode == "bad_ready":
+                        send(marker + "ready_invalid")
+                        return
+                    send("title_accessibility_ready" if mode == "wrong_ready" else marker + "ready")
+                    if mode == "premature":
+                        send(candidate)
+                    if mode == "retired_before_arm":
+                        send(marker + "context_retired")
+
+                def request(window):
+                    history.append(window)
+                    if mode == "arm_error":
+                        raise RuntimeError("must not expose private information")
+                    if outcome is not None:
+                        send(outcome)
+                    return mode != "arm_refused"
 
                 @contextmanager
                 def focus(*_):
-                    yield lambda: True
+                    yield lambda: not (mode == "focus_lost" and history)
 
-                script.exports_sync.accessibilityphase.side_effect = request
-                dev.resume.side_effect = lambda _: send(prefix + "ready")
+                script.exports_sync.requesttitlewindowentry.side_effect = request
+                dev.resume.side_effect = resume
                 with patch.object(inline, "tap_owned_client") as tap, patch.object(inline, "tap_owned_escape") as esc, \
                         patch.object(inline, "foreground_owned_client", return_value=91), \
                         patch.object(inline.accessibility, "watch_focus", side_effect=focus), \
                         patch.object(inline.accessibility, "snapshot") as uia:
                     got = inline._owned(dev, exe.parent, exe, .05, ProcessLookupError, title_window_entry=True)
                 self.assertEqual(got, expected)
-                self.assertEqual(history, [(1,), (2, 91)])
+                self.assertEqual(history, [] if mode in (
+                    "no_ready", "bad_ready", "wrong_ready", "premature", "retired_before_arm") else [91])
                 self.assertEqual(script.exports_sync.install.call_args.args[-1], "title_window_entry")
+                script.exports_sync.accessibilityphase.assert_not_called()
                 tap.assert_not_called()
                 esc.assert_not_called()
                 uia.assert_not_called()

@@ -1,4 +1,5 @@
 """One native Hy title observation; not an input or render comparator."""
+from threading import Event, Thread
 from time import monotonic, sleep
 
 from .hy_sr_ui_pump import CENSUS_REASONS
@@ -18,15 +19,99 @@ def live_poll(check, seconds, alive, *, now=monotonic, wait=sleep):
     return None
 
 
-def read_title_offer(api):
-    value = api.title_offer()
-    if value is None:
-        return None
+def _title_offer(value):
     if (type(value) is not dict or value.keys() != {"id", "controls"}
             or type(value["id"]) is not int or not 0 < value["id"] < 2**32
             or type(value["controls"]) is not list or value["controls"] != PAIR):
         raise ValueError("unverified_title_offer")
     return value
+
+
+def read_title_offer(api):
+    value = api.title_offer()
+    return None if value is None else _title_offer(value)
+
+
+class TitleOfferChanged(ValueError):
+    """The previously issued live generation is no longer available."""
+
+
+class TitleOfferHostDeadline(TimeoutError):
+    """A provider reply is still pending; close the owned child, do not retry."""
+
+
+def _closed_offer_rpc(api, expected, seconds):
+    return api.await_closed_title_offer(expected, int(seconds * 1000))
+
+
+class ClosedOfferWaiter:
+    """Host deadline for Frida 17.25.2's uncancellable synchronous RPC wait.
+
+    The owned child must be stopped/detached before reaping a timed-out
+    waiter. Frida completes its pending RPCs on script destruction.
+    """
+    def __init__(self):
+        self.thread = None
+
+    def request(self, api, expected, seconds):
+        if self.thread is not None:
+            raise TitleOfferHostDeadline("closed_title_rpc_still_pending")
+        deadline = monotonic() + seconds
+        done, reply = Event(), []
+
+        def read_once():
+            try:
+                reply.append((None, _closed_offer_rpc(api, expected, seconds)))
+            except BaseException as exc:
+                error = exc if isinstance(exc, Exception) else RuntimeError("closed_title_worker_unavailable")
+                reply.append((error, None))
+            finally:
+                done.set()
+
+        worker = Thread(target=read_once, daemon=True)
+        worker.start()
+        self.thread = worker
+        if not done.wait(max(0, deadline - monotonic())):
+            raise TitleOfferHostDeadline("closed_title_host_deadline")
+        self.thread.join()
+        self.thread = None
+        error, result = reply[0]
+        if error is not None:
+            raise error
+        return result
+
+    def reap_after_close(self):
+        if self.thread is None:
+            return True
+        self.thread.join(timeout=1)
+        if self.thread.is_alive():
+            return False
+        self.thread = None
+        return True
+
+
+def wait_closed_title_offer(api, timeout, alive, *, waiter, expected=None, now=monotonic):
+    """One provider reply triggered by a later owned closed native pump."""
+    if not alive():
+        return None
+    deadline = now() + timeout
+    result = waiter.request(api, expected, timeout)
+    if now() >= deadline or not alive():
+        return None  # A late positive cannot authorize the next operation.
+    if type(result) is not dict:
+        raise ValueError("unverified_closed_title_offer")
+    status = result.get("status")
+    if status == "ok" and result.keys() == {"status", "offer"}:
+        offer = _title_offer(result["offer"])
+        if expected is None or offer["id"] == expected:
+            return offer
+        raise TitleOfferChanged("closed_title_generation_changed")
+    if result.keys() == {"status"}:
+        if status == "changed":
+            raise TitleOfferChanged("closed_title_generation_changed")
+        if status == "timeout":
+            return None
+    raise ValueError("unverified_closed_title_offer")
 
 
 _OFFER_AUDIT_CAP = 255
@@ -81,7 +166,7 @@ def read_title_arm_audit(api):
 
 
 def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
-                     *, expected_offer=None, now=monotonic, wait=sleep):
+                     *, expected_offer=None, closed_offers=None, now=monotonic, wait=sleep):
     """Use one semantic offer in a fresh owned child, never retry a dose."""
     if type(action) is not str or action not in SUPPORTED_ACTIONS:
         return None, "inline_title_action_unsupported"
@@ -100,7 +185,14 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
     window = owned_window() if expected_offer is not None else None
     if expected_offer is not None and not window:
         return None, "inline_title_action_window_unverified"
-    current = poll(lambda: read_title_offer(api), timeout)
+    try:
+        current = (wait_closed_title_offer(api, timeout, alive, waiter=closed_offers,
+                                           expected=expected_offer, now=now)
+                   if closed_offers is not None else poll(lambda: read_title_offer(api), timeout))
+    except TitleOfferHostDeadline:
+        return None, "inline_title_offer_host_deadline"
+    except TitleOfferChanged:
+        return None, "inline_title_offer_changed"
     if current is not None and expected_offer is not None and current["id"] != expected_offer:
         return None, "inline_title_offer_changed"
     if current is None or action not in current["controls"]:
