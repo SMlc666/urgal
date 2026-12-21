@@ -39,49 +39,58 @@ class Section:
     stop: int
     raw: int
     exec: bool
+    decoder_code: bool
 
 class PE:
     def __init__(self, data):
         self.data = data
-        require(0x100 <= len(data) <= MAX_FILE and data[:2] == b"MZ", "pe_shape_unverified")
+        require(0x100 <= len(data) <= MAX_FILE and data[:2] == b"MZ", "pe_dos_header_unverified")
         pos = struct.unpack_from("<I", data, 0x3C)[0]
-        require(0x40 <= pos <= 0x1000 and pos + 24 <= len(data), "pe_shape_unverified")
+        require(0x40 <= pos <= 0x1000 and pos + 24 <= len(data), "pe_coff_offset_unverified")
         sig, machine, count, _, _, _, optional, _ = struct.unpack_from("<4sHHIIIHH", data, pos)
         off = pos + 24
         require(sig == b"PE\0\0" and machine == 0x14C and 1 <= count <= 24 and
                 0x70 <= optional <= 0x200 and off + optional + 40 * count <= len(data),
-                "pe_shape_unverified")
+                "pe_coff_header_unverified")
         require(struct.unpack_from("<H", data, off)[0] == 0x10B and
-                struct.unpack_from("<I", data, off + 28)[0] == BASE, "pe_shape_unverified")
+                struct.unpack_from("<I", data, off + 28)[0] == BASE, "pe_optional_header_unverified")
         extent, header = struct.unpack_from("<II", data, off + 56)
-        require(0 < off + optional + 40 * count <= header <= len(data) and
-                header < extent <= 16 << 20, "pe_shape_unverified")
+        require(0 < off + optional + 40 * count <= header <= len(data) and header < extent,
+                "pe_image_extents_unverified")
+        require(extent <= 16 << 20, "pe_image_extent_over_budget")
         self.import_directory = (struct.unpack_from("<II", data, off + 104)
                                  if struct.unpack_from("<I", data, off + 92)[0] >= 2 else (0, 0))
         self.sections = []
-        raw_spans, virtual_spans, texts = [], [], []
+        raw_spans, virtual_spans = [], []
         for i in range(count):
-            name, virtual, rva, size, raw, _, _, _, _, flags = struct.unpack_from(
+            _, virtual, rva, size, raw, _, _, _, _, flags = struct.unpack_from(
                 "<8sIIIIIIHHI", data, off + optional + 40 * i)
             bound = max(virtual, size)
-            require(header <= rva < rva + bound <= extent, "pe_shape_unverified")
+            require(bound, "pe_section_empty_extent")
+            require(header <= rva < rva + bound <= extent, "pe_section_virtual_extent_unverified")
             virtual_spans.append((rva, rva + bound))
             if not size:
                 continue
-            require(header <= raw < raw + size <= len(data), "pe_shape_unverified")
-            section = Section(rva, rva + min(virtual or size, size), raw, bool(flags & 0x20000000))
-            self.sections.append(section)
+            require(header <= raw < raw + size <= len(data), "pe_section_raw_extent_unverified")
+            self.sections.append(Section(rva, rva + min(virtual or size, size), raw,
+                                         bool(flags & 0x20000000), bool(flags & 0x20)))
             raw_spans.append((raw, raw + size))
-            if name == b".text\0\0\0":
-                texts.append(section)
-        for ordered in (sorted(virtual_spans), sorted(raw_spans)):
-            require(all(a[1] <= b[0] for a, b in zip(ordered, ordered[1:])), "pe_shape_unverified")
-        require(len(texts) == 1 and texts[0].exec and texts[0].stop - texts[0].start <= 4 << 20,
-                "pe_shape_unverified")
-        self.text = texts[0]
+        for spans, reason in ((virtual_spans, "pe_section_virtual_overlap"),
+                              (raw_spans, "pe_section_raw_overlap")):
+            ordered = sorted(spans)
+            require(all(a[1] <= b[0] for a, b in zip(ordered, ordered[1:])), reason)
+        # Both original queue callsites and the poll head must map into one
+        # executable raw-backed section. Section names are not identities.
+        code = [s for s in self.sections if s.exec and s.start <= CALLBACK < RETURNS[-1] <= s.stop
+                and s.start <= POLL < POLL + len(POLL_HEAD) <= s.stop]
+        require(len(code) == 1, "pe_queue_code_mapping_unverified")
+        self.code = code[0]
+        # LLVM's COFF disassembler uses IMAGE_SCN_CNT_CODE for -d.
+        require(self.code.decoder_code, "pe_decoder_code_flag_unverified")
+        require(self.code.stop - self.code.start <= 4 << 20, "pe_code_scan_extent_over_budget")
 
     def read(self, rva, size, *, code=False):
-        for s in (self.text,) if code else self.sections:
+        for s in (self.code,) if code else self.sections:
             if s.start <= rva < rva + size <= s.stop:
                 begin = s.raw + rva - s.start
                 return self.data[begin:begin + size]
@@ -203,7 +212,7 @@ def decoder(path):
             # The protected caller keeps a FileShare.Read lease on the
             # verified stage file for all of these ordinary read-only opens.
             output = subprocess.run(
-                [str(tool), "-d", "-j", ".text", "-M", "intel", "--print-imm-hex", "--no-show-raw-insn",
+                [str(tool), "-d", "-M", "intel", "--print-imm-hex", "--no-show-raw-insn",
                  f"--start-address=0x{BASE + start:x}", f"--stop-address=0x{BASE + stop:x}", str(path)],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 timeout=budget, check=True).stdout
@@ -216,7 +225,7 @@ def decoder(path):
 def paint_topology(pe, disasm, imports):
     desired = (b"BeginPaint", b"EndPaint", b"GetCurrentThreadId")
     require(all(name in imports.values() for name in desired), "paint_named_imports_not_observed")
-    bounds = pe.text
+    bounds = pe.code
     text = pe.read(bounds.start, bounds.stop - bounds.start, code=True)
     thread_iat = next(i for i, n in imports.items() if n == desired[2])
     needle = b"\xff\x15" + struct.pack("<I", thread_iat)
@@ -328,11 +337,13 @@ def inspect(data, disasm):
         pe = PE(data)
         known_calls(pe)
         out["queue"] = "both_calls_verified"
-        out["queue_ecx"] = local_receiver_shape(disasm(CALLBACK, RETURNS[-1]))
+        # Validate the import table before passing a PE to a decoder. LLVM can
+        # reject corrupted imports globally even for a bounded code query.
         try:
             imports = pe.named_imports()
         except Refused:
             raise Refused("imports_unverified") from None
+        out["queue_ecx"] = local_receiver_shape(disasm(CALLBACK, RETURNS[-1]))
         out["paint"] = paint_topology(pe, disasm, imports)
         out.update(status="manual_review", reason="exact_owner_and_lock_unverified")
     except Refused as exc:
