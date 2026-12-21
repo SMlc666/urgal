@@ -12,7 +12,8 @@ import tempfile
 
 from adapters import entis_yosuga_native as native
 from compare import Refused, _discovery_view, _header, _mismatch, _state_key, compare, load_profile, read_trace
-from title_channel import ENTIS_AUTHORED_ADAPTER, accepted_action, scene_state, start_entis_authored_title_port
+from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_PORT_REFUSALS, TitlePortFailure,
+                           accepted_action, scene_state, start_entis_authored_title_port)
 from native.windows_yosuga_inline import (DIALOGUE_EMPTY_LATCH_REASONS, DIALOGUE_PHASE_PREFIX,
                                           DIALOGUE_PHASES, DIALOGUE_WITNESS_REASONS)
 
@@ -29,6 +30,19 @@ ROUTE_PROFILES = {
 
 
 RIGHT_TITLE_ROUTE = "port_title"
+_PORT_TITLE_FAILURES = {
+    "port_validate": "port_launch_unverified",
+    "port_temp": "port_launch_unverified",
+    "port_spawn": "port_launch_unverified",
+    "port_offer": "port_offer_unverified",
+    "port_offer_ready": "port_offer_unverified",
+    "port_response": "port_response_unverified",
+    "port_settlement": "port_ready_unverified",
+    "port_close": "port_cleanup_unverified",
+    "port_process_cleanup": "port_cleanup_unverified",
+    "port_temp_cleanup": "port_cleanup_unverified",
+}
+_PORT_TITLE_TIMEOUTS = {"port_offer": "port_offer_timeout", "port_response": "port_response_timeout"}
 
 NATIVE_RECEIPT_LIMIT = 8192
 NATIVE_DIAGNOSTICS_LIMIT = 4096
@@ -167,6 +181,21 @@ def _port_env(run):
     return env
 
 
+def _not_run(reason):
+    return {"status": "not_run", "first": {"kind": reason}}, 2
+
+
+def _title_channel_failure(phase, error):
+    reason = _PORT_TITLE_FAILURES[phase]
+    if reason != "port_cleanup_unverified" and isinstance(error, TitlePortFailure) and len(error.args) == 1:
+        child_reason = error.args[0]
+        if type(child_reason) is str and child_reason in ENTIS_PORT_REFUSALS:
+            reason = child_reason
+        elif child_reason == "channel_timeout":
+            reason = _PORT_TITLE_TIMEOUTS.get(phase, reason)
+    return _not_run(reason)
+
+
 def _port_title_only(game, godot, run, tree):
     profile = {
         "id": "entis_yosuga_title_channel_r1",
@@ -174,26 +203,46 @@ def _port_title_only(game, godot, run, tree):
         "events": {"scene.ready": {"fields": {"scene": "str"}},
                    "action.accepted": {"fields": {"name": "str"}}},
     }
-    env = _port_env(run)
-    imported = command([str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(ROOT),
-                        "--editor", "--import", "--quit"], 115, env=env)
+    try:
+        env = _port_env(run)
+        imported = command([str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(ROOT),
+                            "--editor", "--import", "--quit"], 115, env=env)
+    except subprocess.TimeoutExpired:
+        return _not_run("port_import_timeout")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return _not_run("port_import_failed")
     if imported.returncode:
-        return {"status": "not_run", "first": {"kind": "port_import_failed"}}, 2
-    with start_entis_authored_title_port(godot, profile, game, port_tree=tree) as port:
-        state, offers, terminal = _discovery_view(profile, port)
-        if (_header(profile, "right", port.header) != "ready" or terminal
-                or state != _state_key(scene_state("title")) or len(set(offers)) != len(offers)):
-            raise Refused("explore_view")
-        # Choose from the actual freshly declared projection, never a fixed route.
-        action = offers[0]
-        callback = port.actions.get(action)
-        if not callable(callback):
-            raise Refused("explore_action_registry")
-        with callback() as stream:
-            rows = read_trace(profile, "right", stream)
-        after, _, terminal = _discovery_view(profile, port)
-        if len(rows) != 2 or rows[0] != accepted_action(action) or not terminal or _state_key(rows[-1]) != after:
-            raise Refused("explore_settlement")
+        return _not_run("port_import_failed")
+    phase = "port_validate"
+
+    def progress(step):
+        nonlocal phase
+        if step in _PORT_TITLE_FAILURES:
+            phase = step
+
+    try:
+        with start_entis_authored_title_port(godot, profile, game, port_tree=tree, progress=progress) as port:
+            state, offers, terminal = _discovery_view(profile, port)
+            if (_header(profile, "right", port.header) != "ready" or terminal
+                    or state != _state_key(scene_state("title")) or len(set(offers)) != len(offers)):
+                raise Refused("explore_view")
+            # Choose from the actual freshly declared projection, never a fixed route.
+            action = offers[0]
+            callback = port.actions.get(action)
+            if not callable(callback):
+                return _not_run("port_action_unverified")
+            progress("port_response")
+            with callback() as stream:
+                rows = read_trace(profile, "right", stream)
+            progress("port_settlement")
+            after, _, terminal = _discovery_view(profile, port)
+            if (len(rows) != 2 or rows[0] != accepted_action(action) or not terminal
+                    or _state_key(rows[-1]) != after):
+                raise Refused("explore_settlement")
+    except Exception as error:
+        # Only this optional right diagnostic summarizes errors by stage.
+        # Never forward exception text, stderr, paths, or child-supplied values.
+        return _title_channel_failure(phase, error)
     return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
             "right": {"status": "observed", "enabled": list(offers), "accepted": rows[0]["fields"]["name"],
                       "scene": rows[-1]["fields"]["scene"]}}, 3
@@ -203,14 +252,14 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     right_title = route == RIGHT_TITLE_ROUTE
     if (route not in ROUTE_PROFILES and not right_title) or (right_title and prior_original_trace is not None):
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
-    # Preserve historical timeout behavior for existing profiles. In the
-    # opt-in first-dialogue profile label timeouts at their own subprocess
-    # boundary, without surfacing TimeoutExpired argv, output, or stderr.
+    # Preserve historical timeout behavior for other profiles. First
+    # dialogue and right-only Title label timeouts at their own subprocess
+    # boundary without surfacing TimeoutExpired argv, output, or stderr.
     def attempt(argv, timeout, **kwargs):
         try:
             return command(argv, timeout, **kwargs)
         except subprocess.TimeoutExpired as error:
-            if route != "first_dialogue":
+            if route not in ("first_dialogue", RIGHT_TITLE_ROUTE):
                 raise
             return error
 
@@ -223,24 +272,32 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         profile_path = HERE / "profiles" / ROUTE_PROFILES[route]
         with profile_path.open("rb") as f:
             profile = load_profile(f)
-    candidate = command(["git", "rev-parse", "HEAD^{tree}"], 10, capture=True)
-    tree = candidate.stdout.strip().decode("ascii", errors="replace")
-    if candidate.returncode or not re.fullmatch(r"[0-9a-f]{40}", tree):
-        return {"status": "not_run", "first": {"kind": "unverified_port_tree"}}, 2
-    clean = command(["git", "diff", "--quiet", "HEAD", "--"], 10)
-    if clean.returncode:
-        return {"status": "not_run", "first": {"kind": "unverified_port_tree"}}, 2
-    if not right_title:
-        profile["right"]["fingerprint"] = tree
-    for relative, expected in (("yosuga.exe", native.EXE_SHA256),
-                               ("system/yosuga.csx", native.CSX_SHA256)):
-        with (game / relative).open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != expected:
-                return {"status": "not_run", "first": {"kind": "unsupported_game_build"}}, 2
-    prepare = [sys.executable, str(ROOT / "tools/prepare_entis_player.py")]
-    if needs_codec:
-        prepare += ["--windows-codec", str(windows_codec)] if os.name == "nt" else ["--linux-codec"]
-    prepared = attempt(prepare, 55)
+    phase_failure = "unverified_port_tree"
+    try:
+        candidate = command(["git", "rev-parse", "HEAD^{tree}"], 10, capture=True)
+        tree = candidate.stdout.strip().decode("ascii", errors="replace")
+        if candidate.returncode or not re.fullmatch(r"[0-9a-f]{40}", tree):
+            return _not_run(phase_failure)
+        clean = command(["git", "diff", "--quiet", "HEAD", "--"], 10)
+        if clean.returncode:
+            return _not_run(phase_failure)
+        if not right_title:
+            profile["right"]["fingerprint"] = tree
+        phase_failure = "unsupported_game_build"
+        for relative, expected in (("yosuga.exe", native.EXE_SHA256),
+                                   ("system/yosuga.csx", native.CSX_SHA256)):
+            with (game / relative).open("rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                    return _not_run(phase_failure)
+        phase_failure = "port_prepare_failed"
+        prepare = [sys.executable, str(ROOT / "tools/prepare_entis_player.py")]
+        if needs_codec:
+            prepare += ["--windows-codec", str(windows_codec)] if os.name == "nt" else ["--linux-codec"]
+        prepared = attempt(prepare, 55)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if not right_title:
+            raise
+        return _not_run(phase_failure)
     if isinstance(prepared, subprocess.TimeoutExpired):
         return {"status": "not_run", "first": {"kind": "port_prepare_timeout"}}, 2
     if prepared.returncode:
@@ -366,13 +423,14 @@ def main():
     cli.add_argument("--windows-codec", type=Path)
     cli.add_argument("--prior-original-trace", type=Path)
     a = cli.parse_args()
+    failure = "port_inputs_unavailable" if a.route == RIGHT_TITLE_ROUTE else "capture_unavailable"
     try:
-        summary, rc = compare_owned(a.game.resolve(strict=True), a.godot.resolve(strict=True),
-                                    a.run.resolve(strict=True),
-                                    route=a.route, windows_codec=a.windows_codec,
+        resolved = tuple(path.resolve(strict=True) for path in (a.game, a.godot, a.run))
+        failure = "capture_unavailable"
+        summary, rc = compare_owned(*resolved, route=a.route, windows_codec=a.windows_codec,
                                     prior_original_trace=a.prior_original_trace)
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        summary, rc = {"status": "not_run", "first": {"kind": "capture_unavailable"}}, 2
+        summary, rc = _not_run(failure)
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
     return rc
 

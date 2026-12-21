@@ -14,7 +14,8 @@ from unittest.mock import patch
 from compare import Refused, compare, explore, load_profile, read_trace, replay
 from demo import CASES, ROOT, demo_rows
 from title_channel import (HY_AUTHORED_ADAPTER, HY_CODES, HY_PREFIX, HY_STATES, TIMEOUT as _CHANNEL_TIMEOUT,
-                           TitleChannel, TitlePort, accepted_action as _accepted_action, scene_state as _scene_state,
+                           TitleChannel, TitlePort, TitlePortFailure, _ENTIS_AUTHORED,
+                           accepted_action as _accepted_action, scene_state as _scene_state,
                            start_hy_authored_title_port, start_title_port)
 
 
@@ -586,6 +587,71 @@ class GeneratedTitleFramingTests(unittest.TestCase):
                     self.fail("Unverified packet was accepted")
                 port.reader.join(timeout=_CHANNEL_TIMEOUT)
                 self.assertEqual(received, [])
+
+
+    def test_entis_refusals_need_exact_phase_nonce_and_owned_exit(self):
+        child = r"""
+import json, sys
+prefix, nonce, phase, reason, case = sys.argv[1:]
+
+def send(row):
+    print(prefix + json.dumps(row), flush=True)
+
+if phase == 'action':
+    send({'kind':'offer', 'enabled':['config'], 'nonce':nonce})
+    assert sys.stdin.buffer.read() == (nonce + ':C').encode()
+row = {'kind':'refused', 'nonce':nonce, 'reason':reason}
+if case == 'wrong_nonce':
+    row['nonce'] = '0' * 32
+if case == 'extra_field':
+    row['path'] = 'private/path'
+if case == 'duplicate_key':
+    print(prefix + json.dumps(row)[:-1] + ',"reason":"port_game_boot_unverified"}', flush=True)
+else:
+    send(row)
+if case == 'extra_row':
+    send(row)
+if case == 'late_error':
+    print('SCRIPT ERROR: private child diagnostics', flush=True)
+sys.exit(0 if case == 'wrong_exit' else 2)
+"""
+        cases = (
+            ("offer", "port_game_boot_unverified", "closed", "port_game_boot_unverified"),
+            ("action", "port_consume_unverified", "closed", "port_consume_unverified"),
+            ("action", "port_ready_unverified", "closed", "port_ready_unverified"),
+            ("offer", "port_consume_unverified", "closed", None),
+            ("action", "port_codec_not_loaded", "closed", None),
+            ("offer", "private/path", "closed", None),
+            ("offer", "port_game_boot_unverified", "wrong_nonce", None),
+            ("action", "port_consume_unverified", "extra_field", None),
+            ("offer", "port_game_boot_unverified", "duplicate_key", None),
+            ("offer", "port_game_boot_unverified", "extra_row", "port_child_exit_unverified"),
+            ("action", "port_consume_unverified", "late_error", "port_child_exit_unverified"),
+            ("action", "port_consume_unverified", "wrong_exit", "port_child_exit_unverified"),
+        )
+        nonce = "a" * 32
+        for phase, reason, case, classified in cases:
+            with self.subTest(phase=phase, reason=reason, case=case), subprocess.Popen(
+                    [sys.executable, "-c", child, _ENTIS_AUTHORED.prefix.decode(), nonce, phase, reason, case],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+                acceptances = []
+                port = TitlePort(proc, _ENTIS_AUTHORED, nonce, {}, acceptances)
+                if phase == "action":
+                    port.read_offer()
+                with self.assertRaises(Refused) as refused:
+                    if phase == "offer":
+                        port.read_offer()
+                    else:
+                        with port.actions["config"]():
+                            self.fail("Unverified action was accepted")
+                proc.wait(timeout=5)
+                self.assertEqual(acceptances, [])
+                if classified is None:
+                    self.assertNotIsInstance(refused.exception, TitlePortFailure)
+                else:
+                    self.assertIsInstance(refused.exception, TitlePortFailure)
+                    self.assertEqual(str(refused.exception), classified)
+                self.assertNotIn("private", str(refused.exception))
 
 
 def _hy_generated_profile():

@@ -164,6 +164,16 @@ static func seal_title_action(tracked: Dictionary, scene: String) -> Dictionary:
 	return {"kind": "action", "accepted": tracked.state.name, "scene": scene}
 
 
+static func _title_refusal(reason: String) -> Dictionary:
+	return {"kind": "refused", "reason": reason}
+
+
+static func _unsettled_title_action(tracked: Dictionary, selected: String) -> Dictionary:
+	if tracked.state.seen != 1 or tracked.state.name != selected:
+		return _title_refusal("port_consume_unverified")
+	return _title_refusal("port_ready_unverified")
+
+
 func _authored_title_channel(args: PackedStringArray) -> void:
 	if args.size() != 2 or args[0].length() != 32 or not args[1].is_absolute_path():
 		quit(2)
@@ -173,11 +183,18 @@ func _authored_title_channel(args: PackedStringArray) -> void:
 		if not (byte >= 48 and byte <= 57 or byte >= 97 and byte <= 102):
 			quit(2)
 			return
+	# A standalone DLL smoke and editor import are not proof that this
+	# particular hosted Godot child loaded the staged extension.
+	if not ClassDB.class_exists("YzkCodec"):
+		_flush_title_result(nonce, _title_refusal("port_codec_not_loaded"))
+		return
 	root.size = Vector2i(1280, 800)
 	var host := CHOOSER.instantiate() as UrgalLauncher
 	root.add_child(host)
 	var result := {}
+	var refusal := "port_game_boot_unverified"
 	if host.boot_game_dir(args[1]).ok and host.active_patches.is_empty():
+		refusal = "port_title_wait_unverified"
 		var player: Variant = host.active_player
 		var deadline := Time.get_ticks_msec() + 45_000
 		while Time.get_ticks_msec() < deadline:
@@ -186,6 +203,7 @@ func _authored_title_channel(args: PackedStringArray) -> void:
 				break
 			if not player._runtime_trace_title or player._runtime_trace_config or player._runtime_trace_continue_load:
 				continue
+			refusal = "port_title_projection_unverified"
 			var offer := observe_title_actions(player)
 			if offer.is_empty() or offer.targets.is_empty() \
 					or player.vm.call_stack[-1].return_ip != player.YOSUGA_TITLE_POLL_RETURN:
@@ -197,22 +215,27 @@ func _authored_title_channel(args: PackedStringArray) -> void:
 				result = {"kind": "closed"}
 			elif CHANNEL_CODES.has(code):
 				result = await _authored_title_action(host, player, offer, CHANNEL_CODES[code])
+			else:
+				refusal = "port_request_unverified"
 			break
 	host.stop_game()
-	if host.active_engine != null or host.active_player != null or result.is_empty():
-		quit(2)
-		return
+	if host.active_engine != null or host.active_player != null:
+		result = _title_refusal("port_game_close_unverified")
+	_flush_title_result(nonce, _title_refusal(refusal) if result.is_empty() else result)
+
+
+func _flush_title_result(nonce: String, result: Dictionary) -> void:
 	result["nonce"] = nonce
 	print(CHANNEL_PREFIX + JSON.stringify(result))
-	quit(0)
+	quit(2 if result.kind == "refused" else 0)
 
 
 func _authored_title_action(host: UrgalLauncher, player: Variant, offer: Dictionary, selected: String) -> Dictionary:
 	if submit_title_action(player, offer, selected).get("name") != selected:
-		return {}
+		return _title_refusal("port_action_unverified")
 	var tracked := watch_title_receipt(player, offer, selected)
 	if tracked.is_empty():
-		return {}
+		return _title_refusal("port_consume_unverified")
 	var signal_: Signal = player.host.native_command_consumed
 	signal_.connect(tracked.listener)
 	var deadline := Time.get_ticks_msec() + 20_000
@@ -244,7 +267,7 @@ func _authored_title_action(host: UrgalLauncher, player: Variant, offer: Diction
 			break
 	if not signal_.is_null() and signal_.is_connected(tracked.listener):
 		signal_.disconnect(tracked.listener)
-	return result
+	return _unsettled_title_action(tracked, selected) if result.is_empty() else result
 
 
 func _run() -> void:

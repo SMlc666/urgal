@@ -1107,7 +1107,7 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                       branch)
         self.assertIn("$portRows.Count -eq 1", branch)
         self.assertIn("$portExit -eq 3", branch)
-        self.assertNotIn("Write-Output $portRows", branch)
+        self.assertNotIn("Write-Output", branch)  # Nothing is emitted until the outer private cleanup.
         for forbidden in ("capture_entis_inline", "pip", "curl.exe", "upload-artifact", "GITHUB_OUTPUT"):
             self.assertNotIn(forbidden, branch)
         self.assertIn("'ENTIS_PORT_TITLE={\"comparison\":\"not_run\",\"original\":\"not_run\"", branch)
@@ -1150,10 +1150,20 @@ class ProtectedPairedRouteTests(unittest.TestCase):
             self.assertFalse(accepted([bad], 3), bad)
         for rows, code in (([literal], 0), ([literal], 2), ([literal, literal], 3), ([], 3)):
             self.assertFalse(accepted(rows, code))
-        for reason in ("unsupported_game_build", "port_prepare_failed", "port_import_failed", "capture_unavailable"):
+        from compare_entis_owned import _PORT_TITLE_FAILURES, _PORT_TITLE_TIMEOUTS
+        from title_channel import ENTIS_PORT_REFUSALS
+        reasons = ENTIS_PORT_REFUSALS | frozenset(_PORT_TITLE_FAILURES.values()) | frozenset(
+            _PORT_TITLE_TIMEOUTS.values()) | {
+                "profile_unavailable", "unexpected_port_codec", "entis_codec_unavailable", "unverified_port_tree",
+                "unsupported_game_build", "port_inputs_unavailable", "port_prepare_failed", "port_prepare_timeout",
+                "port_import_failed", "port_import_timeout", "capture_unavailable",
+            }
+        self.assertEqual(set(refused.pattern.split("(?P<reason>", 1)[1].split(")", 1)[0].split("|")), reasons)
+        for reason in sorted(reasons):
             refusal = json.dumps({"first": {"kind": reason}, "status": "not_run"}, separators=(",", ":"))
             self.assertEqual(refused.fullmatch(refusal)["reason"], reason)
             self.assertFalse(accepted([refusal], 2))
+            self.assertIsNone(refused.fullmatch(refusal.replace('"},"status"', '","raw":"private"},"status"')))
         self.assertIsNone(refused.fullmatch('{"first":{"kind":"private/path"},"status":"not_run"}'))
 
     def test_hy_title_census_requires_owned_existing_cache_without_other_modifiers(self):

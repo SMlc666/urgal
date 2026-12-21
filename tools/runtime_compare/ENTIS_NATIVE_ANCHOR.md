@@ -493,7 +493,16 @@ warming or downloading. The same existing Entis codec and staged fixture
 are used, no original or Frida is started, and no artifacts are uploaded.
 The fixed `ENTIS_PORT_TITLE` receipt reports only allowed action, enabled set,
 and ready scene for an observed right; original and comparison remain
-`not_run` even when the owned diagnostic succeeds.
+`not_run` even when the owned diagnostic succeeds. A negative is published
+after private cleanup, not as a raw Godot or Python error. Bootstrap
+(fingerprints, preparation, editor import), child launch and offer/response
+transport each have a fixed failure category. The hosted child separately
+checks codec registration, game boot, published Title and live supported
+projection. After selection it distinguishes the request and viewport
+command admission, the scoped typed command copy-back, and the fresh
+independently ready destination. Child refusal records require the same
+nonce, legal phase, sole terminal record, EOF, and exit 2; an unsealed
+response or failed cleanup cannot certify acceptance or a child reason.
 
 ## Title, Config, and return to Title
 
