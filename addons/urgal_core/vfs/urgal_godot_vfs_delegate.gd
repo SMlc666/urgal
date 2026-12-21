@@ -6,11 +6,11 @@ extends RefCounted
 ## into native Layer-1 UrgalVfsV1 callbacks while preserving UrgalResourcePath
 ## traversal and URI-encoding protections.
 ##
-## On Android, Godot's DirAccess cannot enumerate SAF content:// tree URIs, so
-## directory listing and stat queries use android.provider.DocumentsContract
-## (via ContentResolver.query(Uri, String[], Bundle, CancellationSignal)) with
-## androidx.documentfile.provider.DocumentFile fallback and per-directory
-## caching, while file reads use FileAccess.open() (Godot's SAFData).
+## On Android, Godot's DirAccess cannot enumerate SAF content:// tree URIs and
+## FileAccess.open("content://tree#sub/file") triggers O(N) DocumentFile.findFile
+## scans per call. This delegate caches directory listings via DocumentsContract
+## (with DocumentFile fallback) and opens files via direct document URIs
+## (DocumentsContract.buildDocumentUriUsingTree) so SAFData opens them in O(1).
 
 const ResourcePath := preload("res://addons/urgal_core/vfs/urgal_resource_path.gd")
 
@@ -44,6 +44,7 @@ var _saf_tree_uris: Dictionary = {} # tree_uri_str -> Java android.net.Uri
 var _saf_root_doc_ids: Dictionary = {} # tree_uri_str -> String
 var _saf_root_doc_files: Dictionary = {} # tree_uri_str -> Java DocumentFile
 var _saf_dir_cache: Dictionary = {} # "tree_uri\ndoc_id" -> Dictionary(name -> entry)
+var _saf_dir_failed: Dictionary = {} # "tree_uri\ndoc_id" -> bool
 var _last_saf_error: String = ""
 
 
@@ -63,6 +64,7 @@ func close_all() -> void:
 			f.close()
 	_open_files.clear()
 	_saf_dir_cache.clear()
+	_saf_dir_failed.clear()
 	_saf_tree_uris.clear()
 	_saf_root_doc_ids.clear()
 	_saf_root_doc_files.clear()
@@ -176,11 +178,15 @@ func _saf_list_children_via_doc_file(doc_obj: Variant) -> Dictionary:
 		var sz := 0 if is_dir else maxi(0, int(item.length()))
 		var mtime := int(item.lastModified())
 		var item_doc_id := ""
+		var item_doc_uri := ""
 		var item_uri: Variant = item.getUri()
-		if item_uri != null and _saf_docs_cls != null:
-			item_doc_id = str(_saf_docs_cls.getDocumentId(item_uri))
+		if item_uri != null:
+			item_doc_uri = str(item_uri.toString())
+			if _saf_docs_cls != null:
+				item_doc_id = str(_saf_docs_cls.getDocumentId(item_uri))
 		entries[name] = {
 			"doc_id": item_doc_id,
+			"doc_uri": item_doc_uri,
 			"doc_obj": item,
 			"is_dir": is_dir,
 			"size": sz,
@@ -197,6 +203,8 @@ func _saf_list_children(tree_uri_str: String, parent_doc_id: String, parent_doc_
 	var tree_uri: Variant = _saf_tree_handle(tree_uri_str)
 	if tree_uri == null:
 		_last_saf_error = "Uri.parse returned null for tree"
+		if not parent_doc_id.is_empty():
+			_saf_dir_failed[cache_key] = true
 		return entries
 
 	var query_ok := false
@@ -249,9 +257,30 @@ func _saf_list_children(tree_uri_str: String, parent_doc_id: String, parent_doc_
 		else:
 			_last_saf_error += "; DocumentFile unavailable"
 
-	if query_ok and not parent_doc_id.is_empty():
-		_saf_dir_cache[cache_key] = entries
+	if not parent_doc_id.is_empty():
+		if query_ok:
+			_saf_dir_failed.erase(cache_key)
+			_saf_dir_cache[cache_key] = entries
+		else:
+			_saf_dir_failed[cache_key] = true
 	return entries
+
+
+func _saf_direct_doc_uri(entry: Dictionary) -> String:
+	var cached := str(entry.get("doc_uri", ""))
+	if not cached.is_empty():
+		return cached
+	var tree_uri_str := str(entry.get("tree_uri", ""))
+	var doc_id := str(entry.get("doc_id", ""))
+	if tree_uri_str.is_empty() or doc_id.is_empty() or _saf_docs_cls == null:
+		return ""
+	var tree_uri: Variant = _saf_tree_handle(tree_uri_str)
+	if tree_uri == null:
+		return ""
+	var doc_uri: Variant = _saf_docs_cls.buildDocumentUriUsingTree(tree_uri, doc_id)
+	if doc_uri == null:
+		return ""
+	return str(doc_uri.toString())
 
 
 func _saf_resolve_entry(root: String, rel_path: String) -> Dictionary:
@@ -259,11 +288,11 @@ func _saf_resolve_entry(root: String, rel_path: String) -> Dictionary:
 	var tree_uri_str := split[0]
 	var base_rel := split[1]
 	if tree_uri_str.is_empty():
-		return {}
+		return {"failed": true}
 	var root_doc_id := _saf_root_doc_id(tree_uri_str)
 	if root_doc_id.is_empty():
 		_last_saf_error = "getTreeDocumentId returned empty"
-		return {}
+		return {"failed": true}
 	var combined := rel_path
 	if not base_rel.is_empty():
 		combined = base_rel if rel_path.is_empty() else (base_rel + "/" + rel_path)
@@ -283,7 +312,10 @@ func _saf_resolve_entry(root: String, rel_path: String) -> Dictionary:
 	for i in range(segments.size()):
 		var seg := segments[i]
 		var children := _saf_list_children(tree_uri_str, cur_doc_id, cur_doc_obj)
+		var cache_key := tree_uri_str + "\n" + cur_doc_id
 		if not children.has(seg):
+			if _saf_dir_failed.has(cache_key):
+				return {"failed": true}
 			return {}
 		current_entry = children[seg]
 		if i < segments.size() - 1 and not bool(current_entry.get("is_dir", false)):
@@ -319,15 +351,18 @@ func _stat_in_root(root: String, rel_path: String, is_overlay: bool) -> String:
 	if ResourcePath.is_saf(root):
 		if _ensure_saf_bridge():
 			var entry := _saf_resolve_entry(root, rel_path)
-			if not entry.is_empty():
-				if bool(entry.get("not_dir", false)):
-					return ""
-				if bool(entry.get("is_dir", false)):
-					return "2|0|0|%d" % ov_flag
-				return "1|%d|%d|%d" % [int(entry.get("size", 0)), int(entry.get("mtime", 0)), ov_flag]
-			if rel_path.is_empty():
+			if bool(entry.get("failed", false)):
+				if rel_path.is_empty():
+					return "2|0|0|%d" % ov_flag if ResourcePath.is_tree(root) else ""
+				return _stat_saf_via_file_access(root, rel_path, ov_flag)
+			if entry.is_empty() or bool(entry.get("not_dir", false)):
+				# Authoritative cached directory listing confirmed non-existence.
+				# Avoid falling back to FileAccess.file_exists(tree#path), which
+				# triggers an O(N) DocumentFile.findFile scan per miss.
 				return ""
-			return _stat_saf_via_file_access(root, rel_path, ov_flag)
+			if bool(entry.get("is_dir", false)):
+				return "2|0|0|%d" % ov_flag
+			return "1|%d|%d|%d" % [int(entry.get("size", 0)), int(entry.get("mtime", 0)), ov_flag]
 		if rel_path.is_empty():
 			return "2|0|0|%d" % ov_flag if ResourcePath.is_tree(root) else ""
 		return _stat_saf_via_file_access(root, rel_path, ov_flag)
@@ -375,7 +410,7 @@ func vfs_read_dir(rel_path: String) -> String:
 	for root: String in roots:
 		if ResourcePath.is_saf(root) and _ensure_saf_bridge():
 			var entry := _saf_resolve_entry(root, rel_path)
-			if entry.is_empty():
+			if entry.is_empty() or bool(entry.get("failed", false)):
 				continue
 			if bool(entry.get("not_dir", false)) or not bool(entry.get("is_dir", false)):
 				if not found_any_dir:
@@ -445,15 +480,28 @@ func vfs_open(rel_path: String) -> String:
 			continue
 		if ResourcePath.is_saf(root) and _ensure_saf_bridge():
 			var entry := _saf_resolve_entry(root, rel_path)
-			if not entry.is_empty():
-				if bool(entry.get("not_dir", false)):
+			if bool(entry.get("failed", false)):
+				var fallback_f := FileAccess.open(full, FileAccess.READ)
+				if fallback_f == null:
 					continue
-				if bool(entry.get("is_dir", false)):
-					return "-21" # -EISDIR
-			var sf := FileAccess.open(full, FileAccess.READ)
+				var flen := fallback_f.get_length()
+				var fhandle := _next_handle
+				_next_handle += 1
+				_open_files[fhandle] = fallback_f
+				return "%d|%d" % [fhandle, flen]
+			if entry.is_empty() or bool(entry.get("not_dir", false)):
+				continue
+			if bool(entry.get("is_dir", false)):
+				return "-21" # -EISDIR
+			# Open via direct document URI (no #fragment) so Godot's SAFData
+			# bypasses O(N) DocumentFile.findFile() directory scans.
+			var direct_uri := _saf_direct_doc_uri(entry)
+			var sf: FileAccess = null
+			if not direct_uri.is_empty():
+				sf = FileAccess.open(direct_uri, FileAccess.READ)
 			if sf == null:
-				if entry.is_empty():
-					continue
+				sf = FileAccess.open(full, FileAccess.READ)
+			if sf == null:
 				return "-5" # -EIO
 			var slen := sf.get_length()
 			var shandle := _next_handle
