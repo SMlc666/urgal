@@ -19,7 +19,7 @@ from inspect_entis_title_static import (
 import stage_entis_original as staging
 
 TABI = {b"BeginPaint": 0x62200, b"EndPaint": 0x62204, b"GetCurrentThreadId": 0x62220,
-        b"WaitForSingleObject": 0x62224, b"ReleaseMutex": 0x62228}
+        b"WaitForSingleObject": 0x62224, b"ReleaseMutex": 0x62228, b"SetEvent": 0x6222C}
 TEXT_RVA, TEXT_RAW = 0x48000, 0x400
 DATA_RVA, DATA_RAW = 0x62000, 0x18400
 
@@ -55,7 +55,7 @@ def fixture(*, windows=(0x51000,), queue_mutation=None, view=True, repeated=True
 
     dll_sets = [(b"user32.dll", 0x62060, 0x62100, 0x62200, (b"BeginPaint", b"EndPaint")),
                 (b"kernel32.dll", 0x62080, 0x62120, 0x62220,
-                 (b"GetCurrentThreadId", b"WaitForSingleObject", b"ReleaseMutex"))]
+                 (b"GetCurrentThreadId", b"WaitForSingleObject", b"ReleaseMutex", b"SetEvent"))]
     for i, (dll, nrva, lookup, iat, names) in enumerate(dll_sets):
         put(DATA_RVA + 20 * i, struct.pack("<IIIII", lookup, 0, 0, nrva, iat))
         put(nrva, dll + b"\0")
@@ -99,6 +99,52 @@ def fixture(*, windows=(0x51000,), queue_mutation=None, view=True, repeated=True
                 raw += call(start + len(raw), 0x50240) if end else b"\x90" * 5
         raw += call(start + len(raw), 0x50220) + b"\xc3"
         put(start, raw)
+    return bytes(image)
+
+
+def source_guard_fixture(*windows):
+    """Local source-pattern controls; no window, SDK layout or game is executed."""
+    image = bytearray(fixture(windows=()))
+
+    def external(name):
+        return b"\xff\x15" + struct.pack("<I", BASE + TABI[name])
+
+    for start, variant in windows:
+        raw = bytearray(external(b"GetCurrentThreadId"))
+        # One look-alike wait is only on an earlier conditional path.
+        raw += bytes.fromhex("81fe13010000750b")
+        raw += external(b"SetEvent")
+        raw += b"\xe8" + struct.pack("<i", 0x50200 - start - len(raw) - 5)
+        raw += bytes.fromhex("8b592485db750289cb")   # attached-view-looking selection
+        raw += {
+            "cmp": bytes.fromhex("83ff0f"),       # cmp edi, 0xf
+            "sub": bytes.fromhex("83eb0f"),       # sub ebx, 0xf
+            "stack": bytes.fromhex("837c24080f"), # cmp dword ptr [esp+8], 0xf
+            "wrong": bytes.fromhex("83ff10"),     # not WM_PAINT
+        }[variant.get("operation", "cmp")]
+        near = variant.get("near", False)
+        field = len(raw) + (2 if near else 1)
+        raw += bytes.fromhex("0f8500000000" if near else
+                             "7400" if variant.get("inverted", False) else "7500")
+        after_guard = len(raw)
+        raw += external(b"BeginPaint")
+        if variant.get("bypass_end"):
+            raw += bytes.fromhex("85c07406") # a possible branch goes straight to SetEvent
+        if variant.get("join_end"):
+            raw += bytes.fromhex("85c0740190") # both paint branches reach EndPaint
+        raw += external(b"EndPaint")
+        signal = len(raw)
+        if variant.get("signal", True):
+            raw += external(b"SetEvent")
+        if variant.get("double_signal"):
+            raw += external(b"SetEvent")
+        raw += b"\xe8" + struct.pack("<i", 0x50220 - start - len(raw) - 5)
+        raw += b"\xc3"
+        bypass = signal if variant.get("wrong_target") else len(raw)
+        struct.pack_into("<i" if near else "<b", raw, field, bypass - after_guard)
+        raw += bytes.fromhex("31c0c3")  # target at a decoded boundary after the paint body
+        begins = TEXT_RAW + start - TEXT_RVA
+        image[begins:begins + len(raw)] = raw
     return bytes(image)
 
 @contextlib.contextmanager
@@ -191,6 +237,46 @@ class StaticLocatorTests(unittest.TestCase):
                 self.assertEqual(got["queue"], "both_calls_verified")
                 self.assertNotIn("paint", got)
 
+    def test_source_ordered_guard_is_manual_locator_across_opcode_and_operand_changes(self):
+        for variant in ({}, {"operation": "sub", "near": True}, {"operation": "stack", "join_end": True}):
+            with self.subTest(variant=variant):
+                data = source_guard_fixture((0x51000, variant))
+                with generated_disassembly(data) as decode:
+                    got = inspect(data, decode)
+                self.assertEqual(got["status"], "manual_review", got)
+                self.assertEqual(got["reason"], "exact_owner_and_lock_unverified")
+                self.assertEqual(got["queue"], "both_calls_verified")
+                self.assertEqual(got["paint"]["thread_call_rva"], 0x51000)
+                self.assertIn("view_fallback_load_rva", got["paint"])
+                self.assertNotIn("wait_wrapper_call_rva", got["paint"])
+                self.assertNotIn("release_wrapper_call_rva", got["paint"])
+                self.assertNotIn("signal", json.dumps(got))
+
+    def test_source_ordered_guard_does_not_join_foreign_skip_or_unclosed_paint_flow(self):
+        for variant in ({"operation": "wrong"}, {"signal": False}, {"double_signal": True},
+                        {"inverted": True}, {"wrong_target": True}, {"bypass_end": True}):
+            with self.subTest(variant=variant):
+                data = source_guard_fixture((0x51000, variant))
+                with generated_disassembly(data) as decode:
+                    got = inspect(data, decode)
+                self.assertEqual(got["status"], "unavailable")
+                self.assertEqual(got["reason"], "paint_pair_without_dispatch_stencil", got)
+                self.assertNotIn("paint", got)
+
+    def test_source_ordered_guard_requires_a_unique_qualified_body(self):
+        second = (0x52000, {"operation": "sub", "near": True})
+        for primary in ({}, {"signal": False}):
+            with self.subTest(primary=primary):
+                data = source_guard_fixture((0x51000, primary), second)
+                with generated_disassembly(data) as decode:
+                    got = inspect(data, decode)
+                if not primary:
+                    self.assertEqual(got["reason"], "paint_path_ambiguous", got)
+                    self.assertNotIn("paint", got)
+                else:
+                    self.assertEqual(got["status"], "manual_review", got)
+                    self.assertEqual(got["paint"]["thread_call_rva"], second[0])
+
     def test_independent_check_reuses_decoding_and_does_not_run_after_a_candidate(self):
         data = fixture(split_timer=True)
         with generated_disassembly(data) as decode:
@@ -239,6 +325,23 @@ class StaticLocatorTests(unittest.TestCase):
         got = inspect(fixture(source_import_mutation=True), must_not_disassemble)
         self.assertEqual(got, {"status": "unavailable", "queue": "both_calls_verified",
                                "reason": "imports_unverified"})
+
+    def test_set_event_import_keeps_exact_iat_slot_check_and_is_optional_for_legacy(self):
+        data = bytearray(fixture())
+        # The first three kernel32 entries still fit in the file-backed
+        # section, but the new fourth named slot is entirely beyond it.
+        struct.pack_into("<I", data, DATA_RAW + 20 + 16, 0x62FF4)
+        no_decode = MagicMock(side_effect=AssertionError("imports must precede decoding"))
+        self.assertEqual(inspect(bytes(data), no_decode),
+                         {"status": "unavailable", "queue": "both_calls_verified",
+                          "reason": "imports_unverified"})
+        no_decode.assert_not_called()
+
+        data = fixture()
+        self.assertEqual(data.count(b"SetEvent\0"), 1)
+        data = data.replace(b"SetEvent\0", b"SetOther\0")
+        with generated_disassembly(data) as decode:
+            self.assertEqual(inspect(data, decode), self.run_fixture())
 
     def test_malformed_file_and_missing_decoder_report_sanitized(self):
         self.assertEqual(inspect(bytes(0x100), None)["reason"], "pe_dos_header_unverified")
@@ -330,6 +433,8 @@ class StaticLocatorTests(unittest.TestCase):
         a, b = 0x51000, 0x51009
         self.assertEqual(decode_rows("00451000: cmp edi, 0xf\n00451003:\tcmp edi, 275\n", a, b),
                          [(a, "cmp", "edi,0xf"), (a + 3, "cmp", "edi,275")])
+        self.assertEqual(decode_rows("00451000: <unknown>\n00451003: (bad)\n", a, b),
+                         [(a, "<unknown>", ""), (a + 3, "(bad)", "")])
         for bad in ("00451001: cmp edi, 0xf", "00451000: nop\n00451010: jmp invalid string"):
             with self.assertRaisesRegex(Refused, "^disassembly_unverified$"):
                 decode_rows(bad, a, b)

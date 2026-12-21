@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare versioned semantic traces without starting or inspecting a process."""
 import argparse
+from contextlib import ExitStack
 import json
 import re
 import sys
@@ -382,7 +383,8 @@ def _explore_action(profile, sessions, views, action):
     return result["status"], result["first"], reached
 
 
-def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH):
+def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
+            prepare_right_first=False):
     """Discover and compare a bounded original-led action tree.
 
     Only a trusted local harness calls this API. The factories return context
@@ -394,22 +396,33 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     trace for exactly that accepted action, closed at the next stable
     state. Its first row is `action.accepted` at t_us=0 with fields
     {"name": action}; the final row matches the fresh stable state. Adapters own
-    provenance, timeouts, complete observations, and cleanup. Profiles
-    never supply executable actions. No state merging or unbounded search.
+    provenance, timeouts, complete observations, and cleanup. A trusted
+    caller may prepare a safely parked right side before opening the left.
+    Readiness and actions still follow the left side first. Profiles do not
+    select open order or supply executable actions. No unbounded search.
     """
     _require(type(max_edges) is int and 0 <= max_edges <= MAX_EXPLORE_EDGES
              and type(max_depth) is int and 0 <= max_depth <= MAX_EXPLORE_DEPTH, "explore_budget")
     _require(profile["events"].get("action.accepted", {}).get("fields") == {"name": "str"},
              "explore_receipt_schema")
+    _require(type(prepare_right_first) is bool, "explore_open_order")
+    factories = {"left": start_left, "right": start_right}
+    open_order = SIDES[::-1] if prepare_right_first else SIDES
 
     def attempt(path):
+        right_preparation_pending = prepare_right_first
         try:
-            with start_left() as left, start_right() as right:
-                sessions = {"left": left, "right": right}
-                for side, session in sessions.items():
+            with ExitStack() as children:
+                sessions = {}
+                for side in open_order:
+                    sessions[side] = children.enter_context(factories[side]())
+                    right_preparation_pending = False
+                for side in SIDES:
+                    session = sessions[side]
                     _require(_header(profile, side, session.header) == "ready", "adapter_unavailable")
                     _require(type(session.actions) is dict, "explore_action_registry")
-                views = {side: _discovery_view(profile, session) for side, session in sessions.items()}
+                left = sessions["left"]
+                views = {side: _discovery_view(profile, sessions[side]) for side in SIDES}
                 for step, action in enumerate(path):
                     if views != checkpoints[path[:step]]:
                         return "not_run", {"kind": "replay_changed"}, None, ()
@@ -428,7 +441,10 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                 admitted = tuple(name for name in enabled if callable(left.actions.get(name)))
                 return "pass", None, views, (admitted, unknown)
         except (Refused, OSError) as err:
-            return "not_run", {"kind": _explore_error(err)}, None, ()
+            reason = {"kind": _explore_error(err)}
+            if right_preparation_pending:
+                reason["side"] = "right"  # No reference process has been started.
+            return "not_run", reason, None, ()
 
     queue, results, frontier, checkpoints = [()], [], [], {}
     while queue and len(results) <= max_edges:

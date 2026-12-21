@@ -141,6 +141,74 @@ class HyOriginalExplorerTests(unittest.TestCase):
                                          expected_offer=1), (None, "inline_title_offer_changed"))
         api.arm_title_action.assert_not_called()
 
+    def test_park_before_live_offer_avoids_age_but_never_rebinds_a_rotated_offer(self):
+        for right_first, rotates in ((False, False), (True, False), (True, True)):
+            self.pids.clear()
+            self.closed.clear()
+            self.apis.clear()
+            clock, turns = [0], []
+            right = RightTitle(self.profile, ["start", "free_play"])
+
+            @contextmanager
+            def prepare_right():
+                turns.append("right_open")
+                clock[0] += 2  # Independent boot consumes the time of a prior offer.
+                try:
+                    yield right
+                finally:
+                    turns.append("right_close")
+
+            @contextmanager
+            def short_lived_offer(*args, **mode):
+                turns.append("left_open")
+                with self.owned(*args, **mode) as live:
+                    issued, reads = clock[0], 0
+
+                    def current():
+                        nonlocal reads
+                        reads += 1
+                        if clock[0] > issued + 1:
+                            return None
+                        generation = live.pid + int(rotates and live.pid == 92 and reads > 1)
+                        return {"id": generation, "controls": ["start", "free_play"]}
+
+                    live.ui.exports_sync.title_offer.side_effect = current
+                    try:
+                        yield live
+                    finally:
+                        turns.append("left_close")
+
+            native = {"status": "native_observed", "action": "free_play",
+                      "selector_ready": True, "host_attributed": False}
+            with self.subTest(right_first=right_first, rotated=rotates), \
+                    patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
+                    patch.object(adapter, "owned_hy_child", side_effect=short_lived_offer), \
+                    patch.object(adapter, "live_poll", side_effect=lambda check, _timeout, alive: check() if alive() else None), \
+                    patch.object(adapter, "run_title_action", return_value=(native, None)) as dispatch:
+                result = explore(self.profile, lambda: adapter.start_hy_original_title(
+                    "staged", self.profile, self.diag, lambda _: None), prepare_right,
+                    max_edges=1, max_depth=1, prepare_right_first=right_first)
+            if not right_first:
+                self.assertEqual(turns, ["left_open", "right_open", "right_close", "left_close"])
+                self.assertEqual(result["results"], [
+                    {"path": (), "status": "not_run", "first": {"kind": "explore_view"}}])
+                self.assertEqual(self.diag["original_failure"]["reason"], "offer_timeout")
+                dispatch.assert_not_called()
+            else:
+                self.assertEqual(turns, ["right_open", "left_open", "left_close", "right_close"] * 2)
+                self.assertEqual(result["results"][0], {"path": (), "status": "pass", "first": None})
+                self.assertEqual(result["status"], "not_run")
+                if rotates:
+                    self.assertEqual(result["results"][1]["first"], {"kind": "explore_view"})
+                    self.assertEqual(self.diag["original_failure"]["reason"], "offer_changed")
+                    dispatch.assert_not_called()
+                else:
+                    dispatch.assert_called_once()
+                    self.assertEqual((dispatch.call_args.args[0], dispatch.call_args.kwargs["expected_offer"]), (92, 92))
+                    self.assertEqual(result["results"][1]["first"],
+                                     {"kind": "explore_action_receipt", "side": "left"})
+            right.never_send.assert_not_called()
+
     def test_unsupported_fingerprint_refuses_before_any_native_start(self):
         bad = {**self.profile, "left": {**adapter.LEFT, "fingerprint": "untrusted"}}
         with patch.object(adapter, "verified_runtime") as launch:
@@ -312,7 +380,7 @@ class HyExplorerFailureTests(unittest.TestCase):
                 report = explore(self.profile, reference, partial(
                     adapter._observed_port, Path(adapter.__file__), self.profile, adapter.ROOT,
                     port_tree=tree, project=adapter.ROOT, diagnostics=self.diagnostic,
-                    progress=self.progress), max_edges=1, max_depth=1)
+                    progress=self.progress), max_edges=1, max_depth=1, prepare_right_first=True)
             self.assertEqual(report["results"], [
                 {"path": (), "status": "not_run", "first": {"kind": "explore_view"}}])
             proc.stdin.write.assert_called_once_with(nonce.encode() + b":X")
@@ -365,6 +433,7 @@ class HyExplorerBootstrapTests(unittest.TestCase):
                       "first": {"kind": "explore_action_receipt", "side": "left"}}
         for raises in (False, True):
             def compare(*args, **kwargs):
+                self.assertIs(kwargs["prepare_right_first"], True)
                 args[1].args[2].update(title_candidates=["start", "free_play"], owned_close_completed=True,
                                        action={"status": "native_observed", "action": "free_play",
                                                "selector_ready": True, "host_attributed": False})

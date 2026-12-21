@@ -281,7 +281,8 @@ def outcome(game, godot, run, codec, *, root=ROOT):
         phase = "explore"
         report = explore(profile, partial(start_hy_original_title, game, profile, diagnostic, progress),
                          partial(_observed_port, godot, profile, game, port_tree=tree, project=root,
-                                 diagnostics=diagnostic, progress=progress), max_edges=1, max_depth=1)
+                                 diagnostics=diagnostic, progress=progress), max_edges=1, max_depth=1,
+                         prepare_right_first=True)
         code = smoke_exit(report, diagnostic)
     except Exception as exc:
         failure = _failure(phase, exc)

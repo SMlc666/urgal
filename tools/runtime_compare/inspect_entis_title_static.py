@@ -19,12 +19,15 @@ POLL_HEAD = bytes.fromhex("518b4424108b54240c")
 MAX_FILE = 8 << 20
 WANTED = {
     b"user32.dll": {b"BeginPaint", b"EndPaint"},
-    b"kernel32.dll": {b"GetCurrentThreadId", b"WaitForSingleObject", b"ReleaseMutex"},
+    b"kernel32.dll": {b"GetCurrentThreadId", b"WaitForSingleObject", b"ReleaseMutex", b"SetEvent"},
 }
-LINE = re.compile(r"^\s*([0-9a-f]+):\s*([a-z.][a-z0-9.]*)\s*(.*?)\s*$", re.I)
+LINE = re.compile(r"^\s*([0-9a-f]+):\s*([a-z.][a-z0-9.]*|<unknown>|\(bad\))\s*(.*?)\s*$", re.I)
 REG = r"e(?:ax|bx|cx|dx|si|di)"
 MEMBER = re.compile(rf"({REG}),dwordptr\[\s*({REG})(?:\+((?:0x[0-9a-f]+|\d+)))?\]", re.I)
 CMP = re.compile(rf"({REG}),(0x[0-9a-f]+|\d+)", re.I)
+PAINT_EQ = re.compile(
+    rf"({REG}|ebp|dwordptr\[e(?:bp|sp)(?:\+(?:0x[0-9a-f]+|\d+))?\]),(0x[0-9a-f]+|\d+)", re.I,
+)
 
 class Refused(Exception):
     pass
@@ -315,8 +318,85 @@ def paint_topology(pe, disasm, imports):
         if start not in slices:
             rows = disasm(start, min(bounds.stop, start + 0x240))
             end = next((i for i, r in enumerate(rows) if r[1] in ("ret", "retl")), len(rows))
-            slices[start] = rows[:end] if rows and rows[0][1] == "call" else []
-        return slices[start]
+            slices[start] = (rows[:end] if rows and rows[0][1] == "call" else [],
+                             {pc for pc, _, _ in rows})
+        return slices[start][0]
+
+    def signal_guard(rows, pair, decoded):
+        # Independent source-shaped *review* locator. Only test already
+        # decoded local flow; no additional ranges or decoder invocations.
+        begin, end = pair
+        by_pc = {pc: (mn, args, rows[i+1][0])
+                 for i, (pc, mn, args) in enumerate(rows[:-1])}
+        signals = [pc for pc, (mn, _, following) in by_pc.items()
+                   if end < pc <= end + 0x30 and mn == "call" and following == pc + 6
+                   and text[pc - bounds.start:pc - bounds.start + 2] == b"\xff\x15"
+                   and imports.get(struct.unpack_from("<I", text, pc - bounds.start + 2)[0]) == b"SetEvent"]
+        if len(signals) != 1:
+            return None
+        signal = signals[0]
+
+        def edge(pc, following):
+            # Compute local branch targets from the existing section buffer,
+            # not from a symbol name or a disassembler's immediate formatting.
+            op = text[pc - bounds.start:following - bounds.start]
+            if len(op) == 2 and 0x70 <= op[0] <= 0x7F:
+                return op[0] & 0xF, following + struct.unpack_from("<b", op, 1)[0]
+            if len(op) == 6 and op[0] == 0x0F and 0x80 <= op[1] <= 0x8F:
+                return op[1] & 0xF, following + struct.unpack_from("<i", op, 2)[0]
+            return None
+
+        def reaches(start, stop):
+            # Every bounded direct forward branch must reconverge at the
+            # next required site. Calls are modeled only as returning locally.
+            todo, seen = [start], set()
+            while todo:
+                pc = todo.pop()
+                if pc == stop or pc in seen:
+                    continue
+                if pc not in by_pc or not start <= pc < stop:
+                    return False
+                seen.add(pc)
+                mn, _, following = by_pc[pc]
+                if mn.startswith("j"):
+                    branch = edge(pc, following)
+                    if not branch or branch[1] <= pc:
+                        return False
+                    todo.append(branch[1])
+                elif mn.startswith(("ret", "iret", "loop", "int", "sys")) or mn in (
+                    "callf", "lcall", "ljmp", "ud2", "hlt", "xbegin", "<unknown>", "(bad)", ".byte",
+                    "rep", "repe", "repz", "repne", "repnz", "bnd", "notrack",
+                ):
+                    return False
+                todo.append(following)
+            return True
+
+        if (begin not in by_pc or end not in by_pc
+                or not reaches(by_pc[begin][2], end)
+                or not reaches(by_pc[end][2], signal)):
+            return None
+        guards = []
+        for pc, mn, args in rows:
+            if pc >= begin:
+                break
+            m = PAINT_EQ.fullmatch(args)
+            if not (m and number(m[2]) == 0xF and
+                    (mn == "cmp" or (mn == "sub" and not m[1].startswith("dwordptr")))):
+                continue
+            cond = by_pc[pc][2]
+            if cond not in by_pc:
+                continue
+            jmp, _, entry = by_pc[cond]
+            branch = edge(cond, entry)
+            # A real JNE bypasses the entire paint/signaling body, and the
+            # equality fall-through locally reaches BeginPaint. This still
+            # does not identify the input argument (uMsg) or native owner.
+            if (jmp in ("jne", "jnz") and branch and branch[0] == 5
+                    and branch[1] > signal and branch[1] in decoded
+                    and reaches(rows[0][0], pc) and reaches(entry, begin)):
+                guards.append(pc)
+        require(len(guards) <= 1, "paint_path_ambiguous")
+        return guards[0] if guards else None
 
     for start in seeds:
         stop = min(bounds.stop, start + 0x240)
@@ -345,13 +425,29 @@ def paint_topology(pe, disasm, imports):
     # No gate passed. Look for a decoded pair in the same bounded windows
     # independent of the compiler's timer/paint predicate shape. Do not
     # carry a pair across a return, tail jump or instruction padding.
+    pair_seen = False
     for start in seeds:
         rows = seed_rows(start)
         end = next((i for i, r in enumerate(rows)
                     if r[1] in ("jmp", "ljmp", "retf", "iret", "iretd", "int3", "ud2")), len(rows))
-        if paint_pair(rows[:end], start):
-            raise Refused("paint_pair_without_dispatch_stencil")
-    raise Refused("paint_pair_not_observed")
+        rows = rows[:end]
+        if (pair := paint_pair(rows, start)) is None:
+            continue
+        pair_seen = True
+        if (guard := signal_guard(rows, pair, slices[start][1])) is None:
+            continue
+        require(not results, "paint_path_ambiguous")
+        found = {"thread_call_rva": start, "paint_test_rva": guard,
+                 "begin_call_rva": pair[0], "end_call_rva": pair[1]}
+        if (v := fallback(rows, guard)) is not None:
+            found["view_fallback_load_rva"] = v
+        # The vendor's early paint/timer WaitForSingleObject is an event
+        # wait. Do not report it as the later lock or infer mutex identity
+        # from a nearby ReleaseMutex here. These stay for manual review.
+        results.append(found)
+    if results:
+        return results[0]
+    raise Refused("paint_pair_without_dispatch_stencil" if pair_seen else "paint_pair_not_observed")
 
 def inspect(data, disasm):
     out = {"status": "unavailable"}
