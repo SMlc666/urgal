@@ -591,9 +591,15 @@ func _update_config_slider_drag(sid: String, pos: Vector2i) -> void:
 func _backlog_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	var backlog := player.system_ui_renderer.backlog
 	if mb.button_index != MOUSE_BUTTON_LEFT:
-		if mb.pressed and mb.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
-			backlog.cancel_press()
-			handle_logical_click(pos, mb.button_index)
+		if mb.pressed:
+			match mb.button_index:
+				MOUSE_BUTTON_RIGHT:
+					backlog.cancel_press()
+					commands.backlog("close")
+				MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
+					var repaint := backlog.has_capture()
+					backlog.cancel_press()
+					commands.backlog("up" if mb.button_index == MOUSE_BUTTON_WHEEL_UP else "down", repaint)
 		return
 	if mb.pressed:
 		if backlog.has_capture():
@@ -607,7 +613,8 @@ func _backlog_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		if action.is_empty():
 			player._render_current_state()
 		else:
-			commands.backlog(action)
+			# Even a clamped arrow release clears the pressed artwork.
+			commands.backlog(action, true)
 
 
 func _backlog_drag(pos: Vector2i) -> String:

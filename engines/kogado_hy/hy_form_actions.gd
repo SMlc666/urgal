@@ -213,16 +213,17 @@ func backlog_jump(line: int) -> String:
 	return "backlog_bar"
 
 
-func backlog(hit: String) -> String:
-	if hit == "up":
-		player.backlog_scroll = maxi(0, player.backlog_scroll - 1)
-		player._render_current_state()
-		return "backlog_up"
-	elif hit == "down":
-		var max_s := maxi(0, player._backlog_count() - KogadoHyMainPlayer.BACKLOG_ROWS)
-		player.backlog_scroll = mini(max_s, player.backlog_scroll + 1)
-		player._render_current_state()
-		return "backlog_down"
+func backlog(hit: String, repaint := false) -> String:
+	if hit == "up" or hit == "down":
+		var before := player.backlog_scroll
+		if hit == "up":
+			player.backlog_scroll = maxi(0, before - 1)
+		else:
+			var max_s := maxi(0, player._backlog_count() - KogadoHyMainPlayer.BACKLOG_ROWS)
+			player.backlog_scroll = mini(max_s, before + 1)
+		if repaint or player.backlog_scroll != before:
+			player._render_current_state()
+		return "backlog_" + hit
 	elif hit == "close":
 		player.close_system_screen()
 		return "backlog_close"
