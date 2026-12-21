@@ -48,6 +48,10 @@ def _closed_arm_rpc(api, expected, action, window, seconds):
     return api.await_closed_title_arm(expected, action, window, int(seconds * 1000))
 
 
+def _closed_hover_rpc(api, expected, seconds):
+    return api.admit_title_down(expected, True, int(seconds * 1000))
+
+
 class ClosedOfferWaiter:
     """Host deadline for Frida 17.25.2's uncancellable synchronous RPC wait.
 
@@ -62,6 +66,9 @@ class ClosedOfferWaiter:
 
     def request_arm(self, api, expected, action, window, seconds):
         return self._request(seconds, _closed_arm_rpc, api, expected, action, window)
+
+    def request_hover(self, api, expected, seconds):
+        return self._request(seconds, _closed_hover_rpc, api, expected)
 
     def _request(self, seconds, provider, *args):
         if self.thread is not None:
@@ -217,6 +224,48 @@ def _hover_poll(check_api, generation, alive, audit, *, now, wait):
     return _admission_poll(check_api, generation, alive, audit, now=now, wait=wait)
 
 
+_CLOSED_HOVER_REASONS = _HOVER_REASONS | {"deadline", "scope_lost", "unavailable"}
+
+
+def _wait_closed_hover(api, generation, alive, waiter, audit, *, now, seconds=1.5):
+    """One fresh native close, only after the existing Win32 arrival checks."""
+    audit.update(status="refused", polls={}, closes=0, matches=0)
+    if not alive():
+        audit["status"] = "child_unavailable"
+        return False
+    deadline = now() + seconds
+    try:
+        value = waiter.request_hover(api, generation, seconds)
+        if now() >= deadline:
+            raise TitleOfferHostDeadline("closed_title_hover_host_deadline")
+    except TitleOfferHostDeadline:
+        # No pending waiter is reused, and no audit RPC. The outer owner
+        # already stops/detaches first, then reaps this transport waiter.
+        audit["status"] = "host_deadline"
+        return False
+    except Exception:
+        audit["status"] = "rpc_error"
+        raise
+    if not alive():
+        audit["status"] = "child_unavailable"
+        return False
+    reason = "malformed_reply"
+    if (type(value) is dict and value.keys() == {"id", "admitted", "reason", "closes", "matches"}
+            and type(value["id"]) is int and value["id"] == generation
+            and type(value["admitted"]) is bool and type(value["reason"]) is str
+            and value["reason"] in _CLOSED_HOVER_REASONS
+            and value["admitted"] == (value["reason"] == "admitted")
+            and type(value["closes"]) is int and type(value["matches"]) is int
+            and 0 <= value["matches"] <= value["closes"] <= _AUDIT_CAP
+            and (not value["admitted"] or value["matches"] > 0)):
+        reason = value["reason"]
+        audit.update(closes=value["closes"], matches=value["matches"])
+    audit["polls"][reason] = 1  # Exactly one reply for this authored request.
+    if reason in {"deadline", "admitted"}:
+        audit["status"] = reason
+    return reason == "admitted"
+
+
 def _capture_poll(check_api, generation, alive, audit, *, now, wait):
     return _admission_poll(check_api, generation, alive, audit, now=now, wait=wait, capture=True)
 
@@ -326,11 +375,11 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
     attempt = PointerAttempt() if closed_offers is not None and pointer_audit is not None else None
 
     def before_press():
-        if attempt is None:
+        if closed_offers is None:
             ok = poll(lambda: api.admit_title_down(generation) is True, 1.5) is True
         else:
-            ok = _hover_poll(api.admit_title_down, generation, alive, pointer_audit.setdefault("hover", {}),
-                             now=now, wait=wait)
+            audit = pointer_audit.setdefault("hover", {}) if attempt is not None else {}
+            ok = _wait_closed_hover(api, generation, alive, closed_offers, audit, now=now)
         if ok:
             progress("title_native_hover_verified")
         return ok

@@ -152,7 +152,7 @@ class HyOriginalExplorerTests(unittest.TestCase):
                             api.await_closed_title_arm.side_effect = adapter.TitleOfferHostDeadline("fixture")
                         else:
                             api.await_closed_title_arm.return_value = {"status": "timeout"}
-                        api.admit_title_down.return_value = {"admitted": True, "reason": "admitted",
+                        api.admit_title_down.return_value = {"id": live.pid, "admitted": True, "reason": "admitted",
                                                               "closes": 1, "matches": 1}
                         api.admit_title_up.return_value = {"admitted": True, "reason": "admitted",
                             "closes": 1, "matches": 1, "sample": "matched", "loss": "none", "current": None}
@@ -222,7 +222,7 @@ class HyOriginalExplorerTests(unittest.TestCase):
                     api.await_closed_title_arm.return_value = {"status": "armed", "id": live.pid,
                                                                   "point": [401, 336]}
                     if fault == "held_rpc":
-                        api.admit_title_down.return_value = {"admitted": True, "reason": "admitted",
+                        api.admit_title_down.return_value = {"id": live.pid, "admitted": True, "reason": "admitted",
                                                              "closes": 1, "matches": 1}
                         api.admit_title_up.side_effect = OSError("private held details")
                     else:
@@ -244,12 +244,12 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 evidence.update(hover={"status": "admitted", "polls": {"admitted": 1}, "closes": 1, "matches": 1},
                     capture={"status": "rpc_error", "polls": {}, "closes": 0, "matches": 0,
                              "sample": "none", "loss": "none", "current": None}, down="queued", up="queued")
-                self.apis[1].admit_title_down.assert_called_once_with(92, True)
+                self.apis[1].admit_title_down.assert_called_once_with(92, True, 1500)
                 self.apis[1].admit_title_up.assert_called_once_with(92, True)
             else:
                 if fault == "hover_rpc":
                     evidence["hover"] = {"status": "rpc_error", "polls": {}, "closes": 0, "matches": 0}
-                    self.apis[1].admit_title_down.assert_called_once_with(92, True)
+                    self.apis[1].admit_title_down.assert_called_once_with(92, True, 1500)
                 else:
                     self.apis[1].admit_title_down.assert_not_called()
                 self.apis[1].admit_title_up.assert_not_called()

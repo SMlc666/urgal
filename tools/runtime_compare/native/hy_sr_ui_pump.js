@@ -205,7 +205,9 @@ rpc.exports = {
     titleOfferAudit() { return titlePointer?.offerAudit() ?? null; },
     titleArmAudit() { return titlePointer?.armAudit() ?? null; },
     armTitleAction(id, action, window) { return titlePointer?.arm(id, action, window) ?? null; },
-    admitTitleDown(id, diagnose = false) {
+    admitTitleDown(id, diagnose = false, timeoutMs = null) {
+        if (timeoutMs !== null)
+            return diagnose === true ? titlePointer?.awaitClosedDown(id, timeoutMs) ?? null : false;
         return diagnose === true ? titlePointer?.down(id, true) ?? null : titlePointer?.down(id) === true;
     },
     admitTitleUp(id, diagnose = false) {
