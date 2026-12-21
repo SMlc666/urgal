@@ -9,7 +9,11 @@ var failures := 0
 
 
 func _initialize() -> void:
-	call_deferred("_run")
+	var args := OS.get_cmdline_user_args()
+	if not args.is_empty() and args[0] == "--generated-entis-title-channel-v1":
+		call_deferred("_run_discovery_channel", args.slice(1))
+	else:
+		call_deferred("_run")
 
 
 func _check(ok: bool, message: String) -> void:
@@ -130,39 +134,143 @@ func _discovery_sprite(vm: Variant, position: Vector2i, color: Color, id := "") 
 	return sprite
 
 
+# Both the hosted regression and the owned channel use this one real fixture.
+func _boot_discovery(launcher: Variant, game: String, include_continue: bool) -> Variant:
+	if not launcher.boot_game_dir(game).ok:
+		return null
+	var p: Variant = launcher.active_player
+	var vm: Variant = p.vm
+	var window: Variant = vm.create_object("Window")
+	var receipt: Variant = vm.create_object("Command")
+	receipt.set_field("strID", "")
+	vm.data_vars.resize(5)
+	vm.data_vars[4] = {"name": "window", "value": window}
+	vm.data_by_name["window"] = window
+	vm.data_by_name["receipt"] = receipt
+	vm.data_by_name["next_command"] = vm.create_object("Command")
+	vm.data_by_name["config"] = _discovery_sprite(vm, Vector2i(16, 16), Color.GOLD)
+	vm.data_by_name["continue"] = _discovery_sprite(vm, Vector2i(16, 16), Color.CORNFLOWER_BLUE)
+	window.add_sprite(1, _discovery_sprite(vm, Vector2i(16, 16), Color.GREEN, "ID_CONFIG"))
+	if include_continue:
+		window.add_sprite(2, _discovery_sprite(vm, Vector2i(96, 16), Color.RED, "ID_CONTINUE"))
+	return p
+
+
+func _wait_discovery_offer(p: Variant) -> Dictionary:
+	var deadline := Time.get_ticks_msec() + 1000
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		var offer := ENTIS_COMPARE.observe_title_actions(p)
+		if not offer.is_empty():
+			return offer
+	return {}
+
+
+# The destination comes from the executing CSX stack and its independently
+# ready projection. Do not infer it from the selected control or receipt.
+func _settle_discovery(p: Variant) -> Dictionary:
+	var vm: Variant = p.vm
+	var window: Variant = vm.native_ui_host_window()
+	var receipt: Variant = vm.data_by_name["receipt"]
+	var accepted_at := -1
+	var deadline := Time.get_ticks_msec() + 2000
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		if not is_instance_valid(p) or not p.is_running or p.vm != vm or vm.native_ui_host_window() != window:
+			return {}
+		if accepted_at < 0 and not str(receipt.get_field("strID")).is_empty() and p.host.pending_command_count() == 0:
+			accepted_at = Time.get_ticks_usec()
+		if accepted_at < 0 or vm.call_stack.is_empty() or p._presentation_held:
+			continue
+		var frame_name: String = vm.call_stack[-1].name
+		if frame_name not in ["config_ready", "continue_ready"] or vm.cooperative_sleep_deadline_usec <= 0:
+			continue
+		var branch := frame_name.trim_suffix("_ready")
+		var sprite: Variant = vm.data_by_name[branch]
+		var wrapper: Control = p.host_sprite_controls.get(sprite.get_instance_id())
+		var roots: Array = window.root_sprites
+		if wrapper == null or not wrapper.is_visible_in_tree() or roots.size() != 1 or roots[0] != sprite or sprite.is_button \
+				or not p._native_window_ready_for_input(window) \
+				or p.host.is_native_command_dispatch_pending(window.get_instance_id()):
+			continue
+		var image: Image = window.readback_bitmap().image
+		var expected := Color.GOLD if branch == "config" else Color.CORNFLOWER_BLUE
+		var accepted: Variant = ENTIS_COMPARE.TITLE_DISCOVERY.find_key(receipt.get_field("strID"))
+		if not accepted is String or image == null or not Rect2i(Vector2i.ZERO, image.get_size()).has_point(Vector2i(32, 32)) \
+				or image.get_pixel(32, 32).to_rgba32() != expected.to_rgba32():
+			return {}
+		return {"accepted": accepted, "scene": "config" if branch == "config" else "load",
+			"after_us": Time.get_ticks_usec() - accepted_at}
+	return {}
+
+
+# One scoped transaction per isolated generated application. The parent
+# closes stdin after one fixed-width request; overlong or missing requests
+# do not dispatch. Only typed packets, not credentials or raw media, leave.
+const CHANNEL_PREFIX := "ENTIS_TITLE_CHANNEL_V1 "
+
+
+func _run_discovery_channel(args: PackedStringArray) -> void:
+	if args.size() != 2 or args[0].length() != 32 or args[1] not in ["both", "config-only"]:
+		quit(2)
+		return
+	var nonce := args[0]
+	for byte: int in nonce.to_utf8_buffer():
+		if not (byte >= 48 and byte <= 57 or byte >= 97 and byte <= 102):
+			quit(2)
+			return
+	var game := OS.get_cache_dir().path_join("entis-channel-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var system := game.path_join("system")
+	if DirAccess.make_dir_recursive_absolute(system) != OK:
+		quit(2)
+		return
+	var path := system.path_join("yosuga.csx")
+	_write_discovery_fixture(path)
+	var launcher := LAUNCHER.instantiate() as UrgalLauncher
+	root.add_child(launcher)
+	var p: Variant = _boot_discovery(launcher, game, args[1] == "both")
+	var result := {}
+	if p != null:
+		var offer := await _wait_discovery_offer(p)
+		if not offer.is_empty():
+			print(CHANNEL_PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))
+			var raw := OS.read_buffer_from_stdin(35)
+			if raw.size() == 34:
+				var request := raw.get_string_from_ascii()
+				if request.begins_with(nonce + ":"):
+					var op := request.substr(33, 1)
+					if op == "X":
+						result = {"kind": "closed"}
+					elif op in ["C", "L"]:
+						var name := "config" if op == "C" else "continue"
+						if ENTIS_COMPARE.submit_title_action(p, offer, name) == {"name": name}:
+							result = await _settle_discovery(p)
+							if not result.is_empty():
+								result["kind"] = "action"
+	launcher.stop_game()
+	launcher.free()
+	var clean := DirAccess.remove_absolute(path) == OK and DirAccess.remove_absolute(system) == OK \
+		and DirAccess.remove_absolute(game) == OK
+	if not result.is_empty() and clean:
+		result["nonce"] = nonce
+		print(CHANNEL_PREFIX + JSON.stringify(result))
+		quit(0)
+	else:
+		quit(2)
+
+
 func _exercise_title_discovery(launcher: Variant, game: String, path: String) -> void:
 	_write_discovery_fixture(path)
 	var retired := {}
 	for trial: int in 3:
 		var branch := "continue" if trial == 1 else "config"
 		var include_continue := trial != 2
-		if not launcher.boot_game_dir(game).ok:
+		var p: Variant = _boot_discovery(launcher, game, include_continue)
+		if p == null:
 			_check(false, "Generated title exploration application boots")
 			break
-		var p: Variant = launcher.active_player
-		var vm: Variant = p.vm
-		var window: Variant = vm.create_object("Window")
-		var receipt: Variant = vm.create_object("Command")
-		receipt.set_field("strID", "")
-		vm.data_vars.resize(5)
-		vm.data_vars[4] = {"name": "window", "value": window}
-		vm.data_by_name["window"] = window
-		vm.data_by_name["receipt"] = receipt
-		vm.data_by_name["next_command"] = vm.create_object("Command")
-		vm.data_by_name["config"] = _discovery_sprite(vm, Vector2i(16, 16), Color.GOLD)
-		vm.data_by_name["continue"] = _discovery_sprite(vm, Vector2i(16, 16), Color.CORNFLOWER_BLUE)
-		var config_button: Variant = _discovery_sprite(vm, Vector2i(16, 16), Color.GREEN, "ID_CONFIG")
-		var continue_button: Variant = _discovery_sprite(vm, Vector2i(96, 16), Color.RED, "ID_CONTINUE")
-		window.add_sprite(1, config_button)
-		if include_continue:
-			window.add_sprite(2, continue_button)
-		var offer := {}
-		var offer_deadline := Time.get_ticks_msec() + 1000
-		while Time.get_ticks_msec() < offer_deadline:
-			await process_frame
-			offer = ENTIS_COMPARE.observe_title_actions(p)
-			if not offer.is_empty():
-				break
+		var receipt: Variant = p.vm.data_by_name["receipt"]
+		var offer := await _wait_discovery_offer(p)
 		if offer.is_empty():
 			_check(false, "Generated title published an authored command poll")
 			launcher.stop_game()
@@ -194,26 +302,12 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 		var queued := ENTIS_COMPARE.submit_title_action(p, offer, branch)
 		_check(queued == {"name": branch} and receipt.get_field("strID") == "", "Actual pointer queues one command, not an acceptance")
 		_check(ENTIS_COMPARE.submit_title_action(p, offer, branch).is_empty(), "The same offer is never spent twice")
-		var settled := false
-		var settle_deadline := Time.get_ticks_msec() + 2000
-		while Time.get_ticks_msec() < settle_deadline:
-			await process_frame
-			if vm.call_stack.is_empty() or vm.call_stack[-1].name != branch + "_ready":
-				continue
-			var sprite: Variant = vm.data_by_name[branch]
-			var wrapper: Control = p.host_sprite_controls.get(sprite.get_instance_id())
-			if wrapper != null and wrapper.is_visible_in_tree() and p._native_window_ready_for_input(window) \
-					and not p.host.is_native_command_dispatch_pending(window.get_instance_id()):
-				settled = true
-				break
+		var settled := await _settle_discovery(p)
 		_check(receipt.get_field("strID") == ENTIS_COMPARE.TITLE_DISCOVERY[branch] and p.host.pending_command_count() == 0,
 			"Only CSX GetCommand consumes the actual scoped viewport command")
-		_check(settled and ENTIS_COMPARE.observe_title_actions(p).is_empty(),
-			"The independently ready destination has retired both title actions")
-		var finished_image: Image = window.readback_bitmap().image if settled else null
-		var expected := Color.GOLD if branch == "config" else Color.CORNFLOWER_BLUE
-		_check(finished_image != null and finished_image.get_pixel(32, 32).to_rgba32() == expected.to_rgba32(),
-			"Next ready projection contains the branch output, not the old title view")
+		_check(settled.get("scene") == ("config" if branch == "config" else "load") \
+			and ENTIS_COMPARE.observe_title_actions(p).is_empty(),
+			"The independently ready projection shows the branch output and retires both title actions")
 		launcher.stop_game()
 	if failures == 0:
 		print("PASS generated Entis title discovery: two live offers, viewport queue, CSX acceptance, two independent ready branches; retired and missing offers refuse")

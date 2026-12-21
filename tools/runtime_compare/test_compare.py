@@ -1,13 +1,18 @@
 from contextlib import contextmanager
+from functools import partial
 import io
 import json
+import os
 from pathlib import Path
+from queue import Empty, Queue
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import unittest
+import uuid
 
-from compare import Refused, compare, explore, load_profile, replay
+from compare import Refused, _json, compare, explore, load_profile, replay
 from demo import CASES, ROOT, demo_rows
 
 
@@ -412,6 +417,234 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(r["status"], "not_run")
         self.assertIn({"path": ("enter_shop", "return_to_shelf", "enter_shop"), "kind": "depth_limit"},
                       r["frontier"])
+
+
+# A one-action generated port session, not an original-game adapter. Keep
+# the transport beside the integration test that owns both fixture providers.
+_ENTIS_PREFIX = b"ENTIS_TITLE_CHANNEL_V1 "
+_ENTIS_CODES = {"config": b"C", "continue": b"L"}
+_ENTIS_TIMEOUT = 8
+_ENTIS_BAD_PIPE = object()
+
+
+class _EntisGeneratedPort:
+    def __init__(self, proc, nonce, header, accepts):
+        self.proc, self.nonce, self.header, self.accepts = proc, nonce, header, accepts
+        self.sent = False
+        self.scene = "title"
+        self.output = Queue()
+        self.reader = Thread(target=self._read_pipe, daemon=True)
+        self.reader.start()
+
+    def read_offer(self):
+        offer = self._record("offer", {"enabled"})
+        self.enabled = offer["enabled"]
+        if (type(self.enabled) is not list or len(self.enabled) > len(_ENTIS_CODES)
+                or any(type(name) is not str or name not in _ENTIS_CODES for name in self.enabled)):
+            raise Refused("explore_enabled")
+        self.actions = {name: partial(self._action, name) for name in _ENTIS_CODES}
+
+    def _read_pipe(self):
+        try:
+            marked = 0
+            for _ in range(48):
+                line = self.proc.stdout.readline(2049)
+                if not line:
+                    self.output.put(None)
+                    return
+                if len(line) > 2048 or not line.endswith(b"\n"):
+                    break
+                if line.startswith(_ENTIS_PREFIX):
+                    marked += 1
+                    if marked > 2:
+                        break
+                    self.output.put(line[len(_ENTIS_PREFIX):])
+        except (OSError, ValueError):
+            pass
+        self.output.put(_ENTIS_BAD_PIPE)
+
+    def _next(self):
+        try:
+            return self.output.get(timeout=_ENTIS_TIMEOUT)
+        except Empty as exc:
+            raise Refused("explore_action_receipt") from exc
+
+    def _record(self, kind, fields):
+        raw = self._next()
+        if type(raw) is not bytes:
+            raise Refused("explore_action_receipt")
+        row = _json(raw)
+        if (type(row) is not dict or set(row) != fields | {"kind", "nonce"}
+                or row["kind"] != kind or row["nonce"] != self.nonce):
+            raise Refused("explore_action_receipt")
+        return row
+
+    def observe(self):
+        terminal = self.scene != "title"
+        # While awaiting our one request, the Godot script is parked at the
+        # exact offer that supplied this list; it rechecks before a press.
+        return {"state": _scene_state(self.scene), "enabled": [] if terminal else self.enabled,
+                "terminal": terminal}
+
+    def _finish(self, code, kind, fields):
+        if self.sent:
+            raise Refused("explore_action_receipt")
+        self.sent = True
+        pipe = self.proc.stdin
+        pipe.write(self.nonce.encode("ascii") + b":" + code)
+        pipe.close()  # the child requires exactly one whole request and EOF
+        row = self._record(kind, fields)
+        if self._next() is not None:
+            raise Refused("explore_action_receipt")
+        try:
+            if self.proc.wait(timeout=_ENTIS_TIMEOUT) != 0:
+                raise Refused("explore_action_receipt")
+        except subprocess.TimeoutExpired as exc:
+            raise Refused("explore_action_receipt") from exc
+        return row
+
+    def close(self):
+        if not self.sent:
+            self._finish(b"X", "closed", set())
+
+    @contextmanager
+    def _action(self, name):
+        row = self._finish(_ENTIS_CODES[name], "action", {"accepted", "scene", "after_us"})
+        if row["accepted"] != name:
+            raise Refused("explore_action_receipt")
+        if (row["scene"] not in ("config", "load") or type(row["after_us"]) is not int
+                or not 0 <= row["after_us"] <= 5_000_000):
+            raise Refused("explore_settlement")
+        self.scene = row["scene"]
+        self.accepts.append(name)
+        yield stream(self.header, _accepted_action(name), _scene_state(self.scene, row["after_us"]), {"end": True})
+
+
+@contextmanager
+def _start_entis_generated_port(godot, profile, mode, accepts):
+    project = ROOT.parent.parent
+    nonce = uuid.uuid4().hex
+    with tempfile.TemporaryDirectory(prefix="urgal-title-channel-") as root:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("URGAL_")}
+        for key in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA"):
+            folder = Path(root) / key
+            folder.mkdir()
+            env[key] = str(folder)
+        proc = subprocess.Popen(
+            [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
+             "res://tests/test_entis_hosted_player.gd",
+             "--", "--generated-entis-title-channel-v1", nonce, mode],
+            cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        port = None
+        try:
+            port = _EntisGeneratedPort(proc, nonce, _entis_header(profile, "right"), accepts)
+            port.read_offer()
+            yield port
+            port.close()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            try:
+                proc.wait(timeout=_ENTIS_TIMEOUT)
+            except subprocess.TimeoutExpired as exc:
+                raise Refused("explore_action_receipt") from exc
+            if port is not None:
+                port.reader.join(timeout=_ENTIS_TIMEOUT)
+            proc.stdin.close()
+            proc.stdout.close()
+
+
+def _scene_state(scene, t_us=0):
+    return {"event": "scene.ready", "t_us": t_us, "fields": {"scene": scene}}
+
+
+def _accepted_action(name):
+    return {"event": "action.accepted", "t_us": 0, "fields": {"name": name}}
+
+
+def _entis_header(profile, side):
+    return {"schema": 1, **profile[side], "status": "ready"}
+
+
+def _entis_generated_profile():
+    # Untimed protocol fixture: relative CPU sample stamps are not handset,
+    # visible frame, or native timing receipts.
+    doc = {"schema": 1, "id": "entis_generated_owned_port",
+           "left": {"adapter": "entis_reference_fixture", "fingerprint": "reference-v1"},
+           "right": {"adapter": "entis_port_fixture", "fingerprint": "generated-csx-v1"},
+           "events": {"scene.ready": {"fields": {"scene": "str"}},
+                      "action.accepted": {"fields": {"name": "str"}}},
+           "route": [{"expect": "scene.ready"}]}
+    return load_profile(stream(doc))
+
+
+class _EntisGeneratedReference:
+    # Independent reference fixture. Its live offer is constrained by its
+    # own active choices, not derived from any port packet or route list.
+    def __init__(self, profile, reference_continue):
+        self.header = _entis_header(profile, "left")
+        self.scene = "title"
+        self.buttons = {"config": "config"}
+        if reference_continue:
+            self.buttons["continue"] = "load"
+        self.actions = {name: partial(self._select, name) for name in _ENTIS_CODES}
+
+    def observe(self):
+        terminal = self.scene != "title"
+        return {"state": _scene_state(self.scene), "enabled": [] if terminal else sorted(self.buttons),
+                "terminal": terminal}
+
+    @contextmanager
+    def _select(self, name):
+        if self.scene != "title" or name not in self.buttons:
+            raise Refused("explore_action_receipt")
+        self.scene = self.buttons[name]
+        yield stream(self.header, _accepted_action(name), _scene_state(self.scene), {"end": True})
+
+
+@unittest.skipUnless(os.environ.get("URGAL_ENTIS_CHANNEL_GODOT"), "opt-in generated Godot channel")
+class EntisGeneratedPortChannelTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = _entis_generated_profile()
+        self.godot = Path(os.environ["URGAL_ENTIS_CHANNEL_GODOT"]).resolve(strict=True)
+        self.accepted = []
+
+    def run_pair(self, reference_continue, port_mode):
+        @contextmanager
+        def reference():
+            yield _EntisGeneratedReference(self.profile, reference_continue)
+        return explore(self.profile, reference,
+                       partial(_start_entis_generated_port, self.godot, self.profile, port_mode, self.accepted),
+                       max_depth=1, max_edges=2)
+
+    def test_explorer_dispatches_only_observed_reference_offers(self):
+        paired = self.run_pair(True, "both")
+        self.assertEqual(paired["status"], "pass", paired)
+        self.assertEqual([r["path"] for r in paired["results"]], [(), ("config",), ("continue",)])
+        self.assertEqual(self.accepted, ["config", "continue"])
+        self.accepted.clear()
+        narrowed = self.run_pair(False, "both")
+        self.assertEqual(narrowed["status"], "pass", narrowed)
+        self.assertEqual([r["path"] for r in narrowed["results"]], [(), ("config",)])
+        self.assertEqual(self.accepted, ["config"])
+
+    def test_complete_port_offer_missing_continue_is_a_diff(self):
+        result = self.run_pair(True, "config-only")
+        self.assertEqual(result["status"], "diff", result)
+        self.assertEqual(result["results"][-1], {"path": ("continue",), "status": "diff",
+                                                "first": {"kind": "action_missing", "side": "right"}})
+        self.assertEqual(self.accepted, ["config"])
+
+    def test_stale_and_overlong_requests_do_not_produce_action_windows(self):
+        for stale in (True, False):
+            with self.subTest(stale=stale), _start_entis_generated_port(
+                    self.godot, self.profile, "both", self.accepted) as port:
+                if stale:
+                    port.nonce = ("0" if port.nonce[0] != "0" else "1") + port.nonce[1:]
+                with self.assertRaisesRegex(Refused, "explore_action_receipt"):
+                    port._finish(b"C" if stale else b"Cx", "action", {"accepted", "scene", "after_us"})
+                self.assertEqual(port.proc.wait(timeout=_ENTIS_TIMEOUT), 2)
+        self.assertEqual(self.accepted, [])
 
 
 if __name__ == "__main__":

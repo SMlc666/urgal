@@ -92,6 +92,22 @@ This fixture does not connect either live original or prove a full game
 route; live adapters must first attest each side's readiness, ownership and
 contiguous action window.
 
+The asset-free CI also drives the actual Entis Godot runtime from an
+independent generated reference. Its bounded child session discovers
+title controls, delivers one viewport action, and closes the window only
+after generated CSX consumes the command and a new projection settles.
+Suppressing a reference action leaves it unvisited even if the port still
+offers it. Run the owned channel separately after importing the prepared
+project and building the native extension:
+
+```sh
+URGAL_ENTIS_CHANNEL_GODOT="$(command -v godot)" PYTHONPATH=tools/runtime_compare \
+  python3 -B -m unittest -v test_compare.EntisGeneratedPortChannelTests
+```
+
+This verifies the reference-led transport into the production port with
+generated data. It does not run the original or compare rendered output.
+
 ## Authored checkpoint: Entis/Yosuga
 
 [`entis_yosuga_title_r1.json`](profiles/entis_yosuga_title_r1.json) binds

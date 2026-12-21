@@ -38,6 +38,10 @@ timeout --kill-after=5s 120s "$godot" --headless --audio-driver Dummy --editor -
 bash native/build_linux.sh
 ctest --test-dir native/build --no-tests=error --output-on-failure
 
+# A generated reference leads the real hosted Entis port, in owned headless processes.
+URGAL_ENTIS_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
+    timeout --kill-after=5s 120s python3 -B -m unittest -v test_compare.EntisGeneratedPortChannelTests
+
 for test in \
     tests/test_core_contracts.gd \
     tests/test_multi_engine_registry.gd \
