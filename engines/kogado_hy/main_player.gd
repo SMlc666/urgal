@@ -1568,6 +1568,9 @@ func _input(event: InputEvent) -> void:
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_PAUSED and _performance != null and app_state == AppState.MUSICU:
+		# A paused tree cannot tick the Wave transport to retire its old sample.
+		_performance.invalidate_output_delay()
 	if perf_probe != null and what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_FOCUS_OUT,
 			NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_VISIBILITY_CHANGED]:
 		perf_probe.break_capture()

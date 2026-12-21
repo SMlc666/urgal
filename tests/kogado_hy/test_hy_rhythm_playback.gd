@@ -317,6 +317,7 @@ func _run() -> void:
 			check(mc.gauge == 22 and mc.score == 0 and mixer.played == ["key1", "key2"], "Free auto across frame gap")
 		key(KEY_ESCAPE)
 	_test_wave(p, mixer, mc)
+	_test_wave_tree_resume(p, mixer, engine)
 	_test_mobile_rhythm_suspend(p, mixer, engine)
 	_test_generated_first_l(p, mixer, engine)
 	DirAccess.remove_absolute(song.path_join("song.adp"))
@@ -342,6 +343,58 @@ func _run() -> void:
 	await create_timer(0.6).timeout # Drain queued mixer releases before tearing down the runner.
 	print("Hy rhythm playback failures=", failures)
 	quit(0 if failures == 0 else 1)
+
+func _test_wave_tree_resume(p: Player, mixer: Mixer, engine: TestEngine) -> void:
+	var wave := WaveFixture.new(p)
+	p._performance = wave
+	p.config_state.rank = 1
+	p.config_state.auto_free = 0
+	p.config_state.timing_mode = 0
+	key(KEY_ENTER)
+	mixer.complete(mixer.jobs.size() - 1)
+	var mc := engine.musicu
+	wave.mixed = 0.98
+	p._process(0.01)
+	check(mc.current_pcm_pos == 82908 and wave.reads == 1 and not mc.notes[1].judged,
+		"Wave owns a calibrated, unjudged note before whole-tree pause")
+	var track := mixer.bgm_player.stream
+	engine._hosted_player = p
+	var overlay := engine.create_mobile_overlay(p)
+	root.add_child(overlay)
+	# Exercise an actual SceneTree pause without a delivered player tick or a
+	# second app notification that could hide a missing tree lifecycle hook.
+	overlay.platform_event(Node.NOTIFICATION_APPLICATION_PAUSED)
+	check(paused and not p.can_process() and mixer.bgm_player.stream_paused,
+		"overlay suspends the Wave player and its owned transport")
+	wave.delay = 0.12
+	wave.mixed = 1.05
+	key(KEY_E)
+	check(mc.current_pcm_pos == 82908 and wave.reads == 1,
+		"suspended player cannot poll the changed output delay")
+	overlay.platform_event(Node.NOTIFICATION_APPLICATION_RESUMED)
+	check(not paused and p.can_process() and p._performance.can_judge()
+		and mixer.bgm_player.stream == track and wave.reads == 1,
+		"resume keeps the track without querying the driver in a notification")
+
+	# Actual key dispatch before the first process tick. The new sample is
+	# behind the current cursor (0.93 s vs 0.94 s) and must not rewind it.
+	key(KEY_E)
+	check(mc.current_pcm_pos == 82908 and wave.reads == 2 and mc.score == 0,
+		"first resumed input refreshes the Wave sample without rewinding")
+	wave.mixed = 1.10
+	p._process(0.01)
+	check(mc.current_pcm_pos == 86436 and not mc.notes[1].judged,
+		"first resumed paint follows the new audible head, not the old delay")
+	wave.mixed = 1.12
+	key(KEY_A)
+	check(mc.current_pcm_pos == 88200 and mc.score == 35 and wave.reads == 2
+		and mc.notes[1].judgment == HyMusicuController.Judgment.GREAT,
+		"resumed Wave judges the note using the new calibration without polling again")
+	overlay.retire()
+	overlay.free()
+	engine._hosted_player = null
+	key(KEY_ESCAPE)
+
 
 func _strip_touch(keys: Control, cell: Vector2, index: int, pressed := true, canceled := false) -> void:
 	var touch := InputEventScreenTouch.new()
