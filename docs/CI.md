@@ -139,6 +139,7 @@ Temporary troubleshooting scripts should remain outside the tracked tree.
 - `tools/runtime_compare/native/hy_first_l_optics.py`: private local Hy SR01 letter/stem and staff matcher for the original canvas.
 - `tools/runtime_compare/native/hy_first_l_refs.cpp`: opt-in in-process pinned HyPack reference bridge, used only by the natural-canvas check.
 - `tools/runtime_compare/windows_codepage/first_l_buffered_fixture.cpp`: Platform Probes measures legacy DirectInput buffered receipt independently of an owned generated window witness; no game assets or capture.
+- `tools/runtime_compare/windows_codepage/owned_hwnd_fixture.cpp`: Native runtime CI verifies process, creator-thread, root ownership, and class-versus-instance Win32 procedure metadata on self-created x86 test windows only; no game assets, input, or execution through retrieved pointers.
 - `tools/runtime_compare/test_hy_first_l_optics.py`: asset-free SR01 reference layout, quantization, occlusion and frame-identity controls.
 - `tools/runtime_compare/native/hy_sr_canvas.js`: opt-in owned stock Hy canvas hook in the native rhythm profile.
 - `tools/runtime_compare/native/hy_sr_canvas.py`: local original-frame collector exposing only scalar comparison records.
