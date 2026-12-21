@@ -136,8 +136,9 @@ note's natural timeout across separate original and port takes. A later
 recorded score 0 on both sides with visual motion inconclusive.
 
 The [stock first-L observation](https://github.com/SMlc666/urgal/actions/runs/50664298072)
-did not verify original app-level key attribution. [Offline comparison of
-that run's sealed traces](https://github.com/SMlc666/urgal/actions/runs/50667091202)
+observed an original buffered L-down joined to the scoped GREAT +35. This
+observation-only route does not certify that it was the specific host-submitted
+press. [Offline comparison of that run's sealed traces](https://github.com/SMlc666/urgal/actions/runs/50667091202)
 observed excursion and return on both sides, with overlapping observation
 brackets for first change and return. Exact displacement remained
 incomparable because the samples did not align. This is an optical diagnostic,
