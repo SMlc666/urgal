@@ -556,8 +556,12 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		if not layout.has_capture():
 			return
 		if hit.type == "slider_set":
+			var clears_hover := layout.hover_may_change_frame(player.cfg_hovered_id)
 			player.cfg_hovered_id = hit.id
-			commands.config(hit)
+			if int(hit.value) != player.config_state.get_slider_value(hit.id):
+				commands.config(hit)
+			elif clears_hover:
+				player._render_current_state()
 		else:
 			player.cfg_hovered_id = _config_hover(hit)
 			player._render_current_state()
@@ -565,8 +569,10 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	if not layout.has_capture():
 		return
 	if not layout.captured_slider().is_empty():
+		var clears_hover := layout.hover_may_change_frame(player.cfg_hovered_id)
 		cancel_config_pointer()
-		player._render_current_state()
+		if clears_hover:
+			player._render_current_state()
 		return # Dropping a drag over a button must not activate it.
 	var released := layout.release(pos)
 	player.cfg_hovered_id = _config_hover(player.system_ui_renderer.hit_test_config(pos))

@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 
 # Bindings and ranges are behavior contracts. Geometry comes from the active
 # form; the relocated fixture below has an independent geometric oracle.
@@ -27,6 +28,7 @@ class Parts extends RefCounted:
 		atlas.image.fill_rect(Rect2i(500, 136, 11, 12), Color.YELLOW)
 		atlas.image.fill_rect(Rect2i(491, 112, 9, 15), Color.CYAN)
 		atlas.image.fill_rect(Rect2i(491, 127, 9, 15), Color.ORANGE)
+		atlas.image.fill_rect(Rect2i(414, 140, 69, 28), Color.MAGENTA) # Return hover
 		return atlas.image.save_png_to_buffer()
 
 
@@ -444,6 +446,8 @@ func _case(game: String) -> void:
 		_native_geometry(p)
 	_check_buttons(p)
 	_slider_pixels(p, not game.is_empty())
+	if game.is_empty():
+		_check_same_value_rail(p as ReleaseProbePlayer)
 	_check_percent_arrows(p)
 	_check_text_default(p)
 	var bgm := _point(p, "bgm_vol")
@@ -572,6 +576,80 @@ func _slider_pixels(p: KogadoHyMainPlayer, original: bool) -> void:
 		_move(p, Vector2(-1, -1))
 		_knob_pixels(p, track, cfg.get_slider_value(id), lo, hi, true, id + " pointer moved out")
 		cfg.set_slider_value(id, before)
+	p._render_current_state()
+
+
+func _check_same_value_rail(p: ReleaseProbePlayer) -> void:
+	# Start from real Title Option input, not a direct settings action.
+	_mouse(p, _point(p, "cfg_exit"), MOUSE_BUTTON_RIGHT)
+	_settle_page(p)
+	p.surface_renderer._surface_cache["SR/TitleOption"] = UrgalSurface.new(46, 66, Color.WHITE)
+	p.surface_renderer.set_title_form(Forms.title())
+	var option := Vector2(p.surface_renderer.title_rect("config").get_center())
+	_mouse(p, option, MOUSE_BUTTON_LEFT)
+	_mouse(p, option, MOUSE_BUTTON_LEFT, false)
+	_settle_page(p)
+	_expect(p.app_state == p.AppState.CONFIG_MENU, "Real Title Option loads the Config rail")
+	var fb := p.framebuffer
+	var cfg := p.config_state
+	var old := cfg.bgm_vol
+	var track := p.system_ui_renderer.config_layout.rect("bgm_vol")
+	var end := Vector2(track.end.x - 1, track.get_center().y)
+	var center := Vector2(track.get_center())
+	var leave := _point(p, "cfg_exit")
+	cfg.set_slider_value("bgm_vol", 100)
+	p.apply_config()
+	_move(p, end)
+	p._render_current_state()
+	var neutral := fb.surface.image.get_data()
+	var frames: Array[PackedByteArray] = []
+	var updates := [0]
+	var mixes := [0]
+	var submitted := func(_seq: int, _stamp: int, image: Image) -> void: frames.append(image.get_data())
+	var tex_changed := func() -> void: updates[0] += 1
+	p.observe = func(phase: String) -> void:
+		if phase == "apply_begin":
+			mixes[0] += 1
+	fb.canvas_submitted.connect(submitted)
+	fb.texture.changed.connect(tex_changed)
+	for i in 10:
+		_mouse(p, end, MOUSE_BUTTON_LEFT)
+		_expect(p._config_slider_capture == "bgm_vol", "Same-valued rail still acquires capture")
+		_move(p, fb.size - Vector2.ONE, true)
+		_mouse(p, leave, MOUSE_BUTTON_LEFT, false)
+		_mouse(p, leave, MOUSE_BUTTON_LEFT, false)
+		_expect(p._config_slider_capture.is_empty() and p.app_state == p.AppState.CONFIG_MENU,
+			"Off-rail release clears capture without action or stale completion")
+	print("Config same-volume rail: submissions=%d texture_updates=%d mix_calls=%d same_rgba=%s" % [
+		frames.size(), updates[0], mixes[0], frames.all(func(data: PackedByteArray) -> bool: return data == neutral)])
+	_expect(frames.is_empty() and updates[0] == 0 and mixes[0] == 0 and fb.surface.image.get_data() == neutral,
+		"Same-valued rail down, clamped move and outside release do no paint or mix work")
+
+	_move(p, leave)
+	_expect(fb.surface.image.get_data() != neutral, "Return hover really changes the source pixels")
+	frames.clear()
+	updates[0] = 0
+	mixes[0] = 0
+	_mouse(p, end, MOUSE_BUTTON_LEFT)
+	_expect(frames == [neutral] and updates[0] == 1 and mixes[0] == 0,
+		"Same-valued press must erase a prior button hover, without touching the mix")
+	frames.clear()
+	updates[0] = 0
+	mixes[0] = 0
+	_move(p, center, true)
+	_expect(cfg.bgm_vol == 50 and frames.size() == 1 and frames.back() != neutral
+		and updates[0] == 1 and mixes[0] == 1,
+		"Changed drag submits its own different frame and applies the mix once")
+	_mouse(p, leave, MOUSE_BUTTON_LEFT, false)
+	_expect(p._config_slider_capture.is_empty() and p.app_state == p.AppState.CONFIG_MENU
+		and frames.size() == 1 and updates[0] == 1 and mixes[0] == 1
+		and fb.surface.image.get_data() == frames.back(),
+		"Release after movement retains the latest value frame and does not activate Return")
+	p.observe = Callable()
+	fb.canvas_submitted.disconnect(submitted)
+	fb.texture.changed.disconnect(tex_changed)
+	cfg.set_slider_value("bgm_vol", old)
+	p.apply_config()
 	p._render_current_state()
 
 
