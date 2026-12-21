@@ -61,6 +61,37 @@ step's action. Process ownership, timeouts, safe action semantics, and terminal
 emission are the adapter's responsibility. The comparison CLI never executes
 an action, even if its profile names one.
 
+## Reference-led exploration (generated fixture)
+
+`explore(profile, start_left, start_right)` is a Python API for a trusted
+test harness. Unlike the fixed-route CLI, it discovers enabled semantic
+actions from the reference's observed state and follows them breadth-first.
+The launcher supplies fresh context-managed sessions for each branch.
+Only an attested terminal state may have no enabled actions. The sessions
+verify their build identities and map engine-specific
+observations independently; this module does not launch or inspect a
+game. Only the harness's code-bound callbacks may issue supported input.
+
+Each callback yields a closed v1 action window beginning with its own
+`action.accepted` receipt at zero. The window includes the typed
+intermediate events through the next stable state; its final typed row
+must match a fresh readiness observation. A missing event in a
+closed, attributable pair may be a difference; a missing receipt or a
+truncated window is not. The explorer compares relative event times using
+the profile's tolerances, never wall-clock time, and refuses to replay
+through a changed checkpoint. Unsupported actions, a blocked subtree and
+depth/edge limits are reported separately as uncovered frontier. Results
+are limited to admitted reference branches and declared signals, not all
+possible paths, renderer parity or real-time cadence. Port-only actions
+are not independently explored.
+
+`python3 -m unittest discover -s tools/runtime_compare -p test_compare.py`
+exercises a generated route not encoded in the profile. It detects omitted
+intermediate visual and audio events even when the final state matches.
+This fixture does not connect either live original or prove a full game
+route; live adapters must first attest each side's readiness, ownership and
+contiguous action window.
+
 ## Authored checkpoint: Entis/Yosuga
 
 [`entis_yosuga_title_r1.json`](profiles/entis_yosuga_title_r1.json) binds
