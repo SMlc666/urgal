@@ -245,8 +245,73 @@ The JSON is either `candidate_pair` with the two normalized names, or
 properties were observed within the bracket, **not** a hit/readiness
 receipt or a list of all game controls. A custom Sprite UI may expose
 only its container. Do not infer that either button is absent, use
-coordinates to fill gaps, or dispatch based on this diagnostic. Current
-validation is generated only; a real exact-cache Windows run is separate.
+coordinates to fill gaps, or dispatch based on this diagnostic.
+[Exact-cache Windows run #356](https://github.com/SMlc666/urgal/actions/runs/50853449388/job/156956421545)
+closed the owned Title bracket and returned `unavailable/no_supported_pair`.
+It sent no input. This is a negative result for this accessibility provider,
+not evidence that the original Title has no controls.
+
+## Native input owner: next read-only qualification
+
+The legacy GLS3 members of the [official SDK](https://www.entis.jp/gls/download.html)
+identify a concrete source seam. These are reference-source relationships,
+not compiled addresses or object layouts for the pinned original:
+
+- `GLS3/Source/glscsobj_window.cpp:2926–2977` polls the Window's interface on
+  both timeout paths. The exact original calls the existing queue hook
+  (RVA `0x5bcc0`) from returns `0x485d5` and `0x48615`. Its `this` is a
+  candidate interface identity, not proof that the interface itself is the
+  input root. The reference window can attach its separate script-facing
+  view (`glscsobj_window.cpp:753–795,901,1783`).
+- In `GLS3/Source/glssprite.cpp:1415–1468,1511–1524`, WindowProc takes the
+  window lock, selects the attached view (defaulting to itself), and later
+  routes ordinary left-button messages through that view. A filter can
+  process a handled release. The queue wait can time out without taking that
+  lock and releases it before returning on the other paths
+  (`glssprite.cpp:2673–2722`). Do not walk a Sprite tree in the queue hook.
+- `EGL/Source/sprite.cpp:1672–1687` enumerates live children.
+  `glssprite.cpp:230–273,883–934` chooses captured input or checks the
+  ordered visible/enabled hit candidates. `GLS3/Source/glsbtnctrl.cpp:272–308`
+  makes an eligible released Button emit via its parent. The Window
+  can build an ancestor-qualified command ID or forward it to a
+  synchronization target (`glssprite.cpp:2317–2345,2607–2625`). A form's
+  authored ID or a consumed leaf ID alone cannot establish a live offer.
+
+First resolve the pinned PE's WindowProc and its post-lock read of the
+attached view against the existing queue interface and owned HWND. Use
+the fingerprinted executable already staged by the protected cache job,
+before Frida or the game launches. Trace the two pinned queue calls and
+the same class's Win32 paint path (the paired BeginPaint/EndPaint calls,
+possibly via wrappers); require both compiled owner provenance and lock
+ordering, not merely string or import matches. The compiled post-lock
+site, receiver adjustment, HWND relation and view field are not yet
+verified. No SDK offset, raw disassembly, or PE/CSX needs to be uploaded.
+
+Dispatch **Native runtime profile** with `profile=entis-yosuga-title-static`
+and `entis_config_source=cache`, with the other inputs at their defaults.
+Only the repository owner on canonical main can access this route. An
+exact cache miss stops without download, seed or upload. It stages only
+the pinned executable from the authenticated archive and keeps it
+read-only while the bundled Windows LLVM disassembles bounded slices.
+No game, Frida, Godot or codec is started. Review the fixed JSON summary:
+`both_calls_verified` refers only to the two known compiled call targets;
+`manual_review/exact_owner_and_lock_unverified` is a locator, not a
+validated WindowProc or attachment offset. Other statuses mean the
+static evidence could not be qualified. No Windows stock run of this
+locator has been verified yet.
+
+Then the smallest live discriminator is **one natural `WM_PAINT` or
+`WM_TIMER` owner sample inside that already-held lock**, between fresh
+same-Title closed polls. Bind that WindowProc receiver and HWND to the
+scoped queue owner and report only whether its typed input root is the
+attached view or the window itself. Do not force a message, invoke any
+method, examine a foreign window, read child fields or send input in this
+step. A missing natural update, stale/different owner or unknown type is
+unverified; it is not a report that an attached view or a control type
+is absent. The subsequent control census must prove the compiled child,
+Button, effective visibility/enable, capture and command-routing fields
+under that same live owner before it can propose an action. Neither
+stage proves physical hit acceptance or complete menu coverage.
 
 ## Title Continue to Load-ready
 

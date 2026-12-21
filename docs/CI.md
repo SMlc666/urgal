@@ -107,6 +107,8 @@ possible local callers outside the repository.
 
 ## Durable tool admissions
 
+- `tools/runtime_compare/inspect_entis_title_static.py`: owner-dispatched exact-cache Entis static instruction locator. Opens only the pinned staged executable, starts no game, and emits only bounded status and build-relative review locations.
+- `tools/runtime_compare/test_inspect_entis_title_static.py`: generated PE32 and exact-stage regression controls for the offline Entis locator.
 - `tools/runtime_compare/native/windows_yosuga_accessibility.py`: passive bounded UI Automation property census of the launch-owned Windows Title, with no input or captured content.
 - `tools/runtime_compare/drivers/hy_song_clef_pin.gd`: native bounded in-memory reference fingerprint for the owner-dispatched exact-cache Hy port smoke. Only the validated SHA-256 of the one clef BMP can reach the public log; no gameplay, audio, captures or original asset bytes are emitted by this driver.
 
