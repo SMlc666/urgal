@@ -745,7 +745,8 @@ INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
              "hy_paired_first_l_observation", "entis_compare_continue",
              "entis_compare_new_game",
              "entis_return_from_config", "entis_measure_bgm", "entis_title_accessibility")},
-          "entis_config_source": "drive"}
+          "entis_config_source": "drive", "hy_sealed_logs_run_id": 0,
+          "hy_sealed_inspect_traces": False, "hy_sealed_keyed_trace": False}
 
 
 def gh(source, **state):
@@ -882,6 +883,66 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         script = WORKFLOW.split("            if ($entisTitleAccessibility) {", 1)[1]
         self.assertIn('capture_entis_inline.py "$game" --title-accessibility', script.split("}", 1)[0])
         self.assertIn("exit $LASTEXITCODE", script.split("}", 1)[0])
+
+    def test_hy_title_census_requires_owned_existing_cache_without_other_modifiers(self):
+        config = {"profile": "hy-sr-title-census"}
+        self.assertIn("        options: [entis-yosuga, entis-yosuga-config,", WORKFLOW)
+        for job in ("hy_cache_relay", "capture"):
+            self.assertTrue(self.gate(job, settings=config))
+            for source in ("third", "alternate", "primary"):
+                self.assertFalse(self.gate(job, settings={**config, "hy_rhythm_source": source}))
+            for source in ("cache", "warm-cache", "warm-draft"):
+                self.assertFalse(self.gate(job, settings={**config, "entis_config_source": source}))
+            self.assertFalse(self.gate(job, settings={**config, "hy_sealed_logs_run_id": 1}))
+            for flag, default in INPUTS.items():
+                if default is False:
+                    self.assertFalse(self.gate(job, settings={**config, flag: True}), (job, flag))
+            for bad in ({"event_name": "pull_request"}, {"repository": "fork/urgal"},
+                        {"ref": "refs/heads/draft"}, {"actor": "other"}, {"triggering_actor": "other"}):
+                self.assertFalse(self.gate(job, settings=config, auth=bad), (job, bad))
+        self.assertFalse(self.gate("capture", settings=config, relay="failure"))
+        self.assertFalse(self.gate("capture", settings=config, relay="skipped"))
+        self.assertFalse(self.gate("capture", settings=config, cancelled=True))
+        self.assertFalse(self.gate("entis_cache_seed", settings=config))
+
+    def test_hy_title_census_rejects_partial_hit_without_relay_or_drive_and_exits_early(self):
+        config = {**INPUTS, "profile": "hy-sr-title-census"}
+        steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},
+                 "keys": {"outputs": {"portable": "pinned"}}}
+
+        def step_condition(name):
+            return WORKFLOW.split(f"- name: {name}\n        if: ", 1)[1].splitlines()[0]
+
+        for name in ("Restore the existing encrypted Linux cache exactly",
+                     "Authenticate and copy only the existing ciphertext", "Save only portable ciphertext"):
+            self.assertFalse(gh(step_condition(name), inputs=config, steps=steps), name)
+        guard = step_condition("Require existing exact portable ciphertext for title census")
+        self.assertTrue(gh(guard, inputs=config, steps=steps))
+        steps["portable"]["outputs"]["cache_hit"] = "true"
+        self.assertTrue(gh(guard, inputs=config, steps=steps))
+        steps["portable"]["outputs"]["cache_matched_key"] = "pinned"
+        self.assertFalse(gh(guard, inputs=config, steps=steps))
+
+        secret_names = ("ENTIS_YOSUGA_TEST_FILE_ID", "SR_OPENING_THIRD_DRIVE_FILE_ID",
+                        "SR_OPENING_DRIVE_FILE_ID", "SR_OPENING_ALTERNATE_DRIVE_FILE_ID")
+        fake = {key: "not-available-to-census" for key in secret_names}
+        for name in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID"):
+            expr = WORKFLOW.split("          " + name + ": ${{ ", 1)[1].split(" }}", 1)[0]
+            self.assertEqual(gh(expr, inputs=config, secrets=fake), "")
+        self.assertTrue(gh(step_condition("Restore the exact portable ciphertext"), inputs=config))
+        self.assertTrue(gh(step_condition("Refuse a missing or non-exact cache before running the game"), inputs=config))
+        # The existing boot-only DirectSound prerequisite is after the
+        # exact-cache receipt, not a new synthesis/capture backend.
+        self.assertTrue(gh(step_condition("Provision and preflight the Windows render endpoint"), inputs=config))
+        self.assertLess(WORKFLOW.index("- name: Refuse a missing or non-exact cache before running the game"),
+                        WORKFLOW.index("- name: Provision and preflight the Windows render endpoint"))
+        self.assertEqual(WORKFLOW.count('capture_hy_inline.py "$game" --title-census'), 1)
+        script = WORKFLOW.split("            if ($hyTitleCensus) {", 1)[1]
+        self.assertIn('capture_hy_inline.py "$game" --title-census', script.split("}", 1)[0])
+        self.assertIn("exit $LASTEXITCODE", script.split("}", 1)[0])
+        self.assertLess(WORKFLOW.index('tools/runtime_compare/$stage'),
+                        WORKFLOW.index('capture_hy_inline.py "$game" --title-census'))
+        self.assertNotIn("godotZip", WORKFLOW.split('capture_hy_inline.py "$game" --title-census', 1)[0])
 
     def test_pair_cannot_fallback_or_get_drive_secret(self):
         steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},

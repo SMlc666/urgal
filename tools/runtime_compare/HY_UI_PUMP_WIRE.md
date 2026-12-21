@@ -43,6 +43,32 @@ The adapter offers a host receipt timestamp only. More surfaces may add
 fixed typed bindings at this same pump; profile data may not supply hook
 addresses, pointers, process IDs, or commands.
 
+## Passive title candidate pair
+
+On the same exact Windows game/cache staging (and Frida version), run
+`py -3.12 -B tools/runtime_compare/capture_hy_inline.py GAME --title-census`
+instead of providing a port tree or a route. This uses only the existing
+UI pump; it never sends input, changes options, or starts the VM observer.
+A successful bounded result is
+`{"status":"candidate_pair","controls":["start","free_play"]}`.
+A refusal is `unavailable` with a fixed reason, never an empty menu.
+
+The worker ID (`owner+8`) must agree with the common pump. In that same
+pump invocation, the entry and return must see the same current Title,
+root, live `+34..+38` child membership, button bindings and clipped layout.
+The typed Title fields `+58` and `+68` identify Start and Free Play; each
+must belong to the same inner menu, with its own `+b0/+b4` OnClick code
+and Title receiver (`442EA8` / `443070`). `+6c` Rank is not Free Play.
+Refuse an active capture, nonidle input, broken membership, replaced
+objects, or a possible higher-priority overlap. The launcher separately
+requires its owned 640×480 foreground window when accepting the result.
+No addresses, coordinates, marks, or raw tree are emitted.
+
+These are only two live candidate controls, not a complete title inventory
+or evidence of hover, input consumption, presentation, or audio. The
+generated Gum test exercises both native brackets, including replacement
+at the same geometry; it does not establish any stock-run result.
+
 ## Hosted route
 
 The shared Native runtime profile workflow selects Hy or Entis, each

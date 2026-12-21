@@ -18,6 +18,17 @@ workflow also keeps its generated cross-OS cache/contract preflight. Do not
 move original asset, credential, cache-warming or release checks into the
 unprivileged workflows.
 
+For a read-only Hy title check, select `hy-sr-title-census` and
+`hy_rhythm_source=cache`, with all other options at their defaults. The
+owner/main workflow requires an exact existing portable cache; it does not
+relay, save, or fall back to Drive if absent. It keeps the existing signed
+Windows render endpoint preflight because [stock Hy fails DirectSound before
+Title on the runner without a playback endpoint](https://github.com/SMlc666/urgal/pull/217), not to measure
+audio or pixels. It runs no WGC, Godot, or scripted input. Only the bounded
+candidate pair or a fixed refusal from the
+[passive probe](../tools/runtime_compare/HY_UI_PUMP_WIRE.md#passive-title-candidate-pair)
+is emitted, not a menu coverage or parity result.
+
 For an existing protected Hy paired run, dispatch the native profile
 `hy-sr-inspect-sealed-logs` with its numeric `hy_sealed_logs_run_id`. The same
 owner/main environment verifies the original run, exact capture attempt and
