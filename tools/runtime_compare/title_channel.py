@@ -366,8 +366,33 @@ def _hy_owned_timing(value, prior, action, state, enabled, media):
     return value
 
 
+def _hy_dialogue_timing(value, prior, action, state, enabled, media):
+    """Separate mouse-down to AVG text-state CPU boundaries, not title release."""
+    from owned_explorer_pipe import _acceptance_sample, _check
+
+    _check(type(value) is dict)
+    if action != "advance":
+        _check(value == {"status": "unobserved"})
+        return value
+    _check(prior == _hy_pointer_state({"scene": "story_wait"})
+           and state == _hy_pointer_state({"scene": "story_wait"})
+           and set(enabled) <= {"advance"} and not media)
+    if value == {"status": "unobserved"}:
+        return value
+    sample = _acceptance_sample({k: v for k, v in value.items() if k != "dialogue_phases"})
+    phases = value.get("dialogue_phases")
+    _check(sample["status"] == "observed" and type(phases) is dict)
+    if phases == {"status": "unobserved"}:
+        return value
+    keys = ("consume_us", "emit_us", "first_text_state_cpu_us")
+    _check(phases.keys() == {"status", *keys} and phases["status"] == "observed"
+           and all(type(phases[k]) is int for k in keys)
+           and 0 <= phases[keys[0]] <= phases[keys[1]] <= phases[keys[2]] <= sample["duration_us"])
+    return value
+
+
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
-                                   progress=lambda _: None, diagnostic=False, acceptance_timing=False):
+                                   progress=lambda _: None, diagnostic=False, acceptance_timing=False, dialogue_timing=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
     from owned_explorer_pipe import OwnedPort, start_owned_port
 
@@ -376,14 +401,18 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     # Do not interpret unsampled media as absent or semantic zeroes as timing.
     if profile.get("events") != _HY_POINTER_EVENTS:
         raise Refused("explore_state")
-    flag = "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1"
+    if type(dialogue_timing) is not bool or dialogue_timing and (not diagnostic or acceptance_timing):
+        raise Refused("explore_state")
+    flag = ("--hy-pointer-dialogue-diagnostic-v1" if dialogue_timing else
+            "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1")
+    validator = _hy_dialogue_timing if dialogue_timing else _hy_owned_timing if acceptance_timing else None
     options = {"session_factory": partial(OwnedPort, closed_refusals=HY_POINTER_REFUSALS,
-                                          **({"acceptance_validator": _hy_owned_timing} if acceptance_timing else {}))} if diagnostic else {}
+                                          **({"acceptance_validator": validator} if validator else {}))} if diagnostic else {}
     codes = {**_HY_POINTER_CODES, "advance": b"A"} if diagnostic and not acceptance_timing else _HY_POINTER_CODES
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
                             header, b"HY_POINTER_CHANNEL_V1 ", codes, _hy_pointer_state,
                             timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress,
-                            verify_saves=_verify_hy_pointer_saves, acceptance_timing=acceptance_timing, **options)
+                            verify_saves=_verify_hy_pointer_saves, acceptance_timing=acceptance_timing or dialogue_timing, **options)
 
 
 def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT,

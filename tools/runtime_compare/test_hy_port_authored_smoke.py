@@ -232,10 +232,11 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         sessions = []
 
         @contextlib.contextmanager
-        def start(godot, profile, game, *, port_tree, project, diagnostic, progress, acceptance_timing):
+        def start(godot, profile, game, *, port_tree, project, diagnostic, progress, acceptance_timing, dialogue_timing):
             self.assertTrue(diagnostic)
             self.assertTrue(callable(progress))
             self.assertFalse(acceptance_timing)
+            self.assertTrue(dialogue_timing)
             self.assertEqual((godot, game, project), (self.godot, self.game, self.root))
             self.assertEqual(profile["right"], {"adapter": HY_POINTER_ADAPTER, "fingerprint": port_tree})
             self.assertEqual(port_tree, "d" * 40)

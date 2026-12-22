@@ -102,13 +102,22 @@ def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptanc
     try:
         with start_hy_authored_pointer_port(godot, profile, game, port_tree=tree, project=root,
                                             diagnostic=True, progress=record,
-                                            acceptance_timing=acceptance_timing) as port:
+                                            acceptance_timing=acceptance_timing,
+                                            **({"dialogue_timing": True} if not acceptance_timing else {})) as port:
             states, frontier = walk_owned_actions(profile, port, {"scene": "title", "selection": "none"},
                                                  lambda fields: _pointer_actions(fields, story=not acceptance_timing), record)
         story_steps = port.history.count("advance")
         if story_steps and (acceptance_timing or story_steps >= len(states) - 1):
             raise Refused("explore_settlement")
         story = {"verified_story_advances": story_steps} if story_steps else {}
+        if story_steps:
+            samples = [item for item in port.acceptance_timings if item["action"] == "advance"]
+            if len(samples) != story_steps:
+                raise Refused("explore_settlement")
+            story["dialogue_timing"] = [
+                {**item["dialogue_phases"], "ready_us": item["duration_us"]}
+                if item.get("status") == "observed" and item["dialogue_phases"]["status"] == "observed"
+                else {"status": "unobserved"} for item in samples]
         timing = {"acceptance_timing": port.acceptance_timings} if acceptance_timing else {}
     except OwnedPortFailure as error:
         progress(error.args[0])
