@@ -1450,6 +1450,17 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
                         {**unknown, "voice_us": 0}):
             cases.append({"rows": [encode([{**sample, "detail": invalid}, unknown])],
                           "timed": False, "code": 3, "expected": False})
+        waits = {"max_callback_gap_us": 1, "panel_transition_us": 0, "script_timer_us": 1,
+                 "skipped_pairs": 0, "stage_transition_us": 0, "status": "observed", "unattributed_us": 1}
+        for extra in (waits, unknown):
+            extended = {**sample, "detail": {**detail, "pre_text_wait": extra}}
+            cases.append({"rows": [encode([extended] * 7, 7)], "timed": False, "code": 3, "expected": True})
+        for invalid_wait in ({**waits, "script_timer_us": 2}, {**waits, "unattributed_us": 0},
+                             {**waits, "panel_transition_us": True}, {**waits, "max_callback_gap_us": 3},
+                             {**waits, "skipped_pairs": 1000001}, {**waits, "source": "private"},
+                             {**unknown, "unattributed_us": 2}):
+            bad = {**sample, "detail": {**detail, "pre_text_wait": invalid_wait}}
+            cases.append({"rows": [encode([bad, unknown])], "timed": False, "code": 3, "expected": False})
         cases += [{"rows": [good], "timed": True, "code": 3, "expected": False},
                   {"rows": [good], "timed": False, "code": 2, "expected": False},
                   {"rows": [good, good], "timed": False, "code": 3, "expected": False}]

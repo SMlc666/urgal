@@ -1807,7 +1807,7 @@ class HyGeneratedStoryContinuationTests(unittest.TestCase):
         from run_hy_port_authored_smoke import _pointer_only
 
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
-        for script in ("repeat", "reload", "paced", "voice"):
+        for script in ("repeat", "reload", "paced", "voice", "timer"):
             with self.subTest(script=script), _stage_hy_fixture(self, story=script) as (project, game):
                 result, code = _pointer_only(game, self.godot, "f" * 40, project)
                 self.assertEqual(code, 3, result)
@@ -1825,6 +1825,15 @@ class HyGeneratedStoryContinuationTests(unittest.TestCase):
                     self.assertEqual(detail["voice_streams"], int(script == "voice"), sample)
                     if script != "voice":
                         self.assertEqual(detail["voice_us"], 0, sample)
+                    waits = detail["pre_text_wait"]
+                    self.assertEqual(waits["status"], "observed", sample)
+                    self.assertEqual(sum(waits[k] for k in ("panel_transition_us", "script_timer_us",
+                                                            "stage_transition_us", "unattributed_us")),
+                                     detail["authored_text_us"] - sample["consume_us"], sample)
+                    if script == "timer":
+                        self.assertGreater(waits["script_timer_us"], 100_000, sample)
+                    else:
+                        self.assertEqual(waits["script_timer_us"], 0, sample)
                     if script == "paced":
                         self.assertGreater(detail["reveal_delay_units"], 0, sample)
                         self.assertLess(sample["first_text_state_cpu_us"], sample["ready_us"], sample)
@@ -1859,6 +1868,17 @@ class HyDialogueTimingBoundaryTests(unittest.TestCase):
         for extra in (detail, unknown):
             qualified = {**good, "dialogue_phases": {**phases, "detail": extra}}
             self.assertEqual(verify(qualified), qualified)
+        waits = {"panel_transition_us": 0, "script_timer_us": 1, "stage_transition_us": 0,
+                 "unattributed_us": 1, "max_callback_gap_us": 1, "skipped_pairs": 0, "status": "observed"}
+        for extra in (waits, unknown):
+            qualified = {**good, "dialogue_phases": {**phases, "detail": {**detail, "pre_text_wait": extra}}}
+            self.assertEqual(verify(qualified), qualified)
+        for invalid_wait in ({**waits, "script_timer_us": 2}, {**waits, "unattributed_us": 0},
+                             {**waits, "panel_transition_us": True}, {**waits, "max_callback_gap_us": 3},
+                             {**waits, "skipped_pairs": 1000001}, {**waits, "source": "private"},
+                             {"status": "unobserved", "unattributed_us": 2}):
+            with self.subTest(invalid_wait=invalid_wait), self.assertRaises(Refused):
+                verify({**good, "dialogue_phases": {**phases, "detail": {**detail, "pre_text_wait": invalid_wait}}})
         for invalid in ({**detail, "authored_text_us": 4}, {**detail, "logical_first_us": 1},
                         {**detail, "logical_first_us": 8}, {**detail, "dispatch_return_us": 11},
                         {**detail, "compose_us": 3}, {**detail, "texture_update_call_us": 4},

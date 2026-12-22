@@ -519,9 +519,10 @@ jobs:
             }
           }
           function Read-HyDialogueTiming([object[]]$rows) {
-            if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 3072) { return $null }
+            if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 4608) { return $null }
             $n = '(?:0|[1-9][0-9]{0,7})'
-            $detail = '\{"authored_text_us":' + $n + ',"compose_us":' + $n + ',"dispatch_return_us":' + $n + ',"logical_first_us":' + $n + ',"reveal_delay_units":' + $n + ',"status":"observed","texture_update_call_us":' + $n + ',"voice_calls":' + $n + ',"voice_streams":' + $n + ',"voice_us":' + $n + '\}'
+            $waits = '\{"max_callback_gap_us":' + $n + ',"panel_transition_us":' + $n + ',"script_timer_us":' + $n + ',"skipped_pairs":' + $n + ',"stage_transition_us":' + $n + ',"status":"observed","unattributed_us":' + $n + '\}'
+            $detail = '\{"authored_text_us":' + $n + ',"compose_us":' + $n + ',"dispatch_return_us":' + $n + ',"logical_first_us":' + $n + '(?:,"pre_text_wait":(?:' + $waits + '|\{"status":"unobserved"\}))?,"reveal_delay_units":' + $n + ',"status":"observed","texture_update_call_us":' + $n + ',"voice_calls":' + $n + ',"voice_streams":' + $n + ',"voice_us":' + $n + '\}'
             $observed = '\{"consume_us":' + $n + '(?:,"detail":(?:' + $detail + '|\{"status":"unobserved"\}))?,"emit_us":' + $n + ',"first_text_state_cpu_us":' + $n + ',"ready_us":[1-9][0-9]{0,7},"status":"observed"\}'
             $row = '(?:' + $observed + '|\{"status":"unobserved"\})'
             $head = '\A(?<head>\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,)'
@@ -545,6 +546,12 @@ jobs:
                     $d.voice_us -gt $d.authored_text_us - $consume -or
                     $d.voice_calls -gt 32 -or $d.voice_streams -gt $d.voice_calls -or ($d.voice_calls -eq 0 -and $d.voice_us -ne 0) -or
                     $d.reveal_delay_units -gt 30000) { return $null }
+                if ($d.ContainsKey('pre_text_wait') -and $d.pre_text_wait.status -ceq 'observed') {
+                  $w = $d.pre_text_wait
+                  $span = $d.authored_text_us - $consume
+                  if ($w.panel_transition_us + $w.script_timer_us + $w.stage_transition_us + $w.unattributed_us -ne $span -or
+                      $w.max_callback_gap_us -gt $span -or $w.skipped_pairs -gt 1000000) { return $null }
+                }
               }
             }
             return @{

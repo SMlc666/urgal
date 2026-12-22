@@ -1,5 +1,8 @@
 extends RefCounted
 ## One owned dialogue input's CPU text-state boundary, not pixels or GPU scanout.
+const StartPhase := preload("res://tools/runtime_compare/drivers/hy_start_phase_witness.gd")
+const PRE_TEXT_PHASES := ["panel_transition", "script_timer", "stage_transition"]
+var _pre_text_pairs := StartPhase.PhasePairs.new()
 var _player: KogadoHyMainPlayer
 var _vm: SR01ScriptVM
 var _fb: UrgalFramebuffer
@@ -129,8 +132,12 @@ func accepted() -> void:
 	pass # The actual wait-consumed signal, not this pre-dispatch call, is proof.
 
 
-func delivery(_p: KogadoHyMainPlayer) -> void:
-	pass
+func delivery(p: KogadoHyMainPlayer) -> void:
+	if p != _player or _consume < 0 or _authored >= 0 or not _same.call():
+		return
+	var phase := StartPhase._phase(_player, _vm)
+	_pre_text_pairs.sample(Engine.get_process_frames(), Time.get_ticks_usec(),
+		phase if phase in PRE_TEXT_PHASES else "unknown")
 
 
 func break_capture() -> void:
@@ -186,6 +193,27 @@ func submitted(p: KogadoHyMainPlayer, begin: int, before: int) -> void:
 	_update = _first - _fb.perf_submit_begin
 
 
+# Only consecutive callbacks with the same known authored wait phase
+# contribute; boundaries, synchronous dispatch/voice and missed samples
+# remain unattributed. These are wall intervals, not CPU cost.
+func _pre_text_wait() -> Dictionary:
+	var span := _authored - _consume
+	var pairs := _pre_text_pairs
+	if span < 0 or not pairs.valid or pairs.stamp > _authored or pairs.largest_gap_us > span or pairs.skipped_pairs > 1000000:
+		return {"status": "unobserved"}
+	var totals := {"status": "observed", "max_callback_gap_us": pairs.largest_gap_us,
+		"skipped_pairs": pairs.skipped_pairs}
+	var known := 0
+	for phase: String in PRE_TEXT_PHASES:
+		var wall := int(pairs.wall_us.get(phase, 0))
+		known += wall
+		totals[phase + "_us"] = wall
+	if known > span:
+		return {"status": "unobserved"}
+	totals["unattributed_us"] = span - known
+	return totals
+
+
 func _detail(ready: int) -> Dictionary:
 	if not _detail_attached or _detail_gap or _route_open or not _same.call() or _player.perf_probe != self \
 			or not (_consume <= _route_return and _route_return <= ready) \
@@ -196,6 +224,7 @@ func _detail(ready: int) -> Dictionary:
 	return {"status": "observed", "authored_text_us": _authored - _down,
 		"dispatch_return_us": _route_return - _down, "logical_first_us": _logical - _down,
 		"reveal_delay_units": _interval, "compose_us": _compose, "texture_update_call_us": _update,
+		"pre_text_wait": _pre_text_wait(),
 		"voice_calls": _voice_calls, "voice_streams": _voice_streams, "voice_us": _voice_us}
 
 

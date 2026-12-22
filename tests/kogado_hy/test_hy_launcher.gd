@@ -333,7 +333,7 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 
 # One-way setup for testing the real child entry on the same generated assets.
 func _stage_title_fixture(args: PackedStringArray) -> void:
-	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice"]):
+	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -367,6 +367,11 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 			wav.append_array(pcm)
 			DirAccess.make_dir_recursive_absolute(game.path_join("Voice"))
 			_write_pack(game.path_join("Voice/srev001.PAK"), "001005.wav", wav)
+		elif args[1] == "--generated-story-timer":
+			# Ordinary authored TIMER before a fresh message, repeated after each wait.
+			prefix = PackedByteArray([0x42,0, 1,0,0,0,0,0, 0x48,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
+			prefix.encode_u32(4, 500)
+			prefix.encode_s32(22, -20)
 		elif args[1] == "--generated-story-paced":
 			# A normal authored text delay, followed by the same repeated wait.
 			prefix = PackedByteArray([1,0,0,0,0,0,0x45,0, 0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
