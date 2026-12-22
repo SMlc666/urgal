@@ -9,12 +9,12 @@ PAIR = ["start", "free_play"]
 SUPPORTED_ACTIONS = frozenset({"free_play"})
 
 
-def live_poll(check, seconds, alive, *, now=monotonic, wait=sleep):
+def live_poll(check, seconds, alive, *, now=monotonic, wait=sleep, accept=None):
     end = now() + seconds
     while alive() and now() < end:
         value = check()
         if value:
-            return value
+            return value if accept is None or accept(value, end) else None
         wait(min(.02, max(0, end - now())))
     return None
 
@@ -464,6 +464,7 @@ _SELECTOR_PENDING = frozenset({"waiting", "entry_verified", "close_binding_chang
 _SELECTOR_REFUSED = frozenset({"refused_worker_scope", "refused_native_window_mismatch",
                                "refused_read_unavailable", "refused_reentrant_pump", "refused_callback_outside"})
 _RELEASE_FIELDS = {"release", "callback", "selector", "empty_closes", "close_pending"}
+_NATIVE_ONLY_SELECTORS = frozenset({"pending", "ready", "unverified"})
 
 
 def _native_result(value, generation=None, previous=None):
@@ -477,7 +478,7 @@ def _native_result(value, generation=None, previous=None):
     if not authored:
         return None
     row = value["audit"]
-    if (type(row) is not dict or row.keys() != _RELEASE_FIELDS | {"id"}
+    if (type(row) is not dict or row.keys() - {"native_only"} != _RELEASE_FIELDS | {"id"}
             or type(row["id"]) is not int or row["id"] != generation
             or type(row["empty_closes"]) is not int or not 0 <= row["empty_closes"] <= _AUDIT_CAP
             or type(row["close_pending"]) is not bool
@@ -505,8 +506,21 @@ def _native_result(value, generation=None, previous=None):
                and callback in ({"none"} if release == "waiting" else {"none", "entered", "returned"}))
     if (not got or (row["close_pending"] and (not refused or observed or release in _RELEASE_CLOSE_REFUSALS))):
         raise ValueError("unverified_title_result")
+    only = row.get("native_only")
+    if "native_only" in row and (
+            observed or not refused or release != "callback_outside" or callback != "outside_scoped"
+            or selector != "not_attempted" or row["close_pending"] or row["empty_closes"] == 0
+            or type(only) is not dict or only.keys() != {"callback", "selector", "host_attributed"}
+            or only["callback"] != "same_empty_pump_returned" or only["host_attributed"] is not False
+            or type(only["selector"]) is not str or only["selector"] not in _NATIVE_ONLY_SELECTORS):
+        raise ValueError("unverified_title_result")
     if previous is not None:
         earlier, before = previous["release"], previous["callback"]
+        prior_only = previous.get("native_only")
+        if (prior_only is not None and (only is None or (prior_only["selector"] != "pending" and only != prior_only))
+                or prior_only is None and only is not None and earlier in _RELEASE_REFUSALS
+                   and not previous["close_pending"]):
+            raise ValueError("unverified_title_result")
         if (row["empty_closes"] < previous["empty_closes"]
                 or (earlier != release and earlier not in _RELEASE_PENDING)
                 or (earlier == "entry_verified" and release == "waiting")
@@ -516,7 +530,10 @@ def _native_result(value, generation=None, previous=None):
                 or (previous["close_pending"]
                     and row["empty_closes"] > previous["empty_closes"] + int(not row["close_pending"]))):
             raise ValueError("unverified_title_result")
-    return {key: row[key] for key in _RELEASE_FIELDS}
+    result = {key: row[key] for key in _RELEASE_FIELDS}
+    if only is not None:
+        result["native_only"] = dict(only)
+    return result
 
 
 def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
@@ -623,20 +640,39 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
             if not observed:
                 progress("title_native_callback_observed")
             observed = True
-        # Wait only for a refused in-flight wrapper's diagnostic close.
-        # It cannot turn into admission, send more input or extend the poll.
-        if value["refused"] and not (previous and previous["close_pending"]):
+        # A refused empty-entry wrapper can finish a separate QA receipt
+        # on a later owned selector bracket, inside this same poll budget.
+        # Neither observation changes admission or causes another input.
+        only_pending = attempt is not None and native_audit.get("native_only", {}).get("selector") == "pending"
+        if value["refused"] and not (previous and (previous["close_pending"] or only_pending)):
             native_audit["status"] = "refused"
             return value
         if value["selector_ready"]:
             return value
         return None
 
-    terminal = poll(native, next_timeout)
+    def accept_native(value, end):
+        # A synchronous RPC can return after the host poll's deadline.
+        return native_audit.get("native_only", {}).get("selector") != "ready" or now() < end
+
+    try:
+        terminal = live_poll(native, next_timeout, alive, now=now, wait=wait, accept=accept_native)
+    except Exception:
+        if "native_only" in native_audit:
+            native_audit["native_only"]["selector"] = "unverified"
+        raise
+    only = native_audit.get("native_only")
     if (observed or attempt is not None) and not alive():
         native_audit["status"] = "child_unavailable"
+        if only is not None:
+            only["selector"] = "unverified"
         return None, "inline_title_action_native_unverified"
     if not observed:
+        if only is not None:
+            native_ready = terminal is not None and only["selector"] == "ready"
+            only["selector"] = "unverified"
+            if native_ready and foreground_owned_client(pid) == window:
+                only["selector"] = "ready"
         return None, "inline_title_action_native_unverified"
     selector_ready = bool(terminal and terminal["selector_ready"] and foreground_owned_client(pid) == window)
     if terminal and terminal["selector_ready"]:

@@ -116,6 +116,18 @@ independently input-ready selector. It currently withholds the stricter
 comparative action window, so it does not send a corresponding right
 gesture or call the edge a parity pass. Exit 3 means a complete native
 observation with that deliberate comparison refusal, not a test pass.
+If the release queue was sampled empty, a separate optional `native_only`
+result can show that the exact Title callback entered and returned once in
+that same owned pump, with the freshly rechecked hold at entry and an idle
+queue when that pump returned. A later, distinct owned pump must attest the
+same ready selector binding at entry and return, with the host window still
+owned and foreground. The check uses the existing native-result budget.
+The first empty sample cannot identify a type-2 record consumed inside the
+pump. This is only a native callback and sequel observation; it preserves
+`callback_outside`, `host_attributed=false`, the strict comparison refusal
+and exit 2. Unreadable, duplicate, changed, unclosed or late evidence cannot
+earn readiness. Do not infer sender identity from the Windmill or selector.
+
 No Drive fallback, save-slot operations, WGC, or raw artifacts are added.
 The passive title-census profile remains read-only and unchanged.
 
