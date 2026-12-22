@@ -2500,51 +2500,18 @@ func _report_unsupported_host_method(owner_host: Variant, capability: String) ->
 		last_error = "当前未实现宿主能力: %s" % capability
 
 
-## A method can inherit several authored sibling panels from one receiver.
-## An independently created form local to a nested continuation owns only
-## itself, even when that continuation shares the parent's receiver.
 func native_modal_surfaces(frame: StackFrame, remember := true) -> Array[CsxHostClass.HostSprite]:
-	var surfaces: Array[CsxHostClass.HostSprite] = []
 	var window := native_ui_host_window()
 	if frame == null or window == null:
-		return surfaces
-	# The authored selection command loop also handles the Story quick menu.
-	# Keep the loop's timed command wait while allowing its window's roots.
-	if frame.name == "AdvScreen::startSelect":
-		if frame.selection_input_roots.is_empty():
-			var roots := window.root_sprites if remember else window.peek_root_sprites()
-			for root: CsxHostClass.HostSprite in roots:
-				surfaces.append(root)
-				if remember and frame.has_native_command_poll:
-					frame.selection_input_roots.append(weakref(root))
-		else:
-			for root_ref: WeakRef in frame.selection_input_roots:
-				var root := root_ref.get_ref() as CsxHostClass.HostSprite
-				if root != null and root.get_root_window() == window:
-					surfaces.append(root)
-		if frame.this_obj is CsxInstance:
-			for form_ref: WeakRef in frame.this_obj.authored_form_refs:
-				var form := form_ref.get_ref() as CsxHostClass.HostSprite
-				if form != null and form.get_root_window() == window and not surfaces.has(form):
-					surfaces.append(form)
-		return surfaces
-	var local := frame.authored_form_ref.get_ref() as CsxHostClass.HostSprite if frame.authored_form_ref != null else null
+		var empty: Array[CsxHostClass.HostSprite] = []
+		return empty
+	var receiver_forms: Array[WeakRef] = []
 	if frame.this_obj is CsxInstance:
-		var receiver := frame.this_obj as CsxInstance
-		var local_belongs_to_receiver := local == null
-		for reference in receiver.authored_form_refs:
-			var form := reference.get_ref() as CsxHostClass.HostSprite
-			if form == null:
-				continue
-			local_belongs_to_receiver = local_belongs_to_receiver or form == local
-			if form.get_root_window() == window:
-				surfaces.append(form)
-		if local_belongs_to_receiver:
-			return surfaces
-		surfaces.clear()
-	if local != null and local.get_root_window() == window:
-		surfaces.append(local)
-	return surfaces
+		receiver_forms = (frame.this_obj as CsxInstance).authored_form_refs
+	if frame.name == "AdvScreen::startSelect":
+		return NativeUiModal.selection_surfaces(window, frame.selection_input_roots, receiver_forms,
+			remember, frame.has_native_command_poll)
+	return NativeUiModal.continuation_surfaces(window, frame.authored_form_ref, receiver_forms)
 
 
 func native_modal_surface(frame: StackFrame) -> CsxHostClass.HostSprite:

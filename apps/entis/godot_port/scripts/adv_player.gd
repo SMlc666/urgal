@@ -1130,30 +1130,16 @@ func observe_modal_cancel_request() -> Dictionary:
 
 func _modal_cancel_projection_stamp(window: CsxHostClass.HostWindow, modal: CsxVMReader.StackFrame,
 		surfaces: Array[CsxHostClass.HostSprite]) -> PackedInt64Array:
-	var bound := PackedInt64Array()
 	if (host == null or vm == null or window.host != host or not modal.has_native_command_poll
 			or surfaces.is_empty() or surfaces.size() > 128 or modal.authored_input_filter_query < 0
 			or modal.authored_input_filter_window != window.get_instance_id()
 			or modal.authored_input_filter_scope != host.current_command_scope()):
-		return bound
+		return PackedInt64Array()
 	var filter := _modal_input_filter(modal)
 	if filter == null or filter.host != host:
-		return bound
-	var visible_owner := false
-	# Include the actual ordered, currently projected owner roots. A new
-	# popup or recycled frame/view cannot borrow the old request witness.
-	for sprite in surfaces:
-		if sprite.get_root_window() != window:
-			return PackedInt64Array()
-		var id := sprite.get_instance_id()
-		var wrapper := host_sprite_controls.get(id) as Control
-		if not is_instance_valid(wrapper) or not is_ancestor_of(wrapper):
-			return PackedInt64Array()
-		var eligible := sprite.is_visible and sprite.transparency < 256 and sprite.is_effectively_input_enabled() and wrapper.is_visible_in_tree()
-		visible_owner = visible_owner or eligible
-		bound.append(id)
-		bound.append(int(eligible))
-	if not visible_owner:
+		return PackedInt64Array()
+	var bound := NativeUiModal.projected_root_witness(window, surfaces, host_sprite_controls, self)
+	if bound.is_empty():
 		return PackedInt64Array()
 	var stamp := PackedInt64Array([vm.get_instance_id(), host.get_instance_id(), host.current_command_scope(),
 		window.get_instance_id(), window.redraw_revision, host.runtime_redraw_revision, modal.get_instance_id(),
