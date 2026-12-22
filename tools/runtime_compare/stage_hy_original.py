@@ -58,7 +58,9 @@ def files(z):
     return matches
 
 
-def stage(archive, output, *, adapted=False):
+def stage(archive, output, *, adapted=False, native_static_only=False):
+    if adapted and native_static_only:
+        raise ValueError("stage_mode")
     if archive.is_symlink() or archive.stat().st_size != ZIP_SIZE:
         raise ValueError("source_size")
     with archive.open("rb") as f:
@@ -72,6 +74,11 @@ def stage(archive, output, *, adapted=False):
             with z.open(exe) as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != EXE_SHA256:
                     raise ValueError("source_executable")
+            if native_static_only:
+                output.mkdir()
+                with z.open(exe) as stream, (output / "SR.exe").open("xb") as dest:
+                    shutil.copyfileobj(stream, dest)
+                return
             if config.file_size != 350:
                 raise ValueError("source_ini")
             ini = z.read(config)
@@ -96,11 +103,12 @@ def stage(archive, output, *, adapted=False):
 
 
 if __name__ == "__main__":
-    if sys.argv[3:] not in ([], [FLAG]) or len(sys.argv) < 3:
+    if sys.argv[3:] not in ([], [FLAG], ["--native-static-only"]) or len(sys.argv) < 3:
         raise SystemExit(2)
     adapted = sys.argv[3:] == [FLAG]
     try:
-        stage(Path(sys.argv[1]), Path(sys.argv[2]), adapted=adapted)
+        stage(Path(sys.argv[1]), Path(sys.argv[2]), adapted=adapted,
+              native_static_only=sys.argv[3:] == ["--native-static-only"])
     except (OSError, ValueError, zipfile.BadZipFile):
         print("HY_SOURCE=UNVERIFIED")
         raise SystemExit(2)

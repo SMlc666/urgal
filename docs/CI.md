@@ -111,6 +111,8 @@ possible local callers outside the repository.
 - `tools/runtime_compare/native/hy_sr_title_pointer.py`: the original Hy explorer's bounded normal pointer transport and native callback/selector-state observation.
 - `tools/runtime_compare/hy_title_explore.py`: owner-dispatched exact-cache Hy title smoke that invokes the shared explorer and keeps the diagnostic receipt distinct from action acceptance.
 - `tools/runtime_compare/test_hy_title_explore.py`: asset-free title-session admission and shared-explorer receipt controls, including unsupported actions and refused right-side execution.
+- `tools/runtime_compare/inspect_hy_release_static.py`: fixed-window Hy worker source verifier for an owner-staged image; passive library only, with no opener, raw output or live launch.
+- `tools/runtime_compare/test_inspect_hy_release_static.py`: generated PE32 controls for Hy call anchoring, local-order evidence and ambiguous decoded shapes.
 
 - `tools/runtime_compare/title_channel.py`: persistent bounded subprocess adapter for the original-led explorer, reused by the authored Hy entry and generated Hy/Entis CI controls.
 - `tools/runtime_compare/drivers/hy_title_channel.gd`: opt-in authored Hy port entry via the normal Godot launcher, with disposable saves and independently observed CPU settlement; exercised by the generated actual-entry CI contract.

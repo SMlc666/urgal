@@ -794,6 +794,45 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                   needs={"hy_cache_relay": {"result": relay}, "entis_cache_seed": {"result": entis_cache}},
                   cancelled=cancelled)
 
+    def test_hy_release_static_is_only_owned_exact_title_cache(self):
+        setting = {"profile": "hy-sr-title-census", "hy_title_release_static": True}
+        option = WORKFLOW.split("      hy_title_release_static:", 1)[1].split(
+            "      hy_observe_first_key_window:", 1)[0]
+        self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        poison = [{key: True} for key, value in INPUTS.items() if value is False]
+        poison += [{"hy_rhythm_source": value} for value in ("third", "primary", "alternate")]
+        poison += [{"entis_config_source": "cache"}, {"hy_sealed_logs_run_id": 42},
+                   {"profile": "entis-yosuga-config"}, {"profile": "hy-sr-title-explore"},
+                   {"profile": "hy-sr-paired-natural"}, {"profile": "hy-sr-inspect-sealed-logs"}]
+        for job in ("hy_cache_relay", "capture"):
+            self.assertTrue(self.gate(job, settings=setting))
+            for bad in poison:
+                with self.subTest(job=job, bad=bad):
+                    self.assertFalse(self.gate(job, settings={**setting, **bad}))
+            for bad in ({"event_name": "pull_request"}, {"ref": "refs/heads/side"},
+                        {"repository": "fork/urgal"}, {"actor": "other"}, {"triggering_actor": "other"}):
+                self.assertFalse(self.gate(job, settings=setting, auth=bad))
+        self.assertFalse(self.gate("capture", settings=setting, relay="failure"))
+        self.assertFalse(self.gate("entis_cache_seed", settings={**setting, "profile": "entis-yosuga-config",
+                                                               "entis_config_source": "cache"}))
+        self.assertFalse(self.gate("read_sealed_hy_logs", settings={**setting, "profile": "hy-sr-inspect-sealed-logs"}))
+
+    def test_hy_release_static_branch_runs_before_live_provider_and_prints_fixed_status(self):
+        preflight = WORKFLOW.split("      - name: Provision and preflight the Windows render endpoint", 1)[1]
+        preflight_if = preflight.splitlines()[1].split("if: ", 1)[1]
+        self.assertFalse(gh(preflight_if, inputs={**INPUTS, "profile": "hy-sr-title-census",
+                                                  "hy_title_release_static": True}))
+        self.assertTrue(gh(preflight_if, inputs={**INPUTS, "profile": "hy-sr-title-census"}))
+        branch = WORKFLOW.split("            if ($hyTitleReleaseStatic) {", 1)[1].split(
+            "            if (!$hyPortSmoke)", 1)[0]
+        self.assertIn("inspect_hy_release_static.py", branch)
+        self.assertIn("[IO.FileShare]::Read", branch)
+        self.assertIn("local_front_and_count_before_call|unverified", branch)
+        self.assertNotIn("Write-Output $rows", branch)
+        self.assertNotIn("capture_hy_inline", branch)
+        self.assertIn("receipt_unverified", branch)
+        self.assertTrue(branch.rstrip().endswith("exit 2\n            }"))
+
     def test_only_owner_main_exact_cache_without_conflicting_modes(self):
         for job in ("hy_cache_relay", "capture"):
             with self.subTest(job=job):
