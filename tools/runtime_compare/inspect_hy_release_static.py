@@ -125,6 +125,29 @@ def _relative_transfer(raw, pc):
     return width, dst, op == 0xE8
 
 
+def _review_move_call(rows, raw):
+    """Classify only observed direct calls; never substitute a move anchor."""
+    reference, target = _MOVE
+    endings = []
+    for i, (pc, op, operand) in enumerate(rows):
+        # An E8 within another instruction is not a decoded row. Treat a
+        # disagreement in either direction at a row as malformed evidence.
+        offset = pc - _START
+        raw_move = raw[offset:offset + 1] == b"\xe8" and _relative_transfer(raw, pc) == (5, target, True)
+        decoded_move = op == "call" and _target(operand) == target
+        if not (raw_move or decoded_move):
+            continue
+        end = pc + 5
+        if not (raw_move and decoded_move and i + 1 < len(rows) and rows[i + 1][0] == end):
+            return "move_call_malformed"
+        endings.append(end)
+    if not endings:
+        return "move_call_not_observed"
+    if len(endings) != 1:
+        return "move_call_ambiguous"
+    return "move_call_ends_at_reference" if endings[0] == reference else "move_call_elsewhere"
+
+
 def _mem(op, field, base, disp):
     # Encode only one canonical no-index spelling per local operand.
     mode, rest = ((0, b"") if not disp and base != "ebp" else (1, bytes([disp]))
@@ -224,7 +247,10 @@ def inspect_worker(image, decode_fixed_worker):
         if move_raw_refusal is not None:
             # The exact release observation cannot repair the move anchor
             # or admit either the paired call proof or the local-order check.
-            return {"status": "unavailable", "reason": move_raw_refusal, "release_review": release_review}
+            result = {"status": "unavailable", "reason": move_raw_refusal, "release_review": release_review}
+            if release_review == "release_decoded_matched":
+                result["move_review"] = _review_move_call(rows, raw)
+            return result
         _require_decoded_call(rows, "move", *_MOVE)
     except _Refused as exc:
         return {"status": "unavailable", "reason": str(exc)}

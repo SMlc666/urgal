@@ -11,6 +11,7 @@ import inspect_hy_release_static as hy
 
 
 _TEXT, _FILE, _SIZE = 0x1000, 0x600, 0xD9000
+_MOVE_REVIEWS = ("ends_at_reference", "elsewhere", "not_observed", "ambiguous", "malformed")
 _LOCAL = [
     (b"\x8b\xb3\x60\x03\x00\x00", "mov esi, dword ptr [ebx + 0x360]"),
     (b"\x80\x3e\x02", "cmp byte ptr [esi], 2"),
@@ -20,6 +21,13 @@ _LOCAL = [
     (b"\x83\x83\x60\x03\x00\x00\x18", "add dword ptr [ebx + 0x360], 0x18"),
     (b"\xff\x8b\x88\x03\x00\x00", "dec dword ptr [ebx + 0x388]"),
 ]
+
+
+def emit(image, rows, pc, data, asm):
+    image[_FILE + pc - _TEXT:_FILE + pc - _TEXT + len(data)] = data
+    for inner in range(pc + 1, pc + len(data)):
+        rows.pop(inner, None)
+    rows[pc] = asm
 
 
 def fixture(local=False):
@@ -39,14 +47,8 @@ def fixture(local=False):
     for pc in decoded:
         image[_FILE + pc - _TEXT] = 0x90
 
-    def emit(pc, data, asm):
-        image[_FILE + pc - _TEXT:_FILE + pc - _TEXT + len(data)] = data
-        for inner in range(pc + 1, pc + len(data)):
-            decoded.pop(inner, None)
-        decoded[pc] = asm
-
     for pc, dst in (hy._MOVE, hy._RELEASE):
-        emit(pc, b"\xe8" + struct.pack("<i", dst - pc - 5), f"call 0x{hy._BASE + dst:x} <.text>")
+        emit(image, decoded, pc, b"\xe8" + struct.pack("<i", dst - pc - 5), f"call 0x{hy._BASE + dst:x} <.text>")
     if local:
         pc = site(0)
         for data, asm in _LOCAL:
@@ -54,7 +56,7 @@ def fixture(local=False):
                 skip = hy._RELEASE[0] + 5
                 data = b"\x75" + struct.pack("<b", skip - pc - 2)
                 asm = f"jne 0x{hy._BASE + skip:x} <.text>"
-            emit(pc, data, asm)
+            emit(image, decoded, pc, data, asm)
             pc += len(data)
     return image, decoded
 
@@ -120,7 +122,7 @@ class HyReleaseStaticTest(unittest.TestCase):
                         del rows[pc + 5]
                     expected = {"status": "unavailable", "reason": f"{label}_{mode}_unverified"}
                     if label == "move" and mode.startswith("raw_"):
-                        expected["release_review"] = "release_decoded_matched"
+                        expected.update(release_review="release_decoded_matched", move_review="move_call_malformed")
                     self.assertEqual(inspect(data, rows), expected)
 
     def test_release_raw_failure_stops_before_decoder_and_prefers_release(self):
@@ -134,7 +136,7 @@ class HyReleaseStaticTest(unittest.TestCase):
                              {"status": "unavailable", "reason": "release_raw_opcode_unverified"})
         decoder.assert_not_called()
 
-    def test_move_raw_failure_only_reviews_release_once_and_never_checks_order(self):
+    def test_partial_result_decodes_once_and_never_checks_order(self):
         for move_failure in ("opcode", "target"):
             for mode in ("matched", "site", "neighbor", "opcode", "target", "width", "bad_rows", "decoder_error"):
                 with self.subTest(move_failure=move_failure, mode=mode):
@@ -170,11 +172,59 @@ class HyReleaseStaticTest(unittest.TestCase):
                         "reason": f"move_raw_{move_failure}_unverified",
                         "release_review": review if mode == "matched" else f"{review}_unverified",
                     }
+                    if mode == "matched":
+                        expected["move_review"] = "move_call_malformed"
                     with (patch.object(hy, "EXE_SHA256", hashlib.sha256(disk).hexdigest()),
                           patch.object(hy, "_local_front_order") as local_order):
                         self.assertEqual(hy.inspect_worker(disk, decoder), expected)
                     decoder.assert_called_once_with()
                     local_order.assert_not_called()
+
+    def test_partial_move_call_categories_require_a_corroborated_row_and_successor(self):
+        reference, target = hy._MOVE
+        ending, elsewhere = reference - 5, hy._START + 16
+
+        def call(data, rows, pc, dst=target):
+            emit(data, rows, pc, b"\xe8" + struct.pack("<i", dst - pc - 5), f"call 0x{hy._BASE + dst:x}")
+
+        for mode, expected in (
+            ("return", "ends_at_reference"), ("other", "elsewhere"), ("none", "not_observed"),
+            ("different_target", "not_observed"), ("jump", "not_observed"), ("multiple", "ambiguous"),
+            ("embedded_e8", "not_observed"), ("text_only", "malformed"), ("raw_only", "malformed"),
+            ("bad_width", "malformed"), ("no_successor", "malformed"), ("match_and_forgery", "malformed"),
+        ):
+            with self.subTest(mode=mode):
+                data, rows = fixture(True)
+                for pc in range(reference, reference + 5):
+                    emit(data, rows, pc, b"\x90", "nop")
+                if mode in ("return", "multiple", "bad_width", "match_and_forgery"):
+                    call(data, rows, ending)
+                if mode in ("other", "multiple"):
+                    call(data, rows, elsewhere)
+                elif mode == "different_target":
+                    call(data, rows, ending, target + 1)
+                elif mode == "jump":
+                    emit(data, rows, ending, b"\xe9" + struct.pack("<i", target - reference),
+                         f"jmp 0x{hy._BASE + target:x}")
+                elif mode == "embedded_e8":
+                    # Real seven-byte MOV with an embedded E8 rel32 lookalike
+                    # that would end at the reference if scanned out of context.
+                    imm = target - reference
+                    emit(data, rows, ending - 2, b"\xc7\x40\xe8" + struct.pack("<i", imm),
+                         f"mov dword ptr [eax - 0x18], 0x{imm:x}")
+                elif mode in ("text_only", "match_and_forgery"):
+                    emit(data, rows, elsewhere, b"\x90" * 5, f"call 0x{hy._BASE + target:x}")
+                elif mode == "raw_only":
+                    call(data, rows, ending)
+                    rows[ending] = "nop"
+                elif mode == "bad_width":
+                    rows[ending + 1] = "nop"
+                elif mode == "no_successor":
+                    call(data, rows, hy._STOP - 5)
+                self.assertEqual(inspect(data, rows), {
+                    "status": "unavailable", "reason": "move_raw_opcode_unverified",
+                    "release_review": "release_decoded_matched", "move_review": f"move_call_{expected}",
+                })
 
     def test_decoded_phase_prefers_release_without_accepting_neighbor(self):
         data, rows = fixture()
@@ -193,12 +243,13 @@ class HyReleaseStaticTest(unittest.TestCase):
         # .NET's named-group and absolute-end spellings for this fixture.
         patterns = [(int(code), re.compile(pat.replace("(?<", "(?P<").replace(r"\z", r"\Z")))
                     for code, pat in re.findall(r"\$staticExit -eq ([02]) -and \$rows\[0\] -cmatch '([^']+)'", branch)]
-        self.assertEqual(sorted(code for code, _ in patterns), [0, 2, 2])
+        self.assertEqual(sorted(code for code, _ in patterns), [0, 2, 2, 2])
         self.assertIn("$rows.Count -eq 1 -and $rows[0] -is [string]", branch)
         self.assertEqual([line.strip() for line in branch.splitlines() if "Write-Output" in line], [
             "Write-Output ('HY_RELEASE_STATIC=' + $Matches.order)",
             "Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason)",
             "Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason + ':' + $Matches.release)",
+            "Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason + ':release_decoded_matched:' + $Matches.move)",
             "Write-Output 'HY_RELEASE_STATIC=receipt_unverified'",
         ])
 
@@ -211,6 +262,8 @@ class HyReleaseStaticTest(unittest.TestCase):
             names = matches[0]
             if "order" in names:
                 return names["order"]
+            if "move" in names:
+                return names["reason"] + ":release_decoded_matched:" + names["move"]
             return names["reason"] + (":" + names["release"] if "release" in names else "")
 
         def receipt(**value):
@@ -225,11 +278,20 @@ class HyReleaseStaticTest(unittest.TestCase):
             self.assertEqual(derive(2, row), reason)
             self.assertEqual(derive(0, row), "receipt_unverified")
         for move in ("move_raw_opcode_unverified", "move_raw_target_unverified"):
-            for release in ("decoder_unverified", "release_decoded_matched", *(
+            for release in ("decoder_unverified", *(
                     f"release_decoded_{stage}_unverified" for stage in ("site", "opcode", "target", "width"))):
                 row = receipt(status="unavailable", reason=move, release_review=release)
                 self.assertEqual(derive(2, row), f"{move}:{release}")
                 self.assertEqual(derive(0, row), "receipt_unverified")
+                self.assertEqual(derive(2, receipt(status="unavailable", reason=move, release_review=release,
+                                                   move_review="move_call_elsewhere")), "receipt_unverified")
+            for suffix in _MOVE_REVIEWS:
+                review = f"move_call_{suffix}"
+                row = receipt(status="unavailable", reason=move, release_review="release_decoded_matched",
+                              move_review=review)
+                self.assertEqual(derive(2, row), f"{move}:release_decoded_matched:{review}")
+                self.assertEqual(derive(0, row), "receipt_unverified")
+                self.assertEqual(derive(2, row + "\n"), "receipt_unverified")
         for record_order in ("local_front_and_count_before_call", "unverified"):
             row = receipt(status="static_review", dispatch="type2_call_site_verified", record_order=record_order)
             self.assertEqual(derive(0, row), record_order)
@@ -248,8 +310,13 @@ class HyReleaseStaticTest(unittest.TestCase):
             receipt(status="unavailable", reason="move_raw_opcode_unverified",
                     release_review="release_decoded_matched", address="unknown"),
             receipt(status="unavailable", reason="release_raw_opcode_unverified", release_review="release_decoded_matched"),
+            receipt(status="unavailable", reason="move_raw_opcode_unverified", release_review="release_decoded_matched"),
             receipt(status="unavailable", reason="move_raw_opcode_unverified",
-                    release_review="release_decoded_matched") + "\n",
+                    release_review="release_decoded_matched", move_review="move_call_elsewhere:0xdeadbeef"),
+            receipt(status="unavailable", reason="move_raw_opcode_unverified",
+                    release_review="release_decoded_matched", move_review="Move_Call_Elsewhere"),
+            receipt(status="unavailable", reason="move_raw_opcode_unverified",
+                    release_review="release_decoded_matched", move_review="move_call_elsewhere", address="unknown"),
         ):
             self.assertEqual(derive(2, row), "receipt_unverified")
         for order in ("unverified\n", "Unverified", "local_front_and_count_before_call:extra"):
