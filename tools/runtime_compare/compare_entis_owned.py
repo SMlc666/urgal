@@ -264,18 +264,30 @@ def _port_title_only(game, godot, run, tree):
     return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run", "right": right}, 3
 
 
-def _walk_owned_input(profile, port, progress):
+def _walk_owned_input(profile, port, progress, *, story_successor=False):
     def allowed(fields):
         scene, depth = fields["scene"], fields["modal_depth"]
         if scene == "title" and depth == 0:
-            return {"config", "continue"}
+            return {"config", "continue", "new_game"} if story_successor else {"config", "continue"}
+        if story_successor and scene == "story_wait" and depth == 0:
+            return set()
         if scene == "front_modal" and 1 <= depth <= 64:
             return {"cancel_request"}
         raise Refused("explore_view")
 
     states, frontier = walk_owned_actions(profile, port, {"scene": "title", "modal_depth": 0}, allowed, progress)
-    return {"status": "observed", "catalog_complete": False, "verified_steps": len(states) - 1,
-            "max_modal_depth": max(state["modal_depth"] for state in states), "frontier": frontier}
+    result = {"status": "observed", "catalog_complete": False, "verified_steps": len(states) - 1,
+              "max_modal_depth": max(state["modal_depth"] for state in states), "frontier": frontier}
+    if story_successor:
+        count = port.history.count("new_game")
+        reached = states[-1] == {"scene": "story_wait", "modal_depth": 0}
+        if count not in (0, 1) or len(port.history) != len(states) - 1 or bool(count) != reached:
+            raise Refused("explore_settlement")
+        if count:
+            if port.history[-1] != "new_game" or states[-2] != {"scene": "title", "modal_depth": 0} or frontier != "actions_unverified":
+                raise Refused("explore_settlement")
+            result["verified_new_game"] = count
+    return result
 
 
 def _port_input_only(game, godot, run, tree, *, acceptance_timing=False):
@@ -292,8 +304,9 @@ def _port_input_only(game, godot, run, tree, *, acceptance_timing=False):
 
     try:
         with start_entis_authored_input_port(godot, profile, game, port_tree=tree, progress=progress,
-                                             acceptance_timing=acceptance_timing) as port:
-            right = _walk_owned_input(profile, port, progress)
+                                             acceptance_timing=acceptance_timing,
+                                             **({"story_successor": True} if not acceptance_timing else {})) as port:
+            right = _walk_owned_input(profile, port, progress, story_successor=not acceptance_timing)
         if acceptance_timing:
             right["acceptance_timing"] = port.acceptance_timings
     except Exception as error:

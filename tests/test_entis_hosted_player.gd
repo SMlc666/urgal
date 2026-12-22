@@ -174,12 +174,14 @@ const GENERATED_CANCEL_INDEX := {"config": 19, "continue": 37, "popup": 63}
 const STAGED_CANCEL_INDEX := {"config": 9, "continue": 12, "popup": 25}
 
 
-static func _staged_discovery_objects() -> PackedByteArray:
+static func _staged_discovery_objects(story := false) -> PackedByteArray:
 	# The VM resolves the native UI window from the fifth data entry.
 	var classes := {"form": "Sprite", "config": "Sprite", "continue": "Sprite", "popup": "Sprite",
 		"window": "Window", "receipt": "WndSpriteCmd", "next_command": "WndSpriteCmd", "skin": "ResourceManager"}
 	for mode: String in STAGED_CANCEL_INDEX:
 		classes[mode + "_filter"] = "InputFilter"
+	if story:
+		classes.merge({"story_screen": "AdvScreen", "story_message": "MessageFrame", "story_sprite": "MessageSprite"})
 	var bytes := _u32(classes.size())
 	for name: String in classes:
 		bytes += _name(name) + _u32(0x80000000) + _u32(0) + _name(classes[name])
@@ -196,9 +198,42 @@ static func _csx_load_staged_discovery() -> PackedByteArray:
 	return code
 
 
+static func _story_field(object: String, field: String, value: PackedByteArray) -> PackedByteArray:
+	return _csx_data(object) + PackedByteArray([10, 6]) + _name(field) + value + PackedByteArray([3, 255, 1])
+
+
+# A generated script executes the ordinary message/reveal and empty-poll loop,
+# with the real receiver and window objects. No expected IP enters the observer.
+static func _generated_story_code(entries: Dictionary, start: int, control: String) -> PackedByteArray:
+	var code := PackedByteArray()
+	entries["ScenarioLoop"] = start
+	code += _csx_enter("ScenarioLoop") + _csx_clear_roots()
+	code += _csx_data("story_sprite") + _csx_int(320) + _csx_int(100) + _csx_call("CreateMessage", 3, true) + PackedByteArray([1])
+	code += _csx_data("story_sprite") + _csx_int(1) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
+	code += _csx_data("story_sprite") + _csx_int(4) + _csx_int(15) + _csx_int(256) + _csx_call("SetDefaultMsgSpeed", 4, true) + PackedByteArray([1])
+	code += _story_field("story_screen", "msgFrame", _csx_data("story_message"))
+	code += _story_field("story_message", "msprMess", _csx_data("form" if control == "story-foreign" else "story_sprite"))
+	code += _story_field("story_message", "isShowBlinkHit", _csx_int(0))
+	code += _csx_attach_root("story_sprite")
+	code += _csx_data("story_sprite") + _csx_string("Generated dialogue") + _csx_call("OutputMessage", 2, true) + PackedByteArray([1])
+	code += _csx_poll("next_command") + PackedByteArray([1])
+	code += _csx_call("Hitret", 0) + PackedByteArray([9, 1])
+	entries["Hitret"] = start + code.size()
+	code += _csx_enter("Hitret") + _csx_data("story_screen") + _csx_call("hitret", 1, true) + PackedByteArray([9, 1])
+	entries["AdvScreen::hitret"] = start + code.size()
+	code += PackedByteArray([4]) + _name("AdvScreen::hitret") + _u32(1) + PackedByteArray([0]) + _name("AdvScreen") + _name("this")
+	var poll := code.size()
+	code += _csx_data("window") + _csx_int(1) + _csx_call("GetJoyButtonPushed", 2, true) + PackedByteArray([1])
+	var shown := _story_field("story_message", "isShowBlinkHit", _csx_int(0 if control == "story-unready" else -1))
+	code += _csx_data("story_sprite") + _csx_call("IsMessagePending", 1, true) + _csx_int(0) + PackedByteArray([14,1,7,0]) + _u32(shown.size()) + shown
+	code += PackedByteArray([6]) + _u32((poll - code.size() - 5) & 0xffffffff)
+	return code
+
+
 static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title",
 		catalog_modal := false, continuation := false, audio_variant := -1, visual_variant := -1,
-		staged := false) -> void:
+		staged := false, story_control := "") -> void:
+	var story := not story_control.is_empty()
 	var entries := {"main": 0}
 	var code := _csx_enter("main")
 	if staged:
@@ -208,6 +243,10 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		code += _csx_play("generated_bgm", CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
 	var restart := code.size()
 	code += _csx_call("Title", 0)
+	if story:
+		var start_story := _csx_call("ScenarioLoop", 0) + PackedByteArray([9, 1])
+		code += _csx_data("story_screen") + PackedByteArray([10,6]) + _name("start")
+		code += _csx_int(7) + PackedByteArray([14,1,7,0]) + _u32(start_story.size()) + start_story
 	if continuation:
 		code += PackedByteArray([6]) + _u32((restart - code.size() - 5) & 0xffffffff)
 	else:
@@ -240,6 +279,10 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		code += _csx_data("receipt") + PackedByteArray([10, 6]) + _name("strID")
 		code += PackedByteArray([2, 0, 6]) + _name(id) + PackedByteArray([14, 1, 7, 0]) + _u32(destination.size())
 		code += destination
+	if story:
+		var start := _story_field("story_screen", "start", _csx_int(7)) + PackedByteArray([9, 0])
+		code += _csx_data("receipt") + PackedByteArray([10, 6]) + _name("strID")
+		code += _csx_string("ID_START") + PackedByteArray([14,1,7,0]) + _u32(start.size()) + start
 	code += PackedByteArray([6]) + _u32((poll - code.size() - 5) & 0xffffffff)
 	entries["GetCommand"] = code.size()
 	code += _csx_enter("GetCommand")
@@ -288,11 +331,13 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		code += _csx_poll("next_command") + PackedByteArray([1])
 		code += _csx_int(60000) + _csx_call("Sleep", 1) + PackedByteArray([1])
 		code += PackedByteArray([6]) + _u32((ready_poll - code.size() - 5) & 0xffffffff)
+	if story:
+		code += _generated_story_code(entries, code.size(), story_control)
 	var functions := _u32(1) + _u32(code.size()) + _u32(0) + _u32(entries.size())
 	for name: String in entries:
 		functions += _u32(entries[name]) + _name(name)
 	code += _csx_int(7) + PackedByteArray([9, 0])
-	_write_program(path, code, functions, _staged_discovery_objects() if staged else PackedByteArray())
+	_write_program(path, code, functions, _staged_discovery_objects(story) if staged else PackedByteArray())
 
 
 static func _write_fixture_bytes(path: String, bytes: PackedByteArray) -> bool:
@@ -305,11 +350,13 @@ static func _write_fixture_bytes(path: String, bytes: PackedByteArray) -> bool:
 	return ok
 
 
-static func _staged_entis_forms(config_button: bool) -> PackedByteArray:
+static func _staged_entis_forms(config_button: bool, story := false) -> PackedByteArray:
 	var xml := '<forms><image id="demo_pixel" src="tile.eri"/><style id="demo"><normal image="demo_pixel"/></style>'
 	xml += '<page id="generated_form" width="192" height="96">'
 	if config_button:
 		xml += '<button id="ID_CONFIG" style="demo" x="137" y="22"/>'
+	if story:
+		xml += '<button id="ID_START" style="demo" x="80" y="40"/>'
 	xml += '<button id="ID_CONTINUE" style="demo" x="24" y="57"/></page>'
 	xml += '<page id="generated_config" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/></page></forms>'
 	# The generated 2x2 Gray8 zero-residual frame used by the codec smoke.
@@ -343,13 +390,13 @@ static func _staged_entis_forms(config_button: bool) -> PackedByteArray:
 # forms and input XML through its ordinary launcher/CSX runtime.
 func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 	var dir := DirAccess.open(args[0]) if args.size() == 2 and args[0].is_absolute_path() else null
-	if dir == null or args[1] not in ["both", "continue-only"] \
+	if dir == null or args[1] not in ["both", "continue-only", "story", "story-unready", "story-foreign"] \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return
 	var system := dir.get_current_dir().path_join("game/system")
 	if DirAccess.make_dir_recursive_absolute(system) != OK or not _write_fixture_bytes(
-			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] == "both")):
+			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] != "continue-only", args[1].begins_with("story"))):
 		quit(2)
 		return
 	for mode: String in STAGED_CANCEL_INDEX:
@@ -358,7 +405,7 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 		if not _write_fixture_bytes(system.path_join(mode + ".xml"), xml.to_utf8_buffer()):
 			quit(2)
 			return
-	_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true, -1, -1, true)
+	_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true, -1, -1, true, args[1] if args[1].begins_with("story") else "")
 	print("ENTIS_GENERATED_INPUT_FIXTURE=READY")
 	quit(0)
 

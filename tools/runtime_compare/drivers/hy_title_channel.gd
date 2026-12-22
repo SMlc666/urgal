@@ -97,10 +97,13 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					if offer.targets.is_empty():
 						continue
 					var stage_timing := timing and not diagnostic.is_empty()
-					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing)
-					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, POINTER_ACTIONS,
+					var story := not timing and not diagnostic.is_empty()
+					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story)
+					var codes := POINTER_ACTIONS.merged({"A": "advance"}) if story else POINTER_ACTIONS
+					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, codes,
 						_pointer_state, Callable(), Callable(), PackedStringArray(), OwnedWire.MAX_ACTIONS, diagnostic, timing,
 						_project_start_timing if stage_timing else Callable())
+					session.detach_story()
 					result = {"step": step} if step >= 0 else {}
 					break
 				print(PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))

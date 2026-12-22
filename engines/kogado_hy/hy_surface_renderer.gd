@@ -7,6 +7,9 @@ extends RefCounted
 ## strictly from original SR.pak / EvBG.pak / EvCG.pak bitmaps at verbatim SR.exe DFM
 ## pixel coordinates, with HyBitmapFont software glyph rasterization and exact hit-testing.
 
+## Opt-in proof of this exact AVG CPU texture submission, not GPU presentation.
+signal avg_cpu_submitted(projection: int, state: Dictionary)
+
 const WIDTH := HyOriginalLayout.SCREEN_W
 const HEIGHT := HyOriginalLayout.SCREEN_H
 
@@ -819,7 +822,13 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 			ui.draw_place(framebuffer.surface, place_path(int(state.get("place_label_id", 0))), tick)
 	ui.draw(framebuffer.surface, font, state)
 	if publish:
-		framebuffer.present()
+		if avg_cpu_submitted.has_connections():
+			var projection := framebuffer.new_input_projection()
+			framebuffer.present_input_projection(projection)
+			if framebuffer.submitted_input_projection == projection:
+				avg_cpu_submitted.emit(projection, state)
+		else:
+			framebuffer.present()
 	return true
 
 

@@ -1053,6 +1053,23 @@ class _GeneratedTitleReference:
         yield stream(self.header, _accepted_action(name), _scene_state(self.scene), {"end": True})
 
 
+@contextmanager
+def _stage_entis_fixture(self, layout):
+    project = ROOT.parent.parent
+    with tempfile.TemporaryDirectory(prefix="urgal-entis-authored-fixture-") as workspace:
+        folder = Path(workspace).resolve(strict=True)
+        prep = subprocess.run(
+            [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project),
+             "--script", "res://tests/test_entis_hosted_player.gd", "--",
+             "--stage-entis-input-fixture", str(folder), layout],
+            cwd=project, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        self.assertTrue(prep.returncode == 0
+                        and prep.stdout.splitlines().count(b"ENTIS_GENERATED_INPUT_FIXTURE=READY") == 1
+                        and b"SCRIPT ERROR:" not in prep.stdout and b"Parse Error:" not in prep.stdout,
+                        "Generated Entis game directory was not staged")
+        yield project, folder / "game"
+
+
 @unittest.skipUnless(_CHANNEL_GODOT, "opt-in generated Godot channel")
 class EntisGeneratedPortChannelTests(unittest.TestCase):
     def setUp(self):
@@ -1103,21 +1120,8 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                 self.assertEqual(port.proc.wait(timeout=_CHANNEL_TIMEOUT), 2)
         self.assertEqual(self.accepted, [])
 
-    @contextmanager
     def _staged_input_game(self, layout):
-        project = ROOT.parent.parent
-        with tempfile.TemporaryDirectory(prefix="urgal-entis-authored-fixture-") as workspace:
-            folder = Path(workspace).resolve(strict=True)
-            prep = subprocess.run(
-                [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project),
-                 "--script", "res://tests/test_entis_hosted_player.gd", "--",
-                 "--stage-entis-input-fixture", str(folder), layout],
-                cwd=project, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
-            self.assertTrue(prep.returncode == 0
-                            and prep.stdout.splitlines().count(b"ENTIS_GENERATED_INPUT_FIXTURE=READY") == 1
-                            and b"SCRIPT ERROR:" not in prep.stdout and b"Parse Error:" not in prep.stdout,
-                            "Generated Entis game directory was not staged")
-            yield project, folder / "game"
+        return _stage_entis_fixture(self, layout)
 
     @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
     def test_authored_input_port_keeps_live_title_and_modal_owners(self):
@@ -1215,6 +1219,29 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
         self.assertFalse(report["original_live"])
         self.assertEqual([r["path"] for r in report["results"]], [(), ("continue",), ("continue", "cancel_request")], report)
         self.assertEqual([r.get("action_window_status") for r in report["results"]], [None, "pass", "pass"])
+
+
+@unittest.skipUnless(_CHANNEL_GODOT and os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1",
+                     "requires the actual staged Entis codec")
+class EntisGeneratedStorySuccessorTests(unittest.TestCase):
+    def test_actual_start_proves_only_the_current_projected_story_wait(self):
+        import compare_entis_owned as owned
+
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        for layout in ("story", "story-unready", "story-foreign"):
+            with self.subTest(layout=layout), _stage_entis_fixture(self, layout) as (project, game), \
+                    patch.object(owned, "_import_owned_port", return_value=None):
+                report, rc = owned._port_input_only(game, self.godot, game.parent, "e" * 40)
+                self.assertEqual(report["original"], "not_run")
+                if layout == "story":
+                    self.assertEqual(rc, 3, report)
+                    self.assertEqual(report["right"],
+                        {"status": "observed", "catalog_complete": False, "verified_steps": 6,
+                         "max_modal_depth": 2, "frontier": "actions_unverified", "verified_new_game": 1}, report)
+                else:
+                    self.assertEqual(rc, 2, report)
+                    self.assertEqual(report["right"], {"status": "incomplete", "catalog_complete": False})
+                    self.assertNotIn("verified_new_game", str(report))
 
 
 class GeneratedTitleDiagnosticTests(unittest.TestCase):
@@ -1482,6 +1509,23 @@ def _hy_generated_profile():
     return load_profile(stream(doc))
 
 
+@contextmanager
+def _stage_hy_fixture(self, *, authored_read=False, story=None):
+    project = ROOT.parent.parent
+    with tempfile.TemporaryDirectory(prefix="urgal-hy-authored-fixture-") as workspace:
+        folder = Path(workspace).resolve(strict=True)
+        prep = subprocess.run(
+            [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
+             "res://" + _HY_CHANNEL.script, "--", "--stage-generated-hy-title-fixture", folder.as_posix()]
+            + (["--generated-authored-read"] if authored_read else [f"--generated-story-{story}"] if story else []),
+            cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+        self.assertTrue(len(prep.stdout) <= 8192 and prep.returncode == 0
+                        and prep.stdout.splitlines().count(b"HY_GENERATED_TITLE_FIXTURE=READY") == 1
+                        and b"SCRIPT ERROR:" not in prep.stdout and b"Parse Error:" not in prep.stdout,
+                        "Generated game directory was not staged")
+        yield project, folder / "game"
+
+
 @unittest.skipUnless(_CHANNEL_GODOT, "opt-in generated Godot channel")
 class HyGeneratedPortChannelTests(unittest.TestCase):
     def setUp(self):
@@ -1515,21 +1559,8 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                                                "first": {"kind": "action_missing", "side": "right"}})
         self.assertEqual(self.accepted, ["start"])
 
-    @contextmanager
     def _staged_title(self, *, authored_read=False):
-        project = ROOT.parent.parent
-        with tempfile.TemporaryDirectory(prefix="urgal-hy-authored-fixture-") as workspace:
-            folder = Path(workspace).resolve(strict=True)
-            prep = subprocess.run(
-                [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
-                 "res://" + _HY_CHANNEL.script, "--", "--stage-generated-hy-title-fixture", folder.as_posix()]
-                + (["--generated-authored-read"] if authored_read else []),
-                cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
-            self.assertTrue(len(prep.stdout) <= 8192 and prep.returncode == 0
-                            and prep.stdout.splitlines().count(b"HY_GENERATED_TITLE_FIXTURE=READY") == 1
-                            and b"SCRIPT ERROR:" not in prep.stdout and b"Parse Error:" not in prep.stdout,
-                            "Generated game directory was not staged")
-            yield project, folder / "game"
+        return _stage_hy_fixture(self, authored_read=authored_read)
 
     def test_actual_authored_endpoint_with_generated_data(self):
         with self._staged_title() as (project, game):
@@ -1741,6 +1772,21 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             self.assertEqual(port.proc.wait(timeout=_CHANNEL_TIMEOUT), 2)
         self.assertEqual(self.accepted, [])
 
+
+@unittest.skipUnless(_CHANNEL_GODOT, "opt-in generated Godot channel")
+class HyGeneratedStoryContinuationTests(unittest.TestCase):
+    def test_owned_story_advances_same_text_and_wait_across_real_script_loads(self):
+        from run_hy_port_authored_smoke import _pointer_only
+
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        for script in ("repeat", "reload"):
+            with self.subTest(script=script), _stage_hy_fixture(self, story=script) as (project, game):
+                result, code = _pointer_only(game, self.godot, "f" * 40, project)
+                self.assertEqual(code, 3, result)
+                self.assertEqual(result["right"], {"status": "observed", "catalog_complete": False,
+                                 "frontier": "action_limit", "verified_steps": 8,
+                                 "verified_story_advances": 4}, result)
+                self.assertEqual(result["original"], "not_run")
 
 class AuthoredTitleFactoryTests(unittest.TestCase):
     def test_authored_session_uses_prepared_project_and_separate_identity(self):

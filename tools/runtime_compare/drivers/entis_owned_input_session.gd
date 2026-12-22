@@ -1,12 +1,14 @@
 extends RefCounted
 ## Scoped in-process Entis traversal, never a child transport. A lease names
 ## only an existing Title choice or the authored front modal Escape request.
+## The separate untimed extension can attest Start into a live dialogue wait.
 const Title := preload("res://tools/runtime_compare/drivers/entis_config.gd")
 const Player := preload("res://engines/entis_gls/generated/hosted_player.gd")
 const VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 const Host := preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
 const SETTLE_MS := 3000
 const MAX_LOCAL_MODALS := 64
+const STORY_SETTLE_MS := 20000
 
 var _launcher: UrgalLauncher
 var _player: Player
@@ -20,11 +22,14 @@ var _offer := {}
 var _ticket: RefCounted
 var _busy := false
 var _acceptance_timing: bool
+var _story_enabled: bool
+var _story_committed := {}
 
 
-func _init(launcher: UrgalLauncher, acceptance_timing := false) -> void:
+func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled := false) -> void:
 	_launcher = launcher
 	_acceptance_timing = acceptance_timing
+	_story_enabled = story_enabled and not acceptance_timing
 	_player = launcher.active_player as Player if is_instance_valid(launcher) else null
 	if is_instance_valid(_player) and _player.is_inside_tree():
 		_engine = launcher.active_engine
@@ -43,7 +48,7 @@ func _same_session() -> bool:
 		and _vm != null and _host != null and _player.vm == _vm and _player.host == _host and _vm.host == _host
 
 
-func _projected_owner() -> Dictionary:
+func _projected_window() -> Host.HostWindow:
 	if not _same_session() or not _player.is_running or _player.runtime_shutdown or _host.runtime_shutdown \
 			or not _player.is_visible_in_tree() or not _player.can_process() or not _player.is_processing_input() \
 			or _player._presentation_held or _player._native_input_suspended or _player._native_pointer_commit_canceled \
@@ -51,15 +56,21 @@ func _projected_owner() -> Dictionary:
 			or _viewport.gui_disable_input or _viewport.gui_is_dragging() or _vm.is_halted or _vm.is_synchronous_call \
 			or _vm.call_stack.is_empty() or _host.pending_command_count() != 0 or _host.has_pending_scoped_input_press() \
 			or not _host.native_command_dispatch_windows.is_empty() or _player._pending_scroll_projection() != null:
-		return {}
+		return null
 	var filter := _host.platform_input_filter()
 	if filter != null and filter.has_buffered_platform_input():
-		return {}
+		return null
 	var window := _vm.native_ui_host_window()
-	if window == null or window.host != _host or not _player._native_window_poll_ready(window) \
-			or not window.has_polled_command_scope() or _player._projected_redraw_window_id != window.get_instance_id() \
+	if window == null or window.host != _host or _player._projected_redraw_window_id != window.get_instance_id() \
 			or _player._projected_redraw_window_revision != window.redraw_revision \
 			or _player._projected_redraw_host_revision != _host.runtime_redraw_revision:
+		return null
+	return window
+
+
+func _projected_owner() -> Dictionary:
+	var window := _projected_window()
+	if window == null or not _player._native_window_poll_ready(window) or not window.has_polled_command_scope():
 		return {}
 	var modal := _vm.front_native_modal_frame(false)
 	return {"window": window.get_instance_id(), "scope": _host.current_command_scope(),
@@ -67,11 +78,75 @@ func _projected_owner() -> Dictionary:
 		"frame": _vm.call_stack.back().get_instance_id(), "modal": modal.get_instance_id() if modal != null else 0}
 
 
+# The existing menu GetCommand scope is not a story input poll. A genuine
+# story witness is a different, independently projected native message owner.
+func _story_wait_owner() -> Dictionary:
+	if not _story_enabled:
+		return {}
+	var window := _projected_window()
+	if window == null or _player.is_title_mode or _vm.front_native_modal_frame(false) != null \
+			or _vm.call_stack.size() < 3 or not _host.is_waiting_input \
+			or _host.auto_advance or _host.advance_requested or _host.advance_ticks > 0 or _host.skip_input_pending \
+			or _host.is_movie_playing or _host.yield_for_sprite_activation \
+			or _vm.cooperative_yield_requested or _vm.cooperative_sleep_deadline_usec != 0 \
+			or _vm.story_input_poll_needs_settle() or not _player.story_window_compositor_active:
+		return {}
+	var hit: VM.StackFrame = _vm.call_stack[-2]
+	var wait: VM.StackFrame = _vm.call_stack[-1]
+	if hit.name != "Hitret" or wait.name != "AdvScreen::hitret" or _vm._story_idle_poll_frame == null \
+			or _vm._story_idle_poll_frame.get_ref() != wait:
+		return {}
+	var scenario: VM.StackFrame
+	for frame: VM.StackFrame in _vm.call_stack:
+		if frame.name == "ScenarioLoop":
+			scenario = frame
+			break
+	if scenario == null:
+		return {}
+	var screen := wait.this_obj as VM.CsxInstance
+	var message := screen.get_field("msgFrame") as VM.CsxInstance if screen != null else null
+	if screen == null or screen.type_name != "AdvScreen" or message == null or message.type_name != "MessageFrame" \
+			or message.get_field("isShowBlinkHit") != -1 or VM.is_truthy(screen.get_field("fSkip")):
+		return {}
+	var sprite := message.get_field("msprMess") as Host.HostSprite
+	if sprite == null or sprite.host != _host or not sprite.is_message_sprite or not sprite.is_visible \
+			or sprite.get_root_window() != window or sprite.message_pending \
+			or _host.active_messages.has(sprite.get_instance_id()):
+		return {}
+	var content := sprite.display_text()
+	if content.is_empty() or sprite.message_visible_count != content.length() or sprite.message_paint_revision <= 0:
+		return {}
+	var wrapper: Control = _player.host_sprite_controls.get(sprite.get_instance_id())
+	if not is_instance_valid(wrapper) or not _canvas.is_ancestor_of(wrapper) or not wrapper.is_visible_in_tree():
+		return {}
+	var label := wrapper.get_node_or_null("NativeText") as RichTextLabel
+	if not is_instance_valid(label) or not label.is_visible_in_tree() or label.visible_characters != content.length():
+		return {}
+	var glyphs := label.get_node_or_null("AuthoredGlyphs") as Control
+	if not is_instance_valid(glyphs) or not glyphs.is_visible_in_tree() or glyphs.get("_count") != content.length():
+		return {}
+	var key: Variant = glyphs.get("_key")
+	var layout: Variant = glyphs.get("_layout")
+	if not key is Array or key.is_empty() or key[0] != content \
+			or not layout is Dictionary or layout.get("ok") != true or layout.get("placements", []).is_empty():
+		return {}
+	return {"window": window.get_instance_id(), "redraw": [window.redraw_revision, _host.runtime_redraw_revision],
+		"scope": _host.current_command_scope(), "story": [scenario.get_instance_id(), hit.get_instance_id(),
+			wait.get_instance_id(), screen.get_instance_id(), message.get_instance_id(), sprite.get_instance_id()],
+		"paint": sprite.message_paint_revision, "reveal": _host.message_reveal_revision,
+		"steps": _vm.executed_instructions}
+
+
 func _snapshot() -> Dictionary:
+	if _story_enabled and not _story_committed.is_empty():
+		var story := _story_wait_owner()
+		if story == _story_committed:
+			return {"scope": &"story_wait", "owner": story, "frame": Engine.get_process_frames(),
+				"names": PackedStringArray()}
 	var owner := _projected_owner()
 	if owner.is_empty():
 		return {}
-	var title := Title.observe_title_actions(_player)
+	var title := Title.observe_title_actions(_player, _story_enabled)
 	if not title.is_empty():
 		var names := PackedStringArray(title.targets.keys())
 		names.sort()
@@ -86,6 +161,8 @@ func _snapshot() -> Dictionary:
 func _state(snapshot: Dictionary) -> Dictionary:
 	if snapshot.scope == &"title":
 		return {"scene": "title"}
+	if snapshot.scope == &"story_wait":
+		return {"scene": "story_wait"}
 	var modal: int = snapshot.owner.modal
 	if not _local_modals.has(modal):
 		if _local_modals.size() >= MAX_LOCAL_MODALS:
@@ -120,7 +197,7 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 	if not offer.names.has(action) or _snapshot() != offer:
 		return {}
 	_busy = true
-	var receipt := {"seen": 0, "matched": false, "projection": {}}
+	var receipt := {"seen": 0, "matched": false, "projection": {}, "projected_at": -1}
 	var source := _arm_receipt(offer, action, receipt, on_consumed)
 	var result := {}
 	if not source.is_empty():
@@ -128,20 +205,37 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 		var listener: Callable = source.listener
 		var publish := func() -> void:
 			if receipt.seen == 1 and receipt.matched:
-				receipt.projection = _projected_owner()
+				if action == "new_game":
+					var stamp := _story_wait_owner()
+					if stamp != receipt.projection:
+						receipt.projection = stamp
+						receipt.projected_at = Engine.get_process_frames() if not stamp.is_empty() else -1
+				else:
+					receipt.projection = _projected_owner()
 		var committed := _player.native_window_projection_committed
 		signal_.connect(listener)
 		committed.connect(publish)
 		var tree := _launcher.get_tree()
-		var deadline := Time.get_ticks_msec() + SETTLE_MS
+		var deadline := Time.get_ticks_msec() + (STORY_SETTLE_MS if action == "new_game" else SETTLE_MS)
 		while _same_session() and _player.is_running and receipt.seen <= 1 and Time.get_ticks_msec() < deadline:
 			if receipt.seen == 1:
 				if not receipt.matched:
 					break
 				result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
 				if not receipt.projection.is_empty():
+					if action == "new_game":
+						if receipt.projection != _story_wait_owner():
+							receipt.projection = {}
+							receipt.projected_at = -1
+							await tree.process_frame
+							continue
+						if Engine.get_process_frames() <= receipt.projected_at:
+							await tree.process_frame
+							continue
+						_story_committed = receipt.projection.duplicate(true)
 					var successor := _snapshot()
-					if not successor.is_empty() and successor.owner == receipt.projection:
+					if not successor.is_empty() and successor.owner == receipt.projection \
+							and (action != "new_game" or successor.scope == &"story_wait"):
 						var state := _state(successor)
 						if not state.is_empty():
 							result = {"kind": "action", "accepted": action, "state": state}
@@ -170,9 +264,9 @@ func _mark_consumed(receipt: Dictionary, on_consumed: Callable) -> void:
 
 func _arm_receipt(offer: Dictionary, action: String, receipt: Dictionary, on_consumed: Callable) -> Dictionary:
 	if offer.scope == &"title":
-		if Title.submit_title_action(_player, offer.title, action).get("name") != action:
+		if Title.submit_title_action(_player, offer.title, action, _story_enabled).get("name") != action:
 			return {}
-		var watch := Title.watch_title_receipt(_player, offer.title, action)
+		var watch := Title.watch_title_receipt(_player, offer.title, action, _story_enabled)
 		if watch.is_empty():
 			return {}
 		var on_title := func(owner: int, seq: int, sprite: int, output: Object) -> void:

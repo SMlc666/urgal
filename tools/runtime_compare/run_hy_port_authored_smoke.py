@@ -81,14 +81,14 @@ def invoke(args, root, run, env, *, timeout, capture=False):
         return result.returncode, receipt.read(MAX_RECEIPT + 1) if capture else b""
 
 
-def _pointer_actions(fields):
+def _pointer_actions(fields, *, story=False):
     scene, selection = fields["scene"], fields["selection"]
     if scene == "title" and selection == "none":
         return {"free_play", "start"}
     if scene == "song_select" and re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection):
         return {"back", "exit", "next"}
     if scene == "story_wait" and selection == "none":
-        return set()
+        return {"advance"} if story else set()
     raise Refused("explore_view")
 
 
@@ -104,7 +104,11 @@ def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptanc
                                             diagnostic=True, progress=record,
                                             acceptance_timing=acceptance_timing) as port:
             states, frontier = walk_owned_actions(profile, port, {"scene": "title", "selection": "none"},
-                                                 _pointer_actions, record)
+                                                 lambda fields: _pointer_actions(fields, story=not acceptance_timing), record)
+        story_steps = port.history.count("advance")
+        if story_steps and (acceptance_timing or story_steps >= len(states) - 1):
+            raise Refused("explore_settlement")
+        story = {"verified_story_advances": story_steps} if story_steps else {}
         timing = {"acceptance_timing": port.acceptance_timings} if acceptance_timing else {}
     except OwnedPortFailure as error:
         progress(error.args[0])
@@ -113,7 +117,7 @@ def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptanc
         return "POINTER_UNVERIFIED", 2
     return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
             "right": {"status": "observed", "catalog_complete": False, "verified_steps": len(states) - 1,
-                      "frontier": frontier, **timing}}, 3
+                      "frontier": frontier, **story, **timing}}, 3
 
 
 def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, progress=lambda _: None,

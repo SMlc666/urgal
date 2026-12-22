@@ -393,9 +393,41 @@ the wall entries and unattributed span sum to the accepted duration.
 The maximum callback gap is not CPU usage. A separate nullable synchronous
 Wait preparation interval may overlap those spans; never add it to that
 partition. When phase proof is inadequate, `start_phases.status` is
-`unobserved`. No new workflow mode or original-side claim, and untimed and
-Entis receipts are unchanged. The phase extension follows the same private
+`unobserved`. No new workflow mode or original-side claim; Entis timing is unchanged.
+The phase extension follows the same private
 close, save-scope, temporary and codec cleanup checks as existing timing.
+
+### Continuous Hy story successor
+
+The existing protected **untimed** Hy continuous diagnostic can also follow one
+owned AVG dialogue advance repeatedly, up to the same eight-action limit.
+The offer comes from the current fully revealed text window, actual background
+hit test, delivered CPU projection and true VM click-wait generation. The
+normal input route consumes AVG on mouse-down, not release: exactly one
+matching wait-consumed event and a balanced mouse-up are required. Reveal
+completion alone is not acceptance. The next wait must be newer, with newly
+emitted nonempty text and a corresponding complete CPU submission; identical
+text at a repeated script location or normal same-VM scene reload is allowed.
+A blank, stale, unsupported or incomplete successor is not permission to
+advance again. No extra render pass. A nonzero bounded
+`verified_story_advances` scalar may be published only after the existing
+child, save and temporary cleanup. The timed title/song diagnostic retains
+its former release boundary and never enables AVG advances. This is real
+owned port continuity; neither original equivalence, glyph pixel parity,
+handset latency nor ambient-media equality is inferred.
+
+### Continuous Entis Start successor
+
+The protected untimed Entis continuous diagnostic can discover the real
+projected `ID_START` title command. The normal typed WndSpriteCmd receiver,
+same owned CSX window, actual committed input idle in the current
+AdvScreen/MessageFrame and a fresh complete native message projection
+must agree; a later ordinary frame revalidates that projection. A single
+observed `verified_new_game:1` can be reported after cleanup. No stock executable
+is launched, and no PC, text, or raw capture is exported. The independently
+observed story
+wait has no admitted successor actions yet; it is not a terminal game or
+complete catalog. Existing timed modal diagnostic remains unchanged.
 
 ## Authored checkpoint: Entis/Yosuga
 

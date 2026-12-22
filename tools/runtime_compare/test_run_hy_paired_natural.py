@@ -1398,22 +1398,30 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertIn("$portExit -eq 3 -and $portRows[0] -cmatch $hyContinuousSeen", WORKFLOW)
         self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8')", WORKFLOW)
 
-        def encode(steps=8, frontier="action_limit"):
+        def encode(steps=8, frontier="action_limit", story=None):
             return json.dumps({"status": "not_run", "original": "not_run", "first": {"kind": "original_not_run"},
                                "right": {"status": "observed", "catalog_complete": False,
-                                         "frontier": frontier, "verified_steps": steps}},
+                                         "frontier": frontier, "verified_steps": steps,
+                                         **({"verified_story_advances": story} if story is not None else {})}},
                               sort_keys=True, separators=(",", ":"))
 
-        def accepted(rows, code):
+        def accepted(rows, code, timed=False):
             if code != 3 or len(rows) != 1 or not isinstance(rows[0], str) or len(rows[0]) > 256:
                 return False
             match = seen.fullmatch(rows[0])
-            return bool(match and (match["frontier"] == "actions_unverified" or match["steps"] == "8"))
+            return bool(match and (match["frontier"] == "actions_unverified" or match["steps"] == "8")
+                        and (match["story"] is None or not timed and int(match["story"]) < int(match["steps"])))
 
         for frontier in ("action_limit", "actions_unverified"):
             for steps in range(-1, 10):
                 valid = 0 <= steps <= 8 and (frontier == "actions_unverified" or steps == 8)
                 self.assertEqual(accepted([encode(steps, frontier)], 3), valid)
+        self.assertIn("!$Matches.ContainsKey('story') -or (!$ownedAcceptanceTiming", WORKFLOW)
+        for steps in range(9):
+            for story in (0,1,2,4,7,8,9,True,1.0,"1"):
+                for timed in (False, True):
+                    valid = type(story) is int and 1 <= story <= 7 and story < steps and not timed
+                    self.assertEqual(accepted([encode(steps, "actions_unverified", story)], 3, timed), valid)
         line = encode()
         for bad in (encode(8.0), encode(True), encode("8"), encode(frontier="private/path"),
                     line.replace("false", "true"), line.replace('"original":"not_run"', '"original":"pass"'),
@@ -1532,18 +1540,21 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8')", WORKFLOW)
         self.assertIn("($Matches.steps -cne '0' -or $Matches.depth -ceq '0')", WORKFLOW)
 
-        def encode(steps=MAX_EXPLORE_DEPTH, depth=2, frontier="action_limit"):
+        def encode(steps=MAX_EXPLORE_DEPTH, depth=2, frontier="action_limit", new_game=None):
             return json.dumps({"status": "not_run", "original": "not_run", "first": {"kind": "original_not_run"},
                                "right": {"status": "observed", "catalog_complete": False,
-                                         "frontier": frontier, "verified_steps": steps, "max_modal_depth": depth}},
+                                         "frontier": frontier, "verified_steps": steps, "max_modal_depth": depth,
+                                         **({"verified_new_game": new_game} if new_game is not None else {})}},
                               sort_keys=True, separators=(",", ":"))
 
-        def accepted(rows, code):
+        def accepted(rows, code, timed=False):
             if code != 3 or len(rows) != 1 or not isinstance(rows[0], str) or len(rows[0]) > 256:
                 return False
             match = seen.fullmatch(rows[0])
             return bool(match and (match["frontier"] == "actions_unverified" or match["steps"] == "8")
-                        and (match["steps"] != "0" or match["depth"] == "0"))
+                        and (match["steps"] != "0" or match["depth"] == "0")
+                        and (match["new_game"] is None or not timed and int(match["steps"]) >= 1
+                             and match["frontier"] == "actions_unverified"))
 
         for frontier in ("action_limit", "actions_unverified"):
             for steps in range(-1, MAX_EXPLORE_DEPTH + 2):
@@ -1552,6 +1563,13 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
                              and (frontier == "actions_unverified" or steps == MAX_EXPLORE_DEPTH)
                              and (steps != 0 or depth == 0))
                     self.assertEqual(accepted([encode(steps, depth, frontier)], 3), valid, (steps, depth, frontier))
+        self.assertIn("!$Matches.ContainsKey('new_game') -or (!$ownedAcceptanceTiming", WORKFLOW)
+        for steps in (0, 1, 6, 8):
+            for new_game in (0, 1, 2, True, 1.0, "1"):
+                for timed in (False, True):
+                    valid = type(new_game) is int and new_game == 1 and steps >= 1 and not timed
+                    self.assertEqual(accepted([encode(steps, 0, "actions_unverified", new_game)], 3, timed), valid)
+                    self.assertFalse(accepted([encode(steps, 0, "action_limit", new_game)], 3, timed))
         natural = encode()
         for bad in (encode(8.0), encode(True), encode("8"), encode(frontier="private/path"),
                     natural.replace("false", "true"), natural.replace('"original":"not_run"', '"original":"pass"'),

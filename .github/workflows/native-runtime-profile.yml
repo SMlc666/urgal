@@ -778,13 +778,17 @@ jobs:
                 $timedReceipt = Read-OwnedAcceptanceTiming 'entis' $portRows
                 $portRows = @(if ($timedReceipt) { $timedReceipt.Line })
               }
-              $continuousSeen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"(?<frontier>action_limit|actions_unverified)","max_modal_depth":(?<depth>[0-9]|[1-5][0-9]|6[0-4]),"status":"observed","verified_steps":(?<steps>[0-8])\},"status":"not_run"\}\z'
+              $continuousSeen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"(?<frontier>action_limit|actions_unverified)","max_modal_depth":(?<depth>[0-9]|[1-5][0-9]|6[0-4]),"status":"observed"(?:,"verified_new_game":(?<new_game>1))?,"verified_steps":(?<steps>[0-8])\},"status":"not_run"\}\z'
               if ($portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256) {
                 if ($portExit -eq 3 -and $portRows[0] -cmatch $continuousSeen -and
                     ($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8') -and
                     ($Matches.steps -cne '0' -or $Matches.depth -ceq '0') -and
-                    (!$ownedAcceptanceTiming -or $timedReceipt.Steps -eq [int]$Matches.steps)) {
+                    (!$ownedAcceptanceTiming -or $timedReceipt.Steps -eq [int]$Matches.steps) -and
+                    (!$Matches.ContainsKey('new_game') -or (!$ownedAcceptanceTiming -and [int]$Matches.steps -ge 1 -and $Matches.frontier -ceq 'actions_unverified'))) {
                   $entisPortReceipt = 'ENTIS_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"observed","catalog_complete":false,"frontier":"' + $Matches.frontier + '","max_modal_depth":' + $Matches.depth + ',"verified_steps":' + $Matches.steps + '}'
+                  if ($Matches.ContainsKey('new_game')) {
+                    $entisPortReceipt = $entisPortReceipt.Substring(0, $entisPortReceipt.Length - 1) + ',"verified_new_game":1}'
+                  }
                   if ($timedReceipt) {
                     $entisPortReceipt = $entisPortReceipt.Substring(0, $entisPortReceipt.Length - 1) + $timedReceipt.Suffix
                   }
@@ -1028,12 +1032,16 @@ jobs:
                   $timedReceipt = Read-OwnedAcceptanceTiming 'hy' $portRows
                   $portRows = @(if ($timedReceipt) { $timedReceipt.Line })
                 }
-                $hyContinuousSeen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"(?<frontier>action_limit|actions_unverified)","status":"observed","verified_steps":(?<steps>[0-8])\},"status":"not_run"\}\z'
+                $hyContinuousSeen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"(?<frontier>action_limit|actions_unverified)","status":"observed","verified_steps":(?<steps>[0-8])(?:,"verified_story_advances":(?<story>[1-7]))?\},"status":"not_run"\}\z'
                 if ($portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256 -and
                     $portExit -eq 3 -and $portRows[0] -cmatch $hyContinuousSeen -and
                     ($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8') -and
-                    (!$ownedAcceptanceTiming -or $timedReceipt.Steps -eq [int]$Matches.steps)) {
+                    (!$ownedAcceptanceTiming -or $timedReceipt.Steps -eq [int]$Matches.steps) -and
+                    (!$Matches.ContainsKey('story') -or (!$ownedAcceptanceTiming -and [int]$Matches.story -lt [int]$Matches.steps))) {
                   $hyPortReceipt = 'HY_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"observed","catalog_complete":false,"frontier":"' + $Matches.frontier + '","verified_steps":' + $Matches.steps + '}'
+                  if ($Matches.ContainsKey('story')) {
+                    $hyPortReceipt = $hyPortReceipt.Substring(0, $hyPortReceipt.Length - 1) + ',"verified_story_advances":' + $Matches.story + '}'
+                  }
                   if ($timedReceipt) {
                     $hyPortReceipt = $hyPortReceipt.Substring(0, $hyPortReceipt.Length - 1) + $timedReceipt.Suffix
                   }
