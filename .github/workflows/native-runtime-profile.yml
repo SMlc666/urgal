@@ -717,8 +717,12 @@ jobs:
                   Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason)
                   exit 2
                 }
-                if ($staticExit -eq 2 -and $rows[0] -cmatch '\A\{"status":"unavailable","reason":"(?<reason>move_raw_(?:opcode|target)_unverified)","release_review":"(?<release>decoder_unverified|release_decoded_(?:matched|(?:site|opcode|target|width)_unverified))"\}\z') {
+                if ($staticExit -eq 2 -and $rows[0] -cmatch '\A\{"status":"unavailable","reason":"(?<reason>move_raw_(?:opcode|target)_unverified)","release_review":"(?<release>decoder_unverified|release_decoded_(?:site|opcode|target|width)_unverified)"\}\z') {
                   Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason + ':' + $Matches.release)
+                  exit 2
+                }
+                if ($staticExit -eq 2 -and $rows[0] -cmatch '\A\{"status":"unavailable","reason":"(?<reason>move_raw_(?:opcode|target)_unverified)","release_review":"release_decoded_matched","move_review":"(?<move>move_call_(?:ends_at_reference|elsewhere|not_observed|ambiguous|malformed))"\}\z') {
+                  Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason + ':release_decoded_matched:' + $Matches.move)
                   exit 2
                 }
               }

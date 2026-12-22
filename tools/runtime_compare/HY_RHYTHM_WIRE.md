@@ -391,3 +391,12 @@ keeps the inactive Entis source and all other options at defaults. It stages
 only the authenticated executable, leases it read-only, and emits one fixed
 status or local-order classification. It exits before provider installation,
 any game process, input or comparative receipt; cache misses do not download.
+
+When the exact move call fails its raw check but the exact release passes
+both checks, the same fixed LLVM window emits one review-only move category:
+a unique direct call ending at the documented reference, a unique call
+elsewhere, none observed, multiple, or malformed corroboration. Each counted
+call must start on a decoded row, agree with the signed raw E8 displacement,
+and have its decoded successor exactly five bytes later. An end match supports
+the return-address interpretation only. The receipt remains unavailable:
+it does not establish a move anchor, local order, reachability, or input admission.
