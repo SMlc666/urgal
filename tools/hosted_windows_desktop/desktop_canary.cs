@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 // No assets, arbitrary targets, display switches, or emitted screen contents.
-public static class UrgalDesktopCanary
+public static partial class UrgalDesktopCanary
 {
     private const int CanvasWidth = 640, CanvasHeight = 480;
     private const int X = CanvasWidth / 2, Y = CanvasHeight / 2;

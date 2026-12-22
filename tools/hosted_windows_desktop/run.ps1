@@ -1,6 +1,37 @@
-param([switch] $SelfcheckOnly, [switch] $WgcTitleGenerated, [string] $BuildProtectedTitleWgc)
+param([switch] $SelfcheckOnly, [switch] $WgcTitleGenerated, [string] $BuildProtectedTitleWgc,
+      [switch] $DequeueGenerated)
 
 $ErrorActionPreference = 'Stop'
+
+if ($DequeueGenerated) {
+    if ($WgcTitleGenerated -or $BuildProtectedTitleWgc -or
+        $env:HY_OBSERVE_TITLE_WGC -ceq 'true' -or
+        $env:GITHUB_WORKFLOW_REF -match '/\.github/workflows/native-runtime-profile\.yml@') { exit 2 }
+    $code = 2
+    $status = 'unverified'
+    $control = 'not_verified'
+    try {
+        Add-Type -LiteralPath @("$PSScriptRoot\desktop_canary.cs", "$PSScriptRoot\mouse_dequeue_canary.cs") -ReferencedAssemblies @(
+            'System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll'
+        )
+        $result = [UrgalDesktopCanary]::RunDequeue($SelfcheckOnly.IsPresent)
+        switch ($result.ToString()) {
+            'SelfcheckPassed' { $status = 'policy_only'; $control = 'policy_only'; $code = 0 }
+            'Verified' { $status = 'dequeue_and_dispatch_verified'; $control = 'same_thread_sent_rejected'; $code = 0 }
+            'NotInteractive' { $status = 'not_interactive' }
+            'WindowUnverified' { $status = 'window_unverified' }
+            'InputGuardRejected' { $status = 'input_guard_rejected' }
+            'InputInjectionFailed' { $status = 'input_submission_failed' }
+            'InputUnreceived' { $status = 'input_unreceived' }
+            'ControlProofFailed' { $status = 'control_proof_failed' }
+        }
+    } catch {
+        # This label contains no exception, HWND, event metadata or window contents.
+        $status = 'unverified'
+    }
+    [Console]::WriteLine("WINDOWS_MOUSE_DEQUEUE=$status control=$control scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
+    exit $code
+}
 
 function Build-TitleWgc($directory, $defines) {
     $finder = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio/Installer/vswhere.exe'

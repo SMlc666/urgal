@@ -64,3 +64,37 @@ owner/main exact-cache route. It stops before title navigation.
 A future in-process crop consumer may use the `Sample.frame` surface while
 that sample owns it, then compare ownership again after GPU readback.
 Do not keep the surface after sample destruction or expand the scalar ABI.
+
+## Optional normal mouse-dequeue fixture
+
+On an interactive Windows desktop with PowerShell 5.1, this generated-only
+mode creates and owns its only input target:
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -DequeueGenerated
+```
+
+The positive is one normal SendInput down/up into the foreground, focused
+fixture. The fixture captures each message's extra information immediately
+after its actual owned HWND dequeue with PeekMessageW(PM_REMOVE). Exactly one
+matching injected-mouse WndProc dispatch must consume that local record before
+dispatch returns, with down before up and a subsequent empty tail. The
+same-thread SendMessage control is real Windows execution: it reaches this
+window without an eligible removed queue record and must be rejected.
+
+Append `-SelfcheckOnly` to test the policy without opening a window or sending
+input. That test rejects a stale label, no removal, wrong receiver or point,
+reordering, duplicate or missing dispatch, and an unqualified source. It
+reports `policy_only`; these are policy cases, not live Windows controls.
+Only `dequeue_and_dispatch_verified` reports a genuine Windows fixture
+receipt. The mode emits no identifiers, copied message values, coordinates or
+screen data. It is not an authentication mechanism: Win32 extra information
+is application- or driver-supplied metadata, not a producer identity. It
+does not test any legacy game, worker FIFO, rendering, input latency or
+original/port equivalence. Default canary and protected/WGC modes are
+separate and unchanged.
+
+The live mode does not force focus, switch desktops, try another receiver,
+or retry the gesture. A non-interactive/unsupported desktop, changed focus,
+foreign point, existing held button, failed submission or missing message
+source/dequeue receipt stops the test instead of making a positive claim.
