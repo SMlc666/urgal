@@ -2,6 +2,7 @@
 """Compare versioned semantic traces without starting or inspecting a process."""
 import argparse
 from contextlib import ExitStack
+import hashlib
 import json
 import re
 import sys
@@ -346,6 +347,20 @@ def _discovery_view(profile, session):
     return _state_key(row), tuple(sorted(enabled)), terminal
 
 
+def _same_settlement(views):
+    return (views["left"][0], views["left"][2]) == (views["right"][0], views["right"][2])
+
+
+def _differing_window(first, traces):
+    # Replay the same differing evidence, not just the same scene label.
+    # Keep the verdict, including timing class/side, but not raw time values.
+    # The comparison itself still enforces the declared timing tolerances.
+    signature = {key: value for key, value in first.items() if key != "delta_us"}
+    ordered = [[(row["event"], row["fields"]) for row in traces[side]] for side in SIDES]
+    digest = hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode()).digest()
+    return signature, digest
+
+
 def _explore_action(profile, sessions, views, action):
     callbacks = {side: sessions[side].actions.get(action) for side in SIDES}
     for side, fn in callbacks.items():
@@ -380,7 +395,20 @@ def _explore_action(profile, sessions, views, action):
     # route. The typed event schema and optional time tolerances are unchanged.
     dynamic = {**profile, "route": [{"expect": row["event"]} for row in traces["left"]]}
     result = _compare_traces(dynamic, _result(dynamic), traces)
-    return result["status"], result["first"], reached
+    status, first = result["status"], result["first"]
+    if not _same_settlement(reached):
+        return "diff", first or {"kind": "state_mismatch"}, None
+    proof = None
+    if status == "diff":
+        # In particular, the left may have moved while the right was
+        # settling. Keep the already observed diff, but not a stale edge.
+        try:
+            if any(_discovery_view(profile, sessions[side]) != reached[side] for side in SIDES):
+                return status, first, None
+        except (Refused, OSError):
+            return status, first, None
+        proof = _differing_window(first, traces)
+    return status, first, (reached, proof)
 
 
 def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
@@ -399,7 +427,9 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     provenance, timeouts, complete observations, and cleanup. A trusted
     caller may prepare a safely parked right side before opening the left.
     Readiness and actions still follow the left side first. Profiles do not
-    select open order or supply executable actions. No unbounded search.
+    select open order or supply executable actions. A differing edge can
+    lead to another action only from the same independently ready state
+    and with its bounded evidence reproduced on replay. No unbounded search.
     """
     _require(type(max_edges) is int and 0 <= max_edges <= MAX_EXPLORE_EDGES
              and type(max_depth) is int and 0 <= max_depth <= MAX_EXPLORE_DEPTH, "explore_budget")
@@ -423,23 +453,24 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     _require(type(session.actions) is dict, "explore_action_registry")
                 left = sessions["left"]
                 views = {side: _discovery_view(profile, sessions[side]) for side in SIDES}
-                for step, action in enumerate(path):
-                    if views != checkpoints[path[:step]]:
+                if path and views != checkpoints[()][0]:
+                    return "not_run", {"kind": "replay_changed"}, None, ()
+                status, reason, checkpoint = "pass", None, (views, None)
+                for step, action in enumerate(path, 1):
+                    status, reason, checkpoint = _explore_action(profile, sessions, views, action)
+                    if step < len(path) and checkpoint != checkpoints[path[:step]]:
                         return "not_run", {"kind": "replay_changed"}, None, ()
-                    status, reason, reached = _explore_action(profile, sessions, views, action)
-                    if status != "pass":
-                        if step != len(path) - 1:
-                            return "not_run", {"kind": "replay_changed"}, None, ()
+                    if checkpoint is None:
                         return status, reason, None, ()
-                    views = reached
-                if (views["left"][0], views["left"][2]) != (views["right"][0], views["right"][2]):
+                    views = checkpoint[0]
+                if not _same_settlement(views):
                     return "diff", {"kind": "state_mismatch"}, None, ()
                 # Do not disclose or queue reference names with no local
                 # code-bound handler. Continue unrelated, admitted branches.
                 enabled = sorted(set(views["left"][1]))
                 unknown = sum(not callable(left.actions.get(name)) for name in enabled)
                 admitted = tuple(name for name in enabled if callable(left.actions.get(name)))
-                return "pass", None, views, (admitted, unknown)
+                return status, reason, checkpoint, (admitted, unknown)
         except (Refused, OSError) as err:
             reason = {"kind": _explore_error(err)}
             if right_preparation_pending:
@@ -449,12 +480,12 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     queue, results, frontier, checkpoints = [()], [], [], {}
     while queue and len(results) <= max_edges:
         path = queue.pop(0)
-        status, reason, views, actions = attempt(path)
+        status, reason, checkpoint, actions = attempt(path)
         results.append({"path": path, "status": status, "first": reason})
-        if status != "pass":
+        if checkpoint is None:
             frontier.append({"at": path, "kind": "blocked_branch"})
             continue
-        checkpoints[path] = views
+        checkpoints[path] = checkpoint
         admitted, unknown = actions
         if unknown:
             frontier.append({"at": path, "kind": "unsupported_action", "count": unknown})
