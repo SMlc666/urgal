@@ -519,6 +519,16 @@ independently ready destination. Child refusal records require the same
 nonce, legal phase, sole terminal record, EOF, and exit 2; an unsealed
 response or failed cleanup cannot certify acceptance or a child reason.
 
+The separate internal successor catalog can read a fresh, independently
+ready Config or Load modal's projected click-command keys (`strID`, `strFullID`).
+It checks that the same front frame, window, input scope and projection still
+own the controls, and reads a lease only once. Hidden, disabled, unbound and
+offscreen controls are not offered; duplicate keys or no eligible keys leave
+the catalog unverified. The bounded keys stay in process. They are not
+semantic actions, exact GUI pick receipts, or a claim about sliders,
+keyboard actions, or original Entis. Neither the title channel nor the
+ordinary player invokes this optional catalog by default.
+
 ## Title, Config, and return to Title
 
 In the title-owned Config, the Story-only `ID_TITLE` and `ID_END` actions

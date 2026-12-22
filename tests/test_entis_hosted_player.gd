@@ -90,12 +90,12 @@ static func _csx_poll(output: String, wait_ms := 0) -> PackedByteArray:
 	return _csx_data("window") + _csx_data(output) + _csx_int(wait_ms) + _csx_call("GetCommand", 3, true)
 
 
-static func _csx_title_form() -> PackedByteArray:
-	return _csx_data("skin") + _csx_data("form") + PackedByteArray([2, 0, 6]) + _name("generated_form") \
+static func _csx_create_form(sprite := "form", page := "generated_form") -> PackedByteArray:
+	return _csx_data("skin") + _csx_data(sprite) + PackedByteArray([2, 0, 6]) + _name(page) \
 		+ _csx_call("CreateFormPage", 3, true) + PackedByteArray([1])
 
 
-static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title") -> void:
+static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title", catalog_modal := false) -> void:
 	var entries := {"main": 0}
 	var code := _csx_enter("main") + _csx_call("Title", 0) + PackedByteArray([9, 1])
 	entries["Title"] = code.size()
@@ -103,7 +103,7 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 	# A CSX object literal invokes the same factory as new WndSpriteCmd.
 	code += _csx_data("receipt") + PackedByteArray([2, 0, 0]) + _name("WndSpriteCmd") + PackedByteArray([3, 255, 1])
 	if form_owner == "title":
-		code += _csx_title_form()
+		code += _csx_create_form()
 	var poll := code.size()
 	code += _csx_call("GetCommand", 0)
 	code += PackedByteArray([7, 0]) + _u32((poll - code.size() - 6) & 0xffffffff)
@@ -113,7 +113,8 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		var id: String = ENTIS_COMPARE.TITLE_DISCOVERY[choice]
 		var destination := _csx_data("window") + _csx_call("DetachAllSprite", 1, true) + PackedByteArray([1])
 		destination += _csx_data("window") + _csx_int(1) + _csx_data(choice) + _csx_call("AddSprite", 3, true)
-		destination += PackedByteArray([1]) + _csx_call(choice + "_ready", 0) + PackedByteArray([9, 1])
+		var next := "ConfigWindow::run" if catalog_modal and choice == "config" else choice + "_ready"
+		destination += PackedByteArray([1]) + _csx_call(next, 0) + PackedByteArray([9, 1])
 		code += _csx_data("receipt") + PackedByteArray([10, 6]) + _name("strID")
 		code += PackedByteArray([2, 0, 6]) + _name(id) + PackedByteArray([14, 1, 7, 0]) + _u32(destination.size())
 		code += destination
@@ -121,10 +122,24 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 	entries["GetCommand"] = code.size()
 	code += _csx_enter("GetCommand")
 	if form_owner == "foreign":
-		code += _csx_title_form()
+		code += _csx_create_form()
 	code += _csx_poll("receipt", 20 if form_owner != "loose" else 0)
 	code += _csx_int(5) + _csx_call("Sleep", 1) + PackedByteArray([1, 9, 0])
 	for stage: String in ["config", "continue"]:
+		if catalog_modal and stage == "config":
+			entries["ConfigWindow::run"] = code.size()
+			code += _csx_enter("ConfigWindow::run") + _csx_create_form("config", "generated_config")
+			# Real nested VM call/return at the profile's known Config boundary.
+			var nested_poll := _csx_call("GetCommand", 0)
+			var at := 0x37622 - nested_poll.size()
+			code += PackedByteArray([6]) + _u32(at - code.size() - 5)
+			var padding := PackedByteArray()
+			padding.resize(at - code.size())
+			padding.fill(1) # The validator decodes skipped bytes too; free is one byte.
+			code += padding
+			code += nested_poll + PackedByteArray([1])
+			code += PackedByteArray([6]) + _u32((at - code.size() - 5) & 0xffffffff)
+			continue
 		entries[stage + "_ready"] = code.size()
 		code += _csx_enter(stage + "_ready")
 		var ready_poll := code.size()
@@ -168,7 +183,7 @@ func _boot_discovery(launcher: Variant, game: String, include_continue: bool, in
 	vm.data_by_name["config"] = _discovery_sprite(vm, Vector2i(16, 16), Color.GOLD)
 	vm.data_by_name["continue"] = _discovery_sprite(vm, Vector2i(16, 16), Color.CORNFLOWER_BLUE)
 	var skin: Variant = vm.create_object("ResourceManager")
-	skin.skin_pages = {"generated_form": {"width": 192, "height": 96}}
+	skin.skin_pages = {"generated_form": {"width": 192, "height": 96}, "generated_config": {"width": 520, "height": 120}}
 	vm.data_by_name["skin"] = skin
 	var form: Variant = _discovery_sprite(vm, Vector2i.ZERO, Color.TRANSPARENT)
 	vm.data_by_name["form"] = form
@@ -445,6 +460,116 @@ func _exercise_title_projection_refusals(launcher: Variant, game: String, path: 
 			and stale.get("spent") == true and p.host.pending_command_count() == 0,
 			"A different live modal or no supported target refuses even a prior offer without sending input")
 		launcher.stop_game()
+
+
+# A real generated modal reaches the profile's typed Config return site,
+# with synthetic controls. Only the existing title operation is ever sent.
+func _exercise_modal_catalog(launcher: UrgalLauncher, game: String, path: String) -> void:
+	_write_discovery_fixture(path, false, "title", true)
+	var p: Variant = _boot_discovery(launcher, game, false)
+	if p == null:
+		_check(false, "Generated successor catalog fixture must boot")
+		return
+	var trace := UrgalRuntimeTrace.new()
+	var trace_path := game.path_join("catalog-trace.jsonl")
+	trace._file = FileAccess.open(trace_path, FileAccess.WRITE)
+	p._runtime_trace = trace
+
+	var vm := p.vm as CSX_VM
+	var window := vm.native_ui_host_window()
+	var config := vm.data_by_name["config"] as CSX_HOST.HostSprite
+	var first := _discovery_sprite(vm, Vector2i(64, 0), Color.SEA_GREEN, "GENERATED_COMMAND") as CSX_HOST.HostSprite
+	var second := _discovery_sprite(vm, Vector2i(140, 0), Color.ROYAL_BLUE, "GENERATED_COMMAND") as CSX_HOST.HostSprite
+	second.full_btn_id = "generated/other"
+	var disabled := _discovery_sprite(vm, Vector2i(218, 0), Color.RED, "GENERATED_DISABLED") as CSX_HOST.HostSprite
+	disabled.enable(false)
+	var hidden := _discovery_sprite(vm, Vector2i(296, 0), Color.RED, "GENERATED_HIDDEN") as CSX_HOST.HostSprite
+	hidden.is_visible = false
+	var outside := _discovery_sprite(vm, Vector2i(930, 0), Color.RED, "GENERATED_OFFSCREEN") as CSX_HOST.HostSprite
+	var anonymous := _discovery_sprite(vm, Vector2i(374, 0), Color.RED, "GENERATED_EMPTY") as CSX_HOST.HostSprite
+	anonymous.btn_id = ""
+	for child: CSX_HOST.HostSprite in [first, second, disabled, hidden, outside, anonymous]:
+		config.add_sprite(1, child)
+
+	var title := await _wait_discovery_offer(p)
+	_check(not title.is_empty() and ENTIS_COMPARE.arm_modal_catalog(p, "config").is_empty(),
+		"Title projection is not a successor catalog checkpoint")
+	if ENTIS_COMPARE.submit_title_action(p, title, "config") != {"name": "config"}:
+		_check(false, "Generated successor catalog must enter via actual Title Config")
+	else:
+		var watch := ENTIS_COMPARE.watch_title_receipt(p, title, "config")
+		if watch.is_empty():
+			_check(false, "Generated successor catalog must arm the exact Title consumption")
+		else:
+			p.host.native_command_consumed.connect(watch.listener)
+			var lease := {}
+			var deadline := Time.get_ticks_msec() + 2000
+			while Time.get_ticks_msec() < deadline and p.is_running:
+				await process_frame
+				if watch.state.seen == 1 and watch.state.name == "config":
+					lease = ENTIS_COMPARE.arm_modal_catalog(p, "config")
+					if not lease.is_empty():
+						break
+			p.host.native_command_consumed.disconnect(watch.listener)
+			if lease.is_empty():
+				_check(false, "Generated Config must publish its owned input-ready continuation")
+			else:
+				_check(ENTIS_COMPARE.read_modal_catalog(p, lease) == {
+					"scene": "config", "commands": [["GENERATED_COMMAND", ""], ["GENERATED_COMMAND", "generated/other"]]},
+					"Projected Config provides the two qualified aliases, not disabled, hidden, unbound or offscreen controls")
+				_check(ENTIS_COMPARE.read_modal_catalog(p, lease).is_empty(),
+					"The same catalog cannot be read twice")
+				_exercise_catalog_refusals(p, vm, window, first, second)
+	trace.finish()
+	DirAccess.remove_absolute(trace_path)
+	launcher.stop_game()
+	if failures == 0:
+		print("PASS generated Entis Config catalog: actual published modal, two qualified projected aliases, no modal input")
+
+
+func _exercise_catalog_refusals(p: Variant, vm: CSX_VM, window: CSX_HOST.HostWindow,
+		first: CSX_HOST.HostSprite, second: CSX_HOST.HostSprite) -> void:
+	var read := func() -> Dictionary: return ENTIS_COMPARE.read_modal_catalog(p, ENTIS_COMPARE.arm_modal_catalog(p, "config"))
+	var modal := vm.call_stack[-2]
+	var poll := vm.call_stack[-1]
+	var alive := read.call() as Dictionary
+	_check(alive.get("commands", []).size() == 2 and ENTIS_COMPARE.arm_modal_catalog(p, "load").is_empty(),
+		"A live Config modal cannot satisfy a Load checkpoint")
+	poll.return_ip += 1
+	_check(ENTIS_COMPARE.arm_modal_catalog(p, "config").is_empty(), "A lookalike poll is not the typed continuation")
+	poll.return_ip -= 1
+	var wrapper := p.host_sprite_controls.get(first.get_instance_id()) as Control
+	modal.has_native_command_poll = false
+	_check(wrapper != null and wrapper.is_visible_in_tree() and ENTIS_COMPARE.arm_modal_catalog(p, "config").is_empty(),
+		"A rendered form that has not polled cannot declare native actions")
+	modal.has_native_command_poll = true
+
+	var other := _discovery_sprite(vm, Vector2i(452, 0), Color.RED, "GENERATED_FOREIGN_ROOT") as CSX_HOST.HostSprite
+	window.add_sprite(2, other)
+	p._sync_host_window_canvas()
+	_check(read.call() == alive, "A foreign projected root is not part of Config's inventory")
+	var previous_form := poll.authored_form_ref
+	poll.authored_form_ref = weakref(other)
+	_check(vm.front_native_modal_frame() == poll and ENTIS_COMPARE.arm_modal_catalog(p, "config").is_empty(),
+		"An active foreign frame defeats even an exact Config poll")
+	poll.authored_form_ref = previous_form
+	window.detach_sprite(other)
+	p._sync_host_window_canvas()
+
+	second.full_btn_id = ""
+	_check((read.call() as Dictionary).is_empty(), "One unqualified native alias cannot name two eligible projected controls")
+	first.enable(false)
+	second.enable(false)
+	_check((read.call() as Dictionary).is_empty(), "An empty eligible catalog is unverified, not terminal")
+	first.enable(true)
+	second.enable(true)
+	second.full_btn_id = "generated/other"
+	var stale := ENTIS_COMPARE.arm_modal_catalog(p, "config")
+	p.host.begin_command_scope("generated-retire-catalog")
+	_check(not stale.is_empty() and ENTIS_COMPARE.read_modal_catalog(p, stale).is_empty() and stale.spent \
+		and (read.call() as Dictionary).is_empty() and p.host.pending_command_count() == 0 \
+		and (vm.data_by_name["receipt"] as CSX_HOST.HostWndSpriteCmd).fields.get("strID") == "ID_CONFIG",
+		"Retired scope consumes the catalog lease without submitting any modal command")
 
 
 # Host-side fixture, not additional CSX bytecode. Use the live player's own
@@ -1006,6 +1131,7 @@ func _run() -> void:
 	_check(launcher.active_engine != null and launcher.active_engine.get_runtime_status().running, "New session did not run")
 	launcher.stop_game()
 	await _exercise_title_discovery(launcher, game, path)
+	await _exercise_modal_catalog(launcher, game, path)
 	DirAccess.remove_absolute(path)
 	launcher.free()
 	DirAccess.remove_absolute(empty)
