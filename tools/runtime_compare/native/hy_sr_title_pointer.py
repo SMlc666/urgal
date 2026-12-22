@@ -52,6 +52,10 @@ def _closed_hover_rpc(api, expected, seconds):
     return api.admit_title_down(expected, True, int(seconds * 1000))
 
 
+def _closed_capture_rpc(api, expected, seconds):
+    return api.admit_title_up(expected, True, int(seconds * 1000))
+
+
 class ClosedOfferWaiter:
     """Host deadline for Frida 17.25.2's uncancellable synchronous RPC wait.
 
@@ -69,6 +73,9 @@ class ClosedOfferWaiter:
 
     def request_hover(self, api, expected, seconds):
         return self._request(seconds, _closed_hover_rpc, api, expected)
+
+    def request_capture(self, api, expected, seconds):
+        return self._request(seconds, _closed_capture_rpc, api, expected)
 
     def _request(self, seconds, provider, *args):
         if self.thread is not None:
@@ -270,6 +277,63 @@ def _capture_poll(check_api, generation, alive, audit, *, now, wait):
     return _admission_poll(check_api, generation, alive, audit, now=now, wait=wait, capture=True)
 
 
+_CLOSED_CAPTURE_REASONS = frozenset({"admitted", "deadline", "scope_lost", "unavailable",
+                                    "not_press_phase", "generation_mismatch"})
+_CAPTURE_SHAPES = frozenset({"chain", "flat"})
+
+
+def _wait_closed_capture(api, generation, alive, waiter, audit, *, now, seconds=1.5):
+    """One bounded native receipt after the existing Win32 DOWN submission."""
+    audit.update(status="refused", polls={}, closes=0, matches=0, sample="none", loss="none",
+                 current=None, shape=None)
+    if not alive():
+        audit["status"] = "child_unavailable"
+        return False
+    deadline = now() + seconds
+    try:
+        value = waiter.request_capture(api, generation, seconds)
+        if now() >= deadline:
+            raise TitleOfferHostDeadline("closed_title_capture_host_deadline")
+    except TitleOfferHostDeadline:
+        # The existing tap issues its single cleanup UP; the caller destroys
+        # the owned child and script before reaping any abandoned waiter.
+        audit["status"] = "host_deadline"
+        return False
+    except Exception:
+        audit["status"] = "rpc_error"
+        raise
+    if not alive():
+        audit["status"] = "child_unavailable"
+        return False
+
+    reason = "malformed_reply"
+    keys = {"id", "admitted", "reason", "closes", "matches", "sample", "loss", "current", "shape"}
+    if (type(value) is dict and value.keys() in (keys, keys | {"route"})
+            and type(value["id"]) is int and value["id"] == generation
+            and type(value["admitted"]) is bool and type(value["reason"]) is str
+            and value["reason"] in _CLOSED_CAPTURE_REASONS
+            and value["admitted"] == (value["reason"] == "admitted")
+            and type(value["closes"]) is int and 0 <= value["closes"] <= _AUDIT_CAP
+            and type(value["matches"]) is int and value["matches"] == int(value["admitted"]) <= value["closes"]
+            and type(value["sample"]) is str
+            and value["sample"] in _HELD_SAMPLE | {"none", "matched", "capture_shape_changed"}
+            and (value["sample"] == "none") == (value["closes"] == 0)
+            and (value["sample"] == "matched") == value["admitted"]
+            and type(value["loss"]) is str and value["loss"] in _PRESS_LOSS
+            and value["current"] is None
+            and ((type(value["shape"]) is str and value["shape"] in _CAPTURE_SHAPES
+                  and value["loss"] == "none") if value["admitted"] else value["shape"] is None)
+            and ("route" not in value or _valid_capture_route(value["route"], None, value["closes"]))):
+        reason = value["reason"]
+        audit.update({k: value[k] for k in ("closes", "matches", "sample", "loss", "shape")})
+        if "route" in value:
+            audit["route"] = dict(value["route"])
+    audit["polls"][reason] = 1  # Exactly one authored close request.
+    if reason in {"deadline", "admitted"}:
+        audit["status"] = reason
+    return reason == "admitted"
+
+
 _CAPTURE_ROLES = ("root", "panel", "menu", "start", "free_play")
 _CAPTURE_LINKS = frozenset(_CAPTURE_ROLES)
 _CAPTURE_TARGETS = _CAPTURE_LINKS | {"empty", "unidentified"}
@@ -443,11 +507,11 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
         return ok
 
     def before_release():
-        if attempt is None:
+        if closed_offers is None:
             ok = poll(lambda: api.admit_title_up(generation) is True, 1.5) is True
         else:
-            ok = _capture_poll(api.admit_title_up, generation, alive, pointer_audit.setdefault("capture", {}),
-                               now=now, wait=wait)
+            audit = pointer_audit.setdefault("capture", {}) if attempt is not None else {}
+            ok = _wait_closed_capture(api, generation, alive, closed_offers, audit, now=now)
         if ok:
             progress("title_native_capture_observed")
         return ok

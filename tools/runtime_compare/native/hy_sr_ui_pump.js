@@ -73,7 +73,7 @@ function titleReady(owner, hyp) {
 // Read the current child vectors instead of accepting a detached object
 // with an old parent pointer. The title fields identify the two meanings;
 // neither an authored coordinate nor the previous pump is an offer.
-function readTitleCensus(owner, hyp, thread, held = false, detail = false, diagnosticLinks = null) {
+function readTitleCensus(owner, hyp, thread, held = false, detail = false, diagnosticLinks = null, allowFlat = false) {
     const base = titleReady(owner, hyp);
     if (base === null || !typed(hyp, 0x58369c, 0x508)
         || !Number.isInteger(thread) || thread <= 0 || u32(owner + 8) !== thread)
@@ -82,6 +82,7 @@ function readTitleCensus(owner, hyp, thread, held = false, detail = false, diagn
     const freePlay = u32(title + 0x68), mode = u8(hyp + 0x2d8);
     if ((mode !== 2 && mode !== 4) || (!held && u32(hyp + 0x388) !== 0)) return 'input_not_idle';
     const capture = held ? new Map([[root, panel], [panel, menu], [menu, freePlay]]) : new Map();
+    let chain = true, flat = held && allowFlat;
     const components = [...base, freePlay];
     if (new Set(components).size !== components.length) return 'component_alias';
     const witness = [...components, thread, mode];
@@ -101,11 +102,15 @@ function readTitleCensus(owner, hyp, thread, held = false, detail = false, diagn
             return 'component_binding';
         if (!active(p) || u8(p + 0x27) !== 1) return 'component_inactive';
         const link = u32(p + 0x54);
-        // The receipt-only census keeps observing the typed tree. All
-        // admission calls omit diagnosticLinks and keep the old refusal.
+        // Receipt-only census just collects links. The existing authored
+        // Free Play hold can also require the complete observed flat shape,
+        // never a mix of independent per-link alternatives.
         if (diagnosticLinks !== null) diagnosticLinks.push(link);
-        else if (link !== (capture.get(p) || 0))
-            return held && detail ? 'capture_route_mismatch' : 'component_inactive';
+        else {
+            chain = chain && link === (capture.get(p) || 0);
+            flat = flat && link === freePlay;
+            if (!chain && !flat) return held && detail ? 'capture_route_mismatch' : 'component_inactive';
+        }
         if (callback !== null && (u32(p + 0xb0) !== callback || u32(p + 0xb4) !== title
             || u8(p + 0x148) !== 1)) return 'button_binding';
         return null;
@@ -165,6 +170,7 @@ function readTitleCensus(owner, hyp, thread, held = false, detail = false, diagn
     }
     const q = rect.get(freePlay);
     return {witness, owner, hyp, thread, title, path: [root, panel, menu, freePlay],
+        ...(held && allowFlat && diagnosticLinks === null ? {captureShape: chain ? 'chain' : 'flat'} : {}),
         point: [Math.floor((q.l + q.r) / 2), Math.floor((q.t + q.b) / 2)]};
 }
 
@@ -214,7 +220,9 @@ rpc.exports = {
             return diagnose === true ? titlePointer?.awaitClosedDown(id, timeoutMs) ?? null : false;
         return diagnose === true ? titlePointer?.down(id, true) ?? null : titlePointer?.down(id) === true;
     },
-    admitTitleUp(id, diagnose = false) {
+    admitTitleUp(id, diagnose = false, timeoutMs = null) {
+        if (timeoutMs !== null)
+            return diagnose === true ? titlePointer?.awaitClosedUp(id, timeoutMs) ?? null : false;
         return diagnose === true ? titlePointer?.up(id, true) ?? null : titlePointer?.up(id) === true;
     },
     titleActionResult() { return titlePointer?.result() ?? null; },

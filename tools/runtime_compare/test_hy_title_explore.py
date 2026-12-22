@@ -154,8 +154,9 @@ class HyOriginalExplorerTests(unittest.TestCase):
                             api.await_closed_title_arm.return_value = {"status": "timeout"}
                         api.admit_title_down.return_value = {"id": live.pid, "admitted": True, "reason": "admitted",
                                                               "closes": 1, "matches": 1}
-                        api.admit_title_up.return_value = {"admitted": True, "reason": "admitted",
-                            "closes": 1, "matches": 1, "sample": "matched", "loss": "none", "current": None}
+                        api.admit_title_up.return_value = {"id": live.pid, "admitted": True, "reason": "admitted",
+                            "closes": 1, "matches": 1, "sample": "matched", "loss": "none", "current": None,
+                            "shape": "flat"}
                         api.title_action_result.return_value = {"observed": True, "selector_ready": True,
                                                                 "refused": False}
                         yield live
@@ -181,6 +182,10 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 right.never_send.assert_not_called()
                 self.assertEqual(tap.call_count, int(status == "armed"))
                 self.assertEqual(branch.title_action_result.call_count, int(status == "armed"))
+                if status == "armed":
+                    branch.admit_title_up.assert_called_once_with(92, True, 1500)
+                else:
+                    branch.admit_title_up.assert_not_called()
                 self.assertEqual(self.diag["action"], expected)
                 self.assertEqual(result["status"], "not_run")
                 self.assertEqual(result["results"][1]["first"], {"kind": "explore_action_receipt", "side": "left"})
@@ -243,9 +248,10 @@ class HyOriginalExplorerTests(unittest.TestCase):
             if fault == "held_rpc":
                 evidence.update(hover={"status": "admitted", "polls": {"admitted": 1}, "closes": 1, "matches": 1},
                     capture={"status": "rpc_error", "polls": {}, "closes": 0, "matches": 0,
-                             "sample": "none", "loss": "none", "current": None}, down="queued", up="queued")
+                             "sample": "none", "loss": "none", "current": None, "shape": None},
+                    down="queued", up="queued")
                 self.apis[1].admit_title_down.assert_called_once_with(92, True, 1500)
-                self.apis[1].admit_title_up.assert_called_once_with(92, True)
+                self.apis[1].admit_title_up.assert_called_once_with(92, True, 1500)
             else:
                 if fault == "hover_rpc":
                     evidence["hover"] = {"status": "rpc_error", "polls": {}, "closes": 0, "matches": 0}
