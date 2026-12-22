@@ -1613,24 +1613,31 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         start = WORKFLOW.index("              $continuousSeen = ")
         end = WORKFLOW.index("                  $entisPortReceipt = ", start)
         gate = WORKFLOW[start:end] + "return $true\n}\n}\nreturn $false"
-        def row(steps=8, new_game=1, story=2, frontier="action_limit"):
+        def row(steps=8, new_game=1, story=2, frontier="action_limit", reason=None):
             right = {"catalog_complete": False, "frontier": frontier, "max_modal_depth": 2,
                      "status": "observed", "verified_steps": steps}
             if new_game is not None:
                 right["verified_new_game"] = new_game
             if story is not None:
                 right["verified_story_advances"] = story
+            if reason is not None:
+                right["story_frontier"] = reason
             return json.dumps({"first": {"kind": "original_not_run"}, "original": "not_run",
                                "right": right, "status": "not_run"}, sort_keys=True, separators=(",", ":"))
         good = row()
         cases = [{"rows": [good], "timed": False, "code": 3, "expected": True}]
         cases += [{"rows": [value], "timed": False, "code": 3, "expected": True} for value in (
             row(1, 1, None, "actions_unverified"), row(8, 1, 7),
-            row(5, 1, 1, "actions_unverified"), row(6, None, None, "actions_unverified"))]
+            row(5, 1, 1, "actions_unverified"), row(6, None, None, "actions_unverified"),
+            row(5, 1, None, "actions_unverified", "platform_filter_missing"),
+            row(8, 1, 7, "actions_unverified", "keyboard_mapping_unsupported"))]
         cases += [{"rows": [bad], "timed": False, "code": 3, "expected": False} for bad in (
             row(8, None, 2), row(8, 1, 8), row(8, 1, 0), row(2, 1, 2, "actions_unverified"),
             row(7, 1, 1), row(0, 1, None, "actions_unverified"), row(8, 1, True),
-            row(8, 1, "2"), good.replace('"verified_story_advances":2', '"verified_story_advances":02'),
+            row(8, 1, "2"), row(8, 1, 2, "action_limit", "no_keyboard_mapping"),
+            row(5, None, None, "actions_unverified", "receiver_unbound"),
+            row(5, 1, None, "actions_unverified", "private/path"),
+            row(5, 1, None, "actions_unverified", "advance_available"), good.replace('"verified_story_advances":2', '"verified_story_advances":02'),
             good.replace('"verified_story_advances":2', '"verified_story_advances":2,"raw":"private"'), good + "\n")]
         cases += [{"rows": [good], "timed": True, "code": 3, "expected": False},
                   {"rows": [good], "timed": False, "code": 2, "expected": False},
@@ -1658,7 +1665,7 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
 
         source, = re.findall(r"(?m)^ +\$continuousSeen = '([^'\n]+)'$", WORKFLOW)
         seen = re.compile(source.replace("(?<", "(?P<").replace(r"\z", r"\Z"))
-        self.assertIn("$portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256",
+        self.assertIn("$portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 320",
                       WORKFLOW)
         self.assertIn("$portExit -eq 3 -and $portRows[0] -cmatch $continuousSeen", WORKFLOW)
         self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8')", WORKFLOW)
@@ -1673,7 +1680,7 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
                               sort_keys=True, separators=(",", ":"))
 
         def accepted(rows, code, timed=False):
-            if code != 3 or len(rows) != 1 or not isinstance(rows[0], str) or len(rows[0]) > 256:
+            if code != 3 or len(rows) != 1 or not isinstance(rows[0], str) or len(rows[0]) > 320:
                 return False
             match = seen.fullmatch(rows[0])
             return bool(match and (match["frontier"] == "actions_unverified" or match["steps"] == "8")

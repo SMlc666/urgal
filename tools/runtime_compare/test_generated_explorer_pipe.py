@@ -287,6 +287,52 @@ class OwnedHostCleanupTests(unittest.TestCase):
                 self.assertEqual(phases[-1], expected)
                 self.assertEqual(Path(temporary.name).exists(), fault in ("retained", "blocked"))
 
+    def test_optional_final_catalog_reason_requires_valid_close_and_private_cleanup(self):
+        for fault in ("none", "missing", "wrong", "extra", "trailer", "exit", "retained"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as outer:
+                reason = "bounded_unverified"
+                ack = {"catalog_reason": reason}
+                if fault == "missing":
+                    ack = {}
+                elif fault == "wrong":
+                    ack["catalog_reason"] = "private/path"
+                elif fault == "extra":
+                    ack["raw"] = "private"
+                wire = _Wire(_RECEIPT, ack=ack, exit_code=2 if fault == "exit" else 0,
+                             trailer=_frame(_row("closed", 1)) if fault == "trailer" else b"")
+                temporary = tempfile.TemporaryDirectory(dir=outer)
+                self.addCleanup(temporary.cleanup)
+                wrapper = SimpleNamespace(name=temporary.name,
+                    cleanup=(lambda: None) if fault == "retained" else temporary.cleanup)
+
+                def spawn(*_args, **_kwargs):
+                    proc = MagicMock()
+                    proc.__enter__.return_value = proc
+                    proc.stdin, proc.stdout, proc.poll, proc.wait = wire.stdin, wire.stdout, wire.poll, wire.wait
+                    return proc
+
+                def validate(value, state, enabled):
+                    _check(value == reason and state == _state("settled") and enabled == (_NAME,))
+                    return value
+
+                with patch("owned_explorer_pipe.TemporaryDirectory", return_value=wrapper), \
+                     patch("owned_explorer_pipe.uuid4", return_value=SimpleNamespace(hex=_NONCE)), \
+                     patch("owned_explorer_pipe.subprocess.Popen", side_effect=spawn):
+                    try:
+                        with start_owned_port("trusted-owned-godot", ".", "owned.gd", "--generated", (),
+                                              {}, _PREFIX, {_NAME: b"F"}, _state,
+                                              catalog_reason_validator=validate) as port:
+                            with port.actions[_NAME]():
+                                with self.assertRaises(Refused):
+                                    _ = port.closed_catalog_reason
+                    except (OSError, Refused):
+                        self.assertNotEqual(fault, "none")
+                        with self.assertRaises(Refused):
+                            _ = port.closed_catalog_reason
+                    else:
+                        self.assertEqual(fault, "none")
+                        self.assertEqual(port.closed_catalog_reason, reason)
+
     def assert_refused_timing(self, port):
         with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
             _ = port.acceptance_timings

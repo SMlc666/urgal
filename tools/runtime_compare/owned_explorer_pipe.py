@@ -94,7 +94,7 @@ def _exit_code(proc, timeout):
 class OwnedPort:
     """Own one parked Godot player, with a bounded reply and close protocol."""
     def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2,
-                 closed_refusals=None, acceptance_timing=False, acceptance_validator=None):
+                 closed_refusals=None, acceptance_timing=False, acceptance_validator=None, catalog_reason_validator=None):
         self.proc, self.header, self.nonce = proc, header, nonce
         self.prefix, self.codes, self.map_state = prefix, codes, map_state
         self.timeout, self.action_limit = timeout, action_limit
@@ -108,6 +108,9 @@ class OwnedPort:
         self._acceptance_validator = acceptance_validator
         self._closed = False
         self._acceptance_sealed = False
+        self._catalog_reason_validator = catalog_reason_validator
+        self._catalog_reason = None
+        self._catalog_sealed = False
         self.receiver = Thread(target=self._read_pipe, daemon=True)
         self.receiver.start()
 
@@ -190,6 +193,12 @@ class OwnedPort:
                and len(self._acceptance_timings) == len(self.history))
         return deepcopy(self._acceptance_timings)
 
+    @property
+    def closed_catalog_reason(self):
+        """Read only the independently validated final reason after cleanup."""
+        _check(self._catalog_sealed and self._catalog_reason_validator is not None)
+        return self._catalog_reason
+
     def _media_fields(self, action):
         return set()
 
@@ -227,7 +236,10 @@ class OwnedPort:
             return
         self._send(b"X")
         self.proc.stdin.close()
-        self._reply("closed", set())
+        fields = {"catalog_reason"} if self._catalog_reason_validator is not None else set()
+        row = self._reply("closed", fields)
+        if self._catalog_reason_validator is not None:
+            self._catalog_reason = self._catalog_reason_validator(row["catalog_reason"], self.state, self.enabled)
         progress("port_child_exit")
         _check(self._next() is None and _exit_code(self.proc, self.timeout) == 0)
         self._closed = True
@@ -263,10 +275,11 @@ def _save_scope_entry(path, test):
 @contextmanager
 def start_owned_port(godot, project, script, flag, args, header, prefix, codes, map_state, *,
                      session_factory=OwnedPort, timeout=TIMEOUT, action_limit=2, progress=lambda _: None,
-                     verify_saves=None, acceptance_timing=False):
+                     verify_saves=None, acceptance_timing=False, catalog_reason_validator=None):
     """Start only the owned child specified by a trusted local adapter."""
     _check(type(action_limit) is int and 1 <= action_limit <= MAX_EXPLORE_DEPTH
-           and type(acceptance_timing) is bool)
+           and type(acceptance_timing) is bool
+           and (catalog_reason_validator is None or callable(catalog_reason_validator)))
     nonce = uuid4().hex
     progress("port_temp")
     temporary = TemporaryDirectory(prefix="urgal-owned-explore-")
@@ -287,6 +300,8 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
         if acceptance_timing:
             argv.append("--owned-acceptance-timing")
         timing_options = {"acceptance_timing": True} if acceptance_timing else {}
+        if catalog_reason_validator is not None:
+            timing_options["catalog_reason_validator"] = catalog_reason_validator
         progress("port_spawn")
         with _owned_child(argv, project, env, progress) as proc:
             session = None
@@ -319,7 +334,7 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
     finally:
         try:
             temporary.cleanup()
-            if (verify_saves is not None or acceptance_timing) and os.path.lexists(temporary.name):
+            if (verify_saves is not None or acceptance_timing or catalog_reason_validator is not None) and os.path.lexists(temporary.name):
                 raise OSError("owned_temporary_directory_not_removed")
         except OSError:
             progress("port_temp_cleanup")
@@ -328,3 +343,5 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
         # A closed wire alone does not seal measurements: handles, owned
         # save validation and private temp removal must all have succeeded.
         session._acceptance_sealed = session._closed
+    if catalog_reason_validator is not None:
+        session._catalog_sealed = session._closed

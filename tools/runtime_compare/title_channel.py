@@ -450,6 +450,28 @@ def _entis_input_state(state, *, story_successor=False):
     return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "modal_depth": depth}}
 
 
+ENTIS_STORY_FRONTIER_REASONS = frozenset({
+    "poll_not_observed", "platform_filter_missing", "receiver_unbound", "window_filter_unbound", "filter_window_mismatch",
+    "input_buffered", "idle_owner_changed", "no_keyboard_mapping",
+    "keyboard_mapping_unsupported", "keyboard_mapping_ambiguous",
+})
+
+
+def _entis_catalog_reason(value, state, enabled):
+    from owned_explorer_pipe import _check
+
+    story = _entis_input_state({"scene": "story_wait", "modal_depth": 0}, story_successor=True)
+    # This reason is not part of semantic state or proof of a complete catalog.
+    _check(type(value) is str)
+    if state != story:
+        _check(value == "not_story_wait")
+    elif enabled:
+        _check(tuple(enabled) == ("advance",) and value == "advance_available")
+    else:
+        _check(value in ENTIS_STORY_FRONTIER_REASONS)
+    return value
+
+
 def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=PROJECT,
                                     progress=lambda _: None, acceptance_timing=False, story_successor=False):
     """Opt-in owned Entis semantic session, not the title-only pinned probe."""
@@ -465,7 +487,8 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
                             "--entis-input-channel-v1", args, header, b"ENTIS_INPUT_CHANNEL_V1 ",
                             codes, parse, timeout=65,
-                            action_limit=MAX_EXPLORE_DEPTH, progress=progress, acceptance_timing=acceptance_timing)
+                            action_limit=MAX_EXPLORE_DEPTH, progress=progress, acceptance_timing=acceptance_timing,
+                            **({"catalog_reason_validator": _entis_catalog_reason} if story_successor else {}))
 
 
 def _start_authored_title_port(godot, profile, game, port_tree, project, progress, channel, adapter):

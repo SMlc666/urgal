@@ -1247,6 +1247,9 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
                 else:
                     self.assertNotIn("verified_story_advances", right)
                     self.assertEqual(right["frontier"], "actions_unverified", report)
+                    expected = {"story-advance-ambiguous": "keyboard_mapping_ambiguous",
+                                "story-advance-mouse": "no_keyboard_mapping"}[layout]
+                    self.assertEqual(right["story_frontier"], expected, report)
 
     def test_actual_start_proves_only_the_current_projected_story_wait(self):
         import compare_entis_owned as owned
@@ -1261,7 +1264,8 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
                     self.assertEqual(rc, 3, report)
                     self.assertEqual(report["right"],
                         {"status": "observed", "catalog_complete": False, "verified_steps": 6,
-                         "max_modal_depth": 2, "frontier": "actions_unverified", "verified_new_game": 1}, report)
+                         "max_modal_depth": 2, "frontier": "actions_unverified", "verified_new_game": 1,
+                         "story_frontier": "window_filter_unbound"}, report)
                 else:
                     self.assertEqual(rc, 2, report)
                     self.assertEqual(report["right"], {"status": "incomplete", "catalog_complete": False})
@@ -1878,6 +1882,25 @@ class HyDialogueTimingBoundaryTests(unittest.TestCase):
                        {"enabled": ("advance", "exit")}, {"media": {"count": 1}}):
             with self.subTest(kwargs=kwargs), self.assertRaises(Refused):
                 verify(good, **kwargs)
+
+class EntisFinalCatalogReasonTests(unittest.TestCase):
+    def test_ordinal_reason_is_bound_to_final_parked_story_without_catalog_claim(self):
+        from title_channel import ENTIS_STORY_FRONTIER_REASONS, _entis_catalog_reason, _entis_input_state
+
+        story = _entis_input_state({"scene": "story_wait", "modal_depth": 0}, story_successor=True)
+        title = _entis_input_state({"scene": "title", "modal_depth": 0})
+        for reason in ENTIS_STORY_FRONTIER_REASONS:
+            self.assertEqual(_entis_catalog_reason(reason, story, ()), reason)
+            with self.assertRaises(Refused):
+                _entis_catalog_reason(reason, story, ("advance",))
+            with self.assertRaises(Refused):
+                _entis_catalog_reason(reason, title, ())
+        self.assertEqual(_entis_catalog_reason("advance_available", story, ("advance",)), "advance_available")
+        self.assertEqual(_entis_catalog_reason("not_story_wait", title, ("config",)), "not_story_wait")
+        for reason in ("advance_available", "not_story_wait", "", "private/path", None, True):
+            with self.assertRaises(Refused):
+                _entis_catalog_reason(reason, story, ())
+
 
 class AuthoredTitleFactoryTests(unittest.TestCase):
     def test_authored_session_uses_prepared_project_and_separate_identity(self):

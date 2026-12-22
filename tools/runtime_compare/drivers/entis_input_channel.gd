@@ -44,6 +44,7 @@ func _run() -> void:
 	launcher.save_root = folder.path_join("saves")
 	root.add_child(launcher)
 	var step := -1
+	var catalog_reason := ""
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
 		var session := OWNED_INPUT.new(launcher, timing, story)
 		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES
@@ -55,9 +56,11 @@ func _run() -> void:
 				step = await WIRE.serve(session, args[1], PREFIX, codes, _state.bind(session),
 					Callable(), Callable(), PackedStringArray(), WIRE.MAX_ACTIONS, {}, timing)
 				break
+		if story:
+			catalog_reason = session.catalog_reason
 		session.detach_story()
 	launcher.stop_game()
 	var clean := launcher.active_player == null and launcher.active_engine == null
 	launcher.free()
 	temp = null
-	WIRE.finish(self, PREFIX, args[1], step, clean and not DirAccess.dir_exists_absolute(folder))
+	WIRE.finish(self, PREFIX, args[1], step, clean and not DirAccess.dir_exists_absolute(folder), catalog_reason)
