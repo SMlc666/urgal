@@ -9,7 +9,6 @@ from native.hy_sr_dispatch import EXE_SHA256
 _BASE, _IMAGE_SIZE, _HEADERS, _MAX_FILE = 0x400000, 0x251000, 0x600, 3_000_000
 _START, _STOP = 0x16B80, 0x16DC0
 _MOVE, _RELEASE = (0x16D55, 0xD82E4), (0x16DAA, 0xD8800)
-_ANCHORS = (("release", _RELEASE), ("move", _MOVE))
 _COFF = struct.Struct("<4sHHIIIHH")
 _SECTION = struct.Struct("<8sIIIIIIHHI")
 _ROW = re.compile(r"^\s*([0-9a-f]{1,8}):\s*([a-z][a-z0-9.]*|<unknown>|\(bad\))\s*(.*?)\s*$", re.I)
@@ -62,6 +61,14 @@ def _require_raw_call(raw, label, pc, dst):
     i = pc - _START
     _need(raw[i:i + 1] == b"\xe8", f"{label}_raw_opcode_unverified")
     _need(pc + 5 + struct.unpack_from("<i", raw, i + 1)[0] == dst, f"{label}_raw_target_unverified")
+
+
+def _decode_worker_rows(decode_fixed_worker):
+    try:
+        decoded = decode_fixed_worker()
+    except Exception:
+        raise _Refused("decoder_unverified") from None
+    return _rows(decoded)
 
 
 def _rows(output):
@@ -199,17 +206,26 @@ def inspect_worker(image, decode_fixed_worker):
         return {"status": "unavailable", "reason": "unsupported_original_build"}
     try:
         raw = _code_slice(image)
-        # Both exact byte checks still gate the decoder. Prefer release
-        # within each phase; never look for a replacement instruction.
-        for label, edge in _ANCHORS:
-            _require_raw_call(raw, label, *edge)
+        _require_raw_call(raw, "release", *_RELEASE)
+        move_raw_refusal = None
         try:
-            decoded = decode_fixed_worker()
-        except Exception:
-            raise _Refused("decoder_unverified") from None
-        rows = _rows(decoded)
-        for label, edge in _ANCHORS:
-            _require_decoded_call(rows, label, *edge)
+            _require_raw_call(raw, "move", *_MOVE)
+        except _Refused as exc:
+            move_raw_refusal = str(exc)
+        try:
+            rows = _decode_worker_rows(decode_fixed_worker)
+            _require_decoded_call(rows, "release", *_RELEASE)
+        except _Refused as exc:
+            if move_raw_refusal is None:
+                raise
+            release_review = str(exc)
+        else:
+            release_review = "release_decoded_matched"
+        if move_raw_refusal is not None:
+            # The exact release observation cannot repair the move anchor
+            # or admit either the paired call proof or the local-order check.
+            return {"status": "unavailable", "reason": move_raw_refusal, "release_review": release_review}
+        _require_decoded_call(rows, "move", *_MOVE)
     except _Refused as exc:
         return {"status": "unavailable", "reason": str(exc)}
     return {"status": "static_review", "dispatch": "type2_call_site_verified",

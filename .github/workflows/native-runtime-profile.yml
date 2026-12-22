@@ -713,8 +713,12 @@ jobs:
                   Write-Output ('HY_RELEASE_STATIC=' + $Matches.order)
                   exit 0
                 }
-                if ($staticExit -eq 2 -and $rows[0] -cmatch '\A\{"status":"unavailable","reason":"(?<reason>staged_read_unavailable|staged_source_changed|unsupported_original_build|pe_layout_unverified|worker_mapping_unverified|decoder_unverified|(?:release|move)_(?:raw_opcode|raw_target|decoded_site|decoded_opcode|decoded_target|decoded_width)_unverified)"\}\z') {
+                if ($staticExit -eq 2 -and $rows[0] -cmatch '\A\{"status":"unavailable","reason":"(?<reason>staged_read_unavailable|staged_source_changed|unsupported_original_build|pe_layout_unverified|worker_mapping_unverified|decoder_unverified|(?:release_raw_(?:opcode|target)|(?:release|move)_decoded_(?:site|opcode|target|width))_unverified)"\}\z') {
                   Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason)
+                  exit 2
+                }
+                if ($staticExit -eq 2 -and $rows[0] -cmatch '\A\{"status":"unavailable","reason":"(?<reason>move_raw_(?:opcode|target)_unverified)","release_review":"(?<release>decoder_unverified|release_decoded_(?:matched|(?:site|opcode|target|width)_unverified))"\}\z') {
+                  Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason + ':' + $Matches.release)
                   exit 2
                 }
               }

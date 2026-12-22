@@ -223,9 +223,13 @@ receipt means that the exact pinned, documented move and release callsites
 matched PE code bytes and decoded instruction boundaries. It does not prove
 the release type from the call opcode or that either call ran. A failed
 anchor reports only its role (`release` or `move`) and check: raw opcode
-or target, or decoded site, opcode, target or width. Both raw checks must
-pass before decoding, and release is checked first within each phase.
-There is no search for an alternate callsite.
+or target, or decoded site, opcode, target or width. Release is checked
+first in each phase; a release raw failure skips decoding. If only the move
+raw check fails, the same fixed decode separately reviews the release anchor.
+The unavailable receipt is still a failure: its move reason is followed
+by a colon and either `release_decoded_matched`, a release decoded check
+failure, or `decoder_unverified`. It cannot establish the paired call proof
+or local record order. There is no search for an alternate callsite.
 The optional local-order result only describes one exact type-2 fall-through:
 read front coordinates, advance the same syntactic queue base's front and
 count, then reach the release call. Its operand spelling, instruction bytes
