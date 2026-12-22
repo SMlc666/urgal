@@ -60,3 +60,9 @@ for first in "$entis" "$urgal"; do
     done
     echo "PASS codec co-load: first=$first"
 done
+
+# The file-backed Entis channel needs the real codec for generated form
+# textures. Keep it in this codec-enabled gate, not the extension-free suite.
+URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
+    timeout --kill-after=5s 150s python3 -B -m unittest -v \
+    test_compare.EntisGeneratedPortChannelTests.test_authored_input_port_keeps_live_title_and_modal_owners

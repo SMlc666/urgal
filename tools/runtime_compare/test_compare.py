@@ -15,9 +15,11 @@ from unittest.mock import patch
 
 from compare import MAX_EVENT_COUNT_DIFFS, Refused, compare, explore, load_profile, read_trace, replay
 from demo import CASES, ROOT, demo_rows
-from title_channel import (HY_AUTHORED_ADAPTER, HY_CODES, HY_POINTER_ADAPTER, HY_PREFIX, HY_STATES,
+from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, HY_AUTHORED_ADAPTER,
+                           HY_CODES, HY_POINTER_ADAPTER, HY_PREFIX, HY_STATES,
                            TIMEOUT as _CHANNEL_TIMEOUT,
                            TitleChannel, TitlePort, TitlePortFailure, _ENTIS_AUTHORED,
+                           _entis_input_state, start_entis_authored_input_port,
                            accepted_action as _accepted_action, scene_state as _scene_state,
                            start_hy_authored_pointer_port, start_hy_authored_title_port, start_title_port)
 
@@ -1092,6 +1094,59 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                 self.assertEqual(port.proc.wait(timeout=_CHANNEL_TIMEOUT), 2)
         self.assertEqual(self.accepted, [])
 
+    @contextmanager
+    def _staged_input_game(self, layout):
+        project = ROOT.parent.parent
+        with tempfile.TemporaryDirectory(prefix="urgal-entis-authored-fixture-") as workspace:
+            folder = Path(workspace).resolve(strict=True)
+            prep = subprocess.run(
+                [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project),
+                 "--script", "res://tests/test_entis_hosted_player.gd", "--",
+                 "--stage-entis-input-fixture", str(folder), layout],
+                cwd=project, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+            self.assertTrue(prep.returncode == 0
+                            and prep.stdout.splitlines().count(b"ENTIS_GENERATED_INPUT_FIXTURE=READY") == 1
+                            and b"SCRIPT ERROR:" not in prep.stdout and b"Parse Error:" not in prep.stdout,
+                            "Generated Entis game directory was not staged")
+            yield project, folder / "game"
+
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_authored_input_port_keeps_live_title_and_modal_owners(self):
+        tree = "e" * 40  # Generated staged files through the ordinary launcher.
+        profile = {**self.profile, "right": {"adapter": ENTIS_INPUT_ADAPTER, "fingerprint": tree},
+                   "events": {**self.profile["events"], "scene.ready": {"fields": {
+                       "scene": "str", "modal_depth": "int"}}}}
+
+        def ready(scene, depth):
+            return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "modal_depth": depth}}
+
+        title, modal, nested = ready("title", 0), ready("front_modal", 1), ready("front_modal", 2)
+        for layout in ("both", "continue-only"):
+            with self.subTest(layout=layout), self._staged_input_game(layout) as (project, game):
+                with start_entis_authored_input_port(self.godot, profile, game, port_tree=tree, project=project) as port:
+                    enabled = ["config", "continue"] if layout == "both" else ["continue"]
+
+                    def check_view(state, actions):
+                        self.assertEqual(port.observe(), {"state": state, "enabled": actions,
+                                                          "terminal": False, "catalog_complete": False})
+
+                    def act(name, destination, actions):
+                        with port.actions[name]() as window:
+                            self.assertEqual(read_trace(profile, "right", window), [_accepted_action(name), destination])
+                        check_view(destination, actions)
+
+                    check_view(title, enabled)
+                    with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                        with port.actions["cancel_request" if layout == "both" else "config"]():
+                            self.fail("sent an action that did not belong to the observed owner")
+                    if layout == "both":
+                        act("config", modal, ["cancel_request"])
+                        act("cancel_request", title, enabled)
+                    act("continue", modal, ["cancel_request"])
+                    act("cancel_request", nested, ["cancel_request"])
+                    act("cancel_request", title, enabled)
+                self.assertEqual(port.proc.returncode, 0)
+
 
 class GeneratedTitleDiagnosticTests(unittest.TestCase):
     def test_offer_deadline_launch_io_and_unclassified_close_stay_distinct(self):
@@ -1496,6 +1551,27 @@ class AuthoredTitleFactoryTests(unittest.TestCase):
                     start_hy_authored_pointer_port(sys.executable, {"right": identity, "events": schema},
                                                   ROOT, port_tree=tree)
             launch.assert_not_called()
+
+    def test_continuous_entis_factory_requires_its_untimed_semantic_profile(self):
+        tree = "e" * 40
+        events = {"scene.ready": {"fields": {"scene": "str", "modal_depth": "int"}},
+                  "action.accepted": {"fields": {"name": "str"}}}
+        with patch("owned_explorer_pipe.start_owned_port") as launch:
+            for adapter, schema, reason in (
+                    (ENTIS_AUTHORED_ADAPTER, events, "unsupported_fingerprint"),
+                    (ENTIS_INPUT_ADAPTER, _entis_generated_profile()["events"], "explore_state"),
+                    (ENTIS_INPUT_ADAPTER, {**events, "frame.submit": {"fields": {}}}, "explore_state"),
+                    (ENTIS_INPUT_ADAPTER, {**events, "scene.ready": {**events["scene.ready"], "max_delta_us": 1}},
+                     "explore_state")):
+                profile = {"right": {"adapter": adapter, "fingerprint": tree}, "events": schema}
+                with self.assertRaisesRegex(Refused, "^" + reason + "$"):
+                    start_entis_authored_input_port(sys.executable, profile, ROOT, port_tree=tree)
+            launch.assert_not_called()
+        for state in ({"scene": "title", "modal_depth": 1}, {"scene": "front_modal", "modal_depth": 0},
+                      {"scene": "front_modal", "modal_depth": True}, {"scene": "front_modal", "modal_depth": 65},
+                      {"scene": "front_modal", "modal_depth": 1, "local_instance": 3}):
+            with self.assertRaisesRegex(Refused, "^explore_settlement$"):
+                _entis_input_state(state)
 
 
 if __name__ == "__main__":
