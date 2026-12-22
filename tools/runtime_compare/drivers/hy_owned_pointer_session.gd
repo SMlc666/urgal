@@ -1,6 +1,6 @@
 extends RefCounted
-## One living owned Hy player. This is an in-process test adapter, not a
-## child protocol or a complete engine catalog. Only semantic keys leave it.
+## One living owned Hy player. This is not a complete engine catalog.
+## Only the owned wire's semantic projection can leave the child process.
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const FormInput := preload("res://engines/kogado_hy/hy_form_input.gd")
 const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
@@ -18,11 +18,13 @@ var _pending := {}
 var _ticket: RefCounted
 var _busy := false
 var _title_canvas_identity: Callable
+var _settle_ms: int
 
 
-func _init(host: UrgalLauncher, title_canvas_identity := Callable()) -> void:
+func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
+	_settle_ms = settle_ms
 	_player = host.active_player as KogadoHyMainPlayer if is_instance_valid(host) else null
 	if _player != null and _player.is_inside_tree():
 		_engine = _player.engine
@@ -68,19 +70,22 @@ func observe() -> Dictionary:
 	_ticket = null
 	if not _same_session():
 		return {}
-	var live := TitleDriver.observe_title_actions(_host)
-	var state := {"scene": "title"}
-	if not live.is_empty():
-		live["scope"] = &"title"
-	else:
-		live = _song_offer()
-		state = {"scene": "song_select", "selection": _player.selected_song_code()}
-	if live.is_empty() or live.targets.is_empty():
+	var state := _settled_state()
+	if state.is_empty():
 		return {} # Unknown/unavailable, never a terminal game state.
-	var actions := PackedStringArray(live.targets.keys())
-	actions.sort()
-	_pending = live
-	_ticket = RefCounted.new()
+	var live := {}
+	if state.scene == "title":
+		live = TitleDriver.observe_title_actions(_host)
+		if not live.is_empty():
+			live["scope"] = &"title"
+	elif state.scene == "song_select":
+		live = _song_offer()
+	var actions := PackedStringArray()
+	if not live.is_empty() and not live.targets.is_empty():
+		actions = PackedStringArray(live.targets.keys())
+		actions.sort()
+		_pending = live
+		_ticket = RefCounted.new()
 	return {"ticket": _ticket, "state": state, "candidates": actions, "catalog_complete": false}
 
 
@@ -96,7 +101,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	_busy = true
 	var tree := _host.get_tree()
 	var receiver: Array[Array] = []
-	var cpu := {"seq": -1, "scene": -1, "pc": -1}
+	var cpu := {"seq": -1, "scene": -1, "pc": -1, "wipe": false}
 	var canvas: CanvasWindow
 	if offer.scope == &"title" and _title_canvas_identity.is_valid():
 		canvas = CanvasWindow.new()
@@ -112,6 +117,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			cpu.seq = seq
 			cpu.scene = _player.app_state
 			cpu.pc = _vm.pc
+			cpu.wipe = _player._page_wipe.active()
 	_forms.pointer_release_received.connect(on_release)
 	_fb.canvas_submitted.connect(on_submit)
 	var accepted := false
@@ -123,10 +129,19 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var result := {}
 	if accepted and receiver.size() == 1 and receiver[0].slice(0, 2) == [offer.scope, action]:
 		result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
-		var deadline := Time.get_ticks_msec() + SETTLE_MS
+		var deadline := Time.get_ticks_msec() + _settle_ms
+		var saw_wipe := false
+		var wipe_tail := -1
 		while _same_session() and Time.get_ticks_msec() < deadline:
-			if cpu.seq > receiver[0][2] and cpu.seq == _fb.perf_submit_sequence \
-					and cpu.scene == _player.app_state and cpu.pc == _vm.pc:
+			var wipe := _player._page_wipe.active()
+			saw_wipe = saw_wipe or wipe or bool(cpu.wipe)
+			var current: bool = (cpu.seq > receiver[0][2] and cpu.seq == _fb.perf_submit_sequence
+					and cpu.scene == _player.app_state and cpu.pc == _vm.pc)
+			if current and cpu.wipe and wipe and _player._page_wipe._terminal_tick >= 0:
+				wipe_tail = cpu.seq
+			# A later normal redraw cannot stand in for the terminal wipe
+			# delivery; receipt also needs the next input owner to unlock.
+			if current and (not saw_wipe or wipe_tail >= 0 and (not cpu.wipe or cpu.seq == wipe_tail)):
 				var state := _settled_state()
 				if not state.is_empty():
 					result = {"kind": "action", "accepted": action, "state": state}

@@ -13,7 +13,7 @@ import tempfile
 from threading import Thread
 import uuid
 
-from compare import Refused, _json
+from compare import MAX_EXPLORE_DEPTH, Refused, _json
 
 PROJECT = Path(__file__).resolve().parents[2]
 _BASE_ENV = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL"})
@@ -34,7 +34,7 @@ class TitleChannel:
     successor_catalog: bool = False
 
 
-_CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_")
+_CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_", b"HY_POINTER_CHANNEL_")
 TIMEOUT = 8
 _CHANNEL_BAD_PIPE = object()
 
@@ -42,6 +42,12 @@ HY_PREFIX = b"HY_TITLE_CHANNEL_V1 "
 HY_CODES = {"start": b"S", "free_play": b"F"}
 HY_STATES = ("story_wait", "song_select")
 HY_AUTHORED_ADAPTER = "hy_port_title"
+HY_POINTER_ADAPTER = "hy_port_pointer"
+_HY_POINTER_CODES = {**HY_CODES, "back": b"B", "next": b"N", "exit": b"E"}
+_HY_POINTER_EVENTS = {
+    "scene.ready": {"fields": {"scene": "str", "selection": "str"}},
+    "action.accepted": {"fields": {"name": "str"}},
+}
 _HY_AUTHORED = TitleChannel(
     HY_PREFIX, "tools/runtime_compare/drivers/hy_title_channel.gd", "--hy-title-channel-v1",
     HY_CODES, HY_STATES, False)
@@ -269,6 +275,35 @@ def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PRO
                                       _HY_AUTHORED, HY_AUTHORED_ADAPTER)
 
 
+def _hy_pointer_state(state):
+    if type(state) is not dict:
+        raise Refused("explore_settlement")
+    scene = state.get("scene")
+    if scene in ("title", "story_wait") and state.keys() == {"scene"}:
+        selection = "none"
+    elif (scene == "song_select" and state.keys() == {"scene", "selection"}
+          and type(state["selection"]) is str and re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", state["selection"])):
+        selection = state["selection"]
+    else:
+        raise Refused("explore_settlement")
+    return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "selection": selection}}
+
+
+def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
+                                   progress=lambda _: None):
+    """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
+    from owned_explorer_pipe import start_owned_port
+
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           HY_POINTER_ADAPTER)
+    # Do not interpret unsampled media as absent or semantic zeroes as timing.
+    if profile.get("events") != _HY_POINTER_EVENTS:
+        raise Refused("explore_state")
+    return start_owned_port(godot, project, _HY_AUTHORED.script, "--hy-pointer-channel-v1", (str(game),),
+                            header, b"HY_POINTER_CHANNEL_V1 ", _HY_POINTER_CODES, _hy_pointer_state,
+                            timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress)
+
+
 def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT,
                                     progress=lambda _: None):
     """Right factory for the independently pinned Entis fixture, never a native launcher."""
@@ -277,6 +312,11 @@ def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=
 
 
 def _start_authored_title_port(godot, profile, game, port_tree, project, progress, channel, adapter):
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project, adapter)
+    return start_title_port(godot, channel, header, (str(game),), project=project, timeout=65, progress=progress)
+
+
+def _prepared_authored_port(godot, profile, game, port_tree, project, adapter):
     identity = {"adapter": adapter, "fingerprint": port_tree}
     if (type(port_tree) is not str or re.fullmatch(r"[0-9a-f]{40}", port_tree) is None
             or profile.get("right") != identity):
@@ -286,8 +326,7 @@ def _start_authored_title_port(godot, profile, game, port_tree, project, progres
     godot = Path(godot).resolve(strict=True)
     if not game.is_dir() or not (project / "project.godot").is_file() or not godot.is_file():
         raise Refused("adapter_unavailable")
-    return start_title_port(godot, channel, {"schema": 1, **identity, "status": "ready"},
-                            (str(game),), project=project, timeout=65, progress=progress)
+    return godot, project, game, {"schema": 1, **identity, "status": "ready"}
 
 
 def scene_state(scene, t_us=0):
