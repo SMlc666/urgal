@@ -1175,6 +1175,48 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                                                "frontier": "action_limit"}})
 
 
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_recorded_reference_drives_normal_entis_launcher(self):
+        from hashlib import sha256
+        from reference_replay import replay_recorded_reference
+
+        tree = "e" * 40
+        profile = {**self.profile, "right": {"adapter": ENTIS_INPUT_ADAPTER, "fingerprint": tree},
+                   "events": {**self.profile["events"], "scene.ready": {"fields": {
+                       "scene": "str", "modal_depth": "int"}}}}
+        header = _channel_header(profile, "left")
+
+        def view(scene, depth, enabled):
+            state = {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "modal_depth": depth}}
+            return {"state": state, "enabled": enabled, "terminal": False, "catalog_complete": False}
+
+        # Independently authored generated recording selects a different
+        # modal flow; the engine's normal owned input factory is unchanged.
+        title = view("title", 0, ["continue"])
+        modal = view("front_modal", 1, ["cancel_request"])
+        nested = view("front_modal", 2, ["cancel_request"])
+        recording = {"schema": 1, "header": header, "initial": title, "end": True,
+                     "steps": [{"action": action, "ready": ready,
+                                "window": [header, _accepted_action(action), ready["state"], {"end": True}]}
+                               for action, ready in [("continue", modal), ("cancel_request", nested)]]}
+        raw = json.dumps(recording).encode("ascii")
+
+        def admit(row):
+            fields = row["fields"]
+            return ((fields["scene"] == "title" and fields["modal_depth"] == 0)
+                    or (fields["scene"] == "front_modal" and 1 <= fields["modal_depth"] <= 64))
+
+        with self._staged_input_game("continue-only") as (project, game):
+            report = replay_recorded_reference(
+                profile, io.BytesIO(raw),
+                partial(start_entis_authored_input_port, self.godot, profile, game, port_tree=tree, project=project),
+                source="generated_fixture", expected_sha256=sha256(raw).hexdigest(), admit_state=admit)
+        self.assertEqual(report["status"], "not_run", report)
+        self.assertFalse(report["original_live"])
+        self.assertEqual([r["path"] for r in report["results"]], [(), ("continue",), ("continue", "cancel_request")], report)
+        self.assertEqual([r.get("action_window_status") for r in report["results"]], [None, "pass", "pass"])
+
+
 class GeneratedTitleDiagnosticTests(unittest.TestCase):
     def test_offer_deadline_launch_io_and_unclassified_close_stay_distinct(self):
         cases = [
@@ -1539,6 +1581,46 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             self.assertEqual(port.proc.returncode, 0)
             self.assertEqual([s["action"] for s in port.acceptance_timings], port.history)
             _assert_observed_durations(self, port.acceptance_timings)
+
+    def test_recorded_reference_drives_normal_hy_launcher(self):
+        from hashlib import sha256
+        from reference_replay import replay_recorded_reference
+
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": {**self.profile["events"], "scene.ready": {"fields": {
+                       "scene": "str", "selection": "str"}}}}
+        header = _channel_header(profile, "left")
+
+        def view(scene, selection, enabled):
+            state = {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "selection": selection}}
+            return {"state": state, "enabled": enabled, "terminal": False, "catalog_complete": False}
+
+        # Independently authored semantic recording of a generated fixture,
+        # not a copied Godot trace or a recording of original SR.
+        title = view("title", "none", ["free_play", "start"])
+        selector = view("song_select", "SR01", ["back", "exit", "next"])
+        recording = {"schema": 1, "header": header, "initial": title, "end": True,
+                     "steps": [{"action": action, "ready": ready,
+                                "window": [header, _accepted_action(action), ready["state"], {"end": True}]}
+                               for action, ready in [("free_play", selector), ("exit", title)]]}
+        raw = json.dumps(recording).encode("ascii")
+
+        def admit(row):
+            fields = row["fields"]
+            return ((fields["scene"] in ("title", "story_wait") and fields["selection"] == "none")
+                    or (fields["scene"] == "song_select" and fields["selection"] == "SR01"))
+
+        with self._staged_title() as (project, game):
+            report = replay_recorded_reference(
+                profile, io.BytesIO(raw),
+                partial(start_hy_authored_pointer_port, self.godot, profile, game, port_tree=tree, project=project),
+                source="generated_fixture", expected_sha256=sha256(raw).hexdigest(), admit_state=admit)
+        self.assertEqual(report["status"], "not_run", report)
+        self.assertFalse(report["original_live"])
+        self.assertEqual([r["path"] for r in report["results"]], [(), ("free_play",), ("free_play", "exit")], report)
+        self.assertEqual([r.get("action_window_status") for r in report["results"]], [None, "pass", "pass"])
+        self.assertTrue(any(f["kind"] == "recorded_offer_without_window" for f in report["frontier"]))
 
     def test_owned_pointer_smoke_follows_staged_launcher_offers(self):
         from run_hy_port_authored_smoke import _pointer_only

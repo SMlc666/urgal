@@ -174,6 +174,28 @@ to the test's input or pair it with a port action.
 found an installed window procedure candidate, not live enabled controls
 or an accepted action.
 
+### Bounded replay of a provided semantic recording
+
+`reference_replay.replay_recorded_reference` bridges a previously admitted
+recording to the existing generic explorer. The caller supplies the profile,
+a byte stream, the independently pinned SHA-256 and trusted provenance label
+(`provided_reference` or `generated_fixture`), a code-supplied scoped state
+validator, and the existing owned right session factory. The recording never
+selects a process, executable or adapter callback. The envelope is bounded
+to 32 KiB and eight steps. It has schema 1, a v1 left header, an independently
+exported initial ready/catalog view, and for every explicitly offered action
+a closed v1 accepted-to-ready event window plus an independently exported
+successor view; it ends with `end: true`. Each view carries `state`,
+`enabled`, `terminal` and `catalog_complete`. All steps are preflighted
+before the owned session opens.
+
+This first bridge supports only typed `scene.ready` and `action.accepted`
+events, with no timing or media tolerance. A matching digest is not proof of
+the recording's origin or gameplay. Only supplied action windows can lead the
+comparison, and uncovered offers remain `recorded_offer_without_window`.
+Even a fully matching recorded path does not report overall parity. Tests
+use independently authored generated fixtures, not an original-game export.
+
 ### Authored Hy port title-entry window
 
 The trusted pair launcher can use `title_channel.start_hy_authored_title_port`
