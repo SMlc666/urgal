@@ -1,5 +1,8 @@
 """Asset-free PE and Intel-decoder rows; no stock game or decoder needed."""
 import hashlib
+import json
+from pathlib import Path
+import re
 import struct
 import unittest
 from unittest.mock import Mock, patch
@@ -98,17 +101,90 @@ class HyReleaseStaticTest(unittest.TestCase):
             self.assertEqual(inspect(data, rows), {"status": "unavailable", "reason": reason})
 
     def test_requires_both_raw_and_decoded_direct_calls(self):
+        for label, (pc, _) in (("release", hy._RELEASE), ("move", hy._MOVE)):
+            for mode in ("raw_opcode", "raw_target", "decoded_site", "decoded_opcode",
+                         "decoded_target", "decoded_width"):
+                with self.subTest(label=label, mode=mode):
+                    data, rows = fixture()
+                    if mode == "raw_opcode":
+                        data[_FILE + pc - _TEXT] = 0x90
+                    elif mode == "raw_target":
+                        data[_FILE + pc - _TEXT + 1] ^= 1
+                    elif mode == "decoded_site":
+                        del rows[pc]
+                    elif mode == "decoded_opcode":
+                        rows[pc] = rows[pc].replace("call", "jmp", 1)
+                    elif mode == "decoded_target":
+                        rows[pc] = "call 0x12345"
+                    else:
+                        del rows[pc + 5]
+                    self.assertEqual(inspect(data, rows),
+                                     {"status": "unavailable", "reason": f"{label}_{mode}_unverified"})
+
+    def test_raw_phase_stops_before_decoder_and_prefers_release(self):
+        data, rows = fixture()
         for pc, _ in (hy._MOVE, hy._RELEASE):
-            for mode in ("raw", "text", "boundary"):
-                data, rows = fixture()
-                if mode == "raw":
-                    data[_FILE + pc - _TEXT + 1] ^= 1
-                elif mode == "text":
-                    rows[pc] = "jmp 0x12345"
-                else:
-                    del rows[pc + 5]
-                self.assertEqual(inspect(data, rows),
-                                 {"status": "unavailable", "reason": "worker_calls_unverified"})
+            data[_FILE + pc - _TEXT] = 0x90
+        decoder = Mock(return_value=wire(rows))
+        disk = bytes(data)
+        with patch.object(hy, "EXE_SHA256", hashlib.sha256(disk).hexdigest()):
+            self.assertEqual(hy.inspect_worker(disk, decoder),
+                             {"status": "unavailable", "reason": "release_raw_opcode_unverified"})
+        decoder.assert_not_called()
+
+    def test_decoded_phase_prefers_release_without_accepting_neighbor(self):
+        data, rows = fixture()
+        rows[hy._MOVE[0]] = "jmp 0x12345"
+        pc, target = hy._RELEASE
+        del rows[pc]
+        rows[pc + 1] = f"call 0x{hy._BASE + target:x} <.text>"
+        self.assertEqual(inspect(data, rows),
+                         {"status": "unavailable", "reason": "release_decoded_site_unverified"})
+
+    def test_workflow_only_emits_allowlisted_release_static_receipts(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/native-runtime-profile.yml").read_text()
+        branch = workflow.rsplit("            if ($hyTitleReleaseStatic) {", 1)[1].split(
+            "            if (!$hyPortSmoke)", 1)[0]
+        # Isolate the case-sensitive, scalar-only PS branch. Translate only
+        # .NET's named-group and absolute-end spellings for this fixture.
+        patterns = {code: re.compile(pat.replace("(?<", "(?P<").replace(r"\z", r"\Z"))
+                    for code, pat in re.findall(r"\$staticExit -eq ([02]) -and \$rows\[0\] -cmatch '([^']+)'", branch)}
+        self.assertEqual(set(patterns), {"0", "2"})
+        self.assertIn("('HY_RELEASE_STATIC=' + $Matches.order)", branch)
+        self.assertIn("('HY_RELEASE_STATIC=' + $Matches.reason)", branch)
+        self.assertIn("$rows.Count -eq 1 -and $rows[0] -is [string]", branch)
+        self.assertEqual([line.strip() for line in branch.splitlines() if "Write-Output" in line], [
+            "Write-Output ('HY_RELEASE_STATIC=' + $Matches.order)",
+            "Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason)",
+            "Write-Output 'HY_RELEASE_STATIC=receipt_unverified'",
+        ])
+
+        def receipt(**value):
+            return json.dumps(value, separators=(",", ":"))
+
+        for reason in ("staged_read_unavailable", "staged_source_changed", "unsupported_original_build",
+                       "pe_layout_unverified", "worker_mapping_unverified", "decoder_unverified", *(
+                       f"{anchor}_{phase}_unverified" for anchor in ("release", "move")
+                       for phase in ("raw_opcode", "raw_target", "decoded_site", "decoded_opcode",
+                                     "decoded_target", "decoded_width"))):
+            row = receipt(status="unavailable", reason=reason)
+            self.assertEqual(patterns["2"].fullmatch(row)["reason"], reason)
+            self.assertIsNone(patterns["0"].fullmatch(row))
+        for record_order in ("local_front_and_count_before_call", "unverified"):
+            row = receipt(status="static_review", dispatch="type2_call_site_verified", record_order=record_order)
+            self.assertEqual(patterns["0"].fullmatch(row)["order"], record_order)
+            self.assertIsNone(patterns["2"].fullmatch(row))
+        for row in (
+            receipt(status="unavailable", reason="worker_calls_unverified"),
+            receipt(status="unavailable", reason="release_raw_target_unverified-C:/private/source"),
+            receipt(status="unavailable", reason="release_raw_target_unverified", address="unknown"),
+            receipt(status="unavailable", reason="other_decoded_width_unverified"),
+            receipt(status="unavailable", reason="move_decoded_width_unverified") + "\n",
+        ):
+            self.assertIsNone(patterns["2"].search(row))
+        for order in ("unverified\n", "Unverified", "local_front_and_count_before_call:extra"):
+            row = receipt(status="static_review", dispatch="type2_call_site_verified", record_order=order)
+            self.assertIsNone(patterns["0"].search(row))
 
     def test_ambiguous_shape_stays_unverified_but_call_survives(self):
         changes = ((0, "mov esi, dword ptr [ebx + 0x364]"), (1, "cmp byte ptr [esi], 0"),

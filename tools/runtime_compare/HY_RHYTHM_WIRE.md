@@ -221,7 +221,11 @@ Its intended owner-stage caller supplies the authenticated immutable image
 and matching leased LLVM Intel text for one fixed worker window. The call
 receipt means that the exact pinned, documented move and release callsites
 matched PE code bytes and decoded instruction boundaries. It does not prove
-the release type from the call opcode or that either call ran.
+the release type from the call opcode or that either call ran. A failed
+anchor reports only its role (`release` or `move`) and check: raw opcode
+or target, or decoded site, opcode, target or width. Both raw checks must
+pass before decoding, and release is checked first within each phase.
+There is no search for an alternate callsite.
 The optional local-order result only describes one exact type-2 fall-through:
 read front coordinates, advance the same syntactic queue base's front and
 count, then reach the release call. Its operand spelling, instruction bytes
