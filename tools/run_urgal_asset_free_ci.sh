@@ -48,6 +48,8 @@ for suite in \
     test_hy_generated_explorer.HyGeneratedVisualPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
     test_hy_generated_explorer.HyGeneratedAudioExplorerTests \
+    test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_visual_cut_and_mix \
+    test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_audio_presence_quiet_and_unobserved \
     test_entis_generated_explorer.EntisGeneratedOwnedExplorerTests \
     test_entis_generated_explorer.EntisGeneratedVisualPacketTests \
     test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \

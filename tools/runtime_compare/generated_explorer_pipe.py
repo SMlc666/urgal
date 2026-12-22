@@ -98,6 +98,16 @@ class _GeneratedPort(OwnedPort):
             fields.add("audio")
         return fields
 
+    def media_binding(self, action):
+        media = self._media_fields(action)
+        if not media:
+            return ()
+        if media == {"audio"}:
+            return ("audio", "godot_software_stereo_bus_mix", self.audio_cues[action])
+        if media == {"visual"}:
+            return ("visual", self.visual_layers[action] or "hy_selector_cpu_submit", "mixed")
+        raise Refused("explore_media_coverage")
+
     def _window(self, state, row, action, media):
         if "visual" in media:
             # The cue bit has no timing anchor shared with the visual witness.

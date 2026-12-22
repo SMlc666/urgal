@@ -189,8 +189,17 @@ successor view; it ends with `end: true`. Each view carries `state`,
 `enabled`, `terminal` and `catalog_complete`. All steps are preflighted
 before the owned session opens.
 
-This first bridge supports only typed `scene.ready` and `action.accepted`
-events, with no timing or media tolerance. A matching digest is not proof of
+The default bridge supports only typed `scene.ready` and `action.accepted`
+events, with no timing or media tolerance. For `generated_fixture` only,
+`mode="audio"` or `mode="visual"` admits a single media domain with the exact
+Hy scene or Entis window schema. Each edge supplies a typed observed `media`
+receipt (or null for an explicitly admitted semantic-only edge). A trusted
+code-supplied `admit_media` independently admits coverage, boundary and cue;
+the existing packet normalizer must reproduce the recorded media rows, and
+the owned adapter must attest the same binding before dispatch. An observed
+quiet/cut can differ from a complete observed cue/mix; a missing receipt,
+gap, wrong boundary or unsupported domain cannot be treated as absence.
+These generated tests compare typed presence/order, not timing or raw media. A matching digest is not proof of
 the recording's origin or gameplay. Only supplied action windows can lead the
 comparison, and uncovered offers remain `recorded_offer_without_window`.
 Even a fully matching recorded path does not report overall parity. Tests

@@ -133,11 +133,80 @@ def _admit_fixture_state(row):
 
 
 def _run(document, start_right, *, profile=_PROFILE, pin=None, source="generated_fixture",
-         admit_state=_admit_fixture_state):
+         admit_state=_admit_fixture_state, **options):
     raw = document if type(document) is bytes else json.dumps(document).encode("ascii")
     return replay_recorded_reference(profile, BytesIO(raw), start_right,
                                      expected_sha256=pin if pin is not None else sha256(raw).hexdigest(),
-                                     source=source, admit_state=admit_state)
+                                     source=source, admit_state=admit_state, **options)
+
+
+def _audio_recording():
+    profile = deepcopy(_PROFILE)
+    profile["events"]["scene.ready"]["fields"]["selection"] = "str"
+    profile["events"]["audio.cue"] = {"fields": {"cue": "str", "layer": "str"}}
+    doc = _recording("choose_a")
+    for view in (doc["initial"], *(edge["ready"] for edge in doc["steps"])):
+        view["state"]["fields"]["selection"] = "none"
+    for edge in doc["steps"]:
+        edge["window"][-2]["fields"]["selection"] = "none"
+        edge["window"][-2]["t_us"] = 0
+        edge["media"] = None
+    doc["steps"][0]["media"] = {"status": "observed", "cue": True}
+    doc["steps"][0]["window"].insert(2, {"event": "audio.cue", "t_us": 0,
+        "fields": {"cue": "activation", "layer": "godot_software_stereo_bus_mix"}})
+    return profile, doc
+
+
+class RecordedMediaAdmissionTests(unittest.TestCase):
+    def test_uncovered_and_tampered_recordings_refused_before_right(self):
+        def bind(before, action, target, rows, packet):
+            return ("audio", "godot_software_stereo_bus_mix", "activation") if action == "choose_a" else ()
+        def first(doc):
+            return doc["steps"][0]
+        mutations = {
+            "unobserved": lambda d: first(d).update(media={"status": "incomplete", "reason": "capture_gap"}),
+            "missing": lambda d: first(d).pop("media"),
+            "bad bit": lambda d: first(d)["media"].update(cue=1),
+            "raw media": lambda d: first(d)["media"].update(pcm=[]),
+            "quiet contradiction": lambda d: first(d)["media"].update(cue=False),
+            "observed missing row": lambda d: first(d)["window"].pop(2),
+            "wrong layer": lambda d: first(d)["window"][2]["fields"].update(layer="other"),
+            "wrong cue": lambda d: first(d)["window"][2]["fields"].update(cue="other"),
+            "uncovered tail": lambda d: d["steps"][1].update(media={"status": "observed", "cue": False}),
+        }
+        launch = Mock()
+        for name, mutate in mutations.items():
+            with self.subTest(name=name):
+                profile, doc = _audio_recording()
+                mutate(doc)
+                report = _run(doc, launch, profile=profile, mode="audio", admit_media=bind)
+                self.assertEqual((report["status"], report["first"]["side"]), ("not_run", "left"), report)
+                self.assertEqual(report["results"], [])
+        for options in ({"admit_media": None}, {"source": "provided_reference"}, {"mode": "mixed"}):
+            with self.subTest(options=options):
+                profile, doc = _audio_recording()
+                result = _run(doc, launch, profile=profile, **{"mode": "audio", "admit_media": bind, **options})
+                self.assertEqual((result["status"], result["first"]["kind"]), ("not_run", "recording_scope"))
+        launch.assert_not_called()
+
+    def test_right_without_matching_coverage_never_gets_action(self):
+        profile, doc = _audio_recording()
+        # A right fixture with matching initial semantics and the wrong
+        # audio tap; no input callback may be called by replay.
+        for binding in (None, ("audio", "other", "activation"), ()):
+            called = Mock()
+            fixture = SimpleNamespace(header={"schema": 1, **profile["right"], "status": "ready"},
+                observe=lambda: deepcopy(doc["initial"]), actions={"choose_a": called, "choose_b": called})
+            if binding is not None:
+                fixture.media_binding = lambda _action: binding
+            @contextmanager
+            def start():
+                yield fixture
+            report = _run(doc, start, profile=profile, mode="audio", admit_media=lambda *a:
+                ("audio", "godot_software_stereo_bus_mix", "activation") if a[1] == "choose_a" else ())
+            self.assertEqual(report["status"], "not_run", report)
+            self.assertEqual(report["results"][-1]["first"], {"kind": "explore_media_coverage", "side": "right"})
+            called.assert_not_called()
 
 
 class RecordedReferenceTests(unittest.TestCase):

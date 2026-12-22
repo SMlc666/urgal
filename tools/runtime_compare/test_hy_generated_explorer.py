@@ -1,11 +1,15 @@
 """Asset-free #51 exploration with one live generated Hy child per branch."""
 from contextlib import contextmanager
 from functools import partial
+from hashlib import sha256
+from io import BytesIO
+import json
 import unittest
 
 from compare import Refused, explore, load_profile
 from generated_explorer_pipe import GENERATED_GODOT, _audio_rows, _check, _visual_rows, generated_port
 from title_channel import _stream, accepted_action
+from reference_replay import replay_recorded_reference
 
 
 _SONGS = ("SR01", "SR02")
@@ -109,7 +113,7 @@ class HyGeneratedAudioPacketTests(unittest.TestCase):
 
 @unittest.skipUnless(GENERATED_GODOT, "requires the imported project and Godot")
 class _GeneratedExplorerCase(unittest.TestCase):
-    def run_layout(self, layout, *, wrong_next=False, visual=False, audio=False):
+    def run_layout(self, layout, *, wrong_next=False, visual=False, audio=False, recorded=None):
         events = {"scene.ready": {"fields": {"scene": "str", "selection": "str"}},
                   "action.accepted": {"fields": {"name": "str"}}}
         scope = "visual" if visual else ("audio" if audio else "owned")
@@ -129,10 +133,42 @@ class _GeneratedExplorerCase(unittest.TestCase):
         media = visual or audio
         fixture = "hy_visual" if visual else ("hy_audio" if audio else "hy")
         # The media checks need one discovered successor, not every selector branch.
-        result = explore(profile, partial(_reference, profile, 0 if media else layout, wrong_next, visual, audio),
-                         partial(generated_port, fixture, _parse_state, profile, layout, sessions),
-                         max_edges=2 if media else 5, max_depth=2,
-                         report_extra_actions=True, report_event_counts=media)
+        start_right = partial(generated_port, fixture, _parse_state, profile, layout, sessions)
+        if recorded is None:
+            result = explore(profile, partial(_reference, profile, 0 if media else layout, wrong_next, visual, audio),
+                             start_right, max_edges=2 if media else 5, max_depth=2,
+                             report_extra_actions=True, report_event_counts=media)
+        else:
+            assert media
+            # Independently authored fixture, not a recording of the tested port.
+            model = _Reference(profile, 0, False, visual and recorded, audio and recorded)
+            doc = {"schema": 1, "header": model.header, "initial": model.observe(),
+                   "steps": [], "end": True}
+            for action in ("free_play", "back"):
+                with model.act(action) as stream:
+                    window = [json.loads(line) for line in stream]
+                packet = None
+                if action == "free_play":
+                    packet = ({"status": "observed", "cue": recorded} if audio else
+                              {"status": "observed", "settled_us": 1_200_000 if recorded else 0,
+                               "mixed_us": 350_000 if recorded else None})
+                doc["steps"].append({"action": action, "window": window, "ready": model.observe(),
+                                     "media": packet})
+            raw = json.dumps(doc).encode("ascii")
+            def admit_media(before, action, target, rows, packet):
+                if action == "back" and before["state"]["fields"] == {"scene": "song_select", "selection": "SR01"}:
+                    return () if packet is None else None
+                if action == "free_play" and before["state"]["fields"] == {"scene": "title", "selection": "none"}:
+                    return (("audio", "godot_software_stereo_bus_mix", "activation") if audio else
+                            ("visual", "hy_selector_cpu_submit", "mixed"))
+                return None
+
+            result = replay_recorded_reference(
+                profile, BytesIO(raw), start_right, source="generated_fixture",
+                expected_sha256=sha256(raw).hexdigest(),
+                admit_state=lambda row: row["fields"] in (_ready("title")["fields"],
+                    _ready("song_select", "SR01")["fields"], _ready("song_select", "SR02")["fields"]),
+                mode=scope, admit_media=admit_media)
         return result, [tuple(history) for _, history in sessions if len(history) == 2]
 
     def assert_semantic_successor(self, report, paired):
@@ -215,3 +251,47 @@ class HyGeneratedAudioExplorerTests(_GeneratedExplorerCase):
                     self.assertIn({"at": ("free_play",), "kind": "blocked_branch"}, report["frontier"])
                     self.assertEqual(edge["first"], {"kind": "adapter_unavailable", "side": "right"})
                     self.assertNotIn("event_count_diffs", edge)
+
+
+class HyRecordedMediaExplorerTests(_GeneratedExplorerCase):
+    def assert_recorded_successor(self, report, paired):
+        self.assertEqual(paired, [("free_play", "back")], report)
+        edge = next(row for row in report["results"] if row["path"] == paired[0])
+        self.assertEqual((edge["action_window_status"], edge["status"]), ("pass", "not_run"), report)
+        self.assertEqual(edge["first"], {"kind": "action_catalog_unsupported", "side": "left"})
+        self.assertNotIn("event_count_diffs", edge)
+        self.assertTrue(any(item["kind"] == "recorded_offer_without_window" for item in report["frontier"]))
+
+    def test_recorded_visual_cut_and_mix(self):
+        for expected, layout, verdict in ((True, 0, "pass"), (True, 1, "diff"),
+                                          (False, 0, "diff"), (False, 1, "pass")):
+            with self.subTest(expected=expected, layout=layout):
+                report, paired = self.run_layout(layout, visual=True, recorded=expected)
+                edge = next(row for row in report["results"] if row["path"] == ("free_play",))
+                self.assertEqual(report["comparison_scope"], "recorded_visual_path")
+                self.assertEqual(edge.get("action_window_status", edge["status"]), verdict, report)
+                self.assert_recorded_successor(report, paired)
+                if verdict == "diff":
+                    self.assertEqual(edge["event_count_diffs"]["entries"],
+                                     [{"event": "visual.transition", "left": int(expected),
+                                       "right": int(not expected)}])
+
+    def test_recorded_audio_presence_quiet_and_unobserved(self):
+        for expected, layout, verdict in ((True, 0, "pass"), (True, 1, "diff"),
+                                          (False, 0, "diff"), (False, 1, "pass"),
+                                          (True, 2, "not_run"), (True, 3, "not_run")):
+            with self.subTest(expected=expected, layout=layout):
+                report, paired = self.run_layout(layout, audio=True, recorded=expected)
+                edge = next(row for row in report["results"] if row["path"] == ("free_play",))
+                self.assertEqual(report["comparison_scope"], "recorded_audio_path")
+                self.assertEqual(edge.get("action_window_status", edge["status"]), verdict, report)
+                if verdict == "diff":
+                    self.assertEqual(edge["event_count_diffs"]["entries"],
+                                     [{"event": "audio.cue", "left": int(expected),
+                                       "right": int(not expected)}])
+                    self.assert_recorded_successor(report, paired)
+                elif verdict == "not_run":
+                    self.assertFalse(paired)
+                    self.assertNotIn("event_count_diffs", edge)
+                else:
+                    self.assert_recorded_successor(report, paired)
