@@ -19,7 +19,9 @@ _PROFILE = load_profile(_stream({
     "left": {"adapter": "cleanup_left", "fingerprint": "generated-left"},
     "right": {"adapter": "cleanup_right", "fingerprint": "generated-right"},
     "events": {"scene.ready": {"fields": {"scene": "str"}},
-               "action.accepted": {"fields": {"name": "str"}}},
+               "action.accepted": {"fields": {"name": "str"}},
+               "audio.cue": {"fields": {"cue": "str", "layer": "str"}},
+               "visual.transition": {"fields": {"phase": "str", "layer": "str"}}},
     "route": [{"expect": "scene.ready"}],
 }))
 _GAP = {"status": "incomplete", "reason": "capture_gap"}
@@ -79,8 +81,8 @@ class _Wire:
 def _port(wire, side="right", media="audio"):
     header = {"schema": 1, **_PROFILE[side], "status": "ready"}
     player = _GeneratedPort(wire, header, _NONCE, _PREFIX, {_NAME: b"F"}, _state,
-                            audio_cues={_NAME: "activation"} if media == "audio" else None,
-                            visual_layers={_NAME: "owned_cpu"} if media == "visual" else None)
+                            audio_cues={_NAME: "activation"} if media in ("audio", "both") else None,
+                            visual_layers={_NAME: "owned_cpu"} if media in ("visual", "both") else None)
     try:
         player._ready_reply()
         yield player
@@ -115,6 +117,27 @@ class GeneratedPipeCleanupTests(unittest.TestCase):
         for children in wires.values():
             self.assertEqual([wire.writes for wire in children], [[_CLOSE_0], [_ACTION, _CLOSE_1]])
             self.assertTrue(all(wire.closed and wire.waited for wire in children))
+
+    def test_unordered_dual_media_cannot_pass_as_a_visual_only_window(self):
+        visual = {"status": "observed", "settled_us": 20, "mixed_us": 10}
+        wires = []
+
+        def start(side):
+            reply = {**_RECEIPT, "visual": visual}
+            if side == "right":
+                reply["audio"] = {"status": "observed", "cue": True}
+            wire = _Wire(reply)
+            if side == "right":
+                wires.append(wire)
+            return _port(wire, side, "both" if side == "right" else "visual")
+
+        report = explore(_PROFILE, partial(start, "left"), partial(start, "right"),
+                         max_edges=1, report_event_counts=True)
+        edge = next(item for item in report["results"] if item["path"] == (_NAME,))
+        self.assertEqual(edge, {"path": (_NAME,), "status": "not_run",
+                                "first": {"kind": "explore_action_receipt", "side": "right"}})
+        self.assertEqual(report["status"], "not_run")
+        self.assertEqual([wire.writes for wire in wires], [[_CLOSE_0], [_ACTION]])
 
     def test_typed_gap_quarantines_observe_and_submit_but_closes_once(self):
         for media in ("audio", "visual"):
