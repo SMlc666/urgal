@@ -1190,6 +1190,113 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertLess(WORKFLOW.index("ENTIS_PORT_TITLE=PRIVATE_CLEANUP_UNVERIFIED"),
                         WORKFLOW.index("Write-Output $entisPortReceipt"))
 
+    def test_entis_port_continuous_is_default_off_and_not_a_general_profile_flag(self):
+        config = {"profile": "entis-yosuga-port-title", "entis_config_source": "cache",
+                  "hy_rhythm_source": "third", "entis_port_continuous": True}
+        option = WORKFLOW.split("      entis_port_continuous:\n", 1)[1].split("permissions:", 1)[0]
+        self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        bool_flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
+                                r"        type: boolean\n        default: false$", WORKFLOW)
+        conflicts = [{flag: True} for flag in bool_flags if flag != "entis_port_continuous"]
+        conflicts += [{"entis_config_source": value} for value in ("drive", "warm-cache", "warm-draft")]
+        conflicts += [{"hy_rhythm_source": value} for value in ("cache", "primary", "alternate")]
+        conflicts += [{"hy_sealed_logs_run_id": 1}]
+        for job in ("entis_cache_seed", "capture"):
+            self.assertTrue(self.gate(job, settings=config, entis_cache="success", relay="skipped"))
+            for denied in conflicts:
+                self.assertFalse(self.gate(job, settings={**config, **denied}, entis_cache="success"), (job, denied))
+            for auth in ({"event_name": "pull_request"}, {"event_name": "pull_request_target"},
+                         {"repository": "fork/urgal"}, {"ref": "refs/heads/side"},
+                         {"actor": "other"}, {"triggering_actor": "other"}):
+                self.assertFalse(self.gate(job, settings=config, auth=auth, entis_cache="success"), (job, auth))
+        for outcome in ("failure", "skipped", "cancelled"):
+            self.assertFalse(self.gate("capture", settings=config, entis_cache=outcome))
+        self.assertFalse(self.gate("capture", settings=config, entis_cache="success", cancelled=True))
+        profiles = re.search(r"(?m)^        options: \[(entis-yosuga, [^\n]+)\]$", WORKFLOW)[1].split(", ")
+        for job in ("entis_cache_seed", "capture", "hy_cache_relay", "contract",
+                    "read_sealed_hy_logs", "cache_canary_seed"):
+            for profile in profiles:
+                if profile == config["profile"] and job in ("entis_cache_seed", "capture"):
+                    continue
+                for entis_source, hy_source in (("cache", "third"), ("warm-cache", "cache"),
+                                                ("warm-draft", "primary"), ("drive", "alternate")):
+                    self.assertFalse(self.gate(job, settings={**config, "profile": profile,
+                                                              "entis_config_source": entis_source,
+                                                              "hy_rhythm_source": hy_source},
+                                               entis_cache="success"), (job, profile, entis_source, hy_source))
+
+    def test_entis_port_continuous_uses_the_restored_zip_once_and_returns_before_legacy_stage(self):
+        auth, launch = WORKFLOW.split("            if ($entisPortContinuous) {\n", 1)
+        branch, legacy = launch.split("            $entisStageOptions = @()\n", 1)
+        self.assertIn("$entisPortContinuous -and !$entisPortTitle", auth)
+        self.assertLess(auth.index("$env:ENTIS_PORT_TITLE_CACHE_EXACT -cne 'true'"),
+                        auth.index('native_entis_cache.py restore'))
+        self.assertIn('native_entis_cache.py restore ".urgal-native-entis-cache/yosuga-original.zip.gpg" "$zip"',
+                      auth)
+        restored = auth.split('native_entis_cache.py restore', 1)[1].split("} elseif ($fromCache)", 1)[0]
+        self.assertIn("if ($cacheExit -ne 0) { exit 2 }", restored)
+        self.assertIn("Remove-Item Env:SR_OPENING_EVIDENCE_PASSPHRASE", restored)
+        self.assertIn('compare_entis_owned.py "$zip" "$godot" "$run" --route port_title --port-continuous'
+                      ' --windows-codec "$codec" 2>$null', branch)
+        self.assertEqual(WORKFLOW.count("--port-continuous"), 1)
+        for forbidden in ("capture_entis_inline", "curl.exe", "stage_entis_original", "Remove-Item", "Write-Output",
+                          "upload-artifact", "GITHUB_OUTPUT"):
+            self.assertNotIn(forbidden, branch)
+        self.assertTrue(branch.rstrip().endswith("exit 2\n            }"))
+        self.assertIn('Remove-Item -LiteralPath $zip', legacy)
+        self.assertIn('compare_entis_owned.py "$game" "$godot" "$run" --route port_title --windows-codec "$codec"',
+                      legacy)
+        self.assertLess(legacy.index("Remove-Item -LiteralPath $run -Recurse -Force"),
+                        legacy.index("Write-Output $entisPortReceipt"))
+        self.assertLess(legacy.index('"frontier":"private_cleanup_unverified"'),
+                        legacy.index("Write-Output $entisPortReceipt"))
+
+    def test_entis_port_continuous_admits_only_closed_scalar_receipts(self):
+        from compare import MAX_EXPLORE_DEPTH
+
+        source, = re.findall(r"(?m)^ +\$continuousSeen = '([^'\n]+)'$", WORKFLOW)
+        seen = re.compile(source.replace("(?<", "(?P<").replace(r"\z", r"\Z"))
+        self.assertIn("$portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256",
+                      WORKFLOW)
+        self.assertIn("$portExit -eq 3 -and $portRows[0] -cmatch $continuousSeen", WORKFLOW)
+        self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8')", WORKFLOW)
+        self.assertIn("($Matches.steps -cne '0' -or $Matches.depth -ceq '0')", WORKFLOW)
+
+        def encode(steps=MAX_EXPLORE_DEPTH, depth=2, frontier="action_limit"):
+            return json.dumps({"status": "not_run", "original": "not_run", "first": {"kind": "original_not_run"},
+                               "right": {"status": "observed", "catalog_complete": False,
+                                         "frontier": frontier, "verified_steps": steps, "max_modal_depth": depth}},
+                              sort_keys=True, separators=(",", ":"))
+
+        def accepted(rows, code):
+            if code != 3 or len(rows) != 1 or not isinstance(rows[0], str) or len(rows[0]) > 256:
+                return False
+            match = seen.fullmatch(rows[0])
+            return bool(match and (match["frontier"] == "actions_unverified" or match["steps"] == "8")
+                        and (match["steps"] != "0" or match["depth"] == "0"))
+
+        for frontier in ("action_limit", "actions_unverified"):
+            for steps in range(-1, MAX_EXPLORE_DEPTH + 2):
+                for depth in range(-1, 66):
+                    valid = (0 <= steps <= MAX_EXPLORE_DEPTH and 0 <= depth <= 64
+                             and (frontier == "actions_unverified" or steps == MAX_EXPLORE_DEPTH)
+                             and (steps != 0 or depth == 0))
+                    self.assertEqual(accepted([encode(steps, depth, frontier)], 3), valid, (steps, depth, frontier))
+        natural = encode()
+        for bad in (encode(8.0), encode(True), encode("8"), encode(frontier="private/path"),
+                    natural.replace("false", "true"), natural.replace('"original":"not_run"', '"original":"pass"'),
+                    natural.replace('"verified_steps":8', '"verified_steps":08'), natural + "\n",
+                    natural[:-1] + ',"path":"private"}', natural[:-1] + ',"status":"not_run"}',
+                    natural[:-1] + ',"raw":"' + "x" * 300 + '"}'):
+            self.assertFalse(accepted([bad], 3), bad)
+        for rows, code in (([natural], 0), ([natural], 2), ([natural, natural], 3), ([], 3), ([3], 3)):
+            self.assertFalse(accepted(rows, code))
+        refusal_rows = re.findall(r"""'ENTIS_PORT_CONTINUOUS=(\{"comparison":"not_run","original":"not_run","right":"incomplete".*?\})'""",
+                                  WORKFLOW)
+        self.assertEqual(len(refusal_rows), 2)
+        for row in refusal_rows:
+            self.assertNotRegex(row, r"verified_steps|max_modal_depth")
+
     def test_entis_port_title_admits_only_finite_right_receipt_formats(self):
         branch = WORKFLOW.split('tools/runtime_compare/$stage', 1)[1].split(
             "            if ($entisPortTitle) {", 1)[1].split("            if ($entisTitleStatic) {", 1)[0]

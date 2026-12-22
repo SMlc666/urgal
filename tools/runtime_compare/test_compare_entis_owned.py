@@ -11,8 +11,10 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import compare_entis_owned as owned
+import stage_entis_original as staging
 
 
 def trace(header, events):
@@ -226,6 +228,101 @@ class EntisOwnedTests(unittest.TestCase):
                                                 prior_original_trace=Path("not-approved"))
             self.assertEqual((code, report["first"]["kind"]), (2, "profile_unavailable"))
         command.assert_not_called()
+
+    def test_continuous_port_stages_exact_filter_before_launch_and_cleans_it(self):
+        tree = "c" * 40
+        members = {name: ("generated " + name).encode() for name in staging.MEMBERS}
+        members["system/input.xml"] = b"<generated-filter/>"
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            archive = parent / "fixture.zip"
+            with zipfile.ZipFile(archive, "w") as out:
+                for name, data in members.items():
+                    out.writestr("demo/" + name, data)
+                for n in range(45 - len(members)):
+                    out.writestr("demo/unused-%d" % n, "")
+            data = archive.read_bytes()
+            paths = []
+            result = {"status": "not_run", "original": "not_run"}
+
+            def port_only(game, _godot, _run, fingerprint):
+                paths.append(game)
+                self.assertEqual(fingerprint, tree)
+                self.assertEqual((game / "system/input.xml").read_bytes(), members["system/input.xml"])
+                return result, 3
+
+            with patch.object(owned, "os", SimpleNamespace(name="nt")), \
+                 patch.object(staging, "ZIP_SIZE", len(data)), \
+                 patch.object(staging, "ZIP_SHA256", hashlib.sha256(data).hexdigest()), \
+                 patch.object(owned.native, "EXE_SHA256", hashlib.sha256(members["yosuga.exe"]).hexdigest()), \
+                 patch.object(owned.native, "CSX_SHA256", hashlib.sha256(members["system/yosuga.csx"]).hexdigest()), \
+                 patch.object(owned, "_port_input_only", side_effect=port_only) as walk, \
+                 patch.object(owned, "_port_title_only") as legacy, \
+                 patch.object(owned, "command", side_effect=[
+                     SimpleNamespace(returncode=0, stdout=tree.encode("ascii")),
+                     SimpleNamespace(returncode=0), SimpleNamespace(returncode=0)]) as command:
+                options = {"route": owned.RIGHT_TITLE_ROUTE, "port_continuous": True,
+                           "windows_codec": Path("codec.dll")}
+                self.assertEqual(owned.compare_owned(archive, None, parent, **options), (result, 3))
+                self.assertFalse(paths[0].parent.exists())
+                self.assertEqual(owned.compare_owned(parent, None, parent, **options),
+                                 ({"status": "not_run", "first": {"kind": "port_stage_unverified"}}, 2))
+                archive.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+                self.assertEqual(owned.compare_owned(archive, None, parent, **options),
+                                 ({"status": "not_run", "first": {"kind": "port_stage_unverified"}}, 2))
+                self.assertEqual(tuple(parent.iterdir()), (archive,))
+                walk.assert_called_once()
+                legacy.assert_not_called()
+                self.assertEqual([call.args[0][0] for call in command.call_args_list], ["git", "git", sys.executable])
+                self.assertIn("--windows-codec", command.call_args_list[-1].args[0])
+
+    def test_continuous_opt_in_never_enters_original_route(self):
+        with patch.object(owned, "command") as command, patch.object(owned, "stage") as stage:
+            for route, prior in (("title", None), ("config", None), (owned.RIGHT_TITLE_ROUTE, Path("unknown"))):
+                report, rc = owned.compare_owned(None, None, None, route=route, prior_original_trace=prior,
+                                                 port_continuous=True)
+                self.assertEqual((report, rc), ({"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2))
+            command.assert_not_called()
+            stage.assert_not_called()
+
+    def test_owned_input_open_frontier_does_not_release_a_partial_walk(self):
+        tree = "c" * 40
+        profile = {"right": {"adapter": owned.ENTIS_INPUT_ADAPTER, "fingerprint": tree},
+                   "events": owned._ENTIS_INPUT_EVENTS}
+        header = {"schema": 1, **profile["right"], "status": "ready"}
+
+        def state(scene, depth):
+            return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "modal_depth": depth}}
+
+        @contextmanager
+        def open_port(_godot, _profile, _game, *, port_tree, progress):
+            self.assertEqual(port_tree, tree)
+            progress("port_offer_ready")
+            title = {"state": state("title", 0), "enabled": ["continue"],
+                     "terminal": False, "catalog_complete": False}
+            modal = dict(title, state=state("front_modal", 1), enabled=["cancel_request"])
+            live = title
+
+            @contextmanager
+            def choose():
+                nonlocal live
+                live = modal
+                yield io.BytesIO(trace(header, [owned.accepted_action("continue"), modal["state"]]))
+
+            @contextmanager
+            def lost():
+                raise owned.Refused("private asset path: no independent successor")
+                yield
+
+            yield SimpleNamespace(header=header, observe=lambda: live,
+                                  actions={"continue": choose, "cancel_request": lost})
+
+        with patch.object(owned, "_import_owned_port", return_value=None), \
+             patch.object(owned, "start_entis_authored_input_port", open_port):
+            self.assertEqual(owned._port_input_only(None, None, None, tree),
+                             ({"status": "not_run", "first": {"kind": "port_response_unverified"},
+                               "original": "not_run", "right": {"status": "incomplete",
+                                                                 "catalog_complete": False}}, 2))
 
     def test_file_capture_waits_for_primary_not_inherited_pipe_eof(self):
         primary = """
