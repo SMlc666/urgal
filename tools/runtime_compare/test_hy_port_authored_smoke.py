@@ -232,9 +232,10 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         sessions = []
 
         @contextlib.contextmanager
-        def start(godot, profile, game, *, port_tree, project, diagnostic, progress):
+        def start(godot, profile, game, *, port_tree, project, diagnostic, progress, acceptance_timing):
             self.assertTrue(diagnostic)
             self.assertTrue(callable(progress))
+            self.assertFalse(acceptance_timing)
             self.assertEqual((godot, game, project), (self.godot, self.game, self.root))
             self.assertEqual(profile["right"], {"adapter": HY_POINTER_ADAPTER, "fingerprint": port_tree})
             self.assertEqual(port_tree, "d" * 40)
@@ -280,7 +281,8 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                 progress = []
                 with patch.object(smoke, "start_hy_authored_pointer_port", side_effect=OwnedPortFailure(phase)):
                     self.assertEqual(smoke._pointer_only(self.game, self.godot, "d" * 40,
-                                                         self.root, progress.append), ("POINTER_UNVERIFIED", 2))
+                                                         self.root, progress.append, acceptance_timing=True),
+                                     ("POINTER_UNVERIFIED", 2))
                 self.assertEqual(progress, ["port_launch", phase])
 
     def test_continuous_cli_serializes_known_phases_and_never_exception_text(self):

@@ -245,7 +245,8 @@ class EntisOwnedTests(unittest.TestCase):
             paths = []
             result = {"status": "not_run", "original": "not_run"}
 
-            def port_only(game, _godot, _run, fingerprint):
+            def port_only(game, _godot, _run, fingerprint, *, acceptance_timing):
+                self.assertTrue(acceptance_timing)
                 paths.append(game)
                 self.assertEqual(fingerprint, tree)
                 self.assertEqual((game / "system/input.xml").read_bytes(), members["system/input.xml"])
@@ -262,7 +263,7 @@ class EntisOwnedTests(unittest.TestCase):
                      SimpleNamespace(returncode=0, stdout=tree.encode("ascii")),
                      SimpleNamespace(returncode=0), SimpleNamespace(returncode=0)]) as command:
                 options = {"route": owned.RIGHT_TITLE_ROUTE, "port_continuous": True,
-                           "windows_codec": Path("codec.dll")}
+                           "windows_codec": Path("codec.dll"), "acceptance_timing": True}
                 self.assertEqual(owned.compare_owned(archive, None, parent, **options), (result, 3))
                 self.assertFalse(paths[0].parent.exists())
                 self.assertEqual(owned.compare_owned(parent, None, parent, **options),
@@ -282,6 +283,9 @@ class EntisOwnedTests(unittest.TestCase):
                 report, rc = owned.compare_owned(None, None, None, route=route, prior_original_trace=prior,
                                                  port_continuous=True)
                 self.assertEqual((report, rc), ({"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2))
+            report, rc = owned.compare_owned(None, None, None, route=owned.RIGHT_TITLE_ROUTE,
+                                             acceptance_timing=True)
+            self.assertEqual((report, rc), ({"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2))
             command.assert_not_called()
             stage.assert_not_called()
 
@@ -295,7 +299,8 @@ class EntisOwnedTests(unittest.TestCase):
             return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "modal_depth": depth}}
 
         @contextmanager
-        def open_port(_godot, _profile, _game, *, port_tree, progress):
+        def open_port(_godot, _profile, _game, *, port_tree, progress, acceptance_timing):
+            self.assertTrue(acceptance_timing)
             self.assertEqual(port_tree, tree)
             progress("port_offer_ready")
             title = {"state": state("title", 0), "enabled": ["continue"],
@@ -319,7 +324,7 @@ class EntisOwnedTests(unittest.TestCase):
 
         with patch.object(owned, "_import_owned_port", return_value=None), \
              patch.object(owned, "start_entis_authored_input_port", open_port):
-            self.assertEqual(owned._port_input_only(None, None, None, tree),
+            self.assertEqual(owned._port_input_only(None, None, None, tree, acceptance_timing=True),
                              ({"status": "not_run", "first": {"kind": "port_response_unverified"},
                                "original": "not_run", "right": {"status": "incomplete",
                                                                  "catalog_complete": False}}, 2))

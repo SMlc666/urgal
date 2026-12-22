@@ -19,12 +19,15 @@ var _ticket: RefCounted
 var _busy := false
 var _title_canvas_identity: Callable
 var _settle_ms: int
+var _acceptance_timing: bool
 
 
-func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS) -> void:
+func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
+		acceptance_timing := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
+	_acceptance_timing = acceptance_timing
 	_player = host.active_player as KogadoHyMainPlayer if is_instance_valid(host) else null
 	if _player != null and _player.is_inside_tree():
 		_engine = _player.engine
@@ -109,8 +112,10 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		canvas.attach(_fb, _title_canvas_identity, CanvasWindow.MAX_FRAMES, CanvasWindow.MAX_ALLOWED_SAMPLE_GAP_US)
 	var on_release := func(scope: StringName, received: String) -> void:
 		if _same_session():
-			receiver.append([scope, received, _fb.perf_submit_sequence])
-			if canvas != null and receiver.size() == 1 and scope == offer.scope and received == action:
+			var first_match: bool = receiver.is_empty() and scope == offer.scope and received == action
+			var accepted_at := Time.get_ticks_usec() if _acceptance_timing and first_match else -1
+			receiver.append([scope, received, _fb.perf_submit_sequence, accepted_at])
+			if canvas != null and first_match:
 				canvas.mark_accepted() # provisional until the existing command/settled seal
 	var on_submit := func(seq: int, _stamp: int, image: Image) -> void:
 		if _same_session() and image.get_size() == _fb.logical_size:
@@ -145,6 +150,9 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 				var state := _settled_state()
 				if not state.is_empty():
 					result = {"kind": "action", "accepted": action, "state": state}
+					if _acceptance_timing and receiver[0][3] >= 0:
+						# Only the separately verified release and settled CPU owner bound the span.
+						result["acceptance_duration_us"] = Time.get_ticks_usec() - int(receiver[0][3])
 					if canvas != null:
 						result["canvas_window"] = canvas.finish_settled(cpu.seq)
 					break

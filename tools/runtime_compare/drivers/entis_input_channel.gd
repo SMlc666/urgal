@@ -25,7 +25,8 @@ static func _state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 3 or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
+	var timing := args.size() == 4 and args[3] == WIRE.ACCEPTANCE_TIMING_FLAG
+	if (args.size() != 3 and not timing) or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
 			or not args[2].is_absolute_path() or not DirAccess.dir_exists_absolute(args[2]) \
 			or not ClassDB.class_exists("YzkCodec"):
 		quit(2)
@@ -41,14 +42,14 @@ func _run() -> void:
 	root.add_child(launcher)
 	var step := -1
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
-		var session := OWNED_INPUT.new(launcher)
+		var session := OWNED_INPUT.new(launcher, timing)
 		var deadline := Time.get_ticks_msec() + 45_000
 		while Time.get_ticks_msec() < deadline and session._same_session():
 			await process_frame
 			var view := session.observe()
 			if not view.is_empty() and view.state.scene == "title" and not view.candidates.is_empty():
 				step = await WIRE.serve(session, args[1], PREFIX, CODES, _state.bind(session),
-					Callable(), Callable(), PackedStringArray(), WIRE.MAX_ACTIONS)
+					Callable(), Callable(), PackedStringArray(), WIRE.MAX_ACTIONS, {}, timing)
 				break
 	launcher.stop_game()
 	var clean := launcher.active_player == null and launcher.active_engine == null

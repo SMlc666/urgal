@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from compare import MAX_EVENT_COUNT_DIFFS, Refused, compare, explore, load_profile, read_trace, replay
 from demo import CASES, ROOT, demo_rows
+from owned_explorer_pipe import MAX_ACCEPTANCE_DURATION_US
 from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, HY_AUTHORED_ADAPTER,
                            HY_CODES, HY_POINTER_ADAPTER, HY_PREFIX, HY_STATES,
                            TIMEOUT as _CHANNEL_TIMEOUT,
@@ -948,6 +949,14 @@ _HY_CHANNEL = TitleChannel(
 _CHANNEL_GODOT = os.environ.get("URGAL_GENERATED_CHANNEL_GODOT") or os.environ.get("URGAL_ENTIS_CHANNEL_GODOT")
 
 
+def _assert_observed_durations(test, samples):
+    for sample in samples:
+        test.assertEqual(set(sample), {"action", "status", "duration_us"})
+        test.assertEqual(sample["status"], "observed")
+        test.assertIs(type(sample["duration_us"]), int)
+        test.assertTrue(0 < sample["duration_us"] <= MAX_ACCEPTANCE_DURATION_US)
+
+
 def _start_generated_title_port(godot, profile, channel, mode, accepts):
     return start_title_port(godot, channel, _channel_header(profile, "right"), (mode,), accepts)
 
@@ -1151,8 +1160,14 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                 # The codec gate already imported this project. The real
                 # probe chooses live offers and reports only after close.
                 with patch.object(owned, "_import_owned_port", return_value=None):
-                    summary, rc = owned._port_input_only(game, self.godot, game.parent, tree)
+                    summary, rc = owned._port_input_only(game, self.godot, game.parent, tree,
+                                                         acceptance_timing=layout == "both")
                 self.assertEqual(rc, 3)
+                if layout == "both":
+                    samples = summary["right"].pop("acceptance_timing")
+                    self.assertEqual(len(samples), 8)
+                    self.assertEqual({s["action"] for s in samples}, {"config", "continue", "cancel_request"})
+                    _assert_observed_durations(self, samples)
                 self.assertEqual(summary, {"status": "not_run", "first": {"kind": "original_not_run"},
                                            "original": "not_run", "right": {
                                                "status": "observed", "catalog_complete": False,
@@ -1497,7 +1512,8 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "selection": selection}}
 
         with self._staged_title() as (project, game):
-            with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree, project=project) as port:
+            with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree, project=project,
+                                                acceptance_timing=True) as port:
                 def check_view(state, enabled):
                     self.assertEqual(port.observe(), {"state": state, "enabled": enabled,
                                                       "terminal": False, "catalog_complete": False})
@@ -1521,13 +1537,21 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                 check_view(story, [])  # A scoped observation, not a terminal game state.
                 self.assertEqual(port.history, ["free_play", "next", "exit", "start"])
             self.assertEqual(port.proc.returncode, 0)
+            self.assertEqual([s["action"] for s in port.acceptance_timings], port.history)
+            _assert_observed_durations(self, port.acceptance_timings)
 
     def test_owned_pointer_smoke_follows_staged_launcher_offers(self):
         from run_hy_port_authored_smoke import _pointer_only
 
         with self._staged_title() as (project, game):
             result, code = _pointer_only(game, self.godot, "f" * 40, project)
+            timed, timed_code = _pointer_only(game, self.godot, "f" * 40, project, acceptance_timing=True)
         self.assertEqual(code, 3, result)
+        self.assertEqual(timed_code, code, timed)
+        samples = timed["right"].pop("acceptance_timing")
+        self.assertEqual(len(samples), result["right"]["verified_steps"])
+        _assert_observed_durations(self, samples)
+        self.assertEqual(timed, result)
         self.assertEqual(result, {
             "status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
             "right": {"status": "observed", "catalog_complete": False, "frontier": "actions_unverified",
@@ -1562,7 +1586,8 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                     with patch("title_channel._verify_hy_pointer_saves", inspect), patch.dict(os.environ, {
                             "URGAL_OWNED_EXPLORER_SAVE_DIR": str(outside), "HOME": str(outside),
                             "APPDATA": str(outside), "USERPROFILE": str(outside)}):
-                        result, code = _pointer_only(game, self.godot, "e" * 40, project, phases.append)
+                        result, code = _pointer_only(game, self.godot, "e" * 40, project, phases.append,
+                                                     acceptance_timing=True)
                     self.assertEqual(phases[-3:], ["port_close", "port_child_exit", "port_save_scope"])
                     self.assertEqual(len(directories), 1)
                     self.assertFalse(directories[0].exists(), "owned scope was not removed after process exit")
@@ -1572,6 +1597,9 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                         self.assertEqual((result, code), ("POINTER_UNVERIFIED", 2))
                     else:
                         self.assertEqual(code, 3, result)
+                        samples = result["right"].pop("acceptance_timing")
+                        self.assertEqual(len(samples), 4)
+                        _assert_observed_durations(self, samples)
                         self.assertEqual(result, {
                             "status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
                             "right": {"status": "observed", "catalog_complete": False,
@@ -1590,7 +1618,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                 with start_hy_authored_pointer_port(self.godot, profile, empty, port_tree=tree, diagnostic=True):
                     self.fail("missing owned game was offered to the walker")
 
-    def test_owned_pointer_diagnostic_refuses_a_trailing_close_byte(self):
+    def test_owned_pointer_diagnostic_refuses_a_trailing_close_byte_and_withholds_timing(self):
         from owned_explorer_pipe import OwnedPortFailure
         from title_channel import _HY_POINTER_EVENTS
 
@@ -1598,13 +1626,18 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
         profile = {"right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}, "events": _HY_POINTER_EVENTS}
         with self._staged_title() as (project, game):
             with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree,
-                                                 project=project, diagnostic=True) as port:
+                                                 project=project, diagnostic=True, acceptance_timing=True) as port:
+                with port.actions["free_play"]() as window:
+                    rows = read_trace(profile, "right", window)
+                self.assertEqual((len(rows), rows[0]), (2, _accepted_action("free_play")))
                 port._send(b"Xx")  # Owned synthetic child, deliberately invalid close with extra data.
                 port.proc.stdin.close()
                 with self.assertRaisesRegex(OwnedPortFailure, "^port_close$"):
                     port._reply("closed", set())
                 self.assertEqual(port.proc.returncode, 2)
-                self.assertEqual(port.history, [])
+                self.assertEqual(port.history, ["free_play"])
+            with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                _ = port.acceptance_timings
 
     def test_hy_refuses_an_entis_only_action_code(self):
         with _start_generated_title_port(self.godot, self.profile, _HY_CHANNEL, "both", self.accepted) as port:

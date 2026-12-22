@@ -19,10 +19,12 @@ var _local_modals := {}
 var _offer := {}
 var _ticket: RefCounted
 var _busy := false
+var _acceptance_timing: bool
 
 
-func _init(launcher: UrgalLauncher) -> void:
+func _init(launcher: UrgalLauncher, acceptance_timing := false) -> void:
 	_launcher = launcher
+	_acceptance_timing = acceptance_timing
 	_player = launcher.active_player as Player if is_instance_valid(launcher) else null
 	if is_instance_valid(_player) and _player.is_inside_tree():
 		_engine = launcher.active_engine
@@ -143,6 +145,8 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 						var state := _state(successor)
 						if not state.is_empty():
 							result = {"kind": "action", "accepted": action, "state": state}
+							if _acceptance_timing and receipt.has("accepted_at_us"):
+								result["acceptance_duration_us"] = Time.get_ticks_usec() - int(receipt.accepted_at_us)
 							break
 			await tree.process_frame
 		if not signal_.is_null() and signal_.is_connected(listener):
@@ -157,6 +161,13 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 	return result
 
 
+func _mark_consumed(receipt: Dictionary, on_consumed: Callable) -> void:
+	if _acceptance_timing:
+		receipt["accepted_at_us"] = Time.get_ticks_usec()
+	if on_consumed.is_valid():
+		on_consumed.call()
+
+
 func _arm_receipt(offer: Dictionary, action: String, receipt: Dictionary, on_consumed: Callable) -> Dictionary:
 	if offer.scope == &"title":
 		if Title.submit_title_action(_player, offer.title, action).get("name") != action:
@@ -168,8 +179,8 @@ func _arm_receipt(offer: Dictionary, action: String, receipt: Dictionary, on_con
 			watch.listener.call(owner, seq, sprite, output)
 			receipt.seen = watch.state.seen
 			receipt.matched = _same_session() and watch.state.name == action
-			if receipt.matched and on_consumed.is_valid():
-				on_consumed.call()
+			if receipt.matched:
+				_mark_consumed(receipt, on_consumed)
 		return {"signal": _host.native_command_consumed, "listener": on_title}
 	if action != "cancel_request":
 		return {}
@@ -201,6 +212,6 @@ func _arm_receipt(offer: Dictionary, action: String, receipt: Dictionary, on_con
 		receipt.seen += 1
 		receipt.matched = _same_session() and receipt.seen == 1 and w == window and owner == frame and f == filter \
 			and scope == offer.owner.scope and query == index and seq == serial and value == 1
-		if receipt.matched and on_consumed.is_valid():
-			on_consumed.call()
+		if receipt.matched:
+			_mark_consumed(receipt, on_consumed)
 	return {"signal": _vm.scoped_filter_press_returned, "listener": on_filter}

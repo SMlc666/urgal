@@ -2,6 +2,8 @@ extends RefCounted
 ## Bounded transport for an already owned player, independent of its engine.
 ## Neither owner identities, positions, nor bookmarks cross this wire.
 const MAX_ACTIONS := 8
+const ACCEPTANCE_TIMING_FLAG := "--owned-acceptance-timing"
+const MAX_ACCEPTANCE_DURATION_US := 60_000_000
 const INCOMPLETE_MEDIA := ["capture_gap", "source_unavailable", "unverified"]
 
 
@@ -47,7 +49,7 @@ static func mark_failure(diagnostic: Dictionary, step: int, phase: String) -> vo
 
 static func serve(session: Variant, nonce: String, prefix: String, codes: Dictionary, map_state: Callable,
 		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray(),
-		action_limit := 2, diagnostic := {}) -> int:
+		action_limit := 2, diagnostic := {}, acceptance_timing := false) -> int:
 	if not is_nonce(nonce) or action_limit < 1 or action_limit > MAX_ACTIONS:
 		return -1
 	var receipt := {}
@@ -66,6 +68,12 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 			"state": ready, "enabled": Array(view.candidates)}
 		if step > 0:
 			row["accepted"] = receipt.accepted
+			if acceptance_timing:
+				# One bounded engine-local span, never a timestamp or trace event.
+				var duration: Variant = receipt.get("acceptance_duration_us")
+				row["acceptance_timing"] = {"status": "observed", "duration_us": duration} \
+					if typeof(duration) == TYPE_INT and duration > 0 and duration <= MAX_ACCEPTANCE_DURATION_US \
+					else {"status": "unobserved"}
 			if media_actions.is_empty() or media_actions.has(receipt.accepted):
 				if map_visual.is_valid():
 					row["visual"] = _visual(map_visual.call(receipt))

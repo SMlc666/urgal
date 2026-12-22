@@ -323,7 +323,7 @@ def _verify_hy_pointer_saves(root):
 
 
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
-                                   progress=lambda _: None, diagnostic=False):
+                                   progress=lambda _: None, diagnostic=False, acceptance_timing=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
     from owned_explorer_pipe import OwnedPort, start_owned_port
 
@@ -337,7 +337,7 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
                             header, b"HY_POINTER_CHANNEL_V1 ", _HY_POINTER_CODES, _hy_pointer_state,
                             timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress,
-                            verify_saves=_verify_hy_pointer_saves, **options)
+                            verify_saves=_verify_hy_pointer_saves, acceptance_timing=acceptance_timing, **options)
 
 
 def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT,
@@ -358,7 +358,7 @@ def _entis_input_state(state):
 
 
 def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=PROJECT,
-                                    progress=lambda _: None):
+                                    progress=lambda _: None, acceptance_timing=False):
     """Opt-in owned Entis semantic session, not the title-only pinned probe."""
     from owned_explorer_pipe import start_owned_port
 
@@ -369,7 +369,7 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
                             "--entis-input-channel-v1", (str(game),), header, b"ENTIS_INPUT_CHANNEL_V1 ",
                             _ENTIS_INPUT_CODES, _entis_input_state, timeout=65,
-                            action_limit=MAX_EXPLORE_DEPTH, progress=progress)
+                            action_limit=MAX_EXPLORE_DEPTH, progress=progress, acceptance_timing=acceptance_timing)
 
 
 def _start_authored_title_port(godot, profile, game, port_tree, project, progress, channel, adapter):

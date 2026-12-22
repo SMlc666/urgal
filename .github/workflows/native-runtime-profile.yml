@@ -100,11 +100,15 @@ on:
         description: Sample continued Godot input only (Entis Port Title exact cache, no original launch)
         type: boolean
         default: false
+      owned_acceptance_timing:
+        description: Include bounded acceptance-to-ready durations in either exact-cache Godot-only continuous receipt
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   cache_canary_seed:
-    if: github.event_name == 'pull_request' && !inputs.entis_port_continuous && !inputs.hy_port_continuous
+    if: github.event_name == 'pull_request' && !inputs.entis_port_continuous && !inputs.hy_port_continuous && !inputs.owned_acceptance_timing
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -120,7 +124,7 @@ jobs:
           enableCrossOsArchive: true
   contract:
     needs: cache_canary_seed
-    if: ${{ !cancelled() && !inputs.entis_port_continuous && !inputs.hy_port_continuous && inputs.profile != 'hy-sr-inspect-sealed-logs' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && inputs.profile != 'entis-yosuga-title-static' && inputs.profile != 'entis-yosuga-port-title' && (github.event_name != 'pull_request' || needs.cache_canary_seed.result == 'success') }}
+    if: ${{ !cancelled() && !inputs.entis_port_continuous && !inputs.hy_port_continuous && !inputs.owned_acceptance_timing && inputs.profile != 'hy-sr-inspect-sealed-logs' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && inputs.profile != 'entis-yosuga-title-static' && inputs.profile != 'entis-yosuga-port-title' && (github.event_name != 'pull_request' || needs.cache_canary_seed.result == 'success') }}
     runs-on: windows-2025
     timeout-minutes: 9
     steps:
@@ -171,6 +175,7 @@ jobs:
   hy_cache_relay:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (!inputs.owned_acceptance_timing || inputs.hy_port_continuous) &&
       !inputs.entis_port_continuous &&
       (!inputs.hy_port_continuous || (inputs.profile == 'hy-sr-port-authored-smoke' && inputs.hy_rhythm_source == 'cache' && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
       !inputs.entis_port_continuous && !inputs.hy_title_release_static && !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace &&
@@ -252,6 +257,7 @@ jobs:
   entis_cache_seed:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (!inputs.owned_acceptance_timing || inputs.entis_port_continuous) &&
       (!inputs.entis_port_continuous || inputs.profile == 'entis-yosuga-port-title') &&
       !inputs.hy_port_continuous &&
       !inputs.hy_title_release_static &&
@@ -341,6 +347,7 @@ jobs:
     needs: [hy_cache_relay, entis_cache_seed]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (!inputs.owned_acceptance_timing || ((inputs.hy_port_continuous && !inputs.entis_port_continuous) || (inputs.entis_port_continuous && !inputs.hy_port_continuous))) &&
       (!inputs.entis_port_continuous || inputs.profile == 'entis-yosuga-port-title') &&
       (!inputs.hy_port_continuous || (inputs.profile == 'hy-sr-port-authored-smoke' && inputs.hy_rhythm_source == 'cache' && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
       !inputs.entis_port_continuous && !inputs.hy_title_release_static && !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace &&
@@ -440,6 +447,7 @@ jobs:
           ENTIS_TITLE_WINDOW_ENTRY_CACHE_EXACT: ${{ (inputs.entis_title_window_entry || inputs.entis_title_window_locator) && needs.entis_cache_seed.outputs.portable_key != '' && steps.entis_cache.outputs.cache-hit == 'true' && steps.entis_cache.outputs.cache-matched-key == needs.entis_cache_seed.outputs.portable_key }}
           ENTIS_PORT_TITLE_CACHE_EXACT: ${{ inputs.profile == 'entis-yosuga-port-title' && needs.entis_cache_seed.outputs.portable_key != '' && steps.entis_cache.outputs.cache-hit == 'true' && steps.entis_cache.outputs.cache-matched-key == needs.entis_cache_seed.outputs.portable_key }}
           ENTIS_PORT_CONTINUOUS: ${{ inputs.entis_port_continuous }}
+          OWNED_ACCEPTANCE_TIMING: ${{ inputs.owned_acceptance_timing }}
           ENTIS_MEASURE_BGM: ${{ inputs.entis_measure_bgm }}
           ENTIS_RETURN_FROM_CONFIG: ${{ inputs.entis_return_from_config }}
           HY_DRIVE_ID: ${{ !inputs.entis_title_window_locator && !inputs.entis_title_window_entry && inputs.profile != 'entis-yosuga-port-title' && inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && inputs.profile != 'entis-yosuga-first-dialogue' && inputs.profile != 'entis-yosuga-title-static' && secrets.SR_OPENING_THIRD_DRIVE_FILE_ID || '' }}
@@ -458,6 +466,29 @@ jobs:
           HY_ALTERNATE_DRIVE_ID: ${{ inputs.profile == 'hy-sr-rhythm-natural' && inputs.hy_rhythm_source == 'alternate' && secrets.SR_OPENING_ALTERNATE_DRIVE_FILE_ID || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
+          function Read-OwnedAcceptanceTiming([string]$engine, [object[]]$rows) {
+            if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 1024) { return $null }
+            switch -CaseSensitive ($engine) {
+              'hy' { $actions = 'back|exit|free_play|next|start'; $boundary = 'hy_viewport_release_to_cpu_ready' }
+              'entis' { $actions = 'cancel_request|config|continue'; $boundary = 'entis_typed_consume_to_projection_ready' }
+              default { return $null }
+            }
+            # Accept only the CLI's canonical scalar array. The original receipt
+            # regex below still checks every other key, status and settlement.
+            $rowPattern = '\{"action":"(?:' + $actions + ')",(?:"duration_us":(?<duration>[1-9][0-9]{0,7}),"status":"observed"|"status":"unobserved")\}'
+            $head = '\A(?<head>\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{)'
+            $list = '"acceptance_timing":\[(?<timing>(?:(?<step>' + $rowPattern + ')(?:,(?<step>' + $rowPattern + ')){0,7})?)\],'
+            $parsed = [regex]::Match($rows[0], $head + $list + '(?<tail>.+)\z')
+            if (!$parsed.Success) { return $null }
+            foreach ($value in $parsed.Groups['duration'].Captures) {
+              if ([int]$value.Value -gt 60000000) { return $null }
+            }
+            return @{
+              Line = $parsed.Groups['head'].Value + $parsed.Groups['tail'].Value
+              Steps = $parsed.Groups['step'].Captures.Count
+              Suffix = ',"timing_boundary":"' + $boundary + '","acceptance_timing":[' + $parsed.Groups['timing'].Value + ']}'
+            }
+          }
           $id = ''
           $compatProfiles = @('hy-sr-next-ja-jp-compatibility', 'hy-sr-voiced-ja-jp-compatibility')
           $hyProfiles = @('hy-sr', 'hy-sr-next', 'hy-sr-rhythm-natural', 'hy-sr-paired-natural', 'hy-sr-port-authored-smoke', 'hy-sr-title-census', 'hy-sr-title-explore') + $compatProfiles
@@ -526,6 +557,15 @@ jobs:
             Write-Output 'ENTIS_PORT_CONTINUOUS=EXACT_CACHE_ONLY'
             exit 2
           }
+          $ownedAcceptanceTiming = $env:OWNED_ACCEPTANCE_TIMING -ceq 'true'
+          if ((![string]::IsNullOrEmpty($env:OWNED_ACCEPTANCE_TIMING) -and $env:OWNED_ACCEPTANCE_TIMING -cnotin @('false', 'true')) -or
+              ($ownedAcceptanceTiming -and !(($hyPortContinuous -and !$entisPortContinuous -and $hyPortSmoke -and $env:HY_PORT_CONTINUOUS_CACHE_EXACT -ceq 'true') -or
+                  ($entisPortContinuous -and !$hyPortContinuous -and $entisPortTitle -and $env:ENTIS_PORT_TITLE_CACHE_EXACT -ceq 'true')))) {
+            Write-Output 'OWNED_ACCEPTANCE_TIMING=EXACT_CACHE_PORT_ONLY'
+            exit 2
+          }
+          $ownedTimingOption = @()
+          if ($ownedAcceptanceTiming) { $ownedTimingOption += '--owned-acceptance-timing' }
           $entisFromCache = ($firstDialogue -or $entisTitleStatic -or $entisPortTitle -or $env:GAME_PROFILE -ceq 'entis-yosuga-config') -and $env:ENTIS_CONFIG_SOURCE -ceq 'cache'
           $returnFromConfig = $env:ENTIS_RETURN_FROM_CONFIG -ceq 'true'
           $measureBgm = $env:ENTIS_MEASURE_BGM -ceq 'true'
@@ -698,18 +738,27 @@ jobs:
               $PSNativeCommandUseErrorActionPreference = $false
               $frontier = 'receipt_unverified'
               try {
-                $portRows = @(& py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$zip" "$godot" "$run" --route port_title --port-continuous --windows-codec "$codec" 2>$null)
+                $portRows = @(& py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$zip" "$godot" "$run" --route port_title --port-continuous --windows-codec "$codec" @ownedTimingOption 2>$null)
                 $portExit = $LASTEXITCODE
               } catch {
                 $portRows = @()
                 $portExit = 2
               }
+              $timedReceipt = $null
+              if ($ownedAcceptanceTiming -and $portExit -eq 3) {
+                $timedReceipt = Read-OwnedAcceptanceTiming 'entis' $portRows
+                $portRows = @(if ($timedReceipt) { $timedReceipt.Line })
+              }
               $continuousSeen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"(?<frontier>action_limit|actions_unverified)","max_modal_depth":(?<depth>[0-9]|[1-5][0-9]|6[0-4]),"status":"observed","verified_steps":(?<steps>[0-8])\},"status":"not_run"\}\z'
               if ($portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256) {
                 if ($portExit -eq 3 -and $portRows[0] -cmatch $continuousSeen -and
                     ($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8') -and
-                    ($Matches.steps -cne '0' -or $Matches.depth -ceq '0')) {
+                    ($Matches.steps -cne '0' -or $Matches.depth -ceq '0') -and
+                    (!$ownedAcceptanceTiming -or $timedReceipt.Steps -eq [int]$Matches.steps)) {
                   $entisPortReceipt = 'ENTIS_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"observed","catalog_complete":false,"frontier":"' + $Matches.frontier + '","max_modal_depth":' + $Matches.depth + ',"verified_steps":' + $Matches.steps + '}'
+                  if ($timedReceipt) {
+                    $entisPortReceipt = $entisPortReceipt.Substring(0, $entisPortReceipt.Length - 1) + $timedReceipt.Suffix
+                  }
                   exit 0
                 }
                 if ($portExit -eq 2 -and $portRows[0] -ceq '{"first":{"kind":"port_stage_unverified"},"status":"not_run"}') {
@@ -939,17 +988,26 @@ jobs:
                 # The only public result is the bounded owned receipt, after private cleanup.
                 $PSNativeCommandUseErrorActionPreference = $false
                 try {
-                  $portRows = @(& py -3.12 -B tools/runtime_compare/run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec" --continuous-pointer 2>$null)
+                  $portRows = @(& py -3.12 -B tools/runtime_compare/run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec" --continuous-pointer @ownedTimingOption 2>$null)
                   $portExit = $LASTEXITCODE
                 } catch {
                   $portRows = @()
                   $portExit = 2
                 }
+                $timedReceipt = $null
+                if ($ownedAcceptanceTiming -and $portExit -eq 3) {
+                  $timedReceipt = Read-OwnedAcceptanceTiming 'hy' $portRows
+                  $portRows = @(if ($timedReceipt) { $timedReceipt.Line })
+                }
                 $hyContinuousSeen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"(?<frontier>action_limit|actions_unverified)","status":"observed","verified_steps":(?<steps>[0-8])\},"status":"not_run"\}\z'
                 if ($portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256 -and
                     $portExit -eq 3 -and $portRows[0] -cmatch $hyContinuousSeen -and
-                    ($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8')) {
+                    ($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8') -and
+                    (!$ownedAcceptanceTiming -or $timedReceipt.Steps -eq [int]$Matches.steps)) {
                   $hyPortReceipt = 'HY_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"observed","catalog_complete":false,"frontier":"' + $Matches.frontier + '","verified_steps":' + $Matches.steps + '}'
+                  if ($timedReceipt) {
+                    $hyPortReceipt = $hyPortReceipt.Substring(0, $hyPortReceipt.Length - 1) + $timedReceipt.Suffix
+                  }
                   exit 0
                 }
                 $phase = 'public_receipt'
@@ -1055,7 +1113,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
   read_sealed_hy_logs:
-    if: github.event_name == 'workflow_dispatch' && !inputs.entis_port_continuous && !inputs.hy_port_continuous && !inputs.hy_title_release_static && !inputs.entis_title_window_locator && !inputs.entis_title_window_entry && inputs.profile == 'hy-sr-inspect-sealed-logs' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event_name == 'workflow_dispatch' && !inputs.entis_port_continuous && !inputs.hy_port_continuous && !inputs.owned_acceptance_timing && !inputs.hy_title_release_static && !inputs.entis_title_window_locator && !inputs.entis_title_window_entry && inputs.profile == 'hy-sr-inspect-sealed-logs' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 3

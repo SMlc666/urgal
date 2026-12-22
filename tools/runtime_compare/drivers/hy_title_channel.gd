@@ -17,13 +17,14 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 3 or args[0] not in ["--hy-title-channel-v1", "--hy-pointer-channel-v1",
-			"--hy-pointer-diagnostic-v1"]:
+	var mode := args[0] if not args.is_empty() else ""
+	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"]
+	var timing := continuous and args.size() == 4 and args[3] == OwnedWire.ACCEPTANCE_TIMING_FLAG
+	if (args.size() != 3 and not timing) or (not continuous and mode != "--hy-title-channel-v1"):
 		quit(2)
 		return
-	var continuous := args[0] != "--hy-title-channel-v1"
-	var diagnostic := {"step": 0, "phase": "port_boot"} if args[0] == "--hy-pointer-diagnostic-v1" else {}
-	var result := await serve(self, args[2], args[1], continuous, diagnostic)
+	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" else {}
+	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -52,7 +53,8 @@ static func _read_request(reader: Callable, nonce: String) -> String:
 	return code if code == "X" or ACTIONS.has(code) else ""
 
 
-static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {}) -> Dictionary:
+static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
+		timing := false) -> Dictionary:
 	if not game.is_absolute_path() or not DirAccess.dir_exists_absolute(game) or not OwnedWire.is_nonce(nonce):
 		return {}
 	var temp: DirAccess
@@ -94,9 +96,9 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 				if continuous:
 					if offer.targets.is_empty():
 						continue
-					var session := OwnedPointerSession.new(host, Callable(), 55000)
+					var session := OwnedPointerSession.new(host, Callable(), 55000, timing)
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, POINTER_ACTIONS,
-						_pointer_state, Callable(), Callable(), PackedStringArray(), OwnedWire.MAX_ACTIONS, diagnostic)
+						_pointer_state, Callable(), Callable(), PackedStringArray(), OwnedWire.MAX_ACTIONS, diagnostic, timing)
 					result = {"step": step} if step >= 0 else {}
 					break
 				print(PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))

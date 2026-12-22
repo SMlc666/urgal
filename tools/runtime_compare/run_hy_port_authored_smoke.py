@@ -92,7 +92,7 @@ def _pointer_actions(fields):
     raise Refused("explore_view")
 
 
-def _pointer_only(game, godot, tree, root, progress=lambda _: None):
+def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptance_timing=False):
     profile = {"right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}, "events": _HY_POINTER_EVENTS}
 
     def record(step):
@@ -101,9 +101,11 @@ def _pointer_only(game, godot, tree, root, progress=lambda _: None):
     progress("port_launch")
     try:
         with start_hy_authored_pointer_port(godot, profile, game, port_tree=tree, project=root,
-                                            diagnostic=True, progress=record) as port:
+                                            diagnostic=True, progress=record,
+                                            acceptance_timing=acceptance_timing) as port:
             states, frontier = walk_owned_actions(profile, port, {"scene": "title", "selection": "none"},
                                                  _pointer_actions, record)
+        timing = {"acceptance_timing": port.acceptance_timings} if acceptance_timing else {}
     except OwnedPortFailure as error:
         progress(error.args[0])
         return "POINTER_UNVERIFIED", 2
@@ -111,11 +113,14 @@ def _pointer_only(game, godot, tree, root, progress=lambda _: None):
         return "POINTER_UNVERIFIED", 2
     return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
             "right": {"status": "observed", "catalog_complete": False, "verified_steps": len(states) - 1,
-                      "frontier": frontier}}, 3
+                      "frontier": frontier, **timing}}, 3
 
 
-def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, progress=lambda _: None):
+def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, progress=lambda _: None,
+            acceptance_timing=False):
     progress("fixture_identity")
+    if acceptance_timing and not continuous_pointer:
+        return "POINTER_UNVERIFIED", 2
     installed = root / "native/bin/windows/urgal_native.dll"
     if (game != run / "game" or godot != run / "godot/Godot_v4.7-stable_win64_console.exe"
             or codec != run / "urgal-native/Release/urgal_native.dll"
@@ -152,7 +157,7 @@ def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, pro
     try:
         shutil.copyfile(codec, installed)
         if continuous_pointer:
-            return _pointer_only(game, godot, tree, root, progress)
+            return _pointer_only(game, godot, tree, root, progress, acceptance_timing=acceptance_timing)
         for name, script, delivery, extras, required in CASES:
             env = isolated_env(run, name, game if delivery == "env" else None)
             user_args = (str(game),) if delivery == "arg" else extras
@@ -196,7 +201,11 @@ def main():
         parser.add_argument(name, type=Path)
     parser.add_argument("--continuous-pointer", action="store_true",
                         help="sample scoped owned Godot offers instead of running the fixed smoke suite")
+    parser.add_argument("--owned-acceptance-timing", action="store_true",
+                        help="report engine-local acceptance-to-ready durations in continuous pointer mode")
     a = parser.parse_args()
+    if a.owned_acceptance_timing and not a.continuous_pointer:
+        parser.error("--owned-acceptance-timing requires --continuous-pointer")
     phase = "fixture_identity"
 
     def progress(step):
@@ -206,7 +215,8 @@ def main():
 
     try:
         label, code = outcome(*(path.resolve(strict=True) for path in (a.game, a.godot, a.run, a.codec)),
-                              continuous_pointer=a.continuous_pointer, progress=progress)
+                              continuous_pointer=a.continuous_pointer, progress=progress,
+                              acceptance_timing=a.owned_acceptance_timing)
     except (OSError, subprocess.SubprocessError, ValueError):
         label, code = "PORT_HOST_UNAVAILABLE", 2
     if a.continuous_pointer:

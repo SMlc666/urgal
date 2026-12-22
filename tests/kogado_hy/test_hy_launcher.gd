@@ -618,7 +618,7 @@ func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
 		var vm := p.engine.vm
 		var fb := p.framebuffer
 		var forms := p._forms
-		var session := OwnedPointerSession.new(host)
+		var session := OwnedPointerSession.new(host, Callable(), OwnedPointerSession.SETTLE_MS, true)
 		var receipts: Array[Array] = []
 		var dispatched: Array[Array] = []
 		var cpu := {"seq": -1, "scene": -1, "card": 0}
@@ -672,7 +672,7 @@ func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
 				fb.present() # An unowned submit invalidates the old selector projection.
 				refused = await session.submit(spent_projection, action)
 				_check(refused.is_empty() and session.observe().is_empty() and receipts.is_empty()
-					and p.extra_ui_renderer.captured_song_select().is_empty(), "No gesture from a stale rendered offer")
+					and p.extra_ui_renderer.captured_song_select().is_empty(), "No gesture or timing from a stale rendered offer")
 				p._render_current_state()
 				offer = session.observe()
 				if offer.is_empty():
@@ -686,6 +686,7 @@ func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
 				"Each discovered edge has a real matched dispatch and a separately settled successor")
 			if settled.is_empty():
 				break
+			_check(report.get("acceptance_duration_us", 0) > 0, "Measure only a verified release and settled owner")
 			var expected_scope := &"title" if state.scene == "title" else &"song_select"
 			_check(receipts.size() == 1 and receipts[0].slice(0, 2) == [expected_scope, action]
 				and dispatched == [[action, true]] and cpu.seq > receipts[0][2] and cpu.scene == p.app_state,
