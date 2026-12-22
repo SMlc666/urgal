@@ -229,6 +229,130 @@ static func _unsettled_title_action(tracked: Dictionary, selected: String) -> Di
 	return _title_refusal("port_ready_unverified")
 
 
+# Internal, one-frame successor catalog. This is not a transport action list:
+# the alias is a local WndSpriteCmd key, not a cross-engine semantic name.
+const MODAL_CATALOG_SPRITE_LIMIT := 2048
+const MODAL_CATALOG_ALIAS_LIMIT := 128
+
+
+static func _title_successor_scene(player: Variant, vm: CsxVMReader) -> String:
+	if player._runtime_trace_config and vm.call_stack[-2].name == "ConfigWindow::run" \
+			and vm.call_stack[-1].name == "GetCommand" and vm.call_stack[-1].return_ip == player.YOSUGA_CONFIG_POLL_RETURN:
+		return "config"
+	if player._runtime_trace_continue_load and player._is_continue_load_poll(vm.call_stack):
+		return "load"
+	return ""
+
+
+static func _modal_catalog_owner(player: Variant, scene: String) -> Array:
+	if not is_instance_valid(player) or not player.is_running or not player.is_title_mode \
+			or not player._runtime_trace_title or player.runtime_shutdown or player._presentation_held \
+			or player._native_input_suspended or player._native_pointer_commit_canceled or not player.is_visible_in_tree() \
+			or player._font_settings_screen != null or player._android_import_screen != null:
+		return []
+	var vm := player.vm as CsxVMReader
+	var host := player.host as CsxHostClass
+	if vm == null or host == null or vm.host != host or vm.is_halted or vm.is_synchronous_call \
+			or vm.call_stack.size() < 3 or scene.is_empty() or _title_successor_scene(player, vm) != scene \
+			or host.runtime_shutdown or host.pending_command_count() != 0 or host.has_pending_platform_input() \
+			or host.has_pending_scoped_input_press() or host.is_native_command_dispatch_pending() \
+			or player._pending_scroll_projection() != null or player.get_viewport().gui_is_dragging():
+		return []
+	var modal := vm.call_stack[-2]
+	var window := vm.native_ui_host_window()
+	if window == null or window.host != host or vm.front_native_modal_frame() != modal \
+			or not player._native_window_ready_for_input(window) \
+			or player._projected_redraw_window_id != window.get_instance_id() \
+			or player._projected_redraw_window_revision != window.redraw_revision \
+			or player._projected_redraw_host_revision != host.runtime_redraw_revision:
+		return []
+	return [scene, player.get_instance_id(), vm.get_instance_id(), host.get_instance_id(), window.get_instance_id(),
+		modal.get_instance_id(), vm.call_stack[-1].get_instance_id(), host.current_command_scope(), vm.ip,
+		window.redraw_revision, host.runtime_redraw_revision, Engine.get_process_frames()]
+
+
+static func arm_modal_catalog(player: Variant, scene: String) -> Dictionary:
+	var owner := _modal_catalog_owner(player, scene)
+	return {} if owner.is_empty() else {"scene": scene, "owner": owner, "spent": false}
+
+
+static func read_modal_catalog(player: Variant, lease: Dictionary) -> Dictionary:
+	if lease.get("spent") != false:
+		return {}
+	lease.spent = true # Never reuse a stale or ambiguous snapshot.
+	if not lease.get("scene") is String or not lease.get("owner") is Array:
+		return {}
+	var scene: String = lease.scene
+	var owner := _modal_catalog_owner(player, scene)
+	if owner.is_empty() or owner != lease.owner:
+		return {}
+	var vm := player.vm as CsxVMReader
+	var window := vm.native_ui_host_window()
+	var pending := vm.native_modal_surfaces(vm.call_stack[-2])
+	var seen := {}
+	var aliases: Array[Array] = []
+	while not pending.is_empty():
+		var sprite := pending.pop_back() as CsxHostClass.HostSprite
+		if sprite == null or sprite.get_root_window() != window or seen.size() >= MODAL_CATALOG_SPRITE_LIMIT:
+			return {}
+		var id := sprite.get_instance_id()
+		if seen.has(id):
+			continue # A modal can declare overlapping surface subtrees.
+		seen[id] = true
+		if pending.size() + sprite.children.size() > MODAL_CATALOG_SPRITE_LIMIT:
+			return {}
+		pending.append_array(sprite.children)
+		if not sprite.is_button or sprite.btn_id.is_empty() or not sprite.is_effectively_input_enabled() \
+				or not sprite._allows_sprite_hit() or not player._can_deliver_native_sprite_input(sprite):
+			continue
+		var wrapper: Variant = player.host_sprite_controls.get(id)
+		if not is_instance_valid(wrapper) or not wrapper is Control or not player.is_ancestor_of(wrapper):
+			continue
+		var button := wrapper.get_node_or_null("NativeButton") as TextureButton
+		if button == null or not button.is_visible_in_tree() or button.disabled \
+				or button.mouse_filter == Control.MOUSE_FILTER_IGNORE or not _modal_button_has_sample(button):
+			continue
+		var sprite_ref := button.get("sprite_ref") as WeakRef
+		if sprite_ref == null or sprite_ref.get_ref() != sprite:
+			return {}
+		# Use both native fields; different qualified controls may share strID.
+		if sprite.btn_id.length() > 96 or sprite.full_btn_id.length() > 96:
+			return {}
+		var alias := [sprite.btn_id, sprite.full_btn_id]
+		if aliases.has(alias) or aliases.size() >= MODAL_CATALOG_ALIAS_LIMIT:
+			return {}
+		aliases.append(alias)
+	if aliases.is_empty() or _modal_catalog_owner(player, scene) != owner:
+		return {}
+	aliases.sort_custom(func(a: Array, b: Array) -> bool: return a[1] < b[1] if a[0] == b[0] else a[0] < b[0])
+	return {"scene": scene, "commands": aliases}
+
+
+# Conservative on-screen interior sample, not proof of actual GUI picking.
+# Consult the projection's own shape and every clipped ancestor; send no hover.
+static func _modal_button_has_sample(button: TextureButton) -> bool:
+	var center := button.size * 0.5
+	var transform := button.get_global_transform_with_canvas()
+	if not button.size.is_finite() or not Rect2(Vector2.ZERO, button.size).has_area() \
+			or not transform.is_finite() or is_zero_approx(transform.determinant()) \
+			or not button.has_method("_has_point") or not bool(button.call("_has_point", center)):
+		return false
+	var point := transform * center
+	var viewport := button.get_viewport()
+	if not point.is_finite() or not viewport.get_visible_rect().has_point(point):
+		return false
+	var parent := button.get_parent()
+	while parent != null and parent != viewport:
+		var clipper := parent as Control
+		if clipper != null and clipper.clip_contents:
+			var clip := clipper.get_global_transform_with_canvas()
+			if not clip.is_finite() or is_zero_approx(clip.determinant()) \
+					or not Rect2(Vector2.ZERO, clipper.size).has_point(clip.affine_inverse() * point):
+				return false
+		parent = parent.get_parent()
+	return parent == viewport
+
+
 func _authored_title_channel(args: PackedStringArray) -> void:
 	if args.size() != 2 or args[0].length() != 32 or not args[1].is_absolute_path():
 		quit(2)
@@ -314,12 +438,7 @@ func _authored_title_action(host: UrgalLauncher, player: Variant, offer: Diction
 				or vm.front_native_modal_frame() != vm.call_stack[-2] \
 				or player.host.pending_command_count() != 0 or player.host.is_native_command_dispatch_pending():
 			continue
-		var scene := ""
-		if player._runtime_trace_config and vm.call_stack[-2].name == "ConfigWindow::run" \
-				and vm.call_stack[-1].name == "GetCommand" and vm.call_stack[-1].return_ip == player.YOSUGA_CONFIG_POLL_RETURN:
-			scene = "config"
-		elif player._runtime_trace_continue_load and player._is_continue_load_poll(vm.call_stack):
-			scene = "load"
+		var scene := _title_successor_scene(player, vm)
 		if not scene.is_empty():
 			result = seal_title_action(tracked, scene)
 			break
