@@ -66,11 +66,12 @@ an action, even if its profile names one.
 `explore(profile, start_left, start_right)` is a Python API for a trusted
 test harness. Unlike the fixed-route CLI, it discovers enabled semantic
 actions from the reference's observed state and follows them breadth-first.
-The launcher supplies fresh context-managed sessions for each branch.
-Only an attested terminal state may have no enabled actions. The sessions
-verify their build identities and map engine-specific
-observations independently; this module does not launch or inspect a
-game. Only the harness's code-bound callbacks may issue supported input.
+The launcher supplies fresh sessions for each branch. An empty catalog
+must attest a terminal state or explicitly mark the nonterminal catalog
+as incomplete in the opt-in mode below. The adapters verify their
+builds and map engine-specific observations independently. The comparator
+never launches or inspects a game; only registered adapter callbacks issue
+supported input.
 
 Each callback yields a closed v1 action window beginning with its own
 `action.accepted` receipt at zero. The window includes the typed
@@ -98,6 +99,26 @@ interior event-type totals (reference `left`, port `right`). It does not
 replace the strict first difference, align occurrences, or turn equal
 counts into equivalence. Unavailable or incomplete edges have no table.
 
+`report_extra_actions=True` adds a read-only availability check at the
+initial and reached matching settled views. Both sessions must independently
+report `catalog_complete: true` for the entire enabled-action catalog in the
+comparison's scope and attest `terminal` as a genuine end of the compared
+flow, not the end of a one-action measurement window. Only qualified
+catalogs can prove terminal inequality or an extra port-only offer; both
+adapters must bind any reported extra action. Extra names are sorted,
+bounded by the offer limit, and never dispatched.
+
+A partial, ambiguous, or unsupported catalog is unverified, not parity.
+An explicit `catalog_complete: false` permits a nonterminal view with
+no known offers to retain a closed action window on the observed scene.
+Nonpassing availability checks appear in `extra_action_check`; when the
+catalog is unverified after a closed action, `action_window_status` retains
+the window verdict and any existing first event difference takes precedence.
+Unregistered names are not reported. A missing offer is not inferred from
+an incomplete catalog. A reference branch can still proceed if both adapters
+explicitly offer its unique bound action and replay reproduces the settled
+evidence. Existing authored Hy and Entis adapters do not opt in.
+
 `python3 -m unittest discover -s tools/runtime_compare -p test_compare.py`
 exercises a generated route not encoded in the profile. One walk detects
 an omitted visual event and a deeper omitted audio event, even though each
@@ -107,26 +128,51 @@ This fixture does not connect either live original or prove a full game
 route; live adapters must first attest each side's readiness, ownership and
 contiguous action window.
 
-The asset-free CI also drives the Entis and Hy Godot runtimes from
-independent generated references. Both use bounded child processes and
-one standard viewport action per session, with separate profiles and
-action registries. Entis observes actual generated CSX command consumption
-and the settled projection; Hy observes matched title-button release and
-the next input-ready CPU submission. Suppressing a reference action leaves
-it unvisited even if the port still offers it. A missing port offer can be
-a discrepancy without stopping the other branch.
+### Generated Hy and Entis runs
 
-Run the channels after importing the prepared project and building the
-native extension:
+The [Hy](test_hy_generated_explorer.py) and [Entis](test_entis_generated_explorer.py)
+fixtures share the explorer, not the profiles or the state and action
+catalogs. Independent generated references discover offers rather than
+replay a route list. Each fixture takes two consecutive actions in one
+live Godot instance: Hy reaches and operates the song selector; Entis
+observes CSX command and modal input consumption, with Cancel leading
+to Title or a popup. A port-only offer is never clicked.
+
+Hy checks for an intermediate submitted CPU frame in a wipe versus a
+direct cut to the same scene. Entis separately checks a freshly composed
+native-window CPU preview versus an omitted preview with identical final
+popup pixels; coalesced redraw revisions leave that window unverified.
+A separate paced Entis fixture keeps the same phase and final pixels but
+delays the preview by five authored 100 ms checkpoints. It compares
+first observed CPU-composite onset against a fixed generated reference
+and distinguishes a late event from a missing observation.
+Both engines check cue presence and order in their own software PCM.
+Hy media coverage is limited to Free Play. A verified media omission at
+the same settled selector does not prevent a bounded replay from
+discovering its next action; that action is checked only for its receipt
+and settled state, not audio or visuals.
+A complete quiet window can show a missing expected cue; a capture gap
+or unavailable tap is instead `not_run`. These scopes are not GPU
+presentation, waveform or playback-timing equivalence, physical display
+or audible output. They do not run either original or establish parity.
+
+After importing the prepared project and building the native extension,
+run the legacy one-action checks and the multi-action suites:
 
 ```sh
+URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR='' \
 URGAL_GENERATED_CHANNEL_GODOT="$(command -v godot)" PYTHONPATH=tools/runtime_compare \
   python3 -B -m unittest -v \
-    test_compare.EntisGeneratedPortChannelTests test_compare.HyGeneratedPortChannelTests
+    test_compare.EntisGeneratedPortChannelTests test_compare.HyGeneratedPortChannelTests \
+    test_hy_generated_explorer test_entis_generated_explorer
 ```
 
-These cases do not run the originals, establish multi-action session
-coverage, or compare images, audio, hardware presentation, or timing.
+The original runs are separate. [Hy #423](https://github.com/SMlc666/urgal/actions/runs/50945236507/job/157271105281)
+observed an input-ready song selector, but did not attribute the callback
+to the test's input or pair it with a port action.
+[Entis #426](https://github.com/SMlc666/urgal/actions/runs/50951235776/job/157290966574)
+found an installed window procedure candidate, not live enabled controls
+or an accepted action.
 
 ### Authored Hy port title-entry window
 

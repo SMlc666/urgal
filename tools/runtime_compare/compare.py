@@ -318,7 +318,7 @@ EXPLORE_REASONS = frozenset({
     "event_fields", "trace_missing_end", "trace_record_boundary", "trace_too_large",
     "trace_after_end", "unavailable_has_records", "duplicate_keys", "invalid_json",
     "explore_window_size", "explore_action_receipt", "explore_settlement",
-    "explore_unobserved_frontier",
+    "explore_unobserved_frontier", "explore_catalog_complete",
 })
 
 
@@ -333,10 +333,12 @@ def _state_key(row):
     return row["event"], tuple(sorted(row["fields"].items()))
 
 
-def _discovery_view(profile, session):
+def _discovery_view(profile, session, *, include_catalog=False):
     """Read attested stable state and enabled actions without sending input."""
     view = session.observe()
-    _require(_keys(view, ("state", "enabled", "terminal")), "explore_view")
+    _require(_keys(view, ("state", "enabled", "terminal"), ("catalog_complete",)), "explore_view")
+    complete = view.get("catalog_complete", False)
+    _require(type(complete) is bool, "explore_catalog_complete")
     # The existing trace validator requires t_us=0 for a first row.
     row = _event(profile, view["state"], None)
     _require(row["event"] != "action.accepted", "explore_state")
@@ -344,13 +346,57 @@ def _discovery_view(profile, session):
     _require(type(enabled) is list and len(enabled) <= MAX_ENABLED
              and all(_match(NAME, action) for action in enabled)
              and type(terminal) is bool and not (terminal and enabled), "explore_enabled")
-    _require(enabled or terminal, "explore_unobserved_frontier")
+    # A known partial view may still corroborate a closed action's state.
+    # Do not turn absent evidence, or an empty complete non-leaf, into that.
+    _require(enabled or terminal or (include_catalog and view.get("catalog_complete") is False),
+             "explore_unobserved_frontier")
     # Preserve duplicates so they cannot collapse into a trusted singleton.
-    return _state_key(row), tuple(sorted(enabled)), terminal
+    state = _state_key(row), tuple(sorted(enabled)), terminal
+    return (*state, complete) if include_catalog else state
 
 
-def _same_settlement(views):
-    return (views["left"][0], views["left"][2]) == (views["right"][0], views["right"][2])
+def _same_settlement(views, *, compare_terminal=True):
+    left, right = (views[side] for side in SIDES)
+    return left[0] == right[0] and (not compare_terminal or left[2] == right[2])
+
+
+def _recheck_views(observe, sessions, views):
+    for side in SIDES:
+        try:
+            if observe(sessions[side]) != views[side]:
+                return {"kind": "action_view_changed", "side": side}
+        except (Refused, OSError) as err:
+            return {"kind": _explore_error(err), "side": side}
+    return None
+
+
+def _catalog_issue(session, view):
+    # An absent offer or a terminal assertion is only negative evidence
+    # within a complete, unambiguous, code-mapped catalog.
+    _, enabled, _, complete = view
+    if not complete:
+        return "action_catalog_incomplete"
+    if len(set(enabled)) != len(enabled):
+        return "action_catalog_ambiguous"
+    if any(not callable(session.actions.get(name)) for name in enabled):
+        return "action_catalog_unsupported"
+    return None
+
+
+def _extra_action_check(sessions, views):
+    """Compare fresh catalogs in one scene, or return None for a proven terminal mismatch."""
+    for side in SIDES:
+        issue = _catalog_issue(sessions[side], views[side])
+        if issue:
+            return "not_run", {"kind": issue, "side": side}
+    if not _same_settlement(views):
+        return None
+    extra = sorted(set(views["right"][1]) - set(views["left"][1]))
+    if any(not callable(sessions["left"].actions.get(name)) for name in extra):
+        return "not_run", {"kind": "action_catalog_unsupported", "side": "left"}
+    if extra:
+        return "diff", {"kind": "extra_enabled_actions", "side": "right", "actions": extra}
+    return "pass", None
 
 
 def _differing_window(first, traces):
@@ -373,7 +419,7 @@ def _event_count_diffs(traces):
              "omitted_event_types": max(0, len(changes) - MAX_EVENT_COUNT_DIFFS)} if changes else {})
 
 
-def _explore_action(profile, sessions, views, action, *, event_counts=None):
+def _explore_action(profile, sessions, views, action, *, observe, event_counts=None, report_extra_actions=False):
     callbacks = {side: sessions[side].actions.get(action) for side in SIDES}
     for side, fn in callbacks.items():
         if not callable(fn):
@@ -381,6 +427,10 @@ def _explore_action(profile, sessions, views, action, *, event_counts=None):
     for side in SIDES:
         count = views[side][1].count(action)
         if count != 1:
+            if not count and report_extra_actions:
+                issue = _catalog_issue(sessions[side], views[side])
+                if issue:
+                    return "not_run", {"kind": issue, "side": side}, None
             kind = "ambiguous_action" if count > 1 else "action_missing"
             return ("not_run" if count else "diff"), {"kind": kind, "side": side}, None
 
@@ -388,16 +438,20 @@ def _explore_action(profile, sessions, views, action, *, event_counts=None):
     for side in SIDES:
         try:
             # The other side may have moved while this one was collecting.
-            if _discovery_view(profile, sessions[side]) != views[side]:
+            if observe(sessions[side]) != views[side]:
                 return "not_run", {"kind": "action_view_changed", "side": side}, None
+            # Adapter teardown may suppress a read error. A window must
+            # still have been read on this side, not the previous one.
+            rows = None
             with callbacks[side]() as stream:
                 rows = read_trace(profile, side, stream)
+            _require(rows is not None, "explore_action_receipt")
             _require(2 <= len(rows) <= MAX_ACTION_EVENTS, "explore_window_size")
             _require(rows[0] == {"event": "action.accepted", "t_us": 0,
                                   "fields": {"name": action}}
                      and all(row["event"] != "action.accepted" for row in rows[1:]),
                      "explore_action_receipt")
-            reached[side] = _discovery_view(profile, sessions[side])
+            reached[side] = observe(sessions[side])
             _require(_state_key(rows[-1]) == reached[side][0], "explore_settlement")
             traces[side] = rows
         except (Refused, OSError) as err:
@@ -408,31 +462,37 @@ def _explore_action(profile, sessions, views, action, *, event_counts=None):
     dynamic = {**profile, "route": [{"expect": row["event"]} for row in traces["left"]]}
     result = _compare_traces(dynamic, _result(dynamic), traces)
     status, first = result["status"], result["first"]
-    if not _same_settlement(reached):
+    if not _same_settlement(reached, compare_terminal=not report_extra_actions):
         return "diff", first or {"kind": "state_mismatch"}, None
     proof = None
+    if status == "diff" or report_extra_actions:
+        # The left may have moved while the right was settling. Keep any
+        # already observed window diff, but don't use a stale successor.
+        changed = _recheck_views(observe, sessions, reached)
+        if changed is not None:
+            return (status, first, None) if status == "diff" else ("not_run", changed, None)
+    if report_extra_actions:
+        catalog = _extra_action_check(sessions, reached)
+        if catalog is None:
+            return "diff", first or {"kind": "state_mismatch"}, None
     if status == "diff":
-        # In particular, the left may have moved while the right was
-        # settling. Keep the already observed diff, but not a stale edge.
-        try:
-            if any(_discovery_view(profile, sessions[side]) != reached[side] for side in SIDES):
-                return status, first, None
-        except (Refused, OSError):
-            return status, first, None
         proof = _differing_window(first, traces)
         if event_counts is not None:
             event_counts.update(_event_count_diffs(traces))
-    return status, first, (reached, proof)
+    checkpoint = (reached, proof)
+    if report_extra_actions:
+        checkpoint += (catalog,)
+    return status, first, checkpoint
 
 
 def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
-            prepare_right_first=False, report_event_counts=False):
+            prepare_right_first=False, report_event_counts=False, report_extra_actions=False):
     """Discover and compare a bounded original-led action tree.
 
     Only a trusted local harness calls this API. The factories return context
     managers that own a fresh, prepared reference/port session per branch.
     A session supplies its normalized v1 `header`, `observe()` (one
-    validated state row at t_us=0, complete enabled-action list, and a
+    validated state row at t_us=0, enabled-action list, and a
     `terminal` attestation for a known leaf), and a dict of code-bound
     zero-argument `actions`. Each action returns a context-managed v1
     trace for exactly that accepted action, closed at the next stable
@@ -451,6 +511,16 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     right), up to eight types, and how many types were omitted by that cap.
     Counts make no claim about which occurrence was missing or extra; equal
     totals do not imply equivalence. The first strict verdict is unchanged.
+
+    With `report_extra_actions`, `catalog_complete: True` attests the whole
+    enabled catalog and the meaning of `terminal` for the compared flow,
+    not just known candidates or an ended measurement window. Both catalogs
+    must qualify before comparing terminal flags or reporting an extra
+    port-only offer. An explicit False allows an empty nonterminal view
+    to corroborate the scene without asserting absent actions. Positive
+    offers still need matching unique bindings before either side acts.
+    Unverified catalogs do not erase a closed window or imply a pass.
+    Replay must reproduce the catalog check; no port-only action is queued.
     """
     _require(type(max_edges) is int and 0 <= max_edges <= MAX_EXPLORE_EDGES
              and type(max_depth) is int and 0 <= max_depth <= MAX_EXPLORE_DEPTH, "explore_budget")
@@ -458,8 +528,12 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
              "explore_receipt_schema")
     _require(type(prepare_right_first) is bool, "explore_open_order")
     _require(type(report_event_counts) is bool, "explore_event_count_option")
+    _require(type(report_extra_actions) is bool, "explore_extra_action_option")
     factories = {"left": start_left, "right": start_right}
     open_order = SIDES[::-1] if prepare_right_first else SIDES
+
+    def observe(session):
+        return _discovery_view(profile, session, include_catalog=report_extra_actions)
 
     def attempt(path, event_counts):
         right_preparation_pending = prepare_right_first
@@ -474,21 +548,33 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     _require(_header(profile, side, session.header) == "ready", "adapter_unavailable")
                     _require(type(session.actions) is dict, "explore_action_registry")
                 left = sessions["left"]
-                views = {side: _discovery_view(profile, sessions[side]) for side in SIDES}
+                views = {side: observe(sessions[side]) for side in SIDES}
                 if path and views != checkpoints[()][0]:
                     return "not_run", {"kind": "replay_changed"}, None, ()
+                if not _same_settlement(views, compare_terminal=not report_extra_actions):
+                    return "diff", {"kind": "state_mismatch"}, None, ()
                 status, reason, checkpoint = "pass", None, (views, None)
+                if report_extra_actions:
+                    changed = _recheck_views(observe, sessions, views)
+                    if changed is not None:
+                        return "not_run", {"kind": "replay_changed"} if path else changed, None, ()
+                    catalog = _extra_action_check(sessions, views)
+                    if catalog is None:
+                        return "diff", {"kind": "state_mismatch"}, None, ()
+                    checkpoint += (catalog,)
+                    if path and checkpoint != checkpoints[()]:
+                        return "not_run", {"kind": "replay_changed"}, None, ()
                 for step, action in enumerate(path, 1):
                     # The replay prefix remains a proof check, not a new finding.
                     counts = event_counts if step == len(path) else None
-                    status, reason, checkpoint = _explore_action(profile, sessions, views, action, event_counts=counts)
+                    status, reason, checkpoint = _explore_action(
+                        profile, sessions, views, action, observe=observe, event_counts=counts,
+                        report_extra_actions=report_extra_actions)
                     if step < len(path) and checkpoint != checkpoints[path[:step]]:
                         return "not_run", {"kind": "replay_changed"}, None, ()
                     if checkpoint is None:
                         return status, reason, None, ()
                     views = checkpoint[0]
-                if not _same_settlement(views):
-                    return "diff", {"kind": "state_mismatch"}, None, ()
                 # Do not disclose or queue reference names with no local
                 # code-bound handler. Continue unrelated, admitted branches.
                 enabled = sorted(set(views["left"][1]))
@@ -510,6 +596,14 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         # The owned context managers must also have closed successfully.
         if checkpoint is not None and event_counts:
             result["event_count_diffs"] = event_counts
+        if checkpoint is not None and report_extra_actions:
+            catalog_status, catalog_reason = checkpoint[2]
+            if catalog_status != "pass":
+                result["extra_action_check"] = {"status": catalog_status, "first": catalog_reason}
+                if path and catalog_status == "not_run":
+                    result["action_window_status"] = status
+                if status == "pass":
+                    result.update(status=catalog_status, first=catalog_reason)
         results.append(result)
         if checkpoint is None:
             frontier.append({"at": path, "kind": "blocked_branch"})

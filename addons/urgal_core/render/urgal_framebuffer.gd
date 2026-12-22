@@ -16,6 +16,9 @@ var perf_sample := false
 var perf_submit_begin := -1
 var perf_submit_end := -1
 var perf_submit_sequence := 0
+var _projection_counter := 0
+var _pending_projection := 0
+var submitted_input_projection := 0
 
 
 func _init() -> void:
@@ -31,7 +34,23 @@ func configure(width: int, height: int) -> void:
 	present()
 
 
+# A producer can bind a local input projection to exactly one CPU texture
+# submission. Ordinary presentations leave no input ownership attestation.
+func new_input_projection() -> int:
+	_projection_counter += 1
+	return _projection_counter
+
+
+func present_input_projection(projection: int) -> void:
+	_pending_projection = projection
+	present()
+	_pending_projection = 0
+
+
 func present() -> void:
+	var projection := _pending_projection
+	_pending_projection = 0
+	submitted_input_projection = 0
 	if surface == null or not surface.is_valid():
 		return
 	var image := surface.image
@@ -42,6 +61,7 @@ func present() -> void:
 		texture = _texture
 	else:
 		_texture.update(image)
+	submitted_input_projection = projection
 	var observed := canvas_submitted.has_connections()
 	if perf_sample or observed:
 		perf_submit_end = Time.get_ticks_usec()

@@ -85,6 +85,8 @@ func _case(game: String) -> void:
 	var back_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnBack").get_center())
 	var play_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnPlay").get_center())
 	var exit_point := Vector2(renderer.component_rect("TSongSelectMenu", "BtnExit").get_center())
+	if not live:
+		_check_observation(p, next_point)
 	# No unlocks yet. One card, including after either input device wraps.
 	_mouse(p, next_point, true)
 	_mouse(p, next_point, false)
@@ -206,6 +208,44 @@ func _case(game: String) -> void:
 		_expect(p.selected_song_code() == "SR01", "full list wraps to first pack")
 		print("Original TSongSelectMenu focus/down frames and click routing checked")
 	p.free()
+
+
+func _check_observation(p: Player, next: Vector2) -> void:
+	var wanted := {"owner": "hy.song_select", "scope": "pointer_release",
+		"candidates": PackedStringArray(["back", "exit", "next", "play"]), "catalog_complete": false}
+	_expect(p.observe_pointer_actions() == wanted, "submitted selector exposes only bound release candidates")
+	_mouse(p, next, true)
+	_expect(p.observe_pointer_actions().is_empty() and p.extra_ui_renderer.captured_song_select() == "next",
+		"held Next remains owned and no settled snapshot is invented")
+	_mouse(p, next, false, true)
+	_expect(p.observe_pointer_actions() == wanted and p.song_sel_index == 0,
+		"canceled release redraws the same eligible selector without paging")
+	p.framebuffer.present()
+	_expect(p.observe_pointer_actions().is_empty(), "unowned CPU submission cannot reuse prior selector evidence")
+	p._render_current_state()
+	_expect(p.observe_pointer_actions() == wanted, "fresh owned paint restores selector observation")
+	var tree := p.extra_ui_renderer._song
+	tree.set_state("SongSelPanel", {"enabled": false})
+	_expect(p.observe_pointer_actions().is_empty(), "changed inherited eligibility retires the painted layout")
+	p._render_current_state()
+	_expect(p.observe_pointer_actions().is_empty(), "disabled inherited controls yield no verified release witness")
+	tree.set_state("SongSelPanel", {"enabled": true})
+	_expect(p.observe_pointer_actions().is_empty(), "ABA enable without a paint does not requalify old controls")
+	p._render_current_state()
+	_expect(p.observe_pointer_actions() == wanted, "redrawn enabled tree is observable again")
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	_expect(p.observe_pointer_actions().is_empty(), "an unfocused input owner cannot offer actions")
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	p._render_current_state()
+	p.app_state = p.AppState.AVG
+	p._actions.open_menu_win()
+	_expect(p._menu_owns_input() and p.observe_pointer_actions().is_empty(),
+		"active MenuWin masks an underlying or stale selector")
+	p.avg_menu_open = false
+	p.app_state = p.AppState.SONG_SELECT
+	_expect(p.observe_pointer_actions().is_empty(), "re-entry without a selector submission is not readiness")
+	p._render_current_state()
+	_expect(p.observe_pointer_actions() == wanted, "selector observes without navigating or playing a song")
 
 
 func _check_dfm(form: Dictionary) -> void:

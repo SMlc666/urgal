@@ -1,0 +1,176 @@
+"""Asset-free generated pipe lifecycle tests; neither Godot nor an OS pipe is needed."""
+from contextlib import contextmanager
+from functools import partial
+import json
+from queue import Queue
+from types import SimpleNamespace
+import unittest
+
+from compare import Refused, explore, load_profile
+from generated_explorer_pipe import _GeneratedPort, _check
+from title_channel import _stream
+
+
+_PREFIX, _NONCE, _NAME = b"GENERATED_TEST ", "0" * 32, "activate"
+_PREFIX_0, _PREFIX_1 = f"{_NONCE}:0:".encode(), f"{_NONCE}:1:".encode()
+_ACTION, _CLOSE_0, _CLOSE_1 = _PREFIX_0 + b"F", _PREFIX_0 + b"X", _PREFIX_1 + b"X"
+_PROFILE = load_profile(_stream({
+    "schema": 1, "id": "generated_pipe_cleanup",
+    "left": {"adapter": "cleanup_left", "fingerprint": "generated-left"},
+    "right": {"adapter": "cleanup_right", "fingerprint": "generated-right"},
+    "events": {"scene.ready": {"fields": {"scene": "str"}},
+               "action.accepted": {"fields": {"name": "str"}}},
+    "route": [{"expect": "scene.ready"}],
+}))
+_GAP = {"status": "incomplete", "reason": "capture_gap"}
+
+
+def _row(kind, step, **fields):
+    return {"kind": kind, "nonce": _NONCE, "step": step, **fields}
+
+
+def _frame(row):
+    return row if type(row) is bytes else _PREFIX + json.dumps(row).encode("ascii") + b"\n"
+
+
+def _state(scene):
+    _check(scene in ("title", "settled"))
+    return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene}}
+
+
+_RECEIPT = _row("action", 1, accepted=_NAME, state="settled", enabled=[_NAME])
+
+
+class _Wire:
+    def __init__(self, reply, *, ack=(), trailer=b"", exit_code=0):
+        self.reply, self.ack, self.trailer, self.exit_code = reply, ack, trailer, exit_code
+        self.output, self.writes = Queue(), []
+        self.output.put(_frame(_row("offer", 0, state="title", enabled=[_NAME])))
+        self.stdout = SimpleNamespace(readline=lambda _limit: self.output.get())
+        self.stdin = SimpleNamespace(write=self.write, flush=lambda: None, close=self.finish)
+        self.closed, self.waited = False, False
+
+    def write(self, data):
+        self.writes.append(data)
+        if data == _ACTION:
+            self.output.put(_frame(self.reply))
+        elif data != (_CLOSE_1 if _ACTION in self.writes else _CLOSE_0):
+            raise AssertionError("unexpected generated request")
+        return len(data)
+
+    def finish(self):
+        self.closed = True
+        step = int(_ACTION in self.writes)
+        if self.ack is not None:
+            self.output.put(_frame({**_row("closed", step), **dict(self.ack)}))
+        if self.trailer:
+            self.output.put(self.trailer)
+        self.output.put(b"")
+
+    def poll(self):
+        return self.exit_code if self.closed else None
+
+    def wait(self, *, timeout):
+        self.waited = True
+        return self.exit_code
+
+
+@contextmanager
+def _port(wire, side="right", media="audio"):
+    header = {"schema": 1, **_PROFILE[side], "status": "ready"}
+    player = _GeneratedPort(wire, header, _NONCE, _PREFIX, {_NAME: b"F"}, _state,
+                            audio_cues={_NAME: "activation"} if media == "audio" else None,
+                            visual_layers={_NAME: "owned_cpu"} if media == "visual" else None)
+    try:
+        player._ready_reply()
+        yield player
+        player.close()
+    finally:
+        wire.output.put(b"")
+        player.receiver.join(timeout=1)
+        assert not player.receiver.is_alive(), "virtual pipe did not stop"
+
+
+class GeneratedPipeCleanupTests(unittest.TestCase):
+    def assert_refused(self, port, reason):
+        with self.assertRaisesRegex(Refused, f"^{reason}$"):
+            with port.actions[_NAME]():
+                self.fail("refused action yielded a trace")
+
+    def test_media_gap_keeps_comparison_unverified_and_closes_both_sides(self):
+        wires = {"left": [], "right": []}
+
+        def start(side):
+            gap = side == "right"
+            wire = _Wire({**_RECEIPT, "audio": _GAP} if gap else _RECEIPT)
+            wires[side].append(wire)
+            return _port(wire, side, "audio" if gap else None)
+
+        report = explore(_PROFILE, partial(start, "left"), partial(start, "right"),
+                         max_edges=1, report_extra_actions=True, report_event_counts=True)
+        edge = next(item for item in report["results"] if item["path"] == (_NAME,))
+        self.assertEqual(edge, {"path": (_NAME,), "status": "not_run",
+                                "first": {"kind": "adapter_unavailable", "side": "right"}})
+        self.assertEqual(report["status"], "not_run")
+        for children in wires.values():
+            self.assertEqual([wire.writes for wire in children], [[_CLOSE_0], [_ACTION, _CLOSE_1]])
+            self.assertTrue(all(wire.closed and wire.waited for wire in children))
+
+    def test_typed_gap_quarantines_observe_and_submit_but_closes_once(self):
+        for media in ("audio", "visual"):
+            with self.subTest(media=media):
+                wire = _Wire({**_RECEIPT, media: _GAP})
+                with _port(wire, media=media) as port:
+                    self.assert_refused(port, "adapter_unavailable")
+                    with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                        port.observe()
+                    self.assert_refused(port, "explore_action_receipt")
+                    self.assertEqual(wire.writes, [_ACTION])
+                port.close()
+                self.assertEqual(wire.writes, [_ACTION, _CLOSE_1])
+                self.assertTrue(wire.closed and wire.waited)
+
+    def test_invalid_receipt_or_untyped_gap_does_not_authorize_close(self):
+        for fields in ({"nonce": "wrong"}, {"step": 2}, {"state": "unknown"}, {"accepted": "other"},
+                       {"enabled": [_NAME, _NAME]}, {"audio": {**_GAP, "reason": "other"}},
+                       {"audio": {**_GAP, "cue": False}}, None):
+            with self.subTest(fields=fields):
+                wire = _Wire(b"" if fields is None else {**_RECEIPT, "audio": _GAP, **fields})
+                with _port(wire) as port:
+                    self.assert_refused(port, "explore_action_receipt")
+                self.assertEqual(wire.writes, [_ACTION])
+                self.assertFalse(wire.closed or wire.waited)
+        # A legacy visual fallback may also mean malformed producer data.
+        wire = _Wire({**_RECEIPT, "visual": {"status": "incomplete"}})
+        with _port(wire, media="visual") as port:
+            self.assert_refused(port, "adapter_unavailable")
+        self.assertEqual(wire.writes, [_ACTION])
+        self.assertFalse(wire.closed or wire.waited)
+
+    def test_disconnect_after_a_typed_gap_never_writes_to_the_closed_pipe(self):
+        wire = _Wire({**_RECEIPT, "audio": _GAP})
+        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+            with _port(wire) as port:
+                self.assert_refused(port, "adapter_unavailable")
+                wire.output.put(b"")
+                port.receiver.join(timeout=1)
+                self.assertFalse(port.receiver.is_alive())
+        self.assertEqual(wire.writes, [_ACTION])
+        self.assertFalse(wire.closed or wire.waited)
+
+    def test_close_after_media_gap_still_requires_ack_eof_and_zero_exit(self):
+        for outcome in ({"ack": None}, {"ack": {"step": 0}}, {"ack": {"nonce": "wrong"}},
+                        {"trailer": _frame(_row("closed", 1))}, {"exit_code": 2}):
+            with self.subTest(outcome=outcome):
+                wire = _Wire({**_RECEIPT, "audio": _GAP}, **outcome)
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                    with _port(wire) as port:
+                        self.assert_refused(port, "adapter_unavailable")
+                port.close()
+                self.assertEqual(wire.writes, [_ACTION, _CLOSE_1])
+                self.assertTrue(wire.closed)
+                self.assertEqual(wire.waited, "exit_code" in outcome)
+
+
+if __name__ == "__main__":
+    unittest.main()

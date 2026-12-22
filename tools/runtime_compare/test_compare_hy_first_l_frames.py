@@ -33,6 +33,16 @@ def trace(*args, **kwargs):
     return compare.validate(*build(*args, **kwargs))
 
 
+def phase_fixture(source, middle_us, *, shift=0, ticks=range(0, 225_001, 10_000)):
+    header, rows = build(source, shift=shift)
+    rows = [r for r in rows if r["kind"] == "anchor" and r["name"] != "window_end"]
+    rows.extend(dict(kind="frame", seq=i, t_us=shift + t,
+                     note_dy=0 if t < 50_000 or t >= 110_000 else 13 if t < middle_us else 7)
+                for i, t in enumerate(ticks))
+    rows.append(dict(kind="anchor", name="window_end", action_id="first_l", t_us=rows[-1]["t_us"]))
+    return header, sorted(rows, key=lambda r: r["t_us"])
+
+
 class FrameComparatorTests(unittest.TestCase):
     def test_natural_and_flat_controls_are_not_equated(self):
         result = compare.analyze(trace(natural=True, followup=100))
@@ -73,6 +83,84 @@ class FrameComparatorTests(unittest.TestCase):
         self.assertEqual(result["resolved_timing_differences"], [])
         self.assertEqual(result["godot_minus_original_us"]["input_to_first_visual_change_us"], 1)
         self.assertEqual(result["godot_minus_original_us"]["input_to_judgment_us"], 1)
+
+    def test_same_shape_and_endpoints_can_have_different_interior_pacing(self):
+        ah, ar = phase_fixture("original", 70_000, shift=321_000)
+        # Both sample the same elapsed times; no range search or time warp.
+        bh, br = phase_fixture("godot", 90_000, shift=8_000_000)
+        result = compare.compare(compare.validate(ah, ar), compare.validate(bh, br))
+        self.assertEqual(result["relation"], "observed_timing_difference")
+        self.assertEqual(result["resolved_timing_differences"], ["intermediate_displacement_phase"])
+        self.assertEqual(result["differences"], [])
+        self.assertEqual(result["visual_limits"], [])
+        self.assertEqual(set(result["godot_minus_original_us"].values()), {0})
+        for side, middle in (("original", 40_000), ("godot", 60_000)):
+            self.assertEqual(result[side]["observed_displacement_changes"],
+                             [(20_000, 13), (middle, 7), (80_000, 0)])
+            self.assertEqual(result[side]["max_gap_us"], 10_000)
+        summary = compare.summarize_keyed_observation({**ah, "records": ar}, {**bh, "records": br})
+        self.assertEqual(summary["displacement"], "aligned_difference_observed")
+        self.assertEqual(summary["first_change"], "observation_brackets_overlap")
+        self.assertEqual(summary["return"], "observation_brackets_overlap")
+
+    def test_disjoint_interior_brackets_need_no_equal_elapsed_sample(self):
+        ah, ar = phase_fixture("original", 70_000)
+        bh, br = phase_fixture("godot", 90_000, ticks=range(3_000, 225_001, 10_000))
+        result = compare.compare(compare.validate(ah, ar), compare.validate(bh, br))
+        self.assertEqual(result["relation"], "observed_timing_difference")
+        self.assertEqual(result["resolved_timing_differences"], ["intermediate_displacement_phase"])
+        summary = compare.summarize_keyed_observation({**ah, "records": ar}, {**bh, "records": br})
+        self.assertEqual(summary["displacement"], "sampling_unaligned")
+
+    def test_dense_repeats_cadence_offset_and_subfloor_phase_do_not_assert_stall(self):
+        variants = (
+            # Repeated 13, 7 and baseline samples, with differing cadence observing
+            # the same underlying change: brackets overlap.
+            (70_000, range(3_000, 225_001, 10_000)),
+            # Disjoint interior brackets caused by a sub-floor change offset.
+            (70_700, sorted({*range(0, 225_001, 10_000), 70_300, 70_700})),
+        )
+        for middle, ticks in variants:
+            with self.subTest(middle=middle):
+                result = compare.compare(compare.validate(*phase_fixture("original", 70_000)),
+                                         compare.validate(*phase_fixture("godot", middle, ticks=ticks)))
+                self.assertEqual(result["relation"], "no_resolved_difference_observed")
+                self.assertEqual(result["resolved_timing_differences"], [])
+
+    def test_capture_gaps_and_missing_observations_do_not_certify_phase_timing(self):
+        left = compare.validate(*phase_fixture("original", 70_000))
+        for mode, issue in (("reported", "producer_reported_gap"), ("sequence", "frame_sequence_gap"),
+                            ("sparse", "temporal_coverage_missing"), ("unmatched", "note_sample_unobserved"),
+                            ("no_frames", "baseline_frame_missing")):
+            with self.subTest(mode=mode):
+                header, rows = phase_fixture("godot", 90_000)
+                if mode == "reported":
+                    rows.insert(0, {"kind": "gap", "t_us": 0})
+                elif mode == "sequence":
+                    rows = [r for r in rows if r.get("seq") != 8]
+                elif mode == "sparse":
+                    rows = [r for r in rows if r["kind"] != "frame" or not 60_000 <= r["t_us"] <= 110_000]
+                    for i, frame in enumerate(r for r in rows if r["kind"] == "frame"):
+                        frame["seq"] = i
+                elif mode == "unmatched":
+                    del next(r for r in rows if r.get("seq") == 8)["note_dy"]
+                else:
+                    rows = [r for r in rows if r["kind"] != "frame"]
+                result = compare.compare(left, compare.validate(header, rows))
+                self.assertEqual(result["relation"], "inconclusive")
+                self.assertIn(issue, result["godot"]["issues"])
+                self.assertEqual(result["resolved_timing_differences"], [])
+
+    def test_different_shapes_stay_visual_differences_not_matched_phase_timing(self):
+        ah, ar = phase_fixture("original", 70_000)
+        bh, br = phase_fixture("godot", 90_000)
+        for row in br:
+            if row.get("note_dy") == 7:
+                row["note_dy"] = 3
+        result = compare.compare(compare.validate(ah, ar), compare.validate(bh, br))
+        self.assertEqual(result["relation"], "observed_difference")
+        self.assertEqual(result["differences"], ["aligned_note_displacement"])
+        self.assertEqual(result["resolved_timing_differences"], [])
 
     def test_missing_sample_key_anchor_or_tail_does_not_count_flat(self):
         for values, issue in (({"missing_note": 75, "flat": True}, "note_sample_unobserved"),

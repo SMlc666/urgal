@@ -1,0 +1,87 @@
+extends RefCounted
+## Test-only bounded transport for owned generated sessions. Neither engine
+## sends its internal owner, position, or local bookmark into this framing.
+const ACTION_LIMIT := 2
+const INCOMPLETE_MEDIA := ["capture_gap", "source_unavailable", "unverified"]
+
+
+static func layout(args: PackedStringArray, allowed := ["0", "1"]) -> int:
+	if args.size() != 2 or args[0].length() != 32 or args[1] not in allowed:
+		return -1
+	for byte: int in args[0].to_ascii_buffer():
+		if not (byte >= 48 and byte <= 57 or byte >= 97 and byte <= 102):
+			return -1
+	return int(args[1])
+
+
+# An optional test-only visual projection is one finite scalar witness,
+# never a frame packet, raw pixels, playfield geometry or arbitrary events.
+static func _visual(row: Dictionary) -> Dictionary:
+	if row.size() == 2 and row.get("status") == "incomplete" and row.get("reason") in INCOMPLETE_MEDIA:
+		return {"status": "incomplete", "reason": row.reason}
+	var end: Variant = row.get("settled_us")
+	var mixed: Variant = row.get("mixed_us")
+	if row.get("status") != "observed" or row.size() != 3 or typeof(end) != TYPE_INT \
+			or end < 0 or end > 5_000_000 or not row.has("mixed_us") \
+			or (mixed != null and (typeof(mixed) != TYPE_INT or mixed < 0 or mixed > end)):
+		return {"status": "incomplete"}
+	return {"status": "observed", "settled_us": end, "mixed_us": mixed}
+
+
+# Audio stays one cue bit or an allow-listed incomplete condition. No
+# waveform, peak, mixer timestamp, asset ID, or other payload crosses.
+static func _audio(row: Dictionary) -> Dictionary:
+	if row.size() == 2 and row.get("status") == "observed" and typeof(row.get("cue")) == TYPE_BOOL:
+		return {"status": "observed", "cue": row.cue}
+	if row.size() == 2 and row.get("status") == "incomplete" \
+			and row.get("reason") in INCOMPLETE_MEDIA:
+		return {"status": "incomplete", "reason": row.reason}
+	return {"status": "incomplete", "reason": "unverified"}
+
+
+static func serve(session: Variant, nonce: String, prefix: String, codes: Dictionary, map_state: Callable,
+		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray()) -> int:
+	var receipt := {}
+	for step in range(ACTION_LIMIT + 1):
+		var view: Dictionary = session.observe()
+		if view.is_empty() or view.catalog_complete or (step > 0 and view.state != receipt.state):
+			return -1
+		var ready: Dictionary = map_state.call(view.state)
+		if ready.is_empty():
+			return -1
+		for name: String in view.candidates:
+			if name not in codes.values():
+				return -1
+		var row := {"nonce": nonce, "step": step, "kind": "offer" if step == 0 else "action",
+			"state": ready, "enabled": Array(view.candidates)}
+		if step > 0:
+			row["accepted"] = receipt.accepted
+			if media_actions.is_empty() or media_actions.has(receipt.accepted):
+				if map_visual.is_valid():
+					row["visual"] = _visual(map_visual.call(receipt))
+				if map_audio.is_valid():
+					row["audio"] = _audio(map_audio.call(receipt))
+		print(prefix + JSON.stringify(row))
+		# No engine step can replace this offer while the owned pipe is parked.
+		# The parent supplies a deadline and kills only its own failed child.
+		for expected: int in ("%s:%d:" % [nonce, step]).to_ascii_buffer():
+			var byte := OS.read_buffer_from_stdin(1)
+			if byte.size() != 1 or byte[0] != expected:
+				return -1
+		var code := OS.read_buffer_from_stdin(1).get_string_from_ascii()
+		if code == "X":
+			return step if OS.read_buffer_from_stdin(1).is_empty() else -1
+		if step >= ACTION_LIMIT or not codes.has(code) or not view.candidates.has(codes[code]):
+			return -1
+		receipt = await session.submit(view.ticket, codes[code])
+		if receipt.get("kind") != "action" or receipt.get("accepted") != codes[code]:
+			return -1
+	return -1
+
+
+static func finish(tree: SceneTree, prefix: String, nonce: String, step: int, clean: bool) -> void:
+	if step < 0 or not clean:
+		tree.quit(2)
+		return
+	print(prefix + JSON.stringify({"nonce": nonce, "step": step, "kind": "closed"}))
+	tree.quit(0)

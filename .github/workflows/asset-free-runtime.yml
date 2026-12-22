@@ -420,7 +420,8 @@ jobs:
       run:
         working-directory: .
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Keep dependency provisioning failures separate from test execution.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -434,14 +435,26 @@ jobs:
           key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
       - name: Install and verify pinned official Godot 4.7
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
-      - name: Test the private comparison tool with synthetic media
+      - name: Install synthetic comparison dependencies
+        timeout-minutes: 25
         run: |
           # All fixture dependencies come from the signed Ubuntu archives.
           # Do not query preinstalled vendor feeds for this job.
           test -s /etc/apt/sources.list.d/ubuntu.sources
-          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
-          sudo apt-get "${apt_sources[@]}" update -qq
+          apt_sources=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
+          )
+          sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
           sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers vulkan-tools libxcb-dri3-0 libxcb-present0 libxshmfence1
+      - name: Test the private comparison tool with synthetic media
+        run: |
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_opening.py

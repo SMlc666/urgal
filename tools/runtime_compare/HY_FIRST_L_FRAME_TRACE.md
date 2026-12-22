@@ -62,6 +62,17 @@ reporting floor, also used for native input→judgment. A one-microsecond shift
 in observation time is not by itself a visual timing regression.
 Brackets show sampling uncertainty, not exact display submit time.
 
+When first change and return do not resolve a difference, equal ordered
+displacement changes still need a timing check at the interior phases.
+Two qualified traces can traverse the same steps but hold an intermediate
+position for different lengths of time. Compare their matched interior
+change brackets after each side's own judgment, with the same disjoint
+bracket and 1 ms floor. The result reports `intermediate_displacement_phase`
+without turning unequal samplers or repeated samples of unchanged content
+into stutter. It needs no exact common instant for this bracketed timing
+claim; an aligned displacement discrepancy still needs common samples.
+Capture holes and unobserved intervals remain unverified.
+
 A difference between the sampled shapes (including motion versus flat) is
 a resolved displacement difference only if qualified samples disagree at
 an exact shared elapsed time after judgment. Different sampling cadences

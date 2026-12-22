@@ -6,6 +6,13 @@ const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_channel.gd")
+const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
+const OwnedWire := preload("res://tests/generated_explorer_wire.gd")
+const OWNED_PREFIX := "HY_GENERATED_POINTER_V1 "
+const VISUAL_PREFIX := "HY_GENERATED_POINTER_VISUAL_V1 "
+const FIXTURE_TITLE_FILL := Color.CORNFLOWER_BLUE
+const FIXTURE_SELECTOR_FILL := Color.DARK_SLATE_GRAY
+const OWNED_ACTIONS := {"F": "free_play", "B": "back", "N": "next", "E": "exit"}
 var failures := 0
 var extra_input := 0
 var _title_discovery_exercised := false
@@ -15,6 +22,8 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if not args.is_empty() and args[0] == "--generated-hy-title-channel-v1":
 		call_deferred("_run_title_channel", args.slice(1))
+	elif not args.is_empty() and args[0] in ["--generated-hy-owned-pointer-v1", "--generated-hy-owned-visual-v1"]:
+		call_deferred("_run_owned_pointer_channel", args.slice(1), args[0] == "--generated-hy-owned-visual-v1")
 	elif args.size() == 2 and args[0] == "--stage-generated-hy-title-fixture":
 		call_deferred("_stage_title_fixture", args[1])
 	else:
@@ -237,37 +246,69 @@ func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 	root.push_input(mouse, true)
 
 
-static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed := false) -> void:
+static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed := false,
+		selector_variant := -1, visual_control := false) -> void:
 	_make_fixture(game, false, true)
 	var form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
 	for node: Dictionary in form.children:
 		if node.name == "TitleStart":
 			node.props.OffsetX = 357
 			node.props.OffsetY = 148
+			if selector_variant >= 0:
+				node.props.Enabled = false
 		elif node.name == "TitleFree":
 			node.props.OffsetX = 411
 			node.props.OffsetY = 276
 			node.props.Enabled = free_enabled
+	var song_form := preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form("TSongSelectMenu")
+	if selector_variant >= 0:
+		for node: Dictionary in song_form.children[0].children:
+			if node.name == "BtnBack":
+				node.props.OffsetX = 109
+				node.props.OffsetY = 319
+			elif node.name == "BtnNext":
+				node.props.OffsetX = 361
+				node.props.OffsetY = 291
+			if selector_variant == 1 and node.name in ["BtnBack", "BtnExit"]:
+				node.props.Enabled = false
 	var stream := FileAccess.open(game.path_join("FixtureRuntime.exe"), FileAccess.WRITE)
 	stream.store_buffer(TitleFixture.serialize(form))
-	stream.store_buffer(TitleFixture.serialize(preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form("TSongSelectMenu")))
+	stream.store_buffer(TitleFixture.serialize(song_form))
 	stream.close()
 	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
 	var art := {
-		"TitleBack": UrgalSurface.new(640, 480, Color.CORNFLOWER_BLUE).image.save_png_to_buffer(),
+		"TitleBack": UrgalSurface.new(640, 480, FIXTURE_TITLE_FILL).image.save_png_to_buffer(),
 		"TitleStart": button, "TitleFree": button,
-		"SSelBG": UrgalSurface.new(640, 480, Color.DARK_SLATE_GRAY).image.save_png_to_buffer(),
+		"SSelBG": UrgalSurface.new(640, 480, FIXTURE_SELECTOR_FILL).image.save_png_to_buffer(),
 		"SSelBtnPlay": UrgalSurface.new(48, 180, Color.ORANGE).image.save_png_to_buffer(),
 	}
 	if delayed:
 		# Generated assets activate the actual Start Wait and Free Play wipe;
 		# no callback, timing hook, or destination in the channel is replaced.
-		art["Wait"] = UrgalSurface.new(240, 352, Color.CORAL).image.save_png_to_buffer()
-		art["FadeMask14_Windmill.bmp"] = UrgalSurface.new(640, 480, Color.GRAY).image.save_png_to_buffer()
+		var mask := UrgalSurface.new(640, 480, Color.GRAY).image
+		if visual_control:
+			# Same form and endpoint art in both fixtures. Distinct bands
+			# give actual submissions during the wipe even though the two
+			# outer witnesses can visibly hold across several cause ticks.
+			for band in range(4):
+				var shade := 255 - band * 85
+				mask.fill_rect(Rect2i(band * 160, 0, 160, 480), Color8(shade, shade, shade))
+		else:
+			art["Wait"] = UrgalSurface.new(240, 352, Color.CORAL).image.save_png_to_buffer()
+		art["FadeMask14_Windmill.bmp"] = mask.save_png_to_buffer()
+	if selector_variant >= 0:
+		art["SSelBtnBack"] = UrgalSurface.new(100, 162, Color.MEDIUM_PURPLE).image.save_png_to_buffer()
+		art["SSelBtnNext"] = UrgalSurface.new(100, 162, Color.TEAL).image.save_png_to_buffer()
+		art["SSelBtnExit"] = UrgalSurface.new(60, 56, Color.GOLD).image.save_png_to_buffer()
 	_write_pack_entries(game.path_join("SR.pak"), art)
 	var song := game.path_join("Song/SR01")
 	DirAccess.make_dir_recursive_absolute(song)
 	_write_pack(song.path_join("Song.pak"), "songtitle", button)
+	if selector_variant >= 0:
+		var other := game.path_join("Song/SR02")
+		DirAccess.make_dir_recursive_absolute(other)
+		_write_pack(other.path_join("Song.pak"), "songtitle",
+			UrgalSurface.new(46, 66, Color.CORAL).image.save_png_to_buffer())
 
 
 # One-way setup for testing the real child entry on the same generated assets.
@@ -299,6 +340,104 @@ func _run_title_channel(args: PackedStringArray) -> void:
 	TitleChannel.finish(self, args[0], result if not DirAccess.dir_exists_absolute(fixture) else {})
 
 
+static func _generated_hy_state(state: Dictionary) -> Dictionary:
+	if state.get("scene") == "title":
+		return {"scene": "title"}
+	if state.get("scene") == "song_select" and state.get("selection") in ["SR01", "SR02"]:
+		return {"scene": "song_select", "selection": state.selection}
+	return {}
+
+
+# Generated-only witnesses outside all fixture controls. Check the visible
+# result at two points, not the wipe flag, resource name, or VM state.
+static func _generated_hy_canvas_identity(image: Image) -> int:
+	if image.get_size() != Vector2i(640, 480):
+		return -1
+	var source := FIXTURE_TITLE_FILL.to_rgba32()
+	var target := FIXTURE_SELECTOR_FILL.to_rgba32()
+	var first := image.get_pixel(1, 1).to_rgba32()
+	var second := image.get_pixel(638, 1).to_rgba32()
+	if first == source and second == source:
+		return 0
+	if first == target and second == target:
+		return 2
+	for sample: int in [first, second]:
+		if sample == source or sample == target:
+			continue
+		var matched := false
+		for weight in range(1, 128):
+			var color := 255
+			for shift: int in [8, 16, 24]:
+				var a := (source >> shift) & 0xff
+				var b := (target >> shift) & 0xff
+				color |= ((a * (128 - weight) + b * weight) >> 7) << shift
+			if color == sample:
+				matched = true
+				break
+		if not matched:
+			return -1
+	return 1 # Only an observed mixture of the generated endpoints' colors.
+
+
+static func _generated_hy_visual(receipt: Dictionary) -> Dictionary:
+	var window: Dictionary = receipt.get("canvas_window", {})
+	if receipt.get("accepted") != "free_play" or window.get("status") != "observed" \
+			or window.get("boundary") != "cpu_canvas_submit":
+		return {}
+	var samples: Array = window.get("samples", [])
+	if samples.size() < 2 or samples[0].identity != 0 or samples[-1].identity != 2:
+		return {}
+	var previous := 0
+	var first_mixed: Variant = null
+	for i in range(1, samples.size()):
+		var sample: Dictionary = samples[i]
+		if sample.identity < previous or sample.identity > 2:
+			return {}
+		if sample.identity == 1 and first_mixed == null:
+			first_mixed = sample.elapsed_us
+		previous = sample.identity
+	return {"status": "observed", "settled_us": window.settled_us, "mixed_us": first_mixed}
+
+
+func _run_owned_pointer_channel(args: PackedStringArray, visual_control := false) -> void:
+	var variant := OwnedWire.layout(args)
+	if variant < 0:
+		quit(2)
+		return
+	var temp := DirAccess.create_temp("urgal-hy-owned-pointer")
+	if temp == null:
+		quit(2)
+		return
+	var folder := temp.get_current_dir()
+	var game := folder.path_join("game")
+	_make_title_offer_fixture(game, true, variant == 0, 0 if visual_control else variant, visual_control)
+	var prefix := VISUAL_PREFIX if visual_control else OWNED_PREFIX
+	root.size = Vector2i(640, 480)
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = folder.path_join("saves")
+	root.add_child(host)
+	var step := -1
+	var saves: UrgalSaveSandbox
+	if host.boot_game_dir(game).ok and host.active_patches.is_empty():
+		await process_frame
+		var player := host.active_player as KogadoHyMainPlayer
+		if player != null:
+			saves = player.saves
+			player.system_data.unlocked_bgm.assign([1, 2])
+			var identity := _generated_hy_canvas_identity if visual_control else Callable()
+			var project_visual := _generated_hy_visual if visual_control else Callable()
+			step = await OwnedWire.serve(OwnedPointerSession.new(host, identity), args[0], prefix,
+				OWNED_ACTIONS, _generated_hy_state, project_visual, Callable(), PackedStringArray(["free_play"]))
+	host.stop_game()
+	var saved := DirAccess.open(saves.get_game_dir()) if saves != null else null
+	var clean: bool = host.active_player == null and host.active_engine == null and saved != null \
+		and saved.get_files().is_empty() and saved.get_directories().is_empty()
+	saved = null
+	host.free()
+	temp = null
+	OwnedWire.finish(self, prefix, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
+
+
 func _check_title_request_framing() -> void:
 	var nonce := "a".repeat(32)
 	var valid := (nonce + ":X").to_ascii_buffer()
@@ -320,6 +459,54 @@ func _check_title_request_framing() -> void:
 					block.resize(count)
 				return block
 			_check(TitleChannel._read_request(reader, nonce) == entry[1], "Require one exact title request and EOF")
+
+
+func _observe_title_canvas(host: UrgalLauncher, p: KogadoHyMainPlayer, offer: Dictionary,
+		selected: String, accepted: bool) -> Dictionary:
+	var fb := p.framebuffer
+	var forms := p._forms
+	var received: Array[Array] = []
+	var dispatched: Array[Array] = []
+	var first := {"seq": -1, "identity": -1}
+	# Generated visual scope, not a claim about the contents of an arbitrary frame.
+	var identity := func(image: Image) -> int: return image.get_pixel(1, 1).to_rgba32()
+	var on_receive := func(scope: StringName, action: String) -> void:
+		received.append([scope, action, fb.perf_submit_sequence])
+	var on_dispatch := func(action: String, ok: bool) -> void:
+		dispatched.append([action, ok, fb.perf_submit_sequence])
+	var on_submit := func(seq: int, _stamp: int, image: Image) -> void:
+		if not received.is_empty() and dispatched.is_empty() and first.seq < 0:
+			first.seq = seq
+			first.identity = identity.call(image)
+	forms.pointer_release_received.connect(on_receive)
+	forms.title_pointer_dispatched.connect(on_dispatch)
+	fb.canvas_submitted.connect(on_submit)
+	var report := await TitleChannel._observe_branch(self, host, p, offer, selected, identity, 1_000_000)
+	forms.pointer_release_received.disconnect(on_receive)
+	forms.title_pointer_dispatched.disconnect(on_dispatch)
+	fb.canvas_submitted.disconnect(on_submit)
+	var matched: bool = received.size() == 1 and dispatched.size() == 1 \
+		and received[0][0] == &"title" and received[0][1] == selected \
+		and dispatched[0][0] == selected and dispatched[0][1] == accepted
+	_check(matched, "Matched release receipt and separate command result: " + selected)
+	_check(matched and first.seq == received[0][2] + 1 and first.seq <= dispatched[0][2],
+		"Real first synchronous CPU submit is strictly between receiver and command receipts")
+	_check(not fb.canvas_submitted.has_connections() and not forms.pointer_release_received.has_connections(),
+		"No recorder left connected after accepting or refusing")
+	if not accepted:
+		_check(report.is_empty() and p.app_state == p.AppState.TITLE,
+			"A received release rejected by the command must not expose a comparable frame window")
+		return report
+	var window: Dictionary = report.get("canvas_window", {})
+	var samples: Array = window.get("samples", [])
+	_check(window.get("status") == "observed" and window.get("boundary") == "cpu_canvas_submit" and samples.size() > 1,
+		"Seal only a complete CPU submit window at independently verified readiness")
+	if matched and samples.size() > 1:
+		_check(samples.size() == fb.perf_submit_sequence - received[0][2] + 1
+			and samples[0].sequence == 0 and samples[0].elapsed_us <= 0
+			and samples[1].sequence == 1 and samples[1].elapsed_us >= 0 and samples[1].identity == first.identity,
+			"Preserve the last outgoing and the first synchronous frame, not only the terminal frame")
+	return report
 
 
 func _check_title_discovery(host: UrgalLauncher) -> void:
@@ -352,9 +539,16 @@ func _check_title_discovery(host: UrgalLauncher) -> void:
 			"Old moved target must not receive input and its offer is spent")
 		layer.tree.set_rect(id, original)
 		var fresh := TitleDriver.observe_title_actions(host)
-		var receipt := TitleDriver.submit_title_action(host, fresh, selected)
+		if selected == "free_play":
+			# Same authored title target, but a deliberately empty generated song list.
+			var unlocked := p.system_data.unlocked_bgm.duplicate()
+			p.system_data.unlocked_bgm.clear()
+			await _observe_title_canvas(host, p, fresh, selected, false)
+			p.system_data.unlocked_bgm.assign(unlocked)
+			fresh = TitleDriver.observe_title_actions(host)
+		var receipt := await _observe_title_canvas(host, p, fresh, selected, true)
 		var expected := "story_wait" if selected == "start" else "song_select"
-		_check(receipt == {"accepted": selected, "scene": expected},
+		_check(receipt.get("kind") == "action" and receipt.get("accepted") == selected and receipt.get("scene") == expected,
 			"Actual release and independently observed branch agree")
 		_check(TitleDriver.submit_title_action(host, fresh, selected).is_empty()
 			and p.saves.list_files().is_empty(), "Spent offers cannot replay, no saves touched")
@@ -377,6 +571,149 @@ func _check_title_discovery(host: UrgalLauncher) -> void:
 	if failures == before:
 		_title_discovery_exercised = true
 		print("HY_PORT_TITLE_DISCOVERY=PASS branches=2")
+
+
+func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
+	var before := failures
+	var temp := DirAccess.create_temp("urgal-hy-action-continuation")
+	if temp == null:
+		_check(false, "Create generated continuation fixture")
+		return
+	var first_successor_actions := PackedStringArray()
+	var saw_title_again := false
+	for variant in range(2):
+		var path := temp.get_current_dir().path_join("layout-%d" % variant)
+		_make_title_offer_fixture(path, true, variant == 0, variant)
+		host.save_root = temp.get_current_dir().path_join("saves-%d" % variant)
+		if not host.boot_game_dir(path).ok:
+			_check(false, "Boot the generated continuation fixture")
+			return
+		await process_frame
+		var p := host.active_player as KogadoHyMainPlayer
+		p.system_data.unlocked_bgm.assign([1, 2]) # Generated initial profile, not a player action.
+		var vm := p.engine.vm
+		var fb := p.framebuffer
+		var forms := p._forms
+		var session := OwnedPointerSession.new(host)
+		var receipts: Array[Array] = []
+		var dispatched: Array[Array] = []
+		var cpu := {"seq": -1, "scene": -1, "card": 0}
+		var on_release := func(scope: StringName, action: String) -> void:
+			receipts.append([scope, action, fb.perf_submit_sequence])
+		var on_title := func(action: String, ok: bool) -> void:
+			dispatched.append([action, ok])
+		var on_song := func(action: String, result: String) -> void:
+			dispatched.append([action, result == "ssel_" + action])
+		var on_canvas := func(seq: int, _stamp: int, image: Image) -> void:
+			cpu.seq = seq
+			cpu.scene = p.app_state
+			var card := p.extra_ui_renderer.component_rect("TSongSelectMenu", "PanelSongTitle").position + Vector2i.ONE
+			cpu.card = image.get_pixelv(card).to_rgba32()
+		forms.pointer_release_received.connect(on_release)
+		forms.title_pointer_dispatched.connect(on_title)
+		forms.song_pointer_dispatched.connect(on_song)
+		fb.canvas_submitted.connect(on_canvas)
+
+		# No route array. Take the first unseen (state, offered action) edge.
+		var visited := {}
+		var reached := {}
+		var last := {}
+		var steps := 0
+		while steps < 8:
+			var offer := session.observe()
+			if offer.is_empty():
+				break
+			var state: Dictionary = offer.state
+			_check(not offer.catalog_complete and (last.is_empty() or state == last),
+				"Re-observe the same rendered successor; never claim complete coverage")
+			var key := JSON.stringify(state)
+			var tried: PackedStringArray = visited.get(key, PackedStringArray())
+			var action := ""
+			for name: String in offer.candidates:
+				if not tried.has(name):
+					action = name
+					break
+			if action.is_empty():
+				break
+			receipts.clear()
+			dispatched.clear()
+			if steps == 1:
+				first_successor_actions.append(action)
+				var supported := PackedStringArray(p.observe_pointer_actions().get("candidates", []))
+				_check(supported.has("play") and not offer.candidates.has("play"), "Do not dispatch the Play candidate")
+				var refused := await session.submit(offer.ticket, "play")
+				_check(refused.is_empty() and receipts.is_empty() and dispatched.is_empty(), "No input for unscoped Play")
+				offer = session.observe()
+				var spent_projection: RefCounted = offer.get("ticket")
+				fb.present() # An unowned submit invalidates the old selector projection.
+				refused = await session.submit(spent_projection, action)
+				_check(refused.is_empty() and session.observe().is_empty() and receipts.is_empty()
+					and p.extra_ui_renderer.captured_song_select().is_empty(), "No gesture from a stale rendered offer")
+				p._render_current_state()
+				offer = session.observe()
+				if offer.is_empty():
+					_check(false, "Fresh, independently repainted selector did not recover an offer")
+					break
+			tried.append(action)
+			visited[key] = tried
+			var report := await session.submit(offer.ticket, action)
+			var settled: Dictionary = report.get("state", {})
+			_check(report.get("kind") == "action" and report.get("accepted") == action and not settled.is_empty(),
+				"Each discovered edge has a real matched dispatch and a separately settled successor")
+			if settled.is_empty():
+				break
+			var expected_scope := &"title" if state.scene == "title" else &"song_select"
+			_check(receipts.size() == 1 and receipts[0].slice(0, 2) == [expected_scope, action]
+				and dispatched == [[action, true]] and cpu.seq > receipts[0][2] and cpu.scene == p.app_state,
+				"Observe exactly one ordinary receiver and command, then new current CPU content")
+			_check(host.active_player == p and p.engine.vm == vm, "Do not reboot to take a successor action")
+			if settled.scene == "song_select":
+				var code := p.selected_song_code()
+				reached[code] = true
+				var expected := Color.AQUA if code == "SR01" else Color.CORAL
+				_check(settled.selection == code and not p._page_wipe.active() and cpu.card == expected.to_rgba32(),
+					"The independently sampled generated card changed with the actual live selection")
+			else:
+				saw_title_again = true
+				_check(p.app_state == p.AppState.TITLE and p.is_title_boot_ready(), "A discovered return settles on live Title")
+			last = settled
+			var reused := await session.submit(offer.ticket, action)
+			_check(reused.is_empty() and receipts.size() == 1, "A spent offer cannot deliver a second action")
+			steps += 1
+
+		_check(steps >= 3 and reached.has("SR01") and reached.has("SR02") and p.saves.list_files().is_empty(),
+			"One living session reached multiple rendered states with no save writes")
+		var in_view := session.observe()
+		var choices: PackedStringArray = in_view.get("candidates", PackedStringArray())
+		_check(not choices.is_empty(), "The generated owner can lease a real action before remount")
+		if not choices.is_empty():
+			var subviewport := SubViewport.new()
+			var mount := fb.get_parent()
+			p.add_child(subviewport)
+			var count := receipts.size()
+			fb.reparent(subviewport, false)
+			var moved := await session.submit(in_view.ticket, choices[0])
+			_check(fb.get_viewport() == subviewport and p.get_viewport() != subviewport and not session._same_session()
+				and moved.is_empty() and session.observe().is_empty() and receipts.size() == count,
+				"A same-player framebuffer remounted in another viewport cannot receive an old owner's action")
+			fb.reparent(mount, false)
+			subviewport.free()
+			p._render_current_state()
+		forms.pointer_release_received.disconnect(on_release)
+		forms.title_pointer_dispatched.disconnect(on_title)
+		forms.song_pointer_dispatched.disconnect(on_song)
+		fb.canvas_submitted.disconnect(on_canvas)
+		var retired_offer := session.observe()
+		choices = retired_offer.get("candidates", PackedStringArray())
+		_check(not choices.is_empty(), "The restored generated owner can lease another action before retirement")
+		host.stop_game()
+		if not choices.is_empty():
+			var retired := await session.submit(retired_offer.ticket, choices[0])
+			_check(retired.is_empty() and session.observe().is_empty(), "A retired owner cannot make or spend an offer")
+	_check(saw_title_again and first_successor_actions == PackedStringArray(["back", "next"]),
+		"Different authored eligibility let the same walker discover different first successor edges")
+	if failures == before:
+		print("HY_OWNED_POINTER_CONTINUATION=PASS layouts=2")
 
 
 func _run() -> void:
@@ -467,6 +804,7 @@ func _run() -> void:
 	_check_startup_patch(host)
 	await _check_title_discovery(host)
 	_check(_title_discovery_exercised, "Title discovery did not finish both branches and refusal controls")
+	await _check_owned_pointer_continuation(host)
 
 	var sr := OS.get_environment("URGAL_SR_DIR")
 	if sr.is_empty():

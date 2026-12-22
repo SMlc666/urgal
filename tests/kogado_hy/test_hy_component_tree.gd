@@ -63,6 +63,7 @@ func _initialize() -> void:
 	assets = {"pack/upper": button, "pack/lower": UrgalSurface.new(12, 6, Color.BLUE),
 		"pack/panel": UrgalSurface.new(40, 32, Color.WHITE), "pack/digits": digits}
 	_check_tree()
+	_check_release_candidates()
 	_check_invalid()
 	_check_atlas()
 	_check_button_clipping()
@@ -134,6 +135,41 @@ func _check_tree() -> void:
 		and tree.hit_test(moved) == "Upper" and dst.image.get_pixelv(moved) == Color.MAGENTA,
 		"moving ancestor relocates both input and paint without ghosts")
 	_expect(form == original, "runtime state never mutates authored data")
+
+
+func _check_release_candidates() -> void:
+	var tree := Components.new(true)
+	_expect(tree.build(_form(), "Canvas", "pack/"), "candidate tree preserves forward and nested parent bindings")
+	var view := Rect2i(0, 0, 110, 70)
+	var roles := {"Lower": "choose_lower", "Upper": "choose_upper", "Rail": "unsupported_drag"}
+	var admits := func(pos: Vector2i) -> bool: return view.has_point(pos)
+	var prior := tree.input_layout_revision
+	_expect(tree.release_action_candidates(roles, view, admits) == PackedStringArray(["choose_upper"])
+		and tree.capture.is_empty() and tree.input_layout_revision == prior,
+		"only a code-bound, topmost release witness is offered; no pointer capture or revision change")
+	_expect(tree.press(Vector2i(22, 13)) == "Upper"
+		and tree.release_action_candidates(roles, view, admits).is_empty() and tree.capture == "Upper",
+		"observation never spends or resets an existing press")
+	tree.cancel_press()
+	tree.set_state("Upper", {"hovered": true, "ticks": 7})
+	_expect(tree.input_layout_revision == prior, "paint-only animation is not a new input layout")
+	for flag in ["enabled", "visible", "mouse"]:
+		tree.set_state("Shelf", {flag: false})
+		_expect(tree.input_layout_revision > prior and tree.release_action_candidates(roles, view, admits).is_empty(),
+			"inherited route trait removes observations: " + flag)
+		tree.set_state("Shelf", {flag: true})
+	tree.set_rect("Upper", Rect2i(34, 2, 12, 6))
+	_expect(tree.release_action_candidates(roles, view, admits) == PackedStringArray(["choose_lower", "choose_upper"])
+		and tree.hit_test(Vector2i(53, 13)).is_empty(), "witness may use the clipped nested button interior")
+	_expect(tree.release_action_candidates({"Lower": "same", "Upper": "same"}, view, admits).is_empty(),
+		"duplicate semantic binding is not silently resolved")
+	var called := []
+	var custom := func(_id: String, _point: Vector2i) -> bool:
+		called.append(true)
+		return true
+	tree.set_state("Upper", {"hit": custom})
+	_expect(tree.release_action_candidates(roles, view, admits).is_empty() and called.is_empty(),
+		"read-only census does not execute a custom hit predicate")
 
 
 func _check_invalid() -> void:

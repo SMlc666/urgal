@@ -7,6 +7,11 @@ const CsxIndexReader = preload("res://scripts/csx_index.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxBytecodeReader = preload("res://scripts/csx_bytecode.gd")
 
+# This branch of the actual authored GetJoyButtonPushed call returns the
+# consumed edge as 1; queue insertion or cancellation never emits it.
+signal scoped_filter_press_returned(window: CsxHostClass.HostWindow, scope: int, frame: StackFrame,
+	filter: CsxHostClass.HostInputFilter, index: int, serial: int, value: int)
+
 const MAX_CONSTSTR_ENTRIES := 1000000
 const MAX_CONSTSTR_SECTION_BYTES := 67108864
 const MAX_VM_EVAL_STACK := 65536
@@ -177,6 +182,20 @@ class StackFrame extends RefCounted:
 	var authored_form_ref: WeakRef
 	var has_owned_modal_surface := false
 	var authored_input_filter_ref: WeakRef
+	var authored_input_filter_query := -1
+	var authored_input_filter_scope := -1
+	var authored_input_filter_window := 0
+	var authored_input_filter_revision := 0
+
+	func note_authored_input_query(filter: CsxHostClass.HostInputFilter, window_id: int, scope: int, index: int) -> void:
+		if authored_input_filter_ref == null or authored_input_filter_ref.get_ref() != filter:
+			authored_input_filter_ref = weakref(filter)
+			authored_input_filter_revision += 1
+		if authored_input_filter_query != index or authored_input_filter_scope != scope or authored_input_filter_window != window_id:
+			authored_input_filter_query = index
+			authored_input_filter_scope = scope
+			authored_input_filter_window = window_id
+			authored_input_filter_revision += 1
 
 	func _init(p_name: String, p_return_ip: int = -1, p_this: Variant = null) -> void:
 		name = p_name
@@ -2481,50 +2500,18 @@ func _report_unsupported_host_method(owner_host: Variant, capability: String) ->
 		last_error = "当前未实现宿主能力: %s" % capability
 
 
-## A method can inherit several authored sibling panels from one receiver.
-## An independently created form local to a nested continuation owns only
-## itself, even when that continuation shares the parent's receiver.
-func native_modal_surfaces(frame: StackFrame) -> Array[CsxHostClass.HostSprite]:
-	var surfaces: Array[CsxHostClass.HostSprite] = []
+func native_modal_surfaces(frame: StackFrame, remember := true) -> Array[CsxHostClass.HostSprite]:
 	var window := native_ui_host_window()
 	if frame == null or window == null:
-		return surfaces
-	# The authored selection command loop also handles the Story quick menu.
-	# Keep the loop's timed command wait while allowing its window's roots.
-	if frame.name == "AdvScreen::startSelect":
-		if frame.selection_input_roots.is_empty():
-			for root: CsxHostClass.HostSprite in window.root_sprites:
-				surfaces.append(root)
-				if frame.has_native_command_poll:
-					frame.selection_input_roots.append(weakref(root))
-		else:
-			for root_ref: WeakRef in frame.selection_input_roots:
-				var root := root_ref.get_ref() as CsxHostClass.HostSprite
-				if root != null and root.get_root_window() == window:
-					surfaces.append(root)
-		if frame.this_obj is CsxInstance:
-			for form_ref: WeakRef in frame.this_obj.authored_form_refs:
-				var form := form_ref.get_ref() as CsxHostClass.HostSprite
-				if form != null and form.get_root_window() == window and not surfaces.has(form):
-					surfaces.append(form)
-		return surfaces
-	var local := frame.authored_form_ref.get_ref() as CsxHostClass.HostSprite if frame.authored_form_ref != null else null
+		var empty: Array[CsxHostClass.HostSprite] = []
+		return empty
+	var receiver_forms: Array[WeakRef] = []
 	if frame.this_obj is CsxInstance:
-		var receiver := frame.this_obj as CsxInstance
-		var local_belongs_to_receiver := local == null
-		for reference in receiver.authored_form_refs:
-			var form := reference.get_ref() as CsxHostClass.HostSprite
-			if form == null:
-				continue
-			local_belongs_to_receiver = local_belongs_to_receiver or form == local
-			if form.get_root_window() == window:
-				surfaces.append(form)
-		if local_belongs_to_receiver:
-			return surfaces
-		surfaces.clear()
-	if local != null and local.get_root_window() == window:
-		surfaces.append(local)
-	return surfaces
+		receiver_forms = (frame.this_obj as CsxInstance).authored_form_refs
+	if frame.name == "AdvScreen::startSelect":
+		return NativeUiModal.selection_surfaces(window, frame.selection_input_roots, receiver_forms,
+			remember, frame.has_native_command_poll)
+	return NativeUiModal.continuation_surfaces(window, frame.authored_form_ref, receiver_forms)
 
 
 func native_modal_surface(frame: StackFrame) -> CsxHostClass.HostSprite:
@@ -2532,28 +2519,29 @@ func native_modal_surface(frame: StackFrame) -> CsxHostClass.HostSprite:
 	return surfaces.front() if not surfaces.is_empty() else null
 
 
-func front_native_modal_frame() -> StackFrame:
-	var frames := native_modal_frames()
+func front_native_modal_frame(remember := true) -> StackFrame:
+	var frames := native_modal_frames(remember)
 	return frames.back() if not frames.is_empty() else null
 
 
-func native_modal_frames() -> Array[StackFrame]:
+func native_modal_frames(remember := true) -> Array[StackFrame]:
 	var frames: Array[StackFrame] = []
 	if is_synchronous_call or call_stack.is_empty():
 		return frames
 	var seen := {}
-	for form in native_modal_surfaces(call_stack.front()):
+	for form in native_modal_surfaces(call_stack.front(), remember):
 		seen[form.get_instance_id()] = true
 	for index in range(1, call_stack.size()):
 		var frame := call_stack[index]
-		var surfaces := native_modal_surfaces(frame)
+		var surfaces := native_modal_surfaces(frame, remember)
 		var new_scope := false
 		for form in surfaces:
 			var id := form.get_instance_id()
 			new_scope = new_scope or not seen.has(id)
 			seen[id] = true
 		if new_scope:
-			frame.has_owned_modal_surface = true
+			if remember:
+				frame.has_owned_modal_surface = true
 			frames.append(frame)
 	return frames
 
@@ -2606,17 +2594,14 @@ func native_dialogue_restore_wait() -> StackFrame:
 	return null
 
 
-func _consume_scoped_ui_filter_press(window: CsxHostClass.HostWindow, index: int, filter: CsxHostClass.HostInputFilter) -> bool:
+func _consume_scoped_ui_filter_press(window: CsxHostClass.HostWindow, index: int, filter: CsxHostClass.HostInputFilter) -> int:
 	if host == null or not host.has_pending_scoped_input_press() or call_stack.is_empty() or is_synchronous_call:
-		return false
+		return 0
 	var frame := call_stack.back() as StackFrame
 	var modal := front_native_modal_frame()
-	if modal != null:
-		return (
-			frame == modal
-			and host.consume_scoped_input_press(window.get_instance_id(), frame, index, filter)
-		)
-	return false
+	if modal == null or frame != modal:
+		return 0
+	return host.take_scoped_input_press(window.get_instance_id(), frame, index, filter)
 
 
 func _modal_allows_queued_source(source_id: int, window: CsxHostClass.HostWindow, modal: StackFrame) -> bool:
@@ -2655,10 +2640,14 @@ func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: St
 			if not call_stack.is_empty() and not is_synchronous_call and flt.host == host:
 				var current := call_stack.back() as StackFrame
 				if current.has_owned_modal_surface:
-					if current.authored_input_filter_ref == null or current.authored_input_filter_ref.get_ref() != flt:
-						current.authored_input_filter_ref = weakref(flt)
-			if flt.host != null and window != null and _consume_scoped_ui_filter_press(window, key, flt):
-				return 1
+					current.note_authored_input_query(flt, window.get_instance_id() if window != null else 0,
+						host.current_command_scope() if host != null else -1, key)
+			if flt.host != null and window != null:
+				var serial := _consume_scoped_ui_filter_press(window, key, flt)
+				if serial > 0:
+					if scoped_filter_press_returned.has_connections():
+						scoped_filter_press_returned.emit(window, host.current_command_scope(), call_stack.back(), flt, key, serial, 1)
+					return 1
 			return _settle_story_input_poll(key, flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation(), -1, _is_story_input_poll()))
 		"FlushJoyButtonPushed":
 			var dev := int(args[0]) if args.size() > 0 else 0
