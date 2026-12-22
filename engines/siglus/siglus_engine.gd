@@ -49,6 +49,8 @@ var _audio_player: AudioStreamPlayer
 var _sub_ms := 0.0
 var _render_mode_explicit := false
 var _uploaded_ir_texture_keys: Dictionary = {}
+var _last_ir_sig: String = ""
+var _ir_frame_idx_re: RegEx = null
 
 
 func patch_target_id(detection: Dictionary) -> String:
@@ -427,6 +429,7 @@ func boot(p_game_dir: String) -> Error:
 	last_step_flags = 0
 	_sub_ms = 0.0
 	_uploaded_ir_texture_keys.clear()
+	_last_ir_sig = ""
 	renderer.clear_textures()
 	renderer.compute_capture_sha256 = false
 	if audio_clock != null:
@@ -558,23 +561,37 @@ func tick(delta_sec: float) -> void:
 		if ir_json.is_empty():
 			_fail_step("Native core marked Render IR dirty without providing a frame")
 			return
-		var norm := UrgalRenderIR.normalize_json_draw_plan(ir_json)
-		if not bool(norm.get("ok", false)):
-			_fail_step(String(norm.get("error", "Invalid Render IR frame")))
-			return
-		var sync_res := _sync_render_ir_textures(norm["plan"])
-		if not bool(sync_res.get("ok", false)):
-			_fail_step(String(sync_res.get("error", "Failed to transfer native Render IR textures")))
-			return
-		var exec_res: Dictionary = renderer.execute_draw_plan(norm["plan"], framebuffer)
-		if not bool(exec_res.get("ok", false)):
-			_fail_step(String(exec_res.get("error", "RenderingDevice refused Render IR")))
-			return
-		var plan_w: int = int(exec_res.get("width", 0))
-		var plan_h: int = int(exec_res.get("height", 0))
-		if plan_w > 0 and plan_h > 0:
-			logical_width = plan_w
-			logical_height = plan_h
+		if _ir_frame_idx_re == null:
+			_ir_frame_idx_re = RegEx.new()
+			_ir_frame_idx_re.compile("\"frame_index\":\\d+")
+		var ir_sig: String = _ir_frame_idx_re.sub(ir_json, "", true)
+		var can_skip_ir: bool = (
+			not _last_ir_sig.is_empty()
+			and ir_sig == _last_ir_sig
+			and ir_json.find("\"wipe\"") == -1
+			and framebuffer != null
+			and framebuffer.surface != null
+			and framebuffer.surface.image != null
+		)
+		if not can_skip_ir:
+			var norm := UrgalRenderIR.normalize_json_draw_plan(ir_json)
+			if not bool(norm.get("ok", false)):
+				_fail_step(String(norm.get("error", "Invalid Render IR frame")))
+				return
+			var sync_res := _sync_render_ir_textures(norm["plan"])
+			if not bool(sync_res.get("ok", false)):
+				_fail_step(String(sync_res.get("error", "Failed to transfer native Render IR textures")))
+				return
+			var exec_res: Dictionary = renderer.execute_draw_plan(norm["plan"], framebuffer)
+			if not bool(exec_res.get("ok", false)):
+				_fail_step(String(exec_res.get("error", "RenderingDevice refused Render IR")))
+				return
+			var plan_w: int = int(exec_res.get("width", 0))
+			var plan_h: int = int(exec_res.get("height", 0))
+			if plan_w > 0 and plan_h > 0:
+				logical_width = plan_w
+				logical_height = plan_h
+			_last_ir_sig = ir_sig
 	elif (last_step_flags & FRAME_DIRTY) != 0:
 		var rgba: PackedByteArray = core_host.call("acquire_framebuffer_rgba8")
 		var fbw: int = int(core_host.call("get_framebuffer_width"))
@@ -706,6 +723,7 @@ func shutdown() -> void:
 	retire_hosted_player(_player)
 	_player = null
 	_uploaded_ir_texture_keys.clear()
+	_last_ir_sig = ""
 	renderer.clear_textures()
 	renderer.dispose_rd()
 	_input_bridge = UrgalSiglusInputBridge.new()

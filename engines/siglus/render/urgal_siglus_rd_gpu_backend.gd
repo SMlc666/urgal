@@ -634,6 +634,10 @@ var _emote_pipeline: RID = RID()
 
 var _tex_rids: Dictionary = {} # key -> RID (storage buffer)
 var _rt_pool: Dictionary = {} # rt_name -> {"rid": RID, "size": int}
+var _sprite_params_pool: Array[RID] = [] # reusable per-sprite params buffers
+var _sprite_params_sizes: Array[int] = []
+var _sprite_uset_cache: Dictionary = {} # "t:tex:mask:slot" -> RID
+var _batch_sprite_idx: int = 0
 var _dummy_rid: RID = RID()
 var _in_batch: bool = false
 var _batch_has_work: bool = false
@@ -713,7 +717,20 @@ func _compile_compute(glsl_code: String, label: String) -> Dictionary:
 	return {"ok": true, "shader": shader_rid, "pipeline": pipe_rid}
 
 
+func _clear_sprite_uset_cache() -> void:
+	if _rd != null:
+		for k in _sprite_uset_cache.keys():
+			var urid: RID = _sprite_uset_cache[k]
+			if urid.is_valid():
+				if _in_batch:
+					_pending_free_rids.append(urid)
+				else:
+					_rd.free_rid(urid)
+	_sprite_uset_cache.clear()
+
+
 func clear_textures() -> void:
+	_clear_sprite_uset_cache()
 	if _rd == null:
 		_tex_rids.clear()
 		return
@@ -728,6 +745,7 @@ func upload_texture(key: String, rgba8: PackedByteArray) -> void:
 	if not is_ready():
 		return
 	if _tex_rids.has(key):
+		_clear_sprite_uset_cache()
 		var old_rid: RID = _tex_rids[key]
 		if old_rid.is_valid():
 			_rd.free_rid(old_rid)
@@ -755,9 +773,11 @@ static func _make_storage_uniform(binding: int, rid: RID) -> RDUniform:
 
 func begin_batch() -> void:
 	_in_batch = true
+	_batch_sprite_idx = 0
 
 
 func flush_batch() -> void:
+	_batch_sprite_idx = 0
 	if _rd == null:
 		_batch_has_work = false
 		_pending_free_rids.clear()
@@ -791,6 +811,25 @@ func _finish_dispatch(temp_rids: Array[RID]) -> void:
 				_rd.free_rid(rid)
 
 
+func acquire_rt_buffer_zero(rt_name: String, byte_size: int) -> RID:
+	if _batch_has_work:
+		flush_batch()
+	if _rt_pool.has(rt_name):
+		var entry: Dictionary = _rt_pool[rt_name]
+		var existing: RID = entry["rid"]
+		if existing.is_valid() and int(entry["size"]) == byte_size:
+			_rd.buffer_clear(existing, 0, byte_size)
+			return existing
+		_clear_sprite_uset_cache()
+		if existing.is_valid():
+			_rd.free_rid(existing)
+	var zeroes := PackedByteArray()
+	zeroes.resize(byte_size)
+	var created: RID = _rd.storage_buffer_create(byte_size, zeroes)
+	_rt_pool[rt_name] = {"rid": created, "size": byte_size}
+	return created
+
+
 func acquire_rt_buffer(rt_name: String, rgba8: PackedByteArray) -> RID:
 	if _batch_has_work:
 		flush_batch()
@@ -801,6 +840,7 @@ func acquire_rt_buffer(rt_name: String, rgba8: PackedByteArray) -> RID:
 		if existing.is_valid() and int(entry["size"]) == byte_size:
 			_rd.buffer_update(existing, 0, byte_size, rgba8)
 			return existing
+		_clear_sprite_uset_cache()
 		if existing.is_valid():
 			_rd.free_rid(existing)
 	var created: RID = _rd.storage_buffer_create(byte_size, rgba8)
@@ -838,27 +878,54 @@ func dispatch_sprite_2d(
 		return {"ok": false, "error": "RD backend not initialized"}
 	var tex_rid: RID = _ensure_tex_rid(tex_key, textures)
 	var mask_rid: RID = _ensure_tex_rid(mask_key, textures)
-	var p_bytes: PackedByteArray = params_f32.to_byte_array()
-	var p_rid: RID = _rd.storage_buffer_create(p_bytes.size(), p_bytes)
-	var uniforms: Array[RDUniform] = [
-		_make_storage_uniform(0, target_rid),
-		_make_storage_uniform(1, tex_rid),
-		_make_storage_uniform(2, mask_rid),
-		_make_storage_uniform(3, p_rid),
-	]
-	var uset: RID = _rd.uniform_set_create(uniforms, _sprite_shader, 0)
-	var cl: int = _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(cl, _sprite_pipeline)
-	_rd.compute_list_bind_uniform_set(cl, uset, 0)
 	var disp_w: int = fb_w
 	var disp_h: int = fb_h
 	if params_f32.size() >= 52:
 		disp_w = maxi(0, int(params_f32[50]) - int(params_f32[48]))
 		disp_h = maxi(0, int(params_f32[51]) - int(params_f32[49]))
-	if disp_w > 0 and disp_h > 0:
-		_rd.compute_list_dispatch(cl, int(ceil(float(disp_w) / 8.0)), int(ceil(float(disp_h) / 8.0)), 1)
+	if disp_w <= 0 or disp_h <= 0:
+		return {"ok": true}
+	var p_bytes: PackedByteArray = params_f32.to_byte_array()
+	var p_size: int = p_bytes.size()
+	var slot: int = _batch_sprite_idx
+	_batch_sprite_idx += 1
+	var p_rid: RID
+	if slot < _sprite_params_pool.size() and _sprite_params_pool[slot].is_valid() and _sprite_params_sizes[slot] == p_size:
+		p_rid = _sprite_params_pool[slot]
+		_rd.buffer_update(p_rid, 0, p_size, p_bytes)
+	else:
+		_clear_sprite_uset_cache()
+		p_rid = _rd.storage_buffer_create(p_size, p_bytes)
+		if slot < _sprite_params_pool.size():
+			if _sprite_params_pool[slot].is_valid():
+				if _in_batch:
+					_pending_free_rids.append(_sprite_params_pool[slot])
+				else:
+					_rd.free_rid(_sprite_params_pool[slot])
+			_sprite_params_pool[slot] = p_rid
+			_sprite_params_sizes[slot] = p_size
+		else:
+			_sprite_params_pool.append(p_rid)
+			_sprite_params_sizes.append(p_size)
+	var ukey: String = "%d:%d:%d:%d" % [target_rid.get_id(), tex_rid.get_id(), mask_rid.get_id(), slot]
+	var uset: RID
+	if _sprite_uset_cache.has(ukey):
+		uset = _sprite_uset_cache[ukey]
+	else:
+		var uniforms: Array[RDUniform] = [
+			_make_storage_uniform(0, target_rid),
+			_make_storage_uniform(1, tex_rid),
+			_make_storage_uniform(2, mask_rid),
+			_make_storage_uniform(3, p_rid),
+		]
+		uset = _rd.uniform_set_create(uniforms, _sprite_shader, 0)
+		_sprite_uset_cache[ukey] = uset
+	var cl: int = _rd.compute_list_begin()
+	_rd.compute_list_bind_compute_pipeline(cl, _sprite_pipeline)
+	_rd.compute_list_bind_uniform_set(cl, uset, 0)
+	_rd.compute_list_dispatch(cl, int(ceil(float(disp_w) / 8.0)), int(ceil(float(disp_h) / 8.0)), 1)
 	_rd.compute_list_end()
-	_finish_dispatch([uset, p_rid])
+	_finish_dispatch([])
 	return {"ok": true}
 
 
@@ -990,6 +1057,12 @@ func dispose() -> void:
 	if _rd == null:
 		return
 	end_batch()
+	_clear_sprite_uset_cache()
+	for prid: RID in _sprite_params_pool:
+		if prid.is_valid():
+			_rd.free_rid(prid)
+	_sprite_params_pool.clear()
+	_sprite_params_sizes.clear()
 	for k in _rt_pool.keys():
 		var entry: Dictionary = _rt_pool[k]
 		var rid: RID = entry["rid"]

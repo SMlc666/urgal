@@ -974,8 +974,11 @@ func _execute_draw_plan_rd_vulkan(
 			rt_h = maxi(1, int((tsize_var as Array)[1]))
 
 		if not rt_rids.has(rt_name) or clear_var != null:
-			var init_bytes: PackedByteArray = _clear_rgba8_buffer_readonly(rt_w, rt_h, clear_var)
-			rt_rids[rt_name] = _rd_backend.acquire_rt_buffer(rt_name, init_bytes)
+			if typeof(clear_var) == TYPE_ARRAY and (clear_var as Array).size() == 4 and float(clear_var[0]) == 0.0 and float(clear_var[1]) == 0.0 and float(clear_var[2]) == 0.0 and float(clear_var[3]) == 0.0:
+				rt_rids[rt_name] = _rd_backend.acquire_rt_buffer_zero(rt_name, rt_w * rt_h * 4)
+			else:
+				var init_bytes: PackedByteArray = _clear_rgba8_buffer_readonly(rt_w, rt_h, clear_var)
+				rt_rids[rt_name] = _rd_backend.acquire_rt_buffer(rt_name, init_bytes)
 		var target_rid: RID = rt_rids[rt_name]
 
 		var cmds: Array = p_dict["commands"]
