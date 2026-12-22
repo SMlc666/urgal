@@ -443,7 +443,7 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
     if profile.get("events") != _ENTIS_INPUT_EVENTS or type(story_successor) is not bool or (story_successor and acceptance_timing):
         raise Refused("explore_state")
     args = (str(game), "--owned-story-successor") if story_successor else (str(game),)
-    codes = {**_ENTIS_INPUT_CODES, "new_game": b"N"} if story_successor else _ENTIS_INPUT_CODES
+    codes = {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A"} if story_successor else _ENTIS_INPUT_CODES
     parse = partial(_entis_input_state, story_successor=True) if story_successor else _entis_input_state
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
                             "--entis-input-channel-v1", args, header, b"ENTIS_INPUT_CHANNEL_V1 ",

@@ -181,7 +181,7 @@ static func _staged_discovery_objects(story := false) -> PackedByteArray:
 	for mode: String in STAGED_CANCEL_INDEX:
 		classes[mode + "_filter"] = "InputFilter"
 	if story:
-		classes.merge({"story_screen": "AdvScreen", "story_message": "MessageFrame", "story_sprite": "MessageSprite"})
+		classes.merge({"story_screen": "AdvScreen", "story_message": "MessageFrame", "story_sprite": "MessageSprite", "story_filter": "InputFilter"})
 	var bytes := _u32(classes.size())
 	for name: String in classes:
 		bytes += _name(name) + _u32(0x80000000) + _u32(0) + _name(classes[name])
@@ -213,17 +213,35 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	code += _csx_data("story_sprite") + _csx_int(4) + _csx_int(15) + _csx_int(256) + _csx_call("SetDefaultMsgSpeed", 4, true) + PackedByteArray([1])
 	code += _story_field("story_screen", "msgFrame", _csx_data("story_message"))
 	code += _story_field("story_message", "msprMess", _csx_data("form" if control == "story-foreign" else "story_sprite"))
-	code += _story_field("story_message", "isShowBlinkHit", _csx_int(0))
 	code += _csx_attach_root("story_sprite")
+	var advances := control.begins_with("story-advance")
+	var receiver := "story_filter" if control == "story-advance-direct" else "window"
+	if advances:
+		code += _csx_data("story_filter") + _csx_string("story.xml") + _csx_call("LoadInputFilter", 2, true) + PackedByteArray([1])
+		if receiver == "window":
+			code += _csx_data("story_filter") + _csx_int(0) + _csx_data("window") + _csx_call("OpenFilter", 3, true) + PackedByteArray([1])
+	var next_message := code.size()
+	code += _story_field("story_message", "isShowBlinkHit", _csx_int(0))
 	code += _csx_data("story_sprite") + _csx_string("Generated dialogue") + _csx_call("OutputMessage", 2, true) + PackedByteArray([1])
+	if control == "story-advance-no-output":
+		next_message = code.size()
 	code += _csx_poll("next_command") + PackedByteArray([1])
-	code += _csx_call("Hitret", 0) + PackedByteArray([9, 1])
+	code += _csx_call("Hitret", 0)
+	if advances:
+		code += PackedByteArray([1, 6]) + _u32((next_message - code.size() - 6) & 0xffffffff)
+	else:
+		code += PackedByteArray([9, 1])
 	entries["Hitret"] = start + code.size()
 	code += _csx_enter("Hitret") + _csx_data("story_screen") + _csx_call("hitret", 1, true) + PackedByteArray([9, 1])
 	entries["AdvScreen::hitret"] = start + code.size()
 	code += PackedByteArray([4]) + _name("AdvScreen::hitret") + _u32(1) + PackedByteArray([0]) + _name("AdvScreen") + _name("this")
 	var poll := code.size()
-	code += _csx_data("window") + _csx_int(1) + _csx_call("GetJoyButtonPushed", 2, true) + PackedByteArray([1])
+	code += _csx_data(receiver) + _csx_int(1) + _csx_call("GetJoyButtonPushed", 2, true)
+	if advances:
+		var release := _csx_data(receiver) + _csx_call("FlushJoyButtonPushed", 1, true) + PackedByteArray([1, 9, 1])
+		code += PackedByteArray([7, 0]) + _u32(release.size()) + release
+	else:
+		code += PackedByteArray([1])
 	var shown := _story_field("story_message", "isShowBlinkHit", _csx_int(0 if control == "story-unready" else -1))
 	code += _csx_data("story_sprite") + _csx_call("IsMessagePending", 1, true) + _csx_int(0) + PackedByteArray([14,1,7,0]) + _u32(shown.size()) + shown
 	code += PackedByteArray([6]) + _u32((poll - code.size() - 5) & 0xffffffff)
@@ -390,7 +408,7 @@ static func _staged_entis_forms(config_button: bool, story := false) -> PackedBy
 # forms and input XML through its ordinary launcher/CSX runtime.
 func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 	var dir := DirAccess.open(args[0]) if args.size() == 2 and args[0].is_absolute_path() else null
-	if dir == null or args[1] not in ["both", "continue-only", "story", "story-unready", "story-foreign"] \
+	if dir == null or args[1] not in ["both", "continue-only", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"] \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return
@@ -403,6 +421,15 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 		var xml := '<filter><key_assign><input device="keyboard" key="code:1BH"/>'
 		xml += '<output device="joystick" key="button:%d"/></key_assign></filter>' % (STAGED_CANCEL_INDEX[mode] - 4)
 		if not _write_fixture_bytes(system.path_join(mode + ".xml"), xml.to_utf8_buffer()):
+			quit(2)
+			return
+	if args[1].begins_with("story-advance"):
+		var mapping := '<key_assign><input device="keyboard" key="code:0DH"/><output device="joystick" key="down"/></key_assign>'
+		if args[1] == "story-advance-ambiguous":
+			mapping += '<key_assign><input device="keyboard" key="code:0DH"/><output device="joystick" key="up"/></key_assign>'
+		elif args[1] == "story-advance-mouse":
+			mapping = '<key_assign><input device="mouse" key="code:1"/><output device="joystick" key="down"/></key_assign>'
+		if not _write_fixture_bytes(system.path_join("story.xml"), ("<filter>" + mapping + "</filter>").to_utf8_buffer()):
 			quit(2)
 			return
 	_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true, -1, -1, true, args[1] if args[1].begins_with("story") else "")

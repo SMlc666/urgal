@@ -6,6 +6,7 @@ const Title := preload("res://tools/runtime_compare/drivers/entis_config.gd")
 const Player := preload("res://engines/entis_gls/generated/hosted_player.gd")
 const VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 const Host := preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
+const StoryInput := preload("res://tools/runtime_compare/drivers/entis_story_input_witness.gd")
 const SETTLE_MS := 3000
 const MAX_LOCAL_MODALS := 64
 const STORY_SETTLE_MS := 20000
@@ -24,6 +25,7 @@ var _busy := false
 var _acceptance_timing: bool
 var _story_enabled: bool
 var _story_committed := {}
+var _story_input: StoryInput
 
 
 func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled := false) -> void:
@@ -37,6 +39,15 @@ func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled :=
 		_host = _player.host
 		_canvas = _player.host_window_canvas
 		_viewport = _player.get_viewport()
+		if _story_enabled and _vm != null and _host != null:
+			_story_input = StoryInput.new()
+			_story_input.attach(_vm, _host, _viewport, _player, _same_session)
+
+
+func detach_story() -> void:
+	if _story_input != null:
+		_story_input.detach()
+		_story_input = null
 
 
 func _same_session() -> bool:
@@ -141,8 +152,10 @@ func _snapshot() -> Dictionary:
 	if _story_enabled and not _story_committed.is_empty():
 		var story := _story_wait_owner()
 		if story == _story_committed:
+			var advance := _story_input.offer(story) if _story_input != null else {}
 			return {"scope": &"story_wait", "owner": story, "frame": Engine.get_process_frames(),
-				"names": PackedStringArray()}
+				"names": PackedStringArray(["advance"]) if not advance.is_empty() else PackedStringArray(),
+				"advance": advance}
 	var owner := _projected_owner()
 	if owner.is_empty():
 		return {}
@@ -198,33 +211,42 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 		return {}
 	_busy = true
 	var receipt := {"seen": 0, "matched": false, "projection": {}, "projected_at": -1}
-	var source := _arm_receipt(offer, action, receipt, on_consumed)
+	var story_advance: bool = action == "advance" and offer.scope == &"story_wait"
+	var story_successor := action in ["new_game", "advance"]
+	var source := _arm_receipt(offer, action, receipt, on_consumed) if not story_advance else {}
+	var story_pressed: bool = story_advance and _story_input != null and _story_input.press(offer.advance, offer.owner, receipt)
 	var result := {}
-	if not source.is_empty():
-		var signal_: Signal = source["signal"]
-		var listener: Callable = source.listener
+	if not source.is_empty() or story_pressed:
+		var signal_: Signal
+		var listener: Callable
+		if not source.is_empty():
+			signal_ = source.signal
+			listener = source.listener
 		var publish := func() -> void:
 			if receipt.seen == 1 and receipt.matched:
-				if action == "new_game":
+				if story_successor:
 					var stamp := _story_wait_owner()
+					if story_advance and not _story_input.successor(offer.owner, stamp):
+						stamp = {}
 					if stamp != receipt.projection:
 						receipt.projection = stamp
 						receipt.projected_at = Engine.get_process_frames() if not stamp.is_empty() else -1
 				else:
 					receipt.projection = _projected_owner()
 		var committed := _player.native_window_projection_committed
-		signal_.connect(listener)
+		if not signal_.is_null():
+			signal_.connect(listener)
 		committed.connect(publish)
 		var tree := _launcher.get_tree()
-		var deadline := Time.get_ticks_msec() + (STORY_SETTLE_MS if action == "new_game" else SETTLE_MS)
+		var deadline := Time.get_ticks_msec() + (STORY_SETTLE_MS if story_successor else SETTLE_MS)
 		while _same_session() and _player.is_running and receipt.seen <= 1 and Time.get_ticks_msec() < deadline:
 			if receipt.seen == 1:
 				if not receipt.matched:
 					break
 				result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
 				if not receipt.projection.is_empty():
-					if action == "new_game":
-						if receipt.projection != _story_wait_owner():
+					if story_successor:
+						if receipt.projection != _story_wait_owner() or (story_advance and not _story_input.successor(offer.owner, receipt.projection)):
 							receipt.projection = {}
 							receipt.projected_at = -1
 							await tree.process_frame
@@ -235,7 +257,7 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 						_story_committed = receipt.projection.duplicate(true)
 					var successor := _snapshot()
 					if not successor.is_empty() and successor.owner == receipt.projection \
-							and (action != "new_game" or successor.scope == &"story_wait"):
+							and (not story_successor or successor.scope == &"story_wait"):
 						var state := _state(successor)
 						if not state.is_empty():
 							result = {"kind": "action", "accepted": action, "state": state}
@@ -251,6 +273,8 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 			result = {}
 		elif result.is_empty():
 			result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+	if story_advance and _story_input != null:
+		_story_input.disarm()
 	_busy = false
 	return result
 

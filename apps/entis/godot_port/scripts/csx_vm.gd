@@ -7,10 +7,12 @@ const CsxIndexReader = preload("res://scripts/csx_index.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxBytecodeReader = preload("res://scripts/csx_bytecode.gd")
 
-# This branch of the actual authored GetJoyButtonPushed call returns the
-# consumed edge as 1; queue insertion or cancellation never emits it.
+# Typed input observations reflect authored poll results, not queue insertion.
 signal scoped_filter_press_returned(window: CsxHostClass.HostWindow, scope: int, frame: StackFrame,
 	filter: CsxHostClass.HostInputFilter, index: int, serial: int, value: int)
+signal owned_story_input_sample(phase: StringName, receiver: RefCounted, key: int, dev: int, value: int)
+signal owned_story_idle_committed(frame: StackFrame)
+signal owned_story_message_output(sprite: CsxHostClass.HostSprite, revision: int)
 
 const MAX_CONSTSTR_ENTRIES := 1000000
 const MAX_CONSTSTR_SECTION_BYTES := 67108864
@@ -2418,7 +2420,9 @@ func _dispatch_sprite_method(spr: CsxHostClass.HostSprite, method: String, args:
 			return spr.clear_message()
 		"OutputMessage":
 			var msg: String = str(args[0]) if args.size() > 0 else ""
-			return spr.output_message(msg)
+			var result := spr.output_message(msg)
+			if owned_story_message_output.has_connections() and result == 0 and not msg.is_empty(): owned_story_message_output.emit(spr, spr.message_paint_revision)
+			return result
 		_:
 			_report_unsupported_host_method(spr.host, "HostSprite.%s" % method)
 			return null
@@ -2486,6 +2490,7 @@ func _commit_idle_input_boundary() -> void:
 		_story_idle_poll_frame = weakref(frame)
 		_story_idle_reveal_revision = host.message_reveal_revision
 		host.is_waiting_input = true
+		if owned_story_idle_committed.has_connections(): owned_story_idle_committed.emit(frame)
 
 
 func _is_polling_sprite_activation() -> bool:
@@ -2648,7 +2653,10 @@ func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: St
 					if scoped_filter_press_returned.has_connections():
 						scoped_filter_press_returned.emit(window, host.current_command_scope(), call_stack.back(), flt, key, serial, 1)
 					return 1
-			return _settle_story_input_poll(key, flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation(), -1, _is_story_input_poll()))
+			if owned_story_input_sample.has_connections() and _is_story_input_poll(): owned_story_input_sample.emit(&"before", flt, key, dev, 0)
+			var result := _settle_story_input_poll(key, flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation(), -1, _is_story_input_poll()))
+			if owned_story_input_sample.has_connections() and _is_story_input_poll(): owned_story_input_sample.emit(&"returned", flt, key, dev, result)
+			return result
 		"FlushJoyButtonPushed":
 			var dev := int(args[0]) if args.size() > 0 else 0
 			var key := int(args[1]) if args.size() > 1 else -1
@@ -3189,7 +3197,10 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 		"GetJoyButtonPushed":
 			var key := _to_int(args[0]) if args.size() > 0 else 0
 			var dev := _to_int(args[1]) if args.size() > 1 else 0
-			return _settle_story_input_poll(key, win.get_joy_button_pushed(key, dev, _is_polling_sprite_activation(), _is_story_input_poll()))
+			if owned_story_input_sample.has_connections() and _is_story_input_poll(): owned_story_input_sample.emit(&"before", win, key, dev, 0)
+			var result := _settle_story_input_poll(key, win.get_joy_button_pushed(key, dev, _is_polling_sprite_activation(), _is_story_input_poll()))
+			if owned_story_input_sample.has_connections() and _is_story_input_poll(): owned_story_input_sample.emit(&"returned", win, key, dev, result)
+			return result
 		"IsJoyButtonPushing":
 			var key := _to_int(args[0]) if args.size() > 0 else 0
 			var dev := _to_int(args[1]) if args.size() > 1 else 0

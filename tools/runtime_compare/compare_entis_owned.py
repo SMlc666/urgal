@@ -270,7 +270,7 @@ def _walk_owned_input(profile, port, progress, *, story_successor=False):
         if scene == "title" and depth == 0:
             return {"config", "continue", "new_game"} if story_successor else {"config", "continue"}
         if story_successor and scene == "story_wait" and depth == 0:
-            return set()
+            return {"advance"}
         if scene == "front_modal" and 1 <= depth <= 64:
             return {"cancel_request"}
         raise Refused("explore_view")
@@ -283,10 +283,19 @@ def _walk_owned_input(profile, port, progress, *, story_successor=False):
         reached = states[-1] == {"scene": "story_wait", "modal_depth": 0}
         if count not in (0, 1) or len(port.history) != len(states) - 1 or bool(count) != reached:
             raise Refused("explore_settlement")
+        advances = port.history.count("advance")
         if count:
-            if port.history[-1] != "new_game" or states[-2] != {"scene": "title", "modal_depth": 0} or frontier != "actions_unverified":
+            start = port.history.index("new_game")
+            story = {"scene": "story_wait", "modal_depth": 0}
+            if states[start] != {"scene": "title", "modal_depth": 0} \
+                    or not all(state == story for state in states[start + 1:]) \
+                    or port.history[start + 1:] != ["advance"] * advances:
                 raise Refused("explore_settlement")
             result["verified_new_game"] = count
+            if advances:
+                result["verified_story_advances"] = advances
+        elif advances:
+            raise Refused("explore_settlement")
     return result
 
 

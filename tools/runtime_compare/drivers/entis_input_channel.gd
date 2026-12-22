@@ -46,7 +46,7 @@ func _run() -> void:
 	var step := -1
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
 		var session := OWNED_INPUT.new(launcher, timing, story)
-		var codes := CODES.merged({"N": "new_game"}) if story else CODES
+		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES
 		var deadline := Time.get_ticks_msec() + 45_000
 		while Time.get_ticks_msec() < deadline and session._same_session():
 			await process_frame
@@ -55,6 +55,7 @@ func _run() -> void:
 				step = await WIRE.serve(session, args[1], PREFIX, codes, _state.bind(session),
 					Callable(), Callable(), PackedStringArray(), WIRE.MAX_ACTIONS, {}, timing)
 				break
+		session.detach_story()
 	launcher.stop_game()
 	var clean := launcher.active_player == null and launcher.active_engine == null
 	launcher.free()
