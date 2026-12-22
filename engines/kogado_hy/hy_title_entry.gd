@@ -1,5 +1,8 @@
 extends RefCounted
 
+## Optional local wall span for the successful Wait preparation, not CPU time.
+signal wait_preparation_spanned(begin_us: int, end_us: int)
+
 ## Only a submitted route enters this controller. Painting an already
 ## presented frame never advances preparation or dispatches VM instructions.
 enum Phase { ARRIVING, PREPARING, DEPARTING }
@@ -65,6 +68,7 @@ func tick(host: KogadoHyMainPlayer, delta: float) -> void:
 		# Wait keeps the display and input while a proven cold prefix prepares.
 		if _page.advance(delta):
 			paint(host)
+		var preparation_begin := Time.get_ticks_usec() if wait_preparation_spanned.has_connections() else -1
 		var loaded := host.engine.load_scene(_target)
 		if loaded.is_empty():
 			host.enter_title()
@@ -77,6 +81,8 @@ func tick(host: KogadoHyMainPlayer, delta: float) -> void:
 			_prepared_vm = host.engine.vm
 		_page.depart(host.framebuffer.surface)
 		_phase = Phase.DEPARTING
+		if preparation_begin >= 0:
+			wait_preparation_spanned.emit(preparation_begin, Time.get_ticks_usec())
 		return
 	if _page.advance(delta):
 		paint(host)

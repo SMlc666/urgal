@@ -96,9 +96,11 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 				if continuous:
 					if offer.targets.is_empty():
 						continue
-					var session := OwnedPointerSession.new(host, Callable(), 55000, timing)
+					var stage_timing := timing and not diagnostic.is_empty()
+					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing)
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, POINTER_ACTIONS,
-						_pointer_state, Callable(), Callable(), PackedStringArray(), OwnedWire.MAX_ACTIONS, diagnostic, timing)
+						_pointer_state, Callable(), Callable(), PackedStringArray(), OwnedWire.MAX_ACTIONS, diagnostic, timing,
+						_project_start_timing if stage_timing else Callable())
 					result = {"step": step} if step >= 0 else {}
 					break
 				print(PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))
@@ -128,6 +130,14 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 
 
 # Wire projection is closed. No local VM, UI, coordinates or raw media.
+static func _project_start_timing(receipt: Dictionary, view: Dictionary) -> Dictionary:
+	if (receipt.get("accepted") != "start" or receipt.get("state") != {"scene": "story_wait"}
+			or not view.get("candidates", PackedStringArray()).is_empty()):
+		return {}
+	var phases: Variant = receipt.get("start_phases")
+	return {"start_phases": phases if typeof(phases) == TYPE_DICTIONARY else {"status": "unobserved"}}
+
+
 static func _pointer_state(state: Dictionary) -> Dictionary:
 	if state.get("scene") in ["title", "story_wait"]:
 		return {"scene": state.scene}

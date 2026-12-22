@@ -371,6 +371,23 @@ different engine-specific boundaries, not comparable clocks. Ordered
 traces retain the same two semantic rows at `t_us=0`. No timing thresholds
 or original-side/parity verdict are implied.
 
+The timed Hy diagnostic can additionally report `start_phases` for the
+matched Start into `story_wait`, with exactly the same release and ready
+anchors as `duration_us`. It records offsets to accepted dispatch, first
+non-title CPU submission, and first AVG CPU submission; none is a visible
+pixel or scanout guarantee, and CPU submission may precede the dispatch
+acknowledgement. The eight named phases credit elapsed wall time only
+between adjacent delivered process callbacks with the same observed phase.
+Zero means no credited interval, not proof of phase absence. Cross-phase,
+skipped and unknown intervals plus unobserved endpoints are unattributed:
+the wall entries and unattributed span sum to the accepted duration.
+The maximum callback gap is not CPU usage. A separate nullable synchronous
+Wait preparation interval may overlap those spans; never add it to that
+partition. When phase proof is inadequate, `start_phases.status` is
+`unobserved`. No new workflow mode or original-side claim, and untimed and
+Entis receipts are unchanged. The phase extension follows the same private
+close, save-scope, temporary and codec cleanup checks as existing timing.
+
 ## Authored checkpoint: Entis/Yosuga
 
 [`entis_yosuga_title_r1.json`](profiles/entis_yosuga_title_r1.json) binds

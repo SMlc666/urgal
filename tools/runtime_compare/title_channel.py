@@ -322,6 +322,50 @@ def _verify_hy_pointer_saves(root):
                 raise Refused("owned_save_scope")
 
 
+_HY_START_PHASES = (
+    "opening_media", "panel_transition", "script_timer", "stage_transition", "text_reveal",
+    "wait_arrive", "wait_depart", "wait_prepare",
+)
+_HY_START_OFFSETS = ("dispatch_us", "first_avg_cpu_us", "first_non_title_cpu_us", "max_callback_gap_us")
+
+
+def _hy_owned_timing(value, prior, action, state, enabled, media):
+    """A strict optional semantic extension; not a new trace or media event."""
+    from owned_explorer_pipe import _acceptance_sample, _check
+
+    _check(type(value) is dict)
+    if "start_phases" not in value:
+        return _acceptance_sample(value)
+    sample = _acceptance_sample({k: v for k, v in value.items() if k != "start_phases"})
+    _check(sample["status"] == "observed" and action == "start"
+           and prior == _hy_pointer_state({"scene": "title"})
+           and state == _hy_pointer_state({"scene": "story_wait"})
+           and not enabled and not media)
+    phases = value["start_phases"]
+    _check(type(phases) is dict)
+    if phases == {"status": "unobserved"}:
+        return value
+    _check(phases.keys() == {"status", *_HY_START_OFFSETS, "preparation", "same_phase_wall_us",
+                             "skipped_process_pairs", "unattributed_wall_us"}
+           and phases["status"] == "observed")
+    total = sample["duration_us"]
+    bounded = lambda n: type(n) is int and 0 <= n <= total
+    walls = phases["same_phase_wall_us"]
+    _check(type(walls) is dict and walls.keys() == set(_HY_START_PHASES)
+           and all(bounded(v) for v in walls.values())
+           and bounded(phases["unattributed_wall_us"])
+           and sum(walls.values()) + phases["unattributed_wall_us"] == total
+           and all(bounded(phases[k]) for k in _HY_START_OFFSETS)
+           and phases["first_non_title_cpu_us"] <= phases["first_avg_cpu_us"]
+           and type(phases["skipped_process_pairs"]) is int
+           and 0 <= phases["skipped_process_pairs"] <= 1_000_000)
+    prep = phases["preparation"]
+    _check(prep is None or (type(prep) is dict and prep.keys() == {"begin_us", "end_us"}
+                           and bounded(prep["begin_us"]) and bounded(prep["end_us"])
+                           and prep["begin_us"] <= prep["end_us"]))
+    return value
+
+
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
                                    progress=lambda _: None, diagnostic=False, acceptance_timing=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
@@ -333,7 +377,8 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     if profile.get("events") != _HY_POINTER_EVENTS:
         raise Refused("explore_state")
     flag = "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1"
-    options = {"session_factory": partial(OwnedPort, closed_refusals=HY_POINTER_REFUSALS)} if diagnostic else {}
+    options = {"session_factory": partial(OwnedPort, closed_refusals=HY_POINTER_REFUSALS,
+                                          **({"acceptance_validator": _hy_owned_timing} if acceptance_timing else {}))} if diagnostic else {}
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
                             header, b"HY_POINTER_CHANNEL_V1 ", _HY_POINTER_CODES, _hy_pointer_state,
                             timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress,

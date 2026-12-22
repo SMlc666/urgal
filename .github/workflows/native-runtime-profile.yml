@@ -467,15 +467,25 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           function Read-OwnedAcceptanceTiming([string]$engine, [object[]]$rows) {
-            if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 1024) { return $null }
+            if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 1536) { return $null }
             switch -CaseSensitive ($engine) {
-              'hy' { $actions = 'back|exit|free_play|next|start'; $boundary = 'hy_viewport_release_to_cpu_ready' }
+              'hy' { $actions = 'back|exit|free_play|next|(?<ordinaryStart>start)'; $boundary = 'hy_viewport_release_to_cpu_ready' }
               'entis' { $actions = 'cancel_request|config|continue'; $boundary = 'entis_typed_consume_to_projection_ready' }
               default { return $null }
             }
             # Accept only the CLI's canonical scalar array. The original receipt
             # regex below still checks every other key, status and settlement.
             $rowPattern = '\{"action":"(?:' + $actions + ')",(?:"duration_us":(?<duration>[1-9][0-9]{0,7}),"status":"observed"|"status":"unobserved")\}'
+            if ($engine -ceq 'hy') {
+              # A timed Start may carry one final, canonical, typed phase
+              # sample. Keep the previous scalar rows and Entis contract.
+              $n = '(?:0|[1-9][0-9]{0,7})'
+              $wallNames = @('opening_media','panel_transition','script_timer','stage_transition','text_reveal','wait_arrive','wait_depart','wait_prepare')
+              $wallPattern = (($wallNames | ForEach-Object { '"' + $_ + '":(?<wall>' + $n + ')' }) -join ',')
+              $observed = '\{"dispatch_us":(?<offset>' + $n + '),"first_avg_cpu_us":(?<offset>(?<avg>' + $n + ')),"first_non_title_cpu_us":(?<offset>(?<first>' + $n + ')),"max_callback_gap_us":(?<offset>' + $n + '),"preparation":(?:null|\{"begin_us":(?<prepBegin>' + $n + '),"end_us":(?<prepEnd>' + $n + ')\}),"same_phase_wall_us":\{' + $wallPattern + '\},"skipped_process_pairs":(?<skipped>' + $n + '),"status":"observed","unattributed_wall_us":(?<unknown>' + $n + ')\}'
+              $stageRow = '\{"action":"start","duration_us":(?<duration>(?<phaseTotal>[1-9][0-9]{0,7})),"start_phases":(?:' + $observed + '|(?<noPhase>\{"status":"unobserved"\})),"status":"observed"\}(?=\])'
+              $rowPattern = '(?:' + $rowPattern + '|' + $stageRow + ')'
+            }
             $head = '\A(?<head>\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{)'
             $list = '"acceptance_timing":\[(?<timing>(?:(?<step>' + $rowPattern + ')(?:,(?<step>' + $rowPattern + ')){0,7})?)\],'
             $parsed = [regex]::Match($rows[0], $head + $list + '(?<tail>.+)\z')
@@ -483,6 +493,25 @@ jobs:
             foreach ($value in $parsed.Groups['duration'].Captures) {
               if ([int]$value.Value -gt 60000000) { return $null }
             }
+            if ($parsed.Groups['phaseTotal'].Success) {
+              if ($parsed.Groups['ordinaryStart'].Success) { return $null }
+              if (!$parsed.Groups['noPhase'].Success) {
+                $total = [long]$parsed.Groups['phaseTotal'].Value
+                $sum = [long]$parsed.Groups['unknown'].Value
+                foreach ($value in $parsed.Groups['wall'].Captures) {
+                  if ([long]$value.Value -gt $total) { return $null }
+                  $sum += [long]$value.Value
+                }
+                foreach ($value in $parsed.Groups['offset'].Captures) {
+                  if ([long]$value.Value -gt $total) { return $null }
+                }
+                if ($sum -ne $total -or [long]$parsed.Groups['skipped'].Value -gt 1000000 -or
+                    [long]$parsed.Groups['first'].Value -gt [long]$parsed.Groups['avg'].Value) { return $null }
+                if ($parsed.Groups['prepBegin'].Success -and
+                    ([long]$parsed.Groups['prepBegin'].Value -gt [long]$parsed.Groups['prepEnd'].Value -or
+                    [long]$parsed.Groups['prepEnd'].Value -gt $total)) { return $null }
+              }
+            } elseif ($rows[0].Length -gt 1024) { return $null }
             return @{
               Line = $parsed.Groups['head'].Value + $parsed.Groups['tail'].Value
               Steps = $parsed.Groups['step'].Captures.Count

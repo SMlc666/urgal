@@ -4,6 +4,7 @@ extends RefCounted
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const FormInput := preload("res://engines/kogado_hy/hy_form_input.gd")
 const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
+const StartWitness := preload("res://tools/runtime_compare/drivers/hy_start_phase_witness.gd")
 const SONG_ACTIONS := ["back", "next", "exit"]
 const SETTLE_MS := 5000
 
@@ -20,14 +21,16 @@ var _busy := false
 var _title_canvas_identity: Callable
 var _settle_ms: int
 var _acceptance_timing: bool
+var _start_phase_timing: bool
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
-		acceptance_timing := false) -> void:
+		acceptance_timing := false, start_phase_timing := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
 	_acceptance_timing = acceptance_timing
+	_start_phase_timing = start_phase_timing
 	_player = host.active_player as KogadoHyMainPlayer if is_instance_valid(host) else null
 	if _player != null and _player.is_inside_tree():
 		_engine = _player.engine
@@ -106,6 +109,10 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var receiver: Array[Array] = []
 	var cpu := {"seq": -1, "scene": -1, "pc": -1, "wipe": false}
 	var canvas: CanvasWindow
+	var start_witness: StartWitness
+	if _acceptance_timing and _start_phase_timing and offer.scope == &"title" and action == "start":
+		start_witness = StartWitness.new()
+		start_witness.attach(_player, _vm, _same_session)
 	if offer.scope == &"title" and _title_canvas_identity.is_valid():
 		canvas = CanvasWindow.new()
 		# Generated CPU coverage budget only; an idle CPU surface needn't submit.
@@ -115,14 +122,18 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			var first_match: bool = receiver.is_empty() and scope == offer.scope and received == action
 			var accepted_at := Time.get_ticks_usec() if _acceptance_timing and first_match else -1
 			receiver.append([scope, received, _fb.perf_submit_sequence, accepted_at])
+			if start_witness != null and first_match:
+				start_witness.released(accepted_at)
 			if canvas != null and first_match:
 				canvas.mark_accepted() # provisional until the existing command/settled seal
-	var on_submit := func(seq: int, _stamp: int, image: Image) -> void:
+	var on_submit := func(seq: int, stamp: int, image: Image) -> void:
 		if _same_session() and image.get_size() == _fb.logical_size:
 			cpu.seq = seq
 			cpu.scene = _player.app_state
 			cpu.pc = _vm.pc
 			cpu.wipe = _player._page_wipe.active()
+			if start_witness != null and receiver.size() == 1 and seq > receiver[0][2]:
+				start_witness.submitted(stamp, _player.app_state)
 	_forms.pointer_release_received.connect(on_release)
 	_fb.canvas_submitted.connect(on_submit)
 	var accepted := false
@@ -152,11 +163,16 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 					result = {"kind": "action", "accepted": action, "state": state}
 					if _acceptance_timing and receiver[0][3] >= 0:
 						# Only the separately verified release and settled CPU owner bound the span.
-						result["acceptance_duration_us"] = Time.get_ticks_usec() - int(receiver[0][3])
+						var ready_us := Time.get_ticks_usec()
+						result["acceptance_duration_us"] = ready_us - int(receiver[0][3])
+						if start_witness != null and state == {"scene": "story_wait"}:
+							result["start_phases"] = start_witness.snapshot(ready_us)
 					if canvas != null:
 						result["canvas_window"] = canvas.finish_settled(cpu.seq)
 					break
 			await tree.process_frame
+	if start_witness != null:
+		start_witness.detach()
 	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(on_submit):
 		_fb.canvas_submitted.disconnect(on_submit)
 	if canvas != null:

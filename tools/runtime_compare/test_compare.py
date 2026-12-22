@@ -1632,6 +1632,13 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
         self.assertEqual(timed_code, code, timed)
         samples = timed["right"].pop("acceptance_timing")
         self.assertEqual(len(samples), result["right"]["verified_steps"])
+        self.assertEqual(samples[-1]["action"], "start")
+        phase = samples[-1].pop("start_phases")
+        self.assertEqual(phase["status"], "observed", phase)
+        self.assertEqual(sum(phase["same_phase_wall_us"].values()) + phase["unattributed_wall_us"],
+                         samples[-1]["duration_us"])
+        self.assertLessEqual(phase["first_non_title_cpu_us"], phase["first_avg_cpu_us"])
+        self.assertIsNotNone(phase["preparation"])
         _assert_observed_durations(self, samples)
         self.assertEqual(timed, result)
         self.assertEqual(result, {
@@ -1681,6 +1688,9 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                         self.assertEqual(code, 3, result)
                         samples = result["right"].pop("acceptance_timing")
                         self.assertEqual(len(samples), 4)
+                        self.assertEqual(samples[-1]["action"], "start")
+                        phase = samples[-1].pop("start_phases")
+                        self.assertEqual(phase["status"], "observed", phase)
                         _assert_observed_durations(self, samples)
                         self.assertEqual(result, {
                             "status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
@@ -1709,15 +1719,18 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
         with self._staged_title() as (project, game):
             with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree,
                                                  project=project, diagnostic=True, acceptance_timing=True) as port:
-                with port.actions["free_play"]() as window:
+                with port.actions["start"]() as window:
                     rows = read_trace(profile, "right", window)
-                self.assertEqual((len(rows), rows[0]), (2, _accepted_action("free_play")))
+                self.assertEqual((len(rows), rows[0]), (2, _accepted_action("start")))
+                self.assertEqual(port._acceptance_timings[0]["start_phases"]["status"], "observed")
+                with self.assertRaises(Refused):
+                    _ = port.acceptance_timings
                 port._send(b"Xx")  # Owned synthetic child, deliberately invalid close with extra data.
                 port.proc.stdin.close()
                 with self.assertRaisesRegex(OwnedPortFailure, "^port_close$"):
                     port._reply("closed", set())
                 self.assertEqual(port.proc.returncode, 2)
-                self.assertEqual(port.history, ["free_play"])
+                self.assertEqual(port.history, ["start"])
             with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
                 _ = port.acceptance_timings
 
