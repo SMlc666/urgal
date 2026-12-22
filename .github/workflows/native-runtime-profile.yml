@@ -518,6 +518,28 @@ jobs:
               Suffix = ',"timing_boundary":"' + $boundary + '","acceptance_timing":[' + $parsed.Groups['timing'].Value + ']}'
             }
           }
+          function Read-HyDialogueTiming([object[]]$rows) {
+            if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 1536) { return $null }
+            $n = '(?:0|[1-9][0-9]{0,7})'
+            $observed = '\{"consume_us":(?<consume>' + $n + '),"emit_us":(?<emit>' + $n + '),"first_text_state_cpu_us":(?<cpu>' + $n + '),"ready_us":(?<ready>[1-9][0-9]{0,7}),"status":"observed"\}'
+            $row = '(?:' + $observed + '|\{"status":"unobserved"\})'
+            $head = '\A(?<head>\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,)'
+            $array = '"dialogue_timing":\[(?<timing>(?<step>' + $row + ')(?:,(?<step>' + $row + ')){0,6})\],'
+            $parsed = [regex]::Match($rows[0], $head + $array + '(?<tail>.+)\z')
+            if (!$parsed.Success) { return $null }
+            for ($i = 0; $i -lt $parsed.Groups['ready'].Captures.Count; $i++) {
+              $ready = [long]$parsed.Groups['ready'].Captures[$i].Value
+              $consume = [long]$parsed.Groups['consume'].Captures[$i].Value
+              $emit = [long]$parsed.Groups['emit'].Captures[$i].Value
+              $cpu = [long]$parsed.Groups['cpu'].Captures[$i].Value
+              if ($ready -gt 60000000 -or $consume -gt $emit -or $emit -gt $cpu -or $cpu -gt $ready) { return $null }
+            }
+            return @{
+              Line = $parsed.Groups['head'].Value + $parsed.Groups['tail'].Value
+              Steps = $parsed.Groups['step'].Captures.Count
+              Suffix = ',"dialogue_timing_boundary":"hy_viewport_mouse_down_to_dialogue_cpu_ready","dialogue_timing":[' + $parsed.Groups['timing'].Value + ']}'
+            }
+          }
           $id = ''
           $compatProfiles = @('hy-sr-next-ja-jp-compatibility', 'hy-sr-voiced-ja-jp-compatibility')
           $hyProfiles = @('hy-sr', 'hy-sr-next', 'hy-sr-rhythm-natural', 'hy-sr-paired-natural', 'hy-sr-port-authored-smoke', 'hy-sr-title-census', 'hy-sr-title-explore') + $compatProfiles
@@ -1032,15 +1054,26 @@ jobs:
                   $timedReceipt = Read-OwnedAcceptanceTiming 'hy' $portRows
                   $portRows = @(if ($timedReceipt) { $timedReceipt.Line })
                 }
+                $dialogueReceipt = $null
+                if (!$ownedAcceptanceTiming -and $portExit -eq 3 -and $portRows.Count -eq 1 -and
+                    $portRows[0] -is [string] -and $portRows[0].Contains('"dialogue_timing":')) {
+                  $dialogueReceipt = Read-HyDialogueTiming $portRows
+                  $portRows = @(if ($dialogueReceipt) { $dialogueReceipt.Line })
+                }
                 $hyContinuousSeen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"(?<frontier>action_limit|actions_unverified)","status":"observed","verified_steps":(?<steps>[0-8])(?:,"verified_story_advances":(?<story>[1-7]))?\},"status":"not_run"\}\z'
                 if ($portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256 -and
                     $portExit -eq 3 -and $portRows[0] -cmatch $hyContinuousSeen -and
                     ($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8') -and
                     (!$ownedAcceptanceTiming -or $timedReceipt.Steps -eq [int]$Matches.steps) -and
-                    (!$Matches.ContainsKey('story') -or (!$ownedAcceptanceTiming -and [int]$Matches.story -lt [int]$Matches.steps))) {
+                    (!$Matches.ContainsKey('story') -or (!$ownedAcceptanceTiming -and [int]$Matches.story -lt [int]$Matches.steps -and
+                      $dialogueReceipt -and $dialogueReceipt.Steps -eq [int]$Matches.story)) -and
+                    (!$dialogueReceipt -or $Matches.ContainsKey('story'))) {
                   $hyPortReceipt = 'HY_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"observed","catalog_complete":false,"frontier":"' + $Matches.frontier + '","verified_steps":' + $Matches.steps + '}'
                   if ($Matches.ContainsKey('story')) {
                     $hyPortReceipt = $hyPortReceipt.Substring(0, $hyPortReceipt.Length - 1) + ',"verified_story_advances":' + $Matches.story + '}'
+                  }
+                  if ($dialogueReceipt) {
+                    $hyPortReceipt = $hyPortReceipt.Substring(0, $hyPortReceipt.Length - 1) + $dialogueReceipt.Suffix
                   }
                   if ($timedReceipt) {
                     $hyPortReceipt = $hyPortReceipt.Substring(0, $hyPortReceipt.Length - 1) + $timedReceipt.Suffix

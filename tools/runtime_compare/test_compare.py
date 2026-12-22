@@ -1779,14 +1779,58 @@ class HyGeneratedStoryContinuationTests(unittest.TestCase):
         from run_hy_port_authored_smoke import _pointer_only
 
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
-        for script in ("repeat", "reload"):
+        for script in ("repeat", "reload", "paced"):
             with self.subTest(script=script), _stage_hy_fixture(self, story=script) as (project, game):
                 result, code = _pointer_only(game, self.godot, "f" * 40, project)
                 self.assertEqual(code, 3, result)
+                samples = result["right"].pop("dialogue_timing")
+                self.assertEqual(len(samples), 4, samples)
+                for sample in samples:
+                    self.assertEqual(sample["status"], "observed", sample)
+                    self.assertTrue(0 <= sample["consume_us"] <= sample["emit_us"]
+                                    <= sample["first_text_state_cpu_us"] <= sample["ready_us"] <= 60_000_000, sample)
+                    if script == "paced":
+                        self.assertLess(sample["first_text_state_cpu_us"], sample["ready_us"], sample)
                 self.assertEqual(result["right"], {"status": "observed", "catalog_complete": False,
                                  "frontier": "action_limit", "verified_steps": 8,
                                  "verified_story_advances": 4}, result)
                 self.assertEqual(result["original"], "not_run")
+
+class HyDialogueTimingBoundaryTests(unittest.TestCase):
+    def test_receipt_is_bound_to_advance_and_ordered_cpu_text_state(self):
+        from title_channel import _hy_dialogue_timing, _hy_pointer_state
+
+        story = _hy_pointer_state({"scene": "story_wait"})
+        title = _hy_pointer_state({"scene": "title"})
+        unknown = {"status": "unobserved"}
+        phases = {"status": "observed", "consume_us": 0, "emit_us": 3,
+                  "first_text_state_cpu_us": 7}
+        good = {"status": "observed", "duration_us": 10, "dialogue_phases": phases}
+
+        def verify(sample, prior=story, action="advance", state=story,
+                   enabled=("advance",), media=None):
+            return _hy_dialogue_timing(sample, prior, action, state, enabled, media)
+
+        self.assertEqual(verify(good), good)
+        self.assertEqual(verify(unknown), unknown)
+        no_phases = {**good, "dialogue_phases": unknown}
+        self.assertEqual(verify(no_phases), no_phases)
+        self.assertEqual(verify(unknown, title, "start", story, ()), unknown)
+        bad = [{**good, "dialogue_phases": v} for v in (
+            None, {}, {**unknown, "emit_us": 3},
+            {**phases, "consume_us": True}, {**phases, "consume_us": -1},
+            {**phases, "consume_us": 4}, {**phases, "emit_us": 8},
+            {**phases, "first_text_state_cpu_us": 11},
+            {**phases, "first_text_state_cpu_us": 7.0}, {**phases, "content": "private"},
+        )] + [{**good, "duration_us": 0}, {**good, "duration_us": 60000001},
+              {**good, "duration_us": True}, {"status": "observed", "duration_us": 10}]
+        for sample in bad:
+            with self.subTest(sample=sample), self.assertRaises(Refused):
+                verify(sample)
+        for kwargs in ({"prior": title}, {"state": title}, {"action": "start"},
+                       {"enabled": ("advance", "exit")}, {"media": {"count": 1}}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(Refused):
+                verify(good, **kwargs)
 
 class AuthoredTitleFactoryTests(unittest.TestCase):
     def test_authored_session_uses_prepared_project_and_separate_identity(self):

@@ -1392,7 +1392,70 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertLess(after.index('"frontier":"private_cleanup_unverified"'),
                         after.index("Write-Output $hyPortReceipt"))
 
-    def test_hy_port_continuous_accepts_only_closed_scalar_receipts(self):
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell for the actual dialogue receipt gate")
+    def test_hy_dialogue_timing_requires_ordered_closed_story_samples(self):
+        start = WORKFLOW.index("          function Read-HyDialogueTiming")
+        end = WORKFLOW.index("\n          $id = ''", start)
+        parser = WORKFLOW[start:end]
+        start = WORKFLOW.index("                $dialogueReceipt = $null", end)
+        end = WORKFLOW.index("                  $hyPortReceipt = ", start)
+        gate = WORKFLOW[start:end] + "return $true\n}\nreturn $false"
+        sample = {"consume_us": 0, "emit_us": 2, "first_text_state_cpu_us": 5,
+                  "ready_us": 60000000, "status": "observed"}
+        unknown = {"status": "unobserved"}
+
+        def encode(samples=None, story=2, steps=8):
+            right = {"catalog_complete": False, "frontier": "action_limit", "status": "observed",
+                     "verified_steps": steps}
+            if story is not None:
+                right["verified_story_advances"] = story
+            if samples is not None:
+                right["dialogue_timing"] = samples
+            return json.dumps({"first": {"kind": "original_not_run"}, "original": "not_run",
+                               "right": right, "status": "not_run"}, sort_keys=True, separators=(",", ":"))
+
+        good = encode([sample, unknown])
+        cases = [{"rows": [good], "timed": False, "code": 3, "expected": True},
+                 {"rows": [encode([unknown], 1)], "timed": False, "code": 3, "expected": True},
+                 {"rows": [encode([sample] * 7, 7)], "timed": False, "code": 3, "expected": True},
+                 {"rows": [encode(None, None)], "timed": False, "code": 3, "expected": True}]
+        for bad in (encode([sample], 2), encode([sample, unknown], None), encode(None),
+                    encode([], 2), encode([sample] * 8, 8), encode([sample, unknown], 2, 2),
+                    encode([{**sample, "ready_us": 60000001}, unknown]),
+                    encode([{**sample, "consume_us": 3}, unknown]),
+                    encode([{**sample, "emit_us": 6}, unknown]),
+                    encode([{**sample, "first_text_state_cpu_us": 60000001}, unknown]),
+                    encode([{**sample, "ready_us": 0}, unknown]),
+                    encode([{**sample, "consume_us": True}, unknown]),
+                    encode([{**sample, "source": "private/path"}, unknown]),
+                    encode([{**unknown, "ready_us": 100}, unknown]),
+                    good.replace('"emit_us":2', '"emit_us":02'),
+                    good.replace('"emit_us":2', '"emit_us":"2"'),
+                    good.replace('"emit_us":2', '"emit_us":2,"emit_us":3'),
+                    good + "\n"):
+            cases.append({"rows": [bad], "timed": False, "code": 3, "expected": False})
+        cases += [{"rows": [good], "timed": True, "code": 3, "expected": False},
+                  {"rows": [good], "timed": False, "code": 2, "expected": False},
+                  {"rows": [good, good], "timed": False, "code": 3, "expected": False}]
+        with tempfile.TemporaryDirectory(prefix="hy-dialogue-timing-fixture-") as tmp:
+            data = Path(tmp, "cases.json")
+            data.write_text(json.dumps(cases), encoding="utf-8")
+            script = Path(tmp, "fixture.ps1")
+            script.write_text("param([string]$Cases)\n$ErrorActionPreference='Stop'\n" + parser +
+                              "\nfunction Test-Receipt($portRows, $ownedAcceptanceTiming, $portExit) {\n"
+                              "$timedReceipt = $null\n" + gate + "\n}\n" + """
+$fixtures = Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHashtable
+$actual = foreach ($fixture in $fixtures) {
+  @{ result = (Test-Receipt $fixture.rows $fixture.timed $fixture.code) }
+}
+ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
+""", encoding="utf-8")
+            checked = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-File",
+                                      str(script), str(data)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(json.loads(checked.stdout), [{"result": case["expected"]} for case in cases])
+
+    def test_hy_port_continuous_accepts_only_closed_scalar_receipt_shape(self):
         source, = re.findall(r"(?m)^ +\$hyContinuousSeen = '([^'\n]+)'$", WORKFLOW)
         seen = re.compile(source.replace("(?<", "(?P<").replace(r"\z", r"\Z"))
         self.assertIn("$portExit -eq 3 -and $portRows[0] -cmatch $hyContinuousSeen", WORKFLOW)

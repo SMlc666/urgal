@@ -332,7 +332,7 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 
 # One-way setup for testing the real child entry on the same generated assets.
 func _stage_title_fixture(args: PackedStringArray) -> void:
-	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload"]):
+	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -350,6 +350,11 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 			# CLEAR; PUSH 1; TEXT; WAIT; relative jump to CLEAR.
 			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
 			prefix.encode_s32(14, -12)
+		elif args[1] == "--generated-story-paced":
+			# A normal authored text delay, followed by the same repeated wait.
+			prefix = PackedByteArray([1,0,0,0,0,0,0x45,0, 0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
+			prefix.encode_u32(2, 250)
+			prefix.encode_s32(22, -12)
 		elif args[1] == "--generated-story-reload":
 			# Text and wait; GOTO same script through the normal VM loader.
 			text = "a01"

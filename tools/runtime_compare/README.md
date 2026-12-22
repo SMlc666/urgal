@@ -416,6 +416,17 @@ its former release boundary and never enables AVG advances. This is real
 owned port continuity; neither original equivalence, glyph pixel parity,
 handset latency nor ambient-media equality is inferred.
 
+For an actual verified AVG advance the untimed-title diagnostic additionally
+publishes a separate `dialogue_timing` array, one bounded sample per verified
+advance, only after the owned close and save cleanup. Offsets use the
+ordinary viewport down immediately before dispatch: true wait consume,
+first nonempty dialogue emission, first fresh CPU submission carrying
+newly revealed text state, and strict ready. The append prefix, emitted
+text and CPU projection are checked locally and never leave the child.
+A missing or replaced first submission is explicitly unobserved rather than
+crediting a later redraw. This does not measure actual glyph ink, GPU display,
+or Android OS touch latency; the existing title release timing is unmodified.
+
 ### Continuous Entis Start successor
 
 The protected untimed Entis continuous diagnostic can discover the real

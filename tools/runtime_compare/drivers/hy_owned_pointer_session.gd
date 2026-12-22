@@ -5,6 +5,7 @@ const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.
 const FormInput := preload("res://engines/kogado_hy/hy_form_input.gd")
 const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
 const StartWitness := preload("res://tools/runtime_compare/drivers/hy_start_phase_witness.gd")
+const DialogueWitness := preload("res://tools/runtime_compare/drivers/hy_dialogue_witness.gd")
 const SONG_ACTIONS := ["back", "next", "exit"]
 const SETTLE_MS := 5000
 
@@ -23,18 +24,20 @@ var _settle_ms: int
 var _acceptance_timing: bool
 var _start_phase_timing: bool
 var _story_enabled: bool
+var _story_timing: bool
 var _story_renderer: HySurfaceRenderer
 var _story_paint: Array = []
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
-		acceptance_timing := false, start_phase_timing := false, story_enabled := false) -> void:
+		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
 	_acceptance_timing = acceptance_timing
 	_start_phase_timing = start_phase_timing
 	_story_enabled = story_enabled and not acceptance_timing
+	_story_timing = story_timing and _story_enabled
 	_player = host.active_player as KogadoHyMainPlayer if is_instance_valid(host) else null
 	if _player != null and _player.is_inside_tree():
 		_engine = _player.engine
@@ -185,6 +188,10 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var cpu := {"seq": -1, "scene": -1, "pc": -1, "wipe": false}
 	var canvas: CanvasWindow
 	var start_witness: StartWitness
+	var dialogue_witness: DialogueWitness
+	if _story_timing and offer.scope == &"story":
+		dialogue_witness = DialogueWitness.new()
+		dialogue_witness.attach(_player, _vm, _same_session)
 	if _acceptance_timing and _start_phase_timing and offer.scope == &"title" and action == "start":
 		start_witness = StartWitness.new()
 		start_witness.attach(_player, _vm, _same_session)
@@ -212,11 +219,15 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var on_story := func(epoch: int) -> void:
 		if _same_session() and story.down and epoch == offer.owner[1]:
 			receiver.append([&"story", "advance", _fb.perf_submit_sequence, -1])
+			if dialogue_witness != null:
+				dialogue_witness.consumed()
 		else:
 			receiver.append([&"unknown", "", -1, -1])
 	var on_text := func(_speaker: String, text: String) -> void:
 		if receiver.size() == 1 and receiver[0].slice(0, 2) == [&"story", "advance"] and not text.is_empty():
 			story.text = true
+			if dialogue_witness != null:
+				dialogue_witness.emitted(text)
 	_forms.pointer_release_received.connect(on_release)
 	_fb.canvas_submitted.connect(on_submit)
 	if offer.scope == &"story":
@@ -226,7 +237,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	if offer.scope == &"title":
 		accepted = TitleDriver.submit_title_action(_host, offer, action).get("accepted") == action
 	elif offer.scope == &"story":
-		accepted = _submit_story(offer, story, receiver)
+		accepted = _submit_story(offer, story, receiver, dialogue_witness)
 		_vm.click_wait_consumed.disconnect(on_story)
 	else:
 		accepted = _submit_song(offer, action)
@@ -262,12 +273,16 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 						result["acceptance_duration_us"] = ready_us - int(receiver[0][3])
 						if start_witness != null and state == {"scene": "story_wait"}:
 							result["start_phases"] = start_witness.snapshot(ready_us)
+					if dialogue_witness != null:
+						result.merge(dialogue_witness.snapshot(Time.get_ticks_usec()))
 					if canvas != null:
 						result["canvas_window"] = canvas.finish_settled(cpu.seq)
 					break
 			await tree.process_frame
 	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
 		_vm.dialogue_emitted.disconnect(on_text)
+	if dialogue_witness != null:
+		dialogue_witness.detach()
 	if start_witness != null:
 		start_witness.detach()
 	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(on_submit):
@@ -323,7 +338,7 @@ func _submit_song(offer: Dictionary, action: String) -> bool:
 	return owned and results == [[action, "ssel_" + action]]
 
 
-func _submit_story(offer: Dictionary, story: Dictionary, receiver: Array[Array]) -> bool:
+func _submit_story(offer: Dictionary, story: Dictionary, receiver: Array[Array], timing: DialogueWitness = null) -> bool:
 	var live := _story_offer()
 	if live.is_empty() or live != offer:
 		return false
@@ -337,8 +352,14 @@ func _submit_story(offer: Dictionary, story: Dictionary, receiver: Array[Array])
 	if hovered.get("owner") != live.owner or hovered.get("targets") != live.targets \
 			or viewport.gui_get_hovered_control() != _fb or _fb.screen_to_logical(point) != logical:
 		return false
+	var down := InputEventMouseButton.new()
+	down.position = point
+	down.button_index = MOUSE_BUTTON_LEFT
+	down.pressed = true
 	story.down = true
-	TitleDriver._title_button(viewport, point, true)
+	if timing != null:
+		timing.pressed()
+	viewport.push_input(down, true)
 	story.down = false
 	var accepted: bool = receiver.size() == 1 and receiver[0].slice(0, 2) == [&"story", "advance"]
 	# Always balance the same viewport's press, even after a refused or moving owner.
