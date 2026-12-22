@@ -107,6 +107,11 @@ possible local callers outside the repository.
 
 ## Durable tool admissions
 
+- `tools/runtime_compare/generated_explorer_pipe.py`: maintained asset-free subprocess adapter used by the generated Hy and Entis explorer suites; verifies owned-channel receipts, typed media windows and orderly shutdown without running stock games.
+- `tools/runtime_compare/test_entis_generated_explorer.py`: Runtime CI exercises an independent generated Entis reference through consecutive native Godot actions, comparing complete CPU-composition, mixer-cue and paced timing observations while rejecting capture gaps.
+- `tools/runtime_compare/test_hy_generated_explorer.py`: Runtime CI exercises an independent generated Hy reference through consecutive native Godot selector actions and validates intermediate CPU-frame and mixer-cue differences, including incomplete catalogs.
+- `tools/runtime_compare/test_generated_explorer_pipe.py`: Runtime CI covers generated pipe receipt and media-gap handling, quarantine, EOF and clean shutdown with in-memory controls.
+
 - `tools/runtime_compare/native/hy_sr_title_pointer.js`: opt-in owned original Hy title pointer observation and callback witness for the title explorer.
 - `tools/runtime_compare/native/hy_sr_title_pointer.py`: the original Hy explorer's bounded normal pointer transport and native callback/selector-state observation.
 - `tools/runtime_compare/hy_title_explore.py`: owner-dispatched exact-cache Hy title smoke that invokes the shared explorer and keeps the diagnostic receipt distinct from action acceptance.
