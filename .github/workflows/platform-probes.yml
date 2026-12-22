@@ -584,6 +584,17 @@ jobs:
         timeout-minutes: 2
         shell: pwsh
         run: ./tools/runtime_compare/windows_codepage/run.ps1 -FirstLBufferedFixture
+      - name: Compile the generated Win32 mouse-dequeue controls
+        id: owned_dequeue_policy
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -DequeueGenerated -SelfcheckOnly
+      - name: Verify marked mouse dequeue on the owned test window
+        if: ${{ !cancelled() && steps.owned_click.outcome == 'success' && steps.owned_dequeue_policy.outcome == 'success' }}
+        timeout-minutes: 1
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File tools\hosted_windows_desktop\run.ps1 -DequeueGenerated
 
   endpoint:
     needs: route
