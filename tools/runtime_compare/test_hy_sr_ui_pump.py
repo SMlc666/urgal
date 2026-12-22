@@ -434,6 +434,15 @@ def closed_hover(gen=1, timeout=1500):
     return rpc("admitTitleDown", gen, True, timeout)
 
 
+def closed_capture(gen=1, timeout=1500):
+    return rpc("admitTitleUp", gen, True, timeout)
+
+
+def flat_title_press(*rows):
+    return census_call(*[(p + 0x54, u32(FREE)) for p in (ROOT, PANEL, MENU, START, FREE)],
+                       (FREE + 0x51, [1]), *rows)
+
+
 def title_hover(target=FREE):
     return census_call((ROOT + 0x58, u32(PANEL)), (PANEL + 0x58, u32(MENU)), (MENU + 0x58, u32(target)),
                        (HYP + 0x328, u32(0)), (HYP + 0x32C, u32(70)), (HYP + 0x330, u32(151)))
@@ -798,6 +807,92 @@ class HyTitleActionHookTests(unittest.TestCase):
         ])
         self.assertEqual(out["messages"], [])
 
+    def test_authored_capture_waits_for_fresh_flat_hold_despite_busy_polls(self):
+        head = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), closed_hover(), title_hover()]
+        old = rpc("admitTitleUp", 1, True)
+        busy = dict(flat_title_press(), during=[old])
+        previous = title_pointer(*head, *[busy] * 70, *[flat_title_press()] * 260, busy)["returns"][3:]
+        self.assertEqual([r["reason"] for r in previous], ["pump_busy"] * 71)
+        self.assertEqual((previous[-1]["closes"], previous[-1]["matches"]), (255, 0))
+
+        # The held state from before the request and the bracket already
+        # open at request time both look valid. Neither can authorize UP.
+        release = title_release()
+        release["between"] += ((START + 0x54, u32(0)), (FREE + 0x54, u32(0)))
+        out = title_pointer(*head, flat_title_press(), dict(flat_title_press(),
+            during=[closed_capture(), closed_capture(), old]), {"checkpoint": True},
+            flat_title_press(), rpc("titleActionResult"), release, rpc("titleActionResult"),
+            title_selector(), rpc("titleActionResult"))
+        reply, duplicate, sync, stale, before, clicked, ready = out["returns"][3:]
+        self.assertEqual(reply, {"id": 1, "admitted": True, "reason": "admitted", "closes": 1, "matches": 1,
+                                 "sample": "matched", "loss": "none", "current": None, "shape": "flat"})
+        self.assertEqual((duplicate["reason"], sync["reason"]), ("unavailable", "unavailable"))
+        self.assertEqual((stale["pending"], stale["replies"][3]), (1, "pending"))
+        self.assertEqual([v["observed"] for v in (before, clicked, ready)], [False, True, True])
+        self.assertEqual([v["selector_ready"] for v in (before, clicked, ready)], [False, False, True])
+        self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+
+    def test_authored_capture_requires_one_complete_stable_shape_and_exact_scope(self):
+        head = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), closed_hover(), title_hover()]
+        chain = ((ROOT + 0x54, u32(PANEL)), (PANEL + 0x54, u32(MENU)), (MENU + 0x54, u32(FREE)),
+                 (START + 0x54, u32(0)), (FREE + 0x54, u32(0)))
+        changed = dict(flat_title_press(), tear={"at": ROOT + 0x54, "n": 2, "rows": chain})
+        for frame, reason in (
+                (flat_title_press((PANEL + 0x54, u32(MENU))), "capture_route_mismatch"),
+                (flat_title_press(*[(p + 0x54, u32(START)) for p in (ROOT, PANEL, MENU, START, FREE)]),
+                 "capture_route_mismatch"),
+                (flat_title_press((ROOT + 0x54, u32(ROOT))), "capture_route_mismatch"),
+                (flat_title_press((PANEL + 0x54, u32(0x777000))), "capture_route_mismatch"),
+                (flat_title_press((FREE + 0x51, [0])), "pressed_flag_missing"),
+                (flat_title_press((HYP + 0x32C, u32(71))), "cursor_mismatch"),
+                (flat_title_press((HYP + 0x388, u32(1))), "input_not_idle"),
+                (flat_title_press((FREE + 0xB4, u32(OWNER))), "button_binding"),
+                (changed, "capture_shape_changed")):
+            with self.subTest(reason=reason, frame=frame):
+                out = title_pointer(*head, closed_capture(), frame, {"checkpoint": True}, {"expire": True},
+                                    rpc("admitTitleUp", 1))
+                reply, pending, fallback = out["returns"][3:]
+                self.assertEqual((pending["pending"], pending["replies"][3]), (1, "pending"))
+                self.assertEqual((reply["admitted"], reply["reason"], reply["shape"], reply["sample"],
+                                  reply["closes"], reply["matches"]), (False, "deadline", None, reason, 1, 0))
+                self.assertIs(fallback, False)
+        for frame in (dict(flat_title_press(), thread=18), dict(flat_title_press(), reenter=True),
+                      flat_title_press((HYP + 0x14C, u32(TITLE_HWND + 1)))):
+            reply = title_pointer(*head, closed_capture(), frame)["returns"][-1]
+            self.assertEqual((reply["admitted"], reply["reason"], reply["closes"], reply["shape"]),
+                             (False, "scope_lost", 0, None))
+        for steps in (({"advance": 1500}, flat_title_press()),
+                      ({"advance": -1}, flat_title_press()),
+                      ({"advance": 1499}, dict(flat_title_press(),
+                           tear={"at": FREE + 0x51, "n": 2, "rows": [], "advance": 1})),
+                      (dict(flat_title_press(), caller=WRAPPER+1), {"expire": True})):
+            reply = title_pointer(*head, closed_capture(), *steps)["returns"][-1]
+            self.assertEqual((reply["admitted"], reply["reason"], reply["shape"]), (False, "deadline", None))
+
+    def test_flat_capture_never_changes_legacy_or_borrows_another_release_shape(self):
+        direct = [*title_arm(), title_hover(), rpc("admitTitleDown", 1), flat_title_press()]
+        self.assertIs(title_pointer(*direct, rpc("admitTitleUp", 1))["returns"][-1], False)
+        self.assertFalse(title_pointer(*direct, closed_capture())["returns"][-1]["admitted"])
+        head = [census_call(), rpc("titleOffer"), closed_arm(), census_call(), closed_hover(), title_hover()]
+        for held, shape in ((title_press(), "chain"), (flat_title_press(), "flat")):
+            out = title_pointer(*head, closed_capture(), held)
+            self.assertEqual((out["returns"][-1]["admitted"], out["returns"][-1]["shape"]), (True, shape))
+
+        # The new positive held witness alone cannot verify the native
+        # queued release, callback receiver/closure, or selector readiness.
+        flat = [*head, closed_capture(), flat_title_press()]
+        chain = ((ROOT + 0x54, u32(PANEL)), (PANEL + 0x54, u32(MENU)), (MENU + 0x54, u32(FREE)),
+                 (START + 0x54, u32(0)), (FREE + 0x54, u32(0)))
+        changed = title_release()
+        changed["rows"] += chain
+        torn_queue = dict(title_release(), tear={"at": ROOT + 0x54, "n": 2, "rows": [(RELEASE, [3])]})
+        for release in (changed, torn_queue, title_release(kind=1), title_release(y=152), title_release(count=2),
+                        title_release(receiver=ROOT), title_release(click=2), title_release(click=0),
+                        title_release(unclosed=True)):
+            state = title_pointer(*flat, release, title_selector(), rpc("titleActionResult"))["returns"][-1]
+            self.assertFalse(state["observed"])
+            self.assertFalse(state["selector_ready"])
+
     def test_capture_audit_matches_legacy_reads_and_distinguishes_held_failures(self):
         def exercise(audit):
             admit = rpc("admitTitleUp", 1, True) if audit else rpc("admitTitleUp", 1)
@@ -1034,6 +1129,88 @@ class HyTitleActionHostTests(unittest.TestCase):
                 api.admit_title_down.assert_called_once_with(7, True, 1500)
                 self.assertEqual(len(api.mock_calls), 1)
                 self.assertNotIn("private", json.dumps(audit))
+
+    def test_one_closed_capture_host_requires_exact_fresh_and_bounded_receipt(self):
+        positive = {"id": 7, "admitted": True, "reason": "admitted", "closes": 1, "matches": 1,
+                    "sample": "matched", "loss": "none", "current": None, "shape": "flat"}
+        for value, elapsed, alive, okay, status in (
+                (positive, 1.49, True, True, "admitted"),
+                (dict(positive, shape="chain"), .01, True, True, "admitted"),
+                (positive, 1.5, True, False, "host_deadline"),
+                (positive, 1.51, True, False, "host_deadline"),
+                (positive, .02, False, False, "child_unavailable"),
+                (dict(positive, id=True), .02, True, False, "refused"),
+                (dict(positive, id=8), .02, True, False, "refused"),
+                (dict(positive, shape="private/raw"), .02, True, False, "refused"),
+                (dict(positive, matches=0), .02, True, False, "refused"),
+                (dict(positive, matches=2, closes=2), .02, True, False, "refused"),
+                (dict(positive, sample="capture_route_mismatch"), .02, True, False, "refused"),
+                (dict(positive, loss="worker_scope"), .02, True, False, "refused"),
+                (dict(positive, reason="deadline", admitted=False, matches=0, shape=None,
+                      sample="capture_route_mismatch"), .02, True, False, "deadline")):
+            with self.subTest(value=value, elapsed=elapsed, alive=alive):
+                api, audit = Mock(), {}
+                api.admit_title_up.return_value = value
+                self.assertIs(pointer._wait_closed_capture(api, 7, Mock(side_effect=[True, alive]),
+                    pointer.ClosedOfferWaiter(), audit, now=Mock(side_effect=[0., elapsed])), okay)
+                self.assertEqual((audit["status"], audit["shape"]), (status, value["shape"] if okay else None))
+                self.assertNotIn("private", json.dumps(audit))
+                api.admit_title_up.assert_called_once_with(7, True, 1500)
+                self.assertEqual(len(api.mock_calls), 1)
+
+    def test_capture_rpc_timeout_keeps_one_cleanup_up_and_no_next_phase(self):
+        from test_windows_game_input import UncoalescedMoveTests
+
+        class Window(UncoalescedMoveTests.Motion):
+            def GetClientRect(self, _window, rect):
+                rect._obj.right, rect._obj.bottom = 640, 480
+                return 1
+
+            def GetAsyncKeyState(self, _key):
+                return 0
+
+        win, api, audit, waiter = Window(), Mock(), {}, pointer.ClosedOfferWaiter()
+        started, destroyed = Event(), Event()
+        api.admit_title_down.return_value = {"id": 7, "admitted": True, "reason": "admitted",
+                                            "closes": 1, "matches": 1}
+
+        def stalled(*_args):
+            saw_down = win.flags == [0xe001, 2]
+            started.set()
+            destroyed.wait(1)
+            if not saw_down:
+                raise AssertionError("capture offered before the one DOWN")
+            return {"id": 7, "admitted": True, "reason": "admitted", "closes": 1, "matches": 1,
+                    "sample": "matched", "loss": "none", "current": None, "shape": "flat"}
+
+        api.admit_title_up.side_effect = stalled
+        bounded = pointer._wait_closed_capture
+
+        def short(*args, **kwargs):
+            return bounded(*args, **kwargs, seconds=.02)
+
+        steps = []
+        try:
+            with patch.object(pointer, "observe_owned_window", return_value="foreground_expected"), \
+                    patch.object(pointer, "foreground_owned_client", return_value=8), \
+                    patch.object(pointer, "_wait_closed_title_arm", return_value=([401, 336], None)), \
+                    patch.object(pointer, "_wait_closed_capture", side_effect=short), \
+                    patch.object(pointer, "tap_owned_client", side_effect=lambda *a, **kw:
+                                  windows_game_input.tap_owned_client(*a, api=win, sleep=lambda _: None, **kw)):
+                self.assertEqual(pointer.run_title_action(33, api, "free_play", 1.5, 1, lambda: True,
+                    steps.append, expected_offer=7, closed_offers=waiter, pointer_audit=audit),
+                    (None, "inline_title_action_pointer_refused"))
+            self.assertTrue(started.wait(.5))
+            self.assertEqual((win.flags, steps), ([0xe001, 2, 4], ["title_action_armed", "title_native_hover_verified"]))
+            self.assertEqual((audit["capture"]["status"], audit["boundary"], audit["down"], audit["up"]),
+                             ("host_deadline", "native_capture_gate", "queued", "queued"))
+            api.admit_title_up.assert_called_once_with(7, True, 20)
+            api.title_action_result.assert_not_called()
+            with self.assertRaises(pointer.TitleOfferHostDeadline):
+                waiter.request_capture(api, 7, .02)
+        finally:
+            destroyed.set()
+            self.assertTrue(waiter.reap_after_close())
 
     def test_abandoned_hover_transport_never_reissues_and_reaps_only_after_close(self):
         api, waiter, audit = Mock(), pointer.ClosedOfferWaiter(), {}

@@ -6,7 +6,7 @@ function hySrTitlePointer() {
     let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
     let phase = 'offer', receipt = false, ready = false, closedArmRequested = false;
     let clickListener, audit = null, hoverAudit = null, armReason = 'not_attempted', armSnapshot = null, waiting = null;
-    let captureAudit = null, pressLoss = 'none', closedHoverRequested = false;
+    let captureAudit = null, pressLoss = 'none', closedHoverRequested = false, closedCaptureRequested = false;
     const CAPTURE_ROLES = ['root', 'panel', 'menu', 'start', 'free_play'];
     const CAPTURE_CHECKPOINTS = [1, 2, 4, 8, 16, 32, 64, 128, 255];
 
@@ -25,7 +25,7 @@ function hySrTitlePointer() {
     function lost(reason) {
         if (audit && phase === 'offer' && candidate && audit.first_loss === 'none')
             audit.first_loss = reason;
-        if (waiting && waiting.kind !== 'hover' && waiting.id !== null)
+        if (waiting && (waiting.kind === 'offer' || waiting.kind === 'arm') && waiting.id !== null)
             finishClosed(waiting, {status: 'changed'});
     }
     function publishOffer(polled) {
@@ -52,6 +52,7 @@ function hySrTitlePointer() {
             waiting = request;
             request.timer = setTimeout(() => {
                 if (kind === 'hover') finishHover(request, 'deadline');
+                else if (kind === 'capture') finishCapture(request, 'deadline');
                 else finishClosed(request, {status: 'timeout'});
             }, timeoutMs);
         });
@@ -84,7 +85,7 @@ function hySrTitlePointer() {
     // pump after arm and another current read at the actual admission.
     const hover = s => cursorAt(s) && s.path.slice(0, -1).every((p,i) => u32(p + 0x58) === s.path[i+1]);
     // 4D87BE sets the actual button's down flag; array/capture links alone
-    // are not a press. readTitleCensus requires the exact +54 capture route.
+    // are not a press. readTitleCensus also requires an exact capture shape.
     function down(s, note = null) {
         if (!cursorAt(s)) {
             if (note) note('cursor_mismatch');
@@ -119,6 +120,46 @@ function hySrTitlePointer() {
         }, note);
         return ok ? null : reason;
     }
+    const isCaptureShape = value => value === 'chain' || value === 'flat';
+
+    function closedCaptureState(s, thread, expected = null, idle = true) {
+        let shape = expected;
+        for (let i = 0; i < 2; i++) {
+            let reason = 'scope_or_read_refused';
+            const note = value => { reason = value; };
+            if (!boundWorker(s, thread, note)) return reason;
+            if (idle && u32(s.hyp + 0x388) !== 0) return 'input_not_idle';
+            const current = readTitleCensus(s.owner, s.hyp, thread, true, true, null, true);
+            if (!good(s, current)) return problem(current);
+            if (!isCaptureShape(current.captureShape) || (shape !== null && current.captureShape !== shape))
+                return 'capture_shape_changed';
+            if (!down(current, note)) return reason;
+            shape = current.captureShape;
+        }
+        return shape;
+    }
+
+    function recordCapture(reason, s, thread, before) {
+        const previous = captureAudit.closes;
+        captureAudit.closes = inc(previous);
+        if (reason === null) captureAudit.matches = inc(captureAudit.matches);
+        captureAudit.sample = reason ?? 'matched';
+        if (closedHoverRequested && before !== captureAudit.priorOpen
+            && reason === 'capture_route_mismatch' && captureAudit.closes !== previous
+            && CAPTURE_CHECKPOINTS.includes(captureAudit.closes)) noteCaptureMismatch(s, thread);
+    }
+
+    function captureReply(reason, watch, current = null) {
+        return {admitted: reason === 'admitted', reason,
+            closes: watch ? captureAudit.closes : 0, matches: watch ? captureAudit.matches : 0,
+            sample: watch ? captureAudit.sample : 'none', loss: watch ? pressLoss : 'none', current,
+            ...(watch && captureAudit.route !== null ? {route: captureAudit.route} : {})};
+    }
+
+    function finishCapture(request, reason, shape = null) {
+        finishClosed(request, {id: request.id, ...captureReply(reason, true), shape});
+    }
+
     function observeCaptureMismatch(s, thread) {
         // Independently bind the same live tree twice without requiring
         // its capture links to match. This result is never used by up().
@@ -216,6 +257,7 @@ function hySrTitlePointer() {
             pressLoss = reason === 'read_unavailable' ? 'scope_or_read_refused' : reason;
         lost(reason);
         if (waiting?.kind === 'hover') finishHover(waiting, 'scope_lost');
+        if (waiting?.kind === 'capture') finishCapture(waiting, 'scope_lost');
         if (ticket) phase = 'unverified';
         candidate = opened = null;
     }
@@ -245,9 +287,13 @@ function hySrTitlePointer() {
         const count = u32(hyp + 0x388);
         if (!count) return null;
         const front = u32(hyp + 0x360);
-        if (count !== 1 || !data(front, 24) || u8(front) !== 2
-            || (u32(front + 4) | 0) !== s.point[0] || (u32(front + 8) | 0) !== s.point[1]
-            || !stable(s, true, down)) {
+        const exactRelease = () => data(front, 24) && u8(front) === 2
+            && (u32(front + 4) | 0) === s.point[0] && (u32(front + 8) | 0) === s.point[1];
+        if (count !== 1 || !exactRelease()
+            || (closedCaptureRequested ? !isCaptureShape(ticket.releaseShape)
+                || closedCaptureState(s, thread, ticket.releaseShape, false) !== ticket.releaseShape
+                || u32(hyp + 0x388) !== count || u32(hyp + 0x360) !== front || !exactRelease()
+                : !stable(s, true, down))) {
             reject();
             return null;
         }
@@ -320,17 +366,27 @@ function hySrTitlePointer() {
                 }
             } else if (phase === 'press') {
                 // This is an observed native press, not a credited release.
-                if (!captureAudit) ticket.pressed = stable(s, true, down);
+                if (closedCaptureRequested) {
+                    const request = waiting?.kind === 'capture' ? waiting : null;
+                    if (!request || request.previousOpen === before) return;
+                    if (closedExpired(request)) return finishCapture(request, 'deadline');
+                    if (request.id !== ticket.id || thread !== s.thread)
+                        return finishCapture(request, 'scope_lost');
+                    const outcome = closedCaptureState(s, thread);
+                    if (closedExpired(request)) return finishCapture(request, 'deadline');
+                    if (waiting !== request || busy || opened || phase !== 'press') return;
+                    const shape = isCaptureShape(outcome) ? outcome : null;
+                    recordCapture(shape === null ? outcome : null, s, thread, before);
+                    if (shape !== null) {
+                        ticket.releaseShape = shape;
+                        phase = 'release';
+                        finishCapture(request, 'admitted', shape);
+                    }
+                } else if (!captureAudit) ticket.pressed = stable(s, true, down);
                 else {
                     const reason = heldProblem(s, false);
                     ticket.pressed = reason === null;
-                    const previous = captureAudit.closes;
-                    captureAudit.closes = inc(previous);
-                    if (ticket.pressed) captureAudit.matches = inc(captureAudit.matches);
-                    captureAudit.sample = reason ?? 'matched';
-                    if (closedHoverRequested && before !== captureAudit.priorOpen
-                        && reason === 'capture_route_mismatch' && captureAudit.closes !== previous
-                        && CAPTURE_CHECKPOINTS.includes(captureAudit.closes)) noteCaptureMismatch(s, thread);
+                    recordCapture(reason, s, thread, before);
                 }
             } else if (phase === 'release' && before.release) {
                 if (before.callbacks !== 1 || !before.closed || u32(s.hyp + 0x388) !== 0
@@ -504,18 +560,28 @@ function hySrTitlePointer() {
             const reason = admitPress(id);
             return diagnose === true ? hoverReply(reason, watch ? hoverAudit : null) : reason === 'admitted';
         },
+        awaitClosedUp(id, timeoutMs) {
+            const nope = reason => ({id, ...captureReply(reason, false), shape: null});
+            if (!closedHoverRequested || waiting || closedCaptureRequested || !Number.isInteger(timeoutMs)
+                || timeoutMs < 1 || timeoutMs > 1500) return nope('unavailable');
+            if (phase !== 'press') return nope('not_press_phase');
+            if (ticket.id !== id) return nope('generation_mismatch');
+            // The existing host sends this only after a successful DOWN
+            // submission. An already-open bracket cannot authorize UP.
+            closedCaptureRequested = true;
+            captureAudit = {closes: 0, matches: 0, sample: 'none', priorOpen: opened, route: null};
+            return waitForClose(id, timeoutMs, 'capture');
+        },
         up(id, diagnose = false) {
-            // The first such host RPC follows a successful Win32 DOWN
-            // submission. Older held closes cannot inflate these counts.
+            // A synchronous/latched result is no fallback for the authored request.
+            if (closedCaptureRequested)
+                return diagnose === true ? captureReply('unavailable', false) : false;
+            // Older held closes cannot inflate this legacy diagnostic.
             const watch = diagnose === true && closedArmRequested && ticket?.id === id;
             if (watch && !captureAudit)
                 captureAudit = {closes: 0, matches: 0, sample: 'none', priorOpen: opened, route: null};
             const reply = (reason, current = null) => diagnose === true
-                ? {admitted: reason === 'admitted', reason,
-                    closes: watch ? captureAudit.closes : 0, matches: watch ? captureAudit.matches : 0,
-                    sample: watch ? captureAudit.sample : 'none', loss: watch ? pressLoss : 'none', current,
-                    ...(watch && captureAudit.route !== null ? {route: captureAudit.route} : {})}
-                : reason === 'admitted';
+                ? captureReply(reason, watch, current) : reason === 'admitted';
             if (busy) return reply('pump_busy');
             if (phase !== 'press') return reply('not_press_phase');
             if (ticket.id !== id) return reply('generation_mismatch');
