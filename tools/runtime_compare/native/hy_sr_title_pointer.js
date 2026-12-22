@@ -7,6 +7,7 @@ function hySrTitlePointer() {
     let phase = 'offer', receipt = false, ready = false, closedArmRequested = false;
     let clickListener, audit = null, hoverAudit = null, armReason = 'not_attempted', armSnapshot = null, waiting = null;
     let captureAudit = null, pressLoss = 'none', closedHoverRequested = false, closedCaptureRequested = false;
+    let releaseAudit = null, auditPump = null;
     const CAPTURE_ROLES = ['root', 'panel', 'menu', 'start', 'free_play'];
     const CAPTURE_CHECKPOINTS = [1, 2, 4, 8, 16, 32, 64, 128, 255];
 
@@ -227,32 +228,42 @@ function hySrTitlePointer() {
         if (note) note('native_window_mismatch');
         return false;
     }
-    function selectorReady(s, thread) {
-        if (!boundWorker(s, thread) || u8(s.owner + 0x0c) !== 0 || u8(s.owner + 0x34) !== 0
-            || ![2, 4].includes(u8(s.hyp + 0x2d8)) || u32(s.hyp + 0x388) !== 0) return null;
+    function selectorReady(s, thread, note = null) {
+        const no = reason => { if (note) note(reason); return null; };
+        if (!boundWorker(s, thread) || u8(s.owner + 0x0c) !== 0 || u8(s.owner + 0x34) !== 0)
+            return no('worker_scope');
+        if (![2, 4].includes(u8(s.hyp + 0x2d8)) || u32(s.hyp + 0x388) !== 0)
+            return no('not_idle');
         const form = boundGlobal(0x5dc76c, 0x58c624), root = u32(s.hyp + 0x4d8);
         if (!typed(form, 0x58cbac, 0x85) || u8(form + 0x70) !== 1
-            || !typed(root, PANEL_TYPE, 0x78) || !active(root) || u32(root + 0x54) !== 0) return null;
+            || !typed(root, PANEL_TYPE, 0x78) || !active(root) || u32(root + 0x54) !== 0)
+            return no('form_or_root');
         const panel = u32(form + 0x50);
         if (panel === root || !typed(panel, PANEL_TYPE, 0x110) || u32(panel + 0x2c) !== root
             || !active(panel) || u32(panel + 0x54) !== 0 || u8(panel + 0x26) !== 1
-            || u32(panel + 0x108) !== 0x449390 || u32(panel + 0x10c) !== form) return null;
+            || u32(panel + 0x108) !== 0x449390 || u32(panel + 0x10c) !== form)
+            return no('panel_binding');
         const begin = u32(root + 0x34), end = u32(root + 0x38), len = end - begin;
-        if (len <= 0 || len > 256 || len % 4 !== 0 || !data(begin, len)) return null;
+        if (len <= 0 || len > 256 || len % 4 !== 0 || !data(begin, len)) return no('child_vector');
         // Same native top keyboard route (4D66D0), no Play, preview or chart requirement.
         const seen = new Set();
         let activeChild = 0;
         for (let p = end - 4; p >= begin; p -= 4) {
             const child = u32(p);
             if (child === root || seen.has(child) || !data(child, 0x30)
-                || u32(child + 0x2c) !== root) return null;
+                || u32(child + 0x2c) !== root) return no('child_vector');
             seen.add(child);
             if (!activeChild && active(child)) activeChild = child;
         }
-        return activeChild === panel ? [form, root, panel, begin, end] : null;
+        return activeChild === panel ? [form, root, panel, begin, end] : no('active_child');
     }
 
     function reject(reason = 'read_unavailable') {
+        if (releaseAudit) {
+            // Never overwrite the first release refusal with a later hook or cleanup.
+            if (phase === 'release') releaseAudit.release = reason;
+            if (phase === 'selector' && !ready) releaseAudit.selector = 'refused_' + reason;
+        }
         if (closedArmRequested && phase === 'press' && pressLoss === 'none')
             pressLoss = reason === 'read_unavailable' ? 'scope_or_read_refused' : reason;
         lost(reason);
@@ -263,6 +274,7 @@ function hySrTitlePointer() {
     }
     function enterPump() {
         if (busy) {
+            if (auditPump) auditPump.bound = false;
             badPump('reentrant_pump');
             reject('reentrant_pump');  // No callback can borrow an outer/reentrant pump.
         }
@@ -273,34 +285,61 @@ function hySrTitlePointer() {
             return opened = {offer: readTitleCensus(owner, hyp, thread)};
         if (!ticket || phase === 'unverified' || ready) return null;
         const s = ticket.sample;
+        const inPress = phase === 'press', inSelector = phase === 'selector';
+        // This marker only brackets diagnostics. An entry that fails the
+        // existing release witness never becomes opened and grants nothing.
+        const watch = releaseAudit && phase === 'release' ? (auditPump = {}) : null;
+        const no = reason => { reject(reason); return watch; };
         let loss = 'worker_scope';
-        const inPress = phase === 'press';
-        const note = inPress && closedArmRequested ? value => { loss = value; } : null;
-        if (owner !== s.owner || hyp !== s.hyp || thread !== s.thread || !boundWorker(s, thread, note)) {
-            reject(inPress ? loss : undefined);
-            return null;
+        const note = (inPress && closedArmRequested) || releaseAudit ? value => { loss = value; } : null;
+        let fault = 'read_unavailable';
+        try {
+            if (owner !== s.owner || hyp !== s.hyp || thread !== s.thread || !boundWorker(s, thread, note))
+                return no(inPress || releaseAudit ? loss : undefined);
+            if (inPress) return opened = {};
+            if (inSelector) {
+                const selector = selectorReady(s, thread, releaseAudit
+                    ? reason => { releaseAudit.selector = 'entry_' + reason; } : null);
+                if (selector && releaseAudit) releaseAudit.selector = 'entry_verified';
+                return opened = {selector};
+            }
+            if (watch) watch.bound = true;
+            // 416DAA -> 4D8800, before the pump drains the native queue.
+            const count = u32(hyp + 0x388);
+            if (!count) {
+                if (watch) watch.empty = true;
+                return watch;
+            }
+            const front = u32(hyp + 0x360);
+            const queueProblem = () => !data(front, 24) ? 'queue_slot'
+                : u8(front) !== 2 ? 'queue_type'
+                : (u32(front + 4) | 0) !== s.point[0] || (u32(front + 8) | 0) !== s.point[1]
+                    ? 'queue_point' : null;
+            if (count !== 1) return no('queue_count');
+            const why = queueProblem();
+            if (why !== null) return no(why);
+            if (closedCaptureRequested) {
+                if (!isCaptureShape(ticket.releaseShape)) return no('capture_shape_changed');
+                fault = 'held_read_unavailable';
+                const held = closedCaptureState(s, thread, ticket.releaseShape, false);
+                if (held !== ticket.releaseShape) return no('held_' + held);
+                fault = 'read_unavailable';
+                if (u32(hyp + 0x388) !== count || u32(hyp + 0x360) !== front || queueProblem() !== null)
+                    return no('queue_changed');
+                releaseAudit.release = 'entry_verified';
+            } else if (!stable(s, true, down)) return no();
+            return opened = Object.assign(watch ?? {}, {release: true, callbacks: 0, closed: false});
+        } catch (error) {
+            if (!watch) throw error;
+            return no(fault);
         }
-        if (inPress) return opened = {};
-        if (phase === 'selector') return opened = {selector: selectorReady(s, thread)};
-        // 416DAA -> 4D8800 drains the actual type-2 release and resolves
-        // capture. Credit just the one same-target record in this pump.
-        const count = u32(hyp + 0x388);
-        if (!count) return null;
-        const front = u32(hyp + 0x360);
-        const exactRelease = () => data(front, 24) && u8(front) === 2
-            && (u32(front + 4) | 0) === s.point[0] && (u32(front + 8) | 0) === s.point[1];
-        if (count !== 1 || !exactRelease()
-            || (closedCaptureRequested ? !isCaptureShape(ticket.releaseShape)
-                || closedCaptureState(s, thread, ticket.releaseShape, false) !== ticket.releaseShape
-                || u32(hyp + 0x388) !== count || u32(hyp + 0x360) !== front || !exactRelease()
-                : !stable(s, true, down))) {
-            reject();
-            return null;
-        }
-        return opened = {release: true, callbacks: 0, closed: false};
     }
     function leave(before, thread, refusal = 'unclosed_bracket') {
         busy = false;
+        if (before && before === auditPump) {
+            auditPump = null;
+            if (before.empty) releaseAudit.empty_closes = inc(releaseAudit.empty_closes);
+        }
         if (!before || before !== opened) {
             // A wrong wrapper may not keep an old offer alive. An expected
             // release with no queued record is simply not evidence yet.
@@ -379,6 +418,8 @@ function hySrTitlePointer() {
                     recordCapture(shape === null ? outcome : null, s, thread, before);
                     if (shape !== null) {
                         ticket.releaseShape = shape;
+                        releaseAudit = {release: 'waiting', callback: 'none', selector: 'not_attempted',
+                            empty_closes: 0};
                         phase = 'release';
                         finishCapture(request, 'admitted', shape);
                     }
@@ -389,12 +430,23 @@ function hySrTitlePointer() {
                     recordCapture(reason, s, thread, before);
                 }
             } else if (phase === 'release' && before.release) {
-                if (before.callbacks !== 1 || !before.closed || u32(s.hyp + 0x388) !== 0
-                    || !boundWorker(s, thread)) reject();
-                else { receipt = true; phase = 'selector'; }
+                if (before.callbacks !== 1) reject('callback_missing');
+                else if (!before.closed) reject('callback_unclosed');
+                else if (u32(s.hyp + 0x388) !== 0) reject('queue_undrained');
+                else if (!boundWorker(s, thread)) reject('close_scope');
+                else {
+                    if (releaseAudit) {
+                        releaseAudit.release = 'observed';
+                        releaseAudit.selector = 'waiting';
+                    }
+                    receipt = true;
+                    phase = 'selector';
+                }
             } else if (phase === 'selector' && before.selector) {
-                const after = selectorReady(s, thread);
+                const after = selectorReady(s, thread, releaseAudit
+                    ? reason => { releaseAudit.selector = 'close_' + reason; } : null);
                 ready = after !== null && sameFields(before.selector, after);
+                if (after && releaseAudit) releaseAudit.selector = ready ? 'ready' : 'close_binding_changed';
             }
         } catch (_) { badPump('read_unavailable'); reject(); }
     }
@@ -403,6 +455,19 @@ function hySrTitlePointer() {
         armSnapshot = snapshot;
         return null;
     }
+    function noteOutsideCallback(s, call) {
+        // The site can run even when no queued release was verified at
+        // entry. Log only this hook's entry, not an accepted action.
+        if (!releaseAudit || releaseAudit.callback !== 'none' || (phase !== 'release' && !auditPump)) return;
+        if (!auditPump?.bound) releaseAudit.callback = 'outside_unbound';
+        else {
+            try {
+                releaseAudit.callback = !boundWorker(s, call.threadId) ? 'outside_scope'
+                    : call.context.eax.toUInt32() !== s.title ? 'outside_receiver' : 'outside_scoped';
+            } catch (_) { releaseAudit.callback = 'outside_unreadable'; }
+        }
+    }
+
     function installClick() {
         armReason = 'click_range_exception';
         const range = Process.findRangeByAddress(ptr(CLICK));
@@ -413,16 +478,22 @@ function hySrTitlePointer() {
             onEnter() {
                 try {
                     const b = opened, s = ticket?.sample;
-                    if (phase !== 'release' || !b?.release || !boundWorker(s, this.threadId)
-                        || this.context.eax.toUInt32() !== s.title || ++b.callbacks !== 1) {
-                        reject();
-                        return;
+                    if (phase !== 'release' || !b?.release) {
+                        noteOutsideCallback(s, this);
+                        return reject(releaseAudit ? 'callback_outside' : undefined);
                     }
+                    if (!boundWorker(s, this.threadId)) return reject('callback_scope');
+                    if (this.context.eax.toUInt32() !== s.title) return reject('callback_receiver');
+                    if (++b.callbacks !== 1) return reject('callback_duplicate');
+                    if (releaseAudit) releaseAudit.callback = 'entered';
                     this.titleRelease = b;
                 } catch (_) { reject(); }
             },
             onLeave() {
-                if (this.titleRelease && this.titleRelease === opened) opened.closed = true;
+                if (this.titleRelease && this.titleRelease === opened) {
+                    opened.closed = true;
+                    if (releaseAudit) releaseAudit.callback = 'returned';
+                }
             }
         });
         armReason = 'click_flush_exception';
@@ -599,6 +670,13 @@ function hySrTitlePointer() {
                 return reply('admitted');
             } catch (_) { reject(); return reply('read_unavailable'); }
         },
-        result() { return {observed: receipt, selector_ready: ready, refused: phase === 'unverified'}; }
+        result() {
+            const refused = phase === 'unverified';
+            return {observed: receipt, selector_ready: ready, refused,
+                ...(releaseAudit === null ? {} : {audit: {id: ticket.id, ...releaseAudit,
+                    // Retain an already-refused bracket only for its
+                    // diagnostic close, within the existing host budget.
+                    close_pending: refused && auditPump !== null}})};
+        }
     };
 }

@@ -176,10 +176,10 @@ class OriginalTitle:
                     self.diagnostics["action"]["arm_audit"] = read_title_arm_audit(self.api)
                 except Exception:
                     self.diagnostics["action"]["arm_audit"] = "unavailable"
-            if pointer_audit and self.diagnostics["action"]["reason"] in {
-                    "inline_title_action_pointer_refused", "inline_title_action_native_unverified",
-                    "native_action_unavailable"}:
-                self.diagnostics["action"]["pointer_audit"] = pointer_audit
+        if pointer_audit and ("native" in pointer_audit or self.diagnostics["action"].get("reason") in {
+                "inline_title_action_pointer_refused", "inline_title_action_native_unverified",
+                "native_action_unavailable"}):
+            self.diagnostics["action"]["pointer_audit"] = pointer_audit
 
         # Native semantic observation does not certify which host input was
         # consumed or a complete comparable delivered window. Do not invent
