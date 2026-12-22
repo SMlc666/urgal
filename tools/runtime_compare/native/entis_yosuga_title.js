@@ -388,7 +388,7 @@ function validRules(rules) {
 // This uses only Win32 metadata returned to our own scratch buffers. The
 // known queue receiver is not an HWND, and a returned procedure value can
 // be an opaque A/W token. Do not call or dereference either candidate.
-function titleWindowEntry(module, expected, callbackThread) {
+function titleWindowEntry(module, expected, callbackThread, locator) {
     try {
         const win = Process.getModuleByName('user32.dll'), kernel = Process.getModuleByName('kernel32.dll');
         const api = (lib, name, ret, args) => new NativeFunction(lib.getExportByName(name), ret, args,
@@ -405,7 +405,8 @@ function titleWindowEntry(module, expected, callbackThread) {
             metadata.writeU32(0);
             const creator = owner(hwnd, metadata);
             if (!creator || metadata.readU32() !== Process.id) return 'owner_unverified';
-            if (creator !== callbackThread) return 'scope_mismatch';
+            if (locator ? creator === callbackThread : creator !== callbackThread)
+                return locator ? 'creator_not_distinct' : 'scope_mismatch';
             if (ancestor(hwnd, 2).toUInt32() !== expected || ancestor(hwnd, 3).toUInt32() !== expected)
                 return 'child_or_owned_window';
             const wide = nativeUnicode(hwnd) !== 0;
@@ -415,7 +416,7 @@ function titleWindowEntry(module, expected, callbackThread) {
             const atom = getClass(hwnd, -32);
             if (!atom || atom > 0xffff) return 'class_unverified';
             return [atom, wide, api(win, 'GetWindowLong' + suffix, 'int32', ['pointer', 'int'])(hwnd, -4) >>> 0,
-                getClass(hwnd, -24)];
+                getClass(hwnd, -24), creator];
         }
 
         const a = snapshot();
@@ -436,7 +437,12 @@ function titleWindowEntry(module, expected, callbackThread) {
                 region.add(24).readU32() === 0x1000000 && (protect === 0x10 || protect === 0x20);
         };
         const [, , current, registered] = a;
-        const instanceCode = main(current), classCode = main(registered);
+        const instanceCode = main(current);
+        // Locator only: class metadata can corroborate stability but does
+        // not qualify the installed instance. An in-image value is a review
+        // nominee, not proof of execution, lock, or lifetime.
+        if (locator) return instanceCode ? 'installed_instance_candidate' : 'no_installed_game_entry_candidate';
+        const classCode = main(registered);
         if (!instanceCode && !classCode) return 'no_game_entry_candidate';
         return !instanceCode ? 'class_only' : !classCode ? 'instance_only' :
             current === registered ? 'same_entry' : 'distinct_entries';
@@ -460,7 +466,8 @@ rpc.exports = {
             !validRules(rules) || !SITES.every(([site, bytes]) =>
                 site - BASE + bytes.length / 2 <= module.size && matches(site, bytes))) return false;
         const watchTitleCommand = diagnostic === 'title_command';
-        const watchWindowEntry = diagnostic === 'title_window_entry';
+        const locateWindowEntry = diagnostic === 'title_window_locator';
+        const watchWindowEntry = diagnostic === 'title_window_entry' || locateWindowEntry;
         const watchAccessibility = diagnostic === 'title_accessibility';
         const watchTitle = watchTitleCommand || watchAccessibility || watchWindowEntry;
         const scopeLost = watchWindowEntry ? 'title_window_entry_context_retired' :
@@ -523,7 +530,8 @@ rpc.exports = {
                         const savedError = invocation.lastError;
                         let entry;
                         try {
-                            entry = titleWindowEntry(module, entryRequest.expectedWindow, Process.getCurrentThreadId());
+                            entry = titleWindowEntry(module, entryRequest.expectedWindow, Process.getCurrentThreadId(),
+                                locateWindowEntry);
                             if (!windowPoll(ctx, {continuation: TITLE_POLL}) || titleOwner(ctx, window) !== key)
                                 throw new Error();
                         } finally {

@@ -92,6 +92,16 @@ _TITLE_ENTRY_REASONS = frozenset({"window_changed", "owner_unverified", "scope_m
                                   "class_unverified", "no_game_entry_candidate", "window_metadata_unavailable"})
 
 
+_TITLE_LOCATOR_CANDIDATES = frozenset({"installed_instance_candidate"})
+_TITLE_LOCATOR_REASONS = ((_TITLE_ENTRY_REASONS - {"scope_mismatch", "no_game_entry_candidate"})
+                         | {"creator_not_distinct", "no_installed_game_entry_candidate"})
+
+
+def _entry_enums(locator):
+    return ((_TITLE_LOCATOR_CANDIDATES, _TITLE_LOCATOR_REASONS) if locator else
+            (_TITLE_ENTRY_CANDIDATES, _TITLE_ENTRY_REASONS))
+
+
 _ENTRY_READY, _ENTRY_CLOSED = "title_window_entry_ready", "title_window_entry_closed"
 _ENTRY_READY_UNAVAILABLE = "inline_title_window_entry_ready_unavailable"
 _ENTRY_ARM_UNAVAILABLE = "inline_title_window_entry_arm_unavailable"
@@ -123,7 +133,8 @@ def _verify(game, *, route="title"):
 
 
 def observe(game, timeout=90, *, route="title", progress=None, close_provider=False,
-            title_command=False, title_accessibility=False, title_window_entry=False):
+            title_command=False, title_accessibility=False, title_window_entry=False,
+            title_window_locator=False):
     """Never attaches by an external process id or name; no hardware fallback.
 
     title_command opts into a passive Title-only diagnostic. It sends no
@@ -132,8 +143,11 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
     examiner of OS-provided button properties between scoped Title polls.
     title_window_entry is a one-request, same-owner closed-poll sample;
     it does not run UIA or report more than a Win32 metadata classification.
+    title_window_locator is a separate off-creator metadata-only reviewer;
+    its installed-instance candidate never qualifies a window or input.
     """
-    if not _valid_title_modes(route, title_command, title_accessibility, title_window_entry):
+    if not _valid_title_modes(route, title_command, title_accessibility,
+                              title_window_entry, title_window_locator):
         return None, "inline_profile_unavailable"
     if os.name != "nt" or struct.calcsize("P") != 8:
         return None, "native_host_unavailable"
@@ -147,12 +161,13 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
         return None, "inline_dependency_unavailable"
     if frida.__version__ != FRIDA_VERSION:
         return None, "inline_dependency_unavailable"
-    passive = title_accessibility or title_window_entry
+    passive = title_accessibility or title_window_entry or title_window_locator
     try:
         if (route != "first_dialogue" and not passive) or not close_provider:
             return _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
                           route=route, progress=progress, title_command=title_command,
-                          title_accessibility=title_accessibility, title_window_entry=title_window_entry)
+                          title_accessibility=title_accessibility, title_window_entry=title_window_entry,
+                          title_window_locator=title_window_locator)
 
         child_clean = False
 
@@ -165,7 +180,7 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
 
         result = _owned(frida.get_local_device(), cwd, exe, timeout, frida.ProcessNotFoundError,
                         route=route, progress=report, title_accessibility=title_accessibility,
-                        title_window_entry=title_window_entry)
+                        title_window_entry=title_window_entry, title_window_locator=title_window_locator)
         if not child_clean:
             return result if result[0] is None else (None, "inline_cleanup_unavailable")
         # The pinned Frida wheel's public shutdown closes its process-global
@@ -184,8 +199,8 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
         return None, "inline_host_unavailable"
 
 
-def _valid_title_modes(route, command, uia, entry=False):
-    flags = (command, uia, entry)
+def _valid_title_modes(route, command, uia, entry=False, locator=False):
+    flags = (command, uia, entry, locator)
     return (all(type(value) is bool for value in flags) and sum(flags) <= 1
             and (route == "title" or not any(flags)))
 
@@ -231,7 +246,7 @@ def _title_accessibility(script, results, pid, deadline, arm):
     return {"status": "unavailable", "reason": sample}, None
 
 
-def _title_window_entry(script, results, pid, deadline, arm):
+def _title_window_entry(script, results, pid, deadline, arm, *, locator=False):
     """One owned foreground request; only a later closed Title poll can answer."""
     focus_unavailable = "inline_title_accessibility_focus_unavailable"
 
@@ -282,22 +297,27 @@ def _title_window_entry(script, results, pid, deadline, arm):
                 return None, focus_unavailable
     except OSError:
         return None, focus_unavailable
-    if type(entry) is str and entry in _TITLE_ENTRY_CANDIDATES:
+    candidates, reasons = _entry_enums(locator)
+    if type(entry) is str and entry in candidates:
         return {"status": "review_candidate", "entry": entry, "scope": "single_poll_lifetime_unverified"}, None
-    if type(entry) is str and entry in _TITLE_ENTRY_REASONS:
+    if type(entry) is str and entry in reasons:
         return {"status": "unavailable", "reason": entry}, None
     return None, _ENTRY_MARKER_INVALID
 
 
 def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress=None,
-           title_command=False, title_accessibility=False, title_window_entry=False):
-    if route not in ROUTES or not _valid_title_modes(route, title_command, title_accessibility, title_window_entry):
+           title_command=False, title_accessibility=False, title_window_entry=False,
+            title_window_locator=False):
+    if route not in ROUTES or not _valid_title_modes(route, title_command, title_accessibility,
+                              title_window_entry, title_window_locator):
         return None, "inline_profile_unavailable"
     profile_name, point = ROUTES[route]
     returning = route == "config_return"
     bgm = route == "config_bgm"
     first_dialogue = route == "first_dialogue"
-    passive = title_accessibility or title_window_entry
+    watch_window = title_window_entry or title_window_locator
+    passive = title_accessibility or watch_window
+    window_candidates, window_reasons = _entry_enums(title_window_locator)
 
     def phase(label):
         if (first_dialogue or passive) and progress is not None:
@@ -355,7 +375,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         with lock:
             if settled:
                 return
-            if title_window_entry:
+            if watch_window:
                 if received == armed_for == 0 and marker == _ENTRY_READY:
                     received = 1
                     results.put_nowait((_ENTRY_READY, None, None))
@@ -364,7 +384,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
                 if (received == armed_for == 1 and type(payload) is dict
                         and payload.keys() == {"marker", "entry"} and payload["marker"] == _ENTRY_CLOSED
                         and type(payload["entry"]) is str
-                        and (payload["entry"] in _TITLE_ENTRY_CANDIDATES or payload["entry"] in _TITLE_ENTRY_REASONS)):
+                        and (payload["entry"] in window_candidates or payload["entry"] in window_reasons)):
                     results.put_nowait((_ENTRY_CLOSED, payload["entry"], None))
                 else:
                     reason = _ENTRY_RETIRED.get(marker)
@@ -466,7 +486,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         # Leave all existing installs untouched. Only the disabled-by-default
         # passive Title diagnostic passes the fixed third argument.
         diagnostic = ("title_command" if title_command else "title_accessibility" if title_accessibility else
-                      "title_window_entry" if title_window_entry else None)
+                      "title_window_entry" if title_window_entry else "title_window_locator" if title_window_locator else None)
         params = (str(exe), rules, diagnostic) if diagnostic is not None else (str(exe), rules)
         if script.exports_sync.install(*params) is not True:
             return None, "inline_site_unavailable"
@@ -475,8 +495,8 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         phase("resumed")
         if until is None:
             until = monotonic() + timeout
-        if title_window_entry:
-            return _title_window_entry(script, results, pid, until, arm_stage)
+        if watch_window:
+            return _title_window_entry(script, results, pid, until, arm_stage, locator=title_window_locator)
         if title_accessibility:
             return _title_accessibility(script, results, pid, until, arm_stage)
         flow = []

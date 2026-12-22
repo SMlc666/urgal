@@ -745,7 +745,7 @@ INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
              "hy_paired_first_l_observation", "entis_compare_continue",
              "entis_compare_new_game",
              "entis_return_from_config", "entis_measure_bgm", "entis_title_accessibility",
-             "entis_title_window_entry")},
+             "entis_title_window_entry", "entis_title_window_locator")},
           "entis_config_source": "drive", "hy_sealed_logs_run_id": 0,
           "hy_sealed_inspect_traces": False, "hy_sealed_keyed_trace": False}
 
@@ -886,9 +886,13 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertIn("exit $LASTEXITCODE", script.split("}", 1)[0])
 
     def test_entis_window_entry_is_only_explicit_owned_main_exact_cache(self):
-        declaration = WORKFLOW.split("      entis_title_window_entry:", 1)[1].split("permissions:", 1)[0]
-        self.assertEqual(declaration.splitlines()[-2:], ["        type: boolean", "        default: false"])
-        option = "entis_title_window_entry"
+        for option in ("entis_title_window_entry", "entis_title_window_locator"):
+            with self.subTest(option=option):
+                declaration = WORKFLOW.split("      " + option + ":", 1)[1]
+                self.assertEqual(declaration.splitlines()[2:4], ["        type: boolean", "        default: false"])
+                self._check_entis_window_scope(option)
+
+    def _check_entis_window_scope(self, option):
         selected = {"profile": "entis-yosuga-config", "entis_config_source": "cache",
                     "hy_rhythm_source": "third", option: True}
         conflicts = [{key: True} for key, default in INPUTS.items() if default is False and key != option]
@@ -949,14 +953,15 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                                 steps={"entis_cache": {"outputs": {"cache_hit": hit, "cache_matched_key": got}}}),
                              valid)
 
-        guard = WORKFLOW.split("          if ($entisTitleWindowEntry -and", 1)[1].split("          if ($entisTitleStatic", 1)[0]
+        guard = WORKFLOW.split("          if ($entisWindowMetadata -and", 1)[1].split("          if ($entisTitleStatic", 1)[0]
         for required in ("$env:ENTIS_TITLE_WINDOW_ENTRY_CACHE_EXACT -cne 'true'",
                          "![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID)", "![string]::IsNullOrEmpty($env:HY_DRIVE_ID)"):
             self.assertIn(required, guard)
-        self.assertIn("-and !$entisTitleStatic -and !$entisTitleWindowEntry", WORKFLOW)
-        branch = WORKFLOW.split("            if ($entisTitleWindowEntry) {", 1)[1].split(
+        self.assertIn("-and !$entisTitleStatic -and !$entisWindowMetadata", WORKFLOW)
+        branch = WORKFLOW.split("            if ($entisWindowMetadata) {", 1)[1].split(
             "            if ($entisTitleAccessibility) {", 1)[0]
-        self.assertIn('capture_entis_inline.py "$game" --title-window-entry 2>$null', branch)
+        self.assertIn("if ($entisTitleWindowLocator) { '--title-window-locator' } else { '--title-window-entry' }", branch)
+        self.assertIn('capture_entis_inline.py "$game" $entrySwitch 2>$null', branch)
         self.assertIn("$entryResult.Count -eq 1", branch)
         self.assertNotIn("Write-Output $entryResult", branch)
         for forbidden in ("--route", "upload-artifact", "curl.exe", "godot.exe", "GITHUB_OUTPUT"):
@@ -979,6 +984,36 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                           '{"status":"unavailable","reason":"private/path"}'):
             self.assertIsNone(re.fullmatch(positive, untrusted), untrusted)
             self.assertIsNone(re.fullmatch(negative, untrusted), untrusted)
+
+        locator = {**selected, "entis_title_window_entry": False, "entis_title_window_locator": True}
+        for name in ("Warm the Entis cache explicitly from the alternate ZIP",
+                     "Import only the exact draft ciphertext on cache miss",
+                     "Save only authenticated portable Entis ciphertext", "Verify the saved cache through an exact lookup",
+                     "Provision and preflight the Windows render endpoint"):
+            self.assertFalse(gh(condition(name), inputs=locator, steps=steps), name)
+        self.assertTrue(gh(condition("Restore the exact portable Entis ciphertext"), inputs=locator))
+        self.assertTrue(gh(condition("Refuse a missing or non-exact Entis cache before running the game"),
+                           inputs=locator))
+        self.assertFalse(gh(env("ENTIS_TITLE_WINDOW_ENTRY_CACHE_EXACT"), inputs=locator,
+                            needs={"entis_cache_seed": {"outputs": {"portable_key": "pinned"}}},
+                            steps={"entis_cache": {"outputs": {"cache_hit": "true", "cache_matched_key": "other"}}}))
+        for name in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID"):
+            self.assertEqual(gh(env(name), inputs=locator, secrets=fake), "")
+        locator_branch = branch.split("if ($entisTitleWindowLocator) {\n", 1)[1].split("\n                }", 1)[0]
+        def replace_constants(pattern, variable):
+            line = next(row for row in locator_branch.splitlines() if row.lstrip().startswith(f"${variable} = "))
+            for old, new in re.findall(r"\.Replace\('([^']*)', '([^']*)'\)", line):
+                pattern = pattern.replace(old, new)
+            return pattern
+        locator_positive = replace_constants(positive, "candidate")
+        locator_negative = replace_constants(negative, "unavailable")
+        self.assertIsNotNone(re.fullmatch(locator_positive, literal.replace("same_entry", "installed_instance_candidate")))
+        for old in ("same_entry", "class_only", "instance_only", "distinct_entries"):
+            self.assertIsNone(re.fullmatch(locator_positive, literal.replace("same_entry", old)))
+        for reason in ("creator_not_distinct", "no_installed_game_entry_candidate", "window_changed"):
+            self.assertIsNotNone(re.fullmatch(locator_negative, refusal.replace("scope_mismatch", reason)))
+        self.assertIsNone(re.fullmatch(locator_negative, refusal))
+        self.assertIsNone(re.fullmatch(locator_positive, literal[:-1] + ',"address":4194304}'))
 
     def test_entis_static_requires_owner_main_lookup_and_no_other_modes(self):
         config = {"profile": "entis-yosuga-title-static", "entis_config_source": "cache",
