@@ -31,6 +31,10 @@ on:
         type: choice
         options: [third, alternate, primary, cache]
         default: third
+      hy_title_release_static:
+        description: Read the pinned Hy Title worker only (title census, exact cache, no launch or input)
+        type: boolean
+        default: false
       hy_observe_first_key_window:
         description: Observe first key window (Hy rhythm; Space starts chart, no note keys)
         type: boolean
@@ -160,6 +164,7 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       !inputs.entis_title_window_locator && !inputs.entis_title_window_entry &&
+      (!inputs.hy_title_release_static || (inputs.profile == 'hy-sr-title-census' && inputs.hy_rhythm_source == 'cache')) &&
       (inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) &&
       ((inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') || (inputs.hy_rhythm_source == 'cache' && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
@@ -233,6 +238,7 @@ jobs:
   entis_cache_seed:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      !inputs.hy_title_release_static &&
       ((inputs.profile == 'entis-yosuga-first-dialogue' && !inputs.entis_compare_continue && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm) || (inputs.profile == 'entis-yosuga-config' && (!inputs.entis_measure_bgm || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) && (!inputs.entis_compare_continue || (inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (!inputs.entis_compare_new_game || (inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) && (inputs.entis_config_source == 'cache' || inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft')) || ((inputs.profile == 'entis-yosuga-title-static' || inputs.profile == 'entis-yosuga-port-title') && inputs.entis_config_source == 'cache' && inputs.hy_rhythm_source == 'third' && inputs.hy_sealed_logs_run_id == 0 &&
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.hy_paired_first_l_great && !inputs.hy_paired_first_l_observation && !inputs.hy_observe_first_l_opportunity && !inputs.entis_compare_continue &&
@@ -320,6 +326,7 @@ jobs:
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       inputs.profile != 'hy-sr-inspect-sealed-logs' &&
+      (!inputs.hy_title_release_static || (inputs.profile == 'hy-sr-title-census' && inputs.hy_rhythm_source == 'cache')) &&
       ((inputs.profile != 'entis-yosuga-title-static' && inputs.profile != 'entis-yosuga-port-title') || (inputs.entis_config_source == 'cache' && inputs.hy_rhythm_source == 'third' && inputs.hy_sealed_logs_run_id == 0 &&
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.hy_paired_first_l_great && !inputs.hy_paired_first_l_observation && !inputs.hy_observe_first_l_opportunity && !inputs.entis_compare_continue &&
@@ -393,7 +400,7 @@ jobs:
           if ($env:CACHE_EXACT -cne 'true') { Write-Output 'ENTIS_CACHE=PORTABLE_MISS'; exit 2 }
           Write-Output 'ENTIS_CACHE=EXACT_HIT'
       - name: Provision and preflight the Windows render endpoint
-        if: inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility' || inputs.profile == 'hy-sr-voiced-ja-jp-compatibility' || inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore')
+        if: (inputs.profile == 'hy-sr' || inputs.profile == 'hy-sr-next' || inputs.profile == 'hy-sr-next-ja-jp-compatibility' || inputs.profile == 'hy-sr-voiced-ja-jp-compatibility' || inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore')) && !inputs.hy_title_release_static
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
       - name: Run the selected owned game profile
@@ -414,6 +421,7 @@ jobs:
           ENTIS_RETURN_FROM_CONFIG: ${{ inputs.entis_return_from_config }}
           HY_DRIVE_ID: ${{ !inputs.entis_title_window_locator && !inputs.entis_title_window_entry && inputs.profile != 'entis-yosuga-port-title' && inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && inputs.profile != 'entis-yosuga-first-dialogue' && inputs.profile != 'entis-yosuga-title-static' && secrets.SR_OPENING_THIRD_DRIVE_FILE_ID || '' }}
           SR_OPENING_EVIDENCE_PASSPHRASE: ${{ ((inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-first-dialogue' || ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-title-static' || inputs.profile == 'entis-yosuga-port-title') && inputs.entis_config_source == 'cache'))) && secrets.SR_OPENING_EVIDENCE_PASSPHRASE || '' }}
+          HY_TITLE_RELEASE_STATIC: ${{ inputs.hy_title_release_static }}
           HY_RHYTHM_SOURCE: ${{ inputs.hy_rhythm_source }}
           HY_OBSERVE_FIRST_KEY_WINDOW: ${{ inputs.hy_observe_first_key_window }}
           HY_OBSERVE_TITLE_WGC: ${{ inputs.hy_observe_title_wgc }}
@@ -469,6 +477,14 @@ jobs:
           }
           $hyPortSmoke = $env:GAME_PROFILE -ceq 'hy-sr-port-authored-smoke'
           $hyTitleCensus = $env:GAME_PROFILE -ceq 'hy-sr-title-census'
+          $hyTitleReleaseStatic = $env:HY_TITLE_RELEASE_STATIC -ceq 'true'
+          if ((![string]::IsNullOrEmpty($env:HY_TITLE_RELEASE_STATIC) -and $env:HY_TITLE_RELEASE_STATIC -cnotin @('false', 'true')) -or
+              ($hyTitleReleaseStatic -and (!$hyTitleCensus -or $env:HY_RHYTHM_SOURCE -cne 'cache' -or
+              ![string]::IsNullOrEmpty($env:HY_DRIVE_ID) -or ![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID) -or
+              ![string]::IsNullOrEmpty($env:HY_PRIMARY_DRIVE_ID) -or ![string]::IsNullOrEmpty($env:HY_ALTERNATE_DRIVE_ID)))) {
+            Write-Output 'HY_RELEASE_STATIC=EXACT_CACHE_ONLY'
+            exit 2
+          }
           $hyTitleExplore = $env:GAME_PROFILE -ceq 'hy-sr-title-explore'
           if (($hyTitleCensus -or $hyTitleExplore) -and ($env:HY_RHYTHM_SOURCE -cne 'cache' -or ![string]::IsNullOrEmpty($id) -or ![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID))) {
             Write-Output 'HY_TITLE_CENSUS=EXACT_CACHE_ONLY'
@@ -632,6 +648,7 @@ jobs:
             $entisStageOptions = @()
             if ($returnFromConfig) { $entisStageOptions += '--include-input-filter' }
             if ($entisTitleStatic) { $entisStageOptions += '--native-static-only' }
+            if ($hyTitleReleaseStatic) { $entisStageOptions += '--native-static-only' }
             & py -3.12 -B "tools/runtime_compare/$stage" "$zip" "$game" @compat @entisStageOptions
             if ($LASTEXITCODE -ne 0) { exit 2 }
             Remove-Item -LiteralPath $zip
@@ -679,6 +696,30 @@ jobs:
                 $source.Dispose()
               }
               exit $staticExit
+            }
+            if ($hyTitleReleaseStatic) {
+              $PSNativeCommandUseErrorActionPreference = $false
+              $rows = @()
+              $staticExit = 2
+              try {
+                $source = [IO.File]::Open((Join-Path $game 'SR.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                try {
+                  $rows = @(& py -3.12 -B tools/runtime_compare/inspect_hy_release_static.py "$game" 2>$null)
+                  $staticExit = $LASTEXITCODE
+                } finally { $source.Dispose() }
+              } catch {}
+              if ($rows.Count -eq 1 -and $rows[0] -is [string]) {
+                if ($staticExit -eq 0 -and $rows[0] -cmatch '^\{"status":"static_review","dispatch":"type2_call_site_verified","record_order":"(?<order>local_front_and_count_before_call|unverified)"\}$') {
+                  Write-Output ('HY_RELEASE_STATIC=' + $Matches.order)
+                  exit 0
+                }
+                if ($staticExit -eq 2 -and $rows[0] -cmatch '^\{"status":"unavailable","reason":"(?<reason>staged_read_unavailable|staged_source_changed|unsupported_original_build|pe_layout_unverified|worker_mapping_unverified|worker_calls_unverified|decoder_unverified)"\}$') {
+                  Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason)
+                  exit 2
+                }
+              }
+              Write-Output 'HY_RELEASE_STATIC=receipt_unverified'
+              exit 2
             }
             if (!$hyPortSmoke) {
               & py -3.12 -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
@@ -897,7 +938,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
   read_sealed_hy_logs:
-    if: github.event_name == 'workflow_dispatch' && !inputs.entis_title_window_locator && !inputs.entis_title_window_entry && inputs.profile == 'hy-sr-inspect-sealed-logs' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event_name == 'workflow_dispatch' && !inputs.hy_title_release_static && !inputs.entis_title_window_locator && !inputs.entis_title_window_entry && inputs.profile == 'hy-sr-inspect-sealed-logs' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     environment: first-opening-approved
     runs-on: ubuntu-24.04
     timeout-minutes: 3

@@ -216,6 +216,22 @@ preview buffer's audio status via `418034`, and `449350` only clears the
 preview byte `+80h`. These are static checks for the pinned original, not
 physical playback evidence.
 
+The separate static worker checker has no launcher or executable reader.
+Its intended owner-stage caller supplies the authenticated immutable image
+and matching leased LLVM Intel text for one fixed worker window. The call
+receipt means that the exact pinned, documented move and release callsites
+matched PE code bytes and decoded instruction boundaries. It does not prove
+the release type from the call opcode or that either call ran.
+The optional local-order result only describes one exact type-2 fall-through:
+read front coordinates, advance the same syntactic queue base's front and
+count, then reach the release call. Its operand spelling, instruction bytes
+and branch must agree. Other near transfers shown within the fixed window
+must agree with their bytes and cannot enter the local interior. Unknown
+helpers, indirect transfers and other shapes leave order unverified. This
+does not establish producer, global reachability, lock lifetime, callee
+arguments, sender or live record consumption. It emits no bytes, decoder
+text or addresses and enables no live input.
+
 Only the paired natural SR01 installation accepts preview byte 0 or 1.
 Unexpected values and failed reads still refuse; standalone and key-window
 profiles retain their original preview rule. Active selector, pinned
@@ -360,3 +376,10 @@ adds only `original_first_l_opportunity`:
 This canary does not predict the next poll, send or observe a keyed
 hit, establish physical input/audio/display, measure Godot equivalence,
 or change the natural comparator or its visual acceptance threshold.
+
+Select the existing Hy Title census with the exact cache, then enable only
+**Read the pinned Hy Title worker only**. This separate default-off mode
+keeps the inactive Entis source and all other options at defaults. It stages
+only the authenticated executable, leases it read-only, and emits one fixed
+status or local-order classification. It exits before provider installation,
+any game process, input or comparative receipt; cache misses do not download.

@@ -1,0 +1,175 @@
+"""Asset-free PE and Intel-decoder rows; no stock game or decoder needed."""
+import hashlib
+import struct
+import unittest
+from unittest.mock import Mock, patch
+
+import inspect_hy_release_static as hy
+
+
+_TEXT, _FILE, _SIZE = 0x1000, 0x600, 0xD9000
+_LOCAL = [
+    (b"\x8b\xb3\x60\x03\x00\x00", "mov esi, dword ptr [ebx + 0x360]"),
+    (b"\x80\x3e\x02", "cmp byte ptr [esi], 2"),
+    (b"\x75\x00", None),
+    (b"\x8b\x4e\x04", "mov ecx, dword ptr [esi + 4]"),
+    (b"\x8b\x56\x08", "mov edx, dword ptr [esi + 8]"),
+    (b"\x83\x83\x60\x03\x00\x00\x18", "add dword ptr [ebx + 0x360], 0x18"),
+    (b"\xff\x8b\x88\x03\x00\x00", "dec dword ptr [ebx + 0x388]"),
+]
+
+
+def fixture(local=False):
+    image = bytearray(_FILE + _SIZE)
+    image[:2] = b"MZ"
+    struct.pack_into("<I", image, 0x3C, 0x200)
+    struct.pack_into("<4sHHIIIHH", image, 0x200, b"PE\0\0", 0x14C, 8, 0, 0, 0, 0xE0, 2)
+    for rel, fmt, val in ((0, "<H", 0x10B), (16, "<I", 0x1000), (28, "<I", hy._BASE),
+                          (56, "<I", hy._IMAGE_SIZE), (60, "<I", hy._HEADERS), (92, "<I", 16)):
+        struct.pack_into(fmt, image, 0x218 + rel, val)
+    sec = 0x218 + 0xE0
+    struct.pack_into("<8sIIIIIIHHI", image, sec, b".text", _SIZE, _TEXT, _SIZE, _FILE, 0, 0, 0, 0, 0x60000020)
+    for i in range(1, 8):
+        struct.pack_into("<8sIIIIIIHHI", image, sec + i * 40, b".bss", 0x1000, _TEXT + _SIZE + (i - 1) * 0x1000,
+                         0, 0, 0, 0, 0, 0, 0xC0000080)
+    decoded = {pc: "nop" for pc in range(hy._START, hy._STOP)}
+    for pc in decoded:
+        image[_FILE + pc - _TEXT] = 0x90
+
+    def emit(pc, data, asm):
+        image[_FILE + pc - _TEXT:_FILE + pc - _TEXT + len(data)] = data
+        for inner in range(pc + 1, pc + len(data)):
+            decoded.pop(inner, None)
+        decoded[pc] = asm
+
+    for pc, dst in (hy._MOVE, hy._RELEASE):
+        emit(pc, b"\xe8" + struct.pack("<i", dst - pc - 5), f"call 0x{hy._BASE + dst:x} <.text>")
+    if local:
+        pc = site(0)
+        for data, asm in _LOCAL:
+            if asm is None:
+                skip = hy._RELEASE[0] + 5
+                data = b"\x75" + struct.pack("<b", skip - pc - 2)
+                asm = f"jne 0x{hy._BASE + skip:x} <.text>"
+            emit(pc, data, asm)
+            pc += len(data)
+    return image, decoded
+
+
+def site(i):
+    return hy._RELEASE[0] - sum(len(b) for b, _ in _LOCAL[i:])
+
+
+def wire(rows):
+    return "".join(f"{pc + hy._BASE:08x}: {asm}\n" for pc, asm in sorted(rows.items()))
+
+
+def inspect(disk, rows):
+    data = bytes(disk)
+    with patch.object(hy, "EXE_SHA256", hashlib.sha256(data).hexdigest()):
+        return hy.inspect_worker(data, Mock(return_value=wire(rows)))
+
+
+class HyReleaseStaticTest(unittest.TestCase):
+    def test_verified_calls_do_not_imply_order(self):
+        for local, order in ((False, "unverified"), (True, "local_front_and_count_before_call")):
+            self.assertEqual(inspect(*fixture(local)), {"status": "static_review",
+                "dispatch": "type2_call_site_verified", "record_order": order})
+
+    def test_auth_and_decoder_failure_do_not_leak(self):
+        data, _ = fixture()
+        decoder = Mock(side_effect=hy._Refused("private/path-or-instruction"))
+        self.assertEqual(hy.inspect_worker(bytes(data), decoder),
+                         {"status": "unavailable", "reason": "unsupported_original_build"})
+        decoder.assert_not_called()
+        with patch.object(hy, "EXE_SHA256", hashlib.sha256(data).hexdigest()):
+            self.assertEqual(hy.inspect_worker(bytes(data), decoder),
+                             {"status": "unavailable", "reason": "decoder_unverified"})
+        decoder.assert_called_once_with()
+
+    def test_section_padding_noncode_and_overlaps_do_not_qualify(self):
+        sec = 0x218 + 0xE0
+        for offset, value, reason in ((sec + 8, hy._STOP - _TEXT - 1, "worker_mapping_unverified"),
+                                      (sec + 16, hy._STOP - _TEXT - 1, "worker_mapping_unverified"),
+                                      (sec + 36, 0x40000020, "worker_mapping_unverified"),
+                                      (sec + 40 + 12, _TEXT + 1, "pe_layout_unverified")):
+            data, rows = fixture()
+            struct.pack_into("<I", data, offset, value)
+            self.assertEqual(inspect(data, rows), {"status": "unavailable", "reason": reason})
+
+    def test_requires_both_raw_and_decoded_direct_calls(self):
+        for pc, _ in (hy._MOVE, hy._RELEASE):
+            for mode in ("raw", "text", "boundary"):
+                data, rows = fixture()
+                if mode == "raw":
+                    data[_FILE + pc - _TEXT + 1] ^= 1
+                elif mode == "text":
+                    rows[pc] = "jmp 0x12345"
+                else:
+                    del rows[pc + 5]
+                self.assertEqual(inspect(data, rows),
+                                 {"status": "unavailable", "reason": "worker_calls_unverified"})
+
+    def test_ambiguous_shape_stays_unverified_but_call_survives(self):
+        changes = ((0, "mov esi, dword ptr [ebx + 0x364]"), (1, "cmp byte ptr [esi], 0"),
+                   (3, "mov ebx, dword ptr [esi + 4]"), (4, "mov edx, dword ptr [esi + 12]"),
+                   (5, "add dword ptr [ebx + 0x360], 0x10"), (5, "call 0x416a44"),
+                   (6, "dec dword ptr [edi + 0x388]"))
+        cases = []
+        for i, new in changes:
+            data, rows = fixture(True)
+            rows[site(i)] = new
+            cases.append((data, rows))
+        for i in (1, 2, 6):
+            data, rows = fixture(True)
+            data[_FILE + site(i) - _TEXT + 1] ^= 1  # Same text, changed instruction.
+            cases.append((data, rows))
+        for bypass in (f"jmp 0x{hy._BASE + site(3):x}", "jmp eax"):
+            data, rows = fixture(True)
+            rows[hy._START] = bypass
+            cases.append((data, rows))
+        for data, rows in cases:
+            self.assertEqual(inspect(data, rows), {"status": "static_review",
+                "dispatch": "type2_call_site_verified", "record_order": "unverified"})
+
+    def test_direct_inbound_call_and_fabricated_transfer_rows_refuse_order(self):
+        for mode in ("real", "hidden", "text_only", "wrong_target"):
+            with self.subTest(mode=mode):
+                data, rows = fixture(True)
+                pc, dst = hy._START, site(3)
+                if mode != "text_only":
+                    struct.pack_into("<Bi", data, _FILE + pc - _TEXT, 0xE8, dst - pc - 5)
+                for gap in range(pc + 1, pc + 5):
+                    del rows[gap]
+                target = hy._STOP if mode == "wrong_target" else dst
+                rows[pc] = "nop" if mode == "hidden" else f"call 0x{hy._BASE + target:x}"
+                self.assertEqual(inspect(data, rows), {"status": "static_review",
+                    "dispatch": "type2_call_site_verified", "record_order": "unverified"})
+
+    def test_static_stage_copies_only_authenticated_executable(self):
+        from pathlib import Path
+        import tempfile
+        import zipfile
+        import stage_hy_original as stage_mod
+
+        exe = b"independent generated exe bytes"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "fixture.zip"
+            with zipfile.ZipFile(archive, "w") as f:
+                f.writestr("game/SR.exe", exe)
+                f.writestr("game/SR.ini", b"not the original config")
+            entries = lambda f: [([entry.filename.split("/")[1]], entry) for entry in f.infolist()]
+            with (patch.object(stage_mod, "ZIP_SIZE", archive.stat().st_size),
+                  patch.object(stage_mod, "ZIP_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest()),
+                  patch.object(stage_mod, "EXE_SHA256", hashlib.sha256(exe).hexdigest()),
+                  patch.object(stage_mod, "files", side_effect=entries)):
+                output = root / "static"
+                stage_mod.stage(archive, output, native_static_only=True)
+                self.assertEqual([p.name for p in output.iterdir()], ["SR.exe"])
+                self.assertEqual((output / "SR.exe").read_bytes(), exe)
+                with self.assertRaisesRegex(ValueError, "stage_mode"):
+                    stage_mod.stage(archive, root / "mixed", adapted=True, native_static_only=True)
+                with self.assertRaisesRegex(ValueError, "source_ini"):
+                    stage_mod.stage(archive, root / "old")
+                self.assertFalse((root / "old").exists())

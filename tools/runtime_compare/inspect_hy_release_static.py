@@ -1,0 +1,251 @@
+"""Read-only QA of one fixed, pinned Hy/SR release worker slice."""
+import hashlib
+import re
+import struct
+
+from native.hy_sr_dispatch import EXE_SHA256
+
+# Public Hy layout and the adjacent documented move and release sites.
+_BASE, _IMAGE_SIZE, _HEADERS, _MAX_FILE = 0x400000, 0x251000, 0x600, 3_000_000
+_START, _STOP = 0x16B80, 0x16DC0
+_MOVE, _RELEASE = (0x16D55, 0xD82E4), (0x16DAA, 0xD8800)
+_COFF = struct.Struct("<4sHHIIIHH")
+_SECTION = struct.Struct("<8sIIIIIIHHI")
+_ROW = re.compile(r"^\s*([0-9a-f]{1,8}):\s*([a-z][a-z0-9.]*|<unknown>|\(bad\))\s*(.*?)\s*$", re.I)
+_TARGET = re.compile(r"^(0x[0-9a-f]{1,8})(?:\s*<[^>\r\n]{1,160}>)?$")
+_REG = r"(?:eax|ecx|edx|ebx|ebp|esi|edi)"
+_REGS = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi")
+
+
+class _Refused(Exception):
+    pass
+
+
+def _need(condition, reason):
+    if not condition:
+        raise _Refused(reason)
+
+
+def _code_slice(image):
+    invalid = "pe_layout_unverified"
+    _need(image[:2] == b"MZ" and struct.unpack_from("<I", image, 0x3C)[0] == 0x200, invalid)
+    sig, machine, count, _, _, _, opt, flags = _COFF.unpack_from(image, 0x200)
+    _need(sig == b"PE\0\0" and machine == 0x14C and count == 8 and opt == 0xE0
+          and not flags & 0x21, invalid)
+    p = 0x200 + _COFF.size
+    _need(struct.unpack_from("<H", image, p)[0] == 0x10B
+          and struct.unpack_from("<I", image, p + 16)[0] == 0x1000
+          and struct.unpack_from("<I", image, p + 28)[0] == _BASE
+          and struct.unpack_from("<II", image, p + 56) == (_IMAGE_SIZE, _HEADERS)
+          and struct.unpack_from("<I", image, p + 92)[0] == 16, invalid)
+    raw, loaded, code = [], [], []
+    for i in range(count):
+        _, virtual, rva, size, offset, _, _, _, _, flags = _SECTION.unpack_from(image, p + opt + i * 40)
+        _need(virtual and _HEADERS <= rva < rva + virtual <= _IMAGE_SIZE, invalid)
+        loaded.append((rva, rva + virtual))
+        if not size:
+            continue
+        _need(_HEADERS <= offset < offset + size <= len(image), invalid)
+        raw.append((offset, offset + size))
+        end = rva + min(virtual, size)
+        if (flags & 0x60000020 == 0x60000020 and rva <= _START < _STOP <= end
+                and all(rva <= dst < end for _, dst in (_MOVE, _RELEASE))):
+            code.append(offset + _START - rva)
+    for spans in (sorted(raw), sorted(loaded)):
+        _need(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), invalid)
+    _need(len(code) == 1, "worker_mapping_unverified")
+    return image[code[0]:code[0] + _STOP - _START]
+
+
+def _call(raw, pc, dst):
+    i = pc - _START
+    return raw[i:i + 1] == b"\xe8" and pc + 5 + struct.unpack_from("<i", raw, i + 1)[0] == dst
+
+
+def _rows(output):
+    _need(type(output) is str and 0 < len(output) <= 0x20000, "decoder_unverified")
+    rows = []
+    for line in output.splitlines():
+        if match := _ROW.fullmatch(line):
+            pc = int(match[1], 16) - _BASE
+            _need(_START <= pc < _STOP and (not rows or 0 < pc - rows[-1][0] <= 15), "decoder_unverified")
+            rows.append((pc, match[2].lower(), match[3].lower()))
+    _need(rows and rows[0][0] == _START, "decoder_unverified")
+    return rows
+
+
+def _target(text):
+    m = _TARGET.fullmatch(text)
+    return int(m[1], 16) - _BASE if m else None
+
+
+def _decoded_call(rows, pc, dst):
+    return any(a[0] == pc and a[1] == "call" and _target(a[2]) == dst and b[0] == pc + 5
+               for a, b in zip(rows, rows[1:]))
+
+
+def _jne(raw, pc):
+    i = pc - _START
+    if raw[i:i + 1] == b"\x75" and i + 2 <= len(raw):
+        return 2, pc + 2 + struct.unpack_from("<b", raw, i + 1)[0]
+    if raw[i:i + 2] == b"\x0f\x85" and i + 6 <= len(raw):
+        return 6, pc + 6 + struct.unpack_from("<i", raw, i + 2)[0]
+    return 0, None
+
+
+def _relative_transfer(raw, pc):
+    """Check only the near branches/calls needed to reject alternate entries."""
+    i = pc - _START
+    op = raw[i]
+    if op in (0xE8, 0xE9):
+        width, operand = 5, 1
+    elif op == 0x0F and i + 1 < len(raw) and 0x80 <= raw[i + 1] <= 0x8F:
+        width, operand = 6, 2
+    elif op == 0xEB or 0x70 <= op <= 0x7F or 0xE0 <= op <= 0xE3:
+        width, operand = 2, 1
+    else:
+        return None
+    if i + width > len(raw):
+        return None
+    dst = pc + width + int.from_bytes(raw[i + operand:i + width], "little", signed=True)
+    return width, dst, op == 0xE8
+
+
+def _mem(op, field, base, disp):
+    # Encode only one canonical no-index spelling per local operand.
+    mode, rest = ((0, b"") if not disp and base != "ebp" else (1, bytes([disp]))
+                  if disp <= 127 else (2, struct.pack("<i", disp)))
+    return bytes([op, (mode << 6) | (field << 3) | _REGS.index(base)]) + rest
+
+
+def _local_front_order(rows, raw):
+    # This is a local fall-through fact, not a general x86 flow/alias analysis,
+    # or an inference about the worker ABI, its lock, or producer record identity.
+    idx = next(i for i, r in enumerate(rows) if r[0] == _RELEASE[0])
+    if idx < 7:
+        return "unverified"
+    block = [(pc, op, re.sub(r"\s+", "", text)) for pc, op, text in rows[idx - 7:idx]]
+    front, kind, branch, x, y, write_a, write_b = block
+    regs = re.fullmatch(rf"({_REG}),dwordptr\[({_REG})\+(?:0x360|864)\]", front[2])
+    if front[1] != "mov" or not regs or regs[1] == regs[2]:
+        return "unverified"
+    slot, queue = regs.groups()
+    if kind[1] != "cmp" or not re.fullmatch(rf"byteptr\[{slot}\],(?:0x2|2)", kind[2]):
+        return "unverified"
+    length, skip = _jne(raw, branch[0])
+    if (branch[1] not in ("jne", "jnz") or not length or x[0] != branch[0] + length
+            or _target(branch[2]) != skip or skip < _RELEASE[0] + 5 or skip not in {r[0] for r in rows}):
+        return "unverified"
+    rx = re.fullmatch(rf"({_REG}),dwordptr\[{slot}\+(?:0x4|4)\]", x[2])
+    ry = re.fullmatch(rf"({_REG}),dwordptr\[{slot}\+(?:0x8|8)\]", y[2])
+    if x[1] != "mov" or y[1] != "mov" or not rx or not ry or len({slot, queue, rx[1], ry[1]}) != 4:
+        return "unverified"
+    f = rf"dwordptr\[{queue}\+(?:0x360|864)\],(?:0x18|24)"
+    n = rf"dwordptr\[{queue}\+(?:0x388|904)\]"
+    writes = (write_a, write_b)
+    roles = [("front" if op == "add" and re.fullmatch(f, arg) else
+              "count" if op == "dec" and re.fullmatch(n, arg)
+              or op == "sub" and re.fullmatch(n + r",(?:0x1|1)", arg) else "")
+             for _, op, arg in writes]
+    if set(roles) != {"front", "count"}:
+        return "unverified"
+    expected = [_mem(0x8B, _REGS.index(slot), queue, 0x360), _mem(0x80, 7, slot, 0) + b"\x02",
+                raw[branch[0] - _START:branch[0] - _START + length],
+                _mem(0x8B, _REGS.index(rx[1]), slot, 4), _mem(0x8B, _REGS.index(ry[1]), slot, 8)]
+    for _, op, _ in writes:
+        expected.append(_mem(0x83, 0, queue, 0x360) + b"\x18" if op == "add" else
+                        _mem(0xFF, 1, queue, 0x388) if op == "dec" else _mem(0x83, 5, queue, 0x388) + b"\x01")
+    boundaries = [row[0] for row in block] + [_RELEASE[0]]
+    if any(raw[a - _START:b - _START] != spelling
+           for a, b, spelling in zip(boundaries, boundaries[1:], expected)):
+        return "unverified"
+    # This only checks transfers visible from the decoded worker window,
+    # not all callers to this code. Require raw/text agreement before treating
+    # any visible direct branch/call as skipping the local interior.
+    successors = [r[0] for r in rows[1:]] + [_STOP]
+    for (pc, op, arg), next_pc in zip(rows, successors):
+        if front[0] <= pc <= _RELEASE[0]:
+            continue
+        is_call = op in ("call", "lcall", "callf")
+        described = is_call or op.startswith(("j", "ljmp", "loop"))
+        edge = _relative_transfer(raw, pc)
+        if not described and edge is None:
+            continue
+        if not described or edge is None:
+            return "unverified"
+        width, dst, raw_call = edge
+        if (pc + width != next_pc or raw_call != is_call or _target(arg) != dst
+                or front[0] < dst <= _RELEASE[0]):
+            return "unverified"
+    return "local_front_and_count_before_call"
+
+
+def inspect_worker(image, decode_fixed_worker):
+    """Verify the caller's authenticated, immutably leased SR.exe.
+
+    The trusted callback decodes only this fixed worker window of that same
+    file, using Intel LLVM text without raw columns. No path or range arrives
+    from a profile; this library neither opens files nor starts the decoder.
+    """
+    if (type(image) is not bytes or not _HEADERS <= len(image) <= _MAX_FILE
+            or hashlib.sha256(image).hexdigest() != EXE_SHA256):
+        return {"status": "unavailable", "reason": "unsupported_original_build"}
+    try:
+        raw = _code_slice(image)
+        _need(all(_call(raw, *edge) for edge in (_MOVE, _RELEASE)), "worker_calls_unverified")
+        try:
+            decoded = decode_fixed_worker()
+        except Exception:
+            raise _Refused("decoder_unverified") from None
+        rows = _rows(decoded)
+        _need(all(_decoded_call(rows, *edge) for edge in (_MOVE, _RELEASE)), "worker_calls_unverified")
+    except _Refused as exc:
+        return {"status": "unavailable", "reason": str(exc)}
+    return {"status": "static_review", "dispatch": "type2_call_site_verified",
+            "record_order": _local_front_order(rows, raw)}
+
+
+def main(argv=None):
+    """One fixed decode; the protected caller holds a Windows read-only lease."""
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    args = sys.argv[1:] if argv is None else argv
+    result = {"status": "unavailable", "reason": "staged_read_unavailable"}
+    if len(args) == 1 and os.name == "nt":
+        try:
+            root = Path(args[0]).absolute()
+            path = root / "SR.exe"
+            if root.resolve(strict=True) == root and path.resolve(strict=True) == path and path.is_file():
+                with path.open("rb") as stream:
+                    image = stream.read(_MAX_FILE + 1)
+
+                def decode_fixed_worker():
+                    tool = Path(r"C:\Program Files\LLVM\bin\llvm-objdump.exe")
+                    if not tool.is_file():
+                        raise OSError()
+                    decoded = subprocess.run(
+                        [str(tool), "-d", "-M", "intel", "--print-imm-hex", "--no-show-raw-insn",
+                         f"--start-address=0x{_BASE + _START:x}",
+                         f"--stop-address=0x{_BASE + _STOP:x}", str(path)],
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=3,
+                    ).stdout
+                    if len(decoded) > 0x20000:
+                        raise ValueError()
+                    return decoded.decode("utf-8", "strict")
+
+                result = inspect_worker(image, decode_fixed_worker)
+                with path.open("rb") as stream:
+                    if stream.read(_MAX_FILE + 1) != image:
+                        result = {"status": "unavailable", "reason": "staged_source_changed"}
+        except (OSError, ValueError):
+            result = {"status": "unavailable", "reason": "staged_read_unavailable"}
+    print(json.dumps(result, separators=(",", ":")))
+    return 0 if result["status"] == "static_review" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
