@@ -1803,7 +1803,7 @@ class HyGeneratedStoryContinuationTests(unittest.TestCase):
         from run_hy_port_authored_smoke import _pointer_only
 
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
-        for script in ("repeat", "reload", "paced"):
+        for script in ("repeat", "reload", "paced", "voice"):
             with self.subTest(script=script), _stage_hy_fixture(self, story=script) as (project, game):
                 result, code = _pointer_only(game, self.godot, "f" * 40, project)
                 self.assertEqual(code, 3, result)
@@ -1813,7 +1813,16 @@ class HyGeneratedStoryContinuationTests(unittest.TestCase):
                     self.assertEqual(sample["status"], "observed", sample)
                     self.assertTrue(0 <= sample["consume_us"] <= sample["emit_us"]
                                     <= sample["first_text_state_cpu_us"] <= sample["ready_us"] <= 60_000_000, sample)
+                    detail = sample["detail"]
+                    self.assertEqual(detail["status"], "observed", sample)
+                    self.assertLessEqual(detail["authored_text_us"], detail["logical_first_us"], sample)
+                    self.assertLessEqual(detail["logical_first_us"], sample["first_text_state_cpu_us"], sample)
+                    self.assertEqual(detail["voice_calls"], int(script == "voice"), sample)
+                    self.assertEqual(detail["voice_streams"], int(script == "voice"), sample)
+                    if script != "voice":
+                        self.assertEqual(detail["voice_us"], 0, sample)
                     if script == "paced":
+                        self.assertGreater(detail["reveal_delay_units"], 0, sample)
                         self.assertLess(sample["first_text_state_cpu_us"], sample["ready_us"], sample)
                 self.assertEqual(result["right"], {"status": "observed", "catalog_complete": False,
                                  "frontier": "action_limit", "verified_steps": 8,
@@ -1840,6 +1849,20 @@ class HyDialogueTimingBoundaryTests(unittest.TestCase):
         no_phases = {**good, "dialogue_phases": unknown}
         self.assertEqual(verify(no_phases), no_phases)
         self.assertEqual(verify(unknown, title, "start", story, ()), unknown)
+        detail = {"authored_text_us": 2, "compose_us": 1, "dispatch_return_us": 3, "logical_first_us": 3,
+                  "reveal_delay_units": 30000, "status": "observed", "texture_update_call_us": 2,
+                  "voice_calls": 1, "voice_streams": 1, "voice_us": 2}
+        for extra in (detail, unknown):
+            qualified = {**good, "dialogue_phases": {**phases, "detail": extra}}
+            self.assertEqual(verify(qualified), qualified)
+        for invalid in ({**detail, "authored_text_us": 4}, {**detail, "logical_first_us": 1},
+                        {**detail, "logical_first_us": 8}, {**detail, "dispatch_return_us": 11},
+                        {**detail, "compose_us": 3}, {**detail, "texture_update_call_us": 4},
+                        {**detail, "voice_us": 3}, {**detail, "voice_calls": 0}, {**detail, "voice_calls": 33}, {**detail, "voice_streams": 2},
+                        {**detail, "reveal_delay_units": 30001}, {**detail, "voice_us": False},
+                        {**detail, "source": "private"}, {**unknown, "voice_us": 0}):
+            with self.subTest(invalid=invalid), self.assertRaises(Refused):
+                verify({**good, "dialogue_phases": {**phases, "detail": invalid}})
         bad = [{**good, "dialogue_phases": v} for v in (
             None, {}, {**unknown, "emit_us": 3},
             {**phases, "consume_us": True}, {**phases, "consume_us": -1},

@@ -424,8 +424,16 @@ first nonempty dialogue emission, first fresh CPU submission carrying
 newly revealed text state, and strict ready. The append prefix, emitted
 text and CPU projection are checked locally and never leave the child.
 A missing or replaced first submission is explicitly unobserved rather than
-crediting a later redraw. This does not measure actual glyph ink, GPU display,
-or Android OS touch latency; the existing title release timing is unmodified.
+crediting a later redraw. If the player has no other performance probe,
+the same owned action also attaches the existing optional native runtime
+callbacks. The nested scalar `detail` distinguishes input return, first
+logical text reveal, configured reveal interval (units per cell; nominal
+rate 3000 units/s), pre-text synchronous voice calls/returned streams and
+their wall time, first fresh frame composition and texture-update call.
+An unavailable detail leaves the independently proven basic timing intact.
+These wall times may overlap; do not sum them or infer GPU time, glyph ink,
+audible output, handset latency or original parity. Title timing and mobile
+probe behavior remain unchanged.
 
 ### Continuous Entis Start successor
 

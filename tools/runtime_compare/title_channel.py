@@ -385,9 +385,26 @@ def _hy_dialogue_timing(value, prior, action, state, enabled, media):
     if phases == {"status": "unobserved"}:
         return value
     keys = ("consume_us", "emit_us", "first_text_state_cpu_us")
-    _check(phases.keys() == {"status", *keys} and phases["status"] == "observed"
+    _check(phases.keys() in ({"status", *keys}, {"status", *keys, "detail"}) and phases["status"] == "observed"
            and all(type(phases[k]) is int for k in keys)
            and 0 <= phases[keys[0]] <= phases[keys[1]] <= phases[keys[2]] <= sample["duration_us"])
+    if "detail" in phases:
+        detail = phases["detail"]
+        _check(type(detail) is dict)
+        if detail != {"status": "unobserved"}:
+            exact = {"authored_text_us", "compose_us", "dispatch_return_us", "logical_first_us",
+                     "reveal_delay_units", "texture_update_call_us", "voice_calls", "voice_streams", "voice_us"}
+            _check(detail.keys() == {"status", *exact} and detail["status"] == "observed"
+                   and all(type(detail[k]) is int and detail[k] >= 0 for k in exact))
+            consume, emit, first = (phases[k] for k in keys)
+            _check(consume <= detail["authored_text_us"] <= emit
+                   and detail["authored_text_us"] <= detail["logical_first_us"] <= first
+                   and consume <= detail["dispatch_return_us"] <= sample["duration_us"]
+                   and detail["compose_us"] + detail["texture_update_call_us"] <= first - detail["logical_first_us"]
+                   and detail["voice_us"] <= detail["authored_text_us"] - consume
+                   and detail["voice_streams"] <= detail["voice_calls"] <= 32
+                   and (detail["voice_calls"] > 0 or detail["voice_us"] == 0)
+                   and detail["reveal_delay_units"] <= 30000)
     return value
 
 
