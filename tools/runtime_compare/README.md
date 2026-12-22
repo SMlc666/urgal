@@ -228,6 +228,32 @@ child or seeding unlocks. This is port-side qualification, not a stock
 reference adapter, actual original traversal, or media parity. The v1
 single-action title factory and its callers remain unchanged.
 
+### Opt-in authored Entis input session
+
+`title_channel.start_entis_authored_input_port` uses the same trusted local
+subprocess transport, with the independent `entis_port_input` adapter and the
+verified tree fingerprint. This factory uses the ordinary launcher and
+keeps the owned Godot child alive for up to eight actions. It does not replace
+the title-only pinned Entis driver or require its game-specific return
+addresses. Both use disposable saves and refuse patched sessions.
+
+Declare `action.accepted` with `name: str` and `scene.ready` with
+`scene: str, modal_depth: int`, without timing tolerances or media. The
+owner classes are `title` (depth zero) and `front_modal` (the count of
+attached native modal scopes). This only compares the observed kind of
+input owner and scope nesting, not equal form content or per-game scenes.
+Available actions are read from the current projection, restricted to
+`config` and `continue` on Title, and `cancel_request` only on a front modal
+whose exact authored filter accepts Escape. The reported catalog is
+incomplete, never terminal. Use `report_extra_actions=True` when exploring.
+A consumed action with no independently settled successor remains
+unverified. A cancel request can open another modal instead of closing one.
+
+The generated disk-only fixture goes through normal CSX, resource and
+input XML loading and exercises both Title branches, a return to Title,
+and a cancel request that opens a nested modal. This qualifies the owned
+player path, not the stock game, media, timing, or parity.
+
 ## Authored checkpoint: Entis/Yosuga
 
 [`entis_yosuga_title_r1.json`](profiles/entis_yosuga_title_r1.json) binds

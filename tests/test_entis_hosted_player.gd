@@ -35,6 +35,8 @@ func _initialize() -> void:
 		call_deferred("_run_owned_input_channel", args.slice(1), &"audio")
 	elif not args.is_empty() and args[0] == "--generated-entis-owned-visual-v1":
 		call_deferred("_run_owned_input_channel", args.slice(1), &"visual")
+	elif not args.is_empty() and args[0] == "--stage-entis-input-fixture":
+		call_deferred("_stage_entis_input_fixture", args.slice(1))
 	else:
 		call_deferred("_run")
 
@@ -75,8 +77,11 @@ static func _write_fixture(path: String, finish := false) -> void:
 	_write_program(path, code, functions)
 
 
-static func _write_program(path: String, code: PackedByteArray, functions: PackedByteArray) -> void:
+static func _write_program(path: String, code: PackedByteArray, functions: PackedByteArray,
+		data := PackedByteArray()) -> void:
 	var body := _section("image", code) + _section("function", functions)
+	if not data.is_empty():
+		body.append_array(_section("data", data))
 	var header := "456e7469731a0000".hex_decode() + _u32(0xffffffff) + _u32(0)
 	header.append_array("Cotopha Image file".to_ascii_buffer())
 	header.resize(56)
@@ -98,6 +103,10 @@ static func _csx_data(name: String) -> PackedByteArray:
 
 static func _csx_int(value: int) -> PackedByteArray:
 	return PackedByteArray([2, 0, 4]) + _u32(value)
+
+
+static func _csx_string(value: String) -> PackedByteArray:
+	return PackedByteArray([2, 0, 6]) + _name(value)
 
 
 static func _csx_call(name: String, argc: int, member := false) -> PackedByteArray:
@@ -161,12 +170,39 @@ static func _csx_generated_modal(function: String, sprite: String, key: int, on_
 
 const GENERATED_MODAL_FUNCTIONS := {"config": "ReviewSheet", "continue": "SaveShelf", "popup": "FollowUpSheet"}
 const GENERATED_CANCEL_INDEX := {"config": 19, "continue": 37, "popup": 63}
+# Use indices the ordinary on-disk XML filter grammar can represent.
+const STAGED_CANCEL_INDEX := {"config": 9, "continue": 12, "popup": 25}
+
+
+static func _staged_discovery_objects() -> PackedByteArray:
+	# The VM resolves the native UI window from the fifth data entry.
+	var classes := {"form": "Sprite", "config": "Sprite", "continue": "Sprite", "popup": "Sprite",
+		"window": "Window", "receipt": "WndSpriteCmd", "next_command": "WndSpriteCmd", "skin": "ResourceManager"}
+	for mode: String in STAGED_CANCEL_INDEX:
+		classes[mode + "_filter"] = "InputFilter"
+	var bytes := _u32(classes.size())
+	for name: String in classes:
+		bytes += _name(name) + _u32(0x80000000) + _u32(0) + _name(classes[name])
+	return bytes
+
+
+static func _csx_load_staged_discovery() -> PackedByteArray:
+	var code := _csx_data("skin") + _csx_string("demo_forms.noa") + _csx_call("LoadResource", 2, true) + PackedByteArray([1])
+	for name: String in ["form", "config", "continue", "popup"]:
+		code += _csx_data(name) + _csx_int(1) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
+	for mode: String in STAGED_CANCEL_INDEX:
+		code += _csx_data(mode + "_filter") + _csx_string(mode + ".xml") \
+			+ _csx_call("LoadInputFilter", 2, true) + PackedByteArray([1])
+	return code
 
 
 static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title",
-		catalog_modal := false, continuation := false, audio_variant := -1, visual_variant := -1) -> void:
+		catalog_modal := false, continuation := false, audio_variant := -1, visual_variant := -1,
+		staged := false) -> void:
 	var entries := {"main": 0}
 	var code := _csx_enter("main")
+	if staged:
+		code += _csx_load_staged_discovery()
 	if audio_variant >= 0:
 		# Start the independent right lane once, not each time Title returns.
 		code += _csx_play("generated_bgm", CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
@@ -183,6 +219,9 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 	if continuation:
 		code += _csx_clear_roots() + _csx_attach_root("form")
 	if form_owner == "title":
+		if staged:
+			# The same screen may be reentered without reopening the player.
+			code += _csx_data("form") + _csx_call("DetachAllSprite", 1, true) + PackedByteArray([1])
 		code += _csx_create_form()
 	var poll := code.size()
 	code += _csx_call("GetCommand", 0)
@@ -226,7 +265,8 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 			# short Resource.Play, never the already-qualified Title choice.
 			if audio_variant >= 0 and audio_variant != 1:
 				done = _csx_play("generated_cue", CSX_HOST.AUDIO_PLAY_TYPE_SYSTEM) + done
-			code += _csx_generated_modal(name, stage, GENERATED_CANCEL_INDEX[stage], done)
+			var key: int = STAGED_CANCEL_INDEX[stage] if staged else GENERATED_CANCEL_INDEX[stage]
+			code += _csx_generated_modal(name, stage, key, done)
 			continue
 		if catalog_modal and stage == "config":
 			entries["ConfigWindow::run"] = code.size()
@@ -252,7 +292,75 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 	for name: String in entries:
 		functions += _u32(entries[name]) + _name(name)
 	code += _csx_int(7) + PackedByteArray([9, 0])
-	_write_program(path, code, functions)
+	_write_program(path, code, functions, _staged_discovery_objects() if staged else PackedByteArray())
+
+
+static func _write_fixture_bytes(path: String, bytes: PackedByteArray) -> bool:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_buffer(bytes)
+	var ok := file.get_error() == OK
+	file.close()
+	return ok
+
+
+static func _staged_entis_forms(config_button: bool) -> PackedByteArray:
+	var xml := '<forms><image id="demo_pixel" src="tile.eri"/><style id="demo"><normal image="demo_pixel"/></style>'
+	xml += '<page id="generated_form" width="192" height="96">'
+	if config_button:
+		xml += '<button id="ID_CONFIG" style="demo" x="137" y="22"/>'
+	xml += '<button id="ID_CONTINUE" style="demo" x="24" y="57"/></page>'
+	xml += '<page id="generated_config" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/></page></forms>'
+	# The generated 2x2 Gray8 zero-residual frame used by the codec smoke.
+	var tile := "456e7469731a0000".hex_decode() + _u32(0x03000100) + _u32(0)
+	tile.append_array("Entis Rasterized Image".to_ascii_buffer())
+	tile.resize(64)
+	var info := PackedByteArray()
+	for value: int in [0x00020100, 0x03020000, 0xffffffff, 2, 2, 2, 8, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]:
+		info += _u32(value)
+	tile += _section("Header", _section("ImageInf", info))
+	tile += _section("Stream", _section("ImageFrm", PackedByteArray([8, 0, 0, 8, 0x28])))
+	var members := {"system.inf": xml.to_utf8_buffer(), "tile.eri": tile}
+	var offset := 16 + 4 + 40 * members.size()
+	for name: String in members:
+		offset += name.length()
+	var directory := _u32(members.size())
+	var payloads := PackedByteArray()
+	for name: String in members:
+		var payload: PackedByteArray = members[name]
+		directory += _u32(payload.size()) + _u32(0) + _u32(0) + _u32(0)
+		directory += _u32(offset + payloads.size()) + _u32(0) + _u32(0) + _u32(0) + _u32(0)
+		directory += _u32(name.length()) + name.to_ascii_buffer()
+		payloads += _section("filedata", payload)
+	var header := "456e7469731a0000".hex_decode() + _u32(0x02000400) + _u32(0)
+	header.append_array("ERISA-Archive file".to_ascii_buffer())
+	header.resize(64)
+	return header + _section("DirEntry", directory) + payloads
+
+
+# Stage only generated files. The separate owned child loads all objects,
+# forms and input XML through its ordinary launcher/CSX runtime.
+func _stage_entis_input_fixture(args: PackedStringArray) -> void:
+	var dir := DirAccess.open(args[0]) if args.size() == 2 and args[0].is_absolute_path() else null
+	if dir == null or args[1] not in ["both", "continue-only"] \
+			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
+		quit(2)
+		return
+	var system := dir.get_current_dir().path_join("game/system")
+	if DirAccess.make_dir_recursive_absolute(system) != OK or not _write_fixture_bytes(
+			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] == "both")):
+		quit(2)
+		return
+	for mode: String in STAGED_CANCEL_INDEX:
+		var xml := '<filter><key_assign><input device="keyboard" key="code:1BH"/>'
+		xml += '<output device="joystick" key="button:%d"/></key_assign></filter>' % (STAGED_CANCEL_INDEX[mode] - 4)
+		if not _write_fixture_bytes(system.path_join(mode + ".xml"), xml.to_utf8_buffer()):
+			quit(2)
+			return
+	_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true, -1, -1, true)
+	print("ENTIS_GENERATED_INPUT_FIXTURE=READY")
+	quit(0)
 
 
 func _discovery_sprite(vm: Variant, position: Vector2i, color: Color, id := "") -> Variant:

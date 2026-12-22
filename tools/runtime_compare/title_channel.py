@@ -34,7 +34,7 @@ class TitleChannel:
     successor_catalog: bool = False
 
 
-_CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_", b"HY_POINTER_CHANNEL_")
+_CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_", b"HY_POINTER_CHANNEL_", b"ENTIS_INPUT_CHANNEL_")
 TIMEOUT = 8
 _CHANNEL_BAD_PIPE = object()
 
@@ -53,6 +53,12 @@ _HY_AUTHORED = TitleChannel(
     HY_CODES, HY_STATES, False)
 
 ENTIS_AUTHORED_ADAPTER = "entis_port_title"
+ENTIS_INPUT_ADAPTER = "entis_port_input"
+_ENTIS_INPUT_CODES = {"config": b"C", "continue": b"L", "cancel_request": b"K"}
+_ENTIS_INPUT_EVENTS = {
+    "scene.ready": {"fields": {"scene": "str", "modal_depth": "int"}},
+    "action.accepted": {"fields": {"name": "str"}},
+}
 ENTIS_SUCCESSOR_CATALOG_STATES = frozenset({"observed", "unverified"})
 _ENTIS_REFUSALS = {
     "offer": frozenset({"port_codec_not_loaded", "port_game_boot_unverified", "port_title_wait_unverified",
@@ -309,6 +315,31 @@ def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=
     """Right factory for the independently pinned Entis fixture, never a native launcher."""
     return _start_authored_title_port(godot, profile, game, port_tree, project, progress,
                                       _ENTIS_AUTHORED, ENTIS_AUTHORED_ADAPTER)
+
+
+def _entis_input_state(state):
+    if (type(state) is not dict or state.keys() != {"scene", "modal_depth"}
+            or type(state["modal_depth"]) is not int):
+        raise Refused("explore_settlement")
+    scene, depth = state["scene"], state["modal_depth"]
+    if not ((scene == "title" and depth == 0) or (scene == "front_modal" and 1 <= depth <= 64)):
+        raise Refused("explore_settlement")
+    return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "modal_depth": depth}}
+
+
+def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=PROJECT,
+                                    progress=lambda _: None):
+    """Opt-in owned Entis semantic session, not the title-only pinned probe."""
+    from owned_explorer_pipe import start_owned_port
+
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           ENTIS_INPUT_ADAPTER)
+    if profile.get("events") != _ENTIS_INPUT_EVENTS:
+        raise Refused("explore_state")
+    return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
+                            "--entis-input-channel-v1", (str(game),), header, b"ENTIS_INPUT_CHANNEL_V1 ",
+                            _ENTIS_INPUT_CODES, _entis_input_state, timeout=65,
+                            action_limit=MAX_EXPLORE_DEPTH, progress=progress)
 
 
 def _start_authored_title_port(godot, profile, game, port_tree, project, progress, channel, adapter):
