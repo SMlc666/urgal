@@ -1224,6 +1224,30 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
 @unittest.skipUnless(_CHANNEL_GODOT and os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1",
                      "requires the actual staged Entis codec")
 class EntisGeneratedStorySuccessorTests(unittest.TestCase):
+    def test_advance_binds_real_query_and_new_wait(self):
+        import compare_entis_owned as owned
+
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        for layout in ("story-advance", "story-advance-direct", "story-advance-ambiguous",
+                       "story-advance-mouse", "story-advance-no-output"):
+            with self.subTest(layout=layout), _stage_entis_fixture(self, layout) as (project, game), \
+                    patch.object(owned, "_import_owned_port", return_value=None):
+                report, rc = owned._port_input_only(game, self.godot, game.parent, "e" * 40)
+                if layout == "story-advance-no-output":
+                    self.assertEqual((report["original"], rc), ("not_run", 2), report)
+                    self.assertNotIn("verified_story_advances", str(report))
+                    continue
+                self.assertEqual((report["original"], rc), ("not_run", 3), report)
+                right = report["right"]
+                self.assertEqual(right["verified_new_game"], 1, report)
+                if layout in ("story-advance", "story-advance-direct"):
+                    self.assertEqual(right["verified_story_advances"], 2, report)
+                    self.assertEqual(right["frontier"], "action_limit", report)
+                    self.assertEqual(right["verified_steps"], 8, report)
+                else:
+                    self.assertNotIn("verified_story_advances", right)
+                    self.assertEqual(right["frontier"], "actions_unverified", report)
+
     def test_actual_start_proves_only_the_current_projected_story_wait(self):
         import compare_entis_owned as owned
 

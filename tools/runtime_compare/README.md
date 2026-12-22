@@ -436,9 +436,15 @@ AdvScreen/MessageFrame and a fresh complete native message projection
 must agree; a later ordinary frame revalidates that projection. A single
 observed `verified_new_game:1` can be reported after cleanup. No stock executable
 is launched, and no PC, text, or raw capture is exported. The independently
-observed story
-wait has no admitted successor actions yet; it is not a terminal game or
-complete catalog. Existing timed modal diagnostic remains unchanged.
+observed story wait may offer a single ordinary advance when the actual
+idle poll's Window or InputFilter receiver has a mapped, unambiguous
+keyboard source. The next wait is accepted only when that same receiver
+consumes the new edge, a real OutputMessage produces a new paint revision,
+and a distinct settled message wait in the same scenario is projected.
+Repeated identical text is permitted. No mapped source, missing new
+message output or lost projection never becomes a verified advance. Neither
+this traversal nor the timed modal diagnostic asserts a complete catalog,
+original parity, GPU scanout or device latency.
 
 ## Authored checkpoint: Entis/Yosuga
 

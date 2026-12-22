@@ -1592,6 +1592,51 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertLess(legacy.index('"frontier":"private_cleanup_unverified"'),
                         legacy.index("Write-Output $entisPortReceipt"))
 
+    @unittest.skipUnless(shutil.which("pwsh"), "requires actual PowerShell receipt gate")
+    def test_entis_story_count_gate_at_exact_runner_boundary(self):
+        start = WORKFLOW.index("              $continuousSeen = ")
+        end = WORKFLOW.index("                  $entisPortReceipt = ", start)
+        gate = WORKFLOW[start:end] + "return $true\n}\n}\nreturn $false"
+        def row(steps=8, new_game=1, story=2, frontier="action_limit"):
+            right = {"catalog_complete": False, "frontier": frontier, "max_modal_depth": 2,
+                     "status": "observed", "verified_steps": steps}
+            if new_game is not None:
+                right["verified_new_game"] = new_game
+            if story is not None:
+                right["verified_story_advances"] = story
+            return json.dumps({"first": {"kind": "original_not_run"}, "original": "not_run",
+                               "right": right, "status": "not_run"}, sort_keys=True, separators=(",", ":"))
+        good = row()
+        cases = [{"rows": [good], "timed": False, "code": 3, "expected": True}]
+        cases += [{"rows": [value], "timed": False, "code": 3, "expected": True} for value in (
+            row(1, 1, None, "actions_unverified"), row(8, 1, 7),
+            row(5, 1, 1, "actions_unverified"), row(6, None, None, "actions_unverified"))]
+        cases += [{"rows": [bad], "timed": False, "code": 3, "expected": False} for bad in (
+            row(8, None, 2), row(8, 1, 8), row(8, 1, 0), row(2, 1, 2, "actions_unverified"),
+            row(7, 1, 1), row(0, 1, None, "actions_unverified"), row(8, 1, True),
+            row(8, 1, "2"), good.replace('"verified_story_advances":2', '"verified_story_advances":02'),
+            good.replace('"verified_story_advances":2', '"verified_story_advances":2,"raw":"private"'), good + "\n")]
+        cases += [{"rows": [good], "timed": True, "code": 3, "expected": False},
+                  {"rows": [good], "timed": False, "code": 2, "expected": False},
+                  {"rows": [good, good], "timed": False, "code": 3, "expected": False}]
+        with tempfile.TemporaryDirectory(prefix="entis-story-count-fixture-") as tmp:
+            data = Path(tmp, "cases.json")
+            data.write_text(json.dumps(cases), encoding="utf-8")
+            script = Path(tmp, "fixture.ps1")
+            script.write_text("param([string]$Cases)\n$ErrorActionPreference='Stop'\n"
+                              "function Test-Receipt($portRows,$ownedAcceptanceTiming,$portExit) {\n"
+                              "$timedReceipt = @{ Steps = 8 }\n" + gate + "\n}\n" + """
+$fixtures = Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHashtable
+$actual = foreach ($fixture in $fixtures) {
+  @{ result = (Test-Receipt $fixture.rows $fixture.timed $fixture.code) }
+}
+ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
+""", encoding="utf-8")
+            checked = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-File",
+                                      str(script), str(data)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(json.loads(checked.stdout), [{"result": c["expected"]} for c in cases])
+
     def test_entis_port_continuous_admits_only_closed_scalar_receipts(self):
         from compare import MAX_EXPLORE_DEPTH
 
@@ -1603,11 +1648,12 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8')", WORKFLOW)
         self.assertIn("($Matches.steps -cne '0' -or $Matches.depth -ceq '0')", WORKFLOW)
 
-        def encode(steps=MAX_EXPLORE_DEPTH, depth=2, frontier="action_limit", new_game=None):
+        def encode(steps=MAX_EXPLORE_DEPTH, depth=2, frontier="action_limit", new_game=None, story=None):
             return json.dumps({"status": "not_run", "original": "not_run", "first": {"kind": "original_not_run"},
                                "right": {"status": "observed", "catalog_complete": False,
                                          "frontier": frontier, "verified_steps": steps, "max_modal_depth": depth,
-                                         **({"verified_new_game": new_game} if new_game is not None else {})}},
+                                         **({"verified_new_game": new_game} if new_game is not None else {}),
+                                         **({"verified_story_advances": story} if story is not None else {})}},
                               sort_keys=True, separators=(",", ":"))
 
         def accepted(rows, code, timed=False):
@@ -1616,8 +1662,8 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
             match = seen.fullmatch(rows[0])
             return bool(match and (match["frontier"] == "actions_unverified" or match["steps"] == "8")
                         and (match["steps"] != "0" or match["depth"] == "0")
-                        and (match["new_game"] is None or not timed and int(match["steps"]) >= 1
-                             and match["frontier"] == "actions_unverified"))
+                        and (match["new_game"] is None or not timed and int(match["steps"]) >= 1)
+                        and (match["story"] is None or match["new_game"] == "1" and int(match["story"]) < int(match["steps"])))
 
         for frontier in ("action_limit", "actions_unverified"):
             for steps in range(-1, MAX_EXPLORE_DEPTH + 2):
@@ -1632,7 +1678,16 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
                 for timed in (False, True):
                     valid = type(new_game) is int and new_game == 1 and steps >= 1 and not timed
                     self.assertEqual(accepted([encode(steps, 0, "actions_unverified", new_game)], 3, timed), valid)
-                    self.assertFalse(accepted([encode(steps, 0, "action_limit", new_game)], 3, timed))
+                    self.assertEqual(accepted([encode(steps, 0, "action_limit", new_game)], 3, timed),
+                                     valid and steps == 8)
+        self.assertIn("!$Matches.ContainsKey('story') -or ($Matches.ContainsKey('new_game')", WORKFLOW)
+        for steps in range(9):
+            for new_game in (None, 1):
+                for story in (0, 1, 2, 7, 8, True, 1.0, "1"):
+                    for timed in (False, True):
+                        valid = (new_game == 1 and type(story) is int and 1 <= story <= 7
+                                 and story < steps and not timed)
+                        self.assertEqual(accepted([encode(steps, 0, "actions_unverified", new_game, story)], 3, timed), valid)
         natural = encode()
         for bad in (encode(8.0), encode(True), encode("8"), encode(frontier="private/path"),
                     natural.replace("false", "true"), natural.replace('"original":"not_run"', '"original":"pass"'),
