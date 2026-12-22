@@ -450,8 +450,13 @@ keyboard source. The next wait is accepted only when that same receiver
 consumes the new edge, a real OutputMessage produces a new paint revision,
 and a distinct settled message wait in the same scenario is projected.
 Repeated identical text is permitted. No mapped source, missing new
-message output or lost projection never becomes a verified advance. Neither
-this traversal nor the timed modal diagnostic asserts a complete catalog,
+message output or lost projection never becomes a verified advance. The
+optional closed-only `story_frontier` is a finite diagnostic reason (for
+example, unbound window filter, missing/ambiguous keyboard mapping or an
+unobserved idle poll). It is not a semantic event or a complete catalog;
+it is validated against the final observed view and withheld on invalid
+close or private cleanup failure. Neither this traversal nor the timed
+modal diagnostic asserts a complete catalog,
 original parity, GPU scanout or device latency.
 
 ## Authored checkpoint: Entis/Yosuga

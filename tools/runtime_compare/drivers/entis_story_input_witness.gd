@@ -10,6 +10,11 @@ var _player: Control
 var _same: Callable
 var _idle_candidate := {}
 var _idle := {}
+var _owner_reason := "receiver_unbound"
+var _candidate_reason := "poll_not_observed"
+var _candidate_frame := -1
+var _idle_reason := "poll_not_observed"
+var frontier_reason := "poll_not_observed"
 var _armed := {}
 var _receipt := {}
 var _before := false
@@ -41,15 +46,22 @@ func detach() -> void:
 
 
 func _owner(receiver: RefCounted) -> Dictionary:
+	_owner_reason = "receiver_unbound"
 	if not _same.call() or not _host.platform_input_events or _vm.call_stack.is_empty():
 		return {}
 	var window := _vm.native_ui_host_window()
 	var frame: VM.StackFrame = _vm.call_stack.back()
 	var filter := _host.platform_input_filter()
-	if window == null or filter == null or filter.host != _host or frame.name != "AdvScreen::hitret":
+	if filter == null:
+		_owner_reason = "platform_filter_missing"
+		return {}
+	if window == null or filter.host != _host or frame.name != "AdvScreen::hitret":
 		return {}
 	if receiver is Host.HostWindow:
-		if receiver != window or _host.active_input_filter_ref == null or _host.active_input_filter_ref.get_ref() != filter:
+		if receiver != window:
+			return {}
+		if _host.active_input_filter_ref == null or _host.active_input_filter_ref.get_ref() != filter:
+			_owner_reason = "window_filter_unbound"
 			return {}
 	elif receiver != filter:
 		return {}
@@ -57,6 +69,7 @@ func _owner(receiver: RefCounted) -> Dictionary:
 	if target is WeakRef:
 		target = target.get_ref()
 	if filter.is_open and target != window:
+		_owner_reason = "filter_window_mismatch"
 		return {}
 	return {"receiver": receiver.get_instance_id(), "window": window.get_instance_id(),
 		"frame": frame.get_instance_id(), "filter": filter.get_instance_id(), "scope": _host.current_command_scope()}
@@ -72,7 +85,12 @@ func _sample(phase: StringName, receiver: RefCounted, key: int, dev: int, value:
 			and filter._button_edges == {1: 1} and filter._sampled_edges.is_empty() and filter._delivered_sources.is_empty()
 		_idle_candidate = {}
 		return
-	if phase != &"returned" or owner.is_empty() or filter == null:
+	if phase != &"returned":
+		_before = false
+		return
+	_candidate_frame = _vm.call_stack.back().get_instance_id() if not _vm.call_stack.is_empty() else -1
+	_candidate_reason = _owner_reason if owner.is_empty() or filter == null else "input_buffered"
+	if owner.is_empty() or filter == null:
 		_before = false
 		return
 	if not _armed.is_empty() and value > 0:
@@ -86,22 +104,41 @@ func _sample(phase: StringName, receiver: RefCounted, key: int, dev: int, value:
 
 func _committed(frame: VM.StackFrame) -> void:
 	_idle = _idle_candidate.duplicate() if _idle_candidate.get("frame") == frame.get_instance_id() else {}
+	_idle_reason = _candidate_reason if _candidate_frame == frame.get_instance_id() else "poll_not_observed"
 	_idle_candidate = {}
+	_candidate_frame = -1
+	_candidate_reason = "poll_not_observed"
 
 
 func offer(story: Dictionary) -> Dictionary:
-	if _idle.is_empty() or not _same.call() or story.get("window") != _idle.window \
+	frontier_reason = _idle_reason
+	if _idle.is_empty():
+		return {}
+	frontier_reason = "idle_owner_changed"
+	if not _same.call() or story.get("window") != _idle.window \
 			or story.get("scope") != _idle.scope or story.get("story", []).size() != 6 \
 			or story.story[2] != _idle.frame:
 		return {}
 	var filter := _host.platform_input_filter()
-	if filter == null or filter.get_instance_id() != _idle.filter or filter.has_buffered_platform_input():
+	if filter == null or filter.get_instance_id() != _idle.filter:
 		return {}
+	if filter.has_buffered_platform_input():
+		frontier_reason = "input_buffered"
+		return {}
+	frontier_reason = "no_keyboard_mapping"
 	for binding: Dictionary in filter.input_assignments.get("button:1", []):
+		if binding.get("device") != "keyboard":
+			continue
 		var key: int = binding.get("key", 0)
-		if binding.get("device") == "keyboard" and key in [KEY_ENTER, KEY_SPACE, KEY_Z, KEY_DOWN] \
-				and filter.authored_button_index_for_source("keyboard", key) == 1:
-			return {"owner": _idle.duplicate(), "key": key}
+		if not key in [KEY_ENTER, KEY_SPACE, KEY_Z, KEY_DOWN]:
+			if frontier_reason != "keyboard_mapping_ambiguous":
+				frontier_reason = "keyboard_mapping_unsupported"
+			continue
+		if filter.authored_button_index_for_source("keyboard", key) != 1:
+			frontier_reason = "keyboard_mapping_ambiguous"
+			continue
+		frontier_reason = "advance_available"
+		return {"owner": _idle.duplicate(), "key": key}
 	return {}
 
 

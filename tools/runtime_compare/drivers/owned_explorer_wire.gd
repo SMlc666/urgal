@@ -104,9 +104,12 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 	return -1
 
 
-static func finish(tree: SceneTree, prefix: String, nonce: String, step: int, clean: bool) -> void:
+static func finish(tree: SceneTree, prefix: String, nonce: String, step: int, clean: bool, catalog_reason := "") -> void:
 	if step < 0 or not clean:
 		tree.quit(2)
 		return
-	print(prefix + JSON.stringify({"nonce": nonce, "step": step, "kind": "closed"}))
+	var closed := {"nonce": nonce, "step": step, "kind": "closed"}
+	if not catalog_reason.is_empty():
+		closed["catalog_reason"] = catalog_reason
+	print(prefix + JSON.stringify(closed))
 	tree.quit(0)

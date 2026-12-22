@@ -26,6 +26,7 @@ var _acceptance_timing: bool
 var _story_enabled: bool
 var _story_committed := {}
 var _story_input: StoryInput
+var catalog_reason := "not_story_wait"
 
 
 func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled := false) -> void:
@@ -189,6 +190,7 @@ func observe() -> Dictionary:
 	if _busy:
 		return {}
 	_offer = _snapshot()
+	catalog_reason = _story_input.frontier_reason if _offer.get("scope") == &"story_wait" and _story_input != null else "not_story_wait"
 	_ticket = null
 	if _offer.is_empty():
 		return {}

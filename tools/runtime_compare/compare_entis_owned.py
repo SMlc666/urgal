@@ -318,6 +318,10 @@ def _port_input_only(game, godot, run, tree, *, acceptance_timing=False):
             right = _walk_owned_input(profile, port, progress, story_successor=not acceptance_timing)
         if acceptance_timing:
             right["acceptance_timing"] = port.acceptance_timings
+        else:
+            reason = port.closed_catalog_reason
+            if right.get("verified_new_game") == 1 and right["frontier"] == "actions_unverified":
+                right["story_frontier"] = reason
     except Exception as error:
         result, code = _title_channel_failure(phase, error)
         # Do not release an observed prefix on an unsealed response or close.
