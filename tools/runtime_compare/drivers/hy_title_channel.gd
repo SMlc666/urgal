@@ -1,10 +1,14 @@
 extends SceneTree
-## Opt-in owned Hy title-entry window; no stock process, bridge or save slot.
+## Opt-in owned Hy title-entry or pointer session, never a stock process.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
+const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
+const OwnedWire := preload("res://tools/runtime_compare/drivers/owned_explorer_wire.gd")
 const PREFIX := "HY_TITLE_CHANNEL_V1 "
 const ACTIONS := {"S": "start", "F": "free_play"}
+const POINTER_PREFIX := "HY_POINTER_CHANNEL_V1 "
+const POINTER_ACTIONS := {"S": "start", "F": "free_play", "B": "back", "N": "next", "E": "exit"}
 
 
 func _initialize() -> void:
@@ -13,11 +17,15 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 3 or args[0] != "--hy-title-channel-v1":
+	if args.size() != 3 or args[0] not in ["--hy-title-channel-v1", "--hy-pointer-channel-v1"]:
 		quit(2)
 		return
-	var result := await serve(self, args[2], args[1])
-	finish(self, args[1], result)
+	var continuous := args[0] == "--hy-pointer-channel-v1"
+	var result := await serve(self, args[2], args[1], continuous)
+	if continuous:
+		OwnedWire.finish(self, POINTER_PREFIX, args[1], result.get("step", -1), not result.is_empty())
+	else:
+		finish(self, args[1], result)
 
 
 # Godot 4.7 on Windows returns the allocated buffer, not ReadFile's
@@ -38,12 +46,9 @@ static func _read_request(reader: Callable, nonce: String) -> String:
 	return code if code == "X" or ACTIONS.has(code) else ""
 
 
-static func serve(tree: SceneTree, game: String, nonce: String) -> Dictionary:
-	if not game.is_absolute_path() or not DirAccess.dir_exists_absolute(game) or nonce.length() != 32:
+static func serve(tree: SceneTree, game: String, nonce: String, continuous := false) -> Dictionary:
+	if not game.is_absolute_path() or not DirAccess.dir_exists_absolute(game) or not OwnedWire.is_nonce(nonce):
 		return {}
-	for byte: int in nonce.to_utf8_buffer():
-		if not (byte >= 48 and byte <= 57 or byte >= 97 and byte <= 102):
-			return {}
 	var temp := DirAccess.create_temp("urgal-hy-title-saves")
 	if temp == null:
 		return {}
@@ -66,6 +71,14 @@ static func serve(tree: SceneTree, game: String, nonce: String) -> Dictionary:
 				var offer := TitleDriver.observe_title_actions(host)
 				if offer.is_empty():
 					continue
+				if continuous:
+					if offer.targets.is_empty():
+						continue
+					var session := OwnedPointerSession.new(host, Callable(), 55000)
+					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, POINTER_ACTIONS,
+						_pointer_state, Callable(), Callable(), PackedStringArray(), OwnedWire.MAX_ACTIONS)
+					result = {"step": step} if step >= 0 else {}
+					break
 				print(PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))
 				# Park at this exact frame. Python owns the child and bounds this
 				# blocking read; it submits one code and closes its write pipe.
@@ -83,6 +96,18 @@ static func serve(tree: SceneTree, game: String, nonce: String) -> Dictionary:
 	host.free()
 	temp = null
 	return result if clean and not DirAccess.dir_exists_absolute(folder) else {}
+
+
+# Wire projection is closed. No local VM, UI, coordinates or raw media.
+static func _pointer_state(state: Dictionary) -> Dictionary:
+	if state.get("scene") in ["title", "story_wait"]:
+		return {"scene": state.scene}
+	if state.get("scene") == "song_select":
+		var code: String = state.selection
+		var track := code.substr(2).to_int()
+		if track >= 1 and track <= 20 and code == "SR%02d" % track:
+			return {"scene": "song_select", "selection": code}
+	return {}
 
 
 # An optional in-process CPU witness. The child wire never enables this.

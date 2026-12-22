@@ -1,0 +1,179 @@
+"""Bounded, trusted-launcher wire for owned Godot sessions only."""
+from contextlib import contextmanager
+from functools import partial
+import os
+from queue import Empty, Queue
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+from uuid import uuid4
+
+from compare import MAX_EXPLORE_DEPTH, Refused, _json
+from title_channel import TIMEOUT, _BASE_ENV, _ISOLATED, _stream, accepted_action
+
+
+_BAD = object()
+
+
+def _check(ok):
+    if not ok:
+        raise Refused("explore_action_receipt")
+
+
+class _IncompleteMedia(Refused):
+    """Explicit, validated coverage gap, not a malformed reply."""
+
+
+def _exit_code(proc, timeout):
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Refused("explore_action_receipt") from None
+
+
+class OwnedPort:
+    """Own one parked Godot player, with a bounded reply and close protocol."""
+    def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2):
+        self.proc, self.header, self.nonce = proc, header, nonce
+        self.prefix, self.codes, self.map_state = prefix, codes, map_state
+        self.timeout, self.action_limit = timeout, action_limit
+        self.actions = {name: partial(self.act, name) for name in codes}
+        self.history = []
+        self.records = Queue()
+        self.broken = False
+        self._close_only = False
+        self.receiver = Thread(target=self._read_pipe, daemon=True)
+        self.receiver.start()
+
+    def _read_pipe(self):
+        marked = 0
+        try:
+            for _ in range(64):
+                raw = self.proc.stdout.readline(2049)
+                if not raw:
+                    self.records.put(None)
+                    return
+                if (len(raw) > 2048 or not raw.endswith(b"\n") or
+                        b"SCRIPT ERROR:" in raw or b"Parse Error:" in raw):
+                    break
+                if raw.startswith(self.prefix):
+                    marked += 1
+                    if marked > self.action_limit + 2:
+                        break
+                    self.records.put(raw[len(self.prefix):])
+        except (OSError, ValueError):
+            pass
+        self.records.put(_BAD)
+
+    def _next(self):
+        try:
+            return self.records.get(timeout=self.timeout)
+        except Empty as exc:
+            raise Refused("explore_action_receipt") from exc
+
+    def _reply(self, kind, fields):
+        raw = self._next()
+        _check(type(raw) is bytes)
+        row = _json(raw)
+        _check(type(row) is dict and set(row) == fields | {"kind", "nonce", "step"}
+               and row["nonce"] == self.nonce and row["kind"] == kind
+               and type(row["step"]) is int and row["step"] == len(self.history))
+        return row
+
+    def _ready_reply(self, action=None):
+        fields = {"state", "enabled"}
+        media = self._media_fields(action)
+        if action is not None:
+            fields.add("accepted")
+        fields |= media
+        row = self._reply("offer" if action is None else "action", fields)
+        _check(action is None or row["accepted"] == action)
+        state, enabled = self.map_state(row["state"]), row["enabled"]
+        _check(type(enabled) is list and len(enabled) <= len(self.codes)
+               and all(type(a) is str and a in self.codes for a in enabled)
+               and len(set(enabled)) == len(enabled))
+        self.state, self.enabled = state, tuple(enabled)
+        try:
+            self.window_rows = self._window(state, row, action, media)
+        except _IncompleteMedia:
+            # The validated action reply is parked, but cannot yield a trace
+            # or authorize another action. Only its usual close is available.
+            self._close_only = True
+            raise
+
+    def _media_fields(self, action):
+        return set()
+
+    def _window(self, state, row, action, media):
+        return (state,)
+
+    def _parked(self, *, closing=False):
+        _check((not self.broken or closing and self._close_only)
+               and self.proc.poll() is None and self.records.empty())
+
+    def observe(self):
+        self._parked()
+        # Scoped adapters do not attest the full engine catalog.
+        return {"state": self.state, "enabled": list(self.enabled), "terminal": False, "catalog_complete": False}
+
+    def _send(self, code):
+        self._parked(closing=code == b"X")
+        request = f"{self.nonce}:{len(self.history)}:".encode("ascii") + code
+        self._close_only = False
+        self.broken = True
+        _check(self.proc.stdin.write(request) == len(request))
+        self.proc.stdin.flush()
+
+    @contextmanager
+    def act(self, name):
+        _check(len(self.history) < self.action_limit and name in self.enabled and name in self.actions)
+        self._send(self.codes[name])
+        self.history.append(name)
+        self._ready_reply(name)
+        self.broken = False
+        yield _stream(self.header, accepted_action(name), *self.window_rows, {"end": True})
+
+    def close(self):
+        if self.broken and not self._close_only:
+            return
+        self._send(b"X")
+        self.proc.stdin.close()
+        self._reply("closed", set())
+        _check(self._next() is None and _exit_code(self.proc, self.timeout) == 0)
+
+
+@contextmanager
+def start_owned_port(godot, project, script, flag, args, header, prefix, codes, map_state, *,
+                     session_factory=OwnedPort, timeout=TIMEOUT, action_limit=2, progress=lambda _: None):
+    """Start only the owned child specified by a trusted local adapter."""
+    _check(type(action_limit) is int and 1 <= action_limit <= MAX_EXPLORE_DEPTH)
+    nonce = uuid4().hex
+    progress("port_temp")
+    with TemporaryDirectory(prefix="urgal-owned-explore-") as path:
+        env = {k: v for k, v in os.environ.items() if k.upper() in _BASE_ENV}
+        for key in _ISOLATED:
+            folder = Path(path) / key
+            folder.mkdir()
+            env[key] = str(folder)
+        argv = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
+                "res://" + script, "--", flag, nonce, *args]
+        progress("port_spawn")
+        with subprocess.Popen(argv, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=env) as proc:
+            session = None
+            try:
+                progress("port_offer")
+                session = session_factory(proc, header, nonce, prefix, codes, map_state,
+                                          timeout=timeout, action_limit=action_limit)
+                session._ready_reply()
+                progress("port_offer_ready")
+                yield session
+                progress("port_close")
+                session.close()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                _exit_code(proc, TIMEOUT)
+                if session is not None:
+                    session.receiver.join(timeout=TIMEOUT)

@@ -108,10 +108,12 @@ possible local callers outside the repository.
 ## Durable tool admissions
 
 - `tools/runtime_compare/drivers/entis_owned_input_session.gd`: in-process test adapter used by the generated Entis Runtime CI suite for scoped Title and modal action receipts, projected owner state and bounded settlement.
-- `tools/runtime_compare/drivers/hy_owned_pointer_session.gd`: in-process test adapter used by the generated Hy Runtime CI suite for scoped, independently accepted title and song-selector actions in an owned live Godot session.
+- `tools/runtime_compare/drivers/hy_owned_pointer_session.gd`: in-process adapter for scoped, independently accepted title and song-selector actions, shared by the opt-in Hy multi-action port and generated Runtime CI.
 - `tools/runtime_compare/drivers/owned_canvas_window.gd`: shared generated test recorder for bounded CPU framebuffer submissions with declared identity scopes and accepted/settled boundaries; not GPU readback or original-process capture.
 - `tools/runtime_compare/drivers/owned_mixer_window.gd`: shared generated test recorder for bounded software-stereo bus windows in owned Godot sessions, with explicit incomplete or unavailable outcomes; not physical sound output.
 
+- `tools/runtime_compare/drivers/owned_explorer_wire.gd`: shared bounded action-window wire for owned Godot sessions; validates the parked view, nonce, step and clean close without exposing coordinates or internal owner identities.
+- `tools/runtime_compare/owned_explorer_pipe.py`: trusted local subprocess transport for the owned Godot wire, shared by generated Hy/Entis and the opted-in authored Hy port, with no original-process launcher.
 - `tools/runtime_compare/generated_explorer_pipe.py`: maintained asset-free subprocess adapter used by the generated Hy and Entis explorer suites; verifies owned-channel receipts, typed media windows and orderly shutdown without running stock games.
 - `tools/runtime_compare/test_entis_generated_explorer.py`: Runtime CI exercises an independent generated Entis reference through consecutive native Godot actions, comparing complete CPU-composition, mixer-cue and paced timing observations while rejecting capture gaps.
 - `tools/runtime_compare/test_hy_generated_explorer.py`: Runtime CI exercises an independent generated Hy reference through consecutive native Godot selector actions and validates intermediate CPU-frame and mixer-cue differences, including incomplete catalogs.
@@ -124,8 +126,8 @@ possible local callers outside the repository.
 - `tools/runtime_compare/inspect_hy_release_static.py`: fixed-window Hy worker source verifier for an owner-staged image; passive library only, with no opener, raw output or live launch.
 - `tools/runtime_compare/test_inspect_hy_release_static.py`: generated PE32 controls for Hy call anchoring, local-order evidence and ambiguous decoded shapes.
 
-- `tools/runtime_compare/title_channel.py`: persistent bounded subprocess adapter for the original-led explorer, reused by the authored Hy entry and generated Hy/Entis CI controls.
-- `tools/runtime_compare/drivers/hy_title_channel.gd`: opt-in authored Hy port entry via the normal Godot launcher, with disposable saves and independently observed CPU settlement; exercised by the generated actual-entry CI contract.
+- `tools/runtime_compare/title_channel.py`: persistent bounded subprocess adapter for the original-led explorer, with separate authored Hy title-only and pointer-session identities and generated Hy/Entis CI controls.
+- `tools/runtime_compare/drivers/hy_title_channel.gd`: opt-in authored Hy title-only and pointer entries via the normal Godot launcher, with disposable saves and independently observed CPU settlement; exercised by the generated actual-entry CI contract.
 
 - `tools/runtime_compare/inspect_entis_title_static.py`: owner-dispatched exact-cache Entis static instruction locator. Opens only the pinned staged executable, starts no game, and emits only bounded status and build-relative review locations.
 - `tools/runtime_compare/test_inspect_entis_title_static.py`: generated PE32 and exact-stage regression controls for the offline Entis locator.

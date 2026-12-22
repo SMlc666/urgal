@@ -247,14 +247,14 @@ func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 
 
 static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed := false,
-		selector_variant := -1, visual_control := false) -> void:
+		selector_variant := -1, visual_control := false, enable_start := false) -> void:
 	_make_fixture(game, false, true)
 	var form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
 	for node: Dictionary in form.children:
 		if node.name == "TitleStart":
 			node.props.OffsetX = 357
 			node.props.OffsetY = 148
-			if selector_variant >= 0:
+			if selector_variant >= 0 and not enable_start:
 				node.props.Enabled = false
 		elif node.name == "TitleFree":
 			node.props.OffsetX = 411
@@ -318,7 +318,7 @@ func _stage_title_fixture(folder: String) -> void:
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return
-	_make_title_offer_fixture(folder.path_join("game"), true, true)
+	_make_title_offer_fixture(folder.path_join("game"), true, true, 0, false, true)
 	print("HY_GENERATED_TITLE_FIXTURE=READY")
 	quit(0)
 

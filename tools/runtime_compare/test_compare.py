@@ -15,10 +15,11 @@ from unittest.mock import patch
 
 from compare import MAX_EVENT_COUNT_DIFFS, Refused, compare, explore, load_profile, read_trace, replay
 from demo import CASES, ROOT, demo_rows
-from title_channel import (HY_AUTHORED_ADAPTER, HY_CODES, HY_PREFIX, HY_STATES, TIMEOUT as _CHANNEL_TIMEOUT,
+from title_channel import (HY_AUTHORED_ADAPTER, HY_CODES, HY_POINTER_ADAPTER, HY_PREFIX, HY_STATES,
+                           TIMEOUT as _CHANNEL_TIMEOUT,
                            TitleChannel, TitlePort, TitlePortFailure, _ENTIS_AUTHORED,
                            accepted_action as _accepted_action, scene_state as _scene_state,
-                           start_hy_authored_title_port, start_title_port)
+                           start_hy_authored_pointer_port, start_hy_authored_title_port, start_title_port)
 
 
 def file_for(name):
@@ -1390,7 +1391,8 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                                                "first": {"kind": "action_missing", "side": "right"}})
         self.assertEqual(self.accepted, ["start"])
 
-    def test_actual_authored_endpoint_with_generated_data(self):
+    @contextmanager
+    def _staged_title(self):
         project = ROOT.parent.parent
         with tempfile.TemporaryDirectory(prefix="urgal-hy-authored-fixture-") as workspace:
             folder = Path(workspace).resolve(strict=True)
@@ -1402,16 +1404,55 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                             and prep.stdout.splitlines().count(b"HY_GENERATED_TITLE_FIXTURE=READY") == 1
                             and b"SCRIPT ERROR:" not in prep.stdout and b"Parse Error:" not in prep.stdout,
                             "Generated game directory was not staged")
+            yield project, folder / "game"
+
+    def test_actual_authored_endpoint_with_generated_data(self):
+        with self._staged_title() as (project, game):
             tree = "b" * 40  # Test stamp, not an authored installation or attestation.
             profile = {**self.profile, "right": {"adapter": HY_AUTHORED_ADAPTER, "fingerprint": tree}}
             for name, scene in {"start": "story_wait", "free_play": "song_select"}.items():
-                with start_hy_authored_title_port(self.godot, profile, folder / "game",
+                with start_hy_authored_title_port(self.godot, profile, game,
                                                  port_tree=tree, project=project) as session:
                     self.assertEqual(set(session.observe()["enabled"]), {"start", "free_play"})
                     with session.actions[name]() as window:
                         self.assertEqual(read_trace(profile, "right", window),
                                          [_accepted_action(name), _scene_state(scene)])
                     self.assertEqual(session.observe(), {"state": _scene_state(scene), "enabled": [], "terminal": True})
+
+    def test_actual_pointer_endpoint_reaches_successive_ready_owners_with_fresh_saves(self):
+        tree = "c" * 40  # A generated staged game through the authored entry.
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": {**self.profile["events"], "scene.ready": {"fields": {
+                       "scene": "str", "selection": "str"}}}}
+
+        def ready(scene, selection="none"):
+            return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "selection": selection}}
+
+        with self._staged_title() as (project, game):
+            with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree, project=project) as port:
+                def check_view(state, enabled):
+                    self.assertEqual(port.observe(), {"state": state, "enabled": enabled,
+                                                      "terminal": False, "catalog_complete": False})
+
+                def click(name, destination):
+                    with port.actions[name]() as window:
+                        self.assertEqual(read_trace(profile, "right", window), [_accepted_action(name), destination])
+
+                title, selector, story = ready("title"), ready("song_select", "SR01"), ready("story_wait")
+                check_view(title, ["free_play", "start"])
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                    with port.actions["exit"]():
+                        self.fail("sent an action that was not enabled")
+                click("free_play", selector)
+                check_view(selector, ["back", "exit", "next"])
+                self.assertNotIn("play", port.actions)
+                click("next", selector)  # SR02 exists, but an empty profile unlocks only SR01.
+                click("exit", title)
+                check_view(title, ["free_play", "start"])
+                click("start", story)
+                check_view(story, [])  # A scoped observation, not a terminal game state.
+                self.assertEqual(port.history, ["free_play", "next", "exit", "start"])
+            self.assertEqual(port.proc.returncode, 0)
 
     def test_hy_refuses_an_entis_only_action_code(self):
         with _start_generated_title_port(self.godot, self.profile, _HY_CHANNEL, "both", self.accepted) as port:
@@ -1436,6 +1477,25 @@ class AuthoredTitleFactoryTests(unittest.TestCase):
             self.assertEqual(positional[2], {"schema": 1, **identity, "status": "ready"})
             self.assertEqual(positional[3], (str(ROOT.resolve()),))
             self.assertEqual(kwargs["project"] / "project.godot", ROOT.parent.parent / "project.godot")
+
+    def test_continuous_hy_factory_rejects_one_action_identity_and_wrong_state_schema(self):
+        tree = "d" * 40
+        profile = _hy_generated_profile()
+        with patch("owned_explorer_pipe.start_owned_port") as launch:
+            for adapter, reason in ((HY_AUTHORED_ADAPTER, "unsupported_fingerprint"),
+                                    (HY_POINTER_ADAPTER, "explore_state")):
+                candidate = {**profile, "right": {"adapter": adapter, "fingerprint": tree}}
+                with self.assertRaisesRegex(Refused, "^" + reason + "$"):
+                    start_hy_authored_pointer_port(sys.executable, candidate, ROOT, port_tree=tree)
+            identity = {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}
+            events = {"scene.ready": {"fields": {"scene": "str", "selection": "str"}},
+                      "action.accepted": {"fields": {"name": "str"}}}
+            for schema in ({**events, "audio.cue": {"fields": {"cue": "str"}}},
+                           {**events, "scene.ready": {**events["scene.ready"], "max_delta_us": 10}}):
+                with self.assertRaisesRegex(Refused, "^explore_state$"):
+                    start_hy_authored_pointer_port(sys.executable, {"right": identity, "events": schema},
+                                                  ROOT, port_tree=tree)
+            launch.assert_not_called()
 
 
 if __name__ == "__main__":

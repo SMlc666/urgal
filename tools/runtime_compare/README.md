@@ -199,6 +199,35 @@ not for the whole game. Other controls and deeper branches are not
 covered. This port entry alone is not an authored pair result and reports
 no pixel, sound, frame-cadence, timing or hardware equivalence.
 
+### Opt-in authored Hy pointer session
+
+A separate right factory, `title_channel.start_hy_authored_pointer_port`,
+boots through the same ordinary launcher and keeps its owned child alive
+for up to eight actions. It takes the same prepared project and staged game
+arguments, with adapter `hy_port_pointer` and the verified tree fingerprint.
+Use `report_extra_actions=True` when exploring: this scoped adapter does not
+attest a complete catalog or a terminal game state.
+
+The semantic-only profile declares `action.accepted` with `name: str` and
+`scene.ready` with `scene: str, selection: str`, and no media or timing
+tolerances. The selection is an active `SR01` through `SR20` identifier
+in `song_select` or `none` for `title` and `story_wait`. The live port
+independently offers matched title `start`/`free_play` and selector
+`back`/`next`/`exit` only where the current projection supports them.
+It never dispatches selection by guessed index, advances story, or offers
+song playback. Known readiness without a scoped action remains nonterminal
+and incomplete, not negative availability evidence. Visual/audio/timing
+profiles are refused rather than scoring unobserved media as missing.
+
+Each receipt requires the matching viewport release, distinct ordinary
+command dispatch, and current CPU submission through the later input
+unlock when a wipe runs. An independent ready offer is projected before the
+next action. The generated staged-game test runs four ordinary gestures,
+including selector movement and return to title without reopening the
+child or seeding unlocks. This is port-side qualification, not a stock
+reference adapter, actual original traversal, or media parity. The v1
+single-action title factory and its callers remain unchanged.
+
 ## Authored checkpoint: Entis/Yosuga
 
 [`entis_yosuga_title_r1.json`](profiles/entis_yosuga_title_r1.json) binds
