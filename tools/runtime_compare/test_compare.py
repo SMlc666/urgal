@@ -1533,6 +1533,34 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                       "verified_steps": 4},
         })
 
+    def test_opened_owned_pointer_reports_a_closed_boot_refusal_on_empty_game(self):
+        from owned_explorer_pipe import OwnedPortFailure
+        from title_channel import _HY_POINTER_EVENTS
+
+        with tempfile.TemporaryDirectory(prefix="urgal-hy-empty-fixture-") as empty:
+            tree = "f" * 40
+            profile = {"right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                       "events": _HY_POINTER_EVENTS}
+            with self.assertRaisesRegex(OwnedPortFailure, "^port_boot$"):
+                with start_hy_authored_pointer_port(self.godot, profile, empty, port_tree=tree, diagnostic=True):
+                    self.fail("missing owned game was offered to the walker")
+
+    def test_owned_pointer_diagnostic_refuses_a_trailing_close_byte(self):
+        from owned_explorer_pipe import OwnedPortFailure
+        from title_channel import _HY_POINTER_EVENTS
+
+        tree = "f" * 40
+        profile = {"right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}, "events": _HY_POINTER_EVENTS}
+        with self._staged_title() as (project, game):
+            with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree,
+                                                 project=project, diagnostic=True) as port:
+                port._send(b"Xx")  # Owned synthetic child, deliberately invalid close with extra data.
+                port.proc.stdin.close()
+                with self.assertRaisesRegex(OwnedPortFailure, "^port_close$"):
+                    port._reply("closed", set())
+                self.assertEqual(port.proc.returncode, 2)
+                self.assertEqual(port.history, [])
+
     def test_hy_refuses_an_entis_only_action_code(self):
         with _start_generated_title_port(self.godot, self.profile, _HY_CHANNEL, "both", self.accepted) as port:
             with self.assertRaisesRegex(Refused, "explore_action_receipt"):

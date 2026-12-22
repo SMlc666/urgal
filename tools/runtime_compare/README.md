@@ -238,8 +238,16 @@ runs through Godot only, using the bounded shared owned-session walker
 and Hy-specific scene/offer checks. After accepted action receipts, fresh
 settlements and private cleanup, `HY_PORT_CONTINUOUS` reports only the
 number of verified steps and the frontier; it never reports original
-execution or a parity verdict. An unverified close or a malformed receipt
-reports no prefix. The default fixed smoke keeps its existing behavior.
+execution or a parity verdict. A failure releases no partial count.
+Its allow-listed phase distinguishes staged identity, tree, preparation,
+editor import, and DLL installation from the owned launch, boot, offer,
+dispatch, settled state, close, and cleanup. Dispatch and settlement
+refusals from the child require the matching nonce, step, EOF, and owned
+nonzero exit; an unclassified action response stays at `port_response`.
+No validated single Python result is `public_receipt`. The workflow's
+own cleanup failure replaces the entire result with `private_cleanup`.
+Neither stage prints exception text, file paths, raw child logs, or media.
+The default fixed smoke keeps its existing behavior.
 
 ### Opt-in authored Entis input session
 

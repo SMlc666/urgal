@@ -1,16 +1,19 @@
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import run_hy_port_authored_smoke as smoke
 from compare import Refused
+from owned_explorer_pipe import OwnedPortFailure
 from title_channel import HY_POINTER_ADAPTER, _stream, accepted_action
 
 
@@ -164,7 +167,9 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         sessions = []
 
         @contextlib.contextmanager
-        def start(godot, profile, game, *, port_tree, project):
+        def start(godot, profile, game, *, port_tree, project, diagnostic, progress):
+            self.assertTrue(diagnostic)
+            self.assertTrue(callable(progress))
             self.assertEqual((godot, game, project), (self.godot, self.game, self.root))
             self.assertEqual(profile["right"], {"adapter": HY_POINTER_ADAPTER, "fingerprint": port_tree})
             self.assertEqual(port_tree, "d" * 40)
@@ -203,6 +208,30 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                     self.assertEqual(smoke._pointer_only(self.game, self.godot, "d" * 40, self.root),
                                      ("POINTER_UNVERIFIED", 2))
                 self.assertEqual([s.history for s in sessions], [actions])
+
+    def test_pointer_phase_reports_sealed_child_refusal_without_a_prefix(self):
+        for phase in ("port_boot", "port_offer", "port_dispatch", "port_settlement", "port_close", "port_cleanup"):
+            with self.subTest(phase=phase):
+                progress = []
+                with patch.object(smoke, "start_hy_authored_pointer_port", side_effect=OwnedPortFailure(phase)):
+                    self.assertEqual(smoke._pointer_only(self.game, self.godot, "d" * 40,
+                                                         self.root, progress.append), ("POINTER_UNVERIFIED", 2))
+                self.assertEqual(progress, ["port_launch", phase])
+
+    def test_continuous_cli_serializes_known_phases_and_never_exception_text(self):
+        argv = ["smoke", *(str(path) for path in (self.game, self.godot, self.scratch, self.codec)),
+                "--continuous-pointer"]
+
+        def outcome(*args, **kwargs):
+            kwargs["progress"]("port_import")
+            kwargs["progress"]("private/raw diagnostic")
+            raise OSError("private/raw exception")
+
+        with patch.object(sys, "argv", argv), patch.object(smoke, "outcome", outcome):
+            with contextlib.redirect_stdout(self.log):
+                self.assertEqual(smoke.main(), 2)
+        self.assertEqual(json.loads(self.log.getvalue()), {"status": "not_run", "first": {
+            "kind": "port_pointer_unverified", "phase": "port_import"}})
 
     def test_continuous_pointer_does_not_bypass_fixture_pins(self):
         (self.game / "SR.pak").write_bytes(b"altered!! archive")

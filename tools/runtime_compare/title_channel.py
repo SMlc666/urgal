@@ -48,6 +48,11 @@ _HY_POINTER_EVENTS = {
     "scene.ready": {"fields": {"scene": "str", "selection": "str"}},
     "action.accepted": {"fields": {"name": "str"}},
 }
+HY_POINTER_REFUSALS = {
+    "offer": frozenset({"port_boot", "port_offer", "port_cleanup"}),
+    "action": frozenset({"port_dispatch", "port_settlement", "port_cleanup"}),
+    "closed": frozenset({"port_close", "port_cleanup"}),
+}
 _HY_AUTHORED = TitleChannel(
     HY_PREFIX, "tools/runtime_compare/drivers/hy_title_channel.gd", "--hy-title-channel-v1",
     HY_CODES, HY_STATES, False)
@@ -296,18 +301,20 @@ def _hy_pointer_state(state):
 
 
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
-                                   progress=lambda _: None):
+                                   progress=lambda _: None, diagnostic=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
-    from owned_explorer_pipe import start_owned_port
+    from owned_explorer_pipe import OwnedPort, start_owned_port
 
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            HY_POINTER_ADAPTER)
     # Do not interpret unsampled media as absent or semantic zeroes as timing.
     if profile.get("events") != _HY_POINTER_EVENTS:
         raise Refused("explore_state")
-    return start_owned_port(godot, project, _HY_AUTHORED.script, "--hy-pointer-channel-v1", (str(game),),
+    flag = "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1"
+    options = {"session_factory": partial(OwnedPort, closed_refusals=HY_POINTER_REFUSALS)} if diagnostic else {}
+    return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
                             header, b"HY_POINTER_CHANNEL_V1 ", _HY_POINTER_CODES, _hy_pointer_state,
-                            timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress)
+                            timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress, **options)
 
 
 def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT,
