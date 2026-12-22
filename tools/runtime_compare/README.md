@@ -91,6 +91,13 @@ are limited to admitted reference branches and declared signals, not all
 possible paths, renderer parity or real-time cadence. Port-only actions
 are not independently explored.
 
+Trusted harnesses may opt in with `report_event_counts=True`. For a fully
+closed differing action with both sides independently ready at the same
+settled state, the additional `event_count_diffs` lists up to eight unequal
+interior event-type totals (reference `left`, port `right`). It does not
+replace the strict first difference, align occurrences, or turn equal
+counts into equivalence. Unavailable or incomplete edges have no table.
+
 `python3 -m unittest discover -s tools/runtime_compare -p test_compare.py`
 exercises a generated route not encoded in the profile. One walk detects
 an omitted visual event and a deeper omitted audio event, even though each
