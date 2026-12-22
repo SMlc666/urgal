@@ -103,13 +103,19 @@ if (out.ready) for (const call of sample.calls) {
     hook.onEnter.call(invocation);
     for (const request of call.during || []) invoke(request);
     if (call.click) for (const button of call.click) {
+        load(button.before || []);
         const invocation = {context:{eax:ptr(button.receiver)},threadId:button.thread};
         click.onEnter.call(invocation);
+        load(button.between || []);
         if (!button.unclosed) click.onLeave.call(invocation);
     }
+    for (const request of call.afterClick || []) invoke(request);
     load(call.between || []);
     if (call.reenter) hook.onEnter.call({...invocation, returnAddress:ptr(call.caller+3)});
-    if (!call.unclosed) hook.onLeave.call(invocation);
+    if (!call.unclosed) {
+        if (call.closeThread !== undefined) invocation.threadId = call.closeThread;
+        hook.onLeave.call(invocation);
+    }
 }
 out.progress = scope.rpc.exports.progress();
 if (sample.passive) out.census = scope.rpc.exports.titleCensusProgress();
@@ -946,7 +952,7 @@ class HyTitleActionHookTests(unittest.TestCase):
              "close_scope", "returned"),
             (dict(title_release(), reenter=True), "reentrant_pump", "returned"),
             (dict(title_release(), caller=WRAPPER + 1), "callback_outside", "outside_unbound"),
-            (dict(title_release(count=0)), "callback_outside", "outside_scoped"),
+            (title_release(count=0, unclosed=True), "callback_outside", "outside_scoped"),
         )
         for frame, reason, callback in cases:
             with self.subTest(reason=reason, callback=callback):
@@ -956,7 +962,7 @@ class HyTitleActionHookTests(unittest.TestCase):
                 self.assertEqual((after["observed"], after["selector_ready"], after["refused"]), (False, False, True))
                 self.assertEqual(pointer._native_result(after, 1),
                     {"release": reason, "callback": callback, "selector": "not_attempted",
-                     "close_pending": False, "empty_closes": int(frame == title_release(count=0))})
+                     "close_pending": False, "empty_closes": int(frame == title_release(count=0, unclosed=True))})
                 self.assertEqual(out["messages"], [])
         # An open native wrapper is not accepted merely because the code
         # site entered and returned. Also don't read an invented closure.
@@ -981,6 +987,93 @@ class HyTitleActionHookTests(unittest.TestCase):
                     {**pointer._native_result(opened, 1), "callback": seen, "close_pending": False})
                 self.assertEqual(closed, later)
                 self.assertFalse(closed["observed"])
+
+    def test_empty_entry_callback_and_later_selector_are_native_qa_only(self):
+        result = rpc("titleActionResult")
+        release = dict(title_release(count=0), afterClick=[result])
+        same = title_selector()
+        # An aperture appearing inside the first wrapper does not count:
+        # only the next distinct, matching closed selector pump can seal it.
+        release["between"] += same["rows"]
+        out = title_pointer(*authored_flat_title(), release, result,
+                            dict(same, during=[result]), result)
+        opened, closed, entering, ready = out["returns"][-4:]
+        self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+        self.assertTrue(all((r["observed"], r["selector_ready"], r["refused"]) == (False, False, True)
+                            for r in (opened, closed, entering, ready)))
+        parsed = []
+        for row in (opened, closed, entering, ready):
+            parsed.append(pointer._native_result(row, 1, parsed[-1] if parsed else None))
+        strict = {"release": "callback_outside", "callback": "outside_scoped", "selector": "not_attempted",
+                  "close_pending": False, "empty_closes": 1}
+        only = {"callback": "same_empty_pump_returned", "selector": "pending", "host_attributed": False}
+        self.assertEqual(parsed, [{**strict, "close_pending": True, "empty_closes": 0},
+            {**strict, "native_only": only}, {**strict, "native_only": only},
+            {**strict, "native_only": {**only, "selector": "ready"}}])
+
+    def test_empty_entry_callback_does_not_credit_unclosed_wrong_or_ambiguous_scope(self):
+        result, release = rpc("titleActionResult"), title_release(count=0)
+        for step in (
+                dict(release, unclosed=True), title_release(count=0, unclosed=True), title_release(count=0, click=0),
+                title_release(count=0, click=2), title_release(count=0, receiver=OWNER),
+                dict(release, thread=18), dict(release, caller=WRAPPER+1), dict(release, reenter=True),
+                dict(release, click=[dict(receiver=TITLE, thread=18)]),
+                dict(release, click=[dict(receiver=TITLE, thread=17, before=[(TITLE_GLOBAL, u32(ROOT))])]),
+                dict(release, click=[dict(receiver=TITLE, thread=17, between=[(HYP + 0x14C, u32(1))])]),
+                dict(release, between=[(HYP + 0x14C, u32(1))]),
+                dict(release, between=[(OWNER_GLOBAL, u32(ROOT))]),
+                dict(release, closeThread=18),
+                dict(release, between=[(HYP + 0x388, u32(1))]),
+                with_rows(release, (FREE + 0x51, [0])),
+                with_rows(release, (ROOT + 0x54, u32(PANEL))),
+                dict(release, tear={"at": FREE + 0x51, "n": 2, "rows": [(HYP + 0x388, u32(1))]}),
+                title_release(kind=1), title_release(),
+        ):
+            with self.subTest(step=step):
+                raw = title_pointer(*authored_flat_title(), step, result, title_selector(), result)["returns"][-2:]
+                for row in raw:
+                    self.assertNotIn("native_only", row["audit"])
+
+    def test_empty_close_and_same_clock_callback_in_another_wrapper_do_not_combine(self):
+        result = rpc("titleActionResult")
+        # The fake clock never advances here. Bracket identity, not a shared
+        # tick, decides whether this callback belongs to the empty entry.
+        rows = title_pointer(*authored_flat_title(), title_release(count=0, click=0),
+            dict(title_release(count=0), caller=WRAPPER+1), title_selector(), result)["returns"]
+        parsed = pointer._native_result(rows[-1], 1)
+        self.assertEqual((parsed["empty_closes"], parsed["callback"]), (1, "outside_unbound"))
+        self.assertNotIn("native_only", parsed)
+
+    def test_legacy_title_path_never_changes_to_native_only_on_empty_queue(self):
+        legacy = [*title_arm(), title_hover(), rpc("admitTitleDown", 1),
+                  title_press(), rpc("admitTitleUp", 1)]
+        out = title_pointer(*legacy, title_release(count=0), title_selector(), rpc("titleActionResult"))
+        self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+        self.assertEqual(out["returns"][-1], {"observed": False, "selector_ready": False, "refused": True})
+
+    def test_native_only_selector_requires_one_matching_later_closed_binding(self):
+        result, same = rpc("titleActionResult"), title_selector()
+        for step, wants in (
+                (dict(same, unclosed=True), "pending"),
+                (dict(same, caller=WRAPPER+1), "pending"),
+                (title_selector(0x44924C), "pending"),
+                (with_rows(same, (SEL_PANEL + 0x24, [1, 0, 1])), "pending"),
+                (with_rows(same, (ROOT_MEMBERS, u32(PANEL))), "pending"),
+                (dict(same, thread=18), "unverified"),
+                (dict(same, closeThread=18), "unverified"),
+                (dict(same, reenter=True), "unverified"),
+                (dict(same, click=title_release()["click"]), "unverified"),
+                (dict(same, between=[(HYP + 0x388, u32(1))]), "unverified"),
+                (dict(same, between=[(SEL_PANEL + 0x10C, u32(TITLE))]), "unverified"),
+                (dict(same, between=[(ROOT + 0x34, u32(ROOT_MEMBERS+4)),
+                    (ROOT + 0x38, u32(ROOT_MEMBERS+8)), (ROOT_MEMBERS+4, u32(SEL_PANEL))]), "unverified"),
+        ):
+            with self.subTest(step=step):
+                tail = (same, result) if wants == "unverified" else ()
+                out = title_pointer(*authored_flat_title(), title_release(count=0), step, result, *tail)
+                row = out["returns"][-1]
+                self.assertEqual(pointer._native_result(row, 1)["native_only"]["selector"], wants)
+                self.assertFalse(row["selector_ready"])
 
     def test_release_diagnostics_never_replace_pre_admission_press_loss(self):
         out = title_pointer(*authored_flat_title()[:-1], title_release(count=0))
@@ -1244,6 +1337,61 @@ class HyTitleActionHostTests(unittest.TestCase):
         self.assertIsNone(pointer._native_result(base))
         with self.assertRaisesRegex(ValueError, "^unverified_title_result$"):
             pointer._native_result(base, 7)
+
+    def test_native_only_row_is_bounded_admission_separate_and_monotone(self):
+        only = {"callback": "same_empty_pump_returned", "selector": "ready", "host_attributed": False}
+        audit = {"id": 7, "release": "callback_outside", "callback": "outside_scoped",
+                 "selector": "not_attempted", "empty_closes": 1, "close_pending": False}
+        def entry(row):
+            return {"observed": False, "selector_ready": False, "refused": True, "audit": row}
+        before = pointer._native_result(entry({**audit, "close_pending": True, "empty_closes": 0}), 7)
+        good = entry({**audit, "native_only": only})
+        parsed = pointer._native_result(good, 7, before)
+        self.assertEqual(parsed["native_only"], only)
+        self.assertNotIn("id", parsed)
+        pending = entry({**audit, "native_only": {**only, "selector": "pending"}})
+        self.assertEqual(pointer._native_result(good, 7, pointer._native_result(pending, 7)), parsed)
+        for delta in ({"release": "queue_type"}, {"callback": "outside_receiver"},
+                      {"selector": "ready"}, {"empty_closes": 0}, {"close_pending": True}, {"id": 8},
+                      {"native_only": None}, {"native_only": {**only, "host_attributed": True}},
+                      {"native_only": {**only, "host_attributed": 0}},
+                      {"native_only": {**only, "callback": "raw"}},
+                      {"native_only": {**only, "selector": []}},
+                      {"native_only": {**only, "selector": "waiting"}},
+                      {"native_only": {**only, "raw": 0xFACE}}):
+            with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "^unverified_title_result$"):
+                pointer._native_result(entry({**audit, "native_only": only, **delta}), 7)
+        for row, earlier in ((pending, parsed), (entry(audit), parsed), (good, pointer._native_result(entry(audit), 7)),
+                             ({**good, "observed": True}, before), ({**good, "selector_ready": True}, before)):
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "^unverified_title_result$"):
+                pointer._native_result(row, 7, earlier)
+
+    def test_native_only_ready_cannot_survive_late_rpc_or_foreign_window(self):
+        for window, elapsed, selector in ((TITLE_HWND, .01, "ready"), (TITLE_HWND+1, .01, "unverified"),
+                                           (TITLE_HWND, 1.0, "unverified")):
+            with self.subTest(window=window, elapsed=elapsed):
+                api, output = Mock(), {}
+                steps, tick = [], [0.]
+                only = {"callback": "same_empty_pump_returned", "selector": "ready", "host_attributed": False}
+                def reply():
+                    tick[0] += elapsed
+                    return {"observed": False, "selector_ready": False, "refused": True, "audit": {
+                        "id": 7, "release": "callback_outside", "callback": "outside_scoped",
+                        "selector": "not_attempted", "empty_closes": 1, "close_pending": False,
+                        "native_only": only}}
+                api.title_action_result.side_effect = reply
+                with patch.object(pointer, "observe_owned_window", return_value="foreground_expected"), \
+                        patch.object(pointer, "foreground_owned_client", side_effect=[TITLE_HWND, window]), \
+                        patch.object(pointer, "_wait_closed_title_arm", return_value=([61, 212], None)), \
+                        patch.object(pointer, "tap_owned_client", return_value=None) as tap:
+                    got = pointer.run_title_action(2, api, "free_play", 1.5, 1., lambda: True, steps.append,
+                        expected_offer=7, closed_offers=pointer.ClosedOfferWaiter(), pointer_audit=output,
+                        now=lambda: tick[0])
+                self.assertEqual(got, (None, "inline_title_action_native_unverified"))
+                self.assertEqual(output["native"]["native_only"], {**only, "selector": selector})
+                self.assertEqual(steps, ["title_action_armed"])
+                api.title_action_result.assert_called_once_with()
+                tap.assert_called_once()
 
     def test_one_closed_hover_host_requires_exact_scope_fresh_receipt_and_deadline(self):
         positive = {"id": 7, "admitted": True, "reason": "admitted", "closes": 1, "matches": 1}
