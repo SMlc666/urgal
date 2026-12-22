@@ -519,20 +519,33 @@ jobs:
             }
           }
           function Read-HyDialogueTiming([object[]]$rows) {
-            if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 1536) { return $null }
+            if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 3072) { return $null }
             $n = '(?:0|[1-9][0-9]{0,7})'
-            $observed = '\{"consume_us":(?<consume>' + $n + '),"emit_us":(?<emit>' + $n + '),"first_text_state_cpu_us":(?<cpu>' + $n + '),"ready_us":(?<ready>[1-9][0-9]{0,7}),"status":"observed"\}'
+            $detail = '\{"authored_text_us":' + $n + ',"compose_us":' + $n + ',"dispatch_return_us":' + $n + ',"logical_first_us":' + $n + ',"reveal_delay_units":' + $n + ',"status":"observed","texture_update_call_us":' + $n + ',"voice_calls":' + $n + ',"voice_streams":' + $n + ',"voice_us":' + $n + '\}'
+            $observed = '\{"consume_us":' + $n + '(?:,"detail":(?:' + $detail + '|\{"status":"unobserved"\}))?,"emit_us":' + $n + ',"first_text_state_cpu_us":' + $n + ',"ready_us":[1-9][0-9]{0,7},"status":"observed"\}'
             $row = '(?:' + $observed + '|\{"status":"unobserved"\})'
             $head = '\A(?<head>\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,)'
             $array = '"dialogue_timing":\[(?<timing>(?<step>' + $row + ')(?:,(?<step>' + $row + ')){0,6})\],'
             $parsed = [regex]::Match($rows[0], $head + $array + '(?<tail>.+)\z')
             if (!$parsed.Success) { return $null }
-            for ($i = 0; $i -lt $parsed.Groups['ready'].Captures.Count; $i++) {
-              $ready = [long]$parsed.Groups['ready'].Captures[$i].Value
-              $consume = [long]$parsed.Groups['consume'].Captures[$i].Value
-              $emit = [long]$parsed.Groups['emit'].Captures[$i].Value
-              $cpu = [long]$parsed.Groups['cpu'].Captures[$i].Value
+            foreach ($step in $parsed.Groups['step'].Captures) {
+              $sample = ConvertFrom-Json -AsHashtable -InputObject $step.Value
+              if ($sample.status -cne 'observed') { continue }
+              $ready = [long]$sample.ready_us
+              $consume = [long]$sample.consume_us
+              $emit = [long]$sample.emit_us
+              $cpu = [long]$sample.first_text_state_cpu_us
               if ($ready -gt 60000000 -or $consume -gt $emit -or $emit -gt $cpu -or $cpu -gt $ready) { return $null }
+              if ($sample.ContainsKey('detail') -and $sample.detail.status -ceq 'observed') {
+                $d = $sample.detail
+                if ($d.authored_text_us -lt $consume -or $d.authored_text_us -gt $emit -or
+                    $d.logical_first_us -lt $d.authored_text_us -or $d.logical_first_us -gt $cpu -or
+                    $d.dispatch_return_us -lt $consume -or $d.dispatch_return_us -gt $ready -or
+                    $d.compose_us + $d.texture_update_call_us -gt $cpu - $d.logical_first_us -or
+                    $d.voice_us -gt $d.authored_text_us - $consume -or
+                    $d.voice_calls -gt 32 -or $d.voice_streams -gt $d.voice_calls -or ($d.voice_calls -eq 0 -and $d.voice_us -ne 0) -or
+                    $d.reveal_delay_units -gt 30000) { return $null }
+              }
             }
             return @{
               Line = $parsed.Groups['head'].Value + $parsed.Groups['tail'].Value

@@ -7,6 +7,7 @@ const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_channel.gd")
 const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
+const DialogueWitness := preload("res://tools/runtime_compare/drivers/hy_dialogue_witness.gd")
 const StartWitness := preload("res://tests/kogado_hy/hy_start_phase_witness.gd")
 const OwnedWire := preload("res://tests/generated_explorer_wire.gd")
 const OWNED_PREFIX := "HY_GENERATED_POINTER_V1 "
@@ -332,7 +333,7 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 
 # One-way setup for testing the real child entry on the same generated assets.
 func _stage_title_fixture(args: PackedStringArray) -> void:
-	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced"]):
+	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -350,6 +351,22 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 			# CLEAR; PUSH 1; TEXT; WAIT; relative jump to CLEAR.
 			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
 			prefix.encode_s32(14, -12)
+		elif args[1] == "--generated-story-voice":
+			# Ordinary generated short PCM voice through the same game audio load.
+			prefix = PackedByteArray([0x42,0, 1,0,0xed,3,0,0, 0x4b,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
+			prefix.encode_s32(22, -20)
+			var pcm := PackedByteArray()
+			pcm.resize(882 * 2)
+			for i in range(882):
+				pcm.encode_s16(i * 2, roundi(4096 * sin(TAU * 440 * i / 44100.0)))
+			var wav := "524946460000000057415645666d742010000000010001000000000000000000020010006461746100000000".hex_decode()
+			wav.encode_u32(4, pcm.size() + 36)
+			wav.encode_u32(24, 44100)
+			wav.encode_u32(28, 88200)
+			wav.encode_u32(40, pcm.size())
+			wav.append_array(pcm)
+			DirAccess.make_dir_recursive_absolute(game.path_join("Voice"))
+			_write_pack(game.path_join("Voice/srev001.PAK"), "001005.wav", wav)
 		elif args[1] == "--generated-story-paced":
 			# A normal authored text delay, followed by the same repeated wait.
 			prefix = PackedByteArray([1,0,0,0,0,0,0x45,0, 0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
@@ -779,6 +796,21 @@ func _check_owned_story_waits(host: UrgalLauncher) -> void:
 	var player := host.active_player as KogadoHyMainPlayer
 	var vm := player.engine.vm
 	var fb := player.framebuffer
+	# A diagnostic cannot replace an already installed probe or leave it behind.
+	var existing := RefCounted.new()
+	var perf_sample_before := fb.perf_sample
+	player.perf_probe = existing
+	var detail := DialogueWitness.new()
+	detail.attach(player, vm, func() -> bool: return true)
+	_check(player.perf_probe == existing, "Do not replace existing performance observer")
+	detail.detach()
+	_check(player.perf_probe == existing and fb.perf_sample == perf_sample_before, "Preserve existing observer on detach")
+	player.perf_probe = null
+	var owned_detail := DialogueWitness.new()
+	owned_detail.attach(player, vm, func() -> bool: return true)
+	_check(player.perf_probe == owned_detail and fb.perf_sample, "Own only an unoccupied performance observer")
+	owned_detail.detach()
+	_check(player.perf_probe == null and fb.perf_sample == perf_sample_before, "Restore prior framebuffer sample mode")
 	var session := OwnedPointerSession.new(host, Callable(), 1800, false, false, true)
 	var consumes: Array[int] = []
 	var record := func(epoch: int) -> void: consumes.append(epoch)

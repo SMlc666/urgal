@@ -1434,6 +1434,22 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
                     good.replace('"emit_us":2', '"emit_us":2,"emit_us":3'),
                     good + "\n"):
             cases.append({"rows": [bad], "timed": False, "code": 3, "expected": False})
+        detail = {"authored_text_us": 2, "compose_us": 1, "dispatch_return_us": 3, "logical_first_us": 3,
+                  "reveal_delay_units": 30000, "status": "observed", "texture_update_call_us": 1,
+                  "voice_calls": 1, "voice_streams": 1, "voice_us": 2}
+        with_detail = {**sample, "detail": detail}
+        for valid in (encode([with_detail, unknown]), encode([with_detail] * 7, 7),
+                      encode([{**sample, "detail": unknown}, with_detail])):
+            cases.append({"rows": [valid], "timed": False, "code": 3, "expected": True})
+        for invalid in ({**detail, "authored_text_us": 3}, {**detail, "logical_first_us": 1},
+                        {**detail, "logical_first_us": 6}, {**detail, "dispatch_return_us": 60000001},
+                        {**detail, "compose_us": 2}, {**detail, "texture_update_call_us": 2},
+                        {**detail, "voice_us": 3}, {**detail, "voice_calls": 0},
+                        {**detail, "voice_calls": 33}, {**detail, "voice_streams": 2}, {**detail, "reveal_delay_units": 30001},
+                        {**detail, "voice_us": False}, {**detail, "source": "private/path"},
+                        {**unknown, "voice_us": 0}):
+            cases.append({"rows": [encode([{**sample, "detail": invalid}, unknown])],
+                          "timed": False, "code": 3, "expected": False})
         cases += [{"rows": [good], "timed": True, "code": 3, "expected": False},
                   {"rows": [good], "timed": False, "code": 2, "expected": False},
                   {"rows": [good, good], "timed": False, "code": 3, "expected": False}]
