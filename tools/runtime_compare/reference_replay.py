@@ -1,4 +1,4 @@
-"""Replay a bounded, independently provided semantic recording against an owned port.
+"""Replay a bounded, independently provided recording against an owned port.
 
 The trusted caller admits the source and pins its bytes independently. A digest and
 matching header do not authenticate gameplay, and replay never observes the original
@@ -20,14 +20,15 @@ _ORIGINS = frozenset({"provided_reference", "generated_fixture"})
 _REFUSALS = frozenset({
     "recording_origin", "recording_scope", "recording_size", "recording_pin",
     "recording_shape", "recording_view", "recording_edge", "recording_no_action",
+    "recording_media_coverage",
 })
 
 
-def _ready_view(profile, view, admit_state):
+def _ready_view(profile, view, admit_state, ready_event):
     _require(_keys(view, ("state", "enabled", "terminal", "catalog_complete")), "recording_view")
     row = _event(profile, view["state"], None)
     enabled, terminal, complete = (view[k] for k in ("enabled", "terminal", "catalog_complete"))
-    _require(row["event"] == "scene.ready"
+    _require(row["event"] == ready_event
              and type(enabled) is list and len(enabled) <= MAX_ENABLED
              and all(_match(NAME, name) for name in enabled)
              and len(set(enabled)) == len(enabled)
@@ -42,13 +43,56 @@ def _ready_view(profile, view, admit_state):
     return view
 
 
-def _load(profile, stream, pin, admit_state):
-    # This bridge's first scope is semantic-only. Zero-time owned rows must
-    # never count as measured time, or silent rows as sampled audio/visual.
+def _profile_scope(profile, mode):
     events = profile["events"]
-    _require(set(events) == {"scene.ready", "action.accepted"}
-             and events["action.accepted"] == {"fields": {"name": "str"}}
-             and "max_delta_us" not in events["scene.ready"], "recording_scope")
+    accept = {"fields": {"name": "str"}}
+    if mode == "semantic":
+        _require(set(events) == {"scene.ready", "action.accepted"}
+                 and events["action.accepted"] == accept
+                 and "max_delta_us" not in events["scene.ready"], "recording_scope")
+        return "scene.ready", None
+    ready = "scene.ready" if "scene.ready" in events else "window.ready"
+    ready_fields = {"scene": "str", "selection": "str"} if ready == "scene.ready" else {"page": "str"}
+    event = "audio.cue" if mode == "audio" else "visual.transition"
+    fields = {"cue": "str", "layer": "str"} if mode == "audio" else {"phase": "str"}
+    if mode == "visual" and ready == "window.ready":
+        fields["layer"] = "str"
+    _require(events == {"action.accepted": accept, ready: {"fields": ready_fields},
+                        event: {"fields": fields}}, "recording_scope")
+    return ready, event
+
+
+def _media_binding(mode, ready_event, admit_media, before, action, target, rows, packet):
+    # The caller independently admits the scoped coverage; the canonical
+    # packet projection is checked separately even for observed silence/cut.
+    try:
+        binding = admit_media(deepcopy(before), action, deepcopy(target),
+                              deepcopy(rows), deepcopy(packet))
+        _require(type(binding) is tuple, "recording_media_coverage")
+        if not binding:
+            _require(packet is None and len(rows) == 1, "recording_media_coverage")
+            return ()
+        _require(len(binding) == 3 and all(type(x) is str for x in binding)
+                 and binding[0] == mode and type(packet) is dict
+                 and packet.get("status") == "observed", "recording_media_coverage")
+        from generated_explorer_pipe import _audio_rows, _visual_rows
+        if mode == "audio":
+            _require(binding[1] == "godot_software_stereo_bus_mix" and _match(NAME, binding[2]),
+                     "recording_media_coverage")
+            projected = _audio_rows(target["state"], packet, binding[2])
+        else:
+            layer = None if ready_event == "scene.ready" else "entis_native_window_cpu_composite"
+            _require(binding == ("visual", layer or "hy_selector_cpu_submit", "mixed"),
+                     "recording_media_coverage")
+            projected = _visual_rows(target["state"], packet, layer)
+        _require(tuple(rows) == projected, "recording_media_coverage")
+        return binding
+    except Exception as err:
+        raise Refused("recording_media_coverage") from err
+
+
+def _load(profile, stream, pin, admit_state, mode, admit_media):
+    ready_event, media_event = _profile_scope(profile, mode)
     raw = stream.read(MAX_RECORDING_BYTES + 1)
     _require(type(raw) is bytes and len(raw) <= MAX_RECORDING_BYTES, "recording_size")
     _require(type(pin) is str and re.fullmatch(r"[0-9a-f]{64}", pin) is not None
@@ -60,27 +104,33 @@ def _load(profile, stream, pin, admit_state):
              and len(document["steps"]) <= MAX_EXPLORE_DEPTH, "recording_shape")
     header = document["header"]
     _require(_header(profile, "left", header) == "ready", "adapter_unavailable")
-    views, edges = [_ready_view(profile, document["initial"], admit_state)], []
+    views, edges, bindings = [_ready_view(profile, document["initial"], admit_state, ready_event)], [], []
     for edge in document["steps"]:
-        _require(_keys(edge, ("action", "window", "ready"))
+        _require(_keys(edge, ("action", "window", "ready") if mode == "semantic"
+                       else ("action", "window", "ready", "media"))
                  and _match(NAME, edge["action"]) and edge["action"] in views[-1]["enabled"]
                  and not views[-1]["terminal"], "recording_edge")
         action, window = edge["action"], edge["window"]
-        target = _ready_view(profile, edge["ready"], admit_state)
-        _require(type(window) is list and len(window) == 4 and window[0] == header,
+        target = _ready_view(profile, edge["ready"], admit_state, ready_event)
+        _require(type(window) is list and len(window) in ((4,) if mode == "semantic" else (4, 5)) and window[0] == header,
                  "recording_edge")
         # The complete v1 reader checks the inner header, clock, fields,
         # newline boundaries, and terminal. No events are synthesized.
         wire = b"".join(json.dumps(row, separators=(",", ":")).encode("ascii") + b"\n" for row in window)
         rows = read_trace(profile, "left", BytesIO(wire))
-        _require(len(rows) == 2 and rows[0] == {
+        _require(len(rows) in ((2,) if mode == "semantic" else (2, 3)) and rows[0] == {
             "event": "action.accepted", "t_us": 0, "fields": {"name": action},
-        } and rows[1]["event"] == "scene.ready"
-                 and _state_key(rows[1]) == _state_key(target["state"]), "recording_edge")
+        } and rows[-1]["event"] == ready_event
+                 and all(row["event"] == media_event for row in rows[1:-1])
+                 and _state_key(rows[-1]) == _state_key(target["state"]), "recording_edge")
+        if mode != "semantic":
+            bindings.append(_media_binding(mode, ready_event, admit_media, views[-1], action,
+                                           target, rows[1:], edge["media"]))
         edges.append((action, wire))
         views.append(target)
     _require(edges, "recording_no_action")
-    return header, tuple(views), tuple(edges)
+    _require(mode == "semantic" or any(bindings), "recording_media_coverage")
+    return header, tuple(views), tuple(edges), tuple(bindings)
 
 
 class _RecordedReference:
@@ -108,22 +158,61 @@ class _RecordedReference:
         yield BytesIO(wire)
 
 
-def replay_recorded_reference(profile, stream, start_right, *, source, expected_sha256, admit_state):
+class _MediaRight:
+    """Require a matching code-bound observation scope before each dispatch."""
+    def __init__(self, session, edges, bindings):
+        self._session, self._edges, self._bindings = session, edges, bindings
+        self._position = 0
+
+    @property
+    def header(self):
+        return self._session.header
+
+    def observe(self):
+        return self._session.observe()
+
+    @property
+    def actions(self):
+        return {name: partial(self._consume, name, callback) if callable(callback) else callback
+                for name, callback in self._session.actions.items()}
+
+    @contextmanager
+    def _consume(self, name, callback):
+        pos = self._position
+        _require(pos < len(self._edges) and self._edges[pos][0] == name, "explore_media_coverage")
+        scope = getattr(self._session, "media_binding", None)
+        _require(callable(scope), "explore_media_coverage")
+        binding = scope(name)
+        _require(type(binding) is tuple and binding == self._bindings[pos], "explore_media_coverage")
+        with callback() as stream:
+            yield stream
+        self._position += 1
+
+
+def replay_recorded_reference(profile, stream, start_right, *, source, expected_sha256, admit_state,
+                              mode="semantic", admit_media=None):
     """Validate a closed reference path before opening any owned right session.
 
     `source` and `expected_sha256` come from a trusted caller's admitted
     provenance, not from the recording. `admit_state` validates the typed
     row against this adapter's scoped semantic values. Both it and
     `start_right` are code-supplied, not file-selected. A path may match while
-    the overall catalog remains unverified. No native/stock launch entry point.
+    the overall catalog remains unverified. The opt-in audio and visual modes
+    accept generated fixtures only and require an independent per-edge coverage
+    admission plus an equal code-bound owned observation scope. They compare
+    bounded event presence/order, not timestamps, raw sound or rendered pixels.
+    No native/stock launch entry point.
     """
     source_ok = type(source) is str and source in _ORIGINS
+    mode_ok = type(mode) is str and mode in ("semantic", "audio", "visual")
     result = {"reference_source": source if source_ok else "unverified",
-              "comparison_scope": "recorded_semantic_path", "original_live": False}
+              "comparison_scope": f"recorded_{mode}_path" if mode_ok else "unverified", "original_live": False}
     try:
         _require(source_ok, "recording_origin")
         _require(callable(admit_state), "recording_scope")
-        header, views, edges = _load(profile, stream, expected_sha256, admit_state)
+        _require(mode_ok and (admit_media is None if mode == "semantic"
+                             else source == "generated_fixture" and callable(admit_media)), "recording_scope")
+        header, views, edges, bindings = _load(profile, stream, expected_sha256, admit_state, mode, admit_media)
     except (ValueError, OSError, RecursionError) as err:
         reason = str(err) if isinstance(err, Refused) else None
         return {**result, "profile": profile["id"], "status": "not_run",
@@ -134,8 +223,14 @@ def replay_recorded_reference(profile, stream, start_right, *, source, expected_
     def start_left():
         yield _RecordedReference(header, views, edges)
 
-    report = explore(profile, start_left, start_right, max_edges=len(edges), max_depth=len(edges),
-                     report_extra_actions=True)
+    @contextmanager
+    def start_scoped_right():
+        with start_right() as session:
+            yield _MediaRight(session, edges, bindings)
+
+    report = explore(profile, start_left, start_right if mode == "semantic" else start_scoped_right,
+                     max_edges=len(edges), max_depth=len(edges), report_extra_actions=True,
+                     report_event_counts=mode != "semantic")
     for item in report["frontier"]:
         if item["kind"] == "unsupported_action":
             item["kind"] = "recorded_offer_without_window"

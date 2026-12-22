@@ -318,7 +318,7 @@ EXPLORE_REASONS = frozenset({
     "event_fields", "trace_missing_end", "trace_record_boundary", "trace_too_large",
     "trace_after_end", "unavailable_has_records", "duplicate_keys", "invalid_json",
     "explore_window_size", "explore_action_receipt", "explore_settlement",
-    "explore_unobserved_frontier", "explore_catalog_complete",
+    "explore_unobserved_frontier", "explore_catalog_complete", "explore_media_coverage",
 })
 
 

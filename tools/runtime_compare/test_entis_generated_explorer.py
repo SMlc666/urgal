@@ -1,11 +1,15 @@
 """Independent generated Entis modal model through the shared owned pipe."""
 from contextlib import contextmanager
 from functools import partial
+from hashlib import sha256
+from io import BytesIO
+import json
 import unittest
 
 from compare import Refused, explore, load_profile
 from generated_explorer_pipe import GENERATED_GODOT, _check, _visual_rows, generated_port
 from title_channel import _stream, accepted_action
+from reference_replay import replay_recorded_reference
 
 
 # Nominal model and deliberately broad tolerance for the generated control,
@@ -93,7 +97,7 @@ class EntisGeneratedVisualPacketTests(unittest.TestCase):
 @unittest.skipUnless(GENERATED_GODOT, "requires the imported project and Godot")
 class _GeneratedExplorerCase(unittest.TestCase):
     def run_layout(self, layout, *, wrong_cancel=False, audio_variant=None, audio_packets=None,
-                   visual_variant=None, visual_packets=None):
+                   visual_variant=None, visual_packets=None, recorded_visual=False):
         audio, visual = audio_variant is not None, visual_variant is not None
         self.assertFalse(audio and visual)
         paced = visual and visual_variant in (3, 4, 5)
@@ -119,10 +123,36 @@ class _GeneratedExplorerCase(unittest.TestCase):
         fixture = "entis_audio" if audio else ("entis_visual" if visual else "entis")
         variant = audio_variant if audio else (visual_variant if visual else layout)
         visual_end_us = (_VISUAL_PACED_END_NOMINAL_US if paced else 80_000) if visual else None
-        report = explore(p, partial(_reference, p, layout, wrong_cancel, audio, visual_end_us),
-                         partial(generated_port, fixture, _parse_state, p, variant, sessions,
-                                 audio_packets=audio_packets, visual_packets=visual_packets),
-                         max_edges=2, max_depth=2, report_extra_actions=True, report_event_counts=audio or visual)
+        start_right = partial(generated_port, fixture, _parse_state, p, variant, sessions,
+                              audio_packets=audio_packets, visual_packets=visual_packets)
+        if not recorded_visual:
+            report = explore(p, partial(_reference, p, layout, wrong_cancel, audio, visual_end_us),
+                             start_right, max_edges=2, max_depth=2,
+                             report_extra_actions=True, report_event_counts=audio or visual)
+        else:
+            assert visual and not paced and layout == 1
+            model = _Reference(p, layout, False, visual_end_us=visual_end_us)
+            doc = {"schema": 1, "header": model.header, "initial": model.observe(),
+                   "steps": [], "end": True}
+            for action in ("continue", "cancel_request"):
+                with model.act(action) as stream:
+                    window = [json.loads(line) for line in stream]
+                packet = None if action == "continue" else {
+                    "status": "observed", "settled_us": visual_end_us, "mixed_us": _VISUAL_MIX_NOMINAL_US}
+                doc["steps"].append({"action": action, "ready": model.observe(), "window": window, "media": packet})
+            raw = json.dumps(doc).encode("ascii")
+
+            def admit_media(before, action, target, rows, packet):
+                if action == "continue" and before["state"] == _ready("title") and packet is None:
+                    return ()
+                if action == "cancel_request" and before["state"] == _ready("save_shelf"):
+                    return ("visual", "entis_native_window_cpu_composite", "mixed")
+                return None
+
+            report = replay_recorded_reference(
+                p, BytesIO(raw), start_right, source="generated_fixture", expected_sha256=sha256(raw).hexdigest(),
+                admit_state=lambda row: row["fields"]["page"] in ("title", "save_shelf", "follow_up"),
+                mode="visual", admit_media=admit_media)
         return report, sessions
 
 class EntisGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
@@ -166,6 +196,21 @@ class _VisualExplorerCase(_GeneratedExplorerCase):
 
 
 class EntisGeneratedVisualExplorerTests(_VisualExplorerCase):
+    def test_recorded_visual_prefix_and_native_window_scope(self):
+        for variant, verdict in ((0, "pass"), (1, "diff"), (2, "not_run")):
+            with self.subTest(variant=variant):
+                report, sessions = self.run_layout(1, visual_variant=variant, recorded_visual=True)
+                self.assertEqual(report["comparison_scope"], "recorded_visual_path")
+                edges = {edge["path"]: edge for edge in report["results"]}
+                self.assertEqual(edges["continue",]["action_window_status"], "pass", report)
+                edge = edges["continue", "cancel_request"]
+                self.assertEqual(edge.get("action_window_status", edge["status"]), verdict, report)
+                if verdict == "diff":
+                    self.assertEqual(edge["event_count_diffs"]["entries"],
+                                     [{"event": "visual.transition", "left": 1, "right": 0}])
+                else:
+                    self.assertNotIn("event_count_diffs", edge)
+
     def test_real_native_window_mix_and_omission_have_identical_settled_pixels(self):
         report, edge, packet = self._run_visual(0)
         self.assertEqual(packet["status"], "observed", report)
