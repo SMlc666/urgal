@@ -844,6 +844,34 @@ class YosugaInlineTests(unittest.TestCase):
                 self.assertLessEqual(result["winCalls"].count("VirtualQuery"), 2)
                 if sightings and sightings[0].get("class") == 1:
                     self.assertNotIn("VirtualQuery", result["winCalls"])
+        off = {"creator": 457}
+        for sightings, result_entry, read_count in (
+                ((off, off), "installed_instance_candidate", 2),
+                ((dict(off, ansi=True),) * 2, "installed_instance_candidate", 2),
+                ((dict(off, **{"class": 0xFFFF1000}),) * 2, "installed_instance_candidate", 2),
+                (({},), "creator_not_distinct", 0),
+                (({"creator": 0},), "owner_unverified", 0),
+                ((dict(off, pid=122),), "owner_unverified", 0),
+                ((dict(off, root=92),), "child_or_owned_window", 0),
+                ((dict(off, window=90),), "window_changed", 0),
+                ((off, {"creator": 458}), "window_changed", 2),
+                ((off, {}), "window_changed", 1),
+                ((off, dict(off, window=90)), "window_changed", 1),
+                ((off, dict(off, current=0x430000)), "window_changed", 2),
+                ((off, dict(off, **{"class": 0x430000})), "window_changed", 2),
+                ((dict(off, current=0xFFFF1000),) * 2, "no_installed_game_entry_candidate", 2),
+                ((off, dict(off, protect=0x104)), "no_installed_game_entry_candidate", 2)):
+            with self.subTest(locator=result_entry, sightings=sightings):
+                result = run(poll, armed, poll, poll, armed, sightings=sightings, mode="title_window_locator")
+                self.assertEqual(result["messages"], [ready, {"marker": closed, "entry": result_entry}])
+                self.assertEqual(result["requests"], [True, False])
+                self.assertEqual(result["installs"], [0x45BCC0])
+                self.assertEqual(sum(x.startswith("GetWindowLong") for x in result["winCalls"]), read_count)
+                self.assertLessEqual(result["winCalls"].count("VirtualQuery"), 1)
+                self.assertTrue(all(x == 171 for x in result["lastErrors"]))
+        result = run(poll, armed, dict(poll, retval=0), poll, mode="title_window_locator")
+        self.assertEqual(result["messages"], [ready, "title_window_entry_command_retired"])
+        self.assertEqual(result["winCalls"], [])
         result = run(armed, poll, {"requestWindow": 0}, {"phase": 1}, poll)
         self.assertEqual(result["messages"], [ready])
         self.assertEqual(result["requests"], [False, False])
@@ -886,11 +914,13 @@ class YosugaInlineTests(unittest.TestCase):
         result = {"status": "review_candidate", "entry": "same_entry", "scope": "single_poll_lifetime_unverified"}
         unsupported = {"status": "unavailable", "reason": "no_supported_pair"}
         env = {"ENTIS_TITLE_WINDOW_ENTRY": "true", "URGAL_ENTIS_TITLE_WINDOW_ENTRY": "1",
-               "GAME_PROFILE": "entis-yosuga-title-static"}
-        for flags, observation, expected, entry, uia in (
-                ([], (None, "inline_title_timeout"), 2, False, False),
-                (["--title-accessibility"], (unsupported, None), 2, False, True),
-                (["--title-window-entry"], (result, None), 0, True, False),
+               "ENTIS_TITLE_WINDOW_LOCATOR": "true", "GAME_PROFILE": "entis-yosuga-title-static"}
+        located = dict(result, entry="installed_instance_candidate")
+        for flags, observation, expected, entry, uia, locator in (
+                ([], (None, "inline_title_timeout"), 2, False, False, False),
+                (["--title-accessibility"], (unsupported, None), 2, False, True, False),
+                (["--title-window-entry"], (result, None), 0, True, False, False),
+                (["--title-window-locator"], (located, None), 0, False, False, True),
         ):
             with self.subTest(flags=flags), patch.dict(os.environ, env), \
                     patch.object(sys, "argv", ["capture", "owned", *flags]), \
@@ -900,13 +930,20 @@ class YosugaInlineTests(unittest.TestCase):
                 observe.assert_called_once()
                 self.assertIs(observe.call_args.kwargs.get("title_window_entry", False), entry)
                 self.assertIs(observe.call_args.kwargs.get("title_accessibility", False), uia)
+                self.assertIs(observe.call_args.kwargs.get("title_window_locator", False), locator)
                 if flags:
                     self.assertEqual(json.loads(stdout.getvalue()), observation[0])
-        with patch.object(sys, "argv", ["capture", "owned", "--title-window-entry", "--title-accessibility"]), \
-                patch.object(cli.win, "observe") as observe, redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit):
-                cli.main()
-            observe.assert_not_called()
+        for flags in (["--title-window-entry", "--title-accessibility"],
+                      ["--title-window-locator", "--title-window-entry"],
+                      ["--title-window-locator", "--title-accessibility"],
+                      ["--title-window-locator", "--route", "config"]):
+            with patch.object(sys, "argv", ["capture", "owned", *flags]), \
+                    patch.object(cli.win, "observe") as observe, redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    cli.main()
+                observe.assert_not_called()
+        self.assertFalse(inline._valid_title_modes("title", False, False, True, True))
+        self.assertFalse(inline._valid_title_modes("config", False, False, False, True))
 
     def test_window_entry_host_accepts_one_fresh_scalar_reply_and_fails_by_phase(self):
         exe = Path("fixture") / "yosuga.exe"
@@ -914,7 +951,7 @@ class YosugaInlineTests(unittest.TestCase):
         prefix = "inline_title_window_entry_"
         candidate = {"marker": marker + "closed", "entry": "same_entry"}
         summary = {"status": "review_candidate", "entry": "same_entry", "scope": "single_poll_lifetime_unverified"}
-        for mode, outcome, expected in (
+        old_cases = (
                 ("valid", candidate, (summary, None)),
                 ("valid", dict(candidate, entry="scope_mismatch"), ({"status": "unavailable", "reason": "scope_mismatch"}, None)),
                 ("valid", dict(candidate, hwnd=91), (None, prefix + "marker_invalid")),
@@ -932,8 +969,23 @@ class YosugaInlineTests(unittest.TestCase):
                 ("arm_refused", candidate, (None, prefix + "arm_unavailable")),
                 ("arm_refused", marker + "command_retired", (None, prefix + "command_retired")),
                 ("valid", None, (None, prefix + "close_unavailable")),
-                ("focus_lost", candidate, (None, "inline_title_accessibility_focus_unavailable"))):
-            with self.subTest(mode=mode, outcome=outcome):
+                ("focus_lost", candidate, (None, "inline_title_accessibility_focus_unavailable")))
+        located = dict(candidate, entry="installed_instance_candidate")
+        locator_cases = (
+            ("valid", located, (dict(summary, entry="installed_instance_candidate"), None)),
+            ("valid", candidate, (None, prefix + "marker_invalid")),
+            ("valid", dict(candidate, entry="class_only"), (None, prefix + "marker_invalid")),
+            ("valid", dict(located, hwnd=91), (None, prefix + "marker_invalid")),
+            ("valid", dict(located, entry=["installed_instance_candidate"]), (None, prefix + "marker_invalid")),
+            ("valid", dict(candidate, entry="creator_not_distinct"), ({"status": "unavailable", "reason": "creator_not_distinct"}, None)),
+            ("valid", dict(candidate, entry="no_installed_game_entry_candidate"),
+             ({"status": "unavailable", "reason": "no_installed_game_entry_candidate"}, None)),
+            ("premature", None, (None, prefix + "marker_invalid")),
+            ("focus_lost", located, (None, "inline_title_accessibility_focus_unavailable")))
+        for locator, (mode, outcome, expected) in (
+                *[(False, case) for case in old_cases + (("valid", located, (None, prefix + "marker_invalid")),)],
+                *[(True, case) for case in locator_cases]):
+            with self.subTest(locator=locator, mode=mode, outcome=outcome):
                 dev = Mock()
                 dev.spawn.return_value = 123
                 session = dev.attach.return_value
@@ -975,11 +1027,13 @@ class YosugaInlineTests(unittest.TestCase):
                         patch.object(inline, "foreground_owned_client", return_value=91), \
                         patch.object(inline.accessibility, "watch_focus", side_effect=focus), \
                         patch.object(inline.accessibility, "snapshot") as uia:
-                    got = inline._owned(dev, exe.parent, exe, .05, ProcessLookupError, title_window_entry=True)
+                    got = inline._owned(dev, exe.parent, exe, .05, ProcessLookupError,
+                                        title_window_entry=not locator, title_window_locator=locator)
                 self.assertEqual(got, expected)
                 self.assertEqual(history, [] if mode in (
                     "no_ready", "bad_ready", "wrong_ready", "premature", "retired_before_arm") else [91])
-                self.assertEqual(script.exports_sync.install.call_args.args[-1], "title_window_entry")
+                self.assertEqual(script.exports_sync.install.call_args.args[-1],
+                                 "title_window_locator" if locator else "title_window_entry")
                 script.exports_sync.accessibilityphase.assert_not_called()
                 tap.assert_not_called()
                 esc.assert_not_called()
@@ -1049,17 +1103,18 @@ class YosugaInlineTests(unittest.TestCase):
                     self.assertEqual(history, [1, "census", 2])
 
     def test_passive_title_diagnostics_require_owned_cleanup_and_provider_close(self):
-        for entry in (False, True):
+        for entry, locator in ((False, False), (True, False), (False, True)):
             for cleanup, provider_close in ((True, True), (True, False), (False, True)):
-                with self.subTest(entry=entry, cleanup=cleanup, provider_close=provider_close):
+                with self.subTest(entry=entry, locator=locator, cleanup=cleanup, provider_close=provider_close):
                     frida = Mock(__version__=inline.FRIDA_VERSION, ProcessNotFoundError=ProcessLookupError)
-                    observed = ({"status": "review_candidate", "entry": "same_entry",
-                                 "scope": "single_poll_lifetime_unverified"} if entry else
+                    observed = ({"status": "review_candidate", "entry": "installed_instance_candidate" if locator else "same_entry",
+                                 "scope": "single_poll_lifetime_unverified"} if entry or locator else
                                 {"status": "candidate_pair", "controls": ["config", "continue"]})
 
-                    def _owned(*_, title_accessibility, title_window_entry, progress, **_opts):
-                        self.assertIs(title_accessibility, not entry)
+                    def _owned(*_, title_accessibility, title_window_entry, title_window_locator, progress, **_opts):
+                        self.assertIs(title_accessibility, not (entry or locator))
                         self.assertIs(title_window_entry, entry)
+                        self.assertIs(title_window_locator, locator)
                         if cleanup:
                             progress("cleanup_done")
                         return observed, None
@@ -1069,8 +1124,8 @@ class YosugaInlineTests(unittest.TestCase):
                     with patch.dict(sys.modules, {"frida": frida}), patch.object(inline.os, "name", "nt"), \
                             patch.object(inline, "_verify", return_value=("fixture", "yosuga.exe")), \
                             patch.object(inline, "_owned", side_effect=_owned):
-                        result = inline.observe("fixture", title_accessibility=not entry, title_window_entry=entry,
-                                                close_provider=True)
+                        result = inline.observe("fixture", title_accessibility=not (entry or locator),
+                                                title_window_entry=entry, title_window_locator=locator, close_provider=True)
                     self.assertEqual(frida.shutdown.call_count, int(cleanup))
                     if not cleanup:
                         self.assertEqual(result, (None, "inline_cleanup_unavailable"))

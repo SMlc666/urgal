@@ -18,11 +18,14 @@ def main():
                        help="passively test whether the owned Title exposes supported UIA button properties")
     route.add_argument("--title-window-entry", action="store_true",
                        help="passively qualify the owned Title window's native procedure metadata")
+    route.add_argument("--title-window-locator", action="store_true",
+                       help="passively locate owned installed procedure metadata, not a live control")
     args = cli.parse_args()
-    if args.title_accessibility or args.title_window_entry:
+    if args.title_accessibility or args.title_window_entry or args.title_window_locator:
         phases = []
         result, reason = win.observe(args.game_dir, title_accessibility=args.title_accessibility,
                                      title_window_entry=args.title_window_entry,
+                                     title_window_locator=args.title_window_locator,
                                      close_provider=True, progress=phases.append)
         summary = result if result is not None else {"status": "unavailable", "reason": reason}
         status = 0 if summary["status"] in ("candidate_pair", "review_candidate") else 2

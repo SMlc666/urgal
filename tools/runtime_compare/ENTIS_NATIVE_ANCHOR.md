@@ -408,6 +408,23 @@ or lock, and none proves a live offer. The generated x86 HWND canary
 [passed on Windows](https://github.com/SMlc666/urgal/actions/runs/50883048590/job/157059510062)
 without the original. It does not qualify this stock callback or its thread.
 
+The separate default-off `--title-window-locator` mode reuses the same
+closed-poll and foreground bracket, not the strict entry mode's thread
+admission. On owner/main, select `entis-yosuga-config`, exact `cache`, and
+**Locate only the owned Entis Title installed instance metadata**; leave the
+other options off. Both samples must see the exact owned top-level HWND,
+the same creator thread different from the callback, and identical native
+A/W class and instance metadata. The installed instance value must map to
+executable memory in the pinned main image; a class-only or nonqualifying
+value cannot nominate it. This cannot distinguish every possible opaque
+value, prove the procedure executed, establish a WindowProc receiver or
+lock, or prove the HWND lived uninterrupted. The only positive is
+`installed_instance_candidate` with `single_poll_lifetime_unverified`.
+Identity, process, same-creator, metadata-change and unsuitable-instance
+refusals are fixed; no raw value leaves the owned process. The original
+`--title-window-entry` still requires the creator thread. Neither mode
+sends input, starts Godot, downloads original data or uploads artifacts.
+
 Then the smallest live discriminator is **one natural `WM_PAINT` or
 `WM_TIMER` owner sample inside that already-held lock**, between fresh
 same-Title closed polls. Bind that WindowProc receiver and HWND to the
