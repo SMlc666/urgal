@@ -94,6 +94,13 @@ does not test any legacy game, worker FIFO, rendering, input latency or
 original/port equivalence. Default canary and protected/WGC modes are
 separate and unchanged.
 
+Windows PowerShell 5.1 compiles the two generated sources together in memory.
+The result separates the compiler verdict, entry-point binding and policy or
+live execution. Compilation failures and warnings cannot pass; the output
+exposes at most four distinct C# error IDs and four warning IDs, never raw
+compiler output. A baseline control refusal remains separate from a
+mouse-dequeue policy/control refusal.
+
 The live mode does not force focus, switch desktops, try another receiver,
 or retry the gesture. A non-interactive/unsupported desktop, changed focus,
 foreign point, existing held button, failed submission or missing message

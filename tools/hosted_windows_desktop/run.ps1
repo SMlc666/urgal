@@ -8,28 +8,62 @@ if ($DequeueGenerated) {
         $env:HY_OBSERVE_TITLE_WGC -ceq 'true' -or
         $env:GITHUB_WORKFLOW_REF -match '/\.github/workflows/native-runtime-profile\.yml@') { exit 2 }
     $code = 2
-    $status = 'unverified'
+    $status = 'compiler_error'
     $control = 'not_verified'
+    $errorIds = $warningIds = 'none'
     try {
-        Add-Type -LiteralPath @("$PSScriptRoot\desktop_canary.cs", "$PSScriptRoot\mouse_dequeue_canary.cs") -ReferencedAssemblies @(
-            'System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll'
-        )
-        $result = [UrgalDesktopCanary]::RunDequeue($SelfcheckOnly.IsPresent)
-        switch ($result.ToString()) {
-            'SelfcheckPassed' { $status = 'policy_only'; $control = 'policy_only'; $code = 0 }
-            'Verified' { $status = 'dequeue_and_dispatch_verified'; $control = 'same_thread_sent_rejected'; $code = 0 }
-            'NotInteractive' { $status = 'not_interactive' }
-            'WindowUnverified' { $status = 'window_unverified' }
-            'InputGuardRejected' { $status = 'input_guard_rejected' }
-            'InputInjectionFailed' { $status = 'input_submission_failed' }
-            'InputUnreceived' { $status = 'input_unreceived' }
-            'ControlProofFailed' { $status = 'control_proof_failed' }
+        # Compile the two partial sources together; do not stream compiler text.
+        $options = New-Object System.CodeDom.Compiler.CompilerParameters
+        $options.GenerateInMemory = $true
+        $options.CompilerOptions = '/langversion:5'
+        $options.ReferencedAssemblies.AddRange([string[]] @('System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll'))
+        $compiler = New-Object Microsoft.CSharp.CSharpCodeProvider
+        try {
+            $compilation = $compiler.CompileAssemblyFromFile($options, [string[]] @(
+                "$PSScriptRoot\desktop_canary.cs", "$PSScriptRoot\mouse_dequeue_canary.cs"
+            ))
+        } finally { $compiler.Dispose() }
+
+        $validIds = @($compilation.Errors | Where-Object { $_.ErrorNumber -cmatch '\ACS[0-9]{4}\z' })
+        $errors = @($validIds | Where-Object { !$_.IsWarning } | ForEach-Object { $_.ErrorNumber } | Select-Object -Unique | Select-Object -First 4)
+        $warnings = @($validIds | Where-Object { $_.IsWarning } | ForEach-Object { $_.ErrorNumber } | Select-Object -Unique | Select-Object -First 4)
+        if ($errors.Count) { $errorIds = $errors -join ',' }
+        if ($warnings.Count) { $warningIds = $warnings -join ',' }
+        if ($compilation.NativeCompilerReturnValue -ne 0 -or $compilation.Errors.HasErrors) {
+            $status = 'compile_error'
+        } elseif ($compilation.Errors.HasWarnings) {
+            $status = 'compile_warning'
+        } else {
+            $status = 'entrypoint_error'
+            $assembly = $compilation.CompiledAssembly
+            $fixture = $assembly.GetType('UrgalDesktopCanary', $true)
+            $resultType = $assembly.GetType('UrgalDesktopCanary+Result', $true)
+            $entry = $fixture.GetMethod('RunDequeue', [type[]] @([bool]))
+            if (!$entry -or !$entry.IsStatic -or $entry.DeclaringType -ne $fixture -or $entry.ReturnType -ne $resultType) {
+                throw 'missing generated entry point'
+            }
+            $status = if ($SelfcheckOnly) { 'policy_runtime_error' } else { 'live_runtime_error' }
+            $result = $entry.Invoke($null, [object[]] @($SelfcheckOnly.IsPresent))
+            switch -CaseSensitive ($result.ToString()) {
+                'SelfcheckPassed' {
+                    if ($SelfcheckOnly) { $status = 'policy_only'; $control = 'policy_only'; $code = 0 }
+                }
+                'Verified' {
+                    if (!$SelfcheckOnly) { $status = 'dequeue_and_dispatch_verified'; $control = 'same_thread_sent_rejected'; $code = 0 }
+                }
+                'BaselineUnverified' { $status = 'baseline_control_failed' }
+                'NotInteractive' { $status = 'not_interactive' }
+                'WindowUnverified' { $status = 'window_unverified' }
+                'InputGuardRejected' { $status = 'input_guard_rejected' }
+                'InputInjectionFailed' { $status = 'input_submission_failed' }
+                'InputUnreceived' { $status = 'input_unreceived' }
+                'ControlProofFailed' { $status = 'control_proof_failed' }
+            }
         }
     } catch {
-        # This label contains no exception, HWND, event metadata or window contents.
-        $status = 'unverified'
+        # Preserve only the last fixed stage; no exceptions, identifiers or compiler text.
     }
-    [Console]::WriteLine("WINDOWS_MOUSE_DEQUEUE=$status control=$control scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
+    [Console]::WriteLine("WINDOWS_MOUSE_DEQUEUE=$status control=$control compiler_errors=$errorIds compiler_warnings=$warningIds scope=synthetic_fixture ORIGINAL_PAIR=NOT_RUN")
     exit $code
 }
 

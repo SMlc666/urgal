@@ -242,7 +242,7 @@ public static partial class UrgalDesktopCanary
 
     private static bool PolicyDequeue()
     {
-        if (!Selfcheck() || Marshal.SizeOf(typeof(QueuedMouseMessage)) != (IntPtr.Size == 8 ? 48 : 32))
+        if (Marshal.SizeOf(typeof(QueuedMouseMessage)) != (IntPtr.Size == 8 ? 48 : 32))
             return false;
         IntPtr hwnd = new IntPtr(1), down = new IntPtr(17), up = new IntPtr(19);
         var press = new QueuedMouseMessage { Hwnd = hwnd, Message = WmLeftDown, LParam = ClickPosition() };
@@ -283,15 +283,13 @@ public static partial class UrgalDesktopCanary
 
     public static Result RunDequeue(bool selfcheckOnly)
     {
-        try
-        {
-            if (!PolicyDequeue())
-                return Result.ControlProofFailed;
-            if (selfcheckOnly)
-                return Result.SelfcheckPassed;
-            return Thread.CurrentThread.GetApartmentState() == ApartmentState.STA
-                ? LiveDequeue() : Result.NotInteractive;
-        }
-        catch (Exception) { return Result.InternalError; }
+        if (!Selfcheck())
+            return Result.BaselineUnverified;
+        if (!PolicyDequeue())
+            return Result.ControlProofFailed;
+        if (selfcheckOnly)
+            return Result.SelfcheckPassed;
+        return Thread.CurrentThread.GetApartmentState() == ApartmentState.STA
+            ? LiveDequeue() : Result.NotInteractive;
     }
 }
