@@ -10,6 +10,44 @@ import unittest
 from unittest.mock import patch
 
 import run_hy_port_authored_smoke as smoke
+from compare import Refused
+from title_channel import HY_POINTER_ADAPTER, _stream, accepted_action
+
+
+class PointerSession:
+    """Typed test-only child. Its choices, not a sender route, lead the walk."""
+    def __init__(self, profile, *, problem=None):
+        self.header = {"schema": 1, **profile["right"], "status": "ready"}
+        self.problem, self.observations = problem, 0
+        self.history = []
+        self.actions = {name: lambda name=name: self.submit(name)
+                        for name in ("free_play", "start", "next", "back", "exit", "play")}
+
+    def observe(self):
+        self.observations += 1
+        state, enabled = {
+            (): (("title", "none"), ["free_play", "start"]),
+            ("free_play",): (("song_select", "SR01"), ["next", "exit"]),
+            ("free_play", "exit"): (("title", "none"), ["free_play", "start"]),
+            ("free_play", "exit", "start"): (("story_wait", "none"), []),
+        }[tuple(self.history)]
+        if self.problem == "stale" and self.observations == 2:
+            enabled = ["start"]
+        if self.problem == "unsupported" and tuple(self.history) == ("free_play",):
+            enabled = ["play"]
+        scene, selection = state
+        return {"state": {"event": "scene.ready", "t_us": 0,
+                          "fields": {"scene": scene, "selection": selection}},
+                "enabled": enabled, "catalog_complete": False, "terminal": False}
+
+    @contextlib.contextmanager
+    def submit(self, name):
+        assert name in self.observe()["enabled"]
+        self.history.append(name)
+        rows = [self.header, accepted_action(name), self.observe()["state"]]
+        if self.problem != "truncated":
+            rows.append({"end": True})
+        yield _stream(*rows)
 
 
 class AuthoredHyPortSmoke(unittest.TestCase):
@@ -74,7 +112,7 @@ class AuthoredHyPortSmoke(unittest.TestCase):
             return 0, self.receipts[phase] * 2
         return 0, self.receipts[phase]
 
-    def exercise(self):
+    def exercise(self, *, continuous_pointer=False):
         fixture_sha = hashlib.sha256((self.game / "SR.exe").read_bytes()).hexdigest()
         pack = b"generated archive"
         with patch.object(smoke, "PACK_SIZE", len(pack)), \
@@ -83,7 +121,8 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                 patch.dict(os.environ, {"SR_OPENING_EVIDENCE_PASSPHRASE": "private", "KOGADO_SR_DIR": "ambient",
                                         "YOSUGA_GAME_DIR": "ambient", "URGAL_RUNTIME_TRACE_DIR": "ambient",
                                         "URGAL_SR_DIR": "wrong"}), contextlib.redirect_stdout(self.log):
-            result = smoke.outcome(self.game, self.godot, self.scratch, self.codec, root=self.root)
+            result = smoke.outcome(self.game, self.godot, self.scratch, self.codec, root=self.root,
+                                   continuous_pointer=continuous_pointer)
         self.assertFalse(self.installed.exists())
         return result
 
@@ -120,6 +159,57 @@ class AuthoredHyPortSmoke(unittest.TestCase):
             "HY_PORT_AUTHORED_CASE=a01_skip:PASS",
             "HY_PORT_AUTHORED_TREE=" + "d" * 40,
         ])
+
+    def test_continuous_pointer_uses_only_owned_launcher_and_closed_scalar_receipt(self):
+        sessions = []
+
+        @contextlib.contextmanager
+        def start(godot, profile, game, *, port_tree, project):
+            self.assertEqual((godot, game, project), (self.godot, self.game, self.root))
+            self.assertEqual(profile["right"], {"adapter": HY_POINTER_ADAPTER, "fingerprint": port_tree})
+            self.assertEqual(port_tree, "d" * 40)
+            self.assertTrue(self.installed.is_file())
+            session = PointerSession(profile)
+            sessions.append(session)
+            yield session
+
+        with patch.object(smoke, "start_hy_authored_pointer_port", start):
+            result, code = self.exercise(continuous_pointer=True)
+        self.assertEqual(code, 3)  # A right-only observation, not a parity pass.
+        self.assertEqual(result, {
+            "status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
+            "right": {"status": "observed", "catalog_complete": False, "frontier": "actions_unverified",
+                      "verified_steps": 3},
+        })
+        self.assertEqual([s.history for s in sessions], [["free_play", "exit", "start"]])
+        self.assertEqual([row[0] for row in self.calls], ["port-setup"] * 4)
+        self.assertEqual(self.log.getvalue(), "")
+
+    def test_continuous_pointer_rejects_scope_drift_unsealed_windows_and_close(self):
+        for fault, actions in (("unsupported", ["free_play"]), ("stale", []),
+                               ("truncated", ["free_play"]), ("close", ["free_play", "exit", "start"])):
+            with self.subTest(fault=fault):
+                sessions = []
+
+                @contextlib.contextmanager
+                def start(_godot, profile, _game, **_kwargs):
+                    session = PointerSession(profile, problem=fault)
+                    sessions.append(session)
+                    yield session
+                    if fault == "close":
+                        raise Refused("private raw host details")
+
+                with patch.object(smoke, "start_hy_authored_pointer_port", start):
+                    self.assertEqual(smoke._pointer_only(self.game, self.godot, "d" * 40, self.root),
+                                     ("POINTER_UNVERIFIED", 2))
+                self.assertEqual([s.history for s in sessions], [actions])
+
+    def test_continuous_pointer_does_not_bypass_fixture_pins(self):
+        (self.game / "SR.pak").write_bytes(b"altered!! archive")
+        with patch.object(smoke, "start_hy_authored_pointer_port") as start:
+            self.assertEqual(self.exercise(continuous_pointer=True), ("FIXTURE_UNVERIFIED", 2))
+        start.assert_not_called()
+        self.assertEqual(self.calls, [])
 
     def test_ignored_authored_case_is_not_a_pass_and_private_output_is_not_printed(self):
         self.missing = "hover"

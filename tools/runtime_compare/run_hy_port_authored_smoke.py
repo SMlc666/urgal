@@ -1,6 +1,7 @@
 """Run the fixed Hy Godot authoring checks on one authenticated staged fixture."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 
+from compare import Refused
+from owned_explorer_pipe import walk_owned_actions
+from title_channel import HY_POINTER_ADAPTER, _HY_POINTER_EVENTS, start_hy_authored_pointer_port
 from native.hy_sr_dispatch import EXE_SHA256
 from native.hy_first_l_optics import PACK_DIGEST, PACK_SIZE
 
@@ -70,7 +74,31 @@ def invoke(args, root, run, env, *, timeout, capture=False):
         return result.returncode, receipt.read(MAX_RECEIPT + 1) if capture else b""
 
 
-def outcome(game, godot, run, codec, *, root=ROOT):
+def _pointer_actions(fields):
+    scene, selection = fields["scene"], fields["selection"]
+    if scene == "title" and selection == "none":
+        return {"free_play", "start"}
+    if scene == "song_select" and re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection):
+        return {"back", "exit", "next"}
+    if scene == "story_wait" and selection == "none":
+        return set()
+    raise Refused("explore_view")
+
+
+def _pointer_only(game, godot, tree, root):
+    profile = {"right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}, "events": _HY_POINTER_EVENTS}
+    try:
+        with start_hy_authored_pointer_port(godot, profile, game, port_tree=tree, project=root) as port:
+            states, frontier = walk_owned_actions(profile, port, {"scene": "title", "selection": "none"},
+                                                 _pointer_actions)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "POINTER_UNVERIFIED", 2
+    return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
+            "right": {"status": "observed", "catalog_complete": False, "verified_steps": len(states) - 1,
+                      "frontier": frontier}}, 3
+
+
+def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT):
     installed = root / "native/bin/windows/urgal_native.dll"
     if (game != run / "game" or godot != run / "godot/Godot_v4.7-stable_win64_console.exe"
             or codec != run / "urgal-native/Release/urgal_native.dll"
@@ -102,6 +130,8 @@ def outcome(game, godot, run, codec, *, root=ROOT):
     # Delete the test binary on success and failure; the job removes the staged data.
     try:
         shutil.copyfile(codec, installed)
+        if continuous_pointer:
+            return _pointer_only(game, godot, tree, root)
         for name, script, delivery, extras, required in CASES:
             env = isolated_env(run, name, game if delivery == "env" else None)
             user_args = (str(game),) if delivery == "arg" else extras
@@ -139,12 +169,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("game", "godot", "run", "codec"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--continuous-pointer", action="store_true",
+                        help="sample scoped owned Godot offers instead of running the fixed smoke suite")
     a = parser.parse_args()
     try:
-        label, code = outcome(*(path.resolve(strict=True) for path in (a.game, a.godot, a.run, a.codec)))
+        label, code = outcome(*(path.resolve(strict=True) for path in (a.game, a.godot, a.run, a.codec)),
+                              continuous_pointer=a.continuous_pointer)
     except (OSError, subprocess.SubprocessError, ValueError):
         label, code = "PORT_HOST_UNAVAILABLE", 2
-    print("HY_PORT_AUTHORED_SMOKE=" + label)
+    if a.continuous_pointer:
+        if code == 3:
+            print(json.dumps(label, sort_keys=True, separators=(",", ":")))
+        else:
+            print('{"first":{"kind":"port_pointer_unverified"},"status":"not_run"}')
+    else:
+        print("HY_PORT_AUTHORED_SMOKE=" + label)
     return code
 
 

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from uuid import uuid4
 
-from compare import MAX_EXPLORE_DEPTH, Refused, _json
+from compare import MAX_EXPLORE_DEPTH, Refused, _discovery_view, _header, _json, _state_key, read_trace
 from title_channel import TIMEOUT, _BASE_ENV, _ISOLATED, _stream, accepted_action
 
 
@@ -23,6 +23,47 @@ def _check(ok):
 
 class _IncompleteMedia(Refused):
     """Explicit, validated coverage gap, not a malformed reply."""
+
+
+def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda _: None):
+    """Sample only a trusted owned port's scoped offers and closed action windows.
+
+    Per-engine validation defines initial state and which actions are actually
+    admissible in each typed state. The caller must still close the child
+    successfully before reporting any returned prefix.
+    """
+    def observe():
+        state, offered, terminal, complete = _discovery_view(profile, port, include_catalog=True)
+        fields = dict(state[1])
+        allowed = allowed_actions(fields)
+        if terminal or complete or len(set(offered)) != len(offered) or not set(offered) <= allowed:
+            raise Refused("explore_view")
+        return state, offered
+
+    view = observe()
+    if _header(profile, "right", port.header) != "ready" or dict(view[0][1]) != initial:
+        raise Refused("explore_view")
+    states = [dict(view[0][1])]
+    visits = {}
+    for _ in range(MAX_EXPLORE_DEPTH):
+        enabled = view[1]
+        if not enabled:
+            break
+        # Prefer less-exercised fresh offers, not any prescribed route.
+        action = min(enabled, key=lambda name: (visits.get(name, 0), name))
+        progress("port_response")
+        callback = port.actions.get(action)
+        if observe() != view or not callable(callback):
+            raise Refused("explore_action_receipt")
+        with callback() as stream:
+            rows = read_trace(profile, "right", stream)
+        progress("port_settlement")
+        view = observe()
+        if len(rows) != 2 or rows[0] != accepted_action(action) or _state_key(rows[1]) != view[0]:
+            raise Refused("explore_settlement")
+        visits[action] = visits.get(action, 0) + 1
+        states.append(dict(view[0][1]))
+    return states, "action_limit" if view[1] else "actions_unverified"
 
 
 def _exit_code(proc, timeout):
