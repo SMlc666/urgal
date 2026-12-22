@@ -77,17 +77,25 @@ Each callback yields a closed v1 action window beginning with its own
 intermediate events through the next stable state; its final typed row
 must match a fresh readiness observation. A missing event in a
 closed, attributable pair may be a difference; a missing receipt or a
-truncated window is not. The explorer compares relative event times using
-the profile's tolerances, never wall-clock time, and refuses to replay
-through a changed checkpoint. Unsupported actions, a blocked subtree and
+truncated window is not. A completed difference need not hide later
+differences: both sides must have accepted the exact action and still
+independently report the same next state and terminal status. Replay
+must reproduce both sides' settled views (including offers), the same
+ordered typed window evidence and the reported discrepancy. The explorer
+compares relative event times using the profile's tolerances, never
+wall-clock time or raw timestamp equality on replay. Unverified or
+divergent settlements cannot lead to further actions. Unsupported
+actions, a blocked subtree and
 depth/edge limits are reported separately as uncovered frontier. Results
 are limited to admitted reference branches and declared signals, not all
 possible paths, renderer parity or real-time cadence. Port-only actions
 are not independently explored.
 
 `python3 -m unittest discover -s tools/runtime_compare -p test_compare.py`
-exercises a generated route not encoded in the profile. It detects omitted
-intermediate visual and audio events even when the final state matches.
+exercises a generated route not encoded in the profile. One walk detects
+an omitted visual event and a deeper omitted audio event, even though each
+edge has equal independently ready state. Truncation and replay drift
+remain blocked; the first difference stays recorded.
 This fixture does not connect either live original or prove a full game
 route; live adapters must first attest each side's readiness, ownership and
 contiguous action window.

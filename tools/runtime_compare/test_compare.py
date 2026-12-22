@@ -221,6 +221,10 @@ class ExplorationTests(unittest.TestCase):
                 self.actions = {name: (lambda n=name: self.run(n)) for edges in t.graph.values()
                                 for name in edges if (side, "handler_" + name) not in t.faults}
 
+            def ready_place(self):
+                return ("elsewhere" if self.place == "workshop" and
+                        (side, "settled_elsewhere") in t.faults else self.place)
+
             def observe(self):
                 if (side, "view_error") in t.faults:
                     raise Refused("opaque-observer-data")
@@ -238,17 +242,39 @@ class ExplorationTests(unittest.TestCase):
                         act.remove("enter_attic")
                 if side == "left" and self.place == "shelf" and (side, "unknown") in t.faults:
                     act += ["copied.unmapped.opaque"]
+                if self.place == "workshop":
+                    if (side, "ends_at_workshop") in t.faults:
+                        act, terminal = [], True
+                    if ((side, "peer_settlement_drift") in t.faults and
+                            ("right", "shelf", "enter_shop") in t.calls):
+                        act, terminal = [], True
+                    if ((side, "replayed_offer_drift") in t.faults and
+                            t.calls.count((side, "shelf", "enter_shop")) > 1):
+                        act += ["unexpected_offer"]
                 stamp = 22 if (side, "bad_clock") in t.faults else 0
-                return {"state": t.event("scene.ready", stamp, place=self.place),
+                return {"state": t.event("scene.ready", stamp, place=self.ready_place()),
                         "enabled": act, "terminal": terminal}
 
             def run(self, name):
-                t.calls.append((side, self.place, name))
+                call = (side, self.place, name)
+                t.calls.append(call)
+                replayed = t.calls.count(call) > 1
                 if (side, "error_" + name) in t.faults:
                     raise Refused("opaque-adapter-message")
                 self.place = t.graph[self.place][name]
                 identity = "another" if (side, "receipt_" + name) in t.faults else name
                 rows = [self.header, t.event("action.accepted", name=identity)]
+                if name == "enter_shop":
+                    omit = (side, "omit_shop_visual") in t.faults
+                    if replayed and (side, "replayed_visual_restored") in t.faults:
+                        omit = False
+                    delay = (330 if replayed else 300) if (side, "late_shop_visual") in t.faults else 0
+                    if replayed and (side, "replayed_late_now_ontime") in t.faults:
+                        delay = 0
+                    if not omit:
+                        rows.append(t.event("visual.begin", 100 + delay, active=True))
+                    changed = replayed and (side, "replayed_payload_drift") in t.faults
+                    rows.append(t.event("visual.end", 900, active=changed))
                 if name == "show_film":
                     delay = 300 if (side, "delay") in t.faults else 0
                     if (side, "omit_visual") not in t.faults:
@@ -259,8 +285,9 @@ class ExplorationTests(unittest.TestCase):
                 if (side, "wrong_end_" + name) in t.faults:
                     rows.append(t.event("scene.ready", 1000, place="stale"))
                 elif (side, "omit_end_" + name) not in t.faults:
-                    rows.append(t.event("scene.ready", 1000, place=self.place))
-                if (side, "truncated_" + name) not in t.faults:
+                    rows.append(t.event("scene.ready", 1000, place=self.ready_place()))
+                drop = name == "enter_shop" and replayed and (side, "replayed_truncated") in t.faults
+                if not drop and (side, "truncated_" + name) not in t.faults:
                     rows.append({"end": True})
                 return stream(*rows)
 
@@ -316,6 +343,69 @@ class ExplorationTests(unittest.TestCase):
                 d = r["results"][-1]
                 self.assertEqual((r["status"], d["path"], d["first"]["kind"], d["first"]["event"]),
                                  ("diff", ("enter_shop", "show_film"), kind, event))
+
+    def test_closed_difference_keeps_searching_from_equivalent_settlement(self):
+        for first_fault, first_kind in (("omit_shop_visual", "missing_event"),
+                                        ("late_shop_visual", "late_event")):
+            with self.subTest(first_fault=first_fault):
+                self.calls.clear()
+                self.faults = {("right", first_fault), ("right", "omit_audio")}
+                r = self.run_explorer()
+                self.assertEqual(r["status"], "diff")
+                findings = [(row["path"], row["first"]["kind"], row["first"]["event"])
+                            for row in r["results"] if row["status"] == "diff"]
+                self.assertEqual(findings, [(("enter_shop",), first_kind, "visual.begin"),
+                                            (("enter_shop", "show_film"), "missing_event", "audio.on")])
+                self.assertEqual(r["frontier"], [])
+                self.assertIn(("right", "workshop", "show_film"), self.calls)
+
+    def test_no_continuation_without_both_closed_bound_and_equal_ready(self):
+        for fault, status, reason in (("truncated_enter_shop", "not_run", "trace_missing_end"),
+                                      ("receipt_enter_shop", "not_run", "explore_action_receipt"),
+                                      ("wrong_end_enter_shop", "not_run", "explore_settlement"),
+                                      ("error_enter_shop", "not_run", "adapter_error"),
+                                      ("settled_elsewhere", "diff", "missing_event"),
+                                      ("ends_at_workshop", "diff", "missing_event")):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.faults = {("right", "omit_shop_visual"), ("right", fault)}
+                r = self.run_explorer()
+                d = r["results"][-1]
+                self.assertEqual((d["path"], d["status"], d["first"]["kind"]), (("enter_shop",), status, reason))
+                self.assertIn({"at": ("enter_shop",), "kind": "blocked_branch"}, r["frontier"])
+                self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
+
+    def test_no_continuation_if_reference_drifts_while_port_settles(self):
+        self.faults = {("right", "omit_shop_visual"), ("left", "peer_settlement_drift")}
+        r = self.run_explorer()
+        self.assertEqual(r["results"][-1]["first"]["event"], "visual.begin")
+        self.assertIn({"at": ("enter_shop",), "kind": "blocked_branch"}, r["frontier"])
+        self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
+
+    def test_replay_of_closed_difference_refuses_changed_evidence_or_offers(self):
+        for fault in ("replayed_visual_restored", "replayed_payload_drift", "replayed_offer_drift",
+                      "replayed_truncated", "replayed_late_now_ontime"):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                first = "late_shop_visual" if fault == "replayed_late_now_ontime" else "omit_shop_visual"
+                self.faults = {("right", first), ("right", fault), ("right", "omit_audio")}
+                r = self.run_explorer()
+                self.assertEqual(r["status"], "diff")
+                self.assertEqual(r["results"][-2]["first"]["event"], "visual.begin")
+                self.assertEqual(r["results"][-1], {"path": ("enter_shop", "show_film"), "status": "not_run",
+                                                    "first": {"kind": "replay_changed"}})
+                self.assertIn({"at": ("enter_shop", "show_film"), "kind": "blocked_branch"}, r["frontier"])
+                self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
+
+    def test_difference_does_not_exempt_a_subtree_from_depth_or_edge_limit(self):
+        self.faults = {("right", "omit_shop_visual"), ("right", "omit_audio")}
+        for limits, kind in (({"max_depth": 1}, "depth_limit"), ({"max_edges": 2}, "edge_limit")):
+            with self.subTest(limits=limits):
+                r = self.run_explorer(**limits)
+                self.assertEqual(r["status"], "diff")
+                self.assertEqual(r["results"][-1]["path"], ("enter_shop",))
+                self.assertEqual(r["frontier"], [{"path": ("enter_shop", "show_film"), "kind": kind}])
+                self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
 
     def test_failure_does_not_block_sibling_or_dispatch_untrusted_action(self):
         self.faults.update({("left", "unknown"), ("right", "duplicate")})
