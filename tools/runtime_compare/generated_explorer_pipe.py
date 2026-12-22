@@ -100,6 +100,9 @@ class _GeneratedPort(OwnedPort):
 
     def _window(self, state, row, action, media):
         if "visual" in media:
+            # The cue bit has no timing anchor shared with the visual witness.
+            # Reject mixed packets rather than discarding audio or guessing order.
+            _check("audio" not in media)
             return _visual_rows(state, row["visual"], self.visual_layers[action], self.visual_packets)
         if "audio" in media:
             return _audio_rows(state, row["audio"], self.audio_cues[action], self.audio_packets)
