@@ -9,6 +9,7 @@ from native.hy_sr_dispatch import EXE_SHA256
 _BASE, _IMAGE_SIZE, _HEADERS, _MAX_FILE = 0x400000, 0x251000, 0x600, 3_000_000
 _START, _STOP = 0x16B80, 0x16DC0
 _MOVE, _RELEASE = (0x16D55, 0xD82E4), (0x16DAA, 0xD8800)
+_ANCHORS = (("release", _RELEASE), ("move", _MOVE))
 _COFF = struct.Struct("<4sHHIIIHH")
 _SECTION = struct.Struct("<8sIIIIIIHHI")
 _ROW = re.compile(r"^\s*([0-9a-f]{1,8}):\s*([a-z][a-z0-9.]*|<unknown>|\(bad\))\s*(.*?)\s*$", re.I)
@@ -57,9 +58,10 @@ def _code_slice(image):
     return image[code[0]:code[0] + _STOP - _START]
 
 
-def _call(raw, pc, dst):
+def _require_raw_call(raw, label, pc, dst):
     i = pc - _START
-    return raw[i:i + 1] == b"\xe8" and pc + 5 + struct.unpack_from("<i", raw, i + 1)[0] == dst
+    _need(raw[i:i + 1] == b"\xe8", f"{label}_raw_opcode_unverified")
+    _need(pc + 5 + struct.unpack_from("<i", raw, i + 1)[0] == dst, f"{label}_raw_target_unverified")
 
 
 def _rows(output):
@@ -79,9 +81,14 @@ def _target(text):
     return int(m[1], 16) - _BASE if m else None
 
 
-def _decoded_call(rows, pc, dst):
-    return any(a[0] == pc and a[1] == "call" and _target(a[2]) == dst and b[0] == pc + 5
-               for a, b in zip(rows, rows[1:]))
+def _require_decoded_call(rows, label, pc, dst):
+    for i, (address, op, operand) in enumerate(rows):
+        if address == pc:
+            _need(op == "call", f"{label}_decoded_opcode_unverified")
+            _need(_target(operand) == dst, f"{label}_decoded_target_unverified")
+            _need(i + 1 < len(rows) and rows[i + 1][0] == pc + 5, f"{label}_decoded_width_unverified")
+            return
+    raise _Refused(f"{label}_decoded_site_unverified")
 
 
 def _jne(raw, pc):
@@ -192,13 +199,17 @@ def inspect_worker(image, decode_fixed_worker):
         return {"status": "unavailable", "reason": "unsupported_original_build"}
     try:
         raw = _code_slice(image)
-        _need(all(_call(raw, *edge) for edge in (_MOVE, _RELEASE)), "worker_calls_unverified")
+        # Both exact byte checks still gate the decoder. Prefer release
+        # within each phase; never look for a replacement instruction.
+        for label, edge in _ANCHORS:
+            _require_raw_call(raw, label, *edge)
         try:
             decoded = decode_fixed_worker()
         except Exception:
             raise _Refused("decoder_unverified") from None
         rows = _rows(decoded)
-        _need(all(_decoded_call(rows, *edge) for edge in (_MOVE, _RELEASE)), "worker_calls_unverified")
+        for label, edge in _ANCHORS:
+            _require_decoded_call(rows, label, *edge)
     except _Refused as exc:
         return {"status": "unavailable", "reason": str(exc)}
     return {"status": "static_review", "dispatch": "type2_call_site_verified",

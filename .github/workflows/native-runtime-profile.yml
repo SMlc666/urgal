@@ -709,11 +709,11 @@ jobs:
                 } finally { $source.Dispose() }
               } catch {}
               if ($rows.Count -eq 1 -and $rows[0] -is [string]) {
-                if ($staticExit -eq 0 -and $rows[0] -cmatch '^\{"status":"static_review","dispatch":"type2_call_site_verified","record_order":"(?<order>local_front_and_count_before_call|unverified)"\}$') {
+                if ($staticExit -eq 0 -and $rows[0] -cmatch '\A\{"status":"static_review","dispatch":"type2_call_site_verified","record_order":"(?<order>local_front_and_count_before_call|unverified)"\}\z') {
                   Write-Output ('HY_RELEASE_STATIC=' + $Matches.order)
                   exit 0
                 }
-                if ($staticExit -eq 2 -and $rows[0] -cmatch '^\{"status":"unavailable","reason":"(?<reason>staged_read_unavailable|staged_source_changed|unsupported_original_build|pe_layout_unverified|worker_mapping_unverified|worker_calls_unverified|decoder_unverified)"\}$') {
+                if ($staticExit -eq 2 -and $rows[0] -cmatch '\A\{"status":"unavailable","reason":"(?<reason>staged_read_unavailable|staged_source_changed|unsupported_original_build|pe_layout_unverified|worker_mapping_unverified|decoder_unverified|(?:release|move)_(?:raw_opcode|raw_target|decoded_site|decoded_opcode|decoded_target|decoded_width)_unverified)"\}\z') {
                   Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason)
                   exit 2
                 }
