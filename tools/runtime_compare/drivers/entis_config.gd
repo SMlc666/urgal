@@ -411,7 +411,7 @@ func _flush_title_result(nonce: String, result: Dictionary) -> void:
 	quit(2 if result.kind == "refused" else 0)
 
 
-func _authored_title_action(host: UrgalLauncher, player: Variant, offer: Dictionary, selected: String) -> Dictionary:
+static func _authored_title_action(host: UrgalLauncher, player: Variant, offer: Dictionary, selected: String) -> Dictionary:
 	if submit_title_action(player, offer, selected).get("name") != selected:
 		return _title_refusal("port_action_unverified")
 	var tracked := watch_title_receipt(player, offer, selected)
@@ -420,10 +420,11 @@ func _authored_title_action(host: UrgalLauncher, player: Variant, offer: Diction
 	var signal_: Signal = player.host.native_command_consumed
 	if signal_.connect(tracked.listener) != OK:
 		return _title_refusal("port_consume_arm_unverified")
+	var frame_tick := host.get_tree().process_frame
 	var deadline := Time.get_ticks_msec() + 20_000
 	var result := {}
 	while Time.get_ticks_msec() < deadline:
-		await process_frame
+		await frame_tick
 		if not is_instance_valid(player) or host.active_player != player or not player.is_running \
 				or tracked.state.seen > 1 or (tracked.state.seen == 1 and tracked.state.name.is_empty()):
 			break
@@ -441,6 +442,10 @@ func _authored_title_action(host: UrgalLauncher, player: Variant, offer: Diction
 		var scene := _title_successor_scene(player, vm)
 		if not scene.is_empty():
 			result = seal_title_action(tracked, scene)
+			if not result.is_empty():
+				# Same published ready tick; local aliases never leave this child.
+				var catalog := read_modal_catalog(player, arm_modal_catalog(player, scene))
+				result["successor_catalog"] = "unverified" if catalog.is_empty() else "observed"
 			break
 	if not signal_.is_null() and signal_.is_connected(tracked.listener):
 		signal_.disconnect(tracked.listener)

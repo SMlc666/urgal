@@ -31,6 +31,7 @@ class TitleChannel:
     timed: bool
     trace_scene_ready: bool = False
     closed_refusals: dict[str, frozenset[str]] | None = None
+    successor_catalog: bool = False
 
 
 _CHANNEL_FAMILIES = (b"ENTIS_TITLE_CHANNEL_", b"HY_TITLE_CHANNEL_")
@@ -46,6 +47,7 @@ _HY_AUTHORED = TitleChannel(
     HY_CODES, HY_STATES, False)
 
 ENTIS_AUTHORED_ADAPTER = "entis_port_title"
+ENTIS_SUCCESSOR_CATALOG_STATES = frozenset({"observed", "unverified"})
 _ENTIS_REFUSALS = {
     "offer": frozenset({"port_codec_not_loaded", "port_game_boot_unverified", "port_title_wait_unverified",
                         "port_title_poll_unverified", "port_title_return_unverified", "port_title_owner_unverified",
@@ -61,7 +63,8 @@ ENTIS_PORT_REFUSALS = frozenset().union(*_ENTIS_REFUSALS.values(), {"port_child_
 _ENTIS_AUTHORED = TitleChannel(
     b"ENTIS_TITLE_CHANNEL_V1 ", "tools/runtime_compare/drivers/entis_config.gd",
     "--entis-authored-title-channel-v1", {"config": b"C", "continue": b"L"},
-    ("config", "load"), False, trace_scene_ready=True, closed_refusals=_ENTIS_REFUSALS)
+    ("config", "load"), False, trace_scene_ready=True, closed_refusals=_ENTIS_REFUSALS,
+    successor_catalog=True)
 
 
 class TitlePortFailure(Refused):
@@ -74,6 +77,7 @@ class TitlePort:
         self.timeout = timeout
         self.sent = False
         self.scene = "title"
+        self.successor_catalog = None
         self.output = Queue()
         self.reader = Thread(target=self._read_pipe, daemon=True)
         self.reader.start()
@@ -129,8 +133,15 @@ class TitlePort:
             # terminal record, pipe EOF and the expected owned child exit.
             self._wait_closed(2)
             raise TitlePortFailure(row["reason"])
-        if (type(row) is not dict or set(row) != fields | {"kind", "nonce"}
-                or row["kind"] != kind or row["nonce"] != self.nonce):
+        if type(row) is not dict or row.get("kind") != kind or row.get("nonce") != self.nonce:
+            raise Refused("explore_action_receipt")
+        expected = fields | {"kind", "nonce"}
+        if kind == "action" and self.channel.successor_catalog and "successor_catalog" in row:
+            catalog = row["successor_catalog"]
+            if type(catalog) is not str or catalog not in ENTIS_SUCCESSOR_CATALOG_STATES:
+                raise Refused("explore_action_receipt")
+            expected.add("successor_catalog")
+        if set(row) != expected:
             raise Refused("explore_action_receipt")
         return row
 
@@ -183,6 +194,7 @@ class TitlePort:
         if row["scene"] not in self.channel.scenes or type(relative) is not int or not 0 <= relative <= 5_000_000:
             raise Refused("explore_settlement")
         self.scene = row["scene"]
+        self.successor_catalog = row.get("successor_catalog")
         if self.accepts is not None:
             self.accepts.append(name)
         yield _stream(self.header, accepted_action(name), scene_state(self.scene, relative), {"end": True})

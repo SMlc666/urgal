@@ -464,7 +464,7 @@ func _exercise_title_projection_refusals(launcher: Variant, game: String, path: 
 
 # A real generated modal reaches the profile's typed Config return site,
 # with synthetic controls. Only the existing title operation is ever sent.
-func _exercise_modal_catalog(launcher: UrgalLauncher, game: String, path: String) -> void:
+func _exercise_modal_catalog(launcher: UrgalLauncher, game: String, path: String, projected: bool) -> void:
 	_write_discovery_fixture(path, false, "title", true)
 	var p: Variant = _boot_discovery(launcher, game, false)
 	if p == null:
@@ -488,43 +488,38 @@ func _exercise_modal_catalog(launcher: UrgalLauncher, game: String, path: String
 	var outside := _discovery_sprite(vm, Vector2i(930, 0), Color.RED, "GENERATED_OFFSCREEN") as CSX_HOST.HostSprite
 	var anonymous := _discovery_sprite(vm, Vector2i(374, 0), Color.RED, "GENERATED_EMPTY") as CSX_HOST.HostSprite
 	anonymous.btn_id = ""
+	if not projected:
+		first.enable(false)
+		second.enable(false)
 	for child: CSX_HOST.HostSprite in [first, second, disabled, hidden, outside, anonymous]:
 		config.add_sprite(1, child)
 
 	var title := await _wait_discovery_offer(p)
 	_check(not title.is_empty() and ENTIS_COMPARE.arm_modal_catalog(p, "config").is_empty(),
 		"Title projection is not a successor catalog checkpoint")
-	if ENTIS_COMPARE.submit_title_action(p, title, "config") != {"name": "config"}:
-		_check(false, "Generated successor catalog must enter via actual Title Config")
-	else:
-		var watch := ENTIS_COMPARE.watch_title_receipt(p, title, "config")
-		if watch.is_empty():
-			_check(false, "Generated successor catalog must arm the exact Title consumption")
+	var result := await ENTIS_COMPARE._authored_title_action(launcher, p, title, "config")
+	var expected := "observed" if projected else "unverified"
+	_check(result == {"kind": "action", "accepted": "config", "scene": "config", "successor_catalog": expected},
+		"The owned action keeps typed Config readiness; its same-frame catalog is only a fixed enum")
+	var lease := ENTIS_COMPARE.arm_modal_catalog(p, "config")
+	_check(not lease.is_empty() and p.host.pending_command_count() == 0
+		and (vm.data_by_name["receipt"] as CSX_HOST.HostWndSpriteCmd).fields.get("strID") == "ID_CONFIG",
+		"The actual Config poll is ready without submitting a modal command")
+	if not lease.is_empty():
+		var catalog := ENTIS_COMPARE.read_modal_catalog(p, lease)
+		if projected:
+			_check(catalog == {"scene": "config", "commands": [["GENERATED_COMMAND", ""], ["GENERATED_COMMAND", "generated/other"]]},
+				"Projected Config provides the two qualified aliases, not disabled, hidden, unbound or offscreen controls")
+			_exercise_catalog_refusals(p, vm, window, first, second)
 		else:
-			p.host.native_command_consumed.connect(watch.listener)
-			var lease := {}
-			var deadline := Time.get_ticks_msec() + 2000
-			while Time.get_ticks_msec() < deadline and p.is_running:
-				await process_frame
-				if watch.state.seen == 1 and watch.state.name == "config":
-					lease = ENTIS_COMPARE.arm_modal_catalog(p, "config")
-					if not lease.is_empty():
-						break
-			p.host.native_command_consumed.disconnect(watch.listener)
-			if lease.is_empty():
-				_check(false, "Generated Config must publish its owned input-ready continuation")
-			else:
-				_check(ENTIS_COMPARE.read_modal_catalog(p, lease) == {
-					"scene": "config", "commands": [["GENERATED_COMMAND", ""], ["GENERATED_COMMAND", "generated/other"]]},
-					"Projected Config provides the two qualified aliases, not disabled, hidden, unbound or offscreen controls")
-				_check(ENTIS_COMPARE.read_modal_catalog(p, lease).is_empty(),
-					"The same catalog cannot be read twice")
-				_exercise_catalog_refusals(p, vm, window, first, second)
+			_check(catalog.is_empty(), "Ready Config without eligible controls is not an observed catalog")
+		_check(ENTIS_COMPARE.read_modal_catalog(p, lease).is_empty(), "The same catalog cannot be read twice")
 	trace.finish()
 	DirAccess.remove_absolute(trace_path)
 	launcher.stop_game()
 	if failures == 0:
-		print("PASS generated Entis Config catalog: actual published modal, two qualified projected aliases, no modal input")
+		print("PASS generated Entis Config catalog: actual published modal, two qualified projected aliases, no modal input"
+			if projected else "PASS generated Entis Config catalog: ready modal with unverified successor, no modal input")
 
 
 func _exercise_catalog_refusals(p: Variant, vm: CSX_VM, window: CSX_HOST.HostWindow,
@@ -1131,7 +1126,8 @@ func _run() -> void:
 	_check(launcher.active_engine != null and launcher.active_engine.get_runtime_status().running, "New session did not run")
 	launcher.stop_game()
 	await _exercise_title_discovery(launcher, game, path)
-	await _exercise_modal_catalog(launcher, game, path)
+	await _exercise_modal_catalog(launcher, game, path, true)
+	await _exercise_modal_catalog(launcher, game, path, false)
 	DirAccess.remove_absolute(path)
 	launcher.free()
 	DirAccess.remove_absolute(empty)
