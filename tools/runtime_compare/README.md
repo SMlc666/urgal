@@ -254,6 +254,32 @@ input XML loading and exercises both Title branches, a return to Title,
 and a cancel request that opens a nested modal. This qualifies the owned
 player path, not the stock game, media, timing, or parity.
 
+For a local owned-only diagnostic with the pinned source already available,
+run `python3 tools/runtime_compare/compare_entis_owned.py PINNED_ZIP GODOT EMPTY_RUN_DIR --route port_title --port-continuous`
+(include the verified `--windows-codec` on Windows). The continuous option
+requires the exact existing archive instead of a loose game directory. The
+existing stager verifies the archive and includes `system/input.xml` along
+with the other pinned members; no data is fetched and no stock executable
+is run. The older staged-game command and hosted `entis-yosuga-port-title`
+default still take one action.
+
+On the canonical owner's `main`, the same hosted profile accepts
+`entis_config_source=cache` and the default-off `entis_port_continuous=true`;
+leave every other input at its default. It restores the existing exact
+encrypted cache, with no Drive fallback, then passes the authenticated ZIP
+directly to that diagnostic. Only the bounded `ENTIS_PORT_CONTINUOUS` receipt
+is emitted after private cleanup. A green job means the right-only receipt
+closed; `original` and `comparison` remain `not_run`.
+
+The probe samples at most eight actions from fresh live offers, preferring
+less-exercised offers rather than a prescribed route. Every counted step
+must pass its exact accepted-action and settled owner checks. After a clean
+child exit and stage removal, it reports only the step count, maximum
+observed modal depth and an explicitly incomplete frontier. An unverified
+receipt or cleanup emits no certified prefix. An observed right response
+still exits 3 with both `status` and `original` set to `not_run`; it is not an
+original-led run, a unique route count or a parity verdict.
+
 ## Authored checkpoint: Entis/Yosuga
 
 [`entis_yosuga_title_r1.json`](profiles/entis_yosuga_title_r1.json) binds

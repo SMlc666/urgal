@@ -9,11 +9,16 @@ import re
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 from adapters import entis_yosuga_native as native
-from compare import Refused, _discovery_view, _header, _mismatch, _state_key, compare, load_profile, read_trace
-from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_PORT_REFUSALS, ENTIS_SUCCESSOR_CATALOG_STATES,
-                           TitlePortFailure, accepted_action, scene_state, start_entis_authored_title_port)
+from compare import (MAX_EXPLORE_DEPTH, Refused, _discovery_view, _header, _mismatch, _state_key,
+                     compare, load_profile, read_trace)
+from stage_entis_original import stage
+from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, ENTIS_PORT_REFUSALS,
+                           ENTIS_SUCCESSOR_CATALOG_STATES, _ENTIS_INPUT_EVENTS, TitlePortFailure,
+                           accepted_action, scene_state, start_entis_authored_input_port,
+                           start_entis_authored_title_port)
 from native.windows_yosuga_inline import (DIALOGUE_EMPTY_LATCH_REASONS, DIALOGUE_PHASE_PREFIX,
                                           DIALOGUE_PHASES, DIALOGUE_WITNESS_REASONS)
 
@@ -196,13 +201,7 @@ def _title_channel_failure(phase, error):
     return _not_run(reason)
 
 
-def _port_title_only(game, godot, run, tree):
-    profile = {
-        "id": "entis_yosuga_title_channel_r1",
-        "right": {"adapter": ENTIS_AUTHORED_ADAPTER, "fingerprint": tree},
-        "events": {"scene.ready": {"fields": {"scene": "str"}},
-                   "action.accepted": {"fields": {"name": "str"}}},
-    }
+def _import_owned_port(godot, run):
     try:
         env = _port_env(run)
         imported = command([str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(ROOT),
@@ -213,6 +212,19 @@ def _port_title_only(game, godot, run, tree):
         return _not_run("port_import_failed")
     if imported.returncode:
         return _not_run("port_import_failed")
+    return None
+
+
+def _port_title_only(game, godot, run, tree):
+    profile = {
+        "id": "entis_yosuga_title_channel_r1",
+        "right": {"adapter": ENTIS_AUTHORED_ADAPTER, "fingerprint": tree},
+        "events": {"scene.ready": {"fields": {"scene": "str"}},
+                   "action.accepted": {"fields": {"name": "str"}}},
+    }
+    failure = _import_owned_port(godot, run)
+    if failure is not None:
+        return failure
     phase = "port_validate"
 
     def progress(step):
@@ -251,10 +263,104 @@ def _port_title_only(game, godot, run, tree):
     return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run", "right": right}, 3
 
 
-def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):
+def _walk_owned_input(profile, port, progress):
+    def observe():
+        state, offered, terminal, complete = _discovery_view(profile, port, include_catalog=True)
+        fields = dict(state[1])
+        scene, depth = fields["scene"], fields["modal_depth"]
+        if scene == "title" and depth == 0:
+            allowed = {"config", "continue"}
+        elif scene == "front_modal" and 1 <= depth <= 64:
+            allowed = {"cancel_request"}
+        else:
+            raise Refused("explore_view")
+        if terminal or complete or len(set(offered)) != len(offered) or not set(offered) <= allowed:
+            raise Refused("explore_view")
+        return state, offered, depth
+
+    view = observe()
+    if _header(profile, "right", port.header) != "ready" or dict(view[0][1])["scene"] != "title":
+        raise Refused("explore_view")
+    visits = {}
+    depth = 0
+    for _ in range(MAX_EXPLORE_DEPTH):
+        enabled = view[1]
+        if not enabled:
+            break
+        # Prefer less-exercised live offers, not a known route or destination.
+        action = min(enabled, key=lambda name: (visits.get(name, 0), name))
+        progress("port_response")
+        callback = port.actions.get(action)
+        if observe() != view or not callable(callback):
+            raise Refused("explore_action_receipt")
+        rows = None
+        with callback() as stream:
+            rows = read_trace(profile, "right", stream)
+        progress("port_settlement")
+        view = observe()
+        if not rows or len(rows) != 2 or rows[0] != accepted_action(action) or _state_key(rows[1]) != view[0]:
+            raise Refused("explore_settlement")
+        visits[action] = visits.get(action, 0) + 1
+        depth = max(depth, view[2])
+    return {"status": "observed", "catalog_complete": False, "verified_steps": sum(visits.values()),
+            "max_modal_depth": depth, "frontier": "action_limit" if view[1] else "actions_unverified"}
+
+
+def _port_input_only(game, godot, run, tree):
+    failure = _import_owned_port(godot, run)
+    if failure is not None:
+        return failure
+    profile = {"right": {"adapter": ENTIS_INPUT_ADAPTER, "fingerprint": tree}, "events": _ENTIS_INPUT_EVENTS}
+    phase = "port_validate"
+
+    def progress(step):
+        nonlocal phase
+        if step in _PORT_TITLE_FAILURES:
+            phase = step
+
+    try:
+        with start_entis_authored_input_port(godot, profile, game, port_tree=tree, progress=progress) as port:
+            right = _walk_owned_input(profile, port, progress)
+    except Exception as error:
+        result, code = _title_channel_failure(phase, error)
+        # Do not release an observed prefix on an unsealed response or close.
+        return dict(result, original="not_run", right={"status": "incomplete", "catalog_complete": False}), code
+    return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run", "right": right}, 3
+
+
+def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None,
+                  port_continuous=False):
     right_title = route == RIGHT_TITLE_ROUTE
-    if (route not in ROUTE_PROFILES and not right_title) or (right_title and prior_original_trace is not None):
+    if ((route not in ROUTE_PROFILES and not right_title) or (right_title and prior_original_trace is not None)
+            or (port_continuous and not right_title)):
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
+    needs_codec = route != "title"
+    if windows_codec is not None and (not needs_codec or os.name != "nt"):
+        return {"status": "not_run", "first": {"kind": "unexpected_port_codec"}}, 2
+    if needs_codec and os.name == "nt" and windows_codec is None:
+        return {"status": "not_run", "first": {"kind": "entis_codec_unavailable"}}, 2
+    if not port_continuous:
+        return _compare_staged(game, godot, run, route=route, windows_codec=windows_codec,
+                               prior_original_trace=prior_original_trace)
+    # The input filter has no separate loose-file pin. Stage it from the
+    # authenticated whole archive, with all existing member checks, and
+    # destroy the disposable stage before returning any right-only receipt.
+    try:
+        with tempfile.TemporaryDirectory(prefix="entis-input-stage-", dir=run) as private:
+            staged_game = Path(private) / "game"
+            try:
+                stage(game, staged_game, include_input_filter=True)
+            except (OSError, ValueError, zipfile.BadZipFile):
+                return _not_run("port_stage_unverified")
+            result = _compare_staged(staged_game, godot, run, route=route, windows_codec=windows_codec,
+                                     prior_original_trace=None, port_continuous=True)
+    except OSError:
+        return _not_run("port_cleanup_unverified")
+    return result
+
+
+def _compare_staged(game, godot, run, *, route, windows_codec, prior_original_trace, port_continuous=False):
+    right_title = route == RIGHT_TITLE_ROUTE
     # Preserve historical timeout behavior for other profiles. First
     # dialogue and right-only Title label timeouts at their own subprocess
     # boundary without surfacing TimeoutExpired argv, output, or stderr.
@@ -267,10 +373,6 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             return error
 
     needs_codec = route != "title"
-    if windows_codec is not None and (not needs_codec or os.name != "nt"):
-        return {"status": "not_run", "first": {"kind": "unexpected_port_codec"}}, 2
-    if needs_codec and os.name == "nt" and windows_codec is None:
-        return {"status": "not_run", "first": {"kind": "entis_codec_unavailable"}}, 2
     if not right_title:
         profile_path = HERE / "profiles" / ROUTE_PROFILES[route]
         with profile_path.open("rb") as f:
@@ -306,7 +408,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
     if prepared.returncode:
         return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
     if right_title:
-        return _port_title_only(game, godot, run, tree)
+        return (_port_input_only if port_continuous else _port_title_only)(game, godot, run, tree)
     trace_dir = run / "port"
     isolated_port = None
     trace_dir.mkdir()
@@ -423,15 +525,19 @@ def main():
     cli.add_argument("godot", type=Path)
     cli.add_argument("run", type=Path)
     cli.add_argument("--route", choices=(*ROUTE_PROFILES, RIGHT_TITLE_ROUTE), default="title")
+    cli.add_argument("--port-continuous", action="store_true",
+                     help="opt-in owned port_title probe; supply the pinned source ZIP instead of a staged game")
     cli.add_argument("--windows-codec", type=Path)
     cli.add_argument("--prior-original-trace", type=Path)
     a = cli.parse_args()
     failure = "port_inputs_unavailable" if a.route == RIGHT_TITLE_ROUTE else "capture_unavailable"
     try:
-        resolved = tuple(path.resolve(strict=True) for path in (a.game, a.godot, a.run))
+        # Preserve the source archive's own symlink check in the pinned stager.
+        game = a.game.absolute() if a.port_continuous else a.game.resolve(strict=True)
+        resolved = game, a.godot.resolve(strict=True), a.run.resolve(strict=True)
         failure = "capture_unavailable"
         summary, rc = compare_owned(*resolved, route=a.route, windows_codec=a.windows_codec,
-                                    prior_original_trace=a.prior_original_trace)
+                                    prior_original_trace=a.prior_original_trace, port_continuous=a.port_continuous)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         summary, rc = _not_run(failure)
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))

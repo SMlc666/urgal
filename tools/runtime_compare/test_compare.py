@@ -1112,6 +1112,8 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
     def test_authored_input_port_keeps_live_title_and_modal_owners(self):
+        import compare_entis_owned as owned
+
         tree = "e" * 40  # Generated staged files through the ordinary launcher.
         profile = {**self.profile, "right": {"adapter": ENTIS_INPUT_ADAPTER, "fingerprint": tree},
                    "events": {**self.profile["events"], "scene.ready": {"fields": {
@@ -1146,6 +1148,16 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                     act("cancel_request", nested, ["cancel_request"])
                     act("cancel_request", title, enabled)
                 self.assertEqual(port.proc.returncode, 0)
+                # The codec gate already imported this project. The real
+                # probe chooses live offers and reports only after close.
+                with patch.object(owned, "_import_owned_port", return_value=None):
+                    summary, rc = owned._port_input_only(game, self.godot, game.parent, tree)
+                self.assertEqual(rc, 3)
+                self.assertEqual(summary, {"status": "not_run", "first": {"kind": "original_not_run"},
+                                           "original": "not_run", "right": {
+                                               "status": "observed", "catalog_complete": False,
+                                               "verified_steps": 8, "max_modal_depth": 2,
+                                               "frontier": "action_limit"}})
 
 
 class GeneratedTitleDiagnosticTests(unittest.TestCase):
