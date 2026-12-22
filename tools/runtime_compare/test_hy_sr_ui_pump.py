@@ -462,6 +462,15 @@ def title_release(kind=2, y=151, count=1, click=1, receiver=TITLE, unclosed=Fals
                 click=[dict(receiver=receiver, thread=17, unclosed=unclosed)] * click)
 
 
+def authored_flat_title():
+    return [census_call(), rpc("titleOffer"), closed_arm(), census_call(), closed_hover(), title_hover(),
+            closed_capture(), flat_title_press()]
+
+
+def with_rows(call, *rows):
+    return {**call, "rows": (*call["rows"], *rows)}
+
+
 def title_selector(handler=0x449390):
     return census_call(
         (0x5DC76C, u32(0x58C624)), (0x58C624, u32(SEL)), (SEL, u32(0x58CBAC)),
@@ -893,6 +902,110 @@ class HyTitleActionHookTests(unittest.TestCase):
             self.assertFalse(state["observed"])
             self.assertFalse(state["selector_ready"])
 
+    def test_authored_release_audit_distinguishes_no_sample_idle_and_open_queue(self):
+        result = rpc("titleActionResult")
+        out = title_pointer(*authored_flat_title(), result, census_call(caller=WRAPPER + 1), result,
+            *[census_call()] * 260, dict(title_release(), during=[result]), result,
+            title_selector(), result)
+        rows = out["returns"][4:]
+        parsed = []
+        for row in rows:
+            parsed.append(pointer._native_result(row, 1, parsed[-1] if parsed else None))
+        self.assertEqual([(r["release"], r["callback"], r["selector"], r["empty_closes"]) for r in parsed], [
+            ("waiting", "none", "not_attempted", 0), ("waiting", "none", "not_attempted", 0),
+            ("entry_verified", "none", "not_attempted", 255), ("observed", "returned", "waiting", 255),
+            ("observed", "returned", "ready", 255)])
+        self.assertEqual([row["observed"] for row in rows], [False, False, False, True, True])
+        self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+
+    def test_authored_release_audit_classifies_exact_first_refusal_without_loosening(self):
+        result = rpc("titleActionResult")
+        base = title_release(click=0)
+        chain = ((ROOT + 0x54, u32(PANEL)), (PANEL + 0x54, u32(MENU)), (MENU + 0x54, u32(FREE)),
+                 (START + 0x54, u32(0)), (FREE + 0x54, u32(0)))
+        cases = (
+            (title_release(count=2, click=0), "queue_count", "none"),
+            (with_rows(base, (HYP + 0x360, u32(1))), "queue_slot", "none"),
+            (title_release(kind=1, click=0), "queue_type", "none"),
+            (title_release(y=152, click=0), "queue_point", "none"),
+            (dict(base, tear={"at": ROOT + 0x54, "n": 2, "rows": [(RELEASE, [3])]}),
+             "queue_changed", "none"),
+            (with_rows(base, *chain), "held_capture_shape_changed", "none"),
+            (with_rows(base, (ROOT + 0x54, u32(START))), "held_capture_route_mismatch", "none"),
+            (with_rows(base, (FREE + 0x51, [0])), "held_pressed_flag_missing", "none"),
+            (with_rows(base, (HYP + 0x32C, u32(71))), "held_cursor_mismatch", "none"),
+            (with_rows(base, (HYP + 0x14C, u32(1))), "native_window_mismatch", "none"),
+            (dict(base, thread=18), "worker_scope", "none"),
+            (title_release(receiver=ROOT), "callback_receiver", "none"),
+            (dict(title_release(), click=[dict(receiver=TITLE, thread=18)]), "callback_scope", "none"),
+            (title_release(click=2), "callback_duplicate", "returned"),
+            (base, "callback_missing", "none"),
+            (title_release(unclosed=True), "callback_unclosed", "entered"),
+            (dict(title_release(), between=[(HYP + 0x388, u32(1))]), "queue_undrained", "returned"),
+            (dict(title_release(), between=[(HYP + 0x388, u32(0)), (HYP + 0x14C, u32(1))]),
+             "close_scope", "returned"),
+            (dict(title_release(), reenter=True), "reentrant_pump", "returned"),
+            (dict(title_release(), caller=WRAPPER + 1), "callback_outside", "outside_unbound"),
+            (dict(title_release(count=0)), "callback_outside", "outside_scoped"),
+        )
+        for frame, reason, callback in cases:
+            with self.subTest(reason=reason, callback=callback):
+                out = title_pointer(*authored_flat_title(), frame, result, title_selector(), result)
+                first, after = out["returns"][-2:]
+                self.assertEqual(first, after)
+                self.assertEqual((after["observed"], after["selector_ready"], after["refused"]), (False, False, True))
+                self.assertEqual(pointer._native_result(after, 1),
+                    {"release": reason, "callback": callback, "selector": "not_attempted",
+                     "close_pending": False, "empty_closes": int(frame == title_release(count=0))})
+                self.assertEqual(out["messages"], [])
+        # An open native wrapper is not accepted merely because the code
+        # site entered and returned. Also don't read an invented closure.
+        row = title_pointer(*authored_flat_title(), dict(title_release(), unclosed=True), result)["returns"][-1]
+        self.assertEqual(pointer._native_result(row, 1),
+                         {"release": "entry_verified", "callback": "returned", "selector": "not_attempted",
+                          "close_pending": False, "empty_closes": 0})
+        self.assertFalse(row["observed"])
+
+    def test_refused_release_keeps_same_wrapper_callback_as_nonadmitting_diagnostic(self):
+        result = rpc("titleActionResult")
+        for options, seen in (({}, "outside_scoped"), ({"receiver": ROOT}, "outside_receiver"),
+                              ({"click": 0}, "none")):
+            with self.subTest(seen=seen):
+                wrong = dict(title_release(kind=1, **options), during=[result])
+                out = title_pointer(*authored_flat_title(), wrong, result, title_release(), title_selector(), result)
+                opened, closed, later = out["returns"][-3:]
+                self.assertEqual(pointer._native_result(opened, 1),
+                                 {"release": "queue_type", "callback": "none", "selector": "not_attempted",
+                                  "close_pending": True, "empty_closes": 0})
+                self.assertEqual(pointer._native_result(closed, 1, pointer._native_result(opened, 1)),
+                    {**pointer._native_result(opened, 1), "callback": seen, "close_pending": False})
+                self.assertEqual(closed, later)
+                self.assertFalse(closed["observed"])
+
+    def test_release_diagnostics_never_replace_pre_admission_press_loss(self):
+        out = title_pointer(*authored_flat_title()[:-1], title_release(count=0))
+        held = out["returns"][-1]
+        self.assertEqual((held["reason"], held["loss"], held["shape"]),
+                         ("scope_lost", "scope_or_read_refused", None))
+        untouched = title_pointer(*authored_flat_title()[:-2], title_release(count=0), rpc("titleActionResult"))
+        self.assertEqual(untouched["returns"][-1], {"observed": False, "selector_ready": False, "refused": True})
+
+    def test_authored_selector_receipt_requires_fresh_entry_and_matching_close(self):
+        result = rpc("titleActionResult")
+        same = title_selector()
+        failed_close = dict(same, between=[(SEL_PANEL + 0x10C, u32(TITLE))])
+        changed_close = dict(same, between=[(ROOT + 0x34, u32(ROOT_MEMBERS + 4)),
+                                           (ROOT + 0x38, u32(ROOT_MEMBERS + 8)),
+                                           (ROOT_MEMBERS + 4, u32(SEL_PANEL))])
+        out = title_pointer(*authored_flat_title(), title_release(), result, title_selector(0x44924C), result,
+                            failed_close, result, changed_close, result,
+                            with_rows(same, (ROOT + 0x34, u32(ROOT_MEMBERS))), result)
+        rows = out["returns"][4:]
+        self.assertEqual([pointer._native_result(row, 1)["selector"] for row in rows],
+                         ["waiting", "entry_panel_binding", "close_panel_binding", "close_binding_changed", "ready"])
+        self.assertEqual([row["selector_ready"] for row in rows], [False, False, False, False, True])
+        self.assertTrue(all(row["observed"] and not row["refused"] for row in rows))
+
     def test_capture_audit_matches_legacy_reads_and_distinguishes_held_failures(self):
         def exercise(audit):
             admit = rpc("admitTitleUp", 1, True) if audit else rpc("admitTitleUp", 1)
@@ -1105,6 +1218,33 @@ class HyTitleActionHookTests(unittest.TestCase):
 
 
 class HyTitleActionHostTests(unittest.TestCase):
+    def test_authored_native_result_rejects_raw_stale_and_contradictory_replies(self):
+        good = {"observed": False, "selector_ready": False, "refused": True, "audit": {
+            "id": 7, "release": "queue_type", "callback": "outside_scoped", "selector": "not_attempted",
+            "empty_closes": 2, "close_pending": False}}
+        parsed = pointer._native_result(good, 7)
+        self.assertEqual(set(parsed), {"release", "callback", "selector", "empty_closes", "close_pending"})
+        self.assertEqual(pointer._native_result(good, 7, parsed), parsed)
+        for bad in (None, {}, {**good, "audit": []}, {**good, "selector_ready": True},
+                    {**good, "refused": False}, {**good, "observed": True},
+                    *({**good, "audit": {**good["audit"], **delta}} for delta in (
+                        {"id": True}, {"id": 8}, {"raw": 0xBABE}, {"release": "private/path"},
+                        {"release": []}, {"callback": "private/value"}, {"callback": ["inside"]},
+                        {"selector": "ready"}, {"empty_closes": 256}, {"empty_closes": True}, {"close_pending": 1},
+                        {"release": "callback_missing", "callback": "none", "close_pending": True}))):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^unverified_title_result$"):
+                pointer._native_result(bad, 7)
+        for delta in ({"release": "queue_point"}, {"callback": "none"}, {"close_pending": True},
+                      {"empty_closes": 1}, {"empty_closes": 3}):
+            with self.subTest(replay=delta), self.assertRaisesRegex(ValueError, "^unverified_title_result$"):
+                pointer._native_result({**good, "audit": {**good["audit"], **delta}}, 7, parsed)
+        with self.assertRaisesRegex(ValueError, "^unverified_title_result$"):
+            pointer._native_result(good)
+        base = {key: good[key] for key in ("observed", "selector_ready", "refused")}
+        self.assertIsNone(pointer._native_result(base))
+        with self.assertRaisesRegex(ValueError, "^unverified_title_result$"):
+            pointer._native_result(base, 7)
+
     def test_one_closed_hover_host_requires_exact_scope_fresh_receipt_and_deadline(self):
         positive = {"id": 7, "admitted": True, "reason": "admitted", "closes": 1, "matches": 1}
         for value, elapsed, alive, okay, status in (

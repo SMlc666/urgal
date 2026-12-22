@@ -447,6 +447,78 @@ def _admission_poll(check_api, generation, alive, audit, *, now, wait, capture=F
     return live_poll(check, 1.5, owned, now=now, wait=wait) is True
 
 
+_RELEASE_PENDING = frozenset({"waiting", "entry_verified"})
+_RELEASE_CLOSE_REFUSALS = frozenset({"callback_missing", "callback_unclosed", "queue_undrained", "close_scope"})
+_RELEASE_REFUSALS = _RELEASE_CLOSE_REFUSALS | frozenset({
+    "worker_scope", "native_window_mismatch", "reentrant_pump", "read_unavailable",
+    "queue_slot", "queue_count", "queue_type", "queue_point", "queue_changed",
+    "capture_shape_changed", "held_capture_shape_changed", "held_read_unavailable", "callback_outside",
+    "callback_scope", "callback_receiver", "callback_duplicate",
+}) | frozenset("held_" + why for why in _HELD_SAMPLE)
+_CALLBACK_OUTSIDE = frozenset({"outside_unbound", "outside_scope", "outside_receiver",
+                              "outside_scoped", "outside_unreadable"})
+_CALLBACK = _CALLBACK_OUTSIDE | {"none", "entered", "returned"}
+_SELECTOR_PENDING = frozenset({"waiting", "entry_verified", "close_binding_changed"}) | frozenset(
+    phase + "_" + why for phase in ("entry", "close")
+    for why in ("worker_scope", "not_idle", "form_or_root", "panel_binding", "child_vector", "active_child"))
+_SELECTOR_REFUSED = frozenset({"refused_worker_scope", "refused_native_window_mismatch",
+                               "refused_read_unavailable", "refused_reentrant_pump", "refused_callback_outside"})
+_RELEASE_FIELDS = {"release", "callback", "selector", "empty_closes", "close_pending"}
+
+
+def _native_result(value, generation=None, previous=None):
+    """Validate the live result, and strip the per-child ID from optional diagnostics."""
+    flags = {"observed", "selector_ready", "refused"}
+    authored = generation is not None
+    if (type(value) is not dict or value.keys() != (flags | {"audit"} if authored else flags)
+            or any(type(value[key]) is not bool for key in flags)
+            or (value["selector_ready"] and (not value["observed"] or value["refused"]))):
+        raise ValueError("unverified_title_result")
+    if not authored:
+        return None
+    row = value["audit"]
+    if (type(row) is not dict or row.keys() != _RELEASE_FIELDS | {"id"}
+            or type(row["id"]) is not int or row["id"] != generation
+            or type(row["empty_closes"]) is not int or not 0 <= row["empty_closes"] <= _AUDIT_CAP
+            or type(row["close_pending"]) is not bool
+            or any(type(row[key]) is not str for key in ("release", "callback", "selector"))):
+        raise ValueError("unverified_title_result")
+
+    release, callback, selector = (row[key] for key in ("release", "callback", "selector"))
+    observed, ready, refused = (value[key] for key in ("observed", "selector_ready", "refused"))
+    if callback not in _CALLBACK:
+        raise ValueError("unverified_title_result")
+    if observed:
+        got = (release == "observed" and callback == "returned"
+               and selector in ({"ready"} if ready else _SELECTOR_REFUSED if refused else _SELECTOR_PENDING))
+    elif refused:
+        got = release in _RELEASE_REFUSALS and selector == "not_attempted"
+        required = {
+            "callback_outside": _CALLBACK_OUTSIDE, "callback_missing": {"none"},
+            "callback_unclosed": {"entered"}, "callback_duplicate": {"entered", "returned"},
+            "queue_undrained": {"returned"}, "close_scope": {"returned"},
+        }
+        if release in required:
+            got = got and callback in required[release]
+    else:
+        got = (release in _RELEASE_PENDING and selector == "not_attempted"
+               and callback in ({"none"} if release == "waiting" else {"none", "entered", "returned"}))
+    if (not got or (row["close_pending"] and (not refused or observed or release in _RELEASE_CLOSE_REFUSALS))):
+        raise ValueError("unverified_title_result")
+    if previous is not None:
+        earlier, before = previous["release"], previous["callback"]
+        if (row["empty_closes"] < previous["empty_closes"]
+                or (earlier != release and earlier not in _RELEASE_PENDING)
+                or (earlier == "entry_verified" and release == "waiting")
+                or (before not in {"none", callback} and not (before == "entered" and callback == "returned"))
+                or (earlier in _RELEASE_REFUSALS and not previous["close_pending"]
+                    and any(row[key] != previous[key] for key in _RELEASE_FIELDS))
+                or (previous["close_pending"]
+                    and row["empty_closes"] > previous["empty_closes"] + int(not row["close_pending"]))):
+            raise ValueError("unverified_title_result")
+    return {key: row[key] for key in _RELEASE_FIELDS}
+
+
 def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
                      *, expected_offer=None, closed_offers=None, pointer_audit=None, now=monotonic, wait=sleep):
     """Use one semantic offer in a fresh owned child, never retry a dose."""
@@ -529,25 +601,46 @@ def run_title_action(pid, api, action, timeout, next_timeout, alive, progress,
     if failure is not None:
         return None, "inline_title_action_pointer_refused"
 
-    observed = False
+    observed, previous = False, None
+    native_audit = pointer_audit.setdefault("native", {}) if attempt is not None else {}
+    native_audit["status"] = "deadline"
 
     def native():
-        nonlocal observed
-        value = api.title_action_result()
-        if (type(value) is not dict or value.keys() != {"observed", "selector_ready", "refused"}
-                or any(type(v) is not bool for v in value.values())
-                or (value["selector_ready"] and (not value["observed"] or value["refused"]))):
-            raise ValueError("unverified_title_result")
+        nonlocal observed, previous
+        try:
+            value = api.title_action_result()
+        except Exception:
+            native_audit["status"] = "rpc_error"
+            raise
+        try:
+            previous = _native_result(value, generation if closed_offers is not None else None, previous)
+        except ValueError:
+            native_audit["status"] = "malformed_reply"
+            raise
+        if previous is not None:
+            native_audit.update(previous)
         if value["observed"]:
             if not observed:
                 progress("title_native_callback_observed")
             observed = True
-        return value if value["selector_ready"] or value["refused"] else None
+        # Wait only for a refused in-flight wrapper's diagnostic close.
+        # It cannot turn into admission, send more input or extend the poll.
+        if value["refused"] and not (previous and previous["close_pending"]):
+            native_audit["status"] = "refused"
+            return value
+        if value["selector_ready"]:
+            return value
+        return None
 
     terminal = poll(native, next_timeout)
-    if not observed or not alive():
+    if (observed or attempt is not None) and not alive():
+        native_audit["status"] = "child_unavailable"
+        return None, "inline_title_action_native_unverified"
+    if not observed:
         return None, "inline_title_action_native_unverified"
     selector_ready = bool(terminal and terminal["selector_ready"] and foreground_owned_client(pid) == window)
+    if terminal and terminal["selector_ready"]:
+        native_audit["status"] = "selector_ready" if selector_ready else "window_unverified"
     if selector_ready:
         progress("title_selector_input_ready")
     return {"status": "native_observed", "action": action,

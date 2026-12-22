@@ -126,6 +126,8 @@ class HyOriginalExplorerTests(unittest.TestCase):
     def test_actual_explorer_closed_arm_keeps_host_dose_unattributed(self):
         for status, expected in (("armed", {"status": "native_observed", "action": "free_play",
                                              "selector_ready": True, "host_attributed": False}),
+                                 ("release_refused", {"status": "unverified", "action": "free_play",
+                                                      "reason": "inline_title_action_native_unverified"}),
                                  ("timeout", {"status": "unverified", "action": "free_play",
                                               "reason": "inline_title_action_arm_timeout"}),
                                  ("host_deadline", {"status": "unverified", "action": "free_play",
@@ -145,7 +147,7 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 def owned_with_arm(*args, **kwargs):
                     with self.owned(*args, **kwargs) as live:
                         api = live.ui.exports_sync
-                        if status == "armed":
+                        if status in {"armed", "release_refused"}:
                             api.await_closed_title_arm.return_value = {"status": "armed", "id": live.pid,
                                                                       "point": [61, 212]}
                         elif status == "host_deadline":
@@ -157,8 +159,17 @@ class HyOriginalExplorerTests(unittest.TestCase):
                         api.admit_title_up.return_value = {"id": live.pid, "admitted": True, "reason": "admitted",
                             "closes": 1, "matches": 1, "sample": "matched", "loss": "none", "current": None,
                             "shape": "flat"}
+                        received = {"id": live.pid, "release": "observed", "callback": "returned",
+                                    "selector": "ready", "empty_closes": 0, "close_pending": False}
                         api.title_action_result.return_value = {"observed": True, "selector_ready": True,
-                                                                "refused": False}
+                                                                "refused": False, "audit": received}
+                        if status == "release_refused":
+                            opened = dict(received, release="queue_type", callback="none",
+                                          selector="not_attempted", close_pending=True)
+                            closed = dict(opened, callback="outside_scoped", close_pending=False)
+                            api.title_action_result.side_effect = [
+                                {"observed": False, "selector_ready": False, "refused": True, "audit": row}
+                                for row in (opened, closed)]
                         yield live
 
                 def scoped_pair(pid, **kw):
@@ -180,13 +191,20 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 branch.arm_title_action.assert_not_called()
                 branch.title_arm_audit.assert_not_called()
                 right.never_send.assert_not_called()
-                self.assertEqual(tap.call_count, int(status == "armed"))
-                self.assertEqual(branch.title_action_result.call_count, int(status == "armed"))
-                if status == "armed":
+                self.assertEqual(tap.call_count, int(status in {"armed", "release_refused"}))
+                self.assertEqual(branch.title_action_result.call_count, {"armed": 1, "release_refused": 2}.get(status, 0))
+                action = dict(self.diag["action"])
+                if status in {"armed", "release_refused"}:
                     branch.admit_title_up.assert_called_once_with(92, True, 1500)
+                    native = action.pop("pointer_audit")["native"]
+                    self.assertEqual(native, {"close_pending": False, "empty_closes": 0, **(
+                        {"release": "observed", "callback": "returned", "selector": "ready",
+                         "status": "selector_ready"} if status == "armed" else
+                        {"release": "queue_type", "callback": "outside_scoped", "selector": "not_attempted",
+                         "status": "refused"})})
                 else:
                     branch.admit_title_up.assert_not_called()
-                self.assertEqual(self.diag["action"], expected)
+                self.assertEqual(action, expected)
                 self.assertEqual(result["status"], "not_run")
                 self.assertEqual(result["results"][1]["first"], {"kind": "explore_action_receipt", "side": "left"})
                 self.assertEqual(adapter.smoke_exit(result, self.diag), 3 if status == "armed" else 2)
