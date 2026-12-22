@@ -1,0 +1,266 @@
+"""Asset-free recording import through the regular explorer and owned wire validator."""
+from contextlib import contextmanager
+from copy import deepcopy
+from hashlib import sha256
+from io import BytesIO
+import json
+from queue import Queue
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from compare import load_profile
+from owned_explorer_pipe import OwnedPort
+from reference_replay import MAX_RECORDING_BYTES, replay_recorded_reference
+from title_channel import _stream, accepted_action
+
+_PROFILE = load_profile(_stream({
+    "schema": 1, "id": "offline_recording_fixture",
+    "left": {"adapter": "provided_fixture", "fingerprint": "layout-v1"},
+    "right": {"adapter": "owned_fixture", "fingerprint": "implementation-v1"},
+    "events": {"scene.ready": {"fields": {"scene": "str"}},
+               "action.accepted": {"fields": {"name": "str"}}},
+    "route": [{"expect": "scene.ready", "then": "not_a_replayed_action"}],
+}))
+_HEADER = {"schema": 1, **_PROFILE["left"], "status": "ready"}
+_CODES = {"choose_a": b"A", "choose_b": b"B", "dismiss": b"D"}
+_PREFIX, _NONCE = b"OWNED_FIXTURE ", "a" * 32
+
+
+def _ready(scene, t_us=0):
+    return {"event": "scene.ready", "t_us": t_us, "fields": {"scene": scene}}
+
+
+def _view(scene, *offers, terminal=False):
+    return {"state": _ready(scene), "enabled": list(offers),
+            "terminal": terminal, "catalog_complete": terminal}
+
+
+def _recording(choice, *, wrong=False, terminal=False):
+    # The same profile accepts independent choices; there is no route list
+    # in the comparator specifying which branch is actually recorded.
+    next_scene = {"choose_a": "pane_a", "choose_b": "pane_b"}[choice]
+    end = "landing" if choice == "choose_a" else "confirmation"
+    if wrong:
+        end = "unexpected"
+    return {"schema": 1, "header": _HEADER.copy(), "end": True,
+            "initial": _view("front", "choose_a", "choose_b"),
+            "steps": [
+                {"action": choice, "ready": _view(next_scene, "dismiss"),
+                 "window": [_HEADER.copy(), accepted_action(choice), _ready(next_scene, 31), {"end": True}]},
+                {"action": "dismiss", "ready": _view(end, terminal=terminal),
+                 "window": [_HEADER.copy(), accepted_action("dismiss"), _ready(end, 9), {"end": True}]},
+            ]}
+
+
+class _OwnedFixture:
+    # Independent, deterministic generated right behavior on a virtual wire.
+    # Only reply/close packets, never trace input, select its next state.
+    def __init__(self, only=None):
+        self.only = only
+        self.scene, self.actions, self.out = "front", [], Queue()
+        self.closed, self.exited = False, False
+        self.packet("offer", state=self.scene, enabled=self.offers())
+        self.stdout = SimpleNamespace(readline=lambda _: self.out.get(timeout=2))
+        self.stdin = SimpleNamespace(write=self.send, flush=lambda: None, close=self.finish)
+
+    def offers(self):
+        if self.scene == "front":
+            return [self.only] if self.only else ["choose_a", "choose_b"]
+        return ["dismiss"] if self.scene in ("pane_a", "pane_b") else []
+
+    def packet(self, kind, **data):
+        row = {"kind": kind, "nonce": _NONCE, "step": len(self.actions), **data}
+        self.out.put(_PREFIX + json.dumps(row).encode("ascii") + b"\n")
+
+    def send(self, data):
+        prefix = f"{_NONCE}:{len(self.actions)}:".encode("ascii")
+        assert data.startswith(prefix), "unexpected request sequence"
+        code = data[len(prefix):]
+        if code == b"X":
+            self.closed = True
+        else:
+            before = self.scene
+            action, = [name for name in self.offers() if _CODES[name] == code]
+            self.scene = {"choose_a": "pane_a", "choose_b": "pane_b"}.get(action)
+            if action == "dismiss":
+                self.scene = "landing" if before == "pane_a" else "confirmation"
+            self.actions.append(action)
+            self.packet("action", accepted=action, state=self.scene, enabled=self.offers())
+        return len(data)
+
+    def finish(self):
+        assert self.closed, "unrequested close"
+        self.packet("closed")
+        self.out.put(b"")
+        self.exited = True
+
+    def poll(self):
+        return 0 if self.exited else None
+
+    def wait(self, *, timeout):
+        assert self.exited
+        return 0
+
+
+class _CompleteFixturePort(OwnedPort):
+    def observe(self):
+        view = super().observe()
+        return {**view, "catalog_complete": True, "terminal": not view["enabled"]}
+
+
+@contextmanager
+def _right(sessions, *, cleanup_failure=False, only=None):
+    wire = _OwnedFixture(only)
+    sessions.append(wire.actions)
+    factory = _CompleteFixturePort if only else OwnedPort
+    port = factory(wire, {"schema": 1, **_PROFILE["right"], "status": "ready"},
+                     _NONCE, _PREFIX, _CODES, _ready, timeout=1)
+    try:
+        port._ready_reply()
+        yield port
+        port.close()
+        if cleanup_failure and wire.actions:
+            raise OSError("private path")
+    finally:
+        wire.out.put(b"")
+        port.receiver.join(timeout=2)
+        assert not port.receiver.is_alive()
+
+
+def _admit_fixture_state(row):
+    return row["fields"]["scene"] in {"front", "pane_a", "pane_b", "landing", "confirmation", "unexpected"}
+
+
+def _run(document, start_right, *, profile=_PROFILE, pin=None, source="generated_fixture",
+         admit_state=_admit_fixture_state):
+    raw = document if type(document) is bytes else json.dumps(document).encode("ascii")
+    return replay_recorded_reference(profile, BytesIO(raw), start_right,
+                                     expected_sha256=pin if pin is not None else sha256(raw).hexdigest(),
+                                     source=source, admit_state=admit_state)
+
+
+class RecordedReferenceTests(unittest.TestCase):
+    def test_admits_two_paths_without_inventing_an_unrecorded_branch(self):
+        for choice in ("choose_a", "choose_b"):
+            with self.subTest(choice=choice):
+                sessions = []
+                report = _run(_recording(choice), lambda: _right(sessions))
+                self.assertEqual(report["status"], "not_run", report)
+                self.assertEqual(report["reference_source"], "generated_fixture")
+                self.assertFalse(report["original_live"])
+                self.assertEqual(report["comparison_scope"], "recorded_semantic_path")
+                self.assertEqual(sessions, [[], [choice], [choice, "dismiss"]])
+                self.assertEqual([r.get("action_window_status") for r in report["results"]],
+                                 [None, "pass", "pass"])
+                self.assertIn({"at": (), "kind": "recorded_offer_without_window", "count": 1},
+                              report["frontier"])
+
+    def test_ends_without_asserting_catalog_or_parity_even_for_a_terminal_recording(self):
+        sessions = []
+        report = _run(_recording("choose_a", terminal=True), lambda: _right(sessions))
+        last = report["results"][-1]
+        self.assertEqual(last["action_window_status"], "pass", report)
+        self.assertEqual(last["status"], "not_run")
+        self.assertEqual(last["first"], {"kind": "action_catalog_incomplete", "side": "right"})
+
+    def test_full_catalog_and_matched_terminal_only_pass_the_recorded_path(self):
+        doc = _recording("choose_a", terminal=True)
+        doc["initial"].update(enabled=["choose_a"], catalog_complete=True)
+        doc["steps"][0]["ready"].update(catalog_complete=True)
+        report = _run(doc, lambda: _right([], only="choose_a"))
+        self.assertEqual(report["status"], "not_run", report)
+        self.assertEqual(report["recorded_path_status"], "pass")
+        self.assertEqual(report["first"], {"kind": "only_recorded_path"})
+        self.assertEqual(report["frontier"], [])
+
+    def test_valid_types_and_matching_ready_rows_do_not_prove_scope(self):
+        launch = Mock()
+        doc = _recording("choose_a")
+        last = doc["steps"][-1]
+        last["ready"]["state"] = _ready("outside_profile")
+        last["window"][2] = _ready("outside_profile")
+        report = _run(doc, launch)
+        self.assertEqual(report["first"], {"kind": "recording_scope", "side": "left"})
+        valid = _recording("choose_a")
+        broken = Mock(side_effect=RuntimeError("raw validator exception"))
+        report = _run(valid, launch, admit_state=broken)
+        self.assertEqual(report["first"], {"kind": "recording_scope", "side": "left"})
+        self.assertNotIn("raw validator exception", str(report))
+        launch.assert_not_called()
+
+    def test_actual_wrong_ready_payload_is_a_diff_even_with_partial_frontier(self):
+        sessions = []
+        report = _run(_recording("choose_b", wrong=True), lambda: _right(sessions))
+        self.assertEqual(report["status"], "diff")
+        self.assertEqual(report["results"][-1]["first"]["kind"], "wrong_payload")
+        self.assertEqual(sessions[-1], ["choose_b", "dismiss"])
+
+    def test_unregistered_right_action_never_consumed(self):
+        doc = _recording("choose_a")
+        doc["initial"]["enabled"].append("unsupported")
+        doc["steps"][0]["action"] = "unsupported"
+        doc["steps"][0]["window"][1] = accepted_action("unsupported")
+        sessions = []
+        report = _run(doc, lambda: _right(sessions))
+        self.assertEqual(report["results"][-1]["first"], {"kind": "unsupported_action", "side": "right"})
+        self.assertEqual(sessions, [[], []])
+
+    def test_owned_close_failure_never_reports_the_observed_path(self):
+        sessions = []
+        report = _run(_recording("choose_a"), lambda: _right(sessions, cleanup_failure=True))
+        self.assertEqual(report["status"], "not_run")
+        self.assertNotIn("action_window_status", report["results"][-1])
+        self.assertNotIn("private path", str(report))
+        self.assertEqual(sessions, [[], ["choose_a"]])
+
+    def test_preflights_whole_recording_before_any_right_launch(self):
+        mutations = {
+            "truncation": lambda doc: doc.pop("end"),
+            "unknown_field": lambda doc: doc.update(executable="hidden"),
+            "ready_only": lambda doc: doc.update(steps=[]),
+            "identity": lambda doc: doc["header"].update(fingerprint="unadmitted"),
+            "duplicates": lambda doc: doc["initial"]["enabled"].append("choose_a"),
+            "no_offer": lambda doc: doc["initial"]["enabled"].remove("choose_a"),
+            "invented_terminal": lambda doc: doc["steps"][-1]["ready"].update(terminal=True),
+            "wrong_independent_state": lambda doc: doc["steps"][-1]["ready"].update(state=_ready("other")),
+            "no_accepted_receipt": lambda doc: doc["steps"][-1]["window"].__setitem__(1, _ready("front")),
+            "wrong_accepted_action": lambda doc: doc["steps"][-1]["window"].__setitem__(1, accepted_action("choose_a")),
+            "no_terminal_record": lambda doc: doc["steps"][-1]["window"].pop(),
+            "window_after_end": lambda doc: doc["steps"][-1]["window"].append(None),
+            "media": lambda doc: doc["steps"][-1]["window"].__setitem__(
+                2, {"event": "audio.cue", "t_us": 2, "fields": {"cue": "unobserved"}}),
+        }
+        launch = Mock()
+        for name, change in mutations.items():
+            with self.subTest(name=name):
+                doc = _recording("choose_a")
+                change(doc)
+                report = _run(doc, launch)
+                self.assertEqual((report["status"], report["first"]["side"]), ("not_run", "left"))
+                self.assertFalse(report["results"])
+        launch.assert_not_called()
+
+    def test_refuses_unadmitted_origin_pin_size_and_media_or_time_profile(self):
+        launch = Mock()
+        doc = _recording("choose_a")
+        media, time = deepcopy(_PROFILE), deepcopy(_PROFILE)
+        media["events"]["audio.cue"] = {"fields": {"cue": "str"}}
+        time["events"]["scene.ready"]["max_delta_us"] = 0
+        for data, options, expected in (
+            (doc, {"source": "forged"}, "recording_origin"),
+            (doc, {"pin": "0" * 64}, "recording_pin"),
+            (b"x" * (MAX_RECORDING_BYTES + 1), {}, "recording_size"),
+            (b'{"end":true,"end":true}', {}, "duplicate_keys"),
+            (doc, {"profile": media}, "recording_scope"),
+            (doc, {"profile": time}, "recording_scope"),
+            (doc, {"admit_state": None}, "recording_scope"),
+        ):
+            with self.subTest(expected=expected):
+                report = _run(data, launch, **options)
+                self.assertEqual(report["first"], {"kind": expected, "side": "left"}, report)
+        launch.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

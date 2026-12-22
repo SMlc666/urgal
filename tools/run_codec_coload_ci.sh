@@ -66,3 +66,9 @@ done
 URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
     timeout --kill-after=5s 150s python3 -B -m unittest -v \
     test_compare.EntisGeneratedPortChannelTests.test_authored_input_port_keeps_live_title_and_modal_owners
+
+# The same normal input factory must also follow a bounded independent
+# semantic recording, without treating its end as full-game coverage.
+URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
+    timeout --kill-after=5s 120s python3 -B -m unittest -v \
+    test_compare.EntisGeneratedPortChannelTests.test_recorded_reference_drives_normal_entis_launcher
