@@ -39,13 +39,20 @@ static func _audio(row: Dictionary) -> Dictionary:
 	return {"status": "incomplete", "reason": "unverified"}
 
 
+static func mark_failure(diagnostic: Dictionary, step: int, phase: String) -> void:
+	if diagnostic.has("phase"):
+		diagnostic.step = step
+		diagnostic.phase = phase
+
+
 static func serve(session: Variant, nonce: String, prefix: String, codes: Dictionary, map_state: Callable,
 		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray(),
-		action_limit := 2) -> int:
+		action_limit := 2, diagnostic := {}) -> int:
 	if not is_nonce(nonce) or action_limit < 1 or action_limit > MAX_ACTIONS:
 		return -1
 	var receipt := {}
 	for step in range(action_limit + 1):
+		mark_failure(diagnostic, step, "port_offer" if step == 0 else "port_settlement")
 		var view: Dictionary = session.observe()
 		if view.is_empty() or view.catalog_complete or (step > 0 and view.state != receipt.state):
 			return -1
@@ -67,17 +74,22 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 		print(prefix + JSON.stringify(row))
 		# No engine step can replace this offer while the owned pipe is parked.
 		# The parent supplies a deadline and kills only its own failed child.
+		mark_failure(diagnostic, step + 1, "port_dispatch")
 		for expected: int in ("%s:%d:" % [nonce, step]).to_ascii_buffer():
 			var byte := OS.read_buffer_from_stdin(1)
 			if byte.size() != 1 or byte[0] != expected:
 				return -1
 		var code := OS.read_buffer_from_stdin(1).get_string_from_ascii()
 		if code == "X":
+			mark_failure(diagnostic, step, "port_close")
 			return step if OS.read_buffer_from_stdin(1).is_empty() else -1
 		if step >= action_limit or not codes.has(code) or not view.candidates.has(codes[code]):
 			return -1
 		receipt = await session.submit(view.ticket, codes[code])
 		if receipt.get("kind") != "action" or receipt.get("accepted") != codes[code]:
+			if receipt.get("kind") == "incomplete" and receipt.get("accepted") == codes[code] \
+					and receipt.get("reason") == "successor_unobserved":
+				mark_failure(diagnostic, step + 1, "port_settlement")
 			return -1
 	return -1
 

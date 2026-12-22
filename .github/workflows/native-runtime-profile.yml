@@ -952,7 +952,13 @@ jobs:
                   $hyPortReceipt = 'HY_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"observed","catalog_complete":false,"frontier":"' + $Matches.frontier + '","verified_steps":' + $Matches.steps + '}'
                   exit 0
                 }
-                $hyPortReceipt = 'HY_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"incomplete","catalog_complete":false,"frontier":"receipt_unverified"}'
+                $phase = 'public_receipt'
+                $hyContinuousRefused = '\A\{"first":\{"kind":"port_pointer_unverified","phase":"(?<phase>fixture_identity|port_(?:tree|prepare|import|install|launch|boot|offer|response|dispatch|settlement|close|cleanup))"\},"status":"not_run"\}\z'
+                if ($portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256 -and
+                    $portExit -eq 2 -and $portRows[0] -cmatch $hyContinuousRefused) {
+                  $phase = $Matches.phase
+                }
+                $hyPortReceipt = 'HY_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"incomplete","catalog_complete":false,"frontier":"receipt_unverified","phase":"' + $phase + '"}'
                 exit 2
               }
               if ($hyPortSmoke) {
@@ -985,7 +991,7 @@ jobs:
               }
             } catch {
               if ($hyPortContinuous) {
-                Write-Output 'HY_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"incomplete","catalog_complete":false,"frontier":"private_cleanup_unverified"}'
+                Write-Output 'HY_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"incomplete","catalog_complete":false,"frontier":"private_cleanup_unverified","phase":"private_cleanup"}'
                 exit 2
               }
               if (!$entisPortTitle) { throw }

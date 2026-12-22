@@ -17,12 +17,18 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 3 or args[0] not in ["--hy-title-channel-v1", "--hy-pointer-channel-v1"]:
+	if args.size() != 3 or args[0] not in ["--hy-title-channel-v1", "--hy-pointer-channel-v1",
+			"--hy-pointer-diagnostic-v1"]:
 		quit(2)
 		return
-	var continuous := args[0] == "--hy-pointer-channel-v1"
-	var result := await serve(self, args[2], args[1], continuous)
-	if continuous:
+	var continuous := args[0] != "--hy-title-channel-v1"
+	var diagnostic := {"step": 0, "phase": "port_boot"} if args[0] == "--hy-pointer-diagnostic-v1" else {}
+	var result := await serve(self, args[2], args[1], continuous, diagnostic)
+	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
+		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
+			"step": diagnostic.step, "phase": diagnostic.phase}))
+		quit(2)
+	elif continuous:
 		OwnedWire.finish(self, POINTER_PREFIX, args[1], result.get("step", -1), not result.is_empty())
 	else:
 		finish(self, args[1], result)
@@ -46,7 +52,7 @@ static func _read_request(reader: Callable, nonce: String) -> String:
 	return code if code == "X" or ACTIONS.has(code) else ""
 
 
-static func serve(tree: SceneTree, game: String, nonce: String, continuous := false) -> Dictionary:
+static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {}) -> Dictionary:
 	if not game.is_absolute_path() or not DirAccess.dir_exists_absolute(game) or not OwnedWire.is_nonce(nonce):
 		return {}
 	var temp := DirAccess.create_temp("urgal-hy-title-saves")
@@ -63,6 +69,7 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 		var player := host.active_player as KogadoHyMainPlayer
 		if player != null:
 			saves = player.saves
+			OwnedWire.mark_failure(diagnostic, 0, "port_offer")
 			var deadline := Time.get_ticks_msec() + 5000
 			while Time.get_ticks_msec() < deadline and is_instance_valid(player) and host.active_player == player:
 				await tree.process_frame
@@ -76,7 +83,7 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 						continue
 					var session := OwnedPointerSession.new(host, Callable(), 55000)
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, POINTER_ACTIONS,
-						_pointer_state, Callable(), Callable(), PackedStringArray(), OwnedWire.MAX_ACTIONS)
+						_pointer_state, Callable(), Callable(), PackedStringArray(), OwnedWire.MAX_ACTIONS, diagnostic)
 					result = {"step": step} if step >= 0 else {}
 					break
 				print(PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))
@@ -90,12 +97,16 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 				break
 	host.stop_game()
 	var saved := DirAccess.open(saves.get_game_dir()) if saves != null else null
-	var clean := (host.active_player == null and host.active_engine == null and saved != null
+	var stopped := host.active_player == null and host.active_engine == null
+	var clean := (stopped and saved != null
 			and saved.get_files().is_empty() and saved.get_directories().is_empty())
 	saved = null
 	host.free()
 	temp = null
-	return result if clean and not DirAccess.dir_exists_absolute(folder) else {}
+	var removed := not DirAccess.dir_exists_absolute(folder)
+	if not diagnostic.is_empty() and (not stopped or not removed or (saves != null and not clean)):
+		OwnedWire.mark_failure(diagnostic, diagnostic.step, "port_cleanup")
+	return result if clean and removed else {}
 
 
 # Wire projection is closed. No local VM, UI, coordinates or raw media.

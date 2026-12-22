@@ -11,8 +11,9 @@ import sys
 import tempfile
 
 from compare import Refused
-from owned_explorer_pipe import walk_owned_actions
-from title_channel import HY_POINTER_ADAPTER, _HY_POINTER_EVENTS, start_hy_authored_pointer_port
+from owned_explorer_pipe import OwnedPortFailure, walk_owned_actions
+from title_channel import (HY_POINTER_ADAPTER, HY_POINTER_REFUSALS, _HY_POINTER_EVENTS,
+                           start_hy_authored_pointer_port)
 from native.hy_sr_dispatch import EXE_SHA256
 from native.hy_first_l_optics import PACK_DIGEST, PACK_SIZE
 
@@ -20,6 +21,11 @@ ROOT = Path(__file__).resolve().parents[2]
 MAX_RECEIPT = 64 * 1024
 HOME_KEYS = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
              "XDG_DATA_HOME", "XDG_CACHE_HOME", "TEMP", "TMP", "TMPDIR")
+_POINTER_PHASES = frozenset().union(*HY_POINTER_REFUSALS.values(), {
+    "fixture_identity", "port_tree", "port_prepare", "port_import", "port_install",
+    "port_launch", "port_response",
+})
+_PORT_STEPS = {"port_temp": "port_launch", "port_spawn": "port_launch", "port_offer_ready": "port_offer"}
 CLEF_PIN_PREFIX = "HY_CLEF_BMP_SHA256="
 CLEF_PIN_PATTERN = CLEF_PIN_PREFIX + r"[0-9a-f]{64}"
 ACTOR = "res://tests/kogado_hy/test_hy_actor_story_weather.gd"
@@ -85,12 +91,21 @@ def _pointer_actions(fields):
     raise Refused("explore_view")
 
 
-def _pointer_only(game, godot, tree, root):
+def _pointer_only(game, godot, tree, root, progress=lambda _: None):
     profile = {"right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}, "events": _HY_POINTER_EVENTS}
+
+    def record(step):
+        progress(_PORT_STEPS.get(step, step))
+
+    progress("port_launch")
     try:
-        with start_hy_authored_pointer_port(godot, profile, game, port_tree=tree, project=root) as port:
+        with start_hy_authored_pointer_port(godot, profile, game, port_tree=tree, project=root,
+                                            diagnostic=True, progress=record) as port:
             states, frontier = walk_owned_actions(profile, port, {"scene": "title", "selection": "none"},
-                                                 _pointer_actions)
+                                                 _pointer_actions, record)
+    except OwnedPortFailure as error:
+        progress(error.args[0])
+        return "POINTER_UNVERIFIED", 2
     except (OSError, ValueError, subprocess.SubprocessError):
         return "POINTER_UNVERIFIED", 2
     return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
@@ -98,7 +113,8 @@ def _pointer_only(game, godot, tree, root):
                       "frontier": frontier}}, 3
 
 
-def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT):
+def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, progress=lambda _: None):
+    progress("fixture_identity")
     installed = root / "native/bin/windows/urgal_native.dll"
     if (game != run / "game" or godot != run / "godot/Godot_v4.7-stable_win64_console.exe"
             or codec != run / "urgal-native/Release/urgal_native.dll"
@@ -113,6 +129,7 @@ def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT):
     with pack.open("rb") as data:
         if hashlib.file_digest(data, "sha256").hexdigest() != PACK_DIGEST:
             return "FIXTURE_UNVERIFIED", 2
+    progress("port_tree")
     bootstrap = isolated_env(run, "port-setup")
     code, receipt = invoke(["git", "rev-parse", "HEAD^{tree}"], root, run, bootstrap,
                            timeout=10, capture=True)
@@ -120,18 +137,21 @@ def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT):
     if (code or re.fullmatch(r"[0-9a-f]{40}", tree) is None or invoke(
             ["git", "diff", "--quiet", "HEAD", "--"], root, run, bootstrap, timeout=10)[0]):
         return "PORT_TREE_UNVERIFIED", 2
+    progress("port_prepare")
     if invoke([sys.executable, str(root / "tools/prepare_entis_player.py")],
               root, run, bootstrap, timeout=55)[0]:
         return "PORT_PREPARE_FAILED", 2
     base = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(root)]
+    progress("port_import")
     if invoke(base + ["--editor", "--import", "--quit"], root, run, bootstrap, timeout=120)[0]:
         return "PORT_IMPORT_FAILED", 2
+    progress("port_install")
     installed.parent.mkdir(parents=True, exist_ok=True)
     # Delete the test binary on success and failure; the job removes the staged data.
     try:
         shutil.copyfile(codec, installed)
         if continuous_pointer:
-            return _pointer_only(game, godot, tree, root)
+            return _pointer_only(game, godot, tree, root, progress)
         for name, script, delivery, extras, required in CASES:
             env = isolated_env(run, name, game if delivery == "env" else None)
             user_args = (str(game),) if delivery == "arg" else extras
@@ -160,7 +180,11 @@ def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT):
                 print(pins[0], flush=True)
             print("HY_PORT_AUTHORED_CASE=" + name + ":PASS", flush=True)
     finally:
-        installed.unlink(missing_ok=True)
+        try:
+            installed.unlink(missing_ok=True)
+        except OSError:
+            progress("port_cleanup")
+            raise
     print("HY_PORT_AUTHORED_TREE=" + tree, flush=True)
     return "PASS", 0
 
@@ -172,16 +196,22 @@ def main():
     parser.add_argument("--continuous-pointer", action="store_true",
                         help="sample scoped owned Godot offers instead of running the fixed smoke suite")
     a = parser.parse_args()
+    phase = "fixture_identity"
+
+    def progress(step):
+        nonlocal phase
+        if type(step) is str and step in _POINTER_PHASES:
+            phase = step
+
     try:
         label, code = outcome(*(path.resolve(strict=True) for path in (a.game, a.godot, a.run, a.codec)),
-                              continuous_pointer=a.continuous_pointer)
+                              continuous_pointer=a.continuous_pointer, progress=progress)
     except (OSError, subprocess.SubprocessError, ValueError):
         label, code = "PORT_HOST_UNAVAILABLE", 2
     if a.continuous_pointer:
-        if code == 3:
-            print(json.dumps(label, sort_keys=True, separators=(",", ":")))
-        else:
-            print('{"first":{"kind":"port_pointer_unverified"},"status":"not_run"}')
+        report = label if code == 3 else {"status": "not_run", "first": {
+            "kind": "port_pointer_unverified", "phase": phase}}
+        print(json.dumps(report, sort_keys=True, separators=(",", ":")))
     else:
         print("HY_PORT_AUTHORED_SMOKE=" + label)
     return code

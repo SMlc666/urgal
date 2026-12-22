@@ -5,10 +5,12 @@ import json
 from queue import Queue
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from compare import Refused, explore, load_profile
 from generated_explorer_pipe import _GeneratedPort, _check
-from title_channel import _stream
+from owned_explorer_pipe import OwnedPort, OwnedPortFailure
+from title_channel import HY_POINTER_REFUSALS, _stream
 
 
 _PREFIX, _NONCE, _NAME = b"GENERATED_TEST ", "0" * 32, "activate"
@@ -91,6 +93,46 @@ def _port(wire, side="right", media="audio"):
         wire.output.put(b"")
         player.receiver.join(timeout=1)
         assert not player.receiver.is_alive(), "virtual pipe did not stop"
+
+
+class OwnedClosedRefusalTests(unittest.TestCase):
+    def test_reports_only_nonce_step_phase_eof_and_exit_scoped_refusals(self):
+        valid = {"kind": "refused", "nonce": _NONCE, "step": 1, "phase": "port_dispatch"}
+        for kind, phase, step in (("offer", "port_boot", 0), ("action", "port_dispatch", 1),
+                                  ("action", "port_settlement", 1), ("closed", "port_close", 1),
+                                  ("closed", "port_cleanup", 1)):
+            with self.subTest(kind=kind, phase=phase):
+                packet = {**valid, "phase": phase, "step": step}
+                port = self.port(packet, step=step)
+                with self.assertRaisesRegex(OwnedPortFailure, "^" + phase + "$"):
+                    port._reply(kind, set())
+
+        for packet, options in (
+            ({**valid, "nonce": "foreign"}, {}),
+            ({**valid, "step": 2}, {}),
+            ({**valid, "step": True}, {}),
+            ({**valid, "phase": "port_boot"}, {}),
+            ({**valid, "phase": "path/secret"}, {}),
+            ({**valid, "phase": ["port_dispatch"]}, {}),
+            ({**valid, "extra": "private"}, {}),
+            (valid, {"tail": b"unexpected"}),
+            (valid, {"exit_code": 0}),
+            (valid, {"diagnostic": False}),
+        ):
+            with self.subTest(packet=packet, options=options):
+                port = self.port(packet, **options)
+                with self.assertRaises(Refused) as failure:
+                    port._reply("action", set())
+                self.assertNotIsInstance(failure.exception, OwnedPortFailure)
+
+    @staticmethod
+    def port(packet, *, step=1, tail=None, exit_code=2, diagnostic=True):
+        port = object.__new__(OwnedPort)
+        port.nonce, port.history, port.timeout = _NONCE, [_NAME] * step, 1
+        port.closed_refusals = HY_POINTER_REFUSALS if diagnostic else None
+        port.proc = SimpleNamespace(wait=Mock(return_value=exit_code))
+        port._next = Mock(side_effect=[json.dumps(packet).encode("ascii"), tail])
+        return port
 
 
 class GeneratedPipeCleanupTests(unittest.TestCase):

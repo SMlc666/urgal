@@ -1308,6 +1308,36 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertEqual(len(failures), 2)
         self.assertTrue(all("verified_steps" not in row for row in failures))
 
+    def test_hy_port_diagnostic_uses_only_a_single_allowlisted_closed_failure_receipt(self):
+        from run_hy_port_authored_smoke import _POINTER_PHASES
+
+        source, = re.findall(r"(?m)^ +\$hyContinuousRefused = '([^'\n]+)'$", WORKFLOW)
+        refused = re.compile(source.replace("(?<", "(?P<").replace(r"\z", r"\Z"))
+        self.assertIn("$portExit -eq 2 -and $portRows[0] -cmatch $hyContinuousRefused", WORKFLOW)
+        self.assertIn("$phase = 'public_receipt'", WORKFLOW)
+        self.assertIn('"phase":"private_cleanup"', WORKFLOW)
+
+        def encode(phase):
+            return json.dumps({"status": "not_run", "first": {"kind": "port_pointer_unverified", "phase": phase}},
+                              sort_keys=True, separators=(",", ":"))
+
+        def phase(rows, code):
+            if code == 2 and len(rows) == 1 and isinstance(rows[0], str) and len(rows[0]) <= 256:
+                match = refused.fullmatch(rows[0])
+                if match:
+                    return match["phase"]
+            return "public_receipt"
+
+        for value in _POINTER_PHASES:
+            self.assertEqual(phase([encode(value)], 2), value)
+        good = encode("port_dispatch")
+        for rows, code in (([good, good], 2), ([good], 3), ([good], 1), ([], 2),
+                           ([encode("private/raw")], 2), ([encode("port_other")], 2),
+                           ([encode("private_cleanup")], 2), ([encode("port_" + "x" * 500)], 2),
+                           ([good.replace('"status":"not_run"', '"status":"pass"')], 2),
+                           ([good[:-1] + ',"verified_steps":2}'], 2), ([good + "\n"], 2)):
+            self.assertEqual(phase(rows, code), "public_receipt")
+
     def test_entis_port_continuous_is_default_off_and_not_a_general_profile_flag(self):
         config = {"profile": "entis-yosuga-port-title", "entis_config_source": "cache",
                   "hy_rhythm_source": "third", "entis_port_continuous": True}

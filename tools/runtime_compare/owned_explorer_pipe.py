@@ -21,6 +21,10 @@ def _check(ok):
         raise Refused("explore_action_receipt")
 
 
+class OwnedPortFailure(Refused):
+    """A closed allow-listed owned child refusal, not a successful window."""
+
+
 class _IncompleteMedia(Refused):
     """Explicit, validated coverage gap, not a malformed reply."""
 
@@ -75,10 +79,12 @@ def _exit_code(proc, timeout):
 
 class OwnedPort:
     """Own one parked Godot player, with a bounded reply and close protocol."""
-    def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2):
+    def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2,
+                 closed_refusals=None):
         self.proc, self.header, self.nonce = proc, header, nonce
         self.prefix, self.codes, self.map_state = prefix, codes, map_state
         self.timeout, self.action_limit = timeout, action_limit
+        self.closed_refusals = closed_refusals
         self.actions = {name: partial(self.act, name) for name in codes}
         self.history = []
         self.records = Queue()
@@ -117,9 +123,15 @@ class OwnedPort:
         raw = self._next()
         _check(type(raw) is bytes)
         row = _json(raw)
-        _check(type(row) is dict and set(row) == fields | {"kind", "nonce", "step"}
-               and row["nonce"] == self.nonce and row["kind"] == kind
-               and type(row["step"]) is int and row["step"] == len(self.history))
+        _check(type(row) is dict and row.get("nonce") == self.nonce
+               and type(row.get("step")) is int and row["step"] == len(self.history))
+        keys = {"kind", "nonce", "step"}
+        if self.closed_refusals is not None and set(row) == keys | {"phase"} and row["kind"] == "refused":
+            phase = row["phase"]
+            _check(type(phase) is str and phase in self.closed_refusals.get(kind, ()))
+            _check(self._next() is None and _exit_code(self.proc, self.timeout) == 2)
+            raise OwnedPortFailure(phase)
+        _check(set(row) == fields | keys and row["kind"] == kind)
         return row
 
     def _ready_reply(self, action=None):
@@ -191,7 +203,9 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
     _check(type(action_limit) is int and 1 <= action_limit <= MAX_EXPLORE_DEPTH)
     nonce = uuid4().hex
     progress("port_temp")
-    with TemporaryDirectory(prefix="urgal-owned-explore-") as path:
+    temporary = TemporaryDirectory(prefix="urgal-owned-explore-")
+    try:
+        path = temporary.name
         env = {k: v for k, v in os.environ.items() if k.upper() in _BASE_ENV}
         for key in _ISOLATED:
             folder = Path(path) / key
@@ -213,8 +227,18 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
                 progress("port_close")
                 session.close()
             finally:
-                if proc.poll() is None:
-                    proc.kill()
-                _exit_code(proc, TIMEOUT)
-                if session is not None:
-                    session.receiver.join(timeout=TIMEOUT)
+                try:
+                    if proc.poll() is None:
+                        proc.kill()
+                    _exit_code(proc, TIMEOUT)
+                    if session is not None:
+                        session.receiver.join(timeout=TIMEOUT)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    progress("port_cleanup")
+                    raise
+    finally:
+        try:
+            temporary.cleanup()
+        except OSError:
+            progress("port_cleanup")
+            raise
