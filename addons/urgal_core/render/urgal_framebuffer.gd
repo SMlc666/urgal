@@ -12,6 +12,7 @@ signal canvas_submitted(sequence: int, t_us: int, image: Image)
 var logical_size: Vector2i = Vector2i(640, 480)
 var surface: UrgalSurface = null
 var _texture: ImageTexture = null
+var _rd_texture: Texture2DRD = null
 var perf_sample := false
 var perf_submit_begin := -1
 var perf_submit_end := -1
@@ -50,6 +51,19 @@ func present() -> void:
 		canvas_submitted.emit(perf_submit_sequence, perf_submit_end, image)
 
 
+func present_rd_texture(rd_tex_rid: RID, width: int, height: int) -> void:
+	## Zero-copy GPU presentation for a texture owned by Godot's main RenderingDevice.
+	if not rd_tex_rid.is_valid():
+		return
+	logical_size = Vector2i(maxi(1, width), maxi(1, height))
+	if _rd_texture == null:
+		_rd_texture = Texture2DRD.new()
+	if _rd_texture.texture_rd_rid != rd_tex_rid:
+		_rd_texture.texture_rd_rid = rd_tex_rid
+	if texture != _rd_texture:
+		texture = _rd_texture
+
+
 func screen_to_logical(screen_pos: Vector2) -> Vector2i:
 	## Maps window/viewport coordinates into exact [0..logical_size-1] original game pixels.
 	var rect := get_global_rect()
@@ -67,3 +81,10 @@ func screen_to_logical(screen_pos: Vector2) -> Vector2i:
 	if lx < 0 or lx >= logical_size.x or ly < 0 or ly >= logical_size.y:
 		return Vector2i(-1, -1)
 	return Vector2i(lx, ly)
+
+
+func clear_rd_texture() -> void:
+	if _rd_texture != null:
+		_rd_texture.texture_rd_rid = RID()
+	if texture == _rd_texture:
+		texture = _texture

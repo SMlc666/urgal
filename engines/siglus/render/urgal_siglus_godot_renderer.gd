@@ -57,6 +57,7 @@ var _last_execution_backend: String = ""
 var _rd_backend: Object = null
 var compute_capture_sha256: bool = true
 var build_rd_descriptors_on_execute: bool = true
+var prefer_main_rd_zero_copy: bool = false
 
 static var _clear_rgba8_cache: Dictionary = {}
 
@@ -93,7 +94,7 @@ func dispose_rd() -> void:
 func _ensure_rd_backend() -> Dictionary:
 	if _rd_backend == null:
 		_rd_backend = _RdGpuBackend.new()
-	return _rd_backend.initialize()
+	return _rd_backend.initialize(prefer_main_rd_zero_copy)
 
 
 func clear_textures() -> void:
@@ -117,7 +118,7 @@ func register_texture(key: String, width: int, height: int, rgba8: PackedByteArr
 		"rgba8": dup_bytes,
 	}
 	if _rd_backend != null and bool(_rd_backend.is_ready()):
-		_rd_backend.upload_texture(key, dup_bytes)
+		_rd_backend.upload_texture(key, dup_bytes, width, height)
 	return {"ok": true}
 
 
@@ -965,6 +966,14 @@ static func _pack_emote_sprite_rd_params(
 	}
 
 
+static func _clear_var_to_color(clear_var: Variant, default_a: float = 1.0) -> Color:
+	if typeof(clear_var) == TYPE_ARRAY:
+		var cc: Array = clear_var
+		if cc.size() == 4:
+			return Color(float(cc[0]), float(cc[1]), float(cc[2]), float(cc[3]))
+	return Color(0.0, 0.0, 0.0, default_a)
+
+
 func _execute_draw_plan_rd_vulkan(
 	lw: int,
 	lh: int,
@@ -995,11 +1004,7 @@ func _execute_draw_plan_rd_vulkan(
 			rt_h = maxi(1, int((tsize_var as Array)[1]))
 
 		if not rt_rids.has(rt_name) or clear_var != null:
-			if typeof(clear_var) == TYPE_ARRAY and (clear_var as Array).size() == 4 and float(clear_var[0]) == 0.0 and float(clear_var[1]) == 0.0 and float(clear_var[2]) == 0.0 and float(clear_var[3]) == 0.0:
-				rt_rids[rt_name] = _rd_backend.acquire_rt_buffer_zero(rt_name, rt_w * rt_h * 4)
-			else:
-				var init_bytes: PackedByteArray = _clear_rgba8_buffer_readonly(rt_w, rt_h, clear_var)
-				rt_rids[rt_name] = _rd_backend.acquire_rt_buffer(rt_name, init_bytes)
+			rt_rids[rt_name] = _rd_backend.acquire_rt_clear(rt_name, rt_w, rt_h, _clear_var_to_color(clear_var, 1.0))
 		var target_rid: RID = rt_rids[rt_name]
 
 		var cmds: Array = p_dict["commands"]
@@ -1027,7 +1032,7 @@ func _execute_draw_plan_rd_vulkan(
 				continue
 
 			if not pending_sprites.is_empty():
-				var bd_res: Dictionary = _rd_backend.dispatch_sprite_2d_batch(target_rid, lw, lh, _textures, pending_sprites)
+				var bd_res: Dictionary = _rd_backend.dispatch_sprite_2d_batch(rt_name, target_rid, rt_w, rt_h, _textures, pending_sprites)
 				pending_sprites.clear()
 				if not bool(bd_res.get("ok", false)):
 					err_out = String(bd_res.get("error", "dispatch_sprite_2d_batch failed"))
@@ -1035,7 +1040,7 @@ func _execute_draw_plan_rd_vulkan(
 
 			if ckind == "clear":
 				var u_clear: Dictionary = c_dict["uniforms"]
-				target_rid = _rd_backend.acquire_rt_buffer(rt_name, _clear_rgba8_buffer_readonly(lw, lh, u_clear.get("clear_color", clear_var)))
+				target_rid = _rd_backend.acquire_rt_clear(rt_name, rt_w, rt_h, _clear_var_to_color(u_clear.get("clear_color", clear_var), 1.0))
 				rt_rids[rt_name] = target_rid
 			elif ckind == "wipe_composite" or ckind == "page_wipe":
 				var uniforms: Dictionary = c_dict["uniforms"]
@@ -1044,11 +1049,11 @@ func _execute_draw_plan_rd_vulkan(
 				var curr_key: String = String(tex_keys.get("current", "rt_current"))
 				var next_key: String = String(tex_keys.get("next", "rt_next"))
 				if not rt_rids.has(under_key):
-					rt_rids[under_key] = _rd_backend.acquire_rt_buffer(under_key, _clear_rgba8_buffer_readonly(lw, lh, [0.0, 0.0, 0.0, 1.0]))
+					rt_rids[under_key] = _rd_backend.acquire_rt_clear(under_key, lw, lh, Color(0.0, 0.0, 0.0, 1.0))
 				if not rt_rids.has(curr_key):
-					rt_rids[curr_key] = _rd_backend.acquire_rt_buffer(curr_key, _clear_rgba8_buffer_readonly(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+					rt_rids[curr_key] = _rd_backend.acquire_rt_clear(curr_key, lw, lh, Color(0.0, 0.0, 0.0, 0.0))
 				if not rt_rids.has(next_key):
-					rt_rids[next_key] = _rd_backend.acquire_rt_buffer(next_key, _clear_rgba8_buffer_readonly(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+					rt_rids[next_key] = _rd_backend.acquire_rt_clear(next_key, lw, lh, Color(0.0, 0.0, 0.0, 0.0))
 				var mask_key: String = ""
 				var mask_w: int = 1
 				var mask_h: int = 1
@@ -1193,40 +1198,51 @@ func _execute_draw_plan_rd_vulkan(
 				break
 
 		if err_out.is_empty() and not pending_sprites.is_empty():
-			var bd_tail: Dictionary = _rd_backend.dispatch_sprite_2d_batch(target_rid, lw, lh, _textures, pending_sprites)
+			var bd_tail: Dictionary = _rd_backend.dispatch_sprite_2d_batch(rt_name, target_rid, rt_w, rt_h, _textures, pending_sprites)
 			pending_sprites.clear()
 			if not bool(bd_tail.get("ok", false)):
 				err_out = String(bd_tail.get("error", "dispatch_sprite_2d_batch failed"))
 		if not err_out.is_empty():
 			break
 		if pass_kind == "emote_compose" and rt_rids.has(rt_name):
-			var emote_rgba: PackedByteArray = _rd_backend.readback_rt_buffer(rt_rids[rt_name])
+			var emote_rgba: PackedByteArray = _rd_backend.readback_rt_texture(rt_rids[rt_name])
 			if emote_rgba.size() == rt_w * rt_h * 4:
 				register_texture(rt_name, rt_w, rt_h, emote_rgba)
 				register_texture("__emote_feedback_%s" % rt_name, rt_w, rt_h, emote_rgba)
 		executed_passes.append(pass_kind)
 
+	var use_zero_copy: bool = (
+		err_out.is_empty()
+		and rt_rids.has("swapchain")
+		and bool(_rd_backend.is_main_rd())
+		and target_fb != null
+		and target_fb.has_method("present_rd_texture")
+		and not compute_capture_sha256
+		and not target_fb.canvas_submitted.has_connections()
+	)
 	var final_rgba: PackedByteArray = PackedByteArray()
 	if err_out.is_empty():
-		if rt_rids.has("swapchain"):
-			final_rgba = _rd_backend.readback_rt_buffer(rt_rids["swapchain"])
-		else:
+		if not rt_rids.has("swapchain"):
 			err_out = "Render IR provided no presentable swapchain"
+		elif not use_zero_copy:
+			final_rgba = _rd_backend.readback_rt_texture(rt_rids["swapchain"])
 
 	_rd_backend.end_batch()
 
 	if not err_out.is_empty():
 		return _fail(err_out)
-	if final_rgba.size() != lw * lh * 4:
-		return _fail("RenderingDevice did not produce a complete RGBA8 frame")
-
-	if target_fb != null:
-		if target_fb.logical_size.x != lw or target_fb.logical_size.y != lh or target_fb.surface == null:
-			target_fb.configure(lw, lh)
-		if target_fb.surface == null or target_fb.surface.image == null:
-			return _fail("Unable to bind the Render IR frame to its presentation surface")
-		target_fb.surface.image.set_data(lw, lh, false, Image.FORMAT_RGBA8, final_rgba)
-		target_fb.present()
+	if use_zero_copy:
+		target_fb.present_rd_texture(rt_rids["swapchain"], lw, lh)
+	else:
+		if final_rgba.size() != lw * lh * 4:
+			return _fail("RenderingDevice did not produce a complete RGBA8 frame")
+		if target_fb != null:
+			if target_fb.logical_size.x != lw or target_fb.logical_size.y != lh or target_fb.surface == null:
+				target_fb.configure(lw, lh)
+			if target_fb.surface == null or target_fb.surface.image == null:
+				return _fail("Unable to bind the Render IR frame to its presentation surface")
+			target_fb.surface.image.set_data(lw, lh, false, Image.FORMAT_RGBA8, final_rgba)
+			target_fb.present()
 
 	_last_execution_backend = "rd_vulkan"
 	_last_capture = {

@@ -409,6 +409,7 @@ func boot(p_game_dir: String) -> Error:
 		return ERR_CANT_OPEN
 
 	var supported_modes: int = int(core_host.call("get_supported_render_modes")) 		if core_host.has_method("get_supported_render_modes") else ((1 << RENDER_MODE_CPU_FRAMEBUFFER) | (1 << RENDER_MODE_RENDER_IR))
+	renderer.prefer_main_rd_zero_copy = (DisplayServer.get_name() != "headless" and RenderingServer.get_rendering_device() != null)
 	var mode_decision: Dictionary = resolve_render_mode(true, supported_modes)
 	resolved_render_mode = int(mode_decision.get("mode", RENDER_MODE_CPU_FRAMEBUFFER))
 	render_backend_reason = String(mode_decision.get("reason", ""))
@@ -728,6 +729,8 @@ func shutdown() -> void:
 	if is_instance_valid(_audio_player):
 		_audio_player.stop()
 	_audio_player = null
+	if framebuffer != null and framebuffer.has_method("clear_rd_texture"):
+		framebuffer.clear_rd_texture()
 	framebuffer = null
 	retire_hosted_player(_player)
 	_player = null
