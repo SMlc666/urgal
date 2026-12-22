@@ -1,0 +1,187 @@
+extends RefCounted
+## One living owned Hy player. This is an in-process test adapter, not a
+## child protocol or a complete engine catalog. Only semantic keys leave it.
+const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
+const FormInput := preload("res://engines/kogado_hy/hy_form_input.gd")
+const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
+const SONG_ACTIONS := ["back", "next", "exit"]
+const SETTLE_MS := 5000
+
+var _host: UrgalLauncher
+var _player: KogadoHyMainPlayer
+var _engine: UrgalKogadoHyEngine
+var _vm: SR01ScriptVM
+var _fb: UrgalFramebuffer
+var _viewport: Viewport
+var _forms: FormInput
+var _pending := {}
+var _ticket: RefCounted
+var _busy := false
+var _title_canvas_identity: Callable
+
+
+func _init(host: UrgalLauncher, title_canvas_identity := Callable()) -> void:
+	_host = host
+	_title_canvas_identity = title_canvas_identity
+	_player = host.active_player as KogadoHyMainPlayer if is_instance_valid(host) else null
+	if _player != null and _player.is_inside_tree():
+		_engine = _player.engine
+		_vm = _engine.vm
+		_fb = _player.framebuffer
+		_viewport = _player.get_viewport()
+		_forms = _player._forms
+
+
+func _same_session() -> bool:
+	return is_instance_valid(_host) and is_instance_valid(_player) and is_instance_valid(_fb) \
+		and _host.active_player == _player and _host.active_engine == _engine and _player.engine == _engine \
+		and _vm != null and _engine.vm == _vm and _player.framebuffer == _fb and _player._forms == _forms \
+		and _player.is_inside_tree() and not _player.is_queued_for_deletion() and _player.is_processing_input() \
+		and _fb.is_inside_tree() and is_instance_valid(_viewport) \
+		and _player.get_viewport() == _viewport and _fb.get_viewport() == _viewport
+
+
+func _song_owner() -> Array:
+	if not _same_session() or not _forms.owns_song_pointer():
+		return []
+	var ui := _player.extra_ui_renderer
+	return [Engine.get_process_frames(), ui.get_instance_id(), ui._song.input_layout_revision,
+		_player.selected_song_code(), _player.song_sel_codes.duplicate()]
+
+
+func _song_offer() -> Dictionary:
+	var owner := _song_owner()
+	if owner.is_empty():
+		return {}
+	var targets := _player.extra_ui_renderer._song_release_targets(_fb, _player.selected_song_code())
+	for name: String in targets.keys():
+		if name not in SONG_ACTIONS:
+			targets.erase(name)
+	return {} if targets.is_empty() else {"scope": &"song_select", "owner": owner,
+		"projection": _fb.submitted_input_projection, "targets": targets}
+
+
+func observe() -> Dictionary:
+	if _busy:
+		return {}
+	_pending = {}
+	_ticket = null
+	if not _same_session():
+		return {}
+	var live := TitleDriver.observe_title_actions(_host)
+	var state := {"scene": "title"}
+	if not live.is_empty():
+		live["scope"] = &"title"
+	else:
+		live = _song_offer()
+		state = {"scene": "song_select", "selection": _player.selected_song_code()}
+	if live.is_empty() or live.targets.is_empty():
+		return {} # Unknown/unavailable, never a terminal game state.
+	var actions := PackedStringArray(live.targets.keys())
+	actions.sort()
+	_pending = live
+	_ticket = RefCounted.new()
+	return {"ticket": _ticket, "state": state, "candidates": actions, "catalog_complete": false}
+
+
+# Spend one ticket for one actual input attempt. Do not retry or retarget.
+func submit(ticket: RefCounted, action: String) -> Dictionary:
+	if _busy or ticket == null or ticket != _ticket:
+		return {}
+	var offer := _pending
+	_pending = {}
+	_ticket = null
+	if not _same_session() or not offer.targets.has(action):
+		return {}
+	_busy = true
+	var tree := _host.get_tree()
+	var receiver: Array[Array] = []
+	var cpu := {"seq": -1, "scene": -1, "pc": -1}
+	var canvas: CanvasWindow
+	if offer.scope == &"title" and _title_canvas_identity.is_valid():
+		canvas = CanvasWindow.new()
+		# Generated CPU coverage budget only; an idle CPU surface needn't submit.
+		canvas.attach(_fb, _title_canvas_identity, CanvasWindow.MAX_FRAMES, CanvasWindow.MAX_ALLOWED_SAMPLE_GAP_US)
+	var on_release := func(scope: StringName, received: String) -> void:
+		if _same_session():
+			receiver.append([scope, received, _fb.perf_submit_sequence])
+			if canvas != null and receiver.size() == 1 and scope == offer.scope and received == action:
+				canvas.mark_accepted() # provisional until the existing command/settled seal
+	var on_submit := func(seq: int, _stamp: int, image: Image) -> void:
+		if _same_session() and image.get_size() == _fb.logical_size:
+			cpu.seq = seq
+			cpu.scene = _player.app_state
+			cpu.pc = _vm.pc
+	_forms.pointer_release_received.connect(on_release)
+	_fb.canvas_submitted.connect(on_submit)
+	var accepted := false
+	if offer.scope == &"title":
+		accepted = TitleDriver.submit_title_action(_host, offer, action).get("accepted") == action
+	else:
+		accepted = _submit_song(offer, action)
+	_forms.pointer_release_received.disconnect(on_release)
+	var result := {}
+	if accepted and receiver.size() == 1 and receiver[0].slice(0, 2) == [offer.scope, action]:
+		result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+		var deadline := Time.get_ticks_msec() + SETTLE_MS
+		while _same_session() and Time.get_ticks_msec() < deadline:
+			if cpu.seq > receiver[0][2] and cpu.seq == _fb.perf_submit_sequence \
+					and cpu.scene == _player.app_state and cpu.pc == _vm.pc:
+				var state := _settled_state()
+				if not state.is_empty():
+					result = {"kind": "action", "accepted": action, "state": state}
+					if canvas != null:
+						result["canvas_window"] = canvas.finish_settled(cpu.seq)
+					break
+			await tree.process_frame
+	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(on_submit):
+		_fb.canvas_submitted.disconnect(on_submit)
+	if canvas != null:
+		canvas.cancel()
+	_busy = false
+	return result
+
+
+func _settled_state() -> Dictionary:
+	if _forms.owns_song_pointer():
+		var code := _player.selected_song_code()
+		if _player.extra_ui_renderer.has_submitted_song_projection(_fb, code):
+			return {"scene": "song_select", "selection": code}
+	if not TitleDriver._title_owner(_host, _player).is_empty():
+		return {"scene": "title"}
+	if TitleDriver._observed_title_branch(_host, _player, _player.app_state) == "story_wait":
+		return {"scene": "story_wait"} # Observed stop; no invented successor offers.
+	return {}
+
+
+func _submit_song(offer: Dictionary, action: String) -> bool:
+	var live := _song_offer()
+	if live.is_empty() or live != offer:
+		return false
+	var logical: Vector2i = live.targets[action][0]
+	var point: Vector2 = live.targets[action][1]
+	var viewport := _viewport
+	var ui := _player.extra_ui_renderer
+	var motion := InputEventMouseMotion.new()
+	motion.position = point
+	viewport.push_input(motion, true)
+	var hovered := _song_offer()
+	# A normal hover may repaint, but may not change layout, owner, or choice.
+	if hovered.get("owner") != live.owner or hovered.get("targets") != live.targets \
+			or viewport.gui_get_hovered_control() != _fb or _player.song_sel_hovered != action:
+		return false
+	var results: Array[Array] = []
+	var on_dispatch := func(received: String, result: String) -> void:
+		results.append([received, result])
+	_forms.song_pointer_dispatched.connect(on_dispatch)
+	TitleDriver._title_button(viewport, point, true)
+	var owned: bool = (_song_owner() == live.owner and _fb.screen_to_logical(point) == logical
+		and viewport.gui_get_hovered_control() == _fb
+		and ui.has_submitted_song_projection(_fb, _player.selected_song_code())
+		and ui.captured_song_select() == action and ui.hit_test_song_select(logical) == action and results.is_empty())
+	if owned:
+		TitleDriver._title_button(viewport, point, false)
+	elif _same_session() and _forms.owns_song_pointer():
+		TitleDriver._title_button(viewport, point, false, true)
+	_forms.song_pointer_dispatched.disconnect(on_dispatch)
+	return owned and results == [[action, "ssel_" + action]]

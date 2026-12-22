@@ -116,6 +116,7 @@ var _scoped_input_press_owner: int = -1
 var _scoped_input_press_frame: WeakRef
 var _scoped_input_press_filter: WeakRef
 var _scoped_input_press_index := -1
+var _scoped_input_press_serial := 0
 var advance_query_count: int = 0
 # -1 is a legacy wait with no known HostWindow owner.
 var _input_wait_window_id: int = -1
@@ -697,6 +698,10 @@ class HostInputFilter extends RefCounted:
 			key = event.button_index
 		else:
 			return -1
+		return authored_button_index_for_source(device, key)
+
+	# Same lookup as ordinary press routing, without creating an input edge.
+	func authored_button_index_for_source(device: String, key: int) -> int:
 		var index := -1
 		for binding: String in input_assignments:
 			for assignment: Dictionary in input_assignments[binding]:
@@ -767,6 +772,10 @@ class HostInputFilter extends RefCounted:
 	func has_pending_platform_edges() -> bool:
 		_expire_platform_edges()
 		return not _button_edges.is_empty()
+
+	# A diagnostic reader cannot expire even an old queued edge.
+	func has_buffered_platform_input() -> bool:
+		return not _button_edges.is_empty() or not _sampled_edges.is_empty() or not _delivered_sources.is_empty()
 
 	func clear_platform_input() -> void:
 		_button_edges.clear()
@@ -3344,7 +3353,10 @@ class HostWindow extends RefCounted:
 			layer.omitted_features &= ~NativeBitmapCompositor.Omission.TEXT
 		return layer
 
-	func _live_window_roots() -> Array[HostSprite]:
+	func peek_root_sprites() -> Array[HostSprite]:
+		return _live_window_roots(false)
+
+	func _live_window_roots(retire := true) -> Array[HostSprite]:
 		var result: Array[HostSprite] = []
 		var retired: Array[int] = []
 		for id: int in _root_entries:
@@ -3352,7 +3364,7 @@ class HostWindow extends RefCounted:
 			var sprite := (entry.get_ref() if entry is WeakRef else entry) as HostSprite
 			if sprite != null:
 				result.append(sprite)
-			else:
+			elif retire:
 				retired.append(id)
 		for id: int in retired:
 			_root_entries.erase(id)
@@ -3795,6 +3807,7 @@ func queue_scoped_input_press(window_id: int, frame: RefCounted, index: int, fil
 	_scoped_input_press_frame = weakref(frame)
 	_scoped_input_press_filter = weakref(filter) if filter != null else null
 	_scoped_input_press_index = index
+	_scoped_input_press_serial += 1
 	if is_waiting_input and (_input_wait_window_id == -1 or _input_wait_window_id == window_id):
 		is_waiting_input = false
 
@@ -3816,21 +3829,34 @@ func clear_scoped_input_press() -> void:
 	_scoped_input_press_index = -1
 
 
+# Match a live exact device lease without expiring or draining anything.
+func peek_scoped_filter_press(window_id: int, frame: RefCounted, filter: HostInputFilter, index: int) -> int:
+	if filter == null or frame == null or _scoped_input_press_frame == null or _scoped_input_press_filter == null \
+			or _scoped_input_press_owner != window_id or _scoped_input_press_index != index \
+			or _scoped_input_press_frame.get_ref() != frame or _scoped_input_press_filter.get_ref() != filter:
+		return 0
+	return _scoped_input_press_serial
+
+
+func consume_scoped_input_press(window_id: int, frame: RefCounted, index: int, filter: HostInputFilter = null) -> bool:
+	return take_scoped_input_press(window_id, frame, index, filter) > 0
+
+
 # Scoped to both the original frame and exact device query. Raw input.xml
 # indexes and regular advance/skip latches are unaffected.
-func consume_scoped_input_press(window_id: int, frame: RefCounted, index: int, filter: HostInputFilter = null) -> bool:
+func take_scoped_input_press(window_id: int, frame: RefCounted, index: int, filter: HostInputFilter = null) -> int:
 	if _scoped_input_press_frame == null:
-		return false
+		return 0
 	var expected: Variant = _scoped_input_press_frame.get_ref()
 	if expected == null:
 		clear_scoped_input_press()
-		return false
+		return 0
 	if window_id != _scoped_input_press_owner or expected != frame or index != _scoped_input_press_index:
-		return false
+		return 0
 	if _scoped_input_press_filter != null and _scoped_input_press_filter.get_ref() != filter:
-		return false
+		return 0
 	clear_scoped_input_press()
-	return true
+	return _scoped_input_press_serial
 
 
 func poll_advance_button(key: int, during_activation: bool, window_id: int = -1, story_wait: bool = true) -> int:

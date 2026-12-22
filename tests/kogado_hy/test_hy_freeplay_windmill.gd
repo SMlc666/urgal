@@ -107,6 +107,9 @@ func _check_release(p: KogadoHyMainPlayer, authored: bool, fps: int) -> void:
 		"release submits only released Title, not held Tile, cursor, or selector")
 	if not p._page_wipe.active():
 		return
+	if not authored:
+		_expect(p.observe_pointer_actions().is_empty() and fb.submitted_input_projection == 0,
+			"an offscreen authored selector and published source are not a ready offer")
 	var target := p._page_wipe._target
 	var wipe = p._page_wipe
 	var request := p._performance._request
@@ -141,6 +144,9 @@ func _check_release(p: KogadoHyMainPlayer, authored: bool, fps: int) -> void:
 	wipe.advance(p, 0.001)
 	_expect(wipe.active() and wipe._last_step == 255 and fb.submissions == submitted + 1
 		and fb.surface.image.get_data() == target, "terminal target submits once before handoff (even if unchanged)")
+	if not authored:
+		_expect(fb.submitted_input_projection != 0 and p.observe_pointer_actions().is_empty(),
+			"published target projection still cannot offer input while the wipe owns it")
 	_mouse(play, true)
 	_expect(p.extra_ui_renderer.captured_song_select().is_empty(), "terminal press cannot capture")
 	wipe.advance(p, 0.0)
@@ -150,6 +156,12 @@ func _check_release(p: KogadoHyMainPlayer, authored: bool, fps: int) -> void:
 		_expect(wipe.active(), "p32 does not unlock 30fps while GameTimer remains at p32")
 		wipe.advance(p, 0.001)
 	_expect(not wipe.active(), "completion is a distinct dispatch")
+	if not authored:
+		var before := fb.submissions
+		var observed := p.observe_pointer_actions()
+		_expect(observed.get("candidates", PackedStringArray()).has("play")
+			and observed.get("catalog_complete") == false and fb.submissions == before,
+			"after unlock, the already-submitted first selector frame attests Play without a redraw")
 	_mouse(play, false)
 	_key(KEY_ENTER, true)
 	_expect(p.app_state == S.SONG_SELECT and p._performance._request == request,
@@ -248,6 +260,8 @@ func _run() -> void:
 		wipe.advance(p, 0.030)
 		_expect(not end.is_empty() and fb.surface.image.get_data() == end and wipe.active(),
 			"early convergence is a raster result, not terminal presentation")
+		_expect(fb.submitted_input_projection == 0 and p.observe_pointer_actions().is_empty(),
+			"equal interior pixels do not attest the input projection")
 		var count := fb.submissions
 		wipe.advance(p, 1.035)
 		_expect(wipe.active() and wipe._last_step == 255 and fb.submissions == count + 1

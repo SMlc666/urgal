@@ -8,9 +8,17 @@ var capture := ""
 var order: Array[String] = []
 var _nodes := {}
 var _prefix := ""
+var _track_input_layout := false
+var input_layout_revision := 0
+const INPUT_STATE := ["visible", "enabled", "mouse", "OnClick", "OnMouseDown", "hit"]
+
+
+func _init(track_input_layout := false) -> void:
+	_track_input_layout = track_input_layout
 
 
 func build(form: Dictionary, root_name: String = "", asset_prefix: String = "") -> bool:
+	input_layout_revision += 1
 	cancel_press()
 	order.clear()
 	_nodes.clear()
@@ -99,6 +107,8 @@ func rect(id: String) -> Rect2i:
 
 func set_rect(id: String, bounds: Rect2i) -> void:
 	if _nodes.has(id):
+		if _track_input_layout and _nodes[id].local != bounds:
+			input_layout_revision += 1
 		_nodes[id].local = bounds
 
 
@@ -116,13 +126,19 @@ func fit_atlas(id: String, load_surface: Callable) -> bool:
 	var src: UrgalSurface = load_surface.call(n.state.asset)
 	if src == null or not src.is_valid() or src.get_height() % blocks != 0:
 		return false
-	n.local.size = Vector2i(src.get_width(), int(src.get_height() / blocks))
+	set_rect(id, Rect2i(n.local.position, Vector2i(src.get_width(), int(src.get_height() / blocks))))
 	return true
 
 
 func set_state(id: String, patch: Dictionary) -> void:
 	if _nodes.has(id):
-		_nodes[id].state.merge(patch, true)
+		var state: Dictionary = _nodes[id].state
+		if _track_input_layout:
+			for key in INPUT_STATE:
+				if patch.has(key) and patch[key] != state.get(key):
+					input_layout_revision += 1
+					break
+		state.merge(patch, true)
 		if not capture.is_empty() and not interactive(capture):
 			cancel_press()
 
@@ -179,6 +195,49 @@ func hit_test(pos: Vector2i) -> String:
 			if hit.is_null() or (hit.is_valid() and hit.call(id, pos - rect(id).position)):
 				return id
 	return ""
+
+
+# Positive witnesses for this caller's code-bound release actions. The
+# actual picker decides whether the sample belongs to the control. A miss,
+# custom predicate, or ambiguous binding never attests a disabled action.
+func release_action_candidates(bindings: Dictionary, canvas: Rect2i,
+		sample_admitted: Callable) -> PackedStringArray:
+	var names := PackedStringArray(release_action_targets(bindings, canvas, sample_admitted).keys())
+	names.sort()
+	return names
+
+
+func release_action_targets(bindings: Dictionary, canvas: Rect2i, sample_admitted: Callable) -> Dictionary:
+	var targets := {}
+	if (not capture.is_empty() or order.size() > 2048 or bindings.size() > 128
+			or not canvas.has_area() or not sample_admitted.is_valid()):
+		return targets
+	# Do not run script/alpha predicates merely to enumerate an input owner.
+	for id in order:
+		var custom: Variant = _nodes[id].state.get("hit", Callable())
+		if interactive(id) and (not custom is Callable or not custom.is_null()):
+			return targets
+	var counts := {}
+	for action in bindings.values():
+		if action is String and not action.is_empty():
+			counts[action] = counts.get(action, 0) + 1
+	for id in order:
+		var action: Variant = bindings.get(id)
+		if (not action is String or counts.get(action, 0) != 1 or not interactive(id)
+				or event_name(id, "OnClick").is_empty() or not event_name(id, "OnMouseDown").is_empty()):
+			continue
+		var bounds := rect(id).intersection(canvas)
+		var parent: String = _nodes[id].parent
+		while not parent.is_empty() and bounds.has_area():
+			var enclosing := rect(parent)
+			if enclosing.has_area():
+				bounds = bounds.intersection(enclosing)
+			parent = _nodes[parent].parent
+		if bounds.has_area():
+			var sample := bounds.get_center()
+			if hit_test(sample) == id and bool(sample_admitted.call(sample)):
+				targets[action] = sample
+	return targets
 
 
 func press(pos: Vector2i) -> String:

@@ -4,6 +4,8 @@ const NativeCanvasLayout = preload("res://scripts/native_canvas_layout.gd")
 const NativeApplicationLifecycle = preload("res://scripts/native_application_lifecycle.gd")
 const NativeAndroidInsets = preload("res://scripts/native_android_insets.gd")
 signal android_safe_area_changed
+## Owned native CPU widget projection after the scheduler's publish, not scan-out.
+signal native_window_projection_committed
 const NativeRenderGeometry = preload("res://scripts/native_render_geometry.gd")
 const NativeAffineControl = preload("res://scripts/native_affine_control.gd")
 const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
@@ -125,6 +127,7 @@ var _modal_focus_stack: Array[Dictionary] = []
 var _last_projected_native_focus: WeakRef
 var _projected_redraw_window_revision: int = -1
 var _projected_redraw_host_revision: int = -1
+var _projected_modal_cancel := PackedInt64Array()
 # null outside synchronous projection, 0 when that projection has no CG.
 # Snapshot only identity; do not pin a CSX-authored sprite across frames.
 var _projecting_cg_identity: Variant = null
@@ -1077,9 +1080,7 @@ func _deliver_front_modal_cancel(event: InputEvent, consume_unbound := false) ->
 		return false
 	if window == null:
 		return consume_unbound
-	# Original script may poll a loaded filter without OpenFilter. Bind to
-	# the exact instance queried by this continuation, never a lower form.
-	var filter := modal.authored_input_filter_ref.get_ref() as CsxHostClass.HostInputFilter if modal.authored_input_filter_ref != null else null
+	var filter := _modal_input_filter(modal)
 	if filter != null:
 		var index := filter.authored_button_index_for_press(event)
 		if index >= 0:
@@ -1087,6 +1088,78 @@ func _deliver_front_modal_cancel(event: InputEvent, consume_unbound := false) ->
 			runtime_kernel.submit_modal_cancel(host, window, modal, filter, index)
 			return true
 	return consume_unbound
+
+
+# Original script may poll a loaded filter without OpenFilter. Bind to
+# the exact instance queried by this continuation, never a lower form.
+static func _modal_input_filter(modal: CsxVMReader.StackFrame) -> CsxHostClass.HostInputFilter:
+	return modal.authored_input_filter_ref.get_ref() as CsxHostClass.HostInputFilter if modal.authored_input_filter_ref != null else null
+
+
+# Positive request eligibility on the current projected modal, not a
+# promise that script consumes it, closes a page, or exposes all actions.
+func observe_modal_cancel_request() -> Dictionary:
+	if (_projected_modal_cancel.is_empty() or not is_running or runtime_shutdown
+			or not is_inside_tree() or not is_visible_in_tree() or not can_process() or not is_processing_input()
+			or _presentation_held or _native_input_suspended or _native_pointer_commit_canceled or _native_touch_down
+			or _android_import_screen != null or _font_settings_screen != null or host == null or vm == null
+			or vm.host != host or vm.is_halted or host.runtime_shutdown or host.pending_command_count() != 0
+			or host.has_pending_scoped_input_press() or not host.native_command_dispatch_windows.is_empty()
+			or _pending_scroll_projection() != null or get_viewport().gui_disable_input or get_viewport().gui_is_dragging()
+			or Input.is_key_pressed(KEY_ESCAPE) or Input.is_physical_key_pressed(KEY_ESCAPE)):
+		return {}
+	# These reads must not stamp modal ownership or expire/prune queued input.
+	var window := vm.native_ui_host_window()
+	var modal := vm.front_native_modal_frame(false)
+	if (window == null or modal == null or not _native_window_poll_ready(window) or not window.has_polled_command_scope()
+			or _projected_redraw_window_id != window.get_instance_id() or _projected_redraw_window_revision != window.redraw_revision
+			or _projected_redraw_host_revision != host.runtime_redraw_revision):
+		return {}
+	var current := _modal_cancel_projection_stamp(window, modal, vm.native_modal_surfaces(modal, false))
+	if current != _projected_modal_cancel:
+		return {}
+	var filter := _modal_input_filter(modal)
+	var platform_filter := host.platform_input_filter()
+	if (filter == null or filter.has_buffered_platform_input()
+			or (platform_filter != null and platform_filter != filter and platform_filter.has_buffered_platform_input())
+			or filter.authored_button_index_for_source("keyboard", KEY_ESCAPE) != modal.authored_input_filter_query):
+		return {}
+	return {"owner": "entis.front_modal", "scope": "authored_keyboard_request",
+		"candidates": PackedStringArray(["cancel_request"]), "catalog_complete": false}
+
+
+func _modal_cancel_projection_stamp(window: CsxHostClass.HostWindow, modal: CsxVMReader.StackFrame,
+		surfaces: Array[CsxHostClass.HostSprite]) -> PackedInt64Array:
+	var bound := PackedInt64Array()
+	if (host == null or vm == null or window.host != host or not modal.has_native_command_poll
+			or surfaces.is_empty() or surfaces.size() > 128 or modal.authored_input_filter_query < 0
+			or modal.authored_input_filter_window != window.get_instance_id()
+			or modal.authored_input_filter_scope != host.current_command_scope()):
+		return bound
+	var filter := _modal_input_filter(modal)
+	if filter == null or filter.host != host:
+		return bound
+	var visible_owner := false
+	# Include the actual ordered, currently projected owner roots. A new
+	# popup or recycled frame/view cannot borrow the old request witness.
+	for sprite in surfaces:
+		if sprite.get_root_window() != window:
+			return PackedInt64Array()
+		var id := sprite.get_instance_id()
+		var wrapper := host_sprite_controls.get(id) as Control
+		if not is_instance_valid(wrapper) or not is_ancestor_of(wrapper):
+			return PackedInt64Array()
+		var eligible := sprite.is_visible and sprite.transparency < 256 and sprite.is_effectively_input_enabled() and wrapper.is_visible_in_tree()
+		visible_owner = visible_owner or eligible
+		bound.append(id)
+		bound.append(int(eligible))
+	if not visible_owner:
+		return PackedInt64Array()
+	var stamp := PackedInt64Array([vm.get_instance_id(), host.get_instance_id(), host.current_command_scope(),
+		window.get_instance_id(), window.redraw_revision, host.runtime_redraw_revision, modal.get_instance_id(),
+		filter.get_instance_id(), modal.authored_input_filter_revision])
+	stamp.append_array(bound)
+	return stamp
 
 
 func _dispatch_native_system_back() -> void:
@@ -1125,10 +1198,12 @@ func _clear_native_pointer_cancel() -> void:
 	_native_pointer_commit_canceled = false
 
 
+func _native_window_poll_ready(window: CsxHostClass.HostWindow) -> bool:
+	return window.accepts_command_ingress() and (not is_title_mode or window.has_polled_command_scope())
+
+
 func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
-	if not window.accepts_command_ingress():
-		return false
-	if is_title_mode and not window.has_polled_command_scope():
+	if not _native_window_poll_ready(window):
 		return false
 	var modal := vm.front_native_modal_frame() if vm != null else null
 	# An authored form can paint before its opening command flush. Do not
@@ -3436,12 +3511,14 @@ func _publish_runtime_canvas() -> void:
 		_pending_tone_filter = null
 	if not is_title_mode:
 		_update_bustups(false)
-	_sync_host_window_canvas()
+	var projected := _sync_host_window_canvas()
 	_presented_activations.clear()
 	for sprite_id: int in host.active_sprites:
 		var sprite := host.active_sprites[sprite_id].get_ref() as CsxHostClass.HostSprite
 		if sprite != null:
 			_presented_activations[sprite_id] = sprite.activation_generation
+	if projected and not _presentation_held and native_window_projection_committed.has_connections():
+		native_window_projection_committed.emit()
 
 
 func _finish_native_application() -> void:
@@ -3477,6 +3554,7 @@ func _process_native_application_menu(now_usec: int) -> void:
 
 
 func _sync_host_window_canvas() -> bool:
+	_projected_modal_cancel.clear()
 	if bg_rect != null and host != null and host.current_bg_texture != null:
 		bg_rect.texture = host.current_bg_texture
 	if host_window_canvas == null or vm == null or vm.data_vars.size() <= 4:
@@ -3519,7 +3597,8 @@ func _sync_host_window_canvas() -> bool:
 		var cg: Variant = adv.get_field("sprCg")
 		if cg is CsxHostClass.HostSprite:
 			_projecting_cg_identity = cg.get_instance_id()
-	_sync_host_sprite_children(live_roots, host_window_canvas, seen, filter_title_depth, native_surface_has_input, vm.native_modal_surfaces(front_modal), false, native_surface_has_input, front_modal)
+	var front_surfaces := vm.native_modal_surfaces(front_modal)
+	_sync_host_sprite_children(live_roots, host_window_canvas, seen, filter_title_depth, native_surface_has_input, front_surfaces, false, native_surface_has_input, front_modal)
 	_projecting_cg_identity = prior_cg_identity
 	var has_story_tree := not is_title_mode and not live_roots.is_empty()
 	_set_story_window_compositor_active(has_story_tree)
@@ -3534,6 +3613,8 @@ func _sync_host_window_canvas() -> bool:
 	# made during a VM batch. Outgoing wrappers have already retired.
 	_sync_current_adv_surfaces(seen)
 	_sync_story_background_visibility(live_roots)
+	if not _presentation_held and native_surface_has_input and front_modal != null and front_modal.authored_input_filter_ref != null:
+		_projected_modal_cancel = _modal_cancel_projection_stamp(window, front_modal, front_surfaces)
 	return true
 
 

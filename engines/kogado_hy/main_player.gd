@@ -892,6 +892,7 @@ func _open_song_select(resume_code: String, entry_rule: String) -> bool:
 	if not entry_rule.is_empty():
 		if surface_renderer.paint_title_base(title_hovered) and _page_wipe.begin(
 				framebuffer, surface_renderer.load_surface(entry_rule), _paint_song_selector.bind(false), true):
+			_page_wipe.bind_terminal_input_projection(framebuffer, extra_ui_renderer.song_input_projection())
 			framebuffer.present() # 41F908 captures the released source, not the held tile.
 			return true
 	_render_current_state()
@@ -1555,6 +1556,12 @@ func _process(delta: float) -> void:
 
 	if avg_dirty:
 		_render_current_state()
+
+
+## Positive semantic pointer candidates in the current submitted input
+## owner. Empty means not observed, never game-terminal or disabled.
+func observe_pointer_actions() -> Dictionary:
+	return _forms.observe_pointer_actions()
 
 
 func _input(event: InputEvent) -> void:

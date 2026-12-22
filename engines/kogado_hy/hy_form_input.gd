@@ -1,8 +1,13 @@
 extends RefCounted
 
 ## Route gestures and focus lifetime before dispatching semantic actions.
+## Owned receiver accepted the captured pointer release before rendering or
+## dispatch. Command success still needs its separately observed post receipt.
+signal pointer_release_received(scope: StringName, action: String)
 ## Opt-in receipt of a matched title release, not a destination readiness signal.
 signal title_pointer_dispatched(action: String, accepted: bool)
+## Ordinary Song Select release dispatch, separate from both hit and paint.
+signal song_pointer_dispatched(action: String, result: String)
 
 const AppState = KogadoHyMainPlayer.AppState
 const OpeningStop = KogadoHyMainPlayer.OpeningStop
@@ -86,6 +91,8 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 
 
 func leave_screen(present_cursor_restore: bool = true) -> void:
+	if is_instance_valid(player.framebuffer):
+		player.framebuffer.submitted_input_projection = 0
 	clear_ctrl_skip()
 	_cancel_owner(true)
 	if player.app_state == AppState.TITLE:
@@ -212,8 +219,24 @@ func route(event: InputEvent) -> void:
 		_route_button(event)
 
 
+func _pointer_allowed() -> bool:
+	return not player.is_inside_tree() or (_focused and player.is_visible_in_tree())
+
+
+func owns_song_pointer() -> bool:
+	# Match the player wipe gate and the same effective owner as pointer routing.
+	return player.is_inside_tree() and player.can_process() and player.is_processing_input() and _pointer_allowed() \
+		and not player._page_wipe.active() and not player._menu_owns_input() and player.app_state == AppState.SONG_SELECT
+
+
+func observe_pointer_actions() -> Dictionary:
+	# An unsupported owner is not an empty catalog.
+	return player.extra_ui_renderer.observe_song_release_candidates(player.framebuffer, player.selected_song_code()) \
+		if owns_song_pointer() else {}
+
+
 func _route_button(mb: InputEventMouseButton) -> void:
-	if mb.canceled or (player.is_inside_tree() and (not _focused or not player.is_visible_in_tree())):
+	if mb.canceled or not _pointer_allowed():
 		if _cancel_owner(true) and player.is_visible_in_tree():
 			player._render_current_state()
 		return
@@ -349,12 +372,16 @@ func _song_select_button(pos: Vector2i, down: bool) -> void:
 		_set_song_select_hover(renderer.press_song_select(pos))
 	else:
 		action = renderer.release_song_select(pos)
+		if not action.is_empty() and pointer_release_received.has_connections():
+			pointer_release_received.emit(&"song_select", action)
 		_set_song_select_hover(renderer.hit_test_song_select(pos))
 	_song_select_ticks = 0
 	_song_select_tick_fraction = 0.0
 	player._render_current_state()
 	if not action.is_empty():
-		commands.activate_song_select(action)
+		var result := commands.activate_song_select(action)
+		if song_pointer_dispatched.has_connections():
+			song_pointer_dispatched.emit(action, result)
 
 
 func _cancel_title_press() -> void:
@@ -375,6 +402,8 @@ func _title_button(pos: Vector2i, down: bool) -> void:
 		player.title_hovered = renderer.press_title(pos, modal)
 	else:
 		action = renderer.release_title(pos, modal)
+		if modal.is_empty() and not action.is_empty() and pointer_release_received.has_connections():
+			pointer_release_received.emit(&"title", action)
 		player.title_hovered = renderer.hit_test_title(pos, modal)
 	# The transition or modal owns the release frame and cursor handoff.
 	if action in ["load", "config", "free_play"]:

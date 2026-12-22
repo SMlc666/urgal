@@ -39,9 +39,23 @@ bash native/build_linux.sh
 ctest --test-dir native/build --no-tests=error --output-on-failure
 
 # Independent generated references lead the hosted Entis and Hy ports.
-URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
-    timeout --kill-after=5s 120s python3 -B -m unittest -v \
-        test_compare.EntisGeneratedPortChannelTests test_compare.HyGeneratedPortChannelTests
+# Bound each independent suite separately; the combined media runs take longer.
+for suite in \
+    test_compare.EntisGeneratedPortChannelTests \
+    test_compare.HyGeneratedPortChannelTests \
+    test_hy_generated_explorer.HyGeneratedOwnedExplorerTests \
+    test_hy_generated_explorer.HyGeneratedAudioPacketTests \
+    test_hy_generated_explorer.HyGeneratedVisualPacketTests \
+    test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
+    test_hy_generated_explorer.HyGeneratedAudioExplorerTests \
+    test_entis_generated_explorer.EntisGeneratedOwnedExplorerTests \
+    test_entis_generated_explorer.EntisGeneratedVisualPacketTests \
+    test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \
+    test_entis_generated_explorer.EntisGeneratedVisualTimingTests \
+    test_entis_generated_explorer.EntisGeneratedAudioExplorerTests; do
+    URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
+        timeout --kill-after=5s 120s python3 -B -m unittest -v "$suite"
+done
 
 for test in \
     tests/test_core_contracts.gd \
@@ -87,6 +101,8 @@ for test in \
     tests/kogado_hy/test_hy_keysound_polyphony.gd \
     tests/kogado_hy/test_hy_musicu_visual_gaps.gd \
     tests/kogado_hy/test_hy_composite_trace.gd \
+    tests/test_owned_canvas_window.gd \
+    tests/test_hy_owned_action_pcm.gd \
     tests/kogado_hy/test_hy_musicu_same_frame_clock.gd \
     tests/kogado_hy/test_hy_musicu_lyric_quality.gd \
     tests/kogado_hy/test_hy_freeplay_windmill.gd \

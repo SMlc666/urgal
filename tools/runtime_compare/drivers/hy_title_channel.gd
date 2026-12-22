@@ -2,6 +2,7 @@ extends SceneTree
 ## Opt-in owned Hy title-entry window; no stock process, bridge or save slot.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
+const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
 const PREFIX := "HY_TITLE_CHANNEL_V1 "
 const ACTIONS := {"S": "start", "F": "free_play"}
 
@@ -84,8 +85,10 @@ static func serve(tree: SceneTree, game: String, nonce: String) -> Dictionary:
 	return result if clean and not DirAccess.dir_exists_absolute(folder) else {}
 
 
+# An optional in-process CPU witness. The child wire never enables this.
 static func _observe_branch(tree: SceneTree, host: UrgalLauncher, player: KogadoHyMainPlayer,
-		offer: Dictionary, action: String) -> Dictionary:
+		offer: Dictionary, action: String, identify_canvas: Callable = Callable(),
+		canvas_gap_us := CanvasWindow.DEFAULT_SAMPLE_GAP_US) -> Dictionary:
 	var fb := player.framebuffer
 	var engine := player.engine
 	var same := func() -> bool:
@@ -102,7 +105,21 @@ static func _observe_branch(tree: SceneTree, host: UrgalLauncher, player: Kogado
 			cpu.pc = vm.pc if vm != null else -1
 	var last := fb.perf_submit_sequence
 	fb.canvas_submitted.connect(submitted)
+	var forms := player._forms
+	var window: CanvasWindow = CanvasWindow.new() if identify_canvas.is_valid() else null
+	var watching := window != null and window.attach(fb, identify_canvas, CanvasWindow.MAX_FRAMES, canvas_gap_us)
+	var release := {"count": 0, "matched": false}
+	var on_release := func(scope: StringName, received: String) -> void:
+		release.count += 1
+		if release.count == 1 and scope == &"title" and received == action and same.call() and player._forms == forms:
+			release.matched = true
+			# Provisional receiver anchor. Never send or report input from it.
+			window.mark_accepted()
+	if watching:
+		forms.pointer_release_received.connect(on_release)
 	var receipt := TitleDriver.submit_title_action(host, offer, action)
+	if watching:
+		forms.pointer_release_received.disconnect(on_release)
 	var settled := ""
 	var wipe_tail := -1
 	var saw_wipe := false
@@ -128,7 +145,19 @@ static func _observe_branch(tree: SceneTree, host: UrgalLauncher, player: Kogado
 		await tree.process_frame
 	if is_instance_valid(fb) and fb.canvas_submitted.is_connected(submitted):
 		fb.canvas_submitted.disconnect(submitted)
-	return {} if settled.is_empty() else {"kind": "action", "accepted": action, "scene": settled}
+	if settled.is_empty():
+		if window != null:
+			window.cancel()
+		return {} # No accepted post-receipt or stable presentation; do not expose the window.
+	var result := {"kind": "action", "accepted": action, "scene": settled}
+	if window != null:
+		if watching and release.count == 1 and release.matched:
+			result["canvas_window"] = window.finish_settled(cpu.seq)
+		else:
+			window.cancel()
+			result["canvas_window"] = {"status": "incomplete", "boundary": "cpu_canvas_submit",
+				"reason": "release_unverified" if watching else "source_unavailable"}
+	return result
 
 
 static func finish(tree: SceneTree, nonce: String, result: Dictionary) -> void:

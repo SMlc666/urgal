@@ -18,6 +18,8 @@ var _elapsed := 0.0
 var _last_step := 0
 var _terminal_tick := -1
 var _publish_terminal := false
+var _terminal_input_projection := 0
+var _terminal_projection_framebuffer := 0
 var _prepared_usec := -1
 var _last_dispatch_usec := -1
 var _continuous_unscaled_dispatch := false
@@ -42,6 +44,8 @@ func cancel() -> void:
 	_source = PackedByteArray()
 	_target = PackedByteArray()
 	_rule = PackedByteArray()
+	_terminal_input_projection = 0
+	_terminal_projection_framebuffer = 0
 
 
 func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable,
@@ -70,6 +74,14 @@ func begin(fb: UrgalFramebuffer, mask: UrgalSurface, draw_offscreen: Callable,
 	_terminal_tick = -1
 	_last_step = 0
 	return true
+
+
+# Bind the just-painted target, not the source/interior frames. The input
+# owner still waits for the ordinary dispatch after terminal submission.
+func bind_terminal_input_projection(fb: UrgalFramebuffer, projection: int) -> void:
+	if active() and _publish_terminal and _last_step == 0 and _terminal_tick < 0 and projection > 0:
+		_terminal_input_projection = projection
+		_terminal_projection_framebuffer = fb.get_instance_id()
 
 
 func tick(fb: UrgalFramebuffer, codec: Object, delta: float, sync_30 := false,
@@ -125,7 +137,10 @@ func tick(fb: UrgalFramebuffer, codec: Object, delta: float, sync_30 := false,
 	# Some masks (including Star) saturate before the input gate expires.
 	if (step == 255 and _publish_terminal) or pixels != fb.surface.image.get_data():
 		fb.surface.image.set_data(fb.logical_size.x, fb.logical_size.y, false, Image.FORMAT_RGBA8, pixels)
-		fb.present()
+		if step == 255 and _terminal_input_projection != 0 and _terminal_projection_framebuffer == fb.get_instance_id():
+			fb.present_input_projection(_terminal_input_projection)
+		else:
+			fb.present()
 	_last_step = step
 	if step == 255:
 		_terminal_tick = ticks

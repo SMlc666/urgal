@@ -13,6 +13,7 @@ MAX_RECORDS = 4096
 MAX_GAP_US = 50_000
 FLAT_FOLLOWUP_US = 175_000
 TIMING_REPORTING_FLOOR_US = 1_000
+_INTERIOR_TIMING = "intermediate_displacement_phase"
 ANCHORS = ("input_received", "judgment", "window_end")
 
 
@@ -182,6 +183,42 @@ def analyze(trace):
     return outcome
 
 
+def _qualified_displacements(trace, report):
+    """Known contiguous observations around judgment, including the baseline."""
+    _, frames, anchors, _, _ = trace
+    judgment = anchors["judgment"]
+    before = max(t for t, _ in frames if t < judgment)
+    through = judgment + report["qualified_through_judgment_us"]
+    # analyze() qualifies only the recognized prefix. Do not skip holes or
+    # extend beyond it to make a missing return sample look flat.
+    return [(t - judgment, dy) for t, dy in frames if before <= t <= through]
+
+
+def _aligned_displacements(a, b):
+    a, b = ({t: value for t, value in samples if t >= 0} for samples in (a, b))
+    return [(a[t], b[t]) for t in a.keys() & b.keys()]
+
+
+def _separated_brackets(a, b):
+    """Disjoint (last unchanged, first changed] observations above resolution."""
+    return (abs(a[1] - b[1]) > TIMING_REPORTING_FLOOR_US and
+            (a[1] <= b[0] or b[1] <= a[0]))
+
+
+def _interior_phase_delay(a, b):
+    """Compare phases of covered, locally anchored samples without retiming."""
+    def changes(samples):
+        return [(old, new, (previous, current))
+                for (previous, old), (current, new) in zip(samples, samples[1:]) if old != new]
+
+    left, right = changes(a), changes(b)
+    # Don't assign timing to unrelated changes or mistake a held static
+    # value for a stall. Endpoints are tested by the existing timing path.
+    if len(left) < 3 or [step[:2] for step in left] != [step[:2] for step in right]:
+        return False
+    return any(_separated_brackets(x[2], y[2]) for x, y in zip(left[1:-1], right[1:-1]))
+
+
 def compare(a, b):
     traces = {trace[0]: trace for trace in (a, b)}
     if traces.keys() != set(SOURCES):
@@ -210,20 +247,14 @@ def compare(a, b):
         def sampled_changes(row):
             return [dy for _, dy in row["observed_displacement_changes"]]
 
+        left = _qualified_displacements(traces["original"], original)
+        right = _qualified_displacements(traces["godot"], godot)
         motion_differs = original["motion"] != godot["motion"]
         if motion_differs or sampled_changes(original) != sampled_changes(godot):
             # Peaks, missing stages, and even motion versus flat can differ
             # just because the two samplers see different parts of one curve.
             # Do not interpolate or compare against an unknown frame.
-            def qualified_samples(source, row):
-                _, frames, anchors, _, _ = traces[source]
-                t = anchors["judgment"]
-                return {us - t: dy for us, dy in frames
-                        if dy is not None and 0 <= us - t <= row["qualified_through_judgment_us"]}
-
-            a_samples = qualified_samples("original", original)
-            b_samples = qualified_samples("godot", godot)
-            if any(a_samples[t] != b_samples[t] for t in a_samples.keys() & b_samples.keys()):
+            if any(x != y for x, y in _aligned_displacements(left, right)):
                 differences.append("motion" if motion_differs else "aligned_note_displacement")
             else:
                 visual_limits.append("displacement_sampling_unaligned")
@@ -235,12 +266,15 @@ def compare(a, b):
     if native is not None and abs(native) > TIMING_REPORTING_FLOOR_US:
         timing_resolved.append("input_to_judgment")
     if visual:
+        boundary_timing = []
         for key in ("first_visual_bracket_us", "return_bracket_us"):
             a, b = original[key], godot[key]
             if (a is not None and b is not None and a["anchor"] == b["anchor"] and
-                    abs(a["at_or_before"] - b["at_or_before"]) > TIMING_REPORTING_FLOOR_US and
-                    (a["at_or_before"] <= b["after"] or b["at_or_before"] <= a["after"])):
-                timing_resolved.append(key)
+                    _separated_brackets((a["after"], a["at_or_before"]), (b["after"], b["at_or_before"]))):
+                boundary_timing.append(key)
+        timing_resolved.extend(boundary_timing)
+        if not boundary_timing and _interior_phase_delay(left, right):
+            timing_resolved.append(_INTERIOR_TIMING)
     if visual and differences:
         relation = "observed_difference"
     elif visual and timing_resolved:
@@ -282,17 +316,13 @@ def summarize_keyed_observation(original_packet, godot_packet):
     if any(row["motion"] == "inconclusive" or row["issues"] for row in (a, b)):
         return observations
 
-    def aligned(trace, row):
-        judgment = trace[2]["judgment"]
-        return {t - judgment: dy for t, dy in trace[1]
-                if dy is not None and 0 <= t - judgment <= row["qualified_through_judgment_us"]}
-
-    a_samples, b_samples = aligned(original, a), aligned(godot, b)
-    common = a_samples.keys() & b_samples.keys()
-    if set(comparison["differences"]) & {"motion", "aligned_note_displacement"}:
+    common = _aligned_displacements(_qualified_displacements(original, a),
+                                    _qualified_displacements(godot, b))
+    interior = _INTERIOR_TIMING in comparison["resolved_timing_differences"]
+    if (set(comparison["differences"]) & {"motion", "aligned_note_displacement"} or
+            interior and any(x != y for x, y in common)):
         observations["displacement"] = "aligned_difference_observed"
-    elif (any(a_samples[t] != 0 for t in common) and
-          all(a_samples[t] == b_samples[t] for t in common)):
+    elif not interior and any(x != 0 for x, _ in common) and all(x == y for x, y in common):
         observations["displacement"] = "aligned_samples_no_difference_observed"
     else:
         observations["displacement"] = "sampling_unaligned"

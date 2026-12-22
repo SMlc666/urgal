@@ -28,7 +28,11 @@ var _music := HyTree.new()
 var _album := HyTree.new()
 var album_wave := preload("res://engines/kogado_hy/hy_album_wave.gd").new()
 var _town := HyTree.new()
-var _song := HyTree.new()
+var _song := HyTree.new(true) # Track only the form with a pointer observation channel.
+var _song_projection := 0
+var _song_projected_revision := -1
+var _song_projected_framebuffer := 0
+var _song_projected_code := ""
 var _music_actions := {}
 var _song_actions := {}
 var _pins := {}
@@ -284,6 +288,7 @@ func _load_song_card(game_dir: String, codec: Object, song_code: String) -> void
 
 func render_song_select(game_dir: String, codec: Object, code: String, hovered_id := "",
 		anim_tick := 0, pressed_id := "", publish := true) -> bool:
+	_song_projection = 0
 	if surface_renderer == null or surface_renderer.framebuffer == null or not uses_authored_form("TSongSelectMenu"):
 		return false
 	var dst := surface_renderer.framebuffer.surface
@@ -294,9 +299,62 @@ func render_song_select(game_dir: String, codec: Object, code: String, hovered_i
 	for action: String in _song_actions:
 		_song.set_state(_song_actions[action], {"hovered": action == hovered_id, "pressed": action == pressed_id, "ticks": anim_tick})
 	_song.paint(dst, _song_asset.bind(code))
+	var fb := surface_renderer.framebuffer
+	_song_projection = fb.new_input_projection()
+	_song_projected_revision = _song.input_layout_revision
+	_song_projected_framebuffer = fb.get_instance_id()
+	_song_projected_code = code
 	if publish:
-		surface_renderer.framebuffer.present()
+		fb.present_input_projection(_song_projection)
 	return true
+
+
+func song_input_projection() -> int:
+	return _song_projection
+
+
+# Internal to the current Hy input owner. A demonstrated release target
+# is not an accepted action, and does not cover keyboard or unknown input.
+func observe_song_release_candidates(fb: UrgalFramebuffer, selected_code: String) -> Dictionary:
+	var names := PackedStringArray(_song_release_targets(fb, selected_code).keys())
+	names.sort()
+	return {} if names.is_empty() else {"owner": "hy.song_select", "scope": "pointer_release",
+		"candidates": names, "catalog_complete": false}
+
+
+func has_submitted_song_projection(fb: UrgalFramebuffer, selected_code: String) -> bool:
+	return surface_renderer != null and is_instance_valid(fb) and fb == surface_renderer.framebuffer \
+		and fb.is_visible_in_tree() and uses_authored_form("TSongSelectMenu") \
+		and _song_projection != 0 and fb.submitted_input_projection == _song_projection \
+		and _song_projected_framebuffer == fb.get_instance_id() and _song_projected_revision == _song.input_layout_revision \
+		and not selected_code.is_empty() and selected_code == _song_projected_code
+
+
+# The in-process test adapter may use the demonstrated sample, not a
+# second geometry table or a point supplied by a caller.
+func _song_release_targets(fb: UrgalFramebuffer, selected_code: String) -> Dictionary:
+	if not has_submitted_song_projection(fb, selected_code):
+		return {}
+	var box := fb.get_global_rect()
+	var logical := Vector2(fb.logical_size)
+	var scale := minf(box.size.x / logical.x, box.size.y / logical.y)
+	if not box.is_finite() or not is_finite(scale) or scale <= 0.0:
+		return {}
+	var project := func(point: Vector2i) -> Vector2:
+		return box.get_center() + (Vector2(point) + Vector2(0.5, 0.5) - logical * 0.5) * scale
+	var visible := fb.get_viewport().get_visible_rect()
+	var admits := func(point: Vector2i) -> bool:
+		var screen: Vector2 = project.call(point)
+		return visible.has_point(screen) and fb.screen_to_logical(screen) == point
+	var bindings := {}
+	for action: String in _song_actions:
+		if song_action_enabled(action):
+			bindings[_song_actions[action]] = action
+	var targets := _song.release_action_targets(bindings, Rect2i(Vector2i.ZERO, fb.logical_size), admits)
+	for action: String in targets:
+		var point: Vector2i = targets[action]
+		targets[action] = [point, project.call(point)]
+	return targets
 
 
 func _song_asset(asset: String, code: String) -> UrgalSurface:

@@ -1,12 +1,14 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import partial
 import io
 import json
 import os
 from pathlib import Path
+from queue import Empty
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -205,6 +207,7 @@ class ExplorationTests(unittest.TestCase):
         self.calls, self.closed = [], []
         self.faults = set()
         self.extra_effects = {}
+        self.catalogs = {}
 
     @staticmethod
     def event(kind, t=0, **fields):
@@ -246,8 +249,16 @@ class ExplorationTests(unittest.TestCase):
                 if self.place == "workshop":
                     if (side, "hide_port_only_branch") in t.faults:
                         act.remove("port_only_exit")
+                    if (side, "duplicate_catalog") in t.faults:
+                        act += [act[-1]]
+                    if (side, "unknown_catalog") in t.faults:
+                        act += ["forged.opaque.catalog.action"]
                     if (side, "ends_at_workshop") in t.faults:
                         act, terminal = [], True
+                    if (side, "blank_workshop") in t.faults:
+                        act, terminal = [], False
+                    if (side, "hide_film") in t.faults:
+                        act.remove("show_film")
                     if ((side, "peer_settlement_drift") in t.faults and
                             ("right", "shelf", "enter_shop") in t.calls):
                         act, terminal = [], True
@@ -255,8 +266,12 @@ class ExplorationTests(unittest.TestCase):
                             t.calls.count((side, "shelf", "enter_shop")) > 1):
                         act += ["unexpected_offer"]
                 stamp = 22 if (side, "bad_clock") in t.faults else 0
-                return {"state": t.event("scene.ready", stamp, place=self.ready_place()),
+                view = {"state": t.event("scene.ready", stamp, place=self.ready_place()),
                         "enabled": act, "terminal": terminal}
+                key = side, self.place
+                if key in t.catalogs:
+                    view["catalog_complete"] = t.catalogs[key]
+                return view
 
             def run(self, name):
                 call = (side, self.place, name)
@@ -270,6 +285,8 @@ class ExplorationTests(unittest.TestCase):
                 if (side, "duplicate_receipt_" + name) in t.faults:
                     rows.append(rows[-1])
                 if name == "enter_shop":
+                    if replayed and (side, "replayed_catalog_binding_drift") in t.faults:
+                        self.actions.pop("port_only_exit", None)
                     omit = (side, "omit_shop_visual") in t.faults
                     if replayed and (side, "replayed_visual_restored") in t.faults:
                         omit = False
@@ -458,6 +475,244 @@ class ExplorationTests(unittest.TestCase):
             explore(self.p, self.factory("left"), partial(fail_on_close, KeyboardInterrupt()),
                     report_event_counts=True)
 
+    def extra_action_fixture(self):
+        self.graph["workshop"]["port_only_exit"] = "attic"
+        self.faults = {("left", "hide_port_only_branch")}
+        self.catalogs = {(side, place): True for side in ("left", "right") for place in self.graph}
+
+    def test_attested_port_only_offer_is_a_diff_without_dispatching_it(self):
+        self.extra_action_fixture()
+        default = self.run_explorer()
+        expected_calls = self.calls[:]
+        self.assertEqual(default["status"], "pass")
+        self.assertEqual(default["frontier"], [])
+        self.assertTrue(all("extra_action_check" not in row for row in default["results"]))
+        self.calls.clear()
+
+        report = self.run_explorer(report_extra_actions=True)
+        self.assertEqual(report["status"], "diff")
+        self.assertEqual(report["frontier"], [])
+        self.assertEqual(self.calls, expected_calls)
+        self.assertIn(("right", "workshop", "show_film"), self.calls)
+        self.assertFalse(any(name == "port_only_exit" for _, _, name in self.calls))
+        attic, shop, film = report["results"][1:]
+        self.assertEqual(attic, default["results"][1])
+        self.assertEqual(film, default["results"][3])
+        first = {"kind": "extra_enabled_actions", "side": "right", "actions": ["port_only_exit"]}
+        self.assertEqual(shop, {"path": ("enter_shop",), "status": "diff", "first": first,
+                                "extra_action_check": {"status": "diff", "first": first}})
+
+    def test_extra_offers_require_independent_complete_unambiguous_bound_catalogs(self):
+        cases = ((None, "action_catalog_incomplete"), (False, "action_catalog_incomplete"),
+                 (0, "explore_catalog_complete"), ("duplicate_catalog", "action_catalog_ambiguous"),
+                 ("unknown_catalog", "action_catalog_unsupported"),
+                 ("handler_port_only_exit", "action_catalog_unsupported"))
+        for side in ("left", "right"):
+            for fault, kind in cases:
+                with self.subTest(side=side, fault=fault):
+                    self.extra_action_fixture()
+                    self.calls.clear()
+                    key = side, "workshop"
+                    if fault is None:
+                        self.catalogs.pop(key)
+                    elif type(fault) is str:
+                        self.faults.add((side, fault))
+                    else:
+                        self.catalogs[key] = fault
+                    report = self.run_explorer(report_extra_actions=True)
+                    shop = report["results"][2]
+                    self.assertEqual(report["status"], "not_run")
+                    self.assertEqual(shop["first"], {"kind": kind, "side": side})
+                    if fault == 0 and type(fault) is int:
+                        self.assertNotIn("extra_action_check", shop)
+                    else:
+                        self.assertEqual(shop["extra_action_check"], {
+                            "status": "not_run", "first": shop["first"]})
+                    self.assertNotIn("forged.opaque.catalog.action", repr(report))
+                    self.assertFalse(any(name == "port_only_exit" for _, _, name in self.calls))
+
+    def test_unattested_catalogs_cannot_pass_even_when_observed_offers_match(self):
+        report = self.run_explorer(report_extra_actions=True)
+        self.assertEqual(report["status"], "not_run")
+        self.assertEqual(report["results"][0]["first"], {
+            "kind": "action_catalog_incomplete", "side": "left"})
+        self.assertIn(("right", "workshop", "show_film"), self.calls)
+        with self.assertRaisesRegex(Refused, "^explore_extra_action_option$"):
+            self.run_explorer(report_extra_actions=1)
+
+    def test_port_only_offer_does_not_replace_first_window_difference(self):
+        self.extra_action_fixture()
+        self.faults.add(("right", "omit_shop_visual"))
+        report = self.run_explorer(report_extra_actions=True, report_event_counts=True)
+        shop = report["results"][2]
+        self.assertEqual(shop["first"]["event"], "visual.begin")
+        self.assertEqual(shop["event_count_diffs"]["entries"], [
+            {"event": "visual.begin", "left": 1, "right": 0}])
+        self.assertEqual(shop["extra_action_check"]["first"]["actions"], ["port_only_exit"])
+        self.assertEqual(report["results"][-1]["path"], ("enter_shop", "show_film"))
+
+    def test_stale_or_unclosed_action_window_never_certifies_an_extra_offer(self):
+        for fail, kind in ((("left", "peer_settlement_drift"), "action_view_changed"),
+                           (("right", "truncated_enter_shop"), "trace_missing_end"),
+                           (("right", "receipt_enter_shop"), "explore_action_receipt")):
+            with self.subTest(fail=fail):
+                self.extra_action_fixture()
+                self.calls.clear()
+                self.faults.add(fail)
+                report = self.run_explorer(report_extra_actions=True)
+                shop = report["results"][-1]
+                self.assertEqual(shop["path"], ("enter_shop",))
+                self.assertEqual(shop["first"], {"kind": kind, "side": fail[0]})
+                self.assertNotIn("extra_action_check", shop)
+                self.assertFalse(any(name in ("port_only_exit", "show_film") for _, _, name in self.calls))
+
+    def test_catalog_only_diff_replay_rechecks_offers_and_binding_evidence(self):
+        for fail in (("right", "replayed_offer_drift"), ("left", "replayed_catalog_binding_drift")):
+            with self.subTest(fail=fail):
+                self.extra_action_fixture()
+                self.calls.clear()
+                self.faults.add(fail)
+                report = self.run_explorer(report_extra_actions=True)
+                self.assertEqual(report["results"][2]["first"]["kind"], "extra_enabled_actions")
+                self.assertEqual(report["results"][-1], {"path": ("enter_shop", "show_film"),
+                                 "status": "not_run", "first": {"kind": "replay_changed"}})
+                self.assertFalse(any(name in ("port_only_exit", "show_film") for _, _, name in self.calls))
+
+    def test_extra_offer_is_not_published_if_owned_session_close_fails(self):
+        self.extra_action_fixture()
+        right = self.factory("right")
+
+        @contextmanager
+        def fail_on_close():
+            with right() as session:
+                yield session
+                if session.place == "workshop":
+                    raise OSError("private cleanup detail")
+
+        report = explore(self.p, self.factory("left"), fail_on_close, report_extra_actions=True)
+        self.assertEqual(report["results"][-1], {"path": ("enter_shop",), "status": "not_run",
+                                                "first": {"kind": "adapter_error"}})
+        self.assertNotIn("private cleanup detail", repr(report))
+
+    def test_root_extra_offer_is_reported_without_consuming_an_edge(self):
+        self.extra_action_fixture()
+        # Add two known root actions in unsorted order. The reference has
+        # bindings, but independently attests that they are not enabled.
+        self.graph["shelf"].update({"z_only": "attic", "a_only": "attic"})
+        left = self.factory("left")
+
+        @contextmanager
+        def root_without_extras():
+            with left() as session:
+                observe = session.observe
+
+                def observe_without_extras():
+                    view = observe()
+                    if session.place == "shelf":
+                        view["enabled"] = [a for a in view["enabled"] if a not in {"z_only", "a_only"}]
+                    return view
+
+                session.observe = observe_without_extras
+                yield session
+
+        report = explore(self.p, root_without_extras, self.factory("right"), max_edges=0,
+                         report_extra_actions=True)
+        self.assertEqual(report["status"], "diff")
+        self.assertEqual(report["results"][0]["first"], {
+            "kind": "extra_enabled_actions", "side": "right", "actions": ["a_only", "z_only"]})
+        self.assertEqual(report["frontier"], [
+            {"path": ("enter_attic",), "kind": "edge_limit"}, {"path": ("enter_shop",), "kind": "edge_limit"}])
+        self.assertEqual(self.calls, [])
+
+    def test_unproved_successor_terminal_is_not_a_closed_window_diff(self):
+        fault = ("right", "ends_at_workshop")
+        self.extra_action_fixture()
+        self.faults.add(fault)
+        self.catalogs.pop(("right", "workshop"))
+        legacy = self.run_explorer()
+        self.assertEqual(legacy["results"][2]["first"], {"kind": "state_mismatch"})
+
+        for close, complete in (("ends_at_workshop", None), ("ends_at_workshop", False),
+                                ("blank_workshop", False)):
+            with self.subTest(close=close, complete=complete):
+                self.extra_action_fixture()
+                self.calls.clear()
+                self.faults.add(("right", close))
+                if complete is None:
+                    self.catalogs.pop(("right", "workshop"))
+                else:
+                    self.catalogs["right", "workshop"] = complete
+                report = self.run_explorer(report_extra_actions=True)
+                self.assertEqual(report["status"], "not_run")
+                shop, film = report["results"][2:]
+                first = {"kind": "action_catalog_incomplete", "side": "right"}
+                self.assertEqual(shop, {"path": ("enter_shop",), "status": "not_run",
+                                        "first": first, "action_window_status": "pass",
+                                        "extra_action_check": {"status": "not_run", "first": first}})
+                self.assertEqual(film, {"path": ("enter_shop", "show_film"),
+                                        "status": "not_run", "first": first})
+                self.assertIn(("right", "shelf", "enter_attic"), self.calls)
+                self.assertFalse(any(name in ("show_film", "port_only_exit") for _, _, name in self.calls))
+
+    def test_only_genuinely_qualified_terminal_mismatch_is_a_difference(self):
+        self.extra_action_fixture()
+        self.faults.add(("right", "ends_at_workshop"))
+        report = self.run_explorer(report_extra_actions=True)
+        self.assertEqual(report["results"][2], {"path": ("enter_shop",), "status": "diff",
+                                                "first": {"kind": "state_mismatch"}})
+        self.assertIn({"at": ("enter_shop",), "kind": "blocked_branch"}, report["frontier"])
+        self.assertFalse(any(name == "show_film" for _, _, name in self.calls))
+
+    def test_empty_nonterminal_needs_opt_in_and_explicit_incompleteness(self):
+        for option, complete in ((False, False), (True, True), (True, None)):
+            with self.subTest(option=option, complete=complete):
+                self.extra_action_fixture()
+                self.calls.clear()
+                self.faults.add(("right", "blank_workshop"))
+                if complete is None:
+                    self.catalogs.pop(("right", "workshop"))
+                else:
+                    self.catalogs["right", "workshop"] = complete
+                report = self.run_explorer(report_extra_actions=option)
+                self.assertEqual(report["results"][2], {"path": ("enter_shop",),
+                                "status": "not_run", "first": {
+                                    "kind": "explore_unobserved_frontier", "side": "right"}})
+                self.assertFalse(any(name == "show_film" for _, _, name in self.calls))
+
+    def test_closed_event_difference_survives_unobserved_nonterminal_successor(self):
+        self.extra_action_fixture()
+        self.faults.update({("right", "blank_workshop"), ("right", "omit_shop_visual")})
+        self.catalogs["right", "workshop"] = False
+        report = self.run_explorer(report_extra_actions=True, report_event_counts=True)
+        shop = report["results"][2]
+        self.assertEqual(report["status"], "diff")
+        self.assertEqual(shop["first"]["event"], "visual.begin")
+        self.assertEqual(shop["action_window_status"], "diff")
+        self.assertEqual(shop["event_count_diffs"]["entries"], [
+            {"event": "visual.begin", "left": 1, "right": 0}])
+        self.assertEqual(shop["extra_action_check"], {"status": "not_run", "first": {
+            "kind": "action_catalog_incomplete", "side": "right"}})
+        self.assertFalse(any(name == "show_film" for _, _, name in self.calls))
+
+    def test_partial_catalog_keeps_joint_positive_offer_but_does_not_infer_absence(self):
+        self.graph["workshop"]["leave"] = "attic"
+        for complete, expected, reason in ((False, "not_run", "action_catalog_incomplete"),
+                                           (True, "diff", "action_missing")):
+            with self.subTest(complete=complete):
+                self.extra_action_fixture()
+                self.calls.clear()
+                self.faults.update({("right", "hide_film"), ("right", "hide_port_only_branch")})
+                self.catalogs["right", "workshop"] = complete
+                report = self.run_explorer(report_extra_actions=True)
+                leave, film = report["results"][-2:]
+                self.assertEqual(leave, {"path": ("enter_shop", "leave"), "status": "pass", "first": None})
+                self.assertEqual(film, {"path": ("enter_shop", "show_film"), "status": expected, "first": {
+                    "kind": reason, "side": "right"}})
+                self.assertEqual(report["status"], expected)
+                self.assertIn(("left", "workshop", "leave"), self.calls)
+                self.assertIn(("right", "workshop", "leave"), self.calls)
+                self.assertFalse(any(name in ("port_only_exit", "show_film") for _, _, name in self.calls))
+
     def test_closed_difference_keeps_searching_from_equivalent_settlement(self):
         for first_fault, first_kind in (("omit_shop_visual", "missing_event"),
                                         ("late_shop_visual", "late_event")):
@@ -546,6 +801,38 @@ class ExplorationTests(unittest.TestCase):
                 self.assertNotIn(("right", "shelf", "enter_attic"), self.calls)
                 self.assertNotIn("opaque-adapter-message", repr(r))
                 self.assertEqual(r["results"][-1]["status"], "pass")
+
+    def test_suppressed_trace_refusal_never_reuses_the_peer_window(self):
+        self.catalogs = {(side, place): True for side in ("left", "right") for place in self.graph}
+
+        @contextmanager
+        def scoped(factory):
+            with factory() as session:
+                original = session.actions["enter_shop"]
+
+                @contextmanager
+                def handle_read_failure():
+                    with original() as rows, suppress(Refused):
+                        yield rows
+
+                session.actions["enter_shop"] = handle_read_failure
+                yield session
+
+        for check_catalog in (False, True):
+            for failed_side in ("left", "right"):
+                with self.subTest(check_catalog=check_catalog, failed_side=failed_side):
+                    self.calls.clear()
+                    self.faults = {(failed_side, "truncated_enter_shop")}
+                    starts = {side: self.factory(side) for side in ("left", "right")}
+                    starts[failed_side] = partial(scoped, starts[failed_side])
+                    report = explore(self.p, starts["left"], starts["right"], report_extra_actions=check_catalog)
+                    self.assertEqual(report["status"], "not_run", report)
+                    self.assertEqual(report["results"][-2]["status"], "pass")  # Unrelated attic.
+                    self.assertEqual(report["results"][-1], {"path": ("enter_shop",), "status": "not_run",
+                        "first": {"kind": "explore_action_receipt", "side": failed_side}})
+                    self.assertFalse(any(call[-1] == "show_film" for call in self.calls))
+                    if failed_side == "left":
+                        self.assertNotIn(("right", "shelf", "enter_shop"), self.calls)
 
     def test_valid_missing_action_differs_from_missing_code_binding(self):
         for fault, status, kind in (("missing", "diff", "action_missing"),
@@ -662,6 +949,60 @@ def _start_generated_title_port(godot, profile, channel, mode, accepts):
     return start_title_port(godot, channel, _channel_header(profile, "right"), (mode,), accepts)
 
 
+@contextmanager
+def _diagnose_generated_title_attempt(launch, diagnostics):
+    """Test-only breadcrumbs; do not alter the child, wire, or thresholds."""
+    stages = ["launch"]
+    report = {"stages": stages, "refusals": []}
+    diagnostics.append(report)
+    since = monotonic()
+
+    def mark(stage):
+        nonlocal since
+        if stage != stages[-1]:
+            stages.append(stage)
+            since = monotonic()
+
+    def progress(label):
+        if label == "port_offer":
+            mark("offer")
+        elif label == "port_offer_ready":
+            mark("ready")
+        elif label in ("port_close", "port_process_cleanup", "port_temp_cleanup"):
+            mark("close")
+
+    def refused(err):
+        causes = (err, err.__cause__, getattr(err.__cause__, "__cause__", None))
+        if any(isinstance(c, (Empty, subprocess.TimeoutExpired)) for c in causes):
+            reason = "deadline"
+        elif isinstance(err, OSError):
+            reason = "io"
+        else:
+            # Legacy TitlePort seals both EOF and a rejected frame as the
+            # same refusal; do not guess from elapsed time or inspect output.
+            reason = "unresolved"
+        report["refusals"].append({"stage": stages[-1], "reason": reason,
+                                   "elapsed_250ms": int((monotonic() - since) * 4)})
+
+    @contextmanager
+    def action(callback):
+        mark("action")
+        try:
+            with callback() as rows:
+                yield rows
+        except (Refused, OSError) as err:
+            refused(err)
+            raise
+
+    try:
+        with launch(progress=progress) as port:
+            yield SimpleNamespace(header=port.header, observe=port.observe,
+                                  actions={name: partial(action, fn) for name, fn in port.actions.items()})
+    except (Refused, OSError) as err:
+        refused(err)
+        raise
+
+
 def _channel_header(profile, side):
     return {"schema": 1, **profile[side], "status": "ready"}
 
@@ -707,14 +1048,17 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
         self.accepted = []
 
-    def run_pair(self, reference_continue, port_mode):
+    def run_pair(self, reference_continue, port_mode, *, diagnostics=None):
         @contextmanager
         def reference():
             yield _GeneratedTitleReference(self.profile, {"config": "config", "continue": "load"},
                                            None if reference_continue else "continue")
-        return explore(self.profile, reference,
-                       partial(_start_generated_title_port, self.godot, self.profile, _ENTIS_CHANNEL, port_mode, self.accepted),
-                       max_depth=1, max_edges=2)
+        right = partial(_start_generated_title_port, self.godot, self.profile, _ENTIS_CHANNEL, port_mode, self.accepted)
+        if diagnostics is not None:
+            launch = partial(start_title_port, self.godot, _ENTIS_CHANNEL, _channel_header(self.profile, "right"),
+                             (port_mode,), self.accepted)
+            right = partial(_diagnose_generated_title_attempt, launch, diagnostics)
+        return explore(self.profile, reference, right, max_depth=1, max_edges=2)
 
     def test_explorer_dispatches_only_observed_reference_offers(self):
         paired = self.run_pair(True, "both")
@@ -728,11 +1072,13 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
         self.assertEqual(self.accepted, ["config"])
 
     def test_complete_port_offer_missing_continue_is_a_diff(self):
-        result = self.run_pair(True, "config-only")
-        self.assertEqual(result["status"], "diff", result)
+        diagnostics = []
+        result = self.run_pair(True, "config-only", diagnostics=diagnostics)
+        details = {"comparison": result, "generated_children": diagnostics}
+        self.assertEqual(result["status"], "diff", details)
         self.assertEqual(result["results"][-1], {"path": ("continue",), "status": "diff",
-                                                "first": {"kind": "action_missing", "side": "right"}})
-        self.assertEqual(self.accepted, ["config"])
+                                                "first": {"kind": "action_missing", "side": "right"}}, details)
+        self.assertEqual(self.accepted, ["config"], details)
 
     def test_stale_and_overlong_requests_do_not_produce_action_windows(self):
         for stale in (True, False):
@@ -744,6 +1090,66 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                     port._finish(b"C" if stale else b"Cx", "action", {"accepted", "scene", "after_us"})
                 self.assertEqual(port.proc.wait(timeout=_CHANNEL_TIMEOUT), 2)
         self.assertEqual(self.accepted, [])
+
+
+class GeneratedTitleDiagnosticTests(unittest.TestCase):
+    def test_offer_deadline_launch_io_and_unclassified_close_stay_distinct(self):
+        cases = [
+            ("port_spawn", OSError("opaque path"), "launch", "io"),
+            ("port_offer", Empty("opaque queue"), "offer", "deadline"),
+            ("port_close", Refused("opaque wire"), "close", "unresolved"),
+        ]
+        port = SimpleNamespace(header={}, observe=lambda: {}, actions={})
+        for label, error, stage, reason in cases:
+            with self.subTest(stage=stage):
+                @contextmanager
+                def launch(progress):
+                    if label == "port_close":
+                        progress("port_offer")
+                        progress("port_offer_ready")
+                        yield port
+                    progress(label)
+                    if isinstance(error, Empty):
+                        raise Refused("opaque receive") from error
+                    raise error
+                diagnostics = []
+                with self.assertRaises((Refused, OSError)), _diagnose_generated_title_attempt(launch, diagnostics):
+                    pass
+                failure, = diagnostics[0]["refusals"]
+                self.assertEqual((failure["stage"], failure["reason"]), (stage, reason))
+                self.assertGreaterEqual(failure["elapsed_250ms"], 0)
+                self.assertNotIn("opaque", repr(diagnostics))
+
+    def test_wrapped_action_preserves_receipt_and_original_callback(self):
+        rows = object()
+        calls = []
+
+        @contextmanager
+        def act():
+            calls.append("config")
+            yield rows
+
+        port = SimpleNamespace(header={}, observe=lambda: {}, actions={"config": act})
+
+        @contextmanager
+        def launch(progress):
+            progress("port_offer")
+            progress("port_offer_ready")
+            yield port
+            progress("port_close")
+
+        audit = []
+        with _diagnose_generated_title_attempt(launch, audit) as tracked:
+            with self.assertRaises(Refused), tracked.actions["config"]() as observed:
+                self.assertIs(observed, rows)
+                raise Refused("opaque action")
+            self.assertIs(port.actions["config"], act)
+            self.assertIs(tracked.observe, port.observe)
+        self.assertEqual(audit[0]["stages"], ["launch", "offer", "ready", "action", "close"])
+        failure, = audit[0]["refusals"]
+        self.assertEqual((failure["stage"], failure["reason"]), ("action", "unresolved"))
+        self.assertNotIn("opaque", repr(audit))
+        self.assertEqual(calls, ["config"])
 
 
 class GeneratedTitleFramingTests(unittest.TestCase):

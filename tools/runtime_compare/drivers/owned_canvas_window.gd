@@ -1,0 +1,161 @@
+extends RefCounted
+## Opt-in recorder for one owned UrgalFramebuffer CPU texture-submit window.
+## This is not GPU presentation and does not read back a texture.
+##
+## The test driver owns the framebuffer and supplies a cheap read-only identity
+## function on the borrowed canvas (a uint32 scalar for its declared sample
+## scope, or an invalid value for unreadable). Nothing retains the Image.
+## Keep boundaries/identity definitions separate per engine/profile.
+##
+## Attach before the outgoing submit. Mark only in an independently verified
+## accepted-input callback, before its output submissions. Finish only with a
+## sequence independently bound to the observed stable endpoint. This recorder
+## itself proves neither input acceptance nor scene readiness.
+
+const MAX_FRAMES := 256
+const MAX_WINDOW_US := 5_000_000
+const MAX_ID := 0xffffffff
+const MAX_ALLOWED_SAMPLE_GAP_US := 1_000_000
+const DEFAULT_SAMPLE_GAP_US := 50_000
+
+var _canvas: UrgalFramebuffer
+var _identify: Callable
+var _frames: Array[Dictionary] = []
+var _shape := Vector2i.ZERO
+var _format := -1
+var _accepted_us := -1
+var _max_frames := MAX_FRAMES
+var _max_gap_us := DEFAULT_SAMPLE_GAP_US
+var _reason := ""
+var _closed := false
+
+
+func attach(canvas: UrgalFramebuffer, identify: Callable, max_frames := MAX_FRAMES,
+		max_gap_us := DEFAULT_SAMPLE_GAP_US) -> bool:
+	if _closed or _canvas != null or not is_instance_valid(canvas) or not canvas.is_inside_tree() \
+			or not identify.is_valid() or max_frames < 2 or max_frames > MAX_FRAMES \
+			or max_gap_us < 1 or max_gap_us > MAX_ALLOWED_SAMPLE_GAP_US:
+		return false
+	if canvas.canvas_submitted.connect(_on_submit) != OK:
+		return false
+	_canvas = canvas
+	_identify = identify
+	_max_frames = max_frames
+	_max_gap_us = max_gap_us
+	return true
+
+
+func mark_accepted() -> bool:
+	if _closed or not _reason.is_empty():
+		return false
+	if _accepted_us >= 0:
+		_reason = "duplicate_anchor"
+		return false
+	if not _source_connected():
+		_reason = "source_unavailable"
+		return false
+	var now := Time.get_ticks_usec()
+	if _frames.is_empty() or _frames.back().seq != _canvas.perf_submit_sequence \
+			or _frames.back().stamp > now:
+		_reason = "baseline_missing"
+		return false
+	if now - _frames.back().stamp > _max_gap_us:
+		_reason = "sample_coverage_gap"
+		return false
+	_accepted_us = now
+	return true
+
+
+func _source_connected() -> bool:
+	return is_instance_valid(_canvas) and _canvas.is_inside_tree() and _canvas.canvas_submitted.is_connected(_on_submit)
+
+
+func _on_submit(seq: int, stamp: int, image: Image) -> void:
+	if _closed or not _reason.is_empty():
+		return
+	var outgoing := _accepted_us < 0
+	if outgoing:
+		_frames.clear() # Only the latest observed pre-input submission qualifies.
+	else:
+		var last: Dictionary = _frames.back()
+		if seq != last.seq + 1:
+			_reason = "producer_sequence_gap"
+		elif stamp < _accepted_us or stamp < last.stamp:
+			_reason = "clock_unverified"
+		elif stamp - last.stamp > _max_gap_us:
+			_reason = "sample_coverage_gap"
+		elif _frames.size() >= _max_frames or stamp - _accepted_us > MAX_WINDOW_US:
+			_reason = "capture_budget"
+		if not _reason.is_empty():
+			return
+	if seq <= 0 or stamp < 0 or image == null or image.is_empty() \
+			or image.get_size() != _canvas.logical_size or not _identify.is_valid():
+		if not outgoing:
+			_reason = "sample_unreadable"
+		return
+	if not outgoing and (image.get_size() != _shape or image.get_format() != _format):
+		_reason = "canvas_changed"
+		return
+	var value: Variant = _identify.call(image)
+	if typeof(value) != TYPE_INT or value < 0 or value > MAX_ID:
+		if not outgoing:
+			_reason = "sample_unreadable"
+		return
+	if outgoing:
+		_shape = image.get_size()
+		_format = image.get_format()
+	_frames.append({"seq": seq, "stamp": stamp, "identity": value})
+
+
+func finish_settled(settled_sequence: int) -> Dictionary:
+	if _closed:
+		return _incomplete("capture_closed")
+	if not _reason.is_empty():
+		return _close(_incomplete(_reason))
+	if not _source_connected():
+		return _close(_incomplete("source_unavailable"))
+	if _accepted_us < 0:
+		return _close(_incomplete("acceptance_unverified"))
+	if _frames.size() < 2:
+		return _close(_incomplete("no_post_action_sample"))
+	var last: Dictionary = _frames.back()
+	if settled_sequence != last.seq or settled_sequence != _canvas.perf_submit_sequence:
+		return _close(_incomplete("settled_frame_unverified"))
+	var now := Time.get_ticks_usec()
+	if now < last.stamp:
+		return _close(_incomplete("clock_unverified"))
+	if now - last.stamp > _max_gap_us:
+		return _close(_incomplete("sample_coverage_gap"))
+	if now - _accepted_us > MAX_WINDOW_US:
+		return _close(_incomplete("capture_budget"))
+	var first_seq: int = _frames[0].seq
+	var samples: Array[Dictionary] = []
+	for i in range(_frames.size()):
+		var frame := _frames[i]
+		var to_next: Variant = _frames[i + 1].stamp - frame.stamp if i + 1 < _frames.size() else null
+		samples.append({"sequence": frame.seq - first_seq, "elapsed_us": frame.stamp - _accepted_us,
+			"identity": frame.identity, "to_next_submit_us": to_next})
+	# Time between CPU submits is observable. It is not a display dwell, and
+	# a long uncovered interval or unchanged identity alone is not stutter.
+	return _close({"status": "observed", "boundary": "cpu_canvas_submit",
+		"width": _shape.x, "height": _shape.y, "format": _format, "settled_us": now - _accepted_us,
+		"samples": samples})
+
+
+func cancel() -> void:
+	_close(_incomplete("capture_cancelled"))
+
+
+func _incomplete(reason: String) -> Dictionary:
+	# Never publish a matching prefix of an unverified window as parity.
+	return {"status": "incomplete", "boundary": "cpu_canvas_submit", "reason": reason}
+
+
+func _close(report: Dictionary) -> Dictionary:
+	if is_instance_valid(_canvas) and _canvas.canvas_submitted.is_connected(_on_submit):
+		_canvas.canvas_submitted.disconnect(_on_submit)
+	_frames.clear()
+	_identify = Callable()
+	_canvas = null
+	_closed = true
+	return report

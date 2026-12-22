@@ -6,6 +6,18 @@ const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const CSX_VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 const CSX_HOST := preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
 const ENTIS_COMPARE := preload("res://tools/runtime_compare/drivers/entis_config.gd")
+const OWNED_INPUT := preload("res://tools/runtime_compare/drivers/entis_owned_input_session.gd")
+const OWNED_WIRE := preload("res://tests/generated_explorer_wire.gd")
+const OWNED_MIXER := preload("res://tools/runtime_compare/drivers/owned_mixer_window.gd")
+const OWNED_PREFIX := "ENTIS_GENERATED_INPUT_V1 "
+const OWNED_AUDIO_PREFIX := "ENTIS_GENERATED_INPUT_AUDIO_V1 "
+const OWNED_VISUAL_PREFIX := "ENTIS_GENERATED_INPUT_VISUAL_V1 "
+const VISUAL_PACED_CHECKPOINTS := 7
+const VISUAL_PACED_SLICE_MS := 100
+const VISUAL_PACED_GAP_US := 230_000
+const OWNED_AUDIO_BUS := &"EntisGeneratedInputPCM"
+const GENERATED_TONE_AMPLITUDE := 9830.0
+const OWNED_ACTIONS := {"C": "config", "L": "continue", "K": "cancel_request"}
 var failures := 0
 
 
@@ -17,6 +29,12 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if not args.is_empty() and args[0] == "--generated-entis-title-channel-v1":
 		call_deferred("_run_discovery_channel", args.slice(1))
+	elif not args.is_empty() and args[0] == "--generated-entis-owned-input-v1":
+		call_deferred("_run_owned_input_channel", args.slice(1))
+	elif not args.is_empty() and args[0] == "--generated-entis-owned-audio-v1":
+		call_deferred("_run_owned_input_channel", args.slice(1), &"audio")
+	elif not args.is_empty() and args[0] == "--generated-entis-owned-visual-v1":
+		call_deferred("_run_owned_input_channel", args.slice(1), &"visual")
 	else:
 		call_deferred("_run")
 
@@ -95,13 +113,75 @@ static func _csx_create_form(sprite := "form", page := "generated_form") -> Pack
 		+ _csx_call("CreateFormPage", 3, true) + PackedByteArray([1])
 
 
-static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title", catalog_modal := false) -> void:
+static func _csx_attach_root(sprite: String, priority := 1) -> PackedByteArray:
+	return _csx_data("window") + _csx_int(priority) + _csx_data(sprite) + _csx_call("AddSprite", 3, true) + PackedByteArray([1])
+
+
+static func _csx_clear_roots() -> PackedByteArray:
+	return _csx_data("window") + _csx_call("DetachAllSprite", 1, true) + PackedByteArray([1])
+
+
+static func _csx_redraw_window() -> PackedByteArray:
+	return _csx_data("window") + _csx_call("UpdateWindow", 1, true) + PackedByteArray([1])
+
+
+static func _csx_popup_transition(variant: int) -> PackedByteArray:
+	# Disable input but retain the blue form. The paced variants use the
+	# same authored window checkpoints and total wait; only the preview's
+	# attachment checkpoint moves. The observer never uses that checkpoint.
+	var code := _csx_data("continue") + _csx_int(0) + _csx_call("Enable", 2, true) + PackedByteArray([1])
+	var paced := variant >= 3
+	var attach_at := 5 if variant == 4 else 0
+	for checkpoint in range(VISUAL_PACED_CHECKPOINTS if paced else 1):
+		if variant != 1 and checkpoint == attach_at:
+			code += _csx_attach_root("popup_preview", 0)
+		code += _csx_redraw_window()
+		if checkpoint == 0 and variant in [2, 5]:
+			code += _csx_redraw_window() # Real coalesced invalidations are not observed revisions.
+		code += _csx_int(VISUAL_PACED_SLICE_MS if paced else 80) + _csx_call("Sleep", 1) + PackedByteArray([1])
+	if variant != 1:
+		code += _csx_data("window") + _csx_data("popup_preview") \
+			+ _csx_call("DetachSprite", 2, true) + PackedByteArray([1])
+	return code
+
+
+static func _csx_play(resource: String, category: int) -> PackedByteArray:
+	return _csx_data(resource) + _csx_int(-1) + _csx_int(category) + _csx_call("Play", 3, true) + PackedByteArray([1])
+
+
+static func _csx_generated_modal(function: String, sprite: String, key: int, on_cancel: PackedByteArray) -> PackedByteArray:
+	var code := _csx_enter(function) + _csx_create_form(sprite, "generated_config")
+	var poll := code.size()
+	code += _csx_poll("next_command") + PackedByteArray([1])
+	code += _csx_data(sprite + "_filter") + _csx_int(key) + _csx_call("GetJoyButtonPushed", 2, true)
+	code += PackedByteArray([7, 0]) + _u32(on_cancel.size()) + on_cancel
+	code += _csx_int(5) + _csx_call("Sleep", 1) + PackedByteArray([1])
+	return code + PackedByteArray([6]) + _u32((poll - code.size() - 5) & 0xffffffff)
+
+
+const GENERATED_MODAL_FUNCTIONS := {"config": "ReviewSheet", "continue": "SaveShelf", "popup": "FollowUpSheet"}
+const GENERATED_CANCEL_INDEX := {"config": 19, "continue": 37, "popup": 63}
+
+
+static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title",
+		catalog_modal := false, continuation := false, audio_variant := -1, visual_variant := -1) -> void:
 	var entries := {"main": 0}
-	var code := _csx_enter("main") + _csx_call("Title", 0) + PackedByteArray([9, 1])
+	var code := _csx_enter("main")
+	if audio_variant >= 0:
+		# Start the independent right lane once, not each time Title returns.
+		code += _csx_play("generated_bgm", CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
+	var restart := code.size()
+	code += _csx_call("Title", 0)
+	if continuation:
+		code += PackedByteArray([6]) + _u32((restart - code.size() - 5) & 0xffffffff)
+	else:
+		code += PackedByteArray([9, 1])
 	entries["Title"] = code.size()
 	code += _csx_enter("Title")
 	# A CSX object literal invokes the same factory as new WndSpriteCmd.
 	code += _csx_data("receipt") + PackedByteArray([2, 0, 0]) + _name("WndSpriteCmd") + PackedByteArray([3, 255, 1])
+	if continuation:
+		code += _csx_clear_roots() + _csx_attach_root("form")
 	if form_owner == "title":
 		code += _csx_create_form()
 	var poll := code.size()
@@ -111,10 +191,13 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		if keep_title and choice == "config":
 			continue
 		var id: String = ENTIS_COMPARE.TITLE_DISCOVERY[choice]
-		var destination := _csx_data("window") + _csx_call("DetachAllSprite", 1, true) + PackedByteArray([1])
-		destination += _csx_data("window") + _csx_int(1) + _csx_data(choice) + _csx_call("AddSprite", 3, true)
+		var destination := _csx_clear_roots() + _csx_attach_root(choice)
+		if audio_variant >= 0:
+			destination = _csx_play("generated_cue", CSX_HOST.AUDIO_PLAY_TYPE_SYSTEM) + destination
 		var next := "ConfigWindow::run" if catalog_modal and choice == "config" else choice + "_ready"
-		destination += PackedByteArray([1]) + _csx_call(next, 0) + PackedByteArray([9, 1])
+		if continuation:
+			next = GENERATED_MODAL_FUNCTIONS[choice]
+		destination += _csx_call(next, 0) + PackedByteArray([9, 1])
 		code += _csx_data("receipt") + PackedByteArray([10, 6]) + _name("strID")
 		code += PackedByteArray([2, 0, 6]) + _name(id) + PackedByteArray([14, 1, 7, 0]) + _u32(destination.size())
 		code += destination
@@ -125,7 +208,26 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		code += _csx_create_form()
 	code += _csx_poll("receipt", 20 if form_owner != "loose" else 0)
 	code += _csx_int(5) + _csx_call("Sleep", 1) + PackedByteArray([1, 9, 0])
-	for stage: String in ["config", "continue"]:
+	var stages := ["config", "continue"]
+	if continuation:
+		stages.append("popup")
+	for stage: String in stages:
+		if continuation:
+			var name: String = GENERATED_MODAL_FUNCTIONS[stage]
+			entries[name] = code.size()
+			var done := PackedByteArray([9, 1])
+			if stage == "continue":
+				# Entis paints lower native depth last: keep the parent visible under this popup.
+				var popup := _csx_attach_root("popup", 0)
+				if visual_variant >= 0:
+					popup = _csx_popup_transition(visual_variant) + popup + _csx_redraw_window()
+				done = popup + _csx_call(GENERATED_MODAL_FUNCTIONS["popup"], 0) + done
+			# The omission changes only the successful authored Cancel branch's
+			# short Resource.Play, never the already-qualified Title choice.
+			if audio_variant >= 0 and audio_variant != 1:
+				done = _csx_play("generated_cue", CSX_HOST.AUDIO_PLAY_TYPE_SYSTEM) + done
+			code += _csx_generated_modal(name, stage, GENERATED_CANCEL_INDEX[stage], done)
+			continue
 		if catalog_modal and stage == "config":
 			entries["ConfigWindow::run"] = code.size()
 			code += _csx_enter("ConfigWindow::run") + _csx_create_form("config", "generated_config")
@@ -567,6 +669,515 @@ func _exercise_catalog_refusals(p: Variant, vm: CSX_VM, window: CSX_HOST.HostWin
 		"Retired scope consumes the catalog lease without submitting any modal command")
 
 
+func _boot_owned_input_fixture(launcher: UrgalLauncher, game: String, layout: int) -> Variant:
+	var p: Variant = _boot_discovery(launcher, game, true, layout == 0)
+	if p != null:
+		var vm := p.vm as CSX_VM
+		vm.data_by_name["popup"] = _discovery_sprite(vm, Vector2i(16, 16), Color.MEDIUM_PURPLE)
+		for name: String in GENERATED_CANCEL_INDEX:
+			var filter := vm.create_object("InputFilter") as CSX_HOST.HostInputFilter
+			filter.input_assignments["button:%d" % GENERATED_CANCEL_INDEX[name]] = [{"device": "keyboard", "key": KEY_ESCAPE}]
+			vm.data_by_name[name + "_filter"] = filter
+	return p
+
+
+# The local modal handle is never a comparison key. In this generated
+# fixture only, map the current proven projected owner and visible surface
+# to its finite semantic page, not to the previously submitted action.
+static func _generated_entis_state(state: Dictionary, p: Variant) -> Dictionary:
+	if state.get("scene") == "title":
+		return {"page": "title"}
+	if state.get("scene") != "front_modal":
+		return {}
+	var vm := p.vm as CSX_VM
+	var frame := vm.front_native_modal_frame(false)
+	if frame == null:
+		return {}
+	var kind: Variant = GENERATED_MODAL_FUNCTIONS.find_key(frame.name)
+	if not kind is String:
+		return {}
+	var sprite := vm.data_by_name.get(kind) as CSX_HOST.HostSprite
+	if sprite == null or vm.native_modal_surfaces(frame, false) != [sprite]:
+		return {}
+	var wrapper := p.host_sprite_controls.get(sprite.get_instance_id()) as Control
+	if wrapper == null or not wrapper.is_visible_in_tree():
+		return {}
+	return {"page": {"config": "review_sheet", "continue": "save_shelf", "popup": "follow_up"}[kind]}
+
+
+# A window readback is a fresh CPU composition of the owned native surfaces
+# at a reconciled scene revision. It is not the Godot backbuffer or a submit.
+class OwnedVisualSession extends RefCounted:
+	var _session: OWNED_INPUT
+	var _expected: Array[PackedByteArray]
+	var _expected_commits: int
+	var _max_gap_us: int
+
+	func _init(session: OWNED_INPUT, expected: Array[PackedByteArray], paced: bool) -> void:
+		_session = session
+		_expected = expected
+		_expected_commits = VISUAL_PACED_CHECKPOINTS + 1 if paced else 2
+		_max_gap_us = VISUAL_PACED_GAP_US if paced else 1_000_000
+
+	func observe() -> Dictionary:
+		return _session.observe()
+
+	func _projected(window: CSX_HOST.HostWindow, scope: int) -> bool:
+		if not _session._same_session() or window == null or _session._vm.native_ui_host_window() != window:
+			return false
+		var p := _session._player
+		var host := _session._host
+		return p.is_running and not p.runtime_shutdown and not host.runtime_shutdown and window.host == host \
+			and not p._presentation_held and _session._canvas.is_visible_in_tree() \
+			and host.current_command_scope() == scope and p._projected_redraw_window_id == window.get_instance_id() \
+			and p._projected_redraw_window_revision == window.redraw_revision \
+			and p._projected_redraw_host_revision == host.runtime_redraw_revision
+
+	func _read_phase(window: CSX_HOST.HostWindow) -> int:
+		var snapshot := window.readback_bitmap()
+		var image := snapshot.image
+		if image == null or snapshot.omitted_features != 0 or image.get_size() != Vector2i(800, 600) \
+				or image.get_format() != Image.FORMAT_RGBA8:
+			return -1
+		var bytes := image.get_data()
+		for phase in _expected.size():
+			if bytes == _expected[phase]:
+				return phase
+		return -1
+
+	func _consumed(stamp: Dictionary, window: CSX_HOST.HostWindow, scope: int) -> void:
+		stamp.accepted_us = Time.get_ticks_usec()
+		if not _projected(window, scope):
+			stamp.reason = "source_unavailable"
+		elif _read_phase(window) != 0:
+			stamp.reason = "unverified"
+		else:
+			stamp.origin = window.redraw_revision
+			stamp.revision = stamp.origin
+
+	func _committed(stamp: Dictionary, window: CSX_HOST.HostWindow, scope: int) -> void:
+		if stamp.origin < 0 or not stamp.reason.is_empty():
+			return
+		if not _projected(window, scope):
+			stamp.reason = "source_unavailable"
+			return
+		var revision := window.redraw_revision
+		if revision == stamp.revision:
+			return # Repeated callbacks do not add fresh coverage or prove a stall.
+		var elapsed := Time.get_ticks_usec() - int(stamp.accepted_us)
+		if revision != stamp.revision + 1 or revision > stamp.origin + _expected_commits \
+				or elapsed <= stamp.last_us or elapsed - stamp.last_us > _max_gap_us:
+			stamp.reason = "capture_gap"
+			return
+		var phase := _read_phase(window)
+		var final_commit: bool = revision == stamp.origin + _expected_commits
+		if (final_commit and phase != 2) or (not final_commit and (phase not in [0, 1] \
+				or (phase == 0 and stamp.mixed_us != null))):
+			stamp.reason = "unverified"
+			return
+		if phase == 1 and stamp.mixed_us == null:
+			stamp.mixed_us = elapsed # First changed composite, not the end of its hold.
+		stamp.last_us = elapsed
+		stamp.revision = revision
+
+	func submit(ticket: RefCounted, selected: String) -> Dictionary:
+		# Only this generated media profile's Cancel declares a visual
+		# window. The preceding title edge is semantic only.
+		if selected != "cancel_request":
+			return await _session.submit(ticket, selected)
+		if not _session._same_session():
+			return {}
+		var window := _session._vm.native_ui_host_window()
+		var scope := _session._host.current_command_scope()
+		var committed := _session._player.native_window_projection_committed
+		var stamp := {"origin": -1, "revision": -1, "accepted_us": -1, "last_us": 0, "mixed_us": null, "reason": ""}
+		var sample := _committed.bind(stamp, window, scope)
+		committed.connect(sample)
+		var result := await _session.submit(ticket, selected, _consumed.bind(stamp, window, scope))
+		if not committed.is_null() and committed.is_connected(sample):
+			committed.disconnect(sample)
+		if result.get("kind") != "action" or result.get("accepted") != selected:
+			return result
+		var reason: String = stamp.reason
+		var end := Time.get_ticks_usec() - int(stamp.accepted_us)
+		if reason.is_empty():
+			if stamp.origin < 0 or not _projected(window, scope):
+				reason = "source_unavailable"
+			elif stamp.revision != stamp.origin + _expected_commits or window.redraw_revision != stamp.revision \
+					or end < stamp.last_us or end - stamp.last_us > _max_gap_us:
+				reason = "capture_gap"
+		result["native_window_visual"] = {"status": "observed", "settled_us": end, "mixed_us": stamp.mixed_us} \
+			if reason.is_empty() else {"status": "incomplete", "reason": reason}
+		return result
+
+
+# Own the mixer observation, not the script's playback. Both signals are
+# independently matched by the ordinary player session before CSX returns.
+class OwnedAudioSession extends RefCounted:
+	var _session: OWNED_INPUT
+	var _host: CSX_HOST
+	var _music: CSX_HOST.HostResource
+	var _variant: int
+
+	func _init(session: OWNED_INPUT, host: CSX_HOST, music: CSX_HOST.HostResource, variant: int) -> void:
+		_session = session
+		_host = host
+		_music = music
+		_variant = variant
+
+	func observe() -> Dictionary:
+		return _session.observe()
+
+	func _retained_music() -> AudioStreamPlayback:
+		if not _session._same_session() or not _music.is_playback_active():
+			return null
+		var bgm := _host.bgm_player
+		var cue := _host.system_player
+		if not is_instance_valid(bgm) or not is_instance_valid(cue) or bgm.bus != OWNED_AUDIO_BUS \
+				or cue.bus != OWNED_AUDIO_BUS or not is_zero_approx(bgm.volume_db) \
+				or not is_zero_approx(cue.volume_db) or cue.stream_paused:
+			return null
+		return bgm.get_stream_playback()
+
+	func submit(ticket: RefCounted, selected: String) -> Dictionary:
+		var before := _retained_music()
+		var mix := OWNED_MIXER.new()
+		var cancel := selected == "cancel_request"
+		var overflow := cancel and _variant == 2
+		var attached := before != null and not (cancel and _variant == 3) \
+			and mix.attach(OWNED_AUDIO_BUS, 0.025 if overflow else 3.0)
+		var witness := {"marked": false}
+		var on_consumed := func() -> void:
+			if attached and _retained_music() == before and not _host.system_player.playing:
+				witness.marked = mix.mark_receiver()
+		var result := await _session.submit(ticket, selected, on_consumed)
+		if result.get("kind") == "action" and result.get("accepted") == selected:
+			result["pcm_window"] = {"status": "incomplete", "reason": "unverified" if attached else "source_unavailable"}
+			if attached and witness.marked and _retained_music() == before:
+				var tree := _host.bgm_player.get_tree()
+				if overflow:
+					# Leave the observer's tiny ring unread across several real
+					# mixer blocks. The fixture script and UI stay unchanged.
+					await tree.create_timer(0.18).timeout
+				var count := 128 if overflow else roundi(AudioServer.get_mix_rate() * 0.22)
+				var window := await mix.read(tree, count)
+				if _retained_music() == before:
+					result["pcm_window"] = window
+		mix.close()
+		return result
+
+
+static func _generated_entis_audio(receipt: Dictionary) -> Dictionary:
+	var mix: Dictionary = receipt.get("pcm_window", {})
+	if mix.get("status") != "observed":
+		var reason: String = mix.get("reason", "unverified")
+		return {"status": "incomplete", "reason": reason if reason in ["capture_gap", "source_unavailable"] else "unverified"}
+	var peak: Variant = mix.get("peak")
+	var rate := roundi(AudioServer.get_mix_rate())
+	if mix.get("boundary") != OWNED_MIXER.BOUNDARY or mix.get("sample_rate") != rate \
+			or mix.get("frames") != roundi(rate * 0.22) or not peak is Vector2 or not peak.is_finite() \
+			or absf(peak.y - GENERATED_TONE_AMPLITUDE / 32768.0) >= 0.02 \
+			or peak.x < 0.0 or (peak.x > 0.002 and peak.x <= 0.08):
+		return {"status": "incomplete", "reason": "unverified"}
+	return {"status": "observed", "cue": peak.x > 0.08}
+
+
+static func _generated_entis_window_plate(phase: int) -> Image:
+	var expected := Image.create(800, 600, false, Image.FORMAT_RGBA8)
+	expected.fill_rect(Rect2i(16, 16, 520, 120), Color.MEDIUM_PURPLE if phase == 2 else Color.CORNFLOWER_BLUE)
+	if phase == 1:
+		expected.fill_rect(Rect2i(32, 32, 64, 64), Color.MEDIUM_PURPLE)
+	return expected
+
+
+static func _generated_entis_popup_state(state: Dictionary, p: Variant) -> Dictionary:
+	var ready := _generated_entis_state(state, p)
+	if ready.get("page") != "follow_up":
+		return ready
+	# Verify every byte against the same independent opaque popup rectangle
+	# in every mode. No image or fingerprint is sent through the pipe.
+	var vm := p.vm as CSX_VM
+	var window := vm.native_ui_host_window()
+	var screen := window.readback_bitmap()
+	var paper := screen.image
+	if paper == null or screen.omitted_features != 0 or paper.get_size() != Vector2i(800, 600):
+		return {}
+	return ready if paper.get_data() == _generated_entis_window_plate(2).get_data() else {}
+
+
+func _prepare_owned_audio(player: Variant) -> CSX_HOST.HostResource:
+	var vm := player.vm as CSX_VM
+	var host := player.host as CSX_HOST
+	AudioServer.add_bus()
+	AudioServer.set_bus_name(AudioServer.bus_count - 1, OWNED_AUDIO_BUS)
+	host.bgm_player.bus = OWNED_AUDIO_BUS
+	host.system_player.bus = OWNED_AUDIO_BUS
+	# Only generated resource data is installed; actual Play bytecode is always
+	# executed by the hosted VM. There is no direct play call in the adapter.
+	var music := _test_sound(vm, "GeneratedLoop", "bgm", false)
+	vm.data_by_name["generated_bgm"] = music
+	vm.data_by_name["generated_cue"] = _test_sound(vm, "GeneratedPulse", "system", true)
+	return music
+
+
+func _run_owned_input_channel(args: PackedStringArray, media: StringName = &"") -> void:
+	var audio := media == &"audio"
+	var visual := media == &"visual"
+	var allowed := ["0", "1", "2", "3"] if audio else (["0", "1", "2", "3", "4", "5"] if visual else ["0", "1"])
+	var variant := OWNED_WIRE.layout(args, allowed)
+	if variant < 0 or (audio and (AudioServer.get_driver_name() != "Dummy" or DisplayServer.get_name() != "headless")):
+		quit(2)
+		return
+	var layout := 1 if audio or visual else variant
+	var prefix := OWNED_AUDIO_PREFIX if audio else (OWNED_VISUAL_PREFIX if visual else OWNED_PREFIX)
+	var temp := DirAccess.create_temp("urgal-entis-owned-input")
+	if temp == null:
+		quit(2)
+		return
+	var folder := temp.get_current_dir()
+	var game := folder.path_join("game")
+	var system := game.path_join("system")
+	if DirAccess.make_dir_recursive_absolute(system) != OK:
+		quit(2)
+		return
+	_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true,
+		variant if audio else -1, variant if visual else -1)
+	var launcher := LAUNCHER.instantiate() as UrgalLauncher
+	launcher.save_root = folder.path_join("saves")
+	root.add_child(launcher)
+	var step := -1
+	var p: Variant = _boot_owned_input_fixture(launcher, game, layout)
+	if p != null and launcher.active_patches.is_empty():
+		var music: CSX_HOST.HostResource = _prepare_owned_audio(p) if audio else null
+		if visual:
+			p.vm.data_by_name["popup_preview"] = _discovery_sprite(p.vm, Vector2i(32, 32), Color.MEDIUM_PURPLE)
+		var title := await _wait_discovery_offer(p)
+		if not title.is_empty():
+			var session := OWNED_INPUT.new(launcher)
+			if audio:
+				step = await OWNED_WIRE.serve(OwnedAudioSession.new(session, p.host, music, variant), args[0], prefix,
+					OWNED_ACTIONS, _generated_entis_popup_state.bind(p), Callable(), _generated_entis_audio)
+			elif visual:
+				var expected: Array[PackedByteArray] = []
+				for phase in range(3):
+					expected.append(_generated_entis_window_plate(phase).get_data())
+				var packet := func(receipt: Dictionary) -> Dictionary: return receipt.get("native_window_visual", {})
+				step = await OWNED_WIRE.serve(OwnedVisualSession.new(session, expected, variant >= 3), args[0], prefix,
+					OWNED_ACTIONS, _generated_entis_popup_state.bind(p), packet, Callable(), PackedStringArray(["cancel_request"]))
+			else:
+				step = await OWNED_WIRE.serve(session, args[0], prefix, OWNED_ACTIONS, _generated_entis_state.bind(p))
+	launcher.stop_game()
+	var clean: bool = launcher.active_player == null and launcher.active_engine == null
+	launcher.free()
+	var bus := AudioServer.get_bus_index(OWNED_AUDIO_BUS) if audio else -1
+	if bus > 0:
+		AudioServer.remove_bus(bus)
+	temp = null
+	OWNED_WIRE.finish(self, prefix, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
+
+
+func _exercise_owned_entis_continuation(launcher: UrgalLauncher, game: String, path: String) -> void:
+	var before := failures
+	_write_discovery_fixture(path, false, "title", false, true)
+	var opened := PackedStringArray()
+	var cancel_destinations := PackedStringArray()
+	for layout in range(2):
+		var p: Variant = _boot_owned_input_fixture(launcher, game, layout)
+		if p == null:
+			_check(false, "Boot an authored generated continuation fixture")
+			return
+		var vm := p.vm as CSX_VM
+		var host := p.host as CSX_HOST
+		var window := vm.native_ui_host_window()
+
+		var session := OWNED_INPUT.new(launcher)
+		var title := await _wait_discovery_offer(p)
+		var witness := {"canvas": 0, "title": [], "filter": []}
+		var on_projection := func() -> void: witness.canvas += 1
+		var on_title := func(_window: int, _serial: int, _source: int, output: Object) -> void:
+			var typed := output as CSX_HOST.HostWndSpriteCmd
+			witness.title.append([typed.fields.get("strID") if typed != null else "", witness.canvas])
+		var on_filter := func(w: CSX_HOST.HostWindow, scope: int, frame: CSX_VM.StackFrame,
+				filter: CSX_HOST.HostInputFilter, index: int, serial: int, value: int) -> void:
+			witness.filter.append([w, scope, frame, filter, index, serial, value, witness.canvas])
+		p.native_window_projection_committed.connect(on_projection)
+		host.native_command_consumed.connect(on_title)
+		vm.scoped_filter_press_returned.connect(on_filter)
+
+		var last := {}
+		var visited := {}
+		var steps := 0
+		var last_serial := 0
+		_check(not title.is_empty(), "The real generated Title has begun its typed command poll")
+		while steps < 6:
+			var offer := session.observe()
+			if offer.is_empty():
+				break
+			var state: Dictionary = offer.state
+			_check(not offer.catalog_complete and (last.is_empty() or last == state),
+				"The same freshly published Entis owner offers only its supported semantics")
+			var key := JSON.stringify(state)
+			var used: PackedStringArray = visited.get(key, PackedStringArray())
+			var action := ""
+			for name: String in offer.candidates:
+				if not used.has(name):
+					action = name
+					break
+			if action.is_empty():
+				break
+			witness.title.clear()
+			witness.filter.clear()
+			var front := vm.front_native_modal_frame(false)
+			var filter := front.authored_input_filter_ref.get_ref() as CSX_HOST.HostInputFilter \
+				if front != null and front.authored_input_filter_ref != null else null
+			var index := -1 if front == null else front.authored_input_filter_query
+			var scope := host.current_command_scope()
+			if steps == 1:
+				window.request_redraw() # The real renderer has not yet published this revision.
+				var refused := await session.submit(offer.ticket, action)
+				_check(refused.is_empty() and session.observe().is_empty() and not host.has_pending_scoped_input_press(),
+					"A stale projected cancel cannot manufacture an owned key press")
+				p._publish_runtime_canvas()
+				offer = session.observe()
+				if offer.is_empty():
+					_check(false, "A fresh same-owner projection must recover the modal lease")
+					break
+			used.append(action)
+			visited[key] = used
+			var result := await session.submit(offer.ticket, action)
+			var destination: Dictionary = result.get("state", {})
+			_check(result.get("kind") == "action" and result.get("accepted") == action and not destination.is_empty(),
+				"A discovered Entis action requires actual consumption and a fresh, independently ready owner")
+			if destination.is_empty():
+				break
+			if state.scene == "title":
+				if steps == 0:
+					opened.append(action)
+				_check(witness.title.size() == 1 and witness.title[0][0] == ENTIS_COMPARE.TITLE_DISCOVERY[action]
+					and witness.canvas > witness.title[0][1] and witness.filter.is_empty(),
+					"Exact typed command populated first, then native CPU projection")
+			else:
+				var edge: Array = witness.filter[0] if witness.filter.size() == 1 else []
+				_check(edge.size() == 8 and edge.slice(0, 5) == [window, scope, front, filter, index]
+					and edge[5] > last_serial and edge[6] == 1 and witness.canvas > edge[7]
+					and witness.title.is_empty() and not host.has_pending_scoped_input_press(),
+					"The owning script actually returned 1 for this exact scoped key before committing its output")
+				if not edge.is_empty():
+					last_serial = edge[5]
+				if steps == 1:
+					cancel_destinations.append(destination.scene)
+					if destination.scene == "front_modal":
+						var live_front := vm.front_native_modal_frame(false)
+						var popup := vm.data_by_name["popup"] as CSX_HOST.HostSprite
+						var projected := p.host_sprite_controls.get(popup.get_instance_id()) as Control
+						_check(destination != state and live_front != front and vm.call_stack.has(front) \
+							and vm.native_modal_surfaces(live_front, false) == [popup] and projected != null and projected.is_visible_in_tree(),
+							"Cancel projected a distinct popup owner above the still-running prior modal")
+						var paper := window.readback_bitmap().image as Image
+						var ink := paper.get_pixel(32, 32).to_rgba32() if paper != null else 0
+						_check(ink == Color.MEDIUM_PURPLE.to_rgba32(),
+							"The generated foreground popup is visible in the composed native window (ink=%08x)" % ink)
+			_check(launcher.active_player == p and p.vm == vm and p.host == host,
+				"Continue within this exact hosted player, VM and command host")
+			var repeated := await session.submit(offer.ticket, action)
+			_check(repeated.is_empty(), "A consumed one-use Entis lease must not repeat")
+			last = destination
+			steps += 1
+		_check(steps >= 2 and last.get("scene") == "title" and vm.last_error.is_empty(),
+			"Actual generated continuation returns to independently ready Title without rebooting")
+		p.native_window_projection_committed.disconnect(on_projection)
+		host.native_command_consumed.disconnect(on_title)
+		vm.scoped_filter_press_returned.disconnect(on_filter)
+		launcher.stop_game()
+	_check(opened == PackedStringArray(["config", "continue"]) and cancel_destinations == PackedStringArray(["title", "front_modal"]),
+		"Different live choices and distinct authored Cancel destinations, not a fixed route or close assumption")
+	if failures == before:
+		print("ENTIS_OWNED_INPUT_CONTINUATION=PASS layouts=2")
+
+
+func _exercise_modal_cancel_projection(launcher: UrgalLauncher, game: String, path: String) -> void:
+	_write_fixture(path)
+	if not launcher.boot_game_dir(game).ok:
+		_check(false, "generated modal request player boot")
+		return
+	var player: Variant = launcher.active_player
+	var vm := player.vm as CSX_VM
+	var host := player.host as CSX_HOST
+	var window := vm.create_object("Window") as CSX_HOST.HostWindow
+	vm.data_vars.resize(5)
+	vm.data_vars[4] = {"name": "window", "value": window}
+	var main := CSX_VM.StackFrame.new("GeneratedMain")
+	var panel := CSX_VM.StackFrame.new("DifferentArbitraryModal")
+	var form := _discovery_sprite(vm, Vector2i(16, 16), Color.GOLD) as CSX_HOST.HostSprite
+	window.add_sprite(1, form)
+	panel.authored_form_ref = weakref(form)
+	vm.call_stack = [main, panel]
+	var output := vm.create_object("WndSpriteCmd") as CSX_HOST.HostWndSpriteCmd
+	var filter := CSX_HOST.HostInputFilter.new(host)
+	var escape := {"device": "keyboard", "key": KEY_ESCAPE}
+	filter.input_assignments["button:19"] = [escape]
+	# Actual normal owned command/input poll methods, no input dispatch.
+	vm._dispatch_window_method(window, "GetCommand", [output, 0])
+	vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [10])
+	player._publish_runtime_canvas()
+	_check(player.observe_modal_cancel_request().is_empty(),
+		"an assigned Escape with a different observed query is not an offer")
+	vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [19])
+	_check(player.observe_modal_cancel_request().is_empty(), "new input owner evidence needs a current CPU projection")
+	player._publish_runtime_canvas()
+	var expected := {"owner": "entis.front_modal", "scope": "authored_keyboard_request",
+		"candidates": PackedStringArray(["cancel_request"]), "catalog_complete": false}
+	var projected := player.host_sprite_controls.get(form.get_instance_id()) as Control
+	_check(projected != null and projected.is_visible_in_tree() and player.observe_modal_cancel_request() == expected,
+		"published arbitrary modal with its exact current authored Escape poll exposes one scoped request")
+	_check(player.observe_modal_cancel_request() == expected and host.pending_command_count() == 0
+		and not host.has_pending_scoped_input_press() and not filter.has_buffered_platform_input()
+		and player._native_cancel_visual_frame == null, "repeated observation does not send or consume input")
+	filter._button_edges[19] = 1
+	filter._edge_deadline_usec = 0
+	_check(player.observe_modal_cancel_request().is_empty() and filter._button_edges == {19: 1},
+		"even an old queued edge blocks observation and is not expired by it")
+	filter.clear_platform_input()
+
+	filter.input_assignments["button:22"] = [escape]
+	_check(player.observe_modal_cancel_request().is_empty(), "ambiguous authored binding does not guess a cancel index")
+	filter.input_assignments.erase("button:22")
+	player._native_input_suspended = true
+	_check(player.observe_modal_cancel_request().is_empty(), "suspended runtime cannot offer the projected request")
+	player._native_input_suspended = false
+	form.enable(false)
+	player._publish_runtime_canvas()
+	_check(player.observe_modal_cancel_request().is_empty(), "disabled front modal cannot retain an earlier offer")
+	form.enable(true)
+	_check(player.observe_modal_cancel_request().is_empty(), "enable without a refreshed projection does not restore the offer")
+	player._publish_runtime_canvas()
+	_check(player.observe_modal_cancel_request() == expected, "ready again after enabled CPU projection")
+
+	var popup := CSX_VM.StackFrame.new("NewIndependentModal")
+	var popup_form := _discovery_sprite(vm, Vector2i(24, 24), Color.RED) as CSX_HOST.HostSprite
+	window.add_sprite(2, popup_form)
+	popup.authored_form_ref = weakref(popup_form)
+	vm.call_stack.append(popup)
+	_check(player.observe_modal_cancel_request().is_empty() and not popup.has_owned_modal_surface,
+		"unpublished foreign front modal neither borrows old ownership nor gets recorded by the read")
+	vm.call_stack.pop_back()
+	window.detach_sprite(popup_form)
+	window.request_redraw()
+	_check(player.observe_modal_cancel_request().is_empty(), "changed window redraw invalidates earlier projection evidence")
+	player._publish_runtime_canvas()
+	var other_filter := CSX_HOST.HostInputFilter.new(host)
+	other_filter.input_assignments["button:19"] = [escape]
+	vm._dispatch_input_filter_method(other_filter, "GetJoyButtonPushed", [19])
+	vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [19])
+	_check(player.observe_modal_cancel_request().is_empty(), "an intervening filter identity cannot ABA-reuse the old snapshot")
+	player._publish_runtime_canvas()
+	_check(player.observe_modal_cancel_request() == expected, "fresh CPU projection uses the same current filter query")
+	host.begin_command_scope("generated-retire-cancel-evidence")
+	_check(player.observe_modal_cancel_request().is_empty() and host.pending_command_count() == 0
+		and not host.has_pending_scoped_input_press(), "retired command scope does not provide a cancel request")
+	launcher.stop_game()
+
+
 # Host-side fixture, not additional CSX bytecode. Use the live player's own
 # VM factories, projection and command queue; do not replace its host or VM.
 func _exercise_choice(player: Variant, filename: String) -> bool:
@@ -643,8 +1254,8 @@ func _exercise_choice(player: Variant, filename: String) -> bool:
 
 # Generated stereo PCM: music occupies the left lane, the separate SE the right.
 # No MIO decode, authored game data, or hardware playback is assumed here.
-func _test_sound(vm: Variant, name: String, channel: String, left: bool) -> Variant:
-	var sound: Variant = vm.create_object("Resource")
+static func _test_sound(vm: Variant, name: String, channel: String, left: bool) -> CSX_HOST.HostResource:
+	var sound := vm.create_object("Resource") as CSX_HOST.HostResource
 	sound.name = name
 	sound.audio_channel = channel
 	var stream := AudioStreamWAV.new()
@@ -654,7 +1265,7 @@ func _test_sound(vm: Variant, name: String, channel: String, left: bool) -> Vari
 	var pcm := PackedByteArray()
 	pcm.resize(4096 * 4)
 	for i in 4096:
-		pcm.encode_s16(i * 4 + (0 if left else 2), roundi(sin(TAU * i / 64.0) * 9830.0))
+		pcm.encode_s16(i * 4 + (0 if left else 2), roundi(sin(TAU * i / 64.0) * GENERATED_TONE_AMPLITUDE))
 	stream.data = pcm
 	sound.audio_stream = stream
 	return sound
@@ -1128,6 +1739,8 @@ func _run() -> void:
 	await _exercise_title_discovery(launcher, game, path)
 	await _exercise_modal_catalog(launcher, game, path, true)
 	await _exercise_modal_catalog(launcher, game, path, false)
+	_exercise_modal_cancel_projection(launcher, game, path)
+	await _exercise_owned_entis_continuation(launcher, game, path)
 	DirAccess.remove_absolute(path)
 	launcher.free()
 	DirAccess.remove_absolute(empty)
