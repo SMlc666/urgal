@@ -332,7 +332,9 @@ unsafe extern "C" fn siglus_acquire_texture(
                 .iter()
                 .find(|t| t.texture_id == texture_id)
                 .ok_or(URGAL_CORE_ERR_NOT_FOUND)?;
-            out_view.write(*tex);
+            let mut out = *tex;
+            out.generation = ir.view.generation;
+            out_view.write(out);
             Ok(())
         })
     }

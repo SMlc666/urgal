@@ -1286,7 +1286,7 @@ pub(crate) struct RenderIrLease {
     pub(crate) textures: Box<[UrgalTextureViewV1]>,
     _commands: Arc<Vec<u8>>,
     _flat_pixels: Arc<Vec<u8>>,
-    _images: Vec<(u32, Arc<RgbaImage>)>,
+    _images: Vec<(u32, u64, Arc<RgbaImage>)>,
 }
 
 pub struct EngineHost {
@@ -1309,7 +1309,7 @@ pub struct EngineHost {
     ir_generation: u64,
     framebuffer_rgba: Arc<Vec<u8>>,
     fb_generation: u64,
-    retained_images: Vec<(u32, Arc<RgbaImage>)>,
+    retained_images: Vec<(u32, u64, Arc<RgbaImage>)>,
     texture_views: Vec<UrgalTextureViewV1>,
     image_hash_cache: ImageHashCache,
 }
@@ -1574,7 +1574,8 @@ impl EngineHost {
 
     fn rebuild_texture_views_from_retained(&mut self) {
         self.texture_views.clear();
-        for (tex_id, img) in &self.retained_images {
+        self.texture_views.reserve(self.retained_images.len());
+        for (tex_id, img_hash, img) in &self.retained_images {
             self.texture_views.push(UrgalTextureViewV1 {
                 struct_size: size_of::<UrgalTextureViewV1>() as u32,
                 texture_id: *tex_id,
@@ -1582,7 +1583,7 @@ impl EngineHost {
                 height: img.height,
                 stride_bytes: img.width.saturating_mul(4),
                 pixel_format: URGAL_PIXEL_FORMAT_RGBA8888,
-                generation: self.fb_generation,
+                generation: *img_hash,
                 pixels: img.rgba.as_ptr(),
                 byte_len: img.rgba.len(),
             });
@@ -1599,7 +1600,7 @@ impl EngineHost {
             height: self.logical_height,
             stride_bytes: self.logical_width.saturating_mul(4),
             pixel_format: URGAL_PIXEL_FORMAT_RGBA8888,
-            generation: self.fb_generation,
+            generation: 0,
             pixels: self.framebuffer_rgba.as_ptr(),
             byte_len: self.framebuffer_rgba.len(),
         });
@@ -1958,7 +1959,9 @@ impl EngineHost {
             .expect("native view size");
         let mut textures = self.texture_views.clone().into_boxed_slice();
         for tex in &mut textures {
-            tex.generation = generation;
+            if tex.generation == 0 {
+                tex.generation = generation;
+            }
         }
         view.generation = generation;
         view.textures = if textures.is_empty() {

@@ -178,11 +178,11 @@ fn push_json_f32(out: &mut String, val: f32) -> Result<(), String> {
     }
     let snapped = (f64::from(val) * 1_000_000.0).round() / 1_000_000.0;
     let clean = if snapped == 0.0 { 0.0 } else { snapped };
-    let mut formatted = format!("{clean:.6}");
-    while formatted.ends_with('0') && !formatted.ends_with(".0") {
-        formatted.pop();
+    let start_len = out.len();
+    let _ = write!(out, "{clean:.6}");
+    while out.len() > start_len + 2 && out.ends_with('0') && !out.ends_with(".0") {
+        out.pop();
     }
-    out.push_str(&formatted);
     Ok(())
 }
 
@@ -1303,7 +1303,7 @@ pub struct TranslatedRenderOutput {
     pub ir_json: Vec<u8>,
     pub command_count: u32,
     pub framebuffer_rgba: Vec<u8>,
-    pub referenced_images: Vec<(u32, Arc<RgbaImage>)>,
+    pub referenced_images: Vec<(u32, u64, Arc<RgbaImage>)>,
 }
 
 /// Translate an upstream `siglus_scene_vm::layer::RenderFrame` and `ImageManager`
@@ -1472,14 +1472,16 @@ pub fn translate_siglus_render_frame_with_options(
         Vec::new()
     };
 
-    // Collect distinct referenced textures so C ABI `acquire_texture` can expose them.
-    let mut referenced_images: Vec<(u32, Arc<RgbaImage>)> = Vec::new();
+    // Collect distinct referenced textures so C ABI `acquire_texture` / `acquire_render_ir` can expose them.
+    let mut referenced_images: Vec<(u32, u64, Arc<RgbaImage>)> = Vec::new();
+    let mut seen_tex_ids: std::collections::HashSet<u32> = std::collections::HashSet::new();
     let mut collect_handle = |handle: &ImageHandle| {
         let tex_id = handle.key().0.saturating_add(1);
-        if !referenced_images.iter().any(|(id, _)| *id == tex_id)
+        if seen_tex_ids.insert(tex_id)
             && let Some(img) = images.get(handle)
         {
-            referenced_images.push((tex_id, img));
+            let hash = ctx.hash_image(handle, &img);
+            referenced_images.push((tex_id, hash, img));
         }
     };
     if let Some(wipe) = &frame.wipe {

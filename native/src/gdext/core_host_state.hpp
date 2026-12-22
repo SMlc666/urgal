@@ -57,6 +57,7 @@ struct UrgalCoreHostInstance {
         uint32_t texture_id = 0;
         uint32_t width = 0;
         uint32_t height = 0;
+        uint64_t generation = 0;
         std::string hash_hex;
         std::string key;
         std::vector<uint8_t> rgba8;
@@ -65,6 +66,7 @@ struct UrgalCoreHostInstance {
     uint64_t frame_index = 0;
     uint64_t cached_ir_generation = 0;
     std::vector<CachedIrTexture> cached_ir_textures;
+    std::vector<float> audio_scratch;
     std::atomic<uint64_t> virtual_clock_us{core_host::kNoVirtualClock};
 
     ~UrgalCoreHostInstance();

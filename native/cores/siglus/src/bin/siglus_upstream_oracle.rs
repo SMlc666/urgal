@@ -186,7 +186,7 @@ fn run_siglus(
         let translated =
             translate_siglus_render_frame(&render_frame, &vm.ctx.images, lw, lh, frame_index)
                 .map_err(anyhow::Error::msg)?;
-        for (_id, img) in &translated.referenced_images {
+        for (_id, _hash, img) in &translated.referenced_images {
             let hash = hash_rgba_image(img.width, img.height, &img.rgba);
             tex_exporter.export_if_new(
                 format!("img_{hash:016x}"),

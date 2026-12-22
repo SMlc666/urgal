@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 #include <new>
 
 namespace urgal::gdext {
@@ -485,7 +486,8 @@ void call_core_host_pull_audio_f32_bytes(void*, GDExtensionClassInstancePtr inst
         ? kMaxAudioFramesPerPull
         : static_cast<uint32_t>(frame_count);
 
-    std::vector<float> pcm(static_cast<size_t>(clamped) * 2u, 0.0f);
+    auto& pcm = inst->audio_scratch;
+    pcm.assign(static_cast<size_t>(clamped) * 2u, 0.0f);
     int32_t got = inst->api->audio_pull_f32(inst->core_instance, pcm.data(), clamped, 2u);
     if (got <= 0) {
         set_return_raw_bytes(r_ret, nullptr, 0);
@@ -509,7 +511,8 @@ void call_core_host_pull_audio_stereo_frames(void*, GDExtensionClassInstancePtr 
         ? kMaxAudioFramesPerPull
         : static_cast<uint32_t>(frame_count);
 
-    std::vector<float> pcm(static_cast<size_t>(clamped) * 2u, 0.0f);
+    auto& pcm = inst->audio_scratch;
+    pcm.assign(static_cast<size_t>(clamped) * 2u, 0.0f);
     int32_t got = inst->api->audio_pull_f32(inst->core_instance, pcm.data(), clamped, 2u);
     if (got <= 0) {
         inst->last_audio_peak = 0.0;
@@ -688,6 +691,13 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
             const uint32_t tex_limit = std::min<uint32_t>(view.texture_count, kMaxRenderIrTextures);
             size_t total_tex_bytes = 0;
             inst->cached_ir_textures.reserve(tex_limit);
+            std::unordered_map<uint32_t, size_t> prev_by_id;
+            prev_by_id.reserve(prev_textures.size());
+            for (size_t pi = 0; pi < prev_textures.size(); ++pi) {
+                if (!prev_textures[pi].key.empty()) {
+                    prev_by_id.emplace(prev_textures[pi].texture_id, pi);
+                }
+            }
             for (uint32_t i = 0; i < tex_limit; ++i) {
                 const UrgalTextureViewV1& tv = view.textures[i];
                 if (tv.struct_size < sizeof(UrgalTextureViewV1) || !tv.pixels) continue;
@@ -702,19 +712,28 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
                     inst->last_error = "acquire_render_ir_json: texture payload exceeds 128 MiB limit";
                     break;
                 }
+                const bool has_stable_hash_gen = (tv.generation != 0u && tv.generation != view.generation);
                 bool reused = false;
-                if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888 && tv.stride_bytes == row_bytes) {
-                    for (auto& prev : prev_textures) {
-                        if (prev.texture_id == tv.texture_id &&
-                            prev.width == tv.width &&
-                            prev.height == tv.height &&
-                            prev.rgba8.size() == packed_bytes &&
-                            !prev.key.empty() &&
-                            std::memcmp(prev.rgba8.data(), tv.pixels, packed_bytes) == 0) {
+                auto it = prev_by_id.find(tv.texture_id);
+                if (it != prev_by_id.end()) {
+                    auto& prev = prev_textures[it->second];
+                    if (prev.width == tv.width &&
+                        prev.height == tv.height &&
+                        prev.rgba8.size() == packed_bytes &&
+                        !prev.key.empty()) {
+                        if (has_stable_hash_gen && prev.generation == tv.generation) {
                             total_tex_bytes += packed_bytes;
                             inst->cached_ir_textures.push_back(std::move(prev));
+                            prev_by_id.erase(it);
                             reused = true;
-                            break;
+                        } else if (!has_stable_hash_gen &&
+                                   tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888 &&
+                                   tv.stride_bytes == row_bytes &&
+                                   std::memcmp(prev.rgba8.data(), tv.pixels, packed_bytes) == 0) {
+                            total_tex_bytes += packed_bytes;
+                            inst->cached_ir_textures.push_back(std::move(prev));
+                            prev_by_id.erase(it);
+                            reused = true;
                         }
                     }
                 }
@@ -723,22 +742,33 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
                     cached.texture_id = tv.texture_id;
                     cached.width = tv.width;
                     cached.height = tv.height;
+                    cached.generation = has_stable_hash_gen ? tv.generation : 0u;
                     cached.rgba8.resize(packed_bytes);
-                    for (uint32_t y = 0; y < tv.height; ++y) {
-                        const uint8_t* src_row = tv.pixels + static_cast<size_t>(y) * static_cast<size_t>(tv.stride_bytes);
-                        uint8_t* dst_row = cached.rgba8.data() + static_cast<size_t>(y) * row_bytes;
-                        if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888) {
-                            std::memcpy(dst_row, src_row, row_bytes);
-                        } else {
-                            for (uint32_t x = 0; x < tv.width; ++x) {
-                                dst_row[x * 4u + 0u] = src_row[x * 4u + 2u];
-                                dst_row[x * 4u + 1u] = src_row[x * 4u + 1u];
-                                dst_row[x * 4u + 2u] = src_row[x * 4u + 0u];
-                                dst_row[x * 4u + 3u] = src_row[x * 4u + 3u];
+                    if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888 && tv.stride_bytes == row_bytes) {
+                        std::memcpy(cached.rgba8.data(), tv.pixels, packed_bytes);
+                    } else {
+                        for (uint32_t y = 0; y < tv.height; ++y) {
+                            const uint8_t* src_row = tv.pixels + static_cast<size_t>(y) * static_cast<size_t>(tv.stride_bytes);
+                            uint8_t* dst_row = cached.rgba8.data() + static_cast<size_t>(y) * row_bytes;
+                            if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888) {
+                                std::memcpy(dst_row, src_row, row_bytes);
+                            } else {
+                                for (uint32_t x = 0; x < tv.width; ++x) {
+                                    dst_row[x * 4u + 0u] = src_row[x * 4u + 2u];
+                                    dst_row[x * 4u + 1u] = src_row[x * 4u + 1u];
+                                    dst_row[x * 4u + 2u] = src_row[x * 4u + 0u];
+                                    dst_row[x * 4u + 3u] = src_row[x * 4u + 3u];
+                                }
                             }
                         }
                     }
-                    cached.hash_hex = compute_fnv1a_rgba_hex(cached.width, cached.height, cached.rgba8);
+                    if (has_stable_hash_gen && tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888) {
+                        char buf[17];
+                        std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(tv.generation));
+                        cached.hash_hex.assign(buf, 16);
+                    } else {
+                        cached.hash_hex = compute_fnv1a_rgba_hex(cached.width, cached.height, cached.rgba8);
+                    }
                     cached.key = "img_" + cached.hash_hex;
                     total_tex_bytes += packed_bytes;
                     inst->cached_ir_textures.push_back(std::move(cached));
