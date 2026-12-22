@@ -17,6 +17,8 @@ func _initialize() -> void:
 static func _state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 	if state.get("scene") == "title":
 		return {"scene": "title", "modal_depth": 0}
+	if state.get("scene") == "story_wait" and session._story_enabled:
+		return {"scene": "story_wait", "modal_depth": 0}
 	if state.get("scene") != "front_modal":
 		return {}
 	var depth := session._vm.native_modal_frames(false).size()
@@ -26,7 +28,8 @@ static func _state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var timing := args.size() == 4 and args[3] == WIRE.ACCEPTANCE_TIMING_FLAG
-	if (args.size() != 3 and not timing) or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
+	var story := args.size() == 4 and args[3] == "--owned-story-successor"
+	if (args.size() != 3 and not timing and not story) or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
 			or not args[2].is_absolute_path() or not DirAccess.dir_exists_absolute(args[2]) \
 			or not ClassDB.class_exists("YzkCodec"):
 		quit(2)
@@ -42,13 +45,14 @@ func _run() -> void:
 	root.add_child(launcher)
 	var step := -1
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
-		var session := OWNED_INPUT.new(launcher, timing)
+		var session := OWNED_INPUT.new(launcher, timing, story)
+		var codes := CODES.merged({"N": "new_game"}) if story else CODES
 		var deadline := Time.get_ticks_msec() + 45_000
 		while Time.get_ticks_msec() < deadline and session._same_session():
 			await process_frame
 			var view := session.observe()
 			if not view.is_empty() and view.state.scene == "title" and not view.candidates.is_empty():
-				step = await WIRE.serve(session, args[1], PREFIX, CODES, _state.bind(session),
+				step = await WIRE.serve(session, args[1], PREFIX, codes, _state.bind(session),
 					Callable(), Callable(), PackedStringArray(), WIRE.MAX_ACTIONS, {}, timing)
 				break
 	launcher.stop_game()

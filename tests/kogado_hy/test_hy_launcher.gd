@@ -332,7 +332,7 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 
 # One-way setup for testing the real child entry on the same generated assets.
 func _stage_title_fixture(args: PackedStringArray) -> void:
-	if args.size() > 1 and args[1] != "--generated-authored-read":
+	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -344,7 +344,17 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	var game := folder.path_join("game")
 	_make_title_offer_fixture(game, true, true, 0, false, true)
 	if args.size() == 2:
-		_write_pack(game.path_join("Script.pak"), "a01", _fixture_script(true, "Read."))
+		var text := "Read."
+		var prefix := PackedByteArray()
+		if args[1] == "--generated-story-repeat":
+			# CLEAR; PUSH 1; TEXT; WAIT; relative jump to CLEAR.
+			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
+			prefix.encode_s32(14, -12)
+		elif args[1] == "--generated-story-reload":
+			# Text and wait; GOTO same script through the normal VM loader.
+			text = "a01"
+			prefix = PackedByteArray([1,0,1,0,0,0, 0x40,0, 0x49,0, 1,0,1,0,0,0, 0x30,0])
+		_write_pack(game.path_join("Script.pak"), "a01", _fixture_script(true, text, prefix))
 	print("HY_GENERATED_TITLE_FIXTURE=READY")
 	quit(0)
 
@@ -743,6 +753,77 @@ func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
 		print("HY_OWNED_POINTER_CONTINUATION=PASS layouts=2")
 
 
+func _check_owned_story_waits(host: UrgalLauncher) -> void:
+	var before := failures
+	var temp := DirAccess.create_temp("urgal-owned-story-waits")
+	if temp == null:
+		_check(false, "Create generated story wait fixture")
+		return
+	var game := temp.get_current_dir().path_join("game")
+	_make_title_offer_fixture(game, true, false)
+	# A paced first line gives a reveal-only click before the first true wait.
+	var script := PackedByteArray([1,0,0,0,0,0,0x45,0, 0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
+	script.encode_u32(2, 1500)
+	script.encode_s32(22, -12)
+	_write_pack(game.path_join("Script.pak"), "a01", _fixture_script(true, "Repeat.", script))
+	host.save_root = temp.get_current_dir().path_join("saves")
+	if not host.boot_game_dir(game).ok:
+		_check(false, "Boot owned generated story")
+		return
+	await process_frame
+	var player := host.active_player as KogadoHyMainPlayer
+	var vm := player.engine.vm
+	var fb := player.framebuffer
+	var session := OwnedPointerSession.new(host, Callable(), 1800, false, false, true)
+	var consumes: Array[int] = []
+	var record := func(epoch: int) -> void: consumes.append(epoch)
+	vm.click_wait_consumed.connect(record)
+	var start := TitleDriver.observe_title_actions(host)
+	_check(TitleDriver.submit_title_action(host, start, "start").get("accepted") == "start", "Real start")
+	var deadline := Time.get_ticks_msec() + 5000
+	while not vm.revealing_text and Time.get_ticks_msec() < deadline:
+		await process_frame
+	var reveal_offer := session.observe()
+	_check(vm.revealing_text and not reveal_offer.get("candidates", PackedStringArray()).has("advance"),
+		"An unfinished reveal cannot offer a click-wait successor")
+	if vm.revealing_text:
+		var rect := player.surface_renderer.subwin_rect("MesText")
+		var logical := rect.get_center()
+		_check(player.surface_renderer.hit_test_avg(logical, player.build_avg_render_state()).get("type") == "advance",
+			"Generated reveal uses the actual background hit")
+		_click(fb, Vector2(logical))
+		_check(consumes.is_empty(), "Reveal-only click must not consume a wait epoch")
+	deadline = Time.get_ticks_msec() + 5000
+	var offer := session.observe()
+	while not offer.get("candidates", PackedStringArray()).has("advance") and Time.get_ticks_msec() < deadline:
+		await process_frame
+		offer = session.observe()
+	_check(offer.get("candidates", PackedStringArray()).has("advance"), "Fresh full CPU-painted wait offers advance")
+	if offer.get("candidates", PackedStringArray()).has("advance"):
+		fb.present()
+		var stale := await session.submit(offer.ticket, "advance")
+		_check(stale.is_empty() and consumes.is_empty(), "Bare CPU redraw invalidates prior offer without a press")
+		player._render_current_state()
+		offer = session.observe()
+		_check(offer.get("candidates", PackedStringArray()).has("advance"), "Normal fresh repaint restores offer")
+		if offer.get("candidates", PackedStringArray()).has("advance"):
+			# Detach only when a real down consumes a wait: no successor evidence
+			# even though the live player will continue to render normally.
+			var remove := func(_epoch: int) -> void: session.detach_story()
+			vm.click_wait_consumed.connect(remove)
+			var report := await session.submit(offer.ticket, "advance")
+			vm.click_wait_consumed.disconnect(remove)
+			_check(report.get("kind") == "incomplete" and consumes.size() == 1,
+				"Accepted down without a fresh bound CPU submission cannot seal or repeat")
+	session.detach_story()
+	vm.click_wait_consumed.disconnect(record)
+	host.stop_game()
+	await process_frame
+	_check(not is_instance_valid(player), "Dispose the actual story owner")
+	if failures == before:
+		print("HY_OWNED_STORY_WAIT_NEGATIVES=PASS")
+
+
 func _check_owned_start_phases(host: UrgalLauncher) -> void:
 	var before := failures
 	var pairs := StartWitness.PhasePairs.new()
@@ -911,6 +992,7 @@ func _run() -> void:
 	_check(_title_discovery_exercised, "Title discovery did not finish both branches and refusal controls")
 	await _check_owned_pointer_continuation(host)
 	await _check_owned_start_phases(host)
+	await _check_owned_story_waits(host)
 
 	var sr := OS.get_environment("URGAL_SR_DIR")
 	if sr.is_empty():

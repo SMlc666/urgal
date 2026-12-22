@@ -8,6 +8,7 @@ extends RefCounted
 ## and pending/commit stage transitions.
 
 signal dialogue_emitted(speaker: String, text: String)
+signal click_wait_consumed(epoch: int)
 signal choice_presented(choices: PackedStringArray)
 signal stage_command(cmd: String, args: Array)
 signal audio_command(cmd: String, args: Array)
@@ -65,6 +66,7 @@ var str_vars: Dictionary = {}
 # Runtime AVG state (mirrors SR.exe globals DAT_005e13b4..DAT_005ee874)
 var halted: bool = false
 var waiting_click: bool = false
+var click_wait_epoch := 0 # Transient observation generation; not reset or serialized.
 var dispatch_override: bool = false # SR10 +13E5, set by 4A until 49
 var revealing_text: bool = false # 4359B8 state 5; completion does not need input
 var waiting_choice: bool = false
@@ -544,8 +546,10 @@ func resume_click() -> void:
 	# Headless VM callers may fast-forward the current paint barrier too.
 	if revealing_text:
 		revealing_text = false
-	else:
+	elif waiting_click:
 		waiting_click = false
+		if click_wait_consumed.has_connections():
+			click_wait_consumed.emit(click_wait_epoch)
 
 
 func tick_wait(delta_ms: int) -> void:
@@ -995,6 +999,7 @@ func step(hosted := false) -> bool:
 					visibility_yield = true
 		0x49:
 			dispatch_override = false # 4262C1 clears before calling 436A48
+			click_wait_epoch += 1
 			waiting_click = true
 		0x45:
 			var speed := _pop()

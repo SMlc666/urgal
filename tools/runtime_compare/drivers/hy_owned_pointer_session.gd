@@ -22,15 +22,19 @@ var _title_canvas_identity: Callable
 var _settle_ms: int
 var _acceptance_timing: bool
 var _start_phase_timing: bool
+var _story_enabled: bool
+var _story_renderer: HySurfaceRenderer
+var _story_paint: Array = []
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
-		acceptance_timing := false, start_phase_timing := false) -> void:
+		acceptance_timing := false, start_phase_timing := false, story_enabled := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
 	_acceptance_timing = acceptance_timing
 	_start_phase_timing = start_phase_timing
+	_story_enabled = story_enabled and not acceptance_timing
 	_player = host.active_player as KogadoHyMainPlayer if is_instance_valid(host) else null
 	if _player != null and _player.is_inside_tree():
 		_engine = _player.engine
@@ -38,6 +42,15 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 		_fb = _player.framebuffer
 		_viewport = _player.get_viewport()
 		_forms = _player._forms
+		if _story_enabled:
+			_story_renderer = _player.surface_renderer
+			_story_renderer.avg_cpu_submitted.connect(_story_submitted)
+
+
+func detach_story() -> void:
+	if _story_renderer != null and _story_renderer.avg_cpu_submitted.is_connected(_story_submitted):
+		_story_renderer.avg_cpu_submitted.disconnect(_story_submitted)
+	_story_paint.clear()
 
 
 func _same_session() -> bool:
@@ -69,6 +82,65 @@ func _song_offer() -> Dictionary:
 		"projection": _fb.submitted_input_projection, "targets": targets}
 
 
+# Proof comes from the ordinary AVG composition, not the script PC or a new render pass.
+func _story_vm_ready() -> bool:
+	return _story_enabled and _same_session() and _story_renderer == _player.surface_renderer \
+		and _player.app_state == _player.AppState.AVG and _player.can_process() and _forms._pointer_allowed() \
+		and not _player._page_wipe.active() and not _player._menu_owns_input() \
+		and not _story_renderer.is_transition_active() and not _story_renderer.avg_has_capture() \
+		and not _player.manual_mes_owns_input() and not _player.mode_switch_owns_input() \
+		and not _player.avg_auto_mode and not _player.avg_skip_mode and not _forms.ctrl_skip_held() \
+		and _vm.click_wait_epoch > 0 and _vm.waiting_click and not _vm.halted and not _vm.revealing_text \
+		and _vm.pause_phase == _vm.Pause.NONE and _vm.wait_timer_ms == 0 and not _vm.visibility_yield \
+		and not _vm.waiting_choice and _vm.active_choices.is_empty() and not _vm.waiting_stage \
+		and _vm.waiting_media == _vm.Media.NONE and not _vm.waiting_rhythm and not _vm.waiting_map \
+		and _vm.message_visible and _player.avg_mes_visible and not _vm.message_buffer.is_empty() \
+		and _player.avg_visible_chars >= _vm.message_buffer.length()
+
+
+func _story_state_matches(state: Dictionary) -> bool:
+	return state.get("waiting_click") == true and state.get("mes_visible") == true \
+		and state.get("novel_mode") == _vm.novel_mode and state.get("manual_mes_cut") == -1 \
+		and state.get("mode_switch_input") == false and state.get("novel_panel_busy") == false \
+		and state.get("message") == _vm.message_buffer \
+		and int(state.get("visible_chars", -1)) >= _vm.message_buffer.length()
+
+
+func _story_submitted(projection: int, state: Dictionary) -> void:
+	_story_paint.clear()
+	if _story_vm_ready() and projection > 0 and _fb.submitted_input_projection == projection \
+			and _story_state_matches(state):
+		_story_paint = [_vm.click_wait_epoch, projection]
+
+
+func _story_ready() -> bool:
+	return _story_vm_ready() and not _player.avg_dirty and _story_paint == [
+		_vm.click_wait_epoch, _fb.submitted_input_projection] and _fb.submitted_input_projection > 0 \
+		and _story_state_matches(_player._presented_avg)
+
+
+func _story_offer() -> Dictionary:
+	if not _story_ready():
+		return {}
+	var text_rect := _story_renderer.subwin_rect("NovelText" if _vm.novel_mode else "MesText")
+	var visible := text_rect.intersection(Rect2i(Vector2i.ZERO, _fb.logical_size))
+	if not visible.has_area():
+		return {}
+	var logical := visible.get_center()
+	if _story_renderer.hit_test_avg(logical, _player._presented_avg).get("type") != "advance":
+		return {}
+	var box := _fb.get_global_rect()
+	var size := Vector2(_fb.logical_size)
+	var scale := minf(box.size.x / size.x, box.size.y / size.y)
+	if scale <= 0.0:
+		return {}
+	var point := box.get_center() + (Vector2(logical) + Vector2(0.5, 0.5) - size * 0.5) * scale
+	if not _viewport.get_visible_rect().has_point(point) or _fb.screen_to_logical(point) != logical:
+		return {}
+	return {"scope": &"story", "owner": [Engine.get_process_frames(), _vm.click_wait_epoch],
+		"projection": _fb.submitted_input_projection, "targets": {"advance": [logical, point]}}
+
+
 func observe() -> Dictionary:
 	if _busy:
 		return {}
@@ -86,6 +158,8 @@ func observe() -> Dictionary:
 			live["scope"] = &"title"
 	elif state.scene == "song_select":
 		live = _song_offer()
+	elif state.scene == "story_wait" and _story_enabled:
+		live = _story_offer()
 	var actions := PackedStringArray()
 	if not live.is_empty() and not live.targets.is_empty():
 		actions = PackedStringArray(live.targets.keys())
@@ -107,6 +181,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	_busy = true
 	var tree := _host.get_tree()
 	var receiver: Array[Array] = []
+	var story := {"down": false, "text": false}
 	var cpu := {"seq": -1, "scene": -1, "pc": -1, "wipe": false}
 	var canvas: CanvasWindow
 	var start_witness: StartWitness
@@ -134,11 +209,25 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			cpu.wipe = _player._page_wipe.active()
 			if start_witness != null and receiver.size() == 1 and seq > receiver[0][2]:
 				start_witness.submitted(stamp, _player.app_state)
+	var on_story := func(epoch: int) -> void:
+		if _same_session() and story.down and epoch == offer.owner[1]:
+			receiver.append([&"story", "advance", _fb.perf_submit_sequence, -1])
+		else:
+			receiver.append([&"unknown", "", -1, -1])
+	var on_text := func(_speaker: String, text: String) -> void:
+		if receiver.size() == 1 and receiver[0].slice(0, 2) == [&"story", "advance"] and not text.is_empty():
+			story.text = true
 	_forms.pointer_release_received.connect(on_release)
 	_fb.canvas_submitted.connect(on_submit)
+	if offer.scope == &"story":
+		_vm.click_wait_consumed.connect(on_story)
+		_vm.dialogue_emitted.connect(on_text)
 	var accepted := false
 	if offer.scope == &"title":
 		accepted = TitleDriver.submit_title_action(_host, offer, action).get("accepted") == action
+	elif offer.scope == &"story":
+		accepted = _submit_story(offer, story, receiver)
+		_vm.click_wait_consumed.disconnect(on_story)
 	else:
 		accepted = _submit_song(offer, action)
 	_forms.pointer_release_received.disconnect(on_release)
@@ -159,6 +248,12 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			# delivery; receipt also needs the next input owner to unlock.
 			if current and (not saw_wipe or wipe_tail >= 0 and (not cpu.wipe or cpu.seq == wipe_tail)):
 				var state := _settled_state()
+				if offer.scope == &"story":
+					if state.get("scene") == "story_wait" and _vm.click_wait_epoch > offer.owner[1] and not story.text:
+						break # A wait without a newly emitted line is not a verified dialogue successor.
+					if state.get("scene") != "story_wait" or not _story_ready() or _vm.click_wait_epoch <= offer.owner[1]:
+						await tree.process_frame
+						continue
 				if not state.is_empty():
 					result = {"kind": "action", "accepted": action, "state": state}
 					if _acceptance_timing and receiver[0][3] >= 0:
@@ -171,6 +266,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 						result["canvas_window"] = canvas.finish_settled(cpu.seq)
 					break
 			await tree.process_frame
+	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
+		_vm.dialogue_emitted.disconnect(on_text)
 	if start_witness != null:
 		start_witness.detach()
 	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(on_submit):
@@ -224,3 +321,29 @@ func _submit_song(offer: Dictionary, action: String) -> bool:
 		TitleDriver._title_button(viewport, point, false, true)
 	_forms.song_pointer_dispatched.disconnect(on_dispatch)
 	return owned and results == [[action, "ssel_" + action]]
+
+
+func _submit_story(offer: Dictionary, story: Dictionary, receiver: Array[Array]) -> bool:
+	var live := _story_offer()
+	if live.is_empty() or live != offer:
+		return false
+	var logical: Vector2i = live.targets.advance[0]
+	var point: Vector2 = live.targets.advance[1]
+	var viewport := _viewport
+	var motion := InputEventMouseMotion.new()
+	motion.position = point
+	viewport.push_input(motion, true)
+	var hovered := _story_offer()
+	if hovered.get("owner") != live.owner or hovered.get("targets") != live.targets \
+			or viewport.gui_get_hovered_control() != _fb or _fb.screen_to_logical(point) != logical:
+		return false
+	story.down = true
+	TitleDriver._title_button(viewport, point, true)
+	story.down = false
+	var accepted: bool = receiver.size() == 1 and receiver[0].slice(0, 2) == [&"story", "advance"]
+	# Always balance the same viewport's press, even after a refused or moving owner.
+	if is_instance_valid(viewport):
+		var cancel := not accepted or not _same_session() or _player.app_state != _player.AppState.AVG \
+			or _player._menu_owns_input() or _story_renderer.avg_has_capture()
+		TitleDriver._title_button(viewport, point, false, cancel)
+	return accepted and _same_session() and receiver.size() == 1

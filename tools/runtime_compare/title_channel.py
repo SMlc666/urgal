@@ -379,8 +379,9 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     flag = "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1"
     options = {"session_factory": partial(OwnedPort, closed_refusals=HY_POINTER_REFUSALS,
                                           **({"acceptance_validator": _hy_owned_timing} if acceptance_timing else {}))} if diagnostic else {}
+    codes = {**_HY_POINTER_CODES, "advance": b"A"} if diagnostic and not acceptance_timing else _HY_POINTER_CODES
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
-                            header, b"HY_POINTER_CHANNEL_V1 ", _HY_POINTER_CODES, _hy_pointer_state,
+                            header, b"HY_POINTER_CHANNEL_V1 ", codes, _hy_pointer_state,
                             timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress,
                             verify_saves=_verify_hy_pointer_saves, acceptance_timing=acceptance_timing, **options)
 
@@ -392,28 +393,32 @@ def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=
                                       _ENTIS_AUTHORED, ENTIS_AUTHORED_ADAPTER)
 
 
-def _entis_input_state(state):
+def _entis_input_state(state, *, story_successor=False):
     if (type(state) is not dict or state.keys() != {"scene", "modal_depth"}
             or type(state["modal_depth"]) is not int):
         raise Refused("explore_settlement")
     scene, depth = state["scene"], state["modal_depth"]
-    if not ((scene == "title" and depth == 0) or (scene == "front_modal" and 1 <= depth <= 64)):
+    if not ((scene == "title" and depth == 0) or (scene == "front_modal" and 1 <= depth <= 64)
+            or (story_successor and scene == "story_wait" and depth == 0)):
         raise Refused("explore_settlement")
     return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "modal_depth": depth}}
 
 
 def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=PROJECT,
-                                    progress=lambda _: None, acceptance_timing=False):
+                                    progress=lambda _: None, acceptance_timing=False, story_successor=False):
     """Opt-in owned Entis semantic session, not the title-only pinned probe."""
     from owned_explorer_pipe import start_owned_port
 
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            ENTIS_INPUT_ADAPTER)
-    if profile.get("events") != _ENTIS_INPUT_EVENTS:
+    if profile.get("events") != _ENTIS_INPUT_EVENTS or type(story_successor) is not bool or (story_successor and acceptance_timing):
         raise Refused("explore_state")
+    args = (str(game), "--owned-story-successor") if story_successor else (str(game),)
+    codes = {**_ENTIS_INPUT_CODES, "new_game": b"N"} if story_successor else _ENTIS_INPUT_CODES
+    parse = partial(_entis_input_state, story_successor=True) if story_successor else _entis_input_state
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
-                            "--entis-input-channel-v1", (str(game),), header, b"ENTIS_INPUT_CHANNEL_V1 ",
-                            _ENTIS_INPUT_CODES, _entis_input_state, timeout=65,
+                            "--entis-input-channel-v1", args, header, b"ENTIS_INPUT_CHANNEL_V1 ",
+                            codes, parse, timeout=65,
                             action_limit=MAX_EXPLORE_DEPTH, progress=progress, acceptance_timing=acceptance_timing)
 
 

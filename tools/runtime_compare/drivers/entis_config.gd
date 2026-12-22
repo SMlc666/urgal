@@ -48,12 +48,16 @@ static func _title_modal_identity(vm: Variant) -> Variant:
 	return modal.get_instance_id() if modal == vm.call_stack[-2] else null
 
 
-static func observe_title_actions(player: Variant) -> Dictionary:
-	var snapshot := _title_action_snapshot(player)
+static func _title_controls(story: bool) -> Dictionary:
+	return TITLE_DISCOVERY.merged({"new_game": "ID_START"}) if story else TITLE_DISCOVERY
+
+
+static func observe_title_actions(player: Variant, story := false) -> Dictionary:
+	var snapshot := _title_action_snapshot(player, -1, story)
 	return {} if snapshot.has("reason") else snapshot
 
 
-static func _title_action_snapshot(player: Variant, expected_return := -1) -> Dictionary:
+static func _title_action_snapshot(player: Variant, expected_return := -1, story := false) -> Dictionary:
 	if not is_instance_valid(player) or not player.is_running or not player.is_title_mode \
 			or player.runtime_shutdown or player._presentation_held or not player.is_visible_in_tree():
 		return _title_refusal("port_title_poll_unverified")
@@ -71,9 +75,10 @@ static func _title_action_snapshot(player: Variant, expected_return := -1) -> Di
 			or player.host.is_native_command_dispatch_pending(window.get_instance_id()):
 		return _title_refusal("port_title_owner_unverified")
 	var targets := {}
-	for name: String in TITLE_DISCOVERY:
+	var admitted := _title_controls(story)
+	for name: String in admitted:
 		var controls: Array[TextureButton] = []
-		_find_controls(player, window.root_sprites, TITLE_DISCOVERY[name], controls)
+		_find_controls(player, window.root_sprites, admitted[name], controls)
 		if controls.size() > 1:
 			return _title_refusal("port_title_projection_unverified")
 		if controls.is_empty():
@@ -102,11 +107,11 @@ static func _title_action_snapshot(player: Variant, expected_return := -1) -> Di
 
 # This receipt proves queuing, NOT VM consumption. The live typed CSX output
 # and a fresh independently ready destination must still be observed.
-static func submit_title_action(player: Variant, offer: Dictionary, name: String) -> Dictionary:
+static func submit_title_action(player: Variant, offer: Dictionary, name: String, story := false) -> Dictionary:
 	if offer.get("spent") != false or not offer.get("owner") is Array or not offer.get("targets") is Dictionary:
 		return {}
 	offer.spent = true
-	var live := observe_title_actions(player)
+	var live := observe_title_actions(player, story)
 	if live.is_empty() or live.owner != offer.owner or live.targets != offer.targets or not live.targets.has(name):
 		return {}
 	var target: Array = live.targets[name]
@@ -117,7 +122,7 @@ static func submit_title_action(player: Variant, offer: Dictionary, name: String
 	var hovered := viewport.gui_get_hovered_control()
 	if hovered == null or hovered.get_instance_id() != target[0]:
 		return {}
-	var after_hover := observe_title_actions(player)
+	var after_hover := observe_title_actions(player, story)
 	if after_hover.is_empty() or after_hover.owner != live.owner or after_hover.targets != live.targets:
 		return {}
 	for pressed: bool in [true, false]:
@@ -127,7 +132,7 @@ static func submit_title_action(player: Variant, offer: Dictionary, name: String
 		e.pressed = pressed
 		viewport.push_input(e, true)
 	var command: Dictionary = player.host.peek_command_for_window(live.owner[2])
-	if player.host.pending_command_count() != 1 or command.get("id") != TITLE_DISCOVERY[name] \
+	if player.host.pending_command_count() != 1 or command.get("id") != _title_controls(story).get(name) \
 			or command.get("source_sprite_id") != target[1] or command.get("notification") != 0:
 		return {}
 	return {"name": name}
@@ -135,7 +140,7 @@ static func submit_title_action(player: Variant, offer: Dictionary, name: String
 
 # The queue sequence makes a copied WndSpriteCmd attributable to this one
 # viewport gesture, not another identical ID or a later command generation.
-static func watch_title_receipt(player: Variant, offer: Dictionary, selected: String) -> Dictionary:
+static func watch_title_receipt(player: Variant, offer: Dictionary, selected: String, story := false) -> Dictionary:
 	if offer.get("spent") != true or not offer.get("targets") is Dictionary or not offer.targets.has(selected) \
 			or not offer.get("owner") is Array or offer.owner.size() != 10 or not is_instance_valid(player):
 		return {}
@@ -156,7 +161,7 @@ static func watch_title_receipt(player: Variant, offer: Dictionary, selected: St
 	var queued: Dictionary = command_host.peek_command_for_window(window_id)
 	if command_host.pending_command_count() != 1 or queued.get("window_id") != window_id \
 			or queued.get("scope_generation") != scope or queued.get("source_sprite_id") != source \
-			or queued.get("id") != TITLE_DISCOVERY[selected] or queued.get("notification") != 0 \
+			or queued.get("id") != _title_controls(story).get(selected) or queued.get("notification") != 0 \
 			or not queued.get("full_id") is String or not queued.get("parameter") is int \
 			or not queued.get("sequence") is int or queued.sequence <= 0:
 		return {}

@@ -43,6 +43,7 @@ ctest --test-dir native/build --no-tests=error --output-on-failure
 for suite in \
     test_compare.EntisGeneratedPortChannelTests \
     test_compare.HyGeneratedPortChannelTests \
+    test_compare.HyGeneratedStoryContinuationTests \
     test_hy_generated_explorer.HyGeneratedOwnedExplorerTests \
     test_hy_generated_explorer.HyGeneratedAudioPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualPacketTests \

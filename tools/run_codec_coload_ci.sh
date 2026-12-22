@@ -72,3 +72,8 @@ URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$ro
 URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
     timeout --kill-after=5s 120s python3 -B -m unittest -v \
     test_compare.EntisGeneratedPortChannelTests.test_recorded_reference_drives_normal_entis_launcher
+
+# The owned untimed Start successor uses the real generated CSX and message
+# projection, including two incomplete controls that must seal no result.
+URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
+    timeout --kill-after=5s 120s python3 -B -m unittest -v test_compare.EntisGeneratedStorySuccessorTests
