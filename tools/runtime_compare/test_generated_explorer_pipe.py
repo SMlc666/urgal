@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from compare import Refused, explore, load_profile
+from compare import Refused, explore, load_profile, read_trace
 from generated_explorer_pipe import _GeneratedPort, _check
-from owned_explorer_pipe import OwnedPort, OwnedPortFailure, _owned_child, start_owned_port
-from title_channel import HY_POINTER_REFUSALS, _stream
+from owned_explorer_pipe import MAX_ACCEPTANCE_DURATION_US, OwnedPort, OwnedPortFailure, _owned_child, start_owned_port
+from title_channel import HY_POINTER_REFUSALS, _stream, accepted_action
 
 
 _PREFIX, _NONCE, _NAME = b"GENERATED_TEST ", "0" * 32, "activate"
@@ -82,11 +82,12 @@ class _Wire:
 
 
 @contextmanager
-def _port(wire, side="right", media="audio"):
+def _port(wire, side="right", media="audio", *, acceptance_timing=False):
     header = {"schema": 1, **_PROFILE[side], "status": "ready"}
     player = _GeneratedPort(wire, header, _NONCE, _PREFIX, {_NAME: b"F"}, _state,
                             audio_cues={_NAME: "activation"} if media in ("audio", "both") else None,
-                            visual_layers={_NAME: "owned_cpu"} if media in ("visual", "both") else None)
+                            visual_layers={_NAME: "owned_cpu"} if media in ("visual", "both") else None,
+                            acceptance_timing=acceptance_timing)
     try:
         player._ready_reply()
         yield player
@@ -117,6 +118,7 @@ class OwnedClosedRefusalTests(unittest.TestCase):
             ({**valid, "phase": "path/secret"}, {}),
             ({**valid, "phase": ["port_dispatch"]}, {}),
             ({**valid, "extra": "private"}, {}),
+            ({**valid, "acceptance_timing": {"status": "observed", "duration_us": 12}}, {}),
             (valid, {"tail": b"unexpected"}),
             (valid, {"exit_code": 0}),
             (valid, {"diagnostic": False}),
@@ -182,9 +184,11 @@ class OwnedHostCleanupTests(unittest.TestCase):
         for fault, expected in (
                 ("none", "port_save_scope"), ("scope", "port_save_scope"),
                 ("replaced", "port_save_scope"), ("retained", "port_temp_cleanup"),
-                ("blocked", "port_temp_cleanup"), ("kill", "port_process_cleanup")):
+                ("blocked", "port_temp_cleanup"), ("kill", "port_process_cleanup"),
+                ("handles", "port_process_cleanup")):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as outer:
-                wire = _Wire(_RECEIPT)
+                sample = {"status": "observed", "duration_us": 17}
+                wire = _Wire({**_RECEIPT, "acceptance_timing": sample})
                 phases = []
                 temporary = tempfile.TemporaryDirectory(dir=outer)
                 self.addCleanup(temporary.cleanup)
@@ -201,11 +205,13 @@ class OwnedHostCleanupTests(unittest.TestCase):
                     self.assertEqual(argv[0], "trusted-owned-godot")
                     self.assertEqual(kwargs["env"]["URGAL_OWNED_EXPLORER_SAVE_DIR"],
                                      (Path(temporary.name) / "owned-saves").as_posix())
-                    self.assertEqual(argv[-1], _NONCE)
+                    self.assertEqual(argv[-2:], [_NONCE, "--owned-acceptance-timing"])
                     proc = MagicMock()
                     proc.__enter__.return_value = proc
                     proc.stdin, proc.stdout, proc.poll, proc.wait = wire.stdin, wire.stdout, wire.poll, wire.wait
                     proc.kill.side_effect = OSError("mock-owned kill failure")
+                    if fault == "handles":
+                        proc.__exit__.side_effect = OSError("mock-owned handle cleanup failure")
                     return proc
 
                 def verify(folder):
@@ -220,7 +226,7 @@ class OwnedHostCleanupTests(unittest.TestCase):
                     try:
                         with start_owned_port("trusted-owned-godot", ".", "owned.gd", "--generated", (),
                                               {}, _PREFIX, {_NAME: b"F"}, _state,
-                                              verify_saves=verify, progress=phases.append) as port:
+                                              verify_saves=verify, progress=phases.append, acceptance_timing=True) as port:
                             if fault == "replaced":
                                 folder = Path(temporary.name) / "owned-saves"
                                 folder.rename(folder.with_name("old"))
@@ -228,15 +234,23 @@ class OwnedHostCleanupTests(unittest.TestCase):
                             if fault == "kill":
                                 raise Refused("owned flow incomplete")
                             self.assertEqual(port.enabled, (_NAME,))
+                            with port.actions[_NAME]():
+                                self.assert_refused_timing(port)
                     except (OSError, Refused):
                         self.assertNotEqual(fault, "none")
+                        self.assert_refused_timing(port)
                     else:
                         self.assertEqual(fault, "none")
+                        self.assertEqual(port.acceptance_timings, [{"action": _NAME, **sample}])
                     finally:
                         # A fake kill error never calls the built-in reader finalizer; retire its fake pipe.
                         wire.output.put(b"")
                 self.assertEqual(phases[-1], expected)
                 self.assertEqual(Path(temporary.name).exists(), fault in ("retained", "blocked"))
+
+    def assert_refused_timing(self, port):
+        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+            _ = port.acceptance_timings
 
 
 class GeneratedPipeCleanupTests(unittest.TestCase):
@@ -284,6 +298,42 @@ class GeneratedPipeCleanupTests(unittest.TestCase):
                                 "first": {"kind": "explore_action_receipt", "side": "right"}})
         self.assertEqual(report["status"], "not_run")
         self.assertEqual([wire.writes for wire in wires], [[_CLOSE_0], [_ACTION]])
+
+    def test_acceptance_timing_keeps_the_semantic_trace_and_needs_more_than_a_wire_close(self):
+        for sample in ({"status": "unobserved"}, {"status": "observed", "duration_us": 17}):
+            with self.subTest(sample=sample):
+                wire = _Wire({**_RECEIPT, "acceptance_timing": sample})
+                with _port(wire, media=None, acceptance_timing=True) as port:
+                    with port.actions[_NAME]() as stream:
+                        rows = read_trace(_PROFILE, "right", stream)
+                    self.assertEqual(rows, [accepted_action(_NAME), _state("settled")])
+                    with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                        _ = port.acceptance_timings
+                self.assertTrue(port._closed)
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                    _ = port.acceptance_timings
+
+    def test_missing_malformed_unsolicited_or_unsealed_timing_is_not_reported(self):
+        observed = {"status": "observed", "duration_us": 17}
+        invalid = ({}, {**observed, "duration_us": 0}, {**observed, "duration_us": True},
+                   {**observed, "duration_us": MAX_ACCEPTANCE_DURATION_US + 1},
+                   {**observed, "accepted_at_us": 1}, {"status": "unobserved", "duration_us": 17})
+        cases = [(True, {"acceptance_timing": bad}) for bad in invalid]
+        for enabled, fields in [*cases, (True, {}), (False, {"acceptance_timing": observed})]:
+            with self.subTest(enabled=enabled, fields=fields):
+                wire = _Wire({**_RECEIPT, **fields})
+                with _port(wire, media=None, acceptance_timing=enabled) as port:
+                    self.assert_refused(port, "explore_action_receipt")
+                self.assertEqual(wire.writes, [_ACTION])
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                    _ = port.acceptance_timings
+        wire = _Wire({**_RECEIPT, "acceptance_timing": observed}, ack=None)
+        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+            with _port(wire, media=None, acceptance_timing=True) as port:
+                with port.actions[_NAME]():
+                    pass
+        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+            _ = port.acceptance_timings
 
     def test_typed_gap_quarantines_observe_and_submit_but_closes_once(self):
         for media in ("audio", "visual"):

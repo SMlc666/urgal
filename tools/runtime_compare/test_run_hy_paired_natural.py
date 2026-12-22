@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -747,7 +748,8 @@ INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
              "entis_return_from_config", "entis_measure_bgm", "entis_title_accessibility",
              "entis_title_window_entry", "entis_title_window_locator")},
           "entis_config_source": "drive", "hy_sealed_logs_run_id": 0,
-          "hy_sealed_inspect_traces": False, "hy_sealed_keyed_trace": False}
+          "hy_sealed_inspect_traces": False, "hy_sealed_keyed_trace": False,
+          "owned_acceptance_timing": False}
 
 
 def gh(source, **state):
@@ -1197,7 +1199,8 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
         bool_flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
                                 r"        type: boolean\n        default: false$", WORKFLOW)
-        conflicts = [{flag: True} for flag in bool_flags if flag != "hy_port_continuous"]
+        conflicts = [{flag: True} for flag in bool_flags if flag not in
+                     {"hy_port_continuous", "owned_acceptance_timing"}]
         conflicts += [{"entis_config_source": value} for value in ("cache", "warm-cache", "warm-draft")]
         conflicts += [{"hy_rhythm_source": value} for value in ("third", "primary", "alternate")]
         conflicts += [{"hy_sealed_logs_run_id": 1}]
@@ -1222,6 +1225,78 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                                  (job, profile))
         self.assertTrue(self.gate("capture", settings={**config, "hy_port_continuous": False,
                                                        "hy_rhythm_source": "third"}))
+
+    def test_owned_timing_is_only_the_two_existing_continuous_cache_scopes(self):
+        option = WORKFLOW.split("      owned_acceptance_timing:\n", 1)[1].split("permissions:", 1)[0]
+        self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        jobs = ("capture", "hy_cache_relay", "entis_cache_seed", "contract", "cache_canary_seed",
+                "read_sealed_hy_logs")
+        profiles = re.search(r"(?m)^        options: \[(entis-yosuga, [^\n]+)\]$", WORKFLOW)[1].split(", ")
+        flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
+                           r"        type: boolean\n        default: false$", WORKFLOW)
+        for gate, continuous, profile, hy_source, entis_source in (
+                ("hy_cache_relay", "hy_port_continuous", "hy-sr-port-authored-smoke", "cache", "drive"),
+                ("entis_cache_seed", "entis_port_continuous", "entis-yosuga-port-title", "third", "cache")):
+            good = {"owned_acceptance_timing": True, continuous: True, "profile": profile,
+                    "hy_rhythm_source": hy_source, "entis_config_source": entis_source}
+            rejected = [{continuous: False}, {"hy_sealed_logs_run_id": 7}]
+            rejected += [{flag: True} for flag in flags if flag not in {continuous, "owned_acceptance_timing"}]
+            rejected += [{"profile": other} for other in profiles if other != profile]
+            rejected += [{"hy_rhythm_source": other} for other in ("third", "primary", "alternate", "cache")
+                         if other != hy_source]
+            rejected += [{"entis_config_source": other} for other in ("drive", "warm-draft", "warm-cache", "cache")
+                         if other != entis_source]
+            for job in jobs:
+                self.assertEqual(bool(self.gate(job, settings=good, entis_cache="success")), job in (gate, "capture"))
+                for settings in rejected:
+                    self.assertFalse(self.gate(job, settings={**good, **settings}, entis_cache="success"),
+                                     (job, settings))
+                for auth in ({"event_name": "pull_request"}, {"repository": "fork/urgal"},
+                             {"ref": "refs/heads/other"}, {"actor": "other"}, {"triggering_actor": "other"}):
+                    self.assertFalse(self.gate(job, settings=good, auth=auth, entis_cache="success"), (job, auth))
+            self.assertFalse(self.gate("capture", settings=good, relay="failure", entis_cache="failure"))
+            self.assertFalse(self.gate("capture", settings=good, entis_cache="success", cancelled=True))
+
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell for the runner's exact scalar parser")
+    def test_owned_timing_projection_accepts_only_canonical_safe_samples(self):
+        start = WORKFLOW.index("          function Read-OwnedAcceptanceTiming")
+        end = WORKFLOW.index("\n          $id = ''", start)
+        parser = WORKFLOW[start:end]
+        head = '{"first":{"kind":"original_not_run"},"original":"not_run","right":{'
+        tail = '"catalog_complete":false,"frontier":"actions_unverified","status":"observed","verified_steps":2},"status":"not_run"}'
+        observed = '{"action":"back","duration_us":60000000,"status":"observed"}'
+        unobserved = '{"action":"back","status":"unobserved"}'
+        array = f"[{observed},{unobserved}]"
+        row = f'{head}"acceptance_timing":{array},{tail}'
+        cases = [{"engine": "hy", "rows": [row], "expected": {
+            "Line": head + tail, "Steps": 2,
+            "Suffix": ',"timing_boundary":"hy_viewport_release_to_cpu_ready","acceptance_timing":' + array + '}'
+        }}]
+        cases += [{"engine": "entis", "rows": [row], "expected": None},
+                  {"engine": "hy", "rows": [row, row], "expected": None}]
+        cases += [{"engine": "hy", "rows": [bad], "expected": None} for bad in (
+            head + tail, row.replace("60000000", "60000001"), row.replace("60000000", "06000000"),
+            row.replace("60000000", '"60000000"'), row.replace("60000000", "true"),
+            row.replace('"duration_us":60000000', '"duration_us":1,"duration_us":2'),
+            row.replace('"duration_us":60000000', '"input_path":"private/path"'),
+            row.replace(observed, ",".join([observed] * 8)), row + "\n",
+        )]
+        with tempfile.TemporaryDirectory(prefix="owned-timing-ps-fixture-") as tmp:
+            data = Path(tmp, "cases.json")
+            data.write_text(json.dumps(cases), encoding="utf-8")
+            script = Path(tmp, "fixture.ps1")
+            script.write_text("param([string]$Cases)\n$ErrorActionPreference='Stop'\n" + parser + """
+$fixtures = Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHashtable
+$actual = foreach ($fixture in $fixtures) {
+  $result = Read-OwnedAcceptanceTiming $fixture.engine $fixture.rows
+  @{ result = $result }
+}
+ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
+""", encoding="utf-8")
+            checked = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-File",
+                                      str(script), str(data)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(json.loads(checked.stdout), [{"result": case["expected"]} for case in cases])
 
     def test_hy_port_continuous_no_new_source_no_stock_and_cleanup_before_receipt(self):
         config = {**INPUTS, "profile": "hy-sr-port-authored-smoke", "hy_rhythm_source": "cache",
@@ -1261,7 +1336,7 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertIn("$fromCache = $hyTitleCensus -or $hyTitleExplore -or $hyPortSmoke", before)
         self.assertIn("if (!$hyPortSmoke) {", before)
         self.assertIn('tools/runtime_compare/$stage', before)
-        self.assertIn('run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec" --continuous-pointer 2>$null',
+        self.assertIn('run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec" --continuous-pointer @ownedTimingOption 2>$null',
                       branch)
         self.assertTrue(branch.rstrip().endswith("exit 2\n              }"))
         for forbidden in ("capture_hy_inline", "pip", "curl.exe", "Remove-Item", "Write-Output",
@@ -1342,11 +1417,13 @@ class ProtectedPairedRouteTests(unittest.TestCase):
     def test_entis_port_continuous_is_default_off_and_not_a_general_profile_flag(self):
         config = {"profile": "entis-yosuga-port-title", "entis_config_source": "cache",
                   "hy_rhythm_source": "third", "entis_port_continuous": True}
-        option = WORKFLOW.split("      entis_port_continuous:\n", 1)[1].split("permissions:", 1)[0]
+        option = WORKFLOW.split("      entis_port_continuous:\n", 1)[1].split(
+            "      owned_acceptance_timing:", 1)[0]
         self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
         bool_flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
                                 r"        type: boolean\n        default: false$", WORKFLOW)
-        conflicts = [{flag: True} for flag in bool_flags if flag != "entis_port_continuous"]
+        conflicts = [{flag: True} for flag in bool_flags if flag not in
+                     {"entis_port_continuous", "owned_acceptance_timing"}]
         conflicts += [{"entis_config_source": value} for value in ("drive", "warm-cache", "warm-draft")]
         conflicts += [{"hy_rhythm_source": value} for value in ("cache", "primary", "alternate")]
         conflicts += [{"hy_sealed_logs_run_id": 1}]
@@ -1386,7 +1463,7 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertIn("if ($cacheExit -ne 0) { exit 2 }", restored)
         self.assertIn("Remove-Item Env:SR_OPENING_EVIDENCE_PASSPHRASE", restored)
         self.assertIn('compare_entis_owned.py "$zip" "$godot" "$run" --route port_title --port-continuous'
-                      ' --windows-codec "$codec" 2>$null', branch)
+                      ' --windows-codec "$codec" @ownedTimingOption 2>$null', branch)
         self.assertEqual(WORKFLOW.count("--port-continuous"), 1)
         for forbidden in ("capture_entis_inline", "curl.exe", "stage_entis_original", "Remove-Item", "Write-Output",
                           "upload-artifact", "GITHUB_OUTPUT"):

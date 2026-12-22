@@ -1098,7 +1098,7 @@ func _exercise_owned_entis_continuation(launcher: UrgalLauncher, game: String, p
 		var host := p.host as CSX_HOST
 		var window := vm.native_ui_host_window()
 
-		var session := OWNED_INPUT.new(launcher)
+		var session := OWNED_INPUT.new(launcher, true)
 		var title := await _wait_discovery_offer(p)
 		var witness := {"canvas": 0, "title": [], "filter": []}
 		var on_projection := func() -> void: witness.canvas += 1
@@ -1144,7 +1144,7 @@ func _exercise_owned_entis_continuation(launcher: UrgalLauncher, game: String, p
 				window.request_redraw() # The real renderer has not yet published this revision.
 				var refused := await session.submit(offer.ticket, action)
 				_check(refused.is_empty() and session.observe().is_empty() and not host.has_pending_scoped_input_press(),
-					"A stale projected cancel cannot manufacture an owned key press")
+					"A stale projected cancel cannot manufacture an owned key press or timing")
 				p._publish_runtime_canvas()
 				offer = session.observe()
 				if offer.is_empty():
@@ -1158,6 +1158,7 @@ func _exercise_owned_entis_continuation(launcher: UrgalLauncher, game: String, p
 				"A discovered Entis action requires actual consumption and a fresh, independently ready owner")
 			if destination.is_empty():
 				break
+			_check(result.get("acceptance_duration_us", 0) > 0, "Time only typed consumption and settled projection")
 			if state.scene == "title":
 				if steps == 0:
 					opened.append(action)

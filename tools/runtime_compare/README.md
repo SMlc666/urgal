@@ -312,6 +312,43 @@ receipt or cleanup emits no certified prefix. An observed right response
 still exits 3 with both `status` and `original` set to `not_run`; it is not an
 original-led run, a unique route count or a parity verdict.
 
+### Optional owned-action duration
+
+For local diagnostics, add `--owned-acceptance-timing` to either
+`run_hy_port_authored_smoke.py --continuous-pointer` or
+`compare_entis_owned.py --route port_title --port-continuous`, with the
+same required paths and existing exact-game checks. The flag does not
+change the tested actions or the hosted defaults. Trusted local Python
+callers can opt in via `acceptance_timing=True` on the corresponding
+factory and read `port.acceptance_timings` only after the owned context
+exits successfully, including process, save-scope and temporary cleanup.
+
+On the canonical owner's `main` dispatch, `owned_acceptance_timing=true`
+can accompany either existing continuous exact-cache profile above, with
+all other inputs left at their specified defaults. It never enables its
+own game mode. The public continuous receipt adds only the validated
+`acceptance_timing` array and its fixed engine-specific `timing_boundary`
+after private cleanup. A malformed or partial result, cache miss, or
+failed cleanup publishes no timing.
+
+The local right-only receipt adds `right.acceptance_timing`: one entry per
+verified action, in action order. Each entry names the action and reports
+`observed` with a positive integer `duration_us` (at most 60,000,000), or
+`unobserved` if either timing boundary is missing or the interval is
+unresolvable/out of bounds. Unsettled actions and incomplete sessions
+do not produce a certified receipt. No raw clock, pixels, or PCM leave
+the owned player.
+
+The Hy span starts at the matched viewport release and ends when the
+fresh CPU submission and next input owner satisfy the existing settle
+checks. Entis starts at the matching typed command/filter consumption
+and ends at the independently revalidated native-window projection
+and owner. Each span uses only that child's monotonic clock; it is not
+host round-trip time, GPU presentation, or handset latency. These are
+different engine-specific boundaries, not comparable clocks. Ordered
+traces retain the same two semantic rows at `t_us=0`. No timing thresholds
+or original-side/parity verdict are implied.
+
 ## Authored checkpoint: Entis/Yosuga
 
 [`entis_yosuga_title_r1.json`](profiles/entis_yosuga_title_r1.json) binds

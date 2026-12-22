@@ -15,6 +15,7 @@ from title_channel import TIMEOUT, _BASE_ENV, _ISOLATED, _stream, accepted_actio
 
 
 _BAD = object()
+MAX_ACCEPTANCE_DURATION_US = 60_000_000
 
 
 def _check(ok):
@@ -28,6 +29,17 @@ class OwnedPortFailure(Refused):
 
 class _IncompleteMedia(Refused):
     """Explicit, validated coverage gap, not a malformed reply."""
+
+
+def _acceptance_sample(value):
+    _check(type(value) is dict)
+    if value.get("status") == "unobserved":
+        _check(value.keys() == {"status"})
+    else:
+        _check(value.keys() == {"status", "duration_us"} and value["status"] == "observed"
+               and type(value["duration_us"]) is int
+               and 0 < value["duration_us"] <= MAX_ACCEPTANCE_DURATION_US)
+    return value
 
 
 def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda _: None):
@@ -81,7 +93,7 @@ def _exit_code(proc, timeout):
 class OwnedPort:
     """Own one parked Godot player, with a bounded reply and close protocol."""
     def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2,
-                 closed_refusals=None):
+                 closed_refusals=None, acceptance_timing=False):
         self.proc, self.header, self.nonce = proc, header, nonce
         self.prefix, self.codes, self.map_state = prefix, codes, map_state
         self.timeout, self.action_limit = timeout, action_limit
@@ -91,6 +103,9 @@ class OwnedPort:
         self.records = Queue()
         self.broken = False
         self._close_only = False
+        self._acceptance_timings = [] if acceptance_timing else None
+        self._closed = False
+        self._acceptance_sealed = False
         self.receiver = Thread(target=self._read_pipe, daemon=True)
         self.receiver.start()
 
@@ -138,8 +153,11 @@ class OwnedPort:
     def _ready_reply(self, action=None):
         fields = {"state", "enabled"}
         media = self._media_fields(action)
+        timed = action is not None and self._acceptance_timings is not None
         if action is not None:
             fields.add("accepted")
+        if timed:
+            fields.add("acceptance_timing")
         fields |= media
         row = self._reply("offer" if action is None else "action", fields)
         _check(action is None or row["accepted"] == action)
@@ -147,6 +165,7 @@ class OwnedPort:
         _check(type(enabled) is list and len(enabled) <= len(self.codes)
                and all(type(a) is str and a in self.codes for a in enabled)
                and len(set(enabled)) == len(enabled))
+        sample = _acceptance_sample(row["acceptance_timing"]) if timed else None
         self.state, self.enabled = state, tuple(enabled)
         try:
             self.window_rows = self._window(state, row, action, media)
@@ -155,6 +174,15 @@ class OwnedPort:
             # or authorize another action. Only its usual close is available.
             self._close_only = True
             raise
+        if sample is not None:
+            self._acceptance_timings.append({"action": action, **sample})
+
+    @property
+    def acceptance_timings(self):
+        """Action-ordered sidecar, available only after verified owned cleanup."""
+        _check(self._acceptance_sealed and self._acceptance_timings is not None
+               and len(self._acceptance_timings) == len(self.history))
+        return [dict(sample) for sample in self._acceptance_timings]
 
     def _media_fields(self, action):
         return set()
@@ -196,6 +224,7 @@ class OwnedPort:
         self._reply("closed", set())
         progress("port_child_exit")
         _check(self._next() is None and _exit_code(self.proc, self.timeout) == 0)
+        self._closed = True
 
 
 @contextmanager
@@ -228,9 +257,10 @@ def _save_scope_entry(path, test):
 @contextmanager
 def start_owned_port(godot, project, script, flag, args, header, prefix, codes, map_state, *,
                      session_factory=OwnedPort, timeout=TIMEOUT, action_limit=2, progress=lambda _: None,
-                     verify_saves=None):
+                     verify_saves=None, acceptance_timing=False):
     """Start only the owned child specified by a trusted local adapter."""
-    _check(type(action_limit) is int and 1 <= action_limit <= MAX_EXPLORE_DEPTH)
+    _check(type(action_limit) is int and 1 <= action_limit <= MAX_EXPLORE_DEPTH
+           and type(acceptance_timing) is bool)
     nonce = uuid4().hex
     progress("port_temp")
     temporary = TemporaryDirectory(prefix="urgal-owned-explore-")
@@ -248,13 +278,17 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
             env["URGAL_OWNED_EXPLORER_SAVE_DIR"] = save_dir.as_posix()
         argv = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
                 "res://" + script, "--", flag, nonce, *args]
+        if acceptance_timing:
+            argv.append("--owned-acceptance-timing")
+        timing_options = {"acceptance_timing": True} if acceptance_timing else {}
         progress("port_spawn")
         with _owned_child(argv, project, env, progress) as proc:
             session = None
             try:
                 progress("port_offer")
                 session = session_factory(proc, header, nonce, prefix, codes, map_state,
-                                          timeout=timeout, action_limit=action_limit)
+                                          timeout=timeout, action_limit=action_limit,
+                                          **timing_options)
                 session._ready_reply()
                 progress("port_offer_ready")
                 yield session
@@ -279,8 +313,12 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
     finally:
         try:
             temporary.cleanup()
-            if verify_saves is not None and os.path.lexists(temporary.name):
+            if (verify_saves is not None or acceptance_timing) and os.path.lexists(temporary.name):
                 raise OSError("owned_temporary_directory_not_removed")
         except OSError:
             progress("port_temp_cleanup")
             raise
+    if acceptance_timing:
+        # A closed wire alone does not seal measurements: handles, owned
+        # save validation and private temp removal must all have succeeded.
+        session._acceptance_sealed = session._closed
