@@ -1281,6 +1281,50 @@ class ProtectedPairedRouteTests(unittest.TestCase):
             row.replace('"duration_us":60000000', '"input_path":"private/path"'),
             row.replace(observed, ",".join([observed] * 8)), row + "\n",
         )]
+        walls = dict.fromkeys(("opening_media", "panel_transition", "script_timer",
+                               "stage_transition", "text_reveal", "wait_arrive", "wait_depart", "wait_prepare"), 0)
+        walls.update(script_timer=50000000)
+        phase = {"status": "observed", "dispatch_us": 260, "first_avg_cpu_us": 200,
+                 "first_non_title_cpu_us": 110, "max_callback_gap_us": 200000,
+                 "preparation": {"begin_us": 1, "end_us": 80}, "same_phase_wall_us": walls,
+                 "skipped_process_pairs": 1, "unattributed_wall_us": 10000000}
+
+        def stage(value):
+            return json.dumps({"action": "start", "status": "observed", "duration_us": 60000000,
+                               "start_phases": value}, sort_keys=True, separators=(",", ":"))
+
+        def valid_stage(value, prefix=(observed,)):
+            return "[" + ",".join((*prefix, stage(value))) + "]"
+
+        for value in (phase, {**phase, "preparation": None}, {"status": "unobserved"}):
+            stages = valid_stage(value)
+            cases.append({"engine": "hy", "rows": [f'{head}"acceptance_timing":{stages},{tail}'],
+                          "expected": {"Line": head + tail, "Steps": 2,
+                                       "Suffix": ',"timing_boundary":"hy_viewport_release_to_cpu_ready","acceptance_timing":' + stages + '}'}})
+        large = valid_stage(phase, (observed,) * 7)
+        large_tail = tail.replace('"verified_steps":2', '"verified_steps":8')
+        cases.append({"engine": "hy", "rows": [f'{head}"acceptance_timing":{large},{large_tail}'],
+                      "expected": {"Line": head + large_tail, "Steps": 8,
+                                   "Suffix": ',"timing_boundary":"hy_viewport_release_to_cpu_ready","acceptance_timing":' + large + '}'}})
+        base_stage = stage(phase)
+        for engine, bad in [
+            ("entis", base_stage),
+            ("hy", base_stage.replace('"action":"start"', '"action":"exit"')),
+            ("hy", base_stage + "," + observed),
+            ("hy", base_stage + "," + base_stage),
+            ("hy", observed.replace('"action":"back"', '"action":"start"') + "," + base_stage),
+            ("hy", stage({**phase, "unattributed_wall_us": 10000001})),
+            ("hy", stage({**phase, "first_non_title_cpu_us": 201})),
+            ("hy", stage({**phase, "dispatch_us": True})),
+            ("hy", stage({**phase, "max_callback_gap_us": 60000001})),
+            ("hy", stage({**phase, "preparation": {"begin_us": 7, "end_us": 6}})),
+            ("hy", stage({**phase, "preparation": {"begin_us": 0, "end_us": 60000001}})),
+            ("hy", stage({**phase, "skipped_process_pairs": 1000001})),
+            ("hy", stage({**phase, "same_phase_wall_us": {**walls, "source_path": 0}})),
+            ("hy", base_stage.replace('"dispatch_us":260', '"dispatch_us":0260')),
+            ("hy", base_stage.replace('"dispatch_us":260', '"dispatch_us":"260"')),
+        ]:
+            cases.append({"engine": engine, "rows": [f'{head}"acceptance_timing":[{bad}],{tail}'], "expected": None})
         with tempfile.TemporaryDirectory(prefix="owned-timing-ps-fixture-") as tmp:
             data = Path(tmp, "cases.json")
             data.write_text(json.dumps(cases), encoding="utf-8")

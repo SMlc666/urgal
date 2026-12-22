@@ -7,6 +7,7 @@ const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_channel.gd")
 const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
+const StartWitness := preload("res://tests/kogado_hy/hy_start_phase_witness.gd")
 const OwnedWire := preload("res://tests/generated_explorer_wire.gd")
 const OWNED_PREFIX := "HY_GENERATED_POINTER_V1 "
 const VISUAL_PREFIX := "HY_GENERATED_POINTER_VISUAL_V1 "
@@ -79,12 +80,13 @@ static func _make_fixture(path: String, authored := true, wait_click := false) -
 	_write_pack(path.path_join("Script.pak"), "a01", _fixture_script(wait_click))
 
 
-static func _fixture_script(wait_click: bool, text := "") -> PackedByteArray:
+static func _fixture_script(wait_click: bool, text := "", prefix := PackedByteArray()) -> PackedByteArray:
 	var body := PackedByteArray([0x49 if wait_click else 0x0f, 0])
 	if not text.is_empty():
 		# PUSH 1, TEXT, then the usual wait. A completed authored TEXT
 		# genuinely marks a read interval before the launcher retires.
 		body = PackedByteArray([1, 0, 1, 0, 0, 0, 0x40, 0]) + body
+	body = prefix + body
 	var name := "main".to_ascii_buffer()
 	name.append(0)
 	var function_bytes := 12 + name.size() + body.size()
@@ -741,6 +743,84 @@ func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
 		print("HY_OWNED_POINTER_CONTINUATION=PASS layouts=2")
 
 
+func _check_owned_start_phases(host: UrgalLauncher) -> void:
+	var before := failures
+	var pairs := StartWitness.PhasePairs.new()
+	pairs.sample(3, 10, "script_timer")
+	pairs.sample(4, 30, "script_timer")
+	pairs.sample(6, 65, "script_timer")
+	pairs.sample(7, 80, "text_reveal")
+	pairs.sample(8, 100, "text_reveal")
+	_check(pairs.wall_us == {"script_timer": 20, "text_reveal": 20} and pairs.largest_gap_us == 35
+		and pairs.skipped_pairs == 1, "Do not attribute a skipped delivery or cross-phase interval")
+	pairs.sample(9, 99, "text_reveal")
+	_check(not pairs.valid, "Reject backwards process timestamps")
+	for variant in range(4):
+		var temp := DirAccess.create_temp("urgal-hy-start-phase-")
+		if temp == null:
+			_check(false, "Create owned Start phase fixture")
+			return
+		var folder := temp.get_current_dir()
+		var game := folder.path_join("game")
+		_make_title_offer_fixture(game, true, variant != 2)
+		if variant == 1:
+			# PUSH 500; TIMER; PUSH 180; text delay; TEXT; WAIT_CLICK.
+			var prefix := PackedByteArray([1, 0, 0, 0, 0, 0, 0x48, 0, 1, 0, 0, 0, 0, 0, 0x45, 0])
+			prefix.encode_u32(2, 500)
+			prefix.encode_u32(10, 180)
+			_write_pack(game.path_join("Script.pak"), "a01", _fixture_script(true, "ABC", prefix))
+		host.save_root = folder.path_join("saves")
+		if not host.boot_game_dir(game).ok:
+			_check(false, "Boot owned Start phase fixture")
+			host.stop_game()
+			return
+		await process_frame
+		var player := host.active_player as KogadoHyMainPlayer
+		player.config_state.text_speed = 100
+		# The zero-settle negative control keeps actual accepted dispatch but cannot seal.
+		var session := OwnedPointerSession.new(host, Callable(), 0 if variant == 3 else OwnedPointerSession.SETTLE_MS)
+		var stale := session.observe()
+		var offer := session.observe()
+		if variant == 0:
+			var refused := await StartWitness.observe(session, stale.get("ticket"), temp)
+			_check(not refused.is_valid() and player.app_state == player.AppState.TITLE, "Stale offer must not expose a phase witness")
+		var read := await StartWitness.observe(session, offer.get("ticket"), temp)
+		if variant == 3:
+			_check(not read.is_valid() and player.app_state == player.AppState.TITLE_ENTRY,
+				"Accepted Start without settled successor must discard observations")
+		else:
+			_check(read.is_valid() and read.call().is_empty(), "Do not reveal a phase witness while the owner is running")
+		host.stop_game()
+		if read.is_valid():
+			_check(read.call().is_empty(), "A queued retirement is not a closed fixture")
+		await process_frame
+		temp = null
+		_check(not is_instance_valid(player) and not DirAccess.dir_exists_absolute(folder), "Retire the owner and remove its fixture")
+		if variant == 3 or not read.is_valid():
+			continue
+		var report: Dictionary = read.call()
+		_check(not report.is_empty() and read.call().is_empty(), "Only a cleaned-up fixture releases its report, once")
+		if report.is_empty():
+			continue
+		var visits: Dictionary = report.same_phase_wall_us
+		var paired := 0
+		for width: int in report.same_phase_wall_us.values():
+			paired += width
+		_check(paired + report.unattributed_wall_us == report.release_to_settled_us
+			and report.first_non_title_cpu_us <= report.first_avg_cpu_us
+			and report.first_avg_cpu_us <= report.release_to_settled_us, "Bound phase observations by release and strict ready")
+		_check((visits.script_timer > 0) == (variant == 1) and (visits.text_reveal > 0) == (variant == 1),
+			"Only the authored paced fixture receives timer and reveal phases")
+		if variant == 2:
+			_check(report.preparation == null and report.first_non_title_cpu_us == report.first_avg_cpu_us,
+				"Missing Wait atlas admits the real fallback, not fictitious Wait phases")
+		else:
+			_check(report.preparation != null and visits.wait_arrive > 0 and visits.wait_depart > 0,
+				"Real generated Wait atlas traverses arrival, preparation, and departure")
+	if failures == before:
+		print("HY_OWNED_START_PHASES=PASS")
+
+
 func _run() -> void:
 	_check_title_request_framing()
 	var host := LAUNCHER.instantiate() as UrgalLauncher
@@ -830,6 +910,7 @@ func _run() -> void:
 	await _check_title_discovery(host)
 	_check(_title_discovery_exercised, "Title discovery did not finish both branches and refusal controls")
 	await _check_owned_pointer_continuation(host)
+	await _check_owned_start_phases(host)
 
 	var sr := OS.get_environment("URGAL_SR_DIR")
 	if sr.is_empty():

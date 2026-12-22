@@ -1,5 +1,6 @@
 """Bounded, trusted-launcher wire for owned Godot sessions only."""
 from contextlib import contextmanager
+from copy import deepcopy
 from functools import partial
 import os
 from queue import Empty, Queue
@@ -93,7 +94,7 @@ def _exit_code(proc, timeout):
 class OwnedPort:
     """Own one parked Godot player, with a bounded reply and close protocol."""
     def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2,
-                 closed_refusals=None, acceptance_timing=False):
+                 closed_refusals=None, acceptance_timing=False, acceptance_validator=None):
         self.proc, self.header, self.nonce = proc, header, nonce
         self.prefix, self.codes, self.map_state = prefix, codes, map_state
         self.timeout, self.action_limit = timeout, action_limit
@@ -104,6 +105,7 @@ class OwnedPort:
         self.broken = False
         self._close_only = False
         self._acceptance_timings = [] if acceptance_timing else None
+        self._acceptance_validator = acceptance_validator
         self._closed = False
         self._acceptance_sealed = False
         self.receiver = Thread(target=self._read_pipe, daemon=True)
@@ -165,7 +167,11 @@ class OwnedPort:
         _check(type(enabled) is list and len(enabled) <= len(self.codes)
                and all(type(a) is str and a in self.codes for a in enabled)
                and len(set(enabled)) == len(enabled))
-        sample = _acceptance_sample(row["acceptance_timing"]) if timed else None
+        sample = None
+        if timed:
+            value = row["acceptance_timing"]
+            sample = (self._acceptance_validator(value, self.state, action, state, enabled, media)
+                      if self._acceptance_validator is not None else _acceptance_sample(value))
         self.state, self.enabled = state, tuple(enabled)
         try:
             self.window_rows = self._window(state, row, action, media)
@@ -182,7 +188,7 @@ class OwnedPort:
         """Action-ordered sidecar, available only after verified owned cleanup."""
         _check(self._acceptance_sealed and self._acceptance_timings is not None
                and len(self._acceptance_timings) == len(self.history))
-        return [dict(sample) for sample in self._acceptance_timings]
+        return deepcopy(self._acceptance_timings)
 
     def _media_fields(self, action):
         return set()

@@ -98,6 +98,45 @@ def _port(wire, side="right", media="audio", *, acceptance_timing=False):
         assert not player.receiver.is_alive(), "virtual pipe did not stop"
 
 
+class HyStartTimingTests(unittest.TestCase):
+    def test_phase_extension_is_scoped_and_partitions_only_the_observed_span(self):
+        from copy import deepcopy
+        from title_channel import _HY_START_PHASES, _hy_owned_timing, _hy_pointer_state
+
+        prior = _hy_pointer_state({"scene": "title"})
+        end = _hy_pointer_state({"scene": "story_wait"})
+        args = (prior, "start", end, [], set())
+        walls = dict.fromkeys(_HY_START_PHASES, 0) | {"script_timer": 50, "text_reveal": 30}
+        phase = {"status": "observed", "dispatch_us": 15, "first_avg_cpu_us": 12,
+                 "first_non_title_cpu_us": 5, "max_callback_gap_us": 20,
+                 "preparation": {"begin_us": 2, "end_us": 10}, "same_phase_wall_us": walls,
+                 "skipped_process_pairs": 1, "unattributed_wall_us": 20}
+        valid = {"status": "observed", "duration_us": 100, "start_phases": phase}
+        self.assertEqual(_hy_owned_timing(valid, *args), valid)
+        unobserved = {**valid, "start_phases": {"status": "unobserved"}}
+        self.assertEqual(_hy_owned_timing(unobserved, *args), unobserved)
+        self.assertEqual(_hy_owned_timing({**valid, "start_phases": {**phase, "preparation": None}}, *args)
+                         ["start_phases"]["preparation"], None)
+        for wrong in ((end, "start", end, [], set()), (prior, "exit", end, [], set()),
+                      (prior, "start", prior, [], set()), (prior, "start", end, ["start"], set()),
+                      (prior, "start", end, [], {"visual"})):
+            with self.assertRaises(Refused, msg=wrong):
+                _hy_owned_timing(valid, *wrong)
+        changes = (("status", "missing"), ("first_avg_cpu_us", 4), ("dispatch_us", True),
+                   ("max_callback_gap_us", 101), ("unattributed_wall_us", 21),
+                   ("skipped_process_pairs", 1_000_001), ("same_phase_wall_us", {**walls, "unknown": 0}),
+                   ("preparation", {"begin_us": 10, "end_us": 2}),
+                   ("preparation", {"begin_us": 0, "end_us": 101}))
+        for key, bad in changes:
+            with self.subTest(key=key), self.assertRaises(Refused):
+                changed = deepcopy(valid)
+                changed["start_phases"][key] = bad
+                _hy_owned_timing(changed, *args)
+        from owned_explorer_pipe import _acceptance_sample
+        with self.assertRaises(Refused):
+            _acceptance_sample(valid)  # Entis and generic paths keep the old scalar contract.
+
+
 class OwnedClosedRefusalTests(unittest.TestCase):
     def test_reports_only_nonce_step_phase_eof_and_exit_scoped_refusals(self):
         valid = {"kind": "refused", "nonce": _NONCE, "step": 1, "phase": "port_dispatch"}

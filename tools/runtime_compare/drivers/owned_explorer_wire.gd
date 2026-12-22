@@ -49,7 +49,7 @@ static func mark_failure(diagnostic: Dictionary, step: int, phase: String) -> vo
 
 static func serve(session: Variant, nonce: String, prefix: String, codes: Dictionary, map_state: Callable,
 		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray(),
-		action_limit := 2, diagnostic := {}, acceptance_timing := false) -> int:
+		action_limit := 2, diagnostic := {}, acceptance_timing := false, project_timing := Callable()) -> int:
 	if not is_nonce(nonce) or action_limit < 1 or action_limit > MAX_ACTIONS:
 		return -1
 	var receipt := {}
@@ -74,6 +74,8 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 				row["acceptance_timing"] = {"status": "observed", "duration_us": duration} \
 					if typeof(duration) == TYPE_INT and duration > 0 and duration <= MAX_ACCEPTANCE_DURATION_US \
 					else {"status": "unobserved"}
+				if project_timing.is_valid() and row.acceptance_timing.status == "observed":
+					row.acceptance_timing.merge(project_timing.call(receipt, view))
 			if media_actions.is_empty() or media_actions.has(receipt.accepted):
 				if map_visual.is_valid():
 					row["visual"] = _visual(map_visual.call(receipt))

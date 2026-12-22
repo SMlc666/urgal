@@ -109,6 +109,7 @@ possible local callers outside the repository.
 
 - `tools/runtime_compare/reference_replay.py`: durable shared offline adapter for independently admitted, pinned semantic reference recordings; preflights scoped ready views and closed action windows, then passes only the recorded path to the existing owned-port explorer. No executable selection, original launch, media/timing claim or overall parity.
 - `tools/runtime_compare/test_reference_replay.py`: Runtime CI discovery covers generated path selection, missing offers, invalid provenance and bounded input, scope, cleanup, and incomplete-catalog semantics; actual generated Hy and Entis integrations are in the existing launcher and codec gates.
+- `tools/runtime_compare/drivers/hy_start_phase_witness.gd`: optional owned Hy Start phase attribution attached to the existing timed diagnostic action. Bounded relative wall spans over adjacent process callbacks and a synchronous preparation annotation; generated normal launcher and protected receipt tests cover scope and cleanup. No raw game content, displayed-frame or CPU-time claim, and no new launcher.
 
 - `tools/runtime_compare/drivers/entis_owned_input_session.gd`: in-process test adapter used by the generated Entis Runtime CI suite for scoped Title and modal action receipts, projected owner state and bounded settlement.
 - `tools/runtime_compare/drivers/hy_owned_pointer_session.gd`: in-process adapter for scoped, independently accepted title and song-selector actions, shared by the opt-in Hy multi-action port and generated Runtime CI.
