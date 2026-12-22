@@ -228,6 +228,19 @@ child or seeding unlocks. This is port-side qualification, not a stock
 reference adapter, actual original traversal, or media parity. The v1
 single-action title factory and its callers remain unchanged.
 
+The existing **Native runtime profile** can qualify this side alone:
+select `hy-sr-port-authored-smoke`, `hy_rhythm_source=cache`, and the
+default-off `hy_port_continuous=true` with all other options left at their
+defaults. Only the owner's dispatch on main with the existing exact Hy
+cache qualifies. A miss stops rather than requesting a Drive download,
+warming a cache, or falling back to the fixed smoke cases. The staged game
+runs through Godot only, using the bounded shared owned-session walker
+and Hy-specific scene/offer checks. After accepted action receipts, fresh
+settlements and private cleanup, `HY_PORT_CONTINUOUS` reports only the
+number of verified steps and the frontier; it never reports original
+execution or a parity verdict. An unverified close or a malformed receipt
+reports no prefix. The default fixed smoke keeps its existing behavior.
+
 ### Opt-in authored Entis input session
 
 `title_channel.start_entis_authored_input_port` uses the same trusted local

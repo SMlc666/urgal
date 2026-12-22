@@ -1190,6 +1190,124 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertLess(WORKFLOW.index("ENTIS_PORT_TITLE=PRIVATE_CLEANUP_UNVERIFIED"),
                         WORKFLOW.index("Write-Output $entisPortReceipt"))
 
+    def test_hy_port_continuous_is_only_owned_port_smoke_exact_cache(self):
+        config = {"profile": "hy-sr-port-authored-smoke", "hy_rhythm_source": "cache",
+                  "entis_config_source": "drive", "hy_port_continuous": True}
+        option = WORKFLOW.split("      hy_port_continuous:\n", 1)[1].split("      entis_port_continuous:", 1)[0]
+        self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        bool_flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
+                                r"        type: boolean\n        default: false$", WORKFLOW)
+        conflicts = [{flag: True} for flag in bool_flags if flag != "hy_port_continuous"]
+        conflicts += [{"entis_config_source": value} for value in ("cache", "warm-cache", "warm-draft")]
+        conflicts += [{"hy_rhythm_source": value} for value in ("third", "primary", "alternate")]
+        conflicts += [{"hy_sealed_logs_run_id": 1}]
+        for job in ("hy_cache_relay", "capture"):
+            self.assertTrue(self.gate(job, settings=config))
+            for denied in conflicts:
+                self.assertFalse(self.gate(job, settings={**config, **denied}), (job, denied))
+            for auth in ({"event_name": "pull_request"}, {"event_name": "pull_request_target"},
+                         {"repository": "fork/urgal"}, {"ref": "refs/heads/side"},
+                         {"actor": "other"}, {"triggering_actor": "other"}):
+                self.assertFalse(self.gate(job, settings=config, auth=auth), (job, auth))
+        for relay in ("failure", "skipped", "cancelled"):
+            self.assertFalse(self.gate("capture", settings=config, relay=relay))
+        self.assertFalse(self.gate("capture", settings=config, cancelled=True))
+        profiles = re.search(r"(?m)^        options: \[(entis-yosuga, [^\n]+)\]$", WORKFLOW)[1].split(", ")
+        for job in ("entis_cache_seed", "capture", "hy_cache_relay", "contract",
+                    "read_sealed_hy_logs", "cache_canary_seed"):
+            for profile in profiles:
+                if profile == config["profile"] and job in ("hy_cache_relay", "capture"):
+                    continue
+                self.assertFalse(self.gate(job, settings={**config, "profile": profile}),
+                                 (job, profile))
+        self.assertTrue(self.gate("capture", settings={**config, "hy_port_continuous": False,
+                                                       "hy_rhythm_source": "third"}))
+
+    def test_hy_port_continuous_no_new_source_no_stock_and_cleanup_before_receipt(self):
+        config = {**INPUTS, "profile": "hy-sr-port-authored-smoke", "hy_rhythm_source": "cache",
+                  "entis_config_source": "drive", "hy_port_continuous": True}
+        portable = {"portable": {"outputs": {"cache_hit": "true", "cache_matched_key": "wrong"}},
+                    "keys": {"outputs": {"portable": "pinned"}}}
+
+        def condition(name):
+            return WORKFLOW.split(f"- name: {name}\n        if: ", 1)[1].splitlines()[0]
+
+        def env(name):
+            return WORKFLOW.split(f"          {name}: $" + "{{ ", 1)[1].split(" }}", 1)[0]
+
+        self.assertTrue(gh(condition("Require existing portable ciphertext for port-only smoke"),
+                           inputs=config, steps=portable))
+        for name in ("Restore the existing encrypted Linux cache exactly",
+                     "Authenticate and copy only the existing ciphertext", "Save only portable ciphertext",
+                     "Provision and preflight the Windows render endpoint"):
+            self.assertFalse(gh(condition(name), inputs=config, steps=portable), name)
+        fake = {secret: "must-not-be-provided" for secret in
+                ("ENTIS_YOSUGA_TEST_FILE_ID", "SR_OPENING_THIRD_DRIVE_FILE_ID",
+                 "SR_OPENING_DRIVE_FILE_ID", "SR_OPENING_ALTERNATE_DRIVE_FILE_ID")}
+        for name in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID"):
+            self.assertEqual(gh(env(name), inputs=config, secrets=fake), "")
+        for hit, got, expected, valid in (("true", "pinned", "pinned", True),
+                                         ("true", "wrong", "pinned", False), ("false", "pinned", "pinned", False),
+                                         ("true", "", "", False)):
+            self.assertEqual(gh(env("HY_PORT_CONTINUOUS_CACHE_EXACT"), inputs=config,
+                                needs={"hy_cache_relay": {"outputs": {"portable_key": expected}}},
+                                steps={"hy_cache": {"outputs": {"cache_hit": hit, "cache_matched_key": got}}}),
+                             valid)
+
+        before, branch = WORKFLOW.split("              if ($hyPortContinuous) {\n", 1)
+        branch, after = branch.split("              if ($hyPortSmoke) {\n", 1)
+        self.assertLess(before.index("$env:HY_PORT_CONTINUOUS_CACHE_EXACT -cne 'true'"),
+                        before.index("native_hy_cache.py restore"))
+        self.assertIn("$fromCache = $hyTitleCensus -or $hyTitleExplore -or $hyPortSmoke", before)
+        self.assertIn("if (!$hyPortSmoke) {", before)
+        self.assertIn('tools/runtime_compare/$stage', before)
+        self.assertIn('run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec" --continuous-pointer 2>$null',
+                      branch)
+        self.assertTrue(branch.rstrip().endswith("exit 2\n              }"))
+        for forbidden in ("capture_hy_inline", "pip", "curl.exe", "Remove-Item", "Write-Output",
+                          "upload-artifact", "GITHUB_OUTPUT"):
+            self.assertNotIn(forbidden, branch)
+        self.assertIn('run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec"\n', after)
+        self.assertLess(after.index("Remove-Item -LiteralPath $run -Recurse -Force"),
+                        after.index("Write-Output $hyPortReceipt"))
+        self.assertLess(after.index('"frontier":"private_cleanup_unverified"'),
+                        after.index("Write-Output $hyPortReceipt"))
+
+    def test_hy_port_continuous_accepts_only_closed_scalar_receipts(self):
+        source, = re.findall(r"(?m)^ +\$hyContinuousSeen = '([^'\n]+)'$", WORKFLOW)
+        seen = re.compile(source.replace("(?<", "(?P<").replace(r"\z", r"\Z"))
+        self.assertIn("$portExit -eq 3 -and $portRows[0] -cmatch $hyContinuousSeen", WORKFLOW)
+        self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8')", WORKFLOW)
+
+        def encode(steps=8, frontier="action_limit"):
+            return json.dumps({"status": "not_run", "original": "not_run", "first": {"kind": "original_not_run"},
+                               "right": {"status": "observed", "catalog_complete": False,
+                                         "frontier": frontier, "verified_steps": steps}},
+                              sort_keys=True, separators=(",", ":"))
+
+        def accepted(rows, code):
+            if code != 3 or len(rows) != 1 or not isinstance(rows[0], str) or len(rows[0]) > 256:
+                return False
+            match = seen.fullmatch(rows[0])
+            return bool(match and (match["frontier"] == "actions_unverified" or match["steps"] == "8"))
+
+        for frontier in ("action_limit", "actions_unverified"):
+            for steps in range(-1, 10):
+                valid = 0 <= steps <= 8 and (frontier == "actions_unverified" or steps == 8)
+                self.assertEqual(accepted([encode(steps, frontier)], 3), valid)
+        line = encode()
+        for bad in (encode(8.0), encode(True), encode("8"), encode(frontier="private/path"),
+                    line.replace("false", "true"), line.replace('"original":"not_run"', '"original":"pass"'),
+                    line.replace('"verified_steps":8', '"verified_steps":08'), line + "\n",
+                    line[:-1] + ',"path":"private"}', line[:-1] + ',"status":"not_run"}'):
+            self.assertFalse(accepted([bad], 3), bad)
+        for rows, code in (([line], 0), ([line], 2), ([line, line], 3), ([], 3), ([3], 3)):
+            self.assertFalse(accepted(rows, code))
+        failures = re.findall(r"""'HY_PORT_CONTINUOUS=(\{"comparison":"not_run","original":"not_run","right":"incomplete".*?\})'""",
+                              WORKFLOW)
+        self.assertEqual(len(failures), 2)
+        self.assertTrue(all("verified_steps" not in row for row in failures))
+
     def test_entis_port_continuous_is_default_off_and_not_a_general_profile_flag(self):
         config = {"profile": "entis-yosuga-port-title", "entis_config_source": "cache",
                   "hy_rhythm_source": "third", "entis_port_continuous": True}

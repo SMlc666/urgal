@@ -12,8 +12,9 @@ import tempfile
 import zipfile
 
 from adapters import entis_yosuga_native as native
-from compare import (MAX_EXPLORE_DEPTH, Refused, _discovery_view, _header, _mismatch, _state_key,
-                     compare, load_profile, read_trace)
+from compare import (Refused, _discovery_view, _header, _mismatch, _state_key, compare,
+                     load_profile, read_trace)
+from owned_explorer_pipe import walk_owned_actions
 from stage_entis_original import stage
 from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, ENTIS_PORT_REFUSALS,
                            ENTIS_SUCCESSOR_CATALOG_STATES, _ENTIS_INPUT_EVENTS, TitlePortFailure,
@@ -264,46 +265,17 @@ def _port_title_only(game, godot, run, tree):
 
 
 def _walk_owned_input(profile, port, progress):
-    def observe():
-        state, offered, terminal, complete = _discovery_view(profile, port, include_catalog=True)
-        fields = dict(state[1])
+    def allowed(fields):
         scene, depth = fields["scene"], fields["modal_depth"]
         if scene == "title" and depth == 0:
-            allowed = {"config", "continue"}
-        elif scene == "front_modal" and 1 <= depth <= 64:
-            allowed = {"cancel_request"}
-        else:
-            raise Refused("explore_view")
-        if terminal or complete or len(set(offered)) != len(offered) or not set(offered) <= allowed:
-            raise Refused("explore_view")
-        return state, offered, depth
-
-    view = observe()
-    if _header(profile, "right", port.header) != "ready" or dict(view[0][1])["scene"] != "title":
+            return {"config", "continue"}
+        if scene == "front_modal" and 1 <= depth <= 64:
+            return {"cancel_request"}
         raise Refused("explore_view")
-    visits = {}
-    depth = 0
-    for _ in range(MAX_EXPLORE_DEPTH):
-        enabled = view[1]
-        if not enabled:
-            break
-        # Prefer less-exercised live offers, not a known route or destination.
-        action = min(enabled, key=lambda name: (visits.get(name, 0), name))
-        progress("port_response")
-        callback = port.actions.get(action)
-        if observe() != view or not callable(callback):
-            raise Refused("explore_action_receipt")
-        rows = None
-        with callback() as stream:
-            rows = read_trace(profile, "right", stream)
-        progress("port_settlement")
-        view = observe()
-        if not rows or len(rows) != 2 or rows[0] != accepted_action(action) or _state_key(rows[1]) != view[0]:
-            raise Refused("explore_settlement")
-        visits[action] = visits.get(action, 0) + 1
-        depth = max(depth, view[2])
-    return {"status": "observed", "catalog_complete": False, "verified_steps": sum(visits.values()),
-            "max_modal_depth": depth, "frontier": "action_limit" if view[1] else "actions_unverified"}
+
+    states, frontier = walk_owned_actions(profile, port, {"scene": "title", "modal_depth": 0}, allowed, progress)
+    return {"status": "observed", "catalog_complete": False, "verified_steps": len(states) - 1,
+            "max_modal_depth": max(state["modal_depth"] for state in states), "frontier": frontier}
 
 
 def _port_input_only(game, godot, run, tree):

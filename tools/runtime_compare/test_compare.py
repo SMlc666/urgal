@@ -1521,6 +1521,18 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                 self.assertEqual(port.history, ["free_play", "next", "exit", "start"])
             self.assertEqual(port.proc.returncode, 0)
 
+    def test_owned_pointer_smoke_follows_staged_launcher_offers(self):
+        from run_hy_port_authored_smoke import _pointer_only
+
+        with self._staged_title() as (project, game):
+            result, code = _pointer_only(game, self.godot, "f" * 40, project)
+        self.assertEqual(code, 3, result)
+        self.assertEqual(result, {
+            "status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
+            "right": {"status": "observed", "catalog_complete": False, "frontier": "actions_unverified",
+                      "verified_steps": 4},
+        })
+
     def test_hy_refuses_an_entis_only_action_code(self):
         with _start_generated_title_port(self.godot, self.profile, _HY_CHANNEL, "both", self.accepted) as port:
             with self.assertRaisesRegex(Refused, "explore_action_receipt"):
