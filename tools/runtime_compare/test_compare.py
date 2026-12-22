@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from compare import Refused, compare, explore, load_profile, read_trace, replay
+from compare import MAX_EVENT_COUNT_DIFFS, Refused, compare, explore, load_profile, read_trace, replay
 from demo import CASES, ROOT, demo_rows
 from title_channel import (HY_AUTHORED_ADAPTER, HY_CODES, HY_PREFIX, HY_STATES, TIMEOUT as _CHANNEL_TIMEOUT,
                            TitleChannel, TitlePort, TitlePortFailure, _ENTIS_AUTHORED,
@@ -204,6 +204,7 @@ class ExplorationTests(unittest.TestCase):
         }
         self.calls, self.closed = [], []
         self.faults = set()
+        self.extra_effects = {}
 
     @staticmethod
     def event(kind, t=0, **fields):
@@ -243,6 +244,8 @@ class ExplorationTests(unittest.TestCase):
                 if side == "left" and self.place == "shelf" and (side, "unknown") in t.faults:
                     act += ["copied.unmapped.opaque"]
                 if self.place == "workshop":
+                    if (side, "hide_port_only_branch") in t.faults:
+                        act.remove("port_only_exit")
                     if (side, "ends_at_workshop") in t.faults:
                         act, terminal = [], True
                     if ((side, "peer_settlement_drift") in t.faults and
@@ -264,6 +267,8 @@ class ExplorationTests(unittest.TestCase):
                 self.place = t.graph[self.place][name]
                 identity = "another" if (side, "receipt_" + name) in t.faults else name
                 rows = [self.header, t.event("action.accepted", name=identity)]
+                if (side, "duplicate_receipt_" + name) in t.faults:
+                    rows.append(rows[-1])
                 if name == "enter_shop":
                     omit = (side, "omit_shop_visual") in t.faults
                     if replayed and (side, "replayed_visual_restored") in t.faults:
@@ -276,11 +281,20 @@ class ExplorationTests(unittest.TestCase):
                     changed = replayed and (side, "replayed_payload_drift") in t.faults
                     rows.append(t.event("visual.end", 900, active=changed))
                 if name == "show_film":
+                    effects = []
                     delay = 300 if (side, "delay") in t.faults else 0
                     if (side, "omit_visual") not in t.faults:
-                        rows.append(t.event("visual.begin", 100 + delay, active=True))
+                        effects.append(t.event("visual.begin", 100 + delay, active=True))
                     if (side, "omit_audio") not in t.faults:
-                        rows.append(t.event("audio.on", 500, bus=1))
+                        bus = 2 if (side, "audio_payload") in t.faults else 1
+                        effects.append(t.event("audio.on", 500, bus=bus))
+                        if (side, "repeat_audio") in t.faults:
+                            effects.append(t.event("audio.on", 650, bus=bus))
+                    if (side, "reorder_effects") in t.faults:
+                        first, second = effects[:2]
+                        effects[:2] = [dict(second, t_us=first["t_us"]), dict(first, t_us=second["t_us"])]
+                    rows.extend(effects)
+                    rows.extend(t.event(event, 800) for event in t.extra_effects.get(side, ()))
                     rows.append(t.event("visual.end", 900, active=False))
                 if (side, "wrong_end_" + name) in t.faults:
                     rows.append(t.event("scene.ready", 1000, place="stale"))
@@ -328,7 +342,7 @@ class ExplorationTests(unittest.TestCase):
         def should_not_open():
             self.fail("Right preparation failed: reference must not start")
 
-        report = explore(self.p, should_not_open, not_ready, prepare_right_first=True)
+        report = explore(self.p, should_not_open, not_ready, prepare_right_first=True, report_event_counts=True)
         self.assertEqual(report["results"], [{"path": (), "status": "not_run", "first": {
             "kind": "adapter_unavailable", "side": "right"}}])
         self.assertEqual(self.calls, [])
@@ -343,6 +357,106 @@ class ExplorationTests(unittest.TestCase):
                 d = r["results"][-1]
                 self.assertEqual((r["status"], d["path"], d["first"]["kind"], d["first"]["event"]),
                                  ("diff", ("enter_shop", "show_film"), kind, event))
+
+    def test_reference_discovered_action_reports_both_missing_effect_types(self):
+        # The profile names neither this path nor its order. The right
+        # advertises and could dispatch one extra action the left never offers.
+        self.graph["workshop"]["port_only_exit"] = "attic"
+        self.faults = {("left", "hide_port_only_branch"), ("right", "omit_visual"), ("right", "omit_audio")}
+        standard = self.run_explorer()
+        self.assertTrue(all("event_count_diffs" not in item for item in standard["results"]))
+        before = self.calls[:]
+        self.calls.clear()
+        report = self.run_explorer(report_event_counts=True)
+        self.assertEqual(self.calls, before)
+        self.assertFalse(any(action == "port_only_exit" for _, _, action in self.calls))
+        edge = report["results"][-1]
+        self.assertEqual(edge["path"], ("enter_shop", "show_film"))
+        self.assertEqual(edge["first"]["event"], "visual.begin")
+        self.assertEqual(edge.pop("event_count_diffs"), {
+            "entries": [{"event": "audio.on", "left": 1, "right": 0},
+                        {"event": "visual.begin", "left": 1, "right": 0}],
+            "omitted_event_types": 0})
+        self.assertEqual(report, standard)
+
+    def test_event_counts_do_not_replace_order_timing_or_payload_checks(self):
+        for fault, kind in (("reorder_effects", "wrong_order"), ("delay", "late_event"),
+                            ("audio_payload", "wrong_payload")):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                # Repeated events on both sides do not make an order
+                # difference evidence of any missing or extra occurrence.
+                self.faults = {("left", "repeat_audio"), ("right", "repeat_audio"), ("right", fault)}
+                report = self.run_explorer(report_event_counts=True)
+                self.assertEqual(report["status"], "diff")
+                self.assertEqual(report["results"][-1]["first"]["kind"], kind)
+                self.assertTrue(all("event_count_diffs" not in item for item in report["results"]))
+
+        self.calls.clear()
+        self.faults = {("right", "repeat_audio")}
+        report = self.run_explorer(report_event_counts=True)
+        self.assertEqual(report["results"][-1]["event_count_diffs"], {
+            "entries": [{"event": "audio.on", "left": 1, "right": 2}], "omitted_event_types": 0})
+
+    def test_event_counts_are_local_to_the_edge_not_its_replayed_prefix(self):
+        self.faults = {("right", "omit_shop_visual")}
+        report = self.run_explorer(report_event_counts=True)
+        self.assertEqual(report["results"][-2]["event_count_diffs"], {
+            "entries": [{"event": "visual.begin", "left": 1, "right": 0}], "omitted_event_types": 0})
+        self.assertEqual(report["results"][-1], {"path": ("enter_shop", "show_film"), "status": "pass", "first": None})
+
+    def test_event_count_list_is_small_sorted_and_explicitly_bounded(self):
+        names = [f"effect.{i:02}" for i in range(MAX_EVENT_COUNT_DIFFS + 3)]
+        self.p["events"].update({name: {"fields": {}} for name in names})
+        self.extra_effects = {"left": names[::-1]}
+        report = self.run_explorer(report_event_counts=True)
+        self.assertEqual(report["status"], "diff")
+        self.assertEqual(report["results"][-1]["event_count_diffs"], {
+            "entries": [{"event": name, "left": 1, "right": 0} for name in names[:MAX_EVENT_COUNT_DIFFS]],
+            "omitted_event_types": 3})
+        with self.assertRaisesRegex(Refused, "^explore_event_count_option$"):
+            self.run_explorer(report_event_counts=1)
+
+    def test_event_counts_require_admission_window_closure_and_fresh_equal_settlement(self):
+        faults = (("right", "truncated_enter_shop", "trace_missing_end"),
+                  ("right", "duplicate_receipt_enter_shop", "explore_action_receipt"),
+                  ("right", "receipt_enter_shop", "explore_action_receipt"),
+                  ("right", "wrong_end_enter_shop", "explore_settlement"),
+                  ("right", "settled_elsewhere", "missing_event"),
+                  ("left", "peer_settlement_drift", "missing_event"),
+                  ("right", "handler_enter_shop", "unsupported_action"),
+                  ("right", "duplicate", "ambiguous_action"))
+        for side, fault, reason in faults:
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.faults = {(side, fault)}
+                action = "enter_attic" if fault == "duplicate" else "enter_shop"
+                if action == "enter_shop":
+                    self.faults.add(("right", "omit_shop_visual"))
+                report = self.run_explorer(report_event_counts=True)
+                edge = next(item for item in report["results"] if item["path"] == (action,))
+                self.assertEqual(edge["first"]["kind"], reason)
+                self.assertNotIn("event_count_diffs", edge)
+
+    def test_event_counts_are_not_published_after_owned_cleanup_failure(self):
+        self.faults = {("right", "omit_audio"), ("right", "omit_visual")}
+        right = self.factory("right")
+
+        @contextmanager
+        def fail_on_close(error):
+            with right() as session:
+                yield session
+                if session.place == "screen":
+                    raise error
+
+        result = explore(self.p, self.factory("left"), partial(fail_on_close, OSError("private cleanup detail")),
+                         report_event_counts=True)
+        self.assertEqual(result["results"][-1], {"path": ("enter_shop", "show_film"), "status": "not_run",
+                                                "first": {"kind": "adapter_error"}})
+        self.calls.clear()
+        with self.assertRaises(KeyboardInterrupt):
+            explore(self.p, self.factory("left"), partial(fail_on_close, KeyboardInterrupt()),
+                    report_event_counts=True)
 
     def test_closed_difference_keeps_searching_from_equivalent_settlement(self):
         for first_fault, first_kind in (("omit_shop_visual", "missing_event"),
@@ -389,7 +503,7 @@ class ExplorationTests(unittest.TestCase):
                 self.calls.clear()
                 first = "late_shop_visual" if fault == "replayed_late_now_ontime" else "omit_shop_visual"
                 self.faults = {("right", first), ("right", fault), ("right", "omit_audio")}
-                r = self.run_explorer()
+                r = self.run_explorer(report_event_counts=True)
                 self.assertEqual(r["status"], "diff")
                 self.assertEqual(r["results"][-2]["first"]["event"], "visual.begin")
                 self.assertEqual(r["results"][-1], {"path": ("enter_shop", "show_film"), "status": "not_run",
@@ -495,7 +609,8 @@ class ExplorationTests(unittest.TestCase):
                 self.assertNotIn("opaque-observer-data", repr(r))
                 self.assertFalse(self.calls)
         self.faults = {("right", "blank_attic")}
-        r = self.run_explorer()
+        r = self.run_explorer(report_event_counts=True)
+        self.assertNotIn("event_count_diffs", r["results"][1])
         self.assertEqual(r["results"][1]["first"],
                          {"kind": "explore_unobserved_frontier", "side": "right"})
         self.assertEqual(r["results"][-1]["status"], "pass")
@@ -518,9 +633,10 @@ class ExplorationTests(unittest.TestCase):
                 session.observe = observe
                 yield session
 
-        r = explore(self.p, self.factory("left"), drifting_port)
+        r = explore(self.p, self.factory("left"), drifting_port, report_event_counts=True)
         self.assertEqual(r["status"], "not_run")
         self.assertEqual(r["results"][1]["first"], {"kind": "action_view_changed", "side": "right"})
+        self.assertNotIn("event_count_diffs", r["results"][1])
         self.assertNotIn(("right", "shelf", "enter_attic"), self.calls)
         self.assertEqual(r["results"][-1]["status"], "pass")
 

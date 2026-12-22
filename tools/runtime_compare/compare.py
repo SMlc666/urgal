@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare versioned semantic traces without starting or inspecting a process."""
 import argparse
+from collections import Counter
 from contextlib import ExitStack
 import hashlib
 import json
@@ -309,6 +310,7 @@ MAX_EXPLORE_EDGES = 64
 MAX_EXPLORE_DEPTH = 8
 MAX_ENABLED = 16
 MAX_ACTION_EVENTS = 128
+MAX_EVENT_COUNT_DIFFS = 8
 EXPLORE_REASONS = frozenset({
     "trace_header", "unsupported_schema", "unsupported_adapter", "unsupported_fingerprint",
     "trace_status", "adapter_unavailable", "explore_action_registry", "explore_view",
@@ -361,7 +363,17 @@ def _differing_window(first, traces):
     return signature, digest
 
 
-def _explore_action(profile, sessions, views, action):
+def _event_count_diffs(traces):
+    # Count interior observations only, not their order, identity or cause.
+    # The accepted-action and settled-state boundary rows are checked elsewhere.
+    left, right = (Counter(row["event"] for row in traces[side][1:-1]) for side in SIDES)
+    changes = [{"event": name, "left": left[name], "right": right[name]}
+               for name in sorted(left.keys() | right.keys()) if left[name] != right[name]]
+    return ({"entries": changes[:MAX_EVENT_COUNT_DIFFS],
+             "omitted_event_types": max(0, len(changes) - MAX_EVENT_COUNT_DIFFS)} if changes else {})
+
+
+def _explore_action(profile, sessions, views, action, *, event_counts=None):
     callbacks = {side: sessions[side].actions.get(action) for side in SIDES}
     for side, fn in callbacks.items():
         if not callable(fn):
@@ -408,11 +420,13 @@ def _explore_action(profile, sessions, views, action):
         except (Refused, OSError):
             return status, first, None
         proof = _differing_window(first, traces)
+        if event_counts is not None:
+            event_counts.update(_event_count_diffs(traces))
     return status, first, (reached, proof)
 
 
 def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
-            prepare_right_first=False):
+            prepare_right_first=False, report_event_counts=False):
     """Discover and compare a bounded original-led action tree.
 
     Only a trusted local harness calls this API. The factories return context
@@ -430,16 +444,24 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     select open order or supply executable actions. A differing edge can
     lead to another action only from the same independently ready state
     and with its bounded evidence reproduced on replay. No unbounded search.
+
+    A trusted caller can opt into `report_event_counts` for additional
+    `event_count_diffs` on a fully closed, same-settlement differing edge.
+    It lists only unequal interior event-type totals (reference left, port
+    right), up to eight types, and how many types were omitted by that cap.
+    Counts make no claim about which occurrence was missing or extra; equal
+    totals do not imply equivalence. The first strict verdict is unchanged.
     """
     _require(type(max_edges) is int and 0 <= max_edges <= MAX_EXPLORE_EDGES
              and type(max_depth) is int and 0 <= max_depth <= MAX_EXPLORE_DEPTH, "explore_budget")
     _require(profile["events"].get("action.accepted", {}).get("fields") == {"name": "str"},
              "explore_receipt_schema")
     _require(type(prepare_right_first) is bool, "explore_open_order")
+    _require(type(report_event_counts) is bool, "explore_event_count_option")
     factories = {"left": start_left, "right": start_right}
     open_order = SIDES[::-1] if prepare_right_first else SIDES
 
-    def attempt(path):
+    def attempt(path, event_counts):
         right_preparation_pending = prepare_right_first
         try:
             with ExitStack() as children:
@@ -457,7 +479,9 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     return "not_run", {"kind": "replay_changed"}, None, ()
                 status, reason, checkpoint = "pass", None, (views, None)
                 for step, action in enumerate(path, 1):
-                    status, reason, checkpoint = _explore_action(profile, sessions, views, action)
+                    # The replay prefix remains a proof check, not a new finding.
+                    counts = event_counts if step == len(path) else None
+                    status, reason, checkpoint = _explore_action(profile, sessions, views, action, event_counts=counts)
                     if step < len(path) and checkpoint != checkpoints[path[:step]]:
                         return "not_run", {"kind": "replay_changed"}, None, ()
                     if checkpoint is None:
@@ -480,8 +504,13 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     queue, results, frontier, checkpoints = [()], [], [], {}
     while queue and len(results) <= max_edges:
         path = queue.pop(0)
-        status, reason, checkpoint, actions = attempt(path)
-        results.append({"path": path, "status": status, "first": reason})
+        event_counts = {} if report_event_counts else None
+        status, reason, checkpoint, actions = attempt(path, event_counts)
+        result = {"path": path, "status": status, "first": reason}
+        # The owned context managers must also have closed successfully.
+        if checkpoint is not None and event_counts:
+            result["event_count_diffs"] = event_counts
+        results.append(result)
         if checkpoint is None:
             frontier.append({"at": path, "kind": "blocked_branch"})
             continue
