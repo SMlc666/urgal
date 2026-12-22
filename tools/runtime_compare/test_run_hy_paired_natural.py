@@ -1333,7 +1333,8 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         good = encode("port_dispatch")
         for rows, code in (([good, good], 2), ([good], 3), ([good], 1), ([], 2),
                            ([encode("private/raw")], 2), ([encode("port_other")], 2),
-                           ([encode("private_cleanup")], 2), ([encode("port_" + "x" * 500)], 2),
+                           ([encode("private_cleanup")], 2), ([encode("port_cleanup")], 2),
+                           ([encode("port_" + "x" * 500)], 2),
                            ([good.replace('"status":"not_run"', '"status":"pass"')], 2),
                            ([good[:-1] + ',"verified_steps":2}'], 2), ([good + "\n"], 2)):
             self.assertEqual(phase(rows, code), "public_receipt")

@@ -2,14 +2,16 @@
 from contextlib import contextmanager
 from functools import partial
 import json
+from pathlib import Path
 from queue import Queue
+import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 
 from compare import Refused, explore, load_profile
 from generated_explorer_pipe import _GeneratedPort, _check
-from owned_explorer_pipe import OwnedPort, OwnedPortFailure
+from owned_explorer_pipe import OwnedPort, OwnedPortFailure, _owned_child, start_owned_port
 from title_channel import HY_POINTER_REFUSALS, _stream
 
 
@@ -100,7 +102,7 @@ class OwnedClosedRefusalTests(unittest.TestCase):
         valid = {"kind": "refused", "nonce": _NONCE, "step": 1, "phase": "port_dispatch"}
         for kind, phase, step in (("offer", "port_boot", 0), ("action", "port_dispatch", 1),
                                   ("action", "port_settlement", 1), ("closed", "port_close", 1),
-                                  ("closed", "port_cleanup", 1)):
+                                  ("closed", "port_game_close", 1)):
             with self.subTest(kind=kind, phase=phase):
                 packet = {**valid, "phase": phase, "step": step}
                 port = self.port(packet, step=step)
@@ -133,6 +135,108 @@ class OwnedClosedRefusalTests(unittest.TestCase):
         port.proc = SimpleNamespace(wait=Mock(return_value=exit_code))
         port._next = Mock(side_effect=[json.dumps(packet).encode("ascii"), tail])
         return port
+
+
+class OwnedHostCleanupTests(unittest.TestCase):
+    def test_only_accepted_close_moves_to_child_exit(self):
+        for ack, exit_code, trailer, expected in (
+                ({}, 0, b"", ["port_child_exit"]), (None, 0, b"", []),
+                ({}, 2, b"", ["port_child_exit"]),
+                ({}, 0, _frame(_row("closed", 0)), ["port_child_exit"])):
+            with self.subTest(ack=ack, exit_code=exit_code, trailer=trailer):
+                wire = _Wire(_RECEIPT, ack=ack, exit_code=exit_code, trailer=trailer)
+                phases = []
+                port = OwnedPort(wire, {}, _NONCE, _PREFIX, {_NAME: b"F"}, _state, timeout=1)
+                port._ready_reply()
+                if ack is None or exit_code or trailer:
+                    with self.assertRaises(Refused):
+                        port.close(progress=phases.append)
+                else:
+                    port.close(progress=phases.append)
+                self.assertEqual(phases, expected)
+                self.assertEqual(wire.writes, [_CLOSE_0])
+                port.receiver.join(timeout=1)
+                self.assertFalse(port.receiver.is_alive())
+
+    def test_process_handle_cleanup_does_not_relabel_body_failure(self):
+        for body_error, handle_error, expected in (
+                (Refused("incomplete body"), None, []),
+                (None, OSError("unclosed handle"), ["port_process_cleanup"]),
+                (Refused("incomplete body"), OSError("unclosed handle"), ["port_process_cleanup"])):
+            with self.subTest(body=body_error, handles=handle_error):
+                proc = MagicMock()
+                proc.__enter__.return_value = proc
+                proc.__exit__.side_effect = handle_error
+                phases = []
+                with patch("owned_explorer_pipe.subprocess.Popen", return_value=proc) as launch:
+                    with self.assertRaises(type(handle_error or body_error)):
+                        with _owned_child(["trusted-owned-godot"], ".", {}, phases.append) as child:
+                            self.assertIs(child, proc)
+                            if body_error is not None:
+                                raise body_error
+                self.assertEqual(phases, expected)
+                launch.assert_called_once()
+                proc.__exit__.assert_called_once()
+
+    def test_save_tree_validation_and_actual_removal_are_both_required(self):
+        for fault, expected in (
+                ("none", "port_save_scope"), ("scope", "port_save_scope"),
+                ("replaced", "port_save_scope"), ("retained", "port_temp_cleanup"),
+                ("blocked", "port_temp_cleanup"), ("kill", "port_process_cleanup")):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as outer:
+                wire = _Wire(_RECEIPT)
+                phases = []
+                temporary = tempfile.TemporaryDirectory(dir=outer)
+                self.addCleanup(temporary.cleanup)
+
+                def cleanup():
+                    if fault == "blocked":
+                        raise OSError("private cleanup details")
+                    if fault != "retained":
+                        temporary.cleanup()
+
+                wrapper = SimpleNamespace(name=temporary.name, cleanup=cleanup)
+
+                def spawn(argv, **kwargs):
+                    self.assertEqual(argv[0], "trusted-owned-godot")
+                    self.assertEqual(kwargs["env"]["URGAL_OWNED_EXPLORER_SAVE_DIR"],
+                                     (Path(temporary.name) / "owned-saves").as_posix())
+                    self.assertEqual(argv[-1], _NONCE)
+                    proc = MagicMock()
+                    proc.__enter__.return_value = proc
+                    proc.stdin, proc.stdout, proc.poll, proc.wait = wire.stdin, wire.stdout, wire.poll, wire.wait
+                    proc.kill.side_effect = OSError("mock-owned kill failure")
+                    return proc
+
+                def verify(folder):
+                    self.assertEqual(folder.parent, Path(temporary.name))
+                    self.assertTrue(wire.closed and wire.waited)
+                    if fault == "scope":
+                        raise Refused("unexpected save")
+
+                with patch("owned_explorer_pipe.TemporaryDirectory", return_value=wrapper), \
+                     patch("owned_explorer_pipe.uuid4", return_value=SimpleNamespace(hex=_NONCE)), \
+                     patch("owned_explorer_pipe.subprocess.Popen", side_effect=spawn):
+                    try:
+                        with start_owned_port("trusted-owned-godot", ".", "owned.gd", "--generated", (),
+                                              {}, _PREFIX, {_NAME: b"F"}, _state,
+                                              verify_saves=verify, progress=phases.append) as port:
+                            if fault == "replaced":
+                                folder = Path(temporary.name) / "owned-saves"
+                                folder.rename(folder.with_name("old"))
+                                folder.mkdir()
+                            if fault == "kill":
+                                raise Refused("owned flow incomplete")
+                            self.assertEqual(port.enabled, (_NAME,))
+                    except (OSError, Refused):
+                        self.assertNotEqual(fault, "none")
+                    else:
+                        self.assertEqual(fault, "none")
+                    finally:
+                        # A fake kill error never calls the built-in reader finalizer; retire its fake pipe.
+                        wire.output.put(b"")
+                self.assertEqual(phases[-1], expected)
+                self.assertEqual(Path(temporary.name).exists(), fault in ("retained", "blocked"))
 
 
 class GeneratedPipeCleanupTests(unittest.TestCase):

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
+import stat
 import subprocess
 import tempfile
 from threading import Thread
@@ -49,10 +50,11 @@ _HY_POINTER_EVENTS = {
     "action.accepted": {"fields": {"name": "str"}},
 }
 HY_POINTER_REFUSALS = {
-    "offer": frozenset({"port_boot", "port_offer", "port_cleanup"}),
-    "action": frozenset({"port_dispatch", "port_settlement", "port_cleanup"}),
-    "closed": frozenset({"port_close", "port_cleanup"}),
+    "offer": frozenset({"port_boot", "port_offer", "port_game_close"}),
+    "action": frozenset({"port_dispatch", "port_settlement", "port_game_close"}),
+    "closed": frozenset({"port_close", "port_game_close"}),
 }
+_HY_POINTER_SAVE_NAMES = frozenset({"SRAuthoredRead-v1.dat", "SRSys.sav"})
 _HY_AUTHORED = TitleChannel(
     HY_PREFIX, "tools/runtime_compare/drivers/hy_title_channel.gd", "--hy-title-channel-v1",
     HY_CODES, HY_STATES, False)
@@ -300,6 +302,26 @@ def _hy_pointer_state(state):
     return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "selection": selection}}
 
 
+def _verify_hy_pointer_saves(root):
+    from owned_explorer_pipe import _save_scope_entry
+
+    # One fresh installation owns this limited window. Ordinary read or
+    # system progress may be written; neither game content nor bytes from
+    # the temporary save files are read or included in the result.
+    with os.scandir(root) as installations:
+        only = next(installations, None)
+        if (only is None or re.fullmatch(r"symphonic_rain-[0-9a-f]{32}", only.name) is None
+                or next(installations, None) is not None):
+            raise Refused("owned_save_scope")
+    directory = Path(only.path)
+    _save_scope_entry(directory, stat.S_ISDIR)
+    with os.scandir(directory) as files:
+        for entry in files:
+            if (entry.name not in _HY_POINTER_SAVE_NAMES
+                    or _save_scope_entry(Path(entry.path), stat.S_ISREG).st_nlink != 1):
+                raise Refused("owned_save_scope")
+
+
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
                                    progress=lambda _: None, diagnostic=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
@@ -314,7 +336,8 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     options = {"session_factory": partial(OwnedPort, closed_refusals=HY_POINTER_REFUSALS)} if diagnostic else {}
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
                             header, b"HY_POINTER_CHANNEL_V1 ", _HY_POINTER_CODES, _hy_pointer_state,
-                            timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress, **options)
+                            timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress,
+                            verify_saves=_verify_hy_pointer_saves, **options)
 
 
 def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT,

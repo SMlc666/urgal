@@ -953,7 +953,7 @@ jobs:
                   exit 0
                 }
                 $phase = 'public_receipt'
-                $hyContinuousRefused = '\A\{"first":\{"kind":"port_pointer_unverified","phase":"(?<phase>fixture_identity|port_(?:tree|prepare|import|install|launch|boot|offer|response|dispatch|settlement|close|cleanup))"\},"status":"not_run"\}\z'
+                $hyContinuousRefused = '\A\{"first":\{"kind":"port_pointer_unverified","phase":"(?<phase>fixture_identity|port_(?:tree|prepare|import|install|launch|boot|offer|response|dispatch|settlement|close|game_close|child_exit|process_cleanup|save_scope|temp_cleanup|codec_cleanup))"\},"status":"not_run"\}\z'
                 if ($portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256 -and
                     $portExit -eq 2 -and $portRows[0] -cmatch $hyContinuousRefused) {
                   $phase = $Matches.phase

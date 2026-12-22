@@ -1459,13 +1459,14 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
         self.assertEqual(self.accepted, ["start"])
 
     @contextmanager
-    def _staged_title(self):
+    def _staged_title(self, *, authored_read=False):
         project = ROOT.parent.parent
         with tempfile.TemporaryDirectory(prefix="urgal-hy-authored-fixture-") as workspace:
             folder = Path(workspace).resolve(strict=True)
             prep = subprocess.run(
                 [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
-                 "res://" + _HY_CHANNEL.script, "--", "--stage-generated-hy-title-fixture", folder.as_posix()],
+                 "res://" + _HY_CHANNEL.script, "--", "--stage-generated-hy-title-fixture", folder.as_posix()]
+                + (["--generated-authored-read"] if authored_read else []),
                 cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
             self.assertTrue(len(prep.stdout) <= 8192 and prep.returncode == 0
                             and prep.stdout.splitlines().count(b"HY_GENERATED_TITLE_FIXTURE=READY") == 1
@@ -1532,6 +1533,50 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             "right": {"status": "observed", "catalog_complete": False, "frontier": "actions_unverified",
                       "verified_steps": 4},
         })
+
+    def test_owned_pointer_discards_real_authored_read_file_only_after_the_child_closes(self):
+        from run_hy_port_authored_smoke import _pointer_only
+        from title_channel import _verify_hy_pointer_saves
+
+        with self._staged_title(authored_read=True) as (project, game), tempfile.TemporaryDirectory() as exterior:
+            outside = Path(exterior).resolve()
+            real_saves = outside / "user-save-sentinel"
+            real_saves.write_bytes(b"outside-owned-root")
+            for unexpected in (False, True):
+                with self.subTest(unexpected=unexpected):
+                    directories = []
+                    phases = []
+
+                    def inspect(folder):
+                        directories.append(folder.parent)
+                        self.assertEqual(folder.name, "owned-saves")
+                        self.assertNotEqual(folder.parent, outside)
+                        install, = folder.iterdir()
+                        ledger, = install.iterdir()
+                        self.assertEqual(ledger.name, "SRAuthoredRead-v1.dat")
+                        self.assertEqual(ledger.read_bytes()[:8], b"UHR1\x01\x00\x00\x00")
+                        if unexpected:
+                            (install / ".unexpected").write_bytes(b"generated refusal")
+                        _verify_hy_pointer_saves(folder)
+
+                    with patch("title_channel._verify_hy_pointer_saves", inspect), patch.dict(os.environ, {
+                            "URGAL_OWNED_EXPLORER_SAVE_DIR": str(outside), "HOME": str(outside),
+                            "APPDATA": str(outside), "USERPROFILE": str(outside)}):
+                        result, code = _pointer_only(game, self.godot, "e" * 40, project, phases.append)
+                    self.assertEqual(phases[-3:], ["port_close", "port_child_exit", "port_save_scope"])
+                    self.assertEqual(len(directories), 1)
+                    self.assertFalse(directories[0].exists(), "owned scope was not removed after process exit")
+                    self.assertEqual(list(outside.iterdir()), [real_saves])
+                    self.assertEqual(real_saves.read_bytes(), b"outside-owned-root")
+                    if unexpected:
+                        self.assertEqual((result, code), ("POINTER_UNVERIFIED", 2))
+                    else:
+                        self.assertEqual(code, 3, result)
+                        self.assertEqual(result, {
+                            "status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
+                            "right": {"status": "observed", "catalog_complete": False,
+                                      "frontier": "actions_unverified", "verified_steps": 4},
+                        })
 
     def test_opened_owned_pointer_reports_a_closed_boot_refusal_on_empty_game(self):
         from owned_explorer_pipe import OwnedPortFailure

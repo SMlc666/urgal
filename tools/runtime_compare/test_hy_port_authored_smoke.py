@@ -5,16 +5,18 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import run_hy_port_authored_smoke as smoke
 from compare import Refused
-from owned_explorer_pipe import OwnedPortFailure
-from title_channel import HY_POINTER_ADAPTER, _stream, accepted_action
+from owned_explorer_pipe import OwnedPortFailure, _save_scope_entry
+from title_channel import HY_POINTER_ADAPTER, _stream, _verify_hy_pointer_saves, accepted_action
 
 
 class PointerSession:
@@ -51,6 +53,69 @@ class PointerSession:
         if self.problem != "truncated":
             rows.append({"end": True})
         yield _stream(*rows)
+
+
+class OwnedHySaveScopeTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.external = Path(scratch.name)
+        self.sentinel = self.external / "outside"
+        self.sentinel.write_bytes(b"do not change")
+        self.folder = self.external / "owned-saves"
+        self.folder.mkdir()
+        self.installation = self.folder / ("symphonic_rain-" + "f" * 32)
+        self.installation.mkdir()
+
+    def check_refused(self):
+        with self.assertRaisesRegex(Refused, "^owned_save_scope$"):
+            _verify_hy_pointer_saves(self.folder)
+        self.assertEqual(self.sentinel.read_bytes(), b"do not change")
+
+    def test_only_known_save_files_in_single_exact_installation_scope(self):
+        _verify_hy_pointer_saves(self.folder)
+        for name in ("SRAuthoredRead-v1.dat", "SRSys.sav"):
+            (self.installation / name).write_bytes(b"not read")
+        _verify_hy_pointer_saves(self.folder)
+        for relative in (".unknown", "symphonic_rain-" + "0" * 32):
+            other = self.folder / relative
+            other.mkdir()
+            self.check_refused()
+            other.rmdir()
+        other = self.installation / ".unknown"
+        other.write_bytes(b"not read")
+        self.check_refused()
+        other.unlink()
+        lock = self.installation / "SRAuthoredRead-v1.dat.lock"
+        lock.mkdir()
+        self.check_refused()
+        lock.rmdir()
+        save = self.installation / "SRSys.sav"
+        save.unlink()
+        save.mkdir()
+        self.check_refused()
+
+    def test_unsafe_file_and_directory_links_never_enter_the_scope(self):
+        known_link = self.installation / "SRAuthoredRead-v1.dat"
+        os.link(self.sentinel, known_link)
+        self.check_refused()
+        known_link.unlink()
+        try:
+            known_link.symlink_to(self.sentinel)
+        except OSError:
+            self.skipTest("this host cannot create symbolic links")
+        self.check_refused()
+        known_link.unlink()
+        self.installation.rmdir()
+        self.installation.symlink_to(self.external, target_is_directory=True)
+        self.check_refused()
+
+    def test_windows_reparse_attributes_reject_even_apparently_ordinary_types(self):
+        for mode, expected in ((stat.S_IFREG, stat.S_ISREG), (stat.S_IFDIR, stat.S_ISDIR)):
+            hostile = SimpleNamespace(st_mode=mode, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            mock_path = SimpleNamespace(lstat=lambda: hostile)
+            with self.assertRaisesRegex(Refused, "^owned_save_scope$"):
+                _save_scope_entry(mock_path, expected)
 
 
 class AuthoredHyPortSmoke(unittest.TestCase):
@@ -115,7 +180,7 @@ class AuthoredHyPortSmoke(unittest.TestCase):
             return 0, self.receipts[phase] * 2
         return 0, self.receipts[phase]
 
-    def exercise(self, *, continuous_pointer=False):
+    def exercise(self, *, continuous_pointer=False, progress=lambda _: None):
         fixture_sha = hashlib.sha256((self.game / "SR.exe").read_bytes()).hexdigest()
         pack = b"generated archive"
         with patch.object(smoke, "PACK_SIZE", len(pack)), \
@@ -125,7 +190,7 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                                         "YOSUGA_GAME_DIR": "ambient", "URGAL_RUNTIME_TRACE_DIR": "ambient",
                                         "URGAL_SR_DIR": "wrong"}), contextlib.redirect_stdout(self.log):
             result = smoke.outcome(self.game, self.godot, self.scratch, self.codec, root=self.root,
-                                   continuous_pointer=continuous_pointer)
+                                   continuous_pointer=continuous_pointer, progress=progress)
         self.assertFalse(self.installed.exists())
         return result
 
@@ -210,7 +275,7 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                 self.assertEqual([s.history for s in sessions], [actions])
 
     def test_pointer_phase_reports_sealed_child_refusal_without_a_prefix(self):
-        for phase in ("port_boot", "port_offer", "port_dispatch", "port_settlement", "port_close", "port_cleanup"):
+        for phase in ("port_boot", "port_offer", "port_dispatch", "port_settlement", "port_close", "port_game_close"):
             with self.subTest(phase=phase):
                 progress = []
                 with patch.object(smoke, "start_hy_authored_pointer_port", side_effect=OwnedPortFailure(phase)):
@@ -232,6 +297,23 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                 self.assertEqual(smoke.main(), 2)
         self.assertEqual(json.loads(self.log.getvalue()), {"status": "not_run", "first": {
             "kind": "port_pointer_unverified", "phase": "port_import"}})
+
+    def test_a_staged_dll_cleanup_failure_is_not_a_verified_owned_window(self):
+        unlink = Path.unlink
+
+        def block(path, *args, **kwargs):
+            if path == self.installed:
+                raise PermissionError("mock private DLL details")
+            return unlink(path, *args, **kwargs)
+
+        phases = []
+        with patch.object(smoke, "_pointer_only", return_value=({"private result": True}, 3)), \
+                patch.object(Path, "unlink", block):
+            with self.assertRaises(PermissionError):
+                self.exercise(continuous_pointer=True, progress=phases.append)
+        self.assertEqual(phases[-2:], ["port_install", "port_codec_cleanup"])
+        self.assertEqual(self.log.getvalue(), "")
+        self.assertTrue(self.installed.is_file())
 
     def test_continuous_pointer_does_not_bypass_fixture_pins(self):
         (self.game / "SR.pak").write_bytes(b"altered!! archive")

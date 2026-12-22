@@ -241,9 +241,20 @@ number of verified steps and the frontier; it never reports original
 execution or a parity verdict. A failure releases no partial count.
 Its allow-listed phase distinguishes staged identity, tree, preparation,
 editor import, and DLL installation from the owned launch, boot, offer,
-dispatch, settled state, close, and cleanup. Dispatch and settlement
-refusals from the child require the matching nonce, step, EOF, and owned
-nonzero exit; an unclassified action response stays at `port_response`.
+dispatch, settled state, and close. Dispatch and settlement refusals from
+the child require the matching nonce, step, EOF, and owned nonzero exit;
+an unclassified action response stays at `port_response`.
+
+The continuous launcher starts with a fresh save directory allocated by
+Python, not the user's profile. Normal authored dialogue can write its
+read ledger when the game stops. After the owned child exits, the parent
+checks the single installation directory and accepts only regular owned
+read-ledger or system-save files, never links, reparse points, or unknown
+entries. It reports no steps unless the temporary tree and copied DLL
+have been removed. Failure labels distinguish launcher shutdown
+(`port_game_close`), terminal pipe/exit (`port_child_exit`), host process
+release (`port_process_cleanup`), unexpected saves (`port_save_scope`),
+and private temporary/DLL removal (`port_temp_cleanup`, `port_codec_cleanup`).
 No validated single Python result is `public_receipt`. The workflow's
 own cleanup failure replaces the entire result with `private_cleanup`.
 Neither stage prints exception text, file paths, raw child logs, or media.
