@@ -23,7 +23,8 @@ HOME_KEYS = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"
              "XDG_DATA_HOME", "XDG_CACHE_HOME", "TEMP", "TMP", "TMPDIR")
 _POINTER_PHASES = frozenset().union(*HY_POINTER_REFUSALS.values(), {
     "fixture_identity", "port_tree", "port_prepare", "port_import", "port_install",
-    "port_launch", "port_response",
+    "port_launch", "port_response", "port_child_exit", "port_process_cleanup",
+    "port_save_scope", "port_temp_cleanup", "port_codec_cleanup",
 })
 _PORT_STEPS = {"port_temp": "port_launch", "port_spawn": "port_launch", "port_offer_ready": "port_offer"}
 CLEF_PIN_PREFIX = "HY_CLEF_BMP_SHA256="
@@ -183,7 +184,7 @@ def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, pro
         try:
             installed.unlink(missing_ok=True)
         except OSError:
-            progress("port_cleanup")
+            progress("port_codec_cleanup")
             raise
     print("HY_PORT_AUTHORED_TREE=" + tree, flush=True)
     return "PASS", 0

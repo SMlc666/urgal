@@ -55,10 +55,23 @@ static func _read_request(reader: Callable, nonce: String) -> String:
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {}) -> Dictionary:
 	if not game.is_absolute_path() or not DirAccess.dir_exists_absolute(game) or not OwnedWire.is_nonce(nonce):
 		return {}
-	var temp := DirAccess.create_temp("urgal-hy-title-saves")
-	if temp == null:
-		return {}
-	var folder := temp.get_current_dir()
+	var temp: DirAccess
+	var folder: String
+	if continuous:
+		# Python created this fresh save root under its private temporary
+		# directory. Let it remove the tree only after this process exits.
+		folder = OS.get_environment("URGAL_OWNED_EXPLORER_SAVE_DIR")
+		var fresh := DirAccess.open(folder) if folder.is_absolute_path() else null
+		if fresh == null:
+			return {}
+		fresh.include_hidden = true
+		if not fresh.get_files().is_empty() or not fresh.get_directories().is_empty():
+			return {}
+	else:
+		temp = DirAccess.create_temp("urgal-hy-title-saves")
+		if temp == null:
+			return {}
+		folder = temp.get_current_dir()
 	tree.root.size = Vector2i(640, 480)
 	var host := LAUNCHER.instantiate() as UrgalLauncher
 	host.save_root = folder
@@ -96,17 +109,20 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					result = await _observe_branch(tree, host, player, offer, ACTIONS[code])
 				break
 	host.stop_game()
-	var saved := DirAccess.open(saves.get_game_dir()) if saves != null else null
 	var stopped := host.active_player == null and host.active_engine == null
+	if continuous:
+		var owned := saves != null and saves.root_dir == folder
+		host.free()
+		if not stopped or (not result.is_empty() and not owned):
+			OwnedWire.mark_failure(diagnostic, diagnostic.get("step", 0), "port_game_close")
+		return result if stopped and owned else {}
+	var saved := DirAccess.open(saves.get_game_dir()) if saves != null else null
 	var clean := (stopped and saved != null
 			and saved.get_files().is_empty() and saved.get_directories().is_empty())
 	saved = null
 	host.free()
 	temp = null
-	var removed := not DirAccess.dir_exists_absolute(folder)
-	if not diagnostic.is_empty() and (not stopped or not removed or (saves != null and not clean)):
-		OwnedWire.mark_failure(diagnostic, diagnostic.step, "port_cleanup")
-	return result if clean and removed else {}
+	return result if clean and not DirAccess.dir_exists_absolute(folder) else {}
 
 
 # Wire projection is closed. No local VM, UI, coordinates or raw media.

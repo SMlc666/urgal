@@ -24,8 +24,8 @@ func _initialize() -> void:
 		call_deferred("_run_title_channel", args.slice(1))
 	elif not args.is_empty() and args[0] in ["--generated-hy-owned-pointer-v1", "--generated-hy-owned-visual-v1"]:
 		call_deferred("_run_owned_pointer_channel", args.slice(1), args[0] == "--generated-hy-owned-visual-v1")
-	elif args.size() == 2 and args[0] == "--stage-generated-hy-title-fixture":
-		call_deferred("_stage_title_fixture", args[1])
+	elif args.size() in [2, 3] and args[0] == "--stage-generated-hy-title-fixture":
+		call_deferred("_stage_title_fixture", args.slice(1))
 	else:
 		call_deferred("_run")
 
@@ -76,22 +76,39 @@ static func _make_fixture(path: String, authored := true, wait_click := false) -
 		var stream := FileAccess.open(path.path_join("FixtureRuntime.exe"), FileAccess.WRITE)
 		stream.store_buffer(TitleFixture.serialize(forms.title()))
 		stream.close()
-	# One function "main", containing one HALT or click wait. Resolve through the
-	# documented alias fallback so the fixture needs no external scene index.
+	_write_pack(path.path_join("Script.pak"), "a01", _fixture_script(wait_click))
+
+
+static func _fixture_script(wait_click: bool, text := "") -> PackedByteArray:
+	var body := PackedByteArray([0x49 if wait_click else 0x0f, 0])
+	if not text.is_empty():
+		# PUSH 1, TEXT, then the usual wait. A completed authored TEXT
+		# genuinely marks a read interval before the launcher retires.
+		body = PackedByteArray([1, 0, 1, 0, 0, 0, 0x40, 0]) + body
+	var name := "main".to_ascii_buffer()
+	name.append(0)
+	var function_bytes := 12 + name.size() + body.size()
 	var data := "SR01".to_ascii_buffer()
-	data.resize(52)
+	data.resize(64)
 	data.encode_u32(8, 1)
 	data.encode_u32(28, 52)
-	data.encode_u32(32, 19)
+	data.encode_u32(32, function_bytes)
 	data.encode_u32(36, 1)
-	data.encode_u32(40, 71)
-	data.resize(64)
-	data.encode_u32(52, 19)
-	data.encode_u16(56, 5)
-	data.encode_u32(60, 2)
-	data.append_array("main".to_ascii_buffer())
-	data.append_array(PackedByteArray([0, 0x49 if wait_click else 0x0f, 0]))
-	_write_pack(path.path_join("Script.pak"), "a01", data)
+	data.encode_u32(40, 52 + function_bytes)
+	data.encode_u32(52, function_bytes)
+	data.encode_u16(56, name.size())
+	data.encode_u32(60, body.size())
+	data.append_array(name)
+	data.append_array(body)
+	if not text.is_empty():
+		var row_size := PackedByteArray([0, 0])
+		row_size.encode_u16(0, text.length() + 3)
+		data.encode_u32(44, text.length() + 3)
+		data.encode_u32(48, 1)
+		data.append_array(row_size)
+		data.append_array(text.to_ascii_buffer())
+		data.append(0)
+	return data
 
 
 func _check_bound_title_readiness(host: UrgalLauncher, root_path: String) -> void:
@@ -312,13 +329,20 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 
 
 # One-way setup for testing the real child entry on the same generated assets.
-func _stage_title_fixture(folder: String) -> void:
+func _stage_title_fixture(args: PackedStringArray) -> void:
+	if args.size() > 1 and args[1] != "--generated-authored-read":
+		quit(2)
+		return
+	var folder := args[0]
 	var dir := DirAccess.open(folder) if folder.is_absolute_path() else null
 	if not folder.get_file().begins_with("urgal-hy-authored-fixture-") or dir == null \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return
-	_make_title_offer_fixture(folder.path_join("game"), true, true, 0, false, true)
+	var game := folder.path_join("game")
+	_make_title_offer_fixture(game, true, true, 0, false, true)
+	if args.size() == 2:
+		_write_pack(game.path_join("Script.pak"), "a01", _fixture_script(true, "Read."))
 	print("HY_GENERATED_TITLE_FIXTURE=READY")
 	quit(0)
 

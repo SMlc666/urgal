@@ -4,6 +4,7 @@ from functools import partial
 import os
 from queue import Empty, Queue
 from pathlib import Path
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -187,18 +188,47 @@ class OwnedPort:
         self.broken = False
         yield _stream(self.header, accepted_action(name), *self.window_rows, {"end": True})
 
-    def close(self):
+    def close(self, *, progress=lambda _: None):
         if self.broken and not self._close_only:
             return
         self._send(b"X")
         self.proc.stdin.close()
         self._reply("closed", set())
+        progress("port_child_exit")
         _check(self._next() is None and _exit_code(self.proc, self.timeout) == 0)
 
 
 @contextmanager
+def _owned_child(argv, project, env, progress):
+    proc = subprocess.Popen(argv, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, env=env)
+    body_error = None
+    try:
+        with proc:
+            try:
+                yield proc
+            except BaseException as error:
+                body_error = error
+                raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Popen.__exit__ closes the owned pipe handles. An exception there
+        # is separate from the body (e.g. an incomplete action receipt).
+        if error is not body_error:
+            progress("port_process_cleanup")
+        raise
+
+
+def _save_scope_entry(path, test):
+    metadata = path.lstat()
+    if not test(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise Refused("owned_save_scope")
+    return metadata
+
+
+@contextmanager
 def start_owned_port(godot, project, script, flag, args, header, prefix, codes, map_state, *,
-                     session_factory=OwnedPort, timeout=TIMEOUT, action_limit=2, progress=lambda _: None):
+                     session_factory=OwnedPort, timeout=TIMEOUT, action_limit=2, progress=lambda _: None,
+                     verify_saves=None):
     """Start only the owned child specified by a trusted local adapter."""
     _check(type(action_limit) is int and 1 <= action_limit <= MAX_EXPLORE_DEPTH)
     nonce = uuid4().hex
@@ -211,11 +241,15 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
             folder = Path(path) / key
             folder.mkdir()
             env[key] = str(folder)
+        if verify_saves is not None:
+            save_dir = Path(path) / "owned-saves"
+            save_dir.mkdir()
+            save_identity = _save_scope_entry(save_dir, stat.S_ISDIR)
+            env["URGAL_OWNED_EXPLORER_SAVE_DIR"] = save_dir.as_posix()
         argv = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
                 "res://" + script, "--", flag, nonce, *args]
         progress("port_spawn")
-        with subprocess.Popen(argv, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, env=env) as proc:
+        with _owned_child(argv, project, env, progress) as proc:
             session = None
             try:
                 progress("port_offer")
@@ -225,7 +259,7 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
                 progress("port_offer_ready")
                 yield session
                 progress("port_close")
-                session.close()
+                session.close(progress=progress)
             finally:
                 try:
                     if proc.poll() is None:
@@ -234,11 +268,19 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
                     if session is not None:
                         session.receiver.join(timeout=TIMEOUT)
                 except (OSError, ValueError, subprocess.SubprocessError):
-                    progress("port_cleanup")
+                    progress("port_process_cleanup")
                     raise
+        if verify_saves is not None:
+            progress("port_save_scope")
+            current = _save_scope_entry(save_dir, stat.S_ISDIR)
+            if not os.path.samestat(current, save_identity):
+                raise Refused("owned_save_scope")
+            verify_saves(save_dir)
     finally:
         try:
             temporary.cleanup()
+            if verify_saves is not None and os.path.lexists(temporary.name):
+                raise OSError("owned_temporary_directory_not_removed")
         except OSError:
-            progress("port_cleanup")
+            progress("port_temp_cleanup")
             raise
