@@ -2,6 +2,7 @@ from contextlib import contextmanager
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -39,6 +40,7 @@ class EntisOwnedTests(unittest.TestCase):
 
         class Port:
             scene = "title"
+            successor_catalog = None
             actions = {"continue": choose}
 
             def observe(self):
@@ -66,6 +68,26 @@ class EntisOwnedTests(unittest.TestCase):
             self.assertEqual(sent, ["continue"])
             self.assertEqual(command.call_count, 1)  # editor import only, never capture/stock
             self.assertIn("--import", command.call_args.args[0])
+            for successor in ("observed", "unverified", ["not allowed"]):
+                port.scene = "title"
+                port.successor_catalog = successor
+                extended, code = owned._port_title_only(Path("game"), Path("godot"), Path("run"), tree)
+                want = dict(outcome["right"])
+                if type(successor) is str:
+                    want["successor_catalog"] = successor
+                self.assertEqual((extended, code), (dict(outcome, right=want), rc))
+
+            @contextmanager
+            def cleanup_fails(godot, profile, game, *, port_tree, progress):
+                port.scene = "title"
+                port.successor_catalog = "observed"
+                yield port
+                progress("port_temp_cleanup")
+                raise OSError("private cleanup detail")
+
+            with patch.object(owned, "start_entis_authored_title_port", cleanup_fails):
+                self.assertEqual(owned._port_title_only(Path("game"), Path("godot"), Path("run"), tree),
+                                 ({"status": "not_run", "first": {"kind": "port_cleanup_unverified"}}, 2))
             # A receipt alone cannot claim a settled branch if the live state
             # remains Title, even when the stream contains a destination row.
             port.scene = "title"
@@ -77,6 +99,28 @@ class EntisOwnedTests(unittest.TestCase):
             port.actions = {"continue": unchanged}
             self.assertEqual(owned._port_title_only(Path("game"), Path("godot"), Path("run"), tree),
                              ({"status": "not_run", "first": {"kind": "port_ready_unverified"}}, 2))
+
+    def test_right_title_workflow_allows_only_the_fixed_optional_catalog_values(self):
+        workflow = (owned.ROOT / ".github/workflows/native-runtime-profile.yml").read_text()
+        gate, = re.findall(r"(?m)^\s+\$seen = '([^']+successor_catalog[^']+)'\s*$", workflow)
+        # Translate the three .NET regex spellings so the hosted gate is tested on Linux too.
+        gate = gate.replace("(?<", "(?P<").replace(r"\z", r"\Z")
+        gate = re.sub(r"\\k<(\w+)>", lambda match: "(?P=" + match[1] + ")", gate)
+        right = {"accepted": "config", "enabled": ["config", "continue"], "scene": "config", "status": "observed"}
+
+        def serialized(right):
+            return json.dumps({"first": {"kind": "original_not_run"}, "original": "not_run",
+                               "right": right, "status": "not_run"}, sort_keys=True, separators=(",", ":"))
+
+        record = serialized(right)
+        self.assertIsNone(re.fullmatch(gate, record)["catalog"])
+        for catalog in ("observed", "unverified"):
+            record = serialized(dict(right, successor_catalog=catalog))
+            self.assertLessEqual(len(record), 256)
+            self.assertEqual(re.fullmatch(gate, record)["catalog"], catalog)
+        for catalog in ("not allowed", ["not allowed"], None, True):
+            self.assertIsNone(re.fullmatch(gate, serialized(dict(right, successor_catalog=catalog))))
+        self.assertIsNone(re.fullmatch(gate, serialized(dict(right, successor_catalog="observed", commands=[]))))
 
     def test_right_title_hard_pins_before_port_and_never_invokes_stock(self):
         tree = "b" * 40

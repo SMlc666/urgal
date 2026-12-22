@@ -679,6 +679,83 @@ class GeneratedTitleFramingTests(unittest.TestCase):
                 self.assertEqual(received, [])
 
 
+    def test_successor_catalog_is_optional_on_a_closed_authored_entis_action_only(self):
+        nonce = "a" * 32
+        profile = _entis_generated_profile()
+        header = _channel_header(profile, "right")
+        offer = {"nonce": nonce, "kind": "offer", "enabled": ["config"]}
+        reply = {"nonce": nonce, "kind": "action", "accepted": "config", "scene": "config"}
+
+        def pack(channel, row):
+            return channel.prefix + json.dumps(row).encode() + b"\n"
+
+        def make_port(channel, transcript, wait_status=0):
+            proc = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(transcript),
+                                   wait=lambda timeout: wait_status)
+            return TitlePort(proc, channel, nonce, header, [])
+
+        observed = dict(reply, successor_catalog="observed")
+        unverified = dict(reply, successor_catalog="unverified")
+        pre = pack(_ENTIS_AUTHORED, offer)
+        for packet, expected in ((reply, None), (observed, "observed"), (unverified, "unverified")):
+            with self.subTest(accepted=expected):
+                port = make_port(_ENTIS_AUTHORED, pre + pack(_ENTIS_AUTHORED, packet))
+                port.read_offer()
+                self.assertIsNone(port.successor_catalog)
+                with port.actions["config"]() as window:
+                    self.assertEqual(read_trace(profile, "right", window),
+                                     [_accepted_action("config"), _scene_state("config")])
+                self.assertEqual(port.successor_catalog, expected)
+                self.assertEqual(port.observe(), {"state": _scene_state("config"), "enabled": [], "terminal": True})
+                port.reader.join(_CHANNEL_TIMEOUT)
+
+        good = pack(_ENTIS_AUTHORED, observed)
+        for tail, code in (
+                (pack(_ENTIS_AUTHORED, dict(reply, successor_catalog=True)), 0),
+                (pack(_ENTIS_AUTHORED, dict(reply, successor_catalog={"commands": ["not allowed"]})), 0),
+                (pack(_ENTIS_AUTHORED, dict(reply, successor_catalog="not allowed")), 0),
+                (pack(_ENTIS_AUTHORED, dict(observed, commands=["not allowed"])), 0),
+                (pack(_ENTIS_AUTHORED, dict(observed, nonce="b" * 32)), 0),
+                (pack(_ENTIS_AUTHORED, dict(observed, accepted="continue")), 0),
+                (good[:-2] + b',"successor_catalog":"unverified"}\n', 0),
+                (good[:-1], 0),
+                (good + good, 0),
+                (good + b"SCRIPT ERROR: late failure\n", 0),
+                (good, 2)):
+            with self.subTest(rejected=tail, exit=code):
+                port = make_port(_ENTIS_AUTHORED, pre + tail, code)
+                port.read_offer()
+                with self.assertRaises(Refused), port.actions["config"]():
+                    self.fail("Invalid catalogue receipt accepted")
+                self.assertIsNone(port.successor_catalog)
+                self.assertEqual(port.accepts, [])
+                port.reader.join(_CHANNEL_TIMEOUT)
+
+        # The same marker is an error on a legacy generated Entis action,
+        # on Hy, on an offer, or on an explicitly closed no-action response.
+        legacy = dict(observed, after_us=0)
+        hy = dict(observed, accepted="start", scene="story_wait")
+        for channel, offer_row, action, packet in (
+                (_ENTIS_CHANNEL, offer, "config", legacy),
+                (_HY_CHANNEL, dict(offer, enabled=["start"]), "start", hy),
+                (_ENTIS_AUTHORED, dict(offer, successor_catalog="observed"), None, None),
+                (_ENTIS_AUTHORED, offer, None, {"kind": "closed", "nonce": nonce, "successor_catalog": "observed"})):
+            with self.subTest(channel=channel.flag, packet=packet):
+                port = make_port(channel, pack(channel, offer_row) + (pack(channel, packet) if packet else b""))
+                if packet is None:
+                    with self.assertRaises(Refused):
+                        port.read_offer()
+                else:
+                    port.read_offer()
+                    with self.assertRaises(Refused):
+                        if action is None:
+                            port.close()
+                        else:
+                            with port.actions[action]():
+                                self.fail("Catalog escaped the authored Entis action")
+                self.assertIsNone(port.successor_catalog)
+                port.reader.join(_CHANNEL_TIMEOUT)
+
     def test_entis_refusals_need_exact_phase_nonce_and_owned_exit(self):
         child = r"""
 import json, sys

@@ -12,8 +12,8 @@ import tempfile
 
 from adapters import entis_yosuga_native as native
 from compare import Refused, _discovery_view, _header, _mismatch, _state_key, compare, load_profile, read_trace
-from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_PORT_REFUSALS, TitlePortFailure,
-                           accepted_action, scene_state, start_entis_authored_title_port)
+from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_PORT_REFUSALS, ENTIS_SUCCESSOR_CATALOG_STATES,
+                           TitlePortFailure, accepted_action, scene_state, start_entis_authored_title_port)
 from native.windows_yosuga_inline import (DIALOGUE_EMPTY_LATCH_REASONS, DIALOGUE_PHASE_PREFIX,
                                           DIALOGUE_PHASES, DIALOGUE_WITNESS_REASONS)
 
@@ -239,13 +239,16 @@ def _port_title_only(game, godot, run, tree):
             if (len(rows) != 2 or rows[0] != accepted_action(action) or not terminal
                     or _state_key(rows[-1]) != after):
                 raise Refused("explore_settlement")
+            successor = port.successor_catalog
     except Exception as error:
         # Only this optional right diagnostic summarizes errors by stage.
         # Never forward exception text, stderr, paths, or child-supplied values.
         return _title_channel_failure(phase, error)
-    return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
-            "right": {"status": "observed", "enabled": list(offers), "accepted": rows[0]["fields"]["name"],
-                      "scene": rows[-1]["fields"]["scene"]}}, 3
+    right = {"status": "observed", "enabled": list(offers), "accepted": rows[0]["fields"]["name"],
+             "scene": rows[-1]["fields"]["scene"]}
+    if type(successor) is str and successor in ENTIS_SUCCESSOR_CATALOG_STATES:
+        right["successor_catalog"] = successor
+    return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run", "right": right}, 3
 
 
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None):

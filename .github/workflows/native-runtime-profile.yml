@@ -630,12 +630,13 @@ jobs:
                 $portRows = @()
                 $portExit = 2
               }
-              $seen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"accepted":"(?<action>config|continue)","enabled":\["\k<action>"(?<other>,"continue")?\],"scene":"(?<scene>config|load)","status":"observed"\},"status":"not_run"\}\z'
+              $seen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"accepted":"(?<action>config|continue)","enabled":\["\k<action>"(?<other>,"continue")?\],"scene":"(?<scene>config|load)","status":"observed"(?:,"successor_catalog":"(?<catalog>observed|unverified)")?\},"status":"not_run"\}\z'
               $refused = '\A\{"first":\{"kind":"(?<reason>profile_unavailable|unexpected_port_codec|entis_codec_unavailable|unverified_port_tree|unsupported_game_build|port_inputs_unavailable|port_prepare_failed|port_prepare_timeout|port_import_failed|port_import_timeout|port_launch_unverified|port_offer_unverified|port_offer_timeout|port_codec_not_loaded|port_game_boot_unverified|port_title_wait_unverified|port_title_poll_unverified|port_title_return_unverified|port_title_owner_unverified|port_title_targets_unavailable|port_title_projection_unverified|port_response_unverified|port_response_timeout|port_request_unverified|port_action_unverified|port_consume_arm_unverified|port_consume_not_observed|port_consume_command_unverified|port_consume_context_unverified|port_consume_output_unverified|port_consume_duplicate|port_ready_unverified|port_child_exit_unverified|port_game_close_unverified|port_cleanup_unverified|capture_unavailable)"\},"status":"not_run"\}\z'
               if ($portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256) {
                 if ($portExit -eq 3 -and $portRows[0] -cmatch $seen -and ($Matches.action -ceq 'config' -or !$Matches.other)) {
                   $offered = if ($Matches.other) { 'config_continue' } else { $Matches.action }
-                  $entisPortReceipt = 'ENTIS_PORT_TITLE={"comparison":"not_run","original":"not_run","right":"observed","enabled":"' + $offered + '","accepted":"' + $Matches.action + '","scene":"' + $Matches.scene + '"}'
+                  $catalog = if ($Matches.catalog) { ',"successor_catalog":"' + $Matches.catalog + '"' } else { '' }
+                  $entisPortReceipt = 'ENTIS_PORT_TITLE={"comparison":"not_run","original":"not_run","right":"observed","enabled":"' + $offered + '","accepted":"' + $Matches.action + '","scene":"' + $Matches.scene + '"' + $catalog + '}'
                   exit 0
                 }
                 if ($portExit -eq 2 -and $portRows[0] -cmatch $refused) {

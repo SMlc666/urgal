@@ -500,7 +500,8 @@ options at their defaults. An exact authenticated cache miss stops without
 warming or downloading. The same existing Entis codec and staged fixture
 are used, no original or Frida is started, and no artifacts are uploaded.
 The fixed `ENTIS_PORT_TITLE` receipt reports only allowed action, enabled set,
-and ready scene for an observed right; original and comparison remain
+ready scene and, when available in the protocol, `successor_catalog` for an
+observed right; original and comparison remain
 `not_run` even when the owned diagnostic succeeds. A negative is published
 after private cleanup, not as a raw Godot or Python error. Bootstrap
 (fingerprints, preparation, editor import), child launch and offer/response
@@ -526,8 +527,11 @@ own the controls, and reads a lease only once. Hidden, disabled, unbound and
 offscreen controls are not offered; duplicate keys or no eligible keys leave
 the catalog unverified. The bounded keys stay in process. They are not
 semantic actions, exact GUI pick receipts, or a claim about sliders,
-keyboard actions, or original Entis. Neither the title channel nor the
-ordinary player invokes this optional catalog by default.
+keyboard actions, or original Entis. Only the authored right-only title channel
+reads it once in the same independently verified ready frame, without a second
+input. It reports `observed` for a nonempty qualified catalog, otherwise
+`unverified` without revoking Config or Load readiness. The old action record
+without this field is still valid. No ordinary player mode reads the catalog.
 
 ## Title, Config, and return to Title
 
