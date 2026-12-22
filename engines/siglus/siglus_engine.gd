@@ -432,6 +432,7 @@ func boot(p_game_dir: String) -> Error:
 	_last_ir_sig = ""
 	renderer.clear_textures()
 	renderer.compute_capture_sha256 = false
+	renderer.build_rd_descriptors_on_execute = false
 	if audio_clock != null:
 		audio_clock.configure(48000, 48000, 0.0)
 	is_booted = true
@@ -561,10 +562,18 @@ func tick(delta_sec: float) -> void:
 		if ir_json.is_empty():
 			_fail_step("Native core marked Render IR dirty without providing a frame")
 			return
-		if _ir_frame_idx_re == null:
-			_ir_frame_idx_re = RegEx.new()
-			_ir_frame_idx_re.compile("\"frame_index\":\\d+")
-		var ir_sig: String = _ir_frame_idx_re.sub(ir_json, "", true)
+		var ir_sig: String = ir_json
+		var fi_pos: int = ir_json.find("\"frame_index\":")
+		if fi_pos >= 0:
+			var fi_end: int = fi_pos + 14
+			var json_len: int = ir_json.length()
+			while fi_end < json_len:
+				var ch: int = ir_json.unicode_at(fi_end)
+				if ch >= 48 and ch <= 57:
+					fi_end += 1
+				else:
+					break
+			ir_sig = ir_json.substr(0, fi_pos) + ir_json.substr(fi_end)
 		var can_skip_ir: bool = (
 			not _last_ir_sig.is_empty()
 			and ir_sig == _last_ir_sig
@@ -670,7 +679,7 @@ func _sync_render_ir_textures(plan: Dictionary) -> Dictionary:
 		if rgba8.size() != tw * th * 4:
 			return {"ok": false, "error": "Native Render IR texture '%s' size mismatch (%d != %d)" % [key, rgba8.size(), tw * th * 4]}
 		for tkey: String in targets:
-			var reg := renderer.register_texture(tkey, tw, th, rgba8)
+			var reg := renderer.register_texture(tkey, tw, th, rgba8, true)
 			if not bool(reg.get("ok", false)):
 				return reg
 			_uploaded_ir_texture_keys[tkey] = true

@@ -126,69 +126,105 @@ void main() {
 	int sc_b = int(p[1].w);
 	if (px < sc_l || px >= sc_r || py < sc_t || py >= sc_b) return;
 
-	float rect_l = p[2].x;
-	float rect_t = p[2].y;
-	float rect_w = p[2].z;
-	float rect_h = p[2].w;
-	float fx_center = float(px) + 0.5;
-	float fy_center = float(py) + 0.5;
-	float anchor_x = p[11].x;
-	float anchor_y = p[11].y;
-	float cos_r = p[11].z;
-	float sin_r = p[11].w;
-	vec2 rel = vec2(fx_center - anchor_x, fy_center - anchor_y);
-	vec2 unrot = vec2(rel.x * cos_r + rel.y * sin_r, -rel.x * sin_r + rel.y * cos_r);
-	if (unrot.x < rect_l || unrot.x >= rect_l + rect_w || unrot.y < rect_t || unrot.y >= rect_t + rect_h) return;
-
-	float uv_u = p[3].x + ((unrot.x - rect_l) / rect_w) * (p[3].z - p[3].x);
-	float uv_v = p[3].y + ((unrot.y - rect_t) / rect_h) * (p[3].w - p[3].y);
-
-	int tex_w = int(p[0].z);
-	int tex_h = int(p[0].w);
-	bool has_tex = (p[8].w > 0.5);
-	vec4 sc = has_tex ? sample_tex(tex_w, tex_h, uv_u, uv_v) : vec4(p[9].z, p[9].w, p[10].x, 1.0);
-
-	vec3 c_xf = sc.rgb;
-	float sa = sc.a * p[4].x; // alpha_mul
-
-	float mono = p[4].y;
-	float rev = p[4].z;
-	float bright = p[4].w;
-	float dark = p[5].x;
-	float color_rate = p[5].y;
-	vec3 tint = vec3(p[5].z, p[5].w, p[6].x);
-	vec3 c_add = vec3(p[6].y, p[6].z, p[6].w);
-
-	float mono_y = dot(c_xf, vec3(0.2989, 0.5886, 0.1145));
-	if (rev > 0.0) {
-		c_xf = mix(c_xf, vec3(1.0) - c_xf, rev);
-	}
-	if (mono > 0.0) {
-		c_xf = mix(c_xf, vec3(mono_y), mono);
-	}
-	if (bright > 0.0) {
-		c_xf += vec3(bright);
-	}
-	if (dark > 0.0) {
-		c_xf -= vec3(dark);
-	}
-	if (color_rate > 0.0) {
-		c_xf = mix(c_xf, tint, color_rate);
-	}
-	c_xf = clamp(c_xf + c_add, vec3(0.0), vec3(1.0));
+	uint flags = uint(p[10].w + 0.5);
+	bool pixel_aligned = (flags & 1u) != 0u;
+	bool has_color_fx = (flags & 2u) != 0u;
+	bool unrotated = (flags & 4u) != 0u;
 
 	int mask_mode = int(p[7].x);
 	bool alpha_test = (p[7].y > 0.5);
 	bool has_mask = (p[7].z > 0.5);
 	bool alpha_blend = (p[7].w > 0.5);
 	int blend_code = int(p[8].x);
+	float alpha_mul = p[4].x;
+	int didx = py * fb_w + px;
 
-	float final_gray = dot(c_xf, vec3(0.2989, 0.5886, 0.1145));
+	vec4 sc;
+	if (pixel_aligned) {
+		int tex_w = int(p[0].z);
+		int tex_h = int(p[0].w);
+		int origin_x = int(round(p[11].x + p[2].x));
+		int origin_y = int(round(p[11].y + p[2].y));
+		int tx_i = clamp(int(round(p[3].x * float(tex_w))) + (px - origin_x), 0, tex_w - 1);
+		int ty_i = clamp(int(round(p[3].y * float(tex_h))) + (py - origin_y), 0, tex_h - 1);
+		uint raw_px = tex_px[ty_i * tex_w + tx_i];
+		uint raw_a = raw_px >> 24u;
+		if (raw_a == 0u && alpha_blend && mask_mode != 1) {
+			return;
+		}
+		if (!has_color_fx && !has_mask && mask_mode != 1 && alpha_blend && blend_code == 0 && raw_a == 255u && alpha_mul >= 1.0) {
+			target_px[didx] = raw_px;
+			return;
+		}
+		sc = unpack_rgba8(raw_px);
+	} else {
+		float rect_l = p[2].x;
+		float rect_t = p[2].y;
+		float rect_w = p[2].z;
+		float rect_h = p[2].w;
+		float fx_center = float(px) + 0.5;
+		float fy_center = float(py) + 0.5;
+		vec2 rel = vec2(fx_center - p[11].x, fy_center - p[11].y);
+		vec2 unrot;
+		if (unrotated) {
+			unrot = rel;
+		} else {
+			float cos_r = p[11].z;
+			float sin_r = p[11].w;
+			unrot = vec2(rel.x * cos_r + rel.y * sin_r, -rel.x * sin_r + rel.y * cos_r);
+		}
+		if (unrot.x < rect_l || unrot.x >= rect_l + rect_w || unrot.y < rect_t || unrot.y >= rect_t + rect_h) return;
+
+		bool has_tex = (p[8].w > 0.5);
+		if (has_tex) {
+			float uv_u = p[3].x + ((unrot.x - rect_l) / rect_w) * (p[3].z - p[3].x);
+			float uv_v = p[3].y + ((unrot.y - rect_t) / rect_h) * (p[3].w - p[3].y);
+			sc = sample_tex(int(p[0].z), int(p[0].w), uv_u, uv_v);
+		} else {
+			sc = vec4(p[9].z, p[9].w, p[10].x, 1.0);
+		}
+	}
+
+	vec3 c_xf = sc.rgb;
+	float sa = sc.a * alpha_mul;
+	if (alpha_blend && mask_mode != 1 && sa <= 0.0) {
+		return;
+	}
+
+	if (has_color_fx) {
+		float mono = p[4].y;
+		float rev = p[4].z;
+		float bright = p[4].w;
+		float dark = p[5].x;
+		float color_rate = p[5].y;
+		vec3 tint = vec3(p[5].z, p[5].w, p[6].x);
+		vec3 c_add = vec3(p[6].y, p[6].z, p[6].w);
+
+		float mono_y = (mono > 0.0) ? dot(c_xf, vec3(0.2989, 0.5886, 0.1145)) : 0.0;
+		if (rev > 0.0) {
+			c_xf = mix(c_xf, vec3(1.0) - c_xf, rev);
+		}
+		if (mono > 0.0) {
+			c_xf = mix(c_xf, vec3(mono_y), mono);
+		}
+		if (bright > 0.0) {
+			c_xf += vec3(bright);
+		}
+		if (dark > 0.0) {
+			c_xf -= vec3(dark);
+		}
+		if (color_rate > 0.0) {
+			c_xf = mix(c_xf, tint, color_rate);
+		}
+		c_xf = clamp(c_xf + c_add, vec3(0.0), vec3(1.0));
+	}
+
+	float final_gray = (mask_mode == 1) ? dot(c_xf, vec3(0.2989, 0.5886, 0.1145)) : 0.0;
 	if (has_mask) {
 		int mw = max(1, int(p[8].y));
 		int mh = max(1, int(p[8].z));
-		float m_u = (fx_center - p[9].x + p[10].y) / float(mw);
-		float m_v = (fy_center - p[9].y + p[10].z) / float(mh);
+		float m_u = (float(px) + 0.5 - p[9].x + p[10].y) / float(mw);
+		float m_v = (float(py) + 0.5 - p[9].y + p[10].z) / float(mh);
 		vec4 mc = sample_mask(mw, mh, m_u, m_v);
 		c_xf *= mc.rgb;
 		sa *= mc.a;
@@ -200,9 +236,15 @@ void main() {
 		return;
 	}
 
-	int didx = py * fb_w + px;
 	if (!alpha_blend) {
 		target_px[didx] = pack_rgba8(vec4(c_xf, sa));
+		return;
+	}
+	if (sa <= 0.0) {
+		return;
+	}
+	if (blend_code == 0 && sa >= 1.0) {
+		target_px[didx] = pack_rgba8(vec4(c_xf, 1.0));
 		return;
 	}
 
@@ -277,21 +319,29 @@ void main() {
 	int opt0 = int(p[1].w);
 
 	int idx = py * fb_w + px;
-	vec4 under_c = unpack_rgba8(under_px[idx]);
-	vec4 curr_c = unpack_rgba8(curr_px[idx]);
-	vec4 next_c = unpack_rgba8(next_px[idx]);
-
-	vec4 out_c;
 	if (wipe_type == 300) {
 		float norm_x = float(px) / float(max(1, fb_w));
-		out_c = (norm_x < progress) ? next_c : curr_c;
+		target_px[idx] = (norm_x < progress) ? next_px[idx] : curr_px[idx];
+		return;
 	} else if (wipe_type == 301) {
 		float norm_y = float(py) / float(max(1, fb_h));
-		out_c = (norm_y < progress) ? next_c : curr_c;
-	} else if (wipe_type == 0 || wipe_type == 1 || wipe_type == 2) {
-		float t = (wipe_type == 1) ? 1.0 : ((wipe_type == 2) ? 0.0 : progress);
-		out_c = mix(next_c, curr_c, t);
+		target_px[idx] = (norm_y < progress) ? next_px[idx] : curr_px[idx];
+		return;
+	} else if (wipe_type == 1) {
+		target_px[idx] = curr_px[idx];
+		return;
+	} else if (wipe_type == 2) {
+		target_px[idx] = next_px[idx];
+		return;
+	}
+
+	vec4 curr_c = unpack_rgba8(curr_px[idx]);
+	vec4 next_c = unpack_rgba8(next_px[idx]);
+	vec4 out_c;
+	if (wipe_type == 0) {
+		out_c = mix(next_c, curr_c, progress);
 	} else if (has_mask && (wipe_type == 900 || (wipe_type >= 5 && wipe_type < 200))) {
+		vec4 under_c = unpack_rgba8(under_px[idx]);
 		float uv_x = (float(px) + 0.5) / float(fb_w);
 		float uv_y = (float(py) + 0.5) / float(fb_h);
 		vec4 mc = sample_mask(mw, mh, uv_x, uv_y);
@@ -301,6 +351,7 @@ void main() {
 		vec4 affected = mix(next_c, curr_c, reveal);
 		out_c = alpha_over_rgba(under_c, affected);
 	} else {
+		vec4 under_c = unpack_rgba8(under_px[idx]);
 		vec4 fb_mix = mix(curr_c, next_c, progress);
 		out_c = alpha_over_rgba(under_c, fb_mix);
 	}
@@ -729,6 +780,25 @@ func _clear_sprite_uset_cache() -> void:
 	_sprite_uset_cache.clear()
 
 
+func _evict_sprite_usets_for_rid(rid: RID) -> void:
+	if _sprite_uset_cache.is_empty() or not rid.is_valid():
+		return
+	var needle: String = str(rid.get_id())
+	var to_erase: Array[String] = []
+	for k: String in _sprite_uset_cache.keys():
+		var parts: PackedStringArray = k.split(":")
+		if parts.size() >= 3 and (parts[0] == needle or parts[1] == needle or parts[2] == needle):
+			to_erase.append(k)
+	for k: String in to_erase:
+		var urid: RID = _sprite_uset_cache[k]
+		_sprite_uset_cache.erase(k)
+		if _rd != null and urid.is_valid():
+			if _in_batch:
+				_pending_free_rids.append(urid)
+			else:
+				_rd.free_rid(urid)
+
+
 func clear_textures() -> void:
 	_clear_sprite_uset_cache()
 	if _rd == null:
@@ -745,8 +815,8 @@ func upload_texture(key: String, rgba8: PackedByteArray) -> void:
 	if not is_ready():
 		return
 	if _tex_rids.has(key):
-		_clear_sprite_uset_cache()
 		var old_rid: RID = _tex_rids[key]
+		_evict_sprite_usets_for_rid(old_rid)
 		if old_rid.is_valid():
 			_rd.free_rid(old_rid)
 		_tex_rids.erase(key)
@@ -820,7 +890,7 @@ func acquire_rt_buffer_zero(rt_name: String, byte_size: int) -> RID:
 		if existing.is_valid() and int(entry["size"]) == byte_size:
 			_rd.buffer_clear(existing, 0, byte_size)
 			return existing
-		_clear_sprite_uset_cache()
+		_evict_sprite_usets_for_rid(existing)
 		if existing.is_valid():
 			_rd.free_rid(existing)
 	var zeroes := PackedByteArray()
@@ -840,7 +910,7 @@ func acquire_rt_buffer(rt_name: String, rgba8: PackedByteArray) -> RID:
 		if existing.is_valid() and int(entry["size"]) == byte_size:
 			_rd.buffer_update(existing, 0, byte_size, rgba8)
 			return existing
-		_clear_sprite_uset_cache()
+		_evict_sprite_usets_for_rid(existing)
 		if existing.is_valid():
 			_rd.free_rid(existing)
 	var created: RID = _rd.storage_buffer_create(byte_size, rgba8)
@@ -923,7 +993,128 @@ func dispatch_sprite_2d(
 	var cl: int = _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(cl, _sprite_pipeline)
 	_rd.compute_list_bind_uniform_set(cl, uset, 0)
-	_rd.compute_list_dispatch(cl, int(ceil(float(disp_w) / 8.0)), int(ceil(float(disp_h) / 8.0)), 1)
+	_rd.compute_list_dispatch(cl, (disp_w + 7) >> 3, (disp_h + 7) >> 3, 1)
+	_rd.compute_list_end()
+	_finish_dispatch([])
+	return {"ok": true}
+
+
+func dispatch_sprite_2d_batch(
+	target_rid: RID,
+	fb_w: int,
+	fb_h: int,
+	textures: Dictionary,
+	sprites: Array
+) -> Dictionary:
+	if not is_ready():
+		return {"ok": false, "error": "RD backend not initialized"}
+	if sprites.is_empty():
+		return {"ok": true}
+	var prepared_usets: Array[RID] = []
+	var prepared_gx: PackedInt32Array = PackedInt32Array()
+	var prepared_gy: PackedInt32Array = PackedInt32Array()
+	var prepared_bboxes: PackedInt32Array = PackedInt32Array()
+	var target_id: int = target_rid.get_id()
+
+	# Phase 1: Upload params & resolve uniform sets BEFORE compute_list_begin().
+	for sp_var in sprites:
+		var sp: Dictionary = sp_var
+		var params_f32: PackedFloat32Array = sp["params"]
+		var bl: int = 0
+		var bt: int = 0
+		var br: int = fb_w
+		var bb: int = fb_h
+		if params_f32.size() >= 52:
+			bl = int(params_f32[48])
+			bt = int(params_f32[49])
+			br = int(params_f32[50])
+			bb = int(params_f32[51])
+		var disp_w: int = maxi(0, br - bl)
+		var disp_h: int = maxi(0, bb - bt)
+		if disp_w <= 0 or disp_h <= 0:
+			continue
+		var tex_rid: RID = _ensure_tex_rid(String(sp["tex_key"]), textures)
+		var mask_rid: RID = _ensure_tex_rid(String(sp["mask_key"]), textures)
+		var p_bytes: PackedByteArray = params_f32.to_byte_array()
+		var p_size: int = p_bytes.size()
+		var slot: int = _batch_sprite_idx
+		_batch_sprite_idx += 1
+		var p_rid: RID
+		if slot < _sprite_params_pool.size() and _sprite_params_pool[slot].is_valid() and _sprite_params_sizes[slot] == p_size:
+			p_rid = _sprite_params_pool[slot]
+			_rd.buffer_update(p_rid, 0, p_size, p_bytes)
+		else:
+			p_rid = _rd.storage_buffer_create(p_size, p_bytes)
+			if slot < _sprite_params_pool.size():
+				var old_prid: RID = _sprite_params_pool[slot]
+				if old_prid.is_valid():
+					_clear_sprite_uset_cache()
+					if _in_batch:
+						_pending_free_rids.append(old_prid)
+					else:
+						_rd.free_rid(old_prid)
+				_sprite_params_pool[slot] = p_rid
+				_sprite_params_sizes[slot] = p_size
+			else:
+				_sprite_params_pool.append(p_rid)
+				_sprite_params_sizes.append(p_size)
+		var ukey: String = "%d:%d:%d:%d" % [target_id, tex_rid.get_id(), mask_rid.get_id(), slot]
+		var uset: RID
+		if _sprite_uset_cache.has(ukey):
+			uset = _sprite_uset_cache[ukey]
+		else:
+			var uniforms: Array[RDUniform] = [
+				_make_storage_uniform(0, target_rid),
+				_make_storage_uniform(1, tex_rid),
+				_make_storage_uniform(2, mask_rid),
+				_make_storage_uniform(3, p_rid),
+			]
+			uset = _rd.uniform_set_create(uniforms, _sprite_shader, 0)
+			_sprite_uset_cache[ukey] = uset
+		prepared_usets.append(uset)
+		prepared_gx.append((disp_w + 7) >> 3)
+		prepared_gy.append((disp_h + 7) >> 3)
+		prepared_bboxes.append(bl)
+		prepared_bboxes.append(bt)
+		prepared_bboxes.append(br)
+		prepared_bboxes.append(bb)
+
+	if prepared_usets.is_empty():
+		return {"ok": true}
+
+	# Phase 2: Record all sprites in ONE compute list, inserting barriers only on bbox overlap.
+	var cl: int = _rd.compute_list_begin()
+	_rd.compute_list_bind_compute_pipeline(cl, _sprite_pipeline)
+	var dirty_l: int = 0
+	var dirty_t: int = 0
+	var dirty_r: int = 0
+	var dirty_b: int = 0
+	var has_dirty: bool = false
+	for i in range(prepared_usets.size()):
+		var bi: int = i * 4
+		var bl: int = prepared_bboxes[bi]
+		var bt: int = prepared_bboxes[bi + 1]
+		var br: int = prepared_bboxes[bi + 2]
+		var bb: int = prepared_bboxes[bi + 3]
+		if has_dirty and bl < dirty_r and br > dirty_l and bt < dirty_b and bb > dirty_t:
+			_rd.compute_list_add_barrier(cl)
+			dirty_l = bl
+			dirty_t = bt
+			dirty_r = br
+			dirty_b = bb
+		elif has_dirty:
+			dirty_l = mini(dirty_l, bl)
+			dirty_t = mini(dirty_t, bt)
+			dirty_r = maxi(dirty_r, br)
+			dirty_b = maxi(dirty_b, bb)
+		else:
+			dirty_l = bl
+			dirty_t = bt
+			dirty_r = br
+			dirty_b = bb
+			has_dirty = true
+		_rd.compute_list_bind_uniform_set(cl, prepared_usets[i], 0)
+		_rd.compute_list_dispatch(cl, prepared_gx[i], prepared_gy[i], 1)
 	_rd.compute_list_end()
 	_finish_dispatch([])
 	return {"ok": true}

@@ -56,6 +56,7 @@ var _last_capture: Dictionary = {}
 var _last_execution_backend: String = ""
 var _rd_backend: Object = null
 var compute_capture_sha256: bool = true
+var build_rd_descriptors_on_execute: bool = true
 
 static var _clear_rgba8_cache: Dictionary = {}
 
@@ -101,7 +102,7 @@ func clear_textures() -> void:
 		_rd_backend.clear_textures()
 
 
-func register_texture(key: String, width: int, height: int, rgba8: PackedByteArray) -> Dictionary:
+func register_texture(key: String, width: int, height: int, rgba8: PackedByteArray, take_ownership: bool = false) -> Dictionary:
 	if key.is_empty():
 		return _fail("register_texture: empty key")
 	if width <= 0 or height <= 0:
@@ -109,7 +110,7 @@ func register_texture(key: String, width: int, height: int, rgba8: PackedByteArr
 	var expected: int = width * height * 4
 	if rgba8.size() != expected:
 		return _fail("register_texture: byte size %d != expected %d" % [rgba8.size(), expected])
-	var dup_bytes: PackedByteArray = rgba8.duplicate()
+	var dup_bytes: PackedByteArray = rgba8 if take_ownership else rgba8.duplicate()
 	_textures[key] = {
 		"width": width,
 		"height": height,
@@ -731,6 +732,31 @@ static func _pack_sprite_2d_rd_params(
 	var blend_state: Dictionary = cmd["blend_state"]
 	var alpha_blend: float = 1.0 if bool(blend_state.get("alpha_blend", true)) else 0.0
 	var alpha_test: float = 1.0 if bool(blend_state.get("alpha_test", false)) else 0.0
+	var u_mono: float = clampf(float(int(uniforms.get("mono", 0))) / 255.0, 0.0, 1.0)
+	var u_rev: float = clampf(float(int(uniforms.get("reverse", 0))) / 255.0, 0.0, 1.0)
+	var u_bright: float = clampf(float(int(uniforms.get("bright", 0))) / 255.0, 0.0, 1.0)
+	var u_dark: float = clampf(float(int(uniforms.get("dark", 0))) / 255.0, 0.0, 1.0)
+	var u_crate: float = clampf(float(int(uniforms.get("color_rate", 0))) / 255.0, 0.0, 1.0)
+	var unrotated: bool = absf(sin_r) < 1e-6 and absf(cos_r - 1.0) < 1e-6
+	var origin_x: float = anchor_x + quad_x0
+	var origin_y: float = anchor_y + quad_y0
+	var uv_x0_px: float = uv_u0 * float(tex_w)
+	var uv_y0_px: float = uv_v0 * float(tex_h)
+	var pixel_aligned: bool = (
+		has_tex
+		and unrotated
+		and absf(origin_x - round(origin_x)) < 1e-4
+		and absf(origin_y - round(origin_y)) < 1e-4
+		and absf(uv_x0_px - round(uv_x0_px)) < 1e-4
+		and absf(uv_y0_px - round(uv_y0_px)) < 1e-4
+		and absf(quad_w - (uv_u1 - uv_u0) * float(tex_w)) < 1e-4
+		and absf(quad_h - (uv_v1 - uv_v0) * float(tex_h)) < 1e-4
+	)
+	var has_color_fx: bool = (
+		u_mono > 0.0 or u_rev > 0.0 or u_bright > 0.0 or u_dark > 0.0 or u_crate > 0.0
+		or absf(add_r) > 1e-6 or absf(add_g) > 1e-6 or absf(add_b) > 1e-6
+	)
+	var shader_flags: int = (1 if pixel_aligned else 0) | (2 if has_color_fx else 0) | (4 if unrotated else 0)
 
 	var params := PackedFloat32Array([
 		# p[0]
@@ -742,14 +768,9 @@ static func _pack_sprite_2d_rd_params(
 		# p[3]
 		uv_u0, uv_v0, uv_u1, uv_v1,
 		# p[4]
-		eff_alpha,
-		clampf(float(int(uniforms.get("mono", 0))) / 255.0, 0.0, 1.0),
-		clampf(float(int(uniforms.get("reverse", 0))) / 255.0, 0.0, 1.0),
-		clampf(float(int(uniforms.get("bright", 0))) / 255.0, 0.0, 1.0),
+		eff_alpha, u_mono, u_rev, u_bright,
 		# p[5]
-		clampf(float(int(uniforms.get("dark", 0))) / 255.0, 0.0, 1.0),
-		clampf(float(int(uniforms.get("color_rate", 0))) / 255.0, 0.0, 1.0),
-		tint_r, tint_g,
+		u_dark, u_crate, tint_r, tint_g,
 		# p[6]
 		tint_b, add_r, add_g, add_b,
 		# p[7]
@@ -759,7 +780,7 @@ static func _pack_sprite_2d_rd_params(
 		# p[9]
 		float(int(uniforms.get("mask_offset_x", 0))), float(int(uniforms.get("mask_offset_y", 0))), solid_r, solid_g,
 		# p[10]
-		solid_b, float(int(uniforms.get("mask_center_x", 0))), float(int(uniforms.get("mask_center_y", 0))), 0.0,
+		solid_b, float(int(uniforms.get("mask_center_x", 0))), float(int(uniforms.get("mask_center_y", 0))), float(shader_flags),
 		# p[11]
 		anchor_x, anchor_y, cos_r, sin_r,
 		# p[12] screen-space dispatch bbox
@@ -982,6 +1003,7 @@ func _execute_draw_plan_rd_vulkan(
 		var target_rid: RID = rt_rids[rt_name]
 
 		var cmds: Array = p_dict["commands"]
+		var pending_sprites: Array = []
 		for ci in range(cmds.size()):
 			var c_dict: Dictionary = cmds[ci]
 			var cpath: String = "%s.commands[%d]" % [ppath, ci]
@@ -991,11 +1013,7 @@ func _execute_draw_plan_rd_vulkan(
 				err_out = String(clip_res.get("error", "invalid scissor_rect"))
 				break
 
-			if ckind == "clear":
-				var u_clear: Dictionary = c_dict["uniforms"]
-				target_rid = _rd_backend.acquire_rt_buffer(rt_name, _clear_rgba8_buffer_readonly(lw, lh, u_clear.get("clear_color", clear_var)))
-				rt_rids[rt_name] = target_rid
-			elif ckind == "sprite_2d":
+			if ckind == "sprite_2d":
 				var b_res: Dictionary = _resolve_blend_code(c_dict["blend_state"], "%s.blend_state" % cpath)
 				if not bool(b_res.get("ok", false)):
 					err_out = String(b_res.get("error", "invalid blend"))
@@ -1005,14 +1023,20 @@ func _execute_draw_plan_rd_vulkan(
 					err_out = String(packed.get("error", "pack sprite_2d failed"))
 					break
 				if not bool(packed.get("skip", false)):
-					var d_res: Dictionary = _rd_backend.dispatch_sprite_2d(
-						target_rid, lw, lh,
-						String(packed["tex_key"]), String(packed["mask_key"]),
-						_textures, packed["params"]
-					)
-					if not bool(d_res.get("ok", false)):
-						err_out = String(d_res.get("error", "dispatch_sprite_2d failed"))
-						break
+					pending_sprites.append(packed)
+				continue
+
+			if not pending_sprites.is_empty():
+				var bd_res: Dictionary = _rd_backend.dispatch_sprite_2d_batch(target_rid, lw, lh, _textures, pending_sprites)
+				pending_sprites.clear()
+				if not bool(bd_res.get("ok", false)):
+					err_out = String(bd_res.get("error", "dispatch_sprite_2d_batch failed"))
+					break
+
+			if ckind == "clear":
+				var u_clear: Dictionary = c_dict["uniforms"]
+				target_rid = _rd_backend.acquire_rt_buffer(rt_name, _clear_rgba8_buffer_readonly(lw, lh, u_clear.get("clear_color", clear_var)))
+				rt_rids[rt_name] = target_rid
 			elif ckind == "wipe_composite" or ckind == "page_wipe":
 				var uniforms: Dictionary = c_dict["uniforms"]
 				var tex_keys: Dictionary = c_dict["texture_keys"]
@@ -1168,6 +1192,11 @@ func _execute_draw_plan_rd_vulkan(
 				err_out = "%s: unhandled command kind '%s'" % [cpath, ckind]
 				break
 
+		if err_out.is_empty() and not pending_sprites.is_empty():
+			var bd_tail: Dictionary = _rd_backend.dispatch_sprite_2d_batch(target_rid, lw, lh, _textures, pending_sprites)
+			pending_sprites.clear()
+			if not bool(bd_tail.get("ok", false)):
+				err_out = String(bd_tail.get("error", "dispatch_sprite_2d_batch failed"))
 		if not err_out.is_empty():
 			break
 		if pass_kind == "emote_compose" and rt_rids.has(rt_name):
@@ -1224,11 +1253,15 @@ func _execute_draw_plan_rd_vulkan(
 func execute_draw_plan(plan: Variant, target_fb: Variant = null) -> Dictionary:
 	_last_execution_backend = ""
 	_last_capture = {}
-	var rd_res: Dictionary = build_rd_pass_descriptors(plan)
-	if not bool(rd_res.get("ok", false)):
-		return rd_res
+	var rd_res: Dictionary = {"ok": true, "rd_passes": []}
+	if build_rd_descriptors_on_execute:
+		rd_res = build_rd_pass_descriptors(plan)
+		if not bool(rd_res.get("ok", false)):
+			return rd_res
 
 	var st: Dictionary = _validate_plan_structure(plan)
+	if not bool(st.get("ok", false)):
+		return st
 	var lw: int = int(st["width"])
 	var lh: int = int(st["height"])
 	var passes: Array = st["passes"]
