@@ -9,7 +9,7 @@ const VOICED_INK := preload("res://tools/runtime_compare/drivers/hy_voiced_ink.g
 
 # The scoped live port offer is independent of any reference's choices.
 # Addresses, positions and owner identities never leave the adapter.
-static func observe_title_actions(host: UrgalLauncher) -> Dictionary:
+static func observe_title_actions(host: UrgalLauncher, album := false) -> Dictionary:
 	var player := host.active_player as KogadoHyMainPlayer
 	var owner := _title_owner(host, player)
 	if owner.is_empty() or not player.title_pressed.is_empty():
@@ -21,7 +21,10 @@ static func observe_title_actions(host: UrgalLauncher) -> Dictionary:
 	if scale <= 0.0:
 		return {}
 	var targets := {}
-	for name: String in ["start", "free_play"]:
+	var names := ["start", "free_play"]
+	if album and player.extra_ui_renderer.uses_authored_form("TAlbumMenu"):
+		names.append("album")
+	for name: String in names:
 		if not player.surface_renderer.has_touch_title_action(name, "", true):
 			continue
 		var logical := player.surface_renderer.title_rect(name).get_center()
@@ -44,12 +47,12 @@ static func _title_owner(host: UrgalLauncher, player: KogadoHyMainPlayer) -> Arr
 
 # One ordinary viewport gesture. The receipt is emitted by HyFormInput after
 # its real matched release called HyFormActions, independently of the canvas.
-static func submit_title_action(host: UrgalLauncher, offer: Dictionary, name: String) -> Dictionary:
+static func submit_title_action(host: UrgalLauncher, offer: Dictionary, name: String, album := false) -> Dictionary:
 	if offer.get("spent") != false or not offer.get("owner") is Array or not offer.get("targets") is Dictionary:
 		return {}
 	offer.spent = true
 	var player := host.active_player as KogadoHyMainPlayer
-	var live := observe_title_actions(host)
+	var live := observe_title_actions(host, album)
 	if live.is_empty() or live.owner != offer.owner or live.targets != offer.targets or not live.targets.has(name):
 		return {}
 	var viewport := player.get_viewport()
@@ -58,7 +61,7 @@ static func submit_title_action(host: UrgalLauncher, offer: Dictionary, name: St
 	var move := InputEventMouseMotion.new()
 	move.position = point
 	viewport.push_input(move, true)
-	var hover_offer := observe_title_actions(host)
+	var hover_offer := observe_title_actions(host, album)
 	if hover_offer.is_empty() or hover_offer.owner != live.owner or hover_offer.targets != live.targets \
 			or viewport.gui_get_hovered_control() != fb or player.title_hovered != name:
 		return {}

@@ -22,8 +22,9 @@ var _calendar_mode_delivery := false
 var _tone_codec: Object
 var _tone_input := PackedByteArray()
 var _tone_result: Image
+var _tone_generation := 0
 var _cached_tone := -1
-# A single settled MesText panel; never reuse an inferred transparent ink layer.
+# One settled text result shared by MesWin and NovelWin. No inferred alpha ink.
 var _mes_text_key := []
 var _mes_text_font: HyBitmapFont
 var _mes_text_base := PackedByteArray()
@@ -341,6 +342,7 @@ func _draw_novel_tone(dst: UrgalSurface, area: Rect2i, step := 5) -> void:
 				shaded[at + 1] = _half6[raw[at + 1]]
 				shaded[at + 2] = _half5[raw[at + 2]]
 		_tone_result = Image.create_from_data(area.size.x, area.size.y, false, Image.FORMAT_RGBA8, shaded)
+		_tone_generation += 1
 	dst.image.blit_rect(_tone_result, Rect2i(Vector2i.ZERO, area.size), area.position)
 
 
@@ -484,10 +486,14 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 				_draw_novel_tone(dst, area, cut)
 		return
 	var novel := tree.visible("NovelWin")
+	var steady_tone := Rect2i()
 	if novel:
 		var area := tree.rect("NovelWin").intersection(Rect2i(Vector2i.ZERO, dst.image.get_size()))
+		var step := int(state.get("novel_step", 5))
 		if area.has_area():
-			_draw_novel_tone(dst, area, int(state.get("novel_step", 5)))
+			_draw_novel_tone(dst, area, step)
+			if step == 5:
+				steady_tone = area
 		if state.get("novel_panel_busy", false):
 			return
 	elif tree.visible("MesWin"):
@@ -506,8 +512,8 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	if novel:
 		var layout := novel_cell_layout(message, visible_chars)
 		var bounds := tree.rect(text_id)
-		if tree.visible(text_id) and not layout.visible.is_empty():
-			font.draw_text_cells(dst, layout.visible, bounds, NOVEL_CELL)
+		if tree.visible(text_id):
+			_draw_novel_text(dst, font, layout.visible, bounds, steady_tone, bool(state.get("waiting_click", false)))
 		# 4320B0: the authored NovelWait offset is only a designer default.
 		# The runtime cursor follows the text origin, in its parent's space.
 		var wait := tree.node("NovelWait")
@@ -607,6 +613,49 @@ func _clear_mes_text_cache() -> void:
 	_mes_text_font = null
 	_mes_text_base = PackedByteArray()
 	_mes_text_result = null
+
+
+func _draw_novel_text(dst: UrgalSurface, font: HyBitmapFont, visible: String, bounds: Rect2i,
+		steady_tone: Rect2i, waiting: bool) -> void:
+	if visible.is_empty():
+		if _mes_text_key.size() == 5:
+			_clear_mes_text_cache()
+		return
+	var limit := Layout.NOVEL_TEXT_RECT.size
+	if visible.length() < 16 or not bounds.has_area() or not steady_tone.encloses(bounds) \
+			or bounds.size.x > limit.x or bounds.size.y > limit.y \
+			or dst.image.get_format() != Image.FORMAT_RGBA8 or dst.image.has_mipmaps():
+		font.draw_text_cells(dst, visible, bounds, NOVEL_CELL)
+		return
+	var revision := font.glyph_revision()
+	# The tone canvas was just restored before ink. Its generation changes
+	# on any input byte/tone change; an exact enclosing rect fixes placement.
+	var identity := [bounds, revision, _tone_generation, steady_tone]
+	var kept := ""
+	if _mes_text_result != null and _mes_text_font == font and _mes_text_key.size() == 5 \
+			and _mes_text_key.slice(1) == identity:
+		var prior := String(_mes_text_key[0])
+		if visible.begins_with(prior):
+			kept = prior
+	if kept.is_empty():
+		font.draw_text_cells(dst, visible, bounds, NOVEL_CELL)
+	else:
+		dst.image.blit_rect(_mes_text_result, Rect2i(Vector2i.ZERO, bounds.size), bounds.position)
+		if kept.length() < visible.length():
+			# Prefix pixels are already blended. Continue ink/shadow in the
+			# exact same order, inside the original full clipping rectangle.
+			var cell := Vector2i(kept.length() - kept.rfind("\n") - 1, kept.count("\n"))
+			font.draw_text_cells(dst, visible.substr(kept.length()), bounds, NOVEL_CELL,
+				Color.WHITE, Color(0, 0, 0, 0.85), cell)
+	if not waiting or kept == visible:
+		return
+	if font.glyph_revision() == revision and font.has_stable_glyphs(visible):
+		_mes_text_font = font
+		_mes_text_key = [visible] + identity
+		_mes_text_base = PackedByteArray()
+		_mes_text_result = dst.image.get_region(bounds)
+	else:
+		_clear_mes_text_cache()
 
 
 func _draw_mes_text(dst: UrgalSurface, font: HyBitmapFont, message: String, bounds: Rect2i,

@@ -300,7 +300,10 @@ class ExplorationTests(unittest.TestCase):
                     if not omit:
                         rows.append(t.event("visual.begin", 100 + delay, active=True))
                     changed = replayed and (side, "replayed_payload_drift") in t.faults
-                    rows.append(t.event("visual.end", 900, active=changed))
+                    later = -250 if (side, "early_shop_end") in t.faults else 0
+                    if replayed and (side, "replayed_end_timing_drift") in t.faults:
+                        later = 0
+                    rows.append(t.event("visual.end", 900 + later, active=changed))
                 if name == "show_film":
                     effects = []
                     delay = 300 if (side, "delay") in t.faults else 0
@@ -315,7 +318,8 @@ class ExplorationTests(unittest.TestCase):
                         first, second = effects[:2]
                         effects[:2] = [dict(second, t_us=first["t_us"]), dict(first, t_us=second["t_us"])]
                     rows.extend(effects)
-                    rows.extend(t.event(event, 800) for event in t.extra_effects.get(side, ()))
+                    extra_time = 700 if (side, "early_extra_effects") in t.faults else 800
+                    rows.extend(t.event(event, extra_time) for event in t.extra_effects.get(side, ()))
                     rows.append(t.event("visual.end", 900, active=False))
                 if (side, "wrong_end_" + name) in t.faults:
                     rows.append(t.event("scene.ready", 1000, place="stale"))
@@ -769,6 +773,41 @@ class ExplorationTests(unittest.TestCase):
                                                     "first": {"kind": "replay_changed"}})
                 self.assertIn({"at": ("enter_shop", "show_film"), "kind": "blocked_branch"}, r["frontier"])
                 self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
+
+    def test_replay_rejects_later_timing_drift_even_when_first_diff_is_unchanged(self):
+        self.p["events"]["visual.end"]["max_delta_us"] = 200
+        self.faults = {("right", "late_shop_visual"), ("right", "early_shop_end")}
+        stable = self.run_explorer()
+        self.assertEqual(stable["results"][-2]["first"]["event"], "visual.begin")
+        self.assertEqual(stable["results"][-2]["timing_diffs"], {
+            "entries": [{"step": 1, "event": "visual.begin", "side": "right"},
+                        {"step": 2, "event": "visual.end", "side": "left"}],
+            "omitted_occurrences": 0})
+        self.assertEqual(stable["results"][-1]["status"], "pass")
+        self.calls.clear()
+        self.faults.add(("right", "replayed_end_timing_drift"))
+        changed = self.run_explorer()
+        self.assertEqual(changed["results"][-2], stable["results"][-2])
+        self.assertEqual(changed["results"][-1], {
+            "path": ("enter_shop", "show_film"), "status": "not_run",
+            "first": {"kind": "replay_changed"}})
+        self.assertFalse(any(name == "show_film" for _, _, name in self.calls))
+
+    def test_timing_diff_list_is_bounded_and_requires_identical_typed_sequences(self):
+        count = MAX_EVENT_COUNT_DIFFS + 3
+        self.p["events"]["effect.phase"] = {"fields": {}, "max_delta_us": 50}
+        self.extra_effects = {side: ["effect.phase"] * count for side in ("left", "right")}
+        self.faults = {("right", "early_extra_effects")}
+        report = self.run_explorer()
+        self.assertEqual(report["results"][-1]["timing_diffs"], {
+            "entries": [{"step": i, "event": "effect.phase", "side": "left"}
+                        for i in range(3, 3 + MAX_EVENT_COUNT_DIFFS)],
+            "omitted_occurrences": 3})
+        self.calls.clear()
+        self.faults.add(("right", "omit_audio"))
+        report = self.run_explorer()
+        self.assertEqual(report["results"][-1]["first"]["kind"], "missing_event")
+        self.assertNotIn("timing_diffs", report["results"][-1])
 
     def test_replay_of_passing_edge_rejects_changed_typed_window(self):
         # Same ready scene/catalog and same verdict on both runs are not
@@ -1642,7 +1681,7 @@ def _hy_generated_profile():
 
 
 @contextmanager
-def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None):
+def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None, album=None):
     project = ROOT.parent.parent
     with tempfile.TemporaryDirectory(prefix="urgal-hy-authored-fixture-") as workspace:
         folder = Path(workspace).resolve(strict=True)
@@ -1650,7 +1689,7 @@ def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None):
             [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
              "res://" + _HY_CHANNEL.script, "--", "--stage-generated-hy-title-fixture", folder.as_posix()]
             + (["--generated-authored-read"] if authored_read else [f"--generated-story-{story}"] if story
-               else [f"--generated-rhythm-{rhythm}"] if rhythm else []),
+               else [f"--generated-rhythm-{rhythm}"] if rhythm else [f"--generated-album-{album}"] if album else []),
             cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
         self.assertTrue(len(prep.stdout) <= 8192 and prep.returncode == 0
                         and prep.stdout.splitlines().count(b"HY_GENERATED_TITLE_FIXTURE=READY") == 1
@@ -1745,6 +1784,83 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             self.assertEqual(port.proc.returncode, 0)
             self.assertEqual([s["action"] for s in port.acceptance_timings], port.history)
             _assert_observed_durations(self, port.acceptance_timings)
+
+    def test_owned_album_discovers_new_rendered_successors_and_returns_on_real_noise_endpoint(self):
+        from title_channel import _HY_POINTER_EVENTS
+
+        tree = "c" * 40  # Staged owned fixture, not an observation of the original.
+        profile = {**self.profile, "id": "hy_owned_album",
+                   "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}, "events": _HY_POINTER_EVENTS}
+        candidates = {"none": {"album": "page_1"},
+                      "page_1": {"album_exit": "none", "album_page_two": "page_2"},
+                      "page_2": {"album_exit": "none", "album_page_one": "page_1"}}
+
+        # Independently authored semantic reference. No coordinates, renderer
+        # state/metadata, authored component names or fixed route.
+        class Reference:
+            header = _channel_header(profile, "left")
+            selection = "none"
+
+            def __init__(self):
+                self.actions = {name: partial(self.act, name) for options in candidates.values() for name in options}
+
+            def observe(self):
+                fields = {"scene": "title" if self.selection == "none" else "album", "selection": self.selection}
+                return {"state": {"event": "scene.ready", "t_us": 0, "fields": fields},
+                        "enabled": list(candidates[self.selection]), "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def act(self, name):
+                self.selection = candidates[self.selection][name]
+                yield stream(self.header, _accepted_action(name), self.observe()["state"], {"end": True})
+
+        @contextmanager
+        def left():
+            yield Reference()
+
+        live = []
+        with _stage_hy_fixture(self, album="open") as (project, game):
+            @contextmanager
+            def right():
+                with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree,
+                                                     project=project, diagnostic=True, album_entry=True) as port:
+                    live.append(port)
+                    yield port
+
+            report = explore(profile, left, right, max_depth=3, max_edges=6, report_extra_actions=True)
+        expected = {("album",), ("album", "album_exit"), ("album", "album_page_two"),
+                    ("album", "album_exit", "album"), ("album", "album_page_two", "album_exit"),
+                    ("album", "album_page_two", "album_page_one")}
+        self.assertEqual({tuple(p.history) for p in live if p.history}, expected, report)
+        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"},
+                         expected, report)
+        self.assertEqual(report["status"], "not_run", report)  # Positive attestations, not exhaustive parity.
+        self.assertTrue(all(p.proc.returncode == 0 and p.action_limit == 8 for p in live))
+
+    def test_owned_album_disabled_and_legacy_opt_out_never_dispatch(self):
+        from title_channel import _HY_POINTER_EVENTS, _hy_pointer_state
+
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": _HY_POINTER_EVENTS}
+        for state in ({"scene": "album", "selection": "page_1"}, {"scene": "album", "selection": "page_3"}):
+            with self.assertRaisesRegex(Refused, "^explore_settlement$"):
+                _hy_pointer_state(state, album_entry=state["selection"] == "page_3")
+        with _stage_hy_fixture(self, album="disabled") as (project, game):
+            launch = partial(start_hy_authored_pointer_port, self.godot, profile, game, port_tree=tree, project=project)
+            with launch(diagnostic=True) as legacy:
+                self.assertNotIn("album", legacy.observe()["enabled"])
+                self.assertNotIn("album", legacy.actions)
+            with launch(diagnostic=True, album_entry=True) as port:
+                with port.actions["album"]():
+                    self.assertEqual(port.observe()["enabled"], ["album_exit"])
+                    for name in ("album", "album_page_one", "album_page_two"):
+                        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions[name]():
+                            self.fail("did not refuse a foreign, selected or disabled control")
+                self.assertEqual(port.history, ["album"])
+                with port.actions["album_exit"]():
+                    self.assertEqual(port.observe()["state"]["fields"], {"scene": "title", "selection": "none"})
+            self.assertEqual(port.proc.returncode, 0)
 
     def test_owned_local_choices_discover_unknown_sites_and_revisit_only_current_slots(self):
         from title_channel import HY_LOCAL_CHOICE_ADAPTER, HY_LOCAL_CHOICE_EVENTS, start_hy_local_choice_port

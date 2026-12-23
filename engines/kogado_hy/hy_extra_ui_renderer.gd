@@ -24,11 +24,13 @@ const MUSIC_ACTIONS := {
 	"BtnIxFwd": "next", "BtnRepeat": "repeat_one", "BtnLoop": "repeat_all",
 }
 const SONG_ACTIONS := {"BtnBack": "back", "BtnNext": "next", "BtnPlay": "play", "BtnExit": "exit"}
+const ALBUM_PAGES := ["album_page_one", "album_page_two"]
 var _music := HyTree.new()
-var _album := HyTree.new()
+var _album := HyTree.new(true)
+var _album_projection := []
 var album_wave := preload("res://engines/kogado_hy/hy_album_wave.gd").new()
 var _town := HyTree.new()
-var _song := HyTree.new(true) # Track only the form with a pointer observation channel.
+var _song := HyTree.new(true)
 var _song_projection := 0
 var _song_projected_revision := -1
 var _song_projected_framebuffer := 0
@@ -335,6 +337,14 @@ func has_submitted_song_projection(fb: UrgalFramebuffer, selected_code: String) 
 func _song_release_targets(fb: UrgalFramebuffer, selected_code: String) -> Dictionary:
 	if not has_submitted_song_projection(fb, selected_code):
 		return {}
+	var bindings := {}
+	for action: String in _song_actions:
+		if song_action_enabled(action):
+			bindings[_song_actions[action]] = action
+	return _form_release_targets(_song, fb, bindings)
+
+
+func _form_release_targets(tree: HyTree, fb: UrgalFramebuffer, bindings: Dictionary) -> Dictionary:
 	var box := fb.get_global_rect()
 	var logical := Vector2(fb.logical_size)
 	var scale := minf(box.size.x / logical.x, box.size.y / logical.y)
@@ -346,11 +356,7 @@ func _song_release_targets(fb: UrgalFramebuffer, selected_code: String) -> Dicti
 	var admits := func(point: Vector2i) -> bool:
 		var screen: Vector2 = project.call(point)
 		return visible.has_point(screen) and fb.screen_to_logical(screen) == point
-	var bindings := {}
-	for action: String in _song_actions:
-		if song_action_enabled(action):
-			bindings[_song_actions[action]] = action
-	var targets := _song.release_action_targets(bindings, Rect2i(Vector2i.ZERO, fb.logical_size), admits)
+	var targets := tree.release_action_targets(bindings, Rect2i(Vector2i.ZERO, fb.logical_size), admits)
 	for action: String in targets:
 		var point: Vector2i = targets[action]
 		targets[action] = [point, project.call(point)]
@@ -474,11 +480,13 @@ func get_album_unlocked_variants(slot_idx: int, unlocked_cgs: Array) -> Array[in
 
 
 func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -1, good_ends: int = 0, bad_ends: int = 0, unlocked_cgs: Array = [], viewing_variant_idx: int = 0) -> bool:
+	_album_projection.clear()
 	if surface_renderer == null or surface_renderer.framebuffer == null or not uses_authored_form("TAlbumMenu"):
 		return false
 	var dst := surface_renderer.framebuffer.surface
 
-	_album.set_state("LightPanel", {"visible": false})
+	var light := viewing_cg_idx < 0 and _thumbs.has(hovered_slot) and _album.interactive(_thumbs[hovered_slot])
+	_album.set_state("LightPanel", {"visible": light})
 	_album.set_state("PicturePanel", {"visible": viewing_cg_idx >= 0})
 	if viewing_cg_idx >= 0:
 		var variants := get_album_unlocked_variants(viewing_cg_idx, unlocked_cgs)
@@ -512,14 +520,63 @@ func render_album(page_idx: int, hovered_slot: int = -1, viewing_cg_idx: int = -
 			var id: String = _thumbs[slot]
 			var asset := "SR/AlbumEv%02d" % (cg + 1) if unlocked else ""
 			_album.set_state(id, album_wave.thumbnail(slot, asset, surface_renderer))
-			if slot == hovered_slot and _album.interactive(id):
+			if slot == hovered_slot and light:
 				_album.set_rect("LightPanel", _album.rect(id))
 				# A THyRGBPanel with no OnAnime callback (4D96EC / 4D4DA4).
 				# NumBlock slices the atlas; it does not start an animation.
-				_album.set_state("LightPanel", {"visible": true, "frame": 0})
+				_album.set_state("LightPanel", {"frame": 0})
 		_album.paint(dst, surface_renderer.load_surface)
-	surface_renderer.framebuffer.present()
+	var fb := surface_renderer.framebuffer
+	if viewing_cg_idx < 0:
+		var projection := fb.new_input_projection()
+		_album_projection = [projection, fb.get_instance_id(), _album.input_layout_revision, page_idx]
+		fb.present_input_projection(projection)
+	else:
+		fb.present()
 	return true
+
+
+func has_submitted_album_projection(fb: UrgalFramebuffer, page: int) -> bool:
+	return surface_renderer != null and is_instance_valid(fb) and fb == surface_renderer.framebuffer \
+		and fb.is_visible_in_tree() and uses_authored_form("TAlbumMenu") and page in [0, 1] \
+		and fb.submitted_input_projection > 0 and _album_projection == [
+			fb.submitted_input_projection, fb.get_instance_id(), _album.input_layout_revision, page] \
+		and _album.visible("AlbumPanel") and surface_renderer.load_surface("SR/AlbumBG%d" % (page + 1)) != null
+
+
+static func album_release_action(hit: Dictionary, page: int) -> String:
+	if hit.get("type") == "exit":
+		return "album_exit"
+	if hit.get("type") == "page" and hit.page != page:
+		return ALBUM_PAGES[hit.page]
+	return ""
+
+
+# Only positively demonstrated Page/Exit release targets. Thumbnails use
+# OnMouseDown, and a picked selected tab does not issue a command.
+func album_release_targets(fb: UrgalFramebuffer, page: int) -> Dictionary:
+	if not has_submitted_album_projection(fb, page):
+		return {}
+	var bindings := {}
+	for id in _album.order:
+		var action := album_release_action(_album_result(id, page), page)
+		if not action.is_empty():
+			bindings[id] = action
+	var targets := _form_release_targets(_album, fb, bindings)
+	for action: String in targets.keys():
+		var id := _album.hit_test(targets[action][0])
+		var state: Dictionary = _album.node(id).state
+		var src := surface_renderer.load_surface(state.asset)
+		var tile := HyTree.sprite_tile(src, state)
+		var index := _album.frame(id)
+		if not tile.has_area() or index < 0 or index >= state.blocks:
+			targets.erase(action)
+			continue
+		tile.position.y += index * tile.size.y
+		tile.size = tile.size.min(_album.rect(id).size)
+		if not src.image.get_region(tile).get_used_rect().has_area():
+			targets.erase(action)
+	return targets
 
 
 func _album_result(id: String, page_idx: int) -> Dictionary:
@@ -547,19 +604,28 @@ func set_album_button_hover(pos: Vector2i) -> bool:
 		id = ""
 	if id == _album_hover_button:
 		return false
-	clear_album_button_hover()
+	var changed := clear_album_button_hover()
+	if id.is_empty():
+		return changed
+	var before := _album_tile(id)
 	_album_hover_button = id
 	_album.set_state(id, {"hovered": true, "ticks": 0})
-	return true
+	return changed or _album_tile(id) != before
+
+
+func _album_tile(id: String) -> int:
+	return _album.frame(id) if _album.visible(id) else -1
 
 
 func clear_album_button_hover() -> bool:
 	if _album_hover_button.is_empty():
 		return false
-	_album.set_state(_album_hover_button, {"hovered": false, "ticks": 0})
+	var id := _album_hover_button
+	var before := _album_tile(id)
+	_album.set_state(id, {"hovered": false, "ticks": 0})
 	_album_hover_button = ""
 	_album_hover_ticks = 0.0
-	return true
+	return _album_tile(id) != before
 
 
 func advance_album_button_hover(delta: float) -> bool:
@@ -591,14 +657,23 @@ func album_has_capture() -> bool:
 func press_album(pos: Vector2i, page_idx: int) -> Dictionary:
 	if not _album.capture.is_empty():
 		return {"type": "none"}
+	var id := _album.hit_test(pos)
+	var before := _album_tile(id)
 	var result := _album_result(_album.press(pos), page_idx)
 	if result.type not in ["page", "exit"]:
 		_album.cancel_press() # Thumbnail OnMouseDown acts immediately.
+	else:
+		# Focus/press capture is real, even without a visible selected/down tile.
+		result.tile_changed = _album_tile(id) != before
 	return result
 
 
 func release_album(pos: Vector2i, page_idx: int) -> Dictionary:
-	return _album_result(_album.release(pos), page_idx)
+	var id := _album.capture
+	var before := _album_tile(id)
+	var result := _album_result(_album.release(pos), page_idx)
+	result.tile_changed = _album_tile(id) != before
+	return result
 
 
 # ==============================================================================
@@ -628,6 +703,13 @@ func _music_action_rect(id: String) -> Rect2i:
 	return _music.rect(_music_actions.get(id, ""))
 
 
+static func music_clock_digits(elapsed_sec: float) -> Vector2i:
+	var seconds := maxi(0, int(elapsed_sec))
+	# Only the minutes field saturates; seconds keep wrapping.
+	@warning_ignore("integer_division")
+	return Vector2i(mini(99, seconds / 60), seconds % 60)
+
+
 func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, repeat_all: bool, elapsed_sec: float = 0.0, hovered_id: String = "", pressed_id: String = "") -> bool:
 	if surface_renderer == null or surface_renderer.framebuffer == null or not uses_authored_form("TMusicSelMenu"):
 		return false
@@ -640,11 +722,11 @@ func render_music_sel(selected_track: int, is_playing: bool, repeat_one: bool, r
 		_music.set_state(_music_actions[action], {"selected": selected.get(action, false),
 			"hovered": action == hovered_id, "pressed": action == pressed_id})
 	var track := clampi(selected_track + 1, 1, 99)
-	var seconds := maxi(0, int(elapsed_sec))
+	var clock := music_clock_digits(elapsed_sec)
 	_music.set_state("NumTrack10", {"number": int(track / 10)})
 	_music.set_state("NumTrack1", {"number": track % 10})
-	_music.set_state("NumMin", {"number": mini(99, int(seconds / 60))})
-	_music.set_state("NumSec", {"number": seconds % 60})
+	_music.set_state("NumMin", {"number": clock.x})
+	_music.set_state("NumSec", {"number": clock.y})
 	_music.paint(dst, surface_renderer.load_surface)
 	surface_renderer.framebuffer.present()
 	return true

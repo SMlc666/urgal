@@ -399,14 +399,25 @@ def _extra_action_check(sessions, views):
     return "pass", None
 
 
-def _window_proof(first, traces):
+def _window_proof(profile, first, traces):
     # Replay the same ordered typed evidence, even for a matching window.
     # Keep the verdict, including timing class/side, but not raw time values.
     # The comparison itself still enforces the declared timing tolerances.
     signature = {key: value for key, value in (first or {}).items() if key != "delta_us"}
     ordered = [[(row["event"], row["fields"]) for row in traces[side]] for side in SIDES]
     digest = hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode()).digest()
-    return signature, digest
+    # If the typed sequences agree, every timed occurrence is independently
+    # aligned by its position. Preserve all tolerance classifications, not just
+    # the first difference: a later timing regression cannot silently drift
+    # while replaying a previously differing prefix. Do not align after a
+    # payload/count/order disagreement, and never require exact wall times.
+    timing = ()
+    if ordered[0] == ordered[1]:
+        timing = tuple((i, a["event"], "right" if delta > 0 else "left")
+                       for i, (a, b) in enumerate(zip(traces["left"], traces["right"]))
+                       if (limit := profile["events"][a["event"]].get("max_delta_us")) is not None
+                       and abs(delta := b["t_us"] - a["t_us"]) > limit)
+    return signature, digest, timing
 
 
 def _event_count_diffs(traces):
@@ -476,7 +487,7 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
             return "diff", first or {"kind": "state_mismatch"}, None
     if status == "diff" and event_counts is not None:
         event_counts.update(_event_count_diffs(traces))
-    checkpoint = (reached, _window_proof(first, traces))
+    checkpoint = (reached, _window_proof(profile, first, traces))
     if report_extra_actions:
         checkpoint += (catalog,)
     return status, first, checkpoint
@@ -593,6 +604,14 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         # The owned context managers must also have closed successfully.
         if checkpoint is not None and event_counts:
             result["event_count_diffs"] = event_counts
+        if checkpoint is not None and path:
+            timing = checkpoint[1][2]
+            if len(timing) > 1:
+                result["timing_diffs"] = {
+                    "entries": [{"step": i, "event": event, "side": side}
+                                for i, event, side in timing[:MAX_EVENT_COUNT_DIFFS]],
+                    "omitted_occurrences": max(0, len(timing) - MAX_EVENT_COUNT_DIFFS),
+                }
         if checkpoint is not None and report_extra_actions:
             catalog_status, catalog_reason = checkpoint[2]
             if catalog_status != "pass":

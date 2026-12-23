@@ -84,7 +84,13 @@ independently report the same next state and terminal status. Replay
 must reproduce both sides' settled views (including offers), the same
 ordered typed window evidence and the reported discrepancy. The explorer
 compares relative event times using the profile's tolerances, never
-wall-clock time or raw timestamp equality on replay. Unverified or
+wall-clock time or raw timestamp equality on replay. When the typed sequences
+match, replay also preserves each timed occurrence's within/outside-tolerance
+classification and direction, even after an earlier timing discrepancy.
+Multiple aligned timing discrepancies appear together in a bounded
+`timing_diffs` list (up to eight occurrences); differing typed sequences are
+not matched by position after an insertion, deletion, or payload change.
+Unverified or
 divergent settlements cannot lead to further actions. Unsupported
 actions, a blocked subtree and
 depth/edge limits are reported separately as uncovered frontier. Results
@@ -169,6 +175,14 @@ URGAL_GENERATED_CHANNEL_GODOT="$(command -v godot)" PYTHONPATH=tools/runtime_com
     test_compare.EntisGeneratedPortChannelTests test_compare.HyGeneratedPortChannelTests \
     test_hy_generated_explorer test_entis_generated_explorer
 ```
+
+The separately scoped Hy Album adapter discovers the entry, unselected
+Page 1/2 and Exit from the ordinary DFM and current submitted canvas. Its
+independent generated reference revisits Title after the real Noise endpoint,
+replays through six accepted action windows without a fixed route, and keeps
+the overall catalog incomplete. Modal previews, selected/disabled controls
+and stale composition projections do not become executable offers. This is an
+owned Godot test only, not an original Album comparison.
 
 The original runs are separate. [Hy #423](https://github.com/SMlc666/urgal/actions/runs/50945236507/job/157271105281)
 observed an input-ready song selector, but did not attribute the callback

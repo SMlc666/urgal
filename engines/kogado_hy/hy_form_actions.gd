@@ -270,6 +270,15 @@ func album(hit: Dictionary) -> String:
 	return ""
 
 
+func tick_music_clock(delta: float) -> void:
+	var before := HyExtraUiRenderer.music_clock_digits(player.music_sel_elapsed)
+	player.music_sel_elapsed += delta
+	# Only the integer display is painted here; controls and transport
+	# still submit immediately at their existing input and EOF boundaries.
+	if HyExtraUiRenderer.music_clock_digits(player.music_sel_elapsed) != before:
+		player._render_current_state()
+
+
 func music(hit: Dictionary) -> String:
 	match String(hit.get("type", "")):
 		"track":
