@@ -78,6 +78,21 @@ class StoryFramebufferAdmissionTests(unittest.TestCase):
                 _ink_rows(row)
             self.assertNotIsInstance(failure.exception, _IncompleteMedia)
 
+    def test_partial_native_layer_cannot_masquerade_as_a_display_capture(self):
+        scope = object.__new__(_StoryPressPort)
+        scope.packets = []
+        scope.mode = "display"
+        state = _press_state({"scene": "story_full"})
+        packet = {"status": "observed", "effect": "filled", "ink": "ink", "source": "native_cpu"}
+        with self.assertRaises(Refused):
+            scope._window(state, {"post_action": packet}, "confirm", True)
+        packet = {"status": "incomplete", "reason": "capture_gap", "effect": "filled", "source": "display"}
+        with self.assertRaises(_IncompleteMedia):
+            scope._window(state, {"post_action": packet}, "confirm", True)
+        packet = {"status": "observed", "effect": "filled", "ink": "missing_ink", "source": "display"}
+        self.assertEqual([p["event"] for p in scope._window(state, {"post_action": packet}, "confirm", True)],
+                         [_PRESS_EFFECT, "scene.ready"])
+
     def test_display_is_scoped_and_default_launch_has_no_transport(self):
         with TemporaryDirectory() as root:
             auth = Path(root) / "Xauthority"
@@ -91,7 +106,7 @@ class StoryFramebufferAdmissionTests(unittest.TestCase):
                             dict(env, XAUTHORITY=str(auth.with_name("missing")))):
                 with self.assertRaises(Refused):
                     _story_framebuffer_env(invalid, *spec)
-            for i, value in enumerate((PROJECT.parent, "untrusted.gd", "--untrusted", ("4",))):
+            for i, value in enumerate((PROJECT.parent, "untrusted.gd", "--untrusted", ("8",))):
                 with self.assertRaises(Refused):
                     _story_framebuffer_env(env, *spec[:i], value, *spec[i + 1:])
 
@@ -166,3 +181,120 @@ class EntisGeneratedDisplayedStoryTests(unittest.TestCase):
                     self.assertNotIn("event_count_diffs", edge)
                     self.assertEqual(right[1], {"status": "incomplete", "reason": "capture_gap"})
                     self.assertIn({"at": ("new_game", "advance"), "kind": "blocked_branch"}, report["frontier"])
+
+
+_PRESS_LOGIC_FLAG = "--generated-entis-story-press-logic-v1"
+_PRESS_PREFIX = b"ENTIS_GENERATED_STORY_PRESS_V1 "
+_PRESS_CODES = {"confirm": b"C"}
+_PRESS_EFFECT = "story.confirm_effect"
+
+
+def _press_state(value):
+    _check(type(value) is dict and value.keys() == {"scene"} and value["scene"] in ("story_partial", "story_full"))
+    return {"event": "scene.ready", "t_us": 0, "fields": dict(value)}
+
+
+class _StoryPressPort(_StoryInkPort):
+    def __init__(self, *args, mode, **kwargs):
+        self.mode = mode
+        super().__init__(*args, **kwargs)
+
+    def _media_fields(self, action):
+        return {"post_action"} if action == "confirm" else set()
+
+    def _window(self, state, row, action, media):
+        if not media:
+            return (state,)
+        packet = row["post_action"]
+        self.packets.append((action, packet, state))
+        _check(type(packet) is dict and packet.get("source") == self.mode
+               and packet.get("effect") == ("filled" if state["fields"]["scene"] == "story_full" else "advanced"))
+        ink = {k: v for k, v in packet.items() if k not in ("source", "effect")}
+        samples = _ink_rows(ink)
+        effect = {"event": _PRESS_EFFECT, "t_us": 0, "fields": {"effect": packet["effect"]}}
+        if self.mode == "native_cpu":
+            samples = tuple({**p, "event": "cpu.generated_story_ink"} for p in samples)
+        return (effect, *samples, state)
+
+
+class _PressComparison:
+    def walk(self, variant, mode):
+        event = _EVENT if mode == "display" else "cpu.generated_story_ink"
+        profile = load_profile(_stream({
+            "schema": 1, "id": f"entis_generated_story_press_{mode}",
+            "left": {"adapter": "entis_press_reference", "fingerprint": f"generated_{mode}"},
+            "right": {"adapter": "entis_press_candidate", "fingerprint": f"generated_{mode}"},
+            "events": {"scene.ready": {"fields": {"scene": "str"}}, "action.accepted": {"fields": {"name": "str"}},
+                       _PRESS_EFFECT: {"fields": {"effect": "str"}}, event: {"fields": {"mask": "str"}}},
+            "route": [{"expect": "scene.ready"}],
+        }))
+        children, packets = ({"left": [], "right": []} for _ in range(2))
+        godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+
+        @contextmanager
+        def child(side, layout):
+            header = {"schema": 1, **profile[side], "status": "ready"}
+            display = mode == "display"
+            with start_owned_port(godot, PROJECT, STORY_FRAMEBUFFER_SCRIPT,
+                                  STORY_FRAMEBUFFER_FLAG if display else _PRESS_LOGIC_FLAG, (str(layout),),
+                                  header, _PRESS_PREFIX, _PRESS_CODES, _press_state, timeout=12,
+                                  generated_story_framebuffer=display,
+                                  session_factory=partial(_StoryPressPort, mode=mode, packets=packets[side])) as port:
+                children[side].append(port)
+                self.assertEqual(port.observe()["state"]["fields"], {"scene": "story_partial"})
+                yield port
+
+        report = explore(profile, partial(child, "left", 4), partial(child, "right", variant),
+                         max_edges=2, max_depth=2, continuous=True, report_extra_actions=True)
+        self.assertTrue(all(len(ports) == 1 and ports[0]._closed for ports in children.values()), report)
+        self.assertNotEqual(children["left"][0].proc.pid, children["right"][0].proc.pid)
+        self.assertEqual([p["effect"] for _, p, _ in packets["left"]], ["filled", "advanced"] if variant == 4 else ["filled"])
+        self.assertTrue(all(p["source"] == mode and p["ink"] == "ink" for _, p, _ in packets["left"]))
+        self.assertEqual([port.history for port, in children.values()], [["confirm"] * len(packets["left"]),
+                                                                           ["confirm"] * len(packets["right"])])
+        return report, [p for _, p, _ in packets["right"]]
+
+
+@unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1" and os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"),
+                     "requires the staged real Entis codec")
+class EntisGeneratedNativePressTests(_PressComparison, unittest.TestCase):
+    def test_actual_partial_input_can_fill_or_advance_without_equating_both(self):
+        good, packets = self.walk(4, "native_cpu")
+        self.assertEqual([r["path"] for r in good["results"]], [(), ("confirm",), ("confirm", "confirm")], good)
+        self.assertEqual([r["action_window_status"] for r in good["results"][1:]], ["pass", "pass"], good)
+        self.assertEqual([p["effect"] for p in packets], ["filled", "advanced"])
+        foil, packets = self.walk(5, "native_cpu")
+        self.assertEqual([r["path"] for r in foil["results"]], [(), ("confirm",)], foil)
+        self.assertEqual(foil["results"][1]["first"], {"kind": "wrong_payload", "step": 1,
+                                                      "event": _PRESS_EFFECT, "fields": ["effect"]}, foil)
+        self.assertEqual([p["effect"] for p in packets], ["advanced"])
+
+
+@unittest.skipUnless(os.environ.get(STORY_FRAMEBUFFER_CI) == "1", "requires the owned codec/X11 rendering lane")
+class EntisGeneratedDisplayedPressTests(_PressComparison, unittest.TestCase):
+    def test_true_partial_and_subsequent_ink_distinguish_early_advance_blank_and_gap(self):
+        for variant in (4, 5, 6, 7):
+            with self.subTest(variant=variant):
+                report, packets = self.walk(variant, "display")
+                first = report["results"][1]
+                self.assertEqual(first["path"], ("confirm",), report)
+                if variant == 4:
+                    self.assertEqual([r["action_window_status"] for r in report["results"][1:]],
+                                     ["pass", "pass"], report)
+                    self.assertEqual([p["ink"] for p in packets], ["ink", "ink"])
+                elif variant == 5:
+                    self.assertEqual(first["first"], {"kind": "wrong_payload", "step": 1,
+                                                      "event": _PRESS_EFFECT, "fields": ["effect"]}, report)
+                    self.assertEqual(packets[0]["ink"], "ink")
+                elif variant == 6:
+                    self.assertEqual((first["status"], first["first"].get("kind"), first["first"].get("event")),
+                                     ("diff", "missing_event", _EVENT), report)
+                    self.assertEqual([p["ink"] for p in packets], ["missing_ink"])
+                    denied = report["results"][-1]
+                    self.assertEqual((denied["path"], denied["status"], denied["first"]),
+                                     (("confirm", "confirm"), "not_run",
+                                      {"kind": "action_catalog_incomplete", "side": "right"}), report)
+                else:
+                    self.assertEqual((first["status"], first["first"]),
+                                     ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
+                    self.assertEqual(packets[0]["reason"], "capture_gap")

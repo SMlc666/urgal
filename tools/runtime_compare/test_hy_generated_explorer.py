@@ -105,6 +105,12 @@ class HyGeneratedVisualPacketTests(unittest.TestCase):
                 with generated_port("hy_idle_actor", None, {}, variant, [], side="left"):
                     self.fail("an invalid reference must not open a child")
 
+    def test_weather_phase_mutations_are_not_admitted_as_reference(self):
+        for variant in (0, 1, 2, 3, 5, 6, 7):
+            with self.subTest(variant=variant), self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                with generated_port("hy_idle_weather", None, {}, variant, [], side="left"):
+                    self.fail("an invalid reference must not open a child")
+
     def test_return_phase_mutations_are_not_admitted_as_reference(self):
         for variant in (0, 1, 3, 4, 5, 6):
             with self.subTest(variant=variant), self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
@@ -411,20 +417,35 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
     def test_discovered_idle_actor_capture_gap_is_not_a_difference(self):
         self._compare_live_idle_actor(3, "gap")
 
-    def _compare_live_idle_actor(self, variant, changed):
-        from generated_explorer_pipe import HY_IDLE_ACTOR_WINDOW
+    def test_discovered_story_advance_observes_independent_window_rain_and_colon(self):
+        self._compare_live_idle_actor(4, None, weather=True)
 
-        phase_event = "hy.actor_idle"
-        eye = "open.half.shut.half.open.half.shut.half.open"
-        feather = ".".join(("rest", *("first", "second", "first", "rest") * 3))
-        contract = HY_IDLE_ACTOR_WINDOW
+    def test_discovered_idle_weather_reports_absent_window_rain(self):
+        self._compare_live_idle_actor(5, "rain", weather=True)
+
+    def test_discovered_idle_weather_reports_absent_clock_colon(self):
+        self._compare_live_idle_actor(6, "colon", weather=True)
+
+    def test_discovered_idle_weather_capture_gap_is_not_a_difference(self):
+        self._compare_live_idle_actor(7, "gap", weather=True)
+
+    def _compare_live_idle_actor(self, variant, changed, *, weather=False):
+        from generated_explorer_pipe import HY_IDLE_ACTOR_WINDOW, HY_IDLE_WEATHER_WINDOW
+
+        fixture = "hy_idle_weather" if weather else "hy_idle_actor"
+        phase_event = "hy.weather_idle" if weather else "hy.actor_idle"
+        contract = HY_IDLE_WEATHER_WINDOW if weather else HY_IDLE_ACTOR_WINDOW
+        healthy = {"eye": "open.half.shut.half.open.half.shut.half.open",
+                   "feather": ".".join(("rest", *("first", "second", "first", "rest") * 3))}
+        if weather:
+            healthy.update(rain="dry.wet.dry.wet.dry", colon="on.off.on.off")
         profile = load_profile(_stream({
-            "schema": 1, "id": "hy_generated_idle_actor",
-            "left": {"adapter": "hy_idle_story_reference", "fingerprint": "r1"},
-            "right": {"adapter": "hy_idle_story_child", "fingerprint": "r1"},
+            "schema": 1, "id": contract["scope"],
+            "left": {"adapter": f"{fixture}_reference", "fingerprint": "r1"},
+            "right": {"adapter": f"{fixture}_child", "fingerprint": "r1"},
             "events": {"scene.ready": {"fields": {"scene": "str", "selection": "str"}},
                        "action.accepted": {"fields": {"name": "str"}},
-                       phase_event: {"fields": {"eye": "str", "feather": "str"}}},
+                       phase_event: {"fields": dict.fromkeys(healthy, "str")}},
             "route": [{"expect": "scene.ready"}],
         }))
 
@@ -436,8 +457,11 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
                              ("observed", contract["boundary"], contract["scope"]))
             samples = packet["samples"]
             self.assertEqual([r[0] for r in samples], list(range(len(samples))))
-            self.assertEqual((samples[0][3], samples[-1][3]), (["open", "rest"], ["open", "rest"]))
-            return [".".join(name for name, _ in groupby(s[3][i] for s in samples)) for i in range(2)]
+            start = ["open", "rest", "dry"] if weather else ["open", "rest"]
+            self.assertEqual(samples[0][3][:len(start)], start)
+            self.assertEqual(samples[-1][3], start + ["off"] if weather else start)
+            return {channel: ".".join(name for name, _ in groupby(s[3][i] for s in samples))
+                    for i, channel in enumerate(healthy)}
 
         # Assert all independent, normally discovered sibling actions; no
         # route, fake offer, or expected visual event is supplied to explore.
@@ -448,17 +472,17 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
 
         @contextmanager
         def start(side, layout):
-            with generated_port("hy_idle_actor", mapped, profile, layout, sessions[side],
+            with generated_port(fixture, mapped, profile, layout, sessions[side],
                                 side=side, visual_packets=packets[side]) as port:
                 yield port
             self.assertTrue(port._closed)
 
-        report = explore(profile, partial(start, "left", 0), partial(start, "right", variant),
+        report = explore(profile, partial(start, "left", 4 if weather else 0), partial(start, "right", variant),
                          max_edges=6, max_depth=2, report_event_counts=True, report_extra_actions=True)
         # Keep the independent authored phase oracle in addition
         # to the real reference. A shared loss must still fail.
         self.assertEqual(len(packets["left"]), 1, report)
-        self.assertEqual(tracks(packets["left"][0]), [eye, feather], report)
+        self.assertEqual(tracks(packets["left"][0]), healthy, report)
         for side, children in sessions.items():
             self.assertTrue(all(set(offers) == {"free_play", "start"} for offers, _ in children), side)
             self.assertEqual({tuple(h) for _, h in children if len(h) == 2},
@@ -478,8 +502,9 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
                              ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
             self.assertNotIn("action_window_status", match)
             return
-        self.assertEqual(tracks(packet), ["open" if changed == "eye" else eye,
-                                          "rest" if changed == "feather" else feather], report)
+        frozen = {"eye": "open", "feather": "rest", "rain": "dry", "colon": "off"}
+        expected = healthy if changed is None else {**healthy, changed: frozen[changed]}
+        self.assertEqual(tracks(packet), expected, report)
         if changed is None:
             self.assertEqual((report["status"], match["action_window_status"]), ("not_run", "pass"), report)
             self.assertEqual(match["first"], {"kind": "action_catalog_incomplete", "side": "left"}, report)

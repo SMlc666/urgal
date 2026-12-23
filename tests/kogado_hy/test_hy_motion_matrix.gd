@@ -25,6 +25,12 @@ const OTHER_FEATHERS := [Color.SALMON, Color.AQUAMARINE, Color.VIOLET]
 const PHASE_CHANNELS := ["eye", "feather"]
 const PHASE_SCOPE := "hy_generated_actor"
 const PASSIVE_SCOPE := "hy_generated_idle_actor"
+const WEATHER_SCOPE := "hy_generated_idle_weather"
+const WEATHER_CHANNELS := ["eye", "feather", "rain", "colon"]
+# A narrow part of the generated wet pane. The authored window RNG gives
+# it two visible streak intervals and dry endpoints during the fixed delivery.
+const WEATHER_PANE := Rect2i(112, 80, 8, 140)
+const WEATHER_RGB := Color8(100, 120, 248)
 const IDLE_PREFIX := "HY_GENERATED_IDLE_ACTOR_V1 "
 const FEATHERS := [Color.RED, Color.GREEN, Color.BLUE]
 var failures := 0
@@ -667,12 +673,76 @@ static func _actor_phase_table() -> Dictionary:
 
 class DroppedIdleFrame extends CanvasWindow:
 	var dropped := false
+	var tail := false
+	var tail_armed := false
+
+	func _init(at_tail := false) -> void:
+		tail = at_tail
 
 	func _on_submit(seq: int, stamp: int, image: Image) -> void:
-		if not dropped and _accepted_us >= 0 and _frames.size() == 2:
+		if not dropped and _accepted_us >= 0 and (tail_armed if tail else _frames.size() == 2):
 			dropped = true
 			return # Only the observer loses a frame; the real producer keeps submitting.
 		super._on_submit(seq, stamp, image)
+
+
+class IdleWeatherPixels extends RefCounted:
+	var owner: OwnedPointer
+	var clock := Rect2i()
+	var neutral: Image
+	var _source: Image
+	var _lit: PackedByteArray
+	var _unlit: PackedByteArray
+
+	func _init(session: OwnedPointer) -> void:
+		owner = session
+
+	func _bound() -> bool:
+		var p := owner._player
+		var sr := p.surface_renderer
+		var ui := sr._avg_panels()
+		var area := ui.tree.rect("TimeSep")
+		if not ui.authored or not ui.tree.visible("TimeWin") or not ui._calendar_slides.is_empty() \
+				or area.size != Vector2i(11, 21) or not Rect2i(0, 0, 640, 480).encloses(area) \
+				or owner._vm.active_bg != 1260 or owner._vm.rain_active or sr.is_transition_active():
+			return false
+		if _source != null:
+			return area == clock and sr._window_weather_source == _source
+		var room := sr.load_surface("EvBG/srbg265")
+		var art := sr.load_surface("SR/CalColon")
+		if room == null or art == null or sr._window_weather_source != room.image:
+			return false
+		_source = room.image
+		clock = area
+		# The generated digit atlas is solid red. Its overlap stays visible
+		# when the separator is absent. Compare the entire known separator crop.
+		neutral = UrgalSurface.new(area.size.x, area.size.y, WEATHER_RGB).image
+		for digit in ["Hour1", "Hour2", "Min1", "Min2"]:
+			var overlap := area.intersection(ui.tree.rect(digit))
+			if overlap.has_area():
+				neutral.fill_rect(Rect2i(overlap.position - area.position, overlap.size), Color.CRIMSON)
+		_unlit = neutral.get_data()
+		_lit = UrgalSurface.new(area.size.x, area.size.y, Color.YELLOW).image.get_data()
+		return true
+
+	func bits(image: Image) -> int:
+		if not _bound() or image.get_pixelv(Vector2i(WEATHER_PANE.end.x, WEATHER_PANE.position.y)) != WEATHER_RGB \
+				or image.get_pixelv(owner._player.surface_renderer._avg_panels().tree.rect("Hour1").get_center()) != Color.CRIMSON:
+			return -1
+		var glyph := image.get_region(clock).get_data()
+		if glyph != _lit and glyph != _unlit:
+			return -1
+		var pane := image.get_region(WEATHER_PANE).get_data()
+		var wet := false
+		for i in range(0, pane.size(), 4):
+			var lift := int(pane[i]) - WEATHER_RGB.r8
+			# Alpha 96 adds 12 RGB bytes per real streak, with clamping.
+			if lift < 0 or (lift % 12 != 0 and pane[i] != 255) or pane[i + 3] != 255 \
+					or pane[i + 1] != mini(255, WEATHER_RGB.g8 + lift) \
+					or pane[i + 2] != mini(255, WEATHER_RGB.b8 + lift):
+				return -1
+			wet = wet or lift > 0
+		return int(wet) * 2 + int(glyph == _lit)
 
 
 class IdleActorSession extends RefCounted:
@@ -680,12 +750,15 @@ class IdleActorSession extends RefCounted:
 	var _identify: Callable
 	var _table: Dictionary
 	var _drop: bool
+	var _weather: IdleWeatherPixels
 
-	func _init(owner: OwnedPointer, identify: Callable, table: Dictionary, drop: bool) -> void:
+	func _init(owner: OwnedPointer, identify: Callable, table: Dictionary, drop: bool,
+			weather: IdleWeatherPixels = null) -> void:
 		_owner = owner
 		_identify = identify
 		_table = table
 		_drop = drop
+		_weather = weather
 
 	func observe() -> Dictionary:
 		return _owner.observe()
@@ -696,22 +769,25 @@ class IdleActorSession extends RefCounted:
 		var fb := _owner._fb
 		var vm := _owner._vm
 		var prior := vm.click_wait_epoch
-		var probe: CanvasWindow = DroppedIdleFrame.new() if _drop else CanvasWindow.new()
+		var probe: CanvasWindow = DroppedIdleFrame.new(_weather != null) if _drop else CanvasWindow.new()
 		var attached := probe.attach(fb, _identify, CanvasWindow.MAX_PHASE_SAMPLES,
 			CanvasWindow.MAX_ALLOWED_SAMPLE_GAP_US)
 		var edge := await _owner.submit(ticket, action)
 		if edge.get("kind") == "action" and edge.get("accepted") == action:
-			var packet := _observe_wait(probe, attached, prior)
+			var scope := WEATHER_SCOPE if _weather != null else PASSIVE_SCOPE
+			var packet := _observe_wait(probe, attached, prior, scope)
 			if packet.get("status") != "observed":
 				var reason: String = packet.get("reason", "unverified")
-				packet = {"status": "incomplete", "boundary": "cpu_canvas_submit", "scope": PASSIVE_SCOPE,
-					"reason": "capture_gap" if reason in ["producer_sequence_gap", "sample_coverage_gap", "capture_budget"]
-					else "unverified"}
+				var missed_tail := _weather != null and _drop and (probe as DroppedIdleFrame).dropped \
+					and reason == "settled_frame_unverified"
+				packet = {"status": "incomplete", "boundary": "cpu_canvas_submit", "scope": scope,
+					"reason": "capture_gap" if missed_tail or reason in [
+						"producer_sequence_gap", "sample_coverage_gap", "capture_budget"] else "unverified"}
 			edge["idle_actor"] = packet
 		probe.cancel()
 		return edge
 
-	func _observe_wait(probe: CanvasWindow, attached: bool, prior: int) -> Dictionary:
+	func _observe_wait(probe: CanvasWindow, attached: bool, prior: int, scope: String) -> Dictionary:
 		if not attached or not _owner._story_ready():
 			return {}
 		var p := _owner._player
@@ -724,25 +800,40 @@ class IdleActorSession extends RefCounted:
 		# This generated actor was placed by the script only on this line.
 		# Its lead-in is bounded using the fixture seed, never reset to a
 		# chosen phase after the ordinary WAIT accepted the click.
+		var anchor: int = _identify.call(fb.surface.image)
 		if epoch != prior + 1 or slot.actor_id != 314 or slot.eye == null or slot.feather == null \
 				or slot.feather_tick not in [0, 1] or slot.blink_counter not in [0, 1018] \
-				or _identify.call(fb.surface.image) != 0 or not probe.mark_settled_anchor(fb.perf_submit_sequence):
+				or anchor not in ([0, 1] if _weather != null else [0]) \
+				or not probe.mark_settled_anchor(fb.perf_submit_sequence):
 			return {}
-		var first := fb.surface.image.get_data()
-		# The same deterministic 30 Hz logical delivery count as the
-		# existing motion matrix. No input, playback clock or live FPS claim.
-		for _tick in 24:
-			p._process(1.0 / 30.0)
+		var first := fb.surface.image.duplicate()
+		# Same number of real delivered Stage updates. Weather additionally
+		# spends two elapsed 30 Hz ticks per delivery to observe a blink cycle.
+		# This is not a comparison of child wall clocks or presented FPS.
+		var dt := 2.0 / 30.0 if _weather != null else 1.0 / 30.0
+		for tick in 24:
+			if _weather != null and _drop and tick == 23:
+				# The latest real delivery is missed. A stale previous canvas
+				# must never certify the endpoint, even when its pixels agree.
+				(probe as DroppedIdleFrame).tail_armed = true
+			p._process(dt)
 			if not _owner._story_ready() or vm.pc != pc or vm.click_wait_epoch != epoch \
 					or actors._slots[1] != slot or actors.motion_active():
 				return {}
-		if fb.surface.image.get_data() != first:
+		if _weather != null:
+			# Exact common endpoint: the actor and pane return to baseline,
+			# and only the independently derived erased colon may replace ink.
+			if _identify.call(fb.surface.image) != 0:
+				return {}
+			first.blit_rect(_weather.neutral, Rect2i(Vector2i.ZERO, _weather.clock.size), _weather.clock.position)
+		if fb.surface.image.get_data() != first.get_data():
 			return {}
-		return probe.finish_phases(fb.perf_submit_sequence, PASSIVE_SCOPE, PackedStringArray(PHASE_CHANNELS), _table)
+		var channels := WEATHER_CHANNELS if _weather != null else PHASE_CHANNELS
+		return probe.finish_phases(fb.perf_submit_sequence, scope, PackedStringArray(channels), _table)
 
 
 func _run_idle_channel(args: PackedStringArray) -> void:
-	var variant := OwnedWire.layout(args, ["0", "1", "2", "3"])
+	var variant := OwnedWire.layout(args, ["0", "1", "2", "3", "4", "5", "6", "7"])
 	if variant < 0:
 		quit(2)
 		return
@@ -752,11 +843,22 @@ func _run_idle_channel(args: PackedStringArray) -> void:
 		return
 	var folder := temp.get_current_dir()
 	var game := folder.path_join("game")
-	FixtureLauncher._make_title_offer_fixture(game, true, false, 0, false, true)
-	# First dialogue, then the existing generated SR01 actor placement,
-	# then a second ordinary fully revealed line and its own click wait.
-	var body := ("0100010000004000490001003a0100000100010000000100000000006500"
-		+ "4200010002000000400049000f00").hex_decode()
+	# Same two dialogues and accepted WAIT. The wet fixture adds ordinary
+	# authored 18:30, place, and wet-room cut before the existing actor/line.
+	var body := "01000100000040004900".hex_decode()
+	var extra_art := {}
+	if variant >= 4:
+		extra_art["CalColon"] = UrgalSurface.new(11, 21,
+			Color.TRANSPARENT if variant == 6 else Color.YELLOW).image.save_png_to_buffer()
+		extra_art["CalTimeNum"] = UrgalSurface.new(22, 260, Color.CRIMSON).image.save_png_to_buffer()
+		body.append_array("010026070000720001000200000076000100ec0400000100ffffffff6200".hex_decode())
+	FixtureLauncher._make_title_offer_fixture(game, true, false, 0, false, true, "", "", -1, extra_art)
+	if variant >= 4:
+		var room := _weather_room(WEATHER_PANE, 7 if variant == 5 else 96)
+		FixtureLauncher._write_pack(game.path_join("EvBG.pak"), "srbg265", room.image.save_png_to_buffer())
+		FixtureLauncher._append_authored_choice_form(game) # Existing complete generated TSubWin form.
+	body.append_array(("01003a0100000100010000000100000000006500"
+		+ "4200010002000000400049000f00").hex_decode())
 	FixtureLauncher._write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture._script_image(body,
 		["An ordinary dialogue.", "The actor waits here."]))
 	var frozen := "eye" if variant == 1 else ("feather" if variant == 2 else "")
@@ -777,8 +879,24 @@ func _run_idle_channel(args: PackedStringArray) -> void:
 			_seed_actor_motion(p)
 			p.system_data.unlocked_bgm.assign([1, 2])
 			var owner := OwnedPointer.new(host, Callable(), OwnedPointer.SETTLE_MS, false, false, true)
+			var pixels := IdleWeatherPixels.new(owner) if variant >= 4 else null
+			var identify := func(image: Image) -> int:
+				var actor := _phase_actor_identity(image)
+				if pixels == null or actor < 0:
+					return actor
+				var bits := pixels.bits(image)
+				return -1 if bits < 0 else actor * 4 + bits
+			var table := _actor_phase_table()
+			if pixels != null:
+				var joined := {}
+				for actor: int in table:
+					for bits in 4:
+						joined[actor * 4 + bits] = table[actor] + [
+							"dry" if bits < 2 else "wet", "off" if (bits & 1) == 0 else "on"]
+				table = joined
+			var session := IdleActorSession.new(owner, identify, table, variant in [3, 7], pixels)
 			var project := func(receipt: Dictionary, _view: Dictionary) -> Dictionary: return receipt.get("idle_actor", {})
-			step = await OwnedWire.serve(IdleActorSession.new(owner, _phase_actor_identity, _actor_phase_table(), variant == 3),
+			step = await OwnedWire.serve(session,
 				args[0], IDLE_PREFIX, TitleChannel.POINTER_ACTIONS.merged({"A": "advance"}),
 				TitleChannel._pointer_state, Callable(), Callable(), PackedStringArray(), 2, {}, false, Callable(), project)
 			owner.detach_story()
@@ -827,14 +945,19 @@ func _select_weather_mode(p: KogadoHyMainPlayer, id: String, mode: int) -> bool:
 	return p.app_state == p.AppState.AVG and not p.avg_menu_open and p.config_state.effect_mode == mode
 
 
+static func _weather_room(pane: Rect2i, strength := 96) -> UrgalSurface:
+	var room := UrgalSurface.new(640, 480, Color(WEATHER_RGB, 0.0))
+	room.image.fill_rect(pane, Color8(WEATHER_RGB.r8, WEATHER_RGB.g8, WEATHER_RGB.b8, strength))
+	return room
+
+
 func _window_weather_delivery() -> void:
 	var p := _new_player()
 	if p == null:
 		return
 	var sr := p.surface_renderer
 	var pane := Rect2i(8, 80, 144, 240)
-	var room := UrgalSurface.new(640, 480, Color8(100, 120, 248, 0))
-	room.image.fill_rect(pane, Color8(100, 120, 248, 96))
+	var room := _weather_room(pane)
 	sr._surface_cache["EvBG/srbg265"] = room
 	sr._surface_cache["SR/CalColon"] = UrgalSurface.new(11, 21, Color.YELLOW)
 	var vm := p.engine.vm

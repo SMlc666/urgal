@@ -356,7 +356,8 @@ def _story_framebuffer_env(environ, project, script, flag, args):
     # Only the trusted generated test caller may inherit the existing Xvfb
     # transport. A profile, child reply or ordinary port never grants this.
     _check(project == PROJECT and script == STORY_FRAMEBUFFER_SCRIPT and flag == STORY_FRAMEBUFFER_FLAG
-           and tuple(args) in (("0",), ("1",), ("2",), ("3",)) and environ.get(STORY_FRAMEBUFFER_CI) == "1")
+           and len(args) == 1 and args[0] in "0 1 2 3 4 5 6 7".split()
+           and environ.get(STORY_FRAMEBUFFER_CI) == "1")
     display = environ.get("DISPLAY", "")
     authority = Path(environ.get("XAUTHORITY", ""))
     _check(re.fullmatch(r":[0-9]{1,5}", display) and authority.is_absolute() and authority.is_file()
