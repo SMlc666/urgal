@@ -495,6 +495,32 @@ class FixtureInputEvidenceTests(unittest.TestCase):
             os.write(trace.fd, b"down:1\n")
             self.assertFalse(trace.received(1))
 
+    def test_startup_pump_requires_exact_current_ordered_ingress(self):
+        with tempfile.TemporaryDirectory() as run, obs.input_trace(run, "win32") as trace:
+            candidates = (
+                b"", b"ready:0\n", b"pump:0\n", b"pump:0\nready:0\n",
+                b"ready:0\npump:1\n", b"ready:0\npump:0",
+                b"ready:0\npump:0\nold", b"ready:0\npump:0\npump:0\n",
+                b"ready:0\npump:0\ndown:1\nphase:1\nup:1\n",
+            )
+            for candidate in candidates:
+                with self.subTest(marker=candidate):
+                    os.ftruncate(trace.fd, 0)
+                    os.pwrite(trace.fd, candidate, 0)
+                    self.assertFalse(trace.initial_pump())
+            os.ftruncate(trace.fd, 0)
+            os.pwrite(trace.fd, b"ready:0\npump:0\n", 0)
+            self.assertTrue(trace.initial_pump())
+            self.assertFalse(trace.received(0))  # The Godot trace format is unchanged.
+            self.assertTrue(trace.received(0, require_pump=True))
+            os.pwrite(trace.fd, b"down:1\nphase:1\nup:1\n", os.fstat(trace.fd).st_size)
+            self.assertTrue(trace.received(1, require_pump=True))
+            self.assertFalse(trace.initial_pump())  # It cannot be replayed.
+            trace.path.unlink()
+            trace.path.write_bytes(b"ready:0\npump:0\n")
+            with self.assertRaisesRegex(RuntimeError, "owned inode"):
+                trace.initial_pump()
+
     def test_wrong_inode_and_oversized_content_fail_closed(self):
         with tempfile.TemporaryDirectory() as run, obs.input_trace(run, "mock") as trace:
             os.write(trace.fd, b"ready:0\n" * 50)
@@ -913,7 +939,7 @@ class Win32ReceiverGateTests(unittest.TestCase):
         for change, sent in (("unowned", 0), ("not-ready", 0), ("owner-changed", 0), ("valid", 1)):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as run:
                 gate = Mock()
-                owner = [43, 43, 43, 43]
+                owner = [43, 43, 43, 43, 43]
                 if change == "unowned":
                     owner[0] = RuntimeError("unowned X receiver")
                 if change == "not-ready":
@@ -943,6 +969,112 @@ class Win32ReceiverGateTests(unittest.TestCase):
                     if change == "valid":
                         gate.ready.assert_called_once()
                         gate.confirm.assert_called_once()
+
+
+class FirstPumpSchedulingTests(unittest.TestCase):
+    def simulate(self, mode, *, role="win32"):
+        """Real private ingress file, deterministic producer and host scheduling."""
+        events = []
+        now = 0.0
+        trace = None
+        deadline = obs.FIXTURE_STARTUP_SECONDS
+        completed = subprocess.CompletedProcess([], 0)
+        order = {"mousemove": "move", "windowfocus": "focus", "key": "F8"}
+
+        def launch(args, **options):
+            nonlocal trace
+            trace = Path(options["env"]["URGAL_SYNTH_TRACE"])
+            self.assertEqual(trace.read_bytes(), b"")
+            trace.write_bytes(b"ready:0\n")
+            events.append("launch")
+            return Mock(pid=42)
+
+        def window(_process, _title, *, end):
+            nonlocal now
+            self.assertEqual(end, deadline)
+            # Most of the existing window budget can already be gone.
+            now = end - .03
+            events.append("window")
+            return "123"
+
+        def sleep(delay):
+            nonlocal now
+            self.assertLessEqual(delay, deadline - now)
+            now += delay
+            if mode in ("normal", "no-gate", "reowned") and "returned" not in events:
+                # This models a first startup dequeue that would not be
+                # independently observable if the host had already focused.
+                self.assertNotIn("move", events)
+                self.assertNotIn("focus", events)
+                trace.write_bytes(b"ready:0\npump:0\n")
+                events.append("returned")
+            elif mode == "forged" and "forged" not in events:
+                trace.unlink()
+                trace.write_bytes(b"ready:0\npump:0\n")
+                events.append("forged")
+
+        def receiver(_process, _window, *, require_focus=True):
+            if mode == "reowned" and "returned" in events:
+                return 44
+            return 43
+
+        def command(argv):
+            action = order[argv[1]]
+            events.append(action)
+            self.assertIn("returned", events)
+            if action == "F8":
+                self.assertIn("confirm", events)
+                with trace.open("ab") as f:
+                    f.write(b"down:1\nphase:1\nup:1\n")
+            return completed
+
+        def frame(_proc, _probe, _xid, color, _tolerance, admitted):
+            self.assertTrue(admitted())
+            events.append("pixels")
+            return color
+
+        def ready(_process, stage, *, owner):
+            self.assertEqual((stage, owner), (0, 43))
+            self.assertEqual(events[-2:], ["focus", "pixels"])
+            events.append("nonce")
+            if mode == "no-gate":
+                raise obs.Win32ReadinessError("no_reply_deadline", "mock nonce unreturned", "unavailable")
+            return "fresh-gate"
+
+        def confirm(gate):
+            self.assertEqual(gate, "fresh-gate")
+            events.append("confirm")
+
+        with tempfile.TemporaryDirectory() as run,                 patch.object(obs, "STOP", obs.StopRequest()),                 patch.object(obs, "leader_running", return_value=True),                 patch.object(obs.time, "monotonic", side_effect=lambda: now),                 patch.object(obs.time, "sleep", side_effect=sleep),                 patch.object(obs.subprocess, "Popen", side_effect=launch),                 patch.object(obs, "window", side_effect=window),                 patch.object(obs, "receiver", side_effect=receiver),                 patch.object(obs, "command", side_effect=command),                 patch.object(obs, "frame", side_effect=frame),                 patch.object(obs.Win32Gate, "ready", side_effect=ready),                 patch.object(obs.Win32Gate, "confirm", side_effect=confirm),                 patch.object(obs, "terminate") as clean,                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            if mode == "normal":
+                self.assertEqual(obs.collect(["fixture"], "title", "probe", obs.EXPECTED[:2], 8,
+                                             run, 16, role), obs.EXPECTED[:2])
+            else:
+                reason = {
+                    "missing": "startup_pump_deadline", "forged": "owned inode", "no-gate": "no_reply_deadline",
+                    "reowned": "changed owner before focusing",
+                }[mode]
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    obs.collect(["fixture"], "title", "probe", obs.EXPECTED[:2], 8, run, 16, role)
+            clean.assert_called_once()
+        self.assertLessEqual(now, deadline)  # No second startup or gate budget in this model.
+        return events
+
+    def test_first_completed_dequeue_precedes_host_focus_independently_of_role(self):
+        for role in obs.WIN32_GATE_ROLES:
+            with self.subTest(role=role):
+                self.assertEqual(self.simulate("normal", role=role), [
+                    "launch", "window", "returned", "move", "focus", "pixels", "nonce", "confirm", "F8", "pixels",
+                ])
+
+    def test_absent_forged_or_reowned_startup_never_moves_pointer_or_focuses(self):
+        self.assertEqual(self.simulate("missing"), ["launch", "window"])
+        self.assertEqual(self.simulate("forged"), ["launch", "window", "forged"])
+        self.assertEqual(self.simulate("reowned"), ["launch", "window", "returned"])
+
+    def test_pump_marker_never_substitutes_for_a_fresh_nonce(self):
+        self.assertEqual(self.simulate("no-gate"),
+                         ["launch", "window", "returned", "move", "focus", "pixels", "nonce"])
 
 
 class FixtureTitleTests(unittest.TestCase):
