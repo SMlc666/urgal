@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from compare import Refused
-from owned_explorer_pipe import OwnedPortFailure, walk_owned_actions
+from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPortFailure, walk_owned_actions
 from title_channel import (HY_POINTER_ADAPTER, HY_POINTER_REFUSALS, _HY_POINTER_EVENTS,
                            start_hy_authored_pointer_port)
 from native.hy_sr_dispatch import EXE_SHA256
@@ -81,34 +81,54 @@ def invoke(args, root, run, env, *, timeout, capture=False):
         return result.returncode, receipt.read(MAX_RECEIPT + 1) if capture else b""
 
 
-def _pointer_actions(fields, *, story=False):
+def _pointer_actions(fields, *, story=False, rhythm_entry=False):
     scene, selection = fields["scene"], fields["selection"]
     if scene == "title" and selection == "none":
         return {"free_play", "start"}
-    if scene == "song_select" and re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection):
-        return {"back", "exit", "next"}
     if scene == "story_wait" and selection == "none":
         return {"advance"} if story else set()
+    if re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection):
+        if scene == "song_select":
+            return {"back", "exit", "next", "play"} if rhythm_entry else {"back", "exit", "next"}
+        if scene == "rhythm_ready" and rhythm_entry:
+            return set()  # Nonterminal, but no verified further action while the pipe parks.
     raise Refused("explore_view")
 
 
 def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptance_timing=False,
-                  extended_continuation=False):
+                  extended_continuation=False, rhythm_entry=False):
     profile = {"right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}, "events": _HY_POINTER_EVENTS}
 
     def record(step):
         progress(_PORT_STEPS.get(step, step))
 
     progress("port_launch")
-    if type(extended_continuation) is not bool or extended_continuation and acceptance_timing:
+    if (type(extended_continuation) is not bool or type(rhythm_entry) is not bool
+            or acceptance_timing and extended_continuation
+            or rhythm_entry and (acceptance_timing or extended_continuation)):
         return "POINTER_UNVERIFIED", 2
+    scope = ({"rhythm_entry": True} if rhythm_entry else
+             {"dialogue_timing": True} if not acceptance_timing else {})
     try:
         with start_hy_authored_pointer_port(godot, profile, game, port_tree=tree, project=root,
                                             diagnostic=True, progress=record,
                                             acceptance_timing=acceptance_timing, extended_continuation=extended_continuation,
-                                            **({"dialogue_timing": True} if not acceptance_timing else {})) as port:
-            states, frontier = walk_owned_actions(profile, port, {"scene": "title", "selection": "none"},
-                                                 lambda fields: _pointer_actions(fields, story=not acceptance_timing), record)
+                                            **scope) as port:
+            if rhythm_entry and port.action_limit != OWNED_CONTINUATION_ACTIONS:
+                raise Refused("explore_view")
+            states, frontier = walk_owned_actions(
+                profile, port, {"scene": "title", "selection": "none"},
+                lambda fields: _pointer_actions(fields, story=not acceptance_timing, rhythm_entry=rhythm_entry),
+                record, preferred_action="play" if rhythm_entry else None)
+        if rhythm_entry:
+            if (len(states) < 3 or port.history[-1] != "play" or frontier != "actions_unverified"
+                    or states[-2]["scene"] != "song_select"
+                    or states[-1] != {"scene": "rhythm_ready", "selection": states[-2]["selection"]}):
+                progress("port_settlement" if "play" in port.history else "port_offer")
+                return "POINTER_UNVERIFIED", 2
+            return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
+                    "right": {"status": "observed", "catalog_complete": False, "verified_steps": len(states) - 1,
+                              "frontier": frontier, "rhythm_ready": True}}, 3
         story_steps = port.history.count("advance")
         if story_steps and (acceptance_timing or story_steps >= len(states) - 1):
             raise Refused("explore_settlement")
@@ -133,10 +153,12 @@ def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptanc
 
 
 def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, progress=lambda _: None,
-            acceptance_timing=False, extended_continuation=False):
+            acceptance_timing=False, extended_continuation=False, rhythm_entry=False):
     progress("fixture_identity")
     if (acceptance_timing and not continuous_pointer or type(extended_continuation) is not bool
-            or extended_continuation and (not continuous_pointer or acceptance_timing)):
+            or type(rhythm_entry) is not bool
+            or extended_continuation and (not continuous_pointer or acceptance_timing)
+            or rhythm_entry and (not continuous_pointer or acceptance_timing or extended_continuation)):
         return "POINTER_UNVERIFIED", 2
     installed = root / "native/bin/windows/urgal_native.dll"
     if (game != run / "game" or godot != run / "godot/Godot_v4.7-stable_win64_console.exe"
@@ -175,7 +197,7 @@ def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, pro
         shutil.copyfile(codec, installed)
         if continuous_pointer:
             return _pointer_only(game, godot, tree, root, progress, acceptance_timing=acceptance_timing,
-                                 extended_continuation=extended_continuation)
+                                 extended_continuation=extended_continuation, rhythm_entry=rhythm_entry)
         for name, script, delivery, extras, required in CASES:
             env = isolated_env(run, name, game if delivery == "env" else None)
             user_args = (str(game),) if delivery == "arg" else extras
@@ -223,7 +245,11 @@ def main():
                         help="report engine-local acceptance-to-ready durations in continuous pointer mode")
     parser.add_argument("--owned-extended-continuation", action="store_true",
                         help="allow sixteen owned story actions instead of eight")
+    parser.add_argument("--owned-rhythm-entry", action="store_true",
+                        help="prefer an offered Play and verify the owned chart's first ready canvas")
     a = parser.parse_args()
+    if a.owned_rhythm_entry and (not a.continuous_pointer or a.owned_acceptance_timing or a.owned_extended_continuation):
+        parser.error("--owned-rhythm-entry requires untimed default-budget --continuous-pointer")
     if a.owned_acceptance_timing and not a.continuous_pointer:
         parser.error("--owned-acceptance-timing requires --continuous-pointer")
     if a.owned_extended_continuation and (not a.continuous_pointer or a.owned_acceptance_timing):
@@ -239,7 +265,8 @@ def main():
         label, code = outcome(*(path.resolve(strict=True) for path in (a.game, a.godot, a.run, a.codec)),
                               continuous_pointer=a.continuous_pointer, progress=progress,
                               acceptance_timing=a.owned_acceptance_timing,
-                              extended_continuation=a.owned_extended_continuation)
+                              extended_continuation=a.owned_extended_continuation,
+                              rhythm_entry=a.owned_rhythm_entry)
     except (OSError, subprocess.SubprocessError, ValueError):
         label, code = "PORT_HOST_UNAVAILABLE", 2
     if a.continuous_pointer:

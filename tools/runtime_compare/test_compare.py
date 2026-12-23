@@ -1786,6 +1786,41 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                     self.assertEqual(rows[-1]["first"], {"kind": reason, "side": "right"}, report)
                     self.assertNotIn("recorded_path_status", report)
 
+    def test_continuous_rhythm_goal_follows_actual_owned_player_offers(self):
+        import run_hy_port_authored_smoke as smoke
+
+        for case in ("ready", "disabled", "no_audio"):
+            with self.subTest(case=case), _stage_hy_fixture(self, rhythm=case) as (project, game):
+                histories = []
+
+                @contextmanager
+                def watch(*args, **options):
+                    with start_hy_authored_pointer_port(*args, **options) as port:
+                        try:
+                            yield port
+                        finally:
+                            histories.append(port.history.copy())
+
+                phases = []
+                with patch.object(smoke, "start_hy_authored_pointer_port", watch):
+                    result, code = smoke._pointer_only(game, self.godot, "f" * 40, project,
+                                                       phases.append, rhythm_entry=True)
+                history, = histories
+                if case == "ready":
+                    self.assertEqual(history, ["free_play", "play"])
+                    self.assertEqual(code, 3, result)
+                    self.assertEqual(result, {"status": "not_run", "first": {"kind": "original_not_run"},
+                        "original": "not_run", "right": {"status": "observed", "catalog_complete": False,
+                        "frontier": "actions_unverified", "rhythm_ready": True, "verified_steps": 2}})
+                else:
+                    self.assertEqual((result, code), ("POINTER_UNVERIFIED", 2))
+                    if case == "disabled":
+                        self.assertNotIn("play", history)
+                        self.assertIn("start", history)  # Generic fallback took a different offered branch.
+                    else:
+                        self.assertEqual(history, ["free_play", "play"])  # Attempted, not settled.
+                        self.assertEqual(phases[-1], "port_settlement")
+
     def test_owned_pointer_smoke_follows_staged_launcher_offers(self):
         from run_hy_port_authored_smoke import _pointer_only
 
