@@ -52,7 +52,9 @@ use crate::abi::{
     UrgalCreateDescV1, UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1,
     UrgalStepResultV1, UrgalTextureViewV1,
 };
-use crate::render_backend::{translate_flat_rgba_frame, translate_siglus_render_frame};
+use crate::render_backend::{
+    ImageHashMemo, translate_flat_rgba_frame, translate_siglus_render_frame_with_memo,
+};
 use crate::vfs_bridge::{SAVE_NAMESPACE, UrgalGameFsAdapter, UrgalVfsClient};
 
 const MAX_VIEWPORT_DIM: u32 = 8192;
@@ -239,6 +241,7 @@ fn resolve_boot_config(project_dir: &Path) -> SiglusBootConfig {
 
 struct SiglusRuntime {
     vm: SceneVm<'static>,
+    image_hashes: ImageHashMemo,
 }
 
 impl SiglusRuntime {
@@ -280,7 +283,13 @@ impl SiglusRuntime {
         if matched_start.is_some() {
             vm.restart_scene_name(&boot.start_scene, boot.start_z)?;
         }
-        Ok((Self { vm }, initial_size))
+        Ok((
+            Self {
+                vm,
+                image_hashes: ImageHashMemo::default(),
+            },
+            initial_size,
+        ))
     }
 }
 
@@ -767,12 +776,13 @@ impl EngineHost {
                 let render_frame = rt.vm.ctx.render_frame_with_effects();
                 let lw = rt.vm.ctx.screen_w.max(1);
                 let lh = rt.vm.ctx.screen_h.max(1);
-                let out = translate_siglus_render_frame(
+                let out = translate_siglus_render_frame_with_memo(
                     &render_frame,
                     &rt.vm.ctx.images,
                     lw,
                     lh,
                     frame_index,
+                    Some(&mut rt.image_hashes),
                 )
                 .map_err(|err| {
                     self.set_error(&err);
