@@ -1,4 +1,5 @@
 """Trusted bindings for the owned, asset-free Hy choice and its recorded path."""
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -37,11 +38,21 @@ def start_choice_port(profile, sessions, *, fixture_case=0):
     return generated_port("hy_choice", _ready, profile, fixture_case, sessions)
 
 
-def replay_choice_recording(stream, *, expected_sha256, sessions):
+def replay_choice_recording(stream, *, expected_sha256, sessions, continuous=False):
     profile = choice_profile()
+    start = partial(start_choice_port, profile, sessions)
+
+    @contextmanager
+    def start_closed():
+        with start() as port:
+            yield port
+        # A malformed action can kill the child without its normal X/EOF
+        # receipt. That is not a clean close for earlier provisional rows.
+        _check(port._closed)
+
     return replay_recorded_reference(
-        profile, stream, partial(start_choice_port, profile, sessions),
+        profile, stream, start_closed if continuous else start,
         source="generated_fixture", expected_sha256=expected_sha256,
         admit_state=lambda row: _admit(row["fields"]),
-        required_initial={"scene": "title", "site": "none"},
+        required_initial={"scene": "title", "site": "none"}, continuous=continuous,
     )

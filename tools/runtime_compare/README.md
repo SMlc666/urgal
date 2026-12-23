@@ -137,6 +137,19 @@ This fixture does not connect either live original or prove a full game
 route; live adapters must first attest each side's readiness, ownership and
 contiguous action window.
 
+
+Trusted harness code can opt into `continuous=True` for a pair supporting
+multiple closed actions per session. It retains a pair only for the sole
+queued successor, without identifying states by their public fields.
+Actual restarts still verify each prefix with the same proof. Every
+window is independently accepted and settled; nothing from a retained
+segment is reported before both contexts close cleanly. If its teardown
+fails, only its entry is reported as blocked. The adapter must refuse
+unclean closure, even after later input fails. This measures contiguous
+behavior, not repeatability across launches. Live original launchers and
+provided recordings retain isolated replay by default; the recording API
+currently admits this opt-in only for generated fixtures.
+
 ### Generated Hy and Entis runs
 
 The [Hy](test_hy_generated_explorer.py) and [Entis](test_entis_generated_explorer.py)
@@ -313,6 +326,28 @@ deterministic admission and limits.
 No chart IDs, times, pixels, or samples leave the witness. The protected
 opt-in runner can admit the same bounded scalar witness, never an
 original-game or media-comparison result.
+
+### Generated Hy natural Free Play return
+
+The asset-free owned explorer can exercise a different `play`
+window with no additional input. This generated-only scope does not park
+at the proved rhythm-ready entry. It requires the exact playing chart's
+terminal Musicu CPU submission, the ordinary non-aborted result
+(including its score), retirement of precisely that transport request,
+and the matching freshly submitted selector when the result is
+delivered. Only then can the same explorer take a newly offered
+selector operation. The fixture checks both immediate and authored
+curtain returns. Aborts, early audio ends, owner changes, missing
+result/score, or a later redraw after a stale selector do not close
+the window.
+
+This is automatic traversal over short generated charts, not a
+manual wait/click action, an original comparison, story/AVG handoff
+or long-song coverage. The clock stays live for at most 7.5 seconds
+after Play readiness and admits at most six seconds of remaining
+chart time. The existing media and public rhythm-entry lanes are
+unchanged; this probe exports no score or chart data beyond the
+existing semantic selector label.
 
 ### Authored Hy port title-entry window
 

@@ -376,6 +376,20 @@ class RecordedReferenceTests(unittest.TestCase):
         self.assertNotIn("private path", str(report))
         self.assertEqual(sessions, [[], ["choose_a"]])
 
+    def test_continuous_recording_opt_in_stays_generated_and_requires_late_close(self):
+        launch = Mock()
+        doc = _recording("choose_a")
+        report = _run(doc, launch, source="provided_reference", continuous=True)
+        self.assertEqual(report["first"], {"kind": "recording_scope", "side": "left"})
+        launch.assert_not_called()
+
+        sessions = []
+        report = _run(doc, lambda: _right(sessions, cleanup_failure=True), continuous=True)
+        self.assertEqual(sessions, [["choose_a", "dismiss"]])
+        self.assertEqual(report["status"], "not_run")
+        self.assertEqual(report["results"], [{"path": (), "status": "not_run", "first": {"kind": "adapter_error"}}])
+        self.assertNotIn("recorded_path_status", report)
+
     def test_preflights_whole_recording_before_any_right_launch(self):
         mutations = {
             "truncation": lambda doc: doc.pop("end"),

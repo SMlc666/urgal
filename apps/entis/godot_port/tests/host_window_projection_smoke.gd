@@ -3,6 +3,8 @@ extends SceneTree
 const Player = preload("res://scripts/adv_player.gd")
 const Host = preload("res://scripts/csx_host.gd")
 const VM = preload("res://scripts/csx_vm.gd")
+const TextReadback = preload("res://scripts/native_window_text_readback.gd")
+const Bitmap = preload("res://scripts/native_bitmap_compositor.gd")
 
 class ProbePlayer extends Player:
 	var canvas_sync_count := 0
@@ -242,11 +244,131 @@ func _run() -> void:
 	root.remove_child(player)
 	player.free()
 	await process_frame
+	await _exercise_saturated_message_fade()
 	if failures > 0:
 		quit(1)
 		return
 	print("PASS stable HostWindow wrappers retype, preserve focus/ownership, and avoid Story-only title scanning")
 	quit(0)
+
+
+# Use the real no-input Story scheduler and CanvasItem draw notifications.
+# Reconstruct the last submitted glyphs in software and compare the entire
+# independent HostWindow bitmap; headless tests do not claim GPU pixels.
+func _exercise_saturated_message_fade() -> void:
+	var viewport := SubViewport.new()
+	viewport.size = Vector2i(800, 600)
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	root.add_child(viewport)
+	var p := ProbePlayer.new()
+	viewport.add_child(p)
+	p.set_process(false)
+	p.host = Host.new("")
+	p.vm = VM.new(p.host)
+	p.vm.is_halted = false
+	p.host.is_waiting_input = true
+	p.is_initialized = true
+	p.is_running = true
+	var window := Host.HostWindow.new(p.host)
+	window.viewport_size = Vector2i(220, 120)
+	p.vm.data_vars.resize(5)
+	p.vm.data_vars[4] = {"value": window}
+	var receipts := [0]
+	p.native_window_projection_committed.connect(func(): receipts[0] += 1)
+	var sprite := _sprite(p.host)
+	sprite.size = Vector2i(200, 104)
+	sprite.position = Vector2i(4, 3)
+	sprite.is_message_sprite = true
+	sprite.message_style = {"font": {"size": "24"}, "text": {"color": "00FFFFFFH"}}
+	sprite.set_default_message_speed(64, 16, 256)
+	window.add_sprite(20, sprite)
+	sprite.output_message("GAMOME")
+	p.run_runtime_frame(0.0, 100_000)
+	await process_frame
+	await process_frame
+	var wrapper: Control = p.host_sprite_controls.get(sprite.get_instance_id())
+	var glyph = wrapper.get_node("NativeText/AuthoredGlyphs")
+	var submitted := {"draws": 0, "rgba": window.readback_bitmap().image.get_data()}
+	glyph.draw.connect(func() -> void:
+		var text := Image.create(int(glyph.size.x), int(glyph.size.y), false, Image.FORMAT_RGBA8)
+		var painted := TextReadback._paint_layout(text, glyph._layout, Vector2i.ZERO, glyph._key[1],
+			glyph._border, glyph._count, glyph._reveal, TextReadback.Budget.new())
+		_expect(painted, "independent software readback covers the actually submitted glyph layout")
+		var layer := Bitmap.Layer.new()
+		layer.extent = text.get_size()
+		layer.transform.origin = wrapper.position
+		layer.text_bitmap = text
+		var full := Bitmap.Layer.new()
+		full.extent = window.viewport_size
+		full.children = [layer]
+		submitted.rgba = Bitmap.compose(full).image.get_data()
+		submitted.draws += 1)
+	var prior_ms := 0
+	var prior_pixels: PackedByteArray = submitted.rgba
+	var ticks := [4, 8, 16, 24, 32, 48, 64, 68, 72, 80, 96, 112, 128, 132, 136, 144, 160, 176, 192,
+		196, 200, 208, 224, 240, 256, 260, 264, 272, 288, 304, 320, 324, 328, 336, 352, 368, 400, 416, 432]
+	var expected_draws := 0
+	for ms: int in ticks:
+		match ms:
+			96: sprite.message_style["text"]["color"] = "0022E0ADH"
+			112: sprite.message_style["font"]["size"] = "19"
+			160: sprite.size.x = 31 # Rewrap the live prefix even while its alphas are unchanged.
+			176: viewport.size = Vector2i(1000, 750)
+			352:
+				sprite.size.x = 140
+				sprite.output_message("NEW LINE")
+			400:
+				sprite.set_default_message_speed(0, 0, 256)
+				sprite.output_message("Instant")
+		var before: int = submitted.draws
+		p.run_runtime_frame(float(ms - prior_ms) / 1000.0, 100_000 + ms * 1000)
+		await process_frame
+		await process_frame
+		var reference := window.readback_bitmap()
+		var pixels: PackedByteArray = reference.image.get_data()
+		var changed := pixels != prior_pixels
+		_expect(reference.omitted_features == 0 and pixels == submitted.rgba,
+			"All RGBA pixels from last glyph draw must match the stepped HostWindow at %d ms" % ms)
+		# A resized viewport can redraw its CanvasItems independently of text.
+		_expect(submitted.draws - before == int(changed) or (ms == 176 and submitted.draws == before + 1),
+			"Only changed text ink or the viewport resize should submit a glyph draw at %d ms" % ms)
+		_expect(p.vm.executed_instructions == 0 and p.host.is_waiting_input and not p.host.has_pending_commands()
+			and p.host_sprite_controls[sprite.get_instance_id()] == wrapper, "Stable no-input HostWindow ownership")
+		if ms == 176:
+			_expect(p.host_window_canvas.scale == Vector2(1.25, 1.25), "Viewport change still reprojects input and canvas geometry")
+		if ms == 336:
+			_expect(not sprite.message_pending and sprite.message_elapsed_ms == 336.0 and p.host.message_reveal_revision == 1,
+				"An elapsed authored reveal still reaches its original deadline")
+		expected_draws += int(changed)
+		prior_ms = ms
+		prior_pixels = pixels
+	_expect(expected_draws > 18 and expected_draws < ticks.size() and receipts[0] == ticks.size() + 1,
+		"Real fractional fades and alternate layout/ink changes are present without dropping projection receipts")
+	print("Entis fade gap: ticks=%d glyph_draws=%d window_receipts=%d" % [ticks.size(), submitted.draws, receipts[0]])
+	var before_hidden: int = submitted.draws
+	sprite.set_default_message_speed(64, 16, 256)
+	sprite.output_message("MASK")
+	sprite.is_visible = false
+	p.run_runtime_frame(0.040, 100_000 + (prior_ms + 40) * 1000)
+	await process_frame
+	await process_frame
+	_expect(not wrapper.is_visible_in_tree() and submitted.draws == before_hidden and sprite.message_elapsed_ms == 40.0,
+		"A hidden message advances its Host clock without submitting visible glyphs")
+	sprite.is_visible = true
+	p.run_runtime_frame(0.0, 100_000 + (prior_ms + 40) * 1000)
+	await process_frame
+	await process_frame
+	_expect(wrapper.is_visible_in_tree() and submitted.draws == before_hidden + 1
+		and window.readback_bitmap().image.get_data() == submitted.rgba, "Showing a saturated hidden prefix presents its latest ink")
+	p.run_runtime_frame(0.028, 100_000 + (prior_ms + 68) * 1000)
+	await process_frame
+	await process_frame
+	_expect(sprite.message_visible_count == 2 and submitted.draws == before_hidden + 2
+		and window.readback_bitmap().image.get_data() == submitted.rgba, "Newly admitted partial glyph cannot reuse hidden saturated ink")
+	window.detach_sprite(sprite)
+	p.run_runtime_frame(0.0, 100_000 + (prior_ms + 68) * 1000)
+	_expect(not p.host_sprite_controls.has(sprite.get_instance_id()), "Retired message must lose its view")
+	viewport.free()
 
 
 func _exercise_idle_projection_mutations(

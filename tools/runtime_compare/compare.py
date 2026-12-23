@@ -494,7 +494,8 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
 
 
 def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
-            prepare_right_first=False, report_event_counts=False, report_extra_actions=False):
+            prepare_right_first=False, report_event_counts=False, report_extra_actions=False,
+            continuous=False):
     """Discover and compare a bounded original-led action tree.
 
     Only a trusted local harness calls this API. The factories return context
@@ -512,6 +513,14 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     select open order or supply executable actions. A differing edge can
     lead to another action only from the same independently ready state
     and with its bounded evidence reproduced on replay. No unbounded search.
+
+    A trusted caller may opt into `continuous` for sessions that support
+    multiple closed actions without restarting. Only a sole BFS successor
+    can retain the same pair. This measures one contiguous execution, not
+    reproducibility across launches. If a fresh pair is needed, replay still
+    checks every prefix. The entire retained segment is provisional until
+    both contexts exit successfully; in this mode, contexts must refuse any
+    unclean teardown even after a refused action. No profile field opts in.
 
     A trusted caller can opt into `report_event_counts` for additional
     `event_count_diffs` on a fully closed, same-settlement differing edge.
@@ -537,14 +546,57 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     _require(type(prepare_right_first) is bool, "explore_open_order")
     _require(type(report_event_counts) is bool, "explore_event_count_option")
     _require(type(report_extra_actions) is bool, "explore_extra_action_option")
+    _require(type(continuous) is bool, "explore_continuous_option")
     factories = {"left": start_left, "right": start_right}
     open_order = SIDES[::-1] if prepare_right_first else SIDES
 
     def observe(session):
         return _discovery_view(profile, session, include_catalog=report_extra_actions)
 
-    def attempt(path, event_counts):
+    def fresh_attempt(sessions, path, event_counts):
+        views = {side: observe(sessions[side]) for side in SIDES}
+        if path and views != checkpoints[()][0]:
+            return "not_run", {"kind": "replay_changed"}, None
+        if not _same_settlement(views, compare_terminal=not report_extra_actions):
+            return "diff", {"kind": "state_mismatch"}, None
+        status, reason, checkpoint = "pass", None, (views, None)
+        if report_extra_actions:
+            changed = _recheck_views(observe, sessions, views)
+            if changed is not None:
+                return "not_run", {"kind": "replay_changed"} if path else changed, None
+            catalog = _extra_action_check(sessions, views)
+            if catalog is None:
+                return "diff", {"kind": "state_mismatch"}, None
+            checkpoint += (catalog,)
+            if path and checkpoint != checkpoints[()]:
+                return "not_run", {"kind": "replay_changed"}, None
+        for step, action in enumerate(path, 1):
+            # The replay prefix remains a proof check, not a new finding.
+            counts = event_counts if step == len(path) else None
+            status, reason, checkpoint = _explore_action(
+                profile, sessions, views, action, observe=observe, event_counts=counts,
+                report_extra_actions=report_extra_actions)
+            if step < len(path) and checkpoint != checkpoints[path[:step]]:
+                return "not_run", {"kind": "replay_changed"}, None
+            if checkpoint is None:
+                return status, reason, None
+            views = checkpoint[0]
+        return status, reason, checkpoint
+
+    def successors(session, checkpoint):
+        if checkpoint is None:
+            return (), 0
+        # Do not disclose or queue reference names with no local code-bound
+        # handler. Continue unrelated, admitted branches.
+        enabled = sorted(set(checkpoint[0]["left"][1]))
+        admitted = tuple(name for name in enabled if callable(session.actions.get(name)))
+        return admitted, len(enabled) - len(admitted)
+
+    def attempt_segment(path, extra_edges):
+        start_path = path
         right_preparation_pending = prepare_right_first
+        outcomes = []
+        completed = False
         try:
             with ExitStack() as children:
                 sessions = {}
@@ -555,51 +607,42 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     session = sessions[side]
                     _require(_header(profile, side, session.header) == "ready", "adapter_unavailable")
                     _require(type(session.actions) is dict, "explore_action_registry")
-                left = sessions["left"]
-                views = {side: observe(sessions[side]) for side in SIDES}
-                if path and views != checkpoints[()][0]:
-                    return "not_run", {"kind": "replay_changed"}, None, ()
-                if not _same_settlement(views, compare_terminal=not report_extra_actions):
-                    return "diff", {"kind": "state_mismatch"}, None, ()
-                status, reason, checkpoint = "pass", None, (views, None)
-                if report_extra_actions:
+                event_counts = {} if report_event_counts else None
+                status, reason, checkpoint = fresh_attempt(sessions, path, event_counts)
+                for step in range(extra_edges + 1):
+                    actions = successors(sessions["left"], checkpoint)
+                    outcomes.append((path, event_counts, status, reason, checkpoint, actions))
+                    if step == extra_edges or len(path) == max_depth or len(actions[0]) != 1:
+                        break
+                    action, = actions[0]
+                    path += (action,)
+                    event_counts = {} if report_event_counts else None
+                    views = checkpoint[0]
                     changed = _recheck_views(observe, sessions, views)
                     if changed is not None:
-                        return "not_run", {"kind": "replay_changed"} if path else changed, None, ()
-                    catalog = _extra_action_check(sessions, views)
-                    if catalog is None:
-                        return "diff", {"kind": "state_mismatch"}, None, ()
-                    checkpoint += (catalog,)
-                    if path and checkpoint != checkpoints[()]:
-                        return "not_run", {"kind": "replay_changed"}, None, ()
-                for step, action in enumerate(path, 1):
-                    # The replay prefix remains a proof check, not a new finding.
-                    counts = event_counts if step == len(path) else None
-                    status, reason, checkpoint = _explore_action(
-                        profile, sessions, views, action, observe=observe, event_counts=counts,
-                        report_extra_actions=report_extra_actions)
-                    if step < len(path) and checkpoint != checkpoints[path[:step]]:
-                        return "not_run", {"kind": "replay_changed"}, None, ()
-                    if checkpoint is None:
-                        return status, reason, None, ()
-                    views = checkpoint[0]
-                # Do not disclose or queue reference names with no local
-                # code-bound handler. Continue unrelated, admitted branches.
-                enabled = sorted(set(views["left"][1]))
-                unknown = sum(not callable(left.actions.get(name)) for name in enabled)
-                admitted = tuple(name for name in enabled if callable(left.actions.get(name)))
-                return status, reason, checkpoint, (admitted, unknown)
+                        status, reason, checkpoint = "not_run", changed, None
+                    else:
+                        status, reason, checkpoint = _explore_action(
+                            profile, sessions, views, action, observe=observe, event_counts=event_counts,
+                            report_extra_actions=report_extra_actions)
+                completed = True
+            _require(completed, "explore_action_receipt")
+            return outcomes
         except (Refused, OSError) as err:
             reason = {"kind": _explore_error(err)}
             if right_preparation_pending:
                 reason["side"] = "right"  # No reference process has been started.
-            return "not_run", reason, None, ()
+            # No speculative descendant or evidence from a failed session.
+            return [(start_path, None, "not_run", reason, None, ((), 0))]
 
     queue, results, frontier, checkpoints = [()], [], [], {}
-    while queue and len(results) <= max_edges:
-        path = queue.pop(0)
-        event_counts = {} if report_event_counts else None
-        status, reason, checkpoint, actions = attempt(path, event_counts)
+    segment = []
+    while segment or (queue and len(results) <= max_edges):
+        if not segment:
+            path = queue.pop(0)
+            extra_edges = max_edges - len(results) if continuous and not queue else 0
+            segment = attempt_segment(path, extra_edges)
+        path, event_counts, status, reason, checkpoint, actions = segment.pop(0)
         result = {"path": path, "status": status, "first": reason}
         # The owned context managers must also have closed successfully.
         if checkpoint is not None and event_counts:
@@ -631,7 +674,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         children = [path + (action,) for action in admitted]
         if len(path) == max_depth:
             frontier.extend({"path": child, "kind": "depth_limit"} for child in children)
-        else:
+        elif not segment:
             queue.extend(children)
     frontier.extend({"path": path, "kind": "edge_limit"} for path in queue)
     statuses = {r["status"] for r in results}
