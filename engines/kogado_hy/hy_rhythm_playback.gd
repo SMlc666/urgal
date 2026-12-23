@@ -5,6 +5,9 @@ extends RefCounted
 const State = KogadoHyMainPlayer.AppState
 const UNITS := HyMusicuController.AUDIO_UNITS_PER_SEC
 
+# Optional owned observation, only after the ordinary host delivered a result.
+signal result_delivered(request: int, chart: HyMusicuController, result: Dictionary)
+
 var host: KogadoHyMainPlayer
 var pending := false
 var error := ""
@@ -267,9 +270,17 @@ func recover(retry: bool) -> void:
 		host.open_song_select()
 
 
+func _deliver_finish(aborted: bool) -> void:
+	var request := _request
+	var chart := host.engine.musicu
+	var result := host.finish_musicu_session(aborted)
+	if not result.is_empty() and result_delivered.has_connections():
+		result_delivered.emit(request, chart, result)
+
+
 func request_finish(aborted: bool) -> void:
 	if not _free_stage or pending:
-		host.finish_musicu_session(aborted)
+		_deliver_finish(aborted)
 		return
 	if host.musicu_renderer.curtain != null:
 		return
@@ -317,7 +328,7 @@ func tick(delta: float) -> bool:
 		elif curtain.advance(delta):
 			host.musicu_renderer.clear_curtain()
 			if curtain.closing:
-				host.finish_musicu_session(curtain.aborted)
+				_deliver_finish(curtain.aborted)
 			else:
 				_start_track(_request)
 		elif previous != curtain.steps and (curtain.closing or curtain.steps > curtain.HOLD):

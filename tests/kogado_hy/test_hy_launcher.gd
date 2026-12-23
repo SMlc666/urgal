@@ -15,6 +15,8 @@ const OwnedWire := preload("res://tests/generated_explorer_wire.gd")
 const OWNED_PREFIX := "HY_GENERATED_POINTER_V1 "
 const CHOICE_PREFIX := "HY_GENERATED_CHOICE_V1 "
 const VISUAL_PREFIX := "HY_GENERATED_POINTER_VISUAL_V1 "
+const RETURN_PREFIX := "HY_GENERATED_RHYTHM_RETURN_V1 "
+const RETURN_FIXTURES := ["cut", "curtain", "abort", "truncated", "owner", "missing_result", "missing_score", "stale_selector"]
 const FIXTURE_TITLE_FILL := Color.CORNFLOWER_BLUE
 const FIXTURE_SELECTOR_FILL := Color.DARK_SLATE_GRAY
 const OWNED_ACTIONS := {"F": "free_play", "B": "back", "N": "next", "E": "exit"}
@@ -31,6 +33,8 @@ func _initialize() -> void:
 		call_deferred("_run_title_channel", args.slice(1))
 	elif not args.is_empty() and args[0] in ["--generated-hy-owned-pointer-v1", "--generated-hy-owned-visual-v1"]:
 		call_deferred("_run_owned_pointer_channel", args.slice(1), args[0] == "--generated-hy-owned-visual-v1")
+	elif not args.is_empty() and args[0] == "--generated-hy-owned-rhythm-return-v1":
+		call_deferred("_run_owned_rhythm_return", args.slice(1))
 	elif not args.is_empty() and args[0] == "--generated-hy-owned-choice-v1":
 		call_deferred("_run_owned_choice_channel", args.slice(1))
 	elif args.size() in [2, 3] and args[0] == "--stage-generated-hy-title-fixture":
@@ -301,6 +305,11 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			elif node.name == "BtnNext":
 				node.props.OffsetX = 361
 				node.props.OffsetY = 291
+			elif node.name == "BtnExit" and rhythm == "return_curtain":
+				node.props.OffsetX = 580
+				node.props.OffsetY = 66
+			if rhythm.begins_with("return_") and node.name in ["BtnBack", "BtnNext"]:
+				node.props.Enabled = false # A fresh generated save has only its first song.
 			if selector_variant == 1 and node.name in ["BtnBack", "BtnExit"]:
 				node.props.Enabled = false
 	if not rhythm.is_empty():
@@ -334,6 +343,10 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			for panel: Dictionary in musicu.children:
 				if panel.name == "GClef":
 					panel.props.SizeX = 64
+		if rhythm == "return_curtain":
+			for i in 19:
+				musicu.children.append(preload("res://tests/kogado_hy/fixture_runtime_forms.gd")._panel(
+					"Curtain%02d" % i, Vector2i(0, i * 16), Vector2i(640, 16), "MusicPanel", 3))
 		stream.store_buffer(TitleFixture.serialize(musicu))
 	stream.close()
 	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
@@ -371,7 +384,7 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 		art["SSelBtnBack"] = UrgalSurface.new(100, 162, Color.MEDIUM_PURPLE).image.save_png_to_buffer()
 		art["SSelBtnNext"] = UrgalSurface.new(100, 162, Color.TEAL).image.save_png_to_buffer()
 		art["SSelBtnExit"] = UrgalSurface.new(60, 56, Color.GOLD).image.save_png_to_buffer()
-	if rhythm.begins_with("live"):
+	if rhythm.begins_with("live") or rhythm.begins_with("return_"):
 		var notes := UrgalSurface.new(135, 132, Color.GREEN)
 		for y in 2:
 			for x in 5:
@@ -388,6 +401,8 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			art["SongAlphabet"] = glyphs.image.save_png_to_buffer()
 		if rhythm == "live_hidden":
 			art["SongFrameRight"] = UrgalSurface.new(430, 155, Color.DARK_ORCHID).image.save_png_to_buffer()
+	if rhythm == "return_curtain":
+		art["SongCurtain"] = UrgalSurface.new(640, 48, Color.MIDNIGHT_BLUE).image.save_png_to_buffer()
 	_write_pack_entries(game.path_join("SR.pak"), art)
 	var song := game.path_join("Song/SR01")
 	DirAccess.make_dir_recursive_absolute(song)
@@ -418,14 +433,20 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 					# A non-QWERTY row can't own a glyph/key, but the ordinary
 					# chart still expires it while the target is animating.
 					chart = "79380,0.9,key1,!\n88200,1,key1,d\n352800,4,key1,w"
-			_write_pack_entries(directory.path_join("Song.pak"), {"songtitle": button,
-				"song": chart.to_ascii_buffer(),
-				"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()})
+			if rhythm.begins_with("return_"):
+				chart = "110250,1.25,key1,w" if rhythm == "return_truncated" else "22050,0.25,key1,d"
+			var song_entries := {"songtitle": button, "song": chart.to_ascii_buffer(),
+				"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()}
+			if rhythm == "return_curtain":
+				song_entries["curtain"] = UrgalSurface.new(480, 188, Color.CORAL).image.save_png_to_buffer()
+			_write_pack_entries(directory.path_join("Song.pak"), song_entries)
 			var cue_samples := 3072 if rhythm.begins_with("live") else 128
 			_write_pack(directory.path_join("Key.pak"), "key1", _generated_rhythm_adp(cue_samples))
 			if rhythm != "no_audio":
 				var audio := FileAccess.open(directory.path_join("song.adp"), FileAccess.WRITE)
 				var track_samples := 144000 if rhythm == "live_far" else (64000 if rhythm == "live_long" else 48000)
+				if rhythm.begins_with("return_"):
+					track_samples = 4000 if rhythm == "return_truncated" else 30400
 				audio.store_buffer(_generated_rhythm_adp(track_samples))
 				audio.close()
 
@@ -618,6 +639,105 @@ func _run_owned_pointer_channel(args: PackedStringArray, visual_control := false
 	host.free()
 	temp = null
 	OwnedWire.finish(self, prefix, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
+
+
+# The only entry to the natural-return scope authors its own fresh assets.
+# No input supplies a game path or chooses a note, key, or coordinates.
+func _run_owned_rhythm_return(args: PackedStringArray) -> void:
+	var allowed := []
+	for i in RETURN_FIXTURES.size():
+		allowed.append(str(i))
+	var variant := OwnedWire.layout(args, allowed)
+	var temp := DirAccess.create_temp("urgal-hy-generated-return") if variant >= 0 else null
+	if temp == null:
+		quit(2)
+		return
+	var mode: String = RETURN_FIXTURES[variant]
+	var folder := temp.get_current_dir()
+	var game := folder.path_join("game")
+	_make_title_offer_fixture(game, true, false, 0, false, false, "return_" + mode)
+	Engine.max_fps = 60
+	root.size = Vector2i(640, 480)
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = folder.path_join("saves")
+	root.add_child(host)
+	var diagnostic := {"phase": "port_boot", "step": 0}
+	var witnessed := {"started": false, "fault": "", "result": false}
+	var saved: UrgalSaveSandbox
+	var step := -1
+	if host.boot_game_dir(game).ok and host.active_patches.is_empty():
+		var player := host.active_player as KogadoHyMainPlayer
+		if player != null:
+			saved = player.saves
+			var transport := player._performance
+			var renderer := player.musicu_renderer
+			var result := func(_request: int, _chart: HyMusicuController, summary: Dictionary) -> void:
+				witnessed.result = summary.get("score") == 0 and summary.get("aborted") == (mode == "abort")
+				if mode == "abort" and summary.get("aborted") == true:
+					witnessed.fault = "abort"
+				if mode == "missing_score":
+					summary.erase("score") # The real game score was not changed.
+					witnessed.fault = "missing_score"
+				if mode == "stale_selector" and player._forms.owns_song_pointer():
+					player.framebuffer.present() # Unowned refresh revokes the selector projection.
+					player._render_current_state.call_deferred() # A later normal redraw must not replace it.
+					witnessed.fault = "stale_selector"
+			var onset := func(_fb: UrgalFramebuffer, chart: HyMusicuController, _seq: int) -> void:
+				if witnessed.started:
+					if mode == "missing_result" and witnessed.fault.is_empty():
+						_drop_generated_return_receiver(transport, result, witnessed)
+					return
+				if not chart.is_playing or not transport.can_judge():
+					return
+				witnessed.started = true
+				if mode == "abort":
+					_perturb_rhythm_post.call_deferred("live_post_owner") # Actual viewport Escape.
+				elif mode == "owner":
+					host.stop_game.call_deferred()
+			transport.result_delivered.connect(result)
+			renderer.musicu_cpu_submitted.connect(onset)
+			await process_frame
+			var session := OwnedPointerSession.new(host, Callable(), 5000, false, false, false, false,
+				true, Callable(), Callable(), false, true)
+			var codes := OWNED_ACTIONS.merged({"P": "play"})
+			step = await OwnedWire.serve(session, args[0], RETURN_PREFIX, codes, _generated_hy_state,
+				Callable(), Callable(), PackedStringArray(), OwnedWire.CONTINUATION_ACTIONS, diagnostic)
+			if mode == "owner" and step < 0 and host.active_player == null and host.active_engine == null \
+					and not is_instance_valid(player):
+				witnessed.fault = "owner" # Observe retirement, not just the scheduled test control.
+			if step < 0 and is_instance_valid(player):
+				if mode == "truncated" and transport.error == "Audio ended early":
+					witnessed.fault = "truncated"
+				if mode == "stale_selector":
+					await process_frame
+					if player.extra_ui_renderer.has_submitted_song_projection(player.framebuffer, player.selected_song_code()):
+						witnessed.fault = "stale_selector_redrawn"
+			transport.result_delivered.disconnect(result)
+			renderer.musicu_cpu_submitted.disconnect(onset)
+	host.stop_game()
+	var stored := DirAccess.open(saved.get_game_dir()) if saved != null else null
+	var clean: bool = host.active_player == null and host.active_engine == null and stored != null \
+		and stored.get_files().is_empty() and stored.get_directories().is_empty()
+	stored = null
+	host.free()
+	temp = null
+	await create_timer(0.12).timeout # Private Dummy teardown after the observation.
+	clean = clean and not DirAccess.dir_exists_absolute(folder)
+	var proper_fault: bool = witnessed.fault == ("stale_selector_redrawn" if mode == "stale_selector" else mode)
+	if step < 0 and clean and witnessed.started and proper_fault and diagnostic.phase == "port_settlement" \
+			and (witnessed.result or mode in ["owner", "truncated"]):
+		print(RETURN_PREFIX + JSON.stringify({"kind": "refused", "phase": witnessed.fault,
+			"step": diagnostic.step, "nonce": args[0]}))
+		quit(2)
+	else:
+		OwnedWire.finish(self, RETURN_PREFIX, args[0], step, clean and witnessed.result)
+
+
+static func _drop_generated_return_receiver(transport: Variant, keep: Callable, witnessed: Dictionary) -> void:
+	for row: Dictionary in transport.result_delivered.get_connections():
+		if row.callable != keep:
+			transport.result_delivered.disconnect(row.callable)
+			witnessed.fault = "missing_result"
 
 
 func _run_owned_choice_channel(args: PackedStringArray) -> void:

@@ -5,6 +5,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import unittest
+from unittest.mock import patch
 
 from compare import Refused, explore, load_profile
 from generated_explorer_pipe import GENERATED_GODOT, _audio_rows, _check, _visual_rows, generated_port
@@ -267,16 +268,19 @@ class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
 
     def test_wrong_authored_jump_is_diff_even_with_correct_slot_receipt(self):
         profile = choice_profile()
-        sessions = []
-        report = explore(profile, partial(_choice_reference, profile),
-                         partial(start_choice_port, profile, sessions, fixture_case=1),
-                         max_edges=3, max_depth=3, report_extra_actions=True)
-        path = ("start", "advance", "choose_0")
-        edge = next(row for row in report["results"] if row["path"] == path)
-        self.assertEqual((report["status"], edge["status"], edge["first"]["kind"]),
-                         ("diff", "diff", "wrong_payload"), report)
-        self.assertEqual(set(edge["first"]["fields"]), {"scene", "site"}, report)
-        self.assertIn(path, [tuple(history) for _, history in sessions])
+        for continuous in (False, True):
+            with self.subTest(continuous=continuous):
+                sessions = []
+                report = explore(profile, partial(_choice_reference, profile),
+                                 partial(start_choice_port, profile, sessions, fixture_case=1),
+                                 max_edges=3, max_depth=3, report_extra_actions=True, continuous=continuous)
+                path = ("start", "advance", "choose_0")
+                edge = next(row for row in report["results"] if row["path"] == path)
+                self.assertEqual((report["status"], edge["status"], edge["first"]["kind"]),
+                                 ("diff", "diff", "wrong_payload"), report)
+                self.assertEqual(set(edge["first"]["fields"]), {"scene", "site"}, report)
+                self.assertIn(path, [tuple(history) for _, history in sessions])
+
 
     def test_stale_projection_and_disabled_slot_do_not_consume(self):
         profile = choice_profile()
@@ -310,6 +314,28 @@ class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
         self.assertIn(actions, [tuple(history) for _, history in sessions])
         self.assertIn("recorded_offer_without_window", [item["kind"] for item in outcome["frontier"]])
         self.assertFalse(any(tuple(history) == ("start", "advance", "choose_0") for _, history in sessions))
+
+        self.assertEqual((len(sessions), sum(len(history) for _, history in sessions)), (5, 10))
+        sessions.clear()
+        retained = replay_choice_recording(BytesIO(raw), expected_sha256=sha256(raw).hexdigest(),
+                                           sessions=sessions, continuous=True)
+        self.assertEqual(retained, outcome)  # Includes the uncovered alternate authored slot.
+        self.assertEqual([tuple(history) for _, history in sessions], [actions])
+
+        @contextmanager
+        def missing_close_proof(profile, starts):
+            with start_choice_port(profile, starts) as port:
+                yield port
+            port._closed = False  # Fault injection: no usable X/EOF close evidence.
+
+        sessions.clear()
+        with patch("hy_choice_generated.start_choice_port", missing_close_proof):
+            unsealed = replay_choice_recording(BytesIO(raw), expected_sha256=sha256(raw).hexdigest(),
+                                               sessions=sessions, continuous=True)
+        self.assertEqual([tuple(history) for _, history in sessions], [actions])
+        self.assertNotIn("recorded_path_status", unsealed)
+        self.assertEqual(unsealed["results"], [{"path": (), "status": "not_run",
+                                               "first": {"kind": "explore_action_receipt"}}])
 
         record["steps"][1]["ready"]["state"]["fields"]["site"] = "forged_site"
         raw = json.dumps(record, separators=(",", ":")).encode("ascii")

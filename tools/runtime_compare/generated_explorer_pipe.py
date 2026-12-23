@@ -29,6 +29,8 @@ _AUDIO_CUES = {
 _FIXTURES = {
     "hy": (b"HY_GENERATED_POINTER_V1 ", "tests/kogado_hy/test_hy_launcher.gd", "--generated-hy-owned-pointer-v1",
            _HY_CODES),
+    "hy_rhythm_return": (b"HY_GENERATED_RHYTHM_RETURN_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
+                         "--generated-hy-owned-rhythm-return-v1", {**_HY_CODES, "play": b"P"}),
     "hy_choice": (b"HY_GENERATED_CHOICE_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
                   "--generated-hy-owned-choice-v1", _HY_CHOICE_CODES),
     "hy_visual": (b"HY_GENERATED_POINTER_VISUAL_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
@@ -136,13 +138,22 @@ class _GeneratedPort(OwnedPort):
 def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packets=None, visual_packets=None):
     _check(type(fixture) is str and fixture in _FIXTURES and type(layout) is int)
     variants = (0, 1, 2, 3) if fixture in _AUDIO_CUES else (range(6) if fixture == "entis_visual" else (0, 1))
-    _check(layout in ((0, 1, 2) if fixture == "hy_choice" else variants))
+    _check(layout in (range(8) if fixture == "hy_rhythm_return" else (0, 1, 2) if fixture == "hy_choice" else variants))
     prefix, script, flag, codes = _FIXTURES[fixture]
     header = {"schema": 1, **profile["right"], "status": "ready"}
     factory = partial(_GeneratedPort, visual_layers=_VISUAL_LAYERS.get(fixture), visual_packets=visual_packets,
                       audio_cues=_AUDIO_CUES.get(fixture), audio_packets=audio_packets)
+    options = {}
+    if fixture == "hy_rhythm_return":
+        # Only generated data. The longest Play reply includes both authored
+        # preparation and a short uninterrupted natural performance.
+        options["timeout"] = 14
+        factory = partial(factory, closed_refusals={"action": frozenset((
+            "abort", "truncated", "owner", "missing_result", "missing_score", "stale_selector_redrawn",
+        ))})
     with start_owned_port(Path(GENERATED_GODOT).resolve(strict=True), PROJECT, script, flag, (str(layout),),
                           header, prefix, codes, map_state, session_factory=factory,
-                          action_limit=OWNED_CONTINUATION_ACTIONS if fixture == "hy_choice" else 2) as session:
+                          action_limit=OWNED_CONTINUATION_ACTIONS if fixture in ("hy_choice", "hy_rhythm_return") else 2,
+                          **options) as session:
         sessions.append((session.enabled, session.history))
         yield session

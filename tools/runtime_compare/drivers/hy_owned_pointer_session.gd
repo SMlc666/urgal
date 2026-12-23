@@ -9,6 +9,7 @@ const DialogueWitness := preload("res://tools/runtime_compare/drivers/hy_dialogu
 const SONG_ACTIONS := ["back", "next", "exit"]
 const CHOICE_ACTIONS := ["choose_0", "choose_1", "choose_2", "choose_3"]
 const SETTLE_MS := 5000
+const NATURAL_RETURN_MS := 7500 # Only a short generated scope, no long song waits.
 
 var _host: UrgalLauncher
 var _player: KogadoHyMainPlayer
@@ -33,13 +34,14 @@ var _choice_paint := {}
 var _rhythm_enabled: bool
 var _rhythm_paint: Array = []
 var _capture_rhythm := Callable()
+var _natural_return := false
 var _album_enabled: bool
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
 		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
 		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable(),
-		album_enabled := false) -> void:
+		album_enabled := false, natural_return := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -53,6 +55,7 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
 		_capture_rhythm = capture_rhythm
+		_natural_return = natural_return and not _capture_rhythm.is_valid() and not _story_enabled
 	# This scope is supplied by a trusted local profile binding, never by a
 	# request/recording. It attests which authored sites can cross the wire.
 	if _story_enabled and not _story_timing and not _rhythm_enabled:
@@ -452,6 +455,12 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		if _settled_state() != result.state:
 			result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
 		result["rhythm_window"] = evidence
+	if playing and result.get("kind") == "action" and _natural_return:
+		var returned := await _observe_natural_return(tree, result.state)
+		if returned.is_empty():
+			result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+		else:
+			result.state = returned
 	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
 		_vm.dialogue_emitted.disconnect(on_text)
 	if dialogue_witness != null:
@@ -468,6 +477,81 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		canvas.cancel()
 	_busy = false
 	return result
+
+
+# An opt-in generated observation inside Play, never a new action. Keep
+# the main thread running: parking at rhythm_ready would lose both frames
+# and provenance of the live audio clock.
+func _observe_natural_return(tree: SceneTree, ready: Dictionary) -> Dictionary:
+	var live := _rhythm_owner()
+	if live.is_empty() or ready != {"scene": "rhythm_ready", "selection": live[1]}:
+		return {}
+	var transport := _player._performance
+	var chart := _engine.musicu
+	var renderer := _player.musicu_renderer
+	var audio := transport._track
+	var end := Time.get_ticks_msec() + NATURAL_RETURN_MS
+	if chart.duration_pcm <= chart.current_pcm_pos or chart.duration_pcm - chart.current_pcm_pos \
+			> 6 * HyMusicuController.AUDIO_UNITS_PER_SEC:
+		return {}
+	var start_seq := _fb.perf_submit_sequence
+	var evidence := {"end_seq": -1, "score": -1, "gauge": -1, "selector": [], "delivered": []}
+	var same_player := func() -> bool:
+		return _same_session() and _player._performance == transport and _engine.musicu == chart \
+			and _player.musicu_renderer == renderer and _player.musicu_song_code == live[1] \
+			and not _player.musicu_return_to_avg
+	var returned_owner := func() -> bool:
+		# The normal MUSICU departure retires the exact completed request.
+		# Another begin/retire or another player is not this return.
+		return same_player.call() and transport._request == int(live[0]) + 1 \
+			and not transport.pending and transport.error.is_empty() and transport._track == null \
+			and _forms.owns_song_pointer() and _player.selected_song_code() == live[1]
+	var finished := func(fb: UrgalFramebuffer, source: HyMusicuController, seq: int) -> void:
+		if not same_player.call() or transport._request != live[0] \
+				or evidence.end_seq >= 0 or fb != _fb or source != chart \
+				or seq <= start_seq or seq != _fb.perf_submit_sequence or renderer.curtain != null \
+				or _player.app_state != _player.AppState.MUSICU or not transport.can_judge() \
+				or transport._generation != live[3] or transport._track != audio or not chart.is_finished \
+				or chart.is_playing or chart.current_pcm_pos < chart.duration_pcm:
+			return
+		# A truncated stream cannot certify a silent pass over chart rows.
+		var authored_end := chart.duration_pcm - 3 * HyMusicuController.AUDIO_UNITS_PER_SEC
+		if audio == null or roundi(audio.get_length() * HyMusicuController.AUDIO_UNITS_PER_SEC) < authored_end:
+			return
+		evidence.end_seq = seq
+		evidence.score = chart.score
+		evidence.gauge = chart.gauge
+	var selector := func(seq: int, _when: int, image: Image) -> void:
+		if returned_owner.call() and evidence.end_seq >= 0 and seq > int(evidence.end_seq) \
+				and image.get_size() == _fb.logical_size \
+				and _player.extra_ui_renderer.has_submitted_song_projection(_fb, live[1]):
+			evidence.selector = [seq, _fb.submitted_input_projection]
+	var receive := func(request: int, source: HyMusicuController, result: Dictionary) -> void:
+		var drawn := [_fb.perf_submit_sequence, _fb.submitted_input_projection] if returned_owner.call() else []
+		if request == live[0] and source == chart and evidence.end_seq >= 0 and not drawn.is_empty() \
+				and evidence.selector == drawn and drawn[1] > 0 \
+				and result.get("aborted") == false and typeof(result.get("score")) == TYPE_INT \
+				and result.score == evidence.score and result.get("gauge") == evidence.gauge \
+				and result.get("note_count") == chart.notes.size() and evidence.delivered.is_empty():
+			evidence.delivered = drawn
+	renderer.musicu_cpu_submitted.connect(finished)
+	_fb.canvas_submitted.connect(selector)
+	transport.result_delivered.connect(receive)
+	while same_player.call() and transport._request == live[0] and _player.app_state == _player.AppState.MUSICU \
+			and transport.error.is_empty() and Time.get_ticks_msec() < end:
+		await tree.process_frame
+	var settled := {}
+	if Time.get_ticks_msec() < end and returned_owner.call() and not evidence.delivered.is_empty() \
+			and evidence.delivered == [_fb.perf_submit_sequence, _fb.submitted_input_projection]:
+		var state := _settled_state()
+		if state == {"scene": "song_select", "selection": live[1]} and not _song_offer().is_empty():
+			settled = state
+	if transport.result_delivered.is_connected(receive):
+		transport.result_delivered.disconnect(receive)
+	renderer.musicu_cpu_submitted.disconnect(finished)
+	if is_instance_valid(_fb):
+		_fb.canvas_submitted.disconnect(selector)
+	return settled
 
 
 static func _album_state(page: int) -> Dictionary:

@@ -848,6 +848,113 @@ class ExplorationTests(unittest.TestCase):
                 self.assertEqual(r["frontier"], [{"path": ("enter_shop", "show_film"), "kind": kind}])
                 self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
 
+    def test_continuous_linear_chain_preserves_complete_window_differences_and_budgets(self):
+        self.graph["shelf"].pop("enter_attic")
+        self.faults = {("right", "omit_shop_visual"), ("right", "omit_audio")}
+        for limits in ({}, {"max_depth": 1}, {"max_edges": 1}, {"max_edges": 0},
+                       {"prepare_right_first": True, "report_extra_actions": True}):
+            with self.subTest(limits=limits):
+                expected = self.run_explorer(report_event_counts=True, **limits)
+                self.calls.clear()
+                self.closed.clear()
+                result = self.run_explorer(continuous=True, report_event_counts=True, **limits)
+                self.assertEqual(result, expected)
+                self.assertEqual(len(self.closed), 2)
+                path = expected["results"][-1]["path"]
+                self.assertEqual(self.calls, [(side, place, action) for place, action in
+                    zip(("shelf", "workshop"), path) for side in ("left", "right")])
+        with self.assertRaisesRegex(Refused, "^explore_continuous_option$"):
+            self.run_explorer(continuous=1)
+        for side in ("left", "right"):
+            for fault, kind in (("truncated_show_film", "trace_missing_end"),
+                                ("receipt_show_film", "explore_action_receipt")):
+                with self.subTest(side=side, fault=fault):
+                    self.calls.clear()
+                    self.faults = {(side, fault), ("right", "omit_shop_visual")}
+                    result = self.run_explorer(continuous=True, report_event_counts=True)
+                    self.assertEqual(result["status"], "diff")  # A sealed earlier diff is not erased.
+                    self.assertIn("event_count_diffs", result["results"][1])
+                    self.assertEqual(result["results"][2]["first"], {"kind": kind, "side": side})
+                    if side == "left":
+                        self.assertNotIn(("right", "workshop", "show_film"), self.calls)
+
+        self.calls.clear()
+        self.faults = {("right", "settled_elsewhere")}
+        result = self.run_explorer(continuous=True)
+        self.assertEqual(result["status"], "diff")
+        self.assertEqual(result["results"][-1]["first"]["kind"], "wrong_payload")
+        self.assertEqual(result["frontier"], [{"at": ("enter_shop",), "kind": "blocked_branch"}])
+        self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
+
+    def test_continuous_stale_right_view_blocks_input_on_both_sides(self):
+        self.graph["shelf"].pop("enter_attic")
+        create = self.factory("right")
+
+        @contextmanager
+        def drifting():
+            with create() as session:
+                original = session.observe
+                visits = 0
+
+                def observe():
+                    nonlocal visits
+                    row = original()
+                    if session.place == "workshop":
+                        visits += 1
+                        if visits > 1:
+                            row["state"]["fields"]["place"] = "elsewhere"
+                    return row
+
+                session.observe = observe
+                yield session
+
+        result = explore(self.p, self.factory("left"), drifting, continuous=True)
+        self.assertEqual(result["results"][-1]["first"], {"kind": "action_view_changed", "side": "right"})
+        self.assertEqual([action for _, _, action in self.calls], ["enter_shop", "enter_shop"])
+
+    def test_continuous_branch_restart_keeps_hidden_siblings_and_strict_replay(self):
+        self.graph["shelf"].pop("enter_attic")
+        self.graph["workshop"]["read_manual"] = "screen"
+        self.graph["screen"]["finish"] = "attic"
+        expected = self.run_explorer()
+        self.calls.clear()
+        self.closed.clear()
+        result = self.run_explorer(continuous=True)
+        self.assertEqual(result, expected)
+        children = [r["path"] for r in result["results"] if len(r["path"]) == 3]
+        self.assertEqual(children, [("enter_shop", "read_manual", "finish"),
+                                    ("enter_shop", "show_film", "finish")])
+        self.assertEqual(self.calls.count(("right", "workshop", "read_manual")), 2)
+        self.assertEqual(self.calls.count(("right", "workshop", "show_film")), 2)
+        self.assertEqual(len(self.closed), 10)  # Root + its single child share a pair; siblings do not.
+
+        # Same ready fields after replay are not permission to reach a sibling.
+        for fault in ("replayed_payload_drift", "replayed_truncated"):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.faults = {("right", fault)}
+                result = self.run_explorer(continuous=True)
+                self.assertEqual([r["first"] for r in result["results"][2:]], [{"kind": "replay_changed"}] * 2)
+                self.assertFalse(any(action != "enter_shop" for _, _, action in self.calls))
+
+    def test_continuous_late_close_failure_discards_unsealed_prefix_without_retry(self):
+        self.graph["shelf"].pop("enter_attic")
+        self.faults = {("right", "omit_shop_visual")}
+        create = self.factory("right")
+
+        @contextmanager
+        def failed_close():
+            with create() as session:
+                yield session
+                self.assertEqual(session.place, "screen")  # Failure occurs after the second action.
+                raise OSError("private cleanup detail")
+
+        result = explore(self.p, self.factory("left"), failed_close, continuous=True, report_event_counts=True)
+        self.assertEqual(result["results"], [{"path": (), "status": "not_run", "first": {"kind": "adapter_error"}}])
+        self.assertEqual(result["frontier"], [{"at": (), "kind": "blocked_branch"}])
+        self.assertEqual(len(self.closed), 2)
+        self.assertEqual([action for _, _, action in self.calls], ["enter_shop"] * 2 + ["show_film"] * 2)
+
     def test_failure_does_not_block_sibling_or_dispatch_untrusted_action(self):
         self.faults.update({("left", "unknown"), ("right", "duplicate")})
         r = self.run_explorer()
@@ -1965,6 +2072,51 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                                          ("not_run", "pass"), report)
                         self.assertEqual(rows[-1]["action_window_status"], "pass", report)
                     self.assertTrue(any(f["kind"] == "recorded_offer_without_window" for f in report["frontier"]))
+
+    def test_owned_generated_free_play_naturally_returns_and_reoffers_real_selector(self):
+        from generated_explorer_pipe import generated_port
+        from owned_explorer_pipe import walk_owned_actions
+        from title_channel import _HY_POINTER_EVENTS, _hy_pointer_state
+
+        profile = {**self.profile, "events": _HY_POINTER_EVENTS}
+        initial = {"scene": "title", "selection": "none"}
+        selected = {"scene": "song_select", "selection": "SR01"}
+
+        def allowed(fields):
+            return {"free_play"} if fields == initial else {"play", "exit"} if fields == selected else set()
+
+        for variant in (0, 1):
+            with self.subTest(variant=variant):
+                sessions = []
+                with generated_port("hy_rhythm_return", _hy_pointer_state, profile, variant, sessions) as port:
+                    states, frontier = walk_owned_actions(profile, port, initial, allowed,
+                                                         preferred_action="play", prefer_once=True)
+                self.assertTrue(port._closed)
+                self.assertEqual(states[:4], [initial, selected, selected, initial])
+                self.assertEqual(port.history[:3], ["free_play", "play", "exit"])
+                self.assertEqual(frontier, "action_limit")
+                self.assertEqual(len(states), port.action_limit + 1)
+
+    def test_owned_generated_rhythm_end_does_not_accept_abort_or_unwitnessed_return(self):
+        from generated_explorer_pipe import generated_port
+        from owned_explorer_pipe import OwnedPortFailure, walk_owned_actions
+        from title_channel import _HY_POINTER_EVENTS, _hy_pointer_state
+
+        profile = {**self.profile, "events": _HY_POINTER_EVENTS}
+        initial = {"scene": "title", "selection": "none"}
+        cases = ("abort", "truncated", "owner", "missing_result", "missing_score", "stale_selector_redrawn")
+        for variant, reason in enumerate(cases, 2):
+            with self.subTest(reason=reason):
+                sessions = []
+                with self.assertRaises(OwnedPortFailure) as caught:
+                    with generated_port("hy_rhythm_return", _hy_pointer_state, profile, variant, sessions) as port:
+                        walk_owned_actions(profile, port, initial,
+                            lambda fields: {"free_play"} if fields == initial else {"play", "exit"},
+                            preferred_action="play")
+                self.assertEqual(caught.exception.args, (reason,))
+                _, attempts = sessions[0]
+                self.assertEqual(attempts, ["free_play", "play"])
+                self.assertFalse(port._closed)  # No synthetic end or follow-up selector input.
 
     def test_recorded_play_reaches_only_actual_owned_rhythm_canvas(self):
         from hashlib import sha256

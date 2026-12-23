@@ -41,10 +41,18 @@ func publish(content: String, authored: Dictionary, bordering: bool, count: int,
 		var shadow: Dictionary = authored.get("shadow", {})
 		_shadow = Style._color(shadow) if not shadow.is_empty() else Color.TRANSPARENT
 		_shadow_offset = Vector2(float(shadow.get("x", 0)), float(shadow.get("y", 0))).clamp(Vector2(-2048, -2048), Vector2(2048, 2048))
-	if changed or _border != bordering or count != _count or reveal != _reveal:
+	# Between characters the Host clock may still advance after every
+	# visible glyph has reached full opacity. The newest admitted index
+	# has the least progress, so its saturated fade makes older ones equal.
+	# Only the draw state is canonicalized; the Host retains its full clock.
+	var paint_reveal := reveal
+	if count == 0 or reveal.z <= 0.0 or (count > 0 and reveal.is_finite() and reveal.y >= 0.0
+			and reveal.x - float(count - 1) * reveal.y >= reveal.z):
+		paint_reveal = Vector3.ZERO
+	if changed or _border != bordering or count != _count or paint_reveal != _reveal:
 		_border = bordering
 		_count = count
-		_reveal = reveal
+		_reveal = paint_reveal
 		queue_redraw()
 
 

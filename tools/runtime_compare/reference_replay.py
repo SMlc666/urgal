@@ -212,7 +212,7 @@ class _MediaRight:
 
 
 def replay_recorded_reference(profile, stream, start_right, *, source, expected_sha256, admit_state,
-                              mode="semantic", admit_media=None, required_initial=None):
+                              mode="semantic", admit_media=None, required_initial=None, continuous=False):
     """Validate a closed reference path before opening any owned right session.
 
     `source` and `expected_sha256` come from a trusted caller's admitted
@@ -226,6 +226,9 @@ def replay_recorded_reference(profile, stream, start_right, *, source, expected_
     admitted CPU scope and matched typed-consumption time basis. It compares
     elapsed microseconds to the intermediate event, never absolute clocks,
     logical ready times, hardware presentation, or sound output.
+    A trusted generated-fixture caller may request one contiguous owned run
+    instead of fresh prefix replays. Its factory must attest clean teardown
+    even on a refused action. This does not extend the scope of the recording.
     No native/stock launch entry point.
     """
     source_ok = type(source) is str and source in _ORIGINS
@@ -234,7 +237,8 @@ def replay_recorded_reference(profile, stream, start_right, *, source, expected_
               "comparison_scope": f"recorded_{mode}_path" if mode_ok else "unverified", "original_live": False}
     try:
         _require(source_ok, "recording_origin")
-        _require(callable(admit_state), "recording_scope")
+        _require(callable(admit_state) and type(continuous) is bool
+                 and (not continuous or source == "generated_fixture"), "recording_scope")
         _require(mode_ok and (admit_media is None if mode == "semantic"
                              else (mode == "visual_timing" or source == "generated_fixture")
                              and callable(admit_media)), "recording_scope")
@@ -257,7 +261,7 @@ def replay_recorded_reference(profile, stream, start_right, *, source, expected_
 
     report = explore(profile, start_left, start_right if mode == "semantic" else start_scoped_right,
                      max_edges=len(edges), max_depth=len(edges), report_extra_actions=True,
-                     report_event_counts=mode != "semantic")
+                     report_event_counts=mode != "semantic", continuous=continuous)
     for item in report["frontier"]:
         if item["kind"] == "unsupported_action":
             item["kind"] = "recorded_offer_without_window"
