@@ -451,6 +451,111 @@ func _window_support_clip() -> void:
 
 
 
+# Advance the normal owned player with no input or authored fixture resources.
+# The forced arm preserves the old rule: rain requests a paint every delivery.
+func _script_rain_player(perspective: bool, simple: bool) -> KogadoHyMainPlayer:
+	var p := KogadoHyMainPlayer.new()
+	p._ensure_initialized()
+	p.app_state = p.AppState.AVG
+	p.engine.vm = SR01ScriptVM.new()
+	var vm := p.engine.vm
+	p.config_state.effect_mode = int(simple)
+	p.avg_mes_visible = false
+	vm.message_visible = false
+	vm.waiting_click = true
+	vm.active_bg = 2360 if perspective else 360
+	vm.place_id = 2 if perspective else 0
+	vm.time_hour = 18
+	vm.time_minute = 0
+	vm.rain_active = not perspective
+	vm.rain_level = 4
+	vm.screen_fx1 = false
+	vm.screen_fx2 = false
+	p.surface_renderer._surface_cache["EvBG/srbg360"] = UrgalSurface.new(640, 480, Color8(71, 74, 99))
+	p.surface_renderer._surface_cache["SR/CalColon"] = UrgalSurface.new(11, 21, Color8(235, 49, 78))
+	p._on_vm_stage("STAGE_DRAW", [vm.active_bg, [-1, -1, -1], -1])
+	p.framebuffer.perf_sample = true
+	p._render_current_state()
+	return p
+
+
+func _compare_script_rain_frame(p: KogadoHyMainPlayer, ref: KogadoHyMainPlayer, phase: String) -> void:
+	var w := p.surface_renderer
+	var oracle := ref.surface_renderer
+	check(p.framebuffer.surface.image.get_data() == ref.framebuffer.surface.image.get_data(),
+		phase + " full composed RGBA8")
+	check(p.avg_rain_time == ref.avg_rain_time and w._last_rain_time == oracle._last_rain_time
+		and w.rain_effect.tick_counter == oracle.rain_effect.tick_counter
+		and w.rain_effect._time_accum == oracle.rain_effect._time_accum
+		and w.rain_effect.x == oracle.rain_effect.x and w.rain_effect.y == oracle.rain_effect.y,
+		phase + " exact clock and particles")
+
+
+func _idle_script_rain() -> void:
+	for lane in ["global", "simple", "perspective", "clock"]:
+		var p := _script_rain_player(lane == "perspective", lane == "simple")
+		var ref := _script_rain_player(lane == "perspective", lane == "simple")
+		if lane == "clock":
+			for player in [p, ref]:
+				player.engine.vm.screen_fx2 = true
+				player._render_current_state()
+		var skipped := 0
+		var changed := 0
+		var trace := HashingContext.new()
+		trace.start(HashingContext.HASH_SHA256)
+		var from_submission := p.framebuffer.perf_submit_sequence
+		var ref_from_submission := ref.framebuffer.perf_submit_sequence
+		for frame in 66:
+			# Include zero, sub-tick, normal and batched deliveries, not only 60Hz.
+			var dt: float = [0.0, 1.0 / 120.0, 1.0 / 30.0, 4.0 / 60.0][frame - 60] \
+				if frame >= 60 and frame < 64 else 1.0 / 60.0
+			var prior := p.framebuffer.surface.image.get_data()
+			var before := p.framebuffer.perf_submit_sequence
+			ref.avg_dirty = true
+			ref._process(dt)
+			p._process(dt)
+			_compare_script_rain_frame(p, ref, "%s delivery %d" % [lane, frame])
+			var current := p.framebuffer.surface.image.get_data()
+			trace.update(current)
+			check(p._presented_avg.rain_time == ref._presented_avg.rain_time, lane + " modal backdrop stamp")
+			if prior == current:
+				skipped += int(p.framebuffer.perf_submit_sequence == before)
+			else:
+				changed += 1
+				check(p.framebuffer.perf_submit_sequence == before + 1, lane + " changed canvas was submitted")
+		var observed := p.framebuffer.perf_submit_sequence - from_submission
+		var forced := ref.framebuffer.perf_submit_sequence - ref_from_submission
+		print("HY_IDLE_RAIN ", lane, ": ", observed, "/", forced, " submissions; ", skipped,
+			" duplicate frames omitted; ", changed, " changed; timeline=", trace.finish().hex_encode())
+		check(forced == 66 and observed == changed and skipped + observed == forced and skipped >= 20,
+			lane + " must omit the identical texture submissions only")
+		# An unproved canvas still paints, even on a zero-tick delivery.
+		p._presented_avg.clear()
+		var invalidated := p.framebuffer.perf_submit_sequence
+		ref.avg_dirty = true
+		ref._process(0.0)
+		p._process(0.0)
+		_compare_script_rain_frame(p, ref, lane + " recovery")
+		check(p.framebuffer.perf_submit_sequence == invalidated + 1, lane + " unproved prior frame repaints")
+		# Transition capture and its scheduled deliveries stay on the
+		# old painter; no clock rollback or extra RNG calls.
+		for player in [p, ref]:
+			player.surface_renderer.snapshot_stage_for_transition(player.build_avg_render_state(), 3, true)
+			player.engine.vm.waiting_stage = true
+			player.avg_transition_elapsed = 0.0
+			player.avg_transition_duration = 1.0
+		check(p.surface_renderer._prev_stage_surface.image.get_data() ==
+			ref.surface_renderer._prev_stage_surface.image.get_data(), lane + " outgoing snapshot exact")
+		for i in 4:
+			var before := p.framebuffer.perf_submit_sequence
+			ref._process(1.0 / 60.0)
+			p._process(1.0 / 60.0)
+			_compare_script_rain_frame(p, ref, lane + " transition")
+			check(p.framebuffer.perf_submit_sequence == before + 1, lane + " keeps the transition presentation")
+		p.free()
+		ref.free()
+
+
 func _run() -> void:
 	var sr := HySurfaceRenderer.new()
 	var fb := UrgalFramebuffer.new()
@@ -459,6 +564,7 @@ func _run() -> void:
 	_clock_pixels(sr, fb)
 	_window_weather_pixels()
 	_window_support_clip()
+	_idle_script_rain()
 	var base := UrgalSurface.new(640, 480, Color8(221, 175, 139))
 	sr._surface_cache["EvBG/srbg585"] = base
 	sr._surface_cache["EvBG/srbg360"] = UrgalSurface.new(640, 480, Color.CYAN)

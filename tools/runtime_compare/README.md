@@ -123,7 +123,10 @@ evidence. Existing authored Hy and Entis adapters do not opt in.
 exercises a generated route not encoded in the profile. One walk detects
 an omitted visual event and a deeper omitted audio event, even though each
 edge has equal independently ready state. Truncation and replay drift
-remain blocked; the first difference stays recorded.
+remain blocked; the first difference stays recorded. A matching prefix must
+reproduce its ordered typed action window too: a different transition that
+ends at the same scene and offers cannot certify its descendants. Timing
+variation within the declared tolerances still permits replay.
 This fixture does not connect either live original or prove a full game
 route; live adapters must first attest each side's readiness, ownership and
 contiguous action window.

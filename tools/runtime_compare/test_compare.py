@@ -770,6 +770,35 @@ class ExplorationTests(unittest.TestCase):
                 self.assertIn({"at": ("enter_shop", "show_film"), "kind": "blocked_branch"}, r["frontier"])
                 self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
 
+    def test_replay_of_passing_edge_rejects_changed_typed_window(self):
+        # Same ready scene/catalog and same verdict on both runs are not
+        # proof that a descendant was reached through the same transition.
+        self.catalogs = {(side, place): True for side in ("left", "right") for place in self.graph}
+        self.p["events"]["visual.begin"]["max_delta_us"] = 350
+        for catalogs in (False, True):
+            for drift in ("payload", "within_tolerance"):
+                with self.subTest(catalogs=catalogs, drift=drift):
+                    self.calls.clear()
+                    if drift == "payload":
+                        self.faults = {(side, "replayed_payload_drift") for side in ("left", "right")}
+                    else:
+                        # The right onset is 300 us late on first observation
+                        # and 330 us on replay, both within the declared cap.
+                        self.faults = {("right", "late_shop_visual")}
+                    report = self.run_explorer(report_extra_actions=catalogs)
+                    self.assertEqual(report["results"][-2], {
+                        "path": ("enter_shop",), "status": "pass", "first": None})
+                    path = ("enter_shop", "show_film")
+                    if drift == "payload":
+                        self.assertEqual(report["status"], "not_run")
+                        self.assertEqual(report["results"][-1], {
+                            "path": path, "status": "not_run", "first": {"kind": "replay_changed"}})
+                        self.assertEqual(report["frontier"], [{"at": path, "kind": "blocked_branch"}])
+                        self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
+                    else:
+                        self.assertEqual(report["status"], "pass")
+                        self.assertIn(("right", "workshop", "show_film"), self.calls)
+
     def test_difference_does_not_exempt_a_subtree_from_depth_or_edge_limit(self):
         self.faults = {("right", "omit_shop_visual"), ("right", "omit_audio")}
         for limits, kind in (({"max_depth": 1}, "depth_limit"), ({"max_edges": 2}, "edge_limit")):
