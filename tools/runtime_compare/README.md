@@ -234,6 +234,23 @@ submission. Pending Wait/curtain, failed loads and displaced selections
 cannot settle. The successor is nonterminal with an incomplete catalog;
 this records no hits, audio output, animation timing, or original parity.
 
+For generated development only, the in-process Hy rhythm window can run
+immediately after that Play receipt, without parking the scene thread.
+One isolated upcoming projected chart note supplies the ordinary viewport
+key. The receiver and matching judgment must occur inside that key's
+dispatch, and the next owned Musicu CPU submission seals the hit. Glyph
+registration subtracts the live horizontal scroll before evaluating its
+vertical motion; ambiguous or missing frames remain unverified. Separate
+fields describe clef-area changes, sampled authored background pixels,
+keysound voice start and a pre-key software stereo mix prefix. The latter
+two do not identify the keysound in the mix or measure physical playback.
+The typed admission projects only independently observed domains, never
+an unverified or contaminated packet as a difference. The generated
+`test_hy_launcher.gd -- --test-owned-rhythm-window bounced` opts into the
+real-clock check; the ordinary launcher suite checks only deterministic
+admission. No chart IDs, times, pixels or samples leave the witness, and
+no protected runner or original game uses it.
+
 ### Authored Hy port title-entry window
 
 The trusted pair launcher can use `title_channel.start_hy_authored_title_port`
