@@ -191,14 +191,31 @@ delays the preview by five authored 100 ms checkpoints. It compares
 first observed CPU-composite onset against a fixed generated reference
 and distinguishes a late event from a missing observation.
 Both engines check cue presence and order in their own software PCM.
-Hy media coverage is limited to Free Play. A verified media omission at
-the same settled selector does not prevent a bounded replay from
+These Hy title media checks are scoped to Free Play. A verified media
+omission at the same settled selector does not prevent a bounded replay from
 discovering its next action; that action is checked only for its receipt
 and settled state, not audio or visuals.
 A complete quiet window can show a missing expected cue; a capture gap
 or unavailable tap is instead `not_run`. These scopes are not GPU
 presentation, waveform or playback-timing equivalence, physical display
 or audible output. They do not run either original or establish parity.
+
+The generated Hy idle-actor scope starts independent Godot reference and
+candidate children. Ordinary Title offers lead to Free Play siblings and
+a fresh Story WAIT; only the accepted Advance closes the CPU eye/feather
+episode. The real reference must also satisfy the independently known
+authored pose order. Frozen eye or feather phases differ with the same
+settled view, while a lost CPU submission remains an unverified branch,
+not missing animation or a complete engine catalog.
+
+The generated Hy Album-return scope also uses independent actual Godot
+children, with ordinary Title offers leading to Album and Free Play siblings.
+An accepted Album Exit must deliver the album, dim, marked Loading, directional
+erasure and exact restored Title sequence. A blank Loading or a uniform or
+reversed erasure differs even when both finish at the same Title. A gap in
+CPU submissions does not establish a missing phase. The reference must also
+satisfy the known authored phase order; timing and original pixels are not
+claimed.
 
 The [generated Entis story-choice scope](test_entis_owned_choice.py) starts
 two independently running CSX layouts at ordinary Title. It discovers

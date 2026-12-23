@@ -99,6 +99,18 @@ class HyGeneratedVisualPacketTests(unittest.TestCase):
                 _visual_rows(state, malformed)
 
 
+    def test_idle_actor_mutation_is_not_admitted_as_reference(self):
+        for variant in (1, 2, 3):
+            with self.subTest(variant=variant), self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                with generated_port("hy_idle_actor", None, {}, variant, [], side="left"):
+                    self.fail("an invalid reference must not open a child")
+
+    def test_return_phase_mutations_are_not_admitted_as_reference(self):
+        for variant in (0, 1, 3, 4, 5, 6):
+            with self.subTest(variant=variant), self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                with generated_port("hy_return_phases", None, {}, variant, [], side="left"):
+                    self.fail("an invalid reference must not open a child")
+
     def test_long_return_phase_profile_has_strict_sample_and_packet_budgets(self):
         from queue import Queue
         from types import SimpleNamespace
@@ -386,38 +398,20 @@ class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
         self.assertFalse(sessions)  # Refused before any owned child opens.
 
 
-class _ReturnPhaseReference:
-    # A reference owns only semantic offers/expected paints, never the
-    # right's input geometry, atlas, mask, clock, or phase packet.
-    _edges = {
-        ("title", "none"): {"album": ("album", "page_1"), "free_play": ("song_select", "SR01")},
-        ("album", "page_1"): {"album_exit": ("title", "none"), "album_page_two": ("album", "page_2")},
-        ("album", "page_2"): {"album_exit": ("title", "none"), "album_page_one": ("album", "page_1")},
-        ("song_select", "SR01"): {"next": ("song_select", "SR02")},
-        ("song_select", "SR02"): {"back": ("song_select", "SR01")},
-    }
-
-    def __init__(self, profile):
-        self.header = {"schema": 1, **profile["left"], "status": "ready"}
-        self.state = ("title", "none")
-        self.actions = {name: partial(self.act, name) for choices in self._edges.values() for name in choices}
-
-    def observe(self):
-        return _view(self.state, self._edges[self.state], complete=False)
-
-    @contextmanager
-    def act(self, name):
-        self.state = self._edges[self.state][name]
-        expected = (("begin", "album"), ("phase", "dim"), ("phase", "loading"),
-                    ("phase", "erase_right"), ("phase", "title"), ("end", "title"))
-        rows = tuple({"event": "visual." + event, "t_us": i, "fields": {"phase": phase}}
-                     for i, (event, phase) in enumerate(expected)) if name == "album_exit" else ()
-        yield _stream(self.header, accepted_action(name), *rows,
-                      {**self.observe()["state"], "t_us": len(rows)}, {"end": True})
-
-
 class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
     def test_discovered_story_advance_observes_independent_idle_actor_tracks(self):
+        self._compare_live_idle_actor(0, None)
+
+    def test_discovered_idle_actor_reports_frozen_eyes(self):
+        self._compare_live_idle_actor(1, "eye")
+
+    def test_discovered_idle_actor_reports_frozen_feathers(self):
+        self._compare_live_idle_actor(2, "feather")
+
+    def test_discovered_idle_actor_capture_gap_is_not_a_difference(self):
+        self._compare_live_idle_actor(3, "gap")
+
+    def _compare_live_idle_actor(self, variant, changed):
         from generated_explorer_pipe import HY_IDLE_ACTOR_WINDOW
 
         phase_event = "hy.actor_idle"
@@ -426,7 +420,7 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
         contract = HY_IDLE_ACTOR_WINDOW
         profile = load_profile(_stream({
             "schema": 1, "id": "hy_generated_idle_actor",
-            "left": {"adapter": "hy_idle_story_model", "fingerprint": "r1"},
+            "left": {"adapter": "hy_idle_story_reference", "fingerprint": "r1"},
             "right": {"adapter": "hy_idle_story_child", "fingerprint": "r1"},
             "events": {"scene.ready": {"fields": {"scene": "str", "selection": "str"}},
                        "action.accepted": {"fields": {"name": "str"}},
@@ -434,78 +428,86 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
             "route": [{"expect": "scene.ready"}],
         }))
 
-        class Reference:
-            # Independent order of each generated pose track. No right
-            # script offset, pixel coordinates, interleaving, or clock.
-            edges = {
-                ("title", "none"): {"start": ("story_wait", "none"), "free_play": ("song_select", "SR01")},
-                ("song_select", "SR01"): {"next": ("song_select", "SR02")},
-                ("song_select", "SR02"): {"back": ("song_select", "SR01")},
-                ("story_wait", "none"): {"advance": ("story_wait", "none")},
-            }
-            header = {"schema": 1, **profile["left"], "status": "ready"}
-
-            def __init__(self):
-                self.state = ("title", "none")
-                self.actions = {a: partial(self.act, a) for offers in self.edges.values() for a in offers}
-
-            def observe(self):
-                return _view(self.state, self.edges[self.state], complete=False)
-
-            @contextmanager
-            def act(self, action):
-                self.state = self.edges[self.state][action]
-                passive = ({"event": phase_event, "t_us": 0, "fields": {"eye": eye, "feather": feather}},) \
-                    if action == "advance" else ()
-                yield _stream(self.header, accepted_action(action), *passive, self.observe()["state"], {"end": True})
-
-        @contextmanager
-        def reference():
-            yield Reference()
-
         def mapped(state):
             return _ready("story_wait") if state == {"scene": "story_wait"} else _parse_state(state)
 
-        expected = (("open", "rest"), ("open", "rest"))
-        for variant, changed in ((0, None), (1, "eye"), (2, "feather"), (3, "gap")):
-            with self.subTest(variant=variant):
-                packets, sessions = [], []
-                factory = partial(generated_port, "hy_idle_actor", mapped, profile, variant, sessions,
-                                  visual_packets=packets)
-                report = explore(profile, reference, factory, max_edges=4, max_depth=2,
-                                 report_event_counts=True, report_extra_actions=True)
-                self.assertEqual({tuple(h) for _, h in sessions if len(h) == 2},
-                                 {("start", "advance"), ("free_play", "next")}, report)
-                outcomes = {edge["path"]: edge for edge in report["results"]}
-                self.assertTrue(all(outcomes[p]["action_window_status"] == "pass"
-                                    for p in (("free_play",), ("free_play", "next"), ("start",))), report)
-                match = outcomes["start", "advance"]
-                packet, = packets  # Only the actual fresh WAIT chosen by Advance has a passive scope.
-                self.assertEqual((packet["boundary"], packet["scope"]), (contract["boundary"], contract["scope"]))
-                if changed == "gap":
-                    self.assertEqual((packet["status"], packet["reason"]), ("incomplete", "capture_gap"), report)
-                    self.assertEqual((report["status"], match["first"]),
-                                     ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
-                    self.assertNotIn("action_window_status", match)
-                    continue
-                samples = packet["samples"]
-                self.assertEqual([r[0] for r in samples], list(range(len(samples))))
-                self.assertEqual((tuple(samples[0][3]), tuple(samples[-1][3])), expected)
-                tracks = [".".join(name for name, _ in groupby(s[3][i] for s in samples)) for i in range(2)]
-                self.assertEqual(tracks, ["open" if changed == "eye" else eye,
+        def tracks(packet):
+            self.assertEqual((packet["status"], packet["boundary"], packet["scope"]),
+                             ("observed", contract["boundary"], contract["scope"]))
+            samples = packet["samples"]
+            self.assertEqual([r[0] for r in samples], list(range(len(samples))))
+            self.assertEqual((samples[0][3], samples[-1][3]), (["open", "rest"], ["open", "rest"]))
+            return [".".join(name for name, _ in groupby(s[3][i] for s in samples)) for i in range(2)]
+
+        # Assert all independent, normally discovered sibling actions; no
+        # route, fake offer, or expected visual event is supplied to explore.
+        sibling_paths = {("free_play", action) for action in ("back", "exit", "next")}
+        story_path = ("start", "advance")
+        packets = {"left": [], "right": []}
+        sessions = {"left": [], "right": []}
+
+        @contextmanager
+        def start(side, layout):
+            with generated_port("hy_idle_actor", mapped, profile, layout, sessions[side],
+                                side=side, visual_packets=packets[side]) as port:
+                yield port
+            self.assertTrue(port._closed)
+
+        report = explore(profile, partial(start, "left", 0), partial(start, "right", variant),
+                         max_edges=6, max_depth=2, report_event_counts=True, report_extra_actions=True)
+        # Keep the independent authored phase oracle in addition
+        # to the real reference. A shared loss must still fail.
+        self.assertEqual(len(packets["left"]), 1, report)
+        self.assertEqual(tracks(packets["left"][0]), [eye, feather], report)
+        for side, children in sessions.items():
+            self.assertTrue(all(set(offers) == {"free_play", "start"} for offers, _ in children), side)
+            self.assertEqual({tuple(h) for _, h in children if len(h) == 2},
+                             sibling_paths | {story_path}, (side, report))
+        outcomes = {edge["path"]: edge for edge in report["results"]}
+        for path in sibling_paths | {("free_play",), ("start",)}:
+            self.assertEqual(outcomes[path]["action_window_status"], "pass", report)
+            self.assertEqual(outcomes[path]["first"], {"kind": "action_catalog_incomplete", "side": "left"},
+                             report)
+        match = outcomes[story_path]
+        self.assertEqual(len(packets["right"]), 1, report)
+        packet = packets["right"][0]
+        self.assertEqual((packet["boundary"], packet["scope"]), (contract["boundary"], contract["scope"]))
+        if changed == "gap":
+            self.assertEqual((packet["status"], packet["reason"]), ("incomplete", "capture_gap"), report)
+            self.assertEqual((report["status"], match["first"]),
+                             ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
+            self.assertNotIn("action_window_status", match)
+            return
+        self.assertEqual(tracks(packet), ["open" if changed == "eye" else eye,
                                           "rest" if changed == "feather" else feather], report)
-                if changed is None:
-                    self.assertEqual((report["status"], match["action_window_status"]), ("not_run", "pass"), report)
-                else:
-                    self.assertEqual((report["status"], match["first"]["kind"], match["first"]["event"],
-                                      match["first"]["fields"]), ("diff", "wrong_payload", phase_event, [changed]),
-                                     report)
-                    self.assertNotIn("event_count_diffs", match)
+        if changed is None:
+            self.assertEqual((report["status"], match["action_window_status"]), ("not_run", "pass"), report)
+            self.assertEqual(match["first"], {"kind": "action_catalog_incomplete", "side": "left"}, report)
+        else:
+            self.assertEqual((report["status"], match["first"]["kind"], match["first"]["event"],
+                              match["first"]["fields"]), ("diff", "wrong_payload", phase_event, [changed]),
+                             report)
+            self.assertNotIn("event_count_diffs", match)
 
     def test_shared_exploration_compares_real_loading_and_ordered_title_erasure(self):
+        self._compare_live_album_return(2, "loading", "erase_right")
+
+    def test_discovered_album_return_reports_blank_loading(self):
+        self._compare_live_album_return(3, "blank", "erase_right")
+
+    def test_discovered_album_return_reports_uniform_instead_of_directional_erase(self):
+        self._compare_live_album_return(4, "loading", "uniform")
+
+    def test_discovered_album_return_reports_reversed_erase(self):
+        self._compare_live_album_return(5, "loading", "erase_left")
+
+    def test_discovered_album_return_capture_gap_is_not_a_difference(self):
+        self._compare_live_album_return(6, None, None)
+
+    def _compare_live_album_return(self, variant, wait, erase):
         profile = load_profile(_stream({
             "schema": 1, "id": "hy_generated_return_phases",
-            "left": {"adapter": "hy_generated_return_model", "fingerprint": "r1"},
+            "left": {"adapter": "hy_generated_return_reference", "fingerprint": "r1"},
             "right": {"adapter": "hy_generated_return_child", "fingerprint": "r1"},
             "events": {"scene.ready": {"fields": {"scene": "str", "selection": "str"}},
                        "action.accepted": {"fields": {"name": "str"}}, **phase_events()},
@@ -518,56 +520,81 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
                 return _ready("album", state["selection"])
             return _parse_state(state)
 
-        @contextmanager
-        def reference():
-            yield _ReturnPhaseReference(profile)
-
+        contract = HY_RETURN_PHASE_WINDOW
         next_packet = _GeneratedHyReturnPort._next
-        for variant, wait, erase in ((2, "loading", "erase_right"), (3, "blank", "erase_right"),
-                                     (4, "loading", "uniform"), (5, "loading", "erase_left"), (6, None, None)):
-            with self.subTest(variant=variant):
-                sizes, packets, sessions = [], [], []
+        sides = {profile[side]["adapter"]: side for side in ("left", "right")}
+        sizes = {"left": [], "right": []}
+        packets = {"left": [], "right": []}
+        sessions = {"left": [], "right": []}
 
-                def measure(port):
-                    raw = next_packet(port)
-                    if type(raw) is bytes and b'"post_action"' in raw:
-                        sizes.append(len(port.prefix) + len(raw))
-                    return raw
+        def measure(port):
+            raw = next_packet(port)
+            if type(raw) is bytes and b'"post_action"' in raw:
+                sizes[sides[port.header["adapter"]]].append(len(port.prefix) + len(raw))
+            return raw
 
-                factory = partial(generated_port, "hy_return_phases", mapped, profile, variant, sessions,
-                                  visual_packets=packets)
-                with patch.object(_GeneratedHyReturnPort, "_next", measure):
-                    report = explore(profile, reference, factory, max_edges=5, max_depth=2,
-                                     report_extra_actions=True, report_event_counts=True)
-                self.assertEqual({tuple(h) for _, h in sessions if len(h) == 2},
-                                 {("album", "album_exit"), ("album", "album_page_two"), ("free_play", "next")}, report)
-                outcomes = {edge["path"]: edge for edge in report["results"]}
-                for path in (("album",), ("album", "album_page_two"), ("free_play",), ("free_play", "next")):
-                    self.assertEqual(outcomes[path]["action_window_status"], "pass", report)
-                packet, = packets
-                self.assertEqual(packet["boundary"], "cpu_canvas_submit")
-                size, = sizes
-                self.assertLessEqual(size, 4096)
-                returned = outcomes["album", "album_exit"]
-                if wait is None:
-                    self.assertEqual((packet["status"], packet["reason"]), ("incomplete", "capture_gap"))
-                    self.assertEqual((report["status"], returned["first"]),
-                                     ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
-                    self.assertNotIn("action_window_status", returned)
-                    self.assertNotIn("event_count_diffs", returned)
-                    continue
-                seqs = [sample[0] for sample in packet["samples"]]
-                self.assertEqual(seqs, list(range(len(seqs))))
-                self.assertLessEqual(len(seqs), 96)
-                stages = [name for name, _ in groupby(sample[3][0] for sample in packet["samples"])]
-                self.assertEqual(stages, ["album", "dim", wait, erase, "title"], report)
-                if variant == 2:
-                    self.assertEqual((report["status"], returned["action_window_status"]), ("not_run", "pass"), report)
-                else:
-                    self.assertEqual((report["status"], returned["first"]["kind"], returned["first"]["event"]),
-                                     ("diff", "wrong_payload", "visual.phase"), report)
-                    self.assertEqual(returned["first"]["fields"], ["phase"])
-                    self.assertNotIn("event_count_diffs", returned)
+        @contextmanager
+        def start(side, layout):
+            with generated_port("hy_return_phases", mapped, profile, layout, sessions[side],
+                                side=side, visual_packets=packets[side]) as port:
+                self.assertEqual(port.action_limit, 2)
+                yield port
+            self.assertTrue(port._closed)
+
+        # The explorer gets only the live offers; these expectations never
+        # provide a route, a synthetic paint, or an action binding.
+        with patch.object(_GeneratedHyReturnPort, "_next", measure):
+            report = explore(profile, partial(start, "left", 2), partial(start, "right", variant),
+                             max_edges=7, max_depth=2, report_extra_actions=True, report_event_counts=True)
+
+        return_path = ("album", "album_exit")
+        siblings = {("album",), ("album", "album_page_two"), ("free_play",),
+                    *(("free_play", action) for action in ("back", "exit", "next"))}
+        outcomes = {edge["path"]: edge for edge in report["results"]}
+        self.assertEqual(set(outcomes), {(), return_path} | siblings, report)
+        for side, children in sessions.items():
+            self.assertEqual(len(children), len(outcomes), (side, report))
+            self.assertTrue(all(set(offers) == {"album", "free_play"} for offers, _ in children), side)
+            self.assertEqual({tuple(history) for _, history in children}, set(outcomes), (side, report))
+        for path in siblings:
+            edge = outcomes[path]
+            self.assertEqual(edge["action_window_status"], "pass", report)
+            self.assertEqual(edge["first"], {"kind": "action_catalog_incomplete", "side": "left"}, report)
+
+        def phases(packet):
+            self.assertEqual(packet["status"], "observed", report)
+            samples = packet["samples"]
+            self.assertLessEqual(len(samples), contract["max_samples"])
+            self.assertEqual([sample[0] for sample in samples], list(range(len(samples))))
+            return [name for name, _ in groupby(sample[3][0] for sample in samples)]
+
+        for side in ("left", "right"):
+            packet, = packets[side]
+            size, = sizes[side]
+            self.assertEqual((packet["boundary"], packet["scope"]), (contract["boundary"], contract["scope"]))
+            self.assertLessEqual(size, 4096)
+        left, = packets["left"]
+        right, = packets["right"]
+        # Only a complete, actual healthy reference also matching the known
+        # authored phase order is admissible; equal regressions cannot pass.
+        self.assertEqual(phases(left), ["album", "dim", "loading", "erase_right", "title"], report)
+        returned = outcomes[return_path]
+        if wait is None:
+            self.assertEqual((right["status"], right["reason"]), ("incomplete", "capture_gap"))
+            self.assertEqual((report["status"], returned["first"]),
+                             ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
+            self.assertNotIn("action_window_status", returned)
+            self.assertNotIn("event_count_diffs", returned)
+            return
+        self.assertEqual(phases(right), ["album", "dim", wait, erase, "title"], report)
+        if variant == 2:
+            self.assertEqual((report["status"], returned["action_window_status"]), ("not_run", "pass"), report)
+            self.assertEqual(returned["first"], {"kind": "action_catalog_incomplete", "side": "left"}, report)
+        else:
+            self.assertEqual((report["status"], returned["first"]["kind"], returned["first"]["event"]),
+                             ("diff", "wrong_payload", "visual.phase"), report)
+            self.assertEqual(returned["first"]["fields"], ["phase"])
+            self.assertNotIn("event_count_diffs", returned)
 
 
     def test_real_rendered_mix_and_cut_have_same_state_but_different_typed_windows(self):

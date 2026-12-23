@@ -39,7 +39,7 @@ bash native/build_linux.sh
 ctest --test-dir native/build --no-tests=error --output-on-failure
 
 # Stage two independent generated test lanes in this runner, after importing
-# and building the shared project. Direct Godot scripts below stay serial.
+# and building the shared project. The direct stage starts after both join.
 stop_generated_children() {
     local -a active=()
     trap '' INT TERM
@@ -126,7 +126,7 @@ wait "$hy_pid"
 wait "$entis_rhythm_pid"
 trap - INT TERM
 
-for test in \
+direct_tests=(\
     tests/test_core_contracts.gd \
     tests/test_multi_engine_registry.gd \
     tests/test_virtual_reader.gd \
@@ -231,126 +231,185 @@ for test in \
     tests/test_hy_title_keyboard.gd \
     tests/kogado_hy/test_hy_launcher.gd \
     tests/kogado_hy/prove_hy_a01_live_event_order.gd \
-    tests/kogado_hy/test_slice_g_mpeg1_srop.gd; do
-    printf '\n--- Running %s ---\n' "$test"
-    log="$run/${test##*/}.log"
-    script_args=()
+    tests/kogado_hy/test_slice_g_mpeg1_srop.gd)
+
+
+run_direct_child() {
+    # Keep the existing timeout/process group and an interruptible wait.
+    "$@" &
+    wait "$!"
+}
+
+run_direct_case() {
+    local test="$1" case_root="$2"
+    local log="$case_root/${test##*/}.log"
+    local -a script_args=()
     if [[ "$test" == tests/kogado_hy/test_hy_musicu_visual_gaps.gd ]]; then
         script_args=(-- --require-native-visuals --require-note-trajectory)
     fi
     if [[ "$test" == tests/kogado_hy/test_slice_g_mpeg1_srop.gd ]]; then
-        script_args=(-- --generated "$run/SROP.mpg")
+        script_args=(-- --generated "$case_root/SROP.mpg")
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_motion_matrix.gd ]]; then
-        script_args=(-- --generated-phase-report "$run/hy-actor-phases.json")
+        script_args=(-- --generated-phase-report "$case_root/hy-actor-phases.json")
     fi
     if [[ "$test" == tests/test_hy_owned_action_pcm.gd ]]; then
-        script_args=(-- --generated-menu-cue-report "$run/hy-menu-cues.json")
+        script_args=(-- --generated-menu-cue-report "$case_root/hy-menu-cues.json")
     fi
-    if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
+    if ! run_direct_child timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
         --script "res://$test" "${script_args[@]}" > "$log" 2>&1; then
         cat "$log"
-        exit 1
+        return 1
     fi
-    cat "$log"
+    cat "$log" || return "$?"
     if [[ "$test" == tests/kogado_hy/test_hy_motion_matrix.gd ]]; then
         # Reuse the single owned Godot launch and validate its private report.
-        URGAL_GENERATED_PHASE_REPORT="$run/hy-actor-phases.json" PYTHONPATH="$root/tools/runtime_compare" \
-            timeout --kill-after=5s 15s python3 -B -m unittest -v \
-                test_canvas_phase_window.GeneratedActorPhaseContract
+        URGAL_GENERATED_PHASE_REPORT="$case_root/hy-actor-phases.json" PYTHONPATH="$root/tools/runtime_compare" \
+            run_direct_child timeout --kill-after=5s 15s python3 -B -m unittest -v \
+                test_canvas_phase_window.GeneratedActorPhaseContract || return "$?"
     fi
     if [[ "$test" == tests/test_hy_owned_action_pcm.gd ]]; then
-        URGAL_GENERATED_MENU_CUE_REPORT="$run/hy-menu-cues.json" PYTHONPATH="$root/tools/runtime_compare" \
-            timeout --kill-after=5s 15s python3 -B -m unittest -v test_closed_audio_cues.GeneratedMenuCueEpisode
+        URGAL_GENERATED_MENU_CUE_REPORT="$case_root/hy-menu-cues.json" PYTHONPATH="$root/tools/runtime_compare" \
+            run_direct_child timeout --kill-after=5s 15s python3 -B -m unittest -v test_closed_audio_cues.GeneratedMenuCueEpisode || return "$?"
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd ]]; then
         URGAL_GENERATED_NOTE_REPORT="$log" PYTHONPATH="$root/tools/runtime_compare" \
-            timeout --kill-after=5s 15s python3 -B -m unittest -v test_hy_owned_rhythm_occurrences.GeneratedOwnedNoteOccurrences
+            run_direct_child timeout --kill-after=5s 15s python3 -B -m unittest -v test_hy_owned_rhythm_occurrences.GeneratedOwnedNoteOccurrences || return "$?"
     fi
     if [[ "$test" == tests/test_mobile_launcher.gd ]] && ! grep -q '^PASS mobile launcher:' "$log"; then
         echo 'Mobile launch test exited before final teardown.' >&2
-        exit 1
+        return 1
     fi
     # A hosted player must not quit the entire tree with exit code 0.
     if [[ "$test" == tests/test_entis_hosted_player.gd ]] && ! grep -q '^PASS entis_hosted_player:' "$log"; then
         echo 'Entis test exited before final teardown.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/test_urgal_native_local_files.gd ]] && ! grep -q '^PASS urgal_native_local_files:' "$log"; then
         echo 'Native file contract did not complete.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/test_urgal_patch_vfs.gd ]] && ! grep -q '^PASS urgal_patch_vfs:' "$log"; then
         echo 'Urgal patch VFS test exited before completing.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/test_urgal_render_ir.gd ]] && ! grep -q '^PASS urgal_render_ir:' "$log"; then
         echo 'Urgal render IR test exited before completing.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/test_urgal_core_host.gd ]] && ! grep -q '^PASS urgal_core_host:' "$log"; then
         echo 'Urgal core host E2E test exited before completing.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/test_urgal_launcher_siglus_patches.gd ]] && ! grep -q '^PASS urgal_launcher_siglus_patches:' "$log"; then
         echo 'Urgal launcher siglus patches test exited before completing.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/test_hy_portable_save.gd ]] && ! grep -q '^PASS hy_portable_save:' "$log"; then
         echo 'Hy portable save test exited before completing.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_musicu_visual_gaps.gd ]]; then
         if ! grep -Fxq 'Hy Musicu visual probes: failure count=0' "$log" ||
                 [[ $(grep -c '^Musicu measured PASS: ' "$log") != 4 ]] ||
                 ! grep -Fxq 'Musicu measured PASS: fresh submitted note pixels are 16,12,8,4,0' "$log"; then
             echo 'Musicu visual probes did not complete all four strict checks.' >&2
-            exit 1
+            return 1
         fi
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_composite_trace.gd ]] &&
             { ! grep -Fxq 'Hy CPU composite trace generated controls: PASS' "$log" || grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then
         echo 'Generated Hy composite trace controls did not complete.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_musicu_lyric_quality.gd ]] && \
             { ! grep -Fxq 'Musicu lyric quality: failures=0' "$log" || grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then
         echo 'Musicu lyric quality test exited before completing.'
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_musicu_same_frame_clock.gd ]] &&
             { ! grep -Fxq 'GENERATED_MUSICU_SAME_FRAME_CLOCK=PASS CPU_SUBMIT=OBSERVED CONTROLLER_CLOCK=MODELED PHYSICAL_DRAW=NOT_RUN ORIGINAL=NOT_RUN NATIVE_MISS=NOT_VERIFIED' "$log" ||
               grep -Eq 'SCRIPT ERROR|Parse Error' "$log"; }; then
         echo 'Musicu same-frame clock did not complete the generated ownership and aperture controls.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_escape_phases.gd ]] && ! grep -q '^A15 Escape phases: trials=3 failures=0$' "$log"; then
         echo 'Hy Escape timing witness exited before all controls.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/kogado_hy/test_hy_keysound_polyphony.gd ]] &&
             ! grep -Fxq 'Hy keysound polyphony: observations=9 failures=0' "$log"; then
         echo 'Hy keysound polyphony did not complete all software PCM observations.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tools/sr_runtime_observer/test_sr01_checkpoint_inventory.gd ]] &&
             ! grep -Fxq 'SR01_INVENTORY_GENERATED_TEST failures=0' "$log"; then
         echo 'SR01 checkpoint inventory did not finish all generated controls.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/kogado_hy/prove_hy_a01_live_event_order.gd ]] &&
             ! grep -Fxq 'PORT_A01_LIVE_EVENT_ORDER=PASS' "$log"; then
         echo 'Hy A01 live event parser did not finish the generated controls.' >&2
-        exit 1
+        return 1
     fi
     if [[ "$test" == tests/kogado_hy/test_slice_g_mpeg1_srop.gd ]] &&
             { ! grep -Fxq 'PASS slice_g_mpeg1 generated: CPU_FRAME=CHANGED MP2_PCM=NONZERO SOFTWARE_MIXER=RAN MOUSE_SKIP=RELEASED ORIGINAL=NOT_RUN' "$log" ||
               grep -Eq 'ObjectDB.*leaked|Leaked instance:' "$log"; }; then
         echo 'Slice G did not actually decode generated MPEG-1/MP2, submit a changed framebuffer, and finish teardown without leaks.' >&2
-        exit 1
+        return 1
     fi
     # Godot may log a script failure without returning a nonzero process code.
     if grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script' "$log"; then
-        exit 1
+        return 1
     fi
+}
+
+run_direct_lane() {
+    trap - EXIT
+    trap 'stop_generated_children 143' TERM
+    local lane="$1" case_root="$run" test status
+    shift
+    if [[ "$lane" == owned ]]; then
+        case_root="$run/direct-owned"
+        export HOME="$case_root/home" XDG_CACHE_HOME="$case_root/cache" XDG_CONFIG_HOME="$case_root/config"
+        export XDG_DATA_HOME="$case_root/data" XDG_STATE_HOME="$case_root/state" TMPDIR="$case_root/tmp"
+        mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$TMPDIR"
+    fi
+    local output="$case_root/direct-capture.log"
+    for test in "$@"; do
+        status=0
+        run_direct_case "$test" "$case_root" >"$output" 2>&1 || status=$?
+        (
+            flock -x 9
+            printf '\n--- Running %s ---\n' "$test"
+            cat "$output"
+        ) 9>>"$run/direct-log.lock"
+        if ((status)); then return "$status"; fi
+    done
+}
+
+# Only these reviewed generated fixtures can commute with the serial list.
+# Rhythm/audio own unique game/save roots and bound their report validators
+# to their own output; the Mes test builds its images in memory. None writes
+# the imported project or shares an input/output with another direct test.
+direct_owned=()
+direct_regular=()
+for test in "${direct_tests[@]}"; do
+    case "$test" in
+        tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd|\
+        tests/test_hy_owned_action_pcm.gd|\
+        tests/kogado_hy/test_hy_mes_text_cache.gd) direct_owned+=("$test");;
+        *) direct_regular+=("$test");;
+    esac
 done
+
+trap 'stop_generated_children 130' INT
+trap 'stop_generated_children 143' TERM
+run_direct_lane regular "${direct_regular[@]}" &
+direct_regular_pid=$!
+run_direct_lane owned "${direct_owned[@]}" &
+direct_owned_pid=$!
+wait -n "$direct_regular_pid" "$direct_owned_pid" || stop_generated_children "$?"
+wait "$direct_regular_pid" || stop_generated_children "$?"
+wait "$direct_owned_pid" || stop_generated_children "$?"
+trap - INT TERM

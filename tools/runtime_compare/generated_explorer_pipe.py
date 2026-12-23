@@ -209,8 +209,10 @@ class _GeneratedHyReturnPort(_GeneratedPort):
 def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packets=None, visual_packets=None,
                    note_packets=None, side="right", note_visual=False, partial_note_visual=False):
     _check(type(fixture) is str and fixture in _FIXTURES and type(layout) is int)
-    # A separate live generated reference uses the exact same normal adapter.
-    _check(side == "right" or (side == "left" and fixture == "hy_rhythm_notes"))
+    # These phase references admit only their independently known healthy
+    # authored layout. The ordinary owned adapter launches each child.
+    _check(side == "right" or (side == "left" and (fixture == "hy_rhythm_notes"
+           or (fixture, layout) in (("hy_idle_actor", 0), ("hy_return_phases", 2)))))
     _check(type(note_visual) is bool and (not note_visual or fixture == "hy_rhythm_notes")
            and type(partial_note_visual) is bool and (not partial_note_visual or note_visual))
     natural_return = fixture in ("hy_rhythm_return", "hy_rhythm_notes")

@@ -207,7 +207,7 @@ func _snapshot() -> Dictionary:
 	var choice := _choice_snapshot(owner)
 	if not choice.is_empty():
 		return choice
-	var title := Title.observe_title_actions(_player, _story_enabled)
+	var title := Title.observe_title_actions(_player, _story_enabled, true)
 	if not title.is_empty():
 		var names := PackedStringArray(title.targets.keys())
 		names.sort()
@@ -418,7 +418,7 @@ func _mark_consumed(receipt: Dictionary, on_consumed: Callable) -> void:
 
 func _arm_receipt(offer: Dictionary, action: String, receipt: Dictionary, on_consumed: Callable) -> Dictionary:
 	if offer.scope == &"title":
-		if Title.submit_title_action(_player, offer.title, action, _story_enabled).get("name") != action:
+		if Title.submit_title_action(_player, offer.title, action, _story_enabled, true).get("name") != action:
 			return {}
 		var watch := Title.watch_title_receipt(_player, offer.title, action, _story_enabled)
 		if watch.is_empty():
