@@ -10,7 +10,12 @@
 #error This fixture must exercise 32-bit Wine
 #endif
 
-enum { GATE_CHALLENGE_SIZE = 35, GATE_ALL = 15, DIAG_PHASES = 4 };
+enum { GATE_CHALLENGE_SIZE = 35, GATE_ALL = 15, DIAG_PHASES = 4, DIAG_MILESTONE_BITS = 6 };
+enum {
+    DIAG_PEEK_ENTER = 1u << 0, DIAG_PEEK_RETURN = 1u << 1,
+    DIAG_READ_ENTER = 1u << 2, DIAG_READ_RETURN = 1u << 3,
+    DIAG_VALID_REQUEST = 1u << 4, DIAG_RECEIPT_WRITTEN = 1u << 5
+};
 enum {
     UI_PEEK = 1, UI_GATE, UI_WAIT, UI_WAIT_FAILED, UI_TRANSLATE, UI_DISPATCH,
     UI_CALLBACK, UI_DEFAULT_PROC, UI_PAINT_BEGIN, UI_PAINT_DRAW, UI_PAINT_END, UI_STARTUP
@@ -27,9 +32,10 @@ static char gate_last_nonce[33];
 static int f8_held;
 static HANDLE trace, gate_request, gate_receipt;
 static volatile LONG *gate_diagnostic;
-static unsigned diagnostic_serial, ui_step, gate_step[DIAG_PHASES];
+static unsigned diagnostic_serial, ui_step, gate_step[DIAG_PHASES], milestones;
 
 _Static_assert(UI_STARTUP < 16 && GATE_ACK_FAILED < 16, "diagnostic nibbles must fit");
+_Static_assert(DIAG_PHASES * DIAG_MILESTONE_BITS <= 32, "sticky milestones must fit in one word");
 
 /* Non-authoritative telemetry only: one aligned atomic word per phase.
    Upper 24 bits are a saturating operation serial, then 4 bits each
@@ -40,6 +46,18 @@ static void diagnostic(void) {
         if (diagnostic_serial < 0xffffffu) ++diagnostic_serial;
         InterlockedExchange(&gate_diagnostic[phase],
                             (LONG)((diagnostic_serial << 8) | (ui_step << 4) | gate_step[phase]));
+    }
+}
+
+/* One additional atomically published word, six sticky bits per phase.
+   This distinguishes a first call that never returned from a later stall
+   at the same label. The existing UI thread is the only writer. */
+static void reached(unsigned owner_phase, unsigned flag) {
+    if (!gate_diagnostic || owner_phase >= DIAG_PHASES) return;
+    unsigned bit = flag << (owner_phase * DIAG_MILESTONE_BITS);
+    if (!(milestones & bit)) {
+        milestones |= bit;
+        InterlockedExchange(&gate_diagnostic[DIAG_PHASES], (LONG)milestones);
     }
 }
 
@@ -80,9 +98,13 @@ static void read_gate(HWND wnd) {
         return;
     }
     gate_progress(GATE_READ);
-    if (!ReadFile(gate_request, request, (DWORD)sizeof request, &size, NULL)) {
+    reached(phase, DIAG_READ_ENTER);
+    BOOL read = ReadFile(gate_request, request, (DWORD)sizeof request, &size, NULL);
+    DWORD error = read ? ERROR_SUCCESS : GetLastError();
+    reached(phase, DIAG_READ_RETURN);
+    if (!read) {
         /* Wine may report regular-file EOF before the observer arms. */
-        gate_progress(GetLastError() == ERROR_HANDLE_EOF ? GATE_EMPTY : GATE_READ_FAILED);
+        gate_progress(error == ERROR_HANDLE_EOF ? GATE_EMPTY : GATE_READ_FAILED);
         return;
     }
     if (size != (DWORD)sizeof request) {
@@ -106,6 +128,7 @@ static void read_gate(HWND wnd) {
         nonce[i] = ch;
     }
     nonce[32] = '\0';
+    reached(phase, DIAG_VALID_REQUEST);
     gate_progress(GATE_QUERY_BITS);
     mask = gate_mask(wnd);
     gated_phase = mask == GATE_ALL ? phase : 5;
@@ -124,6 +147,7 @@ static void read_gate(HWND wnd) {
         gate_progress(GATE_ACK_FAILED);
         ExitProcess(4);
     }
+    reached(phase, DIAG_RECEIPT_WRITTEN);
     gate_progress(GATE_ACKED);
 }
 
@@ -139,14 +163,14 @@ static void open_diagnostic(void) {
     HANDLE file = existing_file("URGAL_SYNTH_GATE_DIAG_WIN", GENERIC_READ | GENERIC_WRITE);
     if (file == INVALID_HANDLE_VALUE) return;
     LARGE_INTEGER size;
-    if (!GetFileSizeEx(file, &size) || size.QuadPart != (LONGLONG)(DIAG_PHASES * sizeof(LONG))) {
+    const SIZE_T bytes = (DIAG_PHASES + 1) * sizeof(LONG);
+    if (!GetFileSizeEx(file, &size) || size.QuadPart != (LONGLONG)bytes) {
         CloseHandle(file);
         return;
     }
     HANDLE mapping = CreateFileMappingA(file, NULL, PAGE_READWRITE, 0, 0, NULL);
     if (mapping) {
-        gate_diagnostic = (volatile LONG *)MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0,
-                                                        DIAG_PHASES * sizeof(LONG));
+        gate_diagnostic = (volatile LONG *)MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, bytes);
         CloseHandle(mapping);
     }
     CloseHandle(file);
@@ -266,8 +290,12 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
     for (;;) {
         MSG msg;
         for (unsigned i = 0; i < 32; ++i) {
+            unsigned peek_phase = phase;
             ui_progress(UI_PEEK);
-            if (!PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) break;
+            reached(peek_phase, DIAG_PEEK_ENTER);
+            BOOL message = PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE);
+            reached(peek_phase, DIAG_PEEK_RETURN); /* Also true for an empty queue. */
+            if (!message) break;
             if (msg.message == WM_QUIT) return (int)msg.wParam;
             ui_progress(UI_TRANSLATE);
             TranslateMessage(&msg);

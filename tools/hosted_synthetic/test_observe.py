@@ -677,6 +677,74 @@ class Win32ReceiverGateTests(unittest.TestCase):
         value = (serial << 8) | (ui << 4) | io
         os.pwrite(gate.diagnostic.fd, value.to_bytes(4, "little"), stage * 4)
 
+    @staticmethod
+    def write_milestones(gate, value):
+        os.pwrite(gate.diagnostic.fd, value.to_bytes(4, "little"), obs.WIN32_GATE_DIAG_PHASES * 4)
+
+    def test_sticky_milestones_distinguish_first_peek_and_gate_read_edges(self):
+        first_only, returned = (1, "entered", "not_read"), (3, "returned", "not_read")
+        cases = (first_only, returned, (7, "returned", "read_entered"), (15, "returned", "read_returned"),
+                 (31, "returned", "request_observed"), (63, "returned", "receipt_written"),
+                 (12, "not_entered", "read_returned"))
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            self.write_diag(gate, 42, 1, 0)
+            for word, peek, request in cases:
+                with self.subTest(word=word):
+                    # The next phase's full telemetry must not close this phase.
+                    self.write_milestones(gate, word | (63 << 6))
+                    result = gate.failure_diagnostic(0, (42, 1, 0))
+                    self.assertEqual(result, "ui=peek gate=not_tried since_arm=unchanged "
+                                             f"first_peek={peek} gate_progress={request}")
+                    self.assertEqual(gate.responses(), [])
+            self.assertEqual(gate.failure_diagnostic(0, (43, 1, 0)), "diagnostic_unavailable")
+
+    def test_bad_incomplete_or_other_phase_milestones_are_not_evidence(self):
+        with tempfile.TemporaryDirectory() as run, obs.win32_gate(run, "win32") as gate:
+            self.write_diag(gate, 42, 1, 0)
+            for invalid in (0, 2, 8, 16, 32, 1 << 24, 63 << 6, 1 | (32 << 6)):
+                self.write_milestones(gate, invalid)
+                self.assertIsNone(gate.diagnostic_milestones(0))
+            self.write_milestones(gate, 63)
+            for samples in ((b"\x03\0\0\0", b"\x07\0\0\0"), (b"\x03\0",)):
+                with patch.object(obs.os, "pread", side_effect=samples):
+                    self.assertIsNone(gate.diagnostic_milestones(0))
+            os.ftruncate(gate.diagnostic.fd, obs.WIN32_GATE_DIAG_BYTES - 1)
+            self.assertIsNone(gate.diagnostic_milestones(0))
+            gate.diagnostic.path.unlink()
+            gate.diagnostic.path.write_bytes(b"\x3f" * obs.WIN32_GATE_DIAG_BYTES)
+            self.assertIsNone(gate.diagnostic_milestones(0))
+
+    def test_sticky_evidence_cannot_satisfy_a_missing_or_bad_challenge(self):
+        for reply in (None, 14, "wrong_nonce"):
+            with self.subTest(reply=reply), tempfile.TemporaryDirectory() as run, \
+                    obs.win32_gate(run, "win32") as gate:
+                tick = 0.0
+                self.write_diag(gate, 42, 3, 11)
+                self.write_milestones(gate, 63)
+
+                def step(delay):
+                    nonlocal tick
+                    if tick == 0 and reply == 14:
+                        self.write_ack(gate, 1, 0, reply)
+                    if tick == 0 and reply == "wrong_nonce":
+                        wrong = b"0" * 32 if gate.nonces[0] != b"0" * 32 else b"1" * 32
+                        self.write_ack(gate, 1, 0, 15, wrong)
+                    tick += delay
+
+                with patch.object(obs, "leader_running", return_value=True), \
+                        patch.object(obs.time, "monotonic", side_effect=lambda: tick), \
+                        patch.object(obs.time, "sleep", side_effect=step):
+                    if reply == "wrong_nonce":
+                        with self.assertRaisesRegex(RuntimeError, "owned challenge"):
+                            gate.ready(Mock(), 0, seconds=.06)
+                    else:
+                        with self.assertRaises(obs.Win32ReadinessError) as caught:
+                            gate.ready(Mock(), 0, seconds=.06)
+                        self.assertEqual(caught.exception.reason,
+                                         "no_reply_deadline" if reply is None else "flags_not_ready_deadline")
+                        self.assertIn("first_peek=returned gate_progress=receipt_written", str(caught.exception))
+                        self.assertNotIn(gate.nonces[0].decode(), str(caught.exception))
+
     def test_telemetry_classifies_stalled_and_progressing_no_reply_without_authorizing_f8(self):
         for role in obs.WIN32_GATE_ROLES:
             for update in (None, (2, 2, 4), (2, 3, 11)):

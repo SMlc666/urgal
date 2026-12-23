@@ -31,6 +31,13 @@ not a cause inside Wine. Only stable enum labels are printed. Missing, unstable
 or non-owned telemetry reports diagnostic_unavailable. The status words never
 satisfy, extend or replace the readiness gate, and no message details, request
 bytes, nonces, paths or identifiers are included in the diagnostic.
+One additional sticky atomic word carries six milestones per phase. On failure,
+`first_peek` distinguishes entry from an actual return, including a return without
+a message. `gate_progress` distinguishes entering file I/O from its return,
+reading a well-formed phase request, and a completed receipt write. These are
+cumulative observations, not the current operation, expected nonce, ownership
+bits or proof that the observer accepted a response. Missing or unstable
+milestones leave the original diagnostic unchanged.
 When no readiness reply arrives and the same pre-gate `PeekMessage` marker
 remains, `peek_wait` reports a wait class (`pipe_read`, `socket_read`, `poll`,
 `futex`) or a fixed reason: `owner_unknown`, `owner_not_leader`, `anchor_changed`,
