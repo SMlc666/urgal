@@ -62,6 +62,7 @@ func _run() -> void:
 		"invalid variant must not alias a valid ending or continue")
 	p.free()
 	_generated_opening_causes()
+	failures += await preload("res://tests/kogado_hy/hy_media_redraw_witness.gd").new().run(self)
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
 		_real(game)

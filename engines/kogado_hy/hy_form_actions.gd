@@ -189,6 +189,10 @@ func config(hit: Dictionary) -> String:
 				player.config_state.set_group_value(grp, int(hit.get("val", 0)))
 				player.apply_config()
 				player._render_current_state()
+				# Save/load, defaults, and other controls never take the host window.
+				# A click still counts when the stored radio was already selected.
+				if grp == "disp":
+					player.engine.desktop_fullscreen_requested.emit(player.config_state.disp_mode == 0)
 				return "cfg_" + String(hit.get("id", ""))
 		"slider_step":
 			var sid := String(hit.get("id", ""))

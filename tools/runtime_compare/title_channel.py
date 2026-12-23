@@ -463,7 +463,7 @@ _HY_RHYTHM_WINDOW_REFUSALS = frozenset({
 })
 _HY_RHYTHM_WINDOW_FIELDS = {
     "note_motion": {"bounced", "stationary"},
-    "treble": {"animated", "unchanged_samples"},
+    "treble": {"animated", "animated_prefix", "unchanged_samples"},
     "upper_art": {"matched_samples", "different_samples"},
     "software_mix": {"nonquiet", "quiet_prefix"},
     "key_voice": {"started"},

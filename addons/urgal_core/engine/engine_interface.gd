@@ -2,6 +2,8 @@ class_name UrgalEngine
 extends RefCounted
 
 signal close_requested
+## Only an active application host may honor a user's explicit request.
+signal desktop_fullscreen_requested(fullscreen: bool)
 
 var _host_error := ""
 

@@ -452,7 +452,7 @@ jobs:
             -o Acquire::https::Timeout=45
           )
           sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers vulkan-tools libxcb-dri3-0 libxcb-present0 libxshmfence1
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth openbox x11-utils libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers vulkan-tools libxcb-dri3-0 libxcb-present0 libxshmfence1
       - name: Test the private comparison tool with synthetic media
         run: |
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
@@ -476,6 +476,8 @@ jobs:
           timeout --kill-after=5s 60s xvfb-run -a --server-args="-screen 0 1280x960x24" \
             "$GODOT_BIN" --display-driver x11 --audio-driver Dummy --path . \
             --script res://tests/test_hy_title_music_visibility.gd
+      - name: Verify Hy desktop mode with a real X11 window manager
+        run: bash tools/run_hy_desktop_mode_x11.sh
       - name: Verify Vulkan mobile (Lavapipe) and OpenGL3 fallback dual-backend pipeline
         run: |
           set -euo pipefail

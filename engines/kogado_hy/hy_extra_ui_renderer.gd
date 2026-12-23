@@ -856,21 +856,36 @@ func render_ending_frame(_elapsed_sec: float, _duration_sec: float = 0.0) -> boo
 # 6. Opening Splash / SROP.mpg Companion (Original SR/Cap_Logo)
 # ==============================================================================
 
-func render_opening_frame(elapsed_sec: float, duration_sec: float = 4.0) -> bool:
-	if surface_renderer == null or surface_renderer.framebuffer == null:
-		return false
-	var dst := surface_renderer.framebuffer.surface
-	dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.0, 0.0, 0.0, 1.0))
+const OPENING_FIRST_TICK := 1.0 / 30.0
+const OPENING_LOGO := "SR/Cap_Logo"
 
+
+static func _opening_logo_alpha(elapsed_sec: float, duration_sec: float) -> int:
 	var t := clampf(elapsed_sec / maxf(0.5, duration_sec), 0.0, 1.0)
 	var alpha_f := 1.0
 	if t < 0.25:
 		alpha_f = t / 0.25
 	elif t > 0.75:
 		alpha_f = (1.0 - t) / 0.25
-	var alpha_255 := clampi(int(alpha_f * 255.0), 0, 255)
+	return clampi(int(alpha_f * 255.0), 0, 255)
 
-	var logo := surface_renderer.load_surface("SR/Cap_Logo")
+
+func opening_logo_changed(previous: float, elapsed: float, duration: float) -> bool:
+	# Only skip when the unchanged layer is already decoded. A missing
+	# or invalid asset retains the prior retry behavior.
+	if surface_renderer == null or not surface_renderer.has_cached_surface(OPENING_LOGO):
+		return true
+	return _opening_logo_alpha(maxf(previous, OPENING_FIRST_TICK), duration) != \
+		_opening_logo_alpha(maxf(elapsed, OPENING_FIRST_TICK), duration)
+
+
+func render_opening_frame(elapsed_sec: float, duration_sec: float = 4.0) -> bool:
+	if surface_renderer == null or surface_renderer.framebuffer == null:
+		return false
+	var dst := surface_renderer.framebuffer.surface
+	dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.0, 0.0, 0.0, 1.0))
+	var alpha_255 := _opening_logo_alpha(elapsed_sec, duration_sec)
+	var logo := surface_renderer.load_surface(OPENING_LOGO)
 	if logo != null and logo.is_valid() and alpha_255 > 0:
 		var cx := int((640 - logo.get_width()) / 2)
 		var cy := int((480 - logo.get_height()) / 2)

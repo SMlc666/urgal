@@ -14,13 +14,22 @@ success and failure. Only the locally spawned Xvfb child is signaled; unexpected
 socket or PID-lock remnants are errors and are not removed. Cleanup failures
 never replace the original comparison error or publish a success result.
 
+A visible X window can precede return from the fixture's first Win32
+message-pump call. During the existing window-startup budget the supervisor
+waits for the ordered owned ingress marker `ready:0,pump:0` before moving
+the pointer or requesting X focus. The UI thread writes the new marker
+only after its first actual `PeekMessage` return (including an empty
+queue). If the marker is missing, the supervisor cannot disturb the
+first pump with its own focus or pointer traffic. This separates the two
+operations; it does not diagnose which Wine or driver operation stalled.
+
 Before each single XTEST F8, the Win32 fixture must answer a fresh per-phase
 nonce via a bounded poll on its own Win32 message loop, whether idle or busy. The receipt identifies its
 generation and four bits: completed EndPaint, GetFocus, GetActiveWindow and
 GetForegroundWindow match the fixture. The observer verifies the owned raw X
-window before focusing it and both before and after the three-second readiness
-gate; stale, wrong or withdrawn receipts and mismatched raw focus cannot send
-a key. If readiness fails, a separate optional fixed-size status word per
+window before and after waiting for the startup pump, and both before and after
+the three-second readiness gate. A startup marker cannot authorize a key;
+stale, wrong or withdrawn gate receipts and mismatched raw focus still refuse. If readiness fails, a separate optional fixed-size status word per
 phase identifies the last marker: PeekMessage, TranslateMessage, DispatchMessage,
 a window callback, default processing, a paint operation, or the receiver's
 own I/O/wait. PeekMessage can invoke a sent-message callback before returning;

@@ -180,7 +180,8 @@ static void mark(const char *part, unsigned number) {
     char line[24];
     DWORD written;
     int size;
-    if (++records > 13) ExitProcess(4);
+    /* ready, one completed startup pump, and three records per F8. */
+    if (++records > 14) ExitProcess(4);
     size = snprintf(line, sizeof(line), "%s:%u\n", part, number);
     if (size < 1 || (size_t)size >= sizeof(line) ||
         !WriteFile(trace, line, (DWORD)size, &written, NULL) || written != (DWORD)size)
@@ -287,6 +288,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
     /* The current fixture is the only writer. Inspect requests directly on
        its UI thread, even if Wine defers low-priority WM_TIMER synthesis or
        the queue stays busy. Wait while idle; bound work between reads. */
+    BOOL pump_marked = FALSE;
     for (;;) {
         MSG msg;
         for (unsigned i = 0; i < 32; ++i) {
@@ -295,6 +297,10 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE previous, LPSTR args, int show) {
             reached(peek_phase, DIAG_PEEK_ENTER);
             BOOL message = PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE);
             reached(peek_phase, DIAG_PEEK_RETURN); /* Also true for an empty queue. */
+            if (!pump_marked) {
+                mark("pump", 0); /* Separates host focus from the first actual Peek. */
+                pump_marked = TRUE;
+            }
             if (!message) break;
             if (msg.message == WM_QUIT) return (int)msg.wParam;
             ui_progress(UI_TRANSLATE);

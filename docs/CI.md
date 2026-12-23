@@ -107,6 +107,8 @@ possible local callers outside the repository.
 
 ## Durable tool admissions
 
+- `tools/run_hy_desktop_mode_x11.sh`: Runtime CI launches the ordinary generated Hy desktop-mode test in a bounded Xvfb session with a real Openbox window manager and validates the actual owned X11 window state and client geometry. Cleans up its own fixture and window manager, requires the native success marker, and uses no original game or external display. Run `GODOT_BIN=/path/to/pinned/godot bash tools/run_hy_desktop_mode_x11.sh` after the native asset-free build with signed Noble `xvfb`, `xauth`, `openbox`, and `x11-utils`.
+
 - `tools/runtime_compare/drivers/entis_choice_ordinal_witness.gd`: local observer for independently qualified Entis choice construction, ordered operand references, typed command consumption, same-receiver result write and new CPU projection; unknown setup contracts remain unverified. Generated normal viewport controls qualify the observer without external game execution.
 - `tools/runtime_compare/drivers/entis_local_choices.gd`: optional ordinary owned Entis choice registry and viewport press binding; process-local occurrence tokens require the existing exact ordinal witness and cannot name cross-side states.
 - `tools/runtime_compare/profiles/entis_choice_generated_v1.json`: separate generated Entis choice semantic schema; no executable or commercial script selected by reference data.

@@ -303,8 +303,11 @@ real-clock check; `next_note` exercises long leads, overlapping and
 obscured notes, progress refusal, and normally consumed stale input.
 `post_hit` distinguishes a later natural miss after a completed note
 trace from interference before the trace has settled. A later miss
-invalidates any clef result but cannot alter already rendered note
-poses; extra inputs, ambiguous commits, owner loss, and cadence gaps
+cannot alter already rendered note poses. It invalidates full clef
+attribution; a separate `animated_prefix` requires an actual neutral,
+raised, and first decay pose with five consecutive submitted hit ticks
+and unoccluded authored clef colors before the miss. It never certifies
+the tail. Extra inputs, ambiguous commits, owner loss, and cadence gaps
 still refuse the window. The ordinary launcher suite checks only
 deterministic admission and limits.
 No chart IDs, times, pixels, or samples leave the witness. The protected

@@ -21,6 +21,7 @@ WIN32_ROLE_ORDERS = {
 }
 WIN32_GATE_MASK = 15
 WIN32_GATE_MAX_AGE = .4
+FIXTURE_STARTUP_SECONDS = 24
 # The pinned official Godot editor is a debug build. Window::_update_displayed_title
 # appends this literal suffix on the native main window (not on GDScript root.title).
 GODOT_X11_TITLE = "Urgal Synthetic Godot (DEBUG)"
@@ -84,9 +85,10 @@ def x_title_pattern(exact_title):
     return "^" + "".join(("\\" if ch in special else "") + ch for ch in exact_title) + "$"
 
 
-def window(process, exact_title):
+def window(process, exact_title, *, end=None):
     title = x_title_pattern(exact_title)
-    end = time.monotonic() + 24
+    if end is None:
+        end = time.monotonic() + FIXTURE_STARTUP_SECONDS
     while time.monotonic() < end and leader_running(process):
         found = command(["xdotool", "search", "--onlyvisible", "--name", title])
         ids = found.stdout.split()
@@ -232,15 +234,24 @@ class InputTrace:
     def rows(self):
         self.assert_owned()
         data = os.pread(self.fd, 257, 0)
-        if len(data) > 256 or any(not re.fullmatch(rb"(ready|down|phase|up|reject):[0-4]", row)
+        if len(data) > 256 or any(not re.fullmatch(rb"(?:(?:ready|down|phase|up|reject):[0-4]|pump:0)", row)
                                   for row in data.split(b"\n")[:-1]):
             raise RuntimeError("fixture input trace contains invalid or oversized records")
         # Ignore an incomplete trailing line in failure diagnostics. It cannot
         # satisfy a completed checkpoint, which always needs its newline.
         return tuple(row.decode("ascii") for row in data.split(b"\n")[:-1])
 
-    def received(self, index):
-        expected = ("ready:0",) + tuple(
+    def initial_pump(self):
+        self.assert_owned()
+        data = os.pread(self.fd, 257, 0)
+        self.assert_owned()
+        # Unlike an ingress summary, this must be the entire startup
+        # receipt on the new inode, without a partial or previous row.
+        return data == b"ready:0\npump:0\n"
+
+    def received(self, index, *, require_pump=False):
+        prefix = ("ready:0", "pump:0") if require_pump else ("ready:0",)
+        expected = prefix + tuple(
             f"{part}:{number}" for number in range(1, index+1) for part in ("down", "phase", "up"))
         return self.rows() == expected
 
@@ -383,7 +394,7 @@ class Win32Gate:
             return None
         return f"first_peek={peek[(bits & 3).bit_count()]} gate_progress={request[read_prefixes.index(bits & 60)]}"
 
-    def failure_diagnostic(self, phase, baseline, stalled_peer=None):
+    def failure_diagnostic(self, phase, baseline, stalled_peer=None, *, before_focus=False):
         current = self.diagnostic_snapshot(phase)
         if current is None or (baseline is not None and current[0] < baseline[0]):
             return "diagnostic_unavailable"
@@ -391,8 +402,9 @@ class Win32Gate:
             state = "serial_saturated"
         else:
             state = "first_observed" if baseline is None else ("unchanged" if current == baseline else "changed")
+        boundary = "window" if before_focus else "arm"
         result = (f"ui={WIN32_GATE_DIAG_UI[current[1]]} gate={WIN32_GATE_DIAG_IO[current[2]]} "
-                  f"since_arm={state}")
+                  f"since_{boundary}={state}")
         if (stalled_peer is not None and state == "unchanged" and
                 WIN32_GATE_DIAG_UI[current[1]] == "peek" and
                 WIN32_GATE_DIAG_IO[current[2]] == "not_tried"):
@@ -435,6 +447,27 @@ class Win32Gate:
             raise RuntimeError("incomplete Win32 receiver challenge write")
         self.nonces.append(nonce)
         return rows[-1][0] if rows else 0
+
+    def await_initial_pump(self, process, trace, end, *, owner):
+        # Spend the remainder of the original window-startup budget. This is
+        # a launch boundary, not a challenge response or authority for F8.
+        baseline = self.diagnostic_snapshot(0)
+        reason = "startup_pump_deadline"
+        while time.monotonic() < end:
+            STOP.checkpoint()
+            if not leader_running(process):
+                reason = "startup_pump_leader_exited"
+                break
+            if trace.initial_pump():
+                if time.monotonic() < end:
+                    STOP.checkpoint()
+                    return
+                break
+            time.sleep(max(0, min(.02, end - time.monotonic())))
+        STOP.checkpoint()
+        stalled_peer = (process, owner) if reason == "startup_pump_deadline" else None
+        raise Win32ReadinessError(reason, "first pump unverified before host focus",
+                                  self.failure_diagnostic(0, baseline, stalled_peer, before_focus=True))
 
     def ready(self, process, stage, seconds=3, *, owner=None):
         baseline = self.arm(stage)
@@ -513,14 +546,22 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
         primary = None
         try:
             print(f"{where} checkpoint={checkpoint} start", flush=True)
-            xid = window(process, title)
+            end = time.monotonic() + FIXTURE_STARTUP_SECONDS
+            xid = window(process, title, end=end)
             owner = receiver(process, xid, require_focus=False)
+            if gate is not None:
+                checkpoint = "startup_pump"
+                gate.await_initial_pump(process, trace, end, owner=owner)
+                if receiver(process, xid, require_focus=False) != owner:
+                    raise RuntimeError("fixture X receiver changed owner before focusing")
+                print(f"{where} checkpoint={checkpoint} first-peek=returned", flush=True)
             command(["xdotool", "mousemove", "639", "0"]).check_returncode()
             command(["xdotool", "windowfocus", "--sync", xid]).check_returncode()
             if receiver(process, xid) != owner:
                 raise RuntimeError("fixture X receiver changed owner while focusing")
             checkpoint = PHASES[0]
-            observed = [frame(process, probe, xid, expected[0], tolerance, lambda: trace.received(0))]
+            observed = [frame(process, probe, xid, expected[0], tolerance,
+                              lambda: trace.received(0, require_pump=gate is not None))]
             print(f"{where} checkpoint={checkpoint} pixels=matched ingress=matched", flush=True)
             for index, color in enumerate(expected[1:], 1):
                 checkpoint = PHASES[index]
@@ -536,7 +577,8 @@ def collect(args, title, probe, expected, tolerance, run, depth, role):
                 # window. The single command sends one press and release.
                 command(["xdotool", "key", "F8"]).check_returncode()
                 print(f"{where} checkpoint={checkpoint} send=F8-once", flush=True)
-                observed.append(frame(process, probe, xid, color, tolerance, lambda: trace.received(index)))
+                observed.append(frame(process, probe, xid, color, tolerance,
+                                      lambda: trace.received(index, require_pump=gate is not None)))
                 print(f"{where} checkpoint={checkpoint} pixels=matched ingress=matched", flush=True)
         except BaseException as exc:
             primary = exc
