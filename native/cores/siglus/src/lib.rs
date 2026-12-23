@@ -1358,6 +1358,41 @@ mod tests {
     }
 
     #[test]
+    fn generated_g00_bg_path_hits_refresh_recent_album() {
+        let dir = TempDir::new("siglus-g00-path-recency");
+        let bg = dir.0.join("bg");
+        let g00 = dir.0.join("g00");
+        fs::create_dir(&bg).expect("create generated BG directory");
+        fs::create_dir(&g00).expect("create generated G00 directory");
+        // Type 0, 1x1, one literal BGR pixel.
+        let pixel = [0, 1, 0, 1, 0, 12, 0, 0, 0, 4, 0, 0, 0, 1, 10, 20, 30];
+        fs::write(bg.join("backdrop.g00"), pixel).expect("write generated backdrop");
+        for i in 0..64 {
+            fs::write(g00.join(format!("filler{i}.g00")), pixel).expect("write generated filler");
+        }
+
+        for refresh in [false, true] {
+            let mut images = ImageManager::new(dir.0.clone());
+            let first = images.load_bg("backdrop").expect("load ordinary BG");
+            let key = first.key();
+            for i in 0..63 {
+                images.load_g00(&format!("filler{i}"), 0).expect("load filler");
+            }
+            if refresh {
+                assert_eq!(images.load_bg("backdrop").unwrap(), first);
+            }
+            images.load_g00("filler63", 0).expect("press existing album limit");
+            drop(first);
+            images.organize();
+
+            assert_eq!(images.image_handle(key).is_some(), refresh);
+            let reloaded = images.load_bg("backdrop").expect("revisit ordinary BG");
+            assert_eq!(reloaded.key() == key, refresh);
+            assert_eq!(images.get(&reloaded).unwrap().rgba, [30, 20, 10, 255]);
+        }
+    }
+
+    #[test]
     fn siglus_compiled_fixture_c_abi_lifecycle() {
         let dir = TempDir::new("siglus-compiled");
         write_siglus_fixture(&dir.0, 320, 240).expect("write compiled siglus fixture");
