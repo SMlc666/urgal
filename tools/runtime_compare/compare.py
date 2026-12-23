@@ -430,6 +430,16 @@ def _event_count_diffs(traces):
              "omitted_event_types": max(0, len(changes) - MAX_EVENT_COUNT_DIFFS)} if changes else {})
 
 
+def _read_action_trace(profile, side, callback):
+    # A context can suppress a failed read during teardown. Each action
+    # must still provide its own complete window, never stale peer/prior rows.
+    rows = None
+    with callback() as stream:
+        rows = read_trace(profile, side, stream)
+    _require(rows is not None, "explore_action_receipt")
+    return rows
+
+
 def _explore_action(profile, sessions, views, action, *, observe, event_counts=None, report_extra_actions=False):
     callbacks = {side: sessions[side].actions.get(action) for side in SIDES}
     for side, fn in callbacks.items():
@@ -451,12 +461,7 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
             # The other side may have moved while this one was collecting.
             if observe(sessions[side]) != views[side]:
                 return "not_run", {"kind": "action_view_changed", "side": side}, None
-            # Adapter teardown may suppress a read error. A window must
-            # still have been read on this side, not the previous one.
-            rows = None
-            with callbacks[side]() as stream:
-                rows = read_trace(profile, side, stream)
-            _require(rows is not None, "explore_action_receipt")
+            rows = _read_action_trace(profile, side, callbacks[side])
             _require(2 <= len(rows) <= MAX_ACTION_EVENTS, "explore_window_size")
             _require(rows[0] == {"event": "action.accepted", "t_us": 0,
                                   "fields": {"name": action}}

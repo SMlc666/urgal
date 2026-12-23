@@ -178,6 +178,16 @@ or unavailable tap is instead `not_run`. These scopes are not GPU
 presentation, waveform or playback-timing equivalence, physical display
 or audible output. They do not run either original or establish parity.
 
+The generated Hy menu fixture also closes ordered cue windows while the same
+Title BGM playback remains active. The same ordinary viewport covers entering
+a button, holding it, activating it, and returning; release cue acquisition
+anchors to the matched input receiver. The existing asset-free run passes
+only typed cue identities and complete stages to v1 event comparison, never
+peaks or PCM. Missing hover or click, the wrong return cue, and a real capture
+gap are separate results even when final pixels and BGM agree. This is a
+generated owned scope (not an original-game adapter, audio latency result or
+test of physical speakers); the legacy single-cue action wire is unchanged.
+
 After importing the prepared project and building the native extension,
 run the legacy one-action checks and the multi-action suites:
 
@@ -259,6 +269,16 @@ return requires its consumed scoped input, retirement of the Config surface,
 and a freshly projected idle cycle of the same Story message. This does not
 enumerate Save/Load or settings controls, infer a global Escape shortcut, or
 claim original-game parity.
+
+The additional Entis Story BGM profile offers only the two evidenced
+directions to precise quarter steps on the current BGM rail. It discovers
+the projected local control and consuming modal poll, then requires an
+ordinary gesture, exact typed tracking copyback, a matching projected thumb
+and model, and the same playback owner at its new gain before emitting
+`entis.bgm_applied`. An unachievable target, disabled/duplicate control,
+peek-only poll, or thumb/model-only change is not a successful setting.
+Generated comparisons include real codec playback; this does not compare the
+original's mixer or persist real settings.
 
 The default bridge supports only typed `scene.ready` and `action.accepted`
 events, with no timing or media tolerance. For `generated_fixture` only,

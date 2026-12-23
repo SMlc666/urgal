@@ -39,6 +39,11 @@ static func _menu_state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 	return _state(state, session)
 
 
+static func _bgm_state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
+	var plain := _menu_state(state, session)
+	return plain.merged({"bgm_step": state.get("bgm_step", -1)}) if not plain.is_empty() else {}
+
+
 static func _local_state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 	var scene: String = state.get("scene", "")
 	if scene in ["choice_menu", "choice_unverified", "choice_branch"]:
@@ -55,7 +60,8 @@ func _run() -> void:
 	var timing := options == PackedStringArray([WIRE.ACCEPTANCE_TIMING_FLAG])
 	var local_choices := options == PackedStringArray(["--owned-local-choices"])
 	var named := options == PackedStringArray(["--owned-named-modal"])
-	var story_config := options == PackedStringArray(["--owned-story-config"])
+	var story_bgm := options == PackedStringArray(["--owned-story-bgm"])
+	var story_config := story_bgm or options == PackedStringArray(["--owned-story-config"])
 	var story := story_config or local_choices or extended or options == PackedStringArray(["--owned-story-successor"])
 	if args.size() < 3 or (not options.is_empty() and not timing and not story and not named) \
 			or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
@@ -85,14 +91,16 @@ func _run() -> void:
 	var step := -1
 	var catalog_reason := ""
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
-		var session: OWNED_INPUT = NAMED_INPUT.new(launcher) if named else OWNED_INPUT.new(launcher, timing, story, local_choices, story_config)
+		var session: OWNED_INPUT = NAMED_INPUT.new(launcher) if named else OWNED_INPUT.new(launcher, timing, story, local_choices, story_config, story_bgm)
 		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES
 		if story_config:
 			codes = codes.merged({"M": "story_config"})
+		if story_bgm:
+			codes = codes.merged({"D": "bgm_lower", "U": "bgm_raise"})
 		if local_choices:
 			for i in LocalChoices.SLOTS.length():
 				codes[LocalChoices.SLOTS[i]] = "select_%d" % i
-		var mapper := _menu_state.bind(session) if story_config else _local_state.bind(session) if local_choices else (_named_state.bind(session) if named else _state.bind(session))
+		var mapper := _bgm_state.bind(session) if story_bgm else _menu_state.bind(session) if story_config else _local_state.bind(session) if local_choices else (_named_state.bind(session) if named else _state.bind(session))
 		var deadline := Time.get_ticks_msec() + 45_000
 		while Time.get_ticks_msec() < deadline and session._same_session():
 			await process_frame

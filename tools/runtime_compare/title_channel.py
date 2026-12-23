@@ -681,6 +681,48 @@ def start_entis_story_config_port(godot, profile, game, *, port_tree, project=PR
                             timeout=65, action_limit=OWNED_CONTINUATION_ACTIONS)
 
 
+ENTIS_STORY_BGM_ADAPTER = "entis_port_story_bgm"
+ENTIS_STORY_BGM_EVENTS = {
+    **ENTIS_STORY_CONFIG_EVENTS, "entis.bgm_applied": {"fields": {"step": "int"}},
+}
+_ENTIS_BGM_CODES = {"bgm_lower": b"D", "bgm_raise": b"U"}
+
+
+def _entis_bgm_state(row):
+    from owned_explorer_pipe import _check
+
+    _check(type(row) is dict and row.keys() == {"scene", "modal_depth", "bgm_step"})
+    step = row["bgm_step"]
+    _check(type(step) is int and -1 <= step <= (256 if row["scene"] == "story_config" else -1))
+    return _entis_story_config_state({k: row[k] for k in ("scene", "modal_depth")})
+
+
+def start_entis_story_bgm_port(godot, profile, game, *, port_tree, project=PROJECT):
+    """Code-bound verified setting effect; no claims about other controls."""
+    from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _check, start_owned_port
+
+    if profile.get("events") != ENTIS_STORY_BGM_EVENTS:
+        raise Refused("explore_state")
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           ENTIS_STORY_BGM_ADAPTER)
+    codes = {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A", "story_config": b"M", **_ENTIS_BGM_CODES}
+
+    class BgmPort(OwnedPort):
+        def _window(self, state, row, action, media):
+            step = row["state"]["bgm_step"]
+            if any(name in _ENTIS_BGM_CODES for name in row["enabled"]):
+                _check(step >= 0 and state["fields"]["scene"] == "story_config")
+            if action in _ENTIS_BGM_CODES:
+                _check(step >= 0 and state["fields"]["scene"] == "story_config")
+                return ({"event": "entis.bgm_applied", "t_us": 0, "fields": {"step": step}}, state)
+            return (state,)
+
+    return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
+                            "--entis-input-channel-v1", (str(game), "--owned-story-bgm"), header,
+                            b"ENTIS_INPUT_CHANNEL_V1 ", codes, _entis_bgm_state, timeout=65,
+                            action_limit=OWNED_CONTINUATION_ACTIONS, session_factory=BgmPort)
+
+
 def _entis_local_choice_state(state):
     if type(state) is not dict or state.keys() != {"scene", "modal_depth", "site"} or type(state["site"]) is not str:
         raise Refused("explore_settlement")

@@ -105,6 +105,13 @@ static func _csx_int(value: int) -> PackedByteArray:
 	return PackedByteArray([2, 0, 4]) + _u32(value)
 
 
+static func _csx_real(value: float) -> PackedByteArray:
+	var bytes := PackedByteArray()
+	bytes.resize(8)
+	bytes.encode_double(0, value)
+	return PackedByteArray([2, 0, 5]) + bytes
+
+
 static func _csx_string(value: String) -> PackedByteArray:
 	return PackedByteArray([2, 0, 6]) + _name(value)
 
@@ -175,7 +182,7 @@ const STAGED_CANCEL_INDEX := {"config": 9, "continue": 12, "popup": 25}
 
 
 static func _staged_discovery_objects(story := false, foreign_window := false, named_modals := false,
-		story_config := false) -> PackedByteArray:
+		story_config := false, bgm := false) -> PackedByteArray:
 	# The VM resolves the native UI window from the fifth data entry.
 	var classes := {"form": "Sprite", "config": "Sprite", "continue": "Sprite", "popup": "Sprite",
 		"window": "Window", "receipt": "WndSpriteCmd", "next_command": "WndSpriteCmd", "skin": "ResourceManager"}
@@ -185,6 +192,8 @@ static func _staged_discovery_objects(story := false, foreign_window := false, n
 		classes.merge({"named_config": "ConfigWindow", "named_load": "LoadSaveWindow"})
 	if story_config:
 		classes["story_quick"] = "Sprite"
+	if bgm:
+		classes["settings_sound"] = "Resource"
 	if story:
 		classes.merge({"story_screen": "AdvScreen", "story_message": "MessageFrame", "story_sprite": "MessageSprite", "story_filter": "InputFilter"})
 		if foreign_window:
@@ -293,9 +302,16 @@ static func _story_config_modal(control: String) -> PackedByteArray:
 	var code := PackedByteArray([4]) + _name(fn) + _u32(1) + PackedByteArray([0]) + _name("ConfigWindow") + _name("this")
 	code += _csx_create_form("config", page)
 	code += _csx_data("config") + _csx_int(0x40B7D9) + _csx_int(-1) + _csx_call("SetBackColor", 3, true) + PackedByteArray([1])
+	var bgm := control.begins_with("story-config-bgm")
+	if bgm:
+		code += _csx_data("config") + _csx_int(128) + _csx_string("ID_VOL_BGM")
+		code += _csx_call("SetHorzScrollPos", 3, true) + PackedByteArray([1])
+		if control == "story-config-bgm-disabled":
+			code += _csx_data("config") + _csx_int(0) + _csx_string("ID_VOL_BGM")
+			code += _csx_call("Enable", 3, true) + PackedByteArray([1])
 	code += _csx_attach_root("config", -1) + _csx_redraw_window()
 	var poll := code.size()
-	code += _csx_poll("next_command") + PackedByteArray([1])
+	code += _story_bgm_poll(control) if bgm else _csx_poll("next_command") + PackedByteArray([1])
 	var filter := "continue_filter" if control == "story-config-no-cancel" else "config_filter"
 	code += _csx_data(filter) + _csx_int(STAGED_CANCEL_INDEX["config"]) + _csx_call("GetJoyButtonPushed", 2, true)
 	var close := PackedByteArray()
@@ -309,11 +325,55 @@ static func _story_config_modal(control: String) -> PackedByteArray:
 	return code + PackedByteArray([6]) + _u32((poll - code.size() - 5) & 0xffffffff)
 
 
+static func _story_bgm_poll(control: String) -> PackedByteArray:
+	var code := _csx_poll("next_command", 30)
+	if control == "story-config-bgm-peek":
+		code = _csx_data("window") + _csx_data("next_command") + _csx_int(30) + _csx_int(0) + _csx_call("GetCommand", 4, true)
+	var level := _csx_data("next_command") + PackedByteArray([10, 6]) + _name("nParameter")
+	level += _csx_real(256.0) + PackedByteArray([12, 3])
+	var data := PackedByteArray([2, 3, 6]) + _name("cnfObj") + PackedByteArray([10, 6]) + _name("volBgm")
+	var apply := PackedByteArray()
+	if control != "story-config-bgm-knob-only":
+		apply += data + level + PackedByteArray([3, 255, 1])
+	if control not in ["story-config-bgm-knob-only", "story-config-bgm-model-only"]:
+		apply += _csx_data("settings_sound") + data + data + _csx_call("SetVolume", 3, true) + PackedByteArray([1])
+	if control == "story-config-bgm-restart":
+		apply += _csx_play("settings_sound", CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
+	var id := _csx_data("next_command") + PackedByteArray([10, 6]) + _name("strID")
+	id += _csx_string("ID_VOL_BGM") + PackedByteArray([14, 1, 7, 0]) + _u32(apply.size()) + apply
+	return code + PackedByteArray([7, 0]) + _u32(id.size()) + id
+
+
+static func _start_story_bgm() -> PackedByteArray:
+	var model := PackedByteArray([2, 3, 6]) + _name("cnfObj")
+	var code := model + PackedByteArray([2, 0, 0]) + _name("GeneratedConfig") + PackedByteArray([3, 255, 1])
+	code += model + PackedByteArray([10, 6]) + _name("volBgm") + _csx_real(0.5) + PackedByteArray([3, 255, 1])
+	code += _csx_data("settings_sound") + _csx_string("bgm_fixture.mio") + _csx_call("LoadSound", 2, true) + PackedByteArray([1])
+	code += _csx_data("settings_sound") + _csx_real(0.5) + _csx_real(0.5) + _csx_call("SetVolume", 3, true) + PackedByteArray([1])
+	return code + _csx_play("settings_sound", CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
+
+
+static func _tiny_generated_music() -> PackedByteArray:
+	# Same independent +96 PCM8 chunk as the native codec smoke; looping
+	# the short nonempty decoded stream exercises the owned music lane.
+	var header := "456e7469731a0000".hex_decode() + _u32(0x03000100) + _u32(0)
+	header.append_array("Music Interleaved and Orthogonal".to_ascii_buffer())
+	header.resize(64)
+	var info := PackedByteArray()
+	for value: int in [0x00020100, 0x03020000, 0xfffffffc, 1, 22050, 16, 0, 64, 0, 8]:
+		info += _u32(value)
+	var chunks := PackedByteArray()
+	for i in 16:
+		chunks += _section("SoundStm", PackedByteArray([1, 1, 0, 0, 4, 0, 0, 0, 0x60, 0x60, 0x40]))
+	return header + _section("Header  ", _section("SoundInf", info)) + _section("Stream  ", chunks)
+
+
 static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title",
 		catalog_modal := false, continuation := false, audio_variant := -1, visual_variant := -1,
 		staged := false, story_control := "") -> void:
 	var story := not story_control.is_empty()
 	var menu := story_control.begins_with("story-config")
+	var bgm := story_control.begins_with("story-config-bgm")
 	var entries := {"main": 0}
 	var code := _csx_enter("main")
 	if staged:
@@ -322,6 +382,8 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		# Author the Story quick menu in the app-owned root, not in a modal.
 		code += _csx_data("story_quick") + _csx_int(1) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
 		code += _csx_create_form("story_quick", "story_quick")
+	if bgm:
+		code += _start_story_bgm()
 	if audio_variant >= 0:
 		# Start the independent right lane once, not each time Title returns.
 		code += _csx_play("generated_bgm", CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
@@ -422,7 +484,7 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		functions += _u32(entries[name]) + _name(name)
 	code += _csx_int(7) + PackedByteArray([9, 0])
 	var foreign := (story_control.begins_with("story-advance") or menu) and story_control.ends_with("-foreign")
-	_write_program(path, code, functions, _staged_discovery_objects(story, foreign, false, menu) if staged else PackedByteArray())
+	_write_program(path, code, functions, _staged_discovery_objects(story, foreign, false, menu, bgm) if staged else PackedByteArray())
 
 
 # Ordinary script calls, not assigned VM state. Only this generated fixture
@@ -499,8 +561,11 @@ static func _write_fixture_bytes(path: String, bytes: PackedByteArray) -> bool:
 
 
 static func _staged_entis_forms(config_button: bool, story := false, named_modals := false,
-		story_config := false) -> PackedByteArray:
+		story_config := false, scenario := "") -> PackedByteArray:
+	var bgm := scenario.begins_with("story-config-bgm")
 	var xml := '<forms><image id="demo_pixel" src="tile.eri"/><style id="demo"><normal image="demo_pixel"/></style>'
+	if bgm:
+		xml += '<style id="demo_rail"><arrange type="horz"/><normal bar="demo_pixel"/></style>'
 	xml += '<page id="generated_form" width="192" height="96">'
 	if config_button:
 		xml += '<button id="ID_CONFIG" style="demo" x="137" y="22"/>'
@@ -514,14 +579,19 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 		xml += '<page id="ID_PAGE_SAVE_INDEX" width="20" height="16"><image rsrc="demo_pixel"/></page>'
 		for page: String in ["ID_PAGE_CONFIG", "ID_PAGE_LOAD", "ID_PAGE_SAVE"]:
 			xml += '<page id="%s" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/>' % page
+			if bgm and page == "ID_PAGE_CONFIG":
+				var rail := '<scroll_bar id="ID_VOL_BGM" style="demo_rail" x="%d" y="%d" width="258" height="24"/>'
+				xml += rail % [33 if scenario == "story-config-bgm-relocated" else 118, 47]
+				if scenario == "story-config-bgm-ambiguous":
+					xml += rail % [62, 81]
 			if page != "ID_PAGE_CONFIG":
 				for i in range(1, 10):
 					xml += '<object id="ID_SELECT%02d" style="ID_PAGE_SAVE_INDEX" x="%d" y="50"/>' % [i, 30 * i]
 			xml += '</page>'
-	return _pack_staged_forms(xml + '</forms>')
+	return _pack_staged_forms(xml + '</forms>', bgm)
 
 
-static func _pack_staged_forms(xml: String) -> PackedByteArray:
+static func _pack_staged_forms(xml: String, codec_art := false) -> PackedByteArray:
 	# The generated 2x2 Gray8 zero-residual frame used by the codec smoke.
 	var tile := "456e7469731a0000".hex_decode() + _u32(0x03000100) + _u32(0)
 	tile.append_array("Entis Rasterized Image".to_ascii_buffer())
@@ -529,9 +599,11 @@ static func _pack_staged_forms(xml: String) -> PackedByteArray:
 	var info := PackedByteArray()
 	for value: int in [0x00020100, 0x03020000, 0xffffffff, 2, 2, 2, 8, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]:
 		info += _u32(value)
-	tile += _section("Header", _section("ImageInf", info))
-	tile += _section("Stream", _section("ImageFrm", PackedByteArray([8, 0, 0, 8, 0x28])))
+	tile += _section("Header  " if codec_art else "Header", _section("ImageInf", info))
+	tile += _section("Stream  " if codec_art else "Stream", _section("ImageFrm", PackedByteArray([8, 0, 0, 8, 0x28])))
 	var members := {"system.inf": xml.to_utf8_buffer(), "tile.eri": tile}
+	if codec_art:
+		members["bgm_fixture.mio"] = _tiny_generated_music()
 	var offset := 16 + 4 + 40 * members.size()
 	for name: String in members:
 		offset += name.length()
@@ -554,7 +626,9 @@ static func _pack_staged_forms(xml: String) -> PackedByteArray:
 func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 	var dir := DirAccess.open(args[0]) if args.size() == 2 and args[0].is_absolute_path() else null
 	var menu_modes := ["story-config", "story-config-no-poll", "story-config-untyped", "story-config-foreign",
-		"story-config-disabled", "story-config-flush", "story-config-wrong-page", "story-config-no-cancel", "story-config-still-open", "story-config-residual"]
+		"story-config-disabled", "story-config-flush", "story-config-wrong-page", "story-config-no-cancel", "story-config-still-open", "story-config-residual",
+		"story-config-bgm", "story-config-bgm-relocated", "story-config-bgm-disabled", "story-config-bgm-ambiguous",
+		"story-config-bgm-peek", "story-config-bgm-knob-only", "story-config-bgm-model-only", "story-config-bgm-restart"]
 	if dir == null or (args[1] not in menu_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"]) \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
@@ -563,7 +637,7 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 	var menu: bool = args[1] in menu_modes
 	var system := dir.get_current_dir().path_join("game/system")
 	if DirAccess.make_dir_recursive_absolute(system) != OK or not _write_fixture_bytes(
-			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] != "continue-only", args[1].begins_with("story"), named, menu)):
+			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] != "continue-only", args[1].begins_with("story"), named, menu, args[1])):
 		quit(2)
 		return
 	for mode: String in STAGED_CANCEL_INDEX:
@@ -1675,7 +1749,7 @@ func _exercise_bgm_rail(player: Variant) -> void:
 	capture.buffer_length = 0.5
 	var effect := AudioServer.get_bus_effect_count(0)
 	AudioServer.add_bus_effect(0, capture)
-	var old: Variant = _test_sound(vm, "BGM_Fixture.mio", "bgm", true)
+	var old: Variant = _test_sound(vm, "bgm_fixture.mio", "bgm", true)
 	var bgm: Variant = _test_sound(vm, old.name, "bgm", true)
 	var se: Variant = _test_sound(vm, "SE_Fixture.mio", "se", false)
 	_check(vm._dispatch_resource_method(old, "SetTotalVolume", [0, 0.5]) == 0, "Music category gain")

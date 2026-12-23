@@ -17,6 +17,8 @@ const QUIET := 0.002
 # Different generated peak signatures on UI-left, with an independent
 # software-mixed Title loop on BGM-right. None is a native game's sound.
 const MENU_CUES := {"hover": 4800.0, "activate": 9500.0, "exit": 14000.0}
+const MENU_STAGES := ["hover", "repeat", "press", "activate", "exit_press", "exit", "settled"]
+const MENU_SCOPE := "hy_generated_menu_cues"
 var failures := 0
 
 
@@ -222,7 +224,7 @@ static func _make_menu_pcm_fixture(game: String, variant: int) -> bool:
 		# Only the generated audio bytes differ; keep resources decodable
 		# and the OnMouseEnter/OnClick handlers and target rasters intact.
 		"SysSERain02.adp": _tone(true, 3072, 0.0 if variant == 1 else MENU_CUES.hover),
-		"SysSERain03.adp": _tone(true, 3072, MENU_CUES.activate),
+		"SysSERain03.adp": _tone(true, 3072, 0.0 if variant == 3 else MENU_CUES.activate),
 		"SysSERain04.adp": _tone(true, 3072, MENU_CUES.activate if variant == 2 else MENU_CUES.exit),
 	})
 	return true
@@ -242,13 +244,29 @@ static func _menu_pointer(p: KogadoHyMainPlayer, point: Vector2i, press := -1) -
 	return true
 
 
-func _menu_measure(bus: StringName, dispatch := Callable()) -> Vector2:
+func _menu_measure(p: KogadoHyMainPlayer, bus: StringName, dispatch := Callable(),
+		scope: StringName = &"", action := "", lose := false) -> Dictionary:
 	var mix := MIXER.new()
-	var result := Vector2(-1.0, -1.0)
-	if mix.attach(bus) and mix.mark_receiver() and (not dispatch.is_valid() or dispatch.call()):
-		var window := await mix.read(self, roundi(AudioServer.get_mix_rate() * 0.14))
-		if window.get("status") == "observed":
-			result = window.peak
+	var result := {"status": "incomplete", "reason": "receiver_unverified"}
+	var seen := {"count": 0, "marked": false}
+	var ready := mix.attach(bus, 0.025 if lose else 3.0) and not p.audio_mgr.ui_se_player.playing
+	var before := func(role: StringName, event: String) -> void:
+		seen.count += 1
+		if ready and seen.count == 1 and role == scope and event == action:
+			seen.marked = mix.mark_receiver()
+	if not scope.is_empty():
+		p._forms.pointer_release_received.connect(before)
+	elif ready:
+		# Hover testing separately verifies the freshly delivered logical hit;
+		# passive/press baselines do not invent an accepted click.
+		seen.marked = mix.mark_receiver()
+	var dispatched: bool = not dispatch.is_valid() or dispatch.call()
+	if not scope.is_empty():
+		p._forms.pointer_release_received.disconnect(before)
+	if dispatched and seen.marked and (scope.is_empty() or seen.count == 1):
+		if lose:
+			await create_timer(0.15).timeout # Actual discarded software mixer frames.
+		result = await mix.read(self, 128 if lose else roundi(AudioServer.get_mix_rate() * 0.14))
 	mix.close()
 	return result
 
@@ -260,7 +278,7 @@ func _menu_cue_ended(player: AudioStreamPlayer) -> bool:
 	return not player.playing
 
 
-func _observe_menu(host: UrgalLauncher, p: KogadoHyMainPlayer, bus: StringName) -> Dictionary:
+func _observe_menu(host: UrgalLauncher, p: KogadoHyMainPlayer, bus: StringName, lose: bool) -> Dictionary:
 	var a := p.audio_mgr
 	var music := a.bgm_player.get_stream_playback()
 	var same_owner := func() -> bool:
@@ -275,24 +293,24 @@ func _observe_menu(host: UrgalLauncher, p: KogadoHyMainPlayer, bus: StringName) 
 	var hover := _menu_pointer.bind(p, point)
 	if not _menu_pointer(p, Vector2i(620, 20)) or not p.title_hovered.is_empty():
 		return {}
-	var peaks := {"hover": await _menu_measure(bus, hover)}
+	var windows := {"hover": await _menu_measure(p, bus, hover, &"", "", lose)}
 	if p.app_state != p.AppState.TITLE or p.title_hovered != "album" or not await _menu_cue_ended(a.ui_se_player):
 		return {}
 	var hover_pixels := p.framebuffer.surface.image.get_data()
-	peaks["repeat"] = await _menu_measure(bus, hover)
-	peaks["press"] = await _menu_measure(bus, _menu_pointer.bind(p, point, 1))
+	windows["repeat"] = await _menu_measure(p, bus, hover)
+	windows["press"] = await _menu_measure(p, bus, _menu_pointer.bind(p, point, 1))
 	if p.title_pressed != "album" or p.app_state != p.AppState.TITLE:
 		return {}
-	peaks["activate"] = await _menu_measure(bus, _menu_pointer.bind(p, point, 0))
+	windows["activate"] = await _menu_measure(p, bus, _menu_pointer.bind(p, point, 0), &"title", "album")
 	if p.app_state != p.AppState.ALBUM_MENU or not same_owner.call() or not await _menu_cue_ended(a.ui_se_player):
 		return {}
 	var exit_rect := p.extra_ui_renderer.component_rect("TAlbumMenu", "ExitBtn")
 	if not exit_rect.has_area():
 		return {}
-	peaks["exit_press"] = await _menu_measure(bus, _menu_pointer.bind(p, exit_rect.get_center(), 1))
+	windows["exit_press"] = await _menu_measure(p, bus, _menu_pointer.bind(p, exit_rect.get_center(), 1))
 	if not p.extra_ui_renderer.album_has_capture() or p.app_state != p.AppState.ALBUM_MENU:
 		return {}
-	peaks["exit"] = await _menu_measure(bus, _menu_pointer.bind(p, exit_rect.get_center(), 0))
+	windows["exit"] = await _menu_measure(p, bus, _menu_pointer.bind(p, exit_rect.get_center(), 0), &"album", "album_exit")
 	if p.app_state != p.AppState.TITLE_RETURN or not same_owner.call() or not await _menu_cue_ended(a.ui_se_player):
 		return {}
 	# Consume ordinary Return supervisor deliveries. Do not call enter_title
@@ -300,15 +318,44 @@ func _observe_menu(host: UrgalLauncher, p: KogadoHyMainPlayer, bus: StringName) 
 	p._process(32.0 / 30.0)
 	p._process(0.0)
 	p._process(32.0 / 30.0)
-	peaks["settled"] = await _menu_measure(bus)
+	windows["settled"] = await _menu_measure(p, bus)
 	if p.app_state != p.AppState.TITLE or not p.is_title_boot_ready() or not same_owner.call():
 		return {}
-	return {"peaks": peaks, "hover": hover_pixels, "end": p.framebuffer.surface.image.get_data()}
+	return {"windows": windows, "hover": hover_pixels, "end": p.framebuffer.surface.image.get_data()}
 
 
-func _check_menu_audio(base: String) -> void:
+static func _project_menu_cues(windows: Dictionary) -> Dictionary:
+	var out := {"scope": MENU_SCOPE, "boundary": MIXER.BOUNDARY, "end": true}
+	var rows := []
+	for name: String in MENU_STAGES:
+		var window: Dictionary = windows.get(name, {})
+		var peak: Variant = window.get("peak")
+		if window.get("status") != "observed" or window.get("boundary") != MIXER.BOUNDARY \
+				or window.get("frames") != roundi(AudioServer.get_mix_rate() * 0.14) \
+				or window.get("sample_rate") != roundi(AudioServer.get_mix_rate()) \
+				or not peak is Vector2 or not peak.is_finite() or peak.x < 0.0 \
+				or absf(peak.y - 9500.0 / 32768.0) >= 0.012:
+			var reason: String = window.get("reason", "unverified")
+			out.merge({"status": "incomplete", "reason": reason if reason in [
+				"capture_gap", "receiver_unverified", "source_unavailable"] else "unverified"})
+			return out
+		var cue: Variant = null
+		if peak.x >= QUIET:
+			for label: String in MENU_CUES:
+				if absf(peak.x - float(MENU_CUES[label]) / 32768.0) < 0.012:
+					cue = label
+			if cue == null:
+				out.merge({"status": "incomplete", "reason": "unverified"})
+				return out
+		rows.append([name, cue])
+	out.merge({"status": "observed", "windows": rows})
+	return out
+
+
+func _check_menu_audio(base: String, project_episode := false) -> Dictionary:
 	var baseline := {}
-	for variant in range(3):
+	var reports := {}
+	for variant in range(6 if project_episode else 3):
 		var game := base.path_join("menu-pcm-%d" % variant)
 		var fixture := _make_menu_pcm_fixture(game, variant)
 		_check(fixture, "create bound Title/Album generated files")
@@ -327,20 +374,25 @@ func _check_menu_audio(base: String) -> void:
 			p.audio_mgr.bgm_player.bus = bus
 			p.audio_mgr.ui_se_player.bus = bus
 			await process_frame
-			result = await _observe_menu(host, p, bus)
+			result = await _observe_menu(host, p, bus, variant == 4)
 			host.stop_game()
 			AudioServer.remove_bus(AudioServer.get_bus_index(bus))
 		host.free()
 		_check(not result.is_empty(), "owned Title -> Album -> Loading -> Title with stable BGM identity")
 		if result.is_empty():
 			continue
-		for key: String in result.peaks:
+		for key: String in MENU_STAGES:
+			var window: Dictionary = result.windows[key]
+			if variant == 4 and key == "hover":
+				_check(window.get("reason") == "capture_gap" and not window.has("peak"),
+					"real lost PCM at hover cannot mean an omitted cue")
+				continue
 			var amplitude: float = MENU_CUES.get(key, 0.0)
-			if variant == 1 and key == "hover":
+			if (variant == 1 and key == "hover") or (variant == 3 and key == "activate"):
 				amplitude = 0.0
 			if variant == 2 and key == "exit":
 				amplitude = MENU_CUES.activate
-			var peak: Vector2 = result.peaks[key]
+			var peak: Vector2 = window.get("peak", Vector2(-1.0, -1.0))
 			var tolerance := QUIET if amplitude == 0.0 else 0.012
 			_check(peak.x >= 0.0 and absf(peak.x - amplitude / 32768.0) < tolerance
 				and absf(peak.y - 9500.0 / 32768.0) < 0.012,
@@ -348,10 +400,11 @@ func _check_menu_audio(base: String) -> void:
 		if variant == 0:
 			baseline = result
 		else:
-			var changed := "hover" if variant == 1 else "exit"
-			_check(not baseline.is_empty() and baseline.hover == result.hover and baseline.end == result.end
-				and absf(baseline.peaks[changed].x - result.peaks[changed].x) > 0.10,
-				"same hovered Title and final Title pixels do not prove the sound was correct: " + changed)
+			_check(not baseline.is_empty() and baseline.hover == result.hover and baseline.end == result.end,
+				"same whole composed endpoints for every owned menu control")
+		if project_episode:
+			reports[["reference", "no_hover", "wrong_exit", "no_click", "gap", "normal"][variant]] = _project_menu_cues(result.windows)
+	return reports
 
 
 func _run_channel(args: PackedStringArray) -> void:
@@ -377,7 +430,9 @@ static func _generated_software_only() -> bool:
 
 
 func _run() -> void:
-	if not OS.get_cmdline_user_args().is_empty() or not _generated_software_only():
+	var args := OS.get_cmdline_user_args()
+	var project_episode := args.size() == 2 and args[0] == "--generated-menu-cue-report"
+	if (not args.is_empty() and not project_episode) or not _generated_software_only():
 		quit(2)
 		return
 	var work := DirAccess.create_temp("urgal-owned-action-pcm")
@@ -404,7 +459,7 @@ func _run() -> void:
 			"actual discarded mixer blocks are unknown, never silent")
 	else:
 		_check(false, "all three owned action measurements are required")
-	await _check_menu_audio(work.get_current_dir())
+	var reports := await _check_menu_audio(work.get_current_dir(), project_episode)
 	if failures == 0:
 		print("HY_OWNED_MENU_PCM=PASS hover=1 held_silent=1 album_click=1 album_return=1 same_playback=1")
 	var absent := MIXER.new()
@@ -412,6 +467,12 @@ func _run() -> void:
 	_check(unavailable == {"status": "incomplete", "boundary": MIXER.BOUNDARY, "reason": "source_unavailable"},
 		"unavailable mixer is not silent either")
 	await create_timer(0.12).timeout # Let Dummy retire stopped generated players.
+	if project_episode and failures == 0:
+		var scope := work.get_current_dir()
+		work = null
+		_check(not DirAccess.dir_exists_absolute(scope), "clean generated menu cue source")
+		if failures == 0:
+			_check(_write(args[1], JSON.stringify(reports).to_ascii_buffer()), "write closed generated cue report")
 	if failures == 0:
 		print("HY_OWNED_ACTION_PCM=PASS present=1 omitted=1 discarded=1 unavailable=1")
 	quit(0 if failures == 0 else 1)

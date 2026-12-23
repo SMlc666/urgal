@@ -14,7 +14,7 @@ from time import monotonic
 from typing import Callable
 from uuid import uuid4
 
-from compare import Refused, _discovery_view, _header, _json, _state_key, read_trace
+from compare import Refused, _discovery_view, _header, _json, _read_action_trace, _state_key
 from title_channel import TIMEOUT, _BASE_ENV, _ISOLATED, _stream, accepted_action
 
 
@@ -86,8 +86,7 @@ def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda 
         callback = port.actions.get(action)
         if observe() != view or not callable(callback):
             raise Refused("explore_action_receipt")
-        with callback() as stream:
-            rows = read_trace(profile, "right", stream)
+        rows = _read_action_trace(profile, "right", callback)
         progress("port_settlement")
         view = observe()
         if len(rows) != 2 or rows[0] != accepted_action(action) or _state_key(rows[1]) != view[0]:

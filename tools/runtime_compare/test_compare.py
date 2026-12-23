@@ -1,4 +1,4 @@
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from functools import partial
 import io
 import json
@@ -1013,6 +1013,47 @@ class ExplorationTests(unittest.TestCase):
                     if failed_side == "left":
                         self.assertNotIn(("right", "shelf", "enter_shop"), self.calls)
 
+    def test_owned_walk_never_reuses_previous_window_after_suppressed_read(self):
+        from owned_explorer_pipe import walk_owned_actions
+
+        profile = self.p
+        ready = self.event("scene.ready", place="story_wait")
+
+        class Port:
+            action_limit = 8
+            header = _channel_header(profile, "right")
+
+            def __init__(self, broken, suppressed):
+                self.broken, self.suppressed = broken, suppressed
+                self.history = []
+                self.actions = {"advance": self.advance}
+
+            def observe(self):
+                return {"state": ready, "enabled": ["advance"] if len(self.history) < 2 else [],
+                        "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def advance(self):
+                self.history.append("advance")
+                end = () if len(self.history) == self.broken else ({"end": True},)
+                with suppress(Refused) if self.suppressed else nullcontext():
+                    yield stream(self.header, _accepted_action("advance"), ready, *end)
+
+        for broken in (None, 1, 2):
+            for suppressed in (False, True):
+                with self.subTest(broken=broken, suppressed=suppressed):
+                    port, progress = Port(broken, suppressed), []
+                    run = partial(walk_owned_actions, profile, port, ready["fields"],
+                                  lambda _: {"advance"}, progress.append)
+                    if broken is None:
+                        self.assertEqual(run(), ([ready["fields"]] * 3, "actions_unverified"))
+                    else:
+                        reason = "explore_action_receipt" if suppressed else "trace_missing_end"
+                        with self.assertRaisesRegex(Refused, "^" + reason + "$"):
+                            run()
+                    self.assertEqual(port.history, ["advance"] * (broken or 2))
+                    self.assertEqual(progress.count("port_settlement"), 2 if broken is None else broken - 1)
+
     def test_valid_missing_action_differs_from_missing_code_binding(self):
         for fault, status, kind in (("missing", "diff", "action_missing"),
                                     ("handler_enter_attic", "not_run", "unsupported_action")):
@@ -1478,6 +1519,96 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
 
         return partial(start_entis_story_config_port, self.godot, profile, game,
                        port_tree=profile["right"]["fingerprint"], project=project)
+
+    def _bgm_profile(self):
+        from title_channel import ENTIS_STORY_BGM_ADAPTER, ENTIS_STORY_BGM_EVENTS
+
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        return load_profile(stream({
+            "schema": 1, "id": "entis_story_bgm_generated",
+            "left": {"adapter": "entis_setting_model", "fingerprint": "generated-bgm-r1"},
+            "right": {"adapter": ENTIS_STORY_BGM_ADAPTER, "fingerprint": "b" * 40},
+            "events": ENTIS_STORY_BGM_EVENTS, "route": [{"expect": "entis.story_menu_ready"}],
+        }))
+
+    def _bgm_start(self, profile, project, game):
+        from title_channel import start_entis_story_bgm_port
+
+        return partial(start_entis_story_bgm_port, self.godot, profile, game,
+                       port_tree=profile["right"]["fingerprint"], project=project)
+
+    def test_story_bgm_reference_discovers_both_volume_changes_in_relocated_forms(self):
+        profile = self._bgm_profile()
+        ready = self._menu_ready
+
+        class Reference:
+            before = {"title": ("new_game",), "story_wait": ("story_config",),
+                      "story_config": ("bgm_lower", "bgm_raise")}
+            levels = {"bgm_lower": 64, "bgm_raise": 192}
+
+            def __init__(self):
+                self.header = _channel_header(profile, "left")
+                self.scene, self.adjusted = "title", False
+                self.actions = {action: partial(self.act, action)
+                                for actions in self.before.values() for action in actions}
+
+            def observe(self):
+                return {"state": ready(self.scene), "enabled": [] if self.adjusted else list(self.before[self.scene]),
+                        "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def act(self, name):
+                effect = ()
+                if name in self.levels:
+                    # Independent authored expectation, not the right-side
+                    # pixel, tooltip, audio sample, or command value.
+                    self.adjusted = True
+                    effect = ({"event": "entis.bgm_applied", "t_us": 0, "fields": {"step": self.levels[name]}},)
+                else:
+                    self.scene = "story_wait" if name == "new_game" else "story_config"
+                yield stream(self.header, _accepted_action(name), *effect, ready(self.scene), {"end": True})
+
+        @contextmanager
+        def reference():
+            yield Reference()
+
+        for layout in ("story-config-bgm", "story-config-bgm-relocated"):
+            with self.subTest(layout=layout), _stage_entis_fixture(self, layout) as (project, game):
+                launch = self._bgm_start(profile, project, game)
+                report = explore(profile, reference, launch, max_edges=4, max_depth=3, report_extra_actions=True)
+                self.assertEqual(report["status"], "not_run", report)
+                edges = {entry["path"]: entry for entry in report["results"]}
+                self.assertEqual(set(edges), {(), ("new_game",), ("new_game", "story_config"),
+                    ("new_game", "story_config", "bgm_lower"), ("new_game", "story_config", "bgm_raise")}, report)
+                for path in set(edges) - {()}:
+                    self.assertEqual(edges[path]["action_window_status"], "pass", report)
+
+    def test_story_bgm_rejects_ambiguous_disabled_and_nonconsuming_rails(self):
+        profile = self._bgm_profile()
+        for mutation in ("disabled", "ambiguous", "peek"):
+            with self.subTest(mutation=mutation), _stage_entis_fixture(
+                    self, "story-config-bgm-" + mutation) as (project, game):
+                with self._bgm_start(profile, project, game)() as port:
+                    for action in ("new_game", "story_config"):
+                        with port.actions[action]():
+                            pass
+                    offer = port.observe()
+                    self.assertEqual(offer["state"], self._menu_ready("story_config"))
+                    self.assertFalse(offer["catalog_complete"])
+                    self.assertFalse({"bgm_lower", "bgm_raise"}.intersection(offer["enabled"]))
+
+    def test_story_bgm_refuses_thumb_only_model_only_and_restarted_audio(self):
+        profile = self._bgm_profile()
+        for mutation in ("knob-only", "model-only", "restart"):
+            with self.subTest(mutation=mutation), _stage_entis_fixture(
+                    self, "story-config-bgm-" + mutation) as (project, game):
+                with self._bgm_start(profile, project, game)() as port:
+                    for action in ("new_game", "story_config"):
+                        with port.actions[action]():
+                            pass
+                    self.assertIn("bgm_lower", port.observe()["enabled"])
+                    with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions["bgm_lower"]():
+                        self.fail("partial or restarted gain change was certified")
 
     def test_story_config_and_return_are_discovered_by_independent_model(self):
         profile = self._menu_profile()
