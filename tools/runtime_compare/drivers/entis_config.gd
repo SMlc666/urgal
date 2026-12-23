@@ -240,9 +240,13 @@ const MODAL_CATALOG_SPRITE_LIMIT := 2048
 const MODAL_CATALOG_ALIAS_LIMIT := 128
 
 
+static func _is_config_poll(player: Variant, vm: CsxVMReader) -> bool:
+	return vm.call_stack.size() >= 2 and vm.call_stack[-2].name == "ConfigWindow::run" \
+		and vm.call_stack[-1].name == "GetCommand" and vm.call_stack[-1].return_ip == player.YOSUGA_CONFIG_POLL_RETURN
+
+
 static func _title_successor_scene(player: Variant, vm: CsxVMReader) -> String:
-	if player._runtime_trace_config and vm.call_stack[-2].name == "ConfigWindow::run" \
-			and vm.call_stack[-1].name == "GetCommand" and vm.call_stack[-1].return_ip == player.YOSUGA_CONFIG_POLL_RETURN:
+	if player._runtime_trace_config and _is_config_poll(player, vm):
 		return "config"
 	if player._runtime_trace_continue_load and player._is_continue_load_poll(vm.call_stack):
 		return "load"

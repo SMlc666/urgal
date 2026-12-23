@@ -2,6 +2,7 @@ extends SceneTree
 ## Opt-in multi-action channel for an owned Entis Godot launch, not the stock executable.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const OWNED_INPUT := preload("res://tools/runtime_compare/drivers/entis_owned_input_session.gd")
+const NAMED_INPUT := preload("res://tools/runtime_compare/drivers/entis_owned_named_modal_session.gd")
 const WIRE := preload("res://tools/runtime_compare/drivers/owned_explorer_wire.gd")
 const LocalChoices := preload("res://tools/runtime_compare/drivers/entis_local_choices.gd")
 const PREFIX := "ENTIS_INPUT_CHANNEL_V1 "
@@ -15,6 +16,11 @@ func _initialize() -> void:
 # Classify the currently observed input owner, not a scripted destination.
 # Frame identities stay in the leased session; depth is the number of
 # attached native modal scopes, not proof of identical form contents.
+static func _named_state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
+	var ready := _state(state, session)
+	return ready.merged({"modal_kind": state.modal_kind}) if not ready.is_empty() and state.has("modal_kind") else {}
+
+
 static func _state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 	if state.get("scene") == "title":
 		return {"scene": "title", "modal_depth": 0}
@@ -41,8 +47,9 @@ func _run() -> void:
 	var extended := options == PackedStringArray(["--owned-story-successor", WIRE.EXTENDED_CONTINUATION_FLAG])
 	var timing := options == PackedStringArray([WIRE.ACCEPTANCE_TIMING_FLAG])
 	var local_choices := options == PackedStringArray(["--owned-local-choices"])
+	var named := options == PackedStringArray(["--owned-named-modal"])
 	var story := local_choices or extended or options == PackedStringArray(["--owned-story-successor"])
-	if args.size() < 3 or (not options.is_empty() and not timing and not story) \
+	if args.size() < 3 or (not options.is_empty() and not timing and not story and not named) \
 			or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
 			or not args[2].is_absolute_path() or not DirAccess.dir_exists_absolute(args[2]) \
 			or not ClassDB.class_exists("YzkCodec"):
@@ -70,12 +77,12 @@ func _run() -> void:
 	var step := -1
 	var catalog_reason := ""
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
-		var session := OWNED_INPUT.new(launcher, timing, story, local_choices)
+		var session: OWNED_INPUT = NAMED_INPUT.new(launcher) if named else OWNED_INPUT.new(launcher, timing, story, local_choices)
 		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES
 		if local_choices:
 			for i in LocalChoices.SLOTS.length():
 				codes[LocalChoices.SLOTS[i]] = "select_%d" % i
-		var mapper := _local_state.bind(session) if local_choices else _state.bind(session)
+		var mapper := _local_state.bind(session) if local_choices else (_named_state.bind(session) if named else _state.bind(session))
 		var deadline := Time.get_ticks_msec() + 45_000
 		while Time.get_ticks_msec() < deadline and session._same_session():
 			await process_frame

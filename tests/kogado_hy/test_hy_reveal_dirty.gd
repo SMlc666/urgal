@@ -3,6 +3,7 @@ extends SceneTree
 ## Actual AVG renderer and Window ingress; no original art, timing wall clock
 ## or actual display assumptions.
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const WaitForm := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")
 const STATIC_TEXT := "ABCDEFGHIJKLMNOP"
 const NOVEL_TEXT := "あいうえお\nかきくけこ"
 const CENTER := Vector2(20, 220)
@@ -72,10 +73,10 @@ func _open(text: String, novel: bool = false, protected: bool = false, raw: int 
 	return p
 
 
-func _click(pressed: bool) -> void:
+func _click(pressed: bool, position := CENTER) -> void:
 	var mouse := InputEventMouseButton.new()
 	mouse.button_index = MOUSE_BUTTON_LEFT
-	mouse.position = CENTER
+	mouse.position = position
 	mouse.pressed = pressed
 	root.push_input(mouse, true)
 
@@ -282,9 +283,115 @@ func _check_novel_coverage_index() -> void:
 		"unverified atlas format stays on dense traversal")
 
 
+func _wait_timeline(novel: bool, variant: String) -> void:
+	var p := _open("あい" if novel else "AB", novel)
+	if p == null:
+		check(false, "isolated wait replay")
+		return
+	p.engine.profile = SrTitleProfile.new()
+	var sr := p.surface_renderer
+	var id := "NovelWait" if novel else "MesWait"
+	var vm := p.engine.vm
+	# The second ordinary click stages white using 0x64 and reaches its own
+	# 0x49, independently of whether the wait icon can animate.
+	vm.code = vm.code.slice(0, 10) + PackedByteArray([1, 0, 0, 0, 0, 0, 0x64, 0, 0x49, 0])
+	var tiles: Array[Color] = []
+	for i in 7:
+		tiles.append(Color8(12 + i * 19, 131, 64))
+	if variant == "single":
+		var form := WaitForm._fallback()
+		form["class"] = "TSubWinUnit"
+		for node in form.children:
+			if node.name == id:
+				node.props.NumBlock = 1
+				node.props.PatNormal = 1
+		sr.set_subwin_form(form)
+	if variant != "missing":
+		var height := 20 if variant == "single" else (6 if variant == "bad" else 140)
+		var icon := UrgalSurface.new(20, height, tiles[0])
+		if variant == "cycle":
+			for i in 7:
+				icon.image.fill_rect(Rect2i(0, i * 20, 20, 20), tiles[i])
+		sr._surface_cache["SR/MesWait"] = icon
+	_click(true)
+	_click(false)
+	check(vm.waiting_click and vm.pc == 10 and sr.wait_tick(novel) == 0,
+		"real input completes text and reaches the first explicit wait exactly once")
+	var point := sr.subwin_rect(id).position
+	var fb := p.framebuffer
+	var first := fb.surface.image.get_pixelv(point)
+	if variant in ["cycle", "single"]:
+		check(first == tiles[0], "initial real CPU paint contains the authored wait tile")
+	else:
+		check(first != tiles[0], "missing or invalid atlas cannot paint the wait marker")
+	var actual := []
+	var expected := []
+	var uploads := [0]
+	var texture_changed := func() -> void: uploads[0] += 1
+	var submitted := func(_seq: int, _stamp: int, image: Image) -> void:
+		actual.append([sr.wait_tick(novel), image.get_pixelv(point)])
+	fb.texture.changed.connect(texture_changed)
+	fb.canvas_submitted.connect(submitted)
+	var tick := 0
+	var last := first
+	for ticks in [2, 1, 21, 3, 0, 24, 9, 21]:
+		tick += ticks
+		var color := tiles[int(tick / 3) % 7] if variant == "cycle" else first
+		if color != last:
+			expected.append([tick, color])
+		var prior := fb.surface.image.get_data()
+		p._process(float(ticks) / 30.0)
+		check(sr.wait_tick(novel) == tick and vm.waiting_click and vm.pc == 10,
+			"only the wait clock advances at a settled authored wait")
+		check(fb.surface.image.get_pixelv(point) == color and (color != last or fb.surface.image.get_data() == prior),
+			"every observed raster preserves the wait marker and all same-tile pixels")
+		last = color
+	fb.canvas_submitted.disconnect(submitted)
+	fb.texture.changed.disconnect(texture_changed)
+	check(actual == expected and uploads[0] == expected.size(),
+		"actual CPU and texture wait submissions: novel=%s %s: got %s, expected %s" % [novel, variant, actual, expected])
+	print("wait submissions novel=", novel, " ", variant, ": ", actual.size(), "/", expected.size())
+	if variant == "missing":
+		sr._surface_cache["SR/MesWait"] = UrgalSurface.new(20, 140, tiles[0])
+		var count := p.render_count
+		p._process(3.0 / 30.0)
+		check(p.render_count == count + 1 and sr.wait_tick(novel) == tick + 3
+			and fb.surface.image.get_pixelv(point) == tiles[0],
+			"late art becomes visible on the next changed tile without restarting the wait clock")
+	var before := fb.surface.image.get_pixel(0, 0)
+	_click(true)
+	_click(false)
+	check(vm.pc == 20 and vm.waiting_click and vm.active_bg == -3
+		and fb.surface.image.get_pixel(0, 0) != before,
+		"an unrelated authored stage commit still paints and advances exactly one wait")
+	if not novel and variant == "cycle":
+		# Same wait tile over 21 ticks, but the independently selected
+		# Auto tile changes and must still publish exactly one CPU canvas.
+		var auto_art := UrgalSurface.new(17, 119, Color.BLACK)
+		auto_art.image.fill_rect(Rect2i(0, 3 * 17, 17, 17), Color.GREEN)
+		sr._surface_cache["SR/MesAuto.png"] = auto_art
+		var button := sr.subwin_rect("MesAuto")
+		var xy := Vector2(button.get_center()) + Vector2(0.5, 0.5)
+		_click(true, xy)
+		_click(false, xy)
+		check(p.avg_auto_mode, "a real Auto release selects the independent animation")
+		var guard := fb.surface.image.get_pixelv(point)
+		var auto_before := fb.surface.image.get_pixelv(button.get_center())
+		var count := p.render_count
+		p._process(21.0 / 30.0)
+		check(p.render_count == count + 1 and sr.wait_tick(novel) == tick + 21
+			and auto_before != Color.GREEN and fb.surface.image.get_pixelv(button.get_center()) == Color.GREEN
+			and fb.surface.image.get_pixelv(point) == guard,
+			"visible Auto change owns its submit on a whole-period wait no-op")
+	p.free()
+
+
 func _run() -> void:
 	_check_novel_submission()
 	_check_novel_coverage_index()
+	for is_novel: bool in [false, true]:
+		for variant: String in ["cycle", "single", "missing", "bad"]:
+			_wait_timeline(is_novel, variant)
 	for novel: bool in [false, true]:
 		var text: String = NOVEL_TEXT if novel else STATIC_TEXT
 		var gated := _sample(text, novel, false)

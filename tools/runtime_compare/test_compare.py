@@ -1255,6 +1255,56 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                                          ("not_run", "pass"), report)
                         self.assertEqual(rows[-1]["action_window_status"], "pass", report)
                         self.assertEqual(rows[-1]["first"]["kind"], "action_catalog_incomplete", report)
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_recorded_named_modal_scope(self):
+        from hashlib import sha256
+        from reference_replay import replay_owned_semantic_reference
+
+        reference = self.profile["left"]
+        header = _channel_header(self.profile, "left")
+
+        def view(scene, depth, kind, enabled):
+            state = {"event": "scene.ready", "t_us": 0,
+                     "fields": {"scene": scene, "modal_depth": depth, "modal_kind": kind}}
+            return {"state": state, "enabled": enabled, "terminal": False, "catalog_complete": False}
+
+        title = view("title", 0, "none", ["config", "continue"])
+        cases = (
+            ("named-modals", "config", "config", "pass"),
+            ("named-modals", "continue", "load", "pass"),
+            # Same accepted command/scene/depth; the authored path
+            # actually opens Load instead of Config.
+            ("named-modals-swapped", "config", "config", "diff"),
+            ("named-modals-save", "continue", "load", "not_run"),
+            ("named-modals-wrong-page", "config", "config", "not_run"),
+        )
+        for layout, action, kind, status in cases:
+            with self.subTest(layout=layout, action=action), self._staged_input_game(layout) as (project, game):
+                modal = view("front_modal", 1, kind, [])
+                doc = {"schema": 1, "header": header, "initial": title, "end": True, "steps": [{
+                    "action": action, "ready": modal,
+                    "window": [header, _accepted_action(action), modal["state"], {"end": True}],
+                }]}
+                raw = json.dumps(doc).encode("ascii")
+                result = replay_owned_semantic_reference(
+                    "entis", io.BytesIO(raw), reference_identity=reference, source="generated_fixture",
+                    expected_sha256=sha256(raw).hexdigest(), godot=self.godot, game=game, project=project,
+                    port_tree="e" * 40, entis_named_modal=True)
+                self.assertFalse(result["original_live"], result)
+                self.assertEqual([edge["path"] for edge in result["results"]], [(), (action,)], result)
+                edge = result["results"][-1]
+                if status == "pass":
+                    self.assertEqual((result["status"], result.get("recorded_path_status"),
+                                      edge["action_window_status"]), ("not_run", "pass", "pass"), result)
+                elif status == "diff":
+                    self.assertEqual(result["status"], "diff", result)
+                    self.assertEqual(edge["first"], {"kind": "wrong_payload", "step": 1,
+                                                     "event": "scene.ready", "fields": ["modal_kind"]}, result)
+                else:
+                    self.assertEqual((result["status"], edge["status"]), ("not_run", "not_run"), result)
+                    self.assertNotIn("recorded_path_status", result)
+                    self.assertNotIn("action_window_status", edge)
+                    self.assertEqual(edge["first"], {"kind": "explore_action_receipt", "side": "right"}, result)
 
 
 

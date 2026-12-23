@@ -319,11 +319,8 @@ func paint_node(id: String, dst: UrgalSurface, load_surface: Callable, font: HyB
 			and not Rect2i(pos, bounds.size).intersects(Rect2i(Vector2i.ZERO, dst.image.get_size())):
 		return
 	var src: UrgalSurface = load_surface.call(s.asset)
-	if src == null or not src.is_valid():
-		return
-	var tile: Rect2i = s.get("tile", Rect2i(0, 0, src.get_width(), int(src.get_height() / int(s.blocks))))
-	if not tile.has_area() or tile.position.x < 0 or tile.position.y < 0 or tile.end.x > src.get_width() \
-			or tile.position.y + tile.size.y * int(s.blocks) > src.get_height():
+	var tile := sprite_tile(src, s)
+	if not tile.has_area():
 		return
 	if n["class"] == "THyRGBNum":
 		var columns := clampi(int(p.get("Column", 1)), 1, 16)
@@ -337,6 +334,19 @@ func paint_node(id: String, dst: UrgalSurface, load_surface: Callable, font: HyB
 	else:
 		tile.size.x = mini(tile.size.x, bounds.size.x)
 		_blit(dst, src, tile, pos, frame(id), s, bounds.size.y)
+
+
+# Shared by painting and consumers that need to know if animation could
+# change a bitmap tile. An invalid strip is identical to no strip.
+static func sprite_tile(src: UrgalSurface, state: Dictionary) -> Rect2i:
+	var blocks := int(state.get("blocks", 0))
+	if blocks <= 0 or src == null or not src.is_valid():
+		return Rect2i()
+	var tile: Rect2i = state.get("tile", Rect2i(0, 0, src.get_width(), int(src.get_height() / blocks)))
+	if not tile.has_area() or tile.position.x < 0 or tile.position.y < 0 or tile.end.x > src.get_width() \
+			or tile.position.y + tile.size.y * blocks > src.get_height():
+		return Rect2i()
+	return tile
 
 
 func _blit(dst: UrgalSurface, src: UrgalSurface, tile: Rect2i, pos: Vector2i, index: int, state: Dictionary, max_height := 2147483647) -> void:

@@ -73,6 +73,12 @@ URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$ro
     timeout --kill-after=5s 120s python3 -B -m unittest -v \
     test_compare.EntisGeneratedPortChannelTests.test_recorded_reference_drives_normal_entis_launcher
 
+# Named Config/Load checks use an independent deadline; keep the existing
+# generic replay gate unchanged so slower hosted runners cannot starve it.
+URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare" \
+    timeout --kill-after=5s 120s python3 -B -m unittest -v \
+    test_compare.EntisGeneratedPortChannelTests.test_recorded_named_modal_scope
+
 # The owned Start/continuation successors use real generated CSX, message
 # projection and negative controls. Each test method has its own deadline:
 # one cumulative 120s cap killed later layouts on a slower hosted runner.

@@ -410,6 +410,153 @@ func _actors() -> void:
 		_need(actual == expected, "%s must be picked up by only its own ROI/pose oracle" % mutation)
 
 
+# Minimal authored SR01: place the actor, wait, shift the same donor left,
+# wait, shift it back into the center, and wait again.
+func _actor_edge_script(second_actor: bool) -> PackedByteArray:
+	var body := "01003b0100000100020000005f00".hex_decode() if second_actor else PackedByteArray()
+	body.append_array("01003a0100000100010000000100000000006500490085004900840049000f00".hex_decode())
+	var data := "SR01".to_ascii_buffer()
+	data.resize(66)
+	data.encode_u32(8, 1)
+	data.encode_u32(28, 52)
+	data.encode_u32(32, 14 + body.size())
+	data.encode_u32(36, 1)
+	data.encode_u32(40, 66 + body.size())
+	data.encode_u32(52, 14 + body.size())
+	data.encode_u16(56, 2)
+	data.encode_u32(60, body.size())
+	data[64] = 97
+	data.append_array(body)
+	return data
+
+
+func _actor_edge_atlas(colors: Array) -> PackedByteArray:
+	var art := UrgalSurface.new(2, 3)
+	for i in 3:
+		art.image.fill_rect(Rect2i(0, i, 2, 1), colors[i])
+	return art.image.save_png_to_buffer()
+
+
+func _actor_edge_sample(image: Image, points: Array[Vector2i]) -> Array:
+	var result := []
+	for point in points:
+		result.append(null if point == Vector2i(-1, -1) else image.get_pixelv(point))
+	return result
+
+
+func _actor_edge_point(position: Vector2i) -> Vector2i:
+	# The generated cell is two columns by one row. A left-hand pixel at
+	# -1 is clipped, but the second column at x=0 can still animate.
+	if position.x < -1 or position.x > 639 or position.y < 0 or position.y > 479:
+		return Vector2i(-1, -1)
+	return Vector2i(maxi(position.x, 0), position.y)
+
+
+func _actor_edge_deliveries(eye_offset: Vector2i, wing_offset: Vector2i, second_actor := false) -> void:
+	var p := _new_player()
+	if p == null:
+		return
+	var sr := p.surface_renderer
+	var v := p.engine.vm
+	var eyes := [Color.YELLOW, Color.ORANGE_RED, Color.CYAN]
+	var other_wings := [Color.SALMON, Color.AQUAMARINE, Color.VIOLET]
+	# The production RNG is seeded once to pin the first lead-in, not forced
+	# to a selected frame. No clock, VM or framebuffer state is overwritten.
+	var rng := RandomNumberGenerator.new()
+	var seed_found := false
+	for n in range(1024):
+		rng.seed = n
+		if rng.randi_range(0, 59) == 4:
+			sr.stage_actors._rng.seed = n
+			seed_found = true
+			break
+	_need(seed_found, "actor temporal fixture has a bounded first-blink lead-in")
+	var files := Fixture.new()
+	files.entries["sreye314.png"] = _actor_edge_atlas(eyes)
+	files.entries["srfea314.png"] = _actor_edge_atlas(FEATHERS)
+	files.entries["srchr314"] = UrgalSurface.new(24, 24, POSE).image.save_png_to_buffer()
+	files.entries["EyeAnime.csv"] = ("#,314,%d,%d,\n" % [eye_offset.x, eye_offset.y]).to_utf8_buffer()
+	var feathers := "#,314,%d,%d,\n" % [wing_offset.x, wing_offset.y]
+	if second_actor:
+		files.entries["srchr315"] = UrgalSurface.new(24, 24, POSE_2).image.save_png_to_buffer()
+		files.entries["srfea315.png"] = _actor_edge_atlas(other_wings)
+		feathers += "#,315,3,18,\n"
+	files.entries["FeaAnime.csv"] = feathers.to_utf8_buffer()
+	p.vfs.mount_provider("EvCG", files)
+	var scripts := Fixture.new()
+	scripts.entries["actor-motion"] = _actor_edge_script(second_actor)
+	p.vfs.mount_provider("Script", scripts)
+	# No unrelated calendar/Wait art in this generated scene.
+	sr.set_subwin_form({})
+	if not p.start_new_game("actor-motion"):
+		_need(false, "generated SR01 enters through the normal story loader")
+		p.free()
+		return
+
+	var expected_slots := [1, 0, 1]
+	var donor = sr.stage_actors._slots[1]
+	var recorded_counts: Array[int] = []
+	var t := [0]
+	for segment in 3:
+		var slot: int = expected_slots[segment]
+		_need(v.waiting_click and v.active_chars[slot] == 314 and sr.stage_actors._slots[slot] == donor,
+			"actual authored Shift preserves the same actor record on segment %d" % segment)
+		var origin := Vector2i(160 * (slot + 1) - 12, 228)
+		var points: Array[Vector2i] = [_actor_edge_point(origin + eye_offset),
+			_actor_edge_point(origin + wing_offset), Vector2i(-1, -1)]
+		if second_actor:
+			points[2] = Vector2i(471 if slot == 1 else 311, 246)
+		var oracle := func(phase: Vector2i) -> Array:
+			return [eyes[phase.x] if points[0].x >= 0 else null,
+				FEATHERS[phase.y] if points[1].x >= 0 else null,
+				other_wings[phase.y] if points[2].x >= 0 else null]
+		var captures: Array = []
+		var expected: Array = []
+		var unchanged := [true]
+		var initial := p.framebuffer.surface.image.get_data()
+		var observe := func(_sequence: int, _usec: int, im: Image) -> void:
+			captures.append([t[0], _actor_edge_sample(im, points)])
+			if points[0].x < 0 and points[1].x < 0 and points[2].x < 0:
+				unchanged[0] = unchanged[0] and im.get_data() == initial
+		var pc := v.pc
+		var last := _actor_edge_reference(t[0])
+		var last_pixels: Array = oracle.call(last)
+		_need(_actor_edge_sample(p.framebuffer.surface.image, points) == last_pixels,
+			"the first real Shift frame shows the preserved eye and wing phases")
+		p.framebuffer.canvas_submitted.connect(observe)
+		for j in 8:
+			t[0] += 1
+			var phase := _actor_edge_reference(t[0])
+			var pixels: Array = oracle.call(phase)
+			if pixels != last_pixels:
+				expected.append([t[0], pixels])
+			last = phase
+			last_pixels = pixels
+			# A long host update still delivers one Stage tick, not a burst.
+			p._process(4.0 / 30 if j == 2 else 1.0 / 30)
+		p.framebuffer.canvas_submitted.disconnect(observe)
+		recorded_counts.append(captures.size())
+		_need(donor.eye_frame == last.x and donor.feather_frame == last.y and v.pc == pc and v.waiting_click,
+			"clipping never stops the independent authored clocks or spends the VM wait")
+		_need(captures == expected and unchanged[0],
+			"actual CPU submissions equal the frame timeline at %s: %s, wanted %s" % [points, captures, expected])
+		if segment < 2:
+			# Click genuine viewport input to progress the authored shift.
+			_click(Vector2i(570, 318), true)
+			_click(Vector2i(570, 318), false)
+	print("Hy actor edges ", Vector2i(308, 228) + eye_offset, "/", Vector2i(308, 228) + wing_offset,
+		" second actor=", second_actor, " CPU submissions by center/left/center=", recorded_counts)
+	p.free()
+
+
+func _actor_edge_reference(delivery: int) -> Vector2i:
+	# Independent, delivered frame expectations for the unmodified double
+	# blink with lead-in 4 and one 0,1,2,1 wing cycle every eight deliveries.
+	var eye: int = [1, 2, 1, 0, 1, 2, 1, 0][(delivery - 5) >> 1] if delivery >= 5 and delivery < 20 else 0
+	var feather: int = [0, 1, 2, 1][(delivery & 7) >> 1]
+	return Vector2i(eye, feather)
+
+
 func _select_weather_mode(p: KogadoHyMainPlayer, id: String, mode: int) -> bool:
 	for pressed in [true, false]:
 		var event := InputEventKey.new()
@@ -602,6 +749,11 @@ func _run() -> void:
 	_auto()
 	_long_auto()
 	_actors()
+	_actor_edge_deliveries(Vector2i(332, 4), Vector2i(332, 10)) # Right clipped, reenter on Shift.
+	_actor_edge_deliveries(Vector2i(331, 4), Vector2i(331, 10)) # Right edge column.
+	_actor_edge_deliveries(Vector2i(-310, 4), Vector2i(5, -229), true) # Left/top clipped; other actor still animates.
+	_actor_edge_deliveries(Vector2i(-309, 4), Vector2i(5, 252)) # Left edge column; bottom clipped.
+	_actor_edge_deliveries(Vector2i(4, -228), Vector2i(5, 251)) # Top/bottom visible edge rows.
 	_window_weather_delivery()
 	_transitions()
 	print("Hy motion matrix: failure count=", failures)
