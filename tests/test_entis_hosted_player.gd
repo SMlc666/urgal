@@ -21,7 +21,11 @@ const GENERATED_TONE_AMPLITUDE := 9830.0
 const GENERATED_BACK_AMPLITUDE := 5400.0
 const OWNED_ACTIONS := {"C": "config", "L": "continue", "K": "cancel_request"}
 const STORY_SOUND_PREFIX := "ENTIS_GENERATED_STORY_SOUND_V1 "
-const STORY_SOUND_ACTIONS := {"N": "new_game", "A": "advance"}
+const STORY_FADE_PREFIX := "ENTIS_GENERATED_STORY_FADE_V1 "
+const STORY_FADE_RECT := Rect2i(432, 160, 32, 24)
+const STORY_FADE_GAP_US := 120_000
+const STORY_FADE_SPRITES := ["fade_from", "fade_to", "fade_overlay"]
+const STORY_ACTIONS := {"N": "new_game", "A": "advance"}
 const STORY_SOUND_FILES := {"bgm_story.mio": 32, "bgm_story_other.mio": 64, "voice_story_open.mio": 1100,
 	"voice_story_next.mio": 1700, "se_story.mio": 920}
 const STORY_SOUND_STAGES := ["music", "voice", "effect"]
@@ -45,6 +49,8 @@ func _initialize() -> void:
 		call_deferred("_run_owned_input_channel", args.slice(1), &"visual")
 	elif not args.is_empty() and args[0] == "--generated-entis-story-sound-v1":
 		call_deferred("_run_story_sound", args.slice(1))
+	elif not args.is_empty() and args[0] == "--generated-entis-story-fade-v1":
+		call_deferred("_run_story_fade", args.slice(1))
 	elif not args.is_empty() and args[0] == "--stage-entis-input-fixture":
 		call_deferred("_stage_entis_input_fixture", args.slice(1))
 	else:
@@ -218,7 +224,7 @@ const STAGED_CANCEL_INDEX := {"config": 9, "continue": 12, "popup": 25}
 
 
 static func _staged_discovery_objects(story := false, foreign_window := false, named_modals := false,
-		story_config := false, bgm := false) -> PackedByteArray:
+		story_config := false, bgm := false, fade := false) -> PackedByteArray:
 	# The VM resolves the native UI window from the fifth data entry.
 	var classes := {"form": "Sprite", "config": "Sprite", "continue": "Sprite", "popup": "Sprite",
 		"window": "Window", "receipt": "WndSpriteCmd", "next_command": "WndSpriteCmd", "skin": "ResourceManager"}
@@ -230,6 +236,9 @@ static func _staged_discovery_objects(story := false, foreign_window := false, n
 		classes["story_quick"] = "Sprite"
 	if bgm:
 		classes["settings_sound"] = "Resource"
+	if fade:
+		for name: String in STORY_FADE_SPRITES:
+			classes[name] = "Sprite"
 	if story:
 		classes.merge({"story_screen": "AdvScreen", "story_message": "MessageFrame", "story_sprite": "MessageSprite", "story_filter": "InputFilter"})
 		if foreign_window:
@@ -258,12 +267,60 @@ static func _csx_named_sound(function: String, source: String) -> PackedByteArra
 	return _csx_string(source) + _csx_call(function, 1) + PackedByteArray([1])
 
 
+static func _csx_fade_plate(name: String, color: int) -> PackedByteArray:
+	var spr := _csx_data(name)
+	var code := spr + _csx_int(0x04000001) + _csx_int(STORY_FADE_RECT.size.x) + _csx_int(STORY_FADE_RECT.size.y)
+	code += _csx_call("CreateSprite", 4, true) + PackedByteArray([1])
+	code += spr + _csx_int(STORY_FADE_RECT.position.x) + _csx_int(STORY_FADE_RECT.position.y)
+	code += _csx_call("MovePosition", 3, true) + PackedByteArray([1])
+	code += spr + _csx_int(1) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
+	if color >= 0:
+		code += spr + PackedByteArray([2, 0, 1]) + _csx_int(color) + _csx_call("FillRect", 3, true) + PackedByteArray([1])
+	return code
+
+
+static func _csx_fade_activate(target: int, ms: int) -> PackedByteArray:
+	var spr := _csx_data("fade_overlay")
+	var code := spr + _csx_int(target) + _csx_call("SetBlendingEnvelope", 2, true) + PackedByteArray([1])
+	code += spr + _csx_int(ms) + _csx_call("BeginActivation", 2, true) + PackedByteArray([1])
+	return code + _csx_call("WaitForGeneratedFade", 0) + PackedByteArray([1])
+
+
+static func _csx_story_fade(control: String) -> PackedByteArray:
+	# Actual CSX copy of the outgoing surface, then an ordinary authored
+	# blending activation over the new one. The witness does not set alpha.
+	var code := _csx_fade_plate("fade_overlay", -1)
+	if control != "story-advance-fade-no-copy":
+		code += _csx_data("fade_overlay") + _csx_data("fade_from") + _csx_call("DrawImage", 2, true) + PackedByteArray([1])
+	code += _csx_fade_plate("fade_to", 0x0000ff) + _csx_detach_root("fade_from")
+	code += _csx_attach_root("fade_to", 3) + _csx_attach_root("fade_overlay", 2)
+	if control == "story-advance-fade-gap":
+		code += _csx_redraw_window() # Coalesces with the first paced redraw.
+	var reverse := control == "story-advance-fade-reverse"
+	if reverse:
+		# Two actual activations: each intermediate band exists, in the other order.
+		code += _csx_fade_activate(220, 0) + _csx_fade_activate(52, 190)
+	code += _csx_fade_activate(256, 0 if reverse or control == "story-advance-fade-cut" else 280)
+	return code + _csx_detach_root("fade_overlay") + _csx_redraw_window()
+
+
+static func _csx_fade_wait() -> PackedByteArray:
+	var start := _csx_enter("WaitForGeneratedFade")
+	var query := _csx_data("fade_overlay") + _csx_call("IsActivation", 1, true)
+	var paint := _csx_redraw_window() + _csx_int(14) + _csx_call("Sleep", 1) + PackedByteArray([1])
+	paint += PackedByteArray([6]) + _u32((-query.size() - 6 - paint.size() - 5) & 0xffffffff)
+	return start + query + PackedByteArray([7, 0]) + _u32(paint.size()) + paint + PackedByteArray([9, 1])
+
+
 # Generated ordinary message/reveal and empty poll with real receivers.
 static func _generated_story_code(entries: Dictionary, start: int, control: String) -> PackedByteArray:
 	var sound := control.begins_with("story-advance-audio")
+	var fade := control.begins_with("story-advance-fade")
 	var code := PackedByteArray()
 	entries["ScenarioLoop"] = start
 	code += _csx_enter("ScenarioLoop") + _csx_clear_roots()
+	if fade:
+		code += _csx_fade_plate("fade_from", 0xff0000) + _csx_attach_root("fade_from", 3)
 	code += _csx_data("story_sprite") + _csx_int(320) + _csx_int(100) + _csx_call("CreateMessage", 3, true) + PackedByteArray([1])
 	code += _csx_data("story_sprite") + _csx_int(1) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
 	code += _csx_data("story_sprite") + _csx_int(4) + _csx_int(15) + _csx_int(256) + _csx_call("SetDefaultMsgSpeed", 4, true) + PackedByteArray([1])
@@ -296,6 +353,8 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	code += _csx_call("Hitret", 0)
 	if advances:
 		code += PackedByteArray([1])
+		if fade:
+			code += _csx_story_fade(control)
 		if control == "story-advance-audio-late-voice":
 			code += _csx_int(340) + _csx_call("Sleep", 1) + PackedByteArray([1])
 		match control:
@@ -338,6 +397,9 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	if menu:
 		entries["ConfigWindow::run"] = start + code.size()
 		code += _story_config_modal(control)
+	if fade:
+		entries["WaitForGeneratedFade"] = start + code.size()
+		code += _csx_fade_wait()
 	return code
 
 
@@ -553,7 +615,8 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		functions += _u32(entries[name]) + _name(name)
 	code += _csx_int(7) + PackedByteArray([9, 0])
 	var foreign := (story_control.begins_with("story-advance") or menu) and story_control.ends_with("-foreign")
-	_write_program(path, code, functions, _staged_discovery_objects(story, foreign, false, menu, bgm or story_sound) if staged else PackedByteArray())
+	_write_program(path, code, functions, _staged_discovery_objects(story, foreign, false, menu, bgm or story_sound,
+		story_control.begins_with("story-advance-fade")) if staged else PackedByteArray())
 
 
 # Ordinary script calls, not assigned VM state. Only this generated fixture
@@ -629,6 +692,10 @@ static func _write_fixture_bytes(path: String, bytes: PackedByteArray) -> bool:
 	return ok
 
 
+static func _single_story_start(scenario: String) -> bool:
+	return scenario.begins_with("story-advance-audio") or scenario.begins_with("story-advance-fade")
+
+
 static func _staged_entis_forms(config_button: bool, story := false, named_modals := false,
 		story_config := false, scenario := "") -> PackedByteArray:
 	var bgm := scenario.begins_with("story-config-bgm")
@@ -640,7 +707,7 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 		xml += '<button id="ID_CONFIG" style="demo" x="137" y="22"/>'
 	if story:
 		xml += '<button id="ID_START" style="demo" x="80" y="40"/>'
-	if not scenario.begins_with("story-advance-audio"):
+	if not _single_story_start(scenario):
 		xml += '<button id="ID_CONTINUE" style="demo" x="24" y="57"/>'
 	xml += '</page>'
 	xml += '<page id="generated_config" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/></page>'
@@ -660,7 +727,7 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 					xml += '<object id="ID_SELECT%02d" style="ID_PAGE_SAVE_INDEX" x="%d" y="50"/>' % [i, 30 * i]
 			xml += '</page>'
 	var sound := scenario.begins_with("story-advance-audio")
-	return _pack_staged_forms(xml + '</forms>', bgm or sound, sound)
+	return _pack_staged_forms(xml + '</forms>', bgm or _single_story_start(scenario), sound)
 
 
 static func _pack_staged_forms(xml: String, codec_art := false, story_sound := false) -> PackedByteArray:
@@ -721,7 +788,7 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 static func _write_staged_input_bundle(folder: String, variant: String, named: bool, menu: bool) -> bool:
 	var system := folder.path_join("game/system")
 	if DirAccess.make_dir_recursive_absolute(system) != OK or not _write_fixture_bytes(
-			system.path_join("demo_forms.noa"), _staged_entis_forms(variant != "continue-only" and not variant.begins_with("story-advance-audio"),
+			system.path_join("demo_forms.noa"), _staged_entis_forms(variant != "continue-only" and not _single_story_start(variant),
 				variant.begins_with("story"), named, menu, variant)):
 		return false
 	for mode: String in STAGED_CANCEL_INDEX:
@@ -1196,6 +1263,19 @@ static func _generated_entis_state(state: Dictionary, p: Variant) -> Dictionary:
 
 # A window readback is a fresh CPU composition of the owned native surfaces
 # at a reconciled scene revision. It is not the Godot backbuffer or a submit.
+class NativePhaseWindow extends RefCounted:
+	static func projected(session: OWNED_INPUT, window: CSX_HOST.HostWindow, scope: int) -> bool:
+		if not session._same_session() or window == null or session._vm.native_ui_host_window() != window:
+			return false
+		var p := session._player
+		var host := session._host
+		return p.is_running and not p.runtime_shutdown and not host.runtime_shutdown and window.host == host \
+			and not p._presentation_held and session._canvas.is_visible_in_tree() \
+			and host.current_command_scope() == scope and p._projected_redraw_window_id == window.get_instance_id() \
+			and p._projected_redraw_window_revision == window.redraw_revision \
+			and p._projected_redraw_host_revision == host.runtime_redraw_revision
+
+
 class OwnedVisualSession extends RefCounted:
 	var _session: OWNED_INPUT
 	var _expected: Array[PackedByteArray]
@@ -1214,15 +1294,7 @@ class OwnedVisualSession extends RefCounted:
 		return _session.observe()
 
 	func _projected(window: CSX_HOST.HostWindow, scope: int) -> bool:
-		if not _session._same_session() or window == null or _session._vm.native_ui_host_window() != window:
-			return false
-		var p := _session._player
-		var host := _session._host
-		return p.is_running and not p.runtime_shutdown and not host.runtime_shutdown and window.host == host \
-			and not p._presentation_held and _session._canvas.is_visible_in_tree() \
-			and host.current_command_scope() == scope and p._projected_redraw_window_id == window.get_instance_id() \
-			and p._projected_redraw_window_revision == window.redraw_revision \
-			and p._projected_redraw_host_revision == host.runtime_redraw_revision
+		return NativePhaseWindow.projected(_session, window, scope)
 
 	func _read_phase(window: CSX_HOST.HostWindow) -> int:
 		var snapshot := window.readback_bitmap()
@@ -1744,7 +1816,7 @@ func _run_story_sound(args: PackedStringArray) -> void:
 			var view := owner.observe()
 			if view.get("state", {}).get("scene") == "title" and view.candidates == PackedStringArray(["new_game"]):
 				owner.admit_sources(player.host)
-				step = await OWNED_WIRE.serve(owner, args[0], STORY_SOUND_PREFIX, STORY_SOUND_ACTIONS,
+				step = await OWNED_WIRE.serve(owner, args[0], STORY_SOUND_PREFIX, STORY_ACTIONS,
 					func(state: Dictionary) -> Dictionary: return state, Callable(), Callable(), PackedStringArray(), 2,
 					{}, false, Callable(), func(receipt: Dictionary, _view: Dictionary) -> Dictionary: return receipt.story_sound)
 				break
@@ -1761,6 +1833,202 @@ func _run_story_sound(args: PackedStringArray) -> void:
 			AudioServer.remove_bus(index)
 	temp = null
 	OWNED_WIRE.finish(self, STORY_SOUND_PREFIX, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
+
+
+# Same-layer logical bitmap readback after a reconciled Story projection,
+# anchored to the matched Hitret input; no framebuffer or GPU pixel claim.
+class OwnedStoryFade extends RefCounted:
+	var _session: OWNED_INPUT
+	var _sprites: Array[CSX_HOST.HostSprite]
+
+	func _init(session: OWNED_INPUT) -> void:
+		_session = session
+		for name: String in STORY_FADE_SPRITES:
+			_sprites.append(session._vm.data_by_name.get(name) as CSX_HOST.HostSprite)
+
+	func observe() -> Dictionary:
+		return _session.observe()
+
+	func _projected_plate(window: CSX_HOST.HostWindow, sprite: CSX_HOST.HostSprite) -> bool:
+		if sprite == null or sprite.get_root_window() != window or sprite.position != STORY_FADE_RECT.position \
+				or sprite.size != STORY_FADE_RECT.size or sprite.texture == null:
+			return false
+		var wrapper := _session._player.host_sprite_controls.get(sprite.get_instance_id()) as Control
+		var surface := wrapper.get_node_or_null("NativeTexture") as TextureRect if is_instance_valid(wrapper) else null
+		return is_instance_valid(surface) and surface.is_visible_in_tree() and surface.texture == sprite.texture \
+			and _session._canvas.is_ancestor_of(wrapper) and wrapper.position == Vector2(STORY_FADE_RECT.position) \
+			and is_equal_approx(wrapper.modulate.a, 1.0 - float(sprite.transparency) / 256.0)
+
+	func _retired(sprite: CSX_HOST.HostSprite) -> bool:
+		return sprite != null and sprite.get_root_window() == null \
+			and not _session._player.host_sprite_controls.has(sprite.get_instance_id())
+
+	func _phase(window: CSX_HOST.HostWindow, overlay: CSX_HOST.HostSprite = null) -> String:
+		var snapshot := window.readback_bitmap()
+		if snapshot.status != 0 or snapshot.omitted_features != 0 or snapshot.image == null \
+				or snapshot.image.get_size() != Vector2i(800, 600) or snapshot.image.get_format() != Image.FORMAT_RGBA8:
+			return ""
+		var region := snapshot.image.get_region(STORY_FADE_RECT)
+		var color := region.get_pixel(0, 0)
+		if color.g != 0.0 or color.a != 1.0:
+			return ""
+		for y in region.get_height():
+			for x in region.get_width():
+				if region.get_pixel(x, y) != color:
+					return ""
+		if color == Color.RED:
+			return "old"
+		if color == Color.BLUE:
+			return "new"
+		# Independently require this pixel to be a valid blend of the two
+		# known projected plates within one byte of CPU quantization.
+		if overlay == null or overlay.transparency <= 0 or overlay.transparency >= 256:
+			return ""
+		var incoming := float(overlay.transparency) / 256.0
+		if absf(color.r - (1.0 - incoming)) > 1.001 / 255.0 or absf(color.b - incoming) > 1.001 / 255.0:
+			return ""
+		return "early" if color.b < 0.5 else "late"
+
+	func _scenario() -> CSX_VM.StackFrame:
+		for frame: CSX_VM.StackFrame in _session._vm.call_stack:
+			if frame.name == "ScenarioLoop":
+				return frame
+		return null
+
+	func _note_frame(stamp: Dictionary, window: CSX_HOST.HostWindow, scope: int) -> void:
+		if stamp.origin < 0 or not stamp.reason.is_empty():
+			return
+		if not NativePhaseWindow.projected(_session, window, scope) or _scenario() != stamp.scenario \
+				or not _session._player.story_window_compositor_active:
+			stamp.reason = "source_unavailable"
+			return
+		var frame := Engine.get_process_frames()
+		var revision := window.redraw_revision
+		var elapsed := Time.get_ticks_usec() - int(stamp.origin)
+		if frame == stamp.frame and revision == stamp.revision:
+			return
+		if (stamp.frame >= 0 and frame != stamp.frame + 1) \
+				or (stamp.frame < 0 and frame not in [stamp.anchor_frame, stamp.anchor_frame + 1]) \
+				or revision < stamp.revision or revision > stamp.revision + 1 \
+				or elapsed < stamp.last or elapsed - stamp.last > STORY_FADE_GAP_US \
+				or stamp.samples.size() >= 42:
+			stamp.reason = "capture_gap"
+			return
+		# Check the actual projected plate owners as well as the bitmap.
+		var overlay := _sprites[2]
+		var original := _projected_plate(window, _sprites[0])
+		var next := _projected_plate(window, _sprites[1])
+		var over := _projected_plate(window, overlay)
+		var phase := _phase(window, overlay if next and over else null)
+		if phase.is_empty() or not (phase == "old" and (original or next and over) \
+				or phase in ["early", "late"] and next and over or phase == "new" and next):
+			stamp.reason = "unverified"
+			return
+		stamp.samples[-1][2] = elapsed - stamp.last
+		stamp.samples.append([stamp.samples.size(), elapsed, null, [phase]])
+		stamp.last = elapsed
+		stamp.frame = frame
+		stamp.revision = revision
+
+	func submit(ticket: RefCounted, action: String) -> Dictionary:
+		if action != "advance" or not _session._same_session():
+			return await _session.submit(ticket, action)
+		var window := _session._vm.native_ui_host_window()
+		var scope := _session._host.current_command_scope()
+		var stamp := {"origin": -1, "reason": "", "scenario": null, "frame": -1, "revision": -1, "last": 0,
+			"anchor_frame": -1, "anchor_revision": -1, "samples": []}
+		var arm := func() -> void:
+			stamp.scenario = _scenario()
+			if stamp.scenario == null or not NativePhaseWindow.projected(_session, window, scope):
+				stamp.reason = "source_unavailable"
+				return
+			if not _projected_plate(window, _sprites[0]) or not _retired(_sprites[1]) or not _retired(_sprites[2]) \
+					or _phase(window) != "old":
+				stamp.reason = "unverified"
+				return
+			stamp.origin = Time.get_ticks_usec()
+			stamp.anchor_frame = Engine.get_process_frames()
+			stamp.anchor_revision = window.redraw_revision
+			stamp.revision = stamp.anchor_revision
+			stamp.samples.append([0, 0, null, ["old"]])
+		var signal_ := _session._player.native_window_projection_committed
+		var sample := _note_frame.bind(stamp, window, scope)
+		signal_.connect(sample)
+		var result := await _session.submit(ticket, action, arm)
+		if not signal_.is_null() and signal_.is_connected(sample):
+			signal_.disconnect(sample)
+		if result.get("kind") != "action":
+			return result
+		var reason: String = stamp.reason
+		var end := Time.get_ticks_usec() - int(stamp.origin)
+		if reason.is_empty():
+			if stamp.origin < 0 or not NativePhaseWindow.projected(_session, window, scope) or _scenario() != stamp.scenario:
+				reason = "source_unavailable"
+			elif stamp.samples.size() < 2 or window.redraw_revision != stamp.revision \
+					or stamp.revision <= stamp.anchor_revision or Engine.get_process_frames() - stamp.frame > 1 \
+					or end < stamp.last or end > 5_000_000 or end - stamp.last > STORY_FADE_GAP_US:
+				reason = "capture_gap"
+			elif stamp.samples[-1][3] != ["new"] or not _retired(_sprites[0]) or not _retired(_sprites[2]) \
+					or not _projected_plate(window, _sprites[1]) or _sprites[0].image == null or _sprites[2].image == null \
+					or _sprites[2].image.get_data() != _sprites[0].image.get_data():
+				reason = "unverified"
+		var packet := {"boundary": "entis_native_window_cpu_composite", "scope": "entis_generated_story_fade"}
+		packet.merge({"status": "observed", "settled_us": end, "channels": ["fade"], "samples": stamp.samples} \
+			if reason.is_empty() else {"status": "incomplete", "reason": reason})
+		result["story_fade"] = packet
+		return result
+
+
+func _run_story_fade(args: PackedStringArray) -> void:
+	var variant := OWNED_WIRE.layout(args, ["0", "1", "2", "3", "4"])
+	if variant < 0 or DisplayServer.get_name() != "headless":
+		quit(2)
+		return
+	# Bound the fixture's projection count, not its expected transition time.
+	Engine.max_fps = 60
+	var temp := DirAccess.create_temp("urgal-entis-story-fade")
+	if temp == null:
+		quit(2)
+		return
+	var folder := temp.get_current_dir()
+	var suffix: String = ["", "-cut", "-reverse", "-gap", "-no-copy"][variant]
+	if not _write_staged_input_bundle(folder, "story-advance-fade" + suffix, false, false):
+		quit(2)
+		return
+	var launcher := LAUNCHER.instantiate() as UrgalLauncher
+	launcher.save_root = folder.path_join("saves")
+	root.add_child(launcher)
+	var step := -1
+	if launcher.boot_game_dir(folder.path_join("game")).get("ok") == true and launcher.active_patches.is_empty():
+		var session := OWNED_INPUT.new(launcher, false, true)
+		var owner := OwnedStoryFade.new(session)
+		var deadline := Time.get_ticks_msec() + 1800
+		while session._same_session() and Time.get_ticks_msec() < deadline:
+			await process_frame
+			var view := owner.observe()
+			if view.get("state", {}).get("scene") == "title" and view.candidates == PackedStringArray(["new_game"]):
+				# The existing replay API prevents parked pipe wall time
+				# from consuming a genuine authored animation.
+				var player := session._player
+				player.set_process(false)
+				var replay := {"now": Time.get_ticks_usec()}
+				var tick := func() -> void:
+					if session._same_session():
+						replay.now += 16_667
+						player.run_runtime_frame(0.016667, replay.now)
+				process_frame.connect(tick)
+				step = await OWNED_WIRE.serve(owner, args[0], STORY_FADE_PREFIX, STORY_ACTIONS,
+					func(state: Dictionary) -> Dictionary: return state, Callable(), Callable(), PackedStringArray(), 2,
+					{}, false, Callable(), func(receipt: Dictionary, _view: Dictionary) -> Dictionary:
+						return receipt.get("story_fade", {}))
+				process_frame.disconnect(tick)
+				break
+		session.detach_story()
+	launcher.stop_game()
+	var clean: bool = launcher.active_player == null and launcher.active_engine == null
+	launcher.free()
+	temp = null
+	OWNED_WIRE.finish(self, STORY_FADE_PREFIX, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
 
 
 func _exercise_owned_entis_continuation(launcher: UrgalLauncher, game: String, path: String) -> void:

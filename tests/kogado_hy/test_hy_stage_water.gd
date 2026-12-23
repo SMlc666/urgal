@@ -77,6 +77,7 @@ func _schedule() -> void:
 	_mount(p)
 	var sr := p.surface_renderer
 	var frame := p.framebuffer.surface.image
+	p.framebuffer.perf_sample = true
 	var expected := p.engine.profile.stage_transition(14)
 	check(expected.kernel == 11 and expected.ticks == 70 and expected.draw_stepped and expected.mask_path.is_empty(),
 		"stage Water has its own scheduled kernel and no supervisor mask")
@@ -89,17 +90,24 @@ func _schedule() -> void:
 	p._process(0.5)
 	check(sr._stage_draw_phase == 1 and frame.get_pixel(320, 240) == Color.BLACK,
 		"one changed draw after a delayed update yields one Water phase, not catch-up")
-	p._process(0.0)
-	check(sr._stage_draw_phase == 1, "same clock counter does not advance Water")
+	var held_pixels := frame.get_data()
+	var held_sequence := p.framebuffer.perf_submit_sequence
+	for dt in [0.0, 1.0 / 120.0, 1.0 / 120.0, 0.0]:
+		p._process(dt)
+	check(sr._stage_draw_phase == 1 and frame.get_data() == held_pixels
+		and p.framebuffer.perf_submit_sequence == held_sequence,
+		"same Water clock counter preserves the full canvas without texture uploads")
 	p.app_state = p.AppState.CONFIG_MENU
 	p._process(2.0)
 	p.app_state = p.AppState.AVG
 	check(sr._stage_draw_phase == 1, "existing modal owner does not advance the Water phase")
 	var red := 0
 	for phase in range(2, 70):
+		var before := p.framebuffer.perf_submit_sequence
 		p._process(1.0 / 30.0)
 		check(vm.pc == 8 and vm.wait_timer_ms == 0 and vm.waiting_stage
-			and sr._stage_draw_phase == phase, "Water p%d still owns the stage/VM" % phase)
+			and sr._stage_draw_phase == phase and p.framebuffer.perf_submit_sequence == before + 1,
+			"Water p%d owns the stage/VM and submits one new phase" % phase)
 		if phase >= 32 and phase <= 38:
 			red += ((255 - red) * HyStageWater.MIX_WEIGHTS[phase - 32]) >> 7
 			check(frame.get_pixel(320, 240) == Color8(red, red, red),

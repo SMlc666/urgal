@@ -219,6 +219,19 @@ verified stop. Independently matching intentional changes compare equal.
 The two windows are not a continuous alignment or a transition-timing
 measurement. This is not original-game, choice, or hardware-output evidence.
 
+The Entis Story fade profile uses the same ordinary Start and advance
+offers between two independently running generated CSX sessions. The authored
+sprite DrawImage copies the outgoing pixels; a real blending-envelope
+activation exposes the next sprite underneath. Known phases come from fresh
+logical CPU native-window composition after the real projection callback.
+The generated crop has exact old/new endpoints and the source copy must
+match. Skipping the animation or showing both bands backwards is detectable
+with the same settled Story state. A coalesced redraw or unproven source is
+unverified, not a cut. The existing generated replay tick API prevents
+wall time spent waiting for the next pipe request from consuming a visible
+phase. This compares order only, not actual framebuffer pixels, original
+execution, or run-time cadence.
+
 The generated Hy menu fixture also closes ordered cue windows while the same
 Title BGM playback remains active. The same ordinary viewport covers entering
 a button, holding it, activating it, and returning; release cue acquisition

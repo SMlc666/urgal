@@ -1417,8 +1417,8 @@ func _process(delta: float) -> void:
 		if engine.vm.waiting_stage:
 			var ticks := floori(avg_transition_elapsed * 30.0 + 0.000001)
 			if surface_renderer.is_stage_draw_stepped():
-				draw_stage_terminal = surface_renderer.advance_stage_draw(ticks, skipping)
-				avg_dirty = true
+				avg_dirty = surface_renderer.advance_stage_draw(ticks, skipping) or avg_dirty
+				draw_stage_terminal = not surface_renderer.is_transition_active()
 			else:
 				# A same-phase blend doesn't invalidate independently dirty layers.
 				var progress := 1.0 if skipping else ticks / (30.0 * avg_transition_duration)
