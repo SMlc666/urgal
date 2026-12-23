@@ -259,6 +259,19 @@ class OwnedPort:
     def _window(self, state, row, action, media):
         return (state,)
 
+    def _bind_local_choices(self, choices, choosing):
+        _check(all((name in choices) == choosing for name in self.enabled))
+        site, step = self.state["fields"]["site"], len(self.history)
+        for name in choices:
+            self.actions[name] = partial(self._leased_choice, name, site, step)
+
+    @contextmanager
+    def _leased_choice(self, name, site, step):
+        # A callback from a prior occurrence cannot dispatch this slot.
+        _check(site != "none" and len(self.history) == step and self.state["fields"]["site"] == site)
+        with self.act(name) as window:
+            yield window
+
     def _parked(self, *, closing=False):
         _check((not self.broken or closing and self._close_only)
                and self.proc.poll() is None and self.records.empty())
