@@ -308,7 +308,14 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 	stream.store_buffer(TitleFixture.serialize(form))
 	stream.store_buffer(TitleFixture.serialize(song_form))
 	if not rhythm.is_empty():
-		stream.store_buffer(TitleFixture.serialize(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").musicu()))
+		var musicu := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").musicu()
+		if rhythm == "live_hidden":
+			# Ordinary loaded opaque authored component, later in draw order
+			# than the sheet. The chart is valid but its glyphs are obscured.
+			for panel: Dictionary in musicu.children:
+				if panel.name == "FrameRight":
+					panel.props.merge({"OffsetX": 155, "OffsetY": 325, "SizeX": 430, "SizeY": 155}, true)
+		stream.store_buffer(TitleFixture.serialize(musicu))
 	stream.close()
 	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
 	var art := {
@@ -350,6 +357,8 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 		art.merge({"SongNote": notes.image.save_png_to_buffer(), "SongGclef": clef.image.save_png_to_buffer()})
 		if not rhythm.ends_with("_unknown_glyph"):
 			art["SongAlphabet"] = glyphs.image.save_png_to_buffer()
+		if rhythm == "live_hidden":
+			art["SongFrameRight"] = UrgalSurface.new(430, 155, Color.DARK_ORCHID).image.save_png_to_buffer()
 	_write_pack_entries(game.path_join("SR.pak"), art)
 	var song := game.path_join("Song/SR01")
 	DirAccess.make_dir_recursive_absolute(song)
@@ -363,6 +372,15 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 	if not rhythm.is_empty():
 		for directory in [song, game.path_join("Song/SR02")]:
 			var chart := "132300,1.5,key1,v\n352800,4,key1,l" if rhythm.begins_with("live_alt") else "88200,1,key1,d\n352800,4,key1,l"
+			match rhythm:
+				"live_long":
+					chart = "352800,4,key1,w\n529200,6,key1,l"
+				"live_overlap":
+					chart = "88200,1,key1,d\n88280,1,key1,d"
+				"live_skip_overlap":
+					chart = "88200,1,key1,d\n88280,1,key1,f\n238140,2.7,key1,i\n423360,4.8,key1,d"
+				"live_far":
+					chart = "1411200,16,key1,v"
 			_write_pack_entries(directory.path_join("Song.pak"), {"songtitle": button,
 				"song": chart.to_ascii_buffer(),
 				"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()})
@@ -370,7 +388,8 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			_write_pack(directory.path_join("Key.pak"), "key1", _generated_rhythm_adp(cue_samples))
 			if rhythm != "no_audio":
 				var audio := FileAccess.open(directory.path_join("song.adp"), FileAccess.WRITE)
-				audio.store_buffer(_generated_rhythm_adp(48000))
+				var track_samples := 144000 if rhythm == "live_far" else (64000 if rhythm == "live_long" else 48000)
+				audio.store_buffer(_generated_rhythm_adp(track_samples))
 				audio.close()
 
 
@@ -387,7 +406,7 @@ static func _generated_rhythm_adp(samples: int) -> PackedByteArray:
 
 # One-way setup for testing the real child entry on the same generated assets.
 func _stage_title_fixture(args: PackedStringArray) -> void:
-	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio"]):
+	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -398,8 +417,15 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 		return
 	var game := folder.path_join("game")
 	var rhythm := args[1].trim_prefix("--generated-rhythm-") if args.size() == 2 and args[1].begins_with("--generated-rhythm-") else ""
-	_make_title_offer_fixture(game, true, true, 0, false, true, rhythm)
-	if args.size() == 2 and rhythm.is_empty():
+	var local_choices := args.size() == 2 and args[1] == "--generated-story-choices"
+	_make_title_offer_fixture(game, true, not local_choices, 0, false, true, rhythm)
+	if local_choices:
+		_write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture.local_image())
+		_append_authored_choice_form(game)
+		var ini := FileAccess.open(game.path_join("SR.ini"), FileAccess.WRITE)
+		ini.store_string("[SR]\nUserTextSpeed=0\n")
+		ini.close()
+	elif args.size() == 2 and rhythm.is_empty():
 		var text := "Read."
 		var prefix := PackedByteArray()
 		if args[1] == "--generated-story-repeat":
@@ -571,17 +597,7 @@ func _run_owned_choice_channel(args: PackedStringArray) -> void:
 		quit(2)
 		return
 	_write_pack(game.path_join("Script.pak"), "a01", image)
-	# Exercise an authored and offset SelText tree, not hardcoded screen coordinates.
-	var panels := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")._fallback()
-	panels["class"] = "TSubWinUnit"
-	for node: Dictionary in panels.children:
-		if node.name == "SelWin":
-			node.props.OffsetX += 18
-			node.props.OffsetY += 7
-	var stream := FileAccess.open(game.path_join("FixtureRuntime.exe"), FileAccess.READ_WRITE)
-	stream.seek_end()
-	stream.store_buffer(TitleFixture.serialize(panels))
-	stream.close()
+	_append_authored_choice_form(game)
 	root.size = Vector2i(640, 480)
 	var host := LAUNCHER.instantiate() as UrgalLauncher
 	host.save_root = folder.path_join("saves")
@@ -608,6 +624,20 @@ func _run_owned_choice_channel(args: PackedStringArray) -> void:
 	host.free()
 	temp = null
 	OwnedWire.finish(self, CHOICE_PREFIX, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
+
+
+static func _append_authored_choice_form(game: String) -> void:
+	# Exercise an authored and offset SelText tree, not hardcoded screen coordinates.
+	var panels := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")._fallback()
+	panels["class"] = "TSubWinUnit"
+	for node: Dictionary in panels.children:
+		if node.name == "SelWin":
+			node.props.OffsetX += 18
+			node.props.OffsetY += 7
+	var stream := FileAccess.open(game.path_join("FixtureRuntime.exe"), FileAccess.READ_WRITE)
+	stream.seek_end()
+	stream.store_buffer(TitleFixture.serialize(panels))
+	stream.close()
 
 
 func _choice_wire_state(state: Dictionary) -> Dictionary:
@@ -995,10 +1025,40 @@ func _check_typed_rhythm_outputs() -> void:
 	for bad in [baseline.merged({"status": "not_run"}, true), baseline.merged({"selection": "fixture"}),
 			baseline.merged({"note_motion": false}, true), baseline.merged({"software_mix": "unrecognized"}, true)]:
 		_check(RhythmWindow.admit_outputs(bad).is_empty(), "Malformed rhythm observation cannot leak a valid suffix")
+	_check(RhythmWindow._clock_stop(100, 100, 19, 20, 18, 1) == "wall_budget"
+		and RhythmWindow._clock_stop(99, 100, 20, 20, 19, 1) == "progress_budget"
+		and RhythmWindow._clock_stop(99, 100, 18, 20, 19, 1) == "clock_regressed"
+		and RhythmWindow._clock_stop(1301, 2000, 18, 20, 18, 1) == "clock_stalled"
+		and RhythmWindow._clock_stop(1301, 2000, 19, 20, 18, 1).is_empty(), "Exact elapsed budgets and live PCM progression")
+	_check(RhythmWindow.admit_refusal({"status": "not_run", "reason": "candidate_stale"}) == "candidate_stale"
+		and RhythmWindow.admit_refusal({"status": "not_run", "reason": "other/path"}).is_empty()
+		and RhythmWindow.admit_refusal({"status": "not_run", "reason": "candidate_stale", "raw": 1}).is_empty(),
+		"Only finite closed rhythm refusal labels cross admission")
+	_check_post_hit_clock_guard()
+
+
+func _check_post_hit_clock_guard() -> void:
+	var witness := RhythmWindow.new()
+	witness._deadline_ms = 2000
+	witness._end_cursor = 300
+	witness._hit_cursor = 50
+	witness._paint_cursor = 50
+	_check(witness._sample_clock(10, 50) and witness._sample_clock(13, 51)
+		and witness._post_clock_issue() == "post_hit_clock_unobserved", "A live clock tick without a later CPU paint is not evidence")
+	witness._paint_cursor = 51
+	_check(witness._post_clock_issue().is_empty(), "A monotonic later submitted cursor can qualify")
+	_check(not witness._sample_clock(14, 49) and not witness._sample_clock(16, 54)
+		and witness._post_clock_issue() == "clock_regressed", "Later advances never erase a post-hit rewind")
+	var stalled := RhythmWindow.new()
+	stalled._deadline_ms = 2000
+	stalled._end_cursor = 300
+	_check(stalled._sample_clock(10, 50) and stalled._sample_clock(1309, 50)
+		and not stalled._sample_clock(1310, 50) and stalled._post_clock_issue() == "clock_stalled",
+		"Same progress watchdog applies across the post-hit boundary")
 
 
 func _run_rhythm_window_fixture(expected: String) -> void:
-	if expected not in ["bounced", "stationary", "unchanged_clef", "missing_upper_art", "quiet_mix", "unknown_glyph"]:
+	if expected not in ["bounced", "stationary", "unchanged_clef", "missing_upper_art", "quiet_mix", "unknown_glyph", "next_note"]:
 		quit(2)
 		return
 	root.size = Vector2i(640, 480)
@@ -1010,11 +1070,18 @@ func _run_rhythm_window_fixture(expected: String) -> void:
 	_check_typed_rhythm_outputs()
 	await _check_live_rhythm_window(host, expected)
 	host.free()
+	# Early refusal can exit before Dummy retires its stopped WAV. Let
+	# the normal mixer drain after the fixture, outside all observations.
+	await create_timer(0.12).timeout
 	quit(0 if failures == 0 else 1)
 
 
 func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> void:
-	for mode in ["live", "live_alt"]:
+	var modes := ["live", "live_alt"] if expected != "next_note" else [
+		"live_long", "live_overlap", "live_skip_overlap", "live_hidden", "live_far", "live_stale"]
+	var stops := {"live_overlap": "note_overlap", "live_hidden": "note_projection_unobserved",
+		"live_far": "progress_budget", "live_stale": "candidate_stale"}
+	for mode: String in modes:
 		var temp := DirAccess.create_temp("urgal-owned-rhythm-live")
 		if temp == null:
 			_check(false, "Generated live rhythm fixture")
@@ -1025,7 +1092,39 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 		if not host.boot_game_dir(game).ok:
 			_check(false, "Generated live rhythm launcher")
 			return
-		var session := OwnedPointerSession.new(host, Callable(), 7000, false, false, false, false, true)
+		var witness := RhythmWindow.new()
+		var seen := {"calls": 0, "bound": 0, "keys": 0, "lead": 0, "interfered": false}
+		var capture := func(player_session: OwnedPointerSession) -> Dictionary:
+			seen.calls += 1
+			_check(player_session._busy and player_session._settled_state().get("scene") == "rhythm_ready",
+				"Optional rhythm receipt must begin inside its verified ordinary Play action")
+			var chart := player_session._engine.musicu
+			var started := chart.current_pcm_pos
+			var key := func(_symbol: String, _stamp: int) -> void:
+				seen.keys += 1
+			var bound := func() -> void:
+				seen.bound += 1
+				seen.lead = chart.current_pcm_pos - started
+				if mode == "live_stale":
+					# Competing ordinary viewport input consumes the exact
+					# selected note before the witness can use the binding.
+					var event := InputEventKey.new()
+					event.keycode = witness._key.to_upper().unicode_at(0) as Key
+					event.unicode = witness._key.unicode_at(0)
+					event.pressed = true
+					root.push_input(event, true)
+					var up := event.duplicate() as InputEventKey
+					up.pressed = false
+					root.push_input(up, true)
+					seen.interfered = witness._row.judged
+			chart.key_received.connect(key)
+			witness.candidate_bound.connect(bound)
+			var media := await witness.capture(player_session)
+			witness.candidate_bound.disconnect(bound)
+			chart.key_received.disconnect(key)
+			return media
+		var session := OwnedPointerSession.new(host, Callable(), 7000, false, false, false, false,
+			true, Callable(), capture)
 		var offer := {}
 		var deadline := Time.get_ticks_msec() + 5000
 		while Time.get_ticks_msec() < deadline:
@@ -1034,6 +1133,7 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 				break
 			await process_frame
 		var visits := {}
+		var played := {}
 		for _step in 8:
 			if offer.is_empty() or offer.candidates.is_empty():
 				break
@@ -1043,19 +1143,35 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 				if candidate == "play" or action != "play" and int(visits.get(candidate, 0)) < int(visits.get(action, 0)):
 					action = candidate
 			var result := await session.submit(offer.ticket, action)
+			if action == "play":
+				played = result
+				break
 			if result.get("kind") != "action":
 				break
+			_check(not result.has("rhythm_window"), "No rhythm sidecar outside ordinary Play")
 			visits[action] = int(visits.get(action, 0)) + 1
 			offer = session.observe()
-		var observed := await RhythmWindow.new().capture(session)
+		_check(played.get("kind") == "action" and played.get("accepted") == "play"
+			and played.get("state", {}).get("scene") == "rhythm_ready" and seen.calls == 1,
+			"Same owner must stay live through the Play-sidecar return")
+		var observed: Dictionary = played.get("rhythm_window", {})
 		var wanted := {"status": "observed", "note_motion": "stationary" if expected == "stationary" else "bounced",
 			"treble": "unchanged_samples" if expected == "unchanged_clef" else "animated",
 			"upper_art": "different_samples" if expected == "missing_upper_art" else "matched_samples",
 			"software_mix": "quiet_prefix" if expected == "quiet_mix" else "nonquiet", "key_voice": "started"}
-		if expected == "unknown_glyph":
-			wanted = {"status": "not_run", "reason": "note_unavailable"}
+		var stop: String = "glyph_source_unavailable" if expected == "unknown_glyph" else stops.get(mode, "")
+		if not stop.is_empty():
+			wanted = {"status": "not_run", "reason": stop}
 		var admitted := RhythmWindow.admit_outputs(observed)
-		var matched := observed == wanted and admitted.size() == (0 if expected == "unknown_glyph" else 5)
+		var matched := observed == wanted and admitted.size() == (0 if not stop.is_empty() else 5) 			and RhythmWindow.admit_refusal(observed) == stop
+		if mode == "live_stale":
+			matched = matched and seen.interfered and seen.keys == 1 and seen.bound == 1
+		elif not stop.is_empty():
+			matched = matched and seen.keys == 0 and seen.bound == 0
+		else:
+			matched = matched and seen.keys == 1 and seen.bound == 1
+			if mode in ["live_long", "live_skip_overlap"]:
+				matched = matched and int(seen.lead) > 2 * HyMusicuController.AUDIO_UNITS_PER_SEC
 		_check(matched, "Generated live rhythm window %s: %s (expected %s)" % [mode, observed, wanted])
 		if matched:
 			print("HY_OWNED_RHYTHM_WINDOW=PASS ", mode, " ", expected)

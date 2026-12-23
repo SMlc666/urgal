@@ -1696,6 +1696,64 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             self.assertEqual([s["action"] for s in port.acceptance_timings], port.history)
             _assert_observed_durations(self, port.acceptance_timings)
 
+    def test_owned_local_choices_discover_unknown_sites_and_revisit_only_current_slots(self):
+        from title_channel import HY_LOCAL_CHOICE_ADAPTER, HY_LOCAL_CHOICE_EVENTS, start_hy_local_choice_port
+
+        tree = "c" * 40  # Owned fixture build stamp, not an independent game reference.
+        profile = {**self.profile, "id": "hy_local_choice_fixture",
+                   "right": {"adapter": HY_LOCAL_CHOICE_ADAPTER, "fingerprint": tree},
+                   "events": HY_LOCAL_CHOICE_EVENTS, "route": [{"expect": "hy.local_ready"}]}
+
+        def pick(port, name, scene, enabled):
+            with port.actions[name]() as window:
+                rows = read_trace(profile, "right", window)
+            view = port.observe()
+            self.assertEqual(rows, [_accepted_action(name), view["state"]])
+            self.assertEqual(view["enabled"], enabled)
+            self.assertFalse(view["terminal"])
+            self.assertFalse(view["catalog_complete"])
+            self.assertEqual(view["state"]["event"], "hy.local_ready")
+            fields = view["state"]["fields"]
+            self.assertEqual((fields["scene"], fields["selection"]), (scene, "none"))
+            if scene == "choice_wait":
+                self.assertRegex(fields["site"], r"^hc_[0-9a-f]{24}_(?:0[1-9]|1[0-6])$")
+            else:
+                self.assertEqual(fields["site"], "none")
+            return fields["site"]
+
+        with _stage_hy_fixture(self, story="choices") as (project, game):
+            with start_hy_local_choice_port(self.godot, profile, game, port_tree=tree, project=project) as port:
+                self.assertEqual(port.observe()["state"]["fields"], {"scene": "title", "selection": "none", "site": "none"})
+                pick(port, "start", "story_wait", ["advance"])
+                fork = pick(port, "advance", "choice_wait", ["choose_0", "choose_2"])
+                retired_slot, retained_common = port.actions["choose_2"], port.actions["choose_0"]
+                nested = pick(port, "choose_2", "choice_wait", ["choose_0", "choose_3"])
+                self.assertNotEqual(nested, fork)
+                for stale in (retired_slot, retained_common):
+                    with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), stale():
+                        self.fail("a stale callback must not spend its ordinal in the next menu")
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions["choose_2"]():
+                    self.fail("the new menu does not offer the old slot")
+                self.assertEqual(port.history, ["start", "advance", "choose_2"])
+                self.assertEqual(pick(port, "choose_0", "choice_wait", ["choose_0", "choose_2"]), fork)
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), retained_common():
+                    self.fail("matching local identity is not a fresh menu occurrence")
+                self.assertEqual(pick(port, "choose_2", "choice_wait", ["choose_0", "choose_3"]), nested)
+                updated = pick(port, "choose_3", "choice_wait", ["choose_0", "choose_2"])
+                self.assertNotIn(updated, (fork, nested))  # Same site/labels, different authored list.
+                pick(port, "choose_0", "story_wait", ["advance"])
+                self.assertEqual(len(port.history), 7)
+            with start_hy_local_choice_port(self.godot, profile, game, port_tree=tree, project=project) as other:
+                pick(other, "start", "story_wait", ["advance"])
+                first = pick(other, "advance", "choice_wait", ["choose_0", "choose_2"])
+                self.assertNotEqual(fork, first)  # Opaque names cannot equate separate sessions.
+
+        from reference_replay import replay_recorded_reference
+        result = replay_recorded_reference(
+            profile, io.BytesIO(b""), lambda: self.fail("local IDs must not start a semantic replay"),
+            source="generated_fixture", expected_sha256="0" * 64, admit_state=lambda _: True)
+        self.assertEqual(result["first"], {"kind": "recording_scope", "side": "left"})
+
     def test_recorded_reference_drives_normal_hy_launcher(self):
         from hashlib import sha256
         from reference_replay import replay_owned_semantic_reference

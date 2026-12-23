@@ -16,6 +16,12 @@ _VISUAL_LAYERS = {
     "hy_visual": {"free_play": None},
     "entis_visual": {"cancel_request": "entis_native_window_cpu_composite"},
 }
+# This code-supplied basis is specific to the matched Entis filter-consume
+# callback and the subsequent reconciled native-window CPU composite.
+# The wire has only bounded relative microseconds, never clock IDs or epochs.
+NATIVE_WINDOW_TIMING_BINDING = (
+    "visual", "entis_native_window_cpu_composite", "mixed", "entis_typed_filter_consumed_monotonic_us",
+)
 _AUDIO_CUES = {
     "hy_audio": {"free_play": "activation"},
     "entis_audio": {"config": "title_choice", "continue": "title_choice", "cancel_request": "modal_cancel"},
@@ -110,6 +116,10 @@ class _GeneratedPort(OwnedPort):
         if media == {"visual"}:
             return ("visual", self.visual_layers[action] or "hy_selector_cpu_submit", "mixed")
         raise Refused("explore_media_coverage")
+
+    def media_timing_basis(self, action):
+        binding = NATIVE_WINDOW_TIMING_BINDING
+        return binding[3] if self.media_binding(action) == binding[:3] else None
 
     def _window(self, state, row, action, media):
         if "visual" in media:

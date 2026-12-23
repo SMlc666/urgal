@@ -44,6 +44,11 @@ HY_CODES = {"start": b"S", "free_play": b"F"}
 HY_STATES = ("story_wait", "song_select")
 HY_AUTHORED_ADAPTER = "hy_port_title"
 HY_POINTER_ADAPTER = "hy_port_pointer"
+HY_LOCAL_CHOICE_ADAPTER = "hy_port_local_choice"
+HY_LOCAL_CHOICE_EVENTS = {
+    "hy.local_ready": {"fields": {"scene": "str", "selection": "str", "site": "str"}},
+    "action.accepted": {"fields": {"name": "str"}},
+}
 _HY_POINTER_CODES = {**HY_CODES, "back": b"B", "next": b"N", "exit": b"E"}
 _HY_POINTER_EVENTS = {
     "scene.ready": {"fields": {"scene": "str", "selection": "str"}},
@@ -303,6 +308,21 @@ def _hy_pointer_state(state, *, rhythm_entry=False):
     return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "selection": selection}}
 
 
+def _hy_local_choice_state(state):
+    if type(state) is not dict or type(state.get("site")) is not str:
+        raise Refused("explore_settlement")
+    site = state["site"]
+    if state.get("scene") == "choice_wait":
+        if state.keys() != {"scene", "site"} or not re.fullmatch(r"hc_[0-9a-f]{24}_(?:0[1-9]|1[0-6])", site):
+            raise Refused("explore_settlement")
+        fields = {"scene": "choice_wait", "selection": "none"}
+    else:
+        if site != "none":
+            raise Refused("explore_settlement")
+        fields = _hy_pointer_state({key: value for key, value in state.items() if key != "site"})["fields"]
+    return {"event": "hy.local_ready", "t_us": 0, "fields": {**fields, "site": site}}
+
+
 def _verify_hy_pointer_saves(root):
     from owned_explorer_pipe import _save_scope_entry
 
@@ -452,6 +472,46 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
                             timeout=65, action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
                                                       else OWNED_CONTINUATION_ACTIONS), progress=progress,
                             verify_saves=_verify_hy_pointer_saves, acceptance_timing=acceptance_timing or dialogue_timing, **options)
+
+
+def start_hy_local_choice_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None):
+    """Bounded local offers on a verified staged Hy game; never a parity profile.
+
+    Trusted code must choose this factory and verify the game/tree. The child
+    publishes a process-local namespace, not a reference-matchable site ID.
+    The recorded semantic path expects scene.ready and does not use this lane.
+    """
+    from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _check, start_owned_port
+
+    if profile.get("events") != HY_LOCAL_CHOICE_EVENTS:
+        raise Refused("explore_state")
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           HY_LOCAL_CHOICE_ADAPTER)
+    choices = {f"choose_{i}": bytes([48 + i]) for i in range(4)}
+    codes = {**_HY_POINTER_CODES, "advance": b"A", **choices}
+
+    class LocalChoicePort(OwnedPort):
+        def _ready_reply(self, action=None):
+            super()._ready_reply(action)
+            fields = self.state["fields"]
+            choosing = fields["scene"] == "choice_wait"
+            _check(all((name in choices) == choosing for name in self.enabled))
+            for name in choices:
+                self.actions[name] = partial(self._leased_choice, name, fields["site"], len(self.history))
+
+        @contextmanager
+        def _leased_choice(self, name, site, step):
+            # Reusing a retained callback cannot silently spend this slot in
+            # a different menu, or in a later occurrence of the same menu.
+            _check(site != "none" and len(self.history) == step and self.state["fields"]["site"] == site)
+            with self.act(name) as window:
+                yield window
+
+    return start_owned_port(godot, project, _HY_AUTHORED.script, "--hy-pointer-local-choice-diagnostic-v1",
+                            (str(game),), header, b"HY_POINTER_CHANNEL_V1 ", codes, _hy_local_choice_state,
+                            timeout=65, action_limit=OWNED_CONTINUATION_ACTIONS, progress=progress,
+                            verify_saves=_verify_hy_pointer_saves,
+                            session_factory=partial(LocalChoicePort, closed_refusals=HY_POINTER_REFUSALS))
 
 
 def start_entis_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT,

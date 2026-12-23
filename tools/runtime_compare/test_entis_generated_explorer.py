@@ -7,7 +7,7 @@ import json
 import unittest
 
 from compare import Refused, explore, load_profile
-from generated_explorer_pipe import GENERATED_GODOT, _check, _visual_rows, generated_port
+from generated_explorer_pipe import GENERATED_GODOT, NATIVE_WINDOW_TIMING_BINDING, _check, _visual_rows, generated_port
 from title_channel import _stream, accepted_action
 from reference_replay import replay_recorded_reference
 
@@ -130,7 +130,7 @@ class _GeneratedExplorerCase(unittest.TestCase):
                              start_right, max_edges=2, max_depth=2,
                              report_extra_actions=True, report_event_counts=audio or visual)
         else:
-            assert visual and not paced and layout == 1
+            assert visual and layout == 1
             model = _Reference(p, layout, False, visual_end_us=visual_end_us)
             doc = {"schema": 1, "header": model.header, "initial": model.observe(),
                    "steps": [], "end": True}
@@ -139,6 +139,8 @@ class _GeneratedExplorerCase(unittest.TestCase):
                     window = [json.loads(line) for line in stream]
                 packet = None if action == "continue" else {
                     "status": "observed", "settled_us": visual_end_us, "mixed_us": _VISUAL_MIX_NOMINAL_US}
+                if packet is not None and paced:
+                    packet["clock"] = NATIVE_WINDOW_TIMING_BINDING[3]
                 doc["steps"].append({"action": action, "ready": model.observe(), "window": window, "media": packet})
             raw = json.dumps(doc).encode("ascii")
 
@@ -146,13 +148,13 @@ class _GeneratedExplorerCase(unittest.TestCase):
                 if action == "continue" and before["state"] == _ready("title") and packet is None:
                     return ()
                 if action == "cancel_request" and before["state"] == _ready("save_shelf"):
-                    return ("visual", "entis_native_window_cpu_composite", "mixed")
+                    return NATIVE_WINDOW_TIMING_BINDING if paced else NATIVE_WINDOW_TIMING_BINDING[:3]
                 return None
 
             report = replay_recorded_reference(
                 p, BytesIO(raw), start_right, source="generated_fixture", expected_sha256=sha256(raw).hexdigest(),
                 admit_state=lambda row: row["fields"]["page"] in ("title", "save_shelf", "follow_up"),
-                mode="visual", admit_media=admit_media)
+                mode="visual_timing" if paced else "visual", admit_media=admit_media)
         return report, sessions
 
 class EntisGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
@@ -237,6 +239,36 @@ class EntisGeneratedVisualExplorerTests(_VisualExplorerCase):
 
 
 class EntisGeneratedVisualTimingTests(_VisualExplorerCase):
+    def test_recorded_timing_uses_the_same_actual_cpu_witness_and_preserves_gaps(self):
+        for variant, verdict in ((3, "pass"), (4, "diff"), (5, "not_run")):
+            with self.subTest(variant=variant):
+                packets = []
+                report, _ = self.run_layout(1, visual_variant=variant, visual_packets=packets,
+                                            recorded_visual=True)
+                self.assertEqual(report["comparison_scope"], "recorded_visual_timing_path")
+                self.assertFalse(report["original_live"])
+                self.assertEqual(len(packets), 1, report)
+                prefix, final = report["results"][1:]
+                self.assertEqual(prefix["action_window_status"], "pass", report)
+                self.assertEqual(final["path"], ("continue", "cancel_request"), report)
+                self.assertEqual(final.get("action_window_status", final["status"]), verdict, report)
+                self.assertNotIn("event_count_diffs", final)
+                if verdict == "pass":
+                    self.assertEqual((report["status"], report["recorded_path_status"]), ("not_run", "pass"), report)
+                elif verdict == "diff":
+                    self.assertEqual(report["status"], "diff", report)
+                    self.assertNotIn("recorded_path_status", report)
+                    self.assertEqual(final["first"], {
+                        "kind": "late_event", "step": 1, "event": "visual.transition", "side": "right",
+                        "delta_us": packets[0]["mixed_us"] - _VISUAL_MIX_NOMINAL_US,
+                        "max_delta_us": _VISUAL_MIX_TOLERANCE_US,
+                    })
+                else:
+                    self.assertEqual(report["status"], "not_run", report)
+                    self.assertEqual(final["first"], {"kind": "adapter_unavailable", "side": "right"})
+                    self.assertEqual(packets[0], {"status": "incomplete", "reason": "capture_gap"})
+                    self.assertNotIn("recorded_path_status", report)
+
     def test_same_native_window_effect_can_be_late_without_any_missing_event(self):
         report, edge, on_time = self._run_visual(3)
         self.assertEqual(on_time["status"], "observed", report)
