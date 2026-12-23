@@ -7,11 +7,11 @@ import json
 from queue import Queue
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from compare import load_profile
 from owned_explorer_pipe import OwnedPort
-from reference_replay import MAX_RECORDING_BYTES, replay_recorded_reference
+from reference_replay import MAX_RECORDING_BYTES, replay_owned_semantic_reference, replay_recorded_reference
 from title_channel import _stream, accepted_action
 
 _PROFILE = load_profile(_stream({
@@ -218,6 +218,7 @@ class RecordedReferenceTests(unittest.TestCase):
                 self.assertEqual(report["status"], "not_run", report)
                 self.assertEqual(report["reference_source"], "generated_fixture")
                 self.assertFalse(report["original_live"])
+                self.assertEqual(report["recorded_path_status"], "pass")
                 self.assertEqual(report["comparison_scope"], "recorded_semantic_path")
                 self.assertEqual(sessions, [[], [choice], [choice, "dismiss"]])
                 self.assertEqual([r.get("action_window_status") for r in report["results"]],
@@ -280,6 +281,7 @@ class RecordedReferenceTests(unittest.TestCase):
         report = _run(_recording("choose_a"), lambda: _right(sessions, cleanup_failure=True))
         self.assertEqual(report["status"], "not_run")
         self.assertNotIn("action_window_status", report["results"][-1])
+        self.assertNotIn("recorded_path_status", report)
         self.assertNotIn("private path", str(report))
         self.assertEqual(sessions, [[], ["choose_a"]])
 
@@ -329,6 +331,30 @@ class RecordedReferenceTests(unittest.TestCase):
                 report = _run(data, launch, **options)
                 self.assertEqual(report["first"], {"kind": expected, "side": "left"}, report)
         launch.assert_not_called()
+
+
+class OwnedSemanticReplayAdmissionTests(unittest.TestCase):
+    def test_preflight_never_launches_wrong_scope_or_unpinned_stream(self):
+        for engine, factory, invalid, non_title in (
+            ("hy", "start_hy_authored_pointer_port", {"scene": "title", "selection": "SR01"},
+             {"scene": "song_select", "selection": "SR01"}),
+            ("entis", "start_entis_authored_input_port", {"scene": "front_modal", "modal_depth": 65},
+             {"scene": "front_modal", "modal_depth": 1}),
+        ):
+            with self.subTest(engine=engine), patch(f"title_channel.{factory}") as launch:
+                doc = _recording("choose_a")
+                for state, pinned, reason in ((invalid, True, "recording_scope"),
+                                               (invalid, False, "recording_pin"),
+                                               (non_title, True, "recording_initial")):
+                    doc["initial"]["state"]["fields"] = state
+                    raw = json.dumps(doc).encode("ascii")
+                    report = replay_owned_semantic_reference(
+                        engine, BytesIO(raw), reference_identity=_PROFILE["left"], source="provided_reference",
+                        expected_sha256=sha256(raw).hexdigest() if pinned else "0" * 64,
+                        godot=None, game=None, project=None, port_tree="c" * 40)
+                    self.assertEqual(report["first"], {"kind": reason, "side": "left"}, report)
+                    self.assertEqual(report["results"], [])
+                launch.assert_not_called()
 
 
 if __name__ == "__main__":

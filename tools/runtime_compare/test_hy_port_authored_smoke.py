@@ -25,6 +25,7 @@ class PointerSession:
         self.header = {"schema": 1, **profile["right"], "status": "ready"}
         self.problem, self.observations = problem, 0
         self.history = []
+        self.action_limit = 8
         self.actions = {name: lambda name=name: self.submit(name)
                         for name in ("free_play", "start", "next", "back", "exit", "play")}
 
@@ -232,7 +233,8 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         sessions = []
 
         @contextlib.contextmanager
-        def start(godot, profile, game, *, port_tree, project, diagnostic, progress, acceptance_timing, dialogue_timing):
+        def start(godot, profile, game, *, port_tree, project, diagnostic, progress, acceptance_timing, dialogue_timing, extended_continuation):
+            self.assertFalse(extended_continuation)
             self.assertTrue(diagnostic)
             self.assertTrue(callable(progress))
             self.assertFalse(acceptance_timing)
@@ -317,6 +319,13 @@ class AuthoredHyPortSmoke(unittest.TestCase):
         self.assertEqual(phases[-2:], ["port_install", "port_codec_cleanup"])
         self.assertEqual(self.log.getvalue(), "")
         self.assertTrue(self.installed.is_file())
+
+    def test_extended_continuation_rejects_other_modes_before_any_fixture_work(self):
+        for option in ({"extended_continuation": 1, "continuous_pointer": True},
+                       {"extended_continuation": True},
+                       {"extended_continuation": True, "continuous_pointer": True, "acceptance_timing": True}):
+            self.assertEqual(smoke.outcome(None, None, None, None, root=self.root, **option),
+                             ("POINTER_UNVERIFIED", 2))
 
     def test_continuous_pointer_does_not_bypass_fixture_pins(self):
         (self.game / "SR.pak").write_bytes(b"altered!! archive")

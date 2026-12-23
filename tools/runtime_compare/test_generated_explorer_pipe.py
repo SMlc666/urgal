@@ -172,6 +172,7 @@ class OwnedClosedRefusalTests(unittest.TestCase):
     def port(packet, *, step=1, tail=None, exit_code=2, diagnostic=True):
         port = object.__new__(OwnedPort)
         port.nonce, port.history, port.timeout = _NONCE, [_NAME] * step, 1
+        port._deadline = None
         port.closed_refusals = HY_POINTER_REFUSALS if diagnostic else None
         port.proc = SimpleNamespace(wait=Mock(return_value=exit_code))
         port._next = Mock(side_effect=[json.dumps(packet).encode("ascii"), tail])
@@ -179,6 +180,27 @@ class OwnedClosedRefusalTests(unittest.TestCase):
 
 
 class OwnedHostCleanupTests(unittest.TestCase):
+    def test_invalid_owned_action_caps_are_refused_before_launch(self):
+        for limit in (False, True, 0, -1, 9, 15, 17, "16", 16.0):
+            with self.subTest(limit=limit), patch("owned_explorer_pipe.subprocess.Popen") as launch:
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                    with start_owned_port(None, None, None, None, (), {}, b"", {}, None, action_limit=limit):
+                        self.fail("invalid host budget opened a process")
+                launch.assert_not_called()
+
+    def test_expired_extended_lane_cannot_send_or_claim_close(self):
+        port = object.__new__(OwnedPort)
+        port.timeout = 65
+        port._deadline = 100
+        port._parked = Mock()
+        with patch("owned_explorer_pipe.monotonic", return_value=70):
+            self.assertEqual(port._remaining(), 30)
+        with patch("owned_explorer_pipe.monotonic", return_value=100):
+            for code in (b"A", b"X"):
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                    port._send(code)
+        port._parked.assert_not_called()
+
     def test_only_accepted_close_moves_to_child_exit(self):
         for ack, exit_code, trailer, expected in (
                 ({}, 0, b"", ["port_child_exit"]), (None, 0, b"", []),

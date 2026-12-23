@@ -20,13 +20,17 @@ func _run() -> void:
 	var mode := args[0] if not args.is_empty() else ""
 	var dialogue_timing := mode == "--hy-pointer-dialogue-diagnostic-v1"
 	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing
-	var timing := continuous and args.size() == 4 and args[3] == OwnedWire.ACCEPTANCE_TIMING_FLAG
-	if (args.size() != 3 and not timing) or (not continuous and mode != "--hy-title-channel-v1") \
-			or (dialogue_timing and not timing):
+	var options := args.slice(3)
+	var extended := dialogue_timing and options == PackedStringArray([
+		OwnedWire.EXTENDED_CONTINUATION_FLAG, OwnedWire.ACCEPTANCE_TIMING_FLAG])
+	var timing := continuous and (extended or options == PackedStringArray([OwnedWire.ACCEPTANCE_TIMING_FLAG]))
+	if args.size() < 3 or (not options.is_empty() and not timing) \
+			or (not continuous and mode != "--hy-title-channel-v1") or (dialogue_timing and not timing):
 		quit(2)
 		return
 	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing else {}
-	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing, dialogue_timing)
+	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing,
+		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -56,7 +60,7 @@ static func _read_request(reader: Callable, nonce: String) -> String:
 
 
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
-		timing := false, dialogue_timing := false) -> Dictionary:
+		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS) -> Dictionary:
 	if not game.is_absolute_path() or not DirAccess.dir_exists_absolute(game) or not OwnedWire.is_nonce(nonce):
 		return {}
 	var temp: DirAccess
@@ -103,7 +107,7 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story, dialogue_timing)
 					var codes := POINTER_ACTIONS.merged({"A": "advance"}) if story else POINTER_ACTIONS
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, codes,
-						_pointer_state, Callable(), Callable(), PackedStringArray(), OwnedWire.MAX_ACTIONS, diagnostic, timing or dialogue_timing,
+						_pointer_state, Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
 						_project_start_timing if stage_timing else (_project_dialogue_timing if dialogue_timing else Callable()))
 					session.detach_story()
 					result = {"step": step} if step >= 0 else {}

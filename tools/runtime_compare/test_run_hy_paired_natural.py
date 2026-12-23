@@ -749,7 +749,7 @@ INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
              "entis_title_window_entry", "entis_title_window_locator")},
           "entis_config_source": "drive", "hy_sealed_logs_run_id": 0,
           "hy_sealed_inspect_traces": False, "hy_sealed_keyed_trace": False,
-          "owned_acceptance_timing": False}
+          "owned_acceptance_timing": False, "owned_extended_continuation": False}
 
 
 def gh(source, **state):
@@ -1200,7 +1200,7 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         bool_flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
                                 r"        type: boolean\n        default: false$", WORKFLOW)
         conflicts = [{flag: True} for flag in bool_flags if flag not in
-                     {"hy_port_continuous", "owned_acceptance_timing"}]
+                     {"hy_port_continuous", "owned_acceptance_timing", "owned_extended_continuation"}]
         conflicts += [{"entis_config_source": value} for value in ("cache", "warm-cache", "warm-draft")]
         conflicts += [{"hy_rhythm_source": value} for value in ("third", "primary", "alternate")]
         conflicts += [{"hy_sealed_logs_run_id": 1}]
@@ -1256,6 +1256,27 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                     self.assertFalse(self.gate(job, settings=good, auth=auth, entis_cache="success"), (job, auth))
             self.assertFalse(self.gate("capture", settings=good, relay="failure", entis_cache="failure"))
             self.assertFalse(self.gate("capture", settings=good, entis_cache="success", cancelled=True))
+
+    def test_owned_extended_budget_stays_in_the_exact_story_cache_lanes(self):
+        option = WORKFLOW.split("      owned_extended_continuation:\n", 1)[1].split(
+            "      owned_acceptance_timing:", 1)[0]
+        self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
+        jobs = ("capture", "hy_cache_relay", "entis_cache_seed", "contract", "cache_canary_seed",
+                "read_sealed_hy_logs")
+        for gate, continuous, profile, hy_source, entis_source in (
+                ("hy_cache_relay", "hy_port_continuous", "hy-sr-port-authored-smoke", "cache", "drive"),
+                ("entis_cache_seed", "entis_port_continuous", "entis-yosuga-port-title", "third", "cache")):
+            good = {"owned_extended_continuation": True, continuous: True, "profile": profile,
+                    "hy_rhythm_source": hy_source, "entis_config_source": entis_source}
+            for job in jobs:
+                self.assertEqual(bool(self.gate(job, settings=good, entis_cache="success")), job in (gate, "capture"))
+                for bad in ({continuous: False}, {"owned_acceptance_timing": True},
+                            {"profile": "hy-sr-title-explore"}, {"profile": "entis-yosuga-config"},
+                            {"hy_rhythm_source": "primary"}, {"entis_config_source": "warm-cache"}):
+                    self.assertFalse(self.gate(job, settings={**good, **bad}, entis_cache="success"), (job, bad))
+                for auth in ({"event_name": "pull_request"}, {"repository": "fork/urgal"},
+                             {"ref": "refs/heads/other"}, {"actor": "other"}, {"triggering_actor": "other"}):
+                    self.assertFalse(self.gate(job, settings=good, auth=auth, entis_cache="success"), (job, auth))
 
     @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell for the runner's exact scalar parser")
     def test_owned_timing_projection_accepts_only_canonical_safe_samples(self):
@@ -1380,7 +1401,7 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertIn("$fromCache = $hyTitleCensus -or $hyTitleExplore -or $hyPortSmoke", before)
         self.assertIn("if (!$hyPortSmoke) {", before)
         self.assertIn('tools/runtime_compare/$stage', before)
-        self.assertIn('run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec" --continuous-pointer @ownedTimingOption 2>$null',
+        self.assertIn('run_hy_port_authored_smoke.py "$game" "$godot" "$run" "$codec" --continuous-pointer @ownedOptions 2>$null',
                       branch)
         self.assertTrue(branch.rstrip().endswith("exit 2\n              }"))
         for forbidden in ("capture_hy_inline", "pip", "curl.exe", "Remove-Item", "Write-Output",
@@ -1464,16 +1485,25 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         cases += [{"rows": [good], "timed": True, "code": 3, "expected": False},
                   {"rows": [good], "timed": False, "code": 2, "expected": False},
                   {"rows": [good, good], "timed": False, "code": 3, "expected": False}]
+        for candidate, limit, valid in (
+                (encode([extended] * 15, 15, 16), 16, True),
+                (encode([extended] * 15, 15, 16), 8, False),
+                (encode([extended] * 16, 16, 17), 16, False),
+                (encode([extended] * 15, 15, 16).replace('"verified_steps":16', '"verified_steps":016'), 16, False),
+                (encode([extended] * 8, 8, 16), 16, True),
+                (encode([extended] * 7, 7, 8), 16, False)):
+            cases.append({"rows": [candidate], "timed": False, "code": 3, "limit": limit, "expected": valid})
         with tempfile.TemporaryDirectory(prefix="hy-dialogue-timing-fixture-") as tmp:
             data = Path(tmp, "cases.json")
             data.write_text(json.dumps(cases), encoding="utf-8")
             script = Path(tmp, "fixture.ps1")
             script.write_text("param([string]$Cases)\n$ErrorActionPreference='Stop'\n" + parser +
-                              "\nfunction Test-Receipt($portRows, $ownedAcceptanceTiming, $portExit) {\n"
+                              "\nfunction Test-Receipt($portRows, $ownedAcceptanceTiming, $portExit, $ownedActionLimit) {\n"
                               "$timedReceipt = $null\n" + gate + "\n}\n" + """
 $fixtures = Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHashtable
 $actual = foreach ($fixture in $fixtures) {
-  @{ result = (Test-Receipt $fixture.rows $fixture.timed $fixture.code) }
+  $limit = if ($fixture.ContainsKey('limit')) { [int]$fixture.limit } else { 8 }
+  @{ result = (Test-Receipt $fixture.rows $fixture.timed $fixture.code $limit) }
 }
 ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
 """, encoding="utf-8")
@@ -1486,7 +1516,8 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         source, = re.findall(r"(?m)^ +\$hyContinuousSeen = '([^'\n]+)'$", WORKFLOW)
         seen = re.compile(source.replace("(?<", "(?P<").replace(r"\z", r"\Z"))
         self.assertIn("$portExit -eq 3 -and $portRows[0] -cmatch $hyContinuousSeen", WORKFLOW)
-        self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8')", WORKFLOW)
+        self.assertIn("[int]$Matches.steps -le $ownedActionLimit -and", WORKFLOW)
+        self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or [int]$Matches.steps -eq $ownedActionLimit)", WORKFLOW)
 
         def encode(steps=8, frontier="action_limit", story=None):
             return json.dumps({"status": "not_run", "original": "not_run", "first": {"kind": "original_not_run"},
@@ -1499,7 +1530,8 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
             if code != 3 or len(rows) != 1 or not isinstance(rows[0], str) or len(rows[0]) > 256:
                 return False
             match = seen.fullmatch(rows[0])
-            return bool(match and (match["frontier"] == "actions_unverified" or match["steps"] == "8")
+            return bool(match and int(match["steps"]) <= 8
+                        and (match["frontier"] == "actions_unverified" or match["steps"] == "8")
                         and (match["story"] is None or not timed and int(match["story"]) < int(match["steps"])))
 
         for frontier in ("action_limit", "actions_unverified"):
@@ -1565,7 +1597,7 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         bool_flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
                                 r"        type: boolean\n        default: false$", WORKFLOW)
         conflicts = [{flag: True} for flag in bool_flags if flag not in
-                     {"entis_port_continuous", "owned_acceptance_timing"}]
+                     {"entis_port_continuous", "owned_acceptance_timing", "owned_extended_continuation"}]
         conflicts += [{"entis_config_source": value} for value in ("drive", "warm-cache", "warm-draft")]
         conflicts += [{"hy_rhythm_source": value} for value in ("cache", "primary", "alternate")]
         conflicts += [{"hy_sealed_logs_run_id": 1}]
@@ -1605,7 +1637,7 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertIn("if ($cacheExit -ne 0) { exit 2 }", restored)
         self.assertIn("Remove-Item Env:SR_OPENING_EVIDENCE_PASSPHRASE", restored)
         self.assertIn('compare_entis_owned.py "$zip" "$godot" "$run" --route port_title --port-continuous'
-                      ' --windows-codec "$codec" @ownedTimingOption 2>$null', branch)
+                      ' --windows-codec "$codec" @ownedOptions 2>$null', branch)
         self.assertEqual(WORKFLOW.count("--port-continuous"), 1)
         for forbidden in ("capture_entis_inline", "curl.exe", "stage_entis_original", "Remove-Item", "Write-Output",
                           "upload-artifact", "GITHUB_OUTPUT"):
@@ -1653,16 +1685,24 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         cases += [{"rows": [good], "timed": True, "code": 3, "expected": False},
                   {"rows": [good], "timed": False, "code": 2, "expected": False},
                   {"rows": [good, good], "timed": False, "code": 3, "expected": False}]
+        for candidate, limit, valid in (
+                (row(16, 1, 15), 16, True), (row(16, 1, 15), 8, False),
+                (row(17, 1, 16), 16, False), (row(8, 1, 7), 16, False),
+                (row(16, 1, 16), 16, False), (row(16, None, 15), 16, False),
+                (row(12, 1, 9, "actions_unverified", "receiver_unbound"), 16, True),
+                (row(16, 1, 15).replace('"verified_steps":16', '"verified_steps":016'), 16, False)):
+            cases.append({"rows": [candidate], "timed": False, "code": 3, "limit": limit, "expected": valid})
         with tempfile.TemporaryDirectory(prefix="entis-story-count-fixture-") as tmp:
             data = Path(tmp, "cases.json")
             data.write_text(json.dumps(cases), encoding="utf-8")
             script = Path(tmp, "fixture.ps1")
             script.write_text("param([string]$Cases)\n$ErrorActionPreference='Stop'\n"
-                              "function Test-Receipt($portRows,$ownedAcceptanceTiming,$portExit) {\n"
+                              "function Test-Receipt($portRows,$ownedAcceptanceTiming,$portExit,$ownedActionLimit) {\n"
                               "$timedReceipt = @{ Steps = 8 }\n" + gate + "\n}\n" + """
 $fixtures = Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHashtable
 $actual = foreach ($fixture in $fixtures) {
-  @{ result = (Test-Receipt $fixture.rows $fixture.timed $fixture.code) }
+  $limit = if ($fixture.ContainsKey('limit')) { [int]$fixture.limit } else { 8 }
+  @{ result = (Test-Receipt $fixture.rows $fixture.timed $fixture.code $limit) }
 }
 ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
 """, encoding="utf-8")
@@ -1679,7 +1719,8 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertIn("$portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 320",
                       WORKFLOW)
         self.assertIn("$portExit -eq 3 -and $portRows[0] -cmatch $continuousSeen", WORKFLOW)
-        self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or $Matches.steps -ceq '8')", WORKFLOW)
+        self.assertIn("[int]$Matches.steps -le $ownedActionLimit -and", WORKFLOW)
+        self.assertIn("($Matches.frontier -ceq 'actions_unverified' -or [int]$Matches.steps -eq $ownedActionLimit)", WORKFLOW)
         self.assertIn("($Matches.steps -cne '0' -or $Matches.depth -ceq '0')", WORKFLOW)
 
         def encode(steps=MAX_EXPLORE_DEPTH, depth=2, frontier="action_limit", new_game=None, story=None):
@@ -1694,7 +1735,8 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
             if code != 3 or len(rows) != 1 or not isinstance(rows[0], str) or len(rows[0]) > 320:
                 return False
             match = seen.fullmatch(rows[0])
-            return bool(match and (match["frontier"] == "actions_unverified" or match["steps"] == "8")
+            return bool(match and int(match["steps"]) <= 8
+                        and (match["frontier"] == "actions_unverified" or match["steps"] == "8")
                         and (match["steps"] != "0" or match["depth"] == "0")
                         and (match["new_game"] is None or not timed and int(match["steps"]) >= 1)
                         and (match["story"] is None or match["new_game"] == "1" and int(match["story"]) < int(match["steps"])))

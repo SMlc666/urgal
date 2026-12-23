@@ -1,7 +1,9 @@
 extends RefCounted
 ## Bounded transport for an already owned player, independent of its engine.
 ## Neither owner identities, positions, nor bookmarks cross this wire.
-const MAX_ACTIONS := 8
+const CONTINUATION_ACTIONS := 8
+const EXTENDED_CONTINUATION_ACTIONS := 16
+const EXTENDED_CONTINUATION_FLAG := "--owned-extended-continuation"
 const ACCEPTANCE_TIMING_FLAG := "--owned-acceptance-timing"
 const MAX_ACCEPTANCE_DURATION_US := 60_000_000
 const INCOMPLETE_MEDIA := ["capture_gap", "source_unavailable", "unverified"]
@@ -50,7 +52,8 @@ static func mark_failure(diagnostic: Dictionary, step: int, phase: String) -> vo
 static func serve(session: Variant, nonce: String, prefix: String, codes: Dictionary, map_state: Callable,
 		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray(),
 		action_limit := 2, diagnostic := {}, acceptance_timing := false, project_timing := Callable()) -> int:
-	if not is_nonce(nonce) or action_limit < 1 or action_limit > MAX_ACTIONS:
+	if not is_nonce(nonce) or action_limit < 1 \
+			or (action_limit > CONTINUATION_ACTIONS and action_limit != EXTENDED_CONTINUATION_ACTIONS):
 		return -1
 	var receipt := {}
 	for step in range(action_limit + 1):

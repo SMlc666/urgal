@@ -192,6 +192,23 @@ successor view; it ends with `end: true`. Each view carries `state`,
 `enabled`, `terminal` and `catalog_complete`. All steps are preflighted
 before the owned session opens.
 
+Trusted local code can use
+`replay_owned_semantic_reference(engine, stream, reference_identity=..., source=...,
+expected_sha256=..., godot=..., game=..., project=..., port_tree=...)` to bind
+the ordinary owned Godot launcher, without loading a profile or executable
+from the recording. The caller independently admits the left identity and
+pin and verifies the staged game, imported project, executable and tree.
+Hy uses its own `scene`/`selection` schema and pointer/session observer;
+Entis uses `scene`/`modal_depth` and the command/input-filter observer. Both
+start at Title, admit story successors, and retain an incomplete action
+catalog. A recording from another starting scene is refused before boot.
+`recorded_path_status: "pass"` means every recorded action window closed
+and matched, not that the overall catalog or original matched. A closed
+accepted action with a different ready payload is a `diff`; unavailable
+offers on an incomplete right are unverified. Both live Godot fixture
+tests include a matching and a deliberately divergent ready expectation
+from an independent generated reference, not an original trace.
+
 The default bridge supports only typed `scene.ready` and `action.accepted`
 events, with no timing or media tolerance. For `generated_fixture` only,
 `mode="audio"` or `mode="visual"` admits a single media domain with the exact
@@ -345,6 +362,24 @@ observed modal depth and an explicitly incomplete frontier. An unverified
 receipt or cleanup emits no certified prefix. An observed right response
 still exits 3 with both `status` and `original` set to `not_run`; it is not an
 original-led run, a unique route count or a parity verdict.
+
+### Optional deeper owned story pass
+
+For either exact-cache continuous profile above, opt in to
+`owned_extended_continuation=true` (locally: `--owned-extended-continuation`)
+to walk up to sixteen admitted actions instead of eight. Leave
+`owned_acceptance_timing` off: that separate title/modal timing lane
+retains its eight-action contract, and Hy still verifies its individual
+dialogue timing receipts in the deeper story lane.
+
+The active offer still chooses each action, with the same signed-in owner
+dispatch and exact-cache requirements, engine-owned input and settlement
+receipts, normal child close and private cleanup. The extended child has
+a 240-second wall deadline in addition to the existing per-reply and
+wire limits; timeout yields no observed prefix. The verifier accepts a
+count only within the requested limit, and `action_limit` requires
+reaching that exact limit. A deeper run does not expand the original-led
+explorer's depth or authorize any original execution.
 
 ### Optional owned-action duration
 

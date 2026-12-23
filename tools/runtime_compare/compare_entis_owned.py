@@ -299,7 +299,9 @@ def _walk_owned_input(profile, port, progress, *, story_successor=False):
     return result
 
 
-def _port_input_only(game, godot, run, tree, *, acceptance_timing=False):
+def _port_input_only(game, godot, run, tree, *, acceptance_timing=False, extended_continuation=False):
+    if type(extended_continuation) is not bool or extended_continuation and acceptance_timing:
+        return _not_run("profile_unavailable")
     failure = _import_owned_port(godot, run)
     if failure is not None:
         return failure
@@ -313,7 +315,7 @@ def _port_input_only(game, godot, run, tree, *, acceptance_timing=False):
 
     try:
         with start_entis_authored_input_port(godot, profile, game, port_tree=tree, progress=progress,
-                                             acceptance_timing=acceptance_timing,
+                                             acceptance_timing=acceptance_timing, extended_continuation=extended_continuation,
                                              **({"story_successor": True} if not acceptance_timing else {})) as port:
             right = _walk_owned_input(profile, port, progress, story_successor=not acceptance_timing)
         if acceptance_timing:
@@ -330,10 +332,12 @@ def _port_input_only(game, godot, run, tree, *, acceptance_timing=False):
 
 
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None,
-                  port_continuous=False, acceptance_timing=False):
+                  port_continuous=False, acceptance_timing=False, extended_continuation=False):
     right_title = route == RIGHT_TITLE_ROUTE
     if ((route not in ROUTE_PROFILES and not right_title) or (right_title and prior_original_trace is not None)
-            or (port_continuous and not right_title) or (acceptance_timing and not port_continuous)):
+            or (port_continuous and not right_title) or (acceptance_timing and not port_continuous)
+            or type(extended_continuation) is not bool
+            or (extended_continuation and (not port_continuous or acceptance_timing))):
         return {"status": "not_run", "first": {"kind": "profile_unavailable"}}, 2
     needs_codec = route != "title"
     if windows_codec is not None and (not needs_codec or os.name != "nt"):
@@ -354,14 +358,15 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             except (OSError, ValueError, zipfile.BadZipFile):
                 return _not_run("port_stage_unverified")
             result = _compare_staged(staged_game, godot, run, route=route, windows_codec=windows_codec,
-                                     prior_original_trace=None, port_continuous=True, acceptance_timing=acceptance_timing)
+                                     prior_original_trace=None, port_continuous=True, acceptance_timing=acceptance_timing,
+                                     extended_continuation=extended_continuation)
     except OSError:
         return _not_run("port_cleanup_unverified")
     return result
 
 
 def _compare_staged(game, godot, run, *, route, windows_codec, prior_original_trace, port_continuous=False,
-                    acceptance_timing=False):
+                    acceptance_timing=False, extended_continuation=False):
     right_title = route == RIGHT_TITLE_ROUTE
     # Preserve historical timeout behavior for other profiles. First
     # dialogue and right-only Title label timeouts at their own subprocess
@@ -411,7 +416,8 @@ def _compare_staged(game, godot, run, *, route, windows_codec, prior_original_tr
         return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
     if right_title:
         if port_continuous:
-            return _port_input_only(game, godot, run, tree, acceptance_timing=acceptance_timing)
+            return _port_input_only(game, godot, run, tree, acceptance_timing=acceptance_timing,
+                                    extended_continuation=extended_continuation)
         return _port_title_only(game, godot, run, tree)
     trace_dir = run / "port"
     isolated_port = None
@@ -533,11 +539,15 @@ def main():
                      help="opt-in owned port_title probe; supply the pinned source ZIP instead of a staged game")
     cli.add_argument("--owned-acceptance-timing", action="store_true",
                      help="report engine-local acceptance-to-ready durations in continuous port_title mode")
+    cli.add_argument("--owned-extended-continuation", action="store_true",
+                     help="allow sixteen owned story actions instead of eight")
     cli.add_argument("--windows-codec", type=Path)
     cli.add_argument("--prior-original-trace", type=Path)
     a = cli.parse_args()
     if a.owned_acceptance_timing and not (a.port_continuous and a.route == RIGHT_TITLE_ROUTE):
         cli.error("--owned-acceptance-timing requires --route port_title --port-continuous")
+    if a.owned_extended_continuation and (not a.port_continuous or a.route != RIGHT_TITLE_ROUTE or a.owned_acceptance_timing):
+        cli.error("--owned-extended-continuation requires --route port_title --port-continuous without --owned-acceptance-timing")
     failure = "port_inputs_unavailable" if a.route == RIGHT_TITLE_ROUTE else "capture_unavailable"
     try:
         # Preserve the source archive's own symlink check in the pinned stager.
@@ -546,7 +556,8 @@ def main():
         failure = "capture_unavailable"
         summary, rc = compare_owned(*resolved, route=a.route, windows_codec=a.windows_codec,
                                     prior_original_trace=a.prior_original_trace, port_continuous=a.port_continuous,
-                                    acceptance_timing=a.owned_acceptance_timing)
+                                    acceptance_timing=a.owned_acceptance_timing,
+                                    extended_continuation=a.owned_extended_continuation)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         summary, rc = _not_run(failure)
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
