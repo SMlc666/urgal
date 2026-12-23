@@ -748,6 +748,13 @@ func button_animation_changes(action: String, selected_tick: int, avg_tick: int)
 	return tile != int(prior.tile)
 
 
+func button_release_changes(action: String, avg_tick: int) -> bool:
+	var prior: Dictionary = _painted_buttons.get(action, {})
+	return not prior.is_empty() and int(prior.tile) >= 0 and tree.visible(prior.id) \
+		and _presentable_button_tile(tree.frame(prior.id), prior.blocks,
+			prior.legacy and action == "skip", avg_tick) != prior.tile
+
+
 static func _presentable_button_tile(tile: int, blocks: int, legacy_skip: bool, avg_tick: int) -> int:
 	if legacy_skip and tile >= 2:
 		tile = 2 + int(avg_tick / 3) % 2

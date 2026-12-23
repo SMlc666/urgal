@@ -7,6 +7,10 @@ const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
+const LauncherFixture := preload("res://tests/kogado_hy/test_hy_launcher.gd")
+const VOICE_PCT := 75
+const SE_PCT := 65
+const BGM_PCT := 80
 const SPAN := 4096
 const BINS := [43, 79, 137, 211] # Title, script BGM, voice, script SE.
 const QUIET := 0.002
@@ -14,29 +18,6 @@ const FULL := 0.28 # Three simultaneous fixtures stay below full-scale.
 var _failures := 0
 var _observations := 0
 var _capture := AudioEffectCapture.new()
-
-class Art extends RefCounted:
-	var return_click: PackedByteArray
-
-	func has_entry(id: String) -> bool:
-		return id in ["FixtureBackground", "FixtureButton", "ExitYes", "ExitNo", "Wait", "CfgParts", "SysSEClick06.adp"]
-
-	func read_entry(id: String) -> PackedByteArray:
-		match id:
-			"SysSEClick06.adp":
-				return return_click
-			"FixtureBackground":
-				return UrgalSurface.new(200, 100, Color.CORNFLOWER_BLUE).image.save_png_to_buffer()
-			"FixtureButton", "ExitYes", "ExitNo":
-				var tiles := UrgalSurface.new(18, 36, Color.ORANGE).image
-				tiles.fill_rect(Rect2i(0, 12, 18, 12), Color.GREEN)
-				tiles.fill_rect(Rect2i(0, 24, 18, 12), Color.CYAN)
-				return tiles.save_png_to_buffer()
-			"Wait":
-				return UrgalSurface.new(240, 352, Color.WHITE).image.save_png_to_buffer()
-			"CfgParts":
-				return UrgalSurface.new(552, 224, Color.WHITE).image.save_png_to_buffer()
-		return PackedByteArray()
 
 
 class LegacyVoiceReads extends RefCounted:
@@ -125,6 +106,9 @@ func _script() -> PackedByteArray:
 	# The final click stops only the script BGM. No event is emitted by the test.
 	var ops := PackedByteArray([
 		0x49, 0,
+		0x01, 0, BGM_PCT, 0, 0, 0, 0x50, 0,
+		0x01, 0, VOICE_PCT, 0, 0, 0, 0x4c, 0,
+		0x01, 0, SE_PCT, 0, 0, 0, 0x56, 0,
 		0x01, 0, 3, 0, 0, 0, 0x01, 0, 0, 0, 0, 0, 0x4e, 0,
 		0x01, 0, 0xed, 3, 0, 0, 0x4b, 0,
 		0x01, 0, 45, 0, 0, 0, 0x54, 0, 0x49, 0,
@@ -153,13 +137,31 @@ func _fixtures() -> DirAccess:
 		_check(false, "fixture directory")
 		return null
 	var base := work.get_current_dir()
-	for folder in ["BGM", "Script", "Voice", "EvSE"]:
+	for folder in ["BGM", "Voice"]:
 		_check(work.make_dir(folder) == OK, "fixture subdirectory " + folder)
 	_write(base.path_join("BGM/Track14.bgm"), _tone(BINS[0], 1))
 	_write(base.path_join("BGM/Track03.bgm"), _tone(BINS[1], 1))
-	_voice_pak(base.path_join("Voice/srev001.PAK"), _tone(BINS[2], 32))
-	_write(base.path_join("EvSE/srse045"), _tone(BINS[3], 32))
-	_write(base.path_join("Script/a01"), _script())
+	_voice_pak(base.path_join("Voice/srev001.PAK"), _tone(BINS[2], 128))
+	LauncherFixture._write_pack(base.path_join("EvSE.pak"), "srse045", _tone(BINS[3], 128))
+	LauncherFixture._write_pack(base.path_join("Script.pak"), "a01", _script())
+	var tiles := UrgalSurface.new(18, 36, Color.ORANGE).image
+	tiles.fill_rect(Rect2i(0, 12, 18, 12), Color.GREEN)
+	tiles.fill_rect(Rect2i(0, 24, 18, 12), Color.CYAN)
+	var art := {"FixtureBackground": UrgalSurface.new(200, 100, Color.CORNFLOWER_BLUE).image.save_png_to_buffer(),
+		"FixtureButton": tiles.save_png_to_buffer(), "ExitYes": tiles.save_png_to_buffer(), "ExitNo": tiles.save_png_to_buffer(),
+		"ExitFrame": UrgalSurface.new(208, 108, Color.WHITE).image.save_png_to_buffer(),
+		"Wait": UrgalSurface.new(240, 352, Color.WHITE).image.save_png_to_buffer(),
+		"CfgBack": UrgalSurface.new(640, 480, Color.DARK_BLUE).image.save_png_to_buffer(),
+		"CfgParts": UrgalSurface.new(552, 224, Color.WHITE).image.save_png_to_buffer(),
+		"SysSEClick06.adp": _tone(BINS[3], 16)}
+	var menu := UrgalSurface.new(180, 120, Color.LIGHT_STEEL_BLUE).image.save_png_to_buffer()
+	for i in Forms.Menu.ACTIONS.size():
+		art["Menu%02d" % (i + 1)] = menu
+	LauncherFixture._write_pack_entries(base.path_join("SR.pak"), art)
+	var title := Forms.with_title_modals(HyDfmLoader.parse_tpf0_bytes(TitleFixture.form_bytes()))
+	_write(base.path_join("FixtureRuntime.exe"), TitleFixture.serialize(title)
+		+ TitleFixture.serialize(Forms.subwin()) + TitleFixture.serialize(Forms.config()))
+	_write(base.path_join("SR.ini"), "[SR]\nVolumeBGM=100\nVolumeVoice=100\nVolumeSE=100\n".to_ascii_buffer())
 	return work
 
 
@@ -174,22 +176,11 @@ func _player(base: String) -> KogadoHyMainPlayer:
 	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	p.framebuffer.position = Vector2(23, 19)
 	p.framebuffer.size = Vector2(901, 687)
-	p.engine.game_dir = base
-	p.engine.profile = SrTitleProfile.new()
-	p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
-	p.engine.vm = SR01ScriptVM.new()
-	p.audio_mgr.configure(p.engine.codec, p.vfs, p.engine.profile)
-	p._connect_vm_signals()
-	var art := Art.new()
-	art.return_click = _tone(BINS[3], 16) # Generated PCM routed through the native-named Config Return sample.
-	p.vfs.mount_provider("SR", art)
-	p.vfs.mount_directory("EvSE", base.path_join("EvSE"))
-	p.vfs.mount_directory("Script", base.path_join("Script"))
-	Forms.supply_title_modal_art(p)
-	p.surface_renderer.set_title_form(Forms.with_title_modals(HyDfmLoader.parse_tpf0_bytes(TitleFixture.form_bytes())))
-	p.config_state.bgm_vol = 100
-	p.config_state.se_vol = 100
-	p.apply_config()
+	if p.boot_game(base) != OK or not p.is_title_boot_ready():
+		_check(false, "boot actual generated HyPack and DFM files")
+		p.free()
+		return null
+
 	return p
 
 
@@ -227,13 +218,17 @@ func _key(code: Key) -> void:
 
 func _frames() -> PackedVector2Array:
 	_capture.clear_buffer()
+	var discarded := _capture.get_discarded_frames()
 	var deadline := Time.get_ticks_msec() + 2500 # Only a watchdog, never a performance assertion.
 	while not _capture.can_get_buffer(SPAN * 2) and Time.get_ticks_msec() < deadline:
 		await create_timer(0.01).timeout
 	if not _capture.can_get_buffer(SPAN * 2):
 		return PackedVector2Array()
+	var samples := _capture.get_buffer(SPAN * 2)
+	if _capture.get_discarded_frames() != discarded:
+		return PackedVector2Array()
 	# Discard one full probe window to avoid judging gain-update/stop ramp edges.
-	return _capture.get_buffer(SPAN * 2).slice(SPAN)
+	return samples.slice(SPAN)
 
 
 func _spectrum(frames: PackedVector2Array) -> PackedFloat32Array:
@@ -254,23 +249,25 @@ func _spectrum(frames: PackedVector2Array) -> PackedFloat32Array:
 	return result
 
 
-func _matches(spectrum: PackedFloat32Array, expected: Array) -> bool:
+func _matches(spectrum: PackedFloat32Array, expected: Array, strict := false) -> bool:
 	for i in range(expected.size()):
 		var target: float = expected[i]
-		var tolerance := QUIET if target == 0.0 else maxf(QUIET, target * 0.2)
-		if absf(spectrum[i] - target) > tolerance:
+		var tolerance := QUIET if target == 0.0 else (maxf(0.0002, target * 0.02) if strict
+			else maxf(QUIET, target * 0.2))
+		if not is_finite(spectrum[i]) or absf(spectrum[i] - target) > tolerance:
 			return false
 	return not expected.all(func(x): return x == 0.0) or spectrum[4] <= QUIET
 
 
-func _probe(label: String, expected: Array) -> void:
+func _probe(label: String, expected: Array, strict := false) -> PackedFloat32Array:
 	var frames := await _frames()
 	if frames.size() != SPAN:
 		_check(false, label + ": mixer did not deliver a fresh PCM window")
-		return
+		return PackedFloat32Array()
 	_observations += 1
 	var values := _spectrum(frames)
-	_check(_matches(values, expected), "%s: mixed PCM %s, expected %s" % [label, values, expected])
+	_check(_matches(values, expected, strict), "%s: mixed PCM %s, expected %s" % [label, values, expected])
+	return values
 
 
 func _reject_probe(label: String, expected: Array, corrupted: Array) -> void:
@@ -282,6 +279,85 @@ func _reject_probe(label: String, expected: Array, corrupted: Array) -> void:
 	var values := _spectrum(frames)
 	_check(not _matches(values, expected) and _matches(values, corrupted),
 		"%s: missing-source mutation escaped sample oracle: %s" % [label, values])
+
+
+static func _story_expected(masters: Array) -> Array:
+	# The authored script percentages above independently set the target:
+	# native BGM attenuation is 0.4 dB per point, voice and SE are linear.
+	var bgm := int(float(masters[0]) * BGM_PCT / 100.0)
+	return [0.0, 0.0 if bgm == 0 else FULL * pow(10.0, (bgm - 100) / 50.0),
+		FULL * VOICE_PCT * int(masters[1]) / 10000.0, FULL * SE_PCT * int(masters[2]) / 10000.0]
+
+
+func _story_config(p: KogadoHyMainPlayer) -> bool:
+	_key(KEY_ESCAPE)
+	Isolation.deliver_menu_phases(p)
+	for row: Dictionary in p.system_ui_renderer.menu_win.get_paint_rows():
+		if row.id == "config" and row.interactive:
+			_click(p, row.rect.get_center())
+			Isolation.deliver_menu_phases(p)
+			return p.app_state == p.AppState.CONFIG_MENU and p.sys_return_state == p.AppState.AVG \
+				and p.system_ui_renderer.config_layout.uses_authored_form
+	return false
+
+
+func _story_rail(p: KogadoHyMainPlayer, id: String, value: int) -> void:
+	var layout := p.system_ui_renderer.config_layout
+	var rail := layout.rect(id)
+	var point := rail.get_center()
+	if value in [0, 100]:
+		point.x = rail.position.x if value == 0 else rail.end.x - 1
+	if not rail.has_area() or layout.hit_test(point) != {"type": "slider_set", "id": id, "value": value}:
+		_check(false, "fresh Story Config rail unavailable: " + id)
+		return
+	_click(p, point)
+	_check(p.config_state.get_slider_value(id) == value and not layout.has_capture(), "real Config rail gesture: " + id)
+
+
+static func _playing_story(p: KogadoHyMainPlayer) -> Array:
+	var audio := p.audio_mgr
+	var result := []
+	for stream: AudioStreamPlayer in [audio.bgm_player, audio.voice_player, audio.se_player]:
+		var playback := stream.get_stream_playback()
+		if not stream.playing or playback == null:
+			return []
+		result.append(playback)
+	return result
+
+
+func _story_master_mix(p: KogadoHyMainPlayer) -> void:
+	var vm := p.engine.vm
+	var epoch := vm.click_wait_epoch
+	var playing := _playing_story(p)
+	if playing.size() != 3 or not _story_config(p):
+		_check(false, "actual Story MenuWin must offer Config while all three sources play")
+		return
+	var ids := ["bgm_vol", "voice_vol", "se_vol"]
+	var levels := [100, 100, 100]
+	for step in [[1, 50], [2, 50], [2, 0], [0, 50]]:
+		levels[step[0]] = step[1]
+		_story_rail(p, ids[step[0]], step[1])
+		p.audio_mgr._process(2.0) # Settle the actual native BGM ramp before judging PCM.
+		var outcome := await _probe("Story Config only changes selected " + ids[step[0]], _story_expected(levels), true)
+		_check(p.app_state == p.AppState.CONFIG_MENU and _playing_story(p) == playing \
+			and vm.waiting_click and p.engine.vm == vm and vm.click_wait_epoch == epoch,
+			"Each setting preserves the other sources, live transports, and authored wait")
+		print("Hy Story Config real mix ", ids[step[0]], " ", levels, " amplitudes=", outcome)
+	_key(KEY_ESCAPE)
+	var persisted := HyConfigState.new()
+	_check(p.app_state == p.AppState.AVG and persisted.load_from_sandbox(p.saves)
+		and [persisted.bgm_vol, persisted.voice_vol, persisted.se_vol] == levels,
+		"Real Config closes into the same Story and persists all three independent masters")
+	if not _story_config(p):
+		_check(false, "same authored Story wait can rediscover Config")
+		return
+	for id: String in ids:
+		_story_rail(p, id, 100)
+	_key(KEY_ESCAPE)
+	p.audio_mgr._process(2.0)
+	await _probe("restored masters retain the running authored script gains", _story_expected([100, 100, 100]), true)
+	_check(_playing_story(p) == playing and p.engine.vm == vm and vm.click_wait_epoch == epoch
+		and p.app_state == p.AppState.AVG and vm.waiting_click, "return does not replace the sources or advance the story")
 
 
 func _run() -> void:
@@ -297,7 +373,6 @@ func _run() -> void:
 	_capture.buffer_length = 0.5
 	AudioServer.add_bus_effect(0, _capture)
 	var a := p.audio_mgr
-	p.enter_title()
 	var initial := a.bgm_player
 	var initial_stream := initial.stream as AudioStreamWAV
 	_check(initial_stream != null and initial_stream.loop_mode == AudioStreamWAV.LOOP_FORWARD
@@ -399,15 +474,17 @@ func _run() -> void:
 	AudioServer.set_bus_mute(muted, true)
 	if OS.get_cmdline_user_args().has("wrong-voice-bus"):
 		a.voice_player.bus = "TestMutedVoice"
-	await _probe("actual mix contains independent script BGM, packed voice and SE", [0.0, FULL, FULL, FULL])
+	var story := _story_expected([100, 100, 100])
+	await _probe("actual mix contains independent script BGM, packed voice and SE", story)
 	a.voice_player.bus = "TestMutedVoice"
-	await _reject_probe("negative: wrong bus loses only voice", [0.0, FULL, FULL, FULL], [0.0, FULL, 0.0, FULL])
+	await _reject_probe("negative: wrong bus loses only voice", story, _story_expected([100, 0, 100]))
 	_check(a.voice_player.playing and p.framebuffer.surface.image.get_data() == talking_pixels,
 		"wrong-bus mutation did not replace visual state or stop playback")
 	a.voice_player.bus = voice_bus
 	AudioServer.remove_bus(muted)
+	await _story_master_mix(p)
 	_key(KEY_SPACE)
-	await _probe("script voice mute and SE stop leave BGM exactly intact", [0.0, FULL, 0.0, 0.0])
+	await _probe("script voice mute and SE stop leave BGM exactly intact", _story_expected([100, 0, 0]))
 	_key(KEY_SPACE)
 	await _probe("script stop leaves no old samples", [0.0, 0.0, 0.0, 0.0])
 
@@ -430,4 +507,4 @@ func _run() -> void:
 	p.free()
 	await create_timer(0.15).timeout # Allow the mixer to retire stopped streams.
 	print("Hy mixed audio: observations=", _observations, " samples_per_observation=", SPAN, " failures=", _failures)
-	quit(0 if _failures == 0 and _observations == 17 else 1)
+	quit(0 if _failures == 0 and _observations == 22 else 1)

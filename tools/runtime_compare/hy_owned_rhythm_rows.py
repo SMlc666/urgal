@@ -1,4 +1,4 @@
-"""Typed closed observations from the generated Hy pair witness."""
+"""Typed closed observations from bounded generated Hy rhythm occurrences."""
 NOTE = "rhythm.note"
 FIELDS = {"ordinal": "int", "judge": "str", "points": "int", "motion": "str", "key_mix": "str"}
 VISUAL_FIELDS = {**FIELDS, "treble": "str", "upper_art": "str"}
@@ -13,9 +13,14 @@ _REFUSALS = frozenset({
 })
 
 
-def note_occurrence_rows(packet, *, visual=False, partial_visual=False):
-    """An incomplete window is not an omitted event or a malformed receipt."""
-    if (partial_visual and not visual) or type(packet) is not dict or packet.get("end") is not True:
+def note_occurrence_rows(packet, *, visual=False, partial_visual=False, expected_count=2):
+    """An incomplete window is not an omitted event or a malformed receipt.
+
+    The local generated profile supplies the exact number of rows; a child
+    never decides which shorter prefix is sufficient.
+    """
+    if (type(expected_count) is not int or not 1 <= expected_count <= 4
+            or (partial_visual and not visual) or type(packet) is not dict or packet.get("end") is not True):
         return (), "invalid"
     if packet.get("status") == "not_run":
         reason = packet.get("reason")
@@ -26,7 +31,7 @@ def note_occurrence_rows(packet, *, visual=False, partial_visual=False):
     if packet.keys() != {"status", "rows", "end"} or packet["status"] != "observed":
         return (), "invalid"
     rows = packet["rows"]
-    if type(rows) is not list or len(rows) != 2:
+    if type(rows) is not list or len(rows) != expected_count:
         return (), "invalid"
     fields = VISUAL_FIELDS if visual else FIELDS
     for i, row in enumerate(rows, 1):

@@ -139,13 +139,14 @@ func _route(p: KogadoHyMainPlayer, hz: int, prepared: bool, missing: bool, cance
 
 
 func _run() -> void:
-	var fixture := DirAccess.create_temp("urgal-cold-wait-rain")
-	if fixture == null or fixture.make_dir("Script") != OK:
+	var fixture := _fixtures()
+	if fixture == null:
 		quit(2)
 		return
 	var base := fixture.get_current_dir()
 	var image := _rain_fixture()
-	_write(base.path_join("Script/a01"), image)
+	# Preserve the real boot's authored Title/Wait files and replace only a01.
+	LauncherFixture._write_pack(base.path_join("Script.pak"), "a01", image)
 	for row in [[30, true, false, 0], [60, true, false, 0], [120, true, false, 0],
 			[30, true, false, 1], [30, true, false, 2], [30, true, true, 0], [30, false, false, 0]]:
 		var p := _player(base)

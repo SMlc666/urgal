@@ -102,8 +102,6 @@ trap 'stop_generated_children 130' INT
 trap 'stop_generated_children 143' TERM
 run_generated_lane hy \
     test_compare.HyGeneratedPortChannelTests \
-    test_compare.HyGeneratedStoryContinuationTests \
-    test_hy_generated_explorer.HyGeneratedOwnedExplorerTests \
     test_hy_generated_explorer.HyGeneratedAudioPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
@@ -111,7 +109,7 @@ run_generated_lane hy \
     test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_visual_cut_and_mix \
     test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_audio_presence_quiet_and_unobserved &
 hy_pid=$!
-# Keep the independent Hy rhythm class after the shorter Entis group.
+# Balance the longer Hy visuals with independent rhythm, continuation and choices.
 run_generated_lane entis_rhythm \
     test_compare.EntisGeneratedPortChannelTests \
     test_entis_generated_explorer.EntisGeneratedOwnedExplorerTests \
@@ -119,7 +117,9 @@ run_generated_lane entis_rhythm \
     test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \
     test_entis_generated_explorer.EntisGeneratedVisualTimingTests \
     test_entis_generated_explorer.EntisGeneratedAudioExplorerTests \
-    test_hy_owned_rhythm_occurrences.GeneratedRhythmOccurrenceExplorer &
+    test_hy_owned_rhythm_occurrences.GeneratedRhythmOccurrenceExplorer \
+    test_compare.HyGeneratedStoryContinuationTests \
+    test_hy_generated_explorer.HyGeneratedOwnedExplorerTests &
 entis_rhythm_pid=$!
 wait -n "$hy_pid" "$entis_rhythm_pid" || stop_generated_children "$?"
 wait "$hy_pid"

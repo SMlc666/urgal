@@ -191,12 +191,16 @@ delays the preview by five authored 100 ms checkpoints. It compares
 first observed CPU-composite onset against a fixed generated reference
 and distinguishes a late event from a missing observation.
 Both engines check cue presence and order in their own software PCM.
-These Hy title media checks are scoped to Free Play. A verified media
-omission at the same settled selector does not prevent a bounded replay from
-discovering its next action; that action is checked only for its receipt
-and settled state, not audio or visuals.
-A complete quiet window can show a missing expected cue; a capture gap
-or unavailable tap is instead `not_run`. These scopes are not GPU
+The Hy Free Play activation check runs independent Godot reference and
+candidate children. The reference must hear the authored brief cue after
+the matched release, with the same Title loop still mixing on a separate
+channel. Measured quiet therefore cannot stand in for a healthy reference.
+A verified omission at the same selector does not prevent bounded replay
+from discovering Back, Next or Exit; those actions are checked only for
+receipt and settlement. Hover is not an extra action in this scope; the
+separate generated Title/Album fixture below observes it in its own stage.
+A complete quiet candidate window can show a missing expected cue; a
+capture gap or unavailable tap is instead `not_run`. These scopes are not GPU
 presentation, waveform or playback-timing equivalence, physical display
 or audible output. They do not run either original or establish parity.
 
@@ -331,6 +335,17 @@ score and keysound evidence when only the clef or upper-art field is
 unverified. The hidden-clef and quiet-second-key control catches the real
 keysound difference and can still observe a fresh Exit. A whole-note paint
 or input gap retains the stricter incomplete-window result.
+
+A separate bounded generated scope qualifies every manual row of a short
+three- or four-note chart against its authored PCM position, chart key,
+projected key, and keysound identity. The running chart supplies the number
+and order of eligible inputs; each still requires fresh CPU pixels and its
+own real receiver, judge, and isolated software cue. The comparer requires
+the exact profile count, not a prefix. Overlap is refused before input,
+without trying a later candidate. The late-note control leaves the preceding
+rows, score, and natural selector return intact while changing only the
+last note's motion and key mix. This is not coverage of dense charts, other
+song content, the original runtime, or output-device timing.
 
 After importing the prepared project and building the native extension,
 run the legacy one-action checks and the multi-action suites:

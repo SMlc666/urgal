@@ -7,6 +7,7 @@ const One := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_window
 const Mix := preload("res://tools/runtime_compare/drivers/owned_mixer_window.gd")
 const M := preload("res://engines/kogado_hy/musicu_controller.gd")
 const COUNT := 2
+const MAX_AUTHORED_NOTES := 4
 const FRAMES := 3072
 
 var first_window := {}
@@ -15,6 +16,7 @@ var _used := false
 
 class Occurrence extends One:
 	var required_index := -1
+	var authored_source := []
 	var deadline := 0
 	var end_cursor := 0
 	var key_bus: StringName
@@ -37,7 +39,17 @@ class Occurrence extends One:
 		return await super._watch(tree)
 
 	func _prepare_glyph() -> bool:
-		return (required_index < 0 or _index == required_index) and super._prepare_glyph()
+		return (required_index < 0 or _index == required_index) and _source_matches() and super._prepare_glyph()
+
+	func _same_projection() -> bool:
+		return super._same_projection() and _source_matches()
+
+	func _source_matches() -> bool:
+		return authored_source.is_empty() or matches_source(_row, authored_source)
+
+	static func matches_source(row: Dictionary, src: Array) -> bool:
+		return src.size() == 4 and row.get("pcm_pos") == src[0] and row.get("chart_key") == src[1] \
+			and row.get("key") == src[2] and row.get("keysound") == src[3]
 
 	func _fire(tree: SceneTree) -> Dictionary:
 		var audio := _player.audio_mgr
@@ -128,9 +140,42 @@ class Occurrence extends One:
 			"motion": receipt.note_motion, "key_mix": "present" if level >= 0.05 else "quiet"}
 
 
+# A trusted generated profile may qualify the whole *short* source, not
+# prescribe inputs. Each actual row still needs its own live CPU/key lease.
+static func _qualify_chart(chart: HyMusicuController, source: Array, cursor: int, end: int) -> Dictionary:
+	if source.size() != chart.notes.size() or source.size() > MAX_AUTHORED_NOTES or chart.full_auto:
+		return {"reason": "unverified_scope"}
+	var prior := cursor
+	for i in chart.notes.size():
+		var row := chart.notes[i]
+		if not source[i] is Array or not Occurrence.matches_source(row, source[i]) or row.judged \
+				or row.get("automatic", false) or HyOriginalLayout.get_qwerty_tile(row.key).x < 0:
+			return {"reason": "unverified_scope"}
+		if int(row.pcm_pos) <= prior:
+			return {"reason": "note_overlap" if int(row.pcm_pos) == prior and i > 0 else "unverified_scope"}
+		prior = row.pcm_pos
+	for i in chart.notes.size():
+		var option := One._next_note(chart, i, cursor, end)
+		if option.get("index", -1) != i:
+			return {"reason": option.get("reason", "note_overlap")}
+	return {"rows": chart.notes.duplicate(), "duration": chart.duration_pcm}
+
+
+static func _same_chart(chart: HyMusicuController, bound: Dictionary, source: Array) -> bool:
+	if bound.is_empty():
+		return true # Original two-eligible-note scope.
+	if chart.notes.size() != bound.rows.size() or chart.duration_pcm != bound.duration or chart.full_auto:
+		return false
+	for i in chart.notes.size():
+		if not is_same(chart.notes[i], bound.rows[i]) or not Occurrence.matches_source(chart.notes[i], source[i]):
+			return false
+	return true
+
+
 # key_bus must be a dedicated owned software bus installed by the caller's
 # profile for this capture. Never apply bus overrides to an installed game.
-func capture(session: Session, key_bus: StringName, visual := false, partial_visual := false) -> Dictionary:
+func capture(session: Session, key_bus: StringName, visual := false, partial_visual := false,
+		authored_chart := []) -> Dictionary:
 	if _used or (partial_visual and not visual) or key_bus.is_empty() or AudioServer.get_bus_index(key_bus) <= 0 \
 			or session._settled_state().get("scene") != "rhythm_ready":
 		return _unknown("unverified_scope")
@@ -138,20 +183,27 @@ func capture(session: Session, key_bus: StringName, visual := false, partial_vis
 	var player := session._player
 	var owner := session._rhythm_owner()
 	var chart := player.engine.musicu
-	var end := chart.current_pcm_pos + One.PROGRESS_LIMIT
+	var cursor := chart.current_pcm_pos
+	var end := cursor + One.PROGRESS_LIMIT
 	var deadline := Time.get_ticks_msec() + One.WALL_MS
+	var bound := _qualify_chart(chart, authored_chart, cursor, end) if not authored_chart.is_empty() else {}
+	if bound.has("reason"):
+		return _unknown(bound.reason)
 	var rows := []
 	var prior := -1
-	var cursor := chart.current_pcm_pos
-	for ordinal in range(1, COUNT + 1):
-		if owner.is_empty() or session._rhythm_owner() != owner or chart.current_pcm_pos < cursor:
+	var count: int = COUNT if bound.is_empty() else bound.rows.size()
+	for ordinal in range(1, count + 1):
+		if owner.is_empty() or session._rhythm_owner() != owner or chart.current_pcm_pos < cursor \
+				or not _same_chart(chart, bound, authored_chart):
 			return _unknown("unverified_scope")
 		if Time.get_ticks_msec() >= deadline:
 			return _unknown("wall_budget")
 		if chart.current_pcm_pos >= end:
 			return _unknown("progress_budget")
 		var note := Occurrence.new()
-		note.required_index = prior + 1 if prior >= 0 else -1
+		note.required_index = prior + 1 if prior >= 0 or not bound.is_empty() else -1
+		if not bound.is_empty():
+			note.authored_source = authored_chart[ordinal - 1]
 		note.deadline = deadline
 		note.end_cursor = end
 		note.key_bus = key_bus
@@ -162,7 +214,8 @@ func capture(session: Session, key_bus: StringName, visual := false, partial_vis
 		if receipt.get("status") != "observed":
 			return _unknown(receipt.get("reason", "unverified_note"))
 		if session._rhythm_owner() != owner or chart.current_pcm_pos < cursor \
-				or (prior >= 0 and note._index != prior + 1):
+				or (note.required_index >= 0 and note._index != note.required_index) \
+				or not _same_chart(chart, bound, authored_chart):
 			return _unknown("unverified_scope")
 		var fields := note.fields(receipt)
 		if fields.is_empty():

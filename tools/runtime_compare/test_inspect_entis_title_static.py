@@ -9,10 +9,13 @@ import struct
 import subprocess
 import sys
 import tempfile
+from time import monotonic
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 import zipfile
 
+import inspect_entis_title_static as locator
 from inspect_entis_title_static import (
     BASE, POLL, POLL_HEAD, RETURNS, Refused, decode_rows, decoder, inspect, main, owned_bytes,
 )
@@ -151,6 +154,47 @@ def source_guard_fixture(*windows):
         image[begins:begins + len(raw)] = raw
     return bytes(image)
 
+def _report_generated_decoder_failure(decode, launch=subprocess.run):
+    """Only expose fixed categories from the generated Windows decoder invocation."""
+    def observed(start, stop):
+        stdout = "unobserved"
+
+        def invoke(*args, **kwargs):
+            nonlocal stdout
+            proc = launch(*args, **kwargs)
+            count = len(proc.stdout)  # The production invocation captures bytes.
+            stdout = "empty" if count == 0 else "oversize" if count > 0x20000 else "bounded"
+            return proc
+
+        # Wrap this module's transport only; the actual argv, timeout, result,
+        # validation and failure from the production decoder are unchanged.
+        provider = SimpleNamespace(run=invoke, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
+                                   SubprocessError=subprocess.SubprocessError)
+        started = monotonic()
+        try:
+            with patch.object(locator, "subprocess", provider):
+                return decode(start, stop)
+        except Refused as error:
+            if error.args == ("disassembly_unverified",):
+                # "raise ... from None" suppresses display, not __context__.
+                cause, code = error.__context__, None
+                if isinstance(cause, subprocess.TimeoutExpired):
+                    result = "timeout"
+                elif isinstance(cause, subprocess.CalledProcessError):
+                    result, code = "nonzero_exit", cause.returncode
+                elif isinstance(cause, OSError):
+                    result, code = "os_error", getattr(cause, "winerror", None) or cause.errno
+                else:
+                    result = "stdout_rejected"
+                code = code if type(code) is int and -(1 << 31) <= code < (1 << 32) else "none"
+                stage = "queue" if (start, stop) == (locator.CALLBACK, RETURNS[-1]) else "paint"
+                elapsed = min(60_000, max(0, round((monotonic() - started) * 1000)))
+                print(f"ENTIS_GENERATED_LLVM_REFUSED stage={stage} result={result} "
+                      f"stdout={stdout} code={code} elapsed_ms={elapsed}", file=sys.stderr)
+            raise
+    return observed
+
+
 @contextlib.contextmanager
 def generated_disassembly(data):
     if os.name == "nt":
@@ -174,7 +218,7 @@ def generated_disassembly(data):
             if handle in (None, ct.c_void_p(-1).value):
                 raise ct.WinError(ct.get_last_error())
             try:
-                yield decoder(path)
+                yield _report_generated_decoder_failure(decoder(path))
             finally:
                 close_file(handle)
         return
@@ -198,6 +242,34 @@ class StaticLocatorTests(unittest.TestCase):
         data = fixture(**kwargs)
         with generated_disassembly(data) as decode:
             return inspect(data, decode)
+
+    def test_generated_decoder_failure_diagnostics_keep_the_refusal(self):
+        args = ["opaque-generated-path-never-print"]
+        cases = (
+            (subprocess.TimeoutExpired(args, 3, b"opaque"), "timeout", "unobserved", "none"),
+            (subprocess.CalledProcessError(23, args, b"opaque"), "nonzero_exit", "unobserved", "23"),
+            (OSError(13, "opaque"), "os_error", "unobserved", "13"),
+            (b"", "stdout_rejected", "empty", "none"),
+            (b"x" * 0x20001, "stdout_rejected", "oversize", "none"),
+            (b"opaque-not-a-decoder-row", "stdout_rejected", "bounded", "none"),
+        )
+        tool = MagicMock()
+        for response, result, stdout, code in cases:
+            with self.subTest(result=result, stdout=stdout), \
+                    patch.object(locator, "os", SimpleNamespace(name="nt")), \
+                    patch.object(locator, "Path", return_value=tool), \
+                    contextlib.redirect_stderr(io.StringIO()) as captured:
+                tool.is_file.return_value = True
+                launch = MagicMock(side_effect=response) if isinstance(response, BaseException) else \
+                    MagicMock(return_value=subprocess.CompletedProcess(args, 0, response))
+                decode = _report_generated_decoder_failure(decoder("generated.exe"), launch)
+                got = inspect(fixture(timer=False), decode)
+                self.assertEqual((got["reason"], got["queue"]), ("disassembly_unverified", "both_calls_verified"))
+                self.assertNotIn("queue_ecx", got)
+                self.assertNotIn("paint", got)
+                launch.assert_called_once()
+                self.assertRegex(captured.getvalue(), r"\AENTIS_GENERATED_LLVM_REFUSED stage=queue "
+                                 rf"result={result} stdout={stdout} code={code} elapsed_ms=[0-9]+\n\Z")
 
     def test_unique_paint_view_shape_still_manual_only(self):
         got = self.run_fixture()
