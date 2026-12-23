@@ -33,11 +33,13 @@ var _choice_paint := {}
 var _rhythm_enabled: bool
 var _rhythm_paint: Array = []
 var _capture_rhythm := Callable()
+var _album_enabled: bool
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
 		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
-		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable()) -> void:
+		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable(),
+		album_enabled := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -46,6 +48,8 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	_story_enabled = story_enabled and not acceptance_timing
 	_story_timing = story_timing and _story_enabled
 	_rhythm_enabled = rhythm_enabled
+	_album_enabled = album_enabled and not _acceptance_timing and not _story_timing and not _rhythm_enabled \
+		and not choice_scope.is_valid()
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
 		_capture_rhythm = capture_rhythm
@@ -101,6 +105,23 @@ func _song_offer() -> Dictionary:
 			targets.erase(name)
 	return {} if targets.is_empty() else {"scope": &"song_select", "owner": owner,
 		"projection": _fb.submitted_input_projection, "targets": targets}
+
+
+func _album_owner() -> Array:
+	if not _album_enabled or not _same_session() or not _forms.owns_album_pointer():
+		return []
+	var ui := _player.extra_ui_renderer
+	var page := _player.album_page
+	return [Engine.get_process_frames(), ui.get_instance_id(), ui._album.input_layout_revision, page] \
+		if ui.has_submitted_album_projection(_fb, page) else []
+
+
+func _album_offer() -> Dictionary:
+	var owner := _album_owner()
+	if owner.is_empty():
+		return {}
+	return {"scope": &"album", "owner": owner, "projection": _fb.submitted_input_projection,
+		"targets": _player.extra_ui_renderer.album_release_targets(_fb, owner[3])}
 
 
 # MUSICU is entered before decode/Wait/curtain. A Free Play successor
@@ -239,11 +260,13 @@ func observe() -> Dictionary:
 		return {} # Unknown/unavailable, never a terminal game state.
 	var live := {}
 	if state.scene == "title":
-		live = TitleDriver.observe_title_actions(_host)
+		live = TitleDriver.observe_title_actions(_host, _album_enabled)
 		if not live.is_empty():
 			live["scope"] = &"title"
 	elif state.scene == "song_select":
 		live = _song_offer()
+	elif state.scene == "album":
+		live = _album_offer()
 	elif state.scene == "story_wait" and _story_enabled:
 		live = _story_offer()
 	elif state.scene == "choice_wait":
@@ -271,7 +294,14 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var receiver: Array[Array] = []
 	var story := {"down": false, "text": false}
 	var prior_click := _vm.click_wait_epoch
-	var cpu := {"seq": -1, "scene": -1, "pc": -1, "wipe": false}
+	var cpu := {"seq": -1, "scene": -1, "pc": -1, "wipe": false, "title_tail": -1}
+	var album_exit: bool = offer.scope == &"album" and action == "album_exit"
+	var title_return := _player._title_return if album_exit else null
+	var observe_title_tail := func(seq: int) -> void:
+		if _same_session() and _player.app_state == _player.AppState.TITLE_RETURN and cpu.seq == seq \
+				and receiver.size() == 1 and receiver[0].slice(0, 2) == [&"album", "album_exit"] \
+				and seq > receiver[0][2]:
+			cpu.title_tail = seq
 	var canvas: CanvasWindow
 	var playing: bool = offer.scope == &"song_select" and action == "play"
 	var request: int = _player._performance._request + 1 if playing else -1
@@ -334,12 +364,16 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	_fb.canvas_submitted.connect(on_submit)
 	if musicu != null:
 		musicu.musicu_cpu_submitted.connect(on_musicu)
+	if title_return != null:
+		title_return.terminal_title_submitted.connect(observe_title_tail)
 	if offer.scope == &"story":
 		_vm.click_wait_consumed.connect(on_story)
 		_vm.dialogue_emitted.connect(on_text)
 	var accepted := false
 	if offer.scope == &"title":
-		accepted = TitleDriver.submit_title_action(_host, offer, action).get("accepted") == action
+		accepted = TitleDriver.submit_title_action(_host, offer, action, _album_enabled).get("accepted") == action
+	elif offer.scope == &"album":
+		accepted = _submit_album(offer, action)
 	elif offer.scope == &"story":
 		accepted = _submit_avg(offer, action, story, receiver, dialogue_witness)
 		_vm.click_wait_consumed.disconnect(on_story)
@@ -351,6 +385,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		accepted = _submit_song(offer, action)
 	_forms.pointer_release_received.disconnect(on_release)
 	var result := {}
+	var supervisor_return := album_exit and _same_session() and _player.app_state == _player.AppState.TITLE_RETURN
 	if accepted and receiver.size() == 1 and receiver[0].slice(0, 2) == [offer.scope, action]:
 		result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
 		var deadline := Time.get_ticks_msec() + _settle_ms
@@ -362,14 +397,22 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 				break # The accepted release cannot certify a displaced or failed load.
 			var wipe := _player._page_wipe.active()
 			saw_wipe = saw_wipe or wipe or bool(cpu.wipe)
+			# Last Noise pixels are submitted while the supervisor still owns
+			# input. Only that exact canvas may seal this later Title unlock.
+			var current_scene: bool = (cpu.title_tail == cpu.seq and _player.app_state == _player.AppState.TITLE) \
+				if supervisor_return else cpu.scene == _player.app_state
 			var current: bool = (cpu.seq > receiver[0][2] and cpu.seq == _fb.perf_submit_sequence
-					and cpu.scene == _player.app_state and cpu.pc == _vm.pc)
+					and current_scene and cpu.pc == _vm.pc)
 			if current and cpu.wipe and wipe and _player._page_wipe._terminal_tick >= 0:
 				wipe_tail = cpu.seq
 			# A later normal redraw cannot stand in for the terminal wipe
 			# delivery; receipt also needs the next input owner to unlock.
 			if current and (not saw_wipe or wipe_tail >= 0 and (not cpu.wipe or cpu.seq == wipe_tail)):
 				var state := _settled_state()
+				if (_album_enabled and offer.scope == &"title" and action == "album" and state != _album_state(0)) \
+						or (offer.scope == &"album" and state != _album_successor(action)):
+					await tree.process_frame
+					continue
 				if playing and state.get("scene") != "rhythm_ready":
 					await tree.process_frame
 					continue
@@ -419,13 +462,26 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		_fb.canvas_submitted.disconnect(on_submit)
 	if musicu != null:
 		musicu.musicu_cpu_submitted.disconnect(on_musicu)
+	if title_return != null:
+		title_return.terminal_title_submitted.disconnect(observe_title_tail)
 	if canvas != null:
 		canvas.cancel()
 	_busy = false
 	return result
 
 
+static func _album_state(page: int) -> Dictionary:
+	return {"scene": "album", "selection": "page_%d" % (page + 1)}
+
+
+static func _album_successor(action: String) -> Dictionary:
+	return {"scene": "title"} if action == "album_exit" else _album_state(HyExtraUiRenderer.ALBUM_PAGES.find(action))
+
+
 func _settled_state() -> Dictionary:
+	var album := _album_owner()
+	if not album.is_empty() and not _player.extra_ui_renderer.album_has_capture():
+		return _album_state(album[3])
 	var rhythm := _rhythm_owner()
 	if not rhythm.is_empty() and _rhythm_paint == [rhythm, _fb.perf_submit_sequence]:
 		return {"scene": "rhythm_ready", "selection": rhythm[1]}
@@ -445,6 +501,38 @@ func _settled_state() -> Dictionary:
 	if TitleDriver._observed_title_branch(_host, _player, _player.app_state) == "story_wait":
 		return {"scene": "story_wait"} # Observed stop; no invented successor offers.
 	return {}
+
+
+func _submit_album(offer: Dictionary, action: String) -> bool:
+	var live := _album_offer()
+	if live != offer:
+		return false
+	var logical: Vector2i = live.targets[action][0]
+	var point: Vector2 = live.targets[action][1]
+	var ui := _player.extra_ui_renderer
+	var page: int = live.owner[3]
+	var motion := InputEventMouseMotion.new()
+	motion.position = point
+	_viewport.push_input(motion, true)
+	var hovered := _album_offer()
+	if hovered.get("owner") != live.owner or hovered.get("targets") != live.targets \
+			or _viewport.gui_get_hovered_control() != _fb or _fb.screen_to_logical(point) != logical:
+		return false
+	var results: Array[Array] = []
+	var on_dispatch := func(received: String, result: String) -> void: results.append([received, result])
+	_forms.album_pointer_dispatched.connect(on_dispatch)
+	TitleDriver._title_button(_viewport, point, true)
+	var owned: bool = (_album_owner() == live.owner and _fb.screen_to_logical(point) == logical
+		and _viewport.gui_get_hovered_control() == _fb and results.is_empty()
+		and ui.album_release_action(ui.captured_album(page), page) == action
+		and ui.album_release_action(ui.hit_test_album(logical, page), page) == action)
+	if owned:
+		TitleDriver._title_button(_viewport, point, false)
+	elif _same_session() and _forms.owns_album_pointer():
+		TitleDriver._title_button(_viewport, point, false, true)
+	_forms.album_pointer_dispatched.disconnect(on_dispatch)
+	var result := "album_exit" if action == "album_exit" else "album_page_%d" % HyExtraUiRenderer.ALBUM_PAGES.find(action)
+	return owned and results == [[action, result]]
 
 
 func _submit_song(offer: Dictionary, action: String) -> bool:

@@ -180,6 +180,94 @@ func _button_pixels(p: KogadoHyMainPlayer) -> void:
 	_button_frame(p, "ExitBtn", "AlbumBtnExit", 0, "Moving out clears Exit hover")
 
 
+func _button_deliveries(p: KogadoHyMainPlayer) -> void:
+	var ui := p.extra_ui_renderer
+	var page1 := Vector2(ui.component_rect("TAlbumMenu", "PageBtn1").get_center())
+	var page2 := Vector2(ui.component_rect("TAlbumMenu", "PageBtn2").get_center())
+	var hidden := Vector2(ui.component_rect("TAlbumMenu", "PageBtn3").get_center())
+	var leave := Vector2(ui.component_rect("TAlbumMenu", "ExitBtn").get_center())
+	var blank := Vector2(10, 30)
+	p.system_data.unlocked_cgs.clear()
+	p.open_album_menu()
+	_settle(p)
+	var fb := p.framebuffer
+	var targets := ui.album_release_targets(fb, 0)
+	check(targets.has("album_exit") and targets.has("album_page_two") and targets.size() == 2,
+		"Fresh submitted page offers only its actual Page 2 and Exit release targets")
+	fb.present()
+	check(ui.album_release_targets(fb, 0).is_empty(), "An unrelated CPU submission cannot inherit Album ownership")
+	p._render_current_state()
+	ui._album.set_state("PageBtn2", {"enabled": false})
+	check(ui.album_release_targets(fb, 0).is_empty(), "Input-layout changes retire the old Album projection")
+	p._render_current_state()
+	check(ui.album_release_targets(fb, 0).keys() == ["album_exit"], "Disabled Page 2 is absent after actual repaint")
+	ui._album.set_state("PageBtn2", {"enabled": true})
+	p._render_current_state()
+	check(ui.album_release_targets(fb, 0) == targets, "A fresh matching repaint can demonstrate the same targets")
+	var labels: Array[String] = []
+	var action := [""]
+	var uploads := [0]
+	var submit := func(_seq: int, _ts: int, _im: Image) -> void: labels.append(action[0])
+	var changed := func() -> void: uploads[0] += 1
+	fb.canvas_submitted.connect(submit)
+	fb.texture.changed.connect(changed)
+	var idle := fb.surface.image.get_data()
+	action[0] = "same selected tile"
+	_motion(page1)
+	_mouse(p, page1, true)
+	check(ui.album_has_capture() and p.album_page == 0, "same selected tile still holds actual click ownership")
+	_mouse(p, page1, false)
+	check(not ui.album_has_capture() and p.album_page == 0, "same-page release retires the capture")
+	_motion(blank)
+	_motion(hidden)
+	_mouse(p, hidden, true)
+	_mouse(p, hidden, false)
+	check(not ui.album_has_capture() and p.album_page == 0 and idle == fb.surface.image.get_data(),
+		"selected tab and truly hidden third page leave the complete Album unchanged")
+
+	action[0] = "page entered"
+	_motion(page2)
+	_button_frame(p, "PageBtn2", "AlbumP2", 1, "Live first focus frame")
+	p._process(3.0 / 30)
+	action[0] = "page animated"
+	p._process(1.0 / 30)
+	_button_frame(p, "PageBtn2", "AlbumP2", 2, "Live intermediate focus frame")
+	action[0] = "same captured tile"
+	_mouse(p, page2, true)
+	check(ui.album_has_capture() and p.album_page == 0, "authored Page tab without Down artwork still captures")
+	_motion(blank, true)
+	action[0] = "page drag-out"
+	_mouse(p, blank, false)
+	check(p.album_page == 0 and not ui.album_has_capture(), "release outside cancels the Page receiver")
+	_button_frame(p, "PageBtn2", "AlbumP2", 0, "Canceled Page returns to the idle tile")
+	action[0] = "page re-entered by press"
+	_mouse(p, page2, true)
+	action[0] = "page changed"
+	_mouse(p, page2, false)
+	check(p.album_page == 1 and not ui.album_has_capture(), "matching release selects exactly the authored page")
+	_button_frame(p, "PageBtn2", "AlbumP2", 8, "Selected Page paints its own frame")
+
+	action[0] = "exit entered"
+	_motion(leave)
+	_button_frame(p, "ExitBtn", "AlbumBtnExit", 1, "Live Exit focus frame")
+	action[0] = "exit held"
+	_mouse(p, leave, true)
+	_button_frame(p, "ExitBtn", "AlbumBtnExit", 2, "Live Exit hold frame")
+	_motion(page2, true)
+	action[0] = "exit canceled"
+	_mouse(p, page2, false)
+	_button_frame(p, "ExitBtn", "AlbumBtnExit", 0, "Live Exit recovers after drag")
+	check(p.app_state == p.AppState.ALBUM_MENU and p.album_page == 1 and not ui.album_has_capture(),
+		"Exit uses its own captured receiver; drag across a selected tab does not close Album")
+	fb.canvas_submitted.disconnect(submit)
+	fb.texture.changed.disconnect(changed)
+	var expected := ["page entered", "page animated", "page drag-out", "page re-entered by press",
+		"page changed", "exit entered", "exit held", "exit canceled"]
+	check(labels == expected and uploads[0] == expected.size(),
+		"Album real texture submissions preserve only effective tile changes: %s" % [labels])
+	print("Album tile delivery CPU/texture=", labels.size(), "/", uploads[0], " expected=", expected.size())
+
+
 func _resize_pixels(p: KogadoHyMainPlayer) -> void:
 	var ui := p.extra_ui_renderer
 	var page2 := Vector2(ui.component_rect("TAlbumMenu", "PageBtn2").get_center())
@@ -235,6 +323,8 @@ func _pointer_case(game: String) -> void:
 	_wave_case(p, game.is_empty())
 	_grid_case(p)
 	_button_pixels(p)
+	if game.is_empty():
+		_button_deliveries(p)
 	_resize_pixels(p)
 	p.system_data.unlocked_cgs.clear()
 	p.system_data.unlock_cg(0)
@@ -245,6 +335,12 @@ func _pointer_case(game: String) -> void:
 	var page := Vector2(p.extra_ui_renderer.component_rect("TAlbumMenu", "PageBtn2").get_center())
 	var leave := Vector2(p.extra_ui_renderer.component_rect("TAlbumMenu", "ExitBtn").get_center())
 	var outside := Vector2(-10, -10)
+	var releases: Array[String] = []
+	var commits: Array[Array] = []
+	p._forms.pointer_release_received.connect(func(scope: StringName, action: String) -> void:
+		if scope == &"album":
+			releases.append(action))
+	p._forms.album_pointer_dispatched.connect(func(action: String, result: String) -> void: commits.append([action, result]))
 	_mouse(p, page, true)
 	check(p.album_page == 0, "Page waits for release")
 	_mouse(p, leave, false)
@@ -273,15 +369,21 @@ func _pointer_case(game: String) -> void:
 		_mouse(p, page, true, button)
 		_mouse(p, page, false, button)
 		check(p.album_page == 0, "Page requires left click")
+	check(releases.is_empty() and commits.is_empty(), "Canceled, off-target and wrong-button releases have no receipt")
 	_mouse(p, page, true)
 	_mouse(p, page, false)
-	check(p.album_page == 1, "Same-button release opens page 2")
+	check(p.album_page == 1 and releases == ["album_page_two"] and commits == [["album_page_two", "album_page_1"]],
+		"Same-button release issues exactly one receipt and commits the authored page")
+	releases.clear()
+	commits.clear()
 	p.open_album_menu()
 	p.handle_logical_move(first)
 	_mouse(p, first, true, MOUSE_BUTTON_WHEEL_UP)
 	check(p.album_viewing_cg == -1, "Wheel does not open thumbnails")
 	_mouse(p, first, true)
 	check(p.album_viewing_cg == 0, "Thumbnail opens on down")
+	check(not p._forms.owns_album_pointer() and p.extra_ui_renderer.album_release_targets(p.framebuffer, 0).is_empty(),
+		"Submitted PicturePanel overlay is neither an Album pointer owner nor a release projection")
 	_mouse(p, page, false)
 	_mouse(p, outside, true)
 	_mouse(p, page, true, MOUSE_BUTTON_WHEEL_UP)
@@ -308,11 +410,13 @@ func _pointer_case(game: String) -> void:
 	_mouse(p, leave, true)
 	check(p.app_state == p.AppState.ALBUM_MENU, "Exit waits for release")
 	_mouse(p, page, false)
-	check(p.app_state == p.AppState.ALBUM_MENU and p.album_page == 0, "Exit drag-out cancels")
+	check(p.app_state == p.AppState.ALBUM_MENU and p.album_page == 0 and releases.is_empty() and commits.is_empty(),
+		"Preview clicks and Exit drag-out do not emit Album release receipts")
 	_mouse(p, leave, true)
 	_mouse(p, leave, false)
-	check(preload("res://tests/kogado_hy/isolated_player.gd").finish_title_return(p),
-		"Exit commits on same release and finishes any authored return")
+	check(preload("res://tests/kogado_hy/isolated_player.gd").finish_title_return(p)
+		and releases == ["album_exit"] and commits == [["album_exit", "album_exit"]],
+		"Exit commits once on a same-button release and finishes any authored return")
 	p.free()
 
 

@@ -7,6 +7,10 @@ const HZ := 30.0
 const FADE_TICKS := 32
 const FULL := Rect2i(0, 0, 640, 480)
 
+# Opt-in witness of the existing Noise endpoint before the player unlocks
+# Title. No extra submission, new frame source, or inference from elapsed time.
+signal terminal_title_submitted(sequence: int)
+
 var _phase := Phase.ARRIVING
 var _phase_time := 0.0
 var _wait: HyTitleProfile.WaitPage
@@ -89,14 +93,21 @@ func tick(host: KogadoHyMainPlayer, delta: float) -> void:
 
 
 func paint(host: KogadoHyMainPlayer) -> void:
-	var dst := host.framebuffer.surface
+	var fb := host.framebuffer
+	var dst := fb.surface
+	var terminal := false
+	var before := fb.perf_submit_sequence
 	if _phase == Phase.REVEALING:
 		# Supervisor selector 29 resolves to 0x0e (41F811→41F847);
 		# 411E8B[14]→412488 uses the same 4116AC elemental blend.
 		# Reuse solely that operation, not the script Stage selector map.
+		var tick := _ticks()
 		var pixels := HyStageTransition.blend_rule_rgba(_wait_pixels, _title_pixels,
-			_rule, _ticks(), 14, host.surface_renderer.blend_codec)
+			_rule, tick, 14, host.surface_renderer.blend_codec)
 		dst.image.set_data(FULL.size.x, FULL.size.y, false, Image.FORMAT_RGBA8, pixels)
+		terminal = tick == FADE_TICKS and terminal_title_submitted.has_connections() and pixels == _title_pixels
 	else:
 		_wait.paint(dst)
-	host.framebuffer.present()
+	fb.present()
+	if terminal and fb.perf_submit_sequence == before + 1:
+		terminal_title_submitted.emit(fb.perf_submit_sequence)

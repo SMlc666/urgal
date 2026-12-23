@@ -1367,8 +1367,7 @@ func _process(delta: float) -> void:
 		return
 
 	if app_state == AppState.MUSIC_MODE and music_sel_playing:
-		music_sel_elapsed += delta
-		_render_current_state()
+		_actions.tick_music_clock(delta)
 		return
 
 	if app_state != AppState.AVG:

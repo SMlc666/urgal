@@ -1,5 +1,6 @@
 extends SceneTree
 
+const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const SubWin := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")
 const Layout := preload("res://engines/kogado_hy/profiles/sr_original_layout.gd")
 const MESSAGE := "ABCDEFGHIJKLMNOPQRSTUV"
@@ -15,6 +16,7 @@ class VisitFont extends HyBitmapFont:
 	var glyph_visits := 0
 	var style := 0
 	var transient := false
+	var letter := false
 	var fixture_face := SystemFont.new()
 	var fallback_face := SystemFont.new()
 
@@ -27,7 +29,7 @@ class VisitFont extends HyBitmapFont:
 			_refresh_faces()
 		if not _glyph_cache.has(codepoint):
 			# Generated semi-transparent glyphs with shadow/ink overlap.
-			var ink := Image.create(18, 20, false, Image.FORMAT_RGBA8)
+			var ink := Image.create(26 if letter else 18, 27 if letter else 20, false, Image.FORMAT_RGBA8)
 			ink.fill(Color8(255, 255, 255, 80 if transient else 165))
 			ink.fill_rect(Rect2i(3 + (codepoint + style) % 5, 4, 7, 12), Color8(255, 255, 255, 240))
 			var rec := {"img": ink, "off": Vector2i(-3, -17), "adv": 19}
@@ -271,11 +273,261 @@ func _backdrop_live(simple: bool) -> void:
 	assets.clear()
 
 
+# The normal scene loader reads these generated SR01 bytes. Starting text
+# comes from real 0x40, with separate 0x49 and viewport gestures.
+class LetterPlayer extends KogadoHyMainPlayer:
+	var compose_us := 0
+	func _render_current_state() -> void:
+		var start := Time.get_ticks_usec()
+		super._render_current_state()
+		compose_us = Time.get_ticks_usec() - start
+
+
+class LetterSource extends RefCounted:
+	var image: PackedByteArray
+	func has_entry(path: String) -> bool:
+		return path == "letter-test"
+	func read_entry(path: String) -> PackedByteArray:
+		return image if has_entry(path) else PackedByteArray()
+
+
+func _letter_script(kind: String, rows: int, cols: int) -> PackedByteArray:
+	var body := "0100000000006400010001000000460001000100000040004900".hex_decode()
+	match kind:
+		"underlay":
+			body.append_array("010000000000630041004100".hex_decode())
+		"page":
+			body.append_array("42000100040000000100000000004700".hex_decode())
+		"row":
+			pass
+		_:
+			body.append_array("41004100".hex_decode())
+	body.append_array("010002000000400049000f00".hex_decode())
+	var data := "SR01".to_ascii_buffer()
+	data.resize(66)
+	var code_len := 14 + body.size()
+	data.encode_u32(8, 1)
+	data.encode_u32(28, 52)
+	data.encode_u32(32, code_len)
+	data.encode_u32(36, 1)
+	data.encode_u32(40, 52 + code_len)
+	data.encode_u32(48, 2)
+	data.encode_u32(52, code_len)
+	data.encode_u16(56, 2)
+	data.encode_u32(60, body.size())
+	data[64] = 97
+	data.append_array(body)
+	var row := "82a082a282a482a682a882a9".repeat(4).hex_decode().slice(0, cols * 2)
+	var prior := PackedByteArray()
+	for i in rows:
+		if i > 0:
+			prior.append(10)
+		prior.append_array(row)
+	var table := data.size()
+	for word: PackedByteArray in [prior, "82ab8142".hex_decode()]:
+		var at := data.size()
+		data.resize(at + 2)
+		data.encode_u16(at, word.size() + 3)
+		data.append_array(word)
+		data.append(0)
+	data.encode_u32(44, data.size() - table)
+	return data
+
+
+func _letter_click() -> void:
+	for down: bool in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.position = Vector2(360.5, 230.5)
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = down
+		root.push_input(event, true)
+
+
+func _letter_key(code: Key, down: bool) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.physical_keycode = code
+	event.location = KEY_LOCATION_LEFT
+	event.pressed = down
+	root.push_input(event, true)
+
+
+func _letter_trace(kind: String, cold: bool, benchmark := false) -> Dictionary:
+	var p := LetterPlayer.new()
+	if not Isolation.attach(root, p):
+		p.free()
+		return {}
+	p.set_process(false)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	var fb := p.framebuffer
+	fb.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	fb.position = Vector2.ZERO
+	fb.size = Vector2(800, 600) if kind == "scaled" else Vector2(640, 480)
+	p.engine.profile = SrTitleProfile.new()
+	p.system_data.authored_reads.load_from(p.saves)
+	p.engine.vm = SR01ScriptVM.new()
+	p._connect_vm_signals()
+	var vm := p.engine.vm
+	var sr := p.surface_renderer
+	var ui := sr._avg_panels()
+	var font := VisitFont.new()
+	font.letter = true # oversized alpha ink and shadows overlap on both axes
+	font.transient = kind == "fallback"
+	sr.font = font
+	p.config_state.set_slider_value("text_speed", 100)
+	var rows := 2 if kind == "short" else 6
+	var cols := 12 if kind == "short" else 24
+	var source := LetterSource.new()
+	source.image = _letter_script(kind, rows, cols)
+	p.vfs.mount_provider("Script", source)
+	sr._surface_cache["SR/MesWait"] = UrgalSurface.new(20, 140, Color.SADDLE_BROWN)
+	_check(p.start_new_game("letter-test"), "generated file-backed letter enters normally")
+	for i in 12:
+		if vm.revealing_text:
+			break
+		p._process(1.0 / 30.0)
+	p._process(35.0)
+	p._process(1.0 / 30.0)
+	_check(vm.novel_mode and vm.waiting_click and int(p.avg_visible_chars) == vm.message_buffer.length(),
+		"letter is fully visible at its first authored wait")
+	if kind == "font":
+		font.style = 3
+		font.fallback_face.changed.emit()
+	elif kind == "restore":
+		_letter_key(KEY_H, true)
+		_letter_key(KEY_H, false)
+		_check(not p.avg_mes_visible, "ordinary hide suppresses the Novel letter")
+		font.style = 4
+		font.fallback_face.changed.emit()
+		var prior := font.glyph_visits
+		_letter_key(KEY_H, true)
+		_letter_key(KEY_H, false)
+		_check(p.avg_mes_visible and vm.waiting_click and font.glyph_visits - prior == rows * cols,
+			"restoring the letter with a new font revision redraws all existing glyphs")
+	elif kind == "position":
+		var node := ui.tree.node("NovelText")
+		var area: Rect2i = node.local
+		area.position += Vector2i(8, 4)
+		ui.tree.set_rect("NovelText", area)
+	var cell := Vector2i(cols, rows - 1) if kind == "row" else (Vector2i(4, 0) if kind == "page" else Vector2i(0, rows + 1))
+	var bounds := ui.tree.rect("NovelText")
+	var spot := bounds.position + cell * Vector2i(20, 24) + Vector2i(12, 8)
+	var marks := []
+	var times: Array[int] = []
+	var images := []
+	var submit := func(_seq: int, stamp: int, image: Image) -> void:
+		marks.append([vm.pc, int(p.avg_visible_chars), vm.waiting_click, image.get_pixelv(spot)])
+		times.append(stamp)
+	fb.canvas_submitted.connect(submit)
+	if cold:
+		ui._clear_mes_text_cache()
+	var retained: Image = ui._mes_text_result
+	var retained_bytes := 0 if retained == null else retained.get_width() * retained.get_height() * 4
+	if benchmark:
+		# Exclude synthetic setup from the first measured host delta.
+		await process_frame
+		await process_frame
+	var visits := font.glyph_visits
+	var t := Time.get_ticks_usec()
+	var pressed := t
+	_letter_click()
+	var press_us := Time.get_ticks_usec() - t
+	var press_compose := p.compose_us
+	var press_visits := font.glyph_visits - visits
+	var old := fb.surface.image.get_pixelv(spot)
+	var before := int(p.avg_visible_chars)
+	_check(vm.revealing_text and not vm.waiting_click and marks.size() == 1, "ordinary press starts timed append; release is inert")
+	if benchmark:
+		p.set_process(true) # Actual host callback delta, not a synthesized reveal tick.
+		var deadline := Time.get_ticks_usec() + 1500000
+		while marks.size() < 2 and Time.get_ticks_usec() < deadline:
+			await process_frame
+		p.set_process(false)
+		var delivered: bool = marks.size() == 2 and marks[1][1] == before + 1 and marks[1][3] != old
+		_check(delivered, "real host delivery observed exactly the first changed uploaded glyph")
+		var perf: Array = [press_us, press_compose, p.compose_us, times[1] - pressed] if delivered else []
+		fb.canvas_submitted.disconnect(submit)
+		p.free()
+		return {"us": perf}
+	images.append(fb.surface.image.get_data())
+	p._process(0.095)
+	_check(int(p.avg_visible_chars) == before and fb.surface.image.get_pixelv(spot) == old and marks.size() == 1,
+		"earlier delivery has no first fresh glyph or submit")
+	if cold:
+		ui._clear_mes_text_cache()
+	visits = font.glyph_visits
+	p._process(0.010)
+	var ink_visits := font.glyph_visits - visits
+	_check(int(p.avg_visible_chars) == before + 1 and fb.surface.image.get_pixelv(spot) != old and marks.size() == 2,
+		"first fresh ink has its own CPU upload at the authored threshold")
+	images.append(fb.surface.image.get_data())
+	if cold:
+		ui._clear_mes_text_cache()
+	if kind == "skip":
+		_letter_key(KEY_CTRL, true)
+		p._process(0.0)
+		_letter_key(KEY_CTRL, false)
+	else:
+		_letter_click()
+	_check(vm.waiting_click and int(p.avg_visible_chars) == vm.message_buffer.length() and marks.size() == 3,
+		"second gesture or Ctrl fills the remainder but cannot advance beyond its explicit wait")
+	images.append(fb.surface.image.get_data())
+	fb.canvas_submitted.disconnect(submit)
+	p.free()
+	return {"visits": [press_visits, ink_visits], "marks": marks, "images": images, "retained": retained_bytes}
+
+
+
+func _letter_prefix() -> void:
+	for kind in ["short", "paragraph", "row", "scaled", "skip", "restore", "font", "position", "underlay", "page", "fallback"]:
+		var old: Dictionary = await _letter_trace(kind, true)
+		var next: Dictionary = await _letter_trace(kind, false)
+		_check(not old.is_empty() and not next.is_empty() and old.marks == next.marks and old.images == next.images,
+			"letter %s full RGBA and submit/VM order match cold composition" % kind)
+		if old.is_empty() or next.is_empty():
+			continue
+		if kind in ["short", "paragraph", "row", "scaled", "skip", "restore"]:
+			_check(old.visits[0] >= 24 and old.visits[1] == old.visits[0] + 1 and next.visits == [0, 1],
+				"letter %s redundant glyph work should be absent: %s -> %s" % [kind, old.visits, next.visits])
+			_check(old.retained == 0 and next.retained == Layout.NOVEL_TEXT_RECT.get_area() * 4,
+				"exactly one bounded rendered ROI is available, not a full frame or second underlay")
+		else:
+			_check(old.visits == next.visits, "letter %s does not reuse the previous text raster" % kind)
+		print("novel prefix ", kind, " visits ", old.visits, " -> ", next.visits)
+	if not OS.get_cmdline_user_args().has("--letter-bench"):
+		return
+	var max_fps := Engine.max_fps
+	Engine.max_fps = 60
+	for kind in ["short", "paragraph"]:
+		var distributions := [[], []]
+		for i in 12:
+			for cold in [i % 2 == 0, i % 2 != 0]:
+				var run: Dictionary = await _letter_trace(kind, cold, true)
+				if run.us.size() == 4:
+					distributions[int(not cold)].append(run.us)
+		for label in 2:
+			var rounds: Array = distributions[label]
+			if rounds.size() != 12:
+				continue
+			var medians := []
+			var p95 := []
+			for field in 4:
+				var values := rounds.map(func(run): return run[field])
+				values.sort()
+				medians.append((values[5] + values[6]) / 2)
+				p95.append(values[11])
+			print("letter bench ", kind, " ", "cold" if label == 0 else "warm",
+				" us [dispatch, tap-compose, ink-compose, tap-to-ink] median=", medians, " p95=", p95)
+	Engine.max_fps = max_fps
+
+
+
 func _run() -> void:
 	var font := VisitFont.new()
 	_frame_cache(font)
 	_backdrop_live(false)
 	_backdrop_live(true)
+	await _letter_prefix()
 	var panel := _panel()
 	var original := _frame.bind(BASE, false, -1, false)
 	_pair(panel, font, original, STATE, true, "first fill")

@@ -274,7 +274,7 @@ func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 
 
 static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed := false,
-		selector_variant := -1, visual_control := false, enable_start := false, rhythm := "") -> void:
+		selector_variant := -1, visual_control := false, enable_start := false, rhythm := "", album := "") -> void:
 	_make_fixture(game, false, true)
 	var form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
 	for node: Dictionary in form.children:
@@ -287,6 +287,11 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			node.props.OffsetX = 411
 			node.props.OffsetY = 276
 			node.props.Enabled = free_enabled
+		elif node.name == "TitleAlbum" and not album.is_empty():
+			# Runtime uses the authored callback, not the component name or stock location.
+			node.name = "OwnedGalleryEntry"
+			node.props.OffsetX = 252 if album == "open" else 541
+			node.props.OffsetY = 33 if album == "open" else 369
 	var song_form := preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form("TSongSelectMenu")
 	if selector_variant >= 0:
 		for node: Dictionary in song_form.children[0].children:
@@ -307,6 +312,14 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 	var stream := FileAccess.open(game.path_join("FixtureRuntime.exe"), FileAccess.WRITE)
 	stream.store_buffer(TitleFixture.serialize(form))
 	stream.store_buffer(TitleFixture.serialize(song_form))
+	if not album.is_empty():
+		var gallery := preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form("TAlbumMenu")
+		for node: Dictionary in gallery.children[0].children:
+			match node.name:
+				"PageBtn1": node.props.merge({"OffsetX": 383, "OffsetY": 27}, true)
+				"PageBtn2": node.props.merge({"OffsetX": 98, "OffsetY": 56, "Enabled": album != "disabled"}, true)
+				"ExitBtn": node.props.merge({"OffsetX": 75 if album == "open" else 240, "OffsetY": 442}, true)
+		stream.store_buffer(TitleFixture.serialize(gallery))
 	if not rhythm.is_empty():
 		var musicu := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").musicu()
 		if rhythm == "live_hidden":
@@ -338,6 +351,16 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 		else:
 			art["Wait"] = UrgalSurface.new(240, 352, Color.CORAL).image.save_png_to_buffer()
 		art["FadeMask14_Windmill.bmp"] = mask.save_png_to_buffer()
+	if not album.is_empty():
+		var noise := UrgalSurface.new(640, 480, Color.BLACK).image
+		noise.fill_rect(Rect2i(221, 0, 230, 480), Color.GRAY)
+		noise.fill_rect(Rect2i(451, 0, 189, 480), Color.WHITE)
+		art.merge({"TitleAlbum": button, "FadeMask16_Noise.bmp": noise.save_png_to_buffer(),
+			"AlbumBG1": UrgalSurface.new(640, 480, Color.BEIGE).image.save_png_to_buffer(),
+			"AlbumBG2": UrgalSurface.new(640, 480, Color.LIGHT_STEEL_BLUE).image.save_png_to_buffer(),
+			"AlbumP1": UrgalSurface.new(69, 140, Color.OLIVE).image.save_png_to_buffer(),
+			"AlbumP2": UrgalSurface.new(69, 140, Color.ORCHID).image.save_png_to_buffer(),
+			"AlbumBtnExit": UrgalSurface.new(60, 56, Color.ORANGE).image.save_png_to_buffer()})
 	if selector_variant >= 0:
 		art["SSelBtnBack"] = UrgalSurface.new(100, 162, Color.MEDIUM_PURPLE).image.save_png_to_buffer()
 		art["SSelBtnNext"] = UrgalSurface.new(100, 162, Color.TEAL).image.save_png_to_buffer()
@@ -414,7 +437,7 @@ static func _generated_rhythm_adp(samples: int) -> PackedByteArray:
 
 # One-way setup for testing the real child entry on the same generated assets.
 func _stage_title_fixture(args: PackedStringArray) -> void:
-	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss"]):
+	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -426,14 +449,15 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	var game := folder.path_join("game")
 	var rhythm := args[1].trim_prefix("--generated-rhythm-") if args.size() == 2 and args[1].begins_with("--generated-rhythm-") else ""
 	var local_choices := args.size() == 2 and args[1] == "--generated-story-choices"
-	_make_title_offer_fixture(game, true, not local_choices, 0, false, true, rhythm)
+	var album := args[1].trim_prefix("--generated-album-") if args.size() == 2 and args[1].begins_with("--generated-album-") else ""
+	_make_title_offer_fixture(game, true, not local_choices, 0, false, true, rhythm, album)
 	if local_choices:
 		_write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture.local_image())
 		_append_authored_choice_form(game)
 		var ini := FileAccess.open(game.path_join("SR.ini"), FileAccess.WRITE)
 		ini.store_string("[SR]\nUserTextSpeed=0\n")
 		ini.close()
-	elif args.size() == 2 and rhythm.is_empty():
+	elif args.size() == 2 and rhythm.is_empty() and album.is_empty():
 		var text := "Read."
 		var prefix := PackedByteArray()
 		if args[1] == "--generated-story-repeat":

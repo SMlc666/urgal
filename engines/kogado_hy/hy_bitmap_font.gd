@@ -99,19 +99,22 @@ func draw_text_wrapped(
 
 
 func draw_text_cells(dst: UrgalSurface, text: String, rect: Rect2i, cell: Vector2i,
-		color: Color = Color.WHITE, shadow_color: Color = Color(0, 0, 0, 0.85)) -> int:
-	return _draw_text(dst, text, rect, color, shadow_color, cell.y, -1, cell.x)
+		color: Color = Color.WHITE, shadow_color: Color = Color(0, 0, 0, 0.85),
+		from_cell := Vector2i.ZERO) -> int:
+	return _draw_text(dst, text, rect, color, shadow_color, cell.y, -1, cell.x, from_cell)
 
 
 func _draw_text(dst: UrgalSurface, text: String, rect: Rect2i, color: Color, shadow_color: Color,
-		line_height: int, max_chars: int, fixed_cell_width: int) -> int:
+		line_height: int, max_chars: int, fixed_cell_width: int, from_cell := Vector2i.ZERO) -> int:
 	## Rasterizes up to max_chars (or all if < 0) into dst inside rect. Returns drawn char count.
 	if dst == null or not dst.is_valid() or text.is_empty():
 		return 0
-	var cx: int = rect.position.x
-	var cy: int = rect.position.y + _font_size - 3
+	var cx: int = rect.position.x + from_cell.x * fixed_cell_width
+	var cy: int = rect.position.y + _font_size - 3 + from_cell.y * line_height
 	var right_edge: int = rect.position.x + rect.size.x
 	var bottom_edge: int = rect.position.y + rect.size.y
+	if from_cell.y > 0 and cy > bottom_edge:
+		return 0 # The complete draw would already have stopped at this row.
 	var drawn: int = 0
 	var limit: int = text.length() if max_chars < 0 else mini(max_chars, text.length())
 

@@ -11,6 +11,7 @@ const PREFIX := "HY_TITLE_CHANNEL_V1 "
 const ACTIONS := {"S": "start", "F": "free_play"}
 const POINTER_PREFIX := "HY_POINTER_CHANNEL_V1 "
 const POINTER_ACTIONS := {"S": "start", "F": "free_play", "B": "back", "N": "next", "E": "exit"}
+const ALBUM_CODES := {"G": "album", "1": "album_page_one", "2": "album_page_two", "Q": "album_exit"}
 
 
 func _initialize() -> void:
@@ -24,20 +25,21 @@ func _run() -> void:
 	var rhythm_window := mode == "--hy-pointer-rhythm-window-diagnostic-v1"
 	var rhythm := rhythm_window or mode == "--hy-pointer-rhythm-diagnostic-v1"
 	var local_choice := mode == "--hy-pointer-local-choice-diagnostic-v1"
-	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing or rhythm or local_choice
+	var album := mode == "--hy-pointer-album-diagnostic-v1"
+	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing or rhythm or local_choice or album
 	var options := args.slice(3)
 	var extended := dialogue_timing and options == PackedStringArray([
 		OwnedWire.EXTENDED_CONTINUATION_FLAG, OwnedWire.ACCEPTANCE_TIMING_FLAG])
 	var timing := continuous and (extended or options == PackedStringArray([OwnedWire.ACCEPTANCE_TIMING_FLAG]))
 	if args.size() < 3 or (not options.is_empty() and not timing) \
 			or (not continuous and mode != "--hy-title-channel-v1") or (dialogue_timing and not timing) \
-			or ((rhythm or local_choice) and not options.is_empty()):
+			or ((rhythm or local_choice or album) and not options.is_empty()):
 		quit(2)
 		return
-	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm or local_choice else {}
+	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm or local_choice or album else {}
 	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing,
 		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS,
-		rhythm, local_choice, rhythm_window)
+		rhythm, local_choice, rhythm_window, album)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -68,7 +70,10 @@ static func _read_request(reader: Callable, nonce: String) -> String:
 
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
 		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS,
-		rhythm := false, local_choice := false, rhythm_window := false) -> Dictionary:
+		rhythm := false, local_choice := false, rhythm_window := false, album := false) -> Dictionary:
+	if album and (not continuous or diagnostic.is_empty() or timing or dialogue_timing or rhythm or local_choice \
+			or action_limit != OwnedWire.CONTINUATION_ACTIONS):
+		return {}
 	if rhythm_window and (not continuous or not rhythm or diagnostic.is_empty() or timing or dialogue_timing \
 			or local_choice or action_limit != OwnedWire.CONTINUATION_ACTIONS):
 		return {}
@@ -110,7 +115,7 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 				await tree.process_frame
 				if not is_instance_valid(player) or host.active_player != player:
 					break
-				var offer := TitleDriver.observe_title_actions(host)
+				var offer := TitleDriver.observe_title_actions(host, album)
 				if offer.is_empty():
 					continue
 				if continuous:
@@ -122,14 +127,16 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var choice_scope := sites.project if sites != null else Callable()
 					var window: RhythmWindow = RhythmWindow.new() if rhythm_window else null
 					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story,
-						dialogue_timing, rhythm, choice_scope, window.capture if window != null else Callable())
+						dialogue_timing, rhythm, choice_scope, window.capture if window != null else Callable(), album)
 					var codes := POINTER_ACTIONS.merged({"A": "advance"}) if story else POINTER_ACTIONS
 					if rhythm:
 						codes = codes.merged({"P": "play"})
+					if album:
+						codes = codes.merged(ALBUM_CODES)
 					if local_choice:
 						for slot in OwnedPointerSession.CHOICE_ACTIONS.size():
 							codes[str(slot)] = OwnedPointerSession.CHOICE_ACTIONS[slot]
-					var state_map := _local_choice_state if local_choice else _pointer_state.bind(rhythm)
+					var state_map := _local_choice_state if local_choice else _pointer_state.bind(rhythm, album)
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, codes,
 						state_map, Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
 						_project_start_timing if stage_timing else (_project_dialogue_timing if dialogue_timing else Callable()),
@@ -191,7 +198,9 @@ static func _project_rhythm_window(receipt: Dictionary, view: Dictionary) -> Var
 	return canonical if not canonical.is_empty() else null
 
 
-static func _pointer_state(state: Dictionary, rhythm := false) -> Dictionary:
+static func _pointer_state(state: Dictionary, rhythm := false, album := false) -> Dictionary:
+	if album and state.get("scene") == "album" and state.get("selection") in ["page_1", "page_2"]:
+		return {"scene": "album", "selection": state.selection}
 	if state.get("scene") in ["title", "story_wait"]:
 		return {"scene": state.scene}
 	if state.get("scene") == "song_select" or (rhythm and state.get("scene") == "rhythm_ready"):

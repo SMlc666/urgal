@@ -50,6 +50,7 @@ HY_LOCAL_CHOICE_EVENTS = {
     "action.accepted": {"fields": {"name": "str"}},
 }
 _HY_POINTER_CODES = {**HY_CODES, "back": b"B", "next": b"N", "exit": b"E"}
+_HY_ALBUM_CODES = {"album": b"G", "album_page_one": b"1", "album_page_two": b"2", "album_exit": b"Q"}
 _HY_POINTER_EVENTS = {
     "scene.ready": {"fields": {"scene": "str", "selection": "str"}},
     "action.accepted": {"fields": {"name": "str"}},
@@ -302,7 +303,7 @@ def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PRO
                                       _HY_AUTHORED, HY_AUTHORED_ADAPTER)
 
 
-def _hy_pointer_state(state, *, rhythm_entry=False):
+def _hy_pointer_state(state, *, rhythm_entry=False, album_entry=False):
     if type(state) is not dict:
         raise Refused("explore_settlement")
     scene = state.get("scene")
@@ -311,6 +312,9 @@ def _hy_pointer_state(state, *, rhythm_entry=False):
     elif ((scene == "song_select" or rhythm_entry and scene == "rhythm_ready")
           and state.keys() == {"scene", "selection"}
           and type(state["selection"]) is str and re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", state["selection"])):
+        selection = state["selection"]
+    elif album_entry and scene == "album" and state.keys() == {"scene", "selection"} and state["selection"] in (
+            "page_1", "page_2"):
         selection = state["selection"]
     else:
         raise Refused("explore_settlement")
@@ -488,7 +492,8 @@ def _hy_rhythm_window(value, prior, action, state, enabled, media):
 
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
                                    progress=lambda _: None, diagnostic=False, acceptance_timing=False, dialogue_timing=False,
-                                   extended_continuation=False, rhythm_entry=False, rhythm_window=False):
+                                   extended_continuation=False, rhythm_entry=False, rhythm_window=False,
+                                   album_entry=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
     from owned_explorer_pipe import (EXTENDED_OWNED_CONTINUATION_ACTIONS, OWNED_CONTINUATION_ACTIONS,
                                      OwnedActionWindow, OwnedPort, start_owned_port)
@@ -502,10 +507,13 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
             or type(extended_continuation) is not bool or extended_continuation and not dialogue_timing
             or type(rhythm_entry) is not bool
             or rhythm_entry and (not diagnostic or acceptance_timing or dialogue_timing or extended_continuation)
-            or type(rhythm_window) is not bool or rhythm_window and not rhythm_entry):
+            or type(rhythm_window) is not bool or rhythm_window and not rhythm_entry
+            or type(album_entry) is not bool
+            or album_entry and (not diagnostic or acceptance_timing or dialogue_timing or rhythm_entry)):
         raise Refused("explore_state")
-    state_validator = partial(_hy_pointer_state, rhythm_entry=True) if rhythm_entry else _hy_pointer_state
-    flag = ("--hy-pointer-rhythm-window-diagnostic-v1" if rhythm_window else
+    state_validator = partial(_hy_pointer_state, rhythm_entry=rhythm_entry, album_entry=album_entry)
+    flag = ("--hy-pointer-album-diagnostic-v1" if album_entry else
+            "--hy-pointer-rhythm-window-diagnostic-v1" if rhythm_window else
             "--hy-pointer-rhythm-diagnostic-v1" if rhythm_entry else
             "--hy-pointer-dialogue-diagnostic-v1" if dialogue_timing else
             "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1")
@@ -515,6 +523,8 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     codes = {**_HY_POINTER_CODES, "advance": b"A"} if diagnostic and not acceptance_timing else _HY_POINTER_CODES
     if rhythm_entry:
         codes = {**codes, "play": b"P"}
+    if album_entry:
+        codes = {**codes, **_HY_ALBUM_CODES}
     if rhythm_window:
         options["action_window"] = OwnedActionWindow("play", _HY_PLAY_WINDOW_RECEIVE_SECONDS, _hy_rhythm_window)
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),

@@ -8,6 +8,7 @@ signal pointer_release_received(scope: StringName, action: String)
 signal title_pointer_dispatched(action: String, accepted: bool)
 ## Ordinary Song Select release dispatch, separate from both hit and paint.
 signal song_pointer_dispatched(action: String, result: String)
+signal album_pointer_dispatched(action: String, result: String)
 
 const AppState = KogadoHyMainPlayer.AppState
 const OpeningStop = KogadoHyMainPlayer.OpeningStop
@@ -131,10 +132,15 @@ func _album_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		if not renderer.album_has_capture():
 			return
 		var action := renderer.release_album(pos, player.album_page)
-		renderer.set_album_button_hover(pos)
-		if action.type == "exit" or (action.type == "page" and int(action.page) != player.album_page):
-			commands.album(action) # Action owns presentation.
-		else:
+		var changed := renderer.set_album_button_hover(pos) or bool(action.get("tile_changed", false))
+		var semantic := renderer.album_release_action(action, player.album_page)
+		if not semantic.is_empty():
+			if pointer_release_received.has_connections():
+				pointer_release_received.emit(&"album", semantic)
+			var result := commands.album(action) # Action owns presentation.
+			if album_pointer_dispatched.has_connections():
+				album_pointer_dispatched.emit(semantic, result)
+		elif changed:
 			player._render_current_state()
 		return
 	if not mb.pressed or renderer.album_has_capture():
@@ -144,7 +150,7 @@ func _album_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		var hit := renderer.press_album(pos, player.album_page)
 		if hit.type == "thumb" and not commands.album(hit).is_empty():
 			return # OnMouseDown, unlike Page/Exit.
-		if hover_changed or renderer.album_has_capture():
+		if hover_changed or hit.get("tile_changed", false):
 			player._render_current_state()
 		return
 	handle_logical_click(pos, mb.button_index)
@@ -223,10 +229,18 @@ func _pointer_allowed() -> bool:
 	return not player.is_inside_tree() or (_focused and player.is_visible_in_tree())
 
 
-func owns_song_pointer() -> bool:
+func _owns_extra_pointer() -> bool:
 	# Match the player wipe gate and the same effective owner as pointer routing.
 	return player.is_inside_tree() and player.can_process() and player.is_processing_input() and _pointer_allowed() \
-		and not player._page_wipe.active() and not player._menu_owns_input() and player.app_state == AppState.SONG_SELECT
+		and not player._page_wipe.active() and not player._menu_owns_input()
+
+
+func owns_song_pointer() -> bool:
+	return player.app_state == AppState.SONG_SELECT and _owns_extra_pointer()
+
+
+func owns_album_pointer() -> bool:
+	return player.app_state == AppState.ALBUM_MENU and player.album_viewing_cg < 0 and _owns_extra_pointer()
 
 
 func observe_pointer_actions() -> Dictionary:
@@ -424,6 +438,8 @@ func _dispatch_title_pointer(action: String) -> void:
 			title_pointer_dispatched.emit(action, result in ["start_dacapo", "open_side"])
 		"free_play":
 			title_pointer_dispatched.emit(action, result == "open_song_select")
+		"album":
+			title_pointer_dispatched.emit(action, result == "open_album")
 
 
 func _keycode_to_musicu_char(ke: InputEventKey) -> String:

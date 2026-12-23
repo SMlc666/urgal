@@ -287,6 +287,7 @@ func _run() -> void:
 	p.free()
 	DirAccess.remove_absolute(bgm_dir)
 	DirAccess.remove_absolute(game_root)
+	failures += await preload("res://tests/kogado_hy/hy_music_clock_witness.gd").new().run(self)
 	var dir := OS.get_environment("URGAL_SR_DIR")
 	if not dir.is_empty():
 		await _real(dir)

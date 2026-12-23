@@ -253,9 +253,15 @@ func _phase_pixels(p: KogadoHyMainPlayer, probe: CanvasProbe, outgoing: Image, t
 				label + " Noise tick%d removes Wait pixels by native mask at %s" % [tick, loc])
 	_button(load_at, true) # No matching press can leak from inside the wipe.
 	before = probe.counts
+	var terminal: Array[Array] = []
+	var witness := func(seq: int) -> void: terminal.append([seq, p.app_state, probe.pixels == title.get_data()])
+	p._title_return.terminal_title_submitted.connect(witness)
 	p._process(16.0 / 30.0)
+	p._title_return.terminal_title_submitted.disconnect(witness)
 	_expect(p.app_state == p.AppState.TITLE and _copy(p).get_data() == title.get_data() and probe.matches(before, 1, title),
 		label + " terminal Title pixels become the only active page and texture")
+	_expect(terminal == [[p.framebuffer.perf_submit_sequence, p.AppState.TITLE_RETURN, true]],
+		label + " endpoint receipt is exactly the submitted full Title image before ownership unlock")
 	before = probe.counts
 	_button(load_at, false)
 	_expect(p.app_state == p.AppState.TITLE and probe.matches(before, 0, title),
