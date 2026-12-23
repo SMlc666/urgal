@@ -76,6 +76,10 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/asset_free_ci_guard.sh
+          if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
+            # The source checkout runs the strict guard again before generated files exist.
+            bash tools/checkout_siglus_ci_source.sh
+          fi
           python3 tools/prepare_entis.py
           apps/entis/godot_port/tools/install_ci_godot.sh
 
@@ -119,7 +123,6 @@ jobs:
           bash native/build_linux.sh
           bash native/build_android.sh
           if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
-            bash tools/checkout_siglus_ci_source.sh
             CARGO_TARGET_DIR="$RUNNER_TEMP/siglus-android-target" bash native/cores/siglus/build_android.sh
           fi
           python3 tools/prepare_entis_player.py --android-codec
