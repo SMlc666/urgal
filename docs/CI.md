@@ -11,9 +11,9 @@ in an existing lane or a reproducible script, not a new persistent workflow.
 | [Android CI](../.github/workflows/urgal-android-apk.yml) | Urgal or Entis debug APK, plus native ARM64 Android/Bionic codec via the `bionic` lane. APK build, signature and virtual tests do not establish handset/device behavior. |
 
 The existing approved workflows `manual-opening-draft.yml`,
-`native-runtime-profile.yml`, `seed-opening-original-cache.yml` and
-`windows-original-opening.yml` retain their own owner/ref/preflight/environment
-boundaries. They are not required for asset-free runs. The native-profile
+`native-runtime-profile.yml`, `seed-opening-original-cache.yml`,
+`verify-private-asset-release.yml` and `windows-original-opening.yml` retain
+their own owner/ref/preflight/environment boundaries. They are not required for asset-free runs. The native-profile
 workflow also keeps its generated cross-OS cache/contract preflight. Do not
 move original asset, credential, cache-warming or release checks into the
 unprivileged workflows.
@@ -105,7 +105,29 @@ API boundary of each retired implementation. Dynamic discovery and documented
 operator entry points count as reachability. This is not a claim about
 possible local callers outside the repository.
 
+## Private Release verification
+
+Only the repository owner may dispatch **Verify private encrypted Release
+bundle** on canonical `main`, with `confirm` enabled. It is not a PR workflow
+and does not start a game, unpack the inner ZIP, warm a public cache, or
+publish an artifact. The selected sibling private repository, Release and
+file layout are code-bound. The job needs the read-only Contents
+fine-grained token restricted to the private asset repository, the existing
+7z password, and the independently pinned SHA-256 of the private manifest
+as three Actions secrets (`PRIVATE_ASSETS_TOKEN`,
+`URGAL_PRIVATE_ASSETS_PASSWORD`, `URGAL_PRIVATE_ASSETS_MANIFEST_SHA256`).
+Do not supply a hash or key as a public dispatch input or commit the manifest.
+It streams ordered ciphertext and verifies the individual parts and the
+combined ciphertext before decoding. It then verifies the raw ZIP pin,
+publishes it only inside the runner's private temporary directory, and
+cleans up that directory. This is a transport/integrity proof, not game
+acceptance or Release publishing.
+
 ## Durable tool admissions
+
+- `tools/private_release_assets.py`: owner/main-only private Release transport, bounded exact ciphertext and raw ZIP verification, and private atomic staging; no artifact/cache upload.
+- `tools/private_release_assets_requirements.txt`: reviewed binary-wheel hashes for the private verification workflow's stock 7z decoder and its dependencies on Ubuntu 24.04 x86_64.
+- `tools/test_private_release_assets.py`: generated AES/header-encrypted fixture, mocked GitHub transport, redirect credential, integrity and cleanup controls; no network or proprietary assets.
 
 - `tools/run_hy_desktop_mode_x11.sh`: Runtime CI launches the ordinary generated Hy desktop-mode test in a bounded Xvfb session with a real Openbox window manager and validates the actual owned X11 window state and client geometry. Cleans up its own fixture and window manager, requires the native success marker, and uses no original game or external display. Run `GODOT_BIN=/path/to/pinned/godot bash tools/run_hy_desktop_mode_x11.sh` after the native asset-free build with signed Noble `xvfb`, `xauth`, `openbox`, and `x11-utils`.
 

@@ -12,6 +12,7 @@ CORE = {"asset-free-runtime.yml", "platform-probes.yml", "siglus-core-ci.yml", "
 APPROVED_ORIGINAL = {
     "manual-opening-draft.yml", "native-runtime-profile.yml",
     "seed-opening-original-cache.yml", "windows-original-opening.yml",
+    "verify-private-asset-release.yml",
 }
 BUDGETS = {
     # Allow the reviewed host lifecycle and explicit no-authored-form guards,
