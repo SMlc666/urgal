@@ -14,7 +14,7 @@ import tempfile
 from threading import Thread
 import uuid
 
-from compare import MAX_EXPLORE_DEPTH, Refused, _json
+from compare import Refused, _json
 
 PROJECT = Path(__file__).resolve().parents[2]
 _BASE_ENV = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL"})
@@ -420,16 +420,19 @@ def _hy_dialogue_timing(value, prior, action, state, enabled, media):
 
 
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
-                                   progress=lambda _: None, diagnostic=False, acceptance_timing=False, dialogue_timing=False):
+                                   progress=lambda _: None, diagnostic=False, acceptance_timing=False, dialogue_timing=False,
+                                   extended_continuation=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
-    from owned_explorer_pipe import OwnedPort, start_owned_port
+    from owned_explorer_pipe import (EXTENDED_OWNED_CONTINUATION_ACTIONS, OWNED_CONTINUATION_ACTIONS,
+                                     OwnedPort, start_owned_port)
 
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            HY_POINTER_ADAPTER)
     # Do not interpret unsampled media as absent or semantic zeroes as timing.
     if profile.get("events") != _HY_POINTER_EVENTS:
         raise Refused("explore_state")
-    if type(dialogue_timing) is not bool or dialogue_timing and (not diagnostic or acceptance_timing):
+    if (type(dialogue_timing) is not bool or dialogue_timing and (not diagnostic or acceptance_timing)
+            or type(extended_continuation) is not bool or extended_continuation and not dialogue_timing):
         raise Refused("explore_state")
     flag = ("--hy-pointer-dialogue-diagnostic-v1" if dialogue_timing else
             "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1")
@@ -439,7 +442,8 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     codes = {**_HY_POINTER_CODES, "advance": b"A"} if diagnostic and not acceptance_timing else _HY_POINTER_CODES
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
                             header, b"HY_POINTER_CHANNEL_V1 ", codes, _hy_pointer_state,
-                            timeout=65, action_limit=MAX_EXPLORE_DEPTH, progress=progress,
+                            timeout=65, action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
+                                                      else OWNED_CONTINUATION_ACTIONS), progress=progress,
                             verify_saves=_verify_hy_pointer_saves, acceptance_timing=acceptance_timing or dialogue_timing, **options)
 
 
@@ -484,13 +488,17 @@ def _entis_catalog_reason(value, state, enabled):
 
 
 def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=PROJECT,
-                                    progress=lambda _: None, acceptance_timing=False, story_successor=False):
+                                    progress=lambda _: None, acceptance_timing=False, story_successor=False,
+                                    extended_continuation=False):
     """Opt-in owned Entis semantic session, not the title-only pinned probe."""
-    from owned_explorer_pipe import start_owned_port
+    from owned_explorer_pipe import (EXTENDED_OWNED_CONTINUATION_ACTIONS, OWNED_CONTINUATION_ACTIONS,
+                                     start_owned_port)
 
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            ENTIS_INPUT_ADAPTER)
-    if profile.get("events") != _ENTIS_INPUT_EVENTS or type(story_successor) is not bool or (story_successor and acceptance_timing):
+    if (profile.get("events") != _ENTIS_INPUT_EVENTS or type(story_successor) is not bool
+            or (story_successor and acceptance_timing) or type(extended_continuation) is not bool
+            or (extended_continuation and not story_successor)):
         raise Refused("explore_state")
     args = (str(game), "--owned-story-successor") if story_successor else (str(game),)
     codes = {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A"} if story_successor else _ENTIS_INPUT_CODES
@@ -498,7 +506,8 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
                             "--entis-input-channel-v1", args, header, b"ENTIS_INPUT_CHANNEL_V1 ",
                             codes, parse, timeout=65,
-                            action_limit=MAX_EXPLORE_DEPTH, progress=progress, acceptance_timing=acceptance_timing,
+                            action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
+                                          else OWNED_CONTINUATION_ACTIONS), progress=progress, acceptance_timing=acceptance_timing,
                             **({"catalog_reason_validator": _entis_catalog_reason} if story_successor else {}))
 
 

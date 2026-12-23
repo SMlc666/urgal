@@ -9,14 +9,19 @@ import stat
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import monotonic
 from uuid import uuid4
 
-from compare import MAX_EXPLORE_DEPTH, Refused, _discovery_view, _header, _json, _state_key, read_trace
+from compare import Refused, _discovery_view, _header, _json, _state_key, read_trace
 from title_channel import TIMEOUT, _BASE_ENV, _ISOLATED, _stream, accepted_action
 
 
 _BAD = object()
 MAX_ACCEPTANCE_DURATION_US = 60_000_000
+OWNED_CONTINUATION_ACTIONS = 8
+EXTENDED_OWNED_CONTINUATION_ACTIONS = 16
+_EXTENDED_FLAG = "--owned-extended-continuation"
+_EXTENDED_WALL_SECONDS = 240
 
 
 def _check(ok):
@@ -58,12 +63,14 @@ def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda 
             raise Refused("explore_view")
         return state, offered
 
+    _check(type(port.action_limit) is int and port.action_limit in
+           (OWNED_CONTINUATION_ACTIONS, EXTENDED_OWNED_CONTINUATION_ACTIONS))
     view = observe()
     if _header(profile, "right", port.header) != "ready" or dict(view[0][1]) != initial:
         raise Refused("explore_view")
     states = [dict(view[0][1])]
     visits = {}
-    for _ in range(MAX_EXPLORE_DEPTH):
+    for _ in range(port.action_limit):
         enabled = view[1]
         if not enabled:
             break
@@ -81,6 +88,7 @@ def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda 
             raise Refused("explore_settlement")
         visits[action] = visits.get(action, 0) + 1
         states.append(dict(view[0][1]))
+    _check(len(port.history) == len(states) - 1)
     return states, "action_limit" if view[1] else "actions_unverified"
 
 
@@ -98,6 +106,8 @@ class OwnedPort:
         self.proc, self.header, self.nonce = proc, header, nonce
         self.prefix, self.codes, self.map_state = prefix, codes, map_state
         self.timeout, self.action_limit = timeout, action_limit
+        self._deadline = (monotonic() + _EXTENDED_WALL_SECONDS
+                          if action_limit == EXTENDED_OWNED_CONTINUATION_ACTIONS else None)
         self.closed_refusals = closed_refusals
         self.actions = {name: partial(self.act, name) for name in codes}
         self.history = []
@@ -134,9 +144,16 @@ class OwnedPort:
             pass
         self.records.put(_BAD)
 
+    def _remaining(self):
+        if self._deadline is None:
+            return self.timeout
+        remaining = self._deadline - monotonic()
+        _check(remaining > 0)
+        return min(self.timeout, remaining)
+
     def _next(self):
         try:
-            return self.records.get(timeout=self.timeout)
+            return self.records.get(timeout=self._remaining())
         except Empty as exc:
             raise Refused("explore_action_receipt") from exc
 
@@ -150,7 +167,7 @@ class OwnedPort:
         if self.closed_refusals is not None and set(row) == keys | {"phase"} and row["kind"] == "refused":
             phase = row["phase"]
             _check(type(phase) is str and phase in self.closed_refusals.get(kind, ()))
-            _check(self._next() is None and _exit_code(self.proc, self.timeout) == 2)
+            _check(self._next() is None and _exit_code(self.proc, self._remaining()) == 2)
             raise OwnedPortFailure(phase)
         _check(set(row) == fields | keys and row["kind"] == kind)
         return row
@@ -215,6 +232,7 @@ class OwnedPort:
         return {"state": self.state, "enabled": list(self.enabled), "terminal": False, "catalog_complete": False}
 
     def _send(self, code):
+        self._remaining()  # An expired extended lane must not send another input.
         self._parked(closing=code == b"X")
         request = f"{self.nonce}:{len(self.history)}:".encode("ascii") + code
         self._close_only = False
@@ -241,7 +259,7 @@ class OwnedPort:
         if self._catalog_reason_validator is not None:
             self._catalog_reason = self._catalog_reason_validator(row["catalog_reason"], self.state, self.enabled)
         progress("port_child_exit")
-        _check(self._next() is None and _exit_code(self.proc, self.timeout) == 0)
+        _check(self._next() is None and _exit_code(self.proc, self._remaining()) == 0)
         self._closed = True
 
 
@@ -277,7 +295,8 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
                      session_factory=OwnedPort, timeout=TIMEOUT, action_limit=2, progress=lambda _: None,
                      verify_saves=None, acceptance_timing=False, catalog_reason_validator=None):
     """Start only the owned child specified by a trusted local adapter."""
-    _check(type(action_limit) is int and 1 <= action_limit <= MAX_EXPLORE_DEPTH
+    _check(type(action_limit) is int and (1 <= action_limit <= OWNED_CONTINUATION_ACTIONS
+           or action_limit == EXTENDED_OWNED_CONTINUATION_ACTIONS)
            and type(acceptance_timing) is bool
            and (catalog_reason_validator is None or callable(catalog_reason_validator)))
     nonce = uuid4().hex
@@ -297,6 +316,8 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
             env["URGAL_OWNED_EXPLORER_SAVE_DIR"] = save_dir.as_posix()
         argv = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
                 "res://" + script, "--", flag, nonce, *args]
+        if action_limit == EXTENDED_OWNED_CONTINUATION_ACTIONS:
+            argv.append(_EXTENDED_FLAG)
         if acceptance_timing:
             argv.append("--owned-acceptance-timing")
         timing_options = {"acceptance_timing": True} if acceptance_timing else {}

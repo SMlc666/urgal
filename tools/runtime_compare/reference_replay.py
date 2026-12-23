@@ -12,7 +12,7 @@ from io import BytesIO
 import json
 import re
 
-from compare import (MAX_ENABLED, MAX_EXPLORE_DEPTH, NAME, Refused, _event, _explore_error,
+from compare import (MAX_ENABLED, MAX_EXPLORE_DEPTH, NAME, TOKEN, Refused, _event, _explore_error,
                      _header, _json, _keys, _match, _require, _state_key, explore, read_trace)
 
 MAX_RECORDING_BYTES = 32 * 1024
@@ -20,7 +20,7 @@ _ORIGINS = frozenset({"provided_reference", "generated_fixture"})
 _REFUSALS = frozenset({
     "recording_origin", "recording_scope", "recording_size", "recording_pin",
     "recording_shape", "recording_view", "recording_edge", "recording_no_action",
-    "recording_media_coverage",
+    "recording_media_coverage", "recording_initial",
 })
 
 
@@ -91,7 +91,7 @@ def _media_binding(mode, ready_event, admit_media, before, action, target, rows,
         raise Refused("recording_media_coverage") from err
 
 
-def _load(profile, stream, pin, admit_state, mode, admit_media):
+def _load(profile, stream, pin, admit_state, mode, admit_media, required_initial):
     ready_event, media_event = _profile_scope(profile, mode)
     raw = stream.read(MAX_RECORDING_BYTES + 1)
     _require(type(raw) is bytes and len(raw) <= MAX_RECORDING_BYTES, "recording_size")
@@ -105,6 +105,7 @@ def _load(profile, stream, pin, admit_state, mode, admit_media):
     header = document["header"]
     _require(_header(profile, "left", header) == "ready", "adapter_unavailable")
     views, edges, bindings = [_ready_view(profile, document["initial"], admit_state, ready_event)], [], []
+    _require(required_initial is None or views[0]["state"]["fields"] == required_initial, "recording_initial")
     for edge in document["steps"]:
         _require(_keys(edge, ("action", "window", "ready") if mode == "semantic"
                        else ("action", "window", "ready", "media"))
@@ -190,13 +191,14 @@ class _MediaRight:
 
 
 def replay_recorded_reference(profile, stream, start_right, *, source, expected_sha256, admit_state,
-                              mode="semantic", admit_media=None):
+                              mode="semantic", admit_media=None, required_initial=None):
     """Validate a closed reference path before opening any owned right session.
 
     `source` and `expected_sha256` come from a trusted caller's admitted
     provenance, not from the recording. `admit_state` validates the typed
     row against this adapter's scoped semantic values. Both it and
-    `start_right` are code-supplied, not file-selected. A path may match while
+    `start_right` are code-supplied, not file-selected. The caller can require
+    the same starting fields as its independently initialized right. A path may match while
     the overall catalog remains unverified. The opt-in audio and visual modes
     accept generated fixtures only and require an independent per-edge coverage
     admission plus an equal code-bound owned observation scope. They compare
@@ -212,7 +214,8 @@ def replay_recorded_reference(profile, stream, start_right, *, source, expected_
         _require(callable(admit_state), "recording_scope")
         _require(mode_ok and (admit_media is None if mode == "semantic"
                              else source == "generated_fixture" and callable(admit_media)), "recording_scope")
-        header, views, edges, bindings = _load(profile, stream, expected_sha256, admit_state, mode, admit_media)
+        header, views, edges, bindings = _load(profile, stream, expected_sha256, admit_state,
+                                               mode, admit_media, required_initial)
     except (ValueError, OSError, RecursionError) as err:
         reason = str(err) if isinstance(err, Refused) else None
         return {**result, "profile": profile["id"], "status": "not_run",
@@ -237,5 +240,56 @@ def replay_recorded_reference(profile, stream, start_right, *, source, expected_
     if report["status"] == "pass":
         # Even complete catalogs for a single supplied path cannot establish
         # live-original or comprehensive parity from a stored recording.
-        report.update(status="not_run", recorded_path_status="pass", first={"kind": "only_recorded_path"})
+        report.update(status="not_run", first={"kind": "only_recorded_path"})
+    # A complete observed path can match even if the owned adapter cannot
+    # qualify either catalog. Every edge still needs closed evidence.
+    results = report["results"]
+    if len(results) == len(edges) + 1 and all(
+            row.get("action_window_status", row["status"]) == "pass" for row in results[1:]):
+        report["recorded_path_status"] = "pass"
     return {**result, **report}
+
+
+def replay_owned_semantic_reference(engine, stream, *, reference_identity, source, expected_sha256,
+                                    godot, game, project, port_tree):
+    """Bind an admitted recording to one ordinary, owned Godot session factory.
+
+    Trusted code supplies the engine, verified staged game, imported Godot
+    project and tree, and independent reference identity and recording pin.
+    The stream never selects a program, path, adapter, or observation scope.
+    Both actual right adapters report incomplete catalogs; this compares only
+    typed acceptance/ready evidence, not original-live, timing, or media.
+    """
+    import title_channel as channel
+
+    _require(type(engine) is str and engine in ("hy", "entis"), "recording_scope")
+    _require(_keys(reference_identity, ("adapter", "fingerprint"))
+             and _match(NAME, reference_identity["adapter"])
+             and _match(TOKEN, reference_identity["fingerprint"]), "recording_origin")
+    _require(type(port_tree) is str and re.fullmatch(r"[0-9a-f]{40}", port_tree), "unsupported_fingerprint")
+
+    if engine == "hy":
+        adapter, events = channel.HY_POINTER_ADAPTER, channel._HY_POINTER_EVENTS
+        launcher, options = channel.start_hy_authored_pointer_port, {"diagnostic": True}
+        initial = {"scene": "title", "selection": "none"}
+
+        def admit_state(row):
+            fields = row["fields"]
+            wire = {"scene": fields["scene"]} if fields["selection"] == "none" else fields
+            return channel._hy_pointer_state(wire)["fields"] == fields
+    else:
+        adapter, events = channel.ENTIS_INPUT_ADAPTER, channel._ENTIS_INPUT_EVENTS
+        launcher, options = channel.start_entis_authored_input_port, {"story_successor": True}
+        initial = {"scene": "title", "modal_depth": 0}
+
+        def admit_state(row):
+            fields = row["fields"]
+            return channel._entis_input_state(fields, story_successor=True)["fields"] == fields
+
+    _require(reference_identity["adapter"] != adapter, "recording_origin")
+    profile = {"schema": 1, "id": f"{engine}_owned_recorded_semantic", "left": dict(reference_identity),
+               "right": {"adapter": adapter, "fingerprint": port_tree},
+               "events": events, "route": [{"expect": "scene.ready"}]}
+    right = partial(launcher, godot, profile, game, port_tree=port_tree, project=project, **options)
+    return replay_recorded_reference(profile, stream, right, source=source, expected_sha256=expected_sha256,
+                                     admit_state=admit_state, required_initial=initial)

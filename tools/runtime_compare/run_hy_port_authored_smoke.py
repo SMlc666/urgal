@@ -92,17 +92,20 @@ def _pointer_actions(fields, *, story=False):
     raise Refused("explore_view")
 
 
-def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptance_timing=False):
+def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptance_timing=False,
+                  extended_continuation=False):
     profile = {"right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}, "events": _HY_POINTER_EVENTS}
 
     def record(step):
         progress(_PORT_STEPS.get(step, step))
 
     progress("port_launch")
+    if type(extended_continuation) is not bool or extended_continuation and acceptance_timing:
+        return "POINTER_UNVERIFIED", 2
     try:
         with start_hy_authored_pointer_port(godot, profile, game, port_tree=tree, project=root,
                                             diagnostic=True, progress=record,
-                                            acceptance_timing=acceptance_timing,
+                                            acceptance_timing=acceptance_timing, extended_continuation=extended_continuation,
                                             **({"dialogue_timing": True} if not acceptance_timing else {})) as port:
             states, frontier = walk_owned_actions(profile, port, {"scene": "title", "selection": "none"},
                                                  lambda fields: _pointer_actions(fields, story=not acceptance_timing), record)
@@ -130,9 +133,10 @@ def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptanc
 
 
 def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, progress=lambda _: None,
-            acceptance_timing=False):
+            acceptance_timing=False, extended_continuation=False):
     progress("fixture_identity")
-    if acceptance_timing and not continuous_pointer:
+    if (acceptance_timing and not continuous_pointer or type(extended_continuation) is not bool
+            or extended_continuation and (not continuous_pointer or acceptance_timing)):
         return "POINTER_UNVERIFIED", 2
     installed = root / "native/bin/windows/urgal_native.dll"
     if (game != run / "game" or godot != run / "godot/Godot_v4.7-stable_win64_console.exe"
@@ -170,7 +174,8 @@ def outcome(game, godot, run, codec, *, continuous_pointer=False, root=ROOT, pro
     try:
         shutil.copyfile(codec, installed)
         if continuous_pointer:
-            return _pointer_only(game, godot, tree, root, progress, acceptance_timing=acceptance_timing)
+            return _pointer_only(game, godot, tree, root, progress, acceptance_timing=acceptance_timing,
+                                 extended_continuation=extended_continuation)
         for name, script, delivery, extras, required in CASES:
             env = isolated_env(run, name, game if delivery == "env" else None)
             user_args = (str(game),) if delivery == "arg" else extras
@@ -216,9 +221,13 @@ def main():
                         help="sample scoped owned Godot offers instead of running the fixed smoke suite")
     parser.add_argument("--owned-acceptance-timing", action="store_true",
                         help="report engine-local acceptance-to-ready durations in continuous pointer mode")
+    parser.add_argument("--owned-extended-continuation", action="store_true",
+                        help="allow sixteen owned story actions instead of eight")
     a = parser.parse_args()
     if a.owned_acceptance_timing and not a.continuous_pointer:
         parser.error("--owned-acceptance-timing requires --continuous-pointer")
+    if a.owned_extended_continuation and (not a.continuous_pointer or a.owned_acceptance_timing):
+        parser.error("--owned-extended-continuation requires --continuous-pointer without --owned-acceptance-timing")
     phase = "fixture_identity"
 
     def progress(step):
@@ -229,7 +238,8 @@ def main():
     try:
         label, code = outcome(*(path.resolve(strict=True) for path in (a.game, a.godot, a.run, a.codec)),
                               continuous_pointer=a.continuous_pointer, progress=progress,
-                              acceptance_timing=a.owned_acceptance_timing)
+                              acceptance_timing=a.owned_acceptance_timing,
+                              extended_continuation=a.owned_extended_continuation)
     except (OSError, subprocess.SubprocessError, ValueError):
         label, code = "PORT_HOST_UNAVAILABLE", 2
     if a.continuous_pointer:

@@ -27,9 +27,12 @@ static func _state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	var timing := args.size() == 4 and args[3] == WIRE.ACCEPTANCE_TIMING_FLAG
-	var story := args.size() == 4 and args[3] == "--owned-story-successor"
-	if (args.size() != 3 and not timing and not story) or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
+	var options := args.slice(3)
+	var extended := options == PackedStringArray(["--owned-story-successor", WIRE.EXTENDED_CONTINUATION_FLAG])
+	var timing := options == PackedStringArray([WIRE.ACCEPTANCE_TIMING_FLAG])
+	var story := extended or options == PackedStringArray(["--owned-story-successor"])
+	if args.size() < 3 or (not options.is_empty() and not timing and not story) \
+			or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
 			or not args[2].is_absolute_path() or not DirAccess.dir_exists_absolute(args[2]) \
 			or not ClassDB.class_exists("YzkCodec"):
 		quit(2)
@@ -43,6 +46,7 @@ func _run() -> void:
 	var launcher := LAUNCHER.instantiate() as UrgalLauncher
 	launcher.save_root = folder.path_join("saves")
 	root.add_child(launcher)
+	var action_limit := WIRE.EXTENDED_CONTINUATION_ACTIONS if extended else WIRE.CONTINUATION_ACTIONS
 	var step := -1
 	var catalog_reason := ""
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
@@ -54,7 +58,7 @@ func _run() -> void:
 			var view := session.observe()
 			if not view.is_empty() and view.state.scene == "title" and not view.candidates.is_empty():
 				step = await WIRE.serve(session, args[1], PREFIX, codes, _state.bind(session),
-					Callable(), Callable(), PackedStringArray(), WIRE.MAX_ACTIONS, {}, timing)
+					Callable(), Callable(), PackedStringArray(), action_limit, {}, timing)
 				break
 		if story:
 			catalog_reason = session.catalog_reason
