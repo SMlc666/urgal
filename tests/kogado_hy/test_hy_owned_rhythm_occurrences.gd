@@ -5,15 +5,16 @@ extends "res://tests/kogado_hy/test_hy_launcher.gd"
 const Sequence := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_occurrences.gd")
 const KEY_BUS := &"GeneratedRhythmKeyOnly"
 const RETURN_MODES := ["normal", "flat", "silent", "gap", "normal-alt",
-	"visual-normal", "visual-clef", "visual-upper", "visual-hidden"]
+	"visual-normal", "visual-clef", "visual-upper", "visual-hidden", "multi"]
 
 
 class FlatVisualModel extends HyMusicuController:
 	var source: HyMusicuController
+	var flat_index := 1
 	func get_visible_notes(ahead: int = 264600, behind: int = 44100) -> Array[Dictionary]:
 		var out := source.get_visible_notes(ahead, behind)
 		for i in out.size():
-			if is_same(out[i], source.notes[1]):
+			if is_same(out[i], source.notes[flat_index]):
 				out[i] = out[i].duplicate()
 				# Drop bounce only from the visual copy; never touch receiver
 				# timing, judgment or the actual row and score.
@@ -79,9 +80,10 @@ static func _make_owned_pair(game: String, kind: String, shape: int, returning :
 			"songtitle": UrgalSurface.new(100, 25, Color.ORANGE).image.save_png_to_buffer(),
 			"song": chart.to_ascii_buffer(),
 			"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()})
+		var quiet_second := kind in ["silent", "multi"]
 		_write_pack_entries(directory.path_join("Key.pak"), {
-			"key1": _cue(440, kind == "silent" and shape == 1),
-			"key2": _cue(660, kind == "silent" and shape == 0)})
+			"key1": _cue(440, quiet_second and shape == 1),
+			"key2": _cue(660, quiet_second and shape == 0)})
 
 
 static func _cue(hz: int, blank: bool) -> PackedByteArray:
@@ -97,8 +99,10 @@ static func _cue(hz: int, blank: bool) -> PackedByteArray:
 
 static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
 	var foil: HyMusicuRenderer
-	if kind == "flat":
-		foil = FlatRenderer.new()
+	if kind in ["flat", "multi"]:
+		var flat := FlatRenderer.new()
+		flat.view.flat_index = 0 if kind == "multi" else 1
+		foil = flat
 	elif kind in ["clef", "upper", "hidden"]:
 		foil = SecondVisualFoil.new()
 		foil.kind = kind

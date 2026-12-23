@@ -399,7 +399,36 @@ def _extra_action_check(sessions, views):
     return "pass", None
 
 
-def _window_proof(profile, first, traces):
+def _aligned_payload_positions(traces, keys):
+    # Whole-window type order plus scope-bound identities for repeats.
+    # Equal totals alone cannot align missing, reordered or ambiguous rows.
+    left, right = (traces[side] for side in SIDES)
+    if len(left) != len(right):
+        return ()
+    repeats = Counter(row["event"] for row in left)
+    seen, changes = set(), []
+    for i, (a, b) in enumerate(zip(left, right)):
+        name = a["event"]
+        if name != b["event"]:
+            return ()
+        fields = keys.get(name)
+        if fields is None:
+            if repeats[name] > 1:
+                return ()
+        else:
+            av, bv = (tuple(row["fields"][field] for field in fields) for row in (a, b))
+            key = name, av
+            if av != bv or key in seen:
+                return ()
+            seen.add(key)
+        if 0 < i < len(left) - 1:
+            wrong = tuple(sorted(field for field in a["fields"] if a["fields"][field] != b["fields"][field]))
+            if wrong:
+                changes.append((i, name, wrong))
+    return tuple(changes)
+
+
+def _window_proof(profile, first, traces, aligned_payload_keys):
     # Replay the same ordered typed evidence, even for a matching window.
     # Keep the verdict, including timing class/side, but not raw time values.
     # The comparison itself still enforces the declared timing tolerances.
@@ -417,7 +446,9 @@ def _window_proof(profile, first, traces):
                        for i, (a, b) in enumerate(zip(traces["left"], traces["right"]))
                        if (limit := profile["events"][a["event"]].get("max_delta_us")) is not None
                        and abs(delta := b["t_us"] - a["t_us"]) > limit)
-    return signature, digest, timing
+    payload = _aligned_payload_positions(traces, aligned_payload_keys) \
+        if first and aligned_payload_keys is not None else ()
+    return signature, digest, timing, payload
 
 
 def _event_count_diffs(traces):
@@ -440,7 +471,8 @@ def _read_action_trace(profile, side, callback):
     return rows
 
 
-def _explore_action(profile, sessions, views, action, *, observe, event_counts=None, report_extra_actions=False):
+def _explore_action(profile, sessions, views, action, *, observe, event_counts=None, report_extra_actions=False,
+                    aligned_payload_keys=None):
     callbacks = {side: sessions[side].actions.get(action) for side in SIDES}
     for side, fn in callbacks.items():
         if not callable(fn):
@@ -492,7 +524,10 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
             return "diff", first or {"kind": "state_mismatch"}, None
     if status == "diff" and event_counts is not None:
         event_counts.update(_event_count_diffs(traces))
-    checkpoint = (reached, _window_proof(profile, first, traces))
+    # Legacy catalog mode can preserve a single closed-window discrepancy
+    # when one terminal claim is unverified; do not expand it into a list.
+    keys = aligned_payload_keys if _same_settlement(reached) else None
+    checkpoint = (reached, _window_proof(profile, first, traces, keys))
     if report_extra_actions:
         checkpoint += (catalog,)
     return status, first, checkpoint
@@ -500,7 +535,7 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
 
 def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
             prepare_right_first=False, report_event_counts=False, report_extra_actions=False,
-            continuous=False):
+            continuous=False, aligned_payload_keys=None):
     """Discover and compare a bounded original-led action tree.
 
     Only a trusted local harness calls this API. The factories return context
@@ -534,6 +569,14 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     Counts make no claim about which occurrence was missing or extra; equal
     totals do not imply equivalence. The first strict verdict is unchanged.
 
+    A trusted harness may opt into `aligned_payload_keys` (a dictionary
+    mapping event names to tuples of declared, scope-bound identity fields).
+    Only complete same-state windows with identical event-type order and
+    equal unique identities for every repeated type can list additional
+    changed payload positions. An empty dictionary admits unique types
+    only. The report contains up to eight positions and field names, never
+    values, identity or inferred matches after an insertion or reorder.
+
     With `report_extra_actions`, `catalog_complete: True` attests the whole
     enabled catalog and the meaning of `terminal` for the compared flow,
     not just known candidates or an ended measurement window. Both catalogs
@@ -552,6 +595,13 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     _require(type(report_event_counts) is bool, "explore_event_count_option")
     _require(type(report_extra_actions) is bool, "explore_extra_action_option")
     _require(type(continuous) is bool, "explore_continuous_option")
+    _require(aligned_payload_keys is None or type(aligned_payload_keys) is dict and all(
+        event in profile["events"] and type(fields) is tuple and bool(fields)
+        and all(type(field) is str and field in profile["events"][event]["fields"] for field in fields)
+        and len(set(fields)) == len(fields) for event, fields in aligned_payload_keys.items()),
+        "explore_payload_keys")
+    if aligned_payload_keys is not None:
+        aligned_payload_keys = dict(aligned_payload_keys)
     factories = {"left": start_left, "right": start_right}
     open_order = SIDES[::-1] if prepare_right_first else SIDES
 
@@ -580,7 +630,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             counts = event_counts if step == len(path) else None
             status, reason, checkpoint = _explore_action(
                 profile, sessions, views, action, observe=observe, event_counts=counts,
-                report_extra_actions=report_extra_actions)
+                report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys)
             if step < len(path) and checkpoint != checkpoints[path[:step]]:
                 return "not_run", {"kind": "replay_changed"}, None
             if checkpoint is None:
@@ -629,7 +679,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     else:
                         status, reason, checkpoint = _explore_action(
                             profile, sessions, views, action, observe=observe, event_counts=event_counts,
-                            report_extra_actions=report_extra_actions)
+                            report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys)
                 completed = True
             _require(completed, "explore_action_receipt")
             return outcomes
@@ -653,12 +703,19 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         if checkpoint is not None and event_counts:
             result["event_count_diffs"] = event_counts
         if checkpoint is not None and path:
-            timing = checkpoint[1][2]
+            _, _, timing, payload = checkpoint[1]
             if len(timing) > 1:
                 result["timing_diffs"] = {
                     "entries": [{"step": i, "event": event, "side": side}
                                 for i, event, side in timing[:MAX_EVENT_COUNT_DIFFS]],
                     "omitted_occurrences": max(0, len(timing) - MAX_EVENT_COUNT_DIFFS),
+                }
+            if payload and (len(payload) > 1 or reason["kind"] != "wrong_payload"):
+                result["aligned_payload_diffs"] = {
+                    "entries": [{"step": i, "event": event, "fields": list(fields)}
+                                for i, event, fields in payload[:MAX_EVENT_COUNT_DIFFS]],
+                    "total_occurrences": len(payload),
+                    "omitted_occurrences": max(0, len(payload) - MAX_EVENT_COUNT_DIFFS),
                 }
         if checkpoint is not None and report_extra_actions:
             catalog_status, catalog_reason = checkpoint[2]

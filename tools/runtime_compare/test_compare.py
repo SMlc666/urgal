@@ -211,6 +211,7 @@ class ExplorationTests(unittest.TestCase):
         self.calls, self.closed = [], []
         self.faults = set()
         self.extra_effects = {}
+        self.extra_payloads = {}
         self.catalogs = {}
 
     @staticmethod
@@ -320,6 +321,8 @@ class ExplorationTests(unittest.TestCase):
                     rows.extend(effects)
                     extra_time = 700 if (side, "early_extra_effects") in t.faults else 800
                     rows.extend(t.event(event, extra_time) for event in t.extra_effects.get(side, ()))
+                    rows.extend(t.event("effect.detail", extra_time, **fields)
+                                for fields in t.extra_payloads.get(side, ()))
                     rows.append(t.event("visual.end", 900, active=False))
                 if (side, "wrong_end_" + name) in t.faults:
                     rows.append(t.event("scene.ready", 1000, place="stale"))
@@ -808,6 +811,98 @@ class ExplorationTests(unittest.TestCase):
         report = self.run_explorer()
         self.assertEqual(report["results"][-1]["first"]["kind"], "missing_event")
         self.assertNotIn("timing_diffs", report["results"][-1])
+
+    def payload_fixture(self, count=2):
+        self.p["events"]["effect.detail"] = {"fields": {"identity": "str", "mode": "str"}}
+        self.extra_payloads = {side: [
+            {"identity": f"isolated-id-{i}", "mode": f"locally-held-{side}"} for i in range(count)
+        ] for side in ("left", "right")}
+
+    def test_bounded_payload_positions_leave_first_and_sibling_discovery_unchanged(self):
+        count = MAX_EVENT_COUNT_DIFFS + 3
+        self.payload_fixture(count)
+        self.graph["workshop"]["view_catalog"] = "attic"  # Sorted after the differing show_film.
+        self.graph["screen"]["finish"] = "attic"
+        legacy = self.run_explorer(report_event_counts=True)
+        calls = self.calls[:]
+        self.calls.clear()
+        report = self.run_explorer(report_event_counts=True,
+                                  aligned_payload_keys={"effect.detail": ("identity",)})
+        self.assertEqual(calls, self.calls)
+        edge = next(row for row in report["results"] if row["path"] == ("enter_shop", "show_film"))
+        self.assertEqual(edge.pop("aligned_payload_diffs"), {
+            "entries": [{"step": i, "event": "effect.detail", "fields": ["mode"]}
+                        for i in range(3, 3 + MAX_EVENT_COUNT_DIFFS)],
+            "total_occurrences": count, "omitted_occurrences": 3,
+        })
+        self.assertEqual(legacy, report)
+        self.assertNotIn("isolated-id-", repr(report))
+        self.assertNotIn("locally-held-", repr(report))
+        self.assertNotIn("event_count_diffs", edge)
+        self.assertEqual(report["results"][1]["status"], "pass")  # Independent root sibling.
+        self.assertEqual(report["results"][report["results"].index(edge) + 1], {
+            "path": ("enter_shop", "view_catalog"), "status": "pass", "first": None})
+        self.assertEqual(report["results"][-1], {
+            "path": ("enter_shop", "show_film", "finish"), "status": "pass", "first": None})
+
+    def test_earlier_timing_does_not_hide_a_later_independently_aligned_payload(self):
+        self.faults = {("right", "delay"), ("right", "audio_payload")}
+        edge = self.run_explorer(aligned_payload_keys={})["results"][-1]
+        self.assertEqual((edge["first"]["kind"], edge["first"]["event"]), ("late_event", "visual.begin"))
+        self.assertNotIn("timing_diffs", edge)  # No alignment of clocks across differing payloads.
+        self.assertEqual(edge["aligned_payload_diffs"], {
+            "entries": [{"step": 2, "event": "audio.on", "fields": ["bus"]}],
+            "total_occurrences": 1, "omitted_occurrences": 0,
+        })
+
+    def test_alignment_refuses_repeats_without_identity_and_incomplete_or_reordered_windows(self):
+        for fault, verdict in (("unbound", "diff"), ("swapped", "diff"), ("duplicate", "diff"),
+                               ("missing_field", "not_run"), ("omit_audio", "diff"),
+                               ("reorder_effects", "diff"), ("truncated_show_film", "not_run"),
+                               ("error_show_film", "not_run"), ("wrong_end_show_film", "not_run")):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.faults.clear()
+                self.payload_fixture()
+                keys = {"effect.detail": ("identity",)}
+                if fault == "unbound":
+                    keys = {}
+                elif fault == "swapped":
+                    self.extra_payloads["right"].reverse()
+                elif fault == "duplicate":
+                    for rows in self.extra_payloads.values():
+                        rows[1]["identity"] = rows[0]["identity"]  # Equal by position, but not unique.
+                elif fault == "missing_field":
+                    self.extra_payloads["right"][1].pop("identity")
+                else:
+                    self.faults.add(("right", fault))
+                report = self.run_explorer(aligned_payload_keys=keys)
+                edge = report["results"][-1]
+                self.assertEqual(edge["status"], verdict)
+                self.assertNotIn("aligned_payload_diffs", edge)
+                self.assertEqual(report["results"][1]["status"], "pass")
+
+    def test_unverified_terminal_does_not_expand_a_closed_first_difference(self):
+        self.payload_fixture()
+        self.graph["workshop"]["show_film"] = "attic"
+        self.faults = {("right", "blank_attic")}
+        self.catalogs = {(side, place): (side, place) != ("right", "attic")
+                         for side in ("left", "right") for place in self.graph}
+        edge = self.run_explorer(report_extra_actions=True,
+                                 aligned_payload_keys={"effect.detail": ("identity",)})["results"][-1]
+        self.assertEqual(edge["first"]["kind"], "wrong_payload")
+        self.assertEqual(edge["action_window_status"], "diff")
+        self.assertEqual(edge["extra_action_check"]["first"]["kind"], "action_catalog_incomplete")
+        self.assertNotIn("aligned_payload_diffs", edge)
+
+    def test_unknown_payload_alignment_schema_is_refused_before_open(self):
+        for invalid in (True, {"unknown_event": ("bus",)}, {"audio.on": ()},
+                        {"audio.on": ("unknown_field",)}, {"audio.on": ("bus", "bus")},
+                        {"audio.on": ["bus"]}, {"audio.on": ({},)}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(Refused, "^explore_payload_keys$"):
+                self.run_explorer(aligned_payload_keys=invalid)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.closed, [])
 
     def test_replay_of_passing_edge_rejects_changed_typed_window(self):
         # Same ready scene/catalog and same verdict on both runs are not

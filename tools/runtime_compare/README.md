@@ -88,7 +88,7 @@ wall-clock time or raw timestamp equality on replay. When the typed sequences
 match, replay also preserves each timed occurrence's within/outside-tolerance
 classification and direction, even after an earlier timing discrepancy.
 Multiple aligned timing discrepancies appear together in a bounded
-`timing_diffs` list (up to eight occurrences); differing typed sequences are
+`timing_diffs` list (up to eight occurrences); clocks are
 not matched by position after an insertion, deletion, or payload change.
 Unverified or
 divergent settlements cannot lead to further actions. Unsupported
@@ -104,6 +104,17 @@ settled state, the additional `event_count_diffs` lists up to eight unequal
 interior event-type totals (reference `left`, port `right`). It does not
 replace the strict first difference, align occurrences, or turn equal
 counts into equivalence. Unavailable or incomplete edges have no table.
+
+Separately, `aligned_payload_keys={"rhythm.note": ("ordinal",)}` asks for
+additional payload discrepancies by position, beside the unchanged strict
+first result. The harness binds occurrence keys that its adapters already
+verify. Both closed windows must have the same event-type sequence and
+fresh settled state and terminal status. Repeated types need equal unique
+keys; an empty map permits only unique types. An insertion, different order, unbound repeat
+or changed identity leaves only the original report. The additional
+`aligned_payload_diffs` lists event names, changed field names and positions
+only, up to eight, with total and omitted occurrence counts. It does not
+alter action discovery, attest missing events or export values.
 
 `report_extra_actions=True` adds a read-only availability check at the
 initial and reached matching settled views. Both sessions must independently

@@ -659,6 +659,12 @@ func advance_window_weather(delta: float, simple: bool) -> bool:
 	return changed
 
 
+func has_submitted_auto_mes(presented: Dictionary) -> bool:
+	return presented.get("mes_visible", false) and not presented.get("novel_mode", true) \
+		and presented.get("manual_mes_cut", 0) == -1 and presented.get("auto_mode", false) \
+		and has_painted_auto_animation()
+
+
 # Only an already-published, stable click wait may advance the particle
 # clock without painting. Other phases keep their usual render/update order.
 func can_step_idle_rain(vm: SR01ScriptVM, presented: Dictionary, stage: Dictionary,

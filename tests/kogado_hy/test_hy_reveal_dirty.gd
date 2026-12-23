@@ -386,6 +386,61 @@ func _wait_timeline(novel: bool, variant: String) -> void:
 	p.free()
 
 
+func _fill_press(down: bool, touch: bool) -> void:
+	if not touch:
+		_click(down)
+		return
+	var event := InputEventScreenTouch.new()
+	event.index = 0
+	# Feed a native-space event before the Window's actual stretch mapping.
+	event.position = root.get_final_transform() * CENTER
+	event.pressed = down
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+
+
+func _check_manual_reveal_submit(p: Probe, touch: bool = false) -> void:
+	var vm := p.engine.vm
+	var fb := p.framebuffer
+	var mode := "NovelWin / Godot emulated touch" if touch else "MesWin / mouse"
+	var width := 20 if vm.novel_mode else 8
+	var rect := p.surface_renderer.subwin_rect("NovelText" if vm.novel_mode else "MesText")
+	var prefix := rect.position + Vector2i(0, p.surface_renderer.font._font_size - 3) + FIXTURE_GLYPH_OFFSET
+	var glyphs := vm.message_buffer.length()
+	var tail := prefix + Vector2i(width * (glyphs - 1), 0)
+	p._process(0.22)
+	check(fb.texture is ImageTexture and vm.revealing_text and not vm.waiting_click
+		and p.avg_visible_chars > 0.0 and p.avg_visible_chars < glyphs
+		and fb.surface.image.get_pixelv(prefix) == Color.WHITE and fb.surface.image.get_pixelv(tail) != Color.WHITE,
+		mode + ": real prefix already paints; the last glyph is still absent")
+
+	var samples := []
+	var uploads := [0]
+	var initial_seq := fb.perf_submit_sequence
+	var initial_epoch := vm.click_wait_epoch
+	var changed := func() -> void: uploads[0] += 1
+	var submitted := func(seq: int, _stamp: int, image: Image) -> void:
+		samples.append([seq - initial_seq, uploads[0], vm.pc, vm.click_wait_epoch - initial_epoch,
+			vm.waiting_click, image.get_pixelv(prefix), image.get_pixelv(tail)])
+	fb.texture.changed.connect(changed)
+	fb.canvas_submitted.connect(submitted)
+	_fill_press(true, touch)
+	var first := [1, 1, 10, 1, true, Color.WHITE, Color.WHITE]
+	check(samples == [first] and vm.pc == 10 and p.avg_visible_chars == glyphs,
+		mode + ": first down uploads the full line immediately and exposes only its own WAIT")
+	_fill_press(false, touch)
+	p._process(0.0)
+	check(samples == [first] and uploads[0] == 1 and vm.pc == 10,
+		mode + ": release and zero-time delivery neither upload nor consume the explicit WAIT")
+	_fill_press(true, touch)
+	_fill_press(false, touch)
+	check(samples == [first, [2, 2, 12, 2, true, Color.WHITE, Color.WHITE]] and uploads[0] == 2,
+		mode + ": a separate gesture consumes exactly one WAIT and submits its successor")
+	fb.canvas_submitted.disconnect(submitted)
+	fb.texture.changed.disconnect(changed)
+	print("Manual fill ", mode, " canvas submissions=", samples.size())
+
+
 func _run() -> void:
 	_check_novel_submission()
 	_check_novel_coverage_index()
@@ -437,14 +492,14 @@ func _run() -> void:
 	p.avg_dirty = true
 	p._process(0.005)
 	check(p.render_count == 2, "reveal never clears an already queued redraw")
-	_click(true)
-	check(vm.waiting_click and vm.pc == 10 and p.avg_visible_chars == STATIC_TEXT.length(),
-		"real first press paints all text and stops at WAIT")
-	_click(false)
-	check(vm.waiting_click and vm.pc == 10, "release is inert")
-	_click(true)
-	_click(false)
-	check(vm.waiting_click and vm.pc == 12, "second gesture reaches only next WAIT")
+	_check_manual_reveal_submit(p)
+	p.free()
+	p = _open("あいうえ", true)
+	if p == null:
+		quit(1)
+		return
+	check(Input.emulate_mouse_from_touch, "the configured touch ingress produces mouse emulation")
+	_check_manual_reveal_submit(p, true)
 	p.free()
 
 	p = _open(STATIC_TEXT)

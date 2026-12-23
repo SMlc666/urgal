@@ -152,11 +152,11 @@ func _panel() -> void:
 	player.free()
 
 
-func _pointer(p: KogadoHyMainPlayer, pos: Vector2i, pressed: bool) -> void:
+func _pointer(p: KogadoHyMainPlayer, pos: Vector2i, pressed: bool, button := MOUSE_BUTTON_LEFT) -> void:
 	var event := InputEventMouseButton.new()
 	event.position = Vector2(pos) + Vector2(0.5, 0.5)
 	event.pressed = pressed
-	event.button_index = MOUSE_BUTTON_LEFT
+	event.button_index = button
 	p.get_viewport().push_input(event, true)
 
 
@@ -181,8 +181,9 @@ func _set_from_option(p: KogadoHyMainPlayer, ms: int) -> void:
 		_click(p, layout.rect("adv_default").get_center())
 	else:
 		var rail := layout.rect("auto_delay")
-		_click(p, Vector2i(rail.position.x, rail.get_center().y))
-		for _i in range(ms / 100):
+		var end := rail.end.x - 1 if ms == 5000 else rail.position.x
+		_click(p, Vector2i(end, rail.get_center().y))
+		for _i in range(0 if ms == 5000 else ms / 100):
 			var marker := layout.rect("auto_delay_r").get_center()
 			var before := p.config_state.auto_delay
 			_pointer(p, marker, true)
@@ -314,21 +315,7 @@ func _runtime_option() -> void:
 	r._surface_cache["SR/MesAuto"] = UrgalSurface.new(17, 119, Color.GREEN)
 	r.set_title_form(Forms.title())
 	var src := StoryFixture.new()
-	var builder := SlotFixture.new()
-	src.bytes = builder.make_script().slice(0, 66)
-	builder.free()
-	# Authored instant A; WAIT; clear and output B; WAIT; clear and output C; WAIT.
-	var ops := ("010000000000450001000100000040004900420001000200000040004900"
-		+ "4200010003000000400049000f00").hex_decode()
-	var strings := PackedByteArray([3, 0, 65, 3, 0, 66, 3, 0, 67])
-	src.bytes.encode_u32(32, 14 + ops.size())
-	src.bytes.encode_u32(40, 66 + ops.size())
-	src.bytes.encode_u32(44, strings.size())
-	src.bytes.encode_u32(48, 3)
-	src.bytes.encode_u32(52, 14 + ops.size())
-	src.bytes.encode_u32(60, ops.size())
-	src.bytes.append_array(ops)
-	src.bytes.append_array(strings)
+	src.bytes = _option_story_bytes(false)
 	p.vfs.mount_provider("Script", src)
 	for i in range(3):
 		var ink := Image.create_empty(1, 1, false, Image.FORMAT_RGBA8)
@@ -354,4 +341,164 @@ func _runtime_option() -> void:
 	_boundary(p, default_deltas, "2000ms default 60Hz")
 	_set_from_option(p, 0)
 	_boundary(p, [0.0, TICK / 2, 0.0, TICK / 2], "0ms minimum logical tick")
+	src.bytes = _option_story_bytes(true)
+	_visible_wet_auto(p)
 	p.free()
+
+
+func _option_story_bytes(wet: bool) -> PackedByteArray:
+	var builder := SlotFixture.new()
+	var data := builder.make_script().slice(0, 66)
+	builder.free()
+	# Authored instant A; WAIT; clear and output B; WAIT; clear and output C; WAIT.
+	var ops := ("0100000000004500" + ("01000400000069006a00" if wet else "")
+		+ "010001000000400049004200" + ("6b00" if wet else "")
+		+ "010002000000400049004200010003000000400049000f00").hex_decode()
+	var strings := PackedByteArray([3, 0, 65, 3, 0, 66, 3, 0, 67])
+	data.encode_u32(32, 14 + ops.size())
+	data.encode_u32(40, 66 + ops.size())
+	data.encode_u32(44, strings.size())
+	data.encode_u32(48, 3)
+	data.encode_u32(52, 14 + ops.size())
+	data.encode_u32(60, ops.size())
+	data.append_array(ops)
+	data.append_array(strings)
+	return data
+
+func _strip(tile: int, colors: Array) -> UrgalSurface:
+	var art := UrgalSurface.new(tile, tile * colors.size())
+	for i in colors.size():
+		art.image.fill_rect(Rect2i(0, i * tile, tile, tile), colors[i])
+	return art
+
+
+func _visible_wet_auto(p: KogadoHyMainPlayer) -> void:
+	_set_from_option(p, 5000)
+	var r := p.surface_renderer
+	var auto_colors := [Color.DARK_BLUE, Color.PURPLE, Color.RED, Color.GREEN, Color.BLUE, Color.ORANGE, Color.GRAY]
+	var wait_colors := [Color.DARK_BLUE, Color.SALMON, Color.YELLOW, Color.LIGHT_BLUE, Color.FUCHSIA, Color.DARK_RED, Color.WHITE]
+	r._surface_cache["SR/MesAuto"] = _strip(17, auto_colors)
+	r._surface_cache["SR/MesWait"] = _strip(20, wait_colors)
+	_start_auto(p)
+	var vm := p.engine.vm
+	var wait_pc := vm.pc
+	var viewport_image := p.framebuffer.surface.image
+	var auto_point := r.subwin_rect("MesAuto").get_center()
+	var wait_point := r.subwin_rect("MesWait").get_center()
+	_expect(vm.rain_active and vm.waiting_click and p.avg_mes_visible
+		and p.framebuffer.surface.image.get_pixelv(auto_point) == Color.RED
+		and r._avg_panels().tree.visible("MesWait"), "actual wet waited text, selected Auto and visible wait icon")
+
+	var trace := HashingContext.new()
+	trace.start(HashingContext.HASH_SHA256)
+	var observe := func() -> void:
+		trace.update(viewport_image.get_data())
+		trace.update(var_to_bytes([p.avg_rain_time, r._last_rain_time, r.rain_effect.tick_counter,
+			r.rain_effect._time_accum, r.rain_effect.x, r.rain_effect.y, p.avg_anim_tick,
+			r.wait_tick(false), p.avg_auto_accum, vm.rain_active, vm.pc, vm.click_wait_epoch]))
+	p.framebuffer.perf_sample = true
+
+	# The earlier #600 path already avoids these duplicates when Auto is off.
+	_click(p, auto_point)
+	var spans := {"ordinary": [TICK / 2], "zero": [0.0], "30 Hz": [TICK],
+		"60 Hz": [TICK / 2], "120 Hz": [TICK / 4], "jitter": [0.0, TICK / 4, TICK / 3, TICK * 1.17, TICK * 2, 0.0]}
+	var auto_edges := 0
+	var wait_edges := 0
+	for lane in spans:
+		if lane == "zero":
+			_click(p, auto_point)
+		_expect(p.avg_auto_mode == (lane != "ordinary"), "ordinary Auto toggle owns visible rainy case: " + lane)
+		var before_lane := p.framebuffer.perf_submit_sequence
+		var duplicate := 0
+		var changed := 0
+		for i in range(36):
+			var before := p.framebuffer.perf_submit_sequence
+			var old_frame := viewport_image.get_data()
+			var old_auto := viewport_image.get_pixelv(auto_point)
+			var old_wait := viewport_image.get_pixelv(wait_point)
+			var dt: float = spans[lane][i % spans[lane].size()]
+			p._process(dt)
+			var differs := viewport_image.get_data() != old_frame
+			var emits := p.framebuffer.perf_submit_sequence - before
+			var drawn_auto := viewport_image.get_pixelv(auto_point)
+			var drawn_wait := viewport_image.get_pixelv(wait_point)
+			auto_edges += int(drawn_auto != old_auto)
+			wait_edges += int(drawn_wait != old_wait)
+			var tick: int = p.build_avg_render_state().auto_anim_tick
+			_expect(not p.avg_auto_mode or drawn_auto == auto_colors[[2, 3, 4, 3][(tick / 3) % 4]],
+				"real selected Auto round-trip pixels follow the visible clock")
+			_expect(drawn_wait == wait_colors[(r.wait_tick(false) / 3) % 7],
+				"real animated wait pixels follow their independent clock")
+			changed += int(differs)
+			duplicate += int(not differs and emits != 0)
+			_expect(emits == 1 if differs else emits <= 1, "each changed full CPU canvas reached a texture")
+			_expect(vm.waiting_click and vm.pc == wait_pc and p._presented_avg.get("rain_time") == p.avg_rain_time,
+				"same authored wait and committed rain clock")
+			observe.call()
+		print("Hy wet Auto ", lane, " submits=", p.framebuffer.perf_submit_sequence - before_lane,
+			" changed=", changed, " unchanged_submits=", duplicate)
+		_expect(duplicate == 0 and (changed == 0 if lane == "zero" else changed > 0),
+			"steady wet dialogue submits changed pixels only: " + lane)
+	_expect(auto_edges > 0 and wait_edges > 0, "real Auto tile and wait pixels still change during the wet wait")
+
+	# A retained/foreign plane or a held input owner cannot certify a fresh visible Auto canvas.
+	for stale in [{"auto_mode": false}, {"manual_mes_cut": 5}, {"mes_visible": false}]:
+		p._presented_avg.merge(stale, true)
+		var before := p.framebuffer.perf_submit_sequence
+		p._process(0.0)
+		_expect(p.framebuffer.perf_submit_sequence == before + 1, "unproved visible Auto stamp forces a real submission")
+		observe.call()
+	_pointer(p, auto_point, true)
+	var before_hold := p.framebuffer.perf_submit_sequence
+	p._process(0.0)
+	_expect(r.avg_has_capture() and p.framebuffer.perf_submit_sequence == before_hold + 1, "real pressed Auto capture remains outside the idle gate")
+	_pointer(p, PANE, false)
+	_expect(not r.avg_has_capture() and p.avg_auto_mode and vm.pc == wait_pc, "foreign release does not toggle or advance")
+
+	var elapsed_before_menu := p.avg_auto_accum
+	var rain_before_menu := r._last_rain_time
+	for _i in range(2):
+		_pointer(p, PANE, true, MOUSE_BUTTON_RIGHT)
+		_pointer(p, PANE, false, MOUSE_BUTTON_RIGHT)
+		Isolation.deliver_menu_phases(p)
+	_expect(not p.avg_menu_open and p.avg_auto_mode and vm.pc == wait_pc
+		and p.avg_auto_accum == elapsed_before_menu and r._last_rain_time == rain_before_menu,
+		"ordinary MenuWin round trip retains wet dialogue but spends no AUTO/rain pause time")
+	observe.call()
+
+	# The normal Auto handler must actually consume the wait and its next
+	# RainOff/TEXT, not advance the old wet clock on a speculative pre-pass.
+	var spot := r.subwin_rect("MesText").position + Vector2i(4, r.font._font_size - 3)
+	var arrived := [0]
+	var dispatch := [false]
+	var on_submit := func(_sequence: int, _usec: int, image: Image) -> void:
+		if dispatch[0]:
+			trace.update(image.get_data())
+		if image.get_pixelv(spot) == Color.WHITE and not vm.rain_active:
+			arrived[0] += 1
+	var off := []
+	var on_stage := func(command: String, _args: Array) -> void:
+		if command == "RAIN_OFF":
+			off.append(r._last_rain_time)
+	p.framebuffer.canvas_submitted.connect(on_submit)
+	vm.stage_command.connect(on_stage)
+	p._process(5.0 - p.avg_auto_accum - 0.000001)
+	observe.call()
+	p._process(0.0)
+	_expect(vm.pc == wait_pc and vm.waiting_click and vm.rain_active and arrived[0] == 0,
+		"near deadline no new ink, RainOff or accepted Auto input")
+	var last_wet_delivery := r._last_rain_time
+	dispatch[0] = true
+	p._process(0.000002)
+	observe.call()
+	p.framebuffer.canvas_submitted.disconnect(on_submit)
+	vm.stage_command.disconnect(on_stage)
+	_expect(vm.pc > wait_pc and vm.message_buffer == "B" and not vm.rain_active and arrived[0] == 1,
+		"ordinary Auto discharges once into actual RainOff and first B CPU ink")
+	_expect(off == [last_wet_delivery], "RAIN_OFF receiver precedes advancing the old rain clock on that deadline")
+	p._process(0.0)
+	observe.call()
+	_expect(vm.dialogue_log.size() == 2 and vm.waiting_click and p.avg_auto_accum == 0.0,
+		"no duplicate acceptance or leftover elapsed work")
+	print("Hy wet Auto timeline=", trace.finish().hex_encode(), " auto=", auto_edges, " wait=", wait_edges,
+		" accepted=", vm.dialogue_log.size() - 1, " first_submits=", arrived[0])
