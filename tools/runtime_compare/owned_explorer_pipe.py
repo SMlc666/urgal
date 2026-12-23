@@ -165,7 +165,8 @@ class OwnedPort:
         if self._deadline is None and self._reply_deadline is None:
             return self.timeout
         now = monotonic()
-        remaining = self.timeout if self._reply_deadline is None else self._reply_deadline - now
+        remaining = self.timeout if self._reply_deadline is None else min(
+            self._action_window.receive_seconds, self._reply_deadline - now)
         if self._deadline is not None:
             remaining = min(remaining, self._deadline - now)
         _check(remaining > 0)

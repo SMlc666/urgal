@@ -148,6 +148,13 @@ class HyRhythmWindowWireTests(unittest.TestCase):
                 self.assertEqual(budgets[:2] + budgets[3:], [65, 65, 65, 65])
                 self.assertGreater(budgets[2], 82.0)
                 self.assertLessEqual(budgets[2], 83.0)
+        # Floating-point deadline addition/subtraction can round a few ULPs
+        # above the exact configured budget on a different monotonic clock.
+        now = 45.009
+        self.assertGreater((now + 83) - now, 83)
+        port._reply_deadline = now + 83
+        with patch("owned_explorer_pipe.monotonic", return_value=now):
+            self.assertEqual(port._remaining(), 83)
         port._reply_deadline = 110
         with patch("owned_explorer_pipe.monotonic", return_value=110):
             with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
