@@ -431,8 +431,13 @@ logical text reveal, configured reveal interval (units per cell; nominal
 rate 3000 units/s), pre-text synchronous voice calls/returned streams and
 their wall time, first fresh frame composition and texture-update call.
 An unavailable detail leaves the independently proven basic timing intact.
-These wall times may overlap; do not sum them or infer GPU time, glyph ink,
-audible output, handset latency or original parity. Title timing and mobile
+The `pre_text_wait` subreceipt partitions actual consume-to-authored-text
+wall time into lower bounds for consecutive equal-phase script timer,
+panel transition, and stage transition callbacks, plus unattributed time.
+Skipped deliveries and phase boundaries do not acquire a cause merely from
+elapsed time. These wall times may overlap other detail fields; do not sum
+them or infer GPU time, glyph ink, audible output, handset latency or
+original parity. Title timing and mobile
 probe behavior remain unchanged.
 
 ### Continuous Entis Start successor

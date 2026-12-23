@@ -394,7 +394,7 @@ def _hy_dialogue_timing(value, prior, action, state, enabled, media):
         if detail != {"status": "unobserved"}:
             exact = {"authored_text_us", "compose_us", "dispatch_return_us", "logical_first_us",
                      "reveal_delay_units", "texture_update_call_us", "voice_calls", "voice_streams", "voice_us"}
-            _check(detail.keys() == {"status", *exact} and detail["status"] == "observed"
+            _check(detail.keys() in ({"status", *exact}, {"status", *exact, "pre_text_wait"}) and detail["status"] == "observed"
                    and all(type(detail[k]) is int and detail[k] >= 0 for k in exact))
             consume, emit, first = (phases[k] for k in keys)
             _check(consume <= detail["authored_text_us"] <= emit
@@ -405,6 +405,17 @@ def _hy_dialogue_timing(value, prior, action, state, enabled, media):
                    and detail["voice_streams"] <= detail["voice_calls"] <= 32
                    and (detail["voice_calls"] > 0 or detail["voice_us"] == 0)
                    and detail["reveal_delay_units"] <= 30000)
+            if "pre_text_wait" in detail:
+                waits = detail["pre_text_wait"]
+                _check(type(waits) is dict)
+                if waits != {"status": "unobserved"}:
+                    times = {"panel_transition_us", "script_timer_us", "stage_transition_us", "unattributed_us"}
+                    extra = {"max_callback_gap_us", "skipped_pairs"}
+                    span = detail["authored_text_us"] - consume
+                    _check(waits.keys() == {"status", *times, *extra} and waits["status"] == "observed"
+                           and all(type(waits[k]) is int and waits[k] >= 0 for k in times | extra)
+                           and sum(waits[k] for k in times) == span
+                           and waits["max_callback_gap_us"] <= span and waits["skipped_pairs"] <= 1_000_000)
     return value
 
 
