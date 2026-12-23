@@ -189,6 +189,19 @@ or unavailable tap is instead `not_run`. These scopes are not GPU
 presentation, waveform or playback-timing equivalence, physical display
 or audible output. They do not run either original or establish parity.
 
+The [generated Entis story-choice scope](test_entis_owned_choice.py) starts
+two independently running CSX layouts at ordinary Title. It discovers
+dialogue advance, an outer choice, a nested choice, and a return to a fresh
+occurrence of the outer choice from the actual left-side offers. A canonical
+site is admitted only for the known authored caller, its live select poll,
+receiver and projected rows. Labels can coincide and positions can differ;
+per-occurrence local leases never become cross-session identifiers. A
+branch may compare its actual VM result and CPU paint even when the same
+ordinal was selected. A disabled, foreign or stale offer is not dispatched
+or taken as proof of a missing action; the whole catalog stays incomplete.
+This separate profile tests generated story only, not the local diagnostic
+wire, a stock game's choice grammar, or an original adapter.
+
 The generated Hy menu fixture also closes ordered cue windows while the same
 Title BGM playback remains active. The same ordinary viewport covers entering
 a button, holding it, activating it, and returning; release cue acquisition

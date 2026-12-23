@@ -1,4 +1,4 @@
-"""One real asset-free Entis choice site, explored from an independent model."""
+"""Explore asset-free Entis choices through actual owned Godot input."""
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -10,7 +10,7 @@ import unittest
 
 from compare import Refused, explore, load_profile, read_trace
 from generated_explorer_pipe import GENERATED_GODOT
-from owned_explorer_pipe import OwnedPort, _check, start_owned_port
+from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _check, start_owned_port
 from title_channel import (ENTIS_LOCAL_CHOICE_ADAPTER, ENTIS_LOCAL_CHOICE_EVENTS, PROJECT, _stream, accepted_action,
                            start_entis_local_choice_port)
 
@@ -133,6 +133,143 @@ class EntisOwnedChoiceExplorerTests(unittest.TestCase):
                     self.assertTrue(all(not offered and not history for offered, history in sessions), report)
                 else:
                     self.assertTrue(all(e["status"] == "not_run" for e in edges.values()), report)
+
+
+_STORY_SELECT = {"select_0": b"0", "select_1": b"1"}
+_STORY_CODES = {"new_game": b"N", "advance": b"A", **_STORY_SELECT}
+_STORY_VARIANTS = {"normal", "disabled", "foreign_item", "residue", "wrong_result", "wrong_paint"}
+
+
+def _story_profile():
+    return load_profile(_stream({
+        "schema": 1, "id": "entis_generated_story_choices",
+        "left": {"adapter": "entis_story_choice_reference", "fingerprint": "entis-csx-layout-a"},
+        "right": {"adapter": "entis_story_choice_candidate", "fingerprint": "entis-csx-layout-b"},
+        "events": {
+            "scene.ready": {"fields": {"scene": "str", "site": "str", "count": "int", "result": "int", "paint": "str"}},
+            "action.accepted": {"fields": {"name": "str"}},
+        },
+        "route": [{"expect": "scene.ready"}],
+    }))
+
+
+def _story_ready(state):
+    _check(type(state) is dict and state.keys() == {"scene", "site", "count", "result", "paint"}
+           and type(state["count"]) is int and type(state["result"]) is int)
+    scene, site, count, result, paint = (state[k] for k in ("scene", "site", "count", "result", "paint"))
+    if scene == "choice_menu":
+        _check(site in ("outer", "stairs") and count == 2 and 0 <= result <= 32 and paint == "idle")
+    elif scene == "choice_branch":
+        _check(site == "none" and count == 0 and 0 < result <= 32 and paint in ("teal", "purple"))
+    else:
+        _check(scene in ("title", "story_wait") and site == "none" and count == result == 0 and paint == "idle")
+    return _ready(dict(state))
+
+
+class _StoryChoicePort(OwnedPort):
+    _first_choice = None
+    stale_refused = False
+
+    def _ready_reply(self, action=None):
+        super()._ready_reply(action)
+        fields = self.state["fields"]
+        self._bind_local_choices(_STORY_SELECT, fields["scene"] == "choice_menu")
+        if self._first_choice is None and "select_0" in self.enabled:
+            self._first_choice = (fields["site"], len(self.history), self.actions["select_0"])
+
+    def check_revisited_lease(self):
+        if self.broken or self._first_choice is None:
+            return
+        site, step, retired = self._first_choice
+        if self.state["fields"]["site"] == site and len(self.history) > step:
+            # The same canonical site supports cross-session comparison, not
+            # reuse of a callback from a retired occurrence of that site.
+            before, history = self.observe(), tuple(self.history)
+            with unittest.TestCase().assertRaisesRegex(Refused, "^explore_action_receipt$"), retired():
+                raise AssertionError("a stale choice callback dispatched")
+            _check(self.observe() == before and tuple(self.history) == history)
+            self.stale_refused = True
+
+    def observe(self):
+        view = super().observe()
+        if view["state"]["fields"]["scene"] == "choice_branch":
+            _check(not view["enabled"])
+            view["terminal"] = True  # The generated branch leaf only.
+        return view
+
+
+@contextmanager
+def _story_port(profile, side, variant, sessions):
+    _check(side in ("left", "right") and variant in _STORY_VARIANTS)
+    # Both produce independent real production views; the layout is chosen
+    # here, not by the other session or by a recording.
+    layout = "0" if side == "left" else "1"
+    header = {"schema": 1, **profile[side], "status": "ready"}
+    with start_owned_port(Path(GENERATED_GODOT).resolve(strict=True), PROJECT, _SCRIPT, _FLAG,
+                          (layout, "story_" + variant), header, _PREFIX, _STORY_CODES, _story_ready,
+                          action_limit=OWNED_CONTINUATION_ACTIONS, timeout=24, session_factory=_StoryChoicePort) as port:
+        sessions[side].append(port)
+        yield port
+        port.check_revisited_lease()
+    _check(port._closed)
+
+
+@unittest.skipUnless(GENERATED_GODOT, "requires the imported project and Godot")
+class EntisStoryChoiceExplorerTests(unittest.TestCase):
+    prefix = ("new_game", "advance")
+
+    def walk(self, variant="normal", *, depth=4, edges=6, continuous=True):
+        profile = _story_profile()
+        sessions = {"left": [], "right": []}
+        report = explore(profile, partial(_story_port, profile, "left", "normal", sessions),
+                         partial(_story_port, profile, "right", variant, sessions),
+                         continuous=continuous, max_depth=depth, max_edges=edges, report_extra_actions=True)
+        return report, {row["path"]: row for row in report["results"]}, sessions
+
+    def test_independent_actual_title_dialogue_two_choices_and_loop(self):
+        report, rows, sessions = self.walk()
+        outer, terminal, stairs = self.prefix, self.prefix + ("select_0",), self.prefix + ("select_1",)
+        loop = stairs + ("select_0",)
+        for path in [("new_game",), outer, terminal, stairs, loop]:
+            self.assertEqual(rows[path]["action_window_status"], "pass", report)
+        self.assertEqual(report["status"], "not_run", report)  # No whole-catalog claim.
+        for side in sessions.values():
+            self.assertTrue(all(child._closed for child in side))
+            landed = [child for child in side if tuple(child.history) == loop]
+            self.assertTrue(landed, report)
+            self.assertTrue(all(p.state["fields"]["site"] == "outer" and p.enabled == ("select_0", "select_1")
+                                and p.stale_refused for p in landed), report)
+            self.assertTrue(all(tuple(p.history) != stairs + ("select_1",) for p in side), report)
+
+    def test_actual_result_and_branch_pixels_can_differ_after_the_same_ordinal(self):
+        for variant, field in (("wrong_result", "result"), ("wrong_paint", "paint")):
+            with self.subTest(variant=variant):
+                report, rows, _ = self.walk(variant, depth=3, edges=4)
+                self.assertEqual(rows[self.prefix + ("select_0",)]["first"], {
+                    "kind": "wrong_payload", "step": 1, "event": "scene.ready", "fields": [field]}, report)
+                self.assertEqual(rows[self.prefix + ("select_1",)]["action_window_status"], "pass", report)
+
+    def test_disabled_first_scope_does_not_emit_a_click_or_missing_claim(self):
+        report, rows, sessions = self.walk("disabled", depth=3, edges=4)
+        self.assertEqual(rows[self.prefix + ("select_0",)]["action_window_status"], "pass", report)
+        choice = rows[self.prefix + ("select_1",)]
+        self.assertEqual((choice["status"], choice["first"]),
+                         ("not_run", {"kind": "action_catalog_incomplete", "side": "right"}), report)
+        self.assertFalse(any("select_1" in p.history for ports in sessions.values() for p in ports), report)
+
+    def test_foreign_array_first_visit_is_unknown_and_never_offers_ordinals(self):
+        report, rows, sessions = self.walk("foreign_item", depth=3, edges=4, continuous=False)
+        self.assertEqual(rows[self.prefix]["status"], "not_run", report)
+        self.assertFalse(any(len(path) > 2 for path in rows), report)
+        self.assertFalse(any(any(a.startswith("select_") for a in p.history) for p in sessions["right"]), report)
+
+    def test_duplicate_old_attachments_block_the_nested_scope_only(self):
+        report, rows, sessions = self.walk("residue")
+        self.assertEqual(rows[self.prefix + ("select_0",)]["action_window_status"], "pass", report)
+        stairs = self.prefix + ("select_1",)
+        self.assertEqual(rows[stairs]["status"], "not_run", report)
+        self.assertFalse(any(path[:3] == stairs and len(path) > 3 for path in rows), report)
+        self.assertFalse(any(len(p.history) > 3 for p in sessions["right"]), report)
 
 
 @unittest.skipUnless(GENERATED_GODOT, "requires the imported project and Godot")
