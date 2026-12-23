@@ -2,12 +2,17 @@
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
+import io
+import os
+import subprocess
+import tempfile
 import unittest
 
-from compare import Refused, explore, load_profile
+from compare import Refused, explore, load_profile, read_trace
 from generated_explorer_pipe import GENERATED_GODOT
 from owned_explorer_pipe import OwnedPort, _check, start_owned_port
-from title_channel import PROJECT, _stream, accepted_action
+from title_channel import (ENTIS_LOCAL_CHOICE_ADAPTER, ENTIS_LOCAL_CHOICE_EVENTS, PROJECT, _stream, accepted_action,
+                           start_entis_local_choice_port)
 
 # Engine-local codes for this one generated profile. The shared transport,
 # production profiles and other fixture registries do not change.
@@ -128,6 +133,94 @@ class EntisOwnedChoiceExplorerTests(unittest.TestCase):
                     self.assertTrue(all(not offered and not history for offered, history in sessions), report)
                 else:
                     self.assertTrue(all(e["status"] == "not_run" for e in edges.values()), report)
+
+
+@unittest.skipUnless(GENERATED_GODOT, "requires the imported project and Godot")
+class EntisLocalChoicePortTests(unittest.TestCase):
+    tree = "c" * 40
+    profile = {"id": "entis_local_owned_choice", "events": ENTIS_LOCAL_CHOICE_EVENTS,
+               "right": {"adapter": ENTIS_LOCAL_CHOICE_ADAPTER, "fingerprint": tree}}
+
+    @contextmanager
+    def stage(self, variant):
+        godot = Path(GENERATED_GODOT).resolve(strict=True)
+        with tempfile.TemporaryDirectory(prefix="urgal-entis-generated-local-site-") as workspace:
+            folder = Path(workspace).resolve()
+            argv = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(PROJECT),
+                    "--script", "res://" + _SCRIPT, "--", "--stage-entis-local-choices", str(folder), variant]
+            prepare = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     timeout=20, env={key: value for key, value in os.environ.items()
+                                                      if key not in ("YOSUGA_GAME_DIR", "URGAL_ENTIS_DIR")})
+            self.assertEqual(prepare.returncode, 0)
+            self.assertEqual(prepare.stdout.splitlines().count(b"ENTIS_LOCAL_CHOICE_FIXTURE=READY"), 1)
+            self.assertNotIn(b"SCRIPT ERROR:", prepare.stdout)
+            yield partial(start_entis_local_choice_port, godot, self.profile, folder / "game",
+                          port_tree=self.tree, project=PROJECT)
+
+    def act(self, port, action, scene, names):
+        with port.actions[action]() as stream:
+            rows = read_trace(self.profile, "right", stream)
+        view = port.observe()
+        self.assertEqual(rows, [accepted_action(action), view["state"]])
+        self.assertEqual(view["enabled"], names)
+        self.assertFalse(view["catalog_complete"])
+        self.assertFalse(view["terminal"])
+        self.assertEqual(view["state"]["event"], "entis.local_ready")
+        fields = view["state"]["fields"]
+        self.assertEqual(fields["scene"], scene)
+        if scene == "choice_menu":
+            self.assertRegex(fields["site"], r"^ec_[0-9a-f]{24}_(?:0[1-9]|1[0-6])$")
+            self.assertGreaterEqual(fields["modal_depth"], 1)
+        else:
+            self.assertEqual(fields["site"], "none")
+        return fields["site"]
+
+    def test_file_backed_title_discovers_two_menus_loops_and_never_spends_retired_slots(self):
+        with self.stage("normal") as start:
+            with start() as port:
+                self.assertEqual(port.observe()["state"]["fields"]["scene"], "title")
+                self.act(port, "new_game", "story_wait", ["advance"])
+                first = self.act(port, "advance", "choice_menu", ["select_0", "select_1"])
+                stale_common, stale_disabled = port.actions["select_0"], port.actions["select_1"]
+                nested = self.act(port, "select_1", "choice_menu", ["select_0"])
+                self.assertNotEqual(first, nested)
+                for refused in (stale_common, stale_disabled, port.actions["select_1"]):
+                    with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), refused():
+                        self.fail("retired capabilities and disabled ordinal are inert")
+                self.assertEqual(port.history, ["new_game", "advance", "select_1"])
+                revisit = self.act(port, "select_0", "choice_menu", ["select_0", "select_1"])
+                self.assertNotIn(revisit, (first, nested))
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), stale_common():
+                    self.fail("a later occurrence is not the old choice")
+                self.act(port, "select_0", "choice_branch", [])
+            with start() as port:
+                self.act(port, "new_game", "story_wait", ["advance"])
+                fresh = self.act(port, "advance", "choice_menu", ["select_0", "select_1"])
+                self.assertNotEqual(fresh, first)
+
+        from reference_replay import replay_recorded_reference
+        outcome = replay_recorded_reference(
+            self.profile, io.BytesIO(b""), lambda: self.fail("must not compare local Entis tokens with a reference"),
+            source="generated_fixture", expected_sha256="0" * 64, admit_state=lambda _: True)
+        self.assertEqual(outcome["first"], {"kind": "recording_scope", "side": "left"})
+
+    def test_undetached_children_block_second_menu_without_fabricating_an_ordinal(self):
+        # The only script difference is omitting the authored DetachAllSprite
+        # before reusing each displayed row object. The first menu is valid,
+        # but creating the next one leaves duplicate ID_SELECT descendants.
+        with self.stage("residue") as start, start() as port:
+            self.act(port, "new_game", "choice_menu", ["select_0", "select_1"])
+            self.act(port, "select_1", "choice_unverified", [])
+            self.assertEqual(port.history, ["new_game", "select_1"])
+
+    def test_unbound_row_and_equal_valued_foreign_array_stay_unverified(self):
+        for variant in ("foreign_row", "foreign_item"):
+            with self.subTest(variant=variant), self.stage(variant) as start, start() as port:
+                self.act(port, "new_game", "choice_unverified", [])
+                for name in ("select_0", "select_1"):
+                    with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions[name]():
+                        self.fail("unverified live menu dispatched an ordinal")
+                self.assertEqual(port.history, ["new_game"])
 
 
 class EntisChoiceProjectionTests(unittest.TestCase):

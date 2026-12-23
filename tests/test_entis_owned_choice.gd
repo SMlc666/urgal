@@ -31,6 +31,8 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if not args.is_empty() and args[0] == "--generated-entis-choice-v1":
 		call_deferred("_run_channel", args.slice(1))
+	elif not args.is_empty() and args[0] == "--stage-entis-local-choices":
+		call_deferred("_stage_local", args.slice(1))
 	else:
 		call_deferred("_run")
 
@@ -90,14 +92,50 @@ static func _positions(layout: int) -> Array:
 	return [Vector2i(260, 24), Vector2i(21, 110)] if layout == 0 else [Vector2i(14, 150), Vector2i(265, 30)]
 
 
-static func _write_fixture(path: String, layout: int, variant: String) -> void:
+static func _intro_dialogue() -> PackedByteArray:
+	var sprite := F._csx_data("story_sprite")
+	var filter := F._csx_data("story_filter")
+	var code := F._csx_clear_roots() + _exec(sprite, "CreateMessage", [_arg_int(320), _arg_int(100)])
+	code += _exec(sprite, "SetVisible", [_arg_int(1)])
+	code += _exec(sprite, "SetDefaultMsgSpeed", [_arg_int(4), _arg_int(15), _arg_int(256)])
+	code += F._story_field("screen", "msgFrame", F._csx_data("story_message"))
+	code += F._story_field("story_message", "msprMess", sprite) + F._csx_attach_root("story_sprite")
+	code += _exec(filter, "LoadInputFilter", [F._csx_string("story.xml")])
+	code += _exec(filter, "OpenFilter", [_arg_int(0), F._csx_data("window")])
+	code += _exec(sprite, "OutputMessage", [F._csx_string("Before a choice")])
+	return code + F._csx_poll("receipt") + PackedByteArray([1]) + F._csx_call("Hitret", 0) + PackedByteArray([1]) + F._csx_clear_roots()
+
+
+static func _intro_wait(entries: Dictionary, start: int) -> PackedByteArray:
+	entries["Hitret"] = start
+	var code := F._csx_enter("Hitret") + _exec(F._csx_data("screen"), "hitret", []) + PackedByteArray([9, 1])
+	entries["AdvScreen::hitret"] = start + code.size()
+	code += _enter("AdvScreen::hitret", {"this": 0})
+	var loop := code.size()
+	var window := F._csx_data("window")
+	var press := _call(window, "GetJoyButtonPushed", [_arg_int(1)])
+	code += _when(press, _exec(window, "FlushJoyButtonPushed", []) + PackedByteArray([9, 1]))
+	var pending := _call(F._csx_data("story_sprite"), "IsMessagePending", [])
+	code += _when(_eq(pending, _arg_int(0)), F._story_field("story_message", "isShowBlinkHit", _arg_int(-1)))
+	return code + PackedByteArray([6]) + F._u32((loop - code.size() - 5) & 0xffffffff)
+
+
+static func _write_fixture(path: String, layout: int, variant: String, local := false) -> void:
 	var screen := F._csx_data("screen")
 	var foreign := F._csx_data("foreign")
 	var array_value := PackedByteArray([2, 0, 2])
 	var entries := {"main": 0}
-	var code := F._csx_enter("main") + F._csx_call("ScenarioLoop", 0) + PackedByteArray([9, 1])
+	var gate := "UnlistedDoor" if local else GATE
+	var story := local and variant == "normal"
+	var code := F._csx_enter("main")
+	if local:
+		code += _exec(F._csx_data("skin"), "LoadResource", [F._csx_string("demo_forms.noa")])
+		code += F._csx_call("Title", 0) + PackedByteArray([1])
+	code += F._csx_call("ScenarioLoop", 0) + PackedByteArray([9, 1])
 	entries["ScenarioLoop"] = code.size()
 	code += F._csx_enter("ScenarioLoop") + _exec(F._csx_data("skin"), "LoadResource", [F._csx_string("demo_forms.noa")])
+	if story:
+		code += _intro_dialogue()
 	code += F._story_field("screen", "selectItem", array_value)
 	code += F._story_field("screen", "selectResult", _arg_int(0))
 	for _ordinal in range(2):
@@ -106,18 +144,42 @@ static func _write_fixture(path: String, layout: int, variant: String) -> void:
 		code += F._story_field("foreign", "selectItem", array_value)
 		for _ordinal in range(2):
 			code += _exec(_member(foreign, "selectItem"), "Push", [F._csx_string(LABELS[layout])])
-	code += F._csx_call(GATE, 0) + PackedByteArray([1])
+	var first := code.size()
+	if local:
+		code += F._story_field("screen", "enableSecond", _arg_int(1))
+	code += F._csx_call(gate, 0) + PackedByteArray([1])
+	var select_result := _member(screen, "selectResult")
+	if local:
+		var second := F._story_field("screen", "enableSecond", _arg_int(0))
+		second += F._csx_call("UnknownStairs", 0) + PackedByteArray([1, 6])
+		var resume_ip := code.size() + _eq(select_result, _arg_int(22)).size() + 6 + second.size() + 4
+		second += F._u32((first - resume_ip) & 0xffffffff)
+		code += _when(_eq(select_result, _arg_int(22)), second)
 	var paint := F._csx_data("paint")
 	code += _exec(paint, "CreateSprite", [_arg_int(0x04000001), _arg_int(56), _arg_int(28)])
 	code += _exec(paint, "SetVisible", [_arg_int(1)])
 	var nil := PackedByteArray([2, 0, 1])
-	var select_result := _member(screen, "selectResult")
 	var paint_variant := 1 if variant == "wrong_paint" else 0
 	code += _exec(paint, "FillRect", [nil, _arg_int(PAINT[paint_variant])])
 	code += _when(_eq(select_result, _arg_int(2)), _exec(paint, "FillRect", [nil, _arg_int(PAINT[1 - paint_variant])]))
 	code += F._csx_attach_root("paint") + F._csx_redraw_window() + F._csx_call(LEAF, 0) + PackedByteArray([1, 9, 1])
-	entries[GATE] = code.size()
-	code += F._csx_enter(GATE) + _exec(screen, "startSelect", []) + PackedByteArray([9, 1])
+	entries[gate] = code.size()
+	code += F._csx_enter(gate) + _exec(screen, "startSelect", []) + PackedByteArray([9, 1])
+	if local:
+		entries["UnknownStairs"] = code.size()
+		code += F._csx_enter("UnknownStairs") + _exec(screen, "startSelect", []) + PackedByteArray([9, 1])
+		entries["Title"] = code.size()
+		code += F._csx_enter("Title") + F._csx_attach_root("form") + F._csx_create_form()
+		code += _exec(F._csx_data("form"), "SetVisible", [_arg_int(1)]) + F._csx_redraw_window()
+		var title_poll := code.size()
+		code += F._csx_call("GetCommand", 0)
+		code += PackedByteArray([7, 0]) + F._u32((title_poll - code.size() - 6) & 0xffffffff)
+		var start := F._csx_clear_roots() + PackedByteArray([9, 1])
+		code += _when(_eq(_member(F._csx_data("receipt"), "strID"), F._csx_string("ID_START")), start)
+		code += PackedByteArray([6]) + F._u32((title_poll - code.size() - 5) & 0xffffffff)
+		entries["GetCommand"] = code.size()
+		code += F._csx_enter("GetCommand") + F._csx_poll("receipt", 20)
+		code += _arg_int(5) + F._csx_call("Sleep", 1) + PackedByteArray([1, 9, 0])
 	entries[LEAF] = code.size()
 	code += F._csx_enter(LEAF) + F._csx_poll("receipt") + PackedByteArray([1])
 	code += _arg_int(60000) + F._csx_call("Sleep", 1) + PackedByteArray([1, 9, 1])
@@ -137,8 +199,10 @@ static func _write_fixture(path: String, layout: int, variant: String) -> void:
 		var row := F._csx_data(["a", "b"][ordinal])
 		var pos: Vector2i = positions[ordinal]
 		var item_owner := "foreign" if variant == "foreign_item" and ordinal == 1 else "screen"
+		var enabled := _member(screen, "enableSecond") if local and ordinal == 1 \
+			else _arg_int(0 if variant == "disabled" and ordinal == 1 else 1)
 		code += _exec(screen, "setupSelectItem", [_item(item_owner, ordinal), row,
-			_arg_int(pos.x), _arg_int(pos.y), _arg_int(0 if variant == "disabled" and ordinal == 1 else 1)])
+			_arg_int(pos.x), _arg_int(pos.y), enabled])
 	code += F._csx_redraw_window()
 	var poll := code.size()
 	code += F._csx_poll("receipt", 150)
@@ -148,7 +212,7 @@ static func _write_fixture(path: String, layout: int, variant: String) -> void:
 	var body := get_cursor
 	for ordinal in range(2):
 		var hit := F._csx_data(["a", "b"][ordinal]) + _member(xy, "x") + _member(xy, "y") + F._csx_call("IsHitSprite", 3)
-		var result := _arg_int(2 - ordinal if variant == "wrong_result" else ordinal + 1)
+		var result := _arg_int((ordinal + 1) * 11 if local else (2 - ordinal if variant == "wrong_result" else ordinal + 1))
 		var receiver := "foreign" if variant == "foreign_write" else "screen"
 		var choose := F._story_field(receiver, "selectResult", result) + F._csx_clear_roots() + PackedByteArray([9, 1])
 		body += _when(hit, choose)
@@ -157,27 +221,58 @@ static func _write_fixture(path: String, layout: int, variant: String) -> void:
 	entries["AdvScreen::setupSelectItem"] = code.size()
 	code += _enter("AdvScreen::setupSelectItem", {"this": 0, "item": 1, "row": 0, "x": 4, "y": 4, "enabled": 4})
 	var row_var := _local("row")
+	if local and variant != "residue":
+		code += _exec(row_var, "DetachAllSprite", [])
 	code += _exec(F._csx_data("skin"), "CreateFormPage", [row_var, F._csx_string("option")])
 	code += _exec(row_var, "SetVisible", [_arg_int(1)])
 	code += _exec(row_var, "MovePosition", [_local("x"), _local("y")])
 	code += _exec(row_var, "SetSpriteText", [F._csx_string("caption"), _local("item")])
 	code += _exec(row_var, "Enable", [_local("enabled")])
 	code += _exec(F._csx_data("window"), "AddSprite", [_arg_int(1), row_var]) + PackedByteArray([9, 1])
+	if story:
+		code += _intro_wait(entries, code.size())
 	var functions := F._u32(1) + F._u32(code.size()) + F._u32(0) + F._u32(entries.size())
 	for name: String in entries:
 		functions += F._u32(entries[name]) + F._name(name)
 	code += _arg_int(1) + PackedByteArray([9, 0])
-	var data := F._u32(DATA.size())
-	for name: String in DATA:
-		data += F._name(name) + F._u32(0x80000000) + F._u32(0) + F._name(DATA[name])
+	var objects := DATA.merged({"form": "Sprite"}) if local else DATA
+	if story:
+		objects.merge({"story_sprite": "MessageSprite", "story_message": "MessageFrame", "story_filter": "InputFilter"})
+	var data := F._u32(objects.size())
+	for name: String in objects:
+		data += F._name(name) + F._u32(0x80000000) + F._u32(0) + F._name(objects[name])
 	F._write_program(path, code, functions, data)
 
 
-static func _forms() -> PackedByteArray:
-	return F._pack_staged_forms('<forms><image id="demo_pixel" src="tile.eri"/><style id="demo">'
-		+ '<normal image="demo_pixel"/></style><page id="option" width="148" height="27">'
-		+ '<button id="ID_SELECT" style="demo" x="3" y="4"/>'
-		+ '<static_text id="caption" style="demo" x="14" y="2" width="120" height="24"/></page></forms>')
+static func _forms(local := false) -> PackedByteArray:
+	var xml := '<forms><image id="demo_pixel" src="tile.eri"/><style id="demo">'
+	xml += '<normal image="demo_pixel"/></style><page id="option" width="148" height="27">'
+	xml += '<button id="ID_SELECT" style="demo" x="3" y="4"/>'
+	xml += '<static_text id="caption" style="demo" x="14" y="2" width="120" height="24"/></page>'
+	if local:
+		xml += '<page id="generated_form" width="192" height="96"><button id="ID_START" style="demo" x="80" y="40"/></page>'
+	return F._pack_staged_forms(xml + "</forms>")
+
+
+func _stage_local(args: PackedStringArray) -> void:
+	var folder := DirAccess.open(args[0]) if args.size() == 2 and args[0].is_absolute_path() else null
+	if folder == null or not folder.get_files().is_empty() or not folder.get_directories().is_empty() \
+			or args[1] not in ["normal", "residue", "foreign_item", "foreign_row"]:
+		quit(2)
+		return
+	var system := folder.get_current_dir().path_join("game/system")
+	if DirAccess.make_dir_recursive_absolute(system) != OK or not F._write_fixture_bytes(system.path_join("demo_forms.noa"), _forms(true)):
+		quit(2)
+		return
+	if args[1] == "normal":
+		var mapping := '<filter><key_assign><input device="keyboard" key="code:0DH"/>'
+		mapping += '<output device="joystick" key="down"/></key_assign></filter>'
+		if not F._write_fixture_bytes(system.path_join("story.xml"), mapping.to_utf8_buffer()):
+			quit(2)
+			return
+	_write_fixture(system.path_join("yosuga.csx"), 1, args[1], true)
+	print("ENTIS_LOCAL_CHOICE_FIXTURE=READY")
+	quit(0)
 
 
 func _wait_for_poll(p: Player) -> bool:

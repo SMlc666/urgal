@@ -173,6 +173,7 @@ class OwnedClosedRefusalTests(unittest.TestCase):
         port = object.__new__(OwnedPort)
         port.nonce, port.history, port.timeout = _NONCE, [_NAME] * step, 1
         port._deadline = None
+        port._reply_deadline = None  # Defaults from OwnedPort.__init__, bypassed by this test fixture.
         port.closed_refusals = HY_POINTER_REFUSALS if diagnostic else None
         port.proc = SimpleNamespace(wait=Mock(return_value=exit_code))
         port._next = Mock(side_effect=[json.dumps(packet).encode("ascii"), tail])
@@ -192,6 +193,7 @@ class OwnedHostCleanupTests(unittest.TestCase):
         port = object.__new__(OwnedPort)
         port.timeout = 65
         port._deadline = 100
+        port._reply_deadline = None
         port._parked = Mock()
         with patch("owned_explorer_pipe.monotonic", return_value=70):
             self.assertEqual(port._remaining(), 30)

@@ -107,7 +107,7 @@ def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptanc
             or acceptance_timing and extended_continuation
             or rhythm_entry and (acceptance_timing or extended_continuation)):
         return "POINTER_UNVERIFIED", 2
-    scope = ({"rhythm_entry": True} if rhythm_entry else
+    scope = ({"rhythm_entry": True, "rhythm_window": True} if rhythm_entry else
              {"dialogue_timing": True} if not acceptance_timing else {})
     try:
         with start_hy_authored_pointer_port(godot, profile, game, port_tree=tree, project=root,
@@ -128,7 +128,8 @@ def _pointer_only(game, godot, tree, root, progress=lambda _: None, *, acceptanc
                 return "POINTER_UNVERIFIED", 2
             return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run",
                     "right": {"status": "observed", "catalog_complete": False, "verified_steps": len(states) - 1,
-                              "frontier": frontier, "rhythm_ready": True}}, 3
+                              "frontier": frontier, "rhythm_ready": True,
+                              "rhythm_window": port.closed_action_window}}, 3
         story_steps = port.history.count("advance")
         if story_steps and (acceptance_timing or story_steps >= len(states) - 1):
             raise Refused("explore_settlement")
@@ -246,7 +247,7 @@ def main():
     parser.add_argument("--owned-extended-continuation", action="store_true",
                         help="allow sixteen owned story actions instead of eight")
     parser.add_argument("--owned-rhythm-entry", action="store_true",
-                        help="prefer an offered Play and verify the owned chart's first ready canvas")
+                        help="observe owned Play readiness and one bounded next-note window, no original comparison")
     a = parser.parse_args()
     if a.owned_rhythm_entry and (not a.continuous_pointer or a.owned_acceptance_timing or a.owned_extended_continuation):
         parser.error("--owned-rhythm-entry requires untimed default-budget --continuous-pointer")

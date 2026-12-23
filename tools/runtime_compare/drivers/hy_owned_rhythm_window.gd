@@ -125,19 +125,31 @@ func capture(session: Session) -> Dictionary:
 # Independent output domains. A failed ingress or malformed packet admits
 # nothing; an unverified domain has no matching/comparison observation.
 static func admit_outputs(receipt: Variant) -> Dictionary:
+	var admitted := project_window(receipt)
+	if admitted.get("status") != "observed":
+		return {}
+	admitted.erase("status")
+	for field: String in OUTPUTS:
+		if admitted[field] == "unverified":
+			admitted.erase(field)
+	return admitted
+
+
+# Closed projection for the trusted owned wire. Unknown is retained as a
+# typed field for the receipt, never promoted into an observation.
+static func project_window(receipt: Variant) -> Dictionary:
+	var reason := admit_refusal(receipt)
+	if not reason.is_empty():
+		return {"status": "not_run", "reason": reason}
 	if typeof(receipt) != TYPE_DICTIONARY or receipt.size() != OUTPUTS.size() + 1 or receipt.get("status") != "observed":
 		return {}
-	var admitted := {}
+	var projected := {"status": "observed"}
 	for field: String in OUTPUTS:
 		var value: Variant = receipt.get(field)
-		if typeof(value) != TYPE_STRING:
+		if typeof(value) != TYPE_STRING or (value != "unverified" and value not in OUTPUTS[field]):
 			return {}
-		if value == "unverified":
-			continue
-		if value not in OUTPUTS[field]:
-			return {}
-		admitted[field] = value
-	return admitted
+		projected[field] = value
+	return projected
 
 
 static func admit_refusal(receipt: Variant) -> String:

@@ -1847,7 +1847,14 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
     def test_continuous_rhythm_goal_follows_actual_owned_player_offers(self):
         import run_hy_port_authored_smoke as smoke
 
-        for case in ("ready", "disabled", "no_audio"):
+        expected = {
+            "ready": {"status": "not_run", "reason": "glyph_source_unavailable"},
+            "live": {"status": "observed", "note_motion": "bounced", "treble": "animated",
+                     "upper_art": "matched_samples", "software_mix": "nonquiet", "key_voice": "started"},
+            "live_overlap": {"status": "not_run", "reason": "note_overlap"},
+        }
+        expected["live_long"] = expected["live"]
+        for case in (*expected, "disabled", "no_audio"):
             with self.subTest(case=case), _stage_hy_fixture(self, rhythm=case) as (project, game):
                 histories = []
 
@@ -1864,12 +1871,13 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                     result, code = smoke._pointer_only(game, self.godot, "f" * 40, project,
                                                        phases.append, rhythm_entry=True)
                 history, = histories
-                if case == "ready":
+                if case in expected:
                     self.assertEqual(history, ["free_play", "play"])
                     self.assertEqual(code, 3, result)
                     self.assertEqual(result, {"status": "not_run", "first": {"kind": "original_not_run"},
                         "original": "not_run", "right": {"status": "observed", "catalog_complete": False,
-                        "frontier": "actions_unverified", "rhythm_ready": True, "verified_steps": 2}})
+                        "frontier": "actions_unverified", "rhythm_ready": True, "verified_steps": 2,
+                        "rhythm_window": expected[case]}})
                 else:
                     self.assertEqual((result, code), ("POINTER_UNVERIFIED", 2))
                     if case == "disabled":
@@ -1878,6 +1886,17 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                     else:
                         self.assertEqual(history, ["free_play", "play"])  # Attempted, not settled.
                         self.assertEqual(phases[-1], "port_settlement")
+
+    def test_owned_rhythm_window_is_not_released_if_owned_save_cleanup_refuses(self):
+        import run_hy_port_authored_smoke as smoke
+
+        with _stage_hy_fixture(self, rhythm="ready") as (project, game):
+            phases = []
+            with patch("title_channel._verify_hy_pointer_saves", side_effect=Refused("unexported test path")) as verify:
+                receipt, code = smoke._pointer_only(game, self.godot, "f" * 40, project, phases.append, rhythm_entry=True)
+            verify.assert_called_once()
+            self.assertEqual((receipt, code), ("POINTER_UNVERIFIED", 2))
+            self.assertEqual(phases[-1], "port_save_scope")
 
     def test_owned_pointer_smoke_follows_staged_launcher_offers(self):
         from run_hy_port_authored_smoke import _pointer_only

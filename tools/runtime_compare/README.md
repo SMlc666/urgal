@@ -274,8 +274,9 @@ an unverified or contaminated packet as a difference. The generated
 real-clock check; `next_note` exercises long leads, overlapping and
 obscured notes, progress refusal, and normally consumed stale input. The
 ordinary launcher suite checks only deterministic admission and limits.
-No chart IDs, times, pixels or samples leave the witness, and no protected
-runner or original game uses it.
+No chart IDs, times, pixels, or samples leave the witness. The protected
+opt-in runner can admit the same bounded scalar witness, never an
+original-game or media-comparison result.
 
 ### Authored Hy port title-entry window
 
@@ -350,15 +351,19 @@ an unclassified action response stays at `port_response`.
 
 In that same exact-cache Hy continuous mode, `hy_port_rhythm_entry=true`
 (or local CLI `--owned-rhythm-entry`) requests the untimed, eight-action
-rhythm readiness diagnostic. It prefers Play only when freshly offered;
-otherwise it uses the same least-exercised offer walker, not a chart or
-fixed action route. `rhythm_ready:true` is published only after a closed
-matching Play/ready receipt and private cleanup. Unavailable Play, a
-failed load, or a changed selection yields no verified rhythm result.
-Readiness leaves the catalog incomplete and says nothing about note
-input, audio output, rendering parity or the original. Do not combine
-this option with acceptance timing, extended continuation, or an Entis
-profile.
+rhythm diagnostic. It prefers Play only when freshly offered; otherwise
+the same least-exercised offer walker chooses. After normal Play readiness
+one owned next-note window runs continuously before the pipe can park.
+Only this Play reply has a raised deadline (65 + 18 seconds), with no
+change to startup, other actions, and close. Public `rhythm_ready:true`
+and the separate `rhythm_window` appear only after strict validation and
+private cleanup. The window has finite output labels or a finite refusal,
+never raw evidence, chart IDs, or input keys. A known refusal or unverified
+note motion reports independent readiness and a finite reason but exits 2.
+A missing, malformed, timed-out, or unclosed reply reports no verified
+prefix. Readiness leaves the catalog incomplete and neither receipt says
+anything about the original or parity. Do not combine this option with
+acceptance timing, extended continuation, or an Entis profile.
 
 The continuous launcher starts with a fresh save directory allocated by
 Python, not the user's profile. Normal authored dialogue can write its

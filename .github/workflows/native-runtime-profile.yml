@@ -93,7 +93,7 @@ on:
         type: boolean
         default: false
       hy_port_rhythm_entry:
-        description: Verify actual Godot Free Play rhythm readiness (Hy exact-cache continuous only, no original)
+        description: Observe Godot Free Play readiness and one next-note window (Hy exact-cache continuous only, no original)
         type: boolean
         default: false
       hy_port_continuous:
@@ -575,6 +575,26 @@ jobs:
               Line = $parsed.Groups['head'].Value + $parsed.Groups['tail'].Value
               Steps = $parsed.Groups['step'].Captures.Count
               Suffix = ',"dialogue_timing_boundary":"hy_viewport_mouse_down_to_dialogue_cpu_ready","dialogue_timing":[' + $parsed.Groups['timing'].Value + ']}'
+            }
+          }
+
+          function Read-HyRhythmWindow([object[]]$rows) {
+            if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 512) { return $null }
+            $head = '\A(?<head>\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"actions_unverified","rhythm_ready":true,)'
+            $tail = '(?<tail>"status":"observed","verified_steps":[2-8]\},"status":"not_run"\})\z'
+            $seen = '\{"key_voice":"(?:started|unverified)","note_motion":"(?<motion>bounced|stationary|unverified)","software_mix":"(?:nonquiet|quiet_prefix|unverified)","status":"observed","treble":"(?:animated|unchanged_samples|unverified)","upper_art":"(?:matched_samples|different_samples|unverified)"\}'
+            $reasons = 'rhythm_unverified|invalid_window|owner_changed|glyph_source_unavailable|no_manual_note|chart_budget|note_overlap|progress_budget|clock_regressed|clock_stalled|candidate_stale|input_unverified|projection_budget|note_projection_unobserved|candidate_window_elapsed|wall_budget|key_or_paint_unverified|post_hit_unverified|post_hit_clock_unobserved'
+            $refused = '\{"reason":"(?:' + $reasons + ')","status":"not_run"\}'
+            $result = [regex]::Match($rows[0], $head + '"rhythm_window":(?<window>' + $seen + '|' + $refused + '),' + $tail)
+            if (!$result.Success) { return $null }
+            $window = $result.Groups['window'].Value
+            if ($result.Groups['motion'].Value -ceq 'unverified') {
+              $window = $window.Substring(0, $window.Length - 1) + ',"reason":"note_motion_unverified"}'
+            }
+            return @{
+              Line = $result.Groups['head'].Value + $result.Groups['tail'].Value
+              Suffix = ',"rhythm_window":' + $window + '}'
+              MotionObserved = $result.Groups['motion'].Success -and $result.Groups['motion'].Value -cne 'unverified'
             }
           }
           $id = ''
@@ -1123,6 +1143,11 @@ jobs:
                   $dialogueReceipt = Read-HyDialogueTiming $portRows $ownedActionLimit
                   $portRows = @(if ($dialogueReceipt) { $dialogueReceipt.Line })
                 }
+                $rhythmReceipt = $null
+                if ($hyPortRhythmEntry -and $portExit -eq 3) {
+                  $rhythmReceipt = Read-HyRhythmWindow $portRows
+                  $portRows = @(if ($rhythmReceipt) { $rhythmReceipt.Line })
+                }
                 $hyContinuousSeen = '\A\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"(?<frontier>action_limit|actions_unverified)"(?<rhythm>,"rhythm_ready":true)?,"status":"observed","verified_steps":(?<steps>[0-9]|1[0-6])(?:,"verified_story_advances":(?<story>[1-9]|1[0-5]))?\},"status":"not_run"\}\z'
                 if ($portRows.Count -eq 1 -and $portRows[0] -is [string] -and $portRows[0].Length -le 256 -and
                     $portExit -eq 3 -and $portRows[0] -cmatch $hyContinuousSeen -and
@@ -1137,7 +1162,10 @@ jobs:
                       !$Matches.ContainsKey('story') -and $Matches.frontier -ceq 'actions_unverified' -and [int]$Matches.steps -ge 2))) {
                   $hyPortReceipt = 'HY_PORT_CONTINUOUS={"comparison":"not_run","original":"not_run","right":"observed","catalog_complete":false,"frontier":"' + $Matches.frontier + '","verified_steps":' + $Matches.steps + '}'
                   if ($hyPortRhythmEntry) {
-                    $hyPortReceipt = $hyPortReceipt.Substring(0, $hyPortReceipt.Length - 1) + ',"rhythm_ready":true}'
+                    $hyPortReceipt = $hyPortReceipt.Substring(0, $hyPortReceipt.Length - 1) + ',"rhythm_ready":true' + $rhythmReceipt.Suffix
+                    # A clean receipt can prove readiness while the measured
+                    # next-note window is explicitly not_run or unresolved.
+                    if (!$rhythmReceipt.MotionObserved) { exit 2 }
                   }
                   if ($Matches.ContainsKey('story')) {
                     $hyPortReceipt = $hyPortReceipt.Substring(0, $hyPortReceipt.Length - 1) + ',"verified_story_advances":' + $Matches.story + '}'

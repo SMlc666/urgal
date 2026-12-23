@@ -1,6 +1,7 @@
 """Bounded, trusted-launcher wire for owned Godot sessions only."""
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import partial
 import os
 from queue import Empty, Queue
@@ -10,6 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic
+from typing import Callable
 from uuid import uuid4
 
 from compare import Refused, _discovery_view, _header, _json, _state_key, read_trace
@@ -100,10 +102,20 @@ def _exit_code(proc, timeout):
         raise Refused("explore_action_receipt") from None
 
 
+@dataclass(frozen=True)
+class OwnedActionWindow:
+    # Supplied only by trusted adapter code; neither child nor recording
+    # can widen the receive budget or choose a sidecar validator.
+    action: str
+    receive_seconds: int
+    validate: Callable
+
+
 class OwnedPort:
     """Own one parked Godot player, with a bounded reply and close protocol."""
     def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2,
-                 closed_refusals=None, acceptance_timing=False, acceptance_validator=None, catalog_reason_validator=None):
+                 closed_refusals=None, acceptance_timing=False, acceptance_validator=None, catalog_reason_validator=None,
+                 action_window=None):
         self.proc, self.header, self.nonce = proc, header, nonce
         self.prefix, self.codes, self.map_state = prefix, codes, map_state
         self.timeout, self.action_limit = timeout, action_limit
@@ -122,6 +134,10 @@ class OwnedPort:
         self._catalog_reason_validator = catalog_reason_validator
         self._catalog_reason = None
         self._catalog_sealed = False
+        self._action_window = action_window
+        self._action_window_value = None
+        self._action_window_sealed = False
+        self._reply_deadline = None
         self.receiver = Thread(target=self._read_pipe, daemon=True)
         self.receiver.start()
 
@@ -146,11 +162,15 @@ class OwnedPort:
         self.records.put(_BAD)
 
     def _remaining(self):
-        if self._deadline is None:
+        if self._deadline is None and self._reply_deadline is None:
             return self.timeout
-        remaining = self._deadline - monotonic()
+        now = monotonic()
+        remaining = self.timeout if self._reply_deadline is None else min(
+            self._action_window.receive_seconds, self._reply_deadline - now)
+        if self._deadline is not None:
+            remaining = min(remaining, self._deadline - now)
         _check(remaining > 0)
-        return min(self.timeout, remaining)
+        return remaining
 
     def _next(self):
         try:
@@ -177,6 +197,9 @@ class OwnedPort:
         fields = {"state", "enabled"}
         media = self._media_fields(action)
         timed = action is not None and self._acceptance_timings is not None
+        post = self._action_window is not None and action == self._action_window.action
+        if post:
+            fields.add("post_action")
         if action is not None:
             fields.add("accepted")
         if timed:
@@ -188,6 +211,11 @@ class OwnedPort:
         _check(type(enabled) is list and len(enabled) <= len(self.codes)
                and all(type(a) is str and a in self.codes for a in enabled)
                and len(set(enabled)) == len(enabled))
+        if post:
+            _check(self._action_window_value is None)
+            validate = self._action_window.validate
+            self._action_window_value = validate(row["post_action"], self.state, action, state, enabled, media)
+            _check(type(self._action_window_value) is dict and bool(self._action_window_value))
         sample = None
         if timed:
             value = row["acceptance_timing"]
@@ -210,6 +238,12 @@ class OwnedPort:
         _check(self._acceptance_sealed and self._acceptance_timings is not None
                and len(self._acceptance_timings) == len(self.history))
         return deepcopy(self._acceptance_timings)
+
+    @property
+    def closed_action_window(self):
+        # A typed sidecar is unusable until owned EOF, saves and cleanup close.
+        _check(self._action_window_sealed and self._action_window_value is not None)
+        return deepcopy(self._action_window_value)
 
     @property
     def closed_catalog_reason(self):
@@ -246,7 +280,12 @@ class OwnedPort:
         _check(len(self.history) < self.action_limit and name in self.enabled and name in self.actions)
         self._send(self.codes[name])
         self.history.append(name)
-        self._ready_reply(name)
+        if self._action_window is not None and name == self._action_window.action:
+            self._reply_deadline = monotonic() + self._action_window.receive_seconds
+        try:
+            self._ready_reply(name)
+        finally:
+            self._reply_deadline = None
         self.broken = False
         yield _stream(self.header, accepted_action(name), *self.window_rows, {"end": True})
 
@@ -294,12 +333,16 @@ def _save_scope_entry(path, test):
 @contextmanager
 def start_owned_port(godot, project, script, flag, args, header, prefix, codes, map_state, *,
                      session_factory=OwnedPort, timeout=TIMEOUT, action_limit=2, progress=lambda _: None,
-                     verify_saves=None, acceptance_timing=False, catalog_reason_validator=None):
+                     verify_saves=None, acceptance_timing=False, catalog_reason_validator=None, action_window=None):
     """Start only the owned child specified by a trusted local adapter."""
     _check(type(action_limit) is int and (1 <= action_limit <= OWNED_CONTINUATION_ACTIONS
            or action_limit == EXTENDED_OWNED_CONTINUATION_ACTIONS)
            and type(acceptance_timing) is bool
-           and (catalog_reason_validator is None or callable(catalog_reason_validator)))
+           and (catalog_reason_validator is None or callable(catalog_reason_validator))
+           and (action_window is None or (type(action_window) is OwnedActionWindow
+                and action_window.action in codes and callable(action_window.validate)
+                and type(action_window.receive_seconds) is int and timeout <= action_window.receive_seconds <= 90
+                and not acceptance_timing and action_limit == OWNED_CONTINUATION_ACTIONS)))
     nonce = uuid4().hex
     progress("port_temp")
     temporary = TemporaryDirectory(prefix="urgal-owned-explore-")
@@ -324,6 +367,8 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
         timing_options = {"acceptance_timing": True} if acceptance_timing else {}
         if catalog_reason_validator is not None:
             timing_options["catalog_reason_validator"] = catalog_reason_validator
+        if action_window is not None:
+            timing_options["action_window"] = action_window
         progress("port_spawn")
         with _owned_child(argv, project, env, progress) as proc:
             session = None
@@ -356,7 +401,8 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
     finally:
         try:
             temporary.cleanup()
-            if (verify_saves is not None or acceptance_timing or catalog_reason_validator is not None) and os.path.lexists(temporary.name):
+            if (verify_saves is not None or acceptance_timing or catalog_reason_validator is not None
+                    or action_window is not None) and os.path.lexists(temporary.name):
                 raise OSError("owned_temporary_directory_not_removed")
         except OSError:
             progress("port_temp_cleanup")
@@ -367,3 +413,5 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
         session._acceptance_sealed = session._closed
     if catalog_reason_validator is not None:
         session._catalog_sealed = session._closed
+    if action_window is not None:
+        session._action_window_sealed = session._closed

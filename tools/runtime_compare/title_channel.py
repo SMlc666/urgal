@@ -66,6 +66,11 @@ _HY_AUTHORED = TitleChannel(
 
 ENTIS_AUTHORED_ADAPTER = "entis_port_title"
 ENTIS_INPUT_ADAPTER = "entis_port_input"
+ENTIS_LOCAL_CHOICE_ADAPTER = "entis_port_local_choices"
+ENTIS_LOCAL_CHOICE_EVENTS = {
+    "entis.local_ready": {"fields": {"scene": "str", "modal_depth": "int", "site": "str"}},
+    "action.accepted": {"fields": {"name": "str"}},
+}
 _ENTIS_INPUT_CODES = {"config": b"C", "continue": b"L", "cancel_request": b"K"}
 _ENTIS_INPUT_EVENTS = {
     "scene.ready": {"fields": {"scene": "str", "modal_depth": "int"}},
@@ -440,12 +445,48 @@ def _hy_dialogue_timing(value, prior, action, state, enabled, media):
     return value
 
 
+_HY_RHYTHM_WINDOW_REFUSALS = frozenset({
+    "rhythm_unverified", "invalid_window", "owner_changed", "glyph_source_unavailable", "no_manual_note",
+    "chart_budget", "note_overlap", "progress_budget", "clock_regressed", "clock_stalled",
+    "candidate_stale", "input_unverified", "projection_budget", "note_projection_unobserved",
+    "candidate_window_elapsed", "wall_budget", "key_or_paint_unverified", "post_hit_unverified",
+    "post_hit_clock_unobserved",
+})
+_HY_RHYTHM_WINDOW_FIELDS = {
+    "note_motion": {"bounced", "stationary"},
+    "treble": {"animated", "unchanged_samples"},
+    "upper_art": {"matched_samples", "different_samples"},
+    "software_mix": {"nonquiet", "quiet_prefix"},
+    "key_voice": {"started"},
+}
+_HY_PLAY_WINDOW_RECEIVE_SECONDS = 65 + 18  # Existing 55s settle + 10s margin, plus the bounded child window.
+
+
+def _hy_rhythm_window(value, prior, action, state, enabled, media):
+    from owned_explorer_pipe import _check
+
+    _check(type(value) is dict and action == "play" and not enabled and not media)
+    fields = prior.get("fields") if type(prior) is dict else None
+    _check(type(fields) is dict and fields.keys() == {"scene", "selection"})
+    selected = fields["selection"]
+    _check(prior == _hy_pointer_state({"scene": "song_select", "selection": selected})
+           and state == _hy_pointer_state({"scene": "rhythm_ready", "selection": selected}, rhythm_entry=True))
+    if value.get("status") == "not_run":
+        _check(value.keys() == {"status", "reason"} and type(value["reason"]) is str
+               and value["reason"] in _HY_RHYTHM_WINDOW_REFUSALS)
+    else:
+        _check(value.keys() == {"status", *_HY_RHYTHM_WINDOW_FIELDS} and value["status"] == "observed"
+               and all(type(value[k]) is str and (value[k] in vocab or value[k] == "unverified")
+                       for k, vocab in _HY_RHYTHM_WINDOW_FIELDS.items()))
+    return value
+
+
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
                                    progress=lambda _: None, diagnostic=False, acceptance_timing=False, dialogue_timing=False,
-                                   extended_continuation=False, rhythm_entry=False):
+                                   extended_continuation=False, rhythm_entry=False, rhythm_window=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
     from owned_explorer_pipe import (EXTENDED_OWNED_CONTINUATION_ACTIONS, OWNED_CONTINUATION_ACTIONS,
-                                     OwnedPort, start_owned_port)
+                                     OwnedActionWindow, OwnedPort, start_owned_port)
 
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            HY_POINTER_ADAPTER)
@@ -455,10 +496,12 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     if (type(dialogue_timing) is not bool or dialogue_timing and (not diagnostic or acceptance_timing)
             or type(extended_continuation) is not bool or extended_continuation and not dialogue_timing
             or type(rhythm_entry) is not bool
-            or rhythm_entry and (not diagnostic or acceptance_timing or dialogue_timing or extended_continuation)):
+            or rhythm_entry and (not diagnostic or acceptance_timing or dialogue_timing or extended_continuation)
+            or type(rhythm_window) is not bool or rhythm_window and not rhythm_entry):
         raise Refused("explore_state")
     state_validator = partial(_hy_pointer_state, rhythm_entry=True) if rhythm_entry else _hy_pointer_state
-    flag = ("--hy-pointer-rhythm-diagnostic-v1" if rhythm_entry else
+    flag = ("--hy-pointer-rhythm-window-diagnostic-v1" if rhythm_window else
+            "--hy-pointer-rhythm-diagnostic-v1" if rhythm_entry else
             "--hy-pointer-dialogue-diagnostic-v1" if dialogue_timing else
             "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1")
     validator = _hy_dialogue_timing if dialogue_timing else _hy_owned_timing if acceptance_timing else None
@@ -467,6 +510,8 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     codes = {**_HY_POINTER_CODES, "advance": b"A"} if diagnostic and not acceptance_timing else _HY_POINTER_CODES
     if rhythm_entry:
         codes = {**codes, "play": b"P"}
+    if rhythm_window:
+        options["action_window"] = OwnedActionWindow("play", _HY_PLAY_WINDOW_RECEIVE_SECONDS, _hy_rhythm_window)
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
                             header, b"HY_POINTER_CHANNEL_V1 ", codes, state_validator,
                             timeout=65, action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
@@ -576,6 +621,58 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
                             action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
                                           else OWNED_CONTINUATION_ACTIONS), progress=progress, acceptance_timing=acceptance_timing,
                             **({"catalog_reason_validator": _entis_catalog_reason} if story_successor else {}))
+
+
+def _entis_local_choice_state(state):
+    if type(state) is not dict or state.keys() != {"scene", "modal_depth", "site"} or type(state["site"]) is not str:
+        raise Refused("explore_settlement")
+    scene, site = state["scene"], state["site"]
+    if scene in ("choice_menu", "choice_unverified", "choice_branch"):
+        valid = (bool(re.fullmatch(r"ec_[0-9a-f]{24}_(?:0[1-9]|1[0-6])", site))
+                 if scene == "choice_menu" else site == "none")
+        least = 0 if scene == "choice_branch" else 1
+        if not valid or type(state["modal_depth"]) is not int or not least <= state["modal_depth"] <= 64:
+            raise Refused("explore_settlement")
+    else:
+        if site != "none":
+            raise Refused("explore_settlement")
+        _entis_input_state({"scene": scene, "modal_depth": state["modal_depth"]}, story_successor=True)
+    return {"event": "entis.local_ready", "t_us": 0, "fields": dict(state)}
+
+
+def start_entis_local_choice_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None):
+    """Bounded owned Entis menu occurrences, never a cross-side identity."""
+    from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _check, start_owned_port
+
+    if profile.get("events") != ENTIS_LOCAL_CHOICE_EVENTS:
+        raise Refused("explore_state")
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           ENTIS_LOCAL_CHOICE_ADAPTER)
+    choices = {f"select_{i}": key.to_bytes(1, "big") for i, key in enumerate(b"0123456789abcdef")}
+    codes = {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A", **choices}
+
+    class LocalChoicePort(OwnedPort):
+        def _ready_reply(self, action=None):
+            super()._ready_reply(action)
+            fields = self.state["fields"]
+            choosing = fields["scene"] == "choice_menu"
+            if fields["scene"] in ("choice_unverified", "choice_branch"):
+                _check(not self.enabled)
+            _check(all((name in choices) == choosing for name in self.enabled))
+            for name in choices:
+                self.actions[name] = partial(self._leased_choice, name, fields["site"], len(self.history))
+
+        @contextmanager
+        def _leased_choice(self, name, site, step):
+            _check(site != "none" and len(self.history) == step and self.state["fields"]["site"] == site)
+            with self.act(name) as window:
+                yield window
+
+    return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
+                            "--entis-input-channel-v1", (str(game), "--owned-local-choices"), header,
+                            b"ENTIS_INPUT_CHANNEL_V1 ", codes, _entis_local_choice_state,
+                            timeout=65, action_limit=OWNED_CONTINUATION_ACTIONS, progress=progress,
+                            session_factory=LocalChoicePort)
 
 
 def _start_authored_title_port(godot, profile, game, port_tree, project, progress, channel, adapter):

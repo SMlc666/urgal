@@ -3,6 +3,7 @@ extends SceneTree
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const OWNED_INPUT := preload("res://tools/runtime_compare/drivers/entis_owned_input_session.gd")
 const WIRE := preload("res://tools/runtime_compare/drivers/owned_explorer_wire.gd")
+const LocalChoices := preload("res://tools/runtime_compare/drivers/entis_local_choices.gd")
 const PREFIX := "ENTIS_INPUT_CHANNEL_V1 "
 const CODES := {"C": "config", "L": "continue", "K": "cancel_request"}
 
@@ -25,12 +26,22 @@ static func _state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 	return {"scene": "front_modal", "modal_depth": depth} if depth in range(1, 65) else {}
 
 
+static func _local_state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
+	var scene: String = state.get("scene", "")
+	if scene in ["choice_menu", "choice_unverified", "choice_branch"]:
+		var depth := session._vm.native_modal_frames(false).size()
+		return {"scene": scene, "modal_depth": depth, "site": state.get("site", "none")} if depth <= 64 else {}
+	var plain := _state(state, session)
+	return plain.merged({"site": "none"}) if not plain.is_empty() else {}
+
+
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var options := args.slice(3)
 	var extended := options == PackedStringArray(["--owned-story-successor", WIRE.EXTENDED_CONTINUATION_FLAG])
 	var timing := options == PackedStringArray([WIRE.ACCEPTANCE_TIMING_FLAG])
-	var story := extended or options == PackedStringArray(["--owned-story-successor"])
+	var local_choices := options == PackedStringArray(["--owned-local-choices"])
+	var story := local_choices or extended or options == PackedStringArray(["--owned-story-successor"])
 	if args.size() < 3 or (not options.is_empty() and not timing and not story) \
 			or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
 			or not args[2].is_absolute_path() or not DirAccess.dir_exists_absolute(args[2]) \
@@ -45,26 +56,41 @@ func _run() -> void:
 	root.size = Vector2i(1280, 800)
 	var launcher := LAUNCHER.instantiate() as UrgalLauncher
 	launcher.save_root = folder.path_join("saves")
-	root.add_child(launcher)
+	var view_root: Viewport = root
+	if local_choices:
+		# A headless Window's system pointer is not changed by its synthetic
+		# GUI events. An owned SubViewport supplies ordinary local mouse state
+		# to the existing GetCursorPos path; never enqueue a command directly.
+		var local_view := SubViewport.new()
+		local_view.size = root.size
+		root.add_child(local_view)
+		view_root = local_view
+	view_root.add_child(launcher)
 	var action_limit := WIRE.EXTENDED_CONTINUATION_ACTIONS if extended else WIRE.CONTINUATION_ACTIONS
 	var step := -1
 	var catalog_reason := ""
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
-		var session := OWNED_INPUT.new(launcher, timing, story)
+		var session := OWNED_INPUT.new(launcher, timing, story, local_choices)
 		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES
+		if local_choices:
+			for i in LocalChoices.SLOTS.length():
+				codes[LocalChoices.SLOTS[i]] = "select_%d" % i
+		var mapper := _local_state.bind(session) if local_choices else _state.bind(session)
 		var deadline := Time.get_ticks_msec() + 45_000
 		while Time.get_ticks_msec() < deadline and session._same_session():
 			await process_frame
 			var view := session.observe()
 			if not view.is_empty() and view.state.scene == "title" and not view.candidates.is_empty():
-				step = await WIRE.serve(session, args[1], PREFIX, codes, _state.bind(session),
+				step = await WIRE.serve(session, args[1], PREFIX, codes, mapper,
 					Callable(), Callable(), PackedStringArray(), action_limit, {}, timing)
 				break
-		if story:
+		if story and not local_choices:
 			catalog_reason = session.catalog_reason
 		session.detach_story()
 	launcher.stop_game()
 	var clean := launcher.active_player == null and launcher.active_engine == null
 	launcher.free()
+	if local_choices:
+		view_root.free()
 	temp = null
 	WIRE.finish(self, PREFIX, args[1], step, clean and not DirAccess.dir_exists_absolute(folder), catalog_reason)
