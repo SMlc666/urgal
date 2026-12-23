@@ -1461,7 +1461,13 @@ mod tests {
                 assert!(!view.pixels.is_null());
                 // SAFETY: The lease retains the complete native output until copied.
                 let pixels = unsafe { core::slice::from_raw_parts(view.pixels, view.byte_len) };
-                assert!(pixels.chunks_exact(4).any(|p| p[..3] != [0, 0, 0]));
+                assert!(
+                    pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[..3] != [0, 0, 0])
+                );
                 pixels.to_vec()
             };
             let first = presented(&mut host);
