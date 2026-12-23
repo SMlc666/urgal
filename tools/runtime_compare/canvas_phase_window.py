@@ -78,25 +78,45 @@ def phase_events():
     return {f"visual.{name}": {"fields": {"phase": "str"}} for name in ("begin", "phase", "end")}
 
 
-def phase_action_rows(window, *, boundary, scope, channel, phases, max_gap_us, max_samples=_MAX_SAMPLES):
-    """Project one independently bound CPU track into a closed action trace.
+def _channel_rules(channels):
+    return (type(channels) is dict and 1 <= len(channels) <= _MAX_CHANNELS
+            and all(_name(name) and type(allowed) is tuple and 1 <= len(allowed) <= 8
+                    and all(map(_name, allowed)) and len(set(allowed)) == len(allowed)
+                    for name, allowed in channels.items()))
 
-    The adapter owns its same-layer source and anchor; an asserted label is
-    not evidence. A measured repeat and an actual missing revision differ.
-    This one-track projection never invents cross-channel order or timing.
-    """
-    if (boundary not in _CPU_BOUNDARIES or not _name(scope) or not _name(channel)
-            or type(phases) is not tuple or not 1 <= len(phases) <= 8 or not all(map(_name, phases))
-            or len(set(phases)) != len(phases) or not _integer(max_gap_us, 1, 1_000_000)
-            or not _integer(max_samples, 2, _MAX_EXTENDED_SAMPLES)):
-        return None, "invalid"
+
+def _phase_action_reason(window, boundary, scope, channels, max_gap_us, max_samples):
+    if (boundary not in _CPU_BOUNDARIES or not _name(scope) or not _channel_rules(channels)
+            or not _integer(max_gap_us, 1, 1_000_000) or not _integer(max_samples, 2, _MAX_EXTENDED_SAMPLES)):
+        return "invalid"
     if (type(window) is dict and window.keys() == {"status", "boundary", "scope", "reason"}
             and window["status"] == "incomplete" and window["boundary"] == boundary
             and window["scope"] == scope and window["reason"] in _INCOMPLETE):
-        return None, window["reason"]
-    if not _complete(window, scope, {channel: phases}, max_gap_us, 0, boundary, max_samples):
+        return window["reason"]
+    return None if _complete(window, scope, channels, max_gap_us, 0, boundary, max_samples) else "invalid"
+
+
+def phase_action_rows(window, *, boundary, scope, channel, phases, max_gap_us, max_samples=_MAX_SAMPLES):
+    """Project one independently bound CPU track into a closed action trace."""
+    if not _name(channel):
         return None, "invalid"
-    return _events(window["samples"], window["settled_us"], 0), None
+    reason = _phase_action_reason(window, boundary, scope, {channel: phases}, max_gap_us, max_samples)
+    return (None, reason) if reason else (_events(window["samples"], window["settled_us"], 0), None)
+
+
+def phase_action_tracks(window, *, boundary, scope, channels, max_gap_us, max_samples=_MAX_SAMPLES):
+    """Compact per-track phase order, with no cross-track order or timing claim.
+
+    Repeated visible phases do not add events, but their samples still need
+    the same coverage and endpoints before any track is released.
+    """
+    reason = _phase_action_reason(window, boundary, scope, channels, max_gap_us, max_samples)
+    if reason is not None:
+        return None, reason
+    tracks = {channel: ".".join(row["fields"]["phase"] for row in
+                               _events(window["samples"], window["settled_us"], i)[:-1])
+              for i, channel in enumerate(channels)}
+    return (tracks, None) if all(len(track) <= 128 for track in tracks.values()) else (None, "invalid")
 
 
 def compare_closed_canvas_phases(left, right, *, scope, channels, max_gap_us, min_window_us=0,
@@ -113,10 +133,7 @@ def compare_closed_canvas_phases(left, right, *, scope, channels, max_gap_us, mi
     """
     result = {"status": "not_run", "scope": "owned_cpu_phase_window", "timing": "not_run",
               "channels": {}, "first": None}
-    if (not _name(scope) or type(channels) is not dict or not 1 <= len(channels) <= _MAX_CHANNELS
-            or any(not _name(name) or type(allowed) is not tuple or not 1 <= len(allowed) <= 8
-                   or not all(map(_name, allowed)) or len(set(allowed)) != len(allowed)
-                   for name, allowed in channels.items())
+    if (not _name(scope) or not _channel_rules(channels)
             or not _integer(max_gap_us, 1, 1_000_000) or not _integer(min_window_us, 0, _MAX_US)
             or (max_delta_us is not None and not _integer(max_delta_us, 0, _MAX_US))):
         return {**result, "first": {"kind": "phase_scope_unverified"}}

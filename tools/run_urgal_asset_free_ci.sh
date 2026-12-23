@@ -104,6 +104,7 @@ run_generated_lane hy \
     test_compare.HyGeneratedPortChannelTests \
     test_compare.HyGeneratedStoryContinuationTests \
     test_hy_generated_explorer.HyGeneratedOwnedExplorerTests \
+    test_hy_owned_rhythm_occurrences.GeneratedRhythmOccurrenceExplorer \
     test_hy_generated_explorer.HyGeneratedAudioPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
@@ -165,6 +166,7 @@ for test in \
     tests/kogado_hy/test_hy_music_rows.gd \
     tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
+    tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd \
     tests/kogado_hy/test_hy_keysound_polyphony.gd \
     tests/kogado_hy/test_hy_musicu_visual_gaps.gd \
     tests/kogado_hy/test_hy_composite_trace.gd \
@@ -259,6 +261,10 @@ for test in \
     if [[ "$test" == tests/test_hy_owned_action_pcm.gd ]]; then
         URGAL_GENERATED_MENU_CUE_REPORT="$run/hy-menu-cues.json" PYTHONPATH="$root/tools/runtime_compare" \
             timeout --kill-after=5s 15s python3 -B -m unittest -v test_closed_audio_cues.GeneratedMenuCueEpisode
+    fi
+    if [[ "$test" == tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd ]]; then
+        URGAL_GENERATED_NOTE_REPORT="$log" PYTHONPATH="$root/tools/runtime_compare" \
+            timeout --kill-after=5s 15s python3 -B -m unittest -v test_hy_owned_rhythm_occurrences.GeneratedOwnedNoteOccurrences
     fi
     if [[ "$test" == tests/test_mobile_launcher.gd ]] && ! grep -q '^PASS mobile launcher:' "$log"; then
         echo 'Mobile launch test exited before final teardown.' >&2

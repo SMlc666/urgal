@@ -2,6 +2,11 @@ extends SceneTree
 ## Asset-free production viewport and framebuffer observations. Logical dt is
 ## supplied by this fixture; counts are texture submissions, not physical FPS.
 const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
+const FixtureLauncher := preload("res://tests/kogado_hy/test_hy_launcher.gd")
+const ChoiceFixture := preload("res://tests/kogado_hy/fixture_owned_choice.gd")
+const OwnedPointer := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
+const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_channel.gd")
+const OwnedWire := preload("res://tests/generated_explorer_wire.gd")
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const AUTO_COLORS := [Color.RED, Color.BLUE, Color.GREEN, Color.YELLOW,
 	Color.CYAN, Color.WHITE, Color.MAGENTA]
@@ -19,6 +24,8 @@ const ACTOR_EYES := [Color.YELLOW, Color.ORANGE_RED, Color.CYAN]
 const OTHER_FEATHERS := [Color.SALMON, Color.AQUAMARINE, Color.VIOLET]
 const PHASE_CHANNELS := ["eye", "feather"]
 const PHASE_SCOPE := "hy_generated_actor"
+const PASSIVE_SCOPE := "hy_generated_idle_actor"
+const IDLE_PREFIX := "HY_GENERATED_IDLE_ACTOR_V1 "
 const FEATHERS := [Color.RED, Color.GREEN, Color.BLUE]
 var failures := 0
 
@@ -40,7 +47,11 @@ class Fixture extends RefCounted:
 
 
 func _initialize() -> void:
-	call_deferred("_run")
+	var args := OS.get_cmdline_user_args()
+	if not args.is_empty() and args[0] == "--generated-hy-owned-idle-v1":
+		call_deferred("_run_idle_channel", args.slice(1))
+	else:
+		call_deferred("_run")
 
 
 func _need(ok: bool, label: String) -> void:
@@ -460,8 +471,7 @@ func _actor_edge_point(position: Vector2i) -> Vector2i:
 	return Vector2i(maxi(position.x, 0), position.y)
 
 
-func _mount_actor_motion(p: KogadoHyMainPlayer, eye_offset: Vector2i, wing_offset: Vector2i,
-		second_actor: bool, settle_again := false, frozen := "") -> void:
+func _seed_actor_motion(p: KogadoHyMainPlayer) -> void:
 	var sr := p.surface_renderer
 	# The production RNG is seeded once to pin the first lead-in, not forced
 	# to a selected frame. No clock, VM or framebuffer state is overwritten.
@@ -474,19 +484,30 @@ func _mount_actor_motion(p: KogadoHyMainPlayer, eye_offset: Vector2i, wing_offse
 			seed_found = true
 			break
 	_need(seed_found, "actor temporal fixture has a bounded first-blink lead-in")
-	var files := Fixture.new()
-	files.entries["sreye314.png"] = _actor_edge_atlas(
+
+
+func _actor_motion_files(eye_offset: Vector2i, wing_offset: Vector2i, second_actor: bool, frozen: String) -> Dictionary:
+	var files := {}
+	files["sreye314.png"] = _actor_edge_atlas(
 		[ACTOR_EYES[0], ACTOR_EYES[0], ACTOR_EYES[0]] if frozen == "eye" else ACTOR_EYES)
-	files.entries["srfea314.png"] = _actor_edge_atlas(
+	files["srfea314.png"] = _actor_edge_atlas(
 		[FEATHERS[0], FEATHERS[0], FEATHERS[0]] if frozen == "feather" else FEATHERS)
-	files.entries["srchr314"] = UrgalSurface.new(24, 24, POSE).image.save_png_to_buffer()
-	files.entries["EyeAnime.csv"] = ("#,314,%d,%d,\n" % [eye_offset.x, eye_offset.y]).to_utf8_buffer()
+	files["srchr314"] = UrgalSurface.new(24, 24, POSE).image.save_png_to_buffer()
+	files["EyeAnime.csv"] = ("#,314,%d,%d,\n" % [eye_offset.x, eye_offset.y]).to_utf8_buffer()
 	var feathers := "#,314,%d,%d,\n" % [wing_offset.x, wing_offset.y]
 	if second_actor:
-		files.entries["srchr315"] = UrgalSurface.new(24, 24, POSE_2).image.save_png_to_buffer()
-		files.entries["srfea315.png"] = _actor_edge_atlas(OTHER_FEATHERS)
+		files["srchr315"] = UrgalSurface.new(24, 24, POSE_2).image.save_png_to_buffer()
+		files["srfea315.png"] = _actor_edge_atlas(OTHER_FEATHERS)
 		feathers += "#,315,3,18,\n"
-	files.entries["FeaAnime.csv"] = feathers.to_utf8_buffer()
+	files["FeaAnime.csv"] = feathers.to_utf8_buffer()
+	return files
+
+
+func _mount_actor_motion(p: KogadoHyMainPlayer, eye_offset: Vector2i, wing_offset: Vector2i,
+		second_actor: bool, settle_again := false, frozen := "") -> void:
+	_seed_actor_motion(p)
+	var files := Fixture.new()
+	files.entries = _actor_motion_files(eye_offset, wing_offset, second_actor, frozen)
 	p.vfs.mount_provider("EvCG", files)
 	var scripts := Fixture.new()
 	scripts.entries["actor-motion"] = _actor_edge_script(second_actor, settle_again)
@@ -627,17 +648,145 @@ func _phase_actor_case(kind: String, reference: Array[PackedByteArray]) -> Dicti
 	if reference.is_empty():
 		reference.append(edge.first)
 	_need(reference[0] == edge.first, "all variants share the same complete endpoints")
-	var table := {}
-	for eye in 3:
-		for wing in 3:
-			table[eye * 3 + wing] = [["open", "half", "shut"][eye], ["rest", "first", "second"][wing]]
-	var report := probe.finish_phases(edge.last_seq, PHASE_SCOPE, PackedStringArray(PHASE_CHANNELS), table)
+	var report := probe.finish_phases(edge.last_seq, PHASE_SCOPE, PackedStringArray(PHASE_CHANNELS), _actor_phase_table())
 	var status := "incomplete" if kind == "gap" else "observed"
 	_need(report.get("status") == status and (kind != "gap" or report.get("reason") == "producer_sequence_gap"),
 		"phase receiver accepts complete windows only")
 	fb.canvas_submitted.disconnect(delivery)
 	p.free()
 	return report
+
+
+static func _actor_phase_table() -> Dictionary:
+	var table := {}
+	for eye in 3:
+		for wing in 3:
+			table[eye * 3 + wing] = [["open", "half", "shut"][eye], ["rest", "first", "second"][wing]]
+	return table
+
+
+class DroppedIdleFrame extends CanvasWindow:
+	var dropped := false
+
+	func _on_submit(seq: int, stamp: int, image: Image) -> void:
+		if not dropped and _accepted_us >= 0 and _frames.size() == 2:
+			dropped = true
+			return # Only the observer loses a frame; the real producer keeps submitting.
+		super._on_submit(seq, stamp, image)
+
+
+class IdleActorSession extends RefCounted:
+	var _owner: OwnedPointer
+	var _identify: Callable
+	var _table: Dictionary
+	var _drop: bool
+
+	func _init(owner: OwnedPointer, identify: Callable, table: Dictionary, drop: bool) -> void:
+		_owner = owner
+		_identify = identify
+		_table = table
+		_drop = drop
+
+	func observe() -> Dictionary:
+		return _owner.observe()
+
+	func submit(ticket: RefCounted, action: String) -> Dictionary:
+		if action != "advance" or not _owner._same_session():
+			return await _owner.submit(ticket, action)
+		var fb := _owner._fb
+		var vm := _owner._vm
+		var prior := vm.click_wait_epoch
+		var probe: CanvasWindow = DroppedIdleFrame.new() if _drop else CanvasWindow.new()
+		var attached := probe.attach(fb, _identify, CanvasWindow.MAX_PHASE_SAMPLES,
+			CanvasWindow.MAX_ALLOWED_SAMPLE_GAP_US)
+		var edge := await _owner.submit(ticket, action)
+		if edge.get("kind") == "action" and edge.get("accepted") == action:
+			var packet := _observe_wait(probe, attached, prior)
+			if packet.get("status") != "observed":
+				var reason: String = packet.get("reason", "unverified")
+				packet = {"status": "incomplete", "boundary": "cpu_canvas_submit", "scope": PASSIVE_SCOPE,
+					"reason": "capture_gap" if reason in ["producer_sequence_gap", "sample_coverage_gap", "capture_budget"]
+					else "unverified"}
+			edge["idle_actor"] = packet
+		probe.cancel()
+		return edge
+
+	func _observe_wait(probe: CanvasWindow, attached: bool, prior: int) -> Dictionary:
+		if not attached or not _owner._story_ready():
+			return {}
+		var p := _owner._player
+		var vm := _owner._vm
+		var fb := _owner._fb
+		var actors := p.surface_renderer.stage_actors
+		var slot := actors._slots[1]
+		var epoch := vm.click_wait_epoch
+		var pc := vm.pc
+		# This generated actor was placed by the script only on this line.
+		# Its lead-in is bounded using the fixture seed, never reset to a
+		# chosen phase after the ordinary WAIT accepted the click.
+		if epoch != prior + 1 or slot.actor_id != 314 or slot.eye == null or slot.feather == null \
+				or slot.feather_tick not in [0, 1] or slot.blink_counter not in [0, 1018] \
+				or _identify.call(fb.surface.image) != 0 or not probe.mark_settled_anchor(fb.perf_submit_sequence):
+			return {}
+		var first := fb.surface.image.get_data()
+		# The same deterministic 30 Hz logical delivery count as the
+		# existing motion matrix. No input, playback clock or live FPS claim.
+		for _tick in 24:
+			p._process(1.0 / 30.0)
+			if not _owner._story_ready() or vm.pc != pc or vm.click_wait_epoch != epoch \
+					or actors._slots[1] != slot or actors.motion_active():
+				return {}
+		if fb.surface.image.get_data() != first:
+			return {}
+		return probe.finish_phases(fb.perf_submit_sequence, PASSIVE_SCOPE, PackedStringArray(PHASE_CHANNELS), _table)
+
+
+func _run_idle_channel(args: PackedStringArray) -> void:
+	var variant := OwnedWire.layout(args, ["0", "1", "2", "3"])
+	if variant < 0:
+		quit(2)
+		return
+	var temp := DirAccess.create_temp("urgal-hy-generated-idle")
+	if temp == null:
+		quit(2)
+		return
+	var folder := temp.get_current_dir()
+	var game := folder.path_join("game")
+	FixtureLauncher._make_title_offer_fixture(game, true, false, 0, false, true)
+	# First dialogue, then the existing generated SR01 actor placement,
+	# then a second ordinary fully revealed line and its own click wait.
+	var body := ("0100010000004000490001003a0100000100010000000100000000006500"
+		+ "4200010002000000400049000f00").hex_decode()
+	FixtureLauncher._write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture._script_image(body,
+		["An ordinary dialogue.", "The actor waits here."]))
+	var frozen := "eye" if variant == 1 else ("feather" if variant == 2 else "")
+	FixtureLauncher._write_pack_entries(game.path_join("EvCG.pak"),
+		_actor_motion_files(Vector2i(4, 4), Vector2i(8, 10), false, frozen))
+	var ini := FileAccess.open(game.path_join("SR.ini"), FileAccess.WRITE)
+	ini.store_string("[SR]\nUserTextSpeed=0\n")
+	ini.close()
+	root.size = Vector2i(640, 480)
+	var host := FixtureLauncher.LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = folder.path_join("saves")
+	root.add_child(host)
+	var step := -1
+	if host.boot_game_dir(game).ok and host.active_patches.is_empty():
+		await process_frame
+		var p := host.active_player as KogadoHyMainPlayer
+		if p != null:
+			_seed_actor_motion(p)
+			p.system_data.unlocked_bgm.assign([1, 2])
+			var owner := OwnedPointer.new(host, Callable(), OwnedPointer.SETTLE_MS, false, false, true)
+			var project := func(receipt: Dictionary, _view: Dictionary) -> Dictionary: return receipt.get("idle_actor", {})
+			step = await OwnedWire.serve(IdleActorSession.new(owner, _phase_actor_identity, _actor_phase_table(), variant == 3),
+				args[0], IDLE_PREFIX, TitleChannel.POINTER_ACTIONS.merged({"A": "advance"}),
+				TitleChannel._pointer_state, Callable(), Callable(), PackedStringArray(), 2, {}, false, Callable(), project)
+			owner.detach_story()
+	host.stop_game()
+	var clean := host.active_player == null and host.active_engine == null
+	host.free()
+	temp = null
+	OwnedWire.finish(self, IDLE_PREFIX, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
 
 
 func _write_phase_actor_report(path: String) -> void:

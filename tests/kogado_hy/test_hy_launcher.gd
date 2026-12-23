@@ -760,36 +760,51 @@ func _run_owned_pointer_channel(args: PackedStringArray, visual_control := false
 
 # The only entry to the natural-return scope authors its own fresh assets.
 # No input supplies a game path or chooses a note, key, or coordinates.
-func _run_owned_rhythm_return(args: PackedStringArray) -> void:
+func _run_owned_rhythm_return(args: PackedStringArray, fixtures := RETURN_FIXTURES, stage := Callable(),
+		prepare_capture := Callable(), expected_score := 0) -> void:
 	var allowed := []
-	for i in RETURN_FIXTURES.size():
+	for i in fixtures.size():
 		allowed.append(str(i))
 	var variant := OwnedWire.layout(args, allowed)
 	var temp := DirAccess.create_temp("urgal-hy-generated-return") if variant >= 0 else null
 	if temp == null:
 		quit(2)
 		return
-	var mode: String = RETURN_FIXTURES[variant]
+	var mode: String = fixtures[variant]
 	var folder := temp.get_current_dir()
 	var game := folder.path_join("game")
-	_make_title_offer_fixture(game, true, false, 0, false, false, "return_" + mode)
+	if stage.is_valid():
+		stage.call(game, mode)
+	else:
+		_make_title_offer_fixture(game, true, false, 0, false, false, "return_" + mode)
 	Engine.max_fps = 60
 	root.size = Vector2i(640, 480)
 	var host := LAUNCHER.instantiate() as UrgalLauncher
 	host.save_root = folder.path_join("saves")
 	root.add_child(host)
 	var diagnostic := {"phase": "port_boot", "step": 0}
-	var witnessed := {"started": false, "fault": "", "result": false}
+	var witnessed := {"started": false, "fault": "", "result": false, "scores": {}}
+	var scoped_rank := false
 	var saved: UrgalSaveSandbox
 	var step := -1
 	if host.boot_game_dir(game).ok and host.active_patches.is_empty():
 		var player := host.active_player as KogadoHyMainPlayer
 		if player != null:
 			saved = player.saves
+			var capture: Callable = prepare_capture.call(player, mode) if prepare_capture.is_valid() else Callable()
 			var transport := player._performance
 			var renderer := player.musicu_renderer
-			var result := func(_request: int, _chart: HyMusicuController, summary: Dictionary) -> void:
-				witnessed.result = summary.get("score") == 0 and summary.get("aborted") == (mode == "abort")
+			var result := func(_request: int, chart: HyMusicuController, summary: Dictionary) -> void:
+				witnessed.result = summary.get("score") == expected_score and summary.get("aborted") == (mode == "abort")
+				if capture.is_valid() and witnessed.result and expected_score > 0:
+					var song := player.selected_song_code()
+					var rank := chart.performance_rank
+					if rank not in [0, 1, 2] or song not in ["SR01", "SR02"]:
+						witnessed.result = false
+					else:
+						var scores: Array = witnessed.scores.get(song, [0, 0, 0])
+						scores[rank] = expected_score
+						witnessed.scores[song] = scores
 				if mode == "abort" and summary.get("aborted") == true:
 					witnessed.fault = "abort"
 				if mode == "missing_score":
@@ -815,10 +830,13 @@ func _run_owned_rhythm_return(args: PackedStringArray) -> void:
 			renderer.musicu_cpu_submitted.connect(onset)
 			await process_frame
 			var session := OwnedPointerSession.new(host, Callable(), 5000, false, false, false, false,
-				true, Callable(), Callable(), false, true)
+				true, Callable(), capture, false, true)
 			var codes := OWNED_ACTIONS.merged({"P": "play"})
+			var project := (func(receipt: Dictionary, _view: Dictionary) -> Variant:
+				return receipt.get("rhythm_window") if receipt.accepted == "play" else {}) if capture.is_valid() else Callable()
 			step = await OwnedWire.serve(session, args[0], RETURN_PREFIX, codes, _generated_hy_state,
-				Callable(), Callable(), PackedStringArray(), OwnedWire.CONTINUATION_ACTIONS, diagnostic)
+				Callable(), Callable(), PackedStringArray(), OwnedWire.CONTINUATION_ACTIONS, diagnostic,
+				false, Callable(), project)
 			if mode == "owner" and step < 0 and host.active_player == null and host.active_engine == null \
 					and not is_instance_valid(player):
 				witnessed.fault = "owner" # Observe retirement, not just the scheduled test control.
@@ -829,12 +847,18 @@ func _run_owned_rhythm_return(args: PackedStringArray) -> void:
 					await process_frame
 					if player.extra_ui_renderer.has_submitted_song_projection(player.framebuffer, player.selected_song_code()):
 						witnessed.fault = "stale_selector_redrawn"
+			if step >= 0 and not witnessed.scores.is_empty() and is_instance_valid(player):
+				scoped_rank = _generated_return_rank(temp, saved, player.engine.codec, witnessed.scores)
 			transport.result_delivered.disconnect(result)
 			renderer.musicu_cpu_submitted.disconnect(onset)
 	host.stop_game()
 	var stored := DirAccess.open(saved.get_game_dir()) if saved != null else null
+	if stored != null and not witnessed.scores.is_empty():
+		stored.include_hidden = true
 	var clean: bool = host.active_player == null and host.active_engine == null and stored != null \
-		and stored.get_files().is_empty() and stored.get_directories().is_empty()
+		and stored.get_directories().is_empty() and (stored.get_files().is_empty() if witnessed.scores.is_empty()
+		else scoped_rank and stored.get_files() == PackedStringArray([HySystemData.SRSYS_FILENAME])
+			and not stored.is_link(HySystemData.SRSYS_FILENAME))
 	stored = null
 	host.free()
 	temp = null
@@ -847,7 +871,34 @@ func _run_owned_rhythm_return(args: PackedStringArray) -> void:
 			"step": diagnostic.step, "nonce": args[0]}))
 		quit(2)
 	else:
-		OwnedWire.finish(self, RETURN_PREFIX, args[0], step, clean and witnessed.result)
+		# A shared explorer may close an unrelated branch without playing.
+		# Once this fixture began a Play, cleanup still requires the actual score.
+		OwnedWire.finish(self, RETURN_PREFIX, args[0], step, clean and (witnessed.result
+			or (prepare_capture.is_valid() and not witnessed.started)))
+
+
+static func _generated_return_rank(temp: DirAccess, saves: UrgalSaveSandbox, codec: Object, expected: Dictionary) -> bool:
+	# Genuine positive Play writes one ordinary rank save; a no-Play or
+	# zero-score branch still needs an empty profile. Never read extra files.
+	if saves.root_dir != temp.get_current_dir().path_join("saves") or temp.is_link("saves"):
+		return false
+	var parent := DirAccess.open(saves.root_dir)
+	if parent == null:
+		return false
+	parent.include_hidden = true
+	if parent.is_link(saves.game_id) or not parent.get_files().is_empty() \
+			or parent.get_directories() != PackedStringArray([saves.game_id]):
+		return false
+	var directory := DirAccess.open(saves.get_game_dir())
+	if directory == null:
+		return false
+	directory.include_hidden = true
+	if directory.is_link(HySystemData.SRSYS_FILENAME) \
+			or directory.get_files() != PackedStringArray([HySystemData.SRSYS_FILENAME]) \
+			or not directory.get_directories().is_empty():
+		return false
+	var loaded := HySystemData.new()
+	return loaded.load_from_sandbox(codec, saves) and loaded.high_scores == expected
 
 
 static func _drop_generated_return_receiver(transport: Variant, keep: Callable, witnessed: Dictionary) -> void:

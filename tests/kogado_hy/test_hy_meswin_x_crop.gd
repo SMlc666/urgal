@@ -2,6 +2,7 @@ extends SceneTree
 ## Asset-free exact MesWin X collapse: raw input and every offscreen frame.
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const SlotFixture := preload("res://tests/test_hy_vm_resume.gd")
+const PlaceFixture := preload("res://tests/kogado_hy/test_hy_place_label.gd")
 const TICK := 1.0 / 30.0
 var failures := 0
 
@@ -314,6 +315,119 @@ func chrome(p: KogadoHyMainPlayer, area: Rect2i, phase: int, label: String) -> v
 		check(image.get_pixel(px, area.get_center().y) == Color.BLACK, label + " full collapse exposes stage")
 
 
+# Ordinary SR01 commands start a date slide and place ribbon at one real
+# click-wait. Their clocks can leave the retained chrome wholly unchanged.
+func _test_hidden_hud(p: KogadoHyMainPlayer, btn: Vector2i, outside: Vector2i) -> void:
+	var src := SlotFixture.Source.new()
+	var builder := SlotFixture.new()
+	src.script_bytes = builder.make_script().slice(0, 66)
+	builder.free()
+	# BG 360 (cut); 11/27 18:30; show MesWin; slide out date; label 5;
+	# WAIT; label again; WAIT; live rain tier 4; WAIT.
+	var body := ("0100680100000100ffffffff62000100670400006d0001002607000072004300"
+		+ "01000000000087000100050000006c0049000100050000006c004900"
+		+ "01000400000069006a0049000f00").hex_decode()
+	src.script_bytes.encode_u32(32, 14 + body.size())
+	src.script_bytes.encode_u32(52, 14 + body.size())
+	src.script_bytes.encode_u32(60, body.size())
+	src.script_bytes.append_array(body)
+	p.vfs.mount_provider("Script", src, -50)
+	p.vfs.mount_provider("SR", PlaceFixture.Source.new())
+	p.surface_renderer._surface_cache["SR/CalColon"] = UrgalSurface.new(11, 21, Color.YELLOW)
+	p.surface_renderer._surface_cache["SR/CalSlash"] = UrgalSurface.new(19, 26, Color.CORAL)
+	p._connect_vm_signals()
+	check(p.start_new_game("scr0001"), "load authored generated HUD commands")
+	var vm := p.engine.vm
+	for _i in range(9):
+		if vm.waiting_click:
+			break
+		p._process(TICK)
+	var ui := p.surface_renderer._avg_panels()
+	var sep := ui.tree.rect("TimeSep").position
+	var image := p.framebuffer.surface.image
+	check(vm.waiting_click and vm.message_visible and not vm.screen_fx1 and vm.screen_fx2
+		and ui._calendar_slides.has("DateWin") and p.avg_place_tick == 0
+		and (image.get_pixelv(sep) == Color.YELLOW) == ui.time_separator_visible(),
+		"real first wait has a moving date and label, with current separator ink")
+	var pc := vm.pc
+	p._process(TICK / 2) # Offset the live HUD's fraction from the fresh manual crop.
+	p.framebuffer.perf_sample = true
+	viewport_click(p, btn)
+	check(p.manual_mes_owns_input() and not p.avg_mes_visible and vm.pc == pc,
+		"actual X release keeps the wait; the crop owns presentation")
+	var trace := HashingContext.new()
+	trace.start(HashingContext.HASH_SHA256)
+	var start := p.framebuffer.perf_submit_sequence
+	var same_crop := true
+	for i in range(6):
+		var old := image.get_data()
+		p._process(TICK / 2)
+		same_crop = same_crop and image.get_data() == old
+		if i == 0:
+			check(ui._calendar_slides.get("DateWin", {}).get("level") == 3 and p.avg_place_tick == 1,
+				"suppressed date/place clocks still spend their first tick")
+		trace.update(image.get_data())
+		var before := p.framebuffer.perf_submit_sequence
+		p._process(TICK / 2)
+		trace.update(image.get_data())
+		check(p.framebuffer.perf_submit_sequence == before + 1, "changed crop or terminal handoff still submits")
+	var hiding := p.framebuffer.perf_submit_sequence - start
+	check(same_crop and hiding == 6 and p.manual_mes_is_hidden() and ui._calendar_slides.is_empty(),
+		"staggered invisible HUD work adds no texture submissions during the crop")
+	var blank := image.get_data()
+	var old_phase: int = ui._separator_phase
+	start = p.framebuffer.perf_submit_sequence
+	var same_hidden := true
+	for i in range(80):
+		p._process(TICK)
+		var current := image.get_data()
+		same_hidden = same_hidden and current == blank
+		trace.update(current)
+	var hidden := p.framebuffer.perf_submit_sequence - start
+	check(same_hidden and hidden == 0 and ui._separator_phase == (old_phase + 80) % 30
+		and p.avg_place_tick == -1 and vm.pc == pc and vm.waiting_click,
+		"hidden colon/label clocks advance and expire without a redundant texture or VM dispatch")
+	for _i in range(30):
+		if ui._separator_phase == 22:
+			break
+		p._process(TICK)
+	viewport_click(p, outside)
+	for i in range(6):
+		p._process(TICK)
+		trace.update(image.get_data())
+	check(not p.manual_mes_owns_input() and vm.pc == pc and ui._separator_phase == 28
+		and image.get_pixelv(sep) != Color.YELLOW and image.get_pixel(0, 65) != Color.RED,
+		"restored HUD observes the current clock and does not resurrect the expired label")
+	start = p.framebuffer.perf_submit_sequence
+	p._process(2 * TICK)
+	trace.update(image.get_data())
+	check(p.framebuffer.perf_submit_sequence == start + 1 and image.get_pixelv(sep) == Color.YELLOW,
+		"visible separator still paints exactly when the retained clock wraps")
+	viewport_click(p, outside)
+	p._process(TICK)
+	trace.update(image.get_data())
+	check(vm.pc > pc and vm.waiting_click and p.avg_place_tick == 1 and image.get_pixel(0, 65) == Color.RED,
+		"next independent click runs authored place command, whose visible first slide still paints")
+	viewport_click(p, outside)
+	check(vm.rain_active and vm.waiting_click, "next ordinary wait carries authored live rain")
+	_fully_hide(p, btn)
+	pc = vm.pc
+	var wet_changes := 0
+	for i in range(8):
+		var old := image.get_data()
+		var before := p.framebuffer.perf_submit_sequence
+		p._process(TICK)
+		var current := image.get_data()
+		trace.update(current)
+		if current != old:
+			wet_changes += 1
+			check(p.framebuffer.perf_submit_sequence == before + 1, "independent wet scene change still submits")
+	check(wet_changes > 0 and p.manual_mes_is_hidden() and vm.pc == pc and vm.waiting_click,
+		"real stage rain remains visible and the same fully hidden wait owns input")
+	print("MesWin hidden HUD crop=", hiding, " hidden=", hidden, " wet_changes=", wet_changes,
+		" rgba_timeline=", trace.finish().hex_encode())
+
+
 func _run() -> void:
 	var p := KogadoHyMainPlayer.new()
 	if not Isolation.attach(root, p):
@@ -406,6 +520,7 @@ func _run() -> void:
 	chrome(p, back, 0, "new scene owner never inherits a stale collapse")
 	check(vm.waiting_click and vm.pc == 2 and p.avg_mes_visible, "reentry retains only current owner")
 	_test_viewport_modal_and_ctrl(p, btn, outside)
+	_test_hidden_hud(p, btn, outside)
 	_test_picker_round_trips(p, btn, outside)
 	p.free()
 	print("MesWin X crop/pointer failures=", failures)

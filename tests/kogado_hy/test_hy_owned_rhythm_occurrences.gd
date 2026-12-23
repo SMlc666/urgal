@@ -1,0 +1,237 @@
+extends "res://tests/kogado_hy/test_hy_launcher.gd"
+
+# Generated-only audit of the existing one-note witness. All ordinary
+# gestures come from the current offered path and live chart projection.
+const Sequence := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_occurrences.gd")
+const KEY_BUS := &"GeneratedRhythmKeyOnly"
+const RETURN_MODES := ["normal", "flat", "silent", "gap", "normal-alt"]
+
+
+class FlatVisualModel extends HyMusicuController:
+	var source: HyMusicuController
+	func get_visible_notes(ahead: int = 264600, behind: int = 44100) -> Array[Dictionary]:
+		var out := source.get_visible_notes(ahead, behind)
+		for i in out.size():
+			if is_same(out[i], source.notes[1]):
+				out[i] = out[i].duplicate()
+				# Drop bounce only from the visual copy; never touch receiver
+				# timing, judgment or the actual row and score.
+				out[i].hit_visual_tick = -1
+		return out
+
+
+class FlatRenderer extends HyMusicuRenderer:
+	var view := FlatVisualModel.new()
+	func _render_scrolling_notes(chart: HyMusicuController, sheet: Rect2i) -> void:
+		if chart.notes.size() < 2:
+			super._render_scrolling_notes(chart, sheet)
+			return
+		view.source = chart
+		view.current_pcm_pos = chart.current_pcm_pos
+		view._visual_tick = chart._visual_tick
+		super._render_scrolling_notes(view, sheet)
+
+
+static func _make_owned_pair(game: String, kind: String, shape: int, returning := false) -> void:
+	_make_title_offer_fixture(game, true, not returning, 0, false, not returning, "return_pair" if returning else "live")
+	for code in ["SR01", "SR02"]:
+		var directory := game.path_join("Song/" + code)
+		var chart := "88200,1,key1,d\n208880,2.368,key2,j" if shape == 0 else "107100,1.214,key2,v\n237356,2.691,key1,e"
+		if kind == "ambiguous":
+			chart += "\n208920,2.369,key2,j\n306000,3.469,key1,v" if shape == 0 else \
+				"\n237390,2.692,key1,e\n306000,3.469,key2,d"
+		_write_pack_entries(directory.path_join("Song.pak"), {
+			"songtitle": UrgalSurface.new(100, 25, Color.ORANGE).image.save_png_to_buffer(),
+			"song": chart.to_ascii_buffer(),
+			"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()})
+		_write_pack_entries(directory.path_join("Key.pak"), {
+			"key1": _cue(440, kind == "silent" and shape == 1),
+			"key2": _cue(660, kind == "silent" and shape == 0)})
+
+
+static func _cue(hz: int, blank: bool) -> PackedByteArray:
+	# The detached bank loader accepts ADP1, not WAV. Codec-floor
+	# alternation in the negative keeps the bank valid and voice started.
+	var adp := _generated_rhythm_adp(3072)
+	if not blank:
+		var half := int(4000.0 / hz)
+		for i in range(16, adp.size()):
+			adp[i] = 0x77 if int(i / half) % 2 == 0 else 0xff
+	return adp
+
+
+static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
+	if kind == "flat":
+		var foil := FlatRenderer.new()
+		foil.configure(p.surface_renderer)
+		foil.set_musicu_form(p.engine.get_dfm_form("TMusicUnit"))
+		p.musicu_renderer = foil
+	AudioServer.add_bus()
+	AudioServer.set_bus_name(AudioServer.bus_count - 1, KEY_BUS)
+	for node: AudioStreamPlayer in p.audio_mgr.keysound_pool:
+		node.bus = KEY_BUS
+	p.system_data.unlocked_bgm.assign([1, 2])
+
+
+func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary, sealed: Dictionary) -> Dictionary:
+	var p := session._player
+	var owner := session._rhythm_owner()
+	var chart := p.engine.musicu
+	bound.chart = chart
+	var key := func(_symbol: String, _stamp: int) -> void: bound.keys += 1
+	var commit := func(pcm: int, _key: String, tier: int, delta: int, _stamp: int) -> void:
+		if tier in [HyMusicuController.Judgment.GREAT, HyMusicuController.Judgment.GOOD] and delta > 0:
+			bound.commits.append([pcm, tier, delta])
+			if kind == "gap" and bound.commits.size() == 2:
+				_drop_note_frame.call_deferred()
+	chart.note_committed.connect(commit)
+	chart.key_received.connect(key)
+	var window := Sequence.new()
+	sealed.episode = await window.capture(session, KEY_BUS)
+	sealed.old_first = window.first_window
+	chart.note_committed.disconnect(commit)
+	chart.key_received.disconnect(key)
+	sealed.owner = not owner.is_empty() and owner == session._rhythm_owner()
+	return sealed.episode
+
+
+static func _stage_return_pair(game: String, mode: String) -> void:
+	_make_owned_pair(game, mode.trim_suffix("-alt"), int(mode.ends_with("-alt")), true)
+
+
+func _prepare_return_pair(p: KogadoHyMainPlayer, mode: String) -> Callable:
+	var kind := mode.trim_suffix("-alt")
+	_setup_pair_player(p, kind)
+	return func(session: OwnedPointerSession) -> Dictionary:
+		# Each ordinary Play obtains its own bounded same-transport episode.
+		return await _sample_pair(session, kind, {"chart": null, "commits": [], "keys": 0}, {})
+
+
+func _audit_case(kind: String, shape: int) -> Dictionary:
+	var temp := DirAccess.create_temp("urgal-owned-note-audit")
+	if temp == null:
+		return {}
+	var game := temp.get_current_dir().path_join("game")
+	_make_owned_pair(game, kind, shape)
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = temp.get_current_dir().path_join("saves")
+	root.add_child(host)
+	if not host.boot_game_dir(game).ok:
+		host.free()
+		return {}
+	var p := host.active_player as KogadoHyMainPlayer
+	_setup_pair_player(p, kind)
+	var transport := p._performance
+	var sealed := {"episode": {}, "old_first": {}, "owner": false, "final": -1, "result": false}
+	var bound := {"chart": null, "commits": [], "keys": 0}
+	var finish := func(_request: int, source: HyMusicuController, summary: Dictionary) -> void:
+		if source == bound.chart and summary.get("aborted") == false \
+				and summary.get("note_count") == (4 if kind == "ambiguous" else 2):
+			sealed.final = summary.score
+			sealed.result = true
+	transport.result_delivered.connect(finish)
+	var play_media := _sample_pair.bind(kind, bound, sealed)
+	var session := OwnedPointerSession.new(host, Callable(), 5000, false, false, false, false,
+		true, Callable(), play_media)
+	var first := {}
+	var deadline_title := Time.get_ticks_msec() + 5000
+	while first.is_empty() and Time.get_ticks_msec() < deadline_title:
+		await process_frame
+		first = session.observe()
+	var route := {}
+	var visits := {}
+	for _step in 8:
+		var offer := session.observe()
+		if offer.is_empty() or offer.candidates.is_empty():
+			printerr("audit no fresh offer: ", p.app_state, " ", p._performance.error)
+			break
+		var action: String = offer.candidates[0]
+		for candidate: String in offer.candidates:
+			if candidate == "play" or action != "play" and int(visits.get(candidate, 0)) < int(visits.get(action, 0)):
+				action = candidate
+		var receipt := await session.submit(offer.ticket, action)
+		if action == "play":
+			route = receipt
+			break
+		if receipt.get("kind") != "action":
+			printerr("audit control refused: ", action, " ", receipt, " ", p._performance.error)
+			break
+		visits[action] = int(visits.get(action, 0)) + 1
+	var deadline := Time.get_ticks_msec() + (6500 if kind == "ambiguous" else 4500)
+	while not sealed.result and Time.get_ticks_msec() < deadline and host.active_player == p:
+		await process_frame
+	sealed.owner = sealed.owner and route.get("kind") == "action" and route.get("accepted") == "play"
+	var returned := session.observe()
+	sealed.result = sealed.result and returned.get("state", {}).get("scene") == "song_select" \
+		and not returned.get("candidates", PackedStringArray()).is_empty()
+	if not sealed.owner:
+		printerr("audit Play state ", route.get("kind"), " ", route.get("reason"), " ", p._performance.error)
+	transport.result_delivered.disconnect(finish)
+	host.stop_game()
+	AudioServer.remove_bus(AudioServer.get_bus_index(KEY_BUS))
+	host.free()
+	await create_timer(0.12).timeout
+	if kind == "ambiguous":
+		_check(bound.keys == 1 and bound.commits.size() == 1 and sealed.result and sealed.final == 35,
+			"ambiguous second row cannot redirect ordinary input to an unrelated later playable row")
+	else:
+		_check(bound.keys == 2 and bound.commits.size() == 2 and bound.commits[0][0] < bound.commits[1][0]
+			and bound.commits[0].slice(1) == [HyMusicuController.Judgment.GREAT, 35]
+			and bound.commits[1].slice(1) == [HyMusicuController.Judgment.GREAT, 55],
+			"two distinct ordinary receiver commits, not a natural MISS or endpoint inference")
+	print("HY_OWNED_NOTE_EPISODE ", JSON.stringify({"case": kind, "shape": shape, "proof": sealed}))
+	return sealed
+
+
+func _initialize() -> void:
+	var args := OS.get_cmdline_user_args()
+	if not args.is_empty() and args[0] == "--generated-hy-owned-rhythm-return-v1":
+		call_deferred("_run_owned_rhythm_return", args.slice(1), RETURN_MODES, _stage_return_pair,
+			_prepare_return_pair, 90)
+	else:
+		call_deferred("_audit")
+
+
+static func _drop_note_frame() -> void:
+	OS.delay_msec(int(RhythmWindow.MAX_GAP_US / 1000) + 50)
+
+
+func _audit() -> void:
+	if AudioServer.get_driver_name() != "Dummy" or DisplayServer.get_name() != "headless" \
+			or not OS.get_environment("URGAL_SR_DIR").is_empty() or not OS.get_environment("KOGADO_SR_DIR").is_empty():
+		quit(2)
+		return
+	Engine.max_fps = 60
+	root.size = Vector2i(640, 480)
+	var args := OS.get_cmdline_user_args()
+	if args.size() > 1 or (args.size() == 1 and args[0] != "--alternate"):
+		quit(2)
+		return
+	var shape := int(not args.is_empty())
+	var normal := await _audit_case("normal", shape)
+	var flat := await _audit_case("flat", shape)
+	var quiet := await _audit_case("silent", shape)
+	var gap := await _audit_case("gap", shape)
+	var ambiguous := await _audit_case("ambiguous", shape)
+	for candidate in [normal, flat, quiet, gap]:
+		_check(candidate.get("owner") == true and candidate.get("result") == true
+			and candidate.get("old_first", {}).get("status") == "observed"
+			and candidate.old_first == normal.old_first and candidate.get("final") == 90,
+			"Verified ordinary Play, same old first note and same real natural result")
+	for candidate in [normal, flat, quiet]:
+		var episode: Dictionary = candidate.get("episode", {})
+		var rows: Array = episode.get("rows", [])
+		_check(episode.get("status") == "observed" and rows.size() == 2 and episode.get("end") == true,
+			"Exactly two complete observed note rows")
+		if rows.size() == 2:
+			var expected_first := {"ordinal": 1, "judge": "great", "points": 35, "motion": "bounced", "key_mix": "present"}
+			var expected_second := {"ordinal": 2, "judge": "great", "points": 55,
+				"motion": "stationary" if is_same(candidate, flat) else "bounced",
+				"key_mix": "quiet" if is_same(candidate, quiet) else "present"}
+			_check(rows[0].fields == expected_first and rows[1].fields == expected_second,
+				"Later CPU motion and isolated PCM are checked separately from score")
+	_check(gap.get("episode") == {"status": "not_run", "reason": "post_hit_paint_gap", "end": true},
+		"No partial prefix or silent result after losing actual later frames")
+	_check(ambiguous.get("owner") == true and ambiguous.get("episode", {}).get("status") == "not_run"
+		and not ambiguous.episode.has("rows"), "An unbound second note is unknown, not an omitted event")
+	quit(int(failures != 0))

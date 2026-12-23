@@ -197,6 +197,24 @@ replacement. The current fixture's seek rebuilds playback and is witnessed
 only as a replacement; it does not prove an in-place playhead jump. A menu
 or scene expected to change music needs its own observation scope.
 
+The separate owned Hy rhythm occurrence scope follows two adjacent safely
+projected manual notes within the same ordinary Play. Each selected input
+requires its own accepted key, great timing aperture, actual judge/score
+increment, CPU glyph motion and isolated software keysound PCM. The existing
+asset-free job compares those ordered rows and catches second-note-only
+motion or keysound faults despite identical old first-note receipts and
+final scores. Missing coverage or an ambiguous later row is not a missing
+event, and a later row is not silently substituted. This is not a whole
+song, original runtime, physical audio, or latency comparison.
+In the generated continuation check, independent live Godot reference and
+candidate sessions also expose their own DFM offers to shared exploration.
+The same uninterrupted Play action observes these rows, a natural result
+and the fresh selector; the next ordinary selector action can be compared.
+The accepted Play window has no playable pipe action inside it. A measured
+gap is not a row difference and closes the branch without input retry.
+A positive result's sole generated rank save must also read back exactly
+before the temporary profile is removed. No original adapter is enabled.
+
 After importing the prepared project and building the native extension,
 run the legacy one-action checks and the multi-action suites:
 
