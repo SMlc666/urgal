@@ -377,6 +377,119 @@ func _uniform_stage_boundary(unmasked: bool, selector: int, mode := "full") -> v
 	p.free()
 
 
+func _blend_delivery_program(selector: int) -> PackedByteArray:
+	# Real script flow: wet room / old actor, wait, dry room / clear actor,
+	# wait. No calendar layer to explain a same-fade-phase submission.
+	var body := PackedByteArray()
+	for op in [[0x87, [1]], [0x89, [1]], [0x72, [1800]], [0x76, [2]], [0x5f, [1, 1]],
+			[0x62, [1260, 0]], [0x49, []], [0x76, [0]], [0x60, [1]], [0x62, [1270, selector]], [0x49, []]]:
+		for value: int in op[1]:
+			var at := body.size()
+			body.resize(at + 6)
+			body.encode_u16(at, 0x01)
+			body.encode_s32(at + 2, value)
+		body.append_array(PackedByteArray([op[0], 0]))
+	var data := "SR01".to_ascii_buffer()
+	data.resize(66)
+	data.encode_u32(8, 1)
+	data.encode_u32(28, 52)
+	data.encode_u32(32, 14 + body.size())
+	data.encode_u32(36, 1)
+	data.encode_u32(40, 66 + body.size())
+	data.encode_u32(52, 14 + body.size())
+	data.encode_u16(56, 2)
+	data.encode_u32(60, body.size())
+	data[64] = 97
+	data.append_array(body)
+	return data
+
+
+func _blend_delivery_frames(selector: int, simple: bool) -> void:
+	var p := _player()
+	if p == null:
+		need(false, "isolated normal-input transition fixture")
+		return
+	var sr := p.surface_renderer
+	var vm := p.engine.vm
+	var fb := p.framebuffer
+	fb.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	fb.position = Vector2.ZERO
+	fb.size = Vector2(640, 480)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	p.config_state.effect_mode = int(simple)
+	var rule := UrgalSurface.new(640, 480, Color.GRAY)
+	rule.image.fill_rect(OLD_PANE, Color.BLACK)
+	rule.image.fill_rect(NEW_PANE, Color.WHITE)
+	sr._surface_cache["SR/FadeMask02_LucasR"] = rule
+	sr._surface_cache["EvBG/srbg265"] = _rain_source(OLD_RGB, OLD_PANE)
+	sr._surface_cache["EvBG/srbg271"] = UrgalSurface.new(640, 480, NEW_RGB)
+	var actor := UrgalSurface.new(400, 480, Color.TRANSPARENT)
+	actor.image.set_pixel(20, ACTOR.y, Color.MAGENTA)
+	sr._surface_cache["EvCG/srchr001"] = actor
+	sr._surface_cache["EvCG/sreye001.png"] = UrgalSurface.new(1, 3, Color.GOLD)
+	sr._surface_cache["EvCG/srfea001.png"] = UrgalSurface.new(1, 3, Color.PURPLE)
+	p.vfs.mount_provider("EvCG", Source.new())
+	var source := Source.new()
+	source.entries["blend-delivery"] = _blend_delivery_program(selector)
+	p.vfs.mount_provider("Script", source)
+	need(p.start_new_game("blend-delivery") and vm.waiting_click and vm.active_bg == 1260
+		and sr._window_weather_mask != null, "authored room enters through the ordinary story loader")
+	# Warm up the live old bank. The retained rain clock should regenerate
+	# on the first half tick *before* the new fade itself reaches phase one.
+	p._process(1.0 / 30)
+	p._process(1.0 / 60)
+	for down: bool in [true, false]:
+		var e := InputEventMouseButton.new()
+		e.position = Vector2(570.5, 318.5)
+		e.button_index = MOUSE_BUTTON_LEFT
+		e.pressed = down
+		root.push_input(e, true)
+	need(vm.waiting_stage and vm.active_bg == 1270 and sr.is_transition_active()
+		and (sr._retained_weather != null) == not simple, "real pointer begins the authored dry-stage barrier")
+	if not sr.is_transition_active():
+		p.free()
+		return
+	var pending := vm.pc
+	var initial := fb.surface.image.get_region(OLD_PANE).get_data()
+	var got: Array[int] = []
+	var expected: Array[int] = []
+	var delivery := [0]
+	var capture := func(_seq: int, _ts: int, _im: Image) -> void: got.append(delivery[0])
+	fb.canvas_submitted.connect(capture)
+	p._process(0.0)
+	for i in range(1, 13):
+		delivery[0] = i
+		p._process(1.0 / 60)
+		need(vm.waiting_stage and vm.pc == pending and sr.is_transition_active(),
+			"half-tick samples stay inside the same stage wait")
+		need(is_equal_approx(sr._transition_progress * 32.0, float(i >> 1)), "fade phase only uses delivered Stage ticks")
+		if i == 1:
+			var moved := fb.surface.image.get_region(OLD_PANE).get_data() != initial
+			need(moved == not simple, "phase zero renders live retained rain only in Normal")
+			need(_pixel(p, ACTOR) == Color.MAGENTA and _pixel(p, EYE) == Color.GOLD and _pixel(p, FEATHER) == Color.PURPLE,
+				"old opaque body/eye/feather stay above regenerated bank-1 rain")
+		# At even half ticks the blend changes. Leftover rain time advances
+		# bank 1 at odd half ticks and regenerates on 1, 5, 9 in Normal.
+		if i % 2 == 0 or (not simple and i % 4 == 1):
+			expected.append(i)
+		delivery[0] = -i
+		p._process(0.0)
+	fb.canvas_submitted.disconnect(capture)
+	need(got == expected, "actual intermediate CPU submissions %s, expected %s" % [got, expected])
+	print("D02 phase delivery selector=", selector, " simple=", simple, ": ", got.size(), "/", expected.size())
+	p._process(26.0 / 30)
+	need(not sr.is_transition_active() and sr._retained_weather == null
+		and _pixel(p, ACTOR) == NEW_RGB, "dry terminal cannot keep old actors or weather")
+	if selector == 3 and not simple:
+		need(vm.waiting_stage and vm.pc == pending, "ordinary uniform terminal paint still precedes release")
+		p._process(1.0 / 30)
+		need(not vm.waiting_stage and vm.pause_phase == SR01ScriptVM.Pause.RELEASED and vm.pc == pending,
+			"uniform release cannot spend the successor barrier")
+		p._process(1.0 / 30)
+	need(vm.waiting_click and vm.pc == pending + 2, "the later authored wait is presented normally")
+	p.free()
+
+
 func _pixel(p: KogadoHyMainPlayer, point: Vector2i) -> Color:
 	return p.framebuffer.surface.image.get_pixelv(point)
 
@@ -433,6 +546,9 @@ func _run() -> void:
 	_uniform_stage_boundary(false, 3, "simple")
 	_uniform_stage_boundary(false, 3, "same")
 	_uniform_stage_boundary(false, 3, "actor-only")
+	for selector in [3, 4]:
+		for simple in [false, true]:
+			_blend_delivery_frames(selector, simple)
 	print("D02 PORT ONLY outgoing-no-cover=", old_no_cover, " simple-no-cover=", simple_no_cover)
 	print("D02 PORT ONLY normal-wet-dry=", port_normal, " simple-wet-dry=", port_simple,
 		" normal-wet-wet=", both_wet, " normal-dry-wet=", incoming_control, " simple-wet-wet=", both_simple,

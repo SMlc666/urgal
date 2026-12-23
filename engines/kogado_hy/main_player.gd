@@ -1416,8 +1416,11 @@ func _process(delta: float) -> void:
 			var ticks := floori(avg_transition_elapsed * 30.0 + 0.000001)
 			if surface_renderer.is_stage_draw_stepped():
 				draw_stage_terminal = surface_renderer.advance_stage_draw(ticks, skipping)
+				avg_dirty = true
 			else:
-				surface_renderer.set_transition_progress(1.0 if skipping else ticks / (30.0 * avg_transition_duration))
+				# A same-phase blend doesn't invalidate independently dirty layers.
+				var progress := 1.0 if skipping else ticks / (30.0 * avg_transition_duration)
+				avg_dirty = surface_renderer.set_transition_progress(progress) or avg_dirty
 				if not skipping and not surface_renderer.is_transition_active() \
 						and _uniform_release_owner == engine.vm.get_instance_id():
 					# 42CB06 checks terminal before adding the current delivery.
@@ -1426,7 +1429,7 @@ func _process(delta: float) -> void:
 					draw_stage_terminal = true
 		else:
 			surface_renderer.set_transition_progress(avg_transition_elapsed / avg_transition_duration)
-		avg_dirty = true
+			avg_dirty = true
 
 	var script_rain: bool = engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false)
 	if script_rain:
@@ -1473,12 +1476,9 @@ func _process(delta: float) -> void:
 	# a new timer, an AUTO click, or a different scene.
 	var resume := engine.vm.visibility_yield
 	if engine.vm.waiting_stage:
-		if stage_actors.motion_active():
+		if stage_actors.motion_active() or surface_renderer.is_transition_active():
 			if avg_dirty:
 				_render_current_state()
-			return
-		if surface_renderer.is_transition_active():
-			_render_current_state()
 			return
 		if _uniform_release_owner == engine.vm.get_instance_id() and not skipping:
 			_pause_elapsed += delta * 30.0
