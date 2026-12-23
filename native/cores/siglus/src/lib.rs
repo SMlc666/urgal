@@ -1311,6 +1311,53 @@ mod tests {
     }
 
     #[test]
+    fn generated_g00_images_reach_native_resource_lookup_and_album_reuse() {
+        let dir = TempDir::new("siglus-g00-lookup");
+        let g00 = dir.0.join("g00");
+        fs::create_dir(&g00).expect("create generated image directory");
+        let file = |kind: u8, raw: &[u8]| {
+            let mut bytes = vec![kind, 2, 0, 1, 0];
+            if kind == 2 {
+                bytes.extend_from_slice(&1u32.to_le_bytes()); // one outer cut
+                bytes.extend_from_slice(&[0; 24]); // outer cut record
+            }
+            bytes.extend_from_slice(&crate::fixture::literals(raw));
+            bytes
+        };
+        let palette = [2, 0, 3, 8, 15, 25, 63, 70, 111, 163, 0, 1];
+        fs::write(g00.join("palette.g00"), file(1, &palette)).expect("write palette fixture");
+
+        let mut cut = [0u8; 0x74 + 0x5c]; // cut + one chip header
+        cut[2..4].copy_from_slice(&1u16.to_le_bytes());
+        for (at, value) in [(12, 2u32), (16, 1), (20, 1), (28, 4), (32, 3)] {
+            cut[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        cut[0x74 + 6..0x74 + 8].copy_from_slice(&2u16.to_le_bytes());
+        cut[0x74 + 8..0x74 + 10].copy_from_slice(&1u16.to_le_bytes());
+        let mut directory = vec![1u8, 0, 0, 0, 12, 0, 0, 0];
+        directory.extend_from_slice(&(cut.len() as u32 + 8).to_le_bytes());
+        directory.extend_from_slice(&cut);
+        directory.extend_from_slice(&[9, 31, 95, 0, 12, 2, 5, 153]);
+        fs::write(g00.join("directory.g00"), file(2, &directory)).expect("write cut fixture");
+
+        let mut images = ImageManager::new(dir.0.clone());
+        for (name, rgba, original, center) in [
+            ("palette", [15, 8, 3, 25, 111, 70, 63, 163], (2, 1), (0, 0)),
+            ("directory", [95, 31, 9, 0, 5, 2, 12, 153], (4, 3), (1, 0)),
+        ] {
+            let handle = images.load_g00(name, 0).expect("ordinary resource lookup");
+            let image = images.get(&handle).expect("native decoded image");
+            assert_eq!(image.rgba, rgba);
+            assert_eq!((image.width, image.height), (2, 1));
+            assert_eq!((image.center_x, image.center_y), center);
+            assert_eq!(images.original_size(&handle), Some(original));
+            let key = handle.key();
+            drop(handle);
+            assert_eq!(images.load_g00(name, 0).unwrap().key(), key);
+        }
+    }
+
+    #[test]
     fn siglus_compiled_fixture_c_abi_lifecycle() {
         let dir = TempDir::new("siglus-compiled");
         write_siglus_fixture(&dir.0, 320, 240).expect("write compiled siglus fixture");

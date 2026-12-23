@@ -44,6 +44,7 @@ else
 !/manual/
 !/platform/
 !/icon/
+!/crates/siglus_scene_vm/assets/Icon.png
 !/crates/uk2/assets/shinonome_jis16.bin
 PATHS
     git -C "$rel" -c protocol.allow=never -c protocol.https.allow=always \

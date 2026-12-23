@@ -237,6 +237,7 @@ dependencies = [
  "engine-detect",
  "game_fs",
  "kira",
+ "na_mpeg2_decoder",
  "oxideav-cinepak",
  "web-time",
 ]
@@ -732,7 +733,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "eluna_rs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "lz4_flex",
@@ -2656,7 +2657,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "siglus_assets"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -2687,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "siglus_scene_vm"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ab_glyph",
  "android_logger",
@@ -2729,6 +2730,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "wgpu",
+ "windows 0.62.2",
  "winit",
  "wmv-decoder",
 ]
