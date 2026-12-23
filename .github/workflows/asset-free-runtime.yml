@@ -435,8 +435,24 @@ jobs:
           key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
       - name: Install and verify pinned official Godot 4.7
         run: bash apps/entis/godot_port/tools/install_ci_godot.sh
+      - name: Verify signed package cache byte admission
+        run: /usr/bin/python3 -B -m unittest discover -s tools -p test_ci_signed_apt_cache.py -v
+      - name: Restore opaque signed-package cache candidates
+        id: apt_cache
+        continue-on-error: true # Only cache transport is optional.
+        timeout-minutes: 3
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-noble-apt-debs-v1
+          key: urgal-apt-noble-x64-debs-v1
       - name: Install synthetic comparison dependencies
+        id: apt_provision
         timeout-minutes: 25
+        env:
+          APT_CACHE_DIR: ${{ runner.temp }}/urgal-noble-apt-debs-v1
+          SEED_APT_CACHE: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           # Download fixture dependencies only from the signed Ubuntu archives.
@@ -473,7 +489,53 @@ jobs:
           echo "Refreshing signed Ubuntu package indexes."
           sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -q
           echo "Installing signed Ubuntu fixture packages."
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends "${packages[@]}"
+          # The data cache is not package metadata or an installed toolchain.
+          # Derive SHA256 expectations from today's authenticated resolver in an
+          # empty, root-owned archive. A missing or unsupported plan must not
+          # authorize any cached byte.
+          qualified_cache=false
+          if provision="$(sudo mktemp -d -- /var/cache/apt/urgal-fixtures.XXXXXXXX)"; then
+            trap 'sudo rm -rf -- "$provision"' EXIT
+            archives="$provision/archives"
+            plan="$provision/plan"
+            if sudo chmod 0755 "$provision" \
+                && sudo install -d -m 0755 "$archives" \
+                && sudo install -d -o _apt -g root -m 0700 "$archives/partial" \
+                && sudo env LC_ALL=C apt-get "${apt_sources[@]}" -o Dir::Cache::Archives="$archives/" \
+                  -o Acquire::ForceHash=SHA256 --print-uris install -y --no-install-recommends "${packages[@]}" \
+                  | sudo tee "$plan" >/dev/null \
+                && sudo /usr/bin/python3 -I tools/ci_signed_apt_cache.py restore \
+                  "$plan" "$archives" "$APT_CACHE_DIR"; then
+              qualified_cache=true
+            fi
+          fi
+          if [[ "$qualified_cache" == true ]]; then
+            # Normal signed APT downloads every miss and installs the complete
+            # unchanged dependency list. No explicit .deb install or offline
+            # bypass, even on a complete cache hit.
+            sudo apt-get "${apt_sources[@]}" -o Dir::Cache::Archives="$archives/" \
+              -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends "${packages[@]}"
+            if [[ "$SEED_APT_CACHE" == true ]]; then
+              seed_cache() {
+                local discarded
+                discarded="$(mktemp -d -- "$RUNNER_TEMP/urgal-apt-old.XXXXXXXX")" || return 1
+                if [[ -e "$APT_CACHE_DIR" || -L "$APT_CACHE_DIR" ]]; then
+                  mv -T -- "$APT_CACHE_DIR" "$discarded/restored" || return 1
+                fi
+                mkdir -- "$APT_CACHE_DIR" || return 1
+                /usr/bin/python3 -I tools/ci_signed_apt_cache.py export \
+                  "$plan" "$archives" "$APT_CACHE_DIR"
+              }
+              if seed_cache; then
+                printf 'cache_ready=true\n' >> "$GITHUB_OUTPUT"
+              else
+                echo "Signed packages installed, but complete cache seed unavailable."
+              fi
+            fi
+          else
+            echo "No qualified SHA256 package plan; using ordinary signed Ubuntu provisioning."
+            sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends "${packages[@]}"
+          fi
           if ! cmake_pair_version cmake ctest >/dev/null; then
             # An older runner tool may still take precedence over the signed
             # Ubuntu pair. Prefer just those two commands in following steps.
@@ -549,3 +611,11 @@ jobs:
           print(f"Real cross-backend parity (Vulkan Texture2DRD vs GLES SubViewport): shape={g.shape} MAE={mae:.6f}")
           assert mae < 0.025, f"Cross-backend MAE too high: {mae:.6f}"
           PYEOF
+      - name: Save verified public package bytes after all build-and-test checks
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
+        continue-on-error: true # Never changes the actual test result.
+        timeout-minutes: 3
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-noble-apt-debs-v1
+          key: urgal-apt-noble-x64-debs-v1
