@@ -4,6 +4,8 @@ from functools import partial
 import os
 from pathlib import Path
 
+from canvas_phase_window import phase_action_rows
+from closed_audio_cues import audio_cue_rows
 from compare import Refused
 from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _IncompleteMedia, _check, start_owned_port
 from title_channel import PROJECT
@@ -22,6 +24,10 @@ _VISUAL_LAYERS = {
 NATIVE_WINDOW_TIMING_BINDING = (
     "visual", "entis_native_window_cpu_composite", "mixed", "entis_typed_filter_consumed_monotonic_us",
 )
+ENTIS_CUE_EPISODE = ("entis_generated_modal_cues", ("consume",), ("title_choice", "modal_cancel"))
+ENTIS_PHASE_WINDOW = {"boundary": NATIVE_WINDOW_TIMING_BINDING[1], "scope": "entis_generated_preview",
+                      "channel": "preview", "phases": ("base", "first", "second", "popup"),
+                      "max_gap_us": 1_000_000}
 _AUDIO_CUES = {
     "hy_audio": {"free_play": "activation"},
     "entis_audio": {"config": "title_choice", "continue": "title_choice", "cancel_request": "modal_cancel"},
@@ -41,7 +47,11 @@ _FIXTURES = {
               _ENTIS_CODES),
     "entis_audio": (b"ENTIS_GENERATED_INPUT_AUDIO_V1 ", "tests/test_entis_hosted_player.gd",
                     "--generated-entis-owned-audio-v1", _ENTIS_CODES),
+    "entis_cues": (b"ENTIS_GENERATED_INPUT_AUDIO_V1 ", "tests/test_entis_hosted_player.gd",
+                   "--generated-entis-owned-audio-v1", _ENTIS_CODES),
     "entis_visual": (b"ENTIS_GENERATED_INPUT_VISUAL_V1 ", "tests/test_entis_hosted_player.gd",
+                     "--generated-entis-owned-visual-v1", _ENTIS_CODES),
+    "entis_phases": (b"ENTIS_GENERATED_INPUT_VISUAL_V1 ", "tests/test_entis_hosted_player.gd",
                      "--generated-entis-owned-visual-v1", _ENTIS_CODES),
 }
 GENERATED_GODOT = os.environ.get("URGAL_GENERATED_CHANNEL_GODOT")
@@ -96,13 +106,18 @@ def _audio_rows(state, packet, cue="activation", packets=None):
 
 class _GeneratedPort(OwnedPort):
     def __init__(self, *args, visual_layers=None, visual_packets=None,
-                 audio_cues=None, audio_packets=None, **kwargs):
+                 audio_cues=None, audio_packets=None, cue_episode=None, phase_window=None, **kwargs):
         self.visual_layers, self.visual_packets = visual_layers, visual_packets
         self.audio_cues, self.audio_packets = audio_cues, audio_packets
+        self.cue_episode, self.phase_window = cue_episode, phase_window
         super().__init__(*args, **kwargs)
 
     def _media_fields(self, action):
         fields = set()
+        if (self.cue_episode is not None and action in _ENTIS_CODES
+                or self.phase_window is not None and action == "cancel_request"
+                and self.state["fields"] == {"page": "save_shelf"}):
+            fields.add("post_action")
         if self.visual_layers is not None and action in self.visual_layers:
             fields.add("visual")
         if self.audio_cues is not None and action in self.audio_cues:
@@ -131,6 +146,21 @@ class _GeneratedPort(OwnedPort):
             return _visual_rows(state, row["visual"], self.visual_layers[action], self.visual_packets)
         if "audio" in media:
             return _audio_rows(state, row["audio"], self.audio_cues[action], self.audio_packets)
+        if "post_action" in media:
+            _check(media == {"post_action"})
+            packet = row["post_action"]
+            if self.phase_window is not None:
+                rows, reason = phase_action_rows(packet, **self.phase_window)
+                packets = self.visual_packets
+            else:
+                rows, reason = audio_cue_rows(packet, *self.cue_episode)
+                packets = self.audio_packets
+            _check(reason != "invalid")
+            if packets is not None:
+                packets.append(packet)
+            if reason is not None:
+                raise _IncompleteMedia("adapter_unavailable")
+            return (*rows, {**state, "t_us": rows[-1]["t_us"]})
         return super()._window(state, row, action, media)
 
 
@@ -138,11 +168,17 @@ class _GeneratedPort(OwnedPort):
 def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packets=None, visual_packets=None):
     _check(type(fixture) is str and fixture in _FIXTURES and type(layout) is int)
     variants = (0, 1, 2, 3) if fixture in _AUDIO_CUES else (range(6) if fixture == "entis_visual" else (0, 1))
+    if fixture == "entis_cues":
+        variants = range(4, 10)  # New generated identities, not old cue-bit variants.
+    elif fixture == "entis_phases":
+        variants = range(6, 10)  # Distinct from the legacy first-mixed projection.
     _check(layout in (range(8) if fixture == "hy_rhythm_return" else (0, 1, 2) if fixture == "hy_choice" else variants))
     prefix, script, flag, codes = _FIXTURES[fixture]
     header = {"schema": 1, **profile["right"], "status": "ready"}
     factory = partial(_GeneratedPort, visual_layers=_VISUAL_LAYERS.get(fixture), visual_packets=visual_packets,
-                      audio_cues=_AUDIO_CUES.get(fixture), audio_packets=audio_packets)
+                      audio_cues=_AUDIO_CUES.get(fixture), audio_packets=audio_packets,
+                      cue_episode=ENTIS_CUE_EPISODE if fixture == "entis_cues" else None,
+                      phase_window=ENTIS_PHASE_WINDOW if fixture == "entis_phases" else None)
     options = {}
     if fixture == "hy_rhythm_return":
         # Only generated data. The longest Play reply includes both authored
