@@ -1928,6 +1928,55 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
                                 "story-advance-direct-foreign": "filter_window_mismatch"}[layout]
                     self.assertEqual(right["story_frontier"], expected, report)
 
+    def test_title_quarantines_ambiguous_aliases_without_losing_disjoint_successors(self):
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        tree = "e" * 40  # One owned runtime, two independent generated file sets.
+        identity = {"adapter": ENTIS_INPUT_ADAPTER, "fingerprint": tree}
+        profile = {**_entis_generated_profile(), "left": identity, "right": identity,
+                   "events": {"scene.ready": {"fields": {"scene": "str", "modal_depth": "int"}},
+                              "action.accepted": {"fields": {"name": "str"}}}}
+        incomplete = {side: {"kind": "action_catalog_incomplete", "side": side} for side in ("left", "right")}
+
+        @contextmanager
+        def authored(project, game, offers, children, story):
+            with start_entis_authored_input_port(self.godot, profile, game, port_tree=tree, project=project,
+                                                 story_successor=story) as child:
+                view = child.observe()
+                self.assertEqual((view["enabled"], view["catalog_complete"]), (offers, False))
+                children.append(child)
+                yield child
+
+        for overlap in (False, True):
+            with self.subTest(overlap=overlap):
+                healthy = "story" if overlap else "both"
+                layout = "story-title-duplicate-overlap" if overlap else "story-title-duplicate"
+                # Both sides independently read their own live native form.
+                # The expected offers are an oracle, not an input sequence.
+                reference = ["config", "continue", "new_game"] if overlap else ["config", "continue"]
+                observed = "new_game" if overlap else "continue"
+                left_children, right_children = [], []
+                with _stage_entis_fixture(self, healthy) as (left_project, left_game), \
+                        _stage_entis_fixture(self, layout) as (right_project, right_game):
+                    self.assertNotEqual(left_game, right_game)
+                    left = partial(authored, left_project, left_game, reference, left_children, overlap)
+                    right = partial(authored, right_project, right_game, [observed], right_children, overlap)
+                    report = explore(profile, left, right, max_depth=1, max_edges=len(reference),
+                                     report_extra_actions=True)
+                rows = {r["path"]: r for r in report["results"]}
+                self.assertEqual(report["status"], "not_run", report)
+                self.assertEqual(rows[()]["first"], incomplete["left"], report)
+                self.assertEqual(rows[(observed,)]["action_window_status"], "pass", report)
+                self.assertEqual(set(rows), {(), *((name,) for name in reference)}, report)
+                for name in set(reference) - {observed}:
+                    self.assertEqual(rows[(name,)],
+                                     {"path": (name,), "status": "not_run", "first": incomplete["right"]}, report)
+                destination = {"scene": "story_wait", "modal_depth": 0} if overlap else {
+                    "scene": "front_modal", "modal_depth": 1}
+                for children in (left_children, right_children):
+                    self.assertEqual([c.proc.returncode for c in children], [0] * len(children))
+                    self.assertEqual([action for c in children for action in c.history], [observed])
+                    self.assertEqual([c.state["fields"] for c in children if c.history], [destination])
+
     def test_actual_start_proves_only_the_current_projected_story_wait(self):
         import compare_entis_owned as owned
 

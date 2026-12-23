@@ -52,12 +52,17 @@ static func _title_controls(story: bool) -> Dictionary:
 	return TITLE_DISCOVERY.merged({"new_game": "ID_START"}) if story else TITLE_DISCOVERY
 
 
-static func observe_title_actions(player: Variant, story := false) -> Dictionary:
-	var snapshot := _title_action_snapshot(player, -1, story)
+static func observe_title_actions(player: Variant, story := false, admit_disjoint := false) -> Dictionary:
+	var snapshot := _title_action_snapshot(player, -1, story, admit_disjoint)
 	return {} if snapshot.has("reason") else snapshot
 
 
-static func _title_action_snapshot(player: Variant, expected_return := -1, story := false) -> Dictionary:
+static func _title_button_bounds(button: TextureButton) -> Rect2:
+	return button.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, button.size)
+
+
+static func _title_action_snapshot(player: Variant, expected_return := -1, story := false,
+		admit_disjoint := false) -> Dictionary:
 	if not is_instance_valid(player) or not player.is_running or not player.is_title_mode \
 			or player.runtime_shutdown or player._presentation_held or not player.is_visible_in_tree():
 		return _title_refusal("port_title_poll_unverified")
@@ -75,12 +80,22 @@ static func _title_action_snapshot(player: Variant, expected_return := -1, story
 			or player.host.is_native_command_dispatch_pending(window.get_instance_id()):
 		return _title_refusal("port_title_owner_unverified")
 	var targets := {}
+	var blocked := {}
 	var admitted := _title_controls(story)
 	for name: String in admitted:
 		var controls: Array[TextureButton] = []
 		_find_controls(player, window.root_sprites, admitted[name], controls)
 		if controls.size() > 1:
-			return _title_refusal("port_title_projection_unverified")
+			if not admit_disjoint:
+				return _title_refusal("port_title_projection_unverified")
+			# Quarantine this alias, not unrelated receivers. Only keep a
+			# sibling whose full projected hit bounds are disjoint.
+			for button: TextureButton in controls:
+				var bounds := _title_button_bounds(button)
+				if not bounds.is_finite() or not bounds.has_area():
+					return _title_refusal("port_title_projection_unverified")
+				blocked[button.get_instance_id()] = bounds
+			continue
 		if controls.is_empty():
 			continue
 		var button := controls[0]
@@ -95,24 +110,41 @@ static func _title_action_snapshot(player: Variant, expected_return := -1, story
 		if not button.has_method("_has_point") or not bool(button.call("_has_point", local)):
 			return _title_refusal("port_title_projection_unverified")
 		targets[name] = [button.get_instance_id(), sprite.get_instance_id(), point]
+	if not blocked.is_empty():
+		for name: String in targets.keys():
+			var button := instance_from_id(targets[name][0]) as TextureButton
+			if button == null:
+				return _title_refusal("port_title_projection_unverified")
+			var bounds := _title_button_bounds(button)
+			if not bounds.is_finite() or not bounds.has_area():
+				return _title_refusal("port_title_projection_unverified")
+			for ambiguous: Rect2 in blocked.values():
+				if bounds.intersects(ambiguous, true):
+					targets.erase(name)
+					break
 	if targets.is_empty():
-		return _title_refusal("port_title_targets_unavailable")
-	return {
+		return _title_refusal("port_title_targets_unavailable" if blocked.is_empty() else "port_title_projection_unverified")
+	var snapshot := {
 		"owner": [player.get_instance_id(), vm.get_instance_id(), window.get_instance_id(),
 			player.host.current_command_scope(), poll.get_instance_id(), vm.ip, window.redraw_revision,
 			Engine.get_process_frames(), modal, poll.return_ip],
 		"targets": targets, "spent": false,
 	}
+	if not blocked.is_empty():
+		snapshot["blocked"] = blocked
+	return snapshot
 
 
 # This receipt proves queuing, NOT VM consumption. The live typed CSX output
 # and a fresh independently ready destination must still be observed.
-static func submit_title_action(player: Variant, offer: Dictionary, name: String, story := false) -> Dictionary:
+static func submit_title_action(player: Variant, offer: Dictionary, name: String, story := false,
+		admit_disjoint := false) -> Dictionary:
 	if offer.get("spent") != false or not offer.get("owner") is Array or not offer.get("targets") is Dictionary:
 		return {}
 	offer.spent = true
-	var live := observe_title_actions(player, story)
-	if live.is_empty() or live.owner != offer.owner or live.targets != offer.targets or not live.targets.has(name):
+	var live := observe_title_actions(player, story, admit_disjoint)
+	if live.is_empty() or live.owner != offer.owner or live.targets != offer.targets \
+			or live.get("blocked", {}) != offer.get("blocked", {}) or not live.targets.has(name):
 		return {}
 	var target: Array = live.targets[name]
 	var viewport: Viewport = player.get_viewport()
@@ -122,8 +154,8 @@ static func submit_title_action(player: Variant, offer: Dictionary, name: String
 	var hovered := viewport.gui_get_hovered_control()
 	if hovered == null or hovered.get_instance_id() != target[0]:
 		return {}
-	var after_hover := observe_title_actions(player, story)
-	if after_hover.is_empty() or after_hover.owner != live.owner or after_hover.targets != live.targets:
+	var after_hover := observe_title_actions(player, story, admit_disjoint)
+	if after_hover != live:
 		return {}
 	for pressed: bool in [true, false]:
 		var e := InputEventMouseButton.new()

@@ -702,11 +702,16 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 	var xml := '<forms><image id="demo_pixel" src="tile.eri"/><style id="demo"><normal image="demo_pixel"/></style>'
 	if bgm:
 		xml += '<style id="demo_rail"><arrange type="horz"/><normal bar="demo_pixel"/></style>'
-	xml += '<page id="generated_form" width="192" height="96">'
+	var duplicate := scenario.begins_with("story-title-duplicate")
+	xml += '<page id="generated_form" width="192" height="%d">' % (120 if duplicate else 96)
 	if config_button:
 		xml += '<button id="ID_CONFIG" style="demo" x="137" y="22"/>'
+	if scenario == "story-title-duplicate":
+		xml += '<button id="ID_CONFIG" style="demo" x="60" y="22"/>'
+	elif scenario == "story-title-duplicate-overlap":
+		xml += '<button id="ID_CONFIG" style="demo" x="24" y="57"/>'
 	if story:
-		xml += '<button id="ID_START" style="demo" x="80" y="40"/>'
+		xml += '<button id="ID_START" style="demo" x="80" y="%d"/>' % (88 if duplicate else 40)
 	if not _single_story_start(scenario):
 		xml += '<button id="ID_CONTINUE" style="demo" x="24" y="57"/>'
 	xml += '</page>'
@@ -768,11 +773,12 @@ static func _pack_staged_forms(xml: String, codec_art := false, story_sound := f
 # forms and input XML through its ordinary launcher/CSX runtime.
 func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 	var dir := DirAccess.open(args[0]) if args.size() == 2 and args[0].is_absolute_path() else null
+	var title_modes := ["story-title-duplicate", "story-title-duplicate-overlap"]
 	var menu_modes := ["story-config", "story-config-no-poll", "story-config-untyped", "story-config-foreign",
 		"story-config-disabled", "story-config-flush", "story-config-wrong-page", "story-config-no-cancel", "story-config-still-open", "story-config-residual",
 		"story-config-bgm", "story-config-bgm-relocated", "story-config-bgm-disabled", "story-config-bgm-ambiguous",
 		"story-config-bgm-peek", "story-config-bgm-knob-only", "story-config-bgm-model-only", "story-config-bgm-restart"]
-	if dir == null or (args[1] not in menu_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"]) \
+	if dir == null or (args[1] not in menu_modes and args[1] not in title_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"]) \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return
