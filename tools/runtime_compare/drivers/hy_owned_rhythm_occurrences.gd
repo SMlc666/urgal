@@ -32,6 +32,9 @@ class Occurrence extends One:
 	var cue_ready := false
 	var visual_scope := false
 	var pose_count := 0
+	var observe_absence := false
+	var proven_visible := false
+	var absent_frames := 0
 
 	func _watch(tree: SceneTree) -> Dictionary:
 		_deadline_ms = mini(_deadline_ms, deadline)
@@ -65,6 +68,7 @@ class Occurrence extends One:
 		cue_ready = true
 		audio_slot = audio._pool_cursor
 		score_before = _chart.score
+		proven_visible = observe_absence and _blank_note_footprint() == 0
 		var receipt := await super._fire(tree)
 		score_after = _chart.score
 		cue.close()
@@ -94,6 +98,68 @@ class Occurrence extends One:
 		super._painted(fb, chart, seq)
 		if visual_scope and _last_pose_tick != prior_age:
 			pose_count = pose_count + 1 if _last_pose_tick == pose_count else -1
+			if proven_visible and _last_pose_tick == absent_frames and absent_frames < 5 \
+					and _poses.size() == absent_frames + 1 and _poses[absent_frames] == -99 \
+					and _blank_note_footprint() == 1:
+				absent_frames += 1
+
+	func _note_footprint(row: Dictionary) -> Rect2i:
+		var lane := HyOriginalLayout.get_qwerty_tile(row.key).x
+		if lane < 0:
+			return Rect2i()
+		var x := One.Trace.glyph_pos(_sheet.position, lane, row.pcm_pos, _paint_cursor).x
+		return Rect2i(Vector2i(x, _sheet.position.y + HyOriginalLayout.MUSIC_NOTE_Y[lane]),
+			One.R.NOTE_SIZE + Vector2i(0, 16))
+
+	# This separate profile qualifies the whole possible stem/letter area in
+	# actual submitted CPU pixels, not a failed template match. Exact opaque
+	# authored sheet bytes supply an independent local backing oracle.
+	func _blank_note_footprint() -> int:
+		var box := _note_footprint(_row)
+		if _canvas == null or _canvas.get_format() != Image.FORMAT_RGBA8 or not box.has_area() or not _clip.encloses(box) \
+				or not Rect2i(Vector2i.ZERO, _canvas.get_size()).encloses(box):
+			return -1
+		var tree := _renderer.tree
+		var paint_index := tree.order.find("SheetP")
+		var sheet := tree.node("SheetP")
+		var state: Dictionary = sheet.get("state", {})
+		var tile := Rect2i(Vector2i.ZERO, _sheet.size)
+		if paint_index < 0 or sheet.get("class") != "THyRGBPanel" or not tree.visible("SheetP") \
+				or tree.rect("SheetP") != _sheet or tree.frame("SheetP") != 0 \
+				or tree.event_name("SheetP", "OnDraw") != "SheetPDraw" or state.get("asset") != "SR/SongSheet" \
+				or state.get("blocks") != 1 or state.get("offset", Vector2i.ZERO) != Vector2i.ZERO \
+				or state.get("alpha", 255) != 255 or state.get("tile", tile) != tile or state.has("blit"):
+			return -1
+		for other: Dictionary in _chart.notes:
+			if not is_same(other, _row) and _note_footprint(other).intersects(box):
+				return -1
+		for i in range(paint_index + 1, tree.order.size()):
+			var id: String = tree.order[i]
+			if not tree.visible(id):
+				continue
+			var node: Dictionary = tree.node(id)
+			var panel: Dictionary = node.state
+			if node["class"] != "THyRGBPanel" or not tree.event_name(id, "OnDraw").is_empty() \
+					or (panel.has("blit") and (not One.R.Binding.KEYS.has(id) or panel.blit.get_method() != &"_keyed")):
+				return -1
+			var area := tree.rect(id)
+			area.position += Vector2i(panel.get("offset", Vector2i.ZERO))
+			var overlap := area.intersection(box)
+			if not overlap.has_area():
+				continue
+			var clef := _clef_authored_surface(_clef_painted_phase) if id == "GClef" else null
+			if clef == null or not clef.image.get_region(
+					Rect2i(overlap.position - area.position, overlap.size)).is_invisible():
+				return -1
+		var backing := _renderer.surface_renderer.load_surface("SR/SongSheet")
+		if backing == null or not backing.is_valid() or backing.image.get_size() != _sheet.size \
+				or backing.image.get_format() != Image.FORMAT_RGBA8:
+			return -1
+		var expected := backing.image.get_region(Rect2i(box.position - _sheet.position, box.size)).get_data()
+		for i in range(3, expected.size(), 4):
+			if expected[i] != 255:
+				return -1
+		return int(expected == _canvas.get_region(box).get_data())
 
 	func visual_fields(receipt: Dictionary, partial_visual: bool) -> Dictionary:
 		var treble: String = receipt.get("treble", "unverified")
@@ -123,10 +189,13 @@ class Occurrence extends One:
 		return ink >= 4
 
 	func fields(receipt: Dictionary) -> Dictionary:
+		var motion: String = receipt.get("note_motion", "unverified")
+		if motion == "unverified" and absent_frames == 5:
+			motion = "absent_samples"
 		if receipt.get("status") != "observed" or not in_great_aperture \
 				or points <= 0 or score_after != score_before + points \
 				or grade not in [M.Judgment.GREAT, M.Judgment.GOOD] \
-				or receipt.get("note_motion") not in One.OUTPUTS.note_motion \
+				or (motion not in One.OUTPUTS.note_motion and motion != "absent_samples") \
 				or receipt.get("key_voice") != "started" or sampled_slot != audio_slot + 1 \
 				or _player.audio_mgr._pool_cursor != sampled_slot \
 				or cue_span.get("status") != "observed" or cue_span.get("boundary") != Mix.BOUNDARY \
@@ -137,7 +206,7 @@ class Occurrence extends One:
 		if not peak.is_finite() or (level > 0.003 and level < 0.05):
 			return {}
 		return {"judge": "great" if grade == M.Judgment.GREAT else "good", "points": points,
-			"motion": receipt.note_motion, "key_mix": "present" if level >= 0.05 else "quiet"}
+			"motion": motion, "key_mix": "present" if level >= 0.05 else "quiet"}
 
 
 # A trusted generated profile may qualify the whole *short* source, not
@@ -175,7 +244,7 @@ static func _same_chart(chart: HyMusicuController, bound: Dictionary, source: Ar
 # key_bus must be a dedicated owned software bus installed by the caller's
 # profile for this capture. Never apply bus overrides to an installed game.
 func capture(session: Session, key_bus: StringName, visual := false, partial_visual := false,
-		authored_chart := []) -> Dictionary:
+		authored_chart := [], observe_absence := false) -> Dictionary:
 	if _used or (partial_visual and not visual) or key_bus.is_empty() or AudioServer.get_bus_index(key_bus) <= 0 \
 			or session._settled_state().get("scene") != "rhythm_ready":
 		return _unknown("unverified_scope")
@@ -208,6 +277,7 @@ func capture(session: Session, key_bus: StringName, visual := false, partial_vis
 		note.end_cursor = end
 		note.key_bus = key_bus
 		note.visual_scope = visual
+		note.observe_absence = observe_absence and visual and not bound.is_empty()
 		var receipt := await note.capture(session)
 		if ordinal == 1:
 			first_window = receipt

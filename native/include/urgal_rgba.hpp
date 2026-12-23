@@ -85,4 +85,33 @@ inline bool masked_crossfade_q7(std::span<uint8_t> old_frame,
     return true;
 }
 
+
+// Dense vertical script rain on the fixed Hy RGBA8 canvas. Each clipped
+// record is three little-endian u16s: x, first inclusive y, end exclusive y.
+// Validate all records before writing any color; order permits overlaps.
+inline constexpr size_t rain_frame_bytes = 640 * 480 * 4;
+inline constexpr size_t rain_line_bytes = 6;
+inline constexpr size_t max_rain_streak_bytes = 64 * rain_line_bytes;
+inline bool rain_streaks(std::span<uint8_t> dst, std::span<const uint8_t> lines) {
+    if (dst.size() != rain_frame_bytes || lines.empty() || lines.size() > max_rain_streak_bytes
+        || lines.size() % rain_line_bytes != 0)
+        return false;
+    const auto read = [lines](size_t i) { return unsigned(lines[i]) | (unsigned(lines[i + 1]) << 8); };
+    for (size_t i = 0; i < lines.size(); i += rain_line_bytes) {
+        const auto x = read(i), first = read(i + 2), end = read(i + 4);
+        if (x >= 640 || first >= end || end > 480 || end - first > 240)
+            return false;
+    }
+    for (size_t i = 0; i < lines.size(); i += rain_line_bytes) {
+        const auto x = read(i), first = read(i + 2), end = read(i + 4);
+        for (auto y = first; y < end; ++y) {
+            const size_t pos = (y * 640 + x) * 4;
+            for (size_t ch = pos; ch < pos + 3; ++ch)
+                dst[ch] = static_cast<uint8_t>(dst[ch] >= 223 ? 255 : dst[ch] + 32);
+            dst[pos + 3] = 255;
+        }
+    }
+    return true;
+}
+
 } // namespace urgal::rgba

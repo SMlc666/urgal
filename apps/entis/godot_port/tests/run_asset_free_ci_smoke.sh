@@ -84,7 +84,7 @@ case "$mode" in
     )
     ;;
   --native-codec|--native-codec-sanitized)
-    tests=(native_codec native_shading_filter native_save_writer native_numbered_profile native_profile_merge mio_pcm8_playback)
+    tests=(native_codec native_shading_filter native_bitmap_compositor:require-native-alpha native_save_writer native_numbered_profile native_profile_merge mio_pcm8_playback)
     if [[ "$mode" == --native-codec ]]; then
       tests+=(urgal_contract mei_pcm_pack_transport mei_pcm_short_loop:native-pack)
     fi
@@ -230,6 +230,7 @@ run_test() {
   case "$test_name" in
     mei_pcm_short_loop:single) args=(-- --single) ;;
     mei_pcm_short_loop:native-pack) args=(-- --native-pack) ;;
+    native_bitmap_compositor:require-native-alpha) args=(-- --require-native-alpha) ;;
     *:*) echo "Unknown fixture variant: $test_name" >&2; return 1 ;;
   esac
   printf 'Running %s\n' "$script_path"

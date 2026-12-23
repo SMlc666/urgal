@@ -13,14 +13,15 @@ _REFUSALS = frozenset({
 })
 
 
-def note_occurrence_rows(packet, *, visual=False, partial_visual=False, expected_count=2):
+def note_occurrence_rows(packet, *, visual=False, partial_visual=False, expected_count=2, allow_absence=False):
     """An incomplete window is not an omitted event or a malformed receipt.
 
     The local generated profile supplies the exact number of rows; a child
     never decides which shorter prefix is sufficient.
     """
-    if (type(expected_count) is not int or not 1 <= expected_count <= 4
-            or (partial_visual and not visual) or type(packet) is not dict or packet.get("end") is not True):
+    if (type(expected_count) is not int or not 1 <= expected_count <= 4 or type(allow_absence) is not bool
+            or (allow_absence and (not visual or partial_visual)) or (partial_visual and not visual)
+            or type(packet) is not dict or packet.get("end") is not True):
         return (), "invalid"
     if packet.get("status") == "not_run":
         reason = packet.get("reason")
@@ -34,6 +35,7 @@ def note_occurrence_rows(packet, *, visual=False, partial_visual=False, expected
     if type(rows) is not list or len(rows) != expected_count:
         return (), "invalid"
     fields = VISUAL_FIELDS if visual else FIELDS
+    motion = ("bounced", "stationary", "absent_samples") if allow_absence else ("bounced", "stationary")
     for i, row in enumerate(rows, 1):
         if (type(row) is not dict or row.keys() != {"event", "t_us", "fields"} or row["event"] != NOTE
                 or type(row["t_us"]) is not int or row["t_us"] != 0 or type(row["fields"]) is not dict):
@@ -41,7 +43,7 @@ def note_occurrence_rows(packet, *, visual=False, partial_visual=False, expected
         f = row["fields"]
         if (f.keys() != fields.keys() or type(f["ordinal"]) is not int or f["ordinal"] != i
                 or f["judge"] not in ("good", "great") or type(f["points"]) is not int
-                or not 0 < f["points"] <= 311 or f["motion"] not in ("bounced", "stationary")
+                or not 0 < f["points"] <= 311 or f["motion"] not in motion
                 or f["key_mix"] not in ("present", "quiet")):
             return (), "invalid"
         unknown = ("unverified",) if partial_visual else ()

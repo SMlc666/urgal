@@ -256,6 +256,47 @@ static bool actor_rgba_domain() {
         && result == back;
 }
 
+
+static bool dense_rain_rgba() {
+    using urgal::rgba::rain_streaks;
+    std::vector<uint8_t> before(urgal::rgba::rain_frame_bytes);
+    for (size_t i = 0; i < before.size(); ++i)
+        before[i] = static_cast<uint8_t>(i * 37 + (i >> 4));
+    constexpr std::array<std::array<unsigned, 3>, 4> streaks{{
+        {0, 0, 240}, {639, 240, 480}, {0, 11, 200}, {287, 479, 480}}};
+    std::vector<uint8_t> lines;
+    auto wanted = before;
+    for (const auto& [x, first, stop] : streaks) {
+        for (const auto coordinate : {x, first, stop}) {
+            lines.push_back(static_cast<uint8_t>(coordinate));
+            lines.push_back(static_cast<uint8_t>(coordinate >> 8));
+        }
+        for (auto y = first; y < stop; ++y) {
+            const size_t pos = (640 * y + x) * 4;
+            for (size_t ch = 0; ch < 3; ++ch)
+                wanted[pos + ch] = static_cast<uint8_t>(std::min(255, int(wanted[pos + ch]) + 32));
+            wanted[pos + 3] = 255;
+        }
+    }
+    auto actual = before;
+    if (!rain_streaks(actual, lines) || actual != wanted)
+        return false;
+    actual = before;
+    const auto reject = [&actual, &before](std::span<const uint8_t> bad) {
+        return !rain_streaks(actual, bad) && actual == before;
+    };
+    auto invalid = lines;
+    invalid[invalid.size() - 6] = 128; // Last record's x becomes 640.
+    invalid[invalid.size() - 5] = 2;
+    if (!reject(invalid) || !reject({}) || !reject(std::span(lines).first(lines.size() - 1))
+        || !reject(std::vector<uint8_t>(65 * 6)))
+        return false;
+    invalid = lines;
+    invalid[invalid.size() - 2] = 225; // Last exclusive y becomes 481.
+    return reject(invalid) && !rain_streaks(std::span(actual).first(actual.size() - 4), lines)
+        && actual == before;
+}
+
 static bool bounded_codecs() {
     for (size_t n = 1; n <= 65; ++n) {
         std::vector<uint8_t> raw(n);
@@ -305,6 +346,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::cout << "[PASS] 65 Hy range frames, strict end markers, Cocotte bounds, and ADP1 padding\n";
+    if (!dense_rain_rgba()) {
+        std::cerr << "[FAIL] dense rain RGBA clipping, overlap or descriptor bounds\n";
+        return 1;
+    }
+    std::cout << "[PASS] dense rain RGBA saturation, alpha and malformed bounds\n";
     if (!actor_rgba_domain()) {
         std::cerr << "[FAIL] actor RGB8 Q7 opacity/alpha domain\n";
         return 1;

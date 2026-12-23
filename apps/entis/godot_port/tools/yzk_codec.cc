@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -30,6 +31,7 @@
 #include "codec/media/mei_pcm_pipeline.h"
 #include "codec/core/mei_pcm_stream.h"
 
+#include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/classes/ref.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -344,6 +346,8 @@ public:
     PackedByteArray remap_rgba8(const PackedByteArray &rgba, const PackedByteArray &red,
         const PackedByteArray &green, const PackedByteArray &blue, const PackedByteArray &alpha,
         bool premultiply) const;
+    bool blend_translated_rgba8(const Ref<Image> &target, const Ref<Image> &source,
+        const Rect2i &source_rect, const Vector2i &destination, double opacity) const;
     Dictionary decode_erisan(const PackedByteArray &input, int64_t expected_size) const;
     Dictionary encode_native_context(const PackedByteArray &input) const;
     Dictionary decode_native_context(const PackedByteArray &input, int64_t expected_size) const;
@@ -392,6 +396,8 @@ Dictionary YzkCodec::get_process_media_budget() const {
 void YzkCodec::_bind_methods() {
     ClassDB::bind_method(D_METHOD("remap_rgba8", "rgba", "red", "green", "blue", "alpha", "premultiply"),
         &YzkCodec::remap_rgba8);
+    ClassDB::bind_method(D_METHOD("blend_translated_rgba8", "target", "source", "source_rect", "destination", "opacity"),
+        &YzkCodec::blend_translated_rgba8);
     ClassDB::bind_method(D_METHOD("get_process_media_budget"), &YzkCodec::get_process_media_budget);
     ClassDB::bind_method(D_METHOD("decode_erisan", "input", "expected_size"), &YzkCodec::decode_erisan);
     ClassDB::bind_method(D_METHOD("encode_native_context", "input"), &YzkCodec::encode_native_context);
@@ -416,6 +422,60 @@ void YzkCodec::_bind_methods() {
     ClassDB::bind_method(D_METHOD("mei_background_idle"), &YzkCodec::mei_background_idle);
     ClassDB::bind_method(D_METHOD("build_shading_levels", "rgba", "width", "height"), &YzkCodec::build_shading_levels);
     ClassDB::bind_method(D_METHOD("begin_shading_levels", "width", "height"), &YzkCodec::begin_shading_levels);
+}
+
+bool YzkCodec::blend_translated_rgba8(const Ref<Image> &target, const Ref<Image> &source,
+        const Rect2i &source_rect, const Vector2i &destination, double opacity) const {
+    if (target.is_null() || source.is_null() || target.ptr() == source.ptr() ||
+        target->get_format() != Image::FORMAT_RGBA8 || source->get_format() != Image::FORMAT_RGBA8 ||
+        target->has_mipmaps() || source->has_mipmaps() ||
+        !std::isfinite(opacity) || opacity <= 0.0 || opacity >= 1.0)
+        return false;
+    const Vector2i span = source_rect.size;
+    const auto fits = [span](const Vector2i &pos, const Vector2i &size) {
+        return span.x > 0 && span.y > 0 && int64_t(size.x) * size.y <= (1 << 20) &&
+            pos.x >= 0 && pos.y >= 0 && pos.x <= size.x - span.x && pos.y <= size.y - span.y;
+    };
+    if (!fits(source_rect.position, source->get_size()) || !fits(destination, target->get_size()))
+        return false;
+
+    // Use this Godot build's Color.blend, not an independently rounded alpha
+    // or a compiler-dependent reimplementation. This is the 4.7 builtin's API hash.
+    const StringName blend_name("blend");
+    const auto blend = gdextension_interface::variant_get_ptr_builtin_method(
+        GDEXTENSION_VARIANT_TYPE_COLOR, blend_name._native_ptr(), 3803690977);
+    if (!blend)
+        return false;
+    const Vector2i from_size = source->get_size(), to_size = target->get_size();
+    const PackedByteArray from_bytes = source->get_data();
+    PackedByteArray to_bytes = target->get_data();
+    if (from_bytes.size() != int64_t(from_size.x) * from_size.y * 4 ||
+        to_bytes.size() != int64_t(to_size.x) * to_size.y * 4 || !from_bytes.ptr() || !to_bytes.ptrw())
+        return false;
+    const auto unpack = [](const uint8_t *p) {
+        // Image's RGBA8 conversion divides in double and stores a float.
+        return Color(p[0] / 255.0, p[1] / 255.0, p[2] / 255.0, p[3] / 255.0);
+    };
+    const auto pack = [](float v) { return static_cast<uint8_t>(std::clamp(v * 255.0, 0.0, 255.0)); };
+    for (int32_t y = 0; y < span.y; ++y) {
+        const auto *from = from_bytes.ptr() + 4 * ((source_rect.position.y + y) * from_size.x + source_rect.position.x);
+        auto *to = to_bytes.ptrw() + 4 * ((destination.y + y) * to_size.x + destination.x);
+        for (int32_t x = 0; x < span.x; ++x, from += 4, to += 4) {
+            Color over = unpack(from);
+            over.a = static_cast<float>(static_cast<double>(over.a) * opacity);
+            if (over.a <= 0.0f)
+                continue; // Legacy readback preserves destination hidden RGB.
+            Color below = unpack(to), out;
+            const GDExtensionConstTypePtr args[] = {&over};
+            blend(&below, args, &out, 1);
+            to[0] = pack(out.r);
+            to[1] = pack(out.g);
+            to[2] = pack(out.b);
+            to[3] = pack(out.a);
+        }
+    }
+    target->set_data(to_size.x, to_size.y, false, Image::FORMAT_RGBA8, to_bytes);
+    return true;
 }
 
 PackedByteArray YzkCodec::remap_rgba8(const PackedByteArray &rgba, const PackedByteArray &red,

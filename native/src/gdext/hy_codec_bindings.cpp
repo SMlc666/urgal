@@ -66,6 +66,16 @@ void call_actor_alpha_q7_rgba(void*, GDExtensionClassInstancePtr, const GDExtens
     set_return_bytes(r_ret, dst);
 }
 
+void call_rain_streaks_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args,
+                            GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    const auto lines = variant_to_bytes(args[1], urgal::rgba::max_rain_streak_bytes);
+    auto frame = variant_to_bytes(args[0], urgal::rgba::rain_frame_bytes);
+    if (!urgal::rgba::rain_streaks(frame, lines))
+        frame.clear();
+    set_return_bytes(r_ret, frame);
+}
+
 // Stage Water gather: per-phase biased offsets supplied by the renderer.
 void call_water_warp_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args,
                           GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
@@ -294,6 +304,8 @@ void register_hy_codec_bindings() {
         register_method(cls, "actor_alpha_q7_rgba", call_actor_alpha_q7_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
              {"opacity", GDEXTENSION_VARIANT_TYPE_INT}, {"opaque", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "rain_streaks_rgba", call_rain_streaks_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+            {{"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"lines", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
         register_method(cls, "water_warp_rgba", call_water_warp_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"radius", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
              {"offsets", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});

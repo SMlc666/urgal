@@ -2,6 +2,7 @@ extends RefCounted
 ## SR High lyrics: 2x ink, four-cardinal subtractive shadow, then additive ink.
 ## Font availability/ink comes from the host's selected Hy face rather than GDI.
 const EM := 48
+const MAX_NORMAL_PIXELS := 16384
 var _source_font: HyBitmapFont
 var _font: HyBitmapFont
 var _source_revision := -1
@@ -13,12 +14,18 @@ var _pixels := PackedInt32Array() # x, y, subtract, add
 var _base := PackedByteArray()
 var _result: Image
 var _result_rect := Rect2i()
+var _normal_key: Array = []
 
 
 func draw(dst: UrgalSurface, label: String, rect: Rect2i, source_font: HyBitmapFont) -> void:
 	if label.is_empty() or rect.size.x < 3 or rect.size.y < 3 or source_font == null \
 		or not dst.is_valid() or dst.image.get_format() != Image.FORMAT_RGBA8:
 		return
+	# Normal and High own the same one previous composed region, not a
+	# collection of song/line images. Their glyph/shadow rules differ.
+	if not _normal_key.is_empty():
+		_normal_key.clear()
+		_result = null
 	if source_font != _source_font or source_font.glyph_revision() != _source_revision:
 		_source_font = source_font
 		_source_revision = source_font.glyph_revision()
@@ -39,6 +46,33 @@ func draw(dst: UrgalSurface, label: String, rect: Rect2i, source_font: HyBitmapF
 		_result = Image.create_from_data(target.size.x, target.size.y, false, Image.FORMAT_RGBA8,
 			compose(before, target.size, target.position - rect.position, _pixels))
 	dst.image.blit_rect(_result, Rect2i(Vector2i.ZERO, target.size), target.position)
+
+
+func draw_normal(dst: UrgalSurface, label: String, rect: Rect2i, font: HyBitmapFont) -> void:
+	if font == null or not dst.is_valid() or label.is_empty():
+		return
+	var size := dst.image.get_size()
+	var target := rect.intersection(Rect2i(Vector2i.ZERO, size))
+	if not target.has_area() or target.get_area() > MAX_NORMAL_PIXELS \
+			or dst.image.get_format() != Image.FORMAT_RGBA8 or dst.image.has_mipmaps():
+		font.draw_text_wrapped(dst, label, rect, Color.WHITE, Color(0, 0, 0, 0.9), 24)
+		return
+	var rev := font.glyph_revision()
+	var key := [font, rev, label, rect, target, size]
+	var before := dst.image.get_region(target).get_data()
+	if _normal_key == key and _result != null and _base == before:
+		dst.image.blit_rect(_result, Rect2i(Vector2i.ZERO, target.size), target.position)
+		return
+	# The lower layers (including a hit-clef crossing WordP) can change.
+	# Rasterize into the actual destination unless those bytes match.
+	font.draw_text_wrapped(dst, label, rect, Color.WHITE, Color(0, 0, 0, 0.9), 24)
+	if rev == font.glyph_revision() and font.has_stable_glyphs(label):
+		_normal_key = key
+		_base = before
+		_result = dst.image.get_region(target)
+	else:
+		_normal_key.clear()
+		_result = null
 
 
 func _prepare(label: String, size: Vector2i) -> void:

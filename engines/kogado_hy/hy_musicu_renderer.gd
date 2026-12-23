@@ -190,7 +190,7 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bo
 					if mc.lyric_high_quality:
 						_lyric_raster.draw(dst, mc.active_lyric, tree.rect(id), surface_renderer.font)
 					else:
-						surface_renderer.font.draw_text_wrapped(dst, mc.active_lyric, tree.rect(id), Color.WHITE, Color(0, 0, 0, 0.9), 24)
+						_lyric_raster.draw_normal(dst, mc.active_lyric, tree.rect(id), surface_renderer.font)
 	if publish:
 		var before := fb.perf_submit_sequence if musicu_cpu_submitted.has_connections() else -1
 		fb.present()

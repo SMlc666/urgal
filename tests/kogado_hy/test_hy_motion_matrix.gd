@@ -1071,6 +1071,62 @@ static func _weather_room(pane: Rect2i, strength := 96) -> UrgalSurface:
 	return room
 
 
+class RainCodecProbe extends RefCounted:
+	var codec: Object
+	var calls := 0
+	var refuse := false
+
+	func rain_streaks_rgba(canvas: PackedByteArray, lines: PackedByteArray) -> PackedByteArray:
+		calls += 1
+		return PackedByteArray() if refuse else codec.call("rain_streaks_rgba", canvas, lines)
+
+
+func _script_rain_rgba() -> void:
+	var probe := RainCodecProbe.new()
+	probe.codec = ClassDB.instantiate("UrgalHyCodec")
+	if probe.codec == null or not probe.codec.has_method("rain_streaks_rgba"):
+		_need(false, "dense scripted rain requires the built native test codec")
+		return
+	var rain := HyRainEffect.new()
+	for i in rain.MAX_DROPS:
+		rain.x[i] = i * 31 % 640
+		rain.y[i] = -90 + i * 29 % 360
+	rain.x[0] = 0
+	rain.y[0] = -239 # First visible pixel only.
+	rain.x[1] = 639
+	rain.y[1] = 479
+	rain.x[2] = -1
+	rain.x[3] = 640
+	rain.x[4] = 0
+	rain.y[4] = -8 # Overlap at the clipped start.
+	var state := [rain.x.duplicate(), rain.y.duplicate(), rain.tick_counter, rain._rng.state]
+	for mode in ["dense", "light", "refused", "saturated", "thin"]:
+		if mode == "thin":
+			rain.y.fill(-239) # A high tier can still be cheaper on the local path.
+		var surface := UrgalSurface.new(640, 480, Color.WHITE if mode == "saturated" else Color8(91, 219, 240, 0))
+		var same := UrgalSurface.from_image(surface.image)
+		var before := surface.image.get_data()
+		surface.partial_alpha_codec = probe
+		probe.refuse = mode == "refused"
+		probe.calls = 0
+		for foreground in [false, true]:
+			var tier := 0 if mode == "light" else 4
+			rain.render_layer(surface, tier, foreground)
+			rain.render_layer(same, tier, foreground)
+			_need(surface.image.get_data() == same.image.get_data(), "script rain complete RGBA " + mode)
+		var expected := 0 if mode in ["light", "thin"] else 2
+		_need(probe.calls == expected, "native rain attempts only dense geometry " + mode)
+		_need((surface.image.get_data() == before) == (mode == "saturated"),
+			"unchanged saturated canvas and visible rain controls")
+		if mode == "dense":
+			_need(surface.image.get_pixel(0, 0) == Color8(155, 255, 255, 255)
+				and surface.image.get_pixel(639, 479) == Color8(123, 251, 255, 255),
+				"native rain exact clipping, repeated lift, and forced alpha")
+		if mode != "thin":
+			_need([rain.x, rain.y, rain.tick_counter, rain._rng.state] == state,
+				"painting never advances particles or time")
+
+
 func _window_weather_delivery() -> void:
 	var p := _new_player()
 	if p == null:
@@ -1244,6 +1300,7 @@ func _run() -> void:
 	_actor_edge_deliveries(Vector2i(-309, 4), Vector2i(5, 252)) # Left edge column; bottom clipped.
 	_actor_edge_deliveries(Vector2i(4, -228), Vector2i(5, 251)) # Top/bottom visible edge rows.
 	_window_weather_delivery()
+	_script_rain_rgba()
 	_transitions()
 	var args := OS.get_cmdline_user_args()
 	if args.size() == 2 and args[0] == "--generated-phase-report" and failures == 0:
