@@ -15,6 +15,8 @@ _MAX_US = 5_000_000
 _MAX_SAMPLES = 48       # Match OwnedCanvasWindow.finish_phases.
 _MAX_CHANNELS = 4
 _TOKEN = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_CPU_BOUNDARIES = ("cpu_canvas_submit", "entis_native_window_cpu_composite")
+_INCOMPLETE = ("capture_gap", "source_unavailable", "unverified")
 
 
 def _name(value):
@@ -25,10 +27,10 @@ def _integer(value, low, high):
     return type(value) is int and low <= value <= high
 
 
-def _complete(window, scope, rules, gap, minimum):
+def _complete(window, scope, rules, gap, minimum, boundary="cpu_canvas_submit"):
     if (type(window) is not dict or window.keys() !=
             {"status", "boundary", "scope", "settled_us", "channels", "samples"}
-            or window["status"] != "observed" or window["boundary"] != "cpu_canvas_submit"
+            or window["status"] != "observed" or window["boundary"] != boundary
             or window["scope"] != scope or window["channels"] != list(rules)
             or not _integer(window["settled_us"], minimum, _MAX_US)):
         return False
@@ -71,6 +73,30 @@ def _events(samples, end, channel):
     return events + [row("visual.end", end, phase)]
 
 
+def phase_events():
+    return {f"visual.{name}": {"fields": {"phase": "str"}} for name in ("begin", "phase", "end")}
+
+
+def phase_action_rows(window, *, boundary, scope, channel, phases, max_gap_us):
+    """Project one independently bound CPU track into a closed action trace.
+
+    The adapter owns its same-layer source and anchor; an asserted label is
+    not evidence. A measured repeat and an actual missing revision differ.
+    This one-track projection never invents cross-channel order or timing.
+    """
+    if (boundary not in _CPU_BOUNDARIES or not _name(scope) or not _name(channel)
+            or type(phases) is not tuple or not 1 <= len(phases) <= 8 or not all(map(_name, phases))
+            or len(set(phases)) != len(phases) or not _integer(max_gap_us, 1, 1_000_000)):
+        return None, "invalid"
+    if (type(window) is dict and window.keys() == {"status", "boundary", "scope", "reason"}
+            and window["status"] == "incomplete" and window["boundary"] == boundary
+            and window["scope"] == scope and window["reason"] in _INCOMPLETE):
+        return None, window["reason"]
+    if not _complete(window, scope, {channel: phases}, max_gap_us, 0, boundary):
+        return None, "invalid"
+    return _events(window["samples"], window["settled_us"], 0), None
+
+
 def compare_closed_canvas_phases(left, right, *, scope, channels, max_gap_us, min_window_us=0,
                                  max_delta_us=None):
     """Project proven CPU submits independently by profile channel into v1.
@@ -96,8 +122,7 @@ def compare_closed_canvas_phases(left, right, *, scope, channels, max_gap_us, mi
         if not _complete(observed, scope, channels, max_gap_us, min_window_us):
             return {**result, "first": {"kind": "phase_window_unverified", "side": side}}
     ids = {side: {"adapter": "owned_canvas", "fingerprint": scope} for side in ("left", "right")}
-    fields = {"fields": {"phase": "str"}}
-    specs = {"visual.begin": fields, "visual.phase": dict(fields), "visual.end": fields}
+    specs = phase_events()
     if max_delta_us is not None:
         specs["visual.phase"]["max_delta_us"] = max_delta_us
     for i, name in enumerate(channels):

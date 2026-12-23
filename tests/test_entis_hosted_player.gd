@@ -15,8 +15,10 @@ const OWNED_VISUAL_PREFIX := "ENTIS_GENERATED_INPUT_VISUAL_V1 "
 const VISUAL_PACED_CHECKPOINTS := 7
 const VISUAL_PACED_SLICE_MS := 100
 const VISUAL_PACED_GAP_US := 230_000
+const WINDOW_PHASES := ["base", "first", "second", "popup"]
 const OWNED_AUDIO_BUS := &"EntisGeneratedInputPCM"
 const GENERATED_TONE_AMPLITUDE := 9830.0
+const GENERATED_BACK_AMPLITUDE := 5400.0
 const OWNED_ACTIONS := {"C": "config", "L": "continue", "K": "cancel_request"}
 var failures := 0
 
@@ -137,6 +139,10 @@ static func _csx_clear_roots() -> PackedByteArray:
 	return _csx_data("window") + _csx_call("DetachAllSprite", 1, true) + PackedByteArray([1])
 
 
+static func _csx_detach_root(sprite: String) -> PackedByteArray:
+	return _csx_data("window") + _csx_data(sprite) + _csx_call("DetachSprite", 2, true) + PackedByteArray([1])
+
+
 static func _csx_redraw_window() -> PackedByteArray:
 	return _csx_data("window") + _csx_call("UpdateWindow", 1, true) + PackedByteArray([1])
 
@@ -146,6 +152,8 @@ static func _csx_popup_transition(variant: int) -> PackedByteArray:
 	# same authored window checkpoints and total wait; only the preview's
 	# attachment checkpoint moves. The observer never uses that checkpoint.
 	var code := _csx_data("continue") + _csx_int(0) + _csx_call("Enable", 2, true) + PackedByteArray([1])
+	if variant >= 6:
+		return code + _csx_popup_phase_steps(variant)
 	var paced := variant >= 3
 	var attach_at := 5 if variant == 4 else 0
 	for checkpoint in range(VISUAL_PACED_CHECKPOINTS if paced else 1):
@@ -156,9 +164,29 @@ static func _csx_popup_transition(variant: int) -> PackedByteArray:
 			code += _csx_redraw_window() # Real coalesced invalidations are not observed revisions.
 		code += _csx_int(VISUAL_PACED_SLICE_MS if paced else 80) + _csx_call("Sleep", 1) + PackedByteArray([1])
 	if variant != 1:
-		code += _csx_data("window") + _csx_data("popup_preview") \
-			+ _csx_call("DetachSprite", 2, true) + PackedByteArray([1])
+		code += _csx_detach_root("popup_preview")
 	return code
+
+
+static func _csx_popup_phase_steps(variant: int) -> PackedByteArray:
+	var preview := ["popup_preview", "popup_preview_b"]
+	if variant == 7:
+		preview[1] = "" # Another actual commit of the same phase, not lost sampling.
+	elif variant == 8:
+		preview.reverse()
+	var code := PackedByteArray()
+	var previous := ""
+	for key: String in preview:
+		if not key.is_empty():
+			if not previous.is_empty():
+				code += _csx_detach_root(previous)
+			code += _csx_attach_root(key, 0)
+			previous = key
+		code += _csx_redraw_window()
+		if variant == 9 and key == preview[0]:
+			code += _csx_redraw_window() # The next projection coalesces two real revisions.
+		code += _csx_int(80) + _csx_call("Sleep", 1) + PackedByteArray([1])
+	return code + _csx_detach_root(previous)
 
 
 static func _csx_play(resource: String, category: int) -> PackedByteArray:
@@ -370,7 +398,7 @@ static func _tiny_generated_music() -> PackedByteArray:
 
 static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title",
 		catalog_modal := false, continuation := false, audio_variant := -1, visual_variant := -1,
-		staged := false, story_control := "") -> void:
+		staged := false, story_control := "", cue_episode := false) -> void:
 	var story := not story_control.is_empty()
 	var menu := story_control.begins_with("story-config")
 	var bgm := story_control.begins_with("story-config-bgm")
@@ -452,8 +480,11 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 				done = popup + _csx_call(GENERATED_MODAL_FUNCTIONS["popup"], 0) + done
 			# The omission changes only the successful authored Cancel branch's
 			# short Resource.Play, never the already-qualified Title choice.
-			if audio_variant >= 0 and audio_variant != 1:
-				done = _csx_play("generated_cue", CSX_HOST.AUDIO_PLAY_TYPE_SYSTEM) + done
+			var scoped_fault := cue_episode and stage == "continue"
+			if audio_variant >= 0 and (audio_variant != 1 or cue_episode and not scoped_fault):
+				var cue := "generated_cue" if not cue_episode or (scoped_fault and audio_variant == 4) \
+					else ("unknown_cue" if scoped_fault and audio_variant == 5 else "modal_cue")
+				done = _csx_play(cue, CSX_HOST.AUDIO_PLAY_TYPE_SYSTEM) + done
 			var key: int = STAGED_CANCEL_INDEX[stage] if staged else GENERATED_CANCEL_INDEX[stage]
 			code += _csx_generated_modal(name, stage, key, done)
 			continue
@@ -1077,8 +1108,8 @@ func _exercise_catalog_refusals(p: Variant, vm: CSX_VM, window: CSX_HOST.HostWin
 		"Retired scope consumes the catalog lease without submitting any modal command")
 
 
-func _boot_owned_input_fixture(launcher: UrgalLauncher, game: String, layout: int) -> Variant:
-	var p: Variant = _boot_discovery(launcher, game, true, layout == 0)
+func _boot_owned_input_fixture(launcher: UrgalLauncher, game: String, layout: int, both := false) -> Variant:
+	var p: Variant = _boot_discovery(launcher, game, true, layout == 0 or both)
 	if p != null:
 		var vm := p.vm as CSX_VM
 		vm.data_by_name["popup"] = _discovery_sprite(vm, Vector2i(16, 16), Color.MEDIUM_PURPLE)
@@ -1120,11 +1151,13 @@ class OwnedVisualSession extends RefCounted:
 	var _expected: Array[PackedByteArray]
 	var _expected_commits: int
 	var _max_gap_us: int
+	var _phase_window: bool
 
-	func _init(session: OWNED_INPUT, expected: Array[PackedByteArray], paced: bool) -> void:
+	func _init(session: OWNED_INPUT, expected: Array[PackedByteArray], paced: bool, phase_window := false) -> void:
 		_session = session
 		_expected = expected
-		_expected_commits = VISUAL_PACED_CHECKPOINTS + 1 if paced else 2
+		_phase_window = phase_window
+		_expected_commits = 3 if phase_window else (VISUAL_PACED_CHECKPOINTS + 1 if paced else 2)
 		_max_gap_us = VISUAL_PACED_GAP_US if paced else 1_000_000
 
 	func observe() -> Dictionary:
@@ -1162,6 +1195,8 @@ class OwnedVisualSession extends RefCounted:
 		else:
 			stamp.origin = window.redraw_revision
 			stamp.revision = stamp.origin
+			if _phase_window:
+				stamp.samples.append([0, 0, null, [WINDOW_PHASES[0]]])
 
 	func _committed(stamp: Dictionary, window: CSX_HOST.HostWindow, scope: int) -> void:
 		if stamp.origin < 0 or not stamp.reason.is_empty():
@@ -1179,11 +1214,14 @@ class OwnedVisualSession extends RefCounted:
 			return
 		var phase := _read_phase(window)
 		var final_commit: bool = revision == stamp.origin + _expected_commits
-		if (final_commit and phase != 2) or (not final_commit and (phase not in [0, 1] \
-				or (phase == 0 and stamp.mixed_us != null))):
+		if phase < 0 or final_commit != (phase == _expected.size() - 1) \
+				or (not _phase_window and not final_commit and phase == 0 and stamp.mixed_us != null):
 			stamp.reason = "unverified"
 			return
-		if phase == 1 and stamp.mixed_us == null:
+		if _phase_window:
+			stamp.samples[-1][2] = elapsed - stamp.last_us
+			stamp.samples.append([revision - stamp.origin, elapsed, null, [WINDOW_PHASES[phase]]])
+		elif phase == 1 and stamp.mixed_us == null:
 			stamp.mixed_us = elapsed # First changed composite, not the end of its hold.
 		stamp.last_us = elapsed
 		stamp.revision = revision
@@ -1195,10 +1233,15 @@ class OwnedVisualSession extends RefCounted:
 			return await _session.submit(ticket, selected)
 		if not _session._same_session():
 			return {}
+		if _phase_window:
+			var frame := _session._vm.front_native_modal_frame(false)
+			if frame == null or frame.name != GENERATED_MODAL_FUNCTIONS["continue"]:
+				return await _session.submit(ticket, selected) # Only this proven local surface layer.
 		var window := _session._vm.native_ui_host_window()
 		var scope := _session._host.current_command_scope()
 		var committed := _session._player.native_window_projection_committed
-		var stamp := {"origin": -1, "revision": -1, "accepted_us": -1, "last_us": 0, "mixed_us": null, "reason": ""}
+		var stamp := {"origin": -1, "revision": -1, "accepted_us": -1, "last_us": 0, "mixed_us": null,
+			"reason": "", "samples": []}
 		var sample := _committed.bind(stamp, window, scope)
 		committed.connect(sample)
 		var result := await _session.submit(ticket, selected, _consumed.bind(stamp, window, scope))
@@ -1214,8 +1257,14 @@ class OwnedVisualSession extends RefCounted:
 			elif stamp.revision != stamp.origin + _expected_commits or window.redraw_revision != stamp.revision \
 					or end < stamp.last_us or end - stamp.last_us > _max_gap_us:
 				reason = "capture_gap"
-		result["native_window_visual"] = {"status": "observed", "settled_us": end, "mixed_us": stamp.mixed_us} \
-			if reason.is_empty() else {"status": "incomplete", "reason": reason}
+		if _phase_window:
+			var packet := {"boundary": "entis_native_window_cpu_composite", "scope": "entis_generated_preview"}
+			packet.merge({"status": "observed", "settled_us": end, "channels": ["preview"], "samples": stamp.samples} \
+				if reason.is_empty() else {"status": "incomplete", "reason": reason})
+			result["native_window_phases"] = packet
+		else:
+			result["native_window_visual"] = {"status": "observed", "settled_us": end, "mixed_us": stamp.mixed_us} \
+				if reason.is_empty() else {"status": "incomplete", "reason": reason}
 		return result
 
 
@@ -1226,12 +1275,15 @@ class OwnedAudioSession extends RefCounted:
 	var _host: CSX_HOST
 	var _music: CSX_HOST.HostResource
 	var _variant: int
+	var _cue_episode: bool
 
-	func _init(session: OWNED_INPUT, host: CSX_HOST, music: CSX_HOST.HostResource, variant: int) -> void:
+	func _init(session: OWNED_INPUT, host: CSX_HOST, music: CSX_HOST.HostResource, variant: int,
+			cue_episode := false) -> void:
 		_session = session
 		_host = host
 		_music = music
 		_variant = variant
+		_cue_episode = cue_episode
 
 	func observe() -> Dictionary:
 		return _session.observe()
@@ -1252,15 +1304,18 @@ class OwnedAudioSession extends RefCounted:
 		var mix := OWNED_MIXER.new()
 		var cancel := selected == "cancel_request"
 		var overflow := cancel and _variant == 2
-		var attached := before != null and not (cancel and _variant == 3) \
+		var attached := before != null and not (cancel and _variant == 3 and not _cue_episode) \
 			and mix.attach(OWNED_AUDIO_BUS, 0.025 if overflow else 3.0)
 		var witness := {"marked": false}
 		var on_consumed := func() -> void:
-			if attached and _retained_music() == before and not _host.system_player.playing:
+			if attached and not (cancel and _variant == 3) and _retained_music() == before \
+					and not _host.system_player.playing:
 				witness.marked = mix.mark_receiver()
 		var result := await _session.submit(ticket, selected, on_consumed)
 		if result.get("kind") == "action" and result.get("accepted") == selected:
-			result["pcm_window"] = {"status": "incomplete", "reason": "unverified" if attached else "source_unavailable"}
+			var reason := "source_unavailable" if not attached else ("receiver_unverified" if _cue_episode \
+				and not witness.marked else "unverified")
+			result["pcm_window"] = {"status": "incomplete", "reason": reason}
 			if attached and witness.marked and _retained_music() == before:
 				var tree := _host.bgm_player.get_tree()
 				if overflow:
@@ -1275,11 +1330,12 @@ class OwnedAudioSession extends RefCounted:
 		return result
 
 
-static func _generated_entis_audio(receipt: Dictionary) -> Dictionary:
+static func _generated_entis_audio(receipt: Dictionary, cue_episode := false) -> Dictionary:
 	var mix: Dictionary = receipt.get("pcm_window", {})
 	if mix.get("status") != "observed":
 		var reason: String = mix.get("reason", "unverified")
-		return {"status": "incomplete", "reason": reason if reason in ["capture_gap", "source_unavailable"] else "unverified"}
+		return {"status": "incomplete", "reason": reason if reason in ["capture_gap", "source_unavailable", \
+			"receiver_unverified"] else "unverified"}
 	var peak: Variant = mix.get("peak")
 	var rate := roundi(AudioServer.get_mix_rate())
 	if mix.get("boundary") != OWNED_MIXER.BOUNDARY or mix.get("sample_rate") != rate \
@@ -1287,14 +1343,32 @@ static func _generated_entis_audio(receipt: Dictionary) -> Dictionary:
 			or absf(peak.y - GENERATED_TONE_AMPLITUDE / 32768.0) >= 0.02 \
 			or peak.x < 0.0 or (peak.x > 0.002 and peak.x <= 0.08):
 		return {"status": "incomplete", "reason": "unverified"}
-	return {"status": "observed", "cue": peak.x > 0.08}
+	if not cue_episode:
+		return {"status": "observed", "cue": peak.x > 0.08}
+	# Only these independent generated tones have known signatures; reject
+	# other nonquiet peaks instead of labeling them by the requested action.
+	if peak.x <= 0.002:
+		return {"status": "observed", "cue": null}
+	for cue: Array in [["title_choice", GENERATED_TONE_AMPLITUDE], ["modal_cancel", GENERATED_BACK_AMPLITUDE]]:
+		if absf(peak.x - float(cue[1]) / 32768.0) < 0.012:
+			return {"status": "observed", "cue": cue[0]}
+	return {"status": "incomplete", "reason": "unverified"}
 
 
-static func _generated_entis_window_plate(phase: int) -> Image:
+static func _generated_entis_cue_episode(receipt: Dictionary, _view: Dictionary) -> Dictionary:
+	var cue := _generated_entis_audio(receipt, true)
+	var packet := {"scope": "entis_generated_modal_cues", "boundary": OWNED_MIXER.BOUNDARY,
+		"end": true, "status": cue.status}
+	packet.merge({"windows": [["consume", cue.cue]]} if cue.status == "observed" else {"reason": cue.reason})
+	return packet
+
+
+static func _generated_entis_window_plate(phase: int, phase_window := false) -> Image:
 	var expected := Image.create(800, 600, false, Image.FORMAT_RGBA8)
-	expected.fill_rect(Rect2i(16, 16, 520, 120), Color.MEDIUM_PURPLE if phase == 2 else Color.CORNFLOWER_BLUE)
-	if phase == 1:
-		expected.fill_rect(Rect2i(32, 32, 64, 64), Color.MEDIUM_PURPLE)
+	expected.fill_rect(Rect2i(16, 16, 520, 120),
+		Color.MEDIUM_PURPLE if phase == (3 if phase_window else 2) else Color.CORNFLOWER_BLUE)
+	if phase == 1 or (phase_window and phase == 2):
+		expected.fill_rect(Rect2i(32 if phase == 1 else 144, 32, 64, 64), Color.MEDIUM_PURPLE)
 	return expected
 
 
@@ -1313,7 +1387,7 @@ static func _generated_entis_popup_state(state: Dictionary, p: Variant) -> Dicti
 	return ready if paper.get_data() == _generated_entis_window_plate(2).get_data() else {}
 
 
-func _prepare_owned_audio(player: Variant) -> CSX_HOST.HostResource:
+func _prepare_owned_audio(player: Variant, cue_episode := false) -> CSX_HOST.HostResource:
 	var vm := player.vm as CSX_VM
 	var host := player.host as CSX_HOST
 	AudioServer.add_bus()
@@ -1325,17 +1399,23 @@ func _prepare_owned_audio(player: Variant) -> CSX_HOST.HostResource:
 	var music := _test_sound(vm, "GeneratedLoop", "bgm", false)
 	vm.data_by_name["generated_bgm"] = music
 	vm.data_by_name["generated_cue"] = _test_sound(vm, "GeneratedPulse", "system", true)
+	if cue_episode:
+		vm.data_by_name["modal_cue"] = _test_sound(vm, "GeneratedBack", "system", true, GENERATED_BACK_AMPLITUDE)
+		vm.data_by_name["unknown_cue"] = _test_sound(vm, "GeneratedOther", "system", true, 7400.0)
 	return music
 
 
 func _run_owned_input_channel(args: PackedStringArray, media: StringName = &"") -> void:
 	var audio := media == &"audio"
 	var visual := media == &"visual"
-	var allowed := ["0", "1", "2", "3"] if audio else (["0", "1", "2", "3", "4", "5"] if visual else ["0", "1"])
+	var allowed := ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] if audio or visual else ["0", "1"]
 	var variant := OWNED_WIRE.layout(args, allowed)
 	if variant < 0 or (audio and (AudioServer.get_driver_name() != "Dummy" or DisplayServer.get_name() != "headless")):
 		quit(2)
 		return
+	var cue_episode := audio and variant >= 4
+	var phase_window := visual and variant >= 6
+	var audio_variant := variant - 4 if cue_episode else variant
 	var layout := 1 if audio or visual else variant
 	var prefix := OWNED_AUDIO_PREFIX if audio else (OWNED_VISUAL_PREFIX if visual else OWNED_PREFIX)
 	var temp := DirAccess.create_temp("urgal-entis-owned-input")
@@ -1349,29 +1429,36 @@ func _run_owned_input_channel(args: PackedStringArray, media: StringName = &"") 
 		quit(2)
 		return
 	_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true,
-		variant if audio else -1, variant if visual else -1)
+		audio_variant if audio else -1, variant if visual else -1, false, "", cue_episode)
 	var launcher := LAUNCHER.instantiate() as UrgalLauncher
 	launcher.save_root = folder.path_join("saves")
 	root.add_child(launcher)
 	var step := -1
-	var p: Variant = _boot_owned_input_fixture(launcher, game, layout)
+	var p: Variant = _boot_owned_input_fixture(launcher, game, layout, cue_episode or phase_window)
 	if p != null and launcher.active_patches.is_empty():
-		var music: CSX_HOST.HostResource = _prepare_owned_audio(p) if audio else null
+		var music: CSX_HOST.HostResource = _prepare_owned_audio(p, cue_episode) if audio else null
 		if visual:
 			p.vm.data_by_name["popup_preview"] = _discovery_sprite(p.vm, Vector2i(32, 32), Color.MEDIUM_PURPLE)
+			if phase_window:
+				p.vm.data_by_name["popup_preview_b"] = _discovery_sprite(p.vm, Vector2i(144, 32), Color.MEDIUM_PURPLE)
 		var title := await _wait_discovery_offer(p)
 		if not title.is_empty():
 			var session := OWNED_INPUT.new(launcher)
 			if audio:
-				step = await OWNED_WIRE.serve(OwnedAudioSession.new(session, p.host, music, variant), args[0], prefix,
-					OWNED_ACTIONS, _generated_entis_popup_state.bind(p), Callable(), _generated_entis_audio)
+				var owner := OwnedAudioSession.new(session, p.host, music, audio_variant, cue_episode)
+				step = await OWNED_WIRE.serve(owner, args[0], prefix, OWNED_ACTIONS, _generated_entis_popup_state.bind(p),
+					Callable(), Callable() if cue_episode else _generated_entis_audio, PackedStringArray(), 2,
+					{}, false, Callable(), _generated_entis_cue_episode if cue_episode else Callable())
 			elif visual:
 				var expected: Array[PackedByteArray] = []
-				for phase in range(3):
-					expected.append(_generated_entis_window_plate(phase).get_data())
+				for phase in range(4 if phase_window else 3):
+					expected.append(_generated_entis_window_plate(phase, phase_window).get_data())
+				var owner := OwnedVisualSession.new(session, expected, variant in [3, 4, 5], phase_window)
 				var packet := func(receipt: Dictionary) -> Dictionary: return receipt.get("native_window_visual", {})
-				step = await OWNED_WIRE.serve(OwnedVisualSession.new(session, expected, variant >= 3), args[0], prefix,
-					OWNED_ACTIONS, _generated_entis_popup_state.bind(p), packet, Callable(), PackedStringArray(["cancel_request"]))
+				var phases := func(receipt: Dictionary, _view: Dictionary) -> Dictionary: return receipt.get("native_window_phases", {})
+				step = await OWNED_WIRE.serve(owner, args[0], prefix, OWNED_ACTIONS, _generated_entis_popup_state.bind(p),
+					Callable() if phase_window else packet, Callable(), PackedStringArray(["cancel_request"]), 2,
+					{}, false, Callable(), phases if phase_window else Callable())
 			else:
 				step = await OWNED_WIRE.serve(session, args[0], prefix, OWNED_ACTIONS, _generated_entis_state.bind(p))
 	launcher.stop_game()
@@ -1663,7 +1750,8 @@ func _exercise_choice(player: Variant, filename: String) -> bool:
 
 # Generated stereo PCM: music occupies the left lane, the separate SE the right.
 # No MIO decode, authored game data, or hardware playback is assumed here.
-static func _test_sound(vm: Variant, name: String, channel: String, left: bool) -> CSX_HOST.HostResource:
+static func _test_sound(vm: Variant, name: String, channel: String, left: bool,
+		amplitude := GENERATED_TONE_AMPLITUDE) -> CSX_HOST.HostResource:
 	var sound := vm.create_object("Resource") as CSX_HOST.HostResource
 	sound.name = name
 	sound.audio_channel = channel
@@ -1674,7 +1762,7 @@ static func _test_sound(vm: Variant, name: String, channel: String, left: bool) 
 	var pcm := PackedByteArray()
 	pcm.resize(4096 * 4)
 	for i in 4096:
-		pcm.encode_s16(i * 4 + (0 if left else 2), roundi(sin(TAU * i / 64.0) * GENERATED_TONE_AMPLITUDE))
+		pcm.encode_s16(i * 4 + (0 if left else 2), roundi(sin(TAU * i / 64.0) * amplitude))
 	stream.data = pcm
 	sound.audio_stream = stream
 	return sound

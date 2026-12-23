@@ -6,8 +6,11 @@ from io import BytesIO
 import json
 import unittest
 
+from canvas_phase_window import phase_action_rows, phase_events
+from closed_audio_cues import BOUNDARY, audio_cue_events
 from compare import Refused, explore, load_profile
-from generated_explorer_pipe import GENERATED_GODOT, NATIVE_WINDOW_TIMING_BINDING, _check, _visual_rows, generated_port
+from generated_explorer_pipe import (ENTIS_CUE_EPISODE, ENTIS_PHASE_WINDOW, GENERATED_GODOT,
+                                     NATIVE_WINDOW_TIMING_BINDING, _check, _visual_rows, generated_port)
 from title_channel import _stream, accepted_action
 from reference_replay import replay_recorded_reference
 
@@ -30,15 +33,18 @@ def _parse_state(state):
 
 
 class _Reference:
-    def __init__(self, profile, layout, wrong_cancel, audio=False, visual_end_us=None):
+    def __init__(self, profile, layout, wrong_cancel, audio=False, visual_end_us=None, phases=False):
         self.header = {"schema": 1, **profile["left"], "status": "ready"}
         self.actions = {a: partial(self.act, a) for a in ("config", "continue", "cancel_request")}
         self.page = "title"
         self.title_choice = "config" if layout == 0 else "continue"
         self.wrong_cancel, self.audio, self.visual_end_us = wrong_cancel, audio, visual_end_us
+        self.phases = phases
 
     def observe(self):
-        offered = [self.title_choice] if self.page == "title" else ["cancel_request"]
+        branching = self.audio == "identified" or self.phases
+        offered = (["config", "continue"] if branching else [self.title_choice]) \
+            if self.page == "title" else ["cancel_request"]
         return {"state": _ready(self.page), "enabled": offered, "terminal": False, "catalog_complete": True}
 
     @contextmanager
@@ -52,7 +58,11 @@ class _Reference:
         else:
             self.page = "title"
         interior = ()
-        if self.audio:
+        if self.audio == "identified":
+            cue = "modal_cancel" if action == "cancel_request" else "title_choice"
+            interior = ({"event": "audio.consume.cue", "t_us": 0, "fields": {"cue": cue}},
+                        {"event": "audio.stage_done", "t_us": 0, "fields": {"stage": "consume"}})
+        elif self.audio:
             # Independent expected cue names. No inspection of the port's
             # loaded resource, play state, or measured software samples.
             cue = "modal_cancel" if action == "cancel_request" else "title_choice"
@@ -65,12 +75,20 @@ class _Reference:
             interior = ({"event": "visual.transition", "t_us": _VISUAL_MIX_NOMINAL_US,
                          "fields": {"phase": "mixed", "layer": "entis_native_window_cpu_composite"}},)
             settled = {**settled, "t_us": self.visual_end_us}
+        if self.phases and source == "save_shelf" and action == "cancel_request":
+            # Semantic authored expectation, not the right's imagery, render
+            # revision count, layout positions, or clock.
+            order = (("begin", "base"), ("phase", "first"), ("phase", "second"),
+                     ("phase", "popup"), ("end", "popup"))
+            interior = tuple({"event": "visual." + event, "t_us": i, "fields": {"phase": phase}}
+                             for i, (event, phase) in enumerate(order))
+            settled = {**settled, "t_us": len(order)}
         yield _stream(self.header, accepted_action(action), *interior, settled, {"end": True})
 
 
 @contextmanager
-def _reference(profile, layout, wrong_cancel, audio=False, visual_end_us=None):
-    yield _Reference(profile, layout, wrong_cancel, audio, visual_end_us)
+def _reference(profile, layout, wrong_cancel, audio=False, visual_end_us=None, phases=False):
+    yield _Reference(profile, layout, wrong_cancel, audio, visual_end_us, phases)
 
 
 class EntisGeneratedVisualPacketTests(unittest.TestCase):
@@ -97,15 +115,22 @@ class EntisGeneratedVisualPacketTests(unittest.TestCase):
 @unittest.skipUnless(GENERATED_GODOT, "requires the imported project and Godot")
 class _GeneratedExplorerCase(unittest.TestCase):
     def run_layout(self, layout, *, wrong_cancel=False, audio_variant=None, audio_packets=None,
-                   visual_variant=None, visual_packets=None, recorded_visual=False):
+                   visual_variant=None, visual_packets=None, recorded_visual=False, cue_variant=None,
+                   phase_variant=None):
         audio, visual = audio_variant is not None, visual_variant is not None
-        self.assertFalse(audio and visual)
+        cues, phases = cue_variant is not None, phase_variant is not None
+        self.assertLessEqual(audio + visual + cues + phases, 1)
         paced = visual and visual_variant in (3, 4, 5)
-        label = f"audio_{audio_variant}" if audio else (f"native_visual_{visual_variant}" if visual else str(layout))
+        label = (f"phases_{phase_variant}" if phases else f"cues_{cue_variant}" if cues else f"audio_{audio_variant}"
+                 if audio else f"native_visual_{visual_variant}" if visual else str(layout))
         if paced:
             label = f"native_visual_timing_{visual_variant}"
         events = {"window.ready": {"fields": {"page": "str"}},
                   "action.accepted": {"fields": {"name": "str"}}}
+        if phases:
+            events.update(phase_events())
+        if cues:
+            events.update(audio_cue_events(ENTIS_CUE_EPISODE[1]))
         if audio:
             events["audio.cue"] = {"fields": {"cue": "str", "layer": "str"}}
         if visual:
@@ -120,15 +145,18 @@ class _GeneratedExplorerCase(unittest.TestCase):
             "route": [{"expect": "window.ready"}],
         }))
         sessions = []
-        fixture = "entis_audio" if audio else ("entis_visual" if visual else "entis")
-        variant = audio_variant if audio else (visual_variant if visual else layout)
+        fixture = ("entis_phases" if phases else "entis_cues" if cues else "entis_audio" if audio
+                   else "entis_visual" if visual else "entis")
+        variant = (phase_variant if phases else cue_variant if cues else audio_variant if audio
+                   else visual_variant if visual else layout)
         visual_end_us = (_VISUAL_PACED_END_NOMINAL_US if paced else 80_000) if visual else None
         start_right = partial(generated_port, fixture, _parse_state, p, variant, sessions,
                               audio_packets=audio_packets, visual_packets=visual_packets)
         if not recorded_visual:
-            report = explore(p, partial(_reference, p, layout, wrong_cancel, audio, visual_end_us),
-                             start_right, max_edges=2, max_depth=2,
-                             report_extra_actions=True, report_event_counts=audio or visual)
+            report = explore(p, partial(_reference, p, layout, wrong_cancel, "identified" if cues else audio,
+                                         visual_end_us, phases),
+                             start_right, max_edges=4 if cues or phases else 2, max_depth=2,
+                             report_extra_actions=True, report_event_counts=audio or visual or cues or phases)
         else:
             assert visual and layout == 1
             model = _Reference(p, layout, False, visual_end_us=visual_end_us)
@@ -238,6 +266,45 @@ class EntisGeneratedVisualExplorerTests(_VisualExplorerCase):
         self.assertNotIn("event_count_diffs", edge)
 
 
+    def test_exploration_preserves_actual_preview_phase_order_and_coverage(self):
+        for variant, expected in ((6, ["base", "first", "second", "popup"]),
+                                  (7, ["base", "first", "first", "popup"]),
+                                  (8, ["base", "second", "first", "popup"]), (9, None)):
+            with self.subTest(variant=variant):
+                packets = []
+                report, sessions = self.run_layout(1, phase_variant=variant, visual_packets=packets)
+                edges = {row["path"]: row for row in report["results"]}
+                passes = [("config",), ("continue",), ("config", "cancel_request")]
+                self.assertTrue(all(edges[path]["action_window_status"] == "pass" for path in passes), report)
+                self.assertEqual({tuple(history) for _, history in sessions if len(history) == 2},
+                                 {("config", "cancel_request"), ("continue", "cancel_request")}, report)
+                packet, = packets  # Only the Save Shelf Cancel owns this CPU track.
+                target = edges["continue", "cancel_request"]
+                self.assertEqual(packet["boundary"], ENTIS_PHASE_WINDOW["boundary"])
+                if expected is None:
+                    self.assertEqual((report["status"], target["first"]),
+                                     ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
+                    self.assertEqual((packet["status"], packet["reason"]), ("incomplete", "capture_gap"))
+                    self.assertNotIn("event_count_diffs", target)
+                    self.assertNotIn("action_window_status", target)
+                    continue
+                self.assertEqual([row[3][0] for row in packet["samples"]], expected, report)
+                self.assertEqual([row[0] for row in packet["samples"]], [0, 1, 2, 3], report)
+                self.assertEqual(phase_action_rows(packet, **dict(ENTIS_PHASE_WINDOW, boundary="cpu_canvas_submit")),
+                                 (None, "invalid"))  # Never substitute the Hy submission layer.
+                if variant == 6:
+                    self.assertEqual((report["status"], target["action_window_status"]), ("not_run", "pass"), report)
+                else:
+                    self.assertEqual((report["status"], target["first"]["kind"], target["first"]["event"]),
+                                     ("diff", "wrong_payload", "visual.phase"), report)
+                    self.assertEqual(target["first"]["fields"], ["phase"])
+                    if variant == 7:
+                        self.assertEqual(target["event_count_diffs"]["entries"],
+                                         [{"event": "visual.phase", "left": 3, "right": 2}])
+                    else:
+                        self.assertNotIn("event_count_diffs", target)
+
+
 class EntisGeneratedVisualTimingTests(_VisualExplorerCase):
     def test_recorded_timing_uses_the_same_actual_cpu_witness_and_preserves_gaps(self):
         for variant, verdict in ((3, "pass"), (4, "diff"), (5, "not_run")):
@@ -329,3 +396,49 @@ class EntisGeneratedAudioExplorerTests(_GeneratedExplorerCase):
                 self.assertEqual(report["status"], "not_run", report)
                 self.assertEqual(edge["first"], {"kind": "adapter_unavailable", "side": "right"})
                 self.assertNotIn("event_count_diffs", edge)
+
+
+    def _run_cue_episode(self, variant):
+        cue_packets = []
+        report, sessions = self.run_layout(1, cue_variant=variant, audio_packets=cue_packets)
+        self.assertEqual({tuple(history) for _, history in sessions if len(history) == 2},
+                         {("config", "cancel_request"), ("continue", "cancel_request")}, report)
+        edges = {entry["path"]: entry for entry in report["results"]}
+        for prefix in (("config",), ("continue",)):
+            self.assertEqual(edges[prefix]["action_window_status"], "pass", report)
+        target = edges["continue", "cancel_request"]
+        scope = ENTIS_CUE_EPISODE[0]
+        self.assertEqual(len(cue_packets), 6, report)
+        self.assertTrue(all(packet["scope"] == scope and packet["boundary"] == BOUNDARY
+                            and packet["end"] is True for packet in cue_packets))
+        return report, edges["config", "cancel_request"], target, cue_packets[-1]
+
+    def test_real_deep_cue_identity_detects_the_wrong_nonquiet_tone(self):
+        for variant, event, cue in ((4, None, "modal_cancel"), (5, "missing_event", None),
+                                    (8, "wrong_payload", "title_choice")):
+            with self.subTest(variant=variant):
+                report, sibling, target, captured = self._run_cue_episode(variant)
+                self.assertEqual((captured["status"], captured["windows"]),
+                                 ("observed", [["consume", cue]]), report)
+                self.assertEqual(sibling["action_window_status"], "pass", report)
+                if event is None:
+                    self.assertEqual((report["status"], target["action_window_status"]), ("not_run", "pass"), report)
+                else:
+                    self.assertEqual((report["status"], target["status"], target["first"]["kind"],
+                                      target["first"]["event"]), ("diff", "diff", event, "audio.consume.cue"), report)
+                    if cue is None:
+                        self.assertEqual(target["event_count_diffs"]["entries"],
+                                         [{"event": "audio.consume.cue", "left": 1, "right": 0}])
+                    else:
+                        self.assertEqual(target["first"]["fields"], ["cue"])
+                        self.assertNotIn("event_count_diffs", target)
+
+    def test_cue_episode_gap_missing_receiver_and_unknown_tone_stay_unverified(self):
+        for variant, reason in ((6, "capture_gap"), (7, "receiver_unverified"), (9, "unverified")):
+            with self.subTest(variant=variant):
+                report, _sibling, target, captured = self._run_cue_episode(variant)
+                self.assertEqual((captured["status"], captured["reason"]), ("incomplete", reason), report)
+                self.assertEqual((report["status"], target["first"]),
+                                 ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
+                self.assertNotIn("action_window_status", target)
+                self.assertNotIn("event_count_diffs", target)
