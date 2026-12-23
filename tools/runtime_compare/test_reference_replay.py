@@ -334,6 +334,29 @@ class RecordedReferenceTests(unittest.TestCase):
 
 
 class OwnedSemanticReplayAdmissionTests(unittest.TestCase):
+    def test_hy_rhythm_state_stays_out_of_default_and_malformed_recordings(self):
+        doc = _recording("choose_a")
+        doc["initial"]["state"]["fields"] = {"scene": "title", "selection": "none"}
+        del doc["steps"][1:]
+        edge = doc["steps"][0]
+        edge["action"] = "play"
+        doc["initial"]["enabled"] = ["play"]
+        edge["window"][1] = accepted_action("play")
+        edge["ready"]["enabled"] = []
+        for enabled, selection in ((False, "SR01"), (True, "SR21")):
+            with self.subTest(enabled=enabled, selection=selection):
+                edge["ready"]["state"]["fields"] = {"scene": "rhythm_ready", "selection": selection}
+                edge["window"][2] = edge["ready"]["state"]
+                raw = json.dumps(doc).encode("ascii")
+                with patch("title_channel.start_hy_authored_pointer_port") as launch:
+                    report = replay_owned_semantic_reference(
+                        "hy", BytesIO(raw), reference_identity=_PROFILE["left"], source="generated_fixture",
+                        expected_sha256=sha256(raw).hexdigest(), godot=None, game=None, project=None,
+                        port_tree="c" * 40, hy_rhythm_entry=enabled)
+                    self.assertEqual(report["first"], {"kind": "recording_scope", "side": "left"}, report)
+                    self.assertEqual(report["results"], [])
+                    launch.assert_not_called()
+
     def test_preflight_never_launches_wrong_scope_or_unpinned_stream(self):
         for engine, factory, invalid, non_title in (
             ("hy", "start_hy_authored_pointer_port", {"scene": "title", "selection": "SR01"},

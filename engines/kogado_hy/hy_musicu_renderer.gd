@@ -1,6 +1,9 @@
 class_name HyMusicuRenderer
 extends RefCounted
 
+## Opt-in rendering receipt for an owned CPU submission, not GPU or audio output.
+signal musicu_cpu_submitted(fb: UrgalFramebuffer, chart: HyMusicuController, sequence: int)
+
 ## DFM panels own placement, visibility and composition. The controller still
 ## owns gameplay; its live values only select frames and custom draw content.
 const Curtain := preload("res://engines/kogado_hy/profiles/sr_song_curtain.gd")
@@ -189,7 +192,10 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bo
 					else:
 						surface_renderer.font.draw_text_wrapped(dst, mc.active_lyric, tree.rect(id), Color.WHITE, Color(0, 0, 0, 0.9), 24)
 	if publish:
+		var before := fb.perf_submit_sequence if musicu_cpu_submitted.has_connections() else -1
 		fb.present()
+		if before >= 0 and fb.perf_submit_sequence == before + 1:
+			musicu_cpu_submitted.emit(fb, mc, fb.perf_submit_sequence)
 	return true
 
 

@@ -251,7 +251,7 @@ def replay_recorded_reference(profile, stream, start_right, *, source, expected_
 
 
 def replay_owned_semantic_reference(engine, stream, *, reference_identity, source, expected_sha256,
-                                    godot, game, project, port_tree):
+                                    godot, game, project, port_tree, hy_rhythm_entry=False):
     """Bind an admitted recording to one ordinary, owned Godot session factory.
 
     Trusted code supplies the engine, verified staged game, imported Godot
@@ -262,7 +262,8 @@ def replay_owned_semantic_reference(engine, stream, *, reference_identity, sourc
     """
     import title_channel as channel
 
-    _require(type(engine) is str and engine in ("hy", "entis"), "recording_scope")
+    _require(type(engine) is str and engine in ("hy", "entis")
+             and type(hy_rhythm_entry) is bool and (engine == "hy" or not hy_rhythm_entry), "recording_scope")
     _require(_keys(reference_identity, ("adapter", "fingerprint"))
              and _match(NAME, reference_identity["adapter"])
              and _match(TOKEN, reference_identity["fingerprint"]), "recording_origin")
@@ -271,12 +272,14 @@ def replay_owned_semantic_reference(engine, stream, *, reference_identity, sourc
     if engine == "hy":
         adapter, events = channel.HY_POINTER_ADAPTER, channel._HY_POINTER_EVENTS
         launcher, options = channel.start_hy_authored_pointer_port, {"diagnostic": True}
+        if hy_rhythm_entry:
+            options["rhythm_entry"] = True
         initial = {"scene": "title", "selection": "none"}
 
         def admit_state(row):
             fields = row["fields"]
             wire = {"scene": fields["scene"]} if fields["selection"] == "none" else fields
-            return channel._hy_pointer_state(wire)["fields"] == fields
+            return channel._hy_pointer_state(wire, rhythm_entry=hy_rhythm_entry)["fields"] == fields
     else:
         adapter, events = channel.ENTIS_INPUT_ADAPTER, channel._ENTIS_INPUT_EVENTS
         launcher, options = channel.start_entis_authored_input_port, {"story_successor": True}

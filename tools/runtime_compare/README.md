@@ -225,6 +225,15 @@ comparison, and uncovered offers remain `recorded_offer_without_window`.
 Even a fully matching recorded path does not report overall parity. Tests
 use independently authored generated fixtures, not an original-game export.
 
+An untimed semantic replay can opt in to `hy_rhythm_entry=True` in trusted
+local code. The ordinary Hy Free Play selector then offers Play only for a
+freshly submitted, enabled authored target bound to the selected song.
+Play settles as `rhythm_ready` only after the matching release and request
+start the owned track and chart, followed by their normal CPU canvas
+submission. Pending Wait/curtain, failed loads and displaced selections
+cannot settle. The successor is nonterminal with an incomplete catalog;
+this records no hits, audio output, animation timing, or original parity.
+
 ### Authored Hy port title-entry window
 
 The trusted pair launcher can use `title_channel.start_hy_authored_title_port`

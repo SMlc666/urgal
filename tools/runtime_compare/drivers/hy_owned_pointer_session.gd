@@ -27,10 +27,13 @@ var _story_enabled: bool
 var _story_timing: bool
 var _story_renderer: HySurfaceRenderer
 var _story_paint: Array = []
+var _rhythm_enabled: bool
+var _rhythm_paint: Array = []
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
-		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false) -> void:
+		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
+		rhythm_enabled := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -38,6 +41,7 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	_start_phase_timing = start_phase_timing
 	_story_enabled = story_enabled and not acceptance_timing
 	_story_timing = story_timing and _story_enabled
+	_rhythm_enabled = rhythm_enabled
 	_player = host.active_player as KogadoHyMainPlayer if is_instance_valid(host) else null
 	if _player != null and _player.is_inside_tree():
 		_engine = _player.engine
@@ -79,10 +83,26 @@ func _song_offer() -> Dictionary:
 		return {}
 	var targets := _player.extra_ui_renderer._song_release_targets(_fb, _player.selected_song_code())
 	for name: String in targets.keys():
-		if name not in SONG_ACTIONS:
+		if name not in SONG_ACTIONS and not (name == "play" and _rhythm_enabled \
+				and _player.musicu_renderer.uses_authored_form and _engine.codec != null \
+				and _player.free_play_songs().has(owner[3])):
 			targets.erase(name)
 	return {} if targets.is_empty() else {"scope": &"song_select", "owner": owner,
 		"projection": _fb.submitted_input_projection, "targets": targets}
+
+
+# MUSICU is entered before decode/Wait/curtain. A Free Play successor
+# instead belongs to the running chart and its current owned audio request.
+func _rhythm_owner() -> Array:
+	if not _rhythm_enabled or not _same_session() or not _player.can_process() or not _forms._pointer_allowed() \
+			or _player.app_state != _player.AppState.MUSICU or _player.musicu_return_to_avg or _player._page_wipe.active():
+		return []
+	var transport := _player._performance
+	var chart := _engine.musicu
+	if transport.pending or not transport.error.is_empty() or not transport.can_judge() \
+			or not _player.audio_mgr.bgm_player.playing or chart == null or not chart.is_playing or chart.is_finished:
+		return []
+	return [transport._request, _player.musicu_song_code, chart.get_instance_id(), transport._generation]
 
 
 # Proof comes from the ordinary AVG composition, not the script PC or a new render pass.
@@ -187,6 +207,11 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var story := {"down": false, "text": false}
 	var cpu := {"seq": -1, "scene": -1, "pc": -1, "wipe": false}
 	var canvas: CanvasWindow
+	var playing: bool = offer.scope == &"song_select" and action == "play"
+	var request: int = _player._performance._request + 1 if playing else -1
+	var selected: String = offer.owner[3] if playing else ""
+	var musicu: HyMusicuRenderer = _player.musicu_renderer if playing else null
+	_rhythm_paint.clear()
 	var start_witness: StartWitness
 	var dialogue_witness: DialogueWitness
 	if _story_timing and offer.scope == &"story":
@@ -216,6 +241,12 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			cpu.wipe = _player._page_wipe.active()
 			if start_witness != null and receiver.size() == 1 and seq > receiver[0][2]:
 				start_witness.submitted(stamp, _player.app_state)
+	var on_musicu := func(fb: UrgalFramebuffer, chart: HyMusicuController, seq: int) -> void:
+		var live := _rhythm_owner()
+		if not live.is_empty() and live[0] == request and live[1] == selected and _player.musicu_renderer == musicu \
+				and fb == _fb and chart == _engine.musicu and receiver.size() == 1 \
+				and receiver[0].slice(0, 2) == [&"song_select", "play"] and seq > receiver[0][2] and seq == cpu.seq:
+			_rhythm_paint = [live, seq]
 	var on_story := func(epoch: int) -> void:
 		if _same_session() and story.down and epoch == offer.owner[1]:
 			receiver.append([&"story", "advance", _fb.perf_submit_sequence, -1])
@@ -230,6 +261,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 				dialogue_witness.emitted(text)
 	_forms.pointer_release_received.connect(on_release)
 	_fb.canvas_submitted.connect(on_submit)
+	if musicu != null:
+		musicu.musicu_cpu_submitted.connect(on_musicu)
 	if offer.scope == &"story":
 		_vm.click_wait_consumed.connect(on_story)
 		_vm.dialogue_emitted.connect(on_text)
@@ -249,6 +282,9 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		var saw_wipe := false
 		var wipe_tail := -1
 		while _same_session() and Time.get_ticks_msec() < deadline:
+			if playing and (_player._performance._request != request or _player.musicu_song_code != selected \
+					or not _player._performance.error.is_empty()):
+				break # The accepted release cannot certify a displaced or failed load.
 			var wipe := _player._page_wipe.active()
 			saw_wipe = saw_wipe or wipe or bool(cpu.wipe)
 			var current: bool = (cpu.seq > receiver[0][2] and cpu.seq == _fb.perf_submit_sequence
@@ -259,6 +295,9 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			# delivery; receipt also needs the next input owner to unlock.
 			if current and (not saw_wipe or wipe_tail >= 0 and (not cpu.wipe or cpu.seq == wipe_tail)):
 				var state := _settled_state()
+				if playing and state.get("scene") != "rhythm_ready":
+					await tree.process_frame
+					continue
 				if offer.scope == &"story":
 					if state.get("scene") == "story_wait" and _vm.click_wait_epoch > offer.owner[1] and not story.text:
 						break # A wait without a newly emitted line is not a verified dialogue successor.
@@ -287,6 +326,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		start_witness.detach()
 	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(on_submit):
 		_fb.canvas_submitted.disconnect(on_submit)
+	if musicu != null:
+		musicu.musicu_cpu_submitted.disconnect(on_musicu)
 	if canvas != null:
 		canvas.cancel()
 	_busy = false
@@ -294,6 +335,9 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 
 
 func _settled_state() -> Dictionary:
+	var rhythm := _rhythm_owner()
+	if not rhythm.is_empty() and _rhythm_paint == [rhythm, _fb.perf_submit_sequence]:
+		return {"scene": "rhythm_ready", "selection": rhythm[1]}
 	if _forms.owns_song_pointer():
 		var code := _player.selected_song_code()
 		if _player.extra_ui_renderer.has_submitted_song_projection(_fb, code):
@@ -335,7 +379,8 @@ func _submit_song(offer: Dictionary, action: String) -> bool:
 	elif _same_session() and _forms.owns_song_pointer():
 		TitleDriver._title_button(viewport, point, false, true)
 	_forms.song_pointer_dispatched.disconnect(on_dispatch)
-	return owned and results == [[action, "ssel_" + action]]
+	var expected := "ssel_play_" + String(live.owner[3]) if action == "play" else "ssel_" + action
+	return owned and results == [[action, expected]]
 
 
 func _submit_story(offer: Dictionary, story: Dictionary, receiver: Array[Array], timing: DialogueWitness = null) -> bool:
