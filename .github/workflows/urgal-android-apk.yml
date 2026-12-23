@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: "Build Urgal APK, Entis APK or run the Android Bionic native codec checks"
+        description: "Urgal or Entis APK, Bionic codecs, or an opt-in Siglus packaging audit"
         type: choice
-        options: [urgal, entis, bionic]
+        options: [urgal, entis, bionic, siglus_packaging]
         default: urgal
         required: true
       perf_probe:
@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       urgal: ${{ steps.select.outputs.urgal }}
+      siglus_packaging: ${{ steps.select.outputs.siglus_packaging }}
       entis: ${{ steps.select.outputs.entis }}
       bionic: ${{ steps.select.outputs.bionic }}
     steps:
@@ -46,20 +47,26 @@ jobs:
 
   debug-apk:
     needs: route
-    if: ${{ needs.route.outputs.urgal == 'true' && (github.repository == 'SMlc666/urgal' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) }}
+    if: ${{ (needs.route.outputs.urgal == 'true' || needs.route.outputs.siglus_packaging == 'true') && (github.repository == 'SMlc666/urgal' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       YOSUGA_GAME_DIR: ''
       YOSUGA_BUILD_JOBS: '3'
+      SIGLUS_PACKAGING: ${{ needs.route.outputs.siglus_packaging }}
     steps:
       - name: Authorize optional diagnostic build
-        if: github.event_name == 'workflow_dispatch' && inputs.perf_probe == true
+        if: github.event_name == 'workflow_dispatch' && (inputs.perf_probe == true || inputs.package == 'siglus_packaging')
+        env:
+          PERF_PROBE: ${{ inputs.perf_probe }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = 'refs/heads/main'
           test "${GITHUB_ACTOR,,}" = "${GITHUB_REPOSITORY_OWNER,,}"
           test "${GITHUB_TRIGGERING_ACTOR,,}" = "${GITHUB_REPOSITORY_OWNER,,}"
+          if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
+            test "$PERF_PROBE" != "true"
+          fi
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -69,8 +76,19 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/asset_free_ci_guard.sh
+          if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
+            # The source checkout runs the strict guard again before generated files exist.
+            bash tools/checkout_siglus_ci_source.sh
+          fi
           python3 tools/prepare_entis.py
           apps/entis/godot_port/tools/install_ci_godot.sh
+
+      - name: Prepare Rust for the asset-free Siglus packaging audit
+        if: env.SIGLUS_PACKAGING == 'true'
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: '1.100.1'
+          targets: aarch64-linux-android
 
       - name: Prepare pinned NDK and official Android debug template
         run: |
@@ -104,6 +122,9 @@ jobs:
           cd ../../..
           bash native/build_linux.sh
           bash native/build_android.sh
+          if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
+            CARGO_TARGET_DIR="$RUNNER_TEMP/siglus-android-target" bash native/cores/siglus/build_android.sh
+          fi
           python3 tools/prepare_entis_player.py --android-codec
           python3 tools/prepare_entis_player.py --android-codec --check
 
@@ -120,13 +141,23 @@ jobs:
           tmp="$(mktemp -d "$RUNNER_TEMP/entis-debug.XXXXXXXX")"
           key="$tmp/debug.keystore"
           suffix=""
-          if [[ "$PERF_PROBE" = "true" ]]; then
+          if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
+            test "$PERF_PROBE" != "true"
+            suffix="-siglus-packaging"
+          elif [[ "$PERF_PROBE" = "true" ]]; then
             suffix="-perf"
           fi
           apk_name="Urgal-Preview-debug${suffix}.apk"
           apk="$tmp/$apk_name"
           preset_backup="$tmp/export_presets.cfg"
+          extension_backup="$tmp/urgal.gdextension"
+          restore_extension() {
+            if [[ -f "$extension_backup" ]]; then
+              cp -- "$extension_backup" "$GITHUB_WORKSPACE/urgal.gdextension"
+            fi
+          }
           cleanup() {
+            restore_extension
             if [[ -f "$preset_backup" ]]; then
               cp -- "$preset_backup" "$GITHUB_WORKSPACE/export_presets.cfg"
             fi
@@ -182,11 +213,27 @@ jobs:
                              remainder.replace(app_id, perf_id, 1).replace(label, perf_label, 1))
           PY
           fi
+          if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
+            test -s native/bin/android/arm64-v8a/liburgal_siglus_core.so
+            if grep -Fxq '[dependencies]' urgal.gdextension; then
+              echo "Unexpected Android dependency block in the stock export" >&2
+              exit 1
+            fi
+            cp -- urgal.gdextension "$extension_backup"
+            cat >> urgal.gdextension <<'SIGLUS_DEPS'
+
+          [dependencies]
+          android.debug.arm64 = {
+              "res://native/bin/android/arm64-v8a/liburgal_siglus_core.so": ""
+          }
+          SIGLUS_DEPS
+          fi
           godot --export-debug "Android ARM64" "$apk"
+          restore_extension
           if [[ -f "$preset_backup" ]]; then
             cp -- "$preset_backup" export_presets.cfg
           fi
-          git diff --exit-code -- export_presets.cfg
+          git diff --exit-code -- export_presets.cfg urgal.gdextension
           signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           "$signer" verify --verbose --print-certs "$apk" | tee "$tmp/certs"
           digest="$(keytool -exportcert -alias androiddebugkey -keystore "$key" -storepass android | sha256sum | cut -d' ' -f1)"
@@ -235,6 +282,9 @@ jobs:
           echo "apk_name=$apk_name" >> "$GITHUB_OUTPUT"
           if [[ "$PERF_PROBE" = "true" ]]; then
             echo "Optional local Hy performance probe feature enabled. No device run performed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
+            echo "Siglus ARM64 library packaged and audited; no Android dynamic load, SAF, audio, or device run performed." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "Audited asset-free ARM64 debug APK with a temporary signing identity. Device launch and SAF not verified." >> "$GITHUB_STEP_SUMMARY"
 

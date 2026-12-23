@@ -123,7 +123,19 @@ publishes it only inside the runner's private temporary directory, and
 cleans up that directory. This is a transport/integrity proof, not game
 acceptance or Release publishing.
 
+### Opt-in Siglus ARM64 packaging audit
+
+Use Android CI with `package=siglus_packaging` on owner-dispatched main,
+or matching packaging changes on an in-repository PR. This cross-builds
+the pinned source-only Siglus core into a separately named debug APK.
+The export temporarily declares the ARM64 dependency, signs and audits
+the actual bytes, and restores the ordinary manifest. Default manual Urgal,
+Entis and local exports are unchanged. This lane does not launch Android,
+exercise SAF, or claim Siglus is playable on mobile.
+
 ## Durable tool admissions
+
+- `native/cores/siglus/build_android.sh`: asset-free ARM64 Siglus NDK cross-build for the separately labeled APK packaging audit; validates the release ABI symbol and aligned ELF. No Android runtime validation.
 
 - `tools/private_release_assets.py`: owner/main-only private Release transport, bounded exact ciphertext and raw ZIP verification, and private atomic staging; no artifact/cache upload.
 - `tools/private_release_assets_requirements.txt`: reviewed binary-wheel hashes for the private verification workflow's stock 7z decoder and its dependencies on Ubuntu 24.04 x86_64.
