@@ -11,14 +11,14 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
 use eluna::{
     EmoteDrawFrameInfo, EmoteDrawPass, EmoteMeshPatch, EmoteStaticScene, EmoteStaticSprite,
 };
 use siglus_scene_vm::emote::EmoteRenderPacket;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use siglus_scene_vm::assets::RgbaImage;
 use siglus_scene_vm::image_manager::{ImageHandle, ImageManager};
@@ -234,24 +234,73 @@ fn push_json_clip(out: &mut String, clip: Option<ClipRect>) {
     }
 }
 
+const RECENT_IMAGE_HASHES: usize = 128;
+const MIN_CACHED_IMAGE_BYTES: usize = 1024;
+
+/// Per-Siglus-instance memo for immutable pixel allocations. Never retains pixels.
+#[derive(Default)]
+pub(crate) struct ImageHashMemo {
+    recent: VecDeque<(Weak<RgbaImage>, u64)>,
+}
+
+impl ImageHashMemo {
+    fn hash(&mut self, image: &Arc<RgbaImage>) -> u64 {
+        let hash_pixels = || hash_rgba_image(image.width, image.height, &image.rgba);
+        // Tiny glyphs and icons are cheaper to hash directly and must not
+        // displace frame-sized art in a scene with many small sprites.
+        if image.rgba.len() < MIN_CACHED_IMAGE_BYTES {
+            return hash_pixels();
+        }
+        // The weak reference keeps this allocation identity reserved, even
+        // after its pixels are released. ImageHandle alone is not sufficient:
+        // text and movie updates can replace pixels under the same handle.
+        if let Some(index) = self
+            .recent
+            .iter()
+            .position(|(owner, _)| owner.as_ptr() == Arc::as_ptr(image))
+        {
+            let entry = self.recent.remove(index).expect("known recent image");
+            let hash = entry.1;
+            self.recent.push_front(entry);
+            return hash;
+        }
+        let hash = hash_pixels();
+        if self.recent.len() == RECENT_IMAGE_HASHES {
+            self.recent.pop_back();
+        }
+        self.recent.push_front((Arc::downgrade(image), hash));
+        hash
+    }
+}
+
 struct TranslateCtx<'a> {
     images: &'a ImageManager,
     logical_width: u32,
     logical_height: u32,
     frame_index: u64,
+    image_hashes: Option<&'a mut ImageHashMemo>,
+}
+
+impl TranslateCtx<'_> {
+    fn image_hash(&mut self, image: &Arc<RgbaImage>) -> u64 {
+        match self.image_hashes.as_deref_mut() {
+            Some(memo) => memo.hash(image),
+            None => hash_rgba_image(image.width, image.height, &image.rgba),
+        }
+    }
 }
 
 fn append_siglus_sprite_command(
     json: &mut String,
     pass_kind: RenderPassKind,
     item: &RenderSprite,
-    ctx: &TranslateCtx<'_>,
+    ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
     let sp = &item.sprite;
     let img = sp.image_id.as_ref().and_then(|h| ctx.images.get(h));
-    let (img_w, img_h, img_hash_str, tex0_key) = match img.as_deref() {
+    let (img_w, img_h, img_hash_str, tex0_key) = match img.as_ref() {
         Some(im) => {
-            let hash = hash_rgba_image(im.width, im.height, &im.rgba);
+            let hash = ctx.image_hash(im);
             let h_str = format!("{hash:016x}");
             let key = format!("img_{h_str}");
             (im.width, im.height, Some(h_str), Some(key))
@@ -267,9 +316,9 @@ fn append_siglus_sprite_command(
         },
     };
     let mask_img = sp.mask_image_id.as_ref().and_then(|h| ctx.images.get(h));
-    let (mask_key, mask_center_x, mask_center_y) = match mask_img.as_deref() {
+    let (mask_key, mask_center_x, mask_center_y) = match mask_img.as_ref() {
         Some(im) => {
-            let hash = hash_rgba_image(im.width, im.height, &im.rgba);
+            let hash = ctx.image_hash(im);
             (Some(format!("img_{hash:016x}")), im.center_x, im.center_y)
         }
         None => (None, 0, 0),
@@ -450,13 +499,12 @@ fn append_siglus_sprite_command(
 fn append_wipe_composite_command(
     json: &mut String,
     wipe: &WipeRenderPlan,
-    ctx: &TranslateCtx<'_>,
+    ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
-    let mask_hash = wipe.mask_image_id.as_ref().and_then(|h| {
-        ctx.images
-            .get(h)
-            .map(|im| format!("{:016x}", hash_rgba_image(im.width, im.height, &im.rgba)))
-    });
+    let mask_img = wipe.mask_image_id.as_ref().and_then(|h| ctx.images.get(h));
+    let mask_hash = mask_img
+        .as_ref()
+        .map(|im| format!("{:016x}", ctx.image_hash(im)));
     let pass_name = RenderPassKind::WipeComposite.pass_name();
     let target = RenderPassKind::WipeComposite.render_target();
     let w = ctx.logical_width;
@@ -954,7 +1002,7 @@ fn append_pass_from_sprites(
     pass_kind: RenderPassKind,
     clear_color: Option<[f32; 4]>,
     sprites: &[RenderSprite],
-    ctx: &TranslateCtx<'_>,
+    ctx: &mut TranslateCtx<'_>,
     total_cmds: &mut u32,
 ) -> Result<(), String> {
     json.push_str("{\"clear_color\":");
@@ -1202,15 +1250,34 @@ pub fn translate_siglus_render_frame(
     logical_height: u32,
     frame_index: u64,
 ) -> Result<TranslatedRenderOutput, String> {
-    if logical_width == 0 || logical_height == 0 {
-        return Err("logical dimensions must be positive".to_string());
-    }
-
-    let ctx = TranslateCtx {
+    translate_siglus_render_frame_with_memo(
+        frame,
         images,
         logical_width,
         logical_height,
         frame_index,
+        None,
+    )
+}
+
+pub(crate) fn translate_siglus_render_frame_with_memo(
+    frame: &RenderFrame,
+    images: &ImageManager,
+    logical_width: u32,
+    logical_height: u32,
+    frame_index: u64,
+    image_hashes: Option<&mut ImageHashMemo>,
+) -> Result<TranslatedRenderOutput, String> {
+    if logical_width == 0 || logical_height == 0 {
+        return Err("logical dimensions must be positive".to_string());
+    }
+
+    let mut ctx = TranslateCtx {
+        images,
+        logical_width,
+        logical_height,
+        frame_index,
+        image_hashes,
     };
 
     let mut json = String::with_capacity(512 + frame.submitted_sprite_count() * 384);
@@ -1239,7 +1306,7 @@ pub fn translate_siglus_render_frame(
             RenderPassKind::WipeUnder,
             Some([0.0, 0.0, 0.0, 1.0]),
             &wipe.under,
-            &ctx,
+            &mut ctx,
             &mut total_cmds,
         )?;
         json.push(',');
@@ -1248,7 +1315,7 @@ pub fn translate_siglus_render_frame(
             RenderPassKind::WipeCurrent,
             Some([0.0, 0.0, 0.0, 0.0]),
             &wipe.current,
-            &ctx,
+            &mut ctx,
             &mut total_cmds,
         )?;
         json.push(',');
@@ -1257,12 +1324,12 @@ pub fn translate_siglus_render_frame(
             RenderPassKind::WipeNext,
             Some([0.0, 0.0, 0.0, 0.0]),
             &wipe.next,
-            &ctx,
+            &mut ctx,
             &mut total_cmds,
         )?;
         json.push(',');
         json.push_str("{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[");
-        append_wipe_composite_command(&mut json, wipe, &ctx)?;
+        append_wipe_composite_command(&mut json, wipe, &mut ctx)?;
         total_cmds = total_cmds.saturating_add(1);
         json.push_str("],\"name\":\"wipe_composite\",\"render_target\":\"swapchain\"}");
         if !wipe.over.is_empty() {
@@ -1272,7 +1339,7 @@ pub fn translate_siglus_render_frame(
                 RenderPassKind::Main,
                 None,
                 &wipe.over,
-                &ctx,
+                &mut ctx,
                 &mut total_cmds,
             )?;
         }
@@ -1292,7 +1359,7 @@ pub fn translate_siglus_render_frame(
             RenderPassKind::Main,
             Some([0.0, 0.0, 0.0, 1.0]),
             &frame.sprites,
-            &ctx,
+            &mut ctx,
             &mut total_cmds,
         )?;
     }
@@ -1468,6 +1535,144 @@ mod tests {
         expected[12] = [120, 35, 83, 255];
         expected[13] = [26, 51, 112, 211];
         assert_eq!(canvas.as_chunks::<4>().0, expected);
+    }
+
+    fn memo_test_image(red: u8, center_x: i32) -> RgbaImage {
+        RgbaImage {
+            width: 32,
+            height: 16,
+            center_x,
+            center_y: 0,
+            rgba: [red, 17, 129, 255].repeat(512),
+        }
+    }
+
+    #[test]
+    fn memo_tracks_image_replacements_without_changing_texture_leases() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let image = images.insert_image(memo_test_image(30, 0));
+        let frame = RenderFrame {
+            sprites: Vec::new(),
+            wipe: Some(WipeRenderPlan {
+                under: vec![RenderSprite::new(
+                    None,
+                    None,
+                    Sprite {
+                        visible: true,
+                        image_id: Some(image.clone()),
+                        mask_image_id: Some(image.clone()),
+                        ..Sprite::default()
+                    },
+                )],
+                current: Vec::new(),
+                next: Vec::new(),
+                over: Vec::new(),
+                wipe_type: 900,
+                option: Vec::new(),
+                progress: 0.5,
+                mask_image_id: Some(image.clone()),
+                random_seed: 4,
+            }),
+        };
+        let mut memo = ImageHashMemo::default();
+        let held =
+            translate_siglus_render_frame_with_memo(&frame, &images, 8, 4, 1, Some(&mut memo))
+                .unwrap();
+        let baseline = translate_siglus_render_frame(&frame, &images, 8, 4, 1).unwrap();
+        assert_eq!(held.ir_json, baseline.ir_json);
+        assert_eq!(held.framebuffer_rgba, baseline.framebuffer_rgba);
+        assert_eq!(held.referenced_images.len(), 1);
+        assert_eq!(memo.recent.len(), 1); // same allocation as sprite and both masks
+        assert!(Arc::ptr_eq(
+            &held.referenced_images[0].1,
+            &baseline.referenced_images[0].1
+        ));
+        drop(baseline);
+
+        let old_owner = Arc::downgrade(&held.referenced_images[0].1);
+        let old_ir = String::from_utf8_lossy(&held.ir_json);
+        let old_key = image.key();
+        images
+            .replace_image(&image, memo_test_image(195, 6))
+            .unwrap();
+        let actual =
+            translate_siglus_render_frame_with_memo(&frame, &images, 8, 4, 2, Some(&mut memo))
+                .unwrap();
+        let baseline = translate_siglus_render_frame(&frame, &images, 8, 4, 2).unwrap();
+        let current = images.get(&image).unwrap();
+        let now_ir = String::from_utf8_lossy(&actual.ir_json);
+        let new_hash = hash_rgba_image(current.width, current.height, &current.rgba);
+        assert!(now_ir.contains(&format!(r#""image_hash":"{new_hash:016x}""#)));
+        assert_eq!(
+            now_ir
+                .matches(&format!(r#""mask":"img_{new_hash:016x}""#))
+                .count(),
+            2
+        );
+        assert!(now_ir.contains(r#""mask_center_x":6"#));
+        assert!(old_ir.contains(r#""mask_center_x":0"#));
+        assert_eq!(held.referenced_images[0].1.rgba[0], 30);
+        assert_eq!(actual.referenced_images[0].1.rgba[0], 195);
+        assert_eq!(actual.referenced_images[0].0, held.referenced_images[0].0);
+        assert_eq!(image.key(), old_key);
+        assert_eq!(actual.ir_json, baseline.ir_json);
+        assert_eq!(actual.framebuffer_rgba, baseline.framebuffer_rgba);
+        assert!(Arc::ptr_eq(&actual.referenced_images[0].1, &current));
+        assert!(!Arc::ptr_eq(
+            &actual.referenced_images[0].1,
+            &held.referenced_images[0].1
+        ));
+        assert_eq!(memo.recent.len(), 2);
+        drop(held);
+        assert!(old_owner.upgrade().is_none()); // memo must never extend pixel lifetime
+
+        let mut other = ImageManager::new(std::env::temp_dir());
+        let foreign = other.insert_image(memo_test_image(104, 0));
+        assert_eq!(foreign.key(), old_key);
+        let foreign = other.get(&foreign).unwrap();
+        assert_eq!(
+            memo.hash(&foreign),
+            hash_rgba_image(foreign.width, foreign.height, &foreign.rgba)
+        );
+        assert_ne!(memo.hash(&foreign), new_hash);
+    }
+
+    #[test]
+    fn memo_weak_lru_is_bounded_and_does_not_follow_copy_on_write() {
+        let mut memo = ImageHashMemo::default();
+        let mut image = Arc::new(memo_test_image(201, 1));
+        let old_hash = memo.hash(&image);
+        let witness = Arc::downgrade(&image);
+        assert_eq!(Arc::strong_count(&image), 1);
+        Arc::make_mut(&mut image).rgba[0] = 19;
+        assert!(witness.upgrade().is_none());
+        let live_hash = memo.hash(&image);
+        assert_ne!(live_hash, old_hash);
+
+        for i in 0..=RECENT_IMAGE_HASHES * 2 {
+            let next = Arc::new(memo_test_image((i % 251) as u8, 0));
+            assert_eq!(
+                memo.hash(&next),
+                hash_rgba_image(next.width, next.height, &next.rgba)
+            );
+            assert_eq!(Arc::strong_count(&next), 1);
+            assert_eq!(memo.hash(&image), live_hash);
+            assert!(memo.recent.len() <= RECENT_IMAGE_HASHES);
+        }
+        assert_eq!(memo.recent.len(), RECENT_IMAGE_HASHES);
+        let tiny = Arc::new(RgbaImage {
+            width: 1,
+            height: 1,
+            center_x: 0,
+            center_y: 0,
+            rgba: vec![0, 1, 2, 255],
+        });
+        assert_eq!(memo.hash(&tiny), hash_rgba_image(1, 1, &tiny.rgba));
+        assert_eq!(Arc::weak_count(&tiny), 0);
+        assert!(memo.recent.iter().all(|(owner, _)| !owner.ptr_eq(&witness))); // evicted
+        let live_owner = Arc::downgrade(&image);
+        drop(image);
+        assert!(live_owner.upgrade().is_none());
     }
 
     #[test]
