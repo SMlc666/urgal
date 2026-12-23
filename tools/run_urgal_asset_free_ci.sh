@@ -194,12 +194,21 @@ for test in \
     if [[ "$test" == tests/kogado_hy/test_slice_g_mpeg1_srop.gd ]]; then
         script_args=(-- --generated "$run/SROP.mpg")
     fi
+    if [[ "$test" == tests/kogado_hy/test_hy_motion_matrix.gd ]]; then
+        script_args=(-- --generated-phase-report "$run/hy-actor-phases.json")
+    fi
     if ! timeout --kill-after=5s 60s "$godot" --headless --audio-driver Dummy --path "$root" \
         --script "res://$test" "${script_args[@]}" > "$log" 2>&1; then
         cat "$log"
         exit 1
     fi
     cat "$log"
+    if [[ "$test" == tests/kogado_hy/test_hy_motion_matrix.gd ]]; then
+        # Reuse the single owned Godot launch and validate its private report.
+        URGAL_GENERATED_PHASE_REPORT="$run/hy-actor-phases.json" PYTHONPATH="$root/tools/runtime_compare" \
+            timeout --kill-after=5s 15s python3 -B -m unittest -v \
+                test_canvas_phase_window.GeneratedActorPhaseContract
+    fi
     if [[ "$test" == tests/test_mobile_launcher.gd ]] && ! grep -q '^PASS mobile launcher:' "$log"; then
         echo 'Mobile launch test exited before final teardown.' >&2
         exit 1

@@ -174,14 +174,17 @@ const GENERATED_CANCEL_INDEX := {"config": 19, "continue": 37, "popup": 63}
 const STAGED_CANCEL_INDEX := {"config": 9, "continue": 12, "popup": 25}
 
 
-static func _staged_discovery_objects(story := false, foreign_window := false, named_modals := false) -> PackedByteArray:
+static func _staged_discovery_objects(story := false, foreign_window := false, named_modals := false,
+		story_config := false) -> PackedByteArray:
 	# The VM resolves the native UI window from the fifth data entry.
 	var classes := {"form": "Sprite", "config": "Sprite", "continue": "Sprite", "popup": "Sprite",
 		"window": "Window", "receipt": "WndSpriteCmd", "next_command": "WndSpriteCmd", "skin": "ResourceManager"}
 	for mode: String in STAGED_CANCEL_INDEX:
 		classes[mode + "_filter"] = "InputFilter"
-	if named_modals:
+	if named_modals or story_config:
 		classes.merge({"named_config": "ConfigWindow", "named_load": "LoadSaveWindow"})
+	if story_config:
+		classes["story_quick"] = "Sprite"
 	if story:
 		classes.merge({"story_screen": "AdvScreen", "story_message": "MessageFrame", "story_sprite": "MessageSprite", "story_filter": "InputFilter"})
 		if foreign_window:
@@ -218,13 +221,18 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	code += _story_field("story_screen", "msgFrame", _csx_data("story_message"))
 	code += _story_field("story_message", "msprMess", _csx_data("form" if control == "story-foreign" else "story_sprite"))
 	code += _csx_attach_root("story_sprite")
-	var advances := control.begins_with("story-advance")
+	var menu := control.begins_with("story-config")
+	if menu:
+		code += _csx_attach_root("story_quick", 0)
+		if control == "story-config-disabled":
+			code += _csx_data("story_quick") + _csx_int(0) + _csx_call("Enable", 2, true) + PackedByteArray([1])
+	var advances := menu or control.begins_with("story-advance")
 	var receiver := "story_filter" if control.begins_with("story-advance-direct") else "window"
 	if advances:
 		code += _csx_data("story_filter") + _csx_string("story.xml") + _csx_call("LoadInputFilter", 2, true) + PackedByteArray([1])
 		if control.ends_with("-global"):
 			code += _csx_data("story_filter") + _csx_int(0) + _csx_call("OpenFilter", 2, true) + PackedByteArray([1])
-		elif control.ends_with("-foreign"):
+		elif control.begins_with("story-advance") and control.ends_with("-foreign"):
 			code += _csx_data("story_filter") + _csx_int(0) + _csx_data("other_window") + _csx_call("OpenFilter", 3, true) + PackedByteArray([1])
 		elif receiver == "window":
 			code += _csx_data("story_filter") + _csx_int(0) + _csx_data("window") + _csx_call("OpenFilter", 3, true) + PackedByteArray([1])
@@ -244,6 +252,8 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	entries["AdvScreen::hitret"] = start + code.size()
 	code += PackedByteArray([4]) + _name("AdvScreen::hitret") + _u32(1) + PackedByteArray([0]) + _name("AdvScreen") + _name("this")
 	var poll := code.size()
+	if menu and control != "story-config-no-poll":
+		code += _story_config_dispatch(control)
 	code += _csx_data(receiver) + _csx_int(1) + _csx_call("GetJoyButtonPushed", 2, true)
 	if advances:
 		var release := _csx_data(receiver) + _csx_call("FlushJoyButtonPushed", 1, true) + PackedByteArray([1, 9, 1])
@@ -253,17 +263,65 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	var shown := _story_field("story_message", "isShowBlinkHit", _csx_int(0 if control == "story-unready" else -1))
 	code += _csx_data("story_sprite") + _csx_call("IsMessagePending", 1, true) + _csx_int(0) + PackedByteArray([14,1,7,0]) + _u32(shown.size()) + shown
 	code += PackedByteArray([6]) + _u32((poll - code.size() - 5) & 0xffffffff)
+	if menu:
+		entries["ConfigWindow::run"] = start + code.size()
+		code += _story_config_modal(control)
 	return code
+
+
+static func _story_config_dispatch(control: String) -> PackedByteArray:
+	var code := PackedByteArray()
+	if control == "story-config-flush":
+		code += _csx_data("window") + _csx_call("FlushCommandQueue", 1, true) + PackedByteArray([1])
+	var window := "other_window" if control == "story-config-foreign" else "window"
+	var output := "story_sprite" if control == "story-config-untyped" else "next_command"
+	code += _csx_data(window) + _csx_data(output) + _csx_int(0) + _csx_call("GetCommand", 3, true)
+	var open := _csx_data("named_config") + _csx_call("run", 1, true) + PackedByteArray([1])
+	var branch := _csx_data("next_command") + PackedByteArray([10, 6]) + _name("strID")
+	branch += _csx_string("ID_CONFIG") + PackedByteArray([14, 1])
+	# A normal authored repoll after modal return, not a recycled lease from
+	# the previous window projection.
+	var back := code.size() + 6 + branch.size() + 6 + open.size() + 5
+	open += PackedByteArray([6]) + _u32((-back) & 0xffffffff)
+	branch += PackedByteArray([7, 0]) + _u32(open.size()) + open
+	return code + PackedByteArray([7, 0]) + _u32(branch.size()) + branch
+
+
+static func _story_config_modal(control: String) -> PackedByteArray:
+	var fn := "ConfigWindow::run"
+	var page := "ID_PAGE_LOAD" if control == "story-config-wrong-page" else "ID_PAGE_CONFIG"
+	var code := PackedByteArray([4]) + _name(fn) + _u32(1) + PackedByteArray([0]) + _name("ConfigWindow") + _name("this")
+	code += _csx_create_form("config", page)
+	code += _csx_data("config") + _csx_int(0x40B7D9) + _csx_int(-1) + _csx_call("SetBackColor", 3, true) + PackedByteArray([1])
+	code += _csx_attach_root("config", -1) + _csx_redraw_window()
+	var poll := code.size()
+	code += _csx_poll("next_command") + PackedByteArray([1])
+	var filter := "continue_filter" if control == "story-config-no-cancel" else "config_filter"
+	code += _csx_data(filter) + _csx_int(STAGED_CANCEL_INDEX["config"]) + _csx_call("GetJoyButtonPushed", 2, true)
+	var close := PackedByteArray()
+	if control != "story-config-residual":
+		close = _csx_data("window") + _csx_data("config") + _csx_call("DetachSprite", 2, true) + PackedByteArray([1])
+	close += _csx_redraw_window() + _csx_int(0) + PackedByteArray([9, 1])
+	if control == "story-config-still-open":
+		close = _csx_redraw_window()
+	code += PackedByteArray([7, 0]) + _u32(close.size()) + close
+	code += _csx_int(5) + _csx_call("Sleep", 1) + PackedByteArray([1])
+	return code + PackedByteArray([6]) + _u32((poll - code.size() - 5) & 0xffffffff)
 
 
 static func _write_discovery_fixture(path: String, keep_title := false, form_owner := "title",
 		catalog_modal := false, continuation := false, audio_variant := -1, visual_variant := -1,
 		staged := false, story_control := "") -> void:
 	var story := not story_control.is_empty()
+	var menu := story_control.begins_with("story-config")
 	var entries := {"main": 0}
 	var code := _csx_enter("main")
 	if staged:
 		code += _csx_load_staged_discovery()
+	if menu:
+		# Author the Story quick menu in the app-owned root, not in a modal.
+		code += _csx_data("story_quick") + _csx_int(1) + _csx_call("SetVisible", 2, true) + PackedByteArray([1])
+		code += _csx_create_form("story_quick", "story_quick")
 	if audio_variant >= 0:
 		# Start the independent right lane once, not each time Title returns.
 		code += _csx_play("generated_bgm", CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
@@ -363,7 +421,8 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 	for name: String in entries:
 		functions += _u32(entries[name]) + _name(name)
 	code += _csx_int(7) + PackedByteArray([9, 0])
-	_write_program(path, code, functions, _staged_discovery_objects(story, story_control.begins_with("story-advance") and story_control.ends_with("-foreign")) if staged else PackedByteArray())
+	var foreign := (story_control.begins_with("story-advance") or menu) and story_control.ends_with("-foreign")
+	_write_program(path, code, functions, _staged_discovery_objects(story, foreign, false, menu) if staged else PackedByteArray())
 
 
 # Ordinary script calls, not assigned VM state. Only this generated fixture
@@ -439,7 +498,8 @@ static func _write_fixture_bytes(path: String, bytes: PackedByteArray) -> bool:
 	return ok
 
 
-static func _staged_entis_forms(config_button: bool, story := false, named_modals := false) -> PackedByteArray:
+static func _staged_entis_forms(config_button: bool, story := false, named_modals := false,
+		story_config := false) -> PackedByteArray:
 	var xml := '<forms><image id="demo_pixel" src="tile.eri"/><style id="demo"><normal image="demo_pixel"/></style>'
 	xml += '<page id="generated_form" width="192" height="96">'
 	if config_button:
@@ -448,7 +508,9 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 		xml += '<button id="ID_START" style="demo" x="80" y="40"/>'
 	xml += '<button id="ID_CONTINUE" style="demo" x="24" y="57"/></page>'
 	xml += '<page id="generated_config" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/></page>'
-	if named_modals:
+	if story_config:
+		xml += '<page id="story_quick" width="300" height="50"><button id="ID_CONFIG" style="demo" x="241" y="19"/></page>'
+	if named_modals or story_config:
 		xml += '<page id="ID_PAGE_SAVE_INDEX" width="20" height="16"><image rsrc="demo_pixel"/></page>'
 		for page: String in ["ID_PAGE_CONFIG", "ID_PAGE_LOAD", "ID_PAGE_SAVE"]:
 			xml += '<page id="%s" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/>' % page
@@ -491,14 +553,17 @@ static func _pack_staged_forms(xml: String) -> PackedByteArray:
 # forms and input XML through its ordinary launcher/CSX runtime.
 func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 	var dir := DirAccess.open(args[0]) if args.size() == 2 and args[0].is_absolute_path() else null
-	if dir == null or args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"] \
+	var menu_modes := ["story-config", "story-config-no-poll", "story-config-untyped", "story-config-foreign",
+		"story-config-disabled", "story-config-flush", "story-config-wrong-page", "story-config-no-cancel", "story-config-still-open", "story-config-residual"]
+	if dir == null or (args[1] not in menu_modes and args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"]) \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return
 	var named := args[1].begins_with("named-modals")
+	var menu: bool = args[1] in menu_modes
 	var system := dir.get_current_dir().path_join("game/system")
 	if DirAccess.make_dir_recursive_absolute(system) != OK or not _write_fixture_bytes(
-			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] != "continue-only", args[1].begins_with("story"), named)):
+			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] != "continue-only", args[1].begins_with("story"), named, menu)):
 		quit(2)
 		return
 	for mode: String in STAGED_CANCEL_INDEX:
@@ -507,7 +572,7 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 		if not _write_fixture_bytes(system.path_join(mode + ".xml"), xml.to_utf8_buffer()):
 			quit(2)
 			return
-	if args[1].begins_with("story-advance"):
+	if args[1].begins_with("story-advance") or menu:
 		var mapping := '<key_assign><input device="keyboard" key="code:0DH"/><output device="joystick" key="down"/></key_assign>'
 		if args[1] == "story-advance-ambiguous":
 			mapping += '<key_assign><input device="keyboard" key="code:0DH"/><output device="joystick" key="up"/></key_assign>'

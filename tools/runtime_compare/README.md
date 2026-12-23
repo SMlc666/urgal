@@ -250,6 +250,16 @@ extended continuations. The ordinary depth-only profile is unchanged.
 The generated file-backed test catches accepted Config going to Load at
 the same depth. No original named-modal recording was used.
 
+The separate opt-in Entis Story Config profile follows a positive quick-menu
+offer from a settled Story wait. It requires a live typed empty `GetCommand`
+poll, the unique input-ready projected `ID_CONFIG` control, matching typed
+copyback from an ordinary GUI gesture, and the actual projected Config form.
+Escape is offered only for that modal's observed author-bound request. Story
+return requires its consumed scoped input, retirement of the Config surface,
+and a freshly projected idle cycle of the same Story message. This does not
+enumerate Save/Load or settings controls, infer a global Escape shortcut, or
+claim original-game parity.
+
 The default bridge supports only typed `scene.ready` and `action.accepted`
 events, with no timing or media tolerance. For `generated_fixture` only,
 `mode="audio"` or `mode="visual"` admits a single media domain with the exact

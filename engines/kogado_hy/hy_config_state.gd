@@ -140,6 +140,18 @@ func typewriter_delay_units(script_speed: int, protected: bool) -> int:
 	return 0 if multiplier == 0 else maxi(1, int(interval * multiplier / 100))
 
 
+static func step_typewriter_reveal(visible: float, delta: float, interval: int, novel: bool) -> float:
+	var next := visible + delta * 3000.0 / interval
+	if novel and delta > 0.0:
+		# Repeated fractional deliveries can land just below a whole Novel
+		# cell. Recover only roundoff, at most 10 ns at the slowest authored
+		# interval, not a genuinely early reveal or a zero-time dispatch.
+		var cell := ceilf(next)
+		if cell - next <= 1e-9:
+			return cell
+	return next
+
+
 func get_auto_advance_delay() -> float:
 	# 436A94 / 437D95: AutoSkipWait is milliseconds; the native AUTO
 	# dispatcher uses floor(ms * 30 / 1000) with a minimum of one tick.
