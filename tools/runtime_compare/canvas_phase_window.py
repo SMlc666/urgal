@@ -104,19 +104,108 @@ def phase_action_rows(window, *, boundary, scope, channel, phases, max_gap_us, m
     return (None, reason) if reason else (_events(window["samples"], window["settled_us"], 0), None)
 
 
-def phase_action_tracks(window, *, boundary, scope, channels, max_gap_us, max_samples=_MAX_SAMPLES):
-    """Compact per-track phase order, with no cross-track order or timing claim.
+def _logical_origins(rule, allowed, through):
+    if _name(rule):
+        return rule != "unverified"
+    if type(rule) is not dict or not 1 <= len(rule) <= 32:
+        return False
+    for origin, schedule in rule.items():
+        if (not _name(origin) or origin == "unverified"
+                or type(schedule) is not tuple or len(schedule) != 2):
+            return False
+        phases, positions = schedule
+        if (type(phases) is not tuple or type(positions) is not tuple
+                or not 1 <= len(phases) == len(positions) <= _MAX_EXTENDED_SAMPLES
+                or any(phase not in allowed for phase in phases)
+                or any(a == b for a, b in zip(phases, phases[1:]))
+                or not all(_integer(d, 0, through) for d in positions)
+                or positions[0] != 0 or any(a >= b for a, b in zip(positions, positions[1:]))):
+            return False
+    return True
 
-    Repeated visible phases do not add events, but their samples still need
-    the same coverage and endpoints before any track is released.
+
+def _logical_spec(spec, channels):
+    return (type(spec) is dict and set(spec) == {"basis", "through", "origins"}
+            and _name(spec["basis"]) and _integer(spec["through"], 1, _MAX_EXTENDED_SAMPLES)
+            and type(spec["origins"]) is dict and 0 < len(spec["origins"]) <= len(channels)
+            and "delivery_basis" not in channels
+            and all(name in channels and f"{name}_deliveries" not in channels
+                    and _logical_origins(rule, channels[name], spec["through"])
+                    for name, rule in spec["origins"].items()))
+
+
+def _logical_tracks(samples, channels, packet, spec):
+    fields = {"delivery_basis": spec["basis"]}
+    fields.update({f"{track}_deliveries": "unverified" for track in spec["origins"]})
+    if packet is None or packet == {"status": "unverified"}:
+        return fields
+    if (type(packet) is not dict or set(packet) != {"basis", "through", "origins", "ordinals"}
+            or packet["basis"] != spec["basis"]
+            or not _integer(packet["through"], spec["through"], spec["through"])
+            or type(packet["origins"]) is not dict or set(packet["origins"]) != set(spec["origins"])
+            or not all(_name(origin) for origin in packet["origins"].values())
+            or type(packet["ordinals"]) is not list or len(packet["ordinals"]) != len(samples)):
+        return None
+    ordinals = packet["ordinals"]
+    for i, ordinal in enumerate(ordinals):
+        lower = max(1, ordinals[i - 1]) if i else 0
+        if not _integer(ordinal, lower, spec["through"] if i else 0):
+            return None
+    for index, track in enumerate(channels):
+        if track not in spec["origins"]:
+            continue
+        rule, origin = spec["origins"][track], packet["origins"][track]
+        changes = [i for i, row in enumerate(samples)
+                   if i == 0 or row[3][index] != samples[i - 1][3][index]]
+        starts = [ordinals[i] for i in changes]
+        if type(rule) is str:
+            if origin != rule:
+                continue
+        else:
+            # An independently declared local schedule, never fitted to the
+            # observed first edge. Do not align unmatched phase sequences.
+            schedule = rule.get(origin)
+            if schedule is None or tuple(samples[i][3][index] for i in changes) != schedule[0]:
+                continue
+            starts = [actual - expected for actual, expected in zip(starts, schedule[1])]
+        value = "d" + ".".join(map(str, starts))
+        if len(value) <= 128:
+            fields[f"{track}_deliveries"] = value
+    return fields
+
+
+def phase_action_tracks(window, *, boundary, scope, channels, max_gap_us, max_samples=_MAX_SAMPLES,
+                        logical_delivery=None):
+    """Compact independent phase order, plus an optional owned logical axis.
+
+    Repeated visible phases still need valid sample coverage. Only a trusted
+    local profile may name a logical axis and admissible origin for each
+    timed track. An unavailable or other origin leaves that track's timing
+    unverified, never a timing difference or a discarded visual track.
     """
+    logical = None
+    if logical_delivery is not None:
+        if not _channel_rules(channels) or not _logical_spec(logical_delivery, channels):
+            return None, "invalid"
+        if type(window) is dict and "logical_delivery" in window:
+            if window.get("status") != "observed" or window["logical_delivery"] is None:
+                return None, "invalid"
+            logical = window["logical_delivery"]
+            window = {k: v for k, v in window.items() if k != "logical_delivery"}
     reason = _phase_action_reason(window, boundary, scope, channels, max_gap_us, max_samples)
     if reason is not None:
         return None, reason
     tracks = {channel: ".".join(row["fields"]["phase"] for row in
                                _events(window["samples"], window["settled_us"], i)[:-1])
               for i, channel in enumerate(channels)}
-    return (tracks, None) if all(len(track) <= 128 for track in tracks.values()) else (None, "invalid")
+    if not all(len(track) <= 128 for track in tracks.values()):
+        return None, "invalid"
+    if logical_delivery is not None:
+        timing = _logical_tracks(window["samples"], channels, logical, logical_delivery)
+        if timing is None:
+            return None, "invalid"
+        tracks.update(timing)
+    return tracks, None
 
 
 def compare_closed_canvas_phases(left, right, *, scope, channels, max_gap_us, min_window_us=0,

@@ -217,6 +217,18 @@ settled canvas. A missed producer delivery is not missing weather. The
 bounded logical delivery checks order and presence, not absolute timing
 between processes, display presentation, or original-game behavior.
 
+A separate generated wet-room opt-in compares phase delivery positions.
+Each position is captured at the actual framebuffer submit inside a
+declared local logical delivery, not inferred from wall microseconds or
+submission sequence. For the same independently proven rain origin the
+route compares raw delivery positions. The separator compares offsets
+against an independently declared 15-on/15-off schedule for its proven
+starting phase and two-tick delivery grid, never by matching observed first
+edges. A different unqualified clock origin makes only clock delivery
+unverified; independently observed order and known rain delivery still
+compare. This does not change the default phase-only projection or assert
+original, real-time, or GPU cadence.
+
 The generated Hy Album-return scope also uses independent actual Godot
 children, with ordinary Title offers leading to Album and Free Play siblings.
 An accepted Album Exit must deliver the album, dim, marked Loading, directional

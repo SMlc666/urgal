@@ -111,6 +111,12 @@ class HyGeneratedVisualPacketTests(unittest.TestCase):
                 with generated_port("hy_idle_weather", None, {}, variant, [], side="left"):
                     self.fail("an invalid reference must not open a child")
 
+    def test_logical_weather_mutations_are_not_admitted_as_reference(self):
+        for variant in (4, 9, 10, 11, 12, 13):
+            with self.subTest(variant=variant), self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                with generated_port("hy_idle_weather_timing", None, {}, variant, [], side="left"):
+                    self.fail("an invalid reference must not open a child")
+
     def test_return_phase_mutations_are_not_admitted_as_reference(self):
         for variant in (0, 1, 3, 4, 5, 6):
             with self.subTest(variant=variant), self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
@@ -429,23 +435,45 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
     def test_discovered_idle_weather_capture_gap_is_not_a_difference(self):
         self._compare_live_idle_actor(7, "gap", weather=True)
 
-    def _compare_live_idle_actor(self, variant, changed, *, weather=False):
-        from generated_explorer_pipe import HY_IDLE_ACTOR_WINDOW, HY_IDLE_WEATHER_WINDOW
+    def test_discovered_idle_weather_compares_qualified_logical_delivery(self):
+        self._compare_live_idle_actor(8, None, weather=True, timing=True)
 
-        fixture = "hy_idle_weather" if weather else "hy_idle_actor"
+    def test_discovered_idle_weather_reports_logical_rain_delay_with_same_phases(self):
+        self._compare_live_idle_actor(9, "rain_deliveries", weather=True, timing=True)
+
+    def test_discovered_idle_weather_reports_logical_colon_delay_with_same_phases(self):
+        self._compare_live_idle_actor(10, "colon_deliveries", weather=True, timing=True)
+
+    def test_discovered_idle_weather_other_clock_origin_is_not_a_delay(self):
+        self._compare_live_idle_actor(11, None, weather=True, timing=True, other_colon=True)
+
+    def test_discovered_idle_weather_keeps_rain_delay_with_unverified_colon(self):
+        self._compare_live_idle_actor(12, "rain_deliveries", weather=True, timing=True, other_colon=True)
+
+    def test_discovered_idle_weather_logical_axis_still_refuses_stale_terminal(self):
+        self._compare_live_idle_actor(13, "gap", weather=True, timing=True)
+
+    def _compare_live_idle_actor(self, variant, changed, *, weather=False, timing=False, other_colon=False):
+        from generated_explorer_pipe import HY_IDLE_ACTOR_WINDOW, HY_IDLE_WEATHER_WINDOW, HY_IDLE_WEATHER_TIMING
+
+        fixture = "hy_idle_weather_timing" if timing else ("hy_idle_weather" if weather else "hy_idle_actor")
         phase_event = "hy.weather_idle" if weather else "hy.actor_idle"
-        contract = HY_IDLE_WEATHER_WINDOW if weather else HY_IDLE_ACTOR_WINDOW
+        contract = HY_IDLE_WEATHER_TIMING if timing else (HY_IDLE_WEATHER_WINDOW if weather else HY_IDLE_ACTOR_WINDOW)
         healthy = {"eye": "open.half.shut.half.open.half.shut.half.open",
                    "feather": ".".join(("rest", *("first", "second", "first", "rest") * 3))}
         if weather:
             healthy.update(rain="dry.wet.dry.wet.dry", colon="on.off.on.off")
+        expected_axes = {}
+        if timing:
+            expected_axes = {"delivery_basis": contract["logical_delivery"]["basis"],
+                             "rain_deliveries": "d0.3.4.5.6", "colon_deliveries": "d0.0.0.0"}
         profile = load_profile(_stream({
-            "schema": 1, "id": contract["scope"],
+            "schema": 1, "id": contract["scope"] + ("_logical" if timing else ""),
             "left": {"adapter": f"{fixture}_reference", "fingerprint": "r1"},
             "right": {"adapter": f"{fixture}_child", "fingerprint": "r1"},
             "events": {"scene.ready": {"fields": {"scene": "str", "selection": "str"}},
                        "action.accepted": {"fields": {"name": "str"}},
-                       phase_event: {"fields": dict.fromkeys(healthy, "str")}},
+                       phase_event: {"fields": dict.fromkeys(healthy | expected_axes, "str")}},
             "route": [{"expect": "scene.ready"}],
         }))
 
@@ -477,12 +505,20 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
                 yield port
             self.assertTrue(port._closed)
 
-        report = explore(profile, partial(start, "left", 4 if weather else 0), partial(start, "right", variant),
-                         max_edges=6, max_depth=2, report_event_counts=True, report_extra_actions=True)
+        options = ({"aligned_payload_keys": {phase_event: ("delivery_basis",)},
+                    "unverified_payload_fields": {phase_event: ("rain_deliveries", "colon_deliveries")}}
+                   if timing else {})
+        left = 8 if timing else (4 if weather else 0)
+        report = explore(profile, partial(start, "left", left), partial(start, "right", variant),
+                         max_edges=6, max_depth=2, report_event_counts=True, report_extra_actions=True, **options)
         # Keep the independent authored phase oracle in addition
         # to the real reference. A shared loss must still fail.
         self.assertEqual(len(packets["left"]), 1, report)
         self.assertEqual(tracks(packets["left"][0]), healthy, report)
+        if timing:
+            from canvas_phase_window import phase_action_tracks
+            self.assertEqual(phase_action_tracks(packets["left"][0], **contract), (healthy | expected_axes, None),
+                             report)
         for side, children in sessions.items():
             self.assertTrue(all(set(offers) == {"free_play", "start"} for offers, _ in children), side)
             self.assertEqual({tuple(h) for _, h in children if len(h) == 2},
@@ -503,9 +539,24 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
             self.assertNotIn("action_window_status", match)
             return
         frozen = {"eye": "open", "feather": "rest", "rain": "dry", "colon": "off"}
-        expected = healthy if changed is None else {**healthy, changed: frozen[changed]}
+        expected = healthy if changed not in frozen else {**healthy, changed: frozen[changed]}
         self.assertEqual(tracks(packet), expected, report)
-        if changed is None:
+        if timing:
+            late = {"rain_deliveries": "d0.4.5.6.7", "colon_deliveries": "d0.1.1.1"}
+            axes = expected_axes if changed is None else {**expected_axes, changed: late[changed]}
+            if other_colon:
+                self.assertTrue(packet["logical_delivery"]["origins"]["colon"].startswith("wait_6_phase_"), report)
+                axes = {**axes, "colon_deliveries": "unverified"}
+                self.assertEqual(match["payload_coverage"], {"status": "partial",
+                    "entries": [{"step": 1, "event": phase_event, "left": [], "right": ["colon_deliveries"]}],
+                    "omitted_occurrences": 0}, report)
+            else:
+                self.assertNotIn("payload_coverage", match)
+            self.assertEqual(phase_action_tracks(packet, **contract), (expected | axes, None), report)
+        if other_colon and changed is None:
+            self.assertEqual((report["status"], match["action_window_status"], match["first"]),
+                             ("not_run", "not_run", {"kind": "explore_media_coverage"}), report)
+        elif changed is None:
             self.assertEqual((report["status"], match["action_window_status"]), ("not_run", "pass"), report)
             self.assertEqual(match["first"], {"kind": "action_catalog_incomplete", "side": "left"}, report)
         else:

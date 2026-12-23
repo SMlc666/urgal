@@ -41,11 +41,25 @@ HY_IDLE_ACTOR_WINDOW = {"boundary": "cpu_canvas_submit", "scope": "hy_generated_
 HY_IDLE_WEATHER_WINDOW = {**HY_IDLE_ACTOR_WINDOW, "scope": "hy_generated_idle_weather",
                           "channels": {**HY_IDLE_ACTOR_WINDOW["channels"], "rain": ("dry", "wet"),
                                        "colon": ("off", "on")}}
+def _hy_colon_schedule(phase):
+    # Authored separator rule: 15 ticks on, 15 off; the owned logical
+    # delivery spends exactly two elapsed ticks. No observed-edge fitting.
+    states = ["on" if (phase + 2 * d) % 30 < 15 else "off" for d in range(25)]
+    edges = tuple(i for i, state in enumerate(states) if i == 0 or state != states[i - 1])
+    return tuple(states[i] for i in edges), edges
+
+
+HY_IDLE_WEATHER_TIMING = {**HY_IDLE_WEATHER_WINDOW, "logical_delivery": {
+    "basis": "hy_owned_two_tick_delivery", "through": 24,
+    "origins": {"rain": "fresh_masked_bank",
+                "colon": {f"wait_2_phase_{p}": _hy_colon_schedule(p) for p in range(12)}},
+}}
 _PHASE_BINDINGS = {
     "entis_phases": (ENTIS_PHASE_WINDOW, "cancel_request", {"page": "save_shelf"}, None),
     "hy_return_phases": (HY_RETURN_PHASE_WINDOW, "album_exit", {"scene": "album"}, None),
     "hy_idle_actor": (HY_IDLE_ACTOR_WINDOW, "advance", {"scene": "story_wait"}, "hy.actor_idle"),
     "hy_idle_weather": (HY_IDLE_WEATHER_WINDOW, "advance", {"scene": "story_wait"}, "hy.weather_idle"),
+    "hy_idle_weather_timing": (HY_IDLE_WEATHER_TIMING, "advance", {"scene": "story_wait"}, "hy.weather_idle"),
 }
 _AUDIO_CUES = {
     "hy_audio": {"free_play": "activation"},
@@ -66,6 +80,7 @@ _FIXTURES = {
                   "--generated-hy-owned-visual-v1", _HY_CODES),
     "hy_idle_actor": _HY_IDLE_FIXTURE,
     "hy_idle_weather": _HY_IDLE_FIXTURE,
+    "hy_idle_weather_timing": _HY_IDLE_FIXTURE,
     "hy_return_phases": (b"HY_GENERATED_POINTER_VISUAL_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
                          "--generated-hy-owned-visual-v1", _HY_RETURN_CODES),
     "hy_audio": (b"HY_GENERATED_POINTER_AUDIO_V1 ", "tests/test_hy_owned_action_pcm.gd",
@@ -218,7 +233,8 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
     # These phase references admit only their independently known healthy
     # authored layout. The ordinary owned adapter launches each child.
     _check(side == "right" or (side == "left" and (fixture == "hy_rhythm_notes"
-           or (fixture, layout) in (("hy_idle_actor", 0), ("hy_return_phases", 2), ("hy_idle_weather", 4)))))
+           or (fixture, layout) in (("hy_idle_actor", 0), ("hy_return_phases", 2),
+                                   ("hy_idle_weather", 4), ("hy_idle_weather_timing", 8)))))
     _check(type(note_visual) is bool and (not note_visual or fixture == "hy_rhythm_notes")
            and type(partial_note_visual) is bool and (not partial_note_visual or note_visual))
     natural_return = fixture in ("hy_rhythm_return", "hy_rhythm_notes")
@@ -233,6 +249,8 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
         variants = range(4)
     elif fixture == "hy_idle_weather":
         variants = range(4, 8)
+    elif fixture == "hy_idle_weather_timing":
+        variants = range(8, 14)
     elif fixture == "hy_rhythm_notes":
         variants = ((5, 6, 7, 10, 11) if partial_note_visual else range(5, 9)) if note_visual else (0, 1, 2, 3, 4, 9)
     elif fixture == "hy_rhythm_return":

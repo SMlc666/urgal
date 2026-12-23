@@ -44,6 +44,64 @@ class CanvasPhases(unittest.TestCase):
         same["samples"].pop(2)
         self.assertEqual(phase_action_tracks(same, **binding), (None, "invalid"))
 
+    def logical(self, capture, ordinals, far="phase_a"):
+        origins = {"near": "fresh", "far": far}
+        payload = {"basis": "owned_fixed_step", "through": 7, "origins": origins, "ordinals": ordinals}
+        binding = {"boundary": "cpu_canvas_submit", "scope": SCOPE, "channels": RULES, "max_gap_us": 800}
+        rules = {**binding, "logical_delivery": {"basis": payload["basis"], "through": payload["through"],
+                 "origins": {"near": "fresh", "far": {
+                     "phase_a": (("base", "a", "b", "base"), (0, 2, 4, 6)),
+                     "phase_b": (("base", "a", "b", "base"), (0, 3, 5, 7)),
+                 }}}}
+        return {**capture, "logical_delivery": payload}, rules
+
+    def test_logical_delivery_ignores_wall_time_and_normalizes_known_origin(self):
+        packet, binding = self.logical(self.left, [0, 1, 2, 3, 4, 6])
+        expected = {"near": "base.a.b.base", "far": "base.a.b.base", "delivery_basis": "owned_fixed_step",
+                    "near_deliveries": "d0.1.3.6", "far_deliveries": "d0.0.0.0"}
+        self.assertEqual(phase_action_tracks(packet, **binding), (expected, None))
+        shifted = window([(time + 20 if i else time, *names) for i, (time, *names) in enumerate(self.frames)])
+        packet, _ = self.logical(shifted, [0, 1, 2, 3, 4, 6])
+        self.assertEqual(phase_action_tracks(packet, **binding), (expected, None))
+        normalized, _ = self.logical(self.left, [0, 1, 3, 4, 5, 7], far="phase_b")
+        values, _ = phase_action_tracks(normalized, **binding)
+        self.assertEqual(values["far_deliveries"], expected["far_deliveries"])
+        delayed, _ = self.logical(self.left, [0, 1, 3, 4, 5, 7])
+        values, _ = phase_action_tracks(delayed, **binding)
+        self.assertEqual(values["far_deliveries"], "d0.1.1.1")
+
+    def test_unverified_delivery_leaves_the_order_and_other_track(self):
+        packet, binding = self.logical(self.left, [0, 1, 2, 3, 4, 6], far="other_phase")
+        values, why = phase_action_tracks(packet, **binding)
+        self.assertEqual((why, values["near"], values["far"], values["near_deliveries"], values["far_deliveries"]),
+                         (None, "base.a.b.base", "base.a.b.base", "d0.1.3.6", "unverified"))
+        packet.pop("logical_delivery")
+        values, why = phase_action_tracks(packet, **binding)
+        self.assertEqual((why, values["near_deliveries"], values["far_deliveries"]),
+                         (None, "unverified", "unverified"))
+        packet, _ = self.logical(deepcopy(self.left), [0, 1, 2, 3, 4, 6])
+        packet["samples"][2][3][1] = "b"  # Not the authored sequence; do not align the clock.
+        values, why = phase_action_tracks(packet, **binding)
+        self.assertEqual((why, values["far"], values["far_deliveries"]),
+                         (None, "base.b.a.b.base", "unverified"))
+
+    def test_logical_delivery_rejects_implicit_axis_and_incomplete_or_forged_receipts(self):
+        packet, binding = self.logical(self.left, [0, 1, 2, 3, 4, 6])
+        legacy = {k: v for k, v in binding.items() if k != "logical_delivery"}
+        self.assertEqual(phase_action_tracks(packet, **legacy), (None, "invalid"))
+        incomplete = {"status": "incomplete", "scope": SCOPE, "boundary": binding["boundary"],
+                      "reason": "capture_gap"}
+        self.assertEqual(phase_action_tracks(incomplete, **binding), (None, "capture_gap"))
+        for tag, bad in (("ordinals", [0, 1, 0, 3, 4, 6]), ("ordinals", [1, 2, 3, 4, 5, 6]),
+                         ("ordinals", [0, 1, 2, 3, 4, 8]), ("ordinals", [0, True, 2, 3, 4, 6]),
+                         ("ordinals", [0, 1, 2]), ("through", True), ("through", 8),
+                         ("basis", "wall_time"), ("origins", {"unknown": "fresh"})):
+            with self.subTest(tag=tag, value=bad):
+                altered = {**packet, "logical_delivery": {**packet["logical_delivery"], tag: bad}}
+                self.assertEqual(phase_action_tracks(altered, **binding), (None, "invalid"))
+        stale = {**packet, "samples": packet["samples"][1:]}
+        self.assertEqual(phase_action_tracks(stale, **binding), (None, "invalid"))
+
     def test_missing_phase_in_one_track_despite_same_endpoints(self):
         for i, label in ((1, "near"), (2, "far")):
             with self.subTest(label=label):
