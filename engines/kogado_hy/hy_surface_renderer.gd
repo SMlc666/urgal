@@ -913,6 +913,12 @@ func menu_backdrop_matches(before: Dictionary, after: Dictionary) -> bool:
 	return true
 
 
+func reset_scene_presentation() -> void:
+	reset_calendar()
+	if _subwin != null:
+		_subwin.clear_novel_wait_layout()
+
+
 func reset_calendar() -> void:
 	if _subwin != null:
 		_subwin.reset_calendar()

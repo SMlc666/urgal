@@ -356,6 +356,11 @@ func _letter_key(code: Key, down: bool) -> void:
 	root.push_input(event, true)
 
 
+class ColdNovelLayout extends SubWin:
+	func _novel_layout_for_draw(message: String, visible_chars: int, _settled: bool) -> Dictionary:
+		return novel_cell_layout(message, visible_chars)
+
+
 func _letter_trace(kind: String, cold: bool, benchmark := false) -> Dictionary:
 	var p := LetterPlayer.new()
 	if not Isolation.attach(root, p):
@@ -373,6 +378,10 @@ func _letter_trace(kind: String, cold: bool, benchmark := false) -> Dictionary:
 	p._connect_vm_signals()
 	var vm := p.engine.vm
 	var sr := p.surface_renderer
+	if cold:
+		var uncached := ColdNovelLayout.new()
+		uncached.bind(Isolation.Forms.subwin(), sr.load_surface, sr.blend_codec)
+		sr._subwin = uncached
 	var ui := sr._avg_panels()
 	var font := VisitFont.new()
 	font.letter = true # oversized alpha ink and shadows overlap on both axes

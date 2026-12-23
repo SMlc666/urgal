@@ -546,7 +546,7 @@ def start_hy_local_choice_port(godot, profile, game, *, port_tree, project=PROJE
     publishes a process-local namespace, not a reference-matchable site ID.
     The recorded semantic path expects scene.ready and does not use this lane.
     """
-    from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _check, start_owned_port
+    from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, start_owned_port
 
     if profile.get("events") != HY_LOCAL_CHOICE_EVENTS:
         raise Refused("explore_state")
@@ -558,19 +558,7 @@ def start_hy_local_choice_port(godot, profile, game, *, port_tree, project=PROJE
     class LocalChoicePort(OwnedPort):
         def _ready_reply(self, action=None):
             super()._ready_reply(action)
-            fields = self.state["fields"]
-            choosing = fields["scene"] == "choice_wait"
-            _check(all((name in choices) == choosing for name in self.enabled))
-            for name in choices:
-                self.actions[name] = partial(self._leased_choice, name, fields["site"], len(self.history))
-
-        @contextmanager
-        def _leased_choice(self, name, site, step):
-            # Reusing a retained callback cannot silently spend this slot in
-            # a different menu, or in a later occurrence of the same menu.
-            _check(site != "none" and len(self.history) == step and self.state["fields"]["site"] == site)
-            with self.act(name) as window:
-                yield window
+            self._bind_local_choices(choices, self.state["fields"]["scene"] == "choice_wait")
 
     return start_owned_port(godot, project, _HY_AUTHORED.script, "--hy-pointer-local-choice-diagnostic-v1",
                             (str(game),), header, b"HY_POINTER_CHANNEL_V1 ", codes, _hy_local_choice_state,
@@ -754,19 +742,10 @@ def start_entis_local_choice_port(godot, profile, game, *, port_tree, project=PR
     class LocalChoicePort(OwnedPort):
         def _ready_reply(self, action=None):
             super()._ready_reply(action)
-            fields = self.state["fields"]
-            choosing = fields["scene"] == "choice_menu"
-            if fields["scene"] in ("choice_unverified", "choice_branch"):
+            scene = self.state["fields"]["scene"]
+            if scene in ("choice_unverified", "choice_branch"):
                 _check(not self.enabled)
-            _check(all((name in choices) == choosing for name in self.enabled))
-            for name in choices:
-                self.actions[name] = partial(self._leased_choice, name, fields["site"], len(self.history))
-
-        @contextmanager
-        def _leased_choice(self, name, site, step):
-            _check(site != "none" and len(self.history) == step and self.state["fields"]["site"] == site)
-            with self.act(name) as window:
-                yield window
+            self._bind_local_choices(choices, scene == "choice_menu")
 
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
                             "--entis-input-channel-v1", (str(game), "--owned-local-choices"), header,

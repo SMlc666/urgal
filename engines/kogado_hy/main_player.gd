@@ -679,7 +679,7 @@ func _reset_scene_presentation(script_file: String) -> void:
 	avg_rain_time = 0.0
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
-	surface_renderer.reset_calendar()
+	surface_renderer.reset_scene_presentation()
 	surface_renderer.stage_actors.reset()
 	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
 	surface_renderer.set_window_weather_stage(_last_committed_stage_state)
@@ -2554,7 +2554,7 @@ func load_slot(slot_idx: int) -> bool:
 	avg_rain_time = 0.0
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
-	surface_renderer.reset_calendar()
+	surface_renderer.reset_scene_presentation()
 	surface_renderer.stage_actors.reset()
 	surface_renderer.commit_stage_actors(vm.active_chars)
 	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}

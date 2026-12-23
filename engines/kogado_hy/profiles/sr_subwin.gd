@@ -36,11 +36,17 @@ var _mes_frame_source := PackedByteArray()
 var _mes_frame_base := PackedByteArray()
 var _mes_frame_back_key := []
 var _mes_frame_result: Image
+# One small, pure CP932 layout for an ordinary completed Novel wait. This
+# never retains pixels, font state, component geometry or animation phase.
+const NOVEL_WAIT_LAYOUT_LIMIT := 1024
+var _novel_wait_source := ""
+var _novel_wait_layout := {}
 
 
 func bind(form: Dictionary, load_surface: Callable, codec: Object = null) -> void:
 	_painted_buttons.clear()
 	_clear_mes_text_cache()
+	clear_novel_wait_layout()
 	_mes_frame_source = PackedByteArray()
 	_mes_frame_base = PackedByteArray()
 	_mes_frame_back_key.clear()
@@ -438,6 +444,26 @@ static func novel_cell_layout(message: String, visible_chars: int = -1) -> Dicti
 	return {"visible": "\n".join(visible), "cursor": cursor, "rows": authored}
 
 
+func clear_novel_wait_layout() -> void:
+	_novel_wait_source = ""
+	_novel_wait_layout = {}
+
+
+func _novel_layout_for_draw(message: String, visible_chars: int, settled: bool) -> Dictionary:
+	if not settled or visible_chars < message.length() or message.length() > NOVEL_WAIT_LAYOUT_LIMIT:
+		return novel_cell_layout(message, visible_chars)
+	if _novel_wait_source == message and not _novel_wait_layout.is_empty():
+		return _novel_wait_layout
+	var layout := novel_cell_layout(message, visible_chars)
+	clear_novel_wait_layout()
+	# No negative cache if the CP932 table wasn't available (or there are
+	# no representable cells). A subsequent draw still uses the decoder.
+	if not String(layout.visible).strip_edges().is_empty():
+		_novel_wait_source = message
+		_novel_wait_layout = layout
+	return layout
+
+
 func _manual_strip(dst: UrgalSurface, id: String, source_y: int, y: int, height: int,
 		alpha: int) -> void:
 	if height <= 0 or alpha <= 0:
@@ -510,7 +536,7 @@ func draw(dst: UrgalSurface, font: HyBitmapFont, state: Dictionary) -> void:
 	var message := String(state.get("message", ""))
 	var visible_chars := int(state.get("visible_chars", -1))
 	if novel:
-		var layout := novel_cell_layout(message, visible_chars)
+		var layout := _novel_layout_for_draw(message, visible_chars, bool(state.get("waiting_click", false)))
 		var bounds := tree.rect(text_id)
 		if tree.visible(text_id):
 			_draw_novel_text(dst, font, layout.visible, bounds, steady_tone, bool(state.get("waiting_click", false)))

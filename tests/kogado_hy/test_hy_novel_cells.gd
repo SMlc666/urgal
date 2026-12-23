@@ -46,12 +46,41 @@ func _run() -> void:
 	for hz in [5, 15, 30, 60, 144]:
 		_test_clock(hz)
 	_test_paint()
+	_test_settled_novel_layout()
 	_test_glyph_coverage_vs_clip()
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
 		await _real(game)
 	print("NovelText layout: ", checks, " checks; failures=", failures)
 	quit(1 if failures else 0)
+
+
+func _test_settled_novel_layout() -> void:
+	var panel := SubWin.new()
+	var text := "あ".repeat(25) + "。\nA雨ｶ音"
+	var first := panel._novel_layout_for_draw(text, text.length(), true)
+	check(first, SubWin.novel_cell_layout(text), "whole layout preserves punctuation and mixed CP932 cells")
+	check(is_same(first, panel._novel_layout_for_draw(text, text.length(), true)), true, "identical completed wait reuses pure layout")
+	var prefix := panel._novel_layout_for_draw(text, 3, true)
+	check(prefix, SubWin.novel_cell_layout(text, 3), "a restored reveal cannot borrow the full settled text")
+	check(is_same(first, prefix), false, "partial source prefix remains outside the cache")
+	check(is_same(first, panel._novel_layout_for_draw(text, text.length(), false)), false, "live reveal never consumes a settled entry")
+	for replacement in [text + "終", text.replace("雨", "空"), "別頁", "\n　書信"]:
+		var next := panel._novel_layout_for_draw(replacement, replacement.length(), true)
+		check(next, SubWin.novel_cell_layout(replacement), "append, equal-length edit, page and positioned source preserve the cursor")
+		check(is_same(first, next), false, "changed source cannot return the old layout")
+	var big := "書".repeat(SubWin.NOVEL_WAIT_LAYOUT_LIMIT + 1)
+	var large := panel._novel_layout_for_draw(big, big.length(), true)
+	check(is_same(large, panel._novel_layout_for_draw(big, big.length(), true)), false, "oversized malformed pages aren't retained")
+	var empty := panel._novel_layout_for_draw("ASCIIｶﾅ", 7, true)
+	check(is_same(empty, panel._novel_layout_for_draw("ASCIIｶﾅ", 7, true)), false, "no absent-cell result is negatively cached")
+	var live := panel._novel_layout_for_draw(text, text.length(), true)
+	panel.clear_novel_wait_layout()
+	var reset := panel._novel_layout_for_draw(text, text.length(), true)
+	check(is_same(live, reset), false, "scene or slot reset releases the old entry")
+	check(reset, live, "reset doesn't change the same valid page's logical layout")
+	panel.bind({}, func(_asset: String) -> UrgalSurface: return null)
+	check(is_same(reset, panel._novel_layout_for_draw(text, text.length(), true)), false, "form rebinding releases the prior entry")
 
 
 func _test_clock(hz: int) -> void:

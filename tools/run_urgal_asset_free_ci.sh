@@ -38,28 +38,33 @@ timeout --kill-after=5s 120s "$godot" --headless --audio-driver Dummy --editor -
 bash native/build_linux.sh
 ctest --test-dir native/build --no-tests=error --output-on-failure
 
-# Independent generated references lead the hosted Entis and Hy ports.
-# Bound each independent suite separately; the combined media runs take longer.
-for suite in \
-    test_compare.EntisGeneratedPortChannelTests \
-    test_compare.HyGeneratedPortChannelTests \
-    test_compare.HyGeneratedStoryContinuationTests \
-    test_hy_generated_explorer.HyGeneratedOwnedExplorerTests \
-    test_hy_generated_explorer.HyGeneratedAudioPacketTests \
-    test_hy_generated_explorer.HyGeneratedVisualPacketTests \
-    test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
-    test_hy_generated_explorer.HyGeneratedAudioExplorerTests \
-    test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_visual_cut_and_mix \
-    test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_audio_presence_quiet_and_unobserved \
-    test_entis_generated_explorer.EntisGeneratedOwnedExplorerTests \
-    test_entis_generated_explorer.EntisGeneratedVisualPacketTests \
-    test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \
-    test_entis_generated_explorer.EntisGeneratedVisualTimingTests \
-    test_entis_generated_explorer.EntisGeneratedAudioExplorerTests; do
-    # The class may gain independent layouts. Discover runnable methods
-    # and bound each one, so a growing class cannot starve later tests.
-    cases="$(URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
-        python3 -B - "$suite" <<'PYCODE'
+# Stage two independent generated test lanes in this runner, after importing
+# and building the shared project. Direct Godot scripts below stay serial.
+stop_generated_children() {
+    local -a active=()
+    trap '' INT TERM
+    mapfile -t active < <(jobs -pr)
+    if ((${#active[@]})); then kill -TERM "${active[@]}" 2>/dev/null || :; fi
+    wait || :
+    exit "$1"
+}
+
+run_generated_lane() {
+    # This function runs as one background job. Its parent owns shared cleanup.
+    trap - EXIT
+    trap 'stop_generated_children 143' TERM
+    local lane="$1" suite case status
+    local lane_root="$run/generated-$lane"
+    shift
+    export HOME="$lane_root/home" XDG_CACHE_HOME="$lane_root/cache" XDG_CONFIG_HOME="$lane_root/config"
+    export XDG_DATA_HOME="$lane_root/data" XDG_STATE_HOME="$lane_root/state" TMPDIR="$lane_root/tmp"
+    mkdir -p "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$TMPDIR"
+    local log="$lane_root/test.log" cases="$lane_root/cases.list"
+    for suite in "$@"; do
+        # The class may gain independent layouts. Discover runnable methods
+        # and bound each one, so a growing class cannot starve later tests.
+        URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
+            timeout --kill-after=5s 120s python3 -B - "$suite" >"$cases" <<'PYCODE' &
 import sys
 import unittest
 
@@ -70,15 +75,54 @@ def methods(suite):
         else:
             yield case.id()
 
-print(*methods(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])), sep="\n")
+names = tuple(methods(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])))
+if names:
+    print(*names, sep="\n")
 PYCODE
-    )"
-    [[ -n "$cases" ]] || { echo "No generated tests for $suite" >&2; exit 1; }
-    while IFS= read -r case; do
-        URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
-            timeout --kill-after=5s 120s python3 -B -m unittest -v "$case"
-    done <<< "$cases"
-done
+        wait "$!"
+        [[ -s "$cases" ]] || { echo "No generated tests for $suite" >&2; exit 1; }
+        while IFS= read -r case; do
+            status=0
+            # Wait on the timeout process so cancellation reaches its case's
+            # process group, including any Godot children it has started.
+            URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
+                timeout --kill-after=5s 120s python3 -B -m unittest -v "$case" >"$log" 2>&1 &
+            wait "$!" || status=$?
+            (
+                flock -x 9
+                printf '\n--- Generated %s: %s ---\n' "$lane" "$case"
+                cat "$log"
+            ) 9>>"$run/generated-log.lock"
+            if ((status)); then return "$status"; fi
+        done < "$cases"
+    done
+}
+
+trap 'stop_generated_children 130' INT
+trap 'stop_generated_children 143' TERM
+run_generated_lane hy \
+    test_compare.HyGeneratedPortChannelTests \
+    test_compare.HyGeneratedStoryContinuationTests \
+    test_hy_generated_explorer.HyGeneratedOwnedExplorerTests \
+    test_hy_generated_explorer.HyGeneratedAudioPacketTests \
+    test_hy_generated_explorer.HyGeneratedVisualPacketTests \
+    test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
+    test_hy_generated_explorer.HyGeneratedAudioExplorerTests \
+    test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_visual_cut_and_mix \
+    test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_audio_presence_quiet_and_unobserved &
+hy_pid=$!
+run_generated_lane entis \
+    test_compare.EntisGeneratedPortChannelTests \
+    test_entis_generated_explorer.EntisGeneratedOwnedExplorerTests \
+    test_entis_generated_explorer.EntisGeneratedVisualPacketTests \
+    test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \
+    test_entis_generated_explorer.EntisGeneratedVisualTimingTests \
+    test_entis_generated_explorer.EntisGeneratedAudioExplorerTests &
+entis_pid=$!
+wait -n "$hy_pid" "$entis_pid" || stop_generated_children "$?"
+wait "$hy_pid"
+wait "$entis_pid"
+trap - INT TERM
 
 for test in \
     tests/test_core_contracts.gd \
