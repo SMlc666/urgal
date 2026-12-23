@@ -55,10 +55,19 @@ def _profile_scope(profile, mode):
     ready_fields = {"scene": "str", "selection": "str"} if ready == "scene.ready" else {"page": "str"}
     event = "audio.cue" if mode == "audio" else "visual.transition"
     fields = {"cue": "str", "layer": "str"} if mode == "audio" else {"phase": "str"}
-    if mode == "visual" and ready == "window.ready":
+    if mode != "audio" and ready == "window.ready":
         fields["layer"] = "str"
-    _require(events == {"action.accepted": accept, ready: {"fields": ready_fields},
-                        event: {"fields": fields}}, "recording_scope")
+    media = {"fields": fields}
+    if mode == "visual_timing":
+        spec = events.get(event, {})
+        limit = spec.get("max_delta_us") if type(spec) is dict else None
+        # Only the attributed intermediate CPU event is timed. Neither
+        # logical ready timestamps nor audio presence bits qualify.
+        _require(ready == "window.ready" and type(limit) is int and 0 <= limit <= 5_000_000,
+                 "recording_scope")
+        media["max_delta_us"] = limit
+    _require(events == {"action.accepted": accept, ready: {"fields": ready_fields}, event: media},
+             "recording_scope")
     return ready, event
 
 
@@ -72,17 +81,25 @@ def _media_binding(mode, ready_event, admit_media, before, action, target, rows,
         if not binding:
             _require(packet is None and len(rows) == 1, "recording_media_coverage")
             return ()
-        _require(len(binding) == 3 and all(type(x) is str for x in binding)
-                 and binding[0] == mode and type(packet) is dict
+        timed = mode == "visual_timing"
+        _require(len(binding) == (4 if timed else 3) and all(type(x) is str for x in binding)
+                 and binding[0] == ("visual" if timed else mode) and type(packet) is dict
                  and packet.get("status") == "observed", "recording_media_coverage")
-        from generated_explorer_pipe import _audio_rows, _visual_rows
+        from generated_explorer_pipe import NATIVE_WINDOW_TIMING_BINDING, _audio_rows, _visual_rows
+        if timed:
+            # The independent caller attests the basis; a recording's
+            # label alone proves nothing. Require a timed intermediate
+            # witness, not just a synthetic action/ready pair.
+            _require(binding == NATIVE_WINDOW_TIMING_BINDING and packet.get("clock") == binding[3]
+                     and type(packet.get("mixed_us")) is int, "recording_media_coverage")
+            packet = {k: v for k, v in packet.items() if k != "clock"}
         if mode == "audio":
             _require(binding[1] == "godot_software_stereo_bus_mix" and _match(NAME, binding[2]),
                      "recording_media_coverage")
             projected = _audio_rows(target["state"], packet, binding[2])
         else:
             layer = None if ready_event == "scene.ready" else "entis_native_window_cpu_composite"
-            _require(binding == ("visual", layer or "hy_selector_cpu_submit", "mixed"),
+            _require(binding[:3] == ("visual", layer or "hy_selector_cpu_submit", "mixed"),
                      "recording_media_coverage")
             projected = _visual_rows(target["state"], packet, layer)
         _require(tuple(rows) == projected, "recording_media_coverage")
@@ -184,7 +201,11 @@ class _MediaRight:
         scope = getattr(self._session, "media_binding", None)
         _require(callable(scope), "explore_media_coverage")
         binding = scope(name)
-        _require(type(binding) is tuple and binding == self._bindings[pos], "explore_media_coverage")
+        expected = self._bindings[pos]
+        _require(type(binding) is tuple and binding == expected[:3], "explore_media_coverage")
+        if len(expected) == 4:
+            time_basis = getattr(self._session, "media_timing_basis", None)
+            _require(callable(time_basis) and time_basis(name) == expected[3], "explore_media_coverage")
         with callback() as stream:
             yield stream
         self._position += 1
@@ -200,20 +221,23 @@ def replay_recorded_reference(profile, stream, start_right, *, source, expected_
     `start_right` are code-supplied, not file-selected. The caller can require
     the same starting fields as its independently initialized right. A path may match while
     the overall catalog remains unverified. The opt-in audio and visual modes
-    accept generated fixtures only and require an independent per-edge coverage
-    admission plus an equal code-bound owned observation scope. They compare
-    bounded event presence/order, not timestamps, raw sound or rendered pixels.
+    accept generated fixtures only and compare bounded presence/order.
+    Visual timing also accepts independently provided recordings with the
+    admitted CPU scope and matched typed-consumption time basis. It compares
+    elapsed microseconds to the intermediate event, never absolute clocks,
+    logical ready times, hardware presentation, or sound output.
     No native/stock launch entry point.
     """
     source_ok = type(source) is str and source in _ORIGINS
-    mode_ok = type(mode) is str and mode in ("semantic", "audio", "visual")
+    mode_ok = type(mode) is str and mode in ("semantic", "audio", "visual", "visual_timing")
     result = {"reference_source": source if source_ok else "unverified",
               "comparison_scope": f"recorded_{mode}_path" if mode_ok else "unverified", "original_live": False}
     try:
         _require(source_ok, "recording_origin")
         _require(callable(admit_state), "recording_scope")
         _require(mode_ok and (admit_media is None if mode == "semantic"
-                             else source == "generated_fixture" and callable(admit_media)), "recording_scope")
+                             else (mode == "visual_timing" or source == "generated_fixture")
+                             and callable(admit_media)), "recording_scope")
         header, views, edges, bindings = _load(profile, stream, expected_sha256, admit_state,
                                                mode, admit_media, required_initial)
     except (ValueError, OSError, RecursionError) as err:

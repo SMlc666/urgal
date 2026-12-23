@@ -219,8 +219,25 @@ the existing packet normalizer must reproduce the recorded media rows, and
 the owned adapter must attest the same binding before dispatch. An observed
 quiet/cut can differ from a complete observed cue/mix; a missing receipt,
 gap, wrong boundary or unsupported domain cannot be treated as absence.
-These generated tests compare typed presence/order, not timing or raw media. A matching digest is not proof of
-the recording's origin or gameplay. Only supplied action windows can lead the
+These modes compare typed presence/order, not timing or raw media.
+
+Trusted code can instead choose `mode="visual_timing"` for an independently
+admitted generated or provided native-window CPU recording. Its visual
+receipt must include the scoped `clock: "entis_typed_filter_consumed_monotonic_us"`
+and a verified intermediate `mixed_us` in the closed window. The trusted
+admission supplies the matching basis, which the owned adapter must
+independently attest before any timed action. The digest and label alone
+prove neither the source nor the time basis. Each lane measures its own
+elapsed microseconds from matched typed filter consumption to the first
+mixed CPU composite; no absolute clock is shared. Only
+`visual.transition` gets the profile's `max_delta_us`. Ready, gap, and audio
+presence bits never substitute for timing evidence, and no physical
+presentation, sound latency, full cadence or original parity is inferred.
+The generated native-window test compares normal and deliberately held
+intermediates with identical final pixels, plus an unverified revision gap.
+
+A matching digest is not proof of the recording's origin or gameplay.
+Only supplied action windows can lead the
 comparison, and uncovered offers remain `recorded_offer_without_window`.
 Even a fully matching recorded path does not report overall parity. Tests
 use independently authored generated fixtures, not an original-game export.
@@ -235,21 +252,30 @@ cannot settle. The successor is nonterminal with an incomplete catalog;
 this records no hits, audio output, animation timing, or original parity.
 
 For generated development only, the in-process Hy rhythm window can run
-immediately after that Play receipt, without parking the scene thread.
-One isolated upcoming projected chart note supplies the ordinary viewport
-key. The receiver and matching judgment must occur inside that key's
-dispatch, and the next owned Musicu CPU submission seals the hit. Glyph
+inside its ordinary Play return, without parking the scene thread. The
+optional trusted in-process consumer does not change the existing public
+rhythm flag or wire. It seeks one isolated projected chart note, including
+after a long quiet lead-in, within absolute wall, chart progress, and
+stall limits. Structurally overlapping notes and unregistered glyphs are
+skipped before any binding; after a glyph is bound, a stale owner or
+changed/judged projection can never be retargeted. A later fresh paint
+must still show that exact note before the ordinary viewport key. The
+receiver and matching judgment must occur inside that key's dispatch,
+and the next owned Musicu CPU submission seals the hit. Glyph
 registration subtracts the live horizontal scroll before evaluating its
-vertical motion; ambiguous or missing frames remain unverified. Separate
-fields describe clef-area changes, sampled authored background pixels,
+vertical motion; ambiguous or missing frames remain unverified. The same
+clock guard covers submitted post-hit frames; a rewind, stall, or no
+advancing CPU sample cannot be treated as measured output. Separate fields describe clef-area changes, sampled authored background pixels,
 keysound voice start and a pre-key software stereo mix prefix. The latter
 two do not identify the keysound in the mix or measure physical playback.
 The typed admission projects only independently observed domains, never
 an unverified or contaminated packet as a difference. The generated
 `test_hy_launcher.gd -- --test-owned-rhythm-window bounced` opts into the
-real-clock check; the ordinary launcher suite checks only deterministic
-admission. No chart IDs, times, pixels or samples leave the witness, and
-no protected runner or original game uses it.
+real-clock check; `next_note` exercises long leads, overlapping and
+obscured notes, progress refusal, and normally consumed stale input. The
+ordinary launcher suite checks only deterministic admission and limits.
+No chart IDs, times, pixels or samples leave the witness, and no protected
+runner or original game uses it.
 
 ### Authored Hy port title-entry window
 

@@ -5,6 +5,7 @@ const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.
 const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
 const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
 const OwnedWire := preload("res://tools/runtime_compare/drivers/owned_explorer_wire.gd")
+const LocalChoiceSites := preload("res://tools/runtime_compare/drivers/hy_local_choice_sites.gd")
 const PREFIX := "HY_TITLE_CHANNEL_V1 "
 const ACTIONS := {"S": "start", "F": "free_play"}
 const POINTER_PREFIX := "HY_POINTER_CHANNEL_V1 "
@@ -20,19 +21,21 @@ func _run() -> void:
 	var mode := args[0] if not args.is_empty() else ""
 	var dialogue_timing := mode == "--hy-pointer-dialogue-diagnostic-v1"
 	var rhythm := mode == "--hy-pointer-rhythm-diagnostic-v1"
-	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing or rhythm
+	var local_choice := mode == "--hy-pointer-local-choice-diagnostic-v1"
+	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing or rhythm or local_choice
 	var options := args.slice(3)
 	var extended := dialogue_timing and options == PackedStringArray([
 		OwnedWire.EXTENDED_CONTINUATION_FLAG, OwnedWire.ACCEPTANCE_TIMING_FLAG])
 	var timing := continuous and (extended or options == PackedStringArray([OwnedWire.ACCEPTANCE_TIMING_FLAG]))
 	if args.size() < 3 or (not options.is_empty() and not timing) \
 			or (not continuous and mode != "--hy-title-channel-v1") or (dialogue_timing and not timing) \
-			or (rhythm and not options.is_empty()):
+			or ((rhythm or local_choice) and not options.is_empty()):
 		quit(2)
 		return
-	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm else {}
+	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm or local_choice else {}
 	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing,
-		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS, rhythm)
+		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS,
+		rhythm, local_choice)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -62,7 +65,11 @@ static func _read_request(reader: Callable, nonce: String) -> String:
 
 
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
-		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS, rhythm := false) -> Dictionary:
+		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS,
+		rhythm := false, local_choice := false) -> Dictionary:
+	if local_choice and (not continuous or diagnostic.is_empty() or timing or dialogue_timing or rhythm \
+			or action_limit != OwnedWire.CONTINUATION_ACTIONS):
+		return {}
 	if not game.is_absolute_path() or not DirAccess.dir_exists_absolute(game) or not OwnedWire.is_nonce(nonce):
 		return {}
 	var temp: DirAccess
@@ -106,12 +113,19 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 						continue
 					var stage_timing := timing and not diagnostic.is_empty()
 					var story := not timing and not diagnostic.is_empty()
-					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story, dialogue_timing, rhythm)
+					var sites := LocalChoiceSites.new() if local_choice else null
+					var choice_scope := sites.project if sites != null else Callable()
+					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story, dialogue_timing,
+						rhythm, choice_scope)
 					var codes := POINTER_ACTIONS.merged({"A": "advance"}) if story else POINTER_ACTIONS
 					if rhythm:
 						codes = codes.merged({"P": "play"})
+					if local_choice:
+						for slot in OwnedPointerSession.CHOICE_ACTIONS.size():
+							codes[str(slot)] = OwnedPointerSession.CHOICE_ACTIONS[slot]
+					var state_map := _local_choice_state if local_choice else _pointer_state.bind(rhythm)
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, codes,
-						_pointer_state.bind(rhythm), Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
+						state_map, Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
 						_project_start_timing if stage_timing else (_project_dialogue_timing if dialogue_timing else Callable()))
 					session.detach_story()
 					result = {"step": step} if step >= 0 else {}
@@ -167,6 +181,19 @@ static func _pointer_state(state: Dictionary, rhythm := false) -> Dictionary:
 		if track >= 1 and track <= 20 and code == "SR%02d" % track:
 			return {"scene": state.scene, "selection": code}
 	return {}
+
+
+# No raw VM identity reaches the wire. Even the opaque labels are local to
+# this owned child and cannot serve as names on an independent reference.
+static func _local_choice_state(state: Dictionary) -> Dictionary:
+	var scene: String = state.get("scene", "")
+	var site: String = state.get("site", "")
+	if scene == "choice_wait":
+		return {"scene": scene, "site": site} if LocalChoiceSites.valid_site(site) else {}
+	if scene == "story_wait" and site != "none":
+		return {}
+	var plain := _pointer_state(state)
+	return plain.merged({"site": "none"}) if not plain.is_empty() else {}
 
 
 # An optional in-process CPU witness. The child wire never enables this.

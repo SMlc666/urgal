@@ -32,11 +32,12 @@ var _choice_scope := Callable()
 var _choice_paint := {}
 var _rhythm_enabled: bool
 var _rhythm_paint: Array = []
+var _capture_rhythm := Callable()
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
 		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
-		rhythm_enabled := false, choice_scope := Callable()) -> void:
+		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable()) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -45,6 +46,9 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	_story_enabled = story_enabled and not acceptance_timing
 	_story_timing = story_timing and _story_enabled
 	_rhythm_enabled = rhythm_enabled
+	# In-process trusted consumer only. No wire request selects this.
+	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
+		_capture_rhythm = capture_rhythm
 	# This scope is supplied by a trusted local profile binding, never by a
 	# request/recording. It attests which authored sites can cross the wire.
 	if _story_enabled and not _story_timing and not _rhythm_enabled:
@@ -395,6 +399,16 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 						result["canvas_window"] = canvas.finish_settled(cpu.seq)
 					break
 			await tree.process_frame
+	if playing and result.get("kind") == "action" and _capture_rhythm.is_valid():
+		# Keep the same owner, ordinary frames, and audio clock running.
+		# A sidecar belongs to this Play; it is never another pipe command.
+		var one_shot := _capture_rhythm
+		_capture_rhythm = Callable() # The receipt must not cause a retained callback/witness cycle or a second window.
+		var emission: Variant = await one_shot.call(self)
+		var evidence: Dictionary = emission if typeof(emission) == TYPE_DICTIONARY else {"status": "not_run", "reason": "invalid_window"}
+		if _settled_state() != result.state:
+			result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+		result["rhythm_window"] = evidence
 	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
 		_vm.dialogue_emitted.disconnect(on_text)
 	if dialogue_witness != null:

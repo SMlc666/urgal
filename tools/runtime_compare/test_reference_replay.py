@@ -209,6 +209,97 @@ class RecordedMediaAdmissionTests(unittest.TestCase):
             called.assert_not_called()
 
 
+class RecordedVisualTimingAdmissionTests(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        from generated_explorer_pipe import NATIVE_WINDOW_TIMING_BINDING
+
+        profile, doc = deepcopy(_PROFILE), _recording("choose_a")
+        profile["events"] = {
+            "window.ready": {"fields": {"page": "str"}},
+            "action.accepted": {"fields": {"name": "str"}},
+            "visual.transition": {"fields": {"phase": "str", "layer": "str"}, "max_delta_us": 15},
+        }
+        profile["route"] = [{"expect": "window.ready"}]
+        for view in (doc["initial"], *(step["ready"] for step in doc["steps"])):
+            row = view["state"]
+            view["state"] = {"event": "window.ready", "t_us": 0, "fields": {"page": row["fields"]["scene"]}}
+        for step in doc["steps"]:
+            step["window"][-2] = {**step["ready"]["state"], "t_us": step["window"][-2]["t_us"]}
+            step["media"] = None
+        first = doc["steps"][0]
+        first["media"] = {"status": "observed", "settled_us": 31, "mixed_us": 12,
+                          "clock": NATIVE_WINDOW_TIMING_BINDING[3]}
+        first["window"].insert(2, {"event": "visual.transition", "t_us": 12,
+            "fields": {"phase": "mixed", "layer": NATIVE_WINDOW_TIMING_BINDING[1]}})
+        return profile, doc, NATIVE_WINDOW_TIMING_BINDING
+
+    @staticmethod
+    def run_timed(profile, doc, binding, launch):
+        return _run(doc, launch, profile=profile, source="provided_reference", mode="visual_timing",
+                    admit_state=lambda row: row["fields"]["page"] in ("front", "pane_a", "landing"),
+                    admit_media=lambda _a, action, *_b: binding if action == "choose_a" else ())
+
+    def test_recorded_basis_and_real_intermediate_event_required_before_launch(self):
+        def omit_mixed(doc):
+            first = doc["steps"][0]
+            first["media"]["mixed_us"] = None
+            first["window"].pop(2)
+
+        for fault in ("basis", "gap", "omit_mixed", "all_semantic", "zero", "at_ready", "after_ready",
+                      "ready_only_tolerance", "row_clock"):
+            with self.subTest(fault=fault):
+                profile, doc, binding = self.fixture()
+                first = doc["steps"][0]
+                if fault == "basis":
+                    first["media"]["clock"] = "different_clock"
+                elif fault == "gap":
+                    first["media"] = {"status": "incomplete", "reason": "capture_gap"}
+                elif fault == "omit_mixed":
+                    omit_mixed(doc)
+                elif fault == "all_semantic":
+                    first["media"] = None
+                    first["window"].pop(2)
+                    binding = ()  # Each edge is individually legal, but no timed coverage exists.
+                elif fault in ("zero", "at_ready", "after_ready"):
+                    stamp = {"zero": 0, "at_ready": 31, "after_ready": 32}[fault]
+                    first["media"]["mixed_us"] = first["window"][2]["t_us"] = stamp
+                elif fault == "ready_only_tolerance":
+                    limit = profile["events"]["visual.transition"].pop("max_delta_us")
+                    profile["events"]["window.ready"]["max_delta_us"] = limit
+                else:
+                    first["window"][2]["t_us"] = 13
+                launch = Mock()
+                report = self.run_timed(profile, doc, binding, launch)
+                expected = {"ready_only_tolerance": "recording_scope", "after_ready": "trace_clock"}.get(
+                    fault, "recording_media_coverage")
+                self.assertEqual(report["first"], {"kind": expected, "side": "left"}, report)
+                self.assertEqual(report["results"], [])
+                self.assertNotIn("recorded_path_status", report)
+                launch.assert_not_called()
+
+    def test_same_event_boundary_but_missing_or_wrong_right_basis_refuses_before_input(self):
+        profile, doc, binding = self.fixture()
+        for clock in (None, "different_clock"):
+            with self.subTest(clock=clock):
+                action = Mock()
+                fixture = SimpleNamespace(header={"schema": 1, **profile["right"], "status": "ready"},
+                    observe=lambda: deepcopy(doc["initial"]), actions={"choose_a": action, "choose_b": action},
+                    media_binding=lambda _name: binding[:3])
+                if clock is not None:
+                    fixture.media_timing_basis = lambda _name: clock
+
+                @contextmanager
+                def start():
+                    yield fixture
+
+                report = self.run_timed(profile, doc, binding, start)
+                self.assertEqual(report["status"], "not_run", report)
+                self.assertEqual(report["results"][-1]["first"], {"kind": "explore_media_coverage", "side": "right"})
+                self.assertNotIn("recorded_path_status", report)
+                action.assert_not_called()
+
+
 class RecordedReferenceTests(unittest.TestCase):
     def test_admits_two_paths_without_inventing_an_unrecorded_branch(self):
         for choice in ("choose_a", "choose_b"):
