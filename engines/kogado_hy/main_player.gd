@@ -1321,6 +1321,7 @@ func _process(delta: float) -> void:
 		return
 
 	if app_state == AppState.OPENING:
+		var previous_elapsed := opening_elapsed
 		opening_elapsed += delta
 		if opening_mpeg_active and opening_decoder != null:
 			opening_frame_accum += delta
@@ -1337,16 +1338,16 @@ func _process(delta: float) -> void:
 		else:
 			if opening_elapsed >= opening_duration:
 				finish_opening(OpeningStop.LOGO_DEADLINE)
-			else:
+			elif extra_ui_renderer.opening_logo_changed(previous_elapsed, opening_elapsed, opening_duration):
 				_render_current_state()
 		return
 
 	if app_state == AppState.ENDING:
 		ending_elapsed += delta
-		extra_ui_renderer.ending_timeline.step_seconds(delta)
+		var stepped := extra_ui_renderer.ending_timeline.step_seconds(delta)
 		if extra_ui_renderer.ending_timeline.is_finished:
 			finish_ending()
-		else:
+		elif stepped:
 			_render_current_state()
 		return
 
@@ -1823,7 +1824,7 @@ func _render_current_state() -> void:
 	elif app_state == AppState.OPENING:
 		if not opening_mpeg_active:
 			# Present the first visible Hy tick immediately, without advancing the timeout.
-			extra_ui_renderer.render_opening_frame(maxf(opening_elapsed, 1.0 / 30.0), opening_duration)
+			extra_ui_renderer.render_opening_frame(maxf(opening_elapsed, HyExtraUiRenderer.OPENING_FIRST_TICK), opening_duration)
 	elif app_state == AppState.ENDING:
 		extra_ui_renderer.render_ending_frame(ending_elapsed, ending_duration)
 

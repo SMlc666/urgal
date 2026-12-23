@@ -3,6 +3,8 @@ extends KogadoHyMainPlayer
 ## Standalone entry only. The player, codec and all game logic belong to the
 ## root Urgal project. Do not change launcher settings when embedded in a test.
 const VIEWPORT_SIZE := Vector2i(640, 480)
+const DesktopMode := preload("res://addons/urgal_core/platform/desktop_window_mode.gd")
+var _desktop_mode := DesktopMode.new()
 
 
 static func resolve_game_dir(args: PackedStringArray, kogado_dir: String, urgal_dir: String) -> String:
@@ -31,5 +33,15 @@ func _ready() -> void:
 		push_error("Kogado Hy: could not load the title and entry script from the selected directory")
 		get_tree().quit(1)
 		return
+	engine.desktop_fullscreen_requested.connect(_select_desktop_mode, CONNECT_DEFERRED)
 	print("[Kogado Hy] Standalone title ready: %s (%dx%d)" % [
 		engine.profile.get_game_id(), framebuffer.logical_size.x, framebuffer.logical_size.y])
+
+
+func _select_desktop_mode(fullscreen: bool) -> void:
+	if is_inside_tree() and get_tree().current_scene == self:
+		_desktop_mode.select(DesktopMode.x11_root(self), fullscreen)
+
+
+func _exit_tree() -> void:
+	_desktop_mode.restore()

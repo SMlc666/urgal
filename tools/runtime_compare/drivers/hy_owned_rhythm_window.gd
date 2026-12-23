@@ -17,6 +17,7 @@ const BIND_LEAD := M.WIN_BAD - 256
 const MAX_GAP_US := 85_000
 const MAX_TICKS := 18
 const POST_MS := 780
+const CLEF_FIRST_STEP := 4
 const REFUSALS := [
 	"rhythm_unverified", "invalid_window", "owner_changed", "glyph_source_unavailable", "no_manual_note",
 	"chart_budget", "note_overlap", "progress_budget", "clock_regressed", "clock_stalled",
@@ -27,7 +28,7 @@ const REFUSALS := [
 ]
 const OUTPUTS := {
 	"note_motion": ["bounced", "stationary"],
-	"treble": ["animated", "unchanged_samples"],
+	"treble": ["animated", "animated_prefix", "unchanged_samples"],
 	"upper_art": ["matched_samples", "different_samples"],
 	"software_mix": ["nonquiet", "quiet_prefix"],
 	"key_voice": ["started"],
@@ -79,7 +80,12 @@ var _hit_seq := -1
 var _last_pose_tick := -1
 var _poses: Array[int] = []
 var _clef_points: Array[Vector2i] = []
+var _clef_bounds := Rect2i()
+var _clef_painted_phase := -1
 var _clef_pre := PackedInt32Array()
+var _clef_neutral_layer := PackedInt32Array()
+var _clef_onset_phase := -1
+var _clef_prefix: Array[Array] = []
 var _clef_changed := false
 var _clef_returned := false
 var _clef_interrupted := false
@@ -271,6 +277,7 @@ func _painted(fb: UrgalFramebuffer, chart: HyMusicuController, seq: int) -> void
 	_paint_seq = seq
 	_paint_cursor = chart.current_pcm_pos
 	_last_paint_us = _canvas_us
+	_clef_painted_phase = chart.clef_phase
 	if _hit_tick < 0:
 		return
 	var age := chart._visual_tick - _hit_tick
@@ -288,6 +295,10 @@ func _painted(fb: UrgalFramebuffer, chart: HyMusicuController, seq: int) -> void
 		_poses.append(_dy())
 	if not _clef_pre.is_empty() and not _clef_interrupted:
 		var clef := _ink(_clef_points)
+		if not _clef_neutral_layer.is_empty() and age >= 0 and age <= CLEF_FIRST_STEP \
+				and _clef_prefix.size() <= CLEF_FIRST_STEP:
+			var layer := _clef_layer(chart.clef_phase) if age in [0, CLEF_FIRST_STEP] else PackedInt32Array()
+			_clef_prefix.append([age, chart.clef_phase, clef, layer])
 		if clef != _clef_pre:
 			_clef_changed = true
 		elif _clef_changed and age >= 4:
@@ -344,6 +355,7 @@ func _note_committed(pcm: int, key: String, tier: int, points: int, stamp: int) 
 		and pcm == _row.pcm_pos and key == _key and tier in [M.Judgment.GREAT, M.Judgment.GOOD] and points > 0
 	if _receipt_ok:
 		_hit_tick = _chart._visual_tick
+		_clef_onset_phase = 2 * tier
 		_commit_us = stamp
 		_hit_cursor = _chart.current_pcm_pos
 		var committed_ms := int(stamp / 1000)
@@ -458,6 +470,8 @@ func _fire(tree: SceneTree) -> Dictionary:
 	var audio := _player.audio_mgr
 	var art := _background()
 	_clef_pre = _ink(_clef_points)
+	if not _clef_pre.is_empty() and _clef_painted_phase == 2:
+		_clef_neutral_layer = _clef_layer(2)
 	if not _live() or not _same_projection() or not _fresh_paint():
 		return _unknown("candidate_stale")
 	if Time.get_ticks_msec() >= _deadline_ms:
@@ -504,6 +518,8 @@ func _fire(tree: SceneTree) -> Dictionary:
 			treble = "animated"
 		elif not _clef_pre.is_empty() and not _clef_changed and _last_pose_tick >= MAX_TICKS:
 			treble = "unchanged_samples"
+	elif _proved_clef_prefix(_clef_pre, _clef_neutral_layer, _clef_onset_phase, _clef_prefix):
+		treble = "animated_prefix" # Only the portion sealed before the independent MISS.
 	return {"status": "observed", "note_motion": _motion(), "treble": treble, "upper_art": art,
 		"key_voice": "started" if voice_started else "unverified"}
 
@@ -532,7 +548,8 @@ func _prepare_clef() -> void:
 	var art := _renderer.surface_renderer.load_surface("SR/SongGclef")
 	if art == null or not art.is_valid() or not _renderer.tree.visible("GClef"):
 		return
-	var bounds := _renderer.tree.rect("GClef").intersection(Rect2i(Vector2i.ZERO, _fb.logical_size))
+	_clef_bounds = _renderer.tree.rect("GClef")
+	var bounds := _clef_bounds.intersection(Rect2i(Vector2i.ZERO, _fb.logical_size))
 	# Sample only portions of the authored clef backing no scrolling note
 	# or other visible authored panel can reach.
 	for y in range(bounds.position.y, bounds.end.y, 3):
@@ -542,6 +559,65 @@ func _prepare_clef() -> void:
 				_clef_points.append(point)
 				if _clef_points.size() >= 512:
 					return
+
+
+# Read the authored keyed layer already built by the real renderer. Never
+# ask it to draw, alter the phase, or substitute its layer for the CPU frame.
+func _clef_layer(phase: int) -> PackedInt32Array:
+	var tree := _renderer.tree
+	var state: Dictionary = tree.node("GClef").get("state", {})
+	var tile := Rect2i(Vector2i.ZERO, _clef_bounds.size)
+	if not tree.visible("GClef") or tree.rect("GClef") != _clef_bounds or tree.frame("GClef") != 0 \
+			or state.get("asset") != "SR/SongGclef" or state.get("blocks") != 1 \
+			or state.get("offset", Vector2i.ZERO) != Vector2i.ZERO or state.get("alpha", 255) != 255 \
+			or state.get("tile", tile) != tile or state.has("blit"):
+		return PackedInt32Array()
+	var art: UrgalSurface = _renderer._clef_cache.get(phase)
+	if art == null or not art.is_valid() or art.image.get_size() != _clef_bounds.size:
+		return PackedInt32Array()
+	var rgba := PackedInt32Array()
+	for point in _clef_points:
+		rgba.append(art.image.get_pixelv(point - _clef_bounds.position).to_rgba32())
+	return rgba
+
+
+# At least four unoccluded points must separate a pair in both the known
+# drawn layer and the actual composited CPU frames. Transparent edges can
+# expose the background; wherever the layer is opaque its color must match.
+static func _clef_edge(a: PackedInt32Array, a_layer: PackedInt32Array,
+		b: PackedInt32Array, b_layer: PackedInt32Array) -> bool:
+	if a.size() != a_layer.size() or a.size() != b.size() or a.size() != b_layer.size():
+		return false
+	var matches := 0
+	for i in a.size():
+		var la := a_layer[i] & 255
+		var lb := b_layer[i] & 255
+		if (la != 0 and la != 255) or (lb != 0 and lb != 255) or (la == 0 and lb == 0) \
+				or a_layer[i] == b_layer[i] or a[i] == b[i]:
+			continue
+		if (la == 255 and a[i] != a_layer[i]) or (lb == 255 and b[i] != b_layer[i]):
+			continue
+		matches += 1
+		if matches == 4:
+			return true
+	return false
+
+
+static func _proved_clef_prefix(neutral: PackedInt32Array, neutral_layer: PackedInt32Array,
+		onset: int, frames: Array[Array]) -> bool:
+	if onset not in [2 * M.Judgment.GOOD, 2 * M.Judgment.GREAT] or frames.size() != CLEF_FIRST_STEP + 1:
+		return false
+	var raised: Array = frames[0]
+	var step: Array = frames[CLEF_FIRST_STEP]
+	for i in frames.size():
+		var sample: Array = frames[i]
+		if sample[0] != i or sample[1] != onset - int(i == CLEF_FIRST_STEP):
+			return false
+		if i < CLEF_FIRST_STEP and sample[2] != raised[2]:
+			return false
+	return _clef_edge(neutral, neutral_layer, raised[2], raised[3]) \
+		and _clef_edge(raised[2], raised[3], step[2], step[3]) \
+		and _clef_edge(neutral, neutral_layer, step[2], step[3])
 
 
 func _ink(points: Array[Vector2i]) -> PackedInt32Array:

@@ -107,6 +107,10 @@ func commit_stage_actors(chars: Array, move_mode: int = 0) -> void:
 	stage_actors.commit(chars, vfs, load_surface, move_mode)
 
 
+func has_cached_surface(virtual_path: String) -> bool:
+	return _surface_cache.has(virtual_path)
+
+
 func load_surface(virtual_path: String) -> UrgalSurface:
 	if _surface_cache.has(virtual_path):
 		return _surface_cache[virtual_path]

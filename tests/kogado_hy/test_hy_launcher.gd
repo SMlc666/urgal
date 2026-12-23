@@ -328,6 +328,12 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			for panel: Dictionary in musicu.children:
 				if panel.name == "FrameRight":
 					panel.props.merge({"OffsetX": 155, "OffsetY": 325, "SizeX": 430, "SizeY": 155}, true)
+		if rhythm == "live_post_flat_clef":
+			# The real renderer uses a static keyed fallback if the authored
+			# panel does not provide an animation-sized backing.
+			for panel: Dictionary in musicu.children:
+				if panel.name == "GClef":
+					panel.props.SizeX = 64
 		stream.store_buffer(TitleFixture.serialize(musicu))
 	stream.close()
 	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
@@ -404,7 +410,7 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 					chart = "88200,1,key1,d\n88280,1,key1,f\n238140,2.7,key1,i\n423360,4.8,key1,d"
 				"live_far":
 					chart = "1411200,16,key1,v"
-				"live_post_late_miss":
+				"live_post_late_miss", "live_post_flat_clef":
 					# A later independently rendered row expires after the
 					# target's fifth bounce pose, but before the clef can seal.
 					chart = "88200,1,key1,d\n111132,1.26,key1,l\n352800,4,key1,w"
@@ -1068,6 +1074,40 @@ func _check_typed_rhythm_outputs() -> void:
 		"Only finite closed rhythm refusal labels cross admission")
 	_check_post_hit_clock_guard()
 	_check_post_hit_commit_guard()
+	_check_clef_prefix_guard()
+
+
+func _check_clef_prefix_guard() -> void:
+	var base := PackedInt32Array()
+	var neutral_layer := PackedInt32Array()
+	var onset := PackedInt32Array()
+	var decay := PackedInt32Array()
+	var decay_layer := PackedInt32Array()
+	var ink := 0x083719ff
+	var backdrop := 0x000000ff
+	for i in 12:
+		base.append(ink if i < 4 else backdrop)
+		neutral_layer.append(ink if i < 4 else 0)
+		onset.append(ink)
+		decay.append(ink if i < 8 else backdrop)
+		decay_layer.append(ink if i < 8 else 0)
+	var frames: Array[Array] = []
+	for i in 5:
+		frames.append([i, 6 if i < 4 else 5, onset if i < 4 else decay, onset if i < 4 else decay_layer])
+	_check(RhythmWindow._proved_clef_prefix(base, neutral_layer, 6, frames),
+		"Five consecutive owned visual opportunities with two projected nonneutral CPU poses can prove only the clef prefix")
+	var logical_only: Array[Array] = frames.duplicate(true)
+	logical_only[4][2] = onset
+	var skip: Array[Array] = frames.duplicate(true)
+	skip[3][0] = 4
+	var wrong_ink: Array[Array] = frames.duplicate(true)
+	wrong_ink[4][2] = PackedInt32Array([1,2,3,4,5,6,7,8,9,10,11,12])
+	_check(not RhythmWindow._proved_clef_prefix(base, neutral_layer, 6, logical_only)
+		and not RhythmWindow._proved_clef_prefix(base, neutral_layer, 6, skip)
+		and not RhythmWindow._proved_clef_prefix(base, neutral_layer, 6, wrong_ink)
+		and not RhythmWindow._proved_clef_prefix(base, PackedInt32Array(), 6, frames)
+		and not RhythmWindow._proved_clef_prefix(base, neutral_layer, 5, frames),
+		"Missing baseline backing, skipped age, unsupported onset, logical-only decay or unrelated raster are not clef evidence")
 
 
 func _check_post_hit_commit_guard() -> void:
@@ -1143,7 +1183,7 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 	if expected == "next_note":
 		modes = ["live_long", "live_overlap", "live_skip_overlap", "live_hidden", "live_far", "live_stale"]
 	elif expected == "post_hit":
-		modes = ["live_post_late_miss", "live_post_early_miss", "live_post_extra_key",
+		modes = ["live_post_late_miss", "live_post_flat_clef", "live_post_early_miss", "live_post_extra_key",
 			"live_post_paint_gap", "live_post_owner", "live_overlap"]
 	var stops := {"live_overlap": "note_overlap", "live_hidden": "note_projection_unobserved",
 		"live_far": "progress_budget", "live_stale": "candidate_stale",
@@ -1250,14 +1290,15 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 		var stop: String = "glyph_source_unavailable" if expected == "unknown_glyph" else stops.get(mode, "")
 		if not stop.is_empty():
 			wanted = {"status": "not_run", "reason": stop}
-		var late_miss := mode == "live_post_late_miss"
+		var late_miss := mode in ["live_post_late_miss", "live_post_flat_clef"]
 		if late_miss:
-			wanted["treble"] = "unverified"
-		var domains := 0 if not stop.is_empty() else (4 if late_miss else 5)
+			wanted["treble"] = "animated_prefix" if mode == "live_post_late_miss" else "unverified"
+		var domains := 0 if not stop.is_empty() else (4 if mode == "live_post_flat_clef" else 5)
 		var admitted := RhythmWindow.admit_outputs(observed)
 		var matched := observed == wanted and admitted.size() == domains and RhythmWindow.admit_refusal(observed) == stop
 		if late_miss:
-			matched = matched and not admitted.has("treble") and seen.hits == 1 and seen.misses == 1 and seen.late \
+			matched = matched and admitted.has("treble") == (mode == "live_post_late_miss") \
+				and seen.hits == 1 and seen.misses == 1 and seen.late \
 				and seen.before_miss == [16, 12, 8, 4, 0] and seen.keys == 1 and seen.bound == 1
 		elif mode == "live_post_early_miss":
 			matched = matched and seen.hits == 1 and seen.misses == 1 and not seen.late \

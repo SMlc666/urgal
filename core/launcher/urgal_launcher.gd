@@ -11,6 +11,8 @@ var input_bus: UrgalInputBus = UrgalInputBus.new()
 var save_sandbox: UrgalSaveSandbox = UrgalSaveSandbox.new()
 const PostFilterHost := preload("res://addons/urgal_core/render/filters/post_filter_host.gd")
 const PostFilterChain := preload("res://addons/urgal_core/render/filters/post_filter_chain.gd")
+const DesktopMode := preload("res://addons/urgal_core/platform/desktop_window_mode.gd")
+var _desktop_mode := DesktopMode.new()
 
 var compositor: UrgalLayerCompositor = null
 var post_filter_host: PostFilterHost = null
@@ -165,6 +167,7 @@ func _activate(
 	stop_game()
 	active_engine = eng
 	active_player = player
+	eng.desktop_fullscreen_requested.connect(_select_desktop_mode.bind(eng.get_instance_id()), CONNECT_DEFERRED)
 	active_patches = resolved_patches.duplicate()
 	vfs = eng.vfs
 	input_bus = eng.input_bus
@@ -191,6 +194,17 @@ func _activate(
 	}
 
 
+func _select_desktop_mode(fullscreen: bool, engine_id: int) -> void:
+	if mobile != null or active_engine == null or active_engine.get_instance_id() != engine_id \
+			or not is_instance_valid(active_player) or active_player.get_viewport() != get_viewport():
+		return
+	_desktop_mode.select(DesktopMode.x11_root(self), fullscreen)
+
+
+func _exit_tree() -> void:
+	_desktop_mode.restore()
+
+
 func stop_game() -> void:
 	if active_engine == null:
 		return
@@ -198,6 +212,7 @@ func stop_game() -> void:
 	active_engine = null
 	active_player = null
 	active_patches.clear()
+	_desktop_mode.restore()
 	ending.shutdown()
 	detach_post_filters()
 	if ending.vfs != null:

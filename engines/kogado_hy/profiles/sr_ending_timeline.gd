@@ -108,15 +108,17 @@ func reset(variant_id: int = 0) -> void:
 		star_y[i] = (_rng.randi() % 480) << 8
 
 
-func step_seconds(delta_sec: float) -> void:
+# Render state is touched only by the fixed ticks, not by their fractional debt.
+func step_seconds(delta_sec: float) -> bool:
 	if is_finished:
-		return
+		return false
 	_time_accum += maxf(0.0, delta_sec)
 	var ticks := floori(_time_accum / TICK_SEC + 0.000001)
 	if ticks <= 0:
-		return
+		return false
 	_time_accum -= float(ticks) * TICK_SEC
 	advance_ticks(ticks)
+	return true
 
 
 func advance_ticks(delta_ticks: int) -> void:

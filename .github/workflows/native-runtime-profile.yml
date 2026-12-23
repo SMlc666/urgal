@@ -582,7 +582,7 @@ jobs:
             if ($rows.Count -ne 1 -or $rows[0] -isnot [string] -or $rows[0].Length -gt 512) { return $null }
             $head = '\A(?<head>\{"first":\{"kind":"original_not_run"\},"original":"not_run","right":\{"catalog_complete":false,"frontier":"actions_unverified","rhythm_ready":true,)'
             $tail = '(?<tail>"status":"observed","verified_steps":[2-8]\},"status":"not_run"\})\z'
-            $seen = '\{"key_voice":"(?:started|unverified)","note_motion":"(?<motion>bounced|stationary|unverified)","software_mix":"(?:nonquiet|quiet_prefix|unverified)","status":"observed","treble":"(?:animated|unchanged_samples|unverified)","upper_art":"(?:matched_samples|different_samples|unverified)"\}'
+            $seen = '\{"key_voice":"(?:started|unverified)","note_motion":"(?<motion>bounced|stationary|unverified)","software_mix":"(?:nonquiet|quiet_prefix|unverified)","status":"observed","treble":"(?:animated|animated_prefix|unchanged_samples|unverified)","upper_art":"(?:matched_samples|different_samples|unverified)"\}'
             $reasons = 'rhythm_unverified|invalid_window|owner_changed|glyph_source_unavailable|no_manual_note|chart_budget|note_overlap|progress_budget|clock_regressed|clock_stalled|candidate_stale|input_unverified|projection_budget|note_projection_unobserved|candidate_window_elapsed|wall_budget|key_or_paint_unverified|post_hit_owner_changed|post_hit_paint_gap|post_hit_competing_input|post_hit_competing_commit|post_hit_miss_interference|post_hit_clock_unobserved'
             $refused = '\{"reason":"(?:' + $reasons + ')","status":"not_run"\}'
             $result = [regex]::Match($rows[0], $head + '"rhythm_window":(?<window>' + $seen + '|' + $refused + '),' + $tail)
