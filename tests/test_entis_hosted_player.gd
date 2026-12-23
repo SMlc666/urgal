@@ -174,12 +174,14 @@ const GENERATED_CANCEL_INDEX := {"config": 19, "continue": 37, "popup": 63}
 const STAGED_CANCEL_INDEX := {"config": 9, "continue": 12, "popup": 25}
 
 
-static func _staged_discovery_objects(story := false, foreign_window := false) -> PackedByteArray:
+static func _staged_discovery_objects(story := false, foreign_window := false, named_modals := false) -> PackedByteArray:
 	# The VM resolves the native UI window from the fifth data entry.
 	var classes := {"form": "Sprite", "config": "Sprite", "continue": "Sprite", "popup": "Sprite",
 		"window": "Window", "receipt": "WndSpriteCmd", "next_command": "WndSpriteCmd", "skin": "ResourceManager"}
 	for mode: String in STAGED_CANCEL_INDEX:
 		classes[mode + "_filter"] = "InputFilter"
+	if named_modals:
+		classes.merge({"named_config": "ConfigWindow", "named_load": "LoadSaveWindow"})
 	if story:
 		classes.merge({"story_screen": "AdvScreen", "story_message": "MessageFrame", "story_sprite": "MessageSprite", "story_filter": "InputFilter"})
 		if foreign_window:
@@ -364,6 +366,69 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 	_write_program(path, code, functions, _staged_discovery_objects(story, story_control.begins_with("story-advance") and story_control.ends_with("-foreign")) if staged else PackedByteArray())
 
 
+# Ordinary script calls, not assigned VM state. Only this generated fixture
+# places distinct real modal polls at the reviewed title profile boundaries.
+static func _pad_modal_fixture(code: PackedByteArray, at: int) -> PackedByteArray:
+	assert(at >= code.size() + 5)
+	code += PackedByteArray([6]) + _u32(at - code.size() - 5)
+	var padding := PackedByteArray()
+	padding.resize(at - code.size())
+	padding.fill(1)
+	return code + padding
+
+
+static func _named_modal_poller(code: PackedByteArray, function: String, receiver: String,
+		sprite: String, page: String, poll_return: int) -> PackedByteArray:
+	code += PackedByteArray([4]) + _name(function) + _u32(1) + PackedByteArray([0]) + _name(receiver) + _name("this")
+	code += _csx_create_form(sprite, page)
+	var poll := _csx_call("GetCommand", 0)
+	var at := poll_return - poll.size()
+	code = _pad_modal_fixture(code, at) + poll + PackedByteArray([1])
+	return code + PackedByteArray([6]) + _u32((at - code.size() - 5) & 0xffffffff)
+
+
+static func _write_named_modal_fixture(path: String, mode: String) -> void:
+	var entries := {"main": 0}
+	var code := _csx_enter("main") + _csx_load_staged_discovery()
+	var restart := code.size()
+	code += _csx_call("Title", 0)
+	code += PackedByteArray([6]) + _u32((restart - code.size() - 5) & 0xffffffff)
+	entries["Title"] = code.size()
+	code += _csx_enter("Title") + _csx_clear_roots() + _csx_attach_root("form")
+	code += _csx_create_form()
+	var title_poll := code.size()
+	code += _csx_call("GetCommand", 0)
+	code += PackedByteArray([7, 0]) + _u32((title_poll - code.size() - 6) & 0xffffffff)
+	var config_at := 0x1200
+	var load_call := _csx_clear_roots() + _csx_attach_root("continue")
+	load_call += _story_field("named_load", "fLoad", _csx_int(0 if mode == "named-modals-save" else -1))
+	load_call += _csx_data("named_load") + _csx_call("run", 1, true)
+	var load_at := 0x27233 - load_call.size()
+	for choice: String in ["config", "continue"]:
+		code += _csx_data("receipt") + PackedByteArray([10, 6]) + _name("strID")
+		code += _csx_string(ENTIS_COMPARE.TITLE_DISCOVERY[choice]) + PackedByteArray([14, 1, 7, 0]) + _u32(5)
+		var to_load := choice == "continue" or mode == "named-modals-swapped"
+		code += PackedByteArray([6]) + _u32(((load_at if to_load else config_at) - code.size() - 5) & 0xffffffff)
+	code += PackedByteArray([6]) + _u32((title_poll - code.size() - 5) & 0xffffffff)
+	entries["GetCommand"] = code.size()
+	code += _csx_enter("GetCommand") + _csx_poll("receipt", 20)
+	code += _csx_int(5) + _csx_call("Sleep", 1) + PackedByteArray([1, 9, 0])
+	code = _pad_modal_fixture(code, config_at) + _csx_clear_roots() + _csx_attach_root("config")
+	code += _csx_data("named_config") + _csx_call("run", 1, true) + PackedByteArray([9, 1])
+	code = _pad_modal_fixture(code, load_at) + load_call + PackedByteArray([9, 1])
+	entries["LoadSaveWindow::run"] = code.size()
+	code = _named_modal_poller(code, "LoadSaveWindow::run", "LoadSaveWindow", "continue",
+		"ID_PAGE_SAVE" if mode == "named-modals-save" else "ID_PAGE_LOAD", 0x33cba)
+	entries["ConfigWindow::run"] = code.size()
+	code = _named_modal_poller(code, "ConfigWindow::run", "ConfigWindow", "config",
+		"ID_PAGE_LOAD" if mode == "named-modals-wrong-page" else "ID_PAGE_CONFIG", 0x37622)
+	var functions := _u32(1) + _u32(code.size()) + _u32(0) + _u32(entries.size())
+	for name: String in entries:
+		functions += _u32(entries[name]) + _name(name)
+	code += _csx_int(7) + PackedByteArray([9, 0])
+	_write_program(path, code, functions, _staged_discovery_objects(false, false, true))
+
+
 static func _write_fixture_bytes(path: String, bytes: PackedByteArray) -> bool:
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
@@ -374,7 +439,7 @@ static func _write_fixture_bytes(path: String, bytes: PackedByteArray) -> bool:
 	return ok
 
 
-static func _staged_entis_forms(config_button: bool, story := false) -> PackedByteArray:
+static func _staged_entis_forms(config_button: bool, story := false, named_modals := false) -> PackedByteArray:
 	var xml := '<forms><image id="demo_pixel" src="tile.eri"/><style id="demo"><normal image="demo_pixel"/></style>'
 	xml += '<page id="generated_form" width="192" height="96">'
 	if config_button:
@@ -382,8 +447,16 @@ static func _staged_entis_forms(config_button: bool, story := false) -> PackedBy
 	if story:
 		xml += '<button id="ID_START" style="demo" x="80" y="40"/>'
 	xml += '<button id="ID_CONTINUE" style="demo" x="24" y="57"/></page>'
-	xml += '<page id="generated_config" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/></page></forms>'
-	return _pack_staged_forms(xml)
+	xml += '<page id="generated_config" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/></page>'
+	if named_modals:
+		xml += '<page id="ID_PAGE_SAVE_INDEX" width="20" height="16"><image rsrc="demo_pixel"/></page>'
+		for page: String in ["ID_PAGE_CONFIG", "ID_PAGE_LOAD", "ID_PAGE_SAVE"]:
+			xml += '<page id="%s" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/>' % page
+			if page != "ID_PAGE_CONFIG":
+				for i in range(1, 10):
+					xml += '<object id="ID_SELECT%02d" style="ID_PAGE_SAVE_INDEX" x="%d" y="50"/>' % [i, 30 * i]
+			xml += '</page>'
+	return _pack_staged_forms(xml + '</forms>')
 
 
 static func _pack_staged_forms(xml: String) -> PackedByteArray:
@@ -418,13 +491,14 @@ static func _pack_staged_forms(xml: String) -> PackedByteArray:
 # forms and input XML through its ordinary launcher/CSX runtime.
 func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 	var dir := DirAccess.open(args[0]) if args.size() == 2 and args[0].is_absolute_path() else null
-	if dir == null or args[1] not in ["both", "continue-only", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"] \
+	if dir == null or args[1] not in ["both", "continue-only", "named-modals", "named-modals-swapped", "named-modals-save", "named-modals-wrong-page", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"] \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return
+	var named := args[1].begins_with("named-modals")
 	var system := dir.get_current_dir().path_join("game/system")
 	if DirAccess.make_dir_recursive_absolute(system) != OK or not _write_fixture_bytes(
-			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] != "continue-only", args[1].begins_with("story"))):
+			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] != "continue-only", args[1].begins_with("story"), named)):
 		quit(2)
 		return
 	for mode: String in STAGED_CANCEL_INDEX:
@@ -442,7 +516,10 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 		if not _write_fixture_bytes(system.path_join("story.xml"), ("<filter>" + mapping + "</filter>").to_utf8_buffer()):
 			quit(2)
 			return
-	_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true, -1, -1, true, args[1] if args[1].begins_with("story") else "")
+	if named:
+		_write_named_modal_fixture(system.path_join("yosuga.csx"), args[1])
+	else:
+		_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true, -1, -1, true, args[1] if args[1].begins_with("story") else "")
 	print("ENTIS_GENERATED_INPUT_FIXTURE=READY")
 	quit(0)
 

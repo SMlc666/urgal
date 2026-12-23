@@ -14,8 +14,9 @@ const CLEF_STRIPE_BOUNDS := [
 	Vector4i(30, 64, 53, 149), Vector4i(28, 58, 53, 152), Vector4i(26, 52, 54, 155),
 	Vector4i(24, 45, 54, 158),
 ]
-const CHART := "0,0,@,L\n0,0,key1,d\n352800,4,key1,s"
+const CHART := "0,0,@,L\n0,0,key1,e\n352800,4,key1,s"
 const BG_SAMPLE := Vector2i(410, 200)
+const MIX_PROBE_FRAMES := 4096
 var failures := 0
 var _fixtures: DirAccess
 
@@ -76,7 +77,8 @@ func _adp(samples: int) -> PackedByteArray:
 	var data := "ADP1".to_ascii_buffer()
 	data.resize(16 + int(samples / 2))
 	for i in range(16, data.size()):
-		data[i] = 0x80
+		# Fixed-step ADP ramp and back down, yielding audible, bounded generated PCM.
+		data[i] = 0x33 if (i - 16) % 128 < 64 else 0xbb
 	data.encode_u32(4, samples)
 	data.encode_u32(8, 8000)
 	data.encode_u32(12, 1)
@@ -95,7 +97,7 @@ func _make_suite() -> bool:
 		if not _pack(song_dir.path_join(path), {"Song.txt":"Synthetic\nTitle\nOwned".to_ascii_buffer(),
 				"song.csv":CHART.to_ascii_buffer(), "songbg.png":img.image.save_png_to_buffer()}):
 			return false
-	return _pack(song_dir.path_join("Key.pak"), {"key1.adp":_adp(128)}) \
+	return _pack(song_dir.path_join("Key.pak"), {"key1.adp":_adp(6400)}) \
 		and _file(song_dir.path_join("song.adp"), _adp(48000))
 
 
@@ -110,12 +112,15 @@ func _key(code: Key) -> void:
 	root.push_input(release, true)
 
 
-func _click_config(p: KogadoHyMainPlayer, id: String) -> void:
+func _click_config(p: KogadoHyMainPlayer, id: String, slider := -1) -> void:
 	var target: Rect2i = p.system_ui_renderer.config_layout.rect(id)
 	_need(target.has_area(), "Config has active Musicu control: " + id)
+	var point := target.get_center()
+	if slider >= 0:
+		point.x = target.position.x + 4 if slider == 0 else target.end.x - 4
 	for down in [true, false]:
 		var event := InputEventMouseButton.new()
-		event.position = Vector2(target.get_center()) + Vector2(0.5, 0.5)
+		event.position = Vector2(point) + Vector2(0.5, 0.5)
 		event.button_index = MOUSE_BUTTON_LEFT
 		event.pressed = down
 		root.push_input(event, true)
@@ -162,6 +167,116 @@ func _wait_track(p: KogadoHyMainPlayer) -> bool:
 	while Time.get_ticks_msec() < deadline and p._performance.pending:
 		await process_frame
 	return p.app_state == p.AppState.MUSICU and p._performance.error.is_empty() and p.engine.musicu.is_playing
+
+
+
+func _launch_fixture_role(p: KogadoHyMainPlayer, story: bool) -> bool:
+	if story:
+		p.app_state = p.AppState.AVG
+		p.engine.vm.code = PackedByteArray([0x7c, 0])
+		p.engine.vm.stack.assign([217]) # authored SR17 mode 2 / Event2
+		_need(p.engine.vm.step() and p.engine.vm.waiting_rhythm and p.musicu_return_to_avg,
+			"real 0x7c enters story rhythm and retains its VM wait")
+	else:
+		_need(p.open_song_select() and p.selected_song_code() == SONG, "isolated actual Free Play selection")
+		_key(KEY_ENTER)
+		_need(p.app_state == p.AppState.MUSICU and not p.musicu_return_to_avg, "real Window input begins Free Play")
+		p._process(33.0 / 30.0) # finish existing Wait fade, not as a judgment delta
+	var ready := await _wait_track(p)
+	_need(ready, "sound transport starts the actual prepared chart (story=%s): %s" % [story, p._performance.error])
+	return ready
+
+
+func _option_capture(bus_name: StringName) -> AudioEffectCapture:
+	var bus := AudioServer.bus_count
+	AudioServer.add_bus()
+	AudioServer.set_bus_name(bus, bus_name)
+	var capture := AudioEffectCapture.new()
+	AudioServer.add_bus_effect(bus, capture)
+	return capture
+
+
+func _option_mixed_peaks(main: AudioEffectCapture, key: AudioEffectCapture) -> Vector2:
+	var deadline := Time.get_ticks_msec() + 1500
+	while Time.get_ticks_msec() < deadline and (not main.can_get_buffer(MIX_PROBE_FRAMES) or not key.can_get_buffer(MIX_PROBE_FRAMES)):
+		await create_timer(0.008).timeout
+	if not main.can_get_buffer(MIX_PROBE_FRAMES) or not key.can_get_buffer(MIX_PROBE_FRAMES):
+		return Vector2(-1.0, -1.0)
+	var peaks := Vector2.ZERO
+	for frame in main.get_buffer(MIX_PROBE_FRAMES):
+		peaks.x = maxf(peaks.x, maxf(absf(frame.x), absf(frame.y)))
+	for frame in key.get_buffer(MIX_PROBE_FRAMES):
+		peaks.y = maxf(peaks.y, maxf(absf(frame.x), absf(frame.y)))
+	return peaks
+
+
+func _check_music_option_routes() -> void:
+	# Choose opposing switches and change them on each side. A fixture that
+	# selects both ON could pass even if the entry lanes read the same field.
+	for profile in [[true, true], [true, false], [false, true], [false, false]]:
+		var story: bool = profile[0]
+		var auto_adv: bool = profile[1]
+		var automatic := story == auto_adv
+		var label := "story=%s adventure_auto=%s" % [story, auto_adv]
+		var p := _new_player()
+		if p == null:
+			_need(false, "asset-free option host")
+			continue
+		# A previous stage's mixer retirement (not its scene tree teardown)
+		# can still emit a short ramp. Never attribute that to this option.
+		var main_name := StringName("OptionBacking_%s_%s" % [story, auto_adv])
+		var key_name := StringName("OptionKeyboard_%s_%s" % [story, auto_adv])
+		var main := _option_capture(main_name)
+		var key := _option_capture(key_name)
+		p.audio_mgr.bgm_player.bus = main_name
+		for voice in p.audio_mgr.keysound_pool:
+			voice.bus = key_name
+		p.open_config_menu(p.AppState.TITLE)
+		_click_config(p, "timing_timer")
+		_click_config(p, "auto_adv_on" if auto_adv else "auto_adv_off")
+		_click_config(p, "auto_free_off" if auto_adv else "auto_free_on")
+		_click_config(p, "rank_hard")
+		if not auto_adv:
+			_click_config(p, "rank_normal")
+		_click_config(p, "main_vol", 0 if auto_adv else 100)
+		_click_config(p, "key_vol", 100 if auto_adv else 0)
+		_click_config(p, "cfg_exit")
+		var saved := HyConfigState.new()
+		_need(saved.load_from_sandbox(p.saves) and saved.auto_adv == int(auto_adv)
+			and saved.auto_free == int(not auto_adv) and saved.rank == (2 if auto_adv else 1)
+			and saved.main_vol == (0 if auto_adv else 100) and saved.key_vol == (100 if auto_adv else 0),
+			"real Config controls persist opposing roles, rank and gains: " + label)
+		if await _launch_fixture_role(p, story):
+			var mc := p.engine.musicu
+			var expected_key := "e" if auto_adv else "d"
+			if not automatic:
+				_key(KEY_D if expected_key == "e" else KEY_E)
+				_need(not mc.notes[0].judged and mc.score == 0, "unprojected key must not score: " + label)
+			main.clear_buffer()
+			key.clear_buffer()
+			if automatic:
+				p._process(0.0) # Audio transport owns clock; no key gesture.
+			else:
+				_key(KEY_E if expected_key == "e" else KEY_D)
+			var note := mc.notes[0]
+			var slot := p.audio_mgr._keysound_ids.find("key1")
+			_need(note.chart_key == "e" and note.key == expected_key and note.automatic == automatic
+				and note.judged and note.judgment == mc.Judgment.GREAT and mc.score == (0 if automatic else 35)
+				and mc.gauge == 21 and mc.counts[mc.Judgment.GREAT] == (0 if automatic else 1)
+				and p.audio_mgr._pool_cursor == 1 and slot >= 0
+				and p.audio_mgr.keysound_pool[slot].stream == p.audio_mgr.get_keysound_stream("key1"),
+				"the actual chart judges once with that entry's autoplay and the selected rank: " + label)
+			var mix := await _option_mixed_peaks(main, key)
+			var loud := mix.y if auto_adv else mix.x
+			var quiet := mix.x if auto_adv else mix.y
+			_need(loud >= 0.015 and quiet >= 0.0 and quiet < 0.001,
+				"actual software mix isolates MainSound and Keyboard: %s peaks=%s" % [label, mix])
+			print("Musicu Option stage: %s key=%s score=%d Main/Key=%s" % [label, note.key, mc.score, mix])
+		p._performance.retire()
+		p.audio_mgr.stop_all()
+		p.free()
+		AudioServer.remove_bus(AudioServer.get_bus_index(key_name))
+		AudioServer.remove_bus(AudioServer.get_bus_index(main_name))
 
 
 func _motion(p: KogadoHyMainPlayer, early := true, exact_ticks := false) -> Dictionary:
@@ -306,19 +421,7 @@ func _run() -> void:
 		_check_anime_option(p, anime)
 		_need(p.app_state == p.AppState.TITLE and p.config_state.timing_mode == 1
 			and p.config_state.word_mode == (0 if story else 2), "actual Config applies timer and role-specific lyric controls")
-		if story:
-			p.app_state = p.AppState.AVG
-			p.engine.vm.code = PackedByteArray([0x7c, 0])
-			p.engine.vm.stack.assign([217]) # authored SR17 mode 2 / Event2
-			_need(p.engine.vm.step() and p.engine.vm.waiting_rhythm and p.musicu_return_to_avg,
-				"real 0x7c enters story rhythm and retains its VM wait")
-		else:
-			_need(p.open_song_select() and p.selected_song_code() == SONG, "isolated actual Free Play selection")
-			_key(KEY_ENTER)
-			_need(p.app_state == p.AppState.MUSICU and not p.musicu_return_to_avg, "real Window input begins Free Play")
-			p._process(33.0 / 30.0) # finish existing Wait fade, not as a judgment delta
-		if not await _wait_track(p):
-			_need(false, "sound transport starts the actual prepared chart (story=%s): %s" % [story, p._performance.error])
+		if not await _launch_fixture_role(p, story):
 			p.free()
 			continue
 		p._process(0.0)
@@ -371,6 +474,7 @@ func _run() -> void:
 			strict or "--require-clef-motion" in args)
 	_need(observed.size() == 2, "both independent MusicAnime ON/OFF stage pairs must complete")
 	print("MusicAnime Config persistence and static Musicu invariants: ", "PASS" if failures == 0 else "FAIL")
+	await _check_music_option_routes()
 	# Let the Dummy mixer retire its stopped WAV playbacks; this is
 	# teardown only, not a timing assertion or sample in the oracle.
 	await create_timer(0.15).timeout

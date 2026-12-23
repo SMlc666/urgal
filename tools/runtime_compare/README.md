@@ -209,6 +209,20 @@ offers on an incomplete right are unverified. Both live Godot fixture
 tests include a matching and a deliberately divergent ready expectation
 from an independent generated reference, not an original trace.
 
+Trusted Entis callers can additionally select `entis_named_modal=True`
+for the narrower Title/Config/Load scope. The separate typed profile
+adds `modal_kind` to `scene.ready`: one of `config` or `load` on the
+current settled modal, `none` on Title. The owned adapter independently
+requires the active Yosuga continuation, typed receiver, the corresponding
+live GetCommand poll and that frame's correct, visible authored form
+at the committed projection. Kind cannot come from the triggering
+choice or from modal depth. An attached but unverified modal, Save rather
+than Load, or a mismatched page gets no settled window. The mode does not
+infer controls where no action can be proven, nor enable timing, story, or
+extended continuations. The ordinary depth-only profile is unchanged.
+The generated file-backed test catches accepted Config going to Load at
+the same depth. No original named-modal recording was used.
+
 The default bridge supports only typed `scene.ready` and `action.accepted`
 events, with no timing or media tolerance. For `generated_fixture` only,
 `mode="audio"` or `mode="visual"` admits a single media domain with the exact

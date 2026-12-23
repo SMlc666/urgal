@@ -259,6 +259,9 @@ WIN32_GATE_DIAG_UI = (
     "callback", "default_proc", "paint_begin", "paint_draw", "paint_end", "startup",
 )
 WIN32_GATE_DIAG_SATURATED = 0xFFFFFF
+WIN32_GATE_DIAG_PHASES = 4
+WIN32_GATE_DIAG_MILESTONE_BITS = 6
+WIN32_GATE_DIAG_BYTES = (WIN32_GATE_DIAG_PHASES + 1) * 4
 WIN32_GATE_DIAG_IO = (
     "not_tried", "seek", "seek_failed", "read", "read_failed", "empty", "short",
     "wrong_phase", "malformed", "query_bits", "ack_write", "acked", "blocked",
@@ -331,27 +334,54 @@ class Win32Gate:
         return {f"URGAL_SYNTH_GATE_{key}_WIN": "Z:" + str(file.path).replace("/", chr(92))
                 for key, file in (("REQ", self.request), ("ACK", self.ack), ("DIAG", self.diagnostic))}
 
-    def diagnostic_snapshot(self, phase):
-        # A single aligned word encodes all fields. Double-read it and
-        # report unavailable for unstable, malformed or unowned data.
+    def _diagnostic_word(self, offset):
+        # Each word is atomically published by the fixture's UI thread.
+        # Double-read it; an unstable, truncated or replaced inode is unknown.
         try:
-            if phase not in range(4):
-                return None
             self.diagnostic.assert_owned()
-            if os.fstat(self.diagnostic.fd).st_size != 16:
+            if os.fstat(self.diagnostic.fd).st_size != WIN32_GATE_DIAG_BYTES:
                 return None
-            offset = phase * 4
             first = os.pread(self.diagnostic.fd, 4, offset)
             if len(first) != 4 or first != os.pread(self.diagnostic.fd, 4, offset):
                 return None
             self.diagnostic.assert_owned()
+            return int.from_bytes(first, "little")
         except (OSError, RuntimeError):
             return None
-        word = int.from_bytes(first, "little")
+
+    def diagnostic_snapshot(self, phase):
+        if phase not in range(WIN32_GATE_DIAG_PHASES):
+            return None
+        word = self._diagnostic_word(phase * 4)
+        if word is None:
+            return None
         serial, ui, io = word >> 8, (word >> 4) & 15, word & 15
         if not serial or not 0 < ui < len(WIN32_GATE_DIAG_UI) or io >= len(WIN32_GATE_DIAG_IO):
             return None
         return serial, ui, io
+
+    def diagnostic_milestones(self, phase):
+        if phase not in range(WIN32_GATE_DIAG_PHASES):
+            return None
+        word = self._diagnostic_word(WIN32_GATE_DIAG_PHASES * 4)
+        if word is None or word >> (WIN32_GATE_DIAG_PHASES * WIN32_GATE_DIAG_MILESTONE_BITS):
+            return None
+        def group(i):
+            return (word >> (i * WIN32_GATE_DIAG_MILESTONE_BITS)) & 63
+
+        # The two chains are independent: dispatch of F8 can retire the
+        # previous phase between Peek and the next phase's file poll.
+        peek = ("not_entered", "entered", "returned")
+        request = ("not_read", "read_entered", "read_returned", "request_observed", "receipt_written")
+        read_prefixes = (0, 4, 12, 28, 60)
+        for i in range(WIN32_GATE_DIAG_PHASES):
+            bits = group(i)
+            if (bits & 3) not in (0, 1, 3) or (bits & 60) not in read_prefixes:
+                return None
+        bits = group(phase)
+        if not bits:
+            return None
+        return f"first_peek={peek[(bits & 3).bit_count()]} gate_progress={request[read_prefixes.index(bits & 60)]}"
 
     def failure_diagnostic(self, phase, baseline, stalled_peer=None):
         current = self.diagnostic_snapshot(phase)
@@ -369,6 +399,9 @@ class Win32Gate:
             wait = blocked_main_thread(*stalled_peer)
             if self.diagnostic_snapshot(phase) == current:
                 result += f" peek_wait={wait}"
+        milestones = self.diagnostic_milestones(phase)
+        if milestones is not None and self.diagnostic_snapshot(phase) == current:
+            result += " " + milestones
         return result
 
     def responses(self):
@@ -441,7 +474,7 @@ def win32_gate(run, role):
     with (input_trace(run, role + "-challenge") as request,
           input_trace(run, role + "-receiver") as ack,
           input_trace(run, role + "-gate-status") as diagnostic):
-        os.ftruncate(diagnostic.fd, 16)
+        os.ftruncate(diagnostic.fd, WIN32_GATE_DIAG_BYTES)
         yield Win32Gate(request, ack, diagnostic)
 
 

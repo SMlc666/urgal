@@ -364,9 +364,40 @@ func same_novel_wait_interval(before: int, after: int) -> bool:
 
 func advance_wait(novel: bool, delta: float) -> bool:
 	var interval := _wait_interval(novel)
-	var before := int(wait_tick(novel) / interval)
+	var before := wait_tick(novel)
 	_wait_ticks[int(novel)] += delta * 30.0
-	return before != int(wait_tick(novel) / interval)
+	var after := wait_tick(novel)
+	if int(before / interval) == int(after / interval):
+		return false
+	return _wait_bitmap_changes("NovelWait" if novel else "MesWait", before, after)
+
+
+func _wait_bitmap_changes(id: String, before: int, after: int) -> bool:
+	if not tree.visible(id):
+		return false
+	var wait := tree.node(id)
+	var settings: Dictionary = wait.state
+	# Only analyze the ordinary bitmap path. Other draw owners conservatively
+	# retain their old scheduling behavior.
+	if wait["class"] not in ["THyRGBPanel", "THyRGBBtn"] or settings.has("blit"):
+		return true
+	var old_tile := tree.frame(id, false, {"ticks": before})
+	var new_tile := tree.frame(id, false, {"ticks": after})
+	if old_tile == new_tile:
+		return false # Whole cycles change the clock, not the visible tile.
+	var blocks := int(settings.blocks)
+	var asset := String(settings.asset)
+	if asset.is_empty() or (old_tile < 0 or old_tile >= blocks) and (new_tile < 0 or new_tile >= blocks):
+		return false
+	var bounds := tree.rect(id)
+	bounds.position += Vector2i(settings.get("offset", Vector2i.ZERO))
+	var canvas := Rect2i(0, 0, Layout.SCREEN_W, Layout.SCREEN_H)
+	if not bounds.has_area() or not bounds.intersects(canvas):
+		return false
+	# Check the same live source and geometry as paint_node. No negative
+	# cache: a source that becomes available can paint on a later delivery.
+	var tile := Components.sprite_tile(_load.call(asset), settings)
+	return tile.has_area() and Rect2i(bounds.position, tile.size.min(bounds.size)).intersects(canvas)
 
 
 # SR.exe 430F98 + 430DF0: ordinary NovelText cells are double-byte

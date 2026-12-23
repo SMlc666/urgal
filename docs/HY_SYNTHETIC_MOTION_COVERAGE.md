@@ -14,6 +14,7 @@ parity. OPEN is not a pass for that behavior.
 | Stage soft rule | Real 0x61 stage barrier, old/soft/bright/dark/guard raster at measured ticks, native selector 4 in both caller color directions | Remove sampled interior states while preserving both endpoints |
 | Story and Free Play Musicu | Same generated chart decoded through real HyPack; real 0x7c mode 217 and Free Play Window PLAY; actual D key and two judgment tiers, BG and score guard values | Distinct Event2/Song fixture pixels, paired chart/song identity, actual emitted key result and cross-role lyrics |
 | Config to live Musicu | Click Timer and lyrics Normal/OFF; same timed lyric record in both roles, visible lyric ink only in the enabled role | Test-created glyph bitmap to avoid host fonts |
+| Music Action option wiring | Real Config clicks, saved values, opposite Adventure/Free Play autoplay selections, Hard retains E while Normal folds it to D, actual note judgment and independent MainSound/Keyboard software PCM | Both entry paths each run manual and automatic; swapping the field readers or dropping a volume now fails even if the settings file is right |
 | Music Action Animation | Real OFF and OFF→ON clicks; Config Exit persists both types of settings file. Repeat each generated static stage with that single setting changed | Staff pixels before and at D, bounce and clef samples, chart and judgment, and actual Dummy key-voice assignment must remain unchanged within each pair |
 
 The default asset-free runner requires the Auto long-frame and all three
@@ -47,6 +48,11 @@ godot --headless --audio-driver Dummy --path . \
   consumer. The native phase, tick, and CERR gates are documented in
   [Musicu top-plane choreography](HY_MUSICU_BACKDROP_EVIDENCE.md).
   The pinned stock corpus does not exercise those dynamic layers.
+- **Music Action option wiring:** Both generated entry paths take turns using
+  the manual and automatic setting. The actual Window key test distinguishes
+  Hard from Normal and synthetic ADP playback is captured on separate software
+  buses. An automatic note produces a key voice without a manual score. This
+  does not measure the device mix, frame rate or the original.
 
 Use the normal clean asset-free runner to create the pinned native codec.
 Both fixture directories are generated in temporary storage; there are no

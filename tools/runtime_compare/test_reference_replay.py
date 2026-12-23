@@ -425,6 +425,31 @@ class RecordedReferenceTests(unittest.TestCase):
 
 
 class OwnedSemanticReplayAdmissionTests(unittest.TestCase):
+    def test_named_entis_modal_scope_rejects_unmapped_or_incompatible_recording(self):
+        from title_channel import _entis_named_modal_state
+
+        valid = {"scene": "front_modal", "modal_depth": 1, "modal_kind": "config"}
+        self.assertEqual(_entis_named_modal_state(valid)["fields"], valid)
+        with patch("title_channel.start_entis_authored_input_port") as launch:
+            for kind, depth in (("none", 1), ("save", 1), ("unknown", 1), (True, 1),
+                                ("config", True), ("load", 0), ("load", 65)):
+                with self.subTest(kind=kind, depth=depth):
+                    doc = _recording("choose_a")
+                    doc["initial"]["state"]["fields"] = {"scene": "title", "modal_depth": 0, "modal_kind": "none"}
+                    del doc["steps"][1:]
+                    edge = doc["steps"][0]
+                    edge["ready"]["state"]["fields"] = {**valid, "modal_kind": kind, "modal_depth": depth}
+                    edge["window"][2] = edge["ready"]["state"]
+                    raw = json.dumps(doc).encode("ascii")
+                    result = replay_owned_semantic_reference(
+                        "entis", BytesIO(raw), reference_identity=_PROFILE["left"], source="generated_fixture",
+                        expected_sha256=sha256(raw).hexdigest(), godot=None, game=None, project=None,
+                        port_tree="c" * 40, entis_named_modal=True)
+                    self.assertEqual(result["status"], "not_run", result)
+                    self.assertEqual(result["results"], [], result)
+                    self.assertNotIn("recorded_path_status", result)
+            launch.assert_not_called()
+
     def test_hy_rhythm_state_stays_out_of_default_and_malformed_recordings(self):
         doc = _recording("choose_a")
         doc["initial"]["state"]["fields"] = {"scene": "title", "selection": "none"}

@@ -77,6 +77,10 @@ _ENTIS_INPUT_EVENTS = {
     "action.accepted": {"fields": {"name": "str"}},
 }
 ENTIS_SUCCESSOR_CATALOG_STATES = frozenset({"observed", "unverified"})
+ENTIS_NAMED_MODAL_ADAPTER = "entis_port_named_modal"
+_ENTIS_NAMED_MODAL_EVENTS = {
+    **_ENTIS_INPUT_EVENTS, "scene.ready": {"fields": {"scene": "str", "modal_depth": "int", "modal_kind": "str"}},
+}
 _ENTIS_REFUSALS = {
     "offer": frozenset({"port_codec_not_loaded", "port_game_boot_unverified", "port_title_wait_unverified",
                         "port_title_poll_unverified", "port_title_return_unverified", "port_title_owner_unverified",
@@ -577,6 +581,17 @@ def _entis_input_state(state, *, story_successor=False):
     return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "modal_depth": depth}}
 
 
+def _entis_named_modal_state(state):
+    if type(state) is not dict or state.keys() != {"scene", "modal_depth", "modal_kind"}:
+        raise Refused("explore_settlement")
+    row = _entis_input_state({k: state[k] for k in ("scene", "modal_depth")})
+    kind = state["modal_kind"]
+    if type(kind) is not str or kind not in (("none",) if state["scene"] == "title" else ("config", "load")):
+        raise Refused("explore_settlement")
+    row["fields"]["modal_kind"] = kind
+    return row
+
+
 ENTIS_STORY_FRONTIER_REASONS = frozenset({
     "poll_not_observed", "platform_filter_missing", "receiver_unbound", "window_filter_unbound", "filter_window_mismatch",
     "input_buffered", "idle_owner_changed", "no_keyboard_mapping",
@@ -601,20 +616,24 @@ def _entis_catalog_reason(value, state, enabled):
 
 def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=PROJECT,
                                     progress=lambda _: None, acceptance_timing=False, story_successor=False,
-                                    extended_continuation=False):
+                                    extended_continuation=False, named_modal=False):
     """Opt-in owned Entis semantic session, not the title-only pinned probe."""
     from owned_explorer_pipe import (EXTENDED_OWNED_CONTINUATION_ACTIONS, OWNED_CONTINUATION_ACTIONS,
                                      start_owned_port)
 
-    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
-                                                           ENTIS_INPUT_ADAPTER)
-    if (profile.get("events") != _ENTIS_INPUT_EVENTS or type(story_successor) is not bool
-            or (story_successor and acceptance_timing) or type(extended_continuation) is not bool
-            or (extended_continuation and not story_successor)):
+    if type(named_modal) is not bool or named_modal and (story_successor or acceptance_timing or extended_continuation):
         raise Refused("explore_state")
-    args = (str(game), "--owned-story-successor") if story_successor else (str(game),)
+    adapter = ENTIS_NAMED_MODAL_ADAPTER if named_modal else ENTIS_INPUT_ADAPTER
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project, adapter)
+    if (profile.get("events") != (_ENTIS_NAMED_MODAL_EVENTS if named_modal else _ENTIS_INPUT_EVENTS)
+            or type(story_successor) is not bool or (story_successor and acceptance_timing)
+            or type(extended_continuation) is not bool or (extended_continuation and not story_successor)):
+        raise Refused("explore_state")
+    extras = ("--owned-named-modal",) if named_modal else ("--owned-story-successor",) if story_successor else ()
+    args = (str(game), *extras)
     codes = {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A"} if story_successor else _ENTIS_INPUT_CODES
-    parse = partial(_entis_input_state, story_successor=True) if story_successor else _entis_input_state
+    parse = (_entis_named_modal_state if named_modal else
+             partial(_entis_input_state, story_successor=True) if story_successor else _entis_input_state)
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
                             "--entis-input-channel-v1", args, header, b"ENTIS_INPUT_CHANNEL_V1 ",
                             codes, parse, timeout=65,

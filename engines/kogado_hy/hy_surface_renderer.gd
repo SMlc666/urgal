@@ -781,7 +781,7 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 					var origin := StageActors.origin_for(slot_idx,
 						Vector2i(csurf.get_width(), csurf.get_height()), HEIGHT)
 					target.blit_alpha(csurf, Rect2i(0, 0, csurf.get_width(), csurf.get_height()), origin)
-					stage_actors.paint(target, slot_idx, cid, origin)
+					stage_actors.paint(target, slot_idx, cid, origin, bind_weather)
 
 
 func _render_rain_overlay(target: UrgalSurface, rain_level: int, rain_time: float, _effect_mode: int) -> void:

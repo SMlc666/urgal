@@ -27,6 +27,9 @@ class Slot:
 	var eye_frame := 0
 	var feather_tick := 0
 	var feather_frame := 0
+	# Unknown placement is conservative until a live resting paint.
+	var eye_outside := false
+	var feather_outside := false
 
 
 var _slots: Array[Slot] = [Slot.new(), Slot.new(), Slot.new()]
@@ -114,10 +117,17 @@ func _transfer_bank(chars: Array, lead: int) -> void:
 	_slots[lead] = Slot.new()
 	if _slots[1].actor_id >= 0 and _slots[1].actor_id == int(chars[lead]):
 		_slots[lead] = _slots[1]
+		_forget_rest_clip(_slots[lead])
 		_slots[1] = Slot.new()
 	if _slots[tail].actor_id >= 0 and _slots[tail].actor_id == int(chars[1]):
 		_slots[1] = _slots[tail]
+		_forget_rest_clip(_slots[1])
 		_slots[tail] = Slot.new()
+
+
+static func _forget_rest_clip(slot: Slot) -> void:
+	slot.eye_outside = false
+	slot.feather_outside = false
 
 
 func motion_active() -> bool:
@@ -208,14 +218,14 @@ func advance(delta: float, enabled: bool, force_motion: bool = false) -> bool:
 	# each step once per Stage update, even when the elapsed delta is > 1.
 	if enabled:
 		for slot in _slots:
-			if slot.eye != null and _tick_eye(slot):
+			if slot.eye != null and _tick_eye(slot) and not slot.eye_outside:
 				changed = true
 			if slot.feather != null:
 				slot.feather_tick = (slot.feather_tick + 1) % 8
 				if slot.feather_tick % 2 == 0:
 					var frame := slot.feather_tick / 2
 					slot.feather_frame = 1 if frame == 3 else frame
-					changed = true
+					changed = changed or not slot.feather_outside
 	if motion_active():
 		_entry_cut.clear()
 		changed = changed or _moving_art
@@ -257,13 +267,24 @@ func _tick_eye(slot: Slot) -> bool:
 	return old != slot.eye_frame
 
 
-func paint(target: UrgalSurface, slot_index: int, aid: int, actor_origin: Vector2i) -> void:
+func paint(target: UrgalSurface, slot_index: int, aid: int, actor_origin: Vector2i,
+		live: bool) -> void:
 	var slot := _slots[slot_index]
 	if slot.actor_id != aid:
 		return
+	# Clipping only controls actor-only redraw requests, not advance()'s
+	# clocks. Never learn placement from a retained snapshot or moving pose.
+	if live:
+		var canvas := Rect2i(Vector2i.ZERO, target.image.get_size())
+		slot.eye_outside = _outside(slot.eye, actor_origin, canvas)
+		slot.feather_outside = _outside(slot.feather, actor_origin, canvas)
 	# 42D550: base actor first, then eye, then feather. Draw each actor's
 	# patches before the subsequent slot so occlusion matches the base order.
 	_paint_slot(target, slot, actor_origin, 128)
+
+
+static func _outside(atlas: Atlas, origin: Vector2i, canvas: Rect2i) -> bool:
+	return atlas != null and not canvas.intersects(Rect2i(origin + atlas.origin, atlas.cell))
 
 
 static func _paint_slot(target: UrgalSurface, slot: Slot, origin: Vector2i, weight: int) -> void:

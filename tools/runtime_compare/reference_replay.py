@@ -275,7 +275,7 @@ def replay_recorded_reference(profile, stream, start_right, *, source, expected_
 
 
 def replay_owned_semantic_reference(engine, stream, *, reference_identity, source, expected_sha256,
-                                    godot, game, project, port_tree, hy_rhythm_entry=False):
+                                    godot, game, project, port_tree, hy_rhythm_entry=False, entis_named_modal=False):
     """Bind an admitted recording to one ordinary, owned Godot session factory.
 
     Trusted code supplies the engine, verified staged game, imported Godot
@@ -287,7 +287,8 @@ def replay_owned_semantic_reference(engine, stream, *, reference_identity, sourc
     import title_channel as channel
 
     _require(type(engine) is str and engine in ("hy", "entis")
-             and type(hy_rhythm_entry) is bool and (engine == "hy" or not hy_rhythm_entry), "recording_scope")
+             and type(hy_rhythm_entry) is bool and (engine == "hy" or not hy_rhythm_entry)
+             and type(entis_named_modal) is bool and (engine == "entis" or not entis_named_modal), "recording_scope")
     _require(_keys(reference_identity, ("adapter", "fingerprint"))
              and _match(NAME, reference_identity["adapter"])
              and _match(TOKEN, reference_identity["fingerprint"]), "recording_origin")
@@ -304,6 +305,13 @@ def replay_owned_semantic_reference(engine, stream, *, reference_identity, sourc
             fields = row["fields"]
             wire = {"scene": fields["scene"]} if fields["selection"] == "none" else fields
             return channel._hy_pointer_state(wire, rhythm_entry=hy_rhythm_entry)["fields"] == fields
+    elif entis_named_modal:
+        adapter, events = channel.ENTIS_NAMED_MODAL_ADAPTER, channel._ENTIS_NAMED_MODAL_EVENTS
+        launcher, options = channel.start_entis_authored_input_port, {"named_modal": True}
+        initial = {"scene": "title", "modal_depth": 0, "modal_kind": "none"}
+
+        def admit_state(row):
+            return channel._entis_named_modal_state(row["fields"])["fields"] == row["fields"]
     else:
         adapter, events = channel.ENTIS_INPUT_ADAPTER, channel._ENTIS_INPUT_EVENTS
         launcher, options = channel.start_entis_authored_input_port, {"story_successor": True}
