@@ -128,11 +128,12 @@ def _audio_rows(state, packet, cue="activation", packets=None):
 class _GeneratedPort(OwnedPort):
     def __init__(self, *args, visual_layers=None, visual_packets=None,
                  audio_cues=None, audio_packets=None, cue_episode=None, phase_window=None,
-                 note_occurrences=False, note_packets=None, note_visual=False, **kwargs):
+                 note_occurrences=False, note_packets=None, note_visual=False, partial_note_visual=False, **kwargs):
         self.visual_layers, self.visual_packets = visual_layers, visual_packets
         self.audio_cues, self.audio_packets = audio_cues, audio_packets
         self.cue_episode = cue_episode
         self.note_occurrences, self.note_packets, self.note_visual = note_occurrences, note_packets, note_visual
+        self.partial_note_visual = partial_note_visual
         self.phase_window, self.phase_action, self.phase_before, self.phase_event = (
             phase_window or (None, None, {}, None))
         super().__init__(*args, **kwargs)
@@ -165,15 +166,14 @@ class _GeneratedPort(OwnedPort):
         return binding[3] if self.media_binding(action) == binding[:3] else None
 
     def _window(self, state, row, action, media):
+        # Each legacy wire kind has its own coverage/time basis. A joined
+        # typed occurrence lives inside one post_action, never a silent drop.
+        _check(len(media) <= 1)
         if "visual" in media:
-            # The cue bit has no timing anchor shared with the visual witness.
-            # Reject mixed packets rather than discarding audio or guessing order.
-            _check("audio" not in media)
             return _visual_rows(state, row["visual"], self.visual_layers[action], self.visual_packets)
         if "audio" in media:
             return _audio_rows(state, row["audio"], self.audio_cues[action], self.audio_packets)
         if "post_action" in media:
-            _check(media == {"post_action"})
             packet = row["post_action"]
             if self.phase_window is not None:
                 if self.phase_event is None:
@@ -185,7 +185,7 @@ class _GeneratedPort(OwnedPort):
                     rows = ({"event": self.phase_event, "t_us": 0, "fields": tracks},)
                 packets = self.visual_packets
             elif self.note_occurrences:
-                rows, reason = note_occurrence_rows(packet, visual=self.note_visual)
+                rows, reason = note_occurrence_rows(packet, visual=self.note_visual, partial_visual=self.partial_note_visual)
                 packets = self.note_packets
             else:
                 rows, reason = audio_cue_rows(packet, *self.cue_episode)
@@ -207,11 +207,12 @@ class _GeneratedHyReturnPort(_GeneratedPort):
 
 @contextmanager
 def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packets=None, visual_packets=None,
-                   note_packets=None, side="right", note_visual=False):
+                   note_packets=None, side="right", note_visual=False, partial_note_visual=False):
     _check(type(fixture) is str and fixture in _FIXTURES and type(layout) is int)
     # A separate live generated reference uses the exact same normal adapter.
     _check(side == "right" or (side == "left" and fixture == "hy_rhythm_notes"))
-    _check(type(note_visual) is bool and (not note_visual or fixture == "hy_rhythm_notes"))
+    _check(type(note_visual) is bool and (not note_visual or fixture == "hy_rhythm_notes")
+           and type(partial_note_visual) is bool and (not partial_note_visual or note_visual))
     natural_return = fixture in ("hy_rhythm_return", "hy_rhythm_notes")
     variants = (0, 1, 2, 3) if fixture in _AUDIO_CUES else (range(6) if fixture == "entis_visual" else (0, 1))
     if fixture == "entis_cues":
@@ -223,7 +224,7 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
     elif fixture == "hy_idle_actor":
         variants = range(4)
     elif fixture == "hy_rhythm_notes":
-        variants = range(5, 9) if note_visual else (0, 1, 2, 3, 4, 9)
+        variants = ((5, 6, 7, 10, 11) if partial_note_visual else range(5, 9)) if note_visual else (0, 1, 2, 3, 4, 9)
     elif fixture == "hy_rhythm_return":
         variants = range(8)
     elif fixture == "hy_choice":
@@ -237,7 +238,7 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
                       cue_episode=ENTIS_CUE_EPISODE if fixture == "entis_cues" else None,
                       phase_window=_PHASE_BINDINGS.get(fixture),
                       note_occurrences=fixture == "hy_rhythm_notes",
-                      note_packets=note_packets, note_visual=note_visual)
+                      note_packets=note_packets, note_visual=note_visual, partial_note_visual=partial_note_visual)
     options = {}
     if natural_return:
         # Only generated data. The longest Play reply includes both authored

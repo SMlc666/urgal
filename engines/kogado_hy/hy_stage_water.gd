@@ -16,6 +16,7 @@ const FRAME_BYTES := WIDTH * HEIGHT * 4
 const TERMINAL := 70
 const MIX_WEIGHTS := [16, 18, 21, 26, 32, 43, 64]
 
+var _warp_codec: Object
 var _radius := PackedByteArray()
 var _sine := PackedByteArray()
 var _amplitudes := PackedByteArray()
@@ -26,6 +27,11 @@ var _old := PackedByteArray()
 var _mixed_old := PackedByteArray()
 var _frame := PackedByteArray()
 var _drawn_phase := -1
+
+
+func _init(codec: Object = null) -> void:
+	if codec != null and codec.has_method("water_warp_rgba"):
+		_warp_codec = codec
 
 
 func configure(distance: PackedByteArray, sine: PackedByteArray, amplitudes: PackedByteArray) -> bool:
@@ -60,11 +66,19 @@ func warp_rgba(source: PackedByteArray, phase: int, amplitude: int) -> PackedByt
 	if (_radius.size() != HALF_WIDTH * HALF_HEIGHT or source.size() != FRAME_BYTES
 			or amplitude < 0 or amplitude > 31):
 		return PackedByteArray()
-	var deltas := PackedInt32Array()
-	deltas.resize(SIN_BYTES)
+	var offsets := PackedByteArray()
+	offsets.resize(SIN_BYTES)
 	var base := amplitude * AMP_ROW
 	for i in SIN_BYTES:
-		deltas[i] = int(_amplitudes[base + _sine[(phase * 8 + i) & 255]]) - 127
+		offsets[i] = _amplitudes[base + _sine[(phase * 8 + i) & 255]]
+	if _warp_codec != null:
+		var pixels: PackedByteArray = _warp_codec.call("water_warp_rgba", source, _radius, offsets)
+		if pixels.size() == FRAME_BYTES:
+			return pixels
+	var deltas := PackedInt32Array()
+	deltas.resize(SIN_BYTES)
+	for i in SIN_BYTES:
+		deltas[i] = int(offsets[i]) - 127
 	var words := source.to_int32_array()
 	var output := words.duplicate()
 	for y in HEIGHT:

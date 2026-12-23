@@ -130,11 +130,11 @@ double variant_to_float(GDExtensionConstVariantPtr v) {
     return out;
 }
 
-std::vector<uint8_t> variant_to_bytes(GDExtensionConstVariantPtr v) {
+std::vector<uint8_t> variant_to_bytes(GDExtensionConstVariantPtr v, size_t max_size) {
     ScopedPackedBytes pba(v);
     const int64_t size = pba.size();
     if (!std::in_range<size_t>(size)) throw VariantConversionError{};
-    if (!size) return {};
+    if (!size || static_cast<size_t>(size) > max_size) return {};
     const uint8_t* ptr = fn_pba_const_index(&pba.v, 0);
     if (!ptr) throw VariantConversionError{};
     return std::vector<uint8_t>(ptr, ptr + static_cast<size_t>(size));

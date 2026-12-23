@@ -904,6 +904,105 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.closed, [])
 
+    def test_unverified_field_does_not_hide_independent_complete_payload(self):
+        self.payload_fixture()
+        self.p["events"]["effect.detail"]["fields"]["picture"] = "str"
+        for rows in self.extra_payloads.values():
+            for r in rows:
+                r.update(mode="known", picture="unchanged")
+        self.extra_payloads["right"][0]["mode"] = "unverified"
+        self.extra_payloads["right"][1]["picture"] = "changed"
+        opts = {"aligned_payload_keys": {"effect.detail": ("identity",)},
+                "unverified_payload_fields": {"effect.detail": ("mode",)}}
+        edge = self.run_explorer(**opts)["results"][-1]
+        self.assertEqual(edge["first"], {"kind": "wrong_payload", "step": 4, "event": "effect.detail", "fields": ["picture"]})
+        self.assertEqual(edge["payload_coverage"], {
+            "status": "partial", "omitted_occurrences": 0,
+            "entries": [{"step": 3, "event": "effect.detail", "left": [], "right": ["mode"]}],
+        })
+        old = self.run_explorer(aligned_payload_keys=opts["aligned_payload_keys"])["results"][-1]
+        self.assertEqual(old["first"], {"kind": "wrong_payload", "step": 3, "event": "effect.detail", "fields": ["mode"]})
+        self.assertNotIn("payload_coverage", old)
+        self.extra_payloads["left"][0]["mode"] = "unverified"
+        self.extra_payloads["right"][0]["mode"] = "known"
+        swapped = self.run_explorer(**opts)["results"][-1]
+        self.assertEqual(swapped["first"], edge["first"])
+        self.assertEqual(swapped["payload_coverage"]["entries"][0]["left"], ["mode"])
+        self.assertEqual(swapped["payload_coverage"]["entries"][0]["right"], [])
+        self.extra_payloads["left"][0]["mode"] = "known"
+        self.extra_payloads["right"][0]["mode"] = "unverified"
+        self.extra_payloads["right"][1]["picture"] = "unchanged"
+        for both in (False, True):
+            if both:
+                self.extra_payloads["left"][0]["mode"] = "unverified"
+            edge = self.run_explorer(**opts)["results"][-1]
+            self.assertEqual((edge["status"], edge["first"]), ("not_run", {"kind": "explore_media_coverage"}))
+            self.assertEqual(edge["payload_coverage"]["entries"][0]["left"], ["mode"] if both else [])
+
+    def test_coverage_does_not_align_wrong_ordinals_truncated_or_reordered_rows(self):
+        for broken in ("identity", "duplicate", "reorder", "truncated", "unsettled"):
+            with self.subTest(broken=broken):
+                self.payload_fixture()
+                self.faults = set()
+                self.extra_payloads["right"][0]["mode"] = "unverified"
+                if broken == "identity":
+                    self.extra_payloads["right"][1]["identity"] = "other"
+                elif broken == "duplicate":
+                    for rows in self.extra_payloads.values():
+                        rows[1]["identity"] = rows[0]["identity"]
+                elif broken == "reorder":
+                    self.extra_payloads["right"].reverse()
+                elif broken == "truncated":
+                    self.faults.add(("right", "truncated_show_film"))
+                else:
+                    self.faults.add(("right", "wrong_end_show_film"))
+                report = self.run_explorer(aligned_payload_keys={"effect.detail": ("identity",)},
+                                           unverified_payload_fields={"effect.detail": ("mode",)})
+                edge = report["results"][-1]
+                self.assertEqual(edge["status"], "not_run")
+                self.assertNotIn("payload_coverage", edge)
+                self.assertNotIn("aligned_payload_diffs", edge)
+
+    def test_unaligned_optional_fields_still_report_proven_type_order_and_count(self):
+        for fault, kind in (("omit_audio", "missing_event"), ("reorder_effects", "wrong_order")):
+            with self.subTest(fault=fault):
+                self.payload_fixture()
+                self.extra_payloads["right"][0]["mode"] = "unverified"
+                self.faults = {("right", fault)}
+                result = self.run_explorer(aligned_payload_keys={"effect.detail": ("identity",)},
+                                           unverified_payload_fields={"effect.detail": ("mode",)},
+                                           report_event_counts=True)["results"][-1]
+                self.assertEqual((result["status"], result["first"]["kind"]), ("diff", kind))
+                self.assertEqual(result["payload_coverage"], {"status": "not_run", "reason": "unaligned_occurrences"})
+                self.assertNotIn("aligned_payload_diffs", result)
+                self.assertNotIn("timing_diffs", result)
+                if fault == "omit_audio":
+                    self.assertEqual(result["event_count_diffs"]["entries"],
+                                     [{"event": "audio.on", "left": 1, "right": 0}])
+                else:
+                    self.assertNotIn("event_count_diffs", result)
+
+    def test_coverage_limit_and_invalid_scope_never_mask_identity_or_timing(self):
+        self.payload_fixture(MAX_EVENT_COUNT_DIFFS + 3)
+        keys = {"effect.detail": ("identity",)}
+        for declared in (True, {"effect.detail": ("identity",)}, {"effect.detail": ("undeclared",)},
+                         {"effect.detail": ("mode", "mode")}, {"unknown.event": ("mode",)}):
+            with self.assertRaisesRegex(Refused, "^explore_media_coverage$"):
+                self.run_explorer(aligned_payload_keys=keys, unverified_payload_fields=declared)
+        self.p["events"]["effect.detail"]["max_delta_us"] = 100
+        with self.assertRaisesRegex(Refused, "^explore_media_coverage$"):
+            self.run_explorer(aligned_payload_keys=keys, unverified_payload_fields={"effect.detail": ("mode",)})
+        self.assertFalse(self.calls)
+        del self.p["events"]["effect.detail"]["max_delta_us"]
+        for side in ("left", "right"):
+            for row in self.extra_payloads[side]:
+                row["mode"] = "unverified"
+        edge = self.run_explorer(aligned_payload_keys=keys,
+                                 unverified_payload_fields={"effect.detail": ("mode",)})["results"][-1]
+        self.assertEqual(edge["status"], "not_run")
+        self.assertEqual(len(edge["payload_coverage"]["entries"]), MAX_EVENT_COUNT_DIFFS)
+        self.assertEqual(edge["payload_coverage"]["omitted_occurrences"], 3)
+
     def test_replay_of_passing_edge_rejects_changed_typed_window(self):
         # Same ready scene/catalog and same verdict on both runs are not
         # proof that a descendant was reached through the same transition.

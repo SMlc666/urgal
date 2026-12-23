@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -19,7 +20,8 @@ namespace urgal::gdext {
 std::string variant_to_std_string(GDExtensionConstVariantPtr value);
 int64_t variant_to_int64(GDExtensionConstVariantPtr value);
 double variant_to_float(GDExtensionConstVariantPtr value);
-std::vector<uint8_t> variant_to_bytes(GDExtensionConstVariantPtr value);
+std::vector<uint8_t> variant_to_bytes(GDExtensionConstVariantPtr value,
+                                      size_t max_size = std::numeric_limits<size_t>::max());
 void set_return_string(GDExtensionVariantPtr ret, std::string_view value);
 void set_return_bool(GDExtensionVariantPtr ret, bool value);
 void set_return_int(GDExtensionVariantPtr ret, int64_t value);

@@ -441,7 +441,55 @@ func _check_manual_reveal_submit(p: Probe, touch: bool = false) -> void:
 	print("Manual fill ", mode, " canvas submissions=", samples.size())
 
 
+func _check_mes_next_ink_boundaries() -> void:
+	for schedule in [[30, false], [60, false], [60, true], [120, false]]:
+		var hz := int(schedule[0])
+		var early := bool(schedule[1])
+		var p := _open("AB")
+		if p == null:
+			check(false, "ordinary MesWin reveal fixture")
+			continue
+		var vm := p.engine.vm
+		var fb := p.framebuffer
+		var sr := p.surface_renderer
+		# Existing WAIT, then CLR, user-authored speed 60, TEXT and its own WAIT.
+		vm.strings.append("CD")
+		vm.code = vm.code.slice(0, 10) + "420001003c000000450001000200000040004900".hex_decode()
+		_install_fixture_glyphs(sr.font, "CD")
+		sr._surface_cache["SR/MesWait"] = UrgalSurface.new(20, 140, Color.MAGENTA)
+		_fill_press(true, true)
+		_fill_press(false, true)
+		var book := sr.subwin_rect("MesWait").get_center()
+		check(vm.waiting_click and vm.pc == 10 and fb.surface.image.get_pixelv(book) == Color.MAGENTA,
+			"ordinary gesture finishes old line at its actual book/WAIT before next tap")
+		fb.perf_sample = true
+		_fill_press(true, true)
+		_fill_press(false, true)
+		var spot := sr.subwin_rect("MesText").position + Vector2i(0, sr.font._font_size - 3) + FIXTURE_GLYPH_OFFSET
+		var ink := fb.surface.image.get_pixelv(spot)
+		var seq := fb.perf_submit_sequence
+		var epoch := vm.click_wait_epoch
+		check(vm.pc == 28 and vm.revealing_text and not vm.waiting_click and ink != Color.WHITE,
+			"next real tap begins its own authored reveal without any new ink")
+		var dt := 1.0 / float(hz)
+		for _tick in int(hz / 6.0) - 1:
+			p._process(dt)
+		if early:
+			p._process(dt - 0.000001)
+			p._process(0.0)
+			check(fb.perf_submit_sequence == seq and fb.surface.image.get_pixelv(spot) == ink,
+				"an actual delivery 1us early then zero time cannot paint the next glyph")
+			p._process(0.000001)
+		else:
+			p._process(dt)
+		check(fb.perf_submit_sequence == seq + 1 and fb.surface.image.get_pixelv(spot) == Color.WHITE
+			and int(p.avg_visible_chars) == 1 and vm.revealing_text and vm.click_wait_epoch == epoch,
+			"exact 1/6-second normal tap-to-ink boundary submits the first glyph at %d Hz" % hz)
+		p.free()
+
+
 func _run() -> void:
+	_check_mes_next_ink_boundaries()
 	_check_novel_submission()
 	_check_novel_coverage_index()
 	for is_novel: bool in [false, true]:

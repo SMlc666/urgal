@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 import unittest
 
-from compare import _json, compare, explore, load_profile
-from generated_explorer_pipe import GENERATED_GODOT, generated_port
+from compare import Refused, _json, compare, explore, load_profile
+from generated_explorer_pipe import GENERATED_GODOT, _GeneratedPort, generated_port
 from hy_owned_rhythm_rows import FIELDS as _FIELDS, NOTE as _EVENT, VISUAL_FIELDS, note_occurrence_rows
 from title_channel import _HY_POINTER_EVENTS, _hy_pointer_state, _stream
 
@@ -60,9 +60,30 @@ class OwnedNoteOccurrenceAdmission(unittest.TestCase):
         for wrongly_known in ({"treble": "animated_prefix"}, {"treble": "unverified"}, {"upper_art": "unverified"}):
             invalid = dict(known, rows=[row, dict(row, fields=dict(f, ordinal=2, **wrongly_known))])
             self.assertEqual(note_occurrence_rows(invalid, visual=True), ((), "invalid"))
+        partial = dict(known, rows=[row, dict(row, fields=dict(f, ordinal=2, treble="unverified"))])
+        self.assertEqual(note_occurrence_rows(partial, visual=True, partial_visual=True), (tuple(partial["rows"]), None))
+        for unbound in (dict(f, key_mix="unverified"), dict(f, treble="animated_prefix"), dict(f, ordinal=1)):
+            packet = dict(known, rows=[row, dict(row, fields=unbound)])
+            self.assertEqual(note_occurrence_rows(packet, visual=True, partial_visual=True), ((), "invalid"))
         unknown = {"status": "not_run", "reason": "visual_unverified", "end": True}
         self.assertEqual(note_occurrence_rows(unknown, visual=True), ((), "visual_unverified"))
         self.assertEqual(note_occurrence_rows(unknown), ((), "invalid"))
+
+
+    def test_legacy_mixed_wire_never_drops_a_second_observation(self):
+        port = _GeneratedPort.__new__(_GeneratedPort)
+        port.visual_layers, port.visual_packets = {"play": None}, None
+        port.audio_cues, port.audio_packets = {"play": "activation"}, None
+        state = {"event": "scene.ready", "fields": {"scene": "song_select"}, "t_us": 0}
+        row = {"visual": {"status": "observed", "settled_us": 30, "mixed_us": 10},
+               "audio": {"status": "observed", "cue": True},
+               "post_action": {"status": "not_run", "reason": "visual_unverified", "end": True}}
+        # Even a valid first packet must not silently hide the second.
+        self.assertEqual(len(port._window(state, row, "play", {"visual"})), 2)
+        self.assertEqual(len(port._window(state, row, "play", {"audio"})), 2)
+        for keys in ({"visual", "audio"}, {"visual", "post_action"}, {"audio", "post_action"}):
+            with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                port._window(state, row, "play", keys)
 
 
 @unittest.skipUnless(os.environ.get("URGAL_GENERATED_NOTE_REPORT"), "requires actual generated note observations")
@@ -99,7 +120,7 @@ class GeneratedOwnedNoteOccurrences(unittest.TestCase):
 
 @unittest.skipUnless(GENERATED_GODOT, "requires Godot and the imported asset-free project")
 class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
-    def walk(self, right, *, follow=False, left=0, visual=False, **diagnostics):
+    def walk(self, right, *, follow=False, left=0, visual=False, partial_visual=False, **diagnostics):
         profile = load_profile(_stream({
             "schema": 1, "id": "hy_generated_discovered_visuals" if visual else "hy_generated_discovered_notes",
             "left": {"adapter": "hy_generated_note_reference", "fingerprint": "authored-hy-reference"},
@@ -113,7 +134,7 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
         @contextmanager
         def launch(side, variant):
             with generated_port("hy_rhythm_notes", _hy_pointer_state, profile, variant, [],
-                                note_packets=packets[side], side=side, note_visual=visual) as child:
+                                note_packets=packets[side], side=side, note_visual=visual, partial_note_visual=partial_visual) as child:
                 children[side].append(child)
                 yield child
 
@@ -130,7 +151,7 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
         self.assertIn(("free_play", "exit"), windows, report)  # Independently discovered sibling.
         self.assertTrue(packets["left"] and packets["right"], report)
         for packet in packets["left"]:
-            rows, reason = note_occurrence_rows(packet, visual=visual)
+            rows, reason = note_occurrence_rows(packet, visual=visual, partial_visual=partial_visual)
             self.assertIsNone(reason)
             self.assertEqual([(r["fields"]["judge"], r["fields"]["points"]) for r in rows],
                              [("great", 35), ("great", 55)])
@@ -218,3 +239,46 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
         self.assertEqual(packets["right"], [{"status": "not_run", "reason": "visual_unverified", "end": True}])
         self.assertEqual([c.history for c in children["right"] if "play" in c.history], [["free_play", "play"]])
         self.assertIn({"at": ("free_play", "play"), "kind": "blocked_branch"}, report["frontier"])
+
+
+    def _partial_visual_walk(self, variant, *, follow=False):
+        return self.walk(variant, left=5, visual=True, partial_visual=True, follow=follow,
+                         aligned_payload_keys={_EVENT: ("ordinal",)},
+                         unverified_payload_fields={_EVENT: ("treble", "upper_art")})
+
+    def test_same_observed_notes_and_unknown_clef_never_become_a_full_pass(self):
+        for variant in (5, 10):
+            with self.subTest(variant=variant):
+                report, windows, _, packets = self._partial_visual_walk(variant)
+                play = windows[("free_play", "play")]
+                if variant == 5:
+                    self.assertEqual(play["status"], "pass", report)
+                    self.assertNotIn("payload_coverage", play)
+                else:
+                    self.assertEqual((play["status"], play["first"]),
+                                     ("not_run", {"kind": "explore_media_coverage"}), report)
+                    self.assertEqual(play["payload_coverage"], {
+                        "status": "partial",
+                        "entries": [{"step": 2, "event": _EVENT, "left": [], "right": ["treble"]}],
+                        "omitted_occurrences": 0,
+                    })
+                    self.assertEqual(packets["right"][0]["rows"][1]["fields"],
+                                     dict(packets["left"][0]["rows"][1]["fields"], treble="unverified"))
+                self.assertNotIn("event_count_diffs", play)
+
+    def test_unknown_clef_cannot_hide_the_second_owned_keysound_difference(self):
+        report, windows, _, packets = self._partial_visual_walk(11, follow=True)
+        play = windows[("free_play", "play")]
+        self.assertEqual((play["status"], play["first"]), ("diff", {
+            "kind": "wrong_payload", "step": 2, "event": _EVENT, "fields": ["key_mix"]}), report)
+        self.assertEqual(play["payload_coverage"], {
+            "status": "partial",
+            "entries": [{"step": 2, "event": _EVENT, "left": [], "right": ["treble"]}],
+            "omitted_occurrences": 0,
+        })
+        self.assertNotIn("event_count_diffs", play)
+        for actual in packets["right"]:
+            self.assertEqual(actual["rows"][1]["fields"],
+                             dict(packets["left"][0]["rows"][1]["fields"], treble="unverified", key_mix="quiet"))
+        self.assertEqual(windows[("free_play", "exit")]["status"], "pass", report)
+        self.assertEqual(windows[("free_play", "play", "exit")]["status"], "pass", report)

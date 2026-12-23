@@ -116,6 +116,17 @@ or changed identity leaves only the original report. The additional
 only, up to eight, with total and omitted occurrence counts. It does not
 alter action discovery, attest missing events or export values.
 
+A trusted harness can separately declare `unverified_payload_fields` for
+untimed string fields of an already bound occurrence. On closed windows
+with the same settlement and ordered unique identities, a field marked
+`unverified` on either side is excluded from payload comparison; known
+fields still differ normally. If everything known agrees, the edge is
+`not_run`, not a pass. `payload_coverage` lists the affected field names
+and sides, up to eight occurrences. Different proved event counts or type
+order remain structural differences, without aligning their payloads or
+clocks. This is not a way to tolerate an unclosed window, unknown identity,
+or missing action acceptance. It does not merge independent media clocks.
+
 `report_extra_actions=True` adds a read-only availability check at the
 initial and reached matching settled views. Both sessions must independently
 report `catalog_complete: true` for the entire enabled-action catalog in the
@@ -277,6 +288,11 @@ every intermediate pose. The upper-art field compares qualified pre-key CPU
 samples with the known loaded opaque source, not every pixel or an inference
 that any mismatch is a missing image. Hidden/partial or interrupted evidence
 does not become a missing effect. The default pair schema remains unchanged.
+The opt-in partial visual profile keeps independently proved note motion,
+score and keysound evidence when only the clef or upper-art field is
+unverified. The hidden-clef and quiet-second-key control catches the real
+keysound difference and can still observe a fresh Exit. A whole-note paint
+or input gap retains the stricter incomplete-window result.
 
 After importing the prepared project and building the native extension,
 run the legacy one-action checks and the multi-action suites:
