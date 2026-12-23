@@ -135,6 +135,9 @@ exercise SAF, or claim Siglus is playable on mobile.
 
 ## Durable tool admissions
 
+- `tools/ci_signed_apt_cache.py`: Runtime Ubuntu dependency provisioning may reuse public opaque package blobs only against the same run's fresh signed APT SHA256 plan, exact size and copied-byte digest. Invalid or unavailable plan falls back to signed APT; a package cache never includes metadata, executables installed in place, or game resources. One immutable cache key is seeded only by a complete validated canonical main build-and-test job; update the key when measured useful coverage declines. Full workflow status still governs merge.
+- `tools/test_ci_signed_apt_cache.py`: generated package-byte and plan admission controls covering same-size corruption, stale/missing data, path/link refusal, invalid or duplicate records and exact copied bytes. No package acquisition, installation or game resources.
+
 - `native/cores/siglus/build_android.sh`: asset-free ARM64 Siglus NDK cross-build for the separately labeled APK packaging audit; validates the release ABI symbol and aligned ELF. No Android runtime validation.
 
 - `tools/private_release_assets.py`: owner/main-only private Release transport, bounded exact ciphertext and raw ZIP verification, and private atomic staging; no artifact/cache upload.
