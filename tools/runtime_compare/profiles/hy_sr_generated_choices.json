@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "hy_sr_generated_choices",
+  "left": {"adapter": "hy_choice_generated_reference", "fingerprint": "authored-choice-model-1"},
+  "right": {"adapter": "hy_choice_generated_child", "fingerprint": "author-choice-fixture-1"},
+  "events": {
+    "scene.ready": {"fields": {"scene": "str", "site": "str"}},
+    "action.accepted": {"fields": {"name": "str"}}
+  },
+  "route": [{"expect": "scene.ready"}]
+}

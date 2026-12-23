@@ -10,6 +10,7 @@ extends RefCounted
 signal dialogue_emitted(speaker: String, text: String)
 signal click_wait_consumed(epoch: int)
 signal choice_presented(choices: PackedStringArray)
+signal choice_wait_consumed(epoch: int, slot: int)
 signal stage_command(cmd: String, args: Array)
 signal audio_command(cmd: String, args: Array)
 signal scene_requested(script_name: String)
@@ -70,6 +71,9 @@ var click_wait_epoch := 0 # Transient observation generation; not reset or seria
 var dispatch_override: bool = false # SR10 +13E5, set by 4A until 49
 var revealing_text: bool = false # 4359B8 state 5; completion does not need input
 var waiting_choice: bool = false
+var _choice_wait_epoch := 0 # Local publication, monotonic across execution resets.
+var _choice_wait_pc := -1
+var _choice_wait_operands := PackedInt64Array() # Authored cells, not reconstructed captions.
 enum Media { NONE, OPENING, ENDING }
 var waiting_media := Media.NONE
 var waiting_stage := false # Set only by a host presenting a timed stage.
@@ -243,6 +247,7 @@ func reset_execution(func_index: int = 0) -> void:
 	dispatch_override = false
 	revealing_text = false
 	waiting_choice = false
+	_clear_authored_choice_wait()
 	waiting_media = Media.NONE
 	waiting_rhythm = false
 	waiting_map = false
@@ -503,13 +508,40 @@ func next_choice(current: int, direction: int) -> int:
 	return current
 
 
+func _at_authored_choice_wait() -> bool:
+	return waiting_choice and _choice_wait_pc >= 0 and pc == _choice_wait_pc + 2 and active_choices.size() == 4
+
+
+func _clear_authored_choice_wait() -> void:
+	_choice_wait_pc = -1
+	_choice_wait_operands.clear()
+
+
+# Engine-local evidence, never a wire identity. The caller still has to
+# bind this wait to the current VM, authored image, supported profile and
+# visible input projection. Native save restoration did not execute 0x78.
+func authored_choice_wait() -> Dictionary:
+	if not _at_authored_choice_wait():
+		return {}
+	var enabled := 0
+	for slot in range(4):
+		if choice_enabled(active_choices, slot):
+			enabled |= 1 << slot
+	return {"epoch": _choice_wait_epoch, "script_id": script_id, "site": _choice_wait_pc,
+		"operands": _choice_wait_operands.duplicate(), "enabled_mask": enabled}
+
+
 func submit_choice(choice_index: int) -> void:
 	if not waiting_choice or not choice_enabled(active_choices, choice_index):
 		return
+	var epoch := _choice_wait_epoch if _at_authored_choice_wait() else 0
 	waiting_choice = false
 	active_choices = PackedStringArray()
+	_clear_authored_choice_wait()
 	# 4249F4 only pushes the selected index. 0x2A owns ret_reg.
 	stack.append(choice_index)
+	if epoch > 0 and choice_wait_consumed.has_connections():
+		choice_wait_consumed.emit(epoch, choice_index)
 
 
 func submit_rhythm_result(final_gauge: int) -> void:
@@ -1192,13 +1224,16 @@ func step(hosted := false) -> bool:
 			stack.append(place_id)
 		# 4-Choice SelWin (exact vm_opcodes.c 0x78: pops c3, c2, c1, c0)
 		0x78:
-			var s3 := _get_str(_pop())
-			var s2 := _get_str(_pop())
-			var s1 := _get_str(_pop())
-			var s0 := _get_str(_pop())
-			var list := PackedStringArray([s0, s1, s2, s3])
+			var c3 := _pop()
+			var c2 := _pop()
+			var c1 := _pop()
+			var c0 := _pop()
+			var list := PackedStringArray([_get_str(c0), _get_str(c1), _get_str(c2), _get_str(c3)])
 			active_choices = list
 			waiting_choice = true
+			_choice_wait_epoch += 1
+			_choice_wait_pc = cur_pc
+			_choice_wait_operands = PackedInt64Array([c0, c1, c2, c3])
 			event_log.append({"op": "CHOICE", "choices": list})
 			choice_presented.emit(list)
 		# Extended HyScript Opcodes (exact vm_opcodes.c 0x79..0x98)

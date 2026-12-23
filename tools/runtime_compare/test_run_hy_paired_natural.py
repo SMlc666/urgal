@@ -749,7 +749,7 @@ INPUTS = {"profile": "hy-sr-paired-natural", "hy_rhythm_source": "cache",
              "entis_title_window_entry", "entis_title_window_locator")},
           "entis_config_source": "drive", "hy_sealed_logs_run_id": 0,
           "hy_sealed_inspect_traces": False, "hy_sealed_keyed_trace": False,
-          "owned_acceptance_timing": False, "owned_extended_continuation": False}
+          "owned_acceptance_timing": False, "owned_extended_continuation": False, "hy_port_rhythm_entry": False}
 
 
 def gh(source, **state):
@@ -1200,7 +1200,7 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         bool_flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
                                 r"        type: boolean\n        default: false$", WORKFLOW)
         conflicts = [{flag: True} for flag in bool_flags if flag not in
-                     {"hy_port_continuous", "owned_acceptance_timing", "owned_extended_continuation"}]
+                     {"hy_port_continuous", "owned_acceptance_timing", "owned_extended_continuation", "hy_port_rhythm_entry"}]
         conflicts += [{"entis_config_source": value} for value in ("cache", "warm-cache", "warm-draft")]
         conflicts += [{"hy_rhythm_source": value} for value in ("third", "primary", "alternate")]
         conflicts += [{"hy_sealed_logs_run_id": 1}]
@@ -1225,6 +1225,35 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                                  (job, profile))
         self.assertTrue(self.gate("capture", settings={**config, "hy_port_continuous": False,
                                                        "hy_rhythm_source": "third"}))
+
+    def test_hy_rhythm_entry_only_uses_existing_owner_exact_cache_lane(self):
+        settings = {"hy_port_rhythm_entry": True, "hy_port_continuous": True,
+                    "profile": "hy-sr-port-authored-smoke", "hy_rhythm_source": "cache", "entis_config_source": "drive"}
+        inputs = WORKFLOW.split("    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
+        entries = re.findall(r"(?m)^      (\w+):$", inputs)
+        self.assertEqual(len(entries), len(set(entries)))
+        self.assertLessEqual(len(entries), 25)
+        self.assertRegex(inputs, r"(?m)^      hy_port_rhythm_entry:\n        description:[^\n]+\n"
+                                 r"        type: boolean\n        default: false$")
+        flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
+                           r"        type: boolean\n        default: false$", inputs)
+        profiles = re.search(r"(?m)^        options: \[(entis-yosuga, [^\n]+)\]$", inputs)[1].split(", ")
+        rejected = [{flag: True} for flag in flags if flag not in settings]
+        rejected += [{"profile": other} for other in profiles if other != settings["profile"]]
+        rejected += [{"hy_port_continuous": False}, {"hy_sealed_logs_run_id": 9}]
+        rejected += [{"hy_rhythm_source": phase} for phase in ("third", "primary", "alternate")]
+        rejected += [{"entis_config_source": phase} for phase in ("cache", "warm-cache", "warm-draft")]
+        for job in ("capture", "hy_cache_relay", "entis_cache_seed", "contract", "cache_canary_seed", "read_sealed_hy_logs"):
+            self.assertEqual(bool(self.gate(job, settings=settings)), job in ("capture", "hy_cache_relay"))
+            for option in rejected:
+                self.assertFalse(self.gate(job, settings={**settings, **option}), (job, option))
+            for auth in ({"event_name": "pull_request"}, {"ref": "refs/heads/other"}, {"repository": "fork/urgal"},
+                         {"actor": "other"}, {"triggering_actor": "other"}):
+                self.assertFalse(self.gate(job, settings=settings, auth=auth), (job, auth))
+        self.assertFalse(self.gate("capture", settings=settings, relay="skipped"))
+        self.assertFalse(self.gate("capture", settings=settings, relay="failure"))
+        self.assertFalse(self.gate("capture", settings=settings, cancelled=True))
+        self.assertIn("if ($hyPortRhythmEntry) { $ownedOptions += '--owned-rhythm-entry' }", WORKFLOW)
 
     def test_owned_timing_is_only_the_two_existing_continuous_cache_scopes(self):
         option = WORKFLOW.split("      owned_acceptance_timing:\n", 1)[1].split("permissions:", 1)[0]
@@ -1511,6 +1540,75 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
                                       str(script), str(data)], capture_output=True, text=True, timeout=15)
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertEqual(json.loads(checked.stdout), [{"result": case["expected"]} for case in cases])
+
+    @unittest.skipUnless(shutil.which("pwsh"), "requires actual PowerShell rhythm receipt gate")
+    def test_hy_rhythm_receipt_requires_verified_nonterminal_untimed_enter(self):
+        begin = WORKFLOW.index("          function Read-OwnedAcceptanceTiming")
+        end = WORKFLOW.index("\n          $id = ''", begin)
+        parsers = WORKFLOW[begin:end]
+        branch = WORKFLOW.split("              if ($hyPortContinuous) {\n", 1)[1].split(
+            "              if ($hyPortSmoke) {\n", 1)[0]
+        gate = branch[branch.index("                $timedReceipt = $null"):].rsplit("\n              }", 1)[0]
+        gate = gate.replace("exit 0", "return @{code=0; line=$hyPortReceipt}").replace(
+            "exit 2", "return @{code=2; line=$hyPortReceipt}")
+        right = {"catalog_complete": False, "frontier": "actions_unverified", "status": "observed", "verified_steps": 2}
+
+        def encode(**extra):
+            return json.dumps({"first": {"kind": "original_not_run"}, "original": "not_run",
+                               "right": {**right, **extra}, "status": "not_run"}, sort_keys=True, separators=(",", ":"))
+
+        good = encode(rhythm_ready=True)
+        default = encode()
+        cases = [([good], 3, True, False, 8, True),
+                 ([default], 3, False, False, 8, True),
+                 ([encode(verified_steps=16, frontier="action_limit")], 3, False, False, 16, True),
+                 ([good], 3, False, False, 8, False),
+                 ([good], 3, True, False, 16, False),
+                 ([good], 3, True, True, 8, False),
+                 ([good], 2, True, False, 8, False),
+                 ([good, good], 3, True, False, 8, False),
+                 ([default], 3, True, False, 8, False)]
+        for extra in ({"rhythm_ready": False}, {"rhythm_ready": "true"}, {"rhythm_ready": 1},
+                      {"verified_steps": 1}, {"verified_steps": 9}, {"verified_steps": 2.0},
+                      {"frontier": "action_limit", "verified_steps": 8}, {"terminal": True},
+                      {"catalog_complete": True}, {"selection": "SR01"}, {"verified_story_advances": 1},
+                      {"dialogue_timing": [{"status": "unobserved"}], "verified_story_advances": 1}):
+            cases.append(([encode(**{"rhythm_ready": True, **extra})], 3, True, False, 8, False))
+        cases += [([bad], 3, True, False, 8, False) for bad in (
+            good + "\n", good.replace("true", "true,\"rhythm_ready\":true"),
+            good.replace('"original":"not_run"', '"original":"pass"'))]
+        with tempfile.TemporaryDirectory(prefix="hy-rhythm-entry-ps-fixture-") as tmp:
+            data = Path(tmp, "cases.json")
+            data.write_text(json.dumps([dict(rows=rows, code=code, rhythm=rhythm, timed=timed, limit=limit)
+                                        for rows, code, rhythm, timed, limit, _ in cases]), encoding="utf-8")
+            script = Path(tmp, "fixture.ps1")
+            script.write_text("param([string]$Cases)\n$ErrorActionPreference='Stop'\n" + parsers +
+                              "\nfunction Read-Receipt($portRows,$portExit,$hyPortRhythmEntry,$ownedAcceptanceTiming,$ownedActionLimit){\n" +
+                              gate + "\n}\n" + """
+$fixtures = Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHashtable
+$actual = foreach ($case in $fixtures) {
+  Read-Receipt $case.rows $case.code $case.rhythm $case.timed $case.limit
+}
+ConvertTo-Json -InputObject @($actual) -Compress
+""", encoding="utf-8")
+            checked = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-File",
+                                      str(script), str(data)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        actual = json.loads(checked.stdout)
+        self.assertEqual(len(actual), len(cases))
+        for index, ((_, _, rhythm, _, _, valid), output) in enumerate(zip(cases, actual)):
+            with self.subTest(case=index):
+                self.assertEqual(output["code"], 0 if valid else 2)
+                prefix, sep, raw = output["line"].partition("=")
+                self.assertEqual((prefix, sep), ("HY_PORT_CONTINUOUS", "="))
+                receipt = json.loads(raw)
+                self.assertEqual((receipt["comparison"], receipt["original"], receipt["catalog_complete"]),
+                                 ("not_run", "not_run", False))
+                self.assertEqual(receipt["right"], "observed" if valid else "incomplete")
+                self.assertEqual(receipt.get("rhythm_ready"), True if valid and rhythm else None)
+                self.assertNotIn("selection", receipt)
+                if not valid:
+                    self.assertNotIn("verified_steps", receipt)
 
     def test_hy_port_continuous_accepts_only_closed_scalar_receipt_shape(self):
         source, = re.findall(r"(?m)^ +\$hyContinuousSeen = '([^'\n]+)'$", WORKFLOW)

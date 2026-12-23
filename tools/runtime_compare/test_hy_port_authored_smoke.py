@@ -21,9 +21,9 @@ from title_channel import HY_POINTER_ADAPTER, _stream, _verify_hy_pointer_saves,
 
 class PointerSession:
     """Typed test-only child. Its choices, not a sender route, lead the walk."""
-    def __init__(self, profile, *, problem=None):
+    def __init__(self, profile, *, problem=None, rhythm=False):
         self.header = {"schema": 1, **profile["right"], "status": "ready"}
-        self.problem, self.observations = problem, 0
+        self.problem, self.observations, self.rhythm = problem, 0, rhythm
         self.history = []
         self.action_limit = 8
         self.actions = {name: lambda name=name: self.submit(name)
@@ -36,11 +36,16 @@ class PointerSession:
             ("free_play",): (("song_select", "SR01"), ["next", "exit"]),
             ("free_play", "exit"): (("title", "none"), ["free_play", "start"]),
             ("free_play", "exit", "start"): (("story_wait", "none"), []),
+            ("free_play", "play"): (("rhythm_ready", "SR02" if self.problem == "wrong_song" else "SR01"), []),
         }[tuple(self.history)]
         if self.problem == "stale" and self.observations == 2:
             enabled = ["start"]
-        if self.problem == "unsupported" and tuple(self.history) == ("free_play",):
-            enabled = ["play"]
+        if tuple(self.history) == ("free_play",):
+            if self.problem == "unsupported":
+                enabled = ["play"]
+            elif self.rhythm and self.problem != "no_play":
+                # A fresh Play outranks the equally fresh, alphabetically earlier Exit.
+                enabled = [*enabled, "play"]
         scene, selection = state
         return {"state": {"event": "scene.ready", "t_us": 0,
                           "fields": {"scene": scene, "selection": selection}},
@@ -278,6 +283,33 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                                      ("POINTER_UNVERIFIED", 2))
                 self.assertEqual([s.history for s in sessions], [actions])
 
+    def test_rhythm_goal_needs_a_fresh_offer_and_matching_song_successor(self):
+        for fault, expected in ((None, ["free_play", "play"]), ("wrong_song", ["free_play", "play"]),
+                                ("no_play", ["free_play", "exit", "start"])):
+            with self.subTest(fault=fault):
+                sessions = []
+
+                @contextlib.contextmanager
+                def start(_godot, profile, _game, **options):
+                    self.assertTrue(options.get("rhythm_entry"))
+                    self.assertFalse(options.get("dialogue_timing"))
+                    self.assertFalse(options.get("extended_continuation"))
+                    self.assertFalse(options.get("acceptance_timing"))
+                    session = PointerSession(profile, problem=fault, rhythm=True)
+                    sessions.append(session)
+                    yield session
+
+                with patch.object(smoke, "start_hy_authored_pointer_port", start):
+                    result, code = smoke._pointer_only(self.game, self.godot, "d" * 40, self.root, rhythm_entry=True)
+                self.assertEqual([session.history for session in sessions], [expected])
+                if fault is None:
+                    self.assertEqual(code, 3)
+                    self.assertEqual(result, {"status": "not_run", "first": {"kind": "original_not_run"},
+                        "original": "not_run", "right": {"status": "observed", "catalog_complete": False,
+                        "frontier": "actions_unverified", "verified_steps": 2, "rhythm_ready": True}})
+                else:
+                    self.assertEqual((result, code), ("POINTER_UNVERIFIED", 2))
+
     def test_pointer_phase_reports_sealed_child_refusal_without_a_prefix(self):
         for phase in ("port_boot", "port_offer", "port_dispatch", "port_settlement", "port_close", "port_game_close"):
             with self.subTest(phase=phase):
@@ -326,6 +358,14 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                        {"extended_continuation": True, "continuous_pointer": True, "acceptance_timing": True}):
             self.assertEqual(smoke.outcome(None, None, None, None, root=self.root, **option),
                              ("POINTER_UNVERIFIED", 2))
+
+    def test_rhythm_entry_rejects_incompatible_modes_before_fixture_work(self):
+        for options in ({}, {"continuous_pointer": True, "acceptance_timing": True},
+                        {"continuous_pointer": True, "extended_continuation": True}):
+            self.assertEqual(smoke.outcome(None, None, None, None, root=self.root, rhythm_entry=True, **options),
+                             ("POINTER_UNVERIFIED", 2))
+        self.assertEqual(smoke.outcome(None, None, None, None, root=self.root,
+                                       continuous_pointer=True, rhythm_entry=1), ("POINTER_UNVERIFIED", 2))
 
     def test_continuous_pointer_does_not_bypass_fixture_pins(self):
         (self.game / "SR.pak").write_bytes(b"altered!! archive")

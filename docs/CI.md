@@ -107,6 +107,9 @@ possible local callers outside the repository.
 
 ## Durable tool admissions
 
+- `tools/runtime_compare/hy_choice_generated.py`: generated-only trusted binding for the owned Hy authored-choice explorer and independently pinned recorded paths. Uses ordinary VM choice receipts and CPU settlement; no stock launch, unverified ordinal mapping, or full parity.
+- `tools/runtime_compare/profiles/hy_sr_generated_choices.json`: separate generated Hy choice semantic schema with scoped site identities; exercised by the ordinary generated explorer tests. The profile cannot select a process or a commercial game.
+
 - `tools/runtime_compare/reference_replay.py`: durable shared offline adapter for independently admitted, pinned semantic reference recordings; preflights scoped ready views and closed action windows, then passes only the recorded path to the existing owned-port explorer. No executable selection, original launch, timing or overall parity claim. Opt-in generated fixtures can compare one typed media domain only when each edge has independent, compatible coverage; unknown and incomplete observations are not silence or cuts.
 - `tools/runtime_compare/test_reference_replay.py`: Runtime CI discovery covers generated path selection, missing offers, invalid provenance and bounded input, scope, cleanup, and incomplete-catalog semantics; actual generated Hy and Entis integrations are in the existing launcher and codec gates.
 - `tools/runtime_compare/drivers/hy_dialogue_witness.gd`: bounded owned Hy AVG mouse-down, true wait consumption, emitted text, first fresh CPU text-state submission and settled-ready timing; no raw text, pixels, GPU, or extra rendering. Optional existing owned player performance callbacks add logical reveal, voice-call, CPU composition and pre-text known wait-phase lower bounds; generated repeat/reload/paced/voice/timer and bounded projection tests qualify it.

@@ -305,6 +305,18 @@ dispatch, settled state, and close. Dispatch and settlement refusals from
 the child require the matching nonce, step, EOF, and owned nonzero exit;
 an unclassified action response stays at `port_response`.
 
+In that same exact-cache Hy continuous mode, `hy_port_rhythm_entry=true`
+(or local CLI `--owned-rhythm-entry`) requests the untimed, eight-action
+rhythm readiness diagnostic. It prefers Play only when freshly offered;
+otherwise it uses the same least-exercised offer walker, not a chart or
+fixed action route. `rhythm_ready:true` is published only after a closed
+matching Play/ready receipt and private cleanup. Unavailable Play, a
+failed load, or a changed selection yields no verified rhythm result.
+Readiness leaves the catalog incomplete and says nothing about note
+input, audio output, rendering parity or the original. Do not combine
+this option with acceptance timing, extended continuation, or an Entis
+profile.
+
 The continuous launcher starts with a fresh save directory allocated by
 Python, not the user's profile. Normal authored dialogue can write its
 read ledger when the game stops. After the owned child exits, the parent

@@ -48,12 +48,13 @@ def _acceptance_sample(value):
     return value
 
 
-def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda _: None):
+def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda _: None, *, preferred_action=None):
     """Sample only a trusted owned port's scoped offers and closed action windows.
 
     Per-engine validation defines initial state and which actions are actually
     admissible in each typed state. The caller must still close the child
-    successfully before reporting any returned prefix.
+    successfully before reporting any returned prefix. A caller may prefer
+    an action only when the fresh view actually offers it.
     """
     def observe():
         state, offered, terminal, complete = _discovery_view(profile, port, include_catalog=True)
@@ -74,8 +75,8 @@ def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda 
         enabled = view[1]
         if not enabled:
             break
-        # Prefer less-exercised fresh offers, not any prescribed route.
-        action = min(enabled, key=lambda name: (visits.get(name, 0), name))
+        # The optional target does not supply a route or add an offer.
+        action = min(enabled, key=lambda name: (name != preferred_action, visits.get(name, 0), name))
         progress("port_response")
         callback = port.actions.get(action)
         if observe() != view or not callable(callback):

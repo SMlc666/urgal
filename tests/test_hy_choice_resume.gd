@@ -79,6 +79,9 @@ func _initialize() -> void:
 	check(loaded, "restore native choice")
 	if loaded:
 		var vm := p.engine.vm
+		var receipts: Array[int] = []
+		vm.choice_wait_consumed.connect(func(_epoch: int, slot: int) -> void: receipts.append(slot))
+		check(vm.authored_choice_wait().is_empty(), "restored view has no executed authored offer")
 		check(vm.pc == 16 and vm.waiting_choice and not vm.waiting_click and vm.active_choices == PackedStringArray(["あ", "", "C", "D"]) and p.avg_selected_choice == 0, "exact slots and initial cursor")
 		p._handle_key(KEY_UP)
 		check(p.avg_selected_choice == 0, "up does not wrap")
@@ -95,6 +98,7 @@ func _initialize() -> void:
 		vm.submit_choice(2)
 		vm.submit_choice(3)
 		check(not vm.waiting_choice and vm.stack == [37, 2] and vm.ret_reg == 73, "one answer, original slot id, register unchanged")
+		check(receipts.is_empty(), "restored selection consumes normally without an authored receipt")
 		vm.run_steps(5, false, false)
 		check(vm.waiting_click and vm.ret_reg == 2 and vm.stack == [37, 2], "script, not input, assigns register")
 		check(p.load_slot(0) and p.handle_logical_click(Vector2i(100, 194 + 72), MOUSE_BUTTON_LEFT) == "choice_3" and p.engine.vm.ret_reg == 3, "click fourth authored row")

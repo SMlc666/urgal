@@ -56,8 +56,28 @@ for suite in \
     test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \
     test_entis_generated_explorer.EntisGeneratedVisualTimingTests \
     test_entis_generated_explorer.EntisGeneratedAudioExplorerTests; do
-    URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
-        timeout --kill-after=5s 120s python3 -B -m unittest -v "$suite"
+    # The class may gain independent layouts. Discover runnable methods
+    # and bound each one, so a growing class cannot starve later tests.
+    cases="$(URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
+        python3 -B - "$suite" <<'PYCODE'
+import sys
+import unittest
+
+def methods(suite):
+    for case in suite:
+        if isinstance(case, unittest.TestSuite):
+            yield from methods(case)
+        else:
+            yield case.id()
+
+print(*methods(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])), sep="\n")
+PYCODE
+    )"
+    [[ -n "$cases" ]] || { echo "No generated tests for $suite" >&2; exit 1; }
+    while IFS= read -r case; do
+        URGAL_GENERATED_CHANNEL_GODOT="$godot" PYTHONPATH="$root/tools/runtime_compare" \
+            timeout --kill-after=5s 120s python3 -B -m unittest -v "$case"
+    done <<< "$cases"
 done
 
 for test in \
