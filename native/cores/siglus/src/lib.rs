@@ -1397,6 +1397,122 @@ mod tests {
     }
 
     #[test]
+    fn generated_koe_revisit_stays_cached_beyond_first_voice_window() {
+        let dir = TempDir::new("siglus-koe-revisit");
+        let path = dir.0.join("koe/0001");
+        fs::create_dir_all(&path).expect("create generated voice directory");
+        let wav = crate::fixture::encode_sine_wav_pcm16(48_000, 1, 410.0, 0.2, 4800);
+        for no in 100_000..=100_024 {
+            fs::write(path.join(format!("z{no:09}.wav")), &wav).expect("write generated voice");
+        }
+
+        let mut koe = siglus_scene_vm::audio::KoeEngine::new(dir.0.clone());
+        let mut mixer = siglus_scene_vm::audio::AudioHub::new();
+        let mut first = [0.0f32; 1536];
+        let mut stopped = [0.0f32; 1536];
+        for no in 100_000..=100_024 {
+            koe.play_koe_no(&mut mixer, no, "")
+                .expect("play generated voice");
+            koe.tick(&mut mixer);
+            assert_eq!(koe.current_koe_no(), no);
+            assert_eq!(mixer.pull_pcm_f32(&mut first, 2), 768);
+            koe.stop(None).expect("stop generated voice");
+            for _ in 0..2 {
+                assert_eq!(mixer.pull_pcm_f32(&mut stopped, 2), 768);
+            }
+        }
+        assert!(first.iter().any(|s| s.abs() > 0.01));
+        assert!(stopped.iter().all(|s| s.abs() < 0.000001));
+
+        // Own temporary fixture: make a new decode impossible. A cache hit
+        // must still start the current voice from its original samples.
+        fs::remove_file(path.join("z000100024.wav")).expect("remove generated backing file");
+        koe.play_koe_no(&mut mixer, 100_024, "")
+            .expect("revisit recent voice");
+        koe.tick(&mut mixer);
+        assert_eq!(koe.current_koe_no(), 100_024);
+        let mut replay = [0.0f32; 1536];
+        assert_eq!(mixer.pull_pcm_f32(&mut replay, 2), 768);
+        assert_eq!(first, replay);
+    }
+
+    #[test]
+    fn siglus_script_font_switch_changes_new_rendered_glyphs() {
+        let capture = |faces: &[i32]| {
+            let dir = TempDir::new("siglus-font-switch");
+            crate::fixture::write_siglus_font_switch_fixture(&dir.0, faces).unwrap();
+            let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+            let mut desc = make_create_desc(root.as_ptr());
+            desc.render_mode = crate::abi::URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+            // SAFETY: The project path is NUL-terminated. The host stays on this test thread.
+            let mut host =
+                unsafe { EngineHost::create(&desc) }.expect("start generated font scene");
+            let presented = |host: &mut EngineHost| {
+                let step = host.step(16_000).expect("render authored font scene");
+                assert_ne!(step.flags & URGAL_STEP_FLAG_FRAME_DIRTY, 0);
+                let lease = host.framebuffer_lease(step.frame_index);
+                let view = lease.view;
+                assert_eq!(
+                    (view.width, view.height, view.stride_bytes),
+                    (320, 240, 320 * 4)
+                );
+                assert_eq!(view.pixel_format, URGAL_PIXEL_FORMAT_RGBA8888);
+                assert_eq!(view.byte_len, 320 * 240 * 4);
+                assert!(!view.pixels.is_null());
+                // SAFETY: The lease retains the complete native output until copied.
+                let pixels = unsafe { core::slice::from_raw_parts(view.pixels, view.byte_len) };
+                assert!(
+                    pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[..3] != [0, 0, 0])
+                );
+                pixels.to_vec()
+            };
+            let first = presented(&mut host);
+            assert!(
+                presented(&mut host) == first,
+                "forced key-wait holds without input"
+            );
+            let mut frames = vec![first];
+            let enter = |kind| crate::engine_host::InputEvent::Key {
+                kind,
+                keycode: 0x0d,
+                scancode: 0,
+                unicode_cp: 0,
+                modifiers: 0,
+            };
+            for _ in 1..faces.len() {
+                host.push_input(enter(crate::abi::URGAL_KEY_DOWN)).unwrap();
+                host.step(16_000).expect("normal Enter press");
+                host.push_input(enter(crate::abi::URGAL_KEY_UP)).unwrap();
+                frames.push(presented(&mut host));
+            }
+            frames
+        };
+
+        let cold_left = capture(&[0]).pop().unwrap();
+        let cold_right = capture(&[1]).pop().unwrap();
+        assert!(
+            cold_left != cold_right,
+            "both generated font shapes must be visible and distinct"
+        );
+
+        let switched = capture(&[0, 1, 2, 0]);
+        assert_eq!(switched.len(), 4);
+        for (i, expected) in [&cold_left, &cold_right, &cold_right, &cold_left]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                &switched[i] == expected,
+                "new glyphs did not match the selected face at step {i}"
+            );
+        }
+    }
+
+    #[test]
     fn siglus_compiled_fixture_c_abi_lifecycle() {
         let dir = TempDir::new("siglus-compiled");
         write_siglus_fixture(&dir.0, 320, 240).expect("write compiled siglus fixture");

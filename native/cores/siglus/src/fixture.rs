@@ -160,6 +160,15 @@ impl Code {
     }
 
     fn typed_command(&mut self, element: &[i32], args: &[(i32, i32)]) -> &mut Self {
+        self.typed_command_overload(element, 0, args)
+    }
+
+    fn typed_command_overload(
+        &mut self,
+        element: &[i32],
+        overload: i32,
+        args: &[(i32, i32)],
+    ) -> &mut Self {
         self.0.push(cd::ELM_POINT);
         for &code in element {
             self.0.push(cd::PUSH);
@@ -170,8 +179,9 @@ impl Code {
             self.word(form).word(value);
         }
         self.0.push(cd::COMMAND);
-        self.word(0).word(args.len() as i32);
-        for &(form, _) in args {
+        self.word(overload).word(args.len() as i32);
+        // The compiled operand descriptors are popped from the value stack.
+        for &(form, _) in args.iter().rev() {
             self.word(form);
         }
         self.word(0).word(codes::FM_VOID)
@@ -273,6 +283,121 @@ pub fn write_siglus_explore_fixture(dir: &Path, short: bool, silent: bool) -> io
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn generated_font_face(name: &str, mirror: bool) -> Vec<u8> {
+    fn words(values: &[u16]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    fn sum(bytes: &[u8]) -> u32 {
+        bytes.chunks(4).fold(0, |total, bytes| {
+            let mut word = [0; 4];
+            word[..bytes.len()].copy_from_slice(bytes);
+            total.wrapping_add(u32::from_be_bytes(word))
+        })
+    }
+
+    // Two simple glyphs: missing-glyph is empty; A is a visibly sided shape.
+    // The alternate face mirrors its outline but uses the same advance and bounds.
+    let mut x = [80i16, 0, 110, 0, 360, 0];
+    if mirror {
+        x[0] = 550;
+        x[1..].iter_mut().for_each(|dx| *dx = -*dx);
+    }
+    let y = [0i16, 700, 0, -585, 0, -115];
+    let mut glyf = words(&[1, 80, 0, 550, 700, 5, 0]); // One contour, no instructions.
+    glyf.extend([1; 6]); // Six on-curve points encoded with signed coordinate deltas.
+    glyf.extend(x.into_iter().chain(y).flat_map(i16::to_be_bytes));
+
+    let utf16: Vec<_> = name.encode_utf16().collect();
+    let mut family = words(&[0, 1, 18, 3, 1, 0x0409, 1, (2 * utf16.len()) as u16, 0]);
+    family.extend(words(&utf16));
+    let loca = words(&[0, 0, (glyf.len() / 2) as u16]);
+    // Compact SFNT table fields, grouped by table; no external font bits.
+    #[rustfmt::skip]
+    let tables = [
+        (b"cmap", words(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 65, 0xffff, 0, 65, 0xffff, 0xffc0, 1, 0, 0])), // U+0041 -> glyph 1.
+        (b"glyf", glyf),
+        (b"head", words(&[1, 0, 1, 0, 0, 0, 0x5f0f, 0x3cf5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 80, 0, 550, 700, 0, 8, 2, 0, 0])),
+        (b"hhea", words(&[1, 0, 820, (-180i16) as u16, 0, 620, 80, 70, 550, 1, 0, 0, 0, 0, 0, 0, 0, 2])),
+        (b"hmtx", words(&[620, 0, 620, 80])),
+        (b"loca", loca),
+        (b"maxp", words(&[1, 0, 2, 6, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0])),
+        (b"name", family),
+    ];
+    let mut font = words(&[1, 0, 8, 128, 3, 0]); // Standard 8-table SFNT directory.
+    font.resize(12 + 16 * tables.len(), 0);
+    let mut head = 0;
+    for (idx, (tag, table)) in tables.into_iter().enumerate() {
+        let offset = font.len();
+        if tag == b"head" {
+            head = offset;
+        }
+        let pos = 12 + 16 * idx;
+        font[pos..pos + 4].copy_from_slice(tag);
+        for (i, value) in [sum(&table), offset as u32, table.len() as u32]
+            .into_iter()
+            .enumerate()
+        {
+            font[pos + 4 + i * 4..pos + 8 + i * 4].copy_from_slice(&value.to_be_bytes());
+        }
+        font.extend(table);
+        font.resize(font.len().next_multiple_of(4), 0);
+    }
+    let adjustment = 0xb1b0_afbau32.wrapping_sub(sum(&font));
+    font[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
+    font
+}
+
+#[cfg(test)]
+pub fn write_siglus_font_switch_fixture(dir: &Path, face_ids: &[i32]) -> io::Result<()> {
+    let names = ["AuditLeft", "AuditRight", "@AuditRight", "AAAA"];
+    let fonts = dir.join("font");
+    fs::create_dir_all(&fonts)?;
+    for (i, name) in names[..2].iter().enumerate() {
+        fs::write(
+            fonts.join(format!("{name}.ttf")),
+            generated_font_face(name, i != 0),
+        )?;
+    }
+    fs::write(
+        dir.join("Gameexe.ini"),
+        b"#SCREEN_SIZE=320,240\r\n#START_SCENE=\"start\",0\r\n",
+    )?;
+
+    use codes::*;
+    let mut code = Code::default();
+    code.line(1).command(
+        &[ELM_GLOBAL_STAGE, ELM_ARRAY, 1, ELM_STAGE_CREATE_OBJECT],
+        &[1],
+    );
+    let create_string = [
+        ELM_GLOBAL_STAGE,
+        ELM_ARRAY,
+        1,
+        ELM_STAGE_OBJECT,
+        ELM_ARRAY,
+        0,
+        ELM_OBJECT_CREATE_STRING,
+    ];
+    for &face in face_ids {
+        code.typed_command(
+            &[ELM_GLOBAL_SCRIPT, ELM_SCRIPT_SET_FONT_NAME],
+            &[(FM_STR, face)],
+        );
+        code.typed_command_overload(
+            &create_string,
+            2,
+            &[(FM_STR, 3), (FM_INT, 1), (FM_INT, 48), (FM_INT, 37)],
+        );
+        code.command(&[ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE], &[]);
+    }
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("start", scene_chunk(&code.eof(), &names))]),
+    )
 }
 
 // ---------------------------------------------------------------------------
