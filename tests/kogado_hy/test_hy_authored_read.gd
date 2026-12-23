@@ -71,6 +71,10 @@ func _script(tail := 0, guarded := false) -> PackedByteArray:
 		with_choice.append_array(PackedByteArray([0x78, 0]))
 		with_choice.append_array(body.slice(14))
 		body = with_choice
+	return _script_image(body, ["unused", "also unused", "Identical caption", "Identical caption"], tail)
+
+
+func _script_image(body: PackedByteArray, words: Array[String], tail := 0) -> PackedByteArray:
 	var name := "read".to_ascii_buffer()
 	name.append(0)
 	var img := PackedByteArray()
@@ -88,7 +92,7 @@ func _script(tail := 0, guarded := false) -> PackedByteArray:
 	img.append_array(body)
 	var table := img.size()
 	img.encode_u32(40, table)
-	for word in ["unused", "also unused", "Identical caption", "Identical caption"]:
+	for word in words:
 		var raw := String(word).to_ascii_buffer()
 		raw.append(0)
 		var off := img.size()
@@ -96,7 +100,7 @@ func _script(tail := 0, guarded := false) -> PackedByteArray:
 		img.encode_u16(off, raw.size() + 2)
 		img.append_array(raw)
 	img.encode_u32(44, img.size() - table)
-	img.encode_u32(48, 4)
+	img.encode_u32(48, words.size())
 	img.append(tail) # Modified text ID namespace despite unchanged native header.
 	return img
 
@@ -267,7 +271,89 @@ func _gameplay() -> void:
 		and loaded.authored_reads.has_key(deferred) and loaded.authored_reads.has_key(instant_key),
 		"authored sidecar restores independently of a native codec")
 	_skip_at_protected_text_and_choice(p)
+	p.config_state.text_speed = 0
+	var left := _authored_choice_fork(p, 0, 101, "Same choice")
+	p.framebuffer.position += Vector2(14, 8)
+	var right := _authored_choice_fork(p, 2, 202, "Gleiche Wahl")
+	_check(left.slice(0, 3) == right.slice(0, 3) and left[3] != right[3],
+		"same authored list structure despite distinct exact script images and translated captions")
 	p.free()
+
+
+func _choice_body() -> PackedByteArray:
+	# PRINT operand 3; WAIT; slots 0 and 2 authored with equal captions.
+	var body := PackedByteArray([1, 0, 3, 0, 0, 0, 0x40, 0, 0x49, 0])
+	for cell in [1, 0, 2, 0]:
+		body.append_array(PackedByteArray([1, 0, cell, 0, 0, 0]))
+	body.append_array(PackedByteArray([0x78, 0, 8, 0, 0x2a, 0])) # SEL; DUP; SET_RET
+	# JZ to the default branch, otherwise write var 1=202 then JMP past it.
+	var branch := body.size()
+	body.append_array(PackedByteArray([4, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 202, 0, 0, 0, 0x24, 0]))
+	var join := body.size()
+	body.append_array(PackedByteArray([3, 0, 0, 0, 0, 0]))
+	body.encode_s32(branch + 2, body.size() - branch)
+	body.append_array(PackedByteArray([1, 0, 1, 0, 0, 0, 1, 0, 101, 0, 0, 0, 0x24, 0]))
+	body.encode_s32(join + 2, body.size() - join)
+	body.append_array(PackedByteArray([1, 0, 4, 0, 0, 0, 0x40, 0, 0x49, 0, 15, 0])) # Shared visible successor.
+	return body
+
+
+func _authored_choice_fork(p: KogadoHyMainPlayer, slot: int, branch: int, caption: String) -> Array:
+	var vm := _begin(p, _script_image(_choice_body(), [caption, caption, "Before choice", "Same visible successor"]))
+	var paint: Array = []
+	var submitted := func(projection: int, state: Dictionary) -> void:
+		paint.assign([projection, state.duplicate(true)])
+	var receipts: Array = []
+	var committed := func(epoch: int, picked: int) -> void:
+		receipts.append([epoch, picked, vm.stack.duplicate(), vm.waiting_choice, vm.ret_reg])
+	vm.choice_wait_consumed.connect(committed)
+	p.surface_renderer.avg_cpu_submitted.connect(submitted)
+
+	var text_point := Vector2(p.surface_renderer.subwin_rect("MesText").get_center()) + Vector2(0.5, 0.5)
+	var rows := p.surface_renderer._avg_panels()
+	var choice_point := Vector2(rows._row(slot).get_center()) + Vector2(0.5, 0.5)
+	var site := -1
+	var operands := PackedInt64Array()
+	for epoch in [1, 2]:
+		p._process(0.2)
+		p._render_current_state()
+		_check(vm.waiting_click and vm.authored_choice_wait().is_empty(), "pre-choice WAIT")
+		_click(p, text_point)
+		var offer := vm.authored_choice_wait()
+		site = int(offer.get("site", -1))
+		operands = offer.get("operands", PackedInt64Array())
+		var projection: int = p.framebuffer.submitted_input_projection
+		_check(offer.get("epoch") == epoch and offer.get("script_id") == vm.script_id
+			and site == vm.pc - 2 and offer.get("enabled_mask") == 5 and operands == PackedInt64Array([1, 0, 2, 0])
+			and paint.size() == 2 and paint[0] == projection and paint[1].choices == vm.active_choices
+			and paint[1].choices == PackedStringArray([caption, "", caption, ""]),
+			"ordinary advance paints a fresh authored choice with stable numbered slots and a disabled hole")
+		_click(p, Vector2(rows._row(1).get_center()) + Vector2(0.5, 0.5))
+		_click(p, Vector2(20.5, 50.5))
+		_check(receipts.size() == epoch - 1 and vm.authored_choice_wait() == offer and vm.stack.is_empty(),
+			"disabled and background input do not commit or change the pending choice")
+
+		_mouse(p, choice_point, true)
+		_check(receipts.size() == epoch and receipts.back() == [epoch, slot, [slot], false, 0]
+			and vm.authored_choice_wait().is_empty() and vm.ret_reg == slot and vm.vars[1] == branch,
+			"ordinary mouse-down commits the exact VM slot once before the script takes its branch")
+		var after_down := vm.pc
+		_mouse(p, choice_point, false)
+		_check(receipts.size() == epoch and vm.pc == after_down, "release does not discharge a second wait")
+		p._process(0.2)
+		p._render_current_state()
+		_check(vm.waiting_click and paint.size() == 2 and paint[0] == p.framebuffer.submitted_input_projection
+			and paint[0] > projection and paint[1].choices.is_empty()
+			and paint[1].waiting_click and paint[1].message.ends_with("Same visible successor"),
+			"fresh settled CPU frame after independently branching despite matching visible successor")
+		if epoch == 1:
+			vm.reset_execution()
+			_check(vm.authored_choice_wait().is_empty(), "reset retires the pending authored occurrence")
+			p._step_vm_until_pause() # The same site must obtain a new monotonic per-VM occurrence.
+	print("Authored choice rows: slot=", slot, " branch=", vm.vars[1], " receipts=", receipts.size())
+	vm.choice_wait_consumed.disconnect(committed)
+	p.surface_renderer.avg_cpu_submitted.disconnect(submitted)
+	return [vm.script_id, site, operands, vm.authored_image_sha]
 
 
 func _skip_at_protected_text_and_choice(p: KogadoHyMainPlayer) -> void:

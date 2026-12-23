@@ -8,6 +8,7 @@ import unittest
 
 from compare import Refused, explore, load_profile
 from generated_explorer_pipe import GENERATED_GODOT, _audio_rows, _check, _visual_rows, generated_port
+from hy_choice_generated import choice_profile, replay_choice_recording, start_choice_port
 from title_channel import _stream, accepted_action
 from reference_replay import replay_recorded_reference
 
@@ -183,6 +184,42 @@ class _GeneratedExplorerCase(unittest.TestCase):
         self.assertNotIn("event_count_diffs", edge)
 
 
+class _ChoiceReference:
+    """Authored reference behavior, independent of port IDs, code, captions and coordinates."""
+    _edges = {
+        "none": {"start": ("story_wait", "approach")},
+        "approach": {"advance": ("choice_wait", "fork")},
+        "fork": {"choose_0": ("story_wait", "shelter"), "choose_2": ("choice_wait", "crossing")},
+        "crossing": {"choose_0": ("story_wait", "bridge")},
+    }
+
+    def __init__(self, profile, false_hole=False):
+        self.header = {"schema": 1, **profile["left"], "status": "ready"}
+        self.scene, self.site = "title", "none"
+        self.false_hole = false_hole
+        self.actions = {name: partial(self.act, name)
+                        for name in ("start", "advance", "choose_0", "choose_1", "choose_2", "choose_3")}
+
+    def observe(self):
+        offered = list(self._edges.get(self.site, ()))
+        if self.false_hole and self.site == "fork":
+            offered.append("choose_1")
+        return {"state": {"event": "scene.ready", "t_us": 0, "fields": {"scene": self.scene, "site": self.site}},
+                "enabled": offered, "terminal": False, "catalog_complete": False}
+
+    @contextmanager
+    def act(self, name):
+        # A forged claimed offer can't be used as a verb, even on this side.
+        assert name in self._edges.get(self.site, ()), name
+        self.scene, self.site = self._edges[self.site][name]
+        yield _stream(self.header, accepted_action(name), self.observe()["state"], {"end": True})
+
+
+@contextmanager
+def _choice_reference(profile, false_hole=False):
+    yield _ChoiceReference(profile, false_hole)
+
+
 class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
     def test_discovers_multiple_consecutive_real_actions_in_each_layout(self):
         for layout, expected in ((0, {"back", "exit", "next"}), (1, {"next"})):
@@ -206,6 +243,81 @@ class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
         target = next(edge for edge in report["results"] if edge["path"] == ("free_play", "next"))
         self.assertEqual((report["status"], target["first"]["kind"], target["first"]["fields"]),
                          ("diff", "wrong_payload", ["selection"]))
+
+    def test_discovered_authored_slots_and_consecutive_choice_with_fresh_port_sessions(self):
+        profile = choice_profile()
+        sessions = []
+        report = explore(profile, partial(_choice_reference, profile, True),
+                         partial(start_choice_port, profile, sessions), max_edges=6, max_depth=4,
+                         report_extra_actions=True)
+        edges = {row["path"]: row for row in report["results"]}
+        prefix = ("start", "advance")
+        for path in [("start",), prefix, prefix + ("choose_0",),
+                     prefix + ("choose_2",), prefix + ("choose_2", "choose_0")]:
+            self.assertEqual(edges[path]["action_window_status"], "pass", report)
+            self.assertEqual(edges[path]["status"], "not_run", report)  # Unverified catalog, closed action window.
+        bad = edges[prefix + ("choose_1",)]
+        self.assertEqual(bad["first"], {"kind": "action_catalog_incomplete", "side": "right"}, report)
+        self.assertEqual(report["status"], "not_run", report)
+        histories = [tuple(history) for _, history in sessions]
+        self.assertIn(prefix + ("choose_0",), histories)
+        self.assertIn(prefix + ("choose_2", "choose_0"), histories)
+        self.assertNotEqual(id(sessions[-1][1]), id(sessions[-2][1]))
+        self.assertTrue(all("choose_1" not in path and "choose_3" not in path for path in histories))
+
+    def test_wrong_authored_jump_is_diff_even_with_correct_slot_receipt(self):
+        profile = choice_profile()
+        sessions = []
+        report = explore(profile, partial(_choice_reference, profile),
+                         partial(start_choice_port, profile, sessions, fixture_case=1),
+                         max_edges=3, max_depth=3, report_extra_actions=True)
+        path = ("start", "advance", "choose_0")
+        edge = next(row for row in report["results"] if row["path"] == path)
+        self.assertEqual((report["status"], edge["status"], edge["first"]["kind"]),
+                         ("diff", "diff", "wrong_payload"), report)
+        self.assertEqual(set(edge["first"]["fields"]), {"scene", "site"}, report)
+        self.assertIn(path, [tuple(history) for _, history in sessions])
+
+    def test_stale_projection_and_disabled_slot_do_not_consume(self):
+        profile = choice_profile()
+        # This generated child reaches its first choice, re-presents the same
+        # list, verifies the old snapshot cannot submit, and tries the disabled
+        # hole via its local adapter. It exposes a wire only after neither
+        # attempt consumed a VM operand and the same wait is still active.
+        with start_choice_port(profile, [], fixture_case=2) as port:
+            self.assertEqual(port.observe()["enabled"], ["choose_0", "choose_2"])
+            with self.assertRaises(Refused), port.act("choose_1"):
+                self.fail("disabled ordinal sent to Godot")
+            self.assertEqual(port.history, [])
+            with port.act("choose_2"):
+                self.assertEqual(port.observe()["state"]["fields"],
+                                 {"scene": "choice_wait", "site": "crossing"})
+
+    def test_pinned_recording_replays_one_branch_only_and_refuses_unknown_site(self):
+        profile = choice_profile()
+        model = _ChoiceReference(profile)
+        record = {"schema": 1, "header": model.header, "initial": model.observe(), "steps": [], "end": True}
+        actions = ("start", "advance", "choose_2", "choose_0")
+        for name in actions:
+            with model.act(name) as stream:
+                record["steps"].append({"action": name, "window": [json.loads(line) for line in stream],
+                                        "ready": model.observe()})
+        raw = json.dumps(record, separators=(",", ":")).encode("ascii")
+        sessions = []
+        outcome = replay_choice_recording(BytesIO(raw), expected_sha256=sha256(raw).hexdigest(), sessions=sessions)
+        self.assertEqual((outcome["recorded_path_status"], outcome["status"], outcome["original_live"]),
+                         ("pass", "not_run", False), outcome)
+        self.assertIn(actions, [tuple(history) for _, history in sessions])
+        self.assertIn("recorded_offer_without_window", [item["kind"] for item in outcome["frontier"]])
+        self.assertFalse(any(tuple(history) == ("start", "advance", "choose_0") for _, history in sessions))
+
+        record["steps"][1]["ready"]["state"]["fields"]["site"] = "forged_site"
+        raw = json.dumps(record, separators=(",", ":")).encode("ascii")
+        sessions.clear()
+        outcome = replay_choice_recording(BytesIO(raw), expected_sha256=sha256(raw).hexdigest(), sessions=sessions)
+        self.assertEqual(outcome["first"], {"kind": "recording_scope", "side": "left"}, outcome)
+        self.assertFalse(sessions)  # Refused before any owned child opens.
+
 
 class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
     def test_real_rendered_mix_and_cut_have_same_state_but_different_typed_windows(self):

@@ -4,6 +4,7 @@ extends SceneTree
 ## synthetic packs, never requiring or storing the original game's assets.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
+const ChoiceFixture := preload("res://tests/kogado_hy/fixture_owned_choice.gd")
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_channel.gd")
 const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
@@ -11,6 +12,7 @@ const DialogueWitness := preload("res://tools/runtime_compare/drivers/hy_dialogu
 const StartWitness := preload("res://tests/kogado_hy/hy_start_phase_witness.gd")
 const OwnedWire := preload("res://tests/generated_explorer_wire.gd")
 const OWNED_PREFIX := "HY_GENERATED_POINTER_V1 "
+const CHOICE_PREFIX := "HY_GENERATED_CHOICE_V1 "
 const VISUAL_PREFIX := "HY_GENERATED_POINTER_VISUAL_V1 "
 const FIXTURE_TITLE_FILL := Color.CORNFLOWER_BLUE
 const FIXTURE_SELECTOR_FILL := Color.DARK_SLATE_GRAY
@@ -26,6 +28,8 @@ func _initialize() -> void:
 		call_deferred("_run_title_channel", args.slice(1))
 	elif not args.is_empty() and args[0] in ["--generated-hy-owned-pointer-v1", "--generated-hy-owned-visual-v1"]:
 		call_deferred("_run_owned_pointer_channel", args.slice(1), args[0] == "--generated-hy-owned-visual-v1")
+	elif not args.is_empty() and args[0] == "--generated-hy-owned-choice-v1":
+		call_deferred("_run_owned_choice_channel", args.slice(1))
 	elif args.size() in [2, 3] and args[0] == "--stage-generated-hy-title-fixture":
 		call_deferred("_stage_title_fixture", args.slice(1))
 	else:
@@ -530,6 +534,96 @@ func _run_owned_pointer_channel(args: PackedStringArray, visual_control := false
 	host.free()
 	temp = null
 	OwnedWire.finish(self, prefix, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
+
+
+func _run_owned_choice_channel(args: PackedStringArray) -> void:
+	var variant := OwnedWire.layout(args, ["0", "1", "2"])
+	var temp := DirAccess.create_temp("urgal-hy-owned-choice") if variant >= 0 else null
+	if temp == null:
+		quit(2)
+		return
+	var folder := temp.get_current_dir()
+	var game := folder.path_join("game")
+	_make_title_offer_fixture(game, false)
+	var mutation := int(variant == 1)
+	var image := ChoiceFixture.script_image(mutation)
+	if HySaveFormat.slot_digest(image).hex_encode() != ChoiceFixture.IMAGE[mutation]:
+		quit(2)
+		return
+	_write_pack(game.path_join("Script.pak"), "a01", image)
+	# Exercise an authored and offset SelText tree, not hardcoded screen coordinates.
+	var panels := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")._fallback()
+	panels["class"] = "TSubWinUnit"
+	for node: Dictionary in panels.children:
+		if node.name == "SelWin":
+			node.props.OffsetX += 18
+			node.props.OffsetY += 7
+	var stream := FileAccess.open(game.path_join("FixtureRuntime.exe"), FileAccess.READ_WRITE)
+	stream.seek_end()
+	stream.store_buffer(TitleFixture.serialize(panels))
+	stream.close()
+	root.size = Vector2i(640, 480)
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = folder.path_join("saves")
+	root.add_child(host)
+	var step := -1
+	var saved_scope := false
+	if host.boot_game_dir(game).ok and host.active_patches.is_empty():
+		await process_frame
+		var p := host.active_player as KogadoHyMainPlayer
+		if p != null:
+			p.config_state.text_speed = 0
+			saved_scope = p.saves.root_dir == host.save_root
+			var session := OwnedPointerSession.new(host, Callable(), 5000, false, false, true, false, false,
+				ChoiceFixture.projection.bind(mutation))
+			if variant != 2 or await _reject_stale_choice(session, p):
+				var codes := {"S": "start", "A": "advance"}
+				for slot in OwnedPointerSession.CHOICE_ACTIONS.size():
+					codes[str(slot)] = OwnedPointerSession.CHOICE_ACTIONS[slot]
+				step = await OwnedWire.serve(session, args[0], CHOICE_PREFIX, codes, _choice_wire_state,
+					Callable(), Callable(), PackedStringArray(), OwnedWire.CONTINUATION_ACTIONS)
+			session.detach_story()
+	host.stop_game()
+	var clean := saved_scope and host.active_player == null and host.active_engine == null
+	host.free()
+	temp = null
+	OwnedWire.finish(self, CHOICE_PREFIX, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
+
+
+func _choice_wire_state(state: Dictionary) -> Dictionary:
+	match state.get("scene"):
+		"title":
+			return {"scene": "title", "site": "none"}
+		"choice_wait":
+			if state.get("site") in ["fork", "crossing"]:
+				return {"scene": "choice_wait", "site": state.site}
+		"story_wait":
+			if state.get("site") in ["approach", "bridge", "shelter"]:
+				return {"scene": "story_wait", "site": state.site}
+	return {}
+
+
+func _reject_stale_choice(session: OwnedPointerSession, player: KogadoHyMainPlayer) -> bool:
+	for action in ["start", "advance"]:
+		var view := session.observe()
+		if view.is_empty() or not view.candidates.has(action) \
+				or (await session.submit(view.ticket, action)).get("accepted") != action:
+			return false
+	var stale := session.observe()
+	var vm := player.engine.vm
+	var wait := vm.authored_choice_wait()
+	var received: Array[int] = []
+	var listener := func(_epoch: int, slot: int) -> void: received.append(slot)
+	vm.choice_wait_consumed.connect(listener)
+	var projection := player.framebuffer.submitted_input_projection
+	player._render_current_state() # Identical authored list, freshly submitted by its own renderer.
+	var replaced := projection < player.framebuffer.submitted_input_projection
+	var rejected := (await session.submit(stale.get("ticket"), "choose_0")).is_empty()
+	var fresh := session.observe()
+	var disabled := (await session.submit(fresh.get("ticket"), "choose_1")).is_empty()
+	vm.choice_wait_consumed.disconnect(listener)
+	return not wait.is_empty() and replaced and rejected and disabled and received.is_empty() \
+		and vm.authored_choice_wait() == wait and fresh.get("candidates") == PackedStringArray(["choose_0", "choose_2"])
 
 
 func _check_title_request_framing() -> void:
