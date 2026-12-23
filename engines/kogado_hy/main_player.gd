@@ -120,7 +120,9 @@ const AVG_TICKS_PER_SEC := 30.0
 const PLACE_TICKS_PER_SEC := 30.0
 var _place_tick_fraction := 0.0
 var avg_place_tick := -1
-var avg_auto_accum: float = 0.0
+var avg_auto_accum: float:
+	get: return _auto_clock.click_wait.seconds()
+	set(value): _auto_clock.click_wait.set_seconds(value)
 var avg_skip_accum: float = 0.0
 # Owned by the current dispatch, not a reason to skip a script wait.
 var _budget_resume_id := 0
@@ -1434,9 +1436,9 @@ func _process(delta: float) -> void:
 	var script_rain: bool = engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false)
 	if script_rain:
 		avg_rain_time += delta
-		avg_dirty = avg_dirty or manual_mes or skipping or avg_auto_mode or draw_stage_terminal or _budget_resume_id != 0 \
-			or not surface_renderer.can_step_idle_rain(engine.vm, _presented_avg, _last_committed_stage_state,
-				avg_visible_chars, config_state.effect_mode)
+		avg_dirty = avg_dirty or (manual_mes and not _manual_mes.has_hidden_canvas(_presented_avg)) or skipping \
+			or avg_auto_mode or draw_stage_terminal or _budget_resume_id != 0 or not surface_renderer.can_step_idle_rain(
+				engine.vm, _presented_avg, _last_committed_stage_state, avg_visible_chars, config_state.effect_mode)
 	# The manual crop masks the HUD, not its clocks.
 	if surface_renderer.tick_time_separator(delta) and not manual_mes:
 		avg_dirty = true
@@ -1460,8 +1462,8 @@ func _process(delta: float) -> void:
 			avg_dirty = true
 	if manual_mes:
 		# 435360 / 435E1A: modal time is not VM reveal, timer or AUTO time.
-		var changed := _manual_mes.step(delta)
-		if changed or avg_dirty:
+		if _manual_mes.step(delta) or avg_dirty \
+				or (script_rain and surface_renderer.advance_idle_script_rain(avg_rain_time, _presented_avg)):
 			_render_current_state()
 		return
 
@@ -1550,16 +1552,14 @@ func _process(delta: float) -> void:
 			if avg_skip_accum >= SKIP_ADVANCE_DELAY:
 				avg_skip_accum = 0.0
 				advance_or_confirm()
-		elif avg_auto_mode and avg_visible_chars >= float(total_chars):
-			avg_auto_accum += delta
-			if avg_auto_accum >= config_state.get_auto_advance_delay():
-				avg_auto_accum = 0.0
-				advance_or_confirm()
+		elif avg_auto_mode and avg_visible_chars >= float(total_chars) \
+				and _auto_clock.click_wait.advance(delta, config_state.get_auto_advance_ticks()):
+			avg_auto_accum = 0.0
+			advance_or_confirm()
 	if script_rain and not avg_dirty:
 		avg_dirty = surface_renderer.advance_idle_script_rain(avg_rain_time, _presented_avg)
 	if avg_dirty:
 		_render_current_state()
-
 
 ## Positive semantic pointer candidates in the current submitted input
 ## owner. Empty means not observed, never game-terminal or disabled.

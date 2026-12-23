@@ -3,6 +3,7 @@ extends SceneTree
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const SlotFixture := preload("res://tests/test_hy_vm_resume.gd")
 const PlaceFixture := preload("res://tests/kogado_hy/test_hy_place_label.gd")
+const MotionFixture := preload("res://tests/kogado_hy/test_hy_motion_matrix.gd")
 const TICK := 1.0 / 30.0
 var failures := 0
 
@@ -323,16 +324,26 @@ func _test_hidden_hud(p: KogadoHyMainPlayer, btn: Vector2i, outside: Vector2i) -
 	src.script_bytes = builder.make_script().slice(0, 66)
 	builder.free()
 	# BG 360 (cut); 11/27 18:30; show MesWin; slide out date; label 5;
-	# WAIT; label again; WAIT; live rain tier 4; WAIT.
+	# WAIT; label again; WAIT; live rain tier 4; WAIT; actor; WAIT; wet blend; WAIT.
 	var body := ("0100680100000100ffffffff62000100670400006d0001002607000072004300"
 		+ "01000000000087000100050000006c0049000100050000006c004900"
-		+ "01000400000069006a0049000f00").hex_decode()
+		+ "01000400000069006a00490001003a0100000100010000000100ffffffff65004900"
+		+ "010069010000010002000000620049000f00").hex_decode()
 	src.script_bytes.encode_u32(32, 14 + body.size())
 	src.script_bytes.encode_u32(52, 14 + body.size())
 	src.script_bytes.encode_u32(60, body.size())
 	src.script_bytes.append_array(body)
 	p.vfs.mount_provider("Script", src, -50)
 	p.vfs.mount_provider("SR", PlaceFixture.Source.new())
+	var motion := MotionFixture.new()
+	var actor_art := MotionFixture.Fixture.new()
+	actor_art.entries = motion._actor_motion_files(Vector2i(4, 4), Vector2i(8, 10), false, "")
+	p.vfs.mount_provider("EvCG", actor_art)
+	motion._seed_actor_motion(p)
+	motion.free()
+	p.surface_renderer.stage_actors.clear_assets()
+	p.engine.profile = SrTitleProfile.new()
+	p.surface_renderer._surface_cache["EvBG/srbg361"] = UrgalSurface.new(640, 480, Color.DARK_SLATE_GRAY)
 	p.surface_renderer._surface_cache["SR/CalColon"] = UrgalSurface.new(11, 21, Color.YELLOW)
 	p.surface_renderer._surface_cache["SR/CalSlash"] = UrgalSurface.new(19, 26, Color.CORAL)
 	p._connect_vm_signals()
@@ -426,6 +437,104 @@ func _test_hidden_hud(p: KogadoHyMainPlayer, btn: Vector2i, outside: Vector2i) -
 		"real stage rain remains visible and the same fully hidden wait owns input")
 	print("MesWin hidden HUD crop=", hiding, " hidden=", hidden, " wet_changes=", wet_changes,
 		" rgba_timeline=", trace.finish().hex_encode())
+	_test_hidden_rain(p, btn, outside)
+
+
+func _test_hidden_rain(p: KogadoHyMainPlayer, btn: Vector2i, outside: Vector2i) -> void:
+	var vm := p.engine.vm
+	var renderer := p.surface_renderer
+	var rain := renderer.rain_effect
+	var image := p.framebuffer.surface.image
+	var trace := HashingContext.new()
+	trace.start(HashingContext.HASH_SHA256)
+	var observe := func() -> void:
+		trace.update(image.get_data())
+		trace.update(var_to_bytes([p.avg_rain_time, renderer._last_rain_time,
+			rain.tick_counter, rain._time_accum, rain.x, rain.y, p._manual_mes.concealed, vm.pc]))
+	var wait := vm.pc
+	for lane in ["zero", "60 Hz", "30 Hz", "jitter"]:
+		var start := p.framebuffer.perf_submit_sequence
+		var changed := 0
+		for i in range(36):
+			var dt: float = {"zero": 0.0, "60 Hz": TICK / 2, "30 Hz": TICK,
+				"jitter": [0.0, TICK / 4, TICK / 3, TICK * 1.17, 2 * TICK, 0.0][i % 6]}[lane]
+			var old := image.get_data()
+			var before := p.framebuffer.perf_submit_sequence
+			p._process(dt)
+			if image.get_data() != old:
+				changed += 1
+				check(p.framebuffer.perf_submit_sequence == before + 1, "every changed hidden wet RGBA is submitted")
+			check(p.manual_mes_is_hidden() and vm.waiting_click and vm.pc == wait
+				and p._presented_avg.get("rain_time") == p.avg_rain_time, "same WAIT and exact committed rain stamp")
+			observe.call()
+		var emitted := p.framebuffer.perf_submit_sequence - start
+		print("MesWin hidden rain ", lane, " submits=", emitted, " distinct=", changed)
+		check(emitted == changed and (changed == 0 if lane == "zero" else changed > 0)
+			and (changed < 36 if lane in ["60 Hz", "jitter"] else true), "only visible settled wet frames submit: " + lane)
+
+	# Loss of the matching settled canvas receipt is not proof of equal pixels.
+	for bad in [{}, {"manual_mes_cut": 4}, {"mes_visible": true}]:
+		if bad.is_empty():
+			p._presented_avg.clear()
+		else:
+			p._presented_avg.merge(bad, true)
+		var before := p.framebuffer.perf_submit_sequence
+		p._process(0.0)
+		check(p.framebuffer.perf_submit_sequence == before + 1
+			and p._presented_avg.get("manual_mes_cut") == 5, "unknown or stale hidden presentation forces a real submit")
+		observe.call()
+
+	viewport_click(p, outside)
+	for i in range(6):
+		var before := p.framebuffer.perf_submit_sequence
+		p._process(TICK)
+		check(p.framebuffer.perf_submit_sequence == before + 1 and vm.pc == wait, "wet reopen retains every crop delivery")
+		observe.call()
+	check(not p.manual_mes_owns_input() and p.avg_mes_visible and vm.waiting_click, "wet reopen is ready after the separate handoff")
+	viewport_click(p, outside)
+	check(vm.pc > wait and vm.waiting_click and vm.active_chars[1] == 314, "next normal advance commits the real actor")
+	wait = vm.pc
+	viewport_click(p, btn)
+	for i in range(5):
+		p._process(TICK)
+		observe.call()
+	var before_handoff := p.framebuffer.perf_submit_sequence
+	p._process(0.0)
+	viewport_click(p, outside)
+	check(not p.manual_mes_is_hidden() and not p.avg_mes_visible and vm.pc == wait
+		and p._manual_mes.concealed == 5 and p.framebuffer.perf_submit_sequence == before_handoff + 1,
+		"pre-handoff wet crop may look hidden but retains its old draw and input boundary")
+	observe.call()
+	p._process(TICK)
+	observe.call()
+	check(p.manual_mes_is_hidden() and vm.pc == wait, "positive delivery hands off to fully hidden owner")
+	var actor_only := 0
+	for i in range(42):
+		var before := p.framebuffer.perf_submit_sequence
+		var actor_pixel := image.get_pixelv(MotionFixture.WING_ORIGIN)
+		var particles := [rain.x.duplicate(), rain.y.duplicate()]
+		p._process([0.0, 1.0 / 120, 1.0 / 90, 0.039, TICK * 2, 0.0, 1.0 / 60][i % 7])
+		if image.get_pixelv(MotionFixture.WING_ORIGIN) != actor_pixel and particles == [rain.x, rain.y]:
+			actor_only += 1
+			check(p.framebuffer.perf_submit_sequence == before + 1, "independent actor pixels submit with unchanged rain particles")
+		observe.call()
+	check(actor_only > 0 and p.manual_mes_is_hidden() and vm.pc == wait, "actual actor-only motion survives the hidden rain gate")
+
+	viewport_click(p, outside)
+	for i in range(6):
+		p._process(TICK)
+		observe.call()
+	viewport_click(p, outside)
+	check(vm.waiting_stage and renderer.is_transition_active(), "next ordinary advance enters the wet stage transition")
+	var transition_paints := 0
+	for i in range(8):
+		var before := p.framebuffer.perf_submit_sequence
+		p._process(TICK)
+		transition_paints += p.framebuffer.perf_submit_sequence - before
+		observe.call()
+	check(transition_paints == 8 and renderer.is_transition_active(), "wet stage still presents intermediate transition phases")
+	print("MesWin wet owners actor_only=", actor_only, " transition=", transition_paints,
+		" rgba_and_rain_timeline=", trace.finish().hex_encode())
 
 
 func _run() -> void:

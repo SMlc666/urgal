@@ -9,6 +9,7 @@ var _physics_frame := -1
 var _physics_hz := 0
 var _step_cap := 0
 var _vm_id := 0
+var click_wait := ClickWait.new()
 
 
 func invalidate() -> void:
@@ -34,3 +35,35 @@ func observe(stamp: int, process_frame: int, physics_frame: int, physics_hz: int
 	if lost <= physics_usec or lost > MAX_LOST_USEC:
 		return 0.0
 	return floorf(lost / physics_usec) * physics_usec
+
+# The authored click wait is separate from recovery of the Auto button's
+# painted indicator. Only delivered game time reaches this counter.
+class ClickWait:
+	const TICKS_PER_SECOND := 30.0
+	var _ticks := 0.0
+	var _low := 0.0
+
+	func seconds() -> float:
+		return (_ticks + _low) / TICKS_PER_SECOND
+
+	func set_seconds(value: float) -> void:
+		_ticks = 0.0
+		_low = 0.0
+		if value != 0.0:
+			_add(value)
+
+	func advance(delta: float, target_ticks: int) -> bool:
+		if delta != 0.0:
+			_add(delta)
+		return _ticks + _low >= target_ticks
+
+	func _add(seconds_delta: float) -> void:
+		# 30 = 32 - 2: retain the low part of the conversion, then
+		# compensate the running sum. No arbitrary deadline slack.
+		var wide := seconds_delta * 32.0
+		var narrow := -seconds_delta * 2.0
+		var term := wide + narrow
+		var next := _ticks + term
+		var sum_low := (_ticks - next) + term if absf(_ticks) >= absf(term) else (term - next) + _ticks
+		_low += (narrow - (term - wide)) + sum_low
+		_ticks = next

@@ -28,6 +28,8 @@ class Occurrence extends One:
 	var score_after := -1
 	var in_great_aperture := false
 	var cue_ready := false
+	var visual_scope := false
+	var pose_count := 0
 
 	func _watch(tree: SceneTree) -> Dictionary:
 		_deadline_ms = mini(_deadline_ms, deadline)
@@ -75,6 +77,40 @@ class Occurrence extends One:
 			grade = tier
 			points = delta
 
+	func _painted(fb: UrgalFramebuffer, chart: HyMusicuController, seq: int) -> void:
+		var prior_age := _last_pose_tick
+		super._painted(fb, chart, seq)
+		if visual_scope and _last_pose_tick != prior_age:
+			pose_count = pose_count + 1 if _last_pose_tick == pose_count else -1
+
+	func visual_fields(receipt: Dictionary) -> Dictionary:
+		var treble: String = receipt.get("treble", "unverified")
+		var art: String = receipt.get("upper_art", "unverified")
+		if _clef_interrupted or not _known_neutral(_clef_pre, _clef_neutral_layer) \
+				or art not in One.OUTPUTS.upper_art:
+			return {}
+		if treble == "unchanged_samples":
+			# Observing no changes requires the whole uninterrupted age span.
+			if pose_count != MAX_TICKS + 1:
+				return {}
+		elif treble != "animated" or not _proved_clef_prefix(
+				_clef_pre, _clef_neutral_layer, _clef_onset_phase, _clef_prefix):
+			# Require actual distinct owned clef pixels in the prefix and a
+			# later return, not merely an arbitrary change in the sample area.
+			return {}
+		return {"treble": treble, "upper_art": art}
+
+	static func _known_neutral(frame: PackedInt32Array, layer: PackedInt32Array) -> bool:
+		if frame.size() != layer.size():
+			return false
+		var ink := 0
+		for i in frame.size():
+			if (layer[i] & 255) == 255:
+				if layer[i] != frame[i]:
+					return false
+				ink += 1
+		return ink >= 4
+
 	func fields(receipt: Dictionary) -> Dictionary:
 		if receipt.get("status") != "observed" or not in_great_aperture \
 				or points <= 0 or score_after != score_before + points \
@@ -95,7 +131,7 @@ class Occurrence extends One:
 
 # key_bus must be a dedicated owned software bus installed by the caller's
 # profile for this capture. Never apply bus overrides to an installed game.
-func capture(session: Session, key_bus: StringName) -> Dictionary:
+func capture(session: Session, key_bus: StringName, visual := false) -> Dictionary:
 	if _used or key_bus.is_empty() or AudioServer.get_bus_index(key_bus) <= 0 \
 			or session._settled_state().get("scene") != "rhythm_ready":
 		return _unknown("unverified_scope")
@@ -120,6 +156,7 @@ func capture(session: Session, key_bus: StringName) -> Dictionary:
 		note.deadline = deadline
 		note.end_cursor = end
 		note.key_bus = key_bus
+		note.visual_scope = visual
 		var receipt := await note.capture(session)
 		if ordinal == 1:
 			first_window = receipt
@@ -131,6 +168,11 @@ func capture(session: Session, key_bus: StringName) -> Dictionary:
 		var fields := note.fields(receipt)
 		if fields.is_empty():
 			return _unknown("unverified_note")
+		if visual:
+			var pixels := note.visual_fields(receipt)
+			if pixels.is_empty():
+				return _unknown("visual_unverified")
+			fields.merge(pixels)
 		fields["ordinal"] = ordinal
 		# Observation order, not access to a hardware clock or chart timing.
 		rows.append({"event": "rhythm.note", "t_us": 0, "fields": fields})
@@ -141,4 +183,4 @@ func capture(session: Session, key_bus: StringName) -> Dictionary:
 
 static func _unknown(reason: String) -> Dictionary:
 	return {"status": "not_run", "reason": reason if reason in One.REFUSALS or reason in [
-		"unverified_scope", "unverified_note", "key_mix_unobserved"] else "unverified_note", "end": true}
+		"unverified_scope", "unverified_note", "key_mix_unobserved", "visual_unverified"] else "unverified_note", "end": true}

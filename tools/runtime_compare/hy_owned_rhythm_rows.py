@@ -1,6 +1,7 @@
 """Typed closed observations from the generated Hy pair witness."""
 NOTE = "rhythm.note"
 FIELDS = {"ordinal": "int", "judge": "str", "points": "int", "motion": "str", "key_mix": "str"}
+VISUAL_FIELDS = {**FIELDS, "treble": "str", "upper_art": "str"}
 _REFUSALS = frozenset({
     "rhythm_unverified", "invalid_window", "owner_changed", "glyph_source_unavailable", "no_manual_note",
     "chart_budget", "note_overlap", "progress_budget", "clock_regressed", "clock_stalled",
@@ -12,27 +13,33 @@ _REFUSALS = frozenset({
 })
 
 
-def note_occurrence_rows(packet):
+def note_occurrence_rows(packet, *, visual=False):
     """An incomplete window is not an omitted event or a malformed receipt."""
     if type(packet) is not dict or packet.get("end") is not True:
         return (), "invalid"
     if packet.get("status") == "not_run":
         reason = packet.get("reason")
-        return (), (reason if packet.keys() == {"status", "reason", "end"}
-                    and type(reason) is str and reason in _REFUSALS else "invalid")
+        if (packet.keys() == {"status", "reason", "end"} and type(reason) is str
+                and (reason in _REFUSALS or visual and reason == "visual_unverified")):
+            return (), reason
+        return (), "invalid"
     if packet.keys() != {"status", "rows", "end"} or packet["status"] != "observed":
         return (), "invalid"
     rows = packet["rows"]
     if type(rows) is not list or len(rows) != 2:
         return (), "invalid"
+    fields = VISUAL_FIELDS if visual else FIELDS
     for i, row in enumerate(rows, 1):
         if (type(row) is not dict or row.keys() != {"event", "t_us", "fields"} or row["event"] != NOTE
                 or type(row["t_us"]) is not int or row["t_us"] != 0 or type(row["fields"]) is not dict):
             return (), "invalid"
         f = row["fields"]
-        if (f.keys() != FIELDS.keys() or type(f["ordinal"]) is not int or f["ordinal"] != i
+        if (f.keys() != fields.keys() or type(f["ordinal"]) is not int or f["ordinal"] != i
                 or f["judge"] not in ("good", "great") or type(f["points"]) is not int
                 or not 0 < f["points"] <= 311 or f["motion"] not in ("bounced", "stationary")
                 or f["key_mix"] not in ("present", "quiet")):
+            return (), "invalid"
+        if visual and (f["treble"] not in ("animated", "unchanged_samples")
+                       or f["upper_art"] not in ("matched_samples", "different_samples")):
             return (), "invalid"
     return tuple(rows), None

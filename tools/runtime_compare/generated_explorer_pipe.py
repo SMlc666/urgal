@@ -128,11 +128,11 @@ def _audio_rows(state, packet, cue="activation", packets=None):
 class _GeneratedPort(OwnedPort):
     def __init__(self, *args, visual_layers=None, visual_packets=None,
                  audio_cues=None, audio_packets=None, cue_episode=None, phase_window=None,
-                 note_occurrences=False, note_packets=None, **kwargs):
+                 note_occurrences=False, note_packets=None, note_visual=False, **kwargs):
         self.visual_layers, self.visual_packets = visual_layers, visual_packets
         self.audio_cues, self.audio_packets = audio_cues, audio_packets
         self.cue_episode = cue_episode
-        self.note_occurrences, self.note_packets = note_occurrences, note_packets
+        self.note_occurrences, self.note_packets, self.note_visual = note_occurrences, note_packets, note_visual
         self.phase_window, self.phase_action, self.phase_before, self.phase_event = (
             phase_window or (None, None, {}, None))
         super().__init__(*args, **kwargs)
@@ -185,7 +185,7 @@ class _GeneratedPort(OwnedPort):
                     rows = ({"event": self.phase_event, "t_us": 0, "fields": tracks},)
                 packets = self.visual_packets
             elif self.note_occurrences:
-                rows, reason = note_occurrence_rows(packet)
+                rows, reason = note_occurrence_rows(packet, visual=self.note_visual)
                 packets = self.note_packets
             else:
                 rows, reason = audio_cue_rows(packet, *self.cue_episode)
@@ -207,10 +207,11 @@ class _GeneratedHyReturnPort(_GeneratedPort):
 
 @contextmanager
 def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packets=None, visual_packets=None,
-                   note_packets=None, side="right"):
+                   note_packets=None, side="right", note_visual=False):
     _check(type(fixture) is str and fixture in _FIXTURES and type(layout) is int)
     # A separate live generated reference uses the exact same normal adapter.
     _check(side == "right" or (side == "left" and fixture == "hy_rhythm_notes"))
+    _check(type(note_visual) is bool and (not note_visual or fixture == "hy_rhythm_notes"))
     natural_return = fixture in ("hy_rhythm_return", "hy_rhythm_notes")
     variants = (0, 1, 2, 3) if fixture in _AUDIO_CUES else (range(6) if fixture == "entis_visual" else (0, 1))
     if fixture == "entis_cues":
@@ -221,8 +222,10 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
         variants = range(2, 7)
     elif fixture == "hy_idle_actor":
         variants = range(4)
-    elif natural_return:
-        variants = range(8) if fixture == "hy_rhythm_return" else range(5)
+    elif fixture == "hy_rhythm_notes":
+        variants = range(5, 9) if note_visual else range(5)
+    elif fixture == "hy_rhythm_return":
+        variants = range(8)
     elif fixture == "hy_choice":
         variants = (0, 1, 2)
     _check(layout in variants)
@@ -233,7 +236,8 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
                       audio_cues=_AUDIO_CUES.get(fixture), audio_packets=audio_packets,
                       cue_episode=ENTIS_CUE_EPISODE if fixture == "entis_cues" else None,
                       phase_window=_PHASE_BINDINGS.get(fixture),
-                      note_occurrences=fixture == "hy_rhythm_notes", note_packets=note_packets)
+                      note_occurrences=fixture == "hy_rhythm_notes",
+                      note_packets=note_packets, note_visual=note_visual)
     options = {}
     if natural_return:
         # Only generated data. The longest Play reply includes both authored
