@@ -32,6 +32,13 @@ static func _state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 	return {"scene": "front_modal", "modal_depth": depth} if depth in range(1, 65) else {}
 
 
+static func _menu_state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
+	if state.get("scene") == "story_config":
+		var depth := session._vm.native_modal_frames(false).size()
+		return {"scene": "story_config", "modal_depth": depth} if depth in range(1, 65) else {}
+	return _state(state, session)
+
+
 static func _local_state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
 	var scene: String = state.get("scene", "")
 	if scene in ["choice_menu", "choice_unverified", "choice_branch"]:
@@ -48,7 +55,8 @@ func _run() -> void:
 	var timing := options == PackedStringArray([WIRE.ACCEPTANCE_TIMING_FLAG])
 	var local_choices := options == PackedStringArray(["--owned-local-choices"])
 	var named := options == PackedStringArray(["--owned-named-modal"])
-	var story := local_choices or extended or options == PackedStringArray(["--owned-story-successor"])
+	var story_config := options == PackedStringArray(["--owned-story-config"])
+	var story := story_config or local_choices or extended or options == PackedStringArray(["--owned-story-successor"])
 	if args.size() < 3 or (not options.is_empty() and not timing and not story and not named) \
 			or args[0] != "--entis-input-channel-v1" or not WIRE.is_nonce(args[1]) \
 			or not args[2].is_absolute_path() or not DirAccess.dir_exists_absolute(args[2]) \
@@ -77,12 +85,14 @@ func _run() -> void:
 	var step := -1
 	var catalog_reason := ""
 	if launcher.boot_game_dir(args[2]).ok and launcher.active_patches.is_empty():
-		var session: OWNED_INPUT = NAMED_INPUT.new(launcher) if named else OWNED_INPUT.new(launcher, timing, story, local_choices)
+		var session: OWNED_INPUT = NAMED_INPUT.new(launcher) if named else OWNED_INPUT.new(launcher, timing, story, local_choices, story_config)
 		var codes := CODES.merged({"N": "new_game", "A": "advance"}) if story else CODES
+		if story_config:
+			codes = codes.merged({"M": "story_config"})
 		if local_choices:
 			for i in LocalChoices.SLOTS.length():
 				codes[LocalChoices.SLOTS[i]] = "select_%d" % i
-		var mapper := _local_state.bind(session) if local_choices else (_named_state.bind(session) if named else _state.bind(session))
+		var mapper := _menu_state.bind(session) if story_config else _local_state.bind(session) if local_choices else (_named_state.bind(session) if named else _state.bind(session))
 		var deadline := Time.get_ticks_msec() + 45_000
 		while Time.get_ticks_msec() < deadline and session._same_session():
 			await process_frame
@@ -91,7 +101,7 @@ func _run() -> void:
 				step = await WIRE.serve(session, args[1], PREFIX, codes, mapper,
 					Callable(), Callable(), PackedStringArray(), action_limit, {}, timing)
 				break
-		if story and not local_choices:
+		if story and not local_choices and not story_config:
 			catalog_reason = session.catalog_reason
 		session.detach_story()
 	launcher.stop_game()

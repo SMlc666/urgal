@@ -1,0 +1,116 @@
+"""Compare already admitted owned CPU phase windows, not game-process parity.
+
+The caller owns both observations, supplies one profile plus the applicability
+of both endpoints/windows, and verifies that teardown closed. A packet's
+shape or scope text does not authenticate its producer. Do not pass external
+recordings for this mode. The legacy mixed-frame classifier is unchanged.
+"""
+from io import BytesIO
+import json
+import re
+
+from compare import compare
+
+_MAX_US = 5_000_000
+_MAX_SAMPLES = 48       # Match OwnedCanvasWindow.finish_phases.
+_MAX_CHANNELS = 4
+_TOKEN = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
+def _name(value):
+    return type(value) is str and _TOKEN.fullmatch(value) is not None
+
+
+def _integer(value, low, high):
+    return type(value) is int and low <= value <= high
+
+
+def _complete(window, scope, rules, gap, minimum):
+    if (type(window) is not dict or window.keys() !=
+            {"status", "boundary", "scope", "settled_us", "channels", "samples"}
+            or window["status"] != "observed" or window["boundary"] != "cpu_canvas_submit"
+            or window["scope"] != scope or window["channels"] != list(rules)
+            or not _integer(window["settled_us"], minimum, _MAX_US)):
+        return False
+    samples, end = window["samples"], window["settled_us"]
+    if type(samples) is not list or not 2 <= len(samples) <= _MAX_SAMPLES:
+        return False
+    previous = None
+    for i, row in enumerate(samples):
+        if type(row) is not list or len(row) != 4:
+            return False
+        seq, t, duration, phases = row
+        last = i + 1 == len(samples)
+        if (last and duration is not None) or (not last and not _integer(duration, 0, gap)):
+            return False
+        if (not _integer(seq, i, i) or not _integer(t, 0 if i else -gap, end if i else 0)
+                or type(phases) is not list or len(phases) != len(rules)
+                or any(not _name(phase) or phase not in allowed for phase, allowed in zip(phases, rules.values()))):
+            return False
+        if previous is not None and t - previous[1] != previous[2]:
+            return False
+        previous = row
+    return end - samples[-1][1] <= gap
+
+
+def _trace(identity, events):
+    rows = ({"schema": 1, **identity, "status": "ready"}, *events, {"end": True})
+    return BytesIO(b"".join(json.dumps(row, separators=(",", ":")).encode("ascii") + b"\n" for row in rows))
+
+
+def _events(samples, end, channel):
+    def row(event, t, phase):
+        return {"event": event, "t_us": t, "fields": {"phase": phase}}
+
+    phase = samples[0][3][channel]
+    events = [row("visual.begin", 0, phase)]
+    for _, t, _, phases in samples[1:]:
+        if phases[channel] != phase:
+            phase = phases[channel]
+            events.append(row("visual.phase", t, phase))
+    return events + [row("visual.end", end, phase)]
+
+
+def compare_closed_canvas_phases(left, right, *, scope, channels, max_gap_us, min_window_us=0,
+                                 max_delta_us=None):
+    """Project proven CPU submits independently by profile channel into v1.
+
+    channels maps each code-bound channel name to its finite allowed phases in
+    declared order. This is an already bounded interval of interest, not a
+    global proof of no animation. Default: order and presence only. Timing
+    requires the caller to attest equivalent local anchors/time bases and
+    bound uncertainty before selecting a tolerance. Do not compare arbitrary
+    random idle windows: each channel must cover the same qualified episode.
+    Unrelated channels never impose an ordering on one another.
+    """
+    result = {"status": "not_run", "scope": "owned_cpu_phase_window", "timing": "not_run",
+              "channels": {}, "first": None}
+    if (not _name(scope) or type(channels) is not dict or not 1 <= len(channels) <= _MAX_CHANNELS
+            or any(not _name(name) or type(allowed) is not tuple or not 1 <= len(allowed) <= 8
+                   or not all(map(_name, allowed)) or len(set(allowed)) != len(allowed)
+                   for name, allowed in channels.items())
+            or not _integer(max_gap_us, 1, 1_000_000) or not _integer(min_window_us, 0, _MAX_US)
+            or (max_delta_us is not None and not _integer(max_delta_us, 0, _MAX_US))):
+        return {**result, "first": {"kind": "phase_scope_unverified"}}
+    for side, observed in (("left", left), ("right", right)):
+        if not _complete(observed, scope, channels, max_gap_us, min_window_us):
+            return {**result, "first": {"kind": "phase_window_unverified", "side": side}}
+    ids = {side: {"adapter": "owned_canvas", "fingerprint": scope} for side in ("left", "right")}
+    fields = {"fields": {"phase": "str"}}
+    specs = {"visual.begin": fields, "visual.phase": dict(fields), "visual.end": fields}
+    if max_delta_us is not None:
+        specs["visual.phase"]["max_delta_us"] = max_delta_us
+    for i, name in enumerate(channels):
+        a, b = (_events(w["samples"], w["settled_us"], i) for w in (left, right))
+        profile = {"id": scope, "events": specs, **ids, "route": [{"expect": row["event"]} for row in a]}
+        compared = compare(profile, _trace(ids["left"], a), _trace(ids["right"], b))
+        first = compared["first"]
+        # Clock deltas are useful during private tests, not necessary in a receipt.
+        result["channels"][name] = {"status": compared["status"], "first":
+                                    None if first is None else {k: v for k, v in first.items()
+                                                                if k not in ("delta_us", "max_delta_us")}}
+    statuses = {row["status"] for row in result["channels"].values()}
+    result["status"] = "not_run" if "not_run" in statuses else "diff" if "diff" in statuses else "pass"
+    if result["status"] != "not_run" and max_delta_us is not None:
+        result["timing"] = "compared"
+    return result

@@ -1457,6 +1457,108 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
 @unittest.skipUnless(_CHANNEL_GODOT and os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1",
                      "requires the actual staged Entis codec")
 class EntisGeneratedStorySuccessorTests(unittest.TestCase):
+    @staticmethod
+    def _menu_ready(scene):
+        return {"event": "entis.story_menu_ready", "t_us": 0,
+                "fields": {"scene": scene, "modal_depth": int(scene == "story_config")}}
+
+    def _menu_profile(self):
+        from title_channel import ENTIS_STORY_CONFIG_ADAPTER, ENTIS_STORY_CONFIG_EVENTS
+
+        self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        return load_profile(stream({
+            "schema": 1, "id": "entis_story_config_generated",
+            "left": {"adapter": "entis_story_menu_model", "fingerprint": "generated-menu-r1"},
+            "right": {"adapter": ENTIS_STORY_CONFIG_ADAPTER, "fingerprint": "d" * 40},
+            "events": ENTIS_STORY_CONFIG_EVENTS, "route": [{"expect": "entis.story_menu_ready"}],
+        }))
+
+    def _menu_start(self, profile, project, game):
+        from title_channel import start_entis_story_config_port
+
+        return partial(start_entis_story_config_port, self.godot, profile, game,
+                       port_tree=profile["right"]["fingerprint"], project=project)
+
+    def test_story_config_and_return_are_discovered_by_independent_model(self):
+        profile = self._menu_profile()
+        ready = self._menu_ready
+
+        class Reference:
+            # This separate authored model sees only its own state and menu.
+            # It does not read the Godot route, assets, frame or offered IDs.
+            graph = {"title": {"new_game": "story_wait"}, "story_wait": {"story_config": "story_config"},
+                     "story_config": {"cancel_request": "story_wait"}}
+
+            def __init__(self):
+                self.header = _channel_header(profile, "left")
+                self.scene = "title"
+                self.actions = {action: partial(self.act, action)
+                                for actions in self.graph.values() for action in actions}
+
+            def observe(self):
+                return {"state": ready(self.scene), "enabled": list(self.graph[self.scene]),
+                        "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def act(self, name):
+                self.scene = self.graph[self.scene][name]
+                yield stream(self.header, _accepted_action(name), ready(self.scene), {"end": True})
+
+        @contextmanager
+        def reference():
+            yield Reference()
+
+        with _stage_entis_fixture(self, "story-config") as (project, game):
+            launch = self._menu_start(profile, project, game)
+            report = explore(profile, reference, launch, max_edges=3, max_depth=3, report_extra_actions=True)
+            self.assertEqual(report["status"], "not_run", report)  # Catalogs remain deliberately partial.
+            self.assertEqual([entry["path"] for entry in report["results"]], [
+                (), ("new_game",), ("new_game", "story_config"),
+                ("new_game", "story_config", "cancel_request")], report)
+            self.assertTrue(all(entry["action_window_status"] == "pass" for entry in report["results"][1:]), report)
+            with launch() as port:
+                for action, scene in (("new_game", "story_wait"), ("story_config", "story_config"),
+                                      ("cancel_request", "story_wait"), ("story_config", "story_config"),
+                                      ("cancel_request", "story_wait")):
+                    with port.actions[action]() as receipt:
+                        self.assertEqual(read_trace(profile, "right", receipt), [_accepted_action(action), ready(scene)])
+                    offer = port.observe()
+                    self.assertFalse(offer["catalog_complete"])
+                    self.assertIn("cancel_request" if scene == "story_config" else "story_config", offer["enabled"])
+            self.assertEqual(port.proc.returncode, 0)
+
+    def test_story_config_offer_needs_typed_local_poll_and_enabled_control(self):
+        profile = self._menu_profile()
+        for mode in ("no-poll", "untyped", "foreign", "disabled"):
+            with self.subTest(mode=mode), _stage_entis_fixture(self, "story-config-" + mode) as (project, game):
+                with self._menu_start(profile, project, game)() as port:
+                    with port.actions["new_game"]() as receipt:
+                        self.assertEqual(read_trace(profile, "right", receipt),
+                                         [_accepted_action("new_game"), self._menu_ready("story_wait")])
+                    self.assertEqual(port.observe()["enabled"], ["advance"])
+                self.assertEqual(port.proc.returncode, 0)
+
+    def test_story_config_refuses_unconsumed_wrong_or_leftover_modal(self):
+        profile = self._menu_profile()
+        for mode in ("flush", "wrong-page", "no-cancel", "still-open", "residual"):
+            with self.subTest(mode=mode), _stage_entis_fixture(self, "story-config-" + mode) as (project, game):
+                with self._menu_start(profile, project, game)() as port:
+                    with port.actions["new_game"]():
+                        pass
+                    self.assertIn("story_config", port.observe()["enabled"])
+                    if mode in ("flush", "wrong-page"):
+                        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions["story_config"]():
+                            self.fail("unconsumed or wrong modal supplied a settled action")
+                        continue
+                    with port.actions["story_config"]() as receipt:
+                        self.assertEqual(read_trace(profile, "right", receipt), [
+                            _accepted_action("story_config"), self._menu_ready("story_config")])
+                    if mode == "no-cancel":
+                        self.assertEqual(port.observe()["enabled"], [])
+                    else:
+                        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions["cancel_request"]():
+                            self.fail("a scoped Escape without the retired modal reached Story")
+
     def test_extended_owned_story_walk_passes_step_eight_and_closes(self):
         import compare_entis_owned as owned
 

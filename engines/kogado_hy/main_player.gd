@@ -1524,7 +1524,7 @@ func _process(delta: float) -> void:
 		var before := int(avg_visible_chars)
 		var interval := _typewriter_interval()
 		avg_visible_chars = float(total_chars) if interval == 0 else minf(float(total_chars),
-			avg_visible_chars + delta * 3000.0 / interval)
+			HyConfigState.step_typewriter_reveal(avg_visible_chars, delta, interval, engine.vm.novel_mode))
 		if int(avg_visible_chars) != before:
 			if perf_probe != null:
 				perf_probe.reveal(self)

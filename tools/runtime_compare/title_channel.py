@@ -79,6 +79,11 @@ _ENTIS_INPUT_EVENTS = {
 }
 ENTIS_SUCCESSOR_CATALOG_STATES = frozenset({"observed", "unverified"})
 ENTIS_NAMED_MODAL_ADAPTER = "entis_port_named_modal"
+ENTIS_STORY_CONFIG_ADAPTER = "entis_port_story_config"
+ENTIS_STORY_CONFIG_EVENTS = {
+    "entis.story_menu_ready": {"fields": {"scene": "str", "modal_depth": "int"}},
+    "action.accepted": {"fields": {"name": "str"}},
+}
 _ENTIS_NAMED_MODAL_EVENTS = {
     **_ENTIS_INPUT_EVENTS, "scene.ready": {"fields": {"scene": "str", "modal_depth": "int", "modal_kind": "str"}},
 }
@@ -651,6 +656,29 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
                             action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
                                           else OWNED_CONTINUATION_ACTIONS), progress=progress, acceptance_timing=acceptance_timing,
                             **({"catalog_reason_validator": _entis_catalog_reason} if story_successor else {}))
+
+
+def _entis_story_config_state(state):
+    if type(state) is dict and state.get("scene") == "story_config":
+        _entis_input_state({**state, "scene": "front_modal"}, story_successor=True)
+    else:
+        _entis_input_state(state, story_successor=True)
+    return {"event": "entis.story_menu_ready", "t_us": 0, "fields": state}
+
+
+def start_entis_story_config_port(godot, profile, game, *, port_tree, project=PROJECT):
+    """Only the observed Entis Story Config control/modal; no full catalog."""
+    from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, start_owned_port
+
+    if profile.get("events") != ENTIS_STORY_CONFIG_EVENTS:
+        raise Refused("explore_state")
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           ENTIS_STORY_CONFIG_ADAPTER)
+    codes = {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A", "story_config": b"M"}
+    return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
+                            "--entis-input-channel-v1", (str(game), "--owned-story-config"), header,
+                            b"ENTIS_INPUT_CHANNEL_V1 ", codes, _entis_story_config_state,
+                            timeout=65, action_limit=OWNED_CONTINUATION_ACTIONS)
 
 
 def _entis_local_choice_state(state):

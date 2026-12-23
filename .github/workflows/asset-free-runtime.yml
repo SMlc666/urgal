@@ -438,7 +438,8 @@ jobs:
       - name: Install synthetic comparison dependencies
         timeout-minutes: 25
         run: |
-          # All fixture dependencies come from the signed Ubuntu archives.
+          set -euo pipefail
+          # Download fixture dependencies only from the signed Ubuntu archives.
           # Do not query preinstalled vendor feeds for this job.
           test -s /etc/apt/sources.list.d/ubuntu.sources
           apt_sources=(
@@ -447,12 +448,44 @@ jobs:
             -o Acquire::AllowInsecureRepositories=false
             -o Acquire::AllowWeakRepositories=false
             -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Languages=none
             -o Acquire::Retries=2
             -o Acquire::http::Timeout=45
             -o Acquire::https::Timeout=45
           )
-          sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -qq
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends build-essential cmake python3-pil python3-numpy ffmpeg xvfb xauth openbox x11-utils libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers vulkan-tools libxcb-dri3-0 libxcb-present0 libxshmfence1
+          cmake_pair_version() {
+            local cmake_version ctest_version
+            cmake_version="$("$1" --version 2>/dev/null | awk 'NR == 1 && $1 == "cmake" && $2 == "version" { print $3 }')" || return 1
+            ctest_version="$("$2" --version 2>/dev/null | awk 'NR == 1 && $1 == "ctest" && $2 == "version" { print $3 }')" || return 1
+            # Native and CTest --test-dir need 3.20 or later.
+            [[ "$cmake_version" =~ ^[0-9]+(\.[0-9]+){2}$ && "$cmake_version" == "$ctest_version" ]] || return 1
+            dpkg --compare-versions "$cmake_version" ge 3.20 || return 1
+            printf '%s\n' "$cmake_version"
+          }
+          packages=(build-essential python3-pil python3-numpy ffmpeg xvfb xauth openbox x11-utils
+                    libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers vulkan-tools
+                    libxcb-dri3-0 libxcb-present0 libxshmfence1)
+          if version="$(cmake_pair_version cmake ctest)"; then
+            echo "Reusing runner CMake and CTest $version."
+          else
+            packages+=(cmake)
+          fi
+          echo "Refreshing signed Ubuntu package indexes."
+          sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -q
+          echo "Installing signed Ubuntu fixture packages."
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends "${packages[@]}"
+          if ! cmake_pair_version cmake ctest >/dev/null; then
+            # An older runner tool may still take precedence over the signed
+            # Ubuntu pair. Prefer just those two commands in following steps.
+            version="$(cmake_pair_version /usr/bin/cmake /usr/bin/ctest)" || {
+              echo 'No compatible CMake/CTest pair after Ubuntu provisioning.' >&2
+              exit 1
+            }
+            bin="$(mktemp -d -- "$RUNNER_TEMP/urgal-apt-cmake.XXXXXXXX")"
+            ln -s -- /usr/bin/cmake /usr/bin/ctest "$bin/"
+            printf '%s\n' "$bin" >> "$GITHUB_PATH"
+            echo "Using signed Ubuntu CMake and CTest $version."
+          fi
       - name: Test the private comparison tool with synthetic media
         run: |
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py

@@ -29,3 +29,34 @@ submission path:
 ```sh
 godot --headless --audio-driver Dummy --path . --script tests/test_owned_canvas_window.gd
 ```
+
+## Opt-in phases (local, already admitted)
+
+A caller that needs more than a first mixed frame may close the same recorder
+with `finish_phases(settled_sequence, scope, channels, phase_table)` instead.
+It inherits all acceptance, sequence, clock, sample and settle checks.
+The code-bound table names each sampled identity as an ordered vector in the
+profile's named channels. The report keeps every submit, even repeats, with
+its relative ordinal and time. No raw identity, image, or absolute clock is
+carried. Unknown IDs, channel order/count or observation boundaries are not
+an absence. The recorder can close only once.
+
+`canvas_phase_window.compare_closed_canvas_phases` compares independently
+admitted closed reports using each channel's ordered v1 events. Equal first
+and last values do not forgive missing intermediate phases. Validate both
+owners, capture scope, equivalent intervals and cleanup *before* calling;
+the packet is not an authenticity token. A missing closure, malformed row,
+dropped ordinal or uncovered interval invalidates the whole observation.
+Repeated submits add no phase transitions. One channel's phase order does not
+impose an order on another. Missing ordered evidence is only a difference
+inside the qualified interval, not proof of a missing animation globally.
+
+Timing is opt-in and only meaningful with verified equivalent local anchors
+and uncertainty bounds. A random blink at an arbitrarily sampled idle
+time is not such an anchor. The earlier one-bit/first-mixed and audio modes
+are unchanged. This helper does not open a process or act on an original
+recording, and no public wire, workflow or automatic original scope is
+enabled here.
+
+`PYTHONPATH=tools/runtime_compare python3 -B -m unittest test_canvas_phase_window`
+runs the phase contract controls.

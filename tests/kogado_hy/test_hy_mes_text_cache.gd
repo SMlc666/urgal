@@ -292,7 +292,10 @@ class LetterSource extends RefCounted:
 
 
 func _letter_script(kind: String, rows: int, cols: int) -> PackedByteArray:
-	var body := "0100000000006400010001000000460001000100000040004900".hex_decode()
+	var body := "01000000000064000100010000004600".hex_decode()
+	if kind.begins_with("beat_"):
+		body.append_array("01003c0000004500".hex_decode()) # Authored speed 60, not a VM field override.
+	body.append_array("01000100000040004900".hex_decode())
 	match kind:
 		"underlay":
 			body.append_array("010000000000630041004100".hex_decode())
@@ -324,7 +327,8 @@ func _letter_script(kind: String, rows: int, cols: int) -> PackedByteArray:
 			prior.append(10)
 		prior.append_array(row)
 	var table := data.size()
-	for word: PackedByteArray in [prior, "82ab8142".hex_decode()]:
+	var appended := "82b182b3" if kind == "beat_rewrite" else "82ab8142"
+	for word: PackedByteArray in [prior, appended.hex_decode()]:
 		var at := data.size()
 		data.resize(at + 2)
 		data.encode_u16(at, word.size() + 3)
@@ -374,7 +378,7 @@ func _letter_trace(kind: String, cold: bool, benchmark := false) -> Dictionary:
 	font.letter = true # oversized alpha ink and shadows overlap on both axes
 	font.transient = kind == "fallback"
 	sr.font = font
-	p.config_state.set_slider_value("text_speed", 100)
+	p.config_state.set_slider_value("text_speed", 50 if kind == "beat_rewrite" else 100)
 	var rows := 2 if kind == "short" else 6
 	var cols := 12 if kind == "short" else 24
 	var source := LetterSource.new()
@@ -450,27 +454,52 @@ func _letter_trace(kind: String, cold: bool, benchmark := false) -> Dictionary:
 		p.free()
 		return {"us": perf}
 	images.append(fb.surface.image.get_data())
-	p._process(0.095)
+	var beat := kind.begins_with("beat_")
+	var deliveries := 5 if kind == "beat_rewrite" else 10
+	var dt := 1.0 / 60.0
+	if beat:
+		_check(vm.text_speed == 60, "real authored speed opcode controls this letter")
+		for i in deliveries - 1:
+			p._process(dt)
+	else:
+		p._process(0.095)
 	_check(int(p.avg_visible_chars) == before and fb.surface.image.get_pixelv(spot) == old and marks.size() == 1,
 		"earlier delivery has no first fresh glyph or submit")
 	if cold:
 		ui._clear_mes_text_cache()
 	visits = font.glyph_visits
-	p._process(0.010)
+	if kind == "beat_short":
+		p._process(dt - 0.000001)
+		p._process(0.0)
+		_check(int(p.avg_visible_chars) == before and marks.size() == 1 and fb.surface.image.get_pixelv(spot) == old,
+			"a positive delivery one microsecond short, then zero time: no first ink")
+		p._process(0.000001)
+	else:
+		p._process(dt if beat else 0.010)
 	var ink_visits := font.glyph_visits - visits
 	_check(int(p.avg_visible_chars) == before + 1 and fb.surface.image.get_pixelv(spot) != old and marks.size() == 2,
 		"first fresh ink has its own CPU upload at the authored threshold")
 	images.append(fb.surface.image.get_data())
 	if cold:
 		ui._clear_mes_text_cache()
-	if kind == "skip":
+	if beat:
+		for i in deliveries:
+			p._process(dt)
+		_check(marks.size() == 3 and int(p.avg_visible_chars) == before + 2 and not vm.waiting_click
+			and vm.pause_phase == SR01ScriptVM.Pause.RELEASED,
+			"the last cell, starting from a partially revealed run, has its own upload before WAIT")
+		images.append(fb.surface.image.get_data())
+		p._process(0.0)
+		_check(marks.size() == 3 and not vm.waiting_click, "zero time does not consume the Novel release")
+		p._process(1.0 / 30.0)
+	elif kind == "skip":
 		_letter_key(KEY_CTRL, true)
 		p._process(0.0)
 		_letter_key(KEY_CTRL, false)
 	else:
 		_letter_click()
-	_check(vm.waiting_click and int(p.avg_visible_chars) == vm.message_buffer.length() and marks.size() == 3,
-		"second gesture or Ctrl fills the remainder but cannot advance beyond its explicit wait")
+	_check(vm.waiting_click and int(p.avg_visible_chars) == vm.message_buffer.length() and marks.size() == (4 if beat else 3),
+		"completed text settles at its explicit wait without consuming it")
 	images.append(fb.surface.image.get_data())
 	fb.canvas_submitted.disconnect(submit)
 	p.free()
@@ -479,14 +508,21 @@ func _letter_trace(kind: String, cold: bool, benchmark := false) -> Dictionary:
 
 
 func _letter_prefix() -> void:
-	for kind in ["short", "paragraph", "row", "scaled", "skip", "restore", "font", "position", "underlay", "page", "fallback"]:
+	var near := 152.0 - 1e-12
+	_check(HyConfigState.step_typewriter_reveal(near, 0.0, 500, true) == near,
+		"zero delivery does not round a preexisting fractional Novel position")
+	var mes := 151.0
+	for i in 10:
+		mes = HyConfigState.step_typewriter_reveal(mes, 1.0 / 60.0, 500, false)
+	_check(mes < 152.0, "the Novel-only correction does not change normal Mes fractional arithmetic")
+	for kind in ["short", "paragraph", "row", "scaled", "skip", "restore", "font", "position", "underlay", "page", "fallback", "beat_exact", "beat_short", "beat_rewrite"]:
 		var old: Dictionary = await _letter_trace(kind, true)
 		var next: Dictionary = await _letter_trace(kind, false)
 		_check(not old.is_empty() and not next.is_empty() and old.marks == next.marks and old.images == next.images,
 			"letter %s full RGBA and submit/VM order match cold composition" % kind)
 		if old.is_empty() or next.is_empty():
 			continue
-		if kind in ["short", "paragraph", "row", "scaled", "skip", "restore"]:
+		if kind in ["short", "paragraph", "row", "scaled", "skip", "restore"] or kind.begins_with("beat_"):
 			_check(old.visits[0] >= 24 and old.visits[1] == old.visits[0] + 1 and next.visits == [0, 1],
 				"letter %s redundant glyph work should be absent: %s -> %s" % [kind, old.visits, next.visits])
 			_check(old.retained == 0 and next.retained == Layout.NOVEL_TEXT_RECT.get_area() * 4,

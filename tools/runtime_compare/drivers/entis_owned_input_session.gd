@@ -6,6 +6,7 @@ const Title := preload("res://tools/runtime_compare/drivers/entis_config.gd")
 const Player := preload("res://engines/entis_gls/generated/hosted_player.gd")
 const VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 const Host := preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
+const StoryConfig := preload("res://tools/runtime_compare/drivers/entis_story_config.gd")
 const StoryInput := preload("res://tools/runtime_compare/drivers/entis_story_input_witness.gd")
 const LocalChoices := preload("res://tools/runtime_compare/drivers/entis_local_choices.gd")
 const SETTLE_MS := 3000
@@ -27,12 +28,13 @@ var _acceptance_timing: bool
 var _story_enabled: bool
 var _story_committed := {}
 var _story_input: StoryInput
+var _story_config: StoryConfig
 var _local_choices: LocalChoices
 var _choice_branch_owner := {}
 var catalog_reason := "not_story_wait"
 
 
-func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled := false, local_choices := false) -> void:
+func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled := false, local_choices := false, story_config := false) -> void:
 	_launcher = launcher
 	_acceptance_timing = acceptance_timing
 	_story_enabled = story_enabled and not acceptance_timing
@@ -46,6 +48,9 @@ func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled :=
 		if _story_enabled and _vm != null and _host != null:
 			_story_input = StoryInput.new()
 			_story_input.attach(_vm, _host, _viewport, _player, _same_session)
+			if story_config and _player is StoryConfig.Yosuga:
+				_story_config = StoryConfig.new()
+				_story_config.attach(_player)
 			if local_choices:
 				var choices := LocalChoices.new()
 				if choices.witness.attach(_player):
@@ -53,6 +58,9 @@ func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled :=
 
 
 func detach_story() -> void:
+	if _story_config != null:
+		_story_config.detach()
+		_story_config = null
 	if _local_choices != null:
 		_local_choices.witness.detach()
 		_local_choices = null
@@ -181,9 +189,15 @@ func _snapshot() -> Dictionary:
 		var story := _story_wait_owner()
 		if story == _story_committed:
 			var advance := _story_input.offer(story) if _story_input != null else {}
-			return {"scope": &"story_wait", "owner": story, "frame": Engine.get_process_frames(),
-				"names": PackedStringArray(["advance"]) if not advance.is_empty() else PackedStringArray(),
-				"advance": advance}
+			var names := PackedStringArray(["advance"]) if not advance.is_empty() else PackedStringArray()
+			var snapshot := {"scope": &"story_wait", "owner": story, "frame": Engine.get_process_frames(),
+				"names": names, "advance": advance}
+			if _story_config != null:
+				var menu := _story_config.target(story)
+				if not menu.is_empty():
+					names.append("story_config")
+					snapshot.merge({"names": names, "menu": menu}, true)
+			return snapshot
 	var owner := _projected_owner()
 	if owner.is_empty():
 		return {}
@@ -196,6 +210,10 @@ func _snapshot() -> Dictionary:
 		names.sort()
 		return {"scope": &"title", "owner": owner, "frame": Engine.get_process_frames(), "names": names, "title": title}
 	var modal := _player.observe_modal_cancel_request()
+	var config := _story_config.modal_surface(owner) if _story_config != null else 0
+	if config != 0:
+		return {"scope": &"story_config", "owner": owner, "frame": Engine.get_process_frames(), "surface": config,
+			"names": modal.get("candidates", PackedStringArray())}
 	if modal.is_empty():
 		if not _choice_branch_owner.is_empty() and _choice_branch_owner == owner:
 			return {"scope": &"choice_branch", "owner": owner, "frame": Engine.get_process_frames(),
@@ -208,8 +226,8 @@ func _snapshot() -> Dictionary:
 func _state(snapshot: Dictionary) -> Dictionary:
 	if snapshot.scope == &"title":
 		return {"scene": "title"}
-	if snapshot.scope == &"story_wait":
-		return {"scene": "story_wait"}
+	if snapshot.scope in [&"story_wait", &"story_config"]:
+		return {"scene": String(snapshot.scope)}
 	if snapshot.scope == &"choice_menu":
 		return {"scene": "choice_menu", "site": snapshot.choice.site}
 	if snapshot.scope in [&"choice_unverified", &"choice_branch"]:
@@ -256,8 +274,12 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 		return choice
 	var receipt := {"seen": 0, "matched": false, "projection": {}, "projected_at": -1}
 	var story_advance: bool = action == "advance" and offer.scope == &"story_wait"
-	var story_successor := action in ["new_game", "advance"]
-	var source := _arm_receipt(offer, action, receipt, on_consumed) if not story_advance else {}
+	var opens_config := _story_config != null and action == "story_config"
+	var returns_story: bool = _story_config != null and offer.scope == &"story_config"
+	var story_successor: bool = action in ["new_game", "advance"] or returns_story
+	var return_cycle := _story_config.cycle if returns_story else -1
+	var source := _story_config.arm(offer, _snapshot, receipt) if opens_config else (
+		_arm_receipt(offer, action, receipt, on_consumed) if not story_advance else {})
 	var story_pressed: bool = story_advance and _story_input != null and _story_input.press(offer.advance, offer.owner, receipt)
 	var result := {}
 	if not source.is_empty() or story_pressed:
@@ -270,7 +292,8 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 			if receipt.seen == 1 and receipt.matched:
 				if story_successor:
 					var stamp := _story_wait_owner()
-					if story_advance and not _story_input.successor(offer.owner, stamp):
+					if ((story_advance and not _story_input.successor(offer.owner, stamp))
+							or (returns_story and not _story_config.returned(stamp, offer, return_cycle))):
 						stamp = {}
 					if stamp != receipt.projection:
 						receipt.projection = stamp
@@ -282,7 +305,7 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 			signal_.connect(listener)
 		committed.connect(publish)
 		var tree := _launcher.get_tree()
-		var deadline := Time.get_ticks_msec() + (STORY_SETTLE_MS if story_successor else SETTLE_MS)
+		var deadline := Time.get_ticks_msec() + (STORY_SETTLE_MS if story_successor and not returns_story else SETTLE_MS)
 		while _same_session() and _player.is_running and receipt.seen <= 1 and Time.get_ticks_msec() < deadline:
 			if receipt.seen == 1:
 				if not receipt.matched:
@@ -296,7 +319,9 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 						break
 				if not receipt.projection.is_empty():
 					if story_successor:
-						if receipt.projection != _story_wait_owner() or (story_advance and not _story_input.successor(offer.owner, receipt.projection)):
+						if (receipt.projection != _story_wait_owner()
+								or (story_advance and not _story_input.successor(offer.owner, receipt.projection))
+								or (returns_story and not _story_config.returned(receipt.projection, offer, return_cycle))):
 							receipt.projection = {}
 							receipt.projected_at = -1
 							await tree.process_frame
@@ -306,8 +331,9 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 							continue
 						_story_committed = receipt.projection.duplicate(true)
 					var successor := _snapshot()
-					if not successor.is_empty() and successor.owner == receipt.projection \
-							and (not story_successor or successor.scope == &"story_wait"):
+					if (not successor.is_empty() and successor.owner == receipt.projection
+							and (not story_successor or successor.scope == &"story_wait")
+							and (not opens_config or successor.scope == &"story_config")):
 						var state := _state(successor)
 						if not state.is_empty():
 							result = {"kind": "action", "accepted": action, "state": state}
@@ -325,6 +351,8 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 			result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
 	if story_advance and _story_input != null:
 		_story_input.disarm()
+	if returns_story or opens_config and result.get("kind") != "action":
+		_story_config.origin = {}
 	_busy = false
 	return result
 

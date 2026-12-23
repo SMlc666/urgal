@@ -15,6 +15,8 @@ extends RefCounted
 const MAX_FRAMES := 256
 const MAX_WINDOW_US := 5_000_000
 const MAX_ID := 0xffffffff
+const MAX_PHASE_SAMPLES := 48
+const MAX_PHASE_CHANNELS := 4
 const MAX_ALLOWED_SAMPLE_GAP_US := 1_000_000
 const DEFAULT_SAMPLE_GAP_US := 50_000
 
@@ -140,6 +142,47 @@ func finish_settled(settled_sequence: int) -> Dictionary:
 	return _close({"status": "observed", "boundary": "cpu_canvas_submit",
 		"width": _shape.x, "height": _shape.y, "format": _format, "settled_us": now - _accepted_us,
 		"samples": samples})
+
+
+## Optional, local phase-only projection. The trusted consumer binds the
+## profile and phase table to this owned observation before comparing it.
+## Keep every actual submit (including repeats); stripping a sample here
+## would make downstream completeness indistinguishable from missing motion.
+func finish_phases(settled_sequence: int, scope: String, channels: PackedStringArray,
+		phase_table: Dictionary) -> Dictionary:
+	var window := finish_settled(settled_sequence)
+	if window.status != "observed":
+		return window
+	if not _phase_token(scope) or window.samples.size() > MAX_PHASE_SAMPLES \
+			or channels.is_empty() or channels.size() > MAX_PHASE_CHANNELS:
+		return _incomplete("unverified_phase_scope")
+	var seen := {}
+	for channel in channels:
+		if not _phase_token(channel) or seen.has(channel):
+			return _incomplete("unverified_phase_scope")
+		seen[channel] = true
+	var rows := []
+	for sample: Dictionary in window.samples:
+		var phases: Variant = phase_table.get(sample.identity)
+		if typeof(phases) != TYPE_ARRAY or phases.size() != channels.size():
+			return _incomplete("unverified_phase_scope")
+		for name: Variant in phases:
+			if not _phase_token(name):
+				return _incomplete("unverified_phase_scope")
+		rows.append([sample.sequence, sample.elapsed_us, sample.to_next_submit_us, phases.duplicate()])
+	return {"status": "observed", "boundary": "cpu_canvas_submit", "scope": scope,
+		"settled_us": window.settled_us, "channels": Array(channels), "samples": rows}
+
+
+static func _phase_token(value: Variant) -> bool:
+	if typeof(value) != TYPE_STRING or value.length() < 1 or value.length() > 32:
+		return false
+	var bytes: PackedByteArray = value.to_ascii_buffer()
+	for i in bytes.size():
+		var c: int = bytes[i]
+		if not (c >= 97 and c <= 122 or (i > 0 and (c == 95 or c >= 48 and c <= 57))):
+			return false
+	return true
 
 
 func cancel() -> void:

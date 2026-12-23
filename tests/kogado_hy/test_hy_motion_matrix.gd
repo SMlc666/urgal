@@ -1,6 +1,7 @@
 extends SceneTree
 ## Asset-free production viewport and framebuffer observations. Logical dt is
 ## supplied by this fixture; counts are texture submissions, not physical FPS.
+const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const AUTO_COLORS := [Color.RED, Color.BLUE, Color.GREEN, Color.YELLOW,
 	Color.CYAN, Color.WHITE, Color.MAGENTA]
@@ -14,6 +15,10 @@ const BASE_A := Color8(200, 120, 40)
 const BASE_B := Color8(20, 60, 140)
 const STAGE_GUARD := Color8(71, 92, 113)
 const MARKS := [Vector2i(12, 10), Vector2i(14, 10), Vector2i(16, 10), Vector2i(18, 10)]
+const ACTOR_EYES := [Color.YELLOW, Color.ORANGE_RED, Color.CYAN]
+const OTHER_FEATHERS := [Color.SALMON, Color.AQUAMARINE, Color.VIOLET]
+const PHASE_CHANNELS := ["eye", "feather"]
+const PHASE_SCOPE := "hy_generated_actor"
 const FEATHERS := [Color.RED, Color.GREEN, Color.BLUE]
 var failures := 0
 
@@ -412,9 +417,12 @@ func _actors() -> void:
 
 # Minimal authored SR01: place the actor, wait, shift the same donor left,
 # wait, shift it back into the center, and wait again.
-func _actor_edge_script(second_actor: bool) -> PackedByteArray:
+func _actor_edge_script(second_actor: bool, settle_again := false) -> PackedByteArray:
 	var body := "01003b0100000100020000005f00".hex_decode() if second_actor else PackedByteArray()
-	body.append_array("01003a0100000100010000000100000000006500490085004900840049000f00".hex_decode())
+	body.append_array("01003a01000001000100000001000000000065004900".hex_decode())
+	if settle_again:
+		body.append_array(PackedByteArray([0x49, 0]))
+	body.append_array("85004900840049000f00".hex_decode())
 	var data := "SR01".to_ascii_buffer()
 	data.resize(66)
 	data.encode_u32(8, 1)
@@ -452,14 +460,9 @@ func _actor_edge_point(position: Vector2i) -> Vector2i:
 	return Vector2i(maxi(position.x, 0), position.y)
 
 
-func _actor_edge_deliveries(eye_offset: Vector2i, wing_offset: Vector2i, second_actor := false) -> void:
-	var p := _new_player()
-	if p == null:
-		return
+func _mount_actor_motion(p: KogadoHyMainPlayer, eye_offset: Vector2i, wing_offset: Vector2i,
+		second_actor: bool, settle_again := false, frozen := "") -> void:
 	var sr := p.surface_renderer
-	var v := p.engine.vm
-	var eyes := [Color.YELLOW, Color.ORANGE_RED, Color.CYAN]
-	var other_wings := [Color.SALMON, Color.AQUAMARINE, Color.VIOLET]
 	# The production RNG is seeded once to pin the first lead-in, not forced
 	# to a selected frame. No clock, VM or framebuffer state is overwritten.
 	var rng := RandomNumberGenerator.new()
@@ -472,20 +475,31 @@ func _actor_edge_deliveries(eye_offset: Vector2i, wing_offset: Vector2i, second_
 			break
 	_need(seed_found, "actor temporal fixture has a bounded first-blink lead-in")
 	var files := Fixture.new()
-	files.entries["sreye314.png"] = _actor_edge_atlas(eyes)
-	files.entries["srfea314.png"] = _actor_edge_atlas(FEATHERS)
+	files.entries["sreye314.png"] = _actor_edge_atlas(
+		[ACTOR_EYES[0], ACTOR_EYES[0], ACTOR_EYES[0]] if frozen == "eye" else ACTOR_EYES)
+	files.entries["srfea314.png"] = _actor_edge_atlas(
+		[FEATHERS[0], FEATHERS[0], FEATHERS[0]] if frozen == "feather" else FEATHERS)
 	files.entries["srchr314"] = UrgalSurface.new(24, 24, POSE).image.save_png_to_buffer()
 	files.entries["EyeAnime.csv"] = ("#,314,%d,%d,\n" % [eye_offset.x, eye_offset.y]).to_utf8_buffer()
 	var feathers := "#,314,%d,%d,\n" % [wing_offset.x, wing_offset.y]
 	if second_actor:
 		files.entries["srchr315"] = UrgalSurface.new(24, 24, POSE_2).image.save_png_to_buffer()
-		files.entries["srfea315.png"] = _actor_edge_atlas(other_wings)
+		files.entries["srfea315.png"] = _actor_edge_atlas(OTHER_FEATHERS)
 		feathers += "#,315,3,18,\n"
 	files.entries["FeaAnime.csv"] = feathers.to_utf8_buffer()
 	p.vfs.mount_provider("EvCG", files)
 	var scripts := Fixture.new()
-	scripts.entries["actor-motion"] = _actor_edge_script(second_actor)
+	scripts.entries["actor-motion"] = _actor_edge_script(second_actor, settle_again)
 	p.vfs.mount_provider("Script", scripts)
+
+
+func _actor_edge_deliveries(eye_offset: Vector2i, wing_offset: Vector2i, second_actor := false) -> void:
+	var p := _new_player()
+	if p == null:
+		return
+	var sr := p.surface_renderer
+	var v := p.engine.vm
+	_mount_actor_motion(p, eye_offset, wing_offset, second_actor)
 	# No unrelated calendar/Wait art in this generated scene.
 	sr.set_subwin_form({})
 	if not p.start_new_game("actor-motion"):
@@ -507,9 +521,9 @@ func _actor_edge_deliveries(eye_offset: Vector2i, wing_offset: Vector2i, second_
 		if second_actor:
 			points[2] = Vector2i(471 if slot == 1 else 311, 246)
 		var oracle := func(phase: Vector2i) -> Array:
-			return [eyes[phase.x] if points[0].x >= 0 else null,
+			return [ACTOR_EYES[phase.x] if points[0].x >= 0 else null,
 				FEATHERS[phase.y] if points[1].x >= 0 else null,
-				other_wings[phase.y] if points[2].x >= 0 else null]
+				OTHER_FEATHERS[phase.y] if points[2].x >= 0 else null]
 		var captures: Array = []
 		var expected: Array = []
 		var unchanged := [true]
@@ -555,6 +569,89 @@ func _actor_edge_reference(delivery: int) -> Vector2i:
 	var eye: int = [1, 2, 1, 0, 1, 2, 1, 0][(delivery - 5) >> 1] if delivery >= 5 and delivery < 20 else 0
 	var feather: int = [0, 1, 2, 1][(delivery & 7) >> 1]
 	return Vector2i(eye, feather)
+
+
+static func _phase_actor_identity(image: Image) -> int:
+	var eye := ACTOR_EYES.find(image.get_pixelv(EYE_ORIGIN))
+	var wing := FEATHERS.find(image.get_pixelv(WING_ORIGIN))
+	return eye * 3 + wing if eye >= 0 and wing >= 0 and image.get_pixelv(ACTOR_GUARD) == POSE else -1
+
+
+func _phase_actor_case(kind: String, reference: Array[PackedByteArray]) -> Dictionary:
+	var p := _new_player()
+	if p == null:
+		return {}
+	var fb := p.framebuffer
+	var vm := p.engine.vm
+	var probe := CanvasWindow.new()
+	var edge := {"tick": 0, "first": PackedByteArray(), "last": PackedByteArray(), "last_seq": -1}
+	var delivery := func(seq: int, _time: int, image: Image) -> void:
+		if edge.tick == 0 and edge.first.is_empty() and _phase_actor_identity(image) == 0:
+			edge.first = image.get_data()
+		if edge.tick == 24:
+			edge.last = image.get_data()
+			edge.last_seq = seq
+	fb.canvas_submitted.connect(delivery)
+	_need(probe.attach(fb, _phase_actor_identity, CanvasWindow.MAX_PHASE_SAMPLES,
+		CanvasWindow.MAX_ALLOWED_SAMPLE_GAP_US), "actor comparison attaches before the first frame")
+	_mount_actor_motion(p, Vector2i(4, 4), Vector2i(8, 10), false, true, kind)
+	p.surface_renderer.set_subwin_form({})
+	_need(p.start_new_game("actor-motion") and vm.waiting_click, "phase fixture opens its existing generated actor")
+	var epoch := vm.click_wait_epoch
+	var accepted := [false]
+	var consumed := func(seen: int) -> void:
+		accepted[0] = seen == epoch and probe.mark_accepted()
+	vm.click_wait_consumed.connect(consumed)
+	_click(Vector2i(570, 318), true)
+	_click(Vector2i(570, 318), false)
+	vm.click_wait_consumed.disconnect(consumed)
+	_need(accepted[0] and vm.waiting_click and vm.click_wait_epoch == epoch + 1,
+		"the actual click binds the next unchanged actor wait")
+	var pc := vm.pc
+	var receiver := Callable(probe, "_on_submit")
+	for tick in range(1, 25):
+		edge.tick = tick
+		var miss := kind == "gap" and tick == 8
+		var before := fb.perf_submit_sequence
+		if miss:
+			fb.canvas_submitted.disconnect(receiver)
+		p._process(1.0 / 30.0)
+		if miss:
+			_need(fb.perf_submit_sequence == before + 1, "a real CPU update missed only by the phase receiver")
+			fb.canvas_submitted.connect(receiver)
+	_need(p.engine.vm == vm and vm.waiting_click and vm.pc == pc and vm.click_wait_epoch == epoch + 1,
+		"one stable actor owner throughout the finite accepted window")
+	_need(edge.first.size() == 640 * 480 * 4 and edge.first == edge.last
+		and edge.last_seq == fb.perf_submit_sequence and _phase_actor_identity(fb.surface.image) == 0,
+		"complete first and last submitted canvases are identical")
+	if reference.is_empty():
+		reference.append(edge.first)
+	_need(reference[0] == edge.first, "all variants share the same complete endpoints")
+	var table := {}
+	for eye in 3:
+		for wing in 3:
+			table[eye * 3 + wing] = [["open", "half", "shut"][eye], ["rest", "first", "second"][wing]]
+	var report := probe.finish_phases(edge.last_seq, PHASE_SCOPE, PackedStringArray(PHASE_CHANNELS), table)
+	var status := "incomplete" if kind == "gap" else "observed"
+	_need(report.get("status") == status and (kind != "gap" or report.get("reason") == "producer_sequence_gap"),
+		"phase receiver accepts complete windows only")
+	fb.canvas_submitted.disconnect(delivery)
+	p.free()
+	return report
+
+
+func _write_phase_actor_report(path: String) -> void:
+	var reference: Array[PackedByteArray] = []
+	var windows := {}
+	for kind in ["reference", "normal", "eye", "feather", "gap"]:
+		windows[kind] = _phase_actor_case(kind, reference)
+	if failures != 0:
+		return
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	_need(file != null, "write the CI-private phase report after fixture cleanup")
+	if file != null:
+		file.store_string(JSON.stringify(windows))
+		_need(file.get_error() == OK, "complete CI-private report write")
 
 
 func _select_weather_mode(p: KogadoHyMainPlayer, id: String, mode: int) -> bool:
@@ -756,5 +853,8 @@ func _run() -> void:
 	_actor_edge_deliveries(Vector2i(4, -228), Vector2i(5, 251)) # Top/bottom visible edge rows.
 	_window_weather_delivery()
 	_transitions()
+	var args := OS.get_cmdline_user_args()
+	if args.size() == 2 and args[0] == "--generated-phase-report" and failures == 0:
+		_write_phase_actor_report(args[1])
 	print("Hy motion matrix: failure count=", failures)
 	quit(int(failures > 0))

@@ -2,7 +2,6 @@ extends RefCounted
 class_name CsxVM
 
 const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
-
 const CsxIndexReader = preload("res://scripts/csx_index.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxBytecodeReader = preload("res://scripts/csx_bytecode.gd")
@@ -13,7 +12,7 @@ signal scoped_filter_press_returned(window: CsxHostClass.HostWindow, scope: int,
 signal owned_story_input_sample(phase: StringName, receiver: RefCounted, key: int, dev: int, value: int)
 signal owned_story_idle_committed(frame: StackFrame)
 signal owned_story_message_output(sprite: CsxHostClass.HostSprite, revision: int)
-# Optional owned VM witnesses, emitted after the authored operations succeed.
+signal owned_story_command_polled(window: CsxHostClass.HostWindow, output: Variant, consume: int, result: int)
 signal owned_select_row_attached(setup: StackFrame, window: CsxHostClass.HostWindow, row: CsxHostClass.HostSprite)
 signal owned_select_result_written(frame: StackFrame, receiver: CsxInstance, value: Variant)
 
@@ -3219,6 +3218,7 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 			var consume := _to_int(args[2]) if args.size() > 2 else 1
 			var output: Variant = args[0] if args.size() > 0 else null
 			var result := win.get_command(output, wait_ms, consume, guard)
+			if owned_story_command_polled.has_connections() and _is_story_input_poll(): owned_story_command_polled.emit(win, output, consume, result)
 			if result == 0 and wait_ms > 0 and guard.is_valid() and not is_synchronous_call and win.host == host:
 				var pending := PendingModalCommand.new()
 				pending.window_ref = weakref(win)

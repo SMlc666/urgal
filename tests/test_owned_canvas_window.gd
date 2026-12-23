@@ -13,6 +13,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	await _complete_window()
+	_phase_window()
 	_missing_and_stale_endpoints()
 	_lost_submission()
 	_uncovered_time()
@@ -158,3 +159,43 @@ func _need(ok: bool, detail: String) -> void:
 	if not ok:
 		_failures += 1
 		printerr("FAIL: ", detail)
+
+
+func _phase_window() -> void:
+	var fb := _framebuffer()
+	var window := CanvasWindow.new()
+	_need(window.attach(fb, _identity), "phase observation attaches")
+	fb.configure(8, 8)
+	var open := _identity(fb.surface.image)
+	_need(window.mark_accepted(), "phase observation anchors at owned boundary")
+	fb.surface.image.set_pixel(1, 1, Color.PURPLE)
+	var closed := _identity(fb.surface.image)
+	fb.present()
+	fb.present() # Intentional repeated submission must not be removed by transport.
+	fb.surface.image.set_pixel(1, 1, Color.BLACK)
+	fb.present()
+	var table := {open: ["open", "still"], closed: ["closed", "still"]}
+	var report := window.finish_phases(fb.perf_submit_sequence, "fixture", PackedStringArray(["near", "far"]), table)
+	_need(report.status == "observed" and report.scope == "fixture" and report.channels == ["near", "far"] and not report.has("identity")
+		and report.samples.size() == 4, "closed phase report keeps every submitted ordinal, without raw IDs")
+	if report.get("samples", []).size() == 4:
+		for i in 4:
+			var phase := "open" if i in [0, 3] else "closed"
+			_need(report.samples[i][0] == i and report.samples[i][3] == [phase, "still"],
+				"named profile phases preserve an interior change and same endpoints")
+		_need(report.samples[3][2] == null, "terminal duration remains unknown")
+	_need(window.finish_phases(fb.perf_submit_sequence, "fixture", PackedStringArray(["near", "far"]), table).reason == "capture_closed",
+		"previous closed phase observation can't be claimed twice")
+	window = CanvasWindow.new()
+	_need(window.attach(fb, _identity) and not window.mark_accepted(), "missing baseline still fails")
+	_need(window.finish_phases(fb.perf_submit_sequence, "fixture", PackedStringArray(["near", "far"]), table).reason == "baseline_missing",
+		"unknown phase window yields no comparable ordered prefix")
+	window = CanvasWindow.new()
+	_need(window.attach(fb, _identity), "unreadable phase fixture attached")
+	fb.present()
+	_need(window.mark_accepted(), "unreadable phase fixture anchors")
+	fb.surface.image.set_pixel(1, 1, Color.GREEN)
+	fb.present()
+	_need(window.finish_phases(fb.perf_submit_sequence, "fixture", PackedStringArray(["near", "far"]), table).reason == "unverified_phase_scope",
+		"unsupported submission identity is not a missing phase")
+	fb.free()
