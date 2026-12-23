@@ -181,6 +181,10 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/runtime_compare/test_entis_generated_explorer.py`: Runtime CI exercises an independent generated Entis reference through consecutive native Godot actions, comparing complete CPU-composition, mixer-cue and paced timing observations while rejecting capture gaps.
 - `tools/runtime_compare/test_hy_generated_explorer.py`: Runtime CI exercises an independent generated Hy reference through consecutive native Godot selector actions and validates intermediate CPU-frame and mixer-cue differences, including incomplete catalogs.
 - `tools/runtime_compare/test_generated_explorer_pipe.py`: Runtime CI covers generated pipe receipt and media-gap handling, quarantine, EOF and clean shutdown with in-memory controls.
+- `tools/runtime_compare/drivers/siglus_generated_frontier.gd`: generated file-backed Siglus waits through the ordinary production launcher. Observes down/up acceptance, fresh CPU submissions and a bounded owned software-mix cue; no original, GPU presentation or physical audio claim.
+- `tools/runtime_compare/profiles/siglus_generated_frontier.json`: Siglus-only generated state and media schema for the shared owned walker. No original reference is admitted.
+- `tools/runtime_compare/siglus_generated_frontier.py`: scoped generated Siglus adapter for the shared owned explorer. Admits only normal generated fixture launches, typed frame and software-mix windows, and verified process closure; absence is distinct from unobserved capture.
+- `tools/runtime_compare/test_siglus_generated_frontier.py`: Runtime CI validates the closed receipt shape; the source-only Siglus production-launcher job additionally requires live generated tests, including shared exploration detecting a missing cue at the same verified successor. No original comparison.
 
 - `tools/runtime_compare/native/hy_sr_title_pointer.js`: opt-in owned original Hy title pointer observation and callback witness for the title explorer.
 - `tools/runtime_compare/native/hy_sr_title_pointer.py`: the original Hy explorer's bounded normal pointer transport and native callback/selector-state observation.

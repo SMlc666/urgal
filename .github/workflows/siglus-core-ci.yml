@@ -17,6 +17,15 @@ on:
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/run_godot_siglus_renderer.gd"
       - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
+      - "tools/runtime_compare/compare.py"
+      - "tools/runtime_compare/owned_explorer_pipe.py"
+      - "tools/runtime_compare/drivers/owned_explorer_wire.gd"
+      - "tools/runtime_compare/drivers/owned_mixer_window.gd"
+      - "tools/runtime_compare/drivers/siglus_generated_frontier.gd"
+      - "tools/runtime_compare/profiles/siglus_generated_frontier.json"
+      - "tools/runtime_compare/siglus_generated_frontier.py"
+      - "tools/runtime_compare/test_siglus_generated_frontier.py"
+      - "tests/fixture_audio_retirement.gd"
       - "core/launcher/urgal_launcher.gd"
       - "engines/siglus/**"
       - "native/src/**"
@@ -49,6 +58,15 @@ on:
       - "tools/runtime_compare/test_verify_siglus_lockstep_e2e.py"
       - "tools/runtime_compare/run_godot_siglus_renderer.gd"
       - "tools/runtime_compare/run_urgal_siglus_launcher.gd"
+      - "tools/runtime_compare/compare.py"
+      - "tools/runtime_compare/owned_explorer_pipe.py"
+      - "tools/runtime_compare/drivers/owned_explorer_wire.gd"
+      - "tools/runtime_compare/drivers/owned_mixer_window.gd"
+      - "tools/runtime_compare/drivers/siglus_generated_frontier.gd"
+      - "tools/runtime_compare/profiles/siglus_generated_frontier.json"
+      - "tools/runtime_compare/siglus_generated_frontier.py"
+      - "tools/runtime_compare/test_siglus_generated_frontier.py"
+      - "tests/fixture_audio_retirement.gd"
       - "core/launcher/urgal_launcher.gd"
       - "engines/siglus/**"
       - "native/src/**"
@@ -333,6 +351,18 @@ jobs:
                   if frame.read(4) != bytes((48, 96, 144, 255)):
                       raise SystemExit(f"Generated RealLive color cue not presented by {role}")
           PYEOF
+
+      - name: Walk generated Siglus port waits with the production launcher
+        run: |
+          set -euo pipefail
+          export URGAL_SIGLUS_EXPLORE_GODOT="${GODOT_BIN:?Godot is required}"
+          export URGAL_SIGLUS_EXPLORE_FIXTURE_GEN="$CARGO_TARGET_DIR/release/siglus_fixture_gen"
+          test -x "$URGAL_SIGLUS_EXPLORE_GODOT"
+          test -x "$URGAL_SIGLUS_EXPLORE_FIXTURE_GEN"
+          test -r native/bin/linux/liburgal_native.so
+          test -r native/bin/linux/liburgal_siglus_core.so
+          timeout --kill-after=10s 90s python3 -B -m unittest discover \
+            -s tools/runtime_compare -p test_siglus_generated_frontier.py -v
 
       - name: Report publisher benchmark scope
         run: |
