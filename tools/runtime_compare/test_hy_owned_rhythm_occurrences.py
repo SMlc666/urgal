@@ -50,6 +50,23 @@ class OwnedNoteOccurrenceAdmission(unittest.TestCase):
         self.assertEqual((result["status"], result["first"]["step"], result["first"]["fields"]),
                          ("diff", 1, ["judge", "points"]))
 
+    def test_generated_whole_chart_requires_exact_profile_count_and_order(self):
+        rows = [{"event": _EVENT, "t_us": 0, "fields": {
+            "ordinal": i, "judge": "great", "points": 15 + 20 * i, "motion": "bounced",
+            "key_mix": "present", "treble": "animated", "upper_art": "matched_samples"}}
+                for i in range(1, 5)]
+        packet = {"status": "observed", "rows": rows, "end": True}
+        self.assertEqual(note_occurrence_rows(packet, visual=True, expected_count=4), (tuple(rows), None))
+        for count in (True, 0, 2, 3, 5):
+            self.assertEqual(note_occurrence_rows(packet, visual=True, expected_count=count), ((), "invalid"))
+        for wrong in (rows[:3], rows[:3] + [rows[2]], [*rows[:2], rows[3], rows[2]]):
+            self.assertEqual(note_occurrence_rows(dict(packet, rows=wrong), visual=True, expected_count=4),
+                             ((), "invalid"))
+        for layout in (13, 14, 15):
+            with self.subTest(layout=layout), self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                with generated_port("hy_rhythm_notes", None, {}, layout, [], side="left", note_visual=True):
+                    self.fail("a mutation must not open a reference child")
+
     def test_visual_profile_does_not_admit_prefix_lost_layer_or_mixed_schema(self):
         f = {"ordinal": 1, "judge": "great", "points": 35, "motion": "bounced", "key_mix": "present",
              "treble": "animated", "upper_art": "matched_samples"}
@@ -120,9 +137,14 @@ class GeneratedOwnedNoteOccurrences(unittest.TestCase):
 
 @unittest.skipUnless(GENERATED_GODOT, "requires Godot and the imported asset-free project")
 class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
-    def walk(self, right, *, follow=False, left=0, visual=False, partial_visual=False, **diagnostics):
+    def walk(self, right, *, follow=False, left=0, visual=False, partial_visual=False,
+             expected_points=(35, 55), **diagnostics):
+        scope = "hy_generated_discovered_visuals" if visual else "hy_generated_discovered_notes"
+        count = len(expected_points)
+        if count != 2:
+            scope += f"_authored_{count}"
         profile = load_profile(_stream({
-            "schema": 1, "id": "hy_generated_discovered_visuals" if visual else "hy_generated_discovered_notes",
+            "schema": 1, "id": scope,
             "left": {"adapter": "hy_generated_note_reference", "fingerprint": "authored-hy-reference"},
             "right": {"adapter": "hy_generated_note_port", "fingerprint": "authored-hy-candidate"},
             "events": {**_HY_POINTER_EVENTS, _EVENT: {"fields": VISUAL_FIELDS if visual else _FIELDS}},
@@ -151,13 +173,16 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
         self.assertIn(("free_play", "exit"), windows, report)  # Independently discovered sibling.
         self.assertTrue(packets["left"] and packets["right"], report)
         for packet in packets["left"]:
-            rows, reason = note_occurrence_rows(packet, visual=visual, partial_visual=partial_visual)
+            rows, reason = note_occurrence_rows(packet, visual=visual, partial_visual=partial_visual, expected_count=count)
             self.assertIsNone(reason)
             self.assertEqual([(r["fields"]["judge"], r["fields"]["points"]) for r in rows],
-                             [("great", 35), ("great", 55)])
+                             [("great", points) for points in expected_points])
             if visual:
                 self.assertEqual([(r["fields"]["treble"], r["fields"]["upper_art"]) for r in rows],
-                                 [("animated", "matched_samples")] * 2)
+                                 [("animated", "matched_samples")] * count)
+            if count != 2:
+                self.assertEqual([(r["fields"]["motion"], r["fields"]["key_mix"]) for r in rows],
+                                 [("bounced", "present")] * count)
         return report, windows, children, packets
 
     def test_natural_return_reoffers_ordinary_selector_to_shared_explore(self):
@@ -169,6 +194,47 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
         for side in ("left", "right"):
             self.assertTrue(any(child.history == ["free_play", "play", "exit"] for child in children[side]), report)
         self.assertEqual(packets["left"], packets["right"])
+
+    def _check_whole_chart(self, variant, expected):
+        report, windows, children, packets = self.walk(
+            variant, left=variant, visual=True, follow=True, expected_points=expected)
+        self.assertEqual(windows[("free_play", "play")]["status"], "pass", report)
+        self.assertEqual(windows[("free_play", "play", "exit")]["status"], "pass", report)
+        for side in ("left", "right"):
+            self.assertTrue(any(c.history == ["free_play", "play", "exit"] for c in children[side]), report)
+        self.assertEqual(packets["left"], packets["right"], report)
+
+    def test_ordinary_play_discovers_every_occurrence_of_the_four_note_chart(self):
+        self._check_whole_chart(12, (35, 55, 75, 95))
+
+    def test_ordinary_play_discovers_every_occurrence_of_an_alternate_three_note_chart(self):
+        self._check_whole_chart(16, (35, 55, 75))
+
+    def test_fourth_motion_and_cue_differ_despite_same_prefix_and_natural_score(self):
+        report, windows, _, packets = self.walk(
+            13, left=12, visual=True, expected_points=(35, 55, 75, 95), follow=True,
+            aligned_payload_keys={_EVENT: ("ordinal",)})
+        play = windows[("free_play", "play")]
+        self.assertEqual((report["status"], play["first"]), ("diff", {
+            "kind": "wrong_payload", "step": 4, "event": _EVENT, "fields": ["key_mix", "motion"]}), report)
+        for ref, candidate in zip(packets["left"], packets["right"], strict=True):
+            self.assertEqual(candidate["rows"][:3], ref["rows"][:3], report)
+            self.assertEqual(candidate["rows"][3]["fields"],
+                             dict(ref["rows"][3]["fields"], key_mix="quiet", motion="stationary"), report)
+        self.assertEqual(windows[("free_play", "exit")]["status"], "pass", report)
+        self.assertEqual(windows[("free_play", "play", "exit")]["status"], "pass", report)
+
+    def test_complete_chart_does_not_admit_lost_tail_or_an_ambiguous_source(self):
+        for variant, reason in ((14, "post_hit_paint_gap"), (15, "note_overlap")):
+            with self.subTest(variant=variant):
+                report, windows, children, packets = self.walk(
+                    variant, left=12, visual=True, expected_points=(35, 55, 75, 95), follow=True)
+                self.assertEqual(windows[("free_play", "play")]["first"],
+                                 {"kind": "adapter_unavailable", "side": "right"}, report)
+                self.assertEqual(packets["right"], [{"status": "not_run", "reason": reason, "end": True}], report)
+                self.assertEqual([c.history for c in children["right"] if "play" in c.history],
+                                 [["free_play", "play"]], report)
+                self.assertFalse(any(path[:2] == ("free_play", "play") and len(path) > 2 for path in windows), report)
 
     def check_second_note(self, variant, field):
         report, windows, _, packets = self.walk(variant)

@@ -162,6 +162,16 @@ class HyGeneratedVisualPacketTests(unittest.TestCase):
 
 
 class HyGeneratedAudioPacketTests(unittest.TestCase):
+    def test_only_observed_audible_cue_can_be_the_authored_live_reference(self):
+        for packet in ({"status": "observed", "cue": False},
+                       {"status": "incomplete", "reason": "capture_gap"}):
+            with self.subTest(packet=packet), self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+                _audio_rows(_ready("song_select", "SR01"), packet, require_cue=True)
+        for variant in (1, 2, 3):
+            with self.subTest(variant=variant), self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                with generated_port("hy_audio", None, {}, variant, [], side="left"):
+                    self.fail("an invalid reference must not open a child")
+
     def test_audio_reports_separate_complete_quiet_from_coverage_and_bad_packets(self):
         state = _ready("song_select", "SR01")
         self.assertEqual(_audio_rows(state, {"status": "observed", "cue": False}), (state,))
@@ -202,6 +212,7 @@ class _GeneratedExplorerCase(unittest.TestCase):
         # The media checks need one discovered successor, not every selector branch.
         start_right = partial(generated_port, fixture, _parse_state, profile, layout, sessions)
         if recorded is None:
+            assert not audio, "live audio needs a separately observed reference"
             result = explore(profile, partial(_reference, profile, 0 if media else layout, wrong_next, visual, audio),
                              start_right, max_edges=2 if media else 5, max_depth=2,
                              report_extra_actions=True, report_event_counts=media)
@@ -692,30 +703,79 @@ class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
                     })
 
 class HyGeneratedAudioExplorerTests(_GeneratedExplorerCase):
-    def test_real_activation_cue_omission_and_unobserved_mix_are_not_equal(self):
-        for layout in (0, 1, 2, 3):  # Present, omitted, real ring drop, unavailable tap.
-            with self.subTest(layout=layout):
-                report, paired = self.run_layout(layout, audio=True)
-                edge = next(row for row in report["results"] if row["path"] == ("free_play",))
-                if layout < 2:
-                    self.assert_semantic_successor(report, paired)
-                if layout == 0:
-                    self.assertEqual(edge["action_window_status"], "pass", report)
-                    self.assertNotIn("event_count_diffs", edge)
-                elif layout == 1:
-                    self.assertEqual((report["status"], edge["action_window_status"]), ("diff", "diff"), report)
-                    self.assertEqual((edge["first"]["kind"], edge["first"]["event"]),
-                                     ("missing_event", "audio.cue"))
-                    self.assertEqual(edge["event_count_diffs"], {
-                        "entries": [{"event": "audio.cue", "left": 1, "right": 0}],
-                        "omitted_event_types": 0,
-                    })
-                else:
-                    self.assertEqual(report["status"], "not_run", report)
-                    self.assertFalse(paired, report)
-                    self.assertIn({"at": ("free_play",), "kind": "blocked_branch"}, report["frontier"])
-                    self.assertEqual(edge["first"], {"kind": "adapter_unavailable", "side": "right"})
-                    self.assertNotIn("event_count_diffs", edge)
+    def test_actual_reference_hears_the_retained_loop_activation(self):
+        self._compare_live_activation(0)
+
+    def test_actual_activation_omission_keeps_selector_siblings_explorable(self):
+        self._compare_live_activation(1)
+
+    def test_actual_activation_capture_gap_is_not_omission(self):
+        self._compare_live_activation(2, "capture_gap")
+
+    def test_unavailable_activation_tap_is_not_omission(self):
+        self._compare_live_activation(3, "source_unavailable")
+
+    def _compare_live_activation(self, layout, reason=None):
+        profile = load_profile(_stream({
+            "schema": 1, "id": "hy_generated_retained_loop_activation",
+            "left": {"adapter": "hy_generated_audio_reference", "fingerprint": "r1"},
+            "right": {"adapter": "hy_generated_audio_child", "fingerprint": "r1"},
+            "events": {"scene.ready": {"fields": {"scene": "str", "selection": "str"}},
+                       "action.accepted": {"fields": {"name": "str"}},
+                       "audio.cue": {"fields": {"cue": "str", "layer": "str"}}},
+            "route": [{"expect": "scene.ready"}],
+        }))
+        sessions = {"left": [], "right": []}
+        packets = {"left": [], "right": []}
+
+        @contextmanager
+        def start(side, variant):
+            with generated_port("hy_audio", _parse_state, profile, variant, sessions[side],
+                                side=side, audio_packets=packets[side]) as port:
+                yield port
+            self.assertTrue(port._closed)
+
+        # Offers on both sides come from ordinary fresh Title/selector
+        # projections. No expected action list is handed to the explorer.
+        report = explore(profile, partial(start, "left", 0), partial(start, "right", layout),
+                         max_edges=4, max_depth=2, report_event_counts=True, report_extra_actions=True)
+        entry = ("free_play",)
+        siblings = {entry + (action,) for action in ("back", "exit", "next")}
+        reached = {(), entry} if reason is not None else {(), entry} | siblings
+        outcomes = {row["path"]: row for row in report["results"]}
+        self.assertEqual(set(outcomes), reached, report)
+        self.assertEqual({side: len(children) for side, children in sessions.items()},
+                         {"left": len(reached), "right": len(reached)}, report)
+        for side, children in sessions.items():
+            self.assertTrue(all(offers == ("free_play",) for offers, _ in children), side)
+            self.assertEqual({tuple(history) for _, history in children}, reached, (side, report))
+        # Keep the authored source oracle as well as actual comparison. Both
+        # sides becoming quiet does not make the generated reference valid.
+        self.assertEqual(packets["left"], [{"status": "observed", "cue": True}] * (len(reached) - 1), report)
+        edge = outcomes[entry]
+        if reason is not None:
+            self.assertEqual(packets["right"], [{"status": "incomplete", "reason": reason}], report)
+            self.assertEqual((report["status"], edge["first"]),
+                             ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
+            self.assertNotIn("action_window_status", edge)
+            self.assertIn({"at": entry, "kind": "blocked_branch"}, report["frontier"])
+            self.assertNotIn("event_count_diffs", edge)
+            return
+        self.assertEqual(packets["right"], [{"status": "observed", "cue": layout == 0}] * (len(reached) - 1), report)
+        for path in siblings | ({entry} if layout == 0 else set()):
+            self.assertEqual((outcomes[path]["action_window_status"], outcomes[path]["status"]),
+                             ("pass", "not_run"), report)
+            self.assertEqual(outcomes[path]["first"], {"kind": "action_catalog_incomplete", "side": "left"}, report)
+            self.assertNotIn("event_count_diffs", outcomes[path], report)
+        if layout == 1:
+            self.assertEqual((report["status"], edge["action_window_status"]), ("diff", "diff"), report)
+            self.assertEqual((edge["first"]["kind"], edge["first"]["event"]), ("missing_event", "audio.cue"), report)
+            self.assertEqual(edge["event_count_diffs"], {
+                "entries": [{"event": "audio.cue", "left": 1, "right": 0}],
+                "omitted_event_types": 0,
+            })
+        else:
+            self.assertEqual(report["status"], "not_run", report)
 
 
 class HyRecordedMediaExplorerTests(_GeneratedExplorerCase):

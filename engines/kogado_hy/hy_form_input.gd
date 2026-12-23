@@ -313,12 +313,20 @@ func _avg_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		else:
 			commands.avg(hit)
 	elif renderer.avg_has_capture():
+		var panels := renderer._avg_panels()
+		var vm := player.engine.vm
 		var action := renderer.release_avg(pos, player.build_avg_render_state())
 		player.avg_hovered_btn = action
 		if action.is_empty():
 			player._render_current_state()
 		else:
 			commands.avg({"type": "button", "id": action})
+			# A matching MouseUp can retire capture without a command paint
+			# (e.g. Skip/Auto refused while Stage owns dispatch).
+			if player.app_state == AppState.AVG and not player._menu_owns_input() \
+					and player.surface_renderer == renderer and player.engine.vm == vm \
+					and renderer._subwin == panels and renderer.avg_button_release_changes(action, player.avg_anim_tick):
+				player._render_current_state()
 
 
 func clear_music_pointer() -> bool:

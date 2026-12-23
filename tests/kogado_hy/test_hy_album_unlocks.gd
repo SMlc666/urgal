@@ -1,5 +1,8 @@
 extends SceneTree
 
+const LauncherFixture := preload("res://tests/kogado_hy/test_hy_launcher.gd")
+const OwnedPointer := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
+
 var failures := 0
 
 class TitleArchive extends RefCounted:
@@ -88,6 +91,7 @@ func _run() -> void:
 	p.audio_mgr.free()
 	p.free()
 	_pointer_case("")
+	await _check_owned_hover_feedback()
 	var game := OS.get_environment("URGAL_SR_DIR")
 	if not game.is_empty():
 		_pointer_case(game)
@@ -266,6 +270,163 @@ func _button_deliveries(p: KogadoHyMainPlayer) -> void:
 	check(labels == expected and uploads[0] == expected.size(),
 		"Album real texture submissions preserve only effective tile changes: %s" % [labels])
 	print("Album tile delivery CPU/texture=", labels.size(), "/", uploads[0], " expected=", expected.size())
+
+
+# The shared explorer seals click commands. Mouse motion is not an Album
+# command, so this separate scoped probe only follows real positive offers.
+func _check_owned_hover_feedback() -> void:
+	var healthy := await _owned_hover_fixture("open")
+	var flattened := await _owned_hover_fixture("open", true)
+	var disabled := await _owned_hover_fixture("disabled")
+	var missed := await _owned_hover_fixture("disabled", false, true)
+	var left := {"page_1": {"album_exit": "focus", "album_page_two": "focus"},
+		"page_2": {"album_exit": "focus", "album_page_one": "focus"}}
+	var fault := left.duplicate(true)
+	fault.page_1.album_page_two = "missing_focus"
+	check(healthy == left and flattened == fault, "Independent live Album owners distinguish a missing hover with the same final frame: %s / %s" % [healthy, flattened])
+	check(disabled == {"page_1": {"album_exit": "focus"}}, "Disabled Page is not probed; the independently located Exit still is")
+	check(missed == {"page_1": {"album_exit": "capture_gap"}}, "Omitted actual hover submission is unknown, not a missing effect")
+	print("Album authored hover: healthy=", healthy, " flattened=", flattened, " disabled=", disabled, " dropped=", missed)
+
+
+func _owned_hover_fixture(layout: String, flat := false, drop := false) -> Dictionary:
+	var temp := DirAccess.create_temp("urgal-hy-album-hover")
+	if temp == null:
+		return {}
+	var folder := temp.get_current_dir()
+	var art := {}
+	var archive := TitleArchive.new()
+	for asset in ["AlbumP1", "AlbumP2", "AlbumBtnExit"]:
+		art[asset] = archive.read_entry(asset)
+	if flat:
+		# A valid DFM and atlas with unchanged Normal/Selected/Disabled
+		# art. Only Page 2's authored Focus frames paint its idle color.
+		var sheet := Image.new()
+		if sheet.load_png_from_buffer(art.AlbumP2) != OK:
+			return {}
+		sheet.fill_rect(Rect2i(0, 14, 69, 98), Color.MAGENTA)
+		art.AlbumP2 = sheet.save_png_to_buffer()
+	var game := folder.path_join("game")
+	LauncherFixture._make_title_offer_fixture(game, true, false, 0, false, false, "", layout, -1, art)
+	var host := LauncherFixture.LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = folder.path_join("saves")
+	root.add_child(host)
+	var result := {}
+	if host.boot_game_dir(game).ok and host.active_patches.is_empty():
+		await process_frame
+		var owner := OwnedPointer.new(host, Callable(), OwnedPointer.SETTLE_MS,
+			false, false, false, false, false, Callable(), Callable(), true)
+		var fb := owner._fb
+		var trace := {"last": [], "uploads": 0, "commands": 0, "motions": 0, "drop": false}
+		fb.canvas_submitted.connect(func(seq: int, _stamp: int, image: Image) -> void:
+			if trace.drop:
+				trace.drop = false # Keep the producer and real texture untouched.
+			elif image.get_size() == fb.logical_size and image.get_format() == Image.FORMAT_RGBA8:
+				trace.last = [seq, fb.submitted_input_projection, image.duplicate()])
+		fb.texture.changed.connect(func() -> void: trace.uploads += 1)
+		fb.gui_input.connect(func(event: InputEvent) -> void:
+			if event is InputEventMouseMotion:
+				trace.motions += 1)
+		owner._forms.pointer_release_received.connect(func(_scope: StringName, _action: String) -> void: trace.commands += 1)
+		var step := owner.observe()
+		var action := "album" # A real Title offer; no position or direct open.
+		for _pass in range(2):
+			if not step.get("candidates", PackedStringArray()).has(action):
+				break
+			var entered := await owner.submit(step.ticket, action)
+			step = owner.observe()
+			if entered.get("kind") != "action" or entered.get("state") != step.get("state") \
+					or step.get("state", {}).get("scene") != "album" or step.get("catalog_complete") != false:
+				break
+			var offers: Dictionary = owner._album_offer().get("targets", {})
+			var page_results := {}
+			action = ""
+			for candidate: String in step.candidates:
+				var live := owner._album_offer()
+				if live.get("targets", {}) != offers:
+					break
+				page_results[candidate] = _probe_hover(owner, live, candidate, trace, drop)
+				if candidate.begins_with("album_page_"):
+					action = candidate # Follow the live page offer at most once.
+			result[step.state.selection] = page_results
+			step = owner.observe()
+		var retired := owner._album_offer()
+		if not retired.get("targets", {}).is_empty():
+			fb.present() # No album input projection; retire the previous witness.
+			var before := [fb.perf_submit_sequence, trace.motions, trace.commands]
+			check(_probe_hover(owner, retired, retired.targets.keys()[0], trace, false) == "unverified" \
+				and before == [fb.perf_submit_sequence, trace.motions, trace.commands],
+				"Never send motion from a retired Album projection")
+		check(fb.is_inside_tree() and owner._same_session() and owner._player.saves.list_files().is_empty(),
+			"Scoped hover leaves the generated installation clean")
+	host.stop_game()
+	host.free()
+	temp = null
+	check(not DirAccess.dir_exists_absolute(folder), "Generated Album installation retired")
+	return result
+
+
+func _probe_hover(owner: OwnedPointer, live: Dictionary, action: String, trace: Dictionary, drop: bool) -> String:
+	var fb := owner._fb
+	var ui := owner._player.extra_ui_renderer
+	if live.is_empty() or owner._viewport != root or live != owner._album_offer() \
+			or not live.targets.has(action) or ui.album_has_capture():
+		return "unverified"
+	var point: Array = live.targets[action]
+	var id := ui._album.hit_test(point[0])
+	# Try the live canvas's corners, not a named district, and refuse if
+	# none is inside the viewport and independently hit-tests as neutral.
+	var outside := []
+	for logical: Vector2i in [Vector2i.ZERO, fb.logical_size - Vector2i.ONE]:
+		if ui._album.hit_test(logical).is_empty():
+			outside = owner._avg_pointer_target(logical)
+			if not outside.is_empty():
+				break
+	if outside.is_empty() or id.is_empty():
+		return "unverified"
+	var commands: int = trace.commands
+	if not ui._album_hover_button.is_empty():
+		_motion(outside[1]) # A just-selected Page still owns the previous raw hover.
+		var reset := owner._album_offer()
+		if reset.get("owner") != live.owner or reset.get("targets") != live.targets \
+				or not ui._album_hover_button.is_empty() or trace.commands != commands:
+			return "unverified"
+		live = reset
+	var start: Array = trace.last
+	var n: int = fb.perf_submit_sequence
+	var updates: int = trace.uploads
+	if start.size() != 3 or start[0] != n or start[1] != live.projection:
+		return "capture_gap"
+	var motions: int = trace.motions
+	trace.drop = drop
+	_motion(point[1])
+	trace.drop = false
+	var inside: Array = trace.last
+	var moved := owner._album_offer()
+	if moved.get("owner") != live.owner or moved.get("targets") != live.targets \
+			or ui._album_hover_button != id or owner._viewport.gui_get_hovered_control() != fb \
+			or trace.commands != commands or trace.motions != motions + 1 or ui.album_has_capture():
+		return "unverified"
+	_motion(outside[1])
+	var left := owner._album_offer()
+	if left.get("owner") != live.owner or left.get("targets") != live.targets \
+			or not ui._album_hover_button.is_empty() or ui.album_has_capture() \
+			or trace.commands != commands or trace.motions != motions + 2:
+		return "unverified"
+	if fb.perf_submit_sequence != n + 2 or trace.uploads != updates + 2 \
+			or inside[0] != n + 1 or inside[1] != moved.projection \
+			or trace.last[0] != n + 2 or trace.last[1] != left.projection:
+		return "capture_gap"
+	var idle: PackedByteArray = start[2].get_data()
+	if trace.last[2].get_data() != idle:
+		return "wrong_restore"
+	if inside[2].get_data() == idle:
+		return "missing_focus"
+	# Independent known opaque fixture art, compared against complete
+	# submitted RGBA, not the hover flag, selected tile, or a redraw count.
+	var expected: Image = start[2].duplicate()
+	expected.fill_rect(ui._album.rect(id), Color.PINK if action == "album_exit" else Color8(20, 255, 30))
+	return "focus" if inside[2].get_data() == expected.get_data() else "wrong_focus"
 
 
 func _resize_pixels(p: KogadoHyMainPlayer) -> void:

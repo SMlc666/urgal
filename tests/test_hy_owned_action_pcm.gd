@@ -143,13 +143,16 @@ static func _audio_projection(receipt: Dictionary) -> Dictionary:
 		var reason: String = window.get("reason", "unverified")
 		return {"status": "incomplete", "reason": reason if reason in ["capture_gap", "source_unavailable"] else "unverified"}
 	var peak: Variant = window.get("peak")
+	# Separate generated source peaks, not a nonquiet overall bus. The
+	# actual release window must identify the authored brief cue or quiet.
+	var expected_peak := 9500.0 / 32768.0
 	if receipt.get("accepted") != "free_play" or window.get("boundary") != MIXER.BOUNDARY \
 			or window.get("frames") != roundi(AudioServer.get_mix_rate() * 0.22) \
 			or window.get("sample_rate") != roundi(AudioServer.get_mix_rate()) \
-			or not peak is Vector2 or not peak.is_finite() or absf(peak.y - 9500.0 / 32768.0) >= 0.02 \
-			or peak.x < 0.0 or (peak.x > QUIET and peak.x <= ACTIVE):
+			or not peak is Vector2 or not peak.is_finite() or absf(peak.y - expected_peak) >= 0.02 \
+			or peak.x < 0.0 or (peak.x > QUIET and absf(peak.x - expected_peak) >= 0.02):
 		return {"status": "incomplete", "reason": "unverified"}
-	return {"status": "observed", "cue": peak.x > ACTIVE}
+	return {"status": "observed", "cue": peak.x > QUIET}
 
 
 static func _state(state: Dictionary) -> Dictionary:

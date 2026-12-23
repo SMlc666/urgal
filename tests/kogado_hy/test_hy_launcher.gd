@@ -414,7 +414,7 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			art["SongFrameRight"] = UrgalSurface.new(430, 155, Color.DARK_ORCHID).image.save_png_to_buffer()
 	if rhythm == "return_curtain":
 		art["SongCurtain"] = UrgalSurface.new(640, 48, Color.MIDNIGHT_BLUE).image.save_png_to_buffer()
-	art.merge(extra_art)
+	art.merge(extra_art, true)
 	_write_pack_entries(game.path_join("SR.pak"), art)
 	var song := game.path_join("Song/SR01")
 	DirAccess.make_dir_recursive_absolute(song)
@@ -1697,6 +1697,118 @@ func _check_owned_story_waits(host: UrgalLauncher) -> void:
 		print("HY_OWNED_STORY_WAIT_NEGATIVES=PASS")
 
 
+func _check_owned_refused_mode_release(host: UrgalLauncher) -> void:
+	var before := failures
+	var temp := DirAccess.create_temp("urgal-owned-refused-mode")
+	if temp == null:
+		_check(false, "Create refused Mode release fixture")
+		return
+	var folder := temp.get_current_dir()
+	var colors := [Color.BLUE, Color.ORANGE, Color.GREEN, Color.OLIVE, Color.TEAL, Color.RED, Color.GRAY]
+	var strip := UrgalSurface.new(17, 119).image
+	for tile in colors.size():
+		strip.fill_rect(Rect2i(0, 17 * tile, 17, 17), colors[tile])
+	var atlas := strip.save_png_to_buffer()
+	var body := "010000000000450001000100000040004900010003000000640049000f00".hex_decode()
+	var checked := 0
+	for with_down in ["skip", "auto"]:
+		var game := folder.path_join(with_down)
+		_make_title_offer_fixture(game, true, false, 0, false, true, "", "", -1,
+			{"MesSkip": atlas, "MesAuto": atlas})
+		_write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture._script_image(body, ["Before the stage."]))
+		var form := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")._fallback()
+		form["class"] = "TSubWinUnit"
+		for node: Dictionary in form.children:
+			var action: String = {"MesAutoClick": "auto", "MesSkipClick": "skip"}.get(node.props.get("OnClick"), "")
+			if not action.is_empty():
+				node.props.merge({"PatDown": int(action == with_down), "OffsetX": node.props.OffsetX - 59}, true)
+		var stream := FileAccess.open(game.path_join("FixtureRuntime.exe"), FileAccess.READ_WRITE)
+		stream.seek_end()
+		stream.store_buffer(TitleFixture.serialize(form))
+		stream.close()
+
+		host.save_root = folder.path_join("saves-" + with_down)
+		if not host.boot_game_dir(game).ok:
+			_check(false, "Boot ordinary authored Mode release fixture")
+			continue
+		await process_frame
+		var owner := OwnedPointerSession.new(host, Callable(), 2000, false, false, true)
+		var player := owner._player
+		var fb := owner._fb
+		var vm := owner._vm
+		var ui := player.surface_renderer._avg_panels()
+		var receipts: Array[int] = []
+		var delivered := {"seq": -1, "image": null, "uploads": 0}
+		vm.click_wait_consumed.connect(func(epoch: int) -> void: receipts.append(epoch))
+		fb.canvas_submitted.connect(func(seq: int, _stamp: int, image: Image) -> void:
+			delivered.seq = seq
+			delivered.image = image.duplicate())
+		fb.texture.changed.connect(func() -> void: delivered.uploads += 1)
+		var start := owner.observe()
+		var started := await owner.submit(start.get("ticket"), "start")
+		var wait := owner._story_offer()
+		if started.get("kind") != "action" or wait.is_empty() or not ui.authored:
+			_check(false, "Ordinary Start must settle an authored visible wait")
+			host.stop_game()
+			continue
+		var bindings := {}
+		for id: String in ui.buttons:
+			if ui.buttons[id] in ["auto", "skip"] and ui._painted_buttons.has(ui.buttons[id]):
+				bindings[id] = ui.buttons[id]
+		var targets := player.extra_ui_renderer._form_release_targets(ui.tree, fb, bindings)
+		if targets.size() != 2:
+			_check(false, "Real currently painted Skip/Auto targets")
+			host.stop_game()
+			continue
+		var allowed: Vector2 = targets[with_down][1]
+		for selected: bool in [true, false]:
+			TitleDriver._title_button(root, allowed, true)
+			var seq := fb.perf_submit_sequence
+			TitleDriver._title_button(root, allowed, false)
+			_check((player.avg_skip_mode if with_down == "skip" else player.avg_auto_mode) == selected \
+				and fb.perf_submit_sequence == seq + 1 and receipts.is_empty() and vm.waiting_click,
+				"Allowed release toggles once and publishes once without advancing")
+		var advance: Vector2 = owner._story_offer().targets.advance[1]
+		TitleDriver._title_button(root, advance, true)
+		TitleDriver._title_button(root, advance, false)
+		_check(vm.waiting_stage and player.surface_renderer.is_transition_active() and receipts == [1],
+			"Ordinary wait input enters a real authored Stage holding dispatch")
+		var pc := vm.pc
+		var phase := player.avg_transition_elapsed
+		var around := player.extra_ui_renderer._form_release_targets(ui.tree, fb, bindings)
+		if around == targets:
+			for action: String in around:
+				var point: Array = around[action]
+				var id: String = bindings.find_key(action)
+				TitleDriver._title_button(root, point[1], true)
+				var sequence := fb.perf_submit_sequence
+				var uploads: int = delivered.uploads
+				var expected: Image = delivered.image.duplicate()
+				var change: bool = action == with_down
+				_check(ui.tree.capture == id and expected.get_pixelv(point[0]) == colors[5 if change else 1],
+					"Real down owns its DFM control and paints the authored tile")
+				expected.fill_rect(ui.tree.rect(id), colors[1])
+				TitleDriver._title_button(root, point[1], false)
+				_check(ui.tree.capture.is_empty() and not player.avg_auto_mode and not player.avg_skip_mode \
+					and vm.waiting_stage and vm.pc == pc and receipts == [1] and player.avg_transition_elapsed == phase,
+					"Refused matching release retires capture without switching mode, time, or VM wait")
+				_check(delivered.seq == sequence + int(change) and delivered.uploads == uploads + int(change) \
+					and delivered.image.get_data() == expected.get_data(),
+					"Only a stale real Down tile publishes the restored full composite")
+				var settled := fb.perf_submit_sequence
+				TitleDriver._title_button(root, point[1], false)
+				_check(fb.perf_submit_sequence == settled and receipts == [1],
+					"A release without native capture cannot repaint or advance")
+				checked += 1
+		owner.detach_story()
+		host.stop_game()
+	_check(checked == 4, "Both real mode receivers and both no-PatDown controls exercised")
+	temp = null
+	_check(not DirAccess.dir_exists_absolute(folder), "Refused Mode generated profiles retire")
+	if failures == before:
+		print("HY_OWNED_REFUSED_MODE_RELEASE=PASS changed=2 unchanged=2")
+
+
 func _check_owned_start_phases(host: UrgalLauncher) -> void:
 	var before := failures
 	var pairs := StartWitness.PhasePairs.new()
@@ -1868,6 +1980,7 @@ func _run() -> void:
 	_check_typed_rhythm_outputs()
 	await _check_owned_start_phases(host)
 	await _check_owned_story_waits(host)
+	await _check_owned_refused_mode_release(host)
 
 	var sr := OS.get_environment("URGAL_SR_DIR")
 	if sr.is_empty():

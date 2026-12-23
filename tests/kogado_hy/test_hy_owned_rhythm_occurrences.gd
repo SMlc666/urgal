@@ -5,7 +5,21 @@ extends "res://tests/kogado_hy/test_hy_launcher.gd"
 const Sequence := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_occurrences.gd")
 const KEY_BUS := &"GeneratedRhythmKeyOnly"
 const RETURN_MODES := ["normal", "flat", "silent", "gap", "normal-alt",
-	"visual-normal", "visual-clef", "visual-upper", "visual-hidden", "multi", "visual-hidden-partial", "visual-hidden-quiet"]
+	"visual-normal", "visual-clef", "visual-upper", "visual-hidden", "multi", "visual-hidden-partial",
+	"visual-hidden-quiet", "series-normal", "series-late", "series-gap", "series-overlap", "series-alt"]
+
+
+static func _series(mode: String) -> Array:
+	# Generated authored source manifest: PCM, chart key, projected key,
+	# keysound. Used to write asset bytes and to qualify the live chart,
+	# never as an input script. Normal collapses alternate keyboard rows.
+	if mode == "series-alt":
+		return [[69300, "v", "f", "key1"], [137480, "e", "d", "key2"], [213444, "u", "j", "key3"]]
+	var rows := [[54000, "d", "d", "key1"], [120940, "j", "j", "key2"],
+		[187160, "f", "f", "key3"], [253640, "k", "k", "key4"]]
+	if mode == "series-overlap":
+		rows[3] = [187232, "f", "f", "key4"]
+	return rows
 
 
 class FlatVisualModel extends HyMusicuController:
@@ -14,7 +28,7 @@ class FlatVisualModel extends HyMusicuController:
 	func get_visible_notes(ahead: int = 264600, behind: int = 44100) -> Array[Dictionary]:
 		var out := source.get_visible_notes(ahead, behind)
 		for i in out.size():
-			if is_same(out[i], source.notes[flat_index]):
+			if is_same(out[i], source.notes[flat_index if flat_index >= 0 else source.notes.size() - 1]):
 				out[i] = out[i].duplicate()
 				# Drop bounce only from the visual copy; never touch receiver
 				# timing, judgment or the actual row and score.
@@ -68,7 +82,7 @@ class SecondVisualFoil extends HyMusicuRenderer:
 		return neutral
 
 
-static func _make_owned_pair(game: String, kind: String, shape: int, returning := false) -> void:
+static func _make_owned_pair(game: String, kind: String, shape: int, returning := false, authored := []) -> void:
 	_make_title_offer_fixture(game, true, not returning, 0, false, not returning, "return_pair" if returning else "live")
 	for code in ["SR01", "SR02"]:
 		var directory := game.path_join("Song/" + code)
@@ -76,14 +90,20 @@ static func _make_owned_pair(game: String, kind: String, shape: int, returning :
 		if kind == "ambiguous":
 			chart += "\n208920,2.369,key2,j\n306000,3.469,key1,v" if shape == 0 else \
 				"\n237390,2.692,key1,e\n306000,3.469,key2,d"
+		var quiet_second := kind in ["silent", "multi", "hidden-quiet"]
+		var bank := {"key1": _cue(440, quiet_second and shape == 1), "key2": _cue(660, quiet_second and shape == 0)}
+		if not authored.is_empty():
+			chart = ""
+			bank.clear()
+			for i in authored.size():
+				var row: Array = authored[i]
+				chart += "%d,%.7f,%s,%s\n" % [row[0], float(row[0]) / HyMusicuController.AUDIO_UNITS_PER_SEC, row[3], row[1]]
+				bank[row[3]] = _cue(440 + 110 * i, kind == "series-late" and i + 1 == authored.size())
 		_write_pack_entries(directory.path_join("Song.pak"), {
 			"songtitle": UrgalSurface.new(100, 25, Color.ORANGE).image.save_png_to_buffer(),
 			"song": chart.to_ascii_buffer(),
 			"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()})
-		var quiet_second := kind in ["silent", "multi", "hidden-quiet"]
-		_write_pack_entries(directory.path_join("Key.pak"), {
-			"key1": _cue(440, quiet_second and shape == 1),
-			"key2": _cue(660, quiet_second and shape == 0)})
+		_write_pack_entries(directory.path_join("Key.pak"), bank)
 
 
 static func _cue(hz: int, blank: bool) -> PackedByteArray:
@@ -99,9 +119,9 @@ static func _cue(hz: int, blank: bool) -> PackedByteArray:
 
 static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
 	var foil: HyMusicuRenderer
-	if kind in ["flat", "multi"]:
+	if kind in ["flat", "multi", "series-late"]:
 		var flat := FlatRenderer.new()
-		flat.view.flat_index = 0 if kind == "multi" else 1
+		flat.view.flat_index = -1 if kind == "series-late" else (0 if kind == "multi" else 1)
 		foil = flat
 	elif kind in ["clef", "upper", "hidden", "hidden-partial", "hidden-quiet"]:
 		foil = SecondVisualFoil.new()
@@ -118,7 +138,7 @@ static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
 
 
 func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary, sealed: Dictionary,
-		visual := false, partial_visual := false) -> Dictionary:
+		visual := false, partial_visual := false, authored := []) -> Dictionary:
 	var p := session._player
 	var owner := session._rhythm_owner()
 	var chart := p.engine.musicu
@@ -127,31 +147,45 @@ func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary,
 	var commit := func(pcm: int, _key: String, tier: int, delta: int, _stamp: int) -> void:
 		if tier in [HyMusicuController.Judgment.GREAT, HyMusicuController.Judgment.GOOD] and delta > 0:
 			bound.commits.append([pcm, tier, delta])
-			if kind == "gap" and bound.commits.size() == 2:
+			if (kind == "gap" and bound.commits.size() == 2) \
+					or (kind == "series-gap" and bound.commits.size() == authored.size()):
 				_drop_note_frame.call_deferred()
 	chart.note_committed.connect(commit)
 	chart.key_received.connect(key)
 	var window := Sequence.new()
-	sealed.episode = await window.capture(session, KEY_BUS, visual, partial_visual)
+	sealed.episode = await window.capture(session, KEY_BUS, visual, partial_visual, authored)
 	sealed.old_first = window.first_window
 	chart.note_committed.disconnect(commit)
 	chart.key_received.disconnect(key)
 	sealed.owner = not owner.is_empty() and owner == session._rhythm_owner()
+	if not authored.is_empty():
+		var attributable: bool = true
+		if kind == "series-overlap":
+			attributable = bound.keys == 0 and bound.commits.is_empty()
+		elif sealed.episode.get("status") == "observed":
+			attributable = bound.keys == authored.size() and bound.commits.size() == authored.size()
+			for i in bound.commits.size():
+				attributable = attributable and i < authored.size() and bound.commits[i][0] == authored[i][0]
+		if not attributable:
+			sealed.episode = {"status": "not_run", "reason": "unverified_scope", "end": true}
 	return sealed.episode
 
 
 static func _stage_return_pair(game: String, mode: String) -> void:
-	_make_owned_pair(game, mode.trim_prefix("visual-").trim_suffix("-alt"), int(mode.ends_with("-alt")), true)
+	var authored := _series(mode) if mode.begins_with("series-") else []
+	_make_owned_pair(game, mode if not authored.is_empty() else mode.trim_prefix("visual-").trim_suffix("-alt"),
+		int(mode.ends_with("-alt")), true, authored)
 
 
 func _prepare_return_pair(p: KogadoHyMainPlayer, mode: String) -> Callable:
-	var kind := mode.trim_prefix("visual-").trim_suffix("-alt")
+	var authored := _series(mode) if mode.begins_with("series-") else []
+	var kind := mode if not authored.is_empty() else mode.trim_prefix("visual-").trim_suffix("-alt")
 	_setup_pair_player(p, kind)
-	var visual := mode.begins_with("visual-")
+	var visual := mode.begins_with("visual-") or not authored.is_empty()
 	var partial_visual := kind in ["hidden-partial", "hidden-quiet"]
 	return func(session: OwnedPointerSession) -> Dictionary:
 		# Each ordinary Play obtains its own bounded same-transport episode.
-		return await _sample_pair(session, kind, {"chart": null, "commits": [], "keys": 0}, {}, visual, partial_visual)
+		return await _sample_pair(session, kind, {"chart": null, "commits": [], "keys": 0}, {}, visual, partial_visual, authored)
 
 
 func _audit_case(kind: String, shape: int) -> Dictionary:
@@ -233,8 +267,10 @@ func _audit_case(kind: String, shape: int) -> Dictionary:
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if not args.is_empty() and args[0] == "--generated-hy-owned-rhythm-return-v1":
+		var index := int(args[2]) if args.size() == 3 else -1 # The existing runner validates this variant.
+		var score: int = {12: 260, 13: 260, 14: 260, 15: 0, 16: 165}.get(index, 90)
 		call_deferred("_run_owned_rhythm_return", args.slice(1), RETURN_MODES, _stage_return_pair,
-			_prepare_return_pair, 90)
+			_prepare_return_pair, score)
 	else:
 		call_deferred("_audit")
 
