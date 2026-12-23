@@ -12,6 +12,8 @@ const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_own
 const DialogueWitness := preload("res://tools/runtime_compare/drivers/hy_dialogue_witness.gd")
 const StartWitness := preload("res://tests/kogado_hy/hy_start_phase_witness.gd")
 const OwnedWire := preload("res://tests/generated_explorer_wire.gd")
+const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
+const ReturnArt := preload("res://tests/kogado_hy/test_hy_title_return.gd").Art
 const OWNED_PREFIX := "HY_GENERATED_POINTER_V1 "
 const CHOICE_PREFIX := "HY_GENERATED_CHOICE_V1 "
 const VISUAL_PREFIX := "HY_GENERATED_POINTER_VISUAL_V1 "
@@ -278,7 +280,8 @@ func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 
 
 static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed := false,
-		selector_variant := -1, visual_control := false, enable_start := false, rhythm := "", album := "") -> void:
+		selector_variant := -1, visual_control := false, enable_start := false, rhythm := "", album := "",
+		return_visual := -1) -> void:
 	_make_fixture(game, false, true)
 	var form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
 	for node: Dictionary in form.children:
@@ -374,6 +377,14 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 		var noise := UrgalSurface.new(640, 480, Color.BLACK).image
 		noise.fill_rect(Rect2i(221, 0, 230, 480), Color.GRAY)
 		noise.fill_rect(Rect2i(451, 0, 189, 480), Color.WHITE)
+		if return_visual == 2:
+			noise.fill(Color.GRAY) # Valid uniform mask, with no first-side erasure.
+		elif return_visual == 3:
+			noise.fill_rect(Rect2i(0, 0, 221, 480), Color.WHITE)
+			noise.fill_rect(Rect2i(451, 0, 189, 480), Color.BLACK)
+		if return_visual >= 0:
+			art["Wait"] = UrgalSurface.new(240, 352, Color.BLACK).image.save_png_to_buffer() \
+				if return_visual == 1 else ReturnArt.new().read_entry("Wait")
 		art.merge({"TitleAlbum": button, "FadeMask16_Noise.bmp": noise.save_png_to_buffer(),
 			"AlbumBG1": UrgalSurface.new(640, 480, Color.BEIGE).image.save_png_to_buffer(),
 			"AlbumBG2": UrgalSurface.new(640, 480, Color.LIGHT_STEEL_BLUE).image.save_png_to_buffer(),
@@ -602,8 +613,104 @@ static func _generated_hy_visual(receipt: Dictionary) -> Dictionary:
 	return {"status": "observed", "settled_us": window.settled_us, "mixed_us": first_mixed}
 
 
+# Drop one real delivery only from this observer. The ordinary owned action
+# and the framebuffer's producer sequence run unchanged.
+class DroppedReturnSample extends CanvasWindow:
+	var _dropped := false
+
+	func _on_submit(seq: int, stamp: int, image: Image) -> void:
+		if not _dropped and _accepted_us >= 0 and _frames.size() == 2:
+			_dropped = true
+			return
+		super._on_submit(seq, stamp, image)
+
+
+class ReturnPhases extends RefCounted:
+	const SCOPE := "hy_generated_album_return"
+	const NAMES := ["album", "dim", "loading", "blank", "erase_right", "erase_left", "uniform", "title"]
+	var _owner: OwnedPointerSession
+	var _title: PackedByteArray
+	var _drop: bool
+
+	func _init(owner: OwnedPointerSession, drop: bool) -> void:
+		_owner = owner
+		_title = owner._fb.surface.image.get_data()
+		_drop = drop
+
+	func observe() -> Dictionary:
+		return _owner.observe()
+
+	static func _mix(pixel: Color, old: Color, target: Color) -> bool:
+		for w in range(1, 128):
+			if pixel.r8 == ((old.r8 * (128 - w) + target.r8 * w) >> 7) \
+					and pixel.g8 == ((old.g8 * (128 - w) + target.g8 * w) >> 7) \
+					and pixel.b8 == ((old.b8 * (128 - w) + target.b8 * w) >> 7):
+				return true
+		return false
+
+	func _identity(image: Image) -> int:
+		# These swatches are deliberately outside all generated controls.
+		# Classify paint, not the supervisor's logical phase or resource name.
+		var left := image.get_pixel(1, 1)
+		var right := image.get_pixel(638, 1)
+		var l := left.to_rgba32()
+		var r := right.to_rgba32()
+		var title := FIXTURE_TITLE_FILL.to_rgba32()
+		var black := Color.BLACK.to_rgba32()
+		if l == r:
+			if l in [Color.BEIGE.to_rgba32(), Color.LIGHT_STEEL_BLUE.to_rgba32()]:
+				return 0
+			if l == title:
+				return 7 if image.get_data() == _title else -1
+			if l == black:
+				var mark := image.get_pixel(400, 400).to_rgba32()
+				return 2 if mark == Color8(240, 240, 240).to_rgba32() else (3 if mark == black else -1)
+			if _mix(left, Color.BEIGE, Color.BLACK) or _mix(left, Color.LIGHT_STEEL_BLUE, Color.BLACK):
+				return 1
+			return 6 if _mix(left, Color.BLACK, FIXTURE_TITLE_FILL) else -1
+		if r == title and (l == black or _mix(left, Color.BLACK, FIXTURE_TITLE_FILL)):
+			return 4
+		if l == title and (r == black or _mix(right, Color.BLACK, FIXTURE_TITLE_FILL)):
+			return 5
+		return -1
+
+	func submit(ticket: RefCounted, selected: String) -> Dictionary:
+		if selected != "album_exit" or not _owner._same_session():
+			return await _owner.submit(ticket, selected)
+		var fb := _owner._fb
+		var probe: CanvasWindow = DroppedReturnSample.new() if _drop else CanvasWindow.new()
+		var budget := CanvasWindow.MAX_EXTENDED_PHASE_SAMPLES
+		var watching := probe.attach(fb, _identity, budget, CanvasWindow.MAX_ALLOWED_SAMPLE_GAP_US)
+		var seen := [0]
+		var release := func(scope: StringName, action: String) -> void:
+			seen[0] += 1
+			if watching and seen[0] == 1 and scope == &"album" and action == selected and _owner._same_session():
+				probe.mark_accepted()
+		_owner._forms.pointer_release_received.connect(release)
+		var edge := await _owner.submit(ticket, selected)
+		_owner._forms.pointer_release_received.disconnect(release)
+		if edge.get("kind") == "action" and edge.get("accepted") == selected:
+			# The existing owner independently checked the accepted command
+			# and the actual terminal Noise pixels before unlocking Title.
+			var packet := {}
+			if watching and seen[0] == 1 and _owner._same_session() and fb.surface.image.get_data() == _title:
+				var table := {}
+				for i in NAMES.size():
+					table[i] = [NAMES[i]]
+				packet = probe.finish_phases(fb.perf_submit_sequence, SCOPE, PackedStringArray(["return"]),
+					table, budget)
+			if packet.get("status") != "observed":
+				var reason: String = packet.get("reason", "unverified")
+				packet = {"status": "incomplete", "scope": SCOPE, "boundary": "cpu_canvas_submit",
+					"reason": "capture_gap" if reason in ["producer_sequence_gap", "sample_coverage_gap", "capture_budget"]
+					else "unverified"}
+			edge["return_phases"] = packet
+		probe.cancel()
+		return edge
+
+
 func _run_owned_pointer_channel(args: PackedStringArray, visual_control := false) -> void:
-	var variant := OwnedWire.layout(args)
+	var variant := OwnedWire.layout(args, ["0", "1", "2", "3", "4", "5", "6"] if visual_control else ["0", "1"])
 	if variant < 0:
 		quit(2)
 		return
@@ -613,7 +720,9 @@ func _run_owned_pointer_channel(args: PackedStringArray, visual_control := false
 		return
 	var folder := temp.get_current_dir()
 	var game := folder.path_join("game")
-	_make_title_offer_fixture(game, true, variant == 0, 0 if visual_control else variant, visual_control)
+	var return_phases := visual_control and variant >= 2
+	_make_title_offer_fixture(game, true, variant == 0 or return_phases, 0 if visual_control else variant,
+		visual_control, false, "", "open" if return_phases else "", variant - 2 if return_phases else -1)
 	var prefix := VISUAL_PREFIX if visual_control else OWNED_PREFIX
 	root.size = Vector2i(640, 480)
 	var host := LAUNCHER.instantiate() as UrgalLauncher
@@ -627,10 +736,18 @@ func _run_owned_pointer_channel(args: PackedStringArray, visual_control := false
 		if player != null:
 			saves = player.saves
 			player.system_data.unlocked_bgm.assign([1, 2])
-			var identity := _generated_hy_canvas_identity if visual_control else Callable()
-			var project_visual := _generated_hy_visual if visual_control else Callable()
-			step = await OwnedWire.serve(OwnedPointerSession.new(host, identity), args[0], prefix,
-				OWNED_ACTIONS, _generated_hy_state, project_visual, Callable(), PackedStringArray(["free_play"]))
+			if return_phases:
+				var owner := OwnedPointerSession.new(host, Callable(), OwnedPointerSession.SETTLE_MS,
+					false, false, false, false, false, Callable(), Callable(), true)
+				var project := func(receipt: Dictionary, _view: Dictionary) -> Dictionary: return receipt.get("return_phases", {})
+				step = await OwnedWire.serve(ReturnPhases.new(owner, variant == 6), args[0], prefix,
+					OWNED_ACTIONS.merged(TitleChannel.ALBUM_CODES), TitleChannel._pointer_state.bind(false, true),
+					Callable(), Callable(), PackedStringArray(), 2, {}, false, Callable(), project)
+			else:
+				var identity := _generated_hy_canvas_identity if visual_control else Callable()
+				var project_visual := _generated_hy_visual if visual_control else Callable()
+				step = await OwnedWire.serve(OwnedPointerSession.new(host, identity), args[0], prefix,
+					OWNED_ACTIONS, _generated_hy_state, project_visual, Callable(), PackedStringArray(["free_play"]))
 	host.stop_game()
 	var saved := DirAccess.open(saves.get_game_dir()) if saves != null else null
 	var clean: bool = host.active_player == null and host.active_engine == null and saved != null \

@@ -3,12 +3,15 @@ from contextlib import contextmanager
 from functools import partial
 from hashlib import sha256
 from io import BytesIO
+from itertools import groupby
 import json
 import unittest
 from unittest.mock import patch
 
+from canvas_phase_window import phase_action_rows, phase_events
 from compare import Refused, explore, load_profile
-from generated_explorer_pipe import GENERATED_GODOT, _audio_rows, _check, _visual_rows, generated_port
+from generated_explorer_pipe import (GENERATED_GODOT, HY_RETURN_PHASE_WINDOW, _GeneratedHyReturnPort,
+                                     _audio_rows, _check, _visual_rows, generated_port)
 from hy_choice_generated import choice_profile, replay_choice_recording, start_choice_port
 from title_channel import _stream, accepted_action
 from reference_replay import replay_recorded_reference
@@ -94,6 +97,44 @@ class HyGeneratedVisualPacketTests(unittest.TestCase):
                           {**complete, "samples": []}):
             with self.subTest(malformed=malformed), self.assertRaisesRegex(Refused, "explore_action_receipt"):
                 _visual_rows(state, malformed)
+
+
+    def test_long_return_phase_profile_has_strict_sample_and_packet_budgets(self):
+        from queue import Queue
+        from types import SimpleNamespace
+
+        from owned_explorer_pipe import OwnedPort
+
+        contract = HY_RETURN_PHASE_WINDOW
+        samples = {"status": "observed", "boundary": contract["boundary"], "scope": contract["scope"],
+                   "channels": [contract["channel"]], "settled_us": 3_200_000,
+                   "samples": [[i, i * 33_000, 33_000 if i < 95 else None, ["album"]] for i in range(96)]}
+        rows, reason = phase_action_rows(samples, **contract)
+        self.assertIsNone(reason)
+        self.assertEqual([r["event"] for r in rows], ["visual.begin", "visual.end"])
+        self.assertEqual(phase_action_rows(samples, **dict(contract, max_samples=48)), (None, "invalid"))
+        samples["samples"][-1][2] = 33_000
+        samples["samples"].append([96, 96 * 33_000, None, ["album"]])
+        self.assertEqual(phase_action_rows(samples, **contract), (None, "invalid"))
+        self.assertEqual(phase_action_rows(samples, **dict(contract, max_samples=97)), (None, "invalid"))
+
+        for kind, limit in ((OwnedPort, 2048), (_GeneratedHyReturnPort, 4096)):
+            for size in (limit, limit + 1):
+                with self.subTest(kind=kind.__name__, size=size):
+                    offer = {"kind": "offer", "nonce": "a" * 32, "step": 0, "state": {}, "enabled": []}
+                    prefix = b"GENERATED "
+                    raw = (prefix + json.dumps(offer).encode()).ljust(size - 1) + b"\n"
+                    port = object.__new__(kind)
+                    port.prefix, port.nonce = prefix, offer["nonce"]
+                    port.history, port.action_limit, port.records = [], 2, Queue()
+                    port.proc = SimpleNamespace(stdout=BytesIO(raw))
+                    port.closed_refusals, port._next = None, port.records.get_nowait
+                    port._read_pipe()
+                    if size == limit:
+                        self.assertEqual(port._reply("offer", {"state", "enabled"}), offer)
+                    else:
+                        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                            port._reply("offer", {"state", "enabled"})
 
 
 class HyGeneratedAudioPacketTests(unittest.TestCase):
@@ -345,7 +386,105 @@ class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
         self.assertFalse(sessions)  # Refused before any owned child opens.
 
 
+class _ReturnPhaseReference:
+    # A reference owns only semantic offers/expected paints, never the
+    # right's input geometry, atlas, mask, clock, or phase packet.
+    _edges = {
+        ("title", "none"): {"album": ("album", "page_1"), "free_play": ("song_select", "SR01")},
+        ("album", "page_1"): {"album_exit": ("title", "none"), "album_page_two": ("album", "page_2")},
+        ("album", "page_2"): {"album_exit": ("title", "none"), "album_page_one": ("album", "page_1")},
+        ("song_select", "SR01"): {"next": ("song_select", "SR02")},
+        ("song_select", "SR02"): {"back": ("song_select", "SR01")},
+    }
+
+    def __init__(self, profile):
+        self.header = {"schema": 1, **profile["left"], "status": "ready"}
+        self.state = ("title", "none")
+        self.actions = {name: partial(self.act, name) for choices in self._edges.values() for name in choices}
+
+    def observe(self):
+        return _view(self.state, self._edges[self.state], complete=False)
+
+    @contextmanager
+    def act(self, name):
+        self.state = self._edges[self.state][name]
+        expected = (("begin", "album"), ("phase", "dim"), ("phase", "loading"),
+                    ("phase", "erase_right"), ("phase", "title"), ("end", "title"))
+        rows = tuple({"event": "visual." + event, "t_us": i, "fields": {"phase": phase}}
+                     for i, (event, phase) in enumerate(expected)) if name == "album_exit" else ()
+        yield _stream(self.header, accepted_action(name), *rows,
+                      {**self.observe()["state"], "t_us": len(rows)}, {"end": True})
+
+
 class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
+    def test_shared_exploration_compares_real_loading_and_ordered_title_erasure(self):
+        profile = load_profile(_stream({
+            "schema": 1, "id": "hy_generated_return_phases",
+            "left": {"adapter": "hy_generated_return_model", "fingerprint": "r1"},
+            "right": {"adapter": "hy_generated_return_child", "fingerprint": "r1"},
+            "events": {"scene.ready": {"fields": {"scene": "str", "selection": "str"}},
+                       "action.accepted": {"fields": {"name": "str"}}, **phase_events()},
+            "route": [{"expect": "scene.ready"}],
+        }))
+
+        def mapped(state):
+            if (type(state) is dict and set(state) == {"scene", "selection"}
+                    and state["scene"] == "album" and state["selection"] in ("page_1", "page_2")):
+                return _ready("album", state["selection"])
+            return _parse_state(state)
+
+        @contextmanager
+        def reference():
+            yield _ReturnPhaseReference(profile)
+
+        next_packet = _GeneratedHyReturnPort._next
+        for variant, wait, erase in ((2, "loading", "erase_right"), (3, "blank", "erase_right"),
+                                     (4, "loading", "uniform"), (5, "loading", "erase_left"), (6, None, None)):
+            with self.subTest(variant=variant):
+                sizes, packets, sessions = [], [], []
+
+                def measure(port):
+                    raw = next_packet(port)
+                    if type(raw) is bytes and b'"post_action"' in raw:
+                        sizes.append(len(port.prefix) + len(raw))
+                    return raw
+
+                factory = partial(generated_port, "hy_return_phases", mapped, profile, variant, sessions,
+                                  visual_packets=packets)
+                with patch.object(_GeneratedHyReturnPort, "_next", measure):
+                    report = explore(profile, reference, factory, max_edges=5, max_depth=2,
+                                     report_extra_actions=True, report_event_counts=True)
+                self.assertEqual({tuple(h) for _, h in sessions if len(h) == 2},
+                                 {("album", "album_exit"), ("album", "album_page_two"), ("free_play", "next")}, report)
+                outcomes = {edge["path"]: edge for edge in report["results"]}
+                for path in (("album",), ("album", "album_page_two"), ("free_play",), ("free_play", "next")):
+                    self.assertEqual(outcomes[path]["action_window_status"], "pass", report)
+                packet, = packets
+                self.assertEqual(packet["boundary"], "cpu_canvas_submit")
+                size, = sizes
+                self.assertLessEqual(size, 4096)
+                returned = outcomes["album", "album_exit"]
+                if wait is None:
+                    self.assertEqual((packet["status"], packet["reason"]), ("incomplete", "capture_gap"))
+                    self.assertEqual((report["status"], returned["first"]),
+                                     ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
+                    self.assertNotIn("action_window_status", returned)
+                    self.assertNotIn("event_count_diffs", returned)
+                    continue
+                seqs = [sample[0] for sample in packet["samples"]]
+                self.assertEqual(seqs, list(range(len(seqs))))
+                self.assertLessEqual(len(seqs), 96)
+                stages = [name for name, _ in groupby(sample[3][0] for sample in packet["samples"])]
+                self.assertEqual(stages, ["album", "dim", wait, erase, "title"], report)
+                if variant == 2:
+                    self.assertEqual((report["status"], returned["action_window_status"]), ("not_run", "pass"), report)
+                else:
+                    self.assertEqual((report["status"], returned["first"]["kind"], returned["first"]["event"]),
+                                     ("diff", "wrong_payload", "visual.phase"), report)
+                    self.assertEqual(returned["first"]["fields"], ["phase"])
+                    self.assertNotIn("event_count_diffs", returned)
+
+
     def test_real_rendered_mix_and_cut_have_same_state_but_different_typed_windows(self):
         for layout in (0, 1):
             with self.subTest(wipe=layout == 0):
