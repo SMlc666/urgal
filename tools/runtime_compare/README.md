@@ -172,6 +172,12 @@ behavior, not repeatability across launches. Live original launchers and
 provided recordings retain isolated replay by default; the recording API
 currently admits this opt-in only for generated fixtures.
 
+### Generated Siglus port frontier
+
+The [Siglus fixture](SIGLUS_GENERATED_FRONTIER.md) uses its own scoped action
+mapping and the shared owned walker. It admits only generated native
+file-backed waits, and never supplies an original reference.
+
 ### Generated Hy and Entis runs
 
 The [Hy](test_hy_generated_explorer.py) and [Entis](test_entis_generated_explorer.py)

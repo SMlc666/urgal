@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "siglus_generated_frontier_v1",
+  "left": {"adapter": "siglus_original_unavailable", "fingerprint": "not-admitted"},
+  "right": {"adapter": "siglus_generated_owned_port", "fingerprint": "siglus-fixture-wait-ring-v1"},
+  "events": {
+    "scene.ready": {"fields": {"scene": "str"}},
+    "action.accepted": {"fields": {"name": "str"}},
+    "frame.submitted": {"fields": {"layer": "str", "phase": "str"}},
+    "audio.cue": {"fields": {"cue": "str", "layer": "str"}}
+  },
+  "route": [{"expect": "scene.ready"}]
+}

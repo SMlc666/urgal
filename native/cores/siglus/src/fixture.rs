@@ -224,6 +224,57 @@ pub fn write_siglus_audio_fixture(dir: &Path) -> io::Result<()> {
     )
 }
 
+/// Generate a small file-backed Siglus frontier, using ordinary front-stage
+/// rectangle, SE and forced key-wait commands. No observation code runs in
+/// the fixture; the host receives exactly the normal authored formats.
+pub fn write_siglus_explore_fixture(dir: &Path, short: bool, silent: bool) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let tone = "urgal-explore-tone";
+    let rect = [
+        codes::ELM_GLOBAL_FRONT,
+        codes::ELM_STAGE_OBJECT,
+        codes::ELM_ARRAY,
+        0,
+        codes::ELM_OBJECT_CREATE_RECT,
+    ];
+    // keylist.wait_force, not a time wait or a port-side timer.
+    let wait = [codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE];
+    let mut code = Code::default();
+    code.line(1)
+        .command(&rect, &[0, 0, 64, 64, 224, 32, 64, 255, 1])
+        .command(&wait, &[]);
+    if !short {
+        code.line(2);
+        if !silent {
+            code.typed_command(
+                &[codes::ELM_GLOBAL_SE, codes::ELM_SE_PLAY_BY_FILE_NAME],
+                &[(codes::FM_STR, 0)],
+            );
+        }
+        code.command(&rect, &[0, 0, 64, 64, 48, 208, 96, 255, 1])
+            .command(&wait, &[]);
+    }
+    code.line(3)
+        .command(&rect, &[0, 0, 64, 64, 64, 112, 224, 255, 1])
+        .command(&wait, &[]);
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("start", scene_chunk(&code.eof(), &[tone]))]),
+    )?;
+    fs::write(
+        dir.join("Gameexe.dat"),
+        gameexe_with_size(160, 120, "start"),
+    )?;
+    if !short && !silent {
+        fs::create_dir_all(dir.join("wav"))?;
+        fs::write(
+            dir.join("wav").join(format!("{tone}.wav")),
+            encode_sine_wav_pcm16(48_000, 2, 440.0, 0.3, 1536),
+        )?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // AVG32 & UK2 Minimal Synthetic Fixtures (matching upstream `avg32/tests/synthetic.rs`)
 // ---------------------------------------------------------------------------

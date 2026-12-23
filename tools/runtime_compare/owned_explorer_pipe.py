@@ -55,14 +55,15 @@ def _acceptance_sample(value):
 
 
 def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda _: None, *,
-                       preferred_action=None, prefer_once=False):
+                       preferred_action=None, prefer_once=False, accept_intermediate=None):
     """Sample only a trusted owned port's scoped offers and closed action windows.
 
     Per-engine validation defines initial state and which actions are actually
     admissible in each typed state. The caller must still close the child
     successfully before reporting any returned prefix. A caller may prefer
     an action only when the fresh view actually offers it; a local caller
-    may limit that preference to its first selection.
+    may limit that preference to its first selection. The optional interior
+    validator is trusted local code; the default accepts settlement only.
     """
     def observe():
         state, offered, terminal, complete = _discovery_view(profile, port, include_catalog=True)
@@ -74,6 +75,7 @@ def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda 
 
     _check(type(port.action_limit) is int and port.action_limit in
            (OWNED_CONTINUATION_ACTIONS, EXTENDED_OWNED_CONTINUATION_ACTIONS))
+    _check(accept_intermediate is None or callable(accept_intermediate))
     view = observe()
     if _header(profile, "right", port.header) != "ready" or dict(view[0][1]) != initial:
         raise Refused("explore_view")
@@ -93,7 +95,11 @@ def walk_owned_actions(profile, port, initial, allowed_actions, progress=lambda 
         rows = _read_action_trace(profile, "right", callback)
         progress("port_settlement")
         view = observe()
-        if len(rows) != 2 or rows[0] != accepted_action(action) or _state_key(rows[1]) != view[0]:
+        if len(rows) < 2 or rows[0] != accepted_action(action) or _state_key(rows[-1]) != view[0]:
+            raise Refused("explore_settlement")
+        interior = rows[1:-1]
+        admitted = not interior if accept_intermediate is None else accept_intermediate(action, interior)
+        if admitted is not True:
             raise Refused("explore_settlement")
         visits[action] = visits.get(action, 0) + 1
         states.append(dict(view[0][1]))
