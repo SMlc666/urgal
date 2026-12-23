@@ -1592,14 +1592,15 @@ def _hy_generated_profile():
 
 
 @contextmanager
-def _stage_hy_fixture(self, *, authored_read=False, story=None):
+def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None):
     project = ROOT.parent.parent
     with tempfile.TemporaryDirectory(prefix="urgal-hy-authored-fixture-") as workspace:
         folder = Path(workspace).resolve(strict=True)
         prep = subprocess.run(
             [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
              "res://" + _HY_CHANNEL.script, "--", "--stage-generated-hy-title-fixture", folder.as_posix()]
-            + (["--generated-authored-read"] if authored_read else [f"--generated-story-{story}"] if story else []),
+            + (["--generated-authored-read"] if authored_read else [f"--generated-story-{story}"] if story
+               else [f"--generated-rhythm-{rhythm}"] if rhythm else []),
             cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
         self.assertTrue(len(prep.stdout) <= 8192 and prep.returncode == 0
                         and prep.stdout.splitlines().count(b"HY_GENERATED_TITLE_FIXTURE=READY") == 1
@@ -1740,6 +1741,50 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                                          ("not_run", "pass"), report)
                         self.assertEqual(rows[-1]["action_window_status"], "pass", report)
                     self.assertTrue(any(f["kind"] == "recorded_offer_without_window" for f in report["frontier"]))
+
+    def test_recorded_play_reaches_only_actual_owned_rhythm_canvas(self):
+        from hashlib import sha256
+        from reference_replay import replay_owned_semantic_reference
+
+        reference = self.profile["left"]
+        header = _channel_header(self.profile, "left")
+
+        def view(scene, selection, enabled):
+            state = {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "selection": selection}}
+            return {"state": state, "enabled": enabled, "terminal": False, "catalog_complete": False}
+
+        title = view("title", "none", ["free_play", "start"])
+        selector = view("song_select", "SR01", ["back", "exit", "next", "play"])
+        for case, expected in (("ready", "SR01"), ("ready", "SR02"), ("disabled", "SR01"), ("no_audio", "SR01")):
+            with self.subTest(case=case, expected=expected), _stage_hy_fixture(self, rhythm=case) as (project, game):
+                steps = [("free_play", selector), ("play", view("rhythm_ready", expected, []))]
+                recording = {"schema": 1, "header": header, "initial": title, "end": True,
+                             "steps": [{"action": action, "ready": ready,
+                                        "window": [header, _accepted_action(action), ready["state"], {"end": True}]}
+                                       for action, ready in steps]}
+                raw = json.dumps(recording).encode("ascii")
+                report = replay_owned_semantic_reference(
+                    "hy", io.BytesIO(raw), reference_identity=reference, source="generated_fixture",
+                    expected_sha256=sha256(raw).hexdigest(), godot=self.godot, game=game, project=project,
+                    port_tree="c" * 40, hy_rhythm_entry=True)
+                self.assertFalse(report["original_live"])
+                rows = report["results"]
+                self.assertEqual([row["path"] for row in rows],
+                                 [(), ("free_play",), ("free_play", "play")], report)
+                self.assertEqual(rows[1]["action_window_status"], "pass", report)
+                if case == "ready" and expected == "SR01":
+                    self.assertEqual((report["status"], report.get("recorded_path_status")),
+                                     ("not_run", "pass"), report)
+                    self.assertEqual(rows[-1]["action_window_status"], "pass", report)
+                elif case == "ready":
+                    self.assertEqual(report["status"], "diff", report)
+                    self.assertEqual(rows[-1]["first"], {"kind": "wrong_payload", "step": 1,
+                                     "event": "scene.ready", "fields": ["selection"]}, report)
+                else:
+                    self.assertEqual(report["status"], "not_run", report)
+                    reason = "action_catalog_incomplete" if case == "disabled" else "adapter_error"
+                    self.assertEqual(rows[-1]["first"], {"kind": reason, "side": "right"}, report)
+                    self.assertNotIn("recorded_path_status", report)
 
     def test_owned_pointer_smoke_follows_staged_launcher_offers(self):
         from run_hy_port_authored_smoke import _pointer_only

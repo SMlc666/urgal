@@ -288,13 +288,14 @@ def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PRO
                                       _HY_AUTHORED, HY_AUTHORED_ADAPTER)
 
 
-def _hy_pointer_state(state):
+def _hy_pointer_state(state, *, rhythm_entry=False):
     if type(state) is not dict:
         raise Refused("explore_settlement")
     scene = state.get("scene")
     if scene in ("title", "story_wait") and state.keys() == {"scene"}:
         selection = "none"
-    elif (scene == "song_select" and state.keys() == {"scene", "selection"}
+    elif ((scene == "song_select" or rhythm_entry and scene == "rhythm_ready")
+          and state.keys() == {"scene", "selection"}
           and type(state["selection"]) is str and re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", state["selection"])):
         selection = state["selection"]
     else:
@@ -421,7 +422,7 @@ def _hy_dialogue_timing(value, prior, action, state, enabled, media):
 
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
                                    progress=lambda _: None, diagnostic=False, acceptance_timing=False, dialogue_timing=False,
-                                   extended_continuation=False):
+                                   extended_continuation=False, rhythm_entry=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
     from owned_explorer_pipe import (EXTENDED_OWNED_CONTINUATION_ACTIONS, OWNED_CONTINUATION_ACTIONS,
                                      OwnedPort, start_owned_port)
@@ -432,16 +433,22 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
     if profile.get("events") != _HY_POINTER_EVENTS:
         raise Refused("explore_state")
     if (type(dialogue_timing) is not bool or dialogue_timing and (not diagnostic or acceptance_timing)
-            or type(extended_continuation) is not bool or extended_continuation and not dialogue_timing):
+            or type(extended_continuation) is not bool or extended_continuation and not dialogue_timing
+            or type(rhythm_entry) is not bool
+            or rhythm_entry and (not diagnostic or acceptance_timing or dialogue_timing or extended_continuation)):
         raise Refused("explore_state")
-    flag = ("--hy-pointer-dialogue-diagnostic-v1" if dialogue_timing else
+    state_validator = partial(_hy_pointer_state, rhythm_entry=True) if rhythm_entry else _hy_pointer_state
+    flag = ("--hy-pointer-rhythm-diagnostic-v1" if rhythm_entry else
+            "--hy-pointer-dialogue-diagnostic-v1" if dialogue_timing else
             "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1")
     validator = _hy_dialogue_timing if dialogue_timing else _hy_owned_timing if acceptance_timing else None
     options = {"session_factory": partial(OwnedPort, closed_refusals=HY_POINTER_REFUSALS,
                                           **({"acceptance_validator": validator} if validator else {}))} if diagnostic else {}
     codes = {**_HY_POINTER_CODES, "advance": b"A"} if diagnostic and not acceptance_timing else _HY_POINTER_CODES
+    if rhythm_entry:
+        codes = {**codes, "play": b"P"}
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
-                            header, b"HY_POINTER_CHANNEL_V1 ", codes, _hy_pointer_state,
+                            header, b"HY_POINTER_CHANNEL_V1 ", codes, state_validator,
                             timeout=65, action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
                                                       else OWNED_CONTINUATION_ACTIONS), progress=progress,
                             verify_saves=_verify_hy_pointer_saves, acceptance_timing=acceptance_timing or dialogue_timing, **options)

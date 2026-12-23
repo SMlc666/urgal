@@ -19,18 +19,20 @@ func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var mode := args[0] if not args.is_empty() else ""
 	var dialogue_timing := mode == "--hy-pointer-dialogue-diagnostic-v1"
-	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing
+	var rhythm := mode == "--hy-pointer-rhythm-diagnostic-v1"
+	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing or rhythm
 	var options := args.slice(3)
 	var extended := dialogue_timing and options == PackedStringArray([
 		OwnedWire.EXTENDED_CONTINUATION_FLAG, OwnedWire.ACCEPTANCE_TIMING_FLAG])
 	var timing := continuous and (extended or options == PackedStringArray([OwnedWire.ACCEPTANCE_TIMING_FLAG]))
 	if args.size() < 3 or (not options.is_empty() and not timing) \
-			or (not continuous and mode != "--hy-title-channel-v1") or (dialogue_timing and not timing):
+			or (not continuous and mode != "--hy-title-channel-v1") or (dialogue_timing and not timing) \
+			or (rhythm and not options.is_empty()):
 		quit(2)
 		return
-	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing else {}
+	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm else {}
 	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing,
-		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS)
+		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS, rhythm)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -60,7 +62,7 @@ static func _read_request(reader: Callable, nonce: String) -> String:
 
 
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
-		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS) -> Dictionary:
+		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS, rhythm := false) -> Dictionary:
 	if not game.is_absolute_path() or not DirAccess.dir_exists_absolute(game) or not OwnedWire.is_nonce(nonce):
 		return {}
 	var temp: DirAccess
@@ -104,10 +106,12 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 						continue
 					var stage_timing := timing and not diagnostic.is_empty()
 					var story := not timing and not diagnostic.is_empty()
-					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story, dialogue_timing)
+					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story, dialogue_timing, rhythm)
 					var codes := POINTER_ACTIONS.merged({"A": "advance"}) if story else POINTER_ACTIONS
+					if rhythm:
+						codes = codes.merged({"P": "play"})
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, codes,
-						_pointer_state, Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
+						_pointer_state.bind(rhythm), Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
 						_project_start_timing if stage_timing else (_project_dialogue_timing if dialogue_timing else Callable()))
 					session.detach_story()
 					result = {"step": step} if step >= 0 else {}
@@ -154,14 +158,14 @@ static func _project_dialogue_timing(receipt: Dictionary, _view: Dictionary) -> 
 	return {"dialogue_phases": phases if typeof(phases) == TYPE_DICTIONARY else {"status": "unobserved"}}
 
 
-static func _pointer_state(state: Dictionary) -> Dictionary:
+static func _pointer_state(state: Dictionary, rhythm := false) -> Dictionary:
 	if state.get("scene") in ["title", "story_wait"]:
 		return {"scene": state.scene}
-	if state.get("scene") == "song_select":
+	if state.get("scene") == "song_select" or (rhythm and state.get("scene") == "rhythm_ready"):
 		var code: String = state.selection
 		var track := code.substr(2).to_int()
 		if track >= 1 and track <= 20 and code == "SR%02d" % track:
-			return {"scene": "song_select", "selection": code}
+			return {"scene": state.scene, "selection": code}
 	return {}
 
 

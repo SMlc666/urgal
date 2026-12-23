@@ -267,7 +267,7 @@ func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 
 
 static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed := false,
-		selector_variant := -1, visual_control := false, enable_start := false) -> void:
+		selector_variant := -1, visual_control := false, enable_start := false, rhythm := "") -> void:
 	_make_fixture(game, false, true)
 	var form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
 	for node: Dictionary in form.children:
@@ -291,9 +291,17 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 				node.props.OffsetY = 291
 			if selector_variant == 1 and node.name in ["BtnBack", "BtnExit"]:
 				node.props.Enabled = false
+	if not rhythm.is_empty():
+		for node: Dictionary in song_form.children[0].children:
+			if node.name == "BtnPlay":
+				node.props.OffsetX = 437
+				node.props.OffsetY = 347
+				node.props.Enabled = rhythm != "disabled"
 	var stream := FileAccess.open(game.path_join("FixtureRuntime.exe"), FileAccess.WRITE)
 	stream.store_buffer(TitleFixture.serialize(form))
 	stream.store_buffer(TitleFixture.serialize(song_form))
+	if not rhythm.is_empty():
+		stream.store_buffer(TitleFixture.serialize(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").musicu()))
 	stream.close()
 	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
 	var art := {
@@ -330,10 +338,32 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 		_write_pack(other.path_join("Song.pak"), "songtitle",
 			UrgalSurface.new(46, 66, Color.CORAL).image.save_png_to_buffer())
 
+	if not rhythm.is_empty():
+		for directory in [song, game.path_join("Song/SR02")]:
+			_write_pack_entries(directory.path_join("Song.pak"), {"songtitle": button,
+				"song": "88200,1,key1,d\n352800,4,key1,l".to_ascii_buffer(),
+				"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()})
+			_write_pack(directory.path_join("Key.pak"), "key1", _generated_rhythm_adp(128))
+			if rhythm != "no_audio":
+				var audio := FileAccess.open(directory.path_join("song.adp"), FileAccess.WRITE)
+				audio.store_buffer(_generated_rhythm_adp(48000))
+				audio.close()
+
+
+static func _generated_rhythm_adp(samples: int) -> PackedByteArray:
+	var data := "ADP1".to_ascii_buffer()
+	data.resize(16 + samples / 2)
+	data.encode_u32(4, samples)
+	data.encode_u32(8, 8000)
+	data.encode_u32(12, 1)
+	for i in range(16, data.size()):
+		data[i] = 0x08
+	return data
+
 
 # One-way setup for testing the real child entry on the same generated assets.
 func _stage_title_fixture(args: PackedStringArray) -> void:
-	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer"]):
+	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -343,8 +373,9 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 		quit(2)
 		return
 	var game := folder.path_join("game")
-	_make_title_offer_fixture(game, true, true, 0, false, true)
-	if args.size() == 2:
+	var rhythm := args[1].trim_prefix("--generated-rhythm-") if args.size() == 2 and args[1].begins_with("--generated-rhythm-") else ""
+	_make_title_offer_fixture(game, true, true, 0, false, true, rhythm)
+	if args.size() == 2 and rhythm.is_empty():
 		var text := "Read."
 		var prefix := PackedByteArray()
 		if args[1] == "--generated-story-repeat":
@@ -780,6 +811,62 @@ func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
 		print("HY_OWNED_POINTER_CONTINUATION=PASS layouts=2")
 
 
+func _check_stale_rhythm_offer(host: UrgalLauncher) -> void:
+	var before := failures
+	var temp := DirAccess.create_temp("urgal-hy-stale-rhythm")
+	if temp == null:
+		_check(false, "Generated stale Play setup")
+		return
+	var fixture := temp.get_current_dir()
+	var game := fixture.path_join("game")
+	_make_title_offer_fixture(game, true, true, 0, false, true, "ready")
+	host.save_root = fixture.path_join("saves")
+	if not host.boot_game_dir(game).ok:
+		_check(false, "Generated stale Play launch")
+		return
+	var p := host.active_player as KogadoHyMainPlayer
+	p.system_data.unlock_bgm(2) # A second generated track for the stale-identity control.
+	var session := OwnedPointerSession.new(host, Callable(), 55000, false, false, false, false, true)
+	var offer := {}
+	var deadline := Time.get_ticks_msec() + 4000
+	while Time.get_ticks_msec() < deadline:
+		offer = session.observe()
+		if not offer.is_empty():
+			break
+		await process_frame
+	if not offer.is_empty():
+		await session.submit(offer.get("ticket"), "free_play")
+		var play := session.observe()
+		if not play.is_empty() and play.candidates.has("play"):
+			var old := p.selected_song_code()
+			var request := p._performance._request
+			for down in [true, false]:
+				var event := InputEventKey.new()
+				event.keycode = KEY_RIGHT
+				event.pressed = down
+				root.push_input(event, true)
+			var refused := await session.submit(play.ticket, "play")
+			_check(p.selected_song_code() != old and refused.is_empty() and p._performance._request == request,
+				"A fresh ordinary Next changes identity; stale Play must not retarget or dispatch")
+			# The ordinary Wait fades for 32 Hy ticks even after a quick decode.
+			# Close this diagnostic early, with a real normal Wait submission.
+			var current := session.observe()
+			var predecessor := p.framebuffer.perf_submit_sequence
+			session._settle_ms = 120
+			var loading := await session.submit(current.get("ticket"), "play")
+			_check(loading == {"kind": "incomplete", "accepted": "play", "reason": "successor_unobserved"}
+				and p.framebuffer.perf_submit_sequence > predecessor and p._performance.pending
+				and p._performance._wait != null and p._performance._wait.fading() and session.observe().is_empty(),
+				"A live Wait canvas after the ordinary Play release is not a rhythm-ready successor")
+		else:
+			_check(false, "Expected moved authored Play target")
+	else:
+		_check(false, "Expected current Title offer")
+	host.stop_game()
+	if failures == before:
+		print("HY_OWNED_RHYTHM_NEGATIVES=PASS stale_selection pending_wait")
+
+
 func _check_owned_story_waits(host: UrgalLauncher) -> void:
 	var before := failures
 	var temp := DirAccess.create_temp("urgal-owned-story-waits")
@@ -1033,6 +1120,7 @@ func _run() -> void:
 	await _check_title_discovery(host)
 	_check(_title_discovery_exercised, "Title discovery did not finish both branches and refusal controls")
 	await _check_owned_pointer_continuation(host)
+	await _check_stale_rhythm_offer(host)
 	await _check_owned_start_phases(host)
 	await _check_owned_story_waits(host)
 
