@@ -451,10 +451,10 @@ _STORY_AUDIO_SCOPE = "entis_generated_story_sound"
 _STORY_AUDIO_STAGES = ("music", "voice", "effect")
 _STORY_MUSIC = ("retained_music", "stopped_music", "restarted_music", "switched_music")
 _STORY_AUDIO_CUES = (*_STORY_MUSIC, "first_voice", "next_voice", "story_effect")
-_STORY_AUDIO_CODES = {"new_game": b"N", "advance": b"A"}
+_STORY_CODES = {"new_game": b"N", "advance": b"A"}
 
 
-def _story_audio_ready(state):
+def _owned_story_ready(state):
     _check(type(state) is dict and state.keys() == {"scene"} and state["scene"] in ("title", "story_wait"))
     return {"event": "scene.ready", "t_us": 0, "fields": dict(state)}
 
@@ -465,7 +465,7 @@ class _StoryAudioPort(OwnedPort):
         super().__init__(*args, **kwargs)
 
     def _media_fields(self, action):
-        return {"post_action"} if action in _STORY_AUDIO_CODES else set()
+        return {"post_action"} if action in _STORY_CODES else set()
 
     def _window(self, state, row, action, media):
         if not media:
@@ -488,7 +488,7 @@ def _story_audio_child(profile, side, variant, children, packets):
     header = {"schema": 1, **profile[side], "status": "ready"}
     with start_owned_port(Path(GENERATED_GODOT).resolve(strict=True), PROJECT,
                           "tests/test_entis_hosted_player.gd", "--generated-entis-story-sound-v1", (str(variant),),
-                          header, b"ENTIS_GENERATED_STORY_SOUND_V1 ", _STORY_AUDIO_CODES, _story_audio_ready,
+                          header, b"ENTIS_GENERATED_STORY_SOUND_V1 ", _STORY_CODES, _owned_story_ready,
                           timeout=12, session_factory=partial(_StoryAudioPort, packets=packets[side])) as port:
         children[side].append(port)
         yield port
@@ -582,4 +582,102 @@ class EntisGeneratedStorySoundTests(unittest.TestCase):
                 self.assertEqual((report["status"], packet["status"], packet["reason"]),
                                  ("not_run", "incomplete", reason), report)
                 self.assertEqual(edge["first"], {"kind": "adapter_unavailable", "side": "right"}, report)
+                self.assertNotIn("event_count_diffs", edge)
+
+
+_STORY_FADE = {"scope": "entis_generated_story_fade", "boundary": "entis_native_window_cpu_composite",
+               "channel": "fade", "phases": ("old", "early", "late", "new"), "max_gap_us": 120_000}
+
+
+class _StoryFadePort(OwnedPort):
+    def __init__(self, *args, packets, **kwargs):
+        self.packets = packets
+        super().__init__(*args, **kwargs)
+
+    def _media_fields(self, action):
+        return {"post_action"} if action == "advance" else set()
+
+    def _window(self, state, row, action, media):
+        if not media:
+            return (state,)
+        packet = row["post_action"]
+        observed, reason = phase_action_rows(packet, **_STORY_FADE)
+        _check(reason != "invalid")
+        self.packets.append((observed, reason, state))
+        if reason is not None:
+            raise _IncompleteMedia("adapter_unavailable")
+        _check(observed[0]["fields"] == {"phase": "old"} and observed[-1]["fields"] == {"phase": "new"})
+        return (*observed, {**state, "t_us": packet["settled_us"]})
+
+
+@contextmanager
+def _story_fade_child(profile, side, variant, children, packets):
+    _check(side in ("left", "right") and type(variant) is int and variant in range(5))
+    header = {"schema": 1, **profile[side], "status": "ready"}
+    with start_owned_port(Path(GENERATED_GODOT).resolve(strict=True), PROJECT,
+                          "tests/test_entis_hosted_player.gd", "--generated-entis-story-fade-v1", (str(variant),),
+                          header, b"ENTIS_GENERATED_STORY_FADE_V1 ", _STORY_CODES, _owned_story_ready,
+                          timeout=12, session_factory=partial(_StoryFadePort, packets=packets[side])) as port:
+        children[side].append(port)
+        yield port
+    _check(port._closed)
+
+
+@unittest.skipUnless(GENERATED_GODOT and os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1",
+                     "requires the actual staged Entis codec")
+class EntisGeneratedStoryFadeTests(unittest.TestCase):
+    def walk(self, variant):
+        identity = {"adapter": "entis_story_fade_reference", "fingerprint": "file_backed_story_fade"}
+        profile = load_profile(_stream({
+            "schema": 1, "id": _STORY_FADE["scope"], "left": identity,
+            "right": {**identity, "adapter": "entis_story_fade_candidate"},
+            "events": {"scene.ready": {"fields": {"scene": "str"}}, "action.accepted": {"fields": {"name": "str"}},
+                       **phase_events()},
+            "route": [{"expect": "scene.ready"}],
+        }))
+        children, packets = ({"left": [], "right": []} for _ in range(2))
+        report = explore(profile, partial(_story_fade_child, profile, "left", 0, children, packets),
+                         partial(_story_fade_child, profile, "right", variant, children, packets),
+                         max_edges=2, max_depth=2, continuous=True, report_extra_actions=True,
+                         report_event_counts=True)
+        self.assertTrue(all(len(ports) == 1 and ports[0]._closed for ports in children.values()), report)
+        self.assertEqual([edge["path"] for edge in report["results"]], [(), ("new_game",), ("new_game", "advance")])
+        self.assertEqual(report["results"][1]["action_window_status"], "pass", report)
+        self.assertTrue(all(len(rows) == 1 for rows in packets.values()), (report, packets))
+        left, gap, left_ready = packets["left"][0]
+        right, reason, right_ready = packets["right"][0]
+        self.assertIsNone(gap, report)
+        self.assertEqual(left_ready, right_ready, report)
+        self.assertEqual([e["fields"]["phase"] for e in left if e["event"] == "visual.phase"],
+                         ["early", "late", "new"])
+        return report, right, reason
+
+    def test_actual_crossfade_cut_and_reversal_with_the_same_ready(self):
+        for variant, expected in ((0, ["early", "late", "new"]), (1, ["new"]), (2, ["late", "early", "new"])):
+            with self.subTest(variant=variant):
+                report, rows, reason = self.walk(variant)
+                edge = report["results"][-1]
+                self.assertIsNone(reason, report)
+                self.assertEqual([e["fields"]["phase"] for e in rows if e["event"] == "visual.phase"], expected)
+                if variant == 0:
+                    self.assertEqual(edge["action_window_status"], "pass", report)
+                elif variant == 1:
+                    self.assertEqual(edge["event_count_diffs"], {
+                        "entries": [{"event": "visual.phase", "left": 3, "right": 1}],
+                        "omitted_event_types": 0,
+                    }, report)
+                else:
+                    self.assertEqual((edge["first"]["kind"], edge["first"]["event"]),
+                                     ("wrong_payload", "visual.phase"), report)
+                    self.assertNotIn("event_count_diffs", edge)
+                if variant != 0:
+                    self.assertEqual(report["status"], "diff", report)
+
+    def test_unseen_native_redraw_and_unknown_outgoing_bitmap_are_not_a_cut(self):
+        for variant, expected in ((3, "capture_gap"), (4, "unverified")):
+            with self.subTest(variant=variant):
+                report, rows, reason = self.walk(variant)
+                edge = report["results"][-1]
+                self.assertEqual((report["status"], rows, reason), ("not_run", None, expected), report)
+                self.assertEqual(edge["first"], {"kind": "adapter_unavailable", "side": "right"})
                 self.assertNotIn("event_count_diffs", edge)

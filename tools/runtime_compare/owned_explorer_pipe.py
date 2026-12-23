@@ -6,6 +6,7 @@ from functools import partial
 import os
 from queue import Empty, Queue
 from pathlib import Path
+import re
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
@@ -15,7 +16,7 @@ from typing import Callable
 from uuid import uuid4
 
 from compare import Refused, _discovery_view, _header, _json, _read_action_trace, _state_key
-from title_channel import TIMEOUT, _BASE_ENV, _ISOLATED, _stream, accepted_action
+from title_channel import PROJECT, TIMEOUT, _BASE_ENV, _ISOLATED, _stream, accepted_action
 
 
 _BAD = object()
@@ -24,6 +25,9 @@ OWNED_CONTINUATION_ACTIONS = 8
 EXTENDED_OWNED_CONTINUATION_ACTIONS = 16
 _EXTENDED_FLAG = "--owned-extended-continuation"
 _EXTENDED_WALL_SECONDS = 240
+STORY_FRAMEBUFFER_SCRIPT = "tests/test_entis_story_framebuffer.gd"
+STORY_FRAMEBUFFER_FLAG = "--generated-entis-story-ink-v1"
+STORY_FRAMEBUFFER_CI = "URGAL_ENTIS_STORY_FRAMEBUFFER_CI"
 
 
 def _check(ok):
@@ -348,10 +352,24 @@ def _save_scope_entry(path, test):
     return metadata
 
 
+def _story_framebuffer_env(environ, project, script, flag, args):
+    # Only the trusted generated test caller may inherit the existing Xvfb
+    # transport. A profile, child reply or ordinary port never grants this.
+    _check(project == PROJECT and script == STORY_FRAMEBUFFER_SCRIPT and flag == STORY_FRAMEBUFFER_FLAG
+           and tuple(args) in (("0",), ("1",), ("2",), ("3",)) and environ.get(STORY_FRAMEBUFFER_CI) == "1")
+    display = environ.get("DISPLAY", "")
+    authority = Path(environ.get("XAUTHORITY", ""))
+    _check(re.fullmatch(r":[0-9]{1,5}", display) and authority.is_absolute() and authority.is_file()
+           and not authority.is_symlink())
+    return {"DISPLAY": display, "XAUTHORITY": str(authority),
+            "LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe"}
+
+
 @contextmanager
 def start_owned_port(godot, project, script, flag, args, header, prefix, codes, map_state, *,
                      session_factory=OwnedPort, timeout=TIMEOUT, action_limit=2, progress=lambda _: None,
-                     verify_saves=None, acceptance_timing=False, catalog_reason_validator=None, action_window=None):
+                     verify_saves=None, acceptance_timing=False, catalog_reason_validator=None, action_window=None,
+                     generated_story_framebuffer=False):
     """Start only the owned child specified by a trusted local adapter."""
     _check(type(action_limit) is int and (1 <= action_limit <= OWNED_CONTINUATION_ACTIONS
            or action_limit == EXTENDED_OWNED_CONTINUATION_ACTIONS)
@@ -360,7 +378,14 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
            and (action_window is None or (type(action_window) is OwnedActionWindow
                 and action_window.action in codes and callable(action_window.validate)
                 and type(action_window.receive_seconds) is int and timeout <= action_window.receive_seconds <= 90
-                and not acceptance_timing and action_limit == OWNED_CONTINUATION_ACTIONS)))
+                and not acceptance_timing and action_limit == OWNED_CONTINUATION_ACTIONS))
+           and type(generated_story_framebuffer) is bool)
+    display_options = ["--headless"]
+    display_env = {}
+    if generated_story_framebuffer:
+        _check(action_limit == 2 and not acceptance_timing and action_window is None)
+        display_env = _story_framebuffer_env(os.environ, project, script, flag, args)
+        display_options = ["--display-driver", "x11", "--rendering-method", "gl_compatibility"]
     nonce = uuid4().hex
     progress("port_temp")
     temporary = TemporaryDirectory(prefix="urgal-owned-explore-")
@@ -376,7 +401,8 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
             save_dir.mkdir()
             save_identity = _save_scope_entry(save_dir, stat.S_ISDIR)
             env["URGAL_OWNED_EXPLORER_SAVE_DIR"] = save_dir.as_posix()
-        argv = [str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
+        env.update(display_env)
+        argv = [str(godot), *display_options, "--audio-driver", "Dummy", "--path", str(project), "--script",
                 "res://" + script, "--", flag, nonce, *args]
         if action_limit == EXTENDED_OWNED_CONTINUATION_ACTIONS:
             argv.append(_EXTENDED_FLAG)

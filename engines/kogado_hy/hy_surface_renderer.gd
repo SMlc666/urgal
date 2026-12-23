@@ -515,16 +515,14 @@ func is_stage_draw_stepped() -> bool:
 func advance_stage_draw(ticks: int, skip: bool) -> bool:
 	# Water 4122F0 and related local-draw kernels advance only one
 	# phase per changed timer counter, including after a delayed frame.
+	# Report a new phase, not whether the whole effect has finished.
 	if skip:
-		set_transition_progress(1.0)
-		return true
+		return set_transition_progress(1.0)
 	if ticks <= _stage_draw_last_tick:
 		return false
 	_stage_draw_last_tick = ticks
 	_stage_draw_phase += 1
-	var terminal := _stage_effect.ticks
-	set_transition_progress(float(_stage_draw_phase) / terminal)
-	return _stage_draw_phase == terminal
+	return set_transition_progress(float(_stage_draw_phase) / _stage_effect.ticks)
 
 
 func _blend_water_stage(old: PackedByteArray, incoming: PackedByteArray, weight: int) -> PackedByteArray:

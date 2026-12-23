@@ -137,10 +137,19 @@ func _host(sprites: Dictionary) -> void:
 	p._process(2.0) # A late timer update must yield one presented phase, not jump to 37.
 	check(vm.waiting_stage and vm.pc == 8 and sr._stage_draw_phase == 1
 		and p.framebuffer.surface.image.get_pixel(300, 240) == Color8(175, 88, 44), "large delta presents only p1")
-	p._process(0.0)
-	check(sr._stage_draw_phase == 1, "same timer counter cannot advance twice")
+	fb.perf_sample = true
 	for i in 35:
+		var before := fb.perf_submit_sequence
 		p._process(1.0 / 30.0)
+		check(fb.perf_submit_sequence == before + 1, "each advanced Halo phase submits once")
+		if sr._stage_draw_phase == 13:
+			var held := fb.surface.image.get_data()
+			var held_sequence := fb.perf_submit_sequence
+			for dt in [0.0, 1.0 / 120.0, 1.0 / 120.0, 0.0]:
+				p._process(dt)
+			check(sr._stage_draw_phase == 13 and fb.surface.image.get_data() == held
+				and fb.perf_submit_sequence == held_sequence,
+				"same Halo clock counter preserves the full canvas without texture uploads")
 	check(vm.waiting_stage and vm.pc == 8 and sr._stage_draw_phase == 36,
 		"last additive frame retains the barrier")
 	var count_before_terminal := fb.count
