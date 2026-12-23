@@ -208,6 +208,15 @@ authored pose order. Frozen eye or feather phases differ with the same
 settled view, while a lost CPU submission remains an unverified branch,
 not missing animation or a complete engine catalog.
 
+The same generated passive Story path also exercises a file-backed wet
+room and clock. After a fresh accepted Advance, independent CPU regions
+show two masked rain intervals and a complete separator flash, alongside
+the same eye and feather tracks. An authored no-lift pane or transparent
+separator removes only its own visible phases, despite the same exact
+settled canvas. A missed producer delivery is not missing weather. The
+bounded logical delivery checks order and presence, not absolute timing
+between processes, display presentation, or original-game behavior.
+
 The generated Hy Album-return scope also uses independent actual Godot
 children, with ordinary Title offers leading to Album and Free Play siblings.
 An accepted Album Exit must deliver the album, dim, marked Loading, directional

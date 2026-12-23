@@ -92,7 +92,9 @@ story_methods="$(python3 -B - <<'PYCODE'
 import unittest
 from test_compare import EntisGeneratedStorySuccessorTests
 from test_entis_generated_explorer import EntisGeneratedStoryFadeTests, EntisGeneratedStorySoundTests
-for suite in (EntisGeneratedStorySuccessorTests, EntisGeneratedStorySoundTests, EntisGeneratedStoryFadeTests):
+from test_entis_story_framebuffer import EntisGeneratedNativePressTests
+for suite in (EntisGeneratedStorySuccessorTests, EntisGeneratedStorySoundTests,
+              EntisGeneratedStoryFadeTests, EntisGeneratedNativePressTests):
     for case in unittest.defaultTestLoader.getTestCaseNames(suite):
         print(f"{suite.__module__}.{suite.__name__}.{case}")
 PYCODE
@@ -147,13 +149,18 @@ if [[ "${2:-}" == --require-entis-story-framebuffer ]]; then
         exit 1
     fi
     cat "$story_pixels"
-    story_explore="$run/entis-story-ink-explore.log"
-    if ! URGAL_ENTIS_STORY_FRAMEBUFFER_CI=1 timeout --kill-after=5s 150s \
-        xvfb-run -a -s '-screen 0 640x480x24 +extension GLX +render -noreset' \
-        python3 -B -m unittest -v test_entis_story_framebuffer.EntisGeneratedDisplayedStoryTests >"$story_explore" 2>&1 ||
-        ! grep -Eq '^Ran 2 tests in [0-9.]+s$' "$story_explore" || ! grep -Fxq 'OK' "$story_explore"; then
-        cat "$story_explore" >&2
-        exit 1
-    fi
-    cat "$story_explore"
+    # Give the two generated display scopes separate deadlines; both
+    # must run actual assertions rather than pass through a skipped lane.
+    for suite in EntisGeneratedDisplayedStoryTests EntisGeneratedDisplayedPressTests; do
+        story_explore="$run/$suite.log"
+        [[ "$suite" == EntisGeneratedDisplayedStoryTests ]] && expected=2 || expected=1
+        if ! URGAL_ENTIS_STORY_FRAMEBUFFER_CI=1 timeout --kill-after=5s 150s \
+            xvfb-run -a -s '-screen 0 640x480x24 +extension GLX +render -noreset' \
+            python3 -B -m unittest -v "test_entis_story_framebuffer.$suite" >"$story_explore" 2>&1 ||
+            ! grep -Eq "^Ran $expected tests? in [0-9.]+s$" "$story_explore" || ! grep -Fxq 'OK' "$story_explore"; then
+            cat "$story_explore" >&2
+            exit 1
+        fi
+        cat "$story_explore"
+    done
 fi

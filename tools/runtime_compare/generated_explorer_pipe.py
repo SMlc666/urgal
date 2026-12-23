@@ -38,15 +38,21 @@ HY_RETURN_PHASE_WINDOW = {"boundary": "cpu_canvas_submit", "scope": "hy_generate
 HY_IDLE_ACTOR_WINDOW = {"boundary": "cpu_canvas_submit", "scope": "hy_generated_idle_actor",
                        "channels": {"eye": ("open", "half", "shut"), "feather": ("rest", "first", "second")},
                        "max_gap_us": 1_000_000}
+HY_IDLE_WEATHER_WINDOW = {**HY_IDLE_ACTOR_WINDOW, "scope": "hy_generated_idle_weather",
+                          "channels": {**HY_IDLE_ACTOR_WINDOW["channels"], "rain": ("dry", "wet"),
+                                       "colon": ("off", "on")}}
 _PHASE_BINDINGS = {
     "entis_phases": (ENTIS_PHASE_WINDOW, "cancel_request", {"page": "save_shelf"}, None),
     "hy_return_phases": (HY_RETURN_PHASE_WINDOW, "album_exit", {"scene": "album"}, None),
     "hy_idle_actor": (HY_IDLE_ACTOR_WINDOW, "advance", {"scene": "story_wait"}, "hy.actor_idle"),
+    "hy_idle_weather": (HY_IDLE_WEATHER_WINDOW, "advance", {"scene": "story_wait"}, "hy.weather_idle"),
 }
 _AUDIO_CUES = {
     "hy_audio": {"free_play": "activation"},
     "entis_audio": {"config": "title_choice", "continue": "title_choice", "cancel_request": "modal_cancel"},
 }
+_HY_IDLE_FIXTURE = (b"HY_GENERATED_IDLE_ACTOR_V1 ", "tests/kogado_hy/test_hy_motion_matrix.gd",
+                    "--generated-hy-owned-idle-v1", {**_HY_CODES, "start": b"S", "advance": b"A"})
 _FIXTURES = {
     "hy": (b"HY_GENERATED_POINTER_V1 ", "tests/kogado_hy/test_hy_launcher.gd", "--generated-hy-owned-pointer-v1",
            _HY_CODES),
@@ -58,8 +64,8 @@ _FIXTURES = {
                   "--generated-hy-owned-choice-v1", _HY_CHOICE_CODES),
     "hy_visual": (b"HY_GENERATED_POINTER_VISUAL_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
                   "--generated-hy-owned-visual-v1", _HY_CODES),
-    "hy_idle_actor": (b"HY_GENERATED_IDLE_ACTOR_V1 ", "tests/kogado_hy/test_hy_motion_matrix.gd",
-                      "--generated-hy-owned-idle-v1", {**_HY_CODES, "start": b"S", "advance": b"A"}),
+    "hy_idle_actor": _HY_IDLE_FIXTURE,
+    "hy_idle_weather": _HY_IDLE_FIXTURE,
     "hy_return_phases": (b"HY_GENERATED_POINTER_VISUAL_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
                          "--generated-hy-owned-visual-v1", _HY_RETURN_CODES),
     "hy_audio": (b"HY_GENERATED_POINTER_AUDIO_V1 ", "tests/test_hy_owned_action_pcm.gd",
@@ -212,7 +218,7 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
     # These phase references admit only their independently known healthy
     # authored layout. The ordinary owned adapter launches each child.
     _check(side == "right" or (side == "left" and (fixture == "hy_rhythm_notes"
-           or (fixture, layout) in (("hy_idle_actor", 0), ("hy_return_phases", 2)))))
+           or (fixture, layout) in (("hy_idle_actor", 0), ("hy_return_phases", 2), ("hy_idle_weather", 4)))))
     _check(type(note_visual) is bool and (not note_visual or fixture == "hy_rhythm_notes")
            and type(partial_note_visual) is bool and (not partial_note_visual or note_visual))
     natural_return = fixture in ("hy_rhythm_return", "hy_rhythm_notes")
@@ -225,6 +231,8 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
         variants = range(2, 7)
     elif fixture == "hy_idle_actor":
         variants = range(4)
+    elif fixture == "hy_idle_weather":
+        variants = range(4, 8)
     elif fixture == "hy_rhythm_notes":
         variants = ((5, 6, 7, 10, 11) if partial_note_visual else range(5, 9)) if note_visual else (0, 1, 2, 3, 4, 9)
     elif fixture == "hy_rhythm_return":

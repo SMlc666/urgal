@@ -281,7 +281,7 @@ func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 
 static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed := false,
 		selector_variant := -1, visual_control := false, enable_start := false, rhythm := "", album := "",
-		return_visual := -1) -> void:
+		return_visual := -1, extra_art := {}) -> void:
 	_make_fixture(game, false, true)
 	var form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
 	for node: Dictionary in form.children:
@@ -414,6 +414,7 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			art["SongFrameRight"] = UrgalSurface.new(430, 155, Color.DARK_ORCHID).image.save_png_to_buffer()
 	if rhythm == "return_curtain":
 		art["SongCurtain"] = UrgalSurface.new(640, 48, Color.MIDNIGHT_BLUE).image.save_png_to_buffer()
+	art.merge(extra_art)
 	_write_pack_entries(game.path_join("SR.pak"), art)
 	var song := game.path_join("Song/SR01")
 	DirAccess.make_dir_recursive_absolute(song)
