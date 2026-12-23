@@ -4,6 +4,7 @@ extends Control
 ## node's visibility, position, and theme state.
 
 const Style = preload("res://scripts/native_text_style.gd")
+const MessageRun = preload("res://scripts/native_message_run.gd")
 var _key: Array = []
 var _layout: Dictionary = {}
 var _foreground := Color.WHITE
@@ -14,7 +15,7 @@ var _count := -1
 var _reveal := Vector3.ZERO
 
 static func bind(label: RichTextLabel, content: String, authored: Dictionary, bordering: bool,
-		count: int = -1, reveal: Vector3 = Vector3.ZERO, message: bool = false) -> void:
+		count: int = -1, reveal: Vector3 = Vector3.ZERO, message: bool = false, run: MessageRun = null, paint := -1) -> void:
 	var view := label.get_node_or_null("AuthoredGlyphs") as Control
 	if view == null and content.is_empty():
 		return
@@ -24,19 +25,21 @@ static func bind(label: RichTextLabel, content: String, authored: Dictionary, bo
 		view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		label.add_child(view)
 		label.clip_contents = true
-	view.publish(content, authored, bordering, count, reveal, Vector2i(label.size), message)
+	var extent := Vector2i(label.size)
+	var prepared := run.take(view, content, extent.x, authored, paint) if run != null and message else {}
+	view.publish(content, authored, bordering, count, reveal, extent, message, prepared)
 	label.self_modulate.a = 0.0  # Descendant CanvasItems are not self-modulated.
 
 
 func publish(content: String, authored: Dictionary, bordering: bool, count: int,
-		reveal: Vector3, extent: Vector2i, message: bool) -> void:
+		reveal: Vector3, extent: Vector2i, message: bool, prepared := {}) -> void:
 	var revision := Style.revision()
 	var key := [content, authored, extent, message, revision]
 	var changed := _key != key
 	if changed:
 		_key = [content, authored.duplicate(true), extent, message, revision]
 		size = Vector2(extent)
-		_layout = Style.layout_run(content, extent.x, authored, message)
+		_layout = prepared if not prepared.is_empty() else Style.layout_run(content, extent.x, authored, message)
 		_foreground = Style._color(authored.get("text", {}))
 		var shadow: Dictionary = authored.get("shadow", {})
 		_shadow = Style._color(shadow) if not shadow.is_empty() else Color.TRANSPARENT

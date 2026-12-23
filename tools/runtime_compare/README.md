@@ -202,6 +202,23 @@ or taken as proof of a missing action; the whole catalog stays incomplete.
 This separate profile tests generated story only, not the local diagnostic
 wire, a stock game's choice grammar, or an original adapter.
 
+The separate generated Entis story audio profile consumes ordinary
+Title and story advance offers from two independently running CSX sessions.
+File-backed generated MIO uses the ordinary archive, codec and player paths.
+Bounded receiver-anchored software PCM on separate music, voice and effect
+buses distinguishes an omitted voice or effect while the same BGM transport
+continues and the settled dialogue state is unchanged. Incomplete capture,
+an unavailable bus, or a new playback outside the bounded window is not a
+missing cue. For the known story advance with prior music, a real stop, a
+new playback of the same source, and a switch to the other admitted source
+are distinct from retaining the original playback. They require the complete
+receiver PCM prefix and a separately marked post-settlement mixer window.
+That later window must be quiet for a stop or contain the known active source
+signature for a replacement. Muted playback or lingering samples are not a
+verified stop. Independently matching intentional changes compare equal.
+The two windows are not a continuous alignment or a transition-timing
+measurement. This is not original-game, choice, or hardware-output evidence.
+
 The generated Hy menu fixture also closes ordered cue windows while the same
 Title BGM playback remains active. The same ordinary viewport covers entering
 a button, holding it, activating it, and returning; release cue acquisition

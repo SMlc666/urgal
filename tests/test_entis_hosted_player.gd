@@ -20,6 +20,12 @@ const OWNED_AUDIO_BUS := &"EntisGeneratedInputPCM"
 const GENERATED_TONE_AMPLITUDE := 9830.0
 const GENERATED_BACK_AMPLITUDE := 5400.0
 const OWNED_ACTIONS := {"C": "config", "L": "continue", "K": "cancel_request"}
+const STORY_SOUND_PREFIX := "ENTIS_GENERATED_STORY_SOUND_V1 "
+const STORY_SOUND_ACTIONS := {"N": "new_game", "A": "advance"}
+const STORY_SOUND_FILES := {"bgm_story.mio": 32, "bgm_story_other.mio": 64, "voice_story_open.mio": 1100,
+	"voice_story_next.mio": 1700, "se_story.mio": 920}
+const STORY_SOUND_STAGES := ["music", "voice", "effect"]
+const STORY_SOUND_BUS := [&"EntisStoryMusic", &"EntisStoryVoice", &"EntisStoryEffect"]
 var failures := 0
 
 
@@ -37,6 +43,8 @@ func _initialize() -> void:
 		call_deferred("_run_owned_input_channel", args.slice(1), &"audio")
 	elif not args.is_empty() and args[0] == "--generated-entis-owned-visual-v1":
 		call_deferred("_run_owned_input_channel", args.slice(1), &"visual")
+	elif not args.is_empty() and args[0] == "--generated-entis-story-sound-v1":
+		call_deferred("_run_story_sound", args.slice(1))
 	elif not args.is_empty() and args[0] == "--stage-entis-input-fixture":
 		call_deferred("_stage_entis_input_fixture", args.slice(1))
 	else:
@@ -246,9 +254,13 @@ static func _story_field(object: String, field: String, value: PackedByteArray) 
 	return _csx_data(object) + PackedByteArray([10, 6]) + _name(field) + value + PackedByteArray([3, 255, 1])
 
 
-# A generated script executes the ordinary message/reveal and empty-poll loop,
-# with the real receiver and window objects. No expected IP enters the observer.
+static func _csx_named_sound(function: String, source: String) -> PackedByteArray:
+	return _csx_string(source) + _csx_call(function, 1) + PackedByteArray([1])
+
+
+# Generated ordinary message/reveal and empty poll with real receivers.
 static func _generated_story_code(entries: Dictionary, start: int, control: String) -> PackedByteArray:
+	var sound := control.begins_with("story-advance-audio")
 	var code := PackedByteArray()
 	entries["ScenarioLoop"] = start
 	code += _csx_enter("ScenarioLoop") + _csx_clear_roots()
@@ -273,6 +285,8 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 			code += _csx_data("story_filter") + _csx_int(0) + _csx_data("other_window") + _csx_call("OpenFilter", 3, true) + PackedByteArray([1])
 		elif receiver == "window":
 			code += _csx_data("story_filter") + _csx_int(0) + _csx_data("window") + _csx_call("OpenFilter", 3, true) + PackedByteArray([1])
+	if sound:
+		code += _csx_named_sound("PlayVoice", "voice_story_open.mio")
 	var next_message := code.size()
 	code += _story_field("story_message", "isShowBlinkHit", _csx_int(0))
 	code += _csx_data("story_sprite") + _csx_string("Generated dialogue") + _csx_call("OutputMessage", 2, true) + PackedByteArray([1])
@@ -281,7 +295,28 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	code += _csx_poll("next_command") + PackedByteArray([1])
 	code += _csx_call("Hitret", 0)
 	if advances:
-		code += PackedByteArray([1, 6]) + _u32((next_message - code.size() - 6) & 0xffffffff)
+		code += PackedByteArray([1])
+		if control == "story-advance-audio-late-voice":
+			code += _csx_int(340) + _csx_call("Sleep", 1) + PackedByteArray([1])
+		match control:
+			"story-advance-audio-stop":
+				code += _csx_call("StopBgm", 0) + PackedByteArray([1])
+			"story-advance-audio-restart":
+				code += _csx_named_sound("PlayBgm", "bgm_story.mio")
+			"story-advance-audio-switch":
+				code += _csx_named_sound("PlayBgm", "bgm_story_other.mio")
+			"story-advance-audio-mute":
+				code += _csx_data("settings_sound") + _csx_int(CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
+				code += _csx_real(0.0) + _csx_call("SetTotalVolume", 3, true) + PackedByteArray([1])
+		if sound and control != "story-advance-audio-no-voice":
+			code += _csx_named_sound("PlayVoice", "voice_story_next.mio")
+		if sound and control != "story-advance-audio-no-effect":
+			code += _csx_named_sound("PlaySe", "se_story.mio")
+		if control == "story-advance-audio-ringing-stop":
+			# Allow the real mix echo to hold old samples after StopBgm.
+			code += _csx_int(320) + _csx_call("Sleep", 1) + PackedByteArray([1])
+			code += _csx_call("StopBgm", 0) + PackedByteArray([1])
+		code += PackedByteArray([6]) + _u32((next_message - code.size() - 5) & 0xffffffff)
 	else:
 		code += PackedByteArray([9, 1])
 	entries["Hitret"] = start + code.size()
@@ -381,17 +416,17 @@ static func _start_story_bgm() -> PackedByteArray:
 	return code + _csx_play("settings_sound", CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
 
 
-static func _tiny_generated_music() -> PackedByteArray:
+static func _tiny_generated_music(chunk_count := 16, rate := 22050) -> PackedByteArray:
 	# Same independent +96 PCM8 chunk as the native codec smoke; looping
 	# the short nonempty decoded stream exercises the owned music lane.
 	var header := "456e7469731a0000".hex_decode() + _u32(0x03000100) + _u32(0)
 	header.append_array("Music Interleaved and Orthogonal".to_ascii_buffer())
 	header.resize(64)
 	var info := PackedByteArray()
-	for value: int in [0x00020100, 0x03020000, 0xfffffffc, 1, 22050, 16, 0, 64, 0, 8]:
+	for value: int in [0x00020100, 0x03020000, 0xfffffffc, 1, rate, chunk_count, 0, chunk_count * 4, 0, 8]:
 		info += _u32(value)
 	var chunks := PackedByteArray()
-	for i in 16:
+	for i in chunk_count:
 		chunks += _section("SoundStm", PackedByteArray([1, 1, 0, 0, 4, 0, 0, 0, 0x60, 0x60, 0x40]))
 	return header + _section("Header  ", _section("SoundInf", info)) + _section("Stream  ", chunks)
 
@@ -402,6 +437,7 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 	var story := not story_control.is_empty()
 	var menu := story_control.begins_with("story-config")
 	var bgm := story_control.begins_with("story-config-bgm")
+	var story_sound := story_control.begins_with("story-advance-audio")
 	var entries := {"main": 0}
 	var code := _csx_enter("main")
 	if staged:
@@ -412,6 +448,8 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		code += _csx_create_form("story_quick", "story_quick")
 	if bgm:
 		code += _start_story_bgm()
+	if story_sound and story_control != "story-advance-audio-no-origin":
+		code += _csx_named_sound("PlayBgm", "bgm_story.mio")
 	if audio_variant >= 0:
 		# Start the independent right lane once, not each time Title returns.
 		code += _csx_play("generated_bgm", CSX_HOST.AUDIO_PLAY_TYPE_MUSIC)
@@ -515,7 +553,7 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 		functions += _u32(entries[name]) + _name(name)
 	code += _csx_int(7) + PackedByteArray([9, 0])
 	var foreign := (story_control.begins_with("story-advance") or menu) and story_control.ends_with("-foreign")
-	_write_program(path, code, functions, _staged_discovery_objects(story, foreign, false, menu, bgm) if staged else PackedByteArray())
+	_write_program(path, code, functions, _staged_discovery_objects(story, foreign, false, menu, bgm or story_sound) if staged else PackedByteArray())
 
 
 # Ordinary script calls, not assigned VM state. Only this generated fixture
@@ -602,7 +640,9 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 		xml += '<button id="ID_CONFIG" style="demo" x="137" y="22"/>'
 	if story:
 		xml += '<button id="ID_START" style="demo" x="80" y="40"/>'
-	xml += '<button id="ID_CONTINUE" style="demo" x="24" y="57"/></page>'
+	if not scenario.begins_with("story-advance-audio"):
+		xml += '<button id="ID_CONTINUE" style="demo" x="24" y="57"/>'
+	xml += '</page>'
 	xml += '<page id="generated_config" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/></page>'
 	if story_config:
 		xml += '<page id="story_quick" width="300" height="50"><button id="ID_CONFIG" style="demo" x="241" y="19"/></page>'
@@ -619,10 +659,11 @@ static func _staged_entis_forms(config_button: bool, story := false, named_modal
 				for i in range(1, 10):
 					xml += '<object id="ID_SELECT%02d" style="ID_PAGE_SAVE_INDEX" x="%d" y="50"/>' % [i, 30 * i]
 			xml += '</page>'
-	return _pack_staged_forms(xml + '</forms>', bgm)
+	var sound := scenario.begins_with("story-advance-audio")
+	return _pack_staged_forms(xml + '</forms>', bgm or sound, sound)
 
 
-static func _pack_staged_forms(xml: String, codec_art := false) -> PackedByteArray:
+static func _pack_staged_forms(xml: String, codec_art := false, story_sound := false) -> PackedByteArray:
 	# The generated 2x2 Gray8 zero-residual frame used by the codec smoke.
 	var tile := "456e7469731a0000".hex_decode() + _u32(0x03000100) + _u32(0)
 	tile.append_array("Entis Rasterized Image".to_ascii_buffer())
@@ -633,7 +674,11 @@ static func _pack_staged_forms(xml: String, codec_art := false) -> PackedByteArr
 	tile += _section("Header  " if codec_art else "Header", _section("ImageInf", info))
 	tile += _section("Stream  " if codec_art else "Stream", _section("ImageFrm", PackedByteArray([8, 0, 0, 8, 0x28])))
 	var members := {"system.inf": xml.to_utf8_buffer(), "tile.eri": tile}
-	if codec_art:
+	if story_sound:
+		# Keep this presence/omission fixture independent of resampling phase.
+		for name: String in STORY_SOUND_FILES:
+			members[name] = _tiny_generated_music(STORY_SOUND_FILES[name], roundi(AudioServer.get_mix_rate()))
+	elif codec_art:
 		members["bgm_fixture.mio"] = _tiny_generated_music()
 	var offset := 16 + 4 + 40 * members.size()
 	for name: String in members:
@@ -666,32 +711,37 @@ func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 		return
 	var named := args[1].begins_with("named-modals")
 	var menu: bool = args[1] in menu_modes
-	var system := dir.get_current_dir().path_join("game/system")
-	if DirAccess.make_dir_recursive_absolute(system) != OK or not _write_fixture_bytes(
-			system.path_join("demo_forms.noa"), _staged_entis_forms(args[1] != "continue-only", args[1].begins_with("story"), named, menu, args[1])):
+	if not _write_staged_input_bundle(dir.get_current_dir(), args[1], named, menu):
 		quit(2)
 		return
+	print("ENTIS_GENERATED_INPUT_FIXTURE=READY")
+	quit(0)
+
+
+static func _write_staged_input_bundle(folder: String, variant: String, named: bool, menu: bool) -> bool:
+	var system := folder.path_join("game/system")
+	if DirAccess.make_dir_recursive_absolute(system) != OK or not _write_fixture_bytes(
+			system.path_join("demo_forms.noa"), _staged_entis_forms(variant != "continue-only" and not variant.begins_with("story-advance-audio"),
+				variant.begins_with("story"), named, menu, variant)):
+		return false
 	for mode: String in STAGED_CANCEL_INDEX:
 		var xml := '<filter><key_assign><input device="keyboard" key="code:1BH"/>'
 		xml += '<output device="joystick" key="button:%d"/></key_assign></filter>' % (STAGED_CANCEL_INDEX[mode] - 4)
 		if not _write_fixture_bytes(system.path_join(mode + ".xml"), xml.to_utf8_buffer()):
-			quit(2)
-			return
-	if args[1].begins_with("story-advance") or menu:
+			return false
+	if variant.begins_with("story-advance") or menu:
 		var mapping := '<key_assign><input device="keyboard" key="code:0DH"/><output device="joystick" key="down"/></key_assign>'
-		if args[1] == "story-advance-ambiguous":
+		if variant == "story-advance-ambiguous":
 			mapping += '<key_assign><input device="keyboard" key="code:0DH"/><output device="joystick" key="up"/></key_assign>'
-		elif args[1] == "story-advance-mouse":
+		elif variant == "story-advance-mouse":
 			mapping = '<key_assign><input device="mouse" key="code:1"/><output device="joystick" key="down"/></key_assign>'
 		if not _write_fixture_bytes(system.path_join("story.xml"), ("<filter>" + mapping + "</filter>").to_utf8_buffer()):
-			quit(2)
-			return
+			return false
 	if named:
-		_write_named_modal_fixture(system.path_join("yosuga.csx"), args[1])
+		_write_named_modal_fixture(system.path_join("yosuga.csx"), variant)
 	else:
-		_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true, -1, -1, true, args[1] if args[1].begins_with("story") else "")
-	print("ENTIS_GENERATED_INPUT_FIXTURE=READY")
-	quit(0)
+		_write_discovery_fixture(system.path_join("yosuga.csx"), false, "title", false, true, -1, -1, true, variant if variant.begins_with("story") else "")
+	return FileAccess.file_exists(system.path_join("yosuga.csx"))
 
 
 func _discovery_sprite(vm: Variant, position: Vector2i, color: Color, id := "") -> Variant:
@@ -1469,6 +1519,248 @@ func _run_owned_input_channel(args: PackedStringArray, media: StringName = &"") 
 		AudioServer.remove_bus(bus)
 	temp = null
 	OWNED_WIRE.finish(self, prefix, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
+
+
+# A file-backed story uses the same ordinary typed input and CSX playback.
+# Reserve one actual software bus per authored lane so BGM can never hide
+# a missing voice or effect. The adapter loads sources, but never plays them.
+class OwnedStorySound extends RefCounted:
+	var _session: OWNED_INPUT
+	var _host: CSX_HOST
+	var _players: Array[AudioStreamPlayer]
+	var _sources := {}
+	var _origin := {}
+	var _variant: int
+
+	func _init(session: OWNED_INPUT, host: CSX_HOST, variant: int) -> void:
+		_session = session
+		_host = host
+		_variant = variant
+		_players = [host.bgm_player, host.voice_player, host.se_player]
+		for i in STORY_SOUND_BUS.size():
+			_players[i].bus = STORY_SOUND_BUS[i]
+
+	func admit_sources(host: CSX_HOST) -> void:
+		for name: String in STORY_SOUND_FILES:
+			var source := host.load_sound(name).get("stream") as AudioStreamWAV
+			if source == null or source.stereo or source.format != AudioStreamWAV.FORMAT_8_BITS \
+					or source.mix_rate != roundi(AudioServer.get_mix_rate()) or source.data.size() != 4 * STORY_SOUND_FILES[name] \
+					or source.data.slice(0, 4) != PackedByteArray([224, 64, 160, 0]):
+				return
+			_sources[name] = source
+		_origin = _music_state()
+
+	func release() -> void:
+		_origin.clear()
+		_sources.clear()
+
+	func observe() -> Dictionary:
+		return _session.observe()
+
+	func _lanes_current() -> bool:
+		if not _session._same_session() or _sources.size() != STORY_SOUND_FILES.size() \
+				or _players != [_host.bgm_player, _host.voice_player, _host.se_player]:
+			return false
+		for i in _players.size():
+			var player := _players[i]
+			if not is_instance_valid(player) or player.bus != STORY_SOUND_BUS[i] or player.stream_paused \
+					or not is_zero_approx(player.volume_db) or player.get_meta("csx_dual_channel", false):
+				return false
+		return true
+
+	func _known_clip(name: String, stream: AudioStreamWAV) -> bool:
+		var source: AudioStreamWAV = _sources.get(name)
+		return stream != null and source != null and stream.mix_rate == source.mix_rate \
+			and stream.format == source.format and stream.stereo == source.stereo and stream.data == source.data
+
+	func _music_state() -> Dictionary:
+		if not _lanes_current():
+			return {}
+		var player := _players[0]
+		var name: String = player.get_meta("csx_audio_name", "")
+		var stream := player.stream as AudioStreamWAV
+		if name not in ["bgm_story.mio", "bgm_story_other.mio"] or not _known_clip(name, stream):
+			return {}
+		if not player.playing:
+			return {"source": name, "clip": stream, "playback": null} if _host.current_bgm.is_empty() else {}
+		var playback := player.get_stream_playback()
+		return {"source": name, "clip": stream, "playback": playback} \
+			if playback != null and _host.current_bgm == name else {}
+
+	static func _music_relation(before: Dictionary, after: Dictionary) -> String:
+		if after.is_empty():
+			return ""
+		if after.playback == null:
+			return "stopped_music" if after.source == before.source and after.clip == before.clip else ""
+		if after.playback == before.playback:
+			return "retained_music" if after == before else ""
+		if after.clip == before.clip:
+			return ""
+		return "restarted_music" if after.source == before.source else "switched_music"
+
+	static func _quiet(peak: Vector2) -> bool:
+		return peak.is_finite() and peak.length_squared() <= 0.000008
+
+	static func _known_peak(peak: Vector2) -> bool:
+		# The authored signed PCM8 has a -96/128 sample in both mixer lanes.
+		return peak.is_finite() and (peak - Vector2(0.75, 0.75)).abs().length_squared() < 0.0009
+
+	func _cue(lane: int, peak: Vector2) -> Variant:
+		if _quiet(peak):
+			return null
+		var player := _players[lane]
+		var name: String = player.get_meta("csx_audio_name", "")
+		var label := {"voice_story_open.mio": "first_voice", "voice_story_next.mio": "next_voice"} \
+			if lane == 1 else {"se_story.mio": "story_effect"}
+		return label[name] if _known_peak(peak) and label.has(name) \
+			and _known_clip(name, player.stream as AudioStreamWAV) else "invalid"
+
+	static func _missing_pcm(packet: Dictionary) -> String:
+		return packet.reason if packet.reason in ["capture_gap", "source_unavailable"] else "unverified"
+
+	func submit(ticket: RefCounted, action: String) -> Dictionary:
+		var prior := _music_state()
+		var overflow := _variant in [3, 13] and action == "advance"
+		var unavailable := _variant == 4 and action == "advance"
+		var taps: Array[OWNED_MIXER] = []
+		var attached := prior.get("playback") != null and prior == _origin
+		for i in STORY_SOUND_BUS.size():
+			var tap := OWNED_MIXER.new()
+			taps.append(tap)
+			attached = not (unavailable and i == 1) \
+				and tap.attach(STORY_SOUND_BUS[i], 0.025 if overflow and i == 1 else 3.0) and attached
+		# Allocate both effects before the first anchor. Installing a new
+		# effect mid-window can reinitialize the existing bus capture.
+		var follow := OWNED_MIXER.new()
+		var follow_available := action == "advance" and _variant != 11 and follow.attach(STORY_SOUND_BUS[0])
+		var anchor := {"marked": false, "streams": []}
+		var consumed := func() -> void:
+			if attached and _music_state() == prior and not _players[1].playing and not _players[2].playing:
+				anchor.marked = true
+				anchor.streams = [_players[1].stream, _players[2].stream]
+				for tap in taps:
+					anchor.marked = tap.mark_receiver() and anchor.marked
+		var result := await _session.submit(ticket, action, consumed)
+		if result.get("kind") == "action":
+			var reason := "source_unavailable" if not attached else ("receiver_unverified" if not anchor.marked else "")
+			var stages := []
+			var settled := _music_state()
+			var relation := _music_relation(prior, settled) if reason.is_empty() else ""
+			# A retained source is witnessed in the accepted prefix. Samples
+			# from that prefix cannot prove what a replacement actually mixes.
+			if reason.is_empty() and relation.is_empty():
+				reason = "unverified"
+			if reason.is_empty():
+				var tree := _players[0].get_tree()
+				if overflow:
+					await tree.create_timer(0.18).timeout
+				var count := roundi(AudioServer.get_mix_rate() * 0.22)
+				for i in taps.size():
+					var packet := await taps[i].read(tree, 128 if overflow and i == 1 else count)
+					if packet.status != "observed":
+						reason = _missing_pcm(packet)
+						break
+					if packet.frames != count or _music_state() != settled:
+						reason = "unverified"
+						break
+					if i == 0:
+						if relation == "retained_music" and not _known_peak(packet.peak):
+							reason = "unverified"
+							break
+						stages.append([STORY_SOUND_STAGES[i], relation])
+						continue
+					var cue: Variant = _cue(i, packet.peak)
+					# A new playback outside this PCM prefix is not absence.
+					if cue == "invalid" or (cue == null) != (_players[i].stream == anchor.streams[i - 1]):
+						reason = "unverified"
+						break
+					stages.append([STORY_SOUND_STAGES[i], cue])
+				# Mark only after the receiver-anchored prefix has actually
+				# elapsed and the settled playback still agrees. A native stop
+				# or restart can precede retirement of the old mixed block.
+				if reason.is_empty() and relation != "retained_music":
+					if not follow_available or not follow.mark_settled_owner():
+						reason = "source_unavailable"
+					elif _music_state() != settled:
+						reason = "unverified"
+				if reason.is_empty() and relation != "retained_music":
+					var after_count := roundi(AudioServer.get_mix_rate() * 0.10)
+					var after := await follow.read(tree, after_count)
+					if after.status != "observed":
+						reason = _missing_pcm(after)
+					elif after.frames != after_count or _music_state() != settled \
+							or not (_quiet(after.peak) if relation == "stopped_music" else _known_peak(after.peak)):
+						reason = "unverified"
+			var row := {"scope": "entis_generated_story_sound", "boundary": OWNED_MIXER.BOUNDARY, "end": true}
+			row.merge({"status": "observed", "windows": stages} if reason.is_empty() \
+				else {"status": "incomplete", "reason": reason})
+			result["story_sound"] = row
+		follow.close()
+		for tap in taps:
+			tap.close()
+		return result
+
+
+func _run_story_sound(args: PackedStringArray) -> void:
+	var variant := OWNED_WIRE.layout(args, ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"])
+	if variant < 0 or AudioServer.get_driver_name() != "Dummy" or DisplayServer.get_name() != "headless":
+		quit(2)
+		return
+	var temp := DirAccess.create_temp("urgal-entis-story-sound")
+	if temp == null:
+		quit(2)
+		return
+	var folder := temp.get_current_dir()
+	var suffix: String = ["", "-no-voice", "-no-effect", "", "", "-late-voice",
+		"-stop", "-restart", "-switch", "-no-origin", "-mute", "-stop", "-ringing-stop", "-stop"][variant]
+	if not _write_staged_input_bundle(folder, "story-advance-audio" + suffix, false, false):
+		quit(2)
+		return
+	var launcher := LAUNCHER.instantiate() as UrgalLauncher
+	launcher.save_root = folder.path_join("saves")
+	root.add_child(launcher)
+	var step := -1
+	if launcher.boot_game_dir(folder.path_join("game")).get("ok") == true and launcher.active_patches.is_empty():
+		var session := OWNED_INPUT.new(launcher, false, true)
+		for bus: StringName in STORY_SOUND_BUS:
+			AudioServer.add_bus()
+			AudioServer.set_bus_name(AudioServer.bus_count - 1, bus)
+		if variant == 12:
+			# Real residual samples from the old software mix, not a new
+			# Resource.Play. Too quiet to alter the 0.75 source fingerprint.
+			var echo := AudioEffectDelay.new()
+			echo.tap1_delay_ms = 280.0
+			echo.tap2_delay_ms = 530.0
+			echo.tap1_level_db = -40.0
+			echo.tap2_level_db = -40.0
+			echo.tap1_pan = 0.0
+			echo.tap2_pan = 0.0
+			AudioServer.add_bus_effect(AudioServer.get_bus_index(STORY_SOUND_BUS[0]), echo)
+		var player: Variant = launcher.active_player
+		var owner := OwnedStorySound.new(session, player.host, variant)
+		var deadline := Time.get_ticks_msec() + 1800
+		while session._same_session() and Time.get_ticks_msec() < deadline:
+			await process_frame
+			var view := owner.observe()
+			if view.get("state", {}).get("scene") == "title" and view.candidates == PackedStringArray(["new_game"]):
+				owner.admit_sources(player.host)
+				step = await OWNED_WIRE.serve(owner, args[0], STORY_SOUND_PREFIX, STORY_SOUND_ACTIONS,
+					func(state: Dictionary) -> Dictionary: return state, Callable(), Callable(), PackedStringArray(), 2,
+					{}, false, Callable(), func(receipt: Dictionary, _view: Dictionary) -> Dictionary: return receipt.story_sound)
+				break
+		owner.release()
+		session.detach_story()
+	launcher.stop_game()
+	var clean: bool = launcher.active_player == null and launcher.active_engine == null
+	launcher.free()
+	# Retire the owned Dummy mix voices after the last closed receipt.
+	await create_timer(0.05).timeout
+	for bus: StringName in STORY_SOUND_BUS:
+		var index := AudioServer.get_bus_index(bus)
+		if index > 0:
+			AudioServer.remove_bus(index)
+	temp = null
+	OWNED_WIRE.finish(self, STORY_SOUND_PREFIX, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
 
 
 func _exercise_owned_entis_continuation(launcher: UrgalLauncher, game: String, path: String) -> void:

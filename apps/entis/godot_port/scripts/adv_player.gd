@@ -4515,7 +4515,8 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		if sprite.is_message_sprite and sprite.message_pending:
 			reveal = Vector3(sprite.message_elapsed_ms, sprite.message_char_speed_ms, sprite.message_fade_ms)
 		NativeGlyphText.bind(native_label, display_text, displayed_style, sprite.font_bordering,
-			sprite.message_visible_count if sprite.is_message_sprite else -1, reveal, sprite.is_message_sprite)
+			sprite.message_visible_count if sprite.is_message_sprite else -1, reveal, sprite.is_message_sprite,
+			sprite._message_run, sprite.message_paint_revision)
 
 
 

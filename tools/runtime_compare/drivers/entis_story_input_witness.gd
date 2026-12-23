@@ -17,6 +17,7 @@ var _idle_reason := "poll_not_observed"
 var frontier_reason := "poll_not_observed"
 var _armed := {}
 var _receipt := {}
+var _on_consumed := Callable()
 var _before := false
 var _outputs := {}
 var _output_gap := false
@@ -40,9 +41,7 @@ func detach() -> void:
 		_vm.owned_story_message_output.disconnect(_output)
 	_idle.clear()
 	_idle_candidate.clear()
-	_armed.clear()
-	_receipt.clear()
-	_outputs.clear()
+	disarm()
 
 
 func _owner(receiver: RefCounted) -> Dictionary:
@@ -102,6 +101,9 @@ func _sample(phase: StringName, receiver: RefCounted, key: int, dev: int, value:
 		_receipt.seen += 1
 		_receipt.matched = _receipt.seen == 1 and _before and owner == _armed and value == 1 \
 			and filter._button_edges.is_empty() and filter._sampled_edges == {1: 1}
+		# This is the unique matched query return, before the VM resumes.
+		if _receipt.matched and _on_consumed.is_valid():
+			_on_consumed.call()
 	elif value == 0 and not filter.has_buffered_platform_input():
 		_idle_candidate = owner
 	_before = false
@@ -147,7 +149,7 @@ func offer(story: Dictionary) -> Dictionary:
 	return {}
 
 
-func press(offer_: Dictionary, story: Dictionary, receipt: Dictionary) -> bool:
+func press(offer_: Dictionary, story: Dictionary, receipt: Dictionary, on_consumed := Callable()) -> bool:
 	if offer_.is_empty() or offer(story) != offer_:
 		return false
 	var filter := _host.platform_input_filter()
@@ -156,6 +158,7 @@ func press(offer_: Dictionary, story: Dictionary, receipt: Dictionary) -> bool:
 		return false # Do not choose a key intercepted by existing focused controls.
 	_armed = offer_.owner.duplicate()
 	_receipt = receipt
+	_on_consumed = on_consumed
 	_outputs.clear()
 	_output_gap = false
 	var key: int = offer_.key
@@ -198,6 +201,7 @@ func successor(prior: Dictionary, current: Dictionary) -> bool:
 
 
 func disarm() -> void:
+	_on_consumed = Callable()
 	_armed.clear()
 	_receipt = {}
 	_outputs.clear()

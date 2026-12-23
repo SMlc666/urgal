@@ -3,6 +3,10 @@ extends SceneTree
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxVMScript = preload("res://scripts/csx_vm.gd")
 const AdvPlayerScript = preload("res://scripts/adv_player.gd")
+const MessageRun = preload("res://scripts/native_message_run.gd")
+const Style = preload("res://scripts/native_text_style.gd")
+const Layout = preload("res://scripts/native_text_layout.gd")
+const FontProfile = preload("res://scripts/custom_font_profile.gd")
 
 const MESSAGE_STYLE_ID := "ID_FONT_MESSAGE"
 const MESSAGE_TEXTS := [
@@ -68,7 +72,7 @@ func _run() -> void:
 	if not _test_nested_outline_and_reuse(player):
 		quit(1)
 		return
-	if not await _test_wrapper_cleanup_and_reuse(player):
+	if not await _test_wrapper_cleanup_and_reuse(player) or not await _test_layout_handoff():
 		quit(1)
 		return
 	player.free()
@@ -306,6 +310,55 @@ func _test_wrapper_cleanup_and_reuse(player: Node) -> bool:
 		return false
 	await process_frame
 	return _expect(not is_instance_valid(fresh_wrapper), "Fresh wrapper remained valid after final cleanup frame")
+
+
+func _test_layout_handoff() -> bool:
+	var parent := Control.new()
+	root.add_child(parent)
+	var view := Control.new()
+	parent.add_child(view)
+	var replacement := Control.new()
+	parent.add_child(replacement)
+	var run := MessageRun.new()
+	var content := "Latin [β] 全角・文字
+Next line"
+	var style := {"font": {"size": -18}, "arrange": {"line_height": 21}}
+	var regular := Style.message_end(content, 120, style)
+	var ok := _expect(run.take(view, content, 120, style, 1).is_empty(), "A new renderer cannot inherit an initial layout")
+	var caret := MessageRun.measure(content, 120, style, run, 1)
+	var prepared: Dictionary = run._prepared.back()
+	ok = _expect(caret == regular and is_same(run.take(view, content, 120, style, 1), prepared)
+		and run.take(view, content, 120, style, 1).is_empty(), "Only the same current caret layout is transferred once") and ok
+	for change: String in ["width", "style", "content", "paint", "font_revision", "font_resource", "fallback", "hidden", "rebind", "frame"]:
+		MessageRun.measure(content, 120, style, run, 1)
+		var renderer := view
+		var text := content
+		var width := 120
+		var paint := 1
+		var fallback := Layout.host_fallback
+		var revision := FontProfile.revision()
+		var cached_fonts := Style._fonts
+		match change:
+			"width": width = 119
+			"style": style.arrange.line_height = 22
+			"content": text += "!"
+			"paint": paint = 2
+			"font_revision": FontProfile._revision += 1
+			"font_resource": Style._fonts = {}
+			"fallback": Layout.host_fallback = FontVariation.new()
+			"hidden": parent.modulate.a = 0.0
+			"rebind": renderer = replacement
+			"frame": await process_frame
+		ok = _expect(run.take(renderer, text, width, style, paint).is_empty() and run._prepared.is_empty(),
+			"No stale caret handoff after " + change) and ok
+		style.arrange.line_height = 21
+		Layout.host_fallback = fallback
+		FontProfile._revision = revision
+		Style._fonts = cached_fonts
+		parent.modulate.a = 1.0
+		run.take(view, content, 120, style, 1)
+	parent.free()
+	return ok
 
 
 func _expect(condition: bool, message: String) -> bool:

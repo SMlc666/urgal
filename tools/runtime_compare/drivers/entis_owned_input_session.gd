@@ -297,7 +297,8 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 		source = Bgm.arm(_player, offer, action, _snapshot, receipt)
 	elif not story_advance:
 		source = _arm_receipt(offer, action, receipt, on_consumed)
-	var story_pressed: bool = story_advance and _story_input != null and _story_input.press(offer.advance, offer.owner, receipt)
+	var story_pressed: bool = story_advance and _story_input != null \
+		and _story_input.press(offer.advance, offer.owner, receipt, on_consumed)
 	var result := {}
 	if not source.is_empty() or story_pressed:
 		var signal_: Signal
