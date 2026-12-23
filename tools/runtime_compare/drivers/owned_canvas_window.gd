@@ -24,6 +24,7 @@ const DEFAULT_SAMPLE_GAP_US := 50_000
 
 var _canvas: UrgalFramebuffer
 var _identify: Callable
+var _read_delivery: Callable
 var _frames: Array[Dictionary] = []
 var _shape := Vector2i.ZERO
 var _format := -1
@@ -35,7 +36,7 @@ var _closed := false
 
 
 func attach(canvas: UrgalFramebuffer, identify: Callable, max_frames := MAX_FRAMES,
-		max_gap_us := DEFAULT_SAMPLE_GAP_US) -> bool:
+		max_gap_us := DEFAULT_SAMPLE_GAP_US, read_delivery := Callable()) -> bool:
 	if _closed or _canvas != null or not is_instance_valid(canvas) or not canvas.is_inside_tree() \
 			or not identify.is_valid() or max_frames < 2 or max_frames > MAX_FRAMES \
 			or max_gap_us < 1 or max_gap_us > MAX_ALLOWED_SAMPLE_GAP_US:
@@ -44,6 +45,7 @@ func attach(canvas: UrgalFramebuffer, identify: Callable, max_frames := MAX_FRAM
 		return false
 	_canvas = canvas
 	_identify = identify
+	_read_delivery = read_delivery
 	_max_frames = max_frames
 	_max_gap_us = max_gap_us
 	return true
@@ -121,7 +123,12 @@ func _on_submit(seq: int, stamp: int, image: Image) -> void:
 	if outgoing:
 		_shape = image.get_size()
 		_format = image.get_format()
-	_frames.append({"seq": seq, "stamp": stamp, "identity": value})
+	var frame := {"seq": seq, "stamp": stamp, "identity": value}
+	# Optional driver-owned logical coordinate from this actual callback.
+	# It is separate from both producer sequence and monotonic wall time.
+	if _read_delivery.is_valid():
+		frame["delivery"] = _read_delivery.call()
+	_frames.append(frame)
 
 
 func finish_settled(settled_sequence: int) -> Dictionary:
@@ -150,8 +157,11 @@ func finish_settled(settled_sequence: int) -> Dictionary:
 	for i in range(_frames.size()):
 		var frame := _frames[i]
 		var to_next: Variant = _frames[i + 1].stamp - frame.stamp if i + 1 < _frames.size() else null
-		samples.append({"sequence": frame.seq - first_seq, "elapsed_us": frame.stamp - _accepted_us,
-			"identity": frame.identity, "to_next_submit_us": to_next})
+		var sample := {"sequence": frame.seq - first_seq, "elapsed_us": frame.stamp - _accepted_us,
+			"identity": frame.identity, "to_next_submit_us": to_next}
+		if frame.has("delivery"):
+			sample["delivery"] = frame.delivery
+		samples.append(sample)
 	# Time between CPU submits is observable. It is not a display dwell, and
 	# a long uncovered interval or unchanged identity alone is not stutter.
 	return _close({"status": "observed", "boundary": "cpu_canvas_submit",
@@ -164,7 +174,7 @@ func finish_settled(settled_sequence: int) -> Dictionary:
 ## Keep every actual submit (including repeats); stripping a sample here
 ## would make downstream completeness indistinguishable from missing motion.
 func finish_phases(settled_sequence: int, scope: String, channels: PackedStringArray,
-		phase_table: Dictionary, max_phase_samples := MAX_PHASE_SAMPLES) -> Dictionary:
+		phase_table: Dictionary, max_phase_samples := MAX_PHASE_SAMPLES, logical := {}) -> Dictionary:
 	var window := finish_settled(settled_sequence)
 	if window.status != "observed":
 		return window
@@ -178,6 +188,7 @@ func finish_phases(settled_sequence: int, scope: String, channels: PackedStringA
 			return _incomplete("unverified_phase_scope")
 		seen[channel] = true
 	var rows := []
+	var deliveries: Array[int] = []
 	for sample: Dictionary in window.samples:
 		var phases: Variant = phase_table.get(sample.identity)
 		if typeof(phases) != TYPE_ARRAY or phases.size() != channels.size():
@@ -186,8 +197,16 @@ func finish_phases(settled_sequence: int, scope: String, channels: PackedStringA
 			if not _phase_token(name):
 				return _incomplete("unverified_phase_scope")
 		rows.append([sample.sequence, sample.elapsed_us, sample.to_next_submit_us, phases.duplicate()])
-	return {"status": "observed", "boundary": "cpu_canvas_submit", "scope": scope,
+		if not logical.is_empty() and typeof(sample.get("delivery")) == TYPE_INT and sample.delivery >= 0:
+			deliveries.append(sample.delivery)
+	var result := {"status": "observed", "boundary": "cpu_canvas_submit", "scope": scope,
 		"settled_us": window.settled_us, "channels": Array(channels), "samples": rows}
+	if not logical.is_empty():
+		# Only a trusted fixture supplies its axis, closed delivery count and
+		# freshly proven track origins. No ordinal is inferred for a hold.
+		result["logical_delivery"] = logical.merged({"ordinals": deliveries}) if deliveries.size() == rows.size() \
+			else {"status": "unverified"}
+	return result
 
 
 static func _phase_token(value: Variant) -> bool:
@@ -215,6 +234,7 @@ func _close(report: Dictionary) -> Dictionary:
 		_canvas.canvas_submitted.disconnect(_on_submit)
 	_frames.clear()
 	_identify = Callable()
+	_read_delivery = Callable()
 	_canvas = null
 	_closed = true
 	return report

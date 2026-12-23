@@ -1703,7 +1703,7 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
         return load_profile(stream({
             "schema": 1, "id": "entis_story_config_generated",
-            "left": {"adapter": "entis_story_menu_model", "fingerprint": "generated-menu-r1"},
+            "left": {"adapter": ENTIS_STORY_CONFIG_ADAPTER, "fingerprint": "d" * 40},
             "right": {"adapter": ENTIS_STORY_CONFIG_ADAPTER, "fingerprint": "d" * 40},
             "events": ENTIS_STORY_CONFIG_EVENTS, "route": [{"expect": "entis.story_menu_ready"}],
         }))
@@ -1720,7 +1720,7 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
         return load_profile(stream({
             "schema": 1, "id": "entis_story_bgm_generated",
-            "left": {"adapter": "entis_setting_model", "fingerprint": "generated-bgm-r1"},
+            "left": {"adapter": ENTIS_STORY_BGM_ADAPTER, "fingerprint": "b" * 40},
             "right": {"adapter": ENTIS_STORY_BGM_ADAPTER, "fingerprint": "b" * 40},
             "events": ENTIS_STORY_BGM_EVENTS, "route": [{"expect": "entis.story_menu_ready"}],
         }))
@@ -1731,51 +1731,65 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
         return partial(start_entis_story_bgm_port, self.godot, profile, game,
                        port_tree=profile["right"]["fingerprint"], project=project)
 
-    def test_story_bgm_reference_discovers_both_volume_changes_in_relocated_forms(self):
-        profile = self._bgm_profile()
-        ready = self._menu_ready
-
-        class Reference:
-            before = {"title": ("new_game",), "story_wait": ("story_config",),
-                      "story_config": ("bgm_lower", "bgm_raise")}
-            levels = {"bgm_lower": 64, "bgm_raise": 192}
-
-            def __init__(self):
-                self.header = _channel_header(profile, "left")
-                self.scene, self.adjusted = "title", False
-                self.actions = {action: partial(self.act, action)
-                                for actions in self.before.values() for action in actions}
-
-            def observe(self):
-                return {"state": ready(self.scene), "enabled": [] if self.adjusted else list(self.before[self.scene]),
-                        "terminal": False, "catalog_complete": False}
-
-            @contextmanager
-            def act(self, name):
-                effect = ()
-                if name in self.levels:
-                    # Independent authored expectation, not the right-side
-                    # pixel, tooltip, audio sample, or command value.
-                    self.adjusted = True
-                    effect = ({"event": "entis.bgm_applied", "t_us": 0, "fields": {"step": self.levels[name]}},)
-                else:
-                    self.scene = "story_wait" if name == "new_game" else "story_config"
-                yield stream(self.header, _accepted_action(name), *effect, ready(self.scene), {"end": True})
+    def _story_scope_pair(self, profile, factory, healthy, candidate, names, edges):
+        children = {"left": [], "right": []}
 
         @contextmanager
-        def reference():
-            yield Reference()
+        def child(side, launch):
+            with launch() as port:
+                # Limit what this test may actuate, not what either actual
+                # native observer discovers. Out-of-scope offers stay partial.
+                port.actions = {name: callback for name, callback in port.actions.items() if name in names}
+                self.assertFalse(port.observe()["catalog_complete"])
+                children[side].append(port)
+                yield port
 
-        for layout in ("story-config-bgm", "story-config-bgm-relocated"):
-            with self.subTest(layout=layout), _stage_entis_fixture(self, layout) as (project, game):
-                launch = self._bgm_start(profile, project, game)
-                report = explore(profile, reference, launch, max_edges=4, max_depth=3, report_extra_actions=True)
-                self.assertEqual(report["status"], "not_run", report)
-                edges = {entry["path"]: entry for entry in report["results"]}
-                self.assertEqual(set(edges), {(), ("new_game",), ("new_game", "story_config"),
-                    ("new_game", "story_config", "bgm_lower"), ("new_game", "story_config", "bgm_raise")}, report)
-                for path in set(edges) - {()}:
-                    self.assertEqual(edges[path]["action_window_status"], "pass", report)
+        with _stage_entis_fixture(self, healthy) as (left_project, left_game), \
+                _stage_entis_fixture(self, candidate) as (right_project, right_game):
+            self.assertNotEqual(left_game, right_game)
+            left = partial(child, "left", factory(profile, left_project, left_game))
+            right = partial(child, "right", factory(profile, right_project, right_game))
+            report = explore(profile, left, right, max_edges=edges, max_depth=3,
+                             report_extra_actions=True, continuous=True)
+        return report, children
+
+    def test_story_bgm_reference_discovers_both_volume_changes_in_relocated_forms(self):
+        profile = self._bgm_profile()
+        levels = {"bgm_lower": 64, "bgm_raise": 192}
+        prefix = ("new_game", "story_config")
+        actions = {*prefix, *levels, "config"}
+        report, children = self._story_scope_pair(profile, self._bgm_start, "story-config-bgm",
+                                                  "story-config-bgm-relocated", actions, 5)
+        self.assertEqual(report["status"], "not_run", report)
+        rows = {edge["path"]: edge for edge in report["results"]}
+        self.assertEqual(set(rows), {(), ("config",), prefix[:1], prefix, *(prefix + (a,) for a in levels)}, report)
+        for path in set(rows) - {()}:
+            self.assertEqual(rows[path]["action_window_status"], "pass", report)
+        for ports in children.values():
+            self.assertTrue(all(port._closed and port.proc.returncode == 0 for port in ports))
+            # Independent known authored levels remain an oracle. Actual
+            # agreeing ports that both applied the wrong gain must still fail.
+            observed = {}
+            for port in ports:
+                if port.history and port.history[-1] in levels:
+                    effect, settled = port.window_rows
+                    self.assertEqual((effect["event"], settled), ("entis.bgm_applied", self._menu_ready("story_config")))
+                    observed[port.history[-1]] = effect["fields"]["step"]
+                if port.history == ["config"]:
+                    self.assertEqual(port.state["fields"], {"scene": "front_modal", "modal_depth": 1})
+            self.assertEqual(observed, levels)
+
+    def test_story_bgm_settings_reach_the_settled_software_mix(self):
+        godot = Path(_CHANNEL_GODOT).resolve(strict=True)
+        project = ROOT.parent.parent
+        result = subprocess.run([str(godot), "--headless", "--audio-driver", "Dummy", "--path", str(project),
+                                 "--script", "res://tests/test_entis_hosted_player.gd", "--",
+                                 "--generated-entis-story-bgm-pcm"], cwd=project, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout.decode(errors="replace"))
+        self.assertEqual(result.stdout.splitlines().count(
+            b"PASS generated Entis BGM PCM: unchanged transport, 0.5x/1.5x gain, model-only 1.0x"), 1)
+        self.assertNotIn(b"SCRIPT ERROR:", result.stdout)
 
     def test_story_bgm_rejects_ambiguous_disabled_and_nonconsuming_rails(self):
         profile = self._bgm_profile()
@@ -1793,55 +1807,45 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
 
     def test_story_bgm_refuses_thumb_only_model_only_and_restarted_audio(self):
         profile = self._bgm_profile()
+        prefix = ("new_game", "story_config")
         for mutation in ("knob-only", "model-only", "restart"):
-            with self.subTest(mutation=mutation), _stage_entis_fixture(
-                    self, "story-config-bgm-" + mutation) as (project, game):
-                with self._bgm_start(profile, project, game)() as port:
-                    for action in ("new_game", "story_config"):
-                        with port.actions[action]():
-                            pass
-                    self.assertIn("bgm_lower", port.observe()["enabled"])
-                    with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions["bgm_lower"]():
-                        self.fail("partial or restarted gain change was certified")
+            with self.subTest(mutation=mutation):
+                report, children = self._story_scope_pair(
+                    profile, self._bgm_start, "story-config-bgm", "story-config-bgm-" + mutation,
+                    {*prefix, "bgm_lower", "config"}, 4)
+                self.assertEqual(report["status"], "not_run", report)
+                rows = {edge["path"]: edge for edge in report["results"]}
+                invalid = rows[prefix + ("bgm_lower",)]
+                self.assertEqual((invalid["status"], invalid["first"]),
+                                 ("not_run", {"kind": "explore_action_receipt", "side": "right"}), report)
+                # The BGM modal has not proved Cancel at its initial poll.
+                # Title's independent, ordinary native Config still settles.
+                self.assertEqual(rows[("config",)]["action_window_status"], "pass", report)
+                for side, ports in children.items():
+                    pressed, = [port for port in ports if port.history == [*prefix, "bgm_lower"]]
+                    if side == "left":
+                        self.assertTrue(pressed._closed)
+                        self.assertEqual(pressed.window_rows[0]["fields"], {"step": 64})
+                    else:
+                        self.assertFalse(pressed._closed)
+                        self.assertNotEqual(pressed.proc.returncode, 0)
+                    sibling, = [port for port in ports if port.history == ["config"]]
+                    self.assertTrue(sibling._closed)
+                    self.assertEqual(sibling.state["fields"], {"scene": "front_modal", "modal_depth": 1})
 
-    def test_story_config_and_return_are_discovered_by_independent_model(self):
+    def test_story_config_and_return_are_discovered_by_independent_ports(self):
         profile = self._menu_profile()
         ready = self._menu_ready
-
-        class Reference:
-            # This separate authored model sees only its own state and menu.
-            # It does not read the Godot route, assets, frame or offered IDs.
-            graph = {"title": {"new_game": "story_wait"}, "story_wait": {"story_config": "story_config"},
-                     "story_config": {"cancel_request": "story_wait"}}
-
-            def __init__(self):
-                self.header = _channel_header(profile, "left")
-                self.scene = "title"
-                self.actions = {action: partial(self.act, action)
-                                for actions in self.graph.values() for action in actions}
-
-            def observe(self):
-                return {"state": ready(self.scene), "enabled": list(self.graph[self.scene]),
-                        "terminal": False, "catalog_complete": False}
-
-            @contextmanager
-            def act(self, name):
-                self.scene = self.graph[self.scene][name]
-                yield stream(self.header, _accepted_action(name), ready(self.scene), {"end": True})
-
-        @contextmanager
-        def reference():
-            yield Reference()
-
+        report, _ = self._story_scope_pair(profile, self._menu_start, "story-config", "story-config",
+                                           {"new_game", "story_config", "cancel_request"}, 3)
+        self.assertEqual(report["status"], "not_run", report)  # Catalogs remain deliberately partial.
+        self.assertEqual([entry["path"] for entry in report["results"]], [
+            (), ("new_game",), ("new_game", "story_config"),
+            ("new_game", "story_config", "cancel_request")], report)
+        self.assertTrue(all(entry["action_window_status"] == "pass" for entry in report["results"][1:]), report)
         with _stage_entis_fixture(self, "story-config") as (project, game):
-            launch = self._menu_start(profile, project, game)
-            report = explore(profile, reference, launch, max_edges=3, max_depth=3, report_extra_actions=True)
-            self.assertEqual(report["status"], "not_run", report)  # Catalogs remain deliberately partial.
-            self.assertEqual([entry["path"] for entry in report["results"]], [
-                (), ("new_game",), ("new_game", "story_config"),
-                ("new_game", "story_config", "cancel_request")], report)
-            self.assertTrue(all(entry["action_window_status"] == "pass" for entry in report["results"][1:]), report)
-            with launch() as port:
+            with self._menu_start(profile, project, game)() as port:
+                # Longer single-child regression, independent of the compare.
                 for action, scene in (("new_game", "story_wait"), ("story_config", "story_config"),
                                       ("cancel_request", "story_wait"), ("story_config", "story_config"),
                                       ("cancel_request", "story_wait")):

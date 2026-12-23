@@ -31,6 +31,10 @@ const WEATHER_CHANNELS := ["eye", "feather", "rain", "colon"]
 # it two visible streak intervals and dry endpoints during the fixed delivery.
 const WEATHER_PANE := Rect2i(112, 80, 8, 140)
 const WEATHER_RGB := Color8(100, 120, 248)
+const IDLE_DELIVERIES := 24
+const WEATHER_DELTA := 2.0 / 30.0
+enum TimedWeather {NONE = 0, HEALTHY = 8, RAIN_LATE, COLON_LATE, OTHER_COLON,
+	RAIN_LATE_OTHER_COLON, STALE}
 const IDLE_PREFIX := "HY_GENERATED_IDLE_ACTOR_V1 "
 const FEATHERS := [Color.RED, Color.GREEN, Color.BLUE]
 var failures := 0
@@ -745,33 +749,134 @@ class IdleWeatherPixels extends RefCounted:
 		return int(wet) * 2 + int(glyph == _lit)
 
 
+# Generated counterfactuals only. Inherited weather/clock drawing still
+# produces the real pixels. The authored data and accepted input stay the same.
+class DeferredRain extends HyRainEffect:
+	var defer_once := true
+
+	func advance_ticks(ticks: int = 1) -> bool:
+		if defer_once:
+			defer_once = false
+			return false
+		return super.advance_ticks(ticks)
+
+
+class DeferredColon extends "res://engines/kogado_hy/profiles/sr_subwin.gd":
+	var lag := 0
+
+	func time_separator_visible() -> bool:
+		return posmod(_separator_phase - lag, 30) < 15
+
+
+class IdleWeatherDelivery extends RefCounted:
+	var _mode: TimedWeather
+	var _source: OwnedPointer
+	var _ordinal := 0
+	var _in_delivery := false
+	var _origins := {}
+	var _prior_phase := -1
+
+	func _init(owner: OwnedPointer, mode: TimedWeather) -> void:
+		_source = owner
+		_mode = mode
+
+	func settle_before_advance() -> void:
+		# Same ordinary first WAIT. Get a reproducible prior clock origin by
+		# delivering native time, never writing a counter or forcing a pose.
+		if not _source._story_ready():
+			return
+		var p := _source._player
+		var v := _source._vm
+		var ready := [v.pc, v.click_wait_epoch]
+		var phase := 6 if _mode in [TimedWeather.OTHER_COLON, TimedWeather.RAIN_LATE_OTHER_COLON] else 2
+		for _i in 30:
+			if p.surface_renderer._avg_panels()._separator_phase == phase:
+				_prior_phase = phase
+				return
+			p._process(1.0 / 30.0)
+			if not _source._story_ready() or ready != [v.pc, v.click_wait_epoch]:
+				return
+
+	static func _integer_elapsed(fraction: float) -> bool:
+		# Prove the current fractional origin would spend exactly two elapsed
+		# ticks on each planned delivery. This does not prescribe actual paint.
+		for _i in IDLE_DELIVERIES:
+			fraction += WEATHER_DELTA * 30.0
+			if floori(fraction + 0.000001) != 2:
+				return false
+			fraction -= 2.0
+		return true
+
+	func anchor() -> void:
+		var p := _source._player
+		var sr := p.surface_renderer
+		var ui := sr._avg_panels()
+		_origins = {"rain": "unverified", "colon": "unverified"}
+		if _prior_phase >= 0 and _integer_elapsed(ui._separator_fraction):
+			_origins.colon = "wait_%d_phase_%d" % [_prior_phase, ui._separator_phase]
+		var current := sr._window_weather
+		# The generated room binds this particular initial bank, including
+		# RNG and unspent countdown. No rain origin is inferred from pixels.
+		var expected := HyRainEffect.new(0, true)
+		expected.reset()
+		if current != null and current._window_rng != null and sr._window_weather_mask != null \
+				and p.config_state.effect_mode == 0 and _source._vm.rain_level == 0 \
+				and current.x == expected.x and current.y == expected.y and current.tick_counter == expected.tick_counter \
+				and current._window_rng._ring == expected._window_rng._ring \
+				and current._window_rng._left == expected._window_rng._left \
+				and current._window_rng._right == expected._window_rng._right \
+				and _integer_elapsed(sr._window_weather_fraction):
+			_origins.rain = "fresh_masked_bank"
+		if _mode in [TimedWeather.RAIN_LATE, TimedWeather.RAIN_LATE_OTHER_COLON] and current != null:
+			sr._window_weather = DeferredRain.new(0, true, current)
+		if _mode == TimedWeather.COLON_LATE:
+			(ui as DeferredColon).lag = 2
+
+	func ordinal() -> int:
+		return _ordinal if _in_delivery or _ordinal == 0 else -1
+
+	func step(delta: float) -> void:
+		_ordinal += 1
+		_in_delivery = true
+		_source._player._process(delta)
+		_in_delivery = false
+
+	func result() -> Dictionary:
+		return {"basis": "hy_owned_two_tick_delivery", "through": _ordinal, "origins": _origins}
+
+
 class IdleActorSession extends RefCounted:
 	var _owner: OwnedPointer
 	var _identify: Callable
 	var _table: Dictionary
 	var _drop: bool
 	var _weather: IdleWeatherPixels
+	var _delivery: IdleWeatherDelivery
 
 	func _init(owner: OwnedPointer, identify: Callable, table: Dictionary, drop: bool,
-			weather: IdleWeatherPixels = null) -> void:
+			weather: IdleWeatherPixels = null, delivery: IdleWeatherDelivery = null) -> void:
 		_owner = owner
 		_identify = identify
 		_table = table
 		_drop = drop
 		_weather = weather
+		_delivery = delivery
 
 	func observe() -> Dictionary:
 		return _owner.observe()
 
 	func submit(ticket: RefCounted, action: String) -> Dictionary:
 		if action != "advance" or not _owner._same_session():
-			return await _owner.submit(ticket, action)
+			var other := await _owner.submit(ticket, action)
+			if action == "start" and _delivery != null and other.get("accepted") == action:
+				_delivery.settle_before_advance()
+			return other
 		var fb := _owner._fb
 		var vm := _owner._vm
 		var prior := vm.click_wait_epoch
 		var probe: CanvasWindow = DroppedIdleFrame.new(_weather != null) if _drop else CanvasWindow.new()
 		var attached := probe.attach(fb, _identify, CanvasWindow.MAX_PHASE_SAMPLES,
-			CanvasWindow.MAX_ALLOWED_SAMPLE_GAP_US)
+			CanvasWindow.MAX_ALLOWED_SAMPLE_GAP_US, _delivery.ordinal if _delivery != null else Callable())
 		var edge := await _owner.submit(ticket, action)
 		if edge.get("kind") == "action" and edge.get("accepted") == action:
 			var scope := WEATHER_SCOPE if _weather != null else PASSIVE_SCOPE
@@ -807,16 +912,21 @@ class IdleActorSession extends RefCounted:
 				or not probe.mark_settled_anchor(fb.perf_submit_sequence):
 			return {}
 		var first := fb.surface.image.duplicate()
+		if _delivery != null:
+			_delivery.anchor()
 		# Same number of real delivered Stage updates. Weather additionally
 		# spends two elapsed 30 Hz ticks per delivery to observe a blink cycle.
 		# This is not a comparison of child wall clocks or presented FPS.
-		var dt := 2.0 / 30.0 if _weather != null else 1.0 / 30.0
-		for tick in 24:
-			if _weather != null and _drop and tick == 23:
+		var dt := WEATHER_DELTA if _weather != null else 1.0 / 30.0
+		for tick in IDLE_DELIVERIES:
+			if _weather != null and _drop and tick == IDLE_DELIVERIES - 1:
 				# The latest real delivery is missed. A stale previous canvas
 				# must never certify the endpoint, even when its pixels agree.
 				(probe as DroppedIdleFrame).tail_armed = true
-			p._process(dt)
+			if _delivery != null:
+				_delivery.step(dt)
+			else:
+				p._process(dt)
 			if not _owner._story_ready() or vm.pc != pc or vm.click_wait_epoch != epoch \
 					or actors._slots[1] != slot or actors.motion_active():
 				return {}
@@ -829,11 +939,12 @@ class IdleActorSession extends RefCounted:
 		if fb.surface.image.get_data() != first.get_data():
 			return {}
 		var channels := WEATHER_CHANNELS if _weather != null else PHASE_CHANNELS
-		return probe.finish_phases(fb.perf_submit_sequence, scope, PackedStringArray(channels), _table)
+		return probe.finish_phases(fb.perf_submit_sequence, scope, PackedStringArray(channels),
+			_table, CanvasWindow.MAX_PHASE_SAMPLES, _delivery.result() if _delivery != null else {})
 
 
 func _run_idle_channel(args: PackedStringArray) -> void:
-	var variant := OwnedWire.layout(args, ["0", "1", "2", "3", "4", "5", "6", "7"])
+	var variant := OwnedWire.layout(args, ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"])
 	if variant < 0:
 		quit(2)
 		return
@@ -894,7 +1005,16 @@ func _run_idle_channel(args: PackedStringArray) -> void:
 						joined[actor * 4 + bits] = table[actor] + [
 							"dry" if bits < 2 else "wet", "off" if (bits & 1) == 0 else "on"]
 				table = joined
-			var session := IdleActorSession.new(owner, identify, table, variant in [3, 7], pixels)
+			var delivery: IdleWeatherDelivery
+			if variant >= TimedWeather.HEALTHY:
+				delivery = IdleWeatherDelivery.new(owner, variant as TimedWeather)
+				if variant == TimedWeather.COLON_LATE:
+					var sr := p.surface_renderer
+					var panel := DeferredColon.new()
+					panel.bind(p.engine.get_dfm_form("TSubWinUnit"), sr.load_surface, sr.blend_codec)
+					sr._subwin = panel
+			var session := IdleActorSession.new(owner, identify, table,
+				variant in [3, 7, TimedWeather.STALE], pixels, delivery)
 			var project := func(receipt: Dictionary, _view: Dictionary) -> Dictionary: return receipt.get("idle_actor", {})
 			step = await OwnedWire.serve(session,
 				args[0], IDLE_PREFIX, TitleChannel.POINTER_ACTIONS.merged({"A": "advance"}),

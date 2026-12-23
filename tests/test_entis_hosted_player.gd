@@ -9,6 +9,7 @@ const ENTIS_COMPARE := preload("res://tools/runtime_compare/drivers/entis_config
 const OWNED_INPUT := preload("res://tools/runtime_compare/drivers/entis_owned_input_session.gd")
 const OWNED_WIRE := preload("res://tests/generated_explorer_wire.gd")
 const OWNED_MIXER := preload("res://tools/runtime_compare/drivers/owned_mixer_window.gd")
+const BGM_ROUNDTRIP := preload("res://tools/runtime_compare/drivers/entis_bgm_roundtrip.gd")
 const OWNED_PREFIX := "ENTIS_GENERATED_INPUT_V1 "
 const OWNED_AUDIO_PREFIX := "ENTIS_GENERATED_INPUT_AUDIO_V1 "
 const OWNED_VISUAL_PREFIX := "ENTIS_GENERATED_INPUT_VISUAL_V1 "
@@ -51,6 +52,8 @@ func _initialize() -> void:
 		call_deferred("_run_story_sound", args.slice(1))
 	elif not args.is_empty() and args[0] == "--generated-entis-story-fade-v1":
 		call_deferred("_run_story_fade", args.slice(1))
+	elif args == PackedStringArray(["--generated-entis-story-bgm-pcm"]):
+		call_deferred("_run_staged_bgm_pcm")
 	elif not args.is_empty() and args[0] == "--stage-entis-input-fixture":
 		call_deferred("_stage_entis_input_fixture", args.slice(1))
 	else:
@@ -2365,6 +2368,164 @@ func _expect_pcm(capture: AudioEffectCapture, expected: Vector2, stage: String) 
 	var delta := (observed - expected).abs()
 	_check(delta.x < 0.007 and delta.y < 0.007,
 		"%s: observed mixed PCM %s, expected %s" % [stage, observed, expected])
+
+
+func _run_staged_bgm_pcm() -> void:
+	var temp := DirAccess.create_temp("entis-story-bgm-pcm")
+	if temp == null or not ClassDB.class_exists("YzkCodec") or AudioServer.get_driver_name() != "Dummy":
+		quit(2)
+		return
+	var path := temp.get_current_dir()
+	var launcher := LAUNCHER.instantiate() as UrgalLauncher
+	launcher.save_root = path.path_join("saves")
+	root.size = Vector2i(1280, 800)
+	root.add_child(launcher)
+	const BUS := &"GeneratedEntisSettingMusic"
+	AudioServer.add_bus()
+	var bus := AudioServer.get_bus_count() - 1
+	AudioServer.set_bus_name(bus, BUS)
+	var healthy_origin := []
+	for faulty in [false, true]:
+		var variant := "story-config-bgm-model-only" if faulty else "story-config-bgm"
+		var folder := path.path_join(variant)
+		if not _write_staged_input_bundle(folder, variant, false, true) or not launcher.boot_game_dir(folder.path_join("game")).ok:
+			_check(false, "File-backed BGM setting test fixture failed to boot")
+			break
+		var session := OWNED_INPUT.new(launcher, false, true, false, true, true)
+		var player := session._host.bgm_player
+		player.bus = BUS
+		var taps: Array[OWNED_MIXER] = []
+		for _i in range(2 if faulty else 3):
+			var tap := OWNED_MIXER.new()
+			taps.append(tap)
+			_check(tap.attach(BUS), "Native software BGM window unavailable")
+		var delivered := [0]
+		var count := func(_window: int, _seq: int, _source: int, output: Object) -> void:
+			var command := output as CSX_HOST.HostWndSpriteCmd
+			if command != null and command.fields.get("strID") == "ID_VOL_BGM":
+				delivered[0] += 1
+		session._host.native_command_consumed.connect(count)
+		if failures == 0:
+			await _verify_staged_bgm_pcm(session, player, taps, faulty, healthy_origin)
+		session._host.native_command_consumed.disconnect(count)
+		if failures == 0:
+			_check(delivered[0] == taps.size() - 1, "Each scoped BGM gesture must have exactly one typed copyback")
+		for tap: OWNED_MIXER in taps:
+			tap.close()
+		session.detach_story()
+		launcher.stop_game()
+		await process_frame
+		if failures != 0:
+			break
+	launcher.free()
+	AudioServer.remove_bus(bus)
+	temp = null
+	if failures == 0:
+		print("PASS generated Entis BGM PCM: unchanged transport, 0.5x/1.5x gain, model-only 1.0x")
+	quit(0 if failures == 0 else 1)
+
+
+static func _bgm_pcm_scope(view: Dictionary) -> Array:
+	var bgm: Dictionary = view.get("bgm", {})
+	if view.get("scope") != &"story_config" or bgm.is_empty():
+		return []
+	var owner: Dictionary = view.owner
+	return [owner.window, owner.scope, owner.modal, view.surface, bgm.rail, bgm.slider, bgm.step, bgm.audio]
+
+
+func _bgm_pcm_offer(session: OWNED_INPUT, expected: Array, action: String) -> Dictionary:
+	if expected.is_empty():
+		return {}
+	var vm := session._vm
+	var sleep := vm.cooperative_sleep_deadline_usec
+	var limit := Time.get_ticks_msec() + 250
+	while Time.get_ticks_msec() < limit:
+		if _bgm_pcm_scope(session._snapshot()) != expected:
+			return {}
+		if vm._pending_modal_command != null:
+			var fresh := session.observe()
+			# The first real poll either offers it or does not. No action retry.
+			return fresh if fresh.get("candidates", PackedStringArray()).has(action) else {}
+		# The mix can finish during this same modal's authored Sleep(5).
+		# Wait for this one sleep's natural exit, never through other cycles.
+		if sleep <= 0 or vm.cooperative_sleep_deadline_usec != sleep or not vm.cooperative_yield_requested:
+			return {}
+		await process_frame
+	return {}
+
+
+func _verify_staged_bgm_pcm(session: OWNED_INPUT, player: AudioStreamPlayer,
+		taps: Array[OWNED_MIXER], faulty: bool, healthy_origin: Array) -> void:
+	await _wait_discovery_offer(session._player)
+	for action: String in ["new_game", "story_config"]:
+		var view := session.observe()
+		if not view.get("candidates", PackedStringArray()).has(action):
+			_check(false, "Ordinary BGM fixture lacks a qualified input receiver: " + action)
+			return
+		var receipt := await session.submit(view.ticket, action)
+		_check(receipt.get("accepted") == action and receipt.get("kind") == "action", "Ordinary native settings entry failed")
+	var playback := player.get_stream_playback()
+	var clip := player.stream as AudioStreamWAV
+	var bus := player.bus
+	var owner := int(player.get_meta("csx_audio_owner", 0))
+	var authored := PackedByteArray()
+	for _chunk in range(16):
+		authored.append_array(PackedByteArray([224, 64, 160, 0]))
+	if owner == 0 or playback == null or clip == null or clip.stereo or clip.format != AudioStreamWAV.FORMAT_8_BITS \
+			or clip.mix_rate != 22050 or clip.data != authored or clip.loop_mode != AudioStreamWAV.LOOP_FORWARD:
+		_check(false, "Generated looping PCM source is unverified")
+		return
+	var levels := [0.5, 0.25, 0.75]
+	var ratios := [1.0, 1.0] if faulty else [1.0, 0.5, 1.5]
+	var baseline := Vector2.ZERO
+	var actions := ["bgm_lower", "bgm_raise"]
+	var next_scope := []
+	for i in taps.size():
+		if i > 0:
+			var action: String = actions[i - 1]
+			var offer := await _bgm_pcm_offer(session, next_scope, action)
+			if offer.is_empty():
+				_check(false, "Unverified native rail target at the current owned poll: " + action)
+				return
+			var effect := await session.submit(offer.ticket, action)
+			_check(effect.get("accepted") == action and effect.get("kind") == ("incomplete" if faulty else "action"),
+				"Only a connected rail may certify the typed setting")
+		if i + 1 < taps.size():
+			next_scope = _bgm_pcm_scope(session._snapshot())
+			if next_scope.is_empty():
+				_check(false, "Unverified native rail owner before the mix window")
+				return
+			if i == 0:
+				if not faulty:
+					healthy_origin.assign(next_scope)
+				else:
+					_check(not healthy_origin.is_empty() and next_scope != healthy_origin \
+						and (await _bgm_pcm_offer(session, healthy_origin, "bgm_lower")).is_empty() \
+						and session._host.pending_command_count() == 0, "A new actual owner must reject the earlier lease")
+			else:
+				_check((await _bgm_pcm_offer(session, healthy_origin, "bgm_raise")).is_empty() \
+					and session._host.pending_command_count() == 0, "The old setting state may not authorize the next move")
+		# The captures were installed before playback. Settled gain is not
+		# the first post-command block and makes no timing claim.
+		await create_timer(0.24).timeout
+		var packet := await taps[i].read(self, roundi(AudioServer.get_mix_rate() * 0.10)) if taps[i].mark_settled_owner() else {}
+		if packet.get("status") != "observed" or not player.playing or player.stream_paused or player.bus != bus \
+				or player.get_stream_playback() != playback or player.stream != clip \
+				or int(player.get_meta("csx_audio_owner", 0)) != owner:
+			_check(false, "Unverified software BGM window: " + String(packet.get("reason", "source_unavailable")))
+			return
+		_check(BGM_ROUNDTRIP._matches_gain(BGM_ROUNDTRIP._model_bgm(session._player), roundi(levels[i] * 256)),
+			"Native authored model did not update to the independent fixture value")
+		var peak: Vector2 = packet.peak
+		if i == 0:
+			# Resampling can change the peak of the independently pinned
+			# short waveform. Its gain ratios, not absolute peaks, are fixed.
+			if minf(peak.x, peak.y) <= 0.20:
+				_check(false, "Unverified software BGM window: inaudible origin")
+				return
+			baseline = peak
+		_check((peak / baseline - Vector2.ONE * ratios[i]).abs().length() < 0.02,
+			"Independently expected software mix gain differs: %s at stage %d" % [peak / baseline, i])
 
 
 func _exercise_bgm_rail(player: Variant) -> void:
