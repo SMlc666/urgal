@@ -1428,10 +1428,12 @@ func _process(delta: float) -> void:
 			surface_renderer.set_transition_progress(avg_transition_elapsed / avg_transition_duration)
 		avg_dirty = true
 
-	if engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false):
+	var script_rain: bool = engine.vm.rain_active or _last_committed_stage_state.get("perspective_rain", false)
+	if script_rain:
 		avg_rain_time += delta
-		avg_dirty = true
-
+		avg_dirty = avg_dirty or manual_mes or skipping or avg_auto_mode or draw_stage_terminal or _budget_resume_id != 0 \
+			or not surface_renderer.can_step_idle_rain(engine.vm, _presented_avg, _last_committed_stage_state,
+				avg_visible_chars, config_state.effect_mode)
 	if surface_renderer.tick_time_separator(delta):
 		avg_dirty = true
 
@@ -1553,7 +1555,8 @@ func _process(delta: float) -> void:
 			if avg_auto_accum >= config_state.get_auto_advance_delay():
 				avg_auto_accum = 0.0
 				advance_or_confirm()
-
+	if script_rain and not avg_dirty:
+		avg_dirty = surface_renderer.advance_idle_script_rain(avg_rain_time, _presented_avg)
 	if avg_dirty:
 		_render_current_state()
 

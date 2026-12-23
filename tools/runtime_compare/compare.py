@@ -399,11 +399,11 @@ def _extra_action_check(sessions, views):
     return "pass", None
 
 
-def _differing_window(first, traces):
-    # Replay the same differing evidence, not just the same scene label.
+def _window_proof(first, traces):
+    # Replay the same ordered typed evidence, even for a matching window.
     # Keep the verdict, including timing class/side, but not raw time values.
     # The comparison itself still enforces the declared timing tolerances.
-    signature = {key: value for key, value in first.items() if key != "delta_us"}
+    signature = {key: value for key, value in (first or {}).items() if key != "delta_us"}
     ordered = [[(row["event"], row["fields"]) for row in traces[side]] for side in SIDES]
     digest = hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode()).digest()
     return signature, digest
@@ -464,7 +464,6 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
     status, first = result["status"], result["first"]
     if not _same_settlement(reached, compare_terminal=not report_extra_actions):
         return "diff", first or {"kind": "state_mismatch"}, None
-    proof = None
     if status == "diff" or report_extra_actions:
         # The left may have moved while the right was settling. Keep any
         # already observed window diff, but don't use a stale successor.
@@ -475,11 +474,9 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
         catalog = _extra_action_check(sessions, reached)
         if catalog is None:
             return "diff", first or {"kind": "state_mismatch"}, None
-    if status == "diff":
-        proof = _differing_window(first, traces)
-        if event_counts is not None:
-            event_counts.update(_event_count_diffs(traces))
-    checkpoint = (reached, proof)
+    if status == "diff" and event_counts is not None:
+        event_counts.update(_event_count_diffs(traces))
+    checkpoint = (reached, _window_proof(first, traces))
     if report_extra_actions:
         checkpoint += (catalog,)
     return status, first, checkpoint

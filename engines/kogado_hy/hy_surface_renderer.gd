@@ -653,6 +653,39 @@ func advance_window_weather(delta: float, simple: bool) -> bool:
 	return changed
 
 
+# Only an already-published, stable click wait may advance the particle
+# clock without painting. Other phases keep their usual render/update order.
+func can_step_idle_rain(vm: SR01ScriptVM, presented: Dictionary, stage: Dictionary,
+		visible_chars: float, effect_mode: int) -> bool:
+	var perspective := bool(stage.get("perspective_rain", false))
+	return vm.waiting_click and not vm.waiting_choice and not vm.waiting_stage and not vm.revealing_text \
+		and vm.pause_phase == SR01ScriptVM.Pause.NONE and not vm.visibility_yield and vm.wait_timer_ms <= 0 \
+		and visible_chars >= float(vm.message_buffer.length()) and not is_transition_active() and not avg_has_capture() \
+		and (vm.rain_active or (perspective and stage.get("bg_id") == vm.active_bg)) \
+		and presented.get("waiting_click", false) and presented.get("bg_id") == vm.active_bg \
+		and presented.get("rain_active") == vm.rain_active and presented.get("perspective_rain", false) == perspective \
+		and presented.get("rain_level") == vm.rain_level and presented.get("effect_mode") == effect_mode
+
+
+func advance_idle_script_rain(rain_time: float, presented: Dictionary) -> bool:
+	if advance_script_rain_clock(rain_time):
+		return true
+	# The image is unchanged. Keep its modal-backdrop reuse stamp current
+	# without claiming another CPU projection or texture submission.
+	presented.rain_time = rain_time
+	return false
+
+
+func advance_script_rain_clock(rain_time: float) -> bool:
+	var prior := _last_rain_time
+	_last_rain_time = rain_time
+	# Paint the first eligibility/unbound delivery. Do not spend elapsed
+	# time twice when rendering at the same timestamp as an idle tick.
+	if prior < 0.0 or rain_time < prior:
+		return true
+	return rain_time > prior and rain_effect.step(rain_time - prior)
+
+
 func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: bool = false,
 		record_weather: RetainedWeather = null) -> void:
 	if target == null or not target.is_valid():
@@ -712,10 +745,7 @@ func _render_stage_to(target: UrgalSurface, state: Dictionary, bind_weather: boo
 	# Background Rain Layer (exact script_engine.c FUN_0042d9d8 case 1: behind characters; skipped in Simple effect_mode=1)
 	var perspective := bool(state.get("perspective_rain", false))
 	if perspective or (bool(state.get("rain_active", false)) and int(state.get("effect_mode", 0)) == 0):
-		var rt := float(state.get("rain_time", 0.0))
-		if _last_rain_time >= 0.0 and rt > _last_rain_time:
-			rain_effect.step(rt - _last_rain_time)
-		_last_rain_time = rt
+		advance_script_rain_clock(float(state.get("rain_time", 0.0)))
 		if perspective:
 			rain_effect.render_perspective(target, int(state.get("rain_level", 0)))
 		else:
@@ -758,9 +788,7 @@ func _render_rain_overlay(target: UrgalSurface, rain_level: int, rain_time: floa
 	## Exact SR.exe Sreffect Foreground Rain Layer (script_engine.c FUN_0042e0a0 case 1: indices 64..64+count-1).
 	if target == null or not target.is_valid():
 		return
-	if _last_rain_time >= 0.0 and rain_time > _last_rain_time:
-		rain_effect.step(rain_time - _last_rain_time)
-	_last_rain_time = rain_time
+	advance_script_rain_clock(rain_time)
 	rain_effect.render_layer(target, rain_level, true)
 
 
