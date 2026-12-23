@@ -214,6 +214,15 @@ The accepted Play window has no playable pipe action inside it. A measured
 gap is not a row difference and closes the branch without input retry.
 A positive result's sole generated rank save must also read back exactly
 before the temporary profile is removed. No original adapter is enabled.
+For the explicit generated visual scope, the same ordered Play rows
+independently compare clef motion and above-staff pixels. Both sessions are
+authored with the same chart and art. A stationary clef requires visible
+neutral source ink and all submitted ages in the bounded window. A moving
+clef requires an attributable actual prefix and return, not exact cadence or
+every intermediate pose. The upper-art field compares qualified pre-key CPU
+samples with the known loaded opaque source, not every pixel or an inference
+that any mismatch is a missing image. Hidden/partial or interrupted evidence
+does not become a missing effect. The default pair schema remains unchanged.
 
 After importing the prepared project and building the native extension,
 run the legacy one-action checks and the multi-action suites:

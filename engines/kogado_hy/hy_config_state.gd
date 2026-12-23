@@ -152,11 +152,14 @@ static func step_typewriter_reveal(visible: float, delta: float, interval: int, 
 	return next
 
 
-func get_auto_advance_delay() -> float:
+func get_auto_advance_ticks() -> int:
 	# 436A94 / 437D95: AutoSkipWait is milliseconds; the native AUTO
 	# dispatcher uses floor(ms * 30 / 1000) with a minimum of one tick.
-	var ticks := maxi(1, floori(float(clampi(auto_delay, 0, AUTO_DELAY_MAX_MS) * 30) / 1000.0))
-	return float(ticks) / 30.0
+	return maxi(1, floori(float(clampi(auto_delay, 0, AUTO_DELAY_MAX_MS) * 30) / 1000.0))
+
+
+func get_auto_advance_delay() -> float:
+	return float(get_auto_advance_ticks()) / 30.0
 
 
 func step_auto_delay(direction: int) -> void:

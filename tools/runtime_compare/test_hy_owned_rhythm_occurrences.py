@@ -7,7 +7,7 @@ import unittest
 
 from compare import _json, compare, explore, load_profile
 from generated_explorer_pipe import GENERATED_GODOT, generated_port
-from hy_owned_rhythm_rows import FIELDS as _FIELDS, NOTE as _EVENT, note_occurrence_rows
+from hy_owned_rhythm_rows import FIELDS as _FIELDS, NOTE as _EVENT, VISUAL_FIELDS, note_occurrence_rows
 from title_channel import _HY_POINTER_EVENTS, _hy_pointer_state, _stream
 
 _PREFIX = b"HY_OWNED_NOTE_EPISODE "
@@ -50,6 +50,20 @@ class OwnedNoteOccurrenceAdmission(unittest.TestCase):
         self.assertEqual((result["status"], result["first"]["step"], result["first"]["fields"]),
                          ("diff", 1, ["judge", "points"]))
 
+    def test_visual_profile_does_not_admit_prefix_lost_layer_or_mixed_schema(self):
+        f = {"ordinal": 1, "judge": "great", "points": 35, "motion": "bounced", "key_mix": "present",
+             "treble": "animated", "upper_art": "matched_samples"}
+        row = {"event": _EVENT, "t_us": 0, "fields": f}
+        known = {"status": "observed", "rows": [row, dict(row, fields=dict(f, ordinal=2))], "end": True}
+        self.assertEqual(note_occurrence_rows(known, visual=True), (tuple(known["rows"]), None))
+        self.assertEqual(note_occurrence_rows(known), ((), "invalid"))
+        for wrongly_known in ({"treble": "animated_prefix"}, {"treble": "unverified"}, {"upper_art": "unverified"}):
+            invalid = dict(known, rows=[row, dict(row, fields=dict(f, ordinal=2, **wrongly_known))])
+            self.assertEqual(note_occurrence_rows(invalid, visual=True), ((), "invalid"))
+        unknown = {"status": "not_run", "reason": "visual_unverified", "end": True}
+        self.assertEqual(note_occurrence_rows(unknown, visual=True), ((), "visual_unverified"))
+        self.assertEqual(note_occurrence_rows(unknown), ((), "invalid"))
+
 
 @unittest.skipUnless(os.environ.get("URGAL_GENERATED_NOTE_REPORT"), "requires actual generated note observations")
 class GeneratedOwnedNoteOccurrences(unittest.TestCase):
@@ -85,12 +99,12 @@ class GeneratedOwnedNoteOccurrences(unittest.TestCase):
 
 @unittest.skipUnless(GENERATED_GODOT, "requires Godot and the imported asset-free project")
 class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
-    def walk(self, right, *, follow=False, left=0):
+    def walk(self, right, *, follow=False, left=0, visual=False):
         profile = load_profile(_stream({
-            "schema": 1, "id": "hy_generated_discovered_notes",
+            "schema": 1, "id": "hy_generated_discovered_visuals" if visual else "hy_generated_discovered_notes",
             "left": {"adapter": "hy_generated_note_reference", "fingerprint": "authored-hy-reference"},
             "right": {"adapter": "hy_generated_note_port", "fingerprint": "authored-hy-candidate"},
-            "events": {**_HY_POINTER_EVENTS, _EVENT: {"fields": _FIELDS}},
+            "events": {**_HY_POINTER_EVENTS, _EVENT: {"fields": VISUAL_FIELDS if visual else _FIELDS}},
             "route": [{"expect": "scene.ready"}],
         }))
         children = {"left": [], "right": []}
@@ -99,7 +113,7 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
         @contextmanager
         def launch(side, variant):
             with generated_port("hy_rhythm_notes", _hy_pointer_state, profile, variant, [],
-                                note_packets=packets[side], side=side) as child:
+                                note_packets=packets[side], side=side, note_visual=visual) as child:
                 children[side].append(child)
                 yield child
 
@@ -116,10 +130,13 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
         self.assertIn(("free_play", "exit"), windows, report)  # Independently discovered sibling.
         self.assertTrue(packets["left"] and packets["right"], report)
         for packet in packets["left"]:
-            rows, reason = note_occurrence_rows(packet)
+            rows, reason = note_occurrence_rows(packet, visual=visual)
             self.assertIsNone(reason)
             self.assertEqual([(r["fields"]["judge"], r["fields"]["points"]) for r in rows],
                              [("great", 35), ("great", 55)])
+            if visual:
+                self.assertEqual([(r["fields"]["treble"], r["fields"]["upper_art"]) for r in rows],
+                                 [("animated", "matched_samples")] * 2)
         return report, windows, children, packets
 
     def test_natural_return_reoffers_ordinary_selector_to_shared_explore(self):
@@ -156,3 +173,27 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
                          [["free_play", "play"]], report)
         self.assertIn({"at": ("free_play", "play"), "kind": "blocked_branch"}, report["frontier"])
         self.assertFalse(any(path[:2] == ("free_play", "play") and len(path) > 2 for path in windows), report)
+
+    def check_second_visual(self, variant, field):
+        report, windows, _, packets = self.walk(variant, left=5, visual=True)
+        play = windows[("free_play", "play")]
+        self.assertEqual((report["status"], play["first"]), ("diff", {
+            "kind": "wrong_payload", "step": 2, "event": _EVENT, "fields": [field]}), report)
+        self.assertEqual(packets["left"][0]["rows"][0], packets["right"][0]["rows"][0])
+        # Natural result, fresh selector, and exact score 90 from both remain
+        # required by the ordinary generated child lifecycle.
+
+    def test_discovered_play_detects_frozen_second_clef(self):
+        self.check_second_visual(6, "treble")
+
+    def test_discovered_play_detects_second_upper_art_omission(self):
+        self.check_second_visual(7, "upper_art")
+
+    def test_discovered_play_does_not_call_hidden_clef_stationary(self):
+        report, windows, children, packets = self.walk(8, left=5, visual=True, follow=True)
+        play = windows[("free_play", "play")]
+        self.assertEqual((play["status"], play["first"]), ("not_run", {
+            "kind": "adapter_unavailable", "side": "right"}), report)
+        self.assertEqual(packets["right"], [{"status": "not_run", "reason": "visual_unverified", "end": True}])
+        self.assertEqual([c.history for c in children["right"] if "play" in c.history], [["free_play", "play"]])
+        self.assertIn({"at": ("free_play", "play"), "kind": "blocked_branch"}, report["frontier"])

@@ -21,6 +21,13 @@ func owns(vm_id: int) -> bool:
 	return vm_id != 0 and owner == vm_id and phase != Phase.IDLE
 
 
+# A terminal crop delivery and its later HIDDEN handoff are separate.
+# Only the latter may reuse an already-submitted hidden canvas.
+func has_hidden_canvas(presented: Dictionary) -> bool:
+	return phase == Phase.HIDDEN and concealed == STEPS \
+		and presented.get("manual_mes_cut", -1) == STEPS and presented.get("mes_visible", true) == false
+
+
 func begin_hide(vm_id: int) -> void:
 	clear()
 	owner = vm_id

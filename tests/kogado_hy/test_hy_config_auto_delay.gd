@@ -1,6 +1,20 @@
 extends SceneTree
 
 const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
+const Forms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+const SlotFixture := preload("res://tests/test_hy_vm_resume.gd")
+const TICK := 1.0 / 30.0
+const PANE := Vector2i(26, 210)
+
+
+class StoryFixture extends RefCounted:
+	var bytes := PackedByteArray()
+
+	func has_entry(path: String) -> bool:
+		return path == "a01"
+
+	func read_entry(_path: String) -> PackedByteArray:
+		return bytes
 
 var _failures := 0
 
@@ -41,6 +55,7 @@ func _run() -> void:
 	cfg.set_slider_value("auto_delay", 1234)
 	_expect(is_equal_approx(cfg.get_auto_advance_delay(), 37.0 / 30.0), "native AUTO tick truncation")
 	_panel()
+	_runtime_option()
 	print("Hy AutoSkipWait failures=", _failures)
 	quit(0 if _failures == 0 else 1)
 
@@ -135,3 +150,208 @@ func _panel() -> void:
 	player._process(0.701)
 	_expect(vm.pc == 4, "new wait advances after its own full second")
 	player.free()
+
+
+func _pointer(p: KogadoHyMainPlayer, pos: Vector2i, pressed: bool) -> void:
+	var event := InputEventMouseButton.new()
+	event.position = Vector2(pos) + Vector2(0.5, 0.5)
+	event.pressed = pressed
+	event.button_index = MOUSE_BUTTON_LEFT
+	p.get_viewport().push_input(event, true)
+
+
+func _click(p: KogadoHyMainPlayer, pos: Vector2i) -> void:
+	Isolation.authored_click(p, Vector2(pos))
+
+
+func _finish_option_wipe(p: KogadoHyMainPlayer) -> void:
+	for _i in range(40):
+		if not p._page_wipe.active():
+			return
+		p._process(TICK)
+
+
+func _set_from_option(p: KogadoHyMainPlayer, ms: int) -> void:
+	p.enter_title()
+	_click(p, p.surface_renderer.title_rect("config").get_center())
+	_finish_option_wipe(p)
+	var layout := p.system_ui_renderer.config_layout
+	_expect(p.app_state == p.AppState.CONFIG_MENU and layout.uses_authored_form, "normal Option release owns the authored form")
+	if ms == 2000:
+		_click(p, layout.rect("adv_default").get_center())
+	else:
+		var rail := layout.rect("auto_delay")
+		_click(p, Vector2i(rail.position.x, rail.get_center().y))
+		for _i in range(ms / 100):
+			var marker := layout.rect("auto_delay_r").get_center()
+			var before := p.config_state.auto_delay
+			_pointer(p, marker, true)
+			_expect(p.config_state.auto_delay == before, "Auto delay arrow is release-owned")
+			_pointer(p, marker, false)
+	_click(p, layout.rect("cfg_exit").get_center())
+	_finish_option_wipe(p)
+	var restored := HyConfigState.new()
+	_expect(p.app_state == p.AppState.TITLE and restored.load_from_sandbox(p.saves) and restored.auto_delay == ms
+		and p.saves.read_bytes("SR.ini").get_string_from_ascii().contains("AutoSkipWait=%d\r\n" % ms),
+		"ordinary return writes both isolated settings and keeps %d ms" % ms)
+	p.config_state = restored
+
+
+func _start_auto(p: KogadoHyMainPlayer) -> void:
+	p.enter_title()
+	_click(p, p.surface_renderer.title_rect("start").get_center())
+	for _i in range(15):
+		if p.app_state == p.AppState.AVG and p.engine.vm.waiting_click:
+			break
+		p._process(TICK)
+	_expect(p.app_state == p.AppState.AVG and p.engine.vm.waiting_click and p.engine.vm.message_buffer == "A",
+		"normal Start reaches first generated authored click wait")
+	var auto := p.surface_renderer.subwin_rect("MesAuto").get_center()
+	_pointer(p, auto, true)
+	_expect(not p.avg_auto_mode, "actual Auto down does not select")
+	_pointer(p, auto, false)
+	_expect(p.avg_auto_mode and p.avg_auto_accum == 0.0, "actual Auto release starts the waiting lane")
+
+
+func _boundary(p: KogadoHyMainPlayer, deltas: Array, label: String) -> void:
+	_start_auto(p)
+	var vm := p.engine.vm
+	var area := p.surface_renderer.subwin_rect("MesText")
+	var origin := area.position + Vector2i(0, p.surface_renderer.font._font_size - 3)
+	var first := [0, 0]
+	var delivery := [0]
+	var saw_ink := func(sequence: int, _usec: int, image: Image) -> void:
+		if first[0] == 0 and image.get_pixelv(origin + Vector2i(4, 0)) == Color.WHITE:
+			first.assign([delivery[0], sequence])
+	_expect(p.framebuffer.surface.image.get_pixelv(origin) == Color.WHITE
+		and p.framebuffer.surface.image.get_pixelv(origin + Vector2i(4, 0)) != Color.WHITE,
+		"actual first-dialogue and fresh-dialogue pixels are distinct")
+	p.framebuffer.canvas_submitted.connect(saw_ink)
+	var original_wait := vm.pc
+	for i in deltas.size():
+		delivery[0] = i + 1
+		p._process(deltas[i])
+		if i < deltas.size() - 1:
+			_expect(vm.waiting_click and vm.pc == original_wait and first[0] == 0, "no premature Auto dispatch: " + label)
+	var exact: bool = first[0] == deltas.size() and vm.dialogue_log.size() == 2 and vm.message_buffer == "B"
+	if not exact:
+		delivery[0] += 1
+		p._process(TICK)
+	_expect(exact, "first fresh CPU ink belongs to the exact configured deadline: " + label)
+	p.framebuffer.canvas_submitted.disconnect(saw_ink)
+	p._process(0.0)
+	_expect(vm.waiting_click and vm.dialogue_log.size() == 2 and p.avg_auto_accum == 0.0,
+		"new authored wait gets no leftover frame debt")
+	print("Hy Auto Option ", label, " expected=", deltas.size(), " submitted=", first[0])
+
+
+func _hold_controls(p: KogadoHyMainPlayer) -> void:
+	var auto := p.surface_renderer.subwin_rect("MesAuto").get_center()
+	for action in ["hide", "disable", "voice"]:
+		_start_auto(p)
+		var vm := p.engine.vm
+		p._process(0.1)
+		if action == "hide":
+			_click(p, p.surface_renderer.subwin_rect("MesLook").get_center())
+			for _i in range(6):
+				p._process(TICK)
+			p._process(0.25)
+			_expect(p.manual_mes_is_hidden(), "dialogue hold keeps its own input owner")
+			_click(p, PANE)
+			for _i in range(6):
+				p._process(TICK)
+		elif action == "disable":
+			_click(p, auto)
+			p._process(0.3)
+			_expect(not p.avg_auto_mode, "ordinary Auto release really disables the scheduler")
+			_click(p, auto)
+		else:
+			# Dummy audio has a genuine active voice. Normal Auto does
+			# not invent a voice gate or cut it like explicit Skip.
+			var sample := AudioStreamWAV.new()
+			var pcm := PackedByteArray()
+			pcm.resize(22050)
+			sample.data = pcm
+			var voice := p.audio_mgr.voice_player
+			voice.stream = sample
+			voice.play()
+			_expect(voice.playing, "test voice transport is actually active")
+		p._process(0.1 - 0.000001)
+		p._process(0.0)
+		_expect(vm.waiting_click and vm.message_buffer == "A", "no new elapsed time leaks through " + action)
+		p._process(0.000001)
+		_expect(vm.message_buffer == "B" and (action != "voice" or p.audio_mgr.voice_player.playing),
+			"existing elapsed ownership and voice transport retained: " + action)
+	_start_auto(p)
+	p._process(0.15)
+	_click(p, PANE) # Manual early advance must reset this wait's clock and compensation.
+	p._process(0.0)
+	p._process(0.2 - 0.000001)
+	_expect(p.engine.vm.waiting_click and p.engine.vm.message_buffer == "B", "manual early advance gives the next wait a fresh budget")
+	p._process(0.000001)
+	_expect(p.engine.vm.message_buffer == "C", "new wait reaches the same configured boundary independently")
+
+
+func _runtime_option() -> void:
+	var p := KogadoHyMainPlayer.new()
+	if not Isolation.attach(root, p):
+		p.free()
+		_expect(false, "isolated runtime Option player")
+		return
+	p.set_process(false)
+	p.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	p.framebuffer.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.framebuffer.position = Vector2.ZERO
+	p.framebuffer.size = Vector2(640, 480)
+	p.engine.profile = SrTitleProfile.new()
+	p.system_data.authored_reads.load_from(p.saves)
+	p.engine.vm = SR01ScriptVM.new()
+	p._connect_vm_signals()
+	var r := p.surface_renderer
+	r._surface_cache["SR/TitleBack"] = UrgalSurface.new(640, 480, Color.BLACK)
+	for key in ["TitleStart", "TitleOption"]:
+		r._surface_cache["SR/" + key] = UrgalSurface.new(46, 66, Color.DARK_BLUE)
+	r._surface_cache["SR/MesAuto"] = UrgalSurface.new(17, 119, Color.GREEN)
+	r.set_title_form(Forms.title())
+	var src := StoryFixture.new()
+	var builder := SlotFixture.new()
+	src.bytes = builder.make_script().slice(0, 66)
+	builder.free()
+	# Authored instant A; WAIT; clear and output B; WAIT; clear and output C; WAIT.
+	var ops := ("010000000000450001000100000040004900420001000200000040004900"
+		+ "4200010003000000400049000f00").hex_decode()
+	var strings := PackedByteArray([3, 0, 65, 3, 0, 66, 3, 0, 67])
+	src.bytes.encode_u32(32, 14 + ops.size())
+	src.bytes.encode_u32(40, 66 + ops.size())
+	src.bytes.encode_u32(44, strings.size())
+	src.bytes.encode_u32(48, 3)
+	src.bytes.encode_u32(52, 14 + ops.size())
+	src.bytes.encode_u32(60, ops.size())
+	src.bytes.append_array(ops)
+	src.bytes.append_array(strings)
+	p.vfs.mount_provider("Script", src)
+	for i in range(3):
+		var ink := Image.create_empty(1, 1, false, Image.FORMAT_RGBA8)
+		ink.fill(Color.WHITE)
+		r.font._glyph_cache[65 + i] = {"img": ink, "off": Vector2i(i * 4, 0), "adv": 8}
+	_set_from_option(p, 200)
+	for hz in [30, 60, 120]:
+		var deltas := []
+		deltas.resize(hz / 5)
+		deltas.fill(1.0 / hz)
+		_boundary(p, deltas, "200ms %dHz" % hz)
+	_boundary(p, [0.2 - 0.000001, 0.0, 0.000001], "200ms 1us short plus zero")
+	_hold_controls(p)
+	_set_from_option(p, 500)
+	_boundary(p, [TICK / 2, TICK / 4, TICK * 1.25, 0.0, TICK * 2.25, TICK * 3.5,
+		TICK, TICK * 5, TICK * 1.25], "500ms jitter")
+	var micros := [57836, 31052, 4908, 70993, 159641, 62846, 28967, 83757]
+	_boundary(p, micros.map(func(us: int) -> float: return us / 1000000.0), "500ms mixed microseconds")
+	_set_from_option(p, 2000)
+	var default_deltas := []
+	default_deltas.resize(120)
+	default_deltas.fill(1.0 / 60.0)
+	_boundary(p, default_deltas, "2000ms default 60Hz")
+	_set_from_option(p, 0)
+	_boundary(p, [0.0, TICK / 2, 0.0, TICK / 2], "0ms minimum logical tick")
+	p.free()

@@ -4,7 +4,8 @@ extends "res://tests/kogado_hy/test_hy_launcher.gd"
 # gestures come from the current offered path and live chart projection.
 const Sequence := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_occurrences.gd")
 const KEY_BUS := &"GeneratedRhythmKeyOnly"
-const RETURN_MODES := ["normal", "flat", "silent", "gap", "normal-alt"]
+const RETURN_MODES := ["normal", "flat", "silent", "gap", "normal-alt",
+	"visual-normal", "visual-clef", "visual-upper", "visual-hidden"]
 
 
 class FlatVisualModel extends HyMusicuController:
@@ -30,6 +31,40 @@ class FlatRenderer extends HyMusicuRenderer:
 		view.current_pcm_pos = chart.current_pcm_pos
 		view._visual_tick = chart._visual_tick
 		super._render_scrolling_notes(view, sheet)
+
+
+class SecondVisualFoil extends HyMusicuRenderer:
+	var kind := ""
+	var _flat_clef := false
+	var _hide_clef := false
+	var _transparent := UrgalSurface.new(96, 240, Color.TRANSPARENT)
+
+	func render_musicu_frame(chart: HyMusicuController, tick: int = 0, publish: bool = true) -> bool:
+		if chart.notes.size() != 2:
+			return super.render_musicu_frame(chart, tick, publish)
+		var first := int(chart.notes[0].get("hit_visual_tick", -1))
+		var second := int(chart.notes[1].get("hit_visual_tick", -1))
+		_flat_clef = kind == "clef" and second >= 0
+		var between := first >= 0 and chart._visual_tick > first + RhythmWindow.MAX_TICKS \
+			and (second < 0 or chart._visual_tick <= second + RhythmWindow.MAX_TICKS)
+		_hide_clef = kind == "hidden" and between
+		var background := song_bg_surface
+		if kind == "upper" and between:
+			song_bg_surface = null # Only this paint omits the still loaded authored source.
+		var rendered := super.render_musicu_frame(chart, tick, publish)
+		song_bg_surface = background
+		return rendered
+
+	func _clef_surface(source: UrgalSurface) -> UrgalSurface:
+		if _hide_clef:
+			return _transparent # Unknown neutral ink, not certified stationary motion.
+		if not _flat_clef:
+			return super._clef_surface(source)
+		var phase := _clef_phase
+		_clef_phase = 2
+		var neutral := super._clef_surface(source)
+		_clef_phase = phase
+		return neutral
 
 
 static func _make_owned_pair(game: String, kind: String, shape: int, returning := false) -> void:
@@ -61,8 +96,13 @@ static func _cue(hz: int, blank: bool) -> PackedByteArray:
 
 
 static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
+	var foil: HyMusicuRenderer
 	if kind == "flat":
-		var foil := FlatRenderer.new()
+		foil = FlatRenderer.new()
+	elif kind in ["clef", "upper", "hidden"]:
+		foil = SecondVisualFoil.new()
+		foil.kind = kind
+	if foil != null:
 		foil.configure(p.surface_renderer)
 		foil.set_musicu_form(p.engine.get_dfm_form("TMusicUnit"))
 		p.musicu_renderer = foil
@@ -73,7 +113,8 @@ static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
 	p.system_data.unlocked_bgm.assign([1, 2])
 
 
-func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary, sealed: Dictionary) -> Dictionary:
+func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary, sealed: Dictionary,
+		visual := false) -> Dictionary:
 	var p := session._player
 	var owner := session._rhythm_owner()
 	var chart := p.engine.musicu
@@ -87,7 +128,7 @@ func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary,
 	chart.note_committed.connect(commit)
 	chart.key_received.connect(key)
 	var window := Sequence.new()
-	sealed.episode = await window.capture(session, KEY_BUS)
+	sealed.episode = await window.capture(session, KEY_BUS, visual)
 	sealed.old_first = window.first_window
 	chart.note_committed.disconnect(commit)
 	chart.key_received.disconnect(key)
@@ -96,15 +137,16 @@ func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary,
 
 
 static func _stage_return_pair(game: String, mode: String) -> void:
-	_make_owned_pair(game, mode.trim_suffix("-alt"), int(mode.ends_with("-alt")), true)
+	_make_owned_pair(game, mode.trim_prefix("visual-").trim_suffix("-alt"), int(mode.ends_with("-alt")), true)
 
 
 func _prepare_return_pair(p: KogadoHyMainPlayer, mode: String) -> Callable:
-	var kind := mode.trim_suffix("-alt")
+	var kind := mode.trim_prefix("visual-").trim_suffix("-alt")
 	_setup_pair_player(p, kind)
+	var visual := mode.begins_with("visual-")
 	return func(session: OwnedPointerSession) -> Dictionary:
 		# Each ordinary Play obtains its own bounded same-transport episode.
-		return await _sample_pair(session, kind, {"chart": null, "commits": [], "keys": 0}, {})
+		return await _sample_pair(session, kind, {"chart": null, "commits": [], "keys": 0}, {}, visual)
 
 
 func _audit_case(kind: String, shape: int) -> Dictionary:
