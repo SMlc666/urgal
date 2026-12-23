@@ -1228,7 +1228,9 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
         import compare_entis_owned as owned
 
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
-        for layout in ("story-advance", "story-advance-direct", "story-advance-ambiguous",
+        for layout in ("story-advance", "story-advance-direct", "story-advance-direct-global",
+                       "story-advance-direct-foreign", "story-advance-window-global",
+                       "story-advance-window-foreign", "story-advance-ambiguous",
                        "story-advance-mouse", "story-advance-no-output"):
             with self.subTest(layout=layout), _stage_entis_fixture(self, layout) as (project, game), \
                     patch.object(owned, "_import_owned_port", return_value=None):
@@ -1240,7 +1242,8 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
                 self.assertEqual((report["original"], rc), ("not_run", 3), report)
                 right = report["right"]
                 self.assertEqual(right["verified_new_game"], 1, report)
-                if layout in ("story-advance", "story-advance-direct"):
+                if layout in ("story-advance", "story-advance-direct", "story-advance-direct-global",
+                              "story-advance-window-global", "story-advance-window-foreign"):
                     self.assertEqual(right["verified_story_advances"], 2, report)
                     self.assertEqual(right["frontier"], "action_limit", report)
                     self.assertEqual(right["verified_steps"], 8, report)
@@ -1248,7 +1251,8 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
                     self.assertNotIn("verified_story_advances", right)
                     self.assertEqual(right["frontier"], "actions_unverified", report)
                     expected = {"story-advance-ambiguous": "keyboard_mapping_ambiguous",
-                                "story-advance-mouse": "no_keyboard_mapping"}[layout]
+                                "story-advance-mouse": "no_keyboard_mapping",
+                                "story-advance-direct-foreign": "filter_window_mismatch"}[layout]
                     self.assertEqual(right["story_frontier"], expected, report)
 
     def test_actual_start_proves_only_the_current_projected_story_wait(self):

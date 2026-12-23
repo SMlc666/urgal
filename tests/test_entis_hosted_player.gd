@@ -174,7 +174,7 @@ const GENERATED_CANCEL_INDEX := {"config": 19, "continue": 37, "popup": 63}
 const STAGED_CANCEL_INDEX := {"config": 9, "continue": 12, "popup": 25}
 
 
-static func _staged_discovery_objects(story := false) -> PackedByteArray:
+static func _staged_discovery_objects(story := false, foreign_window := false) -> PackedByteArray:
 	# The VM resolves the native UI window from the fifth data entry.
 	var classes := {"form": "Sprite", "config": "Sprite", "continue": "Sprite", "popup": "Sprite",
 		"window": "Window", "receipt": "WndSpriteCmd", "next_command": "WndSpriteCmd", "skin": "ResourceManager"}
@@ -182,6 +182,8 @@ static func _staged_discovery_objects(story := false) -> PackedByteArray:
 		classes[mode + "_filter"] = "InputFilter"
 	if story:
 		classes.merge({"story_screen": "AdvScreen", "story_message": "MessageFrame", "story_sprite": "MessageSprite", "story_filter": "InputFilter"})
+		if foreign_window:
+			classes["other_window"] = "Window"
 	var bytes := _u32(classes.size())
 	for name: String in classes:
 		bytes += _name(name) + _u32(0x80000000) + _u32(0) + _name(classes[name])
@@ -215,10 +217,14 @@ static func _generated_story_code(entries: Dictionary, start: int, control: Stri
 	code += _story_field("story_message", "msprMess", _csx_data("form" if control == "story-foreign" else "story_sprite"))
 	code += _csx_attach_root("story_sprite")
 	var advances := control.begins_with("story-advance")
-	var receiver := "story_filter" if control == "story-advance-direct" else "window"
+	var receiver := "story_filter" if control.begins_with("story-advance-direct") else "window"
 	if advances:
 		code += _csx_data("story_filter") + _csx_string("story.xml") + _csx_call("LoadInputFilter", 2, true) + PackedByteArray([1])
-		if receiver == "window":
+		if control.ends_with("-global"):
+			code += _csx_data("story_filter") + _csx_int(0) + _csx_call("OpenFilter", 2, true) + PackedByteArray([1])
+		elif control.ends_with("-foreign"):
+			code += _csx_data("story_filter") + _csx_int(0) + _csx_data("other_window") + _csx_call("OpenFilter", 3, true) + PackedByteArray([1])
+		elif receiver == "window":
 			code += _csx_data("story_filter") + _csx_int(0) + _csx_data("window") + _csx_call("OpenFilter", 3, true) + PackedByteArray([1])
 	var next_message := code.size()
 	code += _story_field("story_message", "isShowBlinkHit", _csx_int(0))
@@ -355,7 +361,7 @@ static func _write_discovery_fixture(path: String, keep_title := false, form_own
 	for name: String in entries:
 		functions += _u32(entries[name]) + _name(name)
 	code += _csx_int(7) + PackedByteArray([9, 0])
-	_write_program(path, code, functions, _staged_discovery_objects(story) if staged else PackedByteArray())
+	_write_program(path, code, functions, _staged_discovery_objects(story, story_control.begins_with("story-advance") and story_control.ends_with("-foreign")) if staged else PackedByteArray())
 
 
 static func _write_fixture_bytes(path: String, bytes: PackedByteArray) -> bool:
@@ -408,7 +414,7 @@ static func _staged_entis_forms(config_button: bool, story := false) -> PackedBy
 # forms and input XML through its ordinary launcher/CSX runtime.
 func _stage_entis_input_fixture(args: PackedStringArray) -> void:
 	var dir := DirAccess.open(args[0]) if args.size() == 2 and args[0].is_absolute_path() else null
-	if dir == null or args[1] not in ["both", "continue-only", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"] \
+	if dir == null or args[1] not in ["both", "continue-only", "story", "story-unready", "story-foreign", "story-advance", "story-advance-direct", "story-advance-direct-global", "story-advance-direct-foreign", "story-advance-window-global", "story-advance-window-foreign", "story-advance-ambiguous", "story-advance-mouse", "story-advance-no-output"] \
 			or not dir.get_directories().is_empty() or not dir.get_files().is_empty():
 		quit(2)
 		return
