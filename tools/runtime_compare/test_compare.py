@@ -1904,6 +1904,8 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             "live_overlap": {"status": "not_run", "reason": "note_overlap"},
         }
         expected["live_long"] = expected["live"]
+        expected["live_post_late_miss"] = {**expected["live"], "treble": "unverified"}
+        expected["live_post_early_miss"] = {"status": "not_run", "reason": "post_hit_miss_interference"}
         for case in (*expected, "disabled", "no_audio"):
             with self.subTest(case=case), _stage_hy_fixture(self, rhythm=case) as (project, game):
                 histories = []

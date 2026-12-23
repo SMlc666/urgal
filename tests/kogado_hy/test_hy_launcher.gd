@@ -381,6 +381,14 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 					chart = "88200,1,key1,d\n88280,1,key1,f\n238140,2.7,key1,i\n423360,4.8,key1,d"
 				"live_far":
 					chart = "1411200,16,key1,v"
+				"live_post_late_miss":
+					# A later independently rendered row expires after the
+					# target's fifth bounce pose, but before the clef can seal.
+					chart = "88200,1,key1,d\n111132,1.26,key1,l\n352800,4,key1,w"
+				"live_post_early_miss":
+					# A non-QWERTY row can't own a glyph/key, but the ordinary
+					# chart still expires it while the target is animating.
+					chart = "79380,0.9,key1,!\n88200,1,key1,d\n352800,4,key1,w"
 			_write_pack_entries(directory.path_join("Song.pak"), {"songtitle": button,
 				"song": chart.to_ascii_buffer(),
 				"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()})
@@ -406,7 +414,7 @@ static func _generated_rhythm_adp(samples: int) -> PackedByteArray:
 
 # One-way setup for testing the real child entry on the same generated assets.
 func _stage_title_fixture(args: PackedStringArray) -> void:
-	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap"]):
+	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -1035,6 +1043,20 @@ func _check_typed_rhythm_outputs() -> void:
 		and RhythmWindow.admit_refusal({"status": "not_run", "reason": "candidate_stale", "raw": 1}).is_empty(),
 		"Only finite closed rhythm refusal labels cross admission")
 	_check_post_hit_clock_guard()
+	_check_post_hit_commit_guard()
+
+
+func _check_post_hit_commit_guard() -> void:
+	const M := preload("res://engines/kogado_hy/musicu_controller.gd")
+	var pcm := 100_000
+	var start := pcm + M.WIN_BAD
+	_check(RhythmWindow._post_commit_issue(M.Judgment.MISS, 0, pcm, pcm - 1, start, true).is_empty()
+		and RhythmWindow._post_commit_issue(M.Judgment.MISS, 0, pcm, pcm, start, true) == "post_hit_miss_interference"
+		and RhythmWindow._post_commit_issue(M.Judgment.MISS, 0, pcm, pcm - 1, start - 1, true) == "post_hit_miss_interference"
+		and RhythmWindow._post_commit_issue(M.Judgment.MISS, 0, pcm, pcm - 1, start, false) == "post_hit_miss_interference"
+		and RhythmWindow._post_commit_issue(M.Judgment.BAD, 0, pcm, pcm - 1, start, true) == "post_hit_competing_commit"
+		and RhythmWindow._post_commit_issue(M.Judgment.MISS, 1, pcm, pcm - 1, start, true) == "post_hit_competing_commit",
+		"Only a zero-score elapsed later MISS can keep a complete target trace")
 
 
 func _check_post_hit_clock_guard() -> void:
@@ -1058,7 +1080,7 @@ func _check_post_hit_clock_guard() -> void:
 
 
 func _run_rhythm_window_fixture(expected: String) -> void:
-	if expected not in ["bounced", "stationary", "unchanged_clef", "missing_upper_art", "quiet_mix", "unknown_glyph", "next_note"]:
+	if expected not in ["bounced", "stationary", "unchanged_clef", "missing_upper_art", "quiet_mix", "unknown_glyph", "next_note", "post_hit"]:
 		quit(2)
 		return
 	root.size = Vector2i(640, 480)
@@ -1076,11 +1098,33 @@ func _run_rhythm_window_fixture(expected: String) -> void:
 	quit(0 if failures == 0 else 1)
 
 
+# Deliberate controls happen only after the fixture's real viewport hit.
+func _perturb_rhythm_post(mode: String) -> void:
+	if mode == "live_post_paint_gap":
+		OS.delay_msec(int(RhythmWindow.MAX_GAP_US / 1000) + 30)
+		return
+	var event := InputEventKey.new()
+	event.keycode = KEY_ESCAPE if mode == "live_post_owner" else KEY_A
+	event.physical_keycode = event.keycode
+	event.unicode = 0 if mode == "live_post_owner" else "a".unicode_at(0)
+	event.pressed = true
+	root.push_input(event, true)
+	var up := event.duplicate() as InputEventKey
+	up.pressed = false
+	root.push_input(up, true)
+
+
 func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> void:
-	var modes := ["live", "live_alt"] if expected != "next_note" else [
-		"live_long", "live_overlap", "live_skip_overlap", "live_hidden", "live_far", "live_stale"]
+	var modes := ["live", "live_alt"]
+	if expected == "next_note":
+		modes = ["live_long", "live_overlap", "live_skip_overlap", "live_hidden", "live_far", "live_stale"]
+	elif expected == "post_hit":
+		modes = ["live_post_late_miss", "live_post_early_miss", "live_post_extra_key",
+			"live_post_paint_gap", "live_post_owner", "live_overlap"]
 	var stops := {"live_overlap": "note_overlap", "live_hidden": "note_projection_unobserved",
-		"live_far": "progress_budget", "live_stale": "candidate_stale"}
+		"live_far": "progress_budget", "live_stale": "candidate_stale",
+		"live_post_early_miss": "post_hit_miss_interference", "live_post_extra_key": "post_hit_competing_input",
+		"live_post_paint_gap": "post_hit_paint_gap", "live_post_owner": "post_hit_owner_changed"}
 	for mode: String in modes:
 		var temp := DirAccess.create_temp("urgal-owned-rhythm-live")
 		if temp == null:
@@ -1093,7 +1137,8 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 			_check(false, "Generated live rhythm launcher")
 			return
 		var witness := RhythmWindow.new()
-		var seen := {"calls": 0, "bound": 0, "keys": 0, "lead": 0, "interfered": false}
+		var seen := {"calls": 0, "bound": 0, "keys": 0, "lead": 0, "interfered": false,
+			"hits": 0, "misses": 0, "late": false, "target": -1, "before_miss": []}
 		var capture := func(player_session: OwnedPointerSession) -> Dictionary:
 			seen.calls += 1
 			_check(player_session._busy and player_session._settled_state().get("scene") == "rhythm_ready",
@@ -1117,11 +1162,25 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 					up.pressed = false
 					root.push_input(up, true)
 					seen.interfered = witness._row.judged
+			var commit := func(pcm: int, _symbol: String, tier: int, points: int, _stamp: int) -> void:
+				if tier == HyMusicuController.Judgment.MISS:
+					seen.misses += 1
+					seen.late = pcm > seen.target
+					seen.before_miss = witness._poses.duplicate()
+				elif tier in [HyMusicuController.Judgment.GOOD, HyMusicuController.Judgment.GREAT] and points > 0:
+					seen.hits += 1
+					seen.target = pcm
+					if mode in ["live_post_extra_key", "live_post_paint_gap", "live_post_owner"]:
+						_perturb_rhythm_post.call_deferred(mode)
 			chart.key_received.connect(key)
+			if expected == "post_hit":
+				chart.note_committed.connect(commit)
 			witness.candidate_bound.connect(bound)
 			var media := await witness.capture(player_session)
 			witness.candidate_bound.disconnect(bound)
 			chart.key_received.disconnect(key)
+			if expected == "post_hit":
+				chart.note_committed.disconnect(commit)
 			return media
 		var session := OwnedPointerSession.new(host, Callable(), 7000, false, false, false, false,
 			true, Callable(), capture)
@@ -1151,9 +1210,14 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 			_check(not result.has("rhythm_window"), "No rhythm sidecar outside ordinary Play")
 			visits[action] = int(visits.get(action, 0)) + 1
 			offer = session.observe()
-		_check(played.get("kind") == "action" and played.get("accepted") == "play"
-			and played.get("state", {}).get("scene") == "rhythm_ready" and seen.calls == 1,
-			"Same owner must stay live through the Play-sidecar return")
+		if mode == "live_post_owner":
+			_check(played.get("kind") == "incomplete" and played.get("accepted") == "play"
+				and played.get("reason") == "successor_unobserved" and not played.has("state") and seen.calls == 1,
+				"An ordinary Escape that retires the owner cannot certify a ready successor")
+		else:
+			_check(played.get("kind") == "action" and played.get("accepted") == "play"
+				and played.get("state", {}).get("scene") == "rhythm_ready" and seen.calls == 1,
+				"Same owner must stay live through the Play-sidecar return")
 		var observed: Dictionary = played.get("rhythm_window", {})
 		var wanted := {"status": "observed", "note_motion": "stationary" if expected == "stationary" else "bounced",
 			"treble": "unchanged_samples" if expected == "unchanged_clef" else "animated",
@@ -1162,9 +1226,22 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 		var stop: String = "glyph_source_unavailable" if expected == "unknown_glyph" else stops.get(mode, "")
 		if not stop.is_empty():
 			wanted = {"status": "not_run", "reason": stop}
+		var late_miss := mode == "live_post_late_miss"
+		if late_miss:
+			wanted["treble"] = "unverified"
+		var domains := 0 if not stop.is_empty() else (4 if late_miss else 5)
 		var admitted := RhythmWindow.admit_outputs(observed)
-		var matched := observed == wanted and admitted.size() == (0 if not stop.is_empty() else 5) 			and RhythmWindow.admit_refusal(observed) == stop
-		if mode == "live_stale":
+		var matched := observed == wanted and admitted.size() == domains and RhythmWindow.admit_refusal(observed) == stop
+		if late_miss:
+			matched = matched and not admitted.has("treble") and seen.hits == 1 and seen.misses == 1 and seen.late \
+				and seen.before_miss == [16, 12, 8, 4, 0] and seen.keys == 1 and seen.bound == 1
+		elif mode == "live_post_early_miss":
+			matched = matched and seen.hits == 1 and seen.misses == 1 and not seen.late \
+				and seen.before_miss.size() < 5 and seen.keys == 1 and seen.bound == 1
+		elif mode.begins_with("live_post_"):
+			matched = matched and seen.hits == 1 and seen.misses == 0 and seen.bound == 1 \
+				and seen.keys == (2 if mode == "live_post_extra_key" else 1)
+		elif mode == "live_stale":
 			matched = matched and seen.interfered and seen.keys == 1 and seen.bound == 1
 		elif not stop.is_empty():
 			matched = matched and seen.keys == 0 and seen.bound == 0
@@ -1172,7 +1249,8 @@ func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> vo
 			matched = matched and seen.keys == 1 and seen.bound == 1
 			if mode in ["live_long", "live_skip_overlap"]:
 				matched = matched and int(seen.lead) > 2 * HyMusicuController.AUDIO_UNITS_PER_SEC
-		_check(matched, "Generated live rhythm window %s: %s (expected %s)" % [mode, observed, wanted])
+		_check(matched, "Generated live rhythm window %s: %s (expected %s; ingresses %s, hits %s, misses %s)" %
+			[mode, observed, wanted, seen.keys, seen.hits, seen.misses])
 		if matched:
 			print("HY_OWNED_RHYTHM_WINDOW=PASS ", mode, " ", expected)
 		host.stop_game()

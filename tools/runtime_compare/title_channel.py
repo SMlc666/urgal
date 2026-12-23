@@ -453,8 +453,9 @@ _HY_RHYTHM_WINDOW_REFUSALS = frozenset({
     "rhythm_unverified", "invalid_window", "owner_changed", "glyph_source_unavailable", "no_manual_note",
     "chart_budget", "note_overlap", "progress_budget", "clock_regressed", "clock_stalled",
     "candidate_stale", "input_unverified", "projection_budget", "note_projection_unobserved",
-    "candidate_window_elapsed", "wall_budget", "key_or_paint_unverified", "post_hit_unverified",
-    "post_hit_clock_unobserved",
+    "candidate_window_elapsed", "wall_budget", "key_or_paint_unverified",
+    "post_hit_owner_changed", "post_hit_paint_gap", "post_hit_competing_input",
+    "post_hit_competing_commit", "post_hit_miss_interference", "post_hit_clock_unobserved",
 })
 _HY_RHYTHM_WINDOW_FIELDS = {
     "note_motion": {"bounced", "stationary"},

@@ -286,8 +286,13 @@ The typed admission projects only independently observed domains, never
 an unverified or contaminated packet as a difference. The generated
 `test_hy_launcher.gd -- --test-owned-rhythm-window bounced` opts into the
 real-clock check; `next_note` exercises long leads, overlapping and
-obscured notes, progress refusal, and normally consumed stale input. The
-ordinary launcher suite checks only deterministic admission and limits.
+obscured notes, progress refusal, and normally consumed stale input.
+`post_hit` distinguishes a later natural miss after a completed note
+trace from interference before the trace has settled. A later miss
+invalidates any clef result but cannot alter already rendered note
+poses; extra inputs, ambiguous commits, owner loss, and cadence gaps
+still refuse the window. The ordinary launcher suite checks only
+deterministic admission and limits.
 No chart IDs, times, pixels, or samples leave the witness. The protected
 opt-in runner can admit the same bounded scalar witness, never an
 original-game or media-comparison result.

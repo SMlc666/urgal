@@ -548,7 +548,8 @@ func _draw_stage_halo() -> void:
 		framebuffer.surface.blit_rect(_next_stage_surface, Rect2i(0, 0, WIDTH, HEIGHT), Vector2i.ZERO)
 
 
-func set_transition_progress(progress: float) -> void:
+func set_transition_progress(progress: float) -> bool:
+	var before := _transition_progress
 	_transition_progress = clampf(progress, 0.0, 1.0)
 	if _transition_progress >= 1.0:
 		_retained_weather = null
@@ -556,6 +557,7 @@ func set_transition_progress(progress: float) -> void:
 		if _stage_effect != null and _stage_effect.paint == HyStageTransition.Paint.WATER and _stage_water != null:
 			_stage_water = null
 		_stage_effect = null
+	return _transition_progress != before
 
 
 func is_transition_active() -> bool:

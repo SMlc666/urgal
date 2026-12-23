@@ -21,8 +21,9 @@ const REFUSALS := [
 	"rhythm_unverified", "invalid_window", "owner_changed", "glyph_source_unavailable", "no_manual_note",
 	"chart_budget", "note_overlap", "progress_budget", "clock_regressed", "clock_stalled",
 	"candidate_stale", "input_unverified", "projection_budget", "note_projection_unobserved",
-	"candidate_window_elapsed", "wall_budget", "key_or_paint_unverified", "post_hit_unverified",
-	"post_hit_clock_unobserved",
+	"candidate_window_elapsed", "wall_budget", "key_or_paint_unverified",
+	"post_hit_owner_changed", "post_hit_paint_gap", "post_hit_competing_input",
+	"post_hit_competing_commit", "post_hit_miss_interference", "post_hit_clock_unobserved",
 ]
 const OUTPUTS := {
 	"note_motion": ["bounced", "stationary"],
@@ -68,6 +69,8 @@ var _paint_seq := -1
 var _last_paint_us := -1
 var _in_down := false
 var _receipt_ok := true
+var _hit_authenticated := false
+var _post_refusal := ""
 var _keys := 0
 var _commits := 0
 var _hit_tick := -1
@@ -79,6 +82,7 @@ var _clef_points: Array[Vector2i] = []
 var _clef_pre := PackedInt32Array()
 var _clef_changed := false
 var _clef_returned := false
+var _clef_interrupted := false
 
 
 func capture(session: Session) -> Dictionary:
@@ -257,7 +261,13 @@ func _painted(fb: UrgalFramebuffer, chart: HyMusicuController, seq: int) -> void
 		if observed_ms >= _post_end_ms or not _sample_clock(observed_ms, chart.current_pcm_pos):
 			return
 		if _last_paint_us >= 0 and _canvas_us - _last_paint_us > MAX_GAP_US:
-			_receipt_ok = false
+			if _hit_authenticated:
+				_refuse_post("post_hit_paint_gap")
+			else:
+				_receipt_ok = false
+			return
+		if not _post_refusal.is_empty():
+			return
 	_paint_seq = seq
 	_paint_cursor = chart.current_pcm_pos
 	_last_paint_us = _canvas_us
@@ -276,7 +286,7 @@ func _painted(fb: UrgalFramebuffer, chart: HyMusicuController, seq: int) -> void
 		while _poses.size() < age:
 			_poses.append(-99)
 		_poses.append(_dy())
-	if not _clef_pre.is_empty():
+	if not _clef_pre.is_empty() and not _clef_interrupted:
 		var clef := _ink(_clef_points)
 		if clef != _clef_pre:
 			_clef_changed = true
@@ -291,12 +301,40 @@ func _dy() -> int:
 	return hits[0] if hits.size() == 1 else -99
 
 
+func _refuse_post(reason: String) -> void:
+	if _post_refusal.is_empty():
+		_post_refusal = reason
+
+
 func _key_received(key: String, _stamp: int) -> void:
 	_keys += 1
-	_receipt_ok = _receipt_ok and _in_down and key == _key and _keys == 1
+	if _hit_authenticated:
+		_refuse_post("post_hit_competing_input")
+	else:
+		_receipt_ok = _receipt_ok and _in_down and key == _key and _keys == 1
+
+
+static func _post_commit_issue(tier: int, points: int, pcm: int, target: int, start: int,
+		note_sealed: bool) -> String:
+	if tier != M.Judgment.MISS or points != 0:
+		return "post_hit_competing_commit"
+	if pcm <= target or start - pcm < M.WIN_BAD or not note_sealed:
+		return "post_hit_miss_interference"
+	return ""
 
 
 func _note_committed(pcm: int, key: String, tier: int, points: int, stamp: int) -> void:
+	if _hit_authenticated:
+		# A natural later MISS is independent of note pixels already
+		# submitted, but does change the shared clef. No other commit is
+		# covered, and this branch cannot certify any part of the hit.
+		var issue := _post_commit_issue(tier, points, pcm, int(_row.pcm_pos),
+			_chart._judgment_start, _motion() != "unverified")
+		if issue.is_empty():
+			_clef_interrupted = true
+		else:
+			_refuse_post(issue)
+		return
 	# Expired earlier rows may be naturally missed while seeking a visible
 	# candidate. After binding, no competing commit can certify our action.
 	if _bound_seq < 0 and not _in_down and tier == M.Judgment.MISS:
@@ -444,22 +482,28 @@ func _fire(tree: SceneTree) -> Dictionary:
 	if not _live() or not _receipt_ok or _keys != 1 or _commits != 1 or _hit_seq != seq + 1 \
 		or not _row.judged or _chart.score <= score:
 		return _unknown("key_or_paint_unverified")
+	_hit_authenticated = true
 	var slot := voice_cursor % audio.keysound_pool.size() if not audio.keysound_pool.is_empty() else -1
 	var voice_started := expected_stream != null and slot >= 0 and audio._pool_cursor == voice_cursor + 1 \
 		and audio.keysound_pool[slot].playing and audio.keysound_pool[slot].stream == expected_stream
-	while _live() and _receipt_ok and _last_pose_tick < MAX_TICKS and Time.get_ticks_msec() < _post_end_ms:
+	while _live() and _post_refusal.is_empty() and _last_pose_tick < MAX_TICKS and Time.get_ticks_msec() < _post_end_ms:
 		await tree.process_frame
 		var now := Time.get_ticks_msec()
 		if _live() and now < _post_end_ms and not _sample_clock(now, _chart.current_pcm_pos):
 			return _unknown(_clock_refusal)
-	if not _live() or not _receipt_ok:
-		return _unknown("post_hit_unverified")
+	if not _live():
+		return _unknown("post_hit_owner_changed")
+	if not _post_refusal.is_empty():
+		return _unknown(_post_refusal)
 	var issue := _post_clock_issue()
 	if not issue.is_empty():
 		return _unknown(issue)
-	var treble := "animated" if _clef_changed and _clef_returned else "unverified"
-	if not _clef_pre.is_empty() and not _clef_changed and _last_pose_tick >= MAX_TICKS:
-		treble = "unchanged_samples"
+	var treble := "unverified"
+	if not _clef_interrupted:
+		if _clef_changed and _clef_returned:
+			treble = "animated"
+		elif not _clef_pre.is_empty() and not _clef_changed and _last_pose_tick >= MAX_TICKS:
+			treble = "unchanged_samples"
 	return {"status": "observed", "note_motion": _motion(), "treble": treble, "upper_art": art,
 		"key_voice": "started" if voice_started else "unverified"}
 

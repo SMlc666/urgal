@@ -3,6 +3,10 @@ extends SceneTree
 ## game input or asset paths are accepted by this script. No PCM leaves memory.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const FIXTURE := preload("res://tests/kogado_hy/test_hy_launcher.gd")
+const FORMS := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+const ALBUM := preload("res://tests/kogado_hy/fixture_extra_forms.gd")
+const RETURN_ART := preload("res://tests/kogado_hy/test_hy_title_return.gd").Art
+const TPF := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
 const SESSION := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
 const MIXER := preload("res://tools/runtime_compare/drivers/owned_mixer_window.gd")
 const WIRE := preload("res://tests/generated_explorer_wire.gd")
@@ -10,6 +14,9 @@ const PREFIX := "HY_GENERATED_POINTER_AUDIO_V1 "
 const ACTIONS := {"F": "free_play", "B": "back", "N": "next", "E": "exit"}
 const ACTIVE := 0.08
 const QUIET := 0.002
+# Different generated peak signatures on UI-left, with an independent
+# software-mixed Title loop on BGM-right. None is a native game's sound.
+const MENU_CUES := {"hover": 4800.0, "activate": 9500.0, "exit": 14000.0}
 var failures := 0
 
 
@@ -82,12 +89,12 @@ func _check(ok: bool, message: String) -> void:
 		printerr("owned action PCM: ", message)
 
 
-static func _tone(left: bool, frames: int) -> PackedByteArray:
+static func _tone(left: bool, frames: int, amplitude := 9500.0) -> PackedByteArray:
 	var rate := roundi(AudioServer.get_mix_rate())
 	var pcm := PackedByteArray()
 	pcm.resize(frames * 4)
 	for i in range(frames):
-		pcm.encode_s16(i * 4 + (0 if left else 2), roundi(9500.0 * sin(TAU * i / (32.0 if left else 64.0))))
+		pcm.encode_s16(i * 4 + (0 if left else 2), roundi(amplitude * sin(TAU * i / (32.0 if left else 64.0))))
 	var wav := "524946460000000057415645666d742010000000010002000000000000000000040010006461746100000000".hex_decode()
 	wav.encode_u32(4, pcm.size() + 36)
 	wav.encode_u32(24, rate)
@@ -195,6 +202,158 @@ func _case(base: String, number: int, nonce := "") -> Dictionary:
 	return result
 
 
+static func _make_menu_pcm_fixture(game: String, variant: int) -> bool:
+	FIXTURE._make_fixture(game, false, true)
+	var form := FORMS.title()
+	var forms := TPF.serialize(form) + TPF.serialize(ALBUM.get_form("TAlbumMenu"))
+	var music := game.path_join("BGM")
+	if DirAccess.make_dir_recursive_absolute(music) != OK \
+			or not _write(game.path_join("FixtureRuntime.exe"), forms) \
+			or not _write(music.path_join("Track14.bgm"), _tone(false, 4096)) \
+			or not _write(game.path_join("SR.ini"), "[SR]\nVolumeBGM=100\nVolumeSE=100\n".to_ascii_buffer()):
+		return false
+	var art := RETURN_ART.new()
+	var button := UrgalSurface.new(46, 66, Color.MEDIUM_PURPLE)
+	button.fill_rect(Rect2i(0, 22, 46, 22), Color.ORANGE)
+	FIXTURE._write_pack_entries(game.path_join("SR.pak"), {
+		"TitleBack": art.read_entry("TitleBack"), "AlbumBG1": art.read_entry("AlbumBG1"),
+		"TitleAlbum": button.image.save_png_to_buffer(), "AlbumBtnExit": art.read_entry("AlbumBtnExit"),
+		"Wait": art.read_entry("Wait"), "FadeMask16_Noise.bmp": art.read_entry("FadeMask16_Noise.bmp"),
+		# Only the generated audio bytes differ; keep resources decodable
+		# and the OnMouseEnter/OnClick handlers and target rasters intact.
+		"SysSERain02.adp": _tone(true, 3072, 0.0 if variant == 1 else MENU_CUES.hover),
+		"SysSERain03.adp": _tone(true, 3072, MENU_CUES.activate),
+		"SysSERain04.adp": _tone(true, 3072, MENU_CUES.activate if variant == 2 else MENU_CUES.exit),
+	})
+	return true
+
+
+static func _menu_pointer(p: KogadoHyMainPlayer, point: Vector2i, press := -1) -> bool:
+	var event: InputEventMouse = InputEventMouseMotion.new() if press < 0 else InputEventMouseButton.new()
+	if event is InputEventMouseButton:
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = press == 1
+	var bounds := p.framebuffer.get_global_rect()
+	var scale := minf(bounds.size.x / 640.0, bounds.size.y / 480.0)
+	event.position = bounds.get_center() + (Vector2(point) + Vector2(0.5, 0.5) - Vector2(320, 240)) * scale
+	if scale <= 0.0 or p.framebuffer.screen_to_logical(event.position) != point:
+		return false
+	p.get_viewport().push_input(event, true)
+	return true
+
+
+func _menu_measure(bus: StringName, dispatch := Callable()) -> Vector2:
+	var mix := MIXER.new()
+	var result := Vector2(-1.0, -1.0)
+	if mix.attach(bus) and mix.mark_receiver() and (not dispatch.is_valid() or dispatch.call()):
+		var window := await mix.read(self, roundi(AudioServer.get_mix_rate() * 0.14))
+		if window.get("status") == "observed":
+			result = window.peak
+	mix.close()
+	return result
+
+
+func _menu_cue_ended(player: AudioStreamPlayer) -> bool:
+	var deadline := Time.get_ticks_msec() + 1000
+	while player.playing and Time.get_ticks_msec() < deadline:
+		await process_frame
+	return not player.playing
+
+
+func _observe_menu(host: UrgalLauncher, p: KogadoHyMainPlayer, bus: StringName) -> Dictionary:
+	var a := p.audio_mgr
+	var music := a.bgm_player.get_stream_playback()
+	var same_owner := func() -> bool:
+		return host.active_player == p and host.active_engine == p.engine and a.owns_title_bgm() \
+			and a.bgm_player.bus == bus and a.ui_se_player.bus == bus \
+			and a.bgm_player.playing and a.bgm_player.get_stream_playback() == music
+	var album := p.surface_renderer.title_rect("album")
+	if music == null or not same_owner.call() or not album.has_area() \
+			or p.surface_renderer.title_mouse_enter_event("album", "") != "BtnMouseEnter":
+		return {}
+	var point := album.get_center()
+	var hover := _menu_pointer.bind(p, point)
+	if not _menu_pointer(p, Vector2i(620, 20)) or not p.title_hovered.is_empty():
+		return {}
+	var peaks := {"hover": await _menu_measure(bus, hover)}
+	if p.app_state != p.AppState.TITLE or p.title_hovered != "album" or not await _menu_cue_ended(a.ui_se_player):
+		return {}
+	var hover_pixels := p.framebuffer.surface.image.get_data()
+	peaks["repeat"] = await _menu_measure(bus, hover)
+	peaks["press"] = await _menu_measure(bus, _menu_pointer.bind(p, point, 1))
+	if p.title_pressed != "album" or p.app_state != p.AppState.TITLE:
+		return {}
+	peaks["activate"] = await _menu_measure(bus, _menu_pointer.bind(p, point, 0))
+	if p.app_state != p.AppState.ALBUM_MENU or not same_owner.call() or not await _menu_cue_ended(a.ui_se_player):
+		return {}
+	var exit_rect := p.extra_ui_renderer.component_rect("TAlbumMenu", "ExitBtn")
+	if not exit_rect.has_area():
+		return {}
+	peaks["exit_press"] = await _menu_measure(bus, _menu_pointer.bind(p, exit_rect.get_center(), 1))
+	if not p.extra_ui_renderer.album_has_capture() or p.app_state != p.AppState.ALBUM_MENU:
+		return {}
+	peaks["exit"] = await _menu_measure(bus, _menu_pointer.bind(p, exit_rect.get_center(), 0))
+	if p.app_state != p.AppState.TITLE_RETURN or not same_owner.call() or not await _menu_cue_ended(a.ui_se_player):
+		return {}
+	# Consume ordinary Return supervisor deliveries. Do not call enter_title
+	# or install a new playback to make the settled title look correct.
+	p._process(32.0 / 30.0)
+	p._process(0.0)
+	p._process(32.0 / 30.0)
+	peaks["settled"] = await _menu_measure(bus)
+	if p.app_state != p.AppState.TITLE or not p.is_title_boot_ready() or not same_owner.call():
+		return {}
+	return {"peaks": peaks, "hover": hover_pixels, "end": p.framebuffer.surface.image.get_data()}
+
+
+func _check_menu_audio(base: String) -> void:
+	var baseline := {}
+	for variant in range(3):
+		var game := base.path_join("menu-pcm-%d" % variant)
+		var fixture := _make_menu_pcm_fixture(game, variant)
+		_check(fixture, "create bound Title/Album generated files")
+		if not fixture:
+			continue
+		var host := LAUNCHER.instantiate() as UrgalLauncher
+		host.save_root = base.path_join("menu-saves-%d" % variant)
+		root.add_child(host)
+		var result := {}
+		if host.boot_game_dir(game).ok:
+			var p := host.active_player as KogadoHyMainPlayer
+			p.set_process(false)
+			var bus := StringName("HyOwnedMenuAudio%d" % variant)
+			AudioServer.add_bus()
+			AudioServer.set_bus_name(AudioServer.bus_count - 1, bus)
+			p.audio_mgr.bgm_player.bus = bus
+			p.audio_mgr.ui_se_player.bus = bus
+			await process_frame
+			result = await _observe_menu(host, p, bus)
+			host.stop_game()
+			AudioServer.remove_bus(AudioServer.get_bus_index(bus))
+		host.free()
+		_check(not result.is_empty(), "owned Title -> Album -> Loading -> Title with stable BGM identity")
+		if result.is_empty():
+			continue
+		for key: String in result.peaks:
+			var amplitude: float = MENU_CUES.get(key, 0.0)
+			if variant == 1 and key == "hover":
+				amplitude = 0.0
+			if variant == 2 and key == "exit":
+				amplitude = MENU_CUES.activate
+			var peak: Vector2 = result.peaks[key]
+			var tolerance := QUIET if amplitude == 0.0 else 0.012
+			_check(peak.x >= 0.0 and absf(peak.x - amplitude / 32768.0) < tolerance
+				and absf(peak.y - 9500.0 / 32768.0) < 0.012,
+				"menu software cue signature: case=%d edge=%s mixed=%s" % [variant, key, peak])
+		if variant == 0:
+			baseline = result
+		else:
+			var changed := "hover" if variant == 1 else "exit"
+			_check(not baseline.is_empty() and baseline.hover == result.hover and baseline.end == result.end
+				and absf(baseline.peaks[changed].x - result.peaks[changed].x) > 0.10,
+				"same hovered Title and final Title pixels do not prove the sound was correct: " + changed)
+
+
 func _run_channel(args: PackedStringArray) -> void:
 	var variant := WIRE.layout(args, ["0", "1", "2", "3"])
 	if variant < 0 or not _generated_software_only():
@@ -245,6 +404,9 @@ func _run() -> void:
 			"actual discarded mixer blocks are unknown, never silent")
 	else:
 		_check(false, "all three owned action measurements are required")
+	await _check_menu_audio(work.get_current_dir())
+	if failures == 0:
+		print("HY_OWNED_MENU_PCM=PASS hover=1 held_silent=1 album_click=1 album_return=1 same_playback=1")
 	var absent := MIXER.new()
 	var unavailable := await absent.read(self, 128)
 	_check(unavailable == {"status": "incomplete", "boundary": MIXER.BOUNDARY, "reason": "source_unavailable"},
