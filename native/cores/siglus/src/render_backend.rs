@@ -1102,12 +1102,35 @@ fn composite_siglus_sprite(
         return;
     }
 
+    let fb_stride = (fb_w as usize) * 4;
+    let img_stride = (img.width as usize) * 4;
+    if (src_w, src_h) == (dst_w_u, dst_h_u) && eff_a == 255 && sprite.blend == SpriteBlend::Normal {
+        // With a 1:1 mapping the clipped span advances one source pixel per
+        // destination pixel. Preserve the old integer blend for soft edges.
+        let row_bytes = (cx1 - cx0) as usize * 4;
+        let src_x = (src_l as usize + (i64::from(cx0) - i64::from(base_x)) as usize) * 4;
+        let dst_x = cx0 as usize * 4;
+        for py in cy0..cy1 {
+            let src_y = src_t as usize + (i64::from(py) - i64::from(base_y)) as usize;
+            let src = src_y * img_stride + src_x;
+            let dst = py as usize * fb_stride + dst_x;
+            let (source, _) = img.rgba[src..src + row_bytes].as_chunks::<4>();
+            let (target, _) = fb[dst..dst + row_bytes].as_chunks_mut::<4>();
+            for (d, s) in target.iter_mut().zip(source) {
+                match s[3] {
+                    0 => (),
+                    255 => *d = *s,
+                    _ => *d = blend_rgba8(*d, *s, SpriteBlend::Normal),
+                }
+            }
+        }
+        return;
+    }
+
     let dst_w_f = u64::from(dst_w_u);
     let dst_h_f = u64::from(dst_h_u);
     let src_w_u = u64::from(src_w);
     let src_h_u = u64::from(src_h);
-    let fb_stride = (fb_w as usize) * 4;
-    let img_stride = (img.width as usize) * 4;
 
     for py in cy0..cy1 {
         let local_y = (py - base_y) as u64;
@@ -1401,6 +1424,51 @@ pub fn translate_flat_rgba_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unscaled_normal_sprite_preserves_clips_and_alpha() {
+        let mut rgba = vec![99; 4 * 3 * 4];
+        rgba[24..32].copy_from_slice(&[230, 10, 41, 255, 91, 85, 17, 0]);
+        rgba[40..48].copy_from_slice(&[210, 12, 78, 128, 16, 25, 180, 64]);
+        let img = RgbaImage {
+            width: 4,
+            height: 3,
+            center_x: 0,
+            center_y: 0,
+            rgba,
+        };
+        let sprite = Sprite {
+            visible: true,
+            fit: SpriteFit::PixelRect,
+            size_mode: SpriteSizeMode::Explicit {
+                width: 3,
+                height: 3,
+            },
+            x: -1,
+            y: 1,
+            src_clip: Some(ClipRect {
+                left: 1,
+                top: 0,
+                right: 4,
+                bottom: 3,
+            }),
+            dst_clip: Some(ClipRect {
+                left: 0,
+                top: 2,
+                right: 2,
+                bottom: 4,
+            }),
+            ..Sprite::default()
+        };
+        let base = [30, 60, 90, 147];
+        let mut canvas = base.repeat(4 * 4);
+        composite_siglus_sprite(&mut canvas, 4, 4, &sprite, &img, 255);
+        let mut expected = [base; 4 * 4];
+        expected[8] = [230, 10, 41, 255];
+        expected[12] = [120, 35, 83, 255];
+        expected[13] = [26, 51, 112, 211];
+        assert_eq!(canvas.as_chunks::<4>().0, expected);
+    }
 
     #[test]
     fn emits_mask_wipe_option_and_3d_camera_metadata() {
