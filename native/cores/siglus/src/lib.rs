@@ -1376,12 +1376,16 @@ mod tests {
             let first = images.load_bg("backdrop").expect("load ordinary BG");
             let key = first.key();
             for i in 0..63 {
-                images.load_g00(&format!("filler{i}"), 0).expect("load filler");
+                images
+                    .load_g00(&format!("filler{i}"), 0)
+                    .expect("load filler");
             }
             if refresh {
                 assert_eq!(images.load_bg("backdrop").unwrap(), first);
             }
-            images.load_g00("filler63", 0).expect("press existing album limit");
+            images
+                .load_g00("filler63", 0)
+                .expect("press existing album limit");
             drop(first);
             images.organize();
 
