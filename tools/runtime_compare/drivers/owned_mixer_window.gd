@@ -42,6 +42,16 @@ func _available() -> bool:
 # Use the receiver's actual pre-dispatch acceptance boundary. The caller must
 # independently confirm its command and same owner before using these samples.
 func mark_receiver() -> bool:
+	return _mark_boundary()
+
+
+# A separate observer may start after the caller independently proves a
+# settled owner and transport. This is not a continuation of an earlier PCM prefix.
+func mark_settled_owner() -> bool:
+	return _mark_boundary()
+
+
+func _mark_boundary() -> bool:
 	if _spent or _pushed >= 0 or not _available():
 		return false
 	AudioServer.lock()

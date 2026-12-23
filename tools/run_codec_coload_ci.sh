@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Asset-free native integration of both real Linux GDExtensions.
 set -euo pipefail
+if [[ $# -gt 2 || ( -n "${2:-}" && "${2:-}" != --require-entis-story-framebuffer ) ]]; then
+    echo 'usage: run_codec_coload_ci.sh [godot] [--require-entis-story-framebuffer]' >&2
+    exit 2
+fi
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root"
 godot="$(realpath -- "$(command -v -- "${1:-godot}")")"
@@ -84,10 +88,18 @@ URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$ro
 # one cumulative 120s cap killed later layouts on a slower hosted runner.
 # Discover every method so future regressions are not silently omitted.
 export URGAL_GENERATED_CHANNEL_GODOT="$godot" URGAL_ENTIS_INPUT_CODEC=1 PYTHONPATH="$root/tools/runtime_compare"
-story_methods="$(python3 -B -c 'import unittest; from test_compare import EntisGeneratedStorySuccessorTests as suite; print(*unittest.defaultTestLoader.getTestCaseNames(suite), sep="\n")')"
+story_methods="$(python3 -B - <<'PYCODE'
+import unittest
+from test_compare import EntisGeneratedStorySuccessorTests
+from test_entis_generated_explorer import EntisGeneratedStorySoundTests
+for suite in (EntisGeneratedStorySuccessorTests, EntisGeneratedStorySoundTests):
+    for case in unittest.defaultTestLoader.getTestCaseNames(suite):
+        print(f"{suite.__module__}.{suite.__name__}.{case}")
+PYCODE
+)"
 [[ -n "$story_methods" ]] || { echo 'No generated Entis story tests' >&2; exit 1; }
 while IFS= read -r method; do
-    timeout --kill-after=5s 240s python3 -B -m unittest -v "test_compare.EntisGeneratedStorySuccessorTests.$method"
+    timeout --kill-after=5s 240s python3 -B -m unittest -v "$method"
 done <<< "$story_methods"
 
 # Verify real generated Entis choice ownership with both codecs loaded, then
@@ -119,3 +131,20 @@ PYCODE
 while IFS= read -r method; do
     timeout --kill-after=5s 120s python3 -B -m unittest -v "$method"
 done <<< "$choice_methods"
+
+# The full Runtime lane already provides the same isolated Xvfb/llvmpipe
+# setup as the standalone native font pixel test. Keep CLI headless by default.
+if [[ "${2:-}" == --require-entis-story-framebuffer ]]; then
+    story_pixels="$run/entis-story-framebuffer.log"
+    if ! LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe timeout --kill-after=5s 60s \
+        xvfb-run -a -s '-screen 0 640x480x24 +extension GLX +render -noreset' \
+        "$godot" --display-driver x11 --audio-driver Dummy --rendering-method gl_compatibility --path "$root" \
+        --script res://tests/test_entis_story_framebuffer.gd >"$story_pixels" 2>&1 ||
+        ! grep -Fxq 'PASS Entis owned Story framebuffer: Start=ink suppressed=missing_ink stale=not_run' "$story_pixels" ||
+        ! grep -Eq 'Using Device: Mesa - llvmpipe([[:space:]]|$)' "$story_pixels" ||
+        grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$story_pixels"; then
+        cat "$story_pixels" >&2
+        exit 1
+    fi
+    cat "$story_pixels"
+fi

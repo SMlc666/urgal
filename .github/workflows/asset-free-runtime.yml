@@ -192,8 +192,8 @@ jobs:
       - name: Run native-codec fixture allowlist and register extension
         run: ./godot_port/tests/run_asset_free_ci_smoke.sh --native-codec
 
-      - name: Verify both native libraries in both load orders
-        run: bash ../../tools/run_codec_coload_ci.sh "$GODOT_BIN"
+      - name: Verify native co-load and rendered Entis Story ink
+        run: bash ../../tools/run_codec_coload_ci.sh "$GODOT_BIN" --require-entis-story-framebuffer
 
       - name: Run display-backed native touch and input lifecycle
         run: ./godot_port/tests/run_native_touch_ci.sh

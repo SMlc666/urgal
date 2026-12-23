@@ -96,17 +96,22 @@ static func apply(label: Control, style: Dictionary, font_bordering: bool = fals
 ## Host caret, the visible glyph surface and CPU bitmap use exactly
 ## this run layout. The retained RichTextLabel theme is only an adapter.
 static func layout_run(content: String, width: int, style: Dictionary, message: bool = false) -> Dictionary:
+	var fonts := layout_fonts(style)
+	if fonts[0] == null:
+		return {"ok": false}
+	var attributes: Dictionary = style.get("font", {})
+	var requested := int(attributes.get("size", 16))
+	return Layout.build(content, fonts[0], Layout.resolve_size(fonts[0], requested), width, style.get("arrange", {}), message, fonts[1])
+
+
+static func layout_fonts(style: Dictionary) -> Array[Font]:
 	var attributes: Dictionary = style.get("font", {})
 	var authored := _authored_font(attributes) if style.has("font") else null
 	var custom := CustomFontProfile.replacement_font(_resolved_family(authored)) if authored != null else null
 	var font: Font = custom if custom != null else authored
 	if font == null:
 		font = ThemeDB.get_default_theme().get_font("normal_font", "RichTextLabel")
-	if font == null:
-		return {"ok": false}
-	var requested := int(attributes.get("size", 16))
-	var missing: Font = authored if custom != null else CustomFontProfile.fallback_font()
-	return Layout.build(content, font, Layout.resolve_size(font, requested), width, style.get("arrange", {}), message, missing)
+	return [font, authored if custom != null else CustomFontProfile.fallback_font()]
 
 
 static func revision() -> int:

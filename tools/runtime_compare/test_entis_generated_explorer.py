@@ -4,14 +4,17 @@ from functools import partial
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
+from pathlib import Path
 import unittest
 
 from canvas_phase_window import phase_action_rows, phase_events
-from closed_audio_cues import BOUNDARY, audio_cue_events
+from closed_audio_cues import BOUNDARY, audio_cue_events, audio_cue_rows
 from compare import Refused, explore, load_profile
 from generated_explorer_pipe import (ENTIS_CUE_EPISODE, ENTIS_PHASE_WINDOW, GENERATED_GODOT,
                                      NATIVE_WINDOW_TIMING_BINDING, _check, _visual_rows, generated_port)
-from title_channel import _stream, accepted_action
+from owned_explorer_pipe import OwnedPort, _IncompleteMedia, start_owned_port
+from title_channel import PROJECT, _stream, accepted_action
 from reference_replay import replay_recorded_reference
 
 
@@ -442,3 +445,141 @@ class EntisGeneratedAudioExplorerTests(_GeneratedExplorerCase):
                                  ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
                 self.assertNotIn("action_window_status", target)
                 self.assertNotIn("event_count_diffs", target)
+
+
+_STORY_AUDIO_SCOPE = "entis_generated_story_sound"
+_STORY_AUDIO_STAGES = ("music", "voice", "effect")
+_STORY_MUSIC = ("retained_music", "stopped_music", "restarted_music", "switched_music")
+_STORY_AUDIO_CUES = (*_STORY_MUSIC, "first_voice", "next_voice", "story_effect")
+_STORY_AUDIO_CODES = {"new_game": b"N", "advance": b"A"}
+
+
+def _story_audio_ready(state):
+    _check(type(state) is dict and state.keys() == {"scene"} and state["scene"] in ("title", "story_wait"))
+    return {"event": "scene.ready", "t_us": 0, "fields": dict(state)}
+
+
+class _StoryAudioPort(OwnedPort):
+    def __init__(self, *args, packets, **kwargs):
+        self.packets = packets
+        super().__init__(*args, **kwargs)
+
+    def _media_fields(self, action):
+        return {"post_action"} if action in _STORY_AUDIO_CODES else set()
+
+    def _window(self, state, row, action, media):
+        if not media:
+            return (state,)
+        packet = row["post_action"]
+        observed, reason = audio_cue_rows(packet, _STORY_AUDIO_SCOPE, _STORY_AUDIO_STAGES, _STORY_AUDIO_CUES)
+        _check(reason != "invalid")
+        self.packets.append((action, packet, state))
+        if reason is not None:
+            raise _IncompleteMedia("adapter_unavailable")
+        music, voice, effect = [cue for _, cue in packet["windows"]]
+        _check(music in (_STORY_MUSIC if action == "advance" else ("retained_music",))
+               and voice in (None, "first_voice", "next_voice") and effect in (None, "story_effect"))
+        return (*observed, state)
+
+
+@contextmanager
+def _story_audio_child(profile, side, variant, children, packets):
+    _check(side in ("left", "right") and type(variant) is int and 0 <= variant <= 13)
+    header = {"schema": 1, **profile[side], "status": "ready"}
+    with start_owned_port(Path(GENERATED_GODOT).resolve(strict=True), PROJECT,
+                          "tests/test_entis_hosted_player.gd", "--generated-entis-story-sound-v1", (str(variant),),
+                          header, b"ENTIS_GENERATED_STORY_SOUND_V1 ", _STORY_AUDIO_CODES, _story_audio_ready,
+                          timeout=12, session_factory=partial(_StoryAudioPort, packets=packets[side])) as port:
+        children[side].append(port)
+        yield port
+    _check(port._closed)
+
+
+@unittest.skipUnless(GENERATED_GODOT and os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1",
+                     "requires the actual staged Entis codec")
+class EntisGeneratedStorySoundTests(unittest.TestCase):
+    def _walk(self, variant, reference):
+        identity = {"adapter": "entis_generated_story_sound", "fingerprint": "file_backed_cue_scope"}
+        profile = load_profile(_stream({
+            "schema": 1, "id": _STORY_AUDIO_SCOPE, "left": identity,
+            "right": {**identity, "adapter": "entis_generated_story_sound_candidate"},
+            "events": {"scene.ready": {"fields": {"scene": "str"}}, "action.accepted": {"fields": {"name": "str"}},
+                       **audio_cue_events(_STORY_AUDIO_STAGES)},
+            "route": [{"expect": "scene.ready"}],
+        }))
+        children, packets = ({"left": [], "right": []} for _ in range(2))
+        report = explore(profile, partial(_story_audio_child, profile, "left", reference, children, packets),
+                         partial(_story_audio_child, profile, "right", variant, children, packets),
+                         max_edges=2, max_depth=2, continuous=True, report_extra_actions=True,
+                         report_event_counts=True)
+        self.assertTrue(all(len(ports) == 1 and ports[0]._closed for ports in children.values()))
+        self.assertEqual([state for _, _, state in packets["left"]], [state for _, _, state in packets["right"]],
+                         (report, packets))
+        return report, packets
+
+    def walk(self, variant, reference=0, music="retained_music"):
+        report, packets = self._walk(variant, reference)
+        self.assertEqual([row["path"] for row in report["results"]], [(), ("new_game",), ("new_game", "advance")])
+        self.assertEqual(report["results"][1]["action_window_status"], "pass", report)
+        expected = [[["music", "retained_music"], ["voice", "first_voice"], ["effect", None]],
+                    [["music", music], ["voice", "next_voice"], ["effect", "story_effect"]]]
+        self.assertEqual([p["windows"] for _, p, _ in packets["left"]], expected)
+        self.assertEqual(packets["left"][0], packets["right"][0])
+        return report, packets["right"][-1][1], expected[-1]
+
+    def test_file_backed_voice_and_effect_omissions_are_detected_under_retained_bgm(self):
+        for variant, stage in ((0, None), (1, "voice"), (2, "effect")):
+            with self.subTest(variant=variant):
+                report, final, expected = self.walk(variant)
+                edge = report["results"][-1]
+                if stage is None:
+                    self.assertEqual((edge["action_window_status"], final["windows"]), ("pass", expected), report)
+                    continue
+                self.assertEqual(report["status"], "diff", report)
+                event = f"audio.{stage}.cue"
+                self.assertEqual((edge["first"]["kind"], edge["first"].get("event")), ("missing_event", event), report)
+                self.assertEqual(edge["event_count_diffs"], {
+                    "entries": [{"event": event, "left": 1, "right": 0}], "omitted_event_types": 0,
+                }, report)
+                self.assertEqual(final["windows"], [[name, None if name == stage else cue] for name, cue in expected])
+
+    def test_uncovered_sound_is_not_an_omission(self):
+        for variant, reason in ((3, "capture_gap"), (4, "source_unavailable"), (5, "unverified")):
+            with self.subTest(variant=variant):
+                report, packet, _ = self.walk(variant)
+                edge = report["results"][-1]
+                self.assertEqual((report["status"], edge["first"]),
+                                 ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
+                self.assertNotIn("event_count_diffs", edge)
+                self.assertEqual(packet, {"status": "incomplete", "reason": reason, "end": True,
+                                          "scope": _STORY_AUDIO_SCOPE, "boundary": BOUNDARY})
+
+    def test_real_music_stop_same_name_replay_and_switch_are_scoped_differences(self):
+        for variant, music in enumerate(_STORY_MUSIC[1:], 6):
+            with self.subTest(variant=variant):
+                report, packet, expected = self.walk(variant)
+                edge = report["results"][-1]
+                self.assertEqual((report["status"], edge["first"]["kind"], edge["first"].get("event")),
+                                 ("diff", "wrong_payload", "audio.music.cue"), report)
+                self.assertEqual(packet["windows"], [["music", music], *expected[1:]], report)
+                self.assertNotIn("event_count_diffs", edge)
+                # An independently authored matching transition on both sides
+                # is valid; the comparator does not forbid every music change.
+                report, packet, expected = self.walk(variant, reference=variant, music=music)
+                self.assertEqual((report["results"][-1]["action_window_status"], packet["windows"]),
+                                 ("pass", expected), report)
+
+    def test_music_transport_requires_prior_source_and_both_complete_windows(self):
+        report, packets = self._walk(9, 0)
+        self.assertEqual([r["path"] for r in report["results"]], [(), ("new_game",)], report)
+        self.assertEqual(packets["right"][0][1]["reason"], "source_unavailable", report)
+        self.assertEqual(report["results"][-1]["first"], {"kind": "adapter_unavailable", "side": "right"})
+        for variant, reason in ((10, "unverified"), (11, "source_unavailable"), (12, "unverified"),
+                                (13, "capture_gap")):
+            with self.subTest(variant=variant):
+                report, packet, _ = self.walk(variant)
+                edge = report["results"][-1]
+                self.assertEqual((report["status"], packet["status"], packet["reason"]),
+                                 ("not_run", "incomplete", reason), report)
+                self.assertEqual(edge["first"], {"kind": "adapter_unavailable", "side": "right"}, report)
+                self.assertNotIn("event_count_diffs", edge)

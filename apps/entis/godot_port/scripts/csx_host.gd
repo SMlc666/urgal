@@ -2,6 +2,7 @@ extends RefCounted
 class_name CsxHost
 
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
+const NativeMessageRun = preload("res://scripts/native_message_run.gd")
 const NativeWindowTextReadback = preload("res://scripts/native_window_text_readback.gd")
 const NativeBitmapTone = preload("res://scripts/native_bitmap_tone.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
@@ -1765,8 +1766,7 @@ class HostSprite extends RefCounted:
 	var message_paint_revision := 0
 	var _message_position_pending := false
 	var _message_run_style: Dictionary = {}
-	var _decoded_message_source := ""
-	var _decoded_message: Dictionary = {"content": ""}
+	var _message_run: NativeMessageRun
 
 	var btn_id: String = ""
 	var full_btn_id: String = ""
@@ -1926,6 +1926,8 @@ class HostSprite extends RefCounted:
 		message_retained_runs.clear()
 		_message_position_pending = false
 		_message_run_style.clear()
+		if _message_run != null:
+			_message_run.discard()
 		message_paint_revision += 1
 
 	func clear_message() -> int:
@@ -1950,7 +1952,7 @@ class HostSprite extends RefCounted:
 					message_retained_runs.pop_front()
 				message_retained_runs.append({
 					"content": previous, "origin": message_origin,
-					"style": NativeTextStyle.apply_message_overrides(_message_run_style, _decoded_message), "border": font_bordering,
+					"style": NativeTextStyle.apply_message_overrides(_message_run_style, _decode_current_message()), "border": font_bordering,
 				})
 			message_origin = message_cursor_position
 		else:
@@ -1962,7 +1964,7 @@ class HostSprite extends RefCounted:
 		text_content = text
 		message_elapsed_ms = 0.0
 		var content := display_text()
-		message_cursor_position = message_origin + NativeTextStyle.message_end(content, maxi(0, size.x - message_origin.x), display_message_style())
+		message_cursor_position = message_origin + NativeMessageRun.measure(content, maxi(0, size.x - message_origin.x), display_message_style(), _message_run, message_paint_revision)
 		var count := content.length()
 		message_pending = count > 0 and (message_char_speed_ms > 0 or message_fade_ms > 0)
 		message_visible_count = 0 if message_pending else count
@@ -2008,10 +2010,9 @@ class HostSprite extends RefCounted:
 		return 0
 
 	func _decode_current_message() -> Dictionary:
-		if _decoded_message_source != text_content:
-			_decoded_message_source = text_content
-			_decoded_message = NativeTextStyle.decode_message(text_content)
-		return _decoded_message
+		if _message_run == null:
+			_message_run = NativeMessageRun.new()
+		return _message_run.decode(text_content)
 
 	func display_text() -> String:
 		# Keep the bytecode-authored string intact for CSX and saved state.
@@ -2255,7 +2256,7 @@ class HostSprite extends RefCounted:
 		target.text_content = value
 		if target.is_message_sprite:
 			target._message_run_style = target.message_style.duplicate(true)
-			target.message_cursor_position = NativeTextStyle.message_end(target.display_text(), target.size.x, target.display_message_style())
+			target.message_cursor_position = NativeMessageRun.measure(target.display_text(), target.size.x, target.display_message_style(), target._message_run, target.message_paint_revision)
 		target.message_visible_count = -1
 		target.message_pending = false
 		if host != null:

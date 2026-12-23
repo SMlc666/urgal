@@ -1,0 +1,188 @@
+extends SceneTree
+## Generated fixture only: the ordinary Start lease must produce a fresh
+## Story wait. A projected label or CanvasItem.draw is not pixel evidence.
+const Fixture := preload("res://tests/test_entis_hosted_player.gd")
+const Launcher := preload("res://scenes/urgal_main.tscn")
+const InputSession := preload("res://tools/runtime_compare/drivers/entis_owned_input_session.gd")
+const Host := preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
+const CpuText := preload("res://engines/entis_gls/generated/scripts/native_window_text_readback.gd")
+const EXTENT := Vector2i(800, 600)
+const MARK := Vector2i(792, 592)
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+static func _fixture(system: String) -> bool:
+	if DirAccess.make_dir_recursive_absolute(system) != OK or not Fixture._write_fixture_bytes(
+			system.path_join("demo_forms.noa"), Fixture._staged_entis_forms(true, true)):
+		return false
+	for name: String in Fixture.STAGED_CANCEL_INDEX:
+		var map := '<filter><key_assign><input device="keyboard" key="code:1BH"/><output device="joystick" key="button:%d"/></key_assign></filter>'
+		if not Fixture._write_fixture_bytes(system.path_join(name + ".xml"), (map % (Fixture.STAGED_CANCEL_INDEX[name] - 4)).to_utf8_buffer()):
+			return false
+	var advance := '<filter><key_assign><input device="keyboard" key="code:0DH"/><output device="joystick" key="down"/></key_assign></filter>'
+	if not Fixture._write_fixture_bytes(system.path_join("story.xml"), advance.to_utf8_buffer()):
+		return false
+	var path := system.path_join("yosuga.csx")
+	Fixture._write_discovery_fixture(path, false, "title", false, true, -1, -1, true, "story-advance")
+	return FileAccess.file_exists(path)
+
+
+func _run() -> void:
+	var args := OS.get_cmdline_user_args()
+	var logic := args == PackedStringArray(["--logic-check"])
+	if (not args.is_empty() and not logic) or (not logic and DisplayServer.get_name().to_lower() != "x11"):
+		printerr("FAIL Entis Story framebuffer requires an actual X11 rendering lane")
+		quit(2)
+		return
+	var temp := DirAccess.create_temp("urgal-story-framebuffer")
+	var folder := temp.get_current_dir() if temp != null else ""
+	if folder.is_empty() or not ClassDB.class_exists("YzkCodec") or not _fixture(folder.path_join("game/system")):
+		printerr("FAIL generated Story framebuffer fixture or codec unavailable")
+		quit(1)
+		return
+	var view := SubViewport.new()
+	view.size = EXTENT
+	view.world_2d = World2D.new()
+	view.transparent_bg = true
+	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	root.add_child(view)
+	var launcher := Launcher.instantiate() as UrgalLauncher
+	launcher.save_root = folder.path_join("saves")
+	view.add_child(launcher)
+	var marker := ColorRect.new()
+	marker.position = Vector2(MARK)
+	marker.size = Vector2(4, 4)
+	marker.color = Color.RED
+	marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	marker.z_index = 64
+	view.add_child(marker)
+	var error := "ordinary generated launcher did not start isolated Entis"
+	if launcher.boot_game_dir(folder.path_join("game")).ok and launcher.active_patches.is_empty():
+		var session := InputSession.new(launcher, false, true)
+		error = await _exercise(session, view, marker, logic)
+		session.detach_story()
+	launcher.stop_game()
+	view.queue_free()
+	await process_frame
+	await process_frame
+	temp = null
+	if not error.is_empty() or DirAccess.dir_exists_absolute(folder):
+		printerr("FAIL Entis Story framebuffer: ", error if not error.is_empty() else "temporary fixture did not close")
+		quit(1)
+		return
+	if logic:
+		print("PASS Entis generated Story logic and mask classifier; display not run")
+	else:
+		print("PASS Entis owned Story framebuffer: Start=ink suppressed=missing_ink stale=not_run")
+	quit(0)
+
+
+func _exercise(session: InputSession, view: SubViewport, marker: ColorRect, logic: bool) -> String:
+	var result := {}
+	var until := Time.get_ticks_msec() + 3000
+	while session._same_session() and Time.get_ticks_msec() < until:
+		await process_frame
+		var offer := session.observe()
+		if offer.get("state", {}).get("scene") == "title" and offer.candidates.has("new_game"):
+			result = await session.submit(offer.ticket, "new_game")
+			break
+	if result.get("kind") != "action" or result.get("accepted") != "new_game" or result.get("state") != {"scene": "story_wait"}:
+		return "native Start was not consumed into a fresh committed Story wait"
+	var owner := session._story_wait_owner()
+	var window := session._vm.native_ui_host_window()
+	var sprite := session._vm.data_by_name.get("story_sprite") as Host.HostSprite
+	if owner.is_empty() or owner != session._story_committed or window == null or sprite == null \
+			or window.root_sprites != [sprite] or owner.story[5] != sprite.get_instance_id() \
+			or sprite.display_text() != "Generated dialogue" or sprite.has_visible_back_fill():
+		return "actual new Story owner or exact generated ink source unavailable"
+	var wrapper: Control = session._player.host_sprite_controls[sprite.get_instance_id()]
+	var glyph := wrapper.get_node_or_null("NativeText/AuthoredGlyphs") as Control
+	var layer := window._describe_window_readback_layer(sprite, window, CpuText.Budget.new())
+	if glyph == null or layer == null or not layer.visible or layer.transparency != 0 or layer.omitted_features != 0 or layer.text_bitmap == null:
+		return "qualified native CPU text layer unavailable"
+	var cpu := layer.text_bitmap
+	var transform := glyph.get_global_transform_with_canvas()
+	var region := Rect2i(Vector2i(transform.origin), cpu.get_size())
+	if transform != Transform2D(0.0, Vector2(region.position)) or Vector2(region.size) != glyph.size \
+			or not Rect2i(Vector2i.ZERO, view.size).encloses(region) or region.intersects(Rect2i(MARK, Vector2i(4, 4))) \
+			or not cpu.get_used_rect().has_area():
+		return "generated Story text cannot be mapped one-to-one to the owned viewport"
+	var ink := _logic_pixels(region, cpu) if logic else await _frame(session, owner, view, region, cpu, marker, Color.GREEN)
+	# Suppress only the projected drawable, preserving visible=true, CPU text
+	# and the exact CSX wait. This must affect the actual framebuffer.
+	glyph.self_modulate.a = 0.0
+	var unchanged := window._describe_window_readback_layer(sprite, window, CpuText.Budget.new())
+	if session._story_wait_owner() != owner or unchanged == null or unchanged.omitted_features != 0 \
+			or unchanged.text_bitmap == null or unchanged.text_bitmap.get_data() != cpu.get_data():
+		return "suppressed drawable also changed the native Story owner or CPU text reference"
+	if logic:
+		return "" if ink == "ink" else "pixel classifier failed its reference, blank, wrong or stale control"
+	var blank := await _frame(session, owner, view, region, cpu, marker, Color.MAGENTA)
+	glyph.self_modulate.a = 1.0
+	# The old blank is still readable, but never with this fresh token.
+	view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	var gap := await _frame(session, owner, view, region, cpu, marker, Color.CYAN)
+	if ink != "ink" or blank != "missing_ink" or gap != "not_run" or session._story_wait_owner() != owner:
+		return "unexpected Start/suppressed/stale observations: %s/%s/%s" % [ink, blank, gap]
+	return ""
+
+
+func _frame(session: InputSession, owner: Dictionary, view: SubViewport, region: Rect2i,
+		cpu: Image, marker: ColorRect, token: Color) -> String:
+	var posted := [false]
+	var mark_post := func() -> void: posted[0] = true
+	RenderingServer.frame_post_draw.connect(mark_post)
+	marker.color = token
+	var result := "not_run"
+	for _frame_idx in range(20):
+		await process_frame
+		if session._story_wait_owner() != owner:
+			break
+		if posted[0]:
+			result = _pixels(view.get_texture().get_image(), region, cpu, token)
+			if result != "not_run":
+				break
+	RenderingServer.frame_post_draw.disconnect(mark_post)
+	return result
+
+
+static func _pixels(frame: Image, region: Rect2i, cpu: Image, token: Color) -> String:
+	if frame == null or frame.get_size() != EXTENT or frame.get_pixelv(MARK + Vector2i.ONE).to_rgba32() != token.to_rgba32():
+		return "not_run"
+	return _mask(cpu, frame.get_region(region))
+
+
+static func _logic_pixels(region: Rect2i, cpu: Image) -> String:
+	var frame := Image.create(EXTENT.x, EXTENT.y, false, Image.FORMAT_RGBA8)
+	frame.blit_rect(cpu, Rect2i(Vector2i.ZERO, cpu.get_size()), region.position)
+	frame.set_pixelv(MARK + Vector2i.ONE, Color.GREEN)
+	var good := _pixels(frame, region, cpu, Color.GREEN)
+	frame.fill(Color.TRANSPARENT)
+	frame.set_pixelv(MARK + Vector2i.ONE, Color.MAGENTA)
+	var blank := _pixels(frame, region, cpu, Color.MAGENTA)
+	var gap := _pixels(frame, region, cpu, Color.CYAN)
+	frame.fill_rect(region, Color.WHITE)
+	var wrong := _pixels(frame, region, cpu, Color.MAGENTA)
+	return good if blank == "missing_ink" and gap == "not_run" and wrong == "wrong_ink" else "not_run"
+
+
+static func _mask(cpu: Image, rendered: Image) -> String:
+	# Same alpha-mask rule as the existing standalone native-font GL smoke.
+	var hits := 0
+	var different := 0
+	var expected_ink := 0
+	var actual_ink := 0
+	for y in cpu.get_height():
+		for x in cpu.get_width():
+			var expected := cpu.get_pixel(x, y).a > 0.25
+			var actual := rendered.get_pixel(x, y).a > 0.25
+			hits += int(expected and actual)
+			different += int(expected != actual)
+			expected_ink += int(expected)
+			actual_ink += int(actual)
+	if expected_ink < 100:
+		return "not_run"
+	return "missing_ink" if actual_ink == 0 else ("ink" if different <= 5 and hits > 0 else "wrong_ink")

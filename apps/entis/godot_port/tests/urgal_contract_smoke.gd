@@ -93,7 +93,7 @@ static func _dialogue_program() -> PackedByteArray:
 	code += _exec("filter", "LoadInputFilter", PackedByteArray([2, 0, 6]) + _name("story.xml"), 1)
 	code += _exec("filter", "OpenFilter", _int(0) + _data("window"), 2)
 	code += _exec("text", "SetDefaultMsgSpeed", _int(64) + _int(40) + _int(256), 3)
-	for line: String in ["A      Z", "M      Y"]:
+	for line: String in ["A      Z", "Mélodie 文字あ [Y]"]:
 		code += _exec("text", "OutputMessage", PackedByteArray([2, 0, 6]) + _name(line), 1)
 		code += _call("AdvScreen::hitret", 0) + PackedByteArray([1])
 	code += PackedByteArray([9, 1])
@@ -180,7 +180,7 @@ func _check_dialogue(player: Player) -> void:
 		"ordinary file-backed CSX must reach its visible authored input poll")
 	if window == null or glyph == null or not player.host.is_waiting_input:
 		return
-	var events := {"draws": 0, "polls": 0, "commits": 0, "ink": null}
+	var events := {"draws": 0, "polls": 0, "commits": 0, "ink": null, "next_layout": {}}
 	glyph.draw.connect(func() -> void:
 		var actual := Image.create(int(glyph.size.x), int(glyph.size.y), false, Image.FORMAT_RGBA8)
 		_expect(TextReadback._paint_layout(actual, glyph.get("_layout"), Vector2i.ZERO, glyph.get("_key")[1],
@@ -193,6 +193,9 @@ func _check_dialogue(player: Player) -> void:
 	player.native_window_projection_committed.connect(func() -> void: events.commits += 1)
 	var wait: RefCounted = vm._story_idle_poll_frame.get_ref()
 	var paint := sprite.message_paint_revision
+	player.host.message_output.connect(func(output: Host.HostSprite) -> void:
+		if output == sprite and output.message_paint_revision == paint + 1 and not output._message_run._prepared.is_empty():
+			events.next_layout = output._message_run._prepared.back())
 	await _dialogue_frame(player, now + 20_000, .020)
 	var prefix := _dialogue_ink(window, sprite, events.ink)
 	var typed := prefix.get_used_rect() if prefix != null else Rect2i()
@@ -225,6 +228,9 @@ func _check_dialogue(player: Player) -> void:
 		and events.polls == 2 and events.draws == 3 and events.commits > 2 and next != null
 		and next.get_used_rect().has_area() and next.get_data() != prefix.get_data(),
 		"second independent touch release must reach one new authored wait and actually draw its first ink")
+	_expect(not events.next_layout.is_empty() and is_same(glyph.get("_layout"), events.next_layout)
+		and sprite._message_run._prepared.is_empty() and sprite.get_message_cursor_pos() == events.next_layout.caret,
+		"actual next Story ink and caret must share one fresh authored layout, then release the handoff")
 
 
 func _dialogue_frame(player: Player, now: int, delta := 0.0) -> void:
