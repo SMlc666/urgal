@@ -1,0 +1,57 @@
+name: Verify private encrypted Release bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Verify the approved private bundle once, without running or publishing it"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: approved-private-release-bundle-01
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'SMlc666/urgal' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      inputs.confirm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install the pinned binary-wheel decoder and run generated controls
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/urgal-private-assets-venv"
+          "$RUNNER_TEMP/urgal-private-assets-venv/bin/python" -m pip --isolated install \
+            --index-url https://pypi.org/simple --disable-pip-version-check --no-cache-dir \
+            --only-binary=:all: --require-hashes -r tools/private_release_assets_requirements.txt
+          "$RUNNER_TEMP/urgal-private-assets-venv/bin/python" -I -m unittest discover \
+            -s tools -p test_private_release_assets.py
+
+      - name: Verify private ciphertext and plaintext ZIP identity without extraction of its members
+        env:
+          URGAL_PRIVATE_ASSETS_TOKEN: ${{ secrets.PRIVATE_ASSETS_TOKEN }}
+          URGAL_PRIVATE_ASSETS_PASSWORD: ${{ secrets.URGAL_PRIVATE_ASSETS_PASSWORD }}
+          URGAL_PRIVATE_ASSETS_MANIFEST_SHA256: ${{ secrets.URGAL_PRIVATE_ASSETS_MANIFEST_SHA256 }}
+        run: |
+          set +x
+          umask 077
+          "$RUNNER_TEMP/urgal-private-assets-venv/bin/python" -I tools/private_release_assets.py
+
+      - name: Remove the job's temporary private files
+        if: always()
+        run: |
+          rm -rf -- "${RUNNER_TEMP:?}/urgal-private-assets-verified-v1" \
+            "${RUNNER_TEMP:?}/urgal-private-assets-venv"
