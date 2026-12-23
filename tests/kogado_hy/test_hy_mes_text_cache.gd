@@ -518,12 +518,8 @@ func _letter_trace(kind: String, cold: bool, benchmark := false) -> Dictionary:
 
 func _letter_prefix() -> void:
 	var near := 152.0 - 1e-12
-	_check(HyConfigState.step_typewriter_reveal(near, 0.0, 500, true) == near,
-		"zero delivery does not round a preexisting fractional Novel position")
-	var mes := 151.0
-	for i in 10:
-		mes = HyConfigState.step_typewriter_reveal(mes, 1.0 / 60.0, 500, false)
-	_check(mes < 152.0, "the Novel-only correction does not change normal Mes fractional arithmetic")
+	_check(HyConfigState.step_typewriter_reveal(near, 0.0, 500) == near,
+		"zero delivery does not round a preexisting fractional text position")
 	for kind in ["short", "paragraph", "row", "scaled", "skip", "restore", "font", "position", "underlay", "page", "fallback", "beat_exact", "beat_short", "beat_rewrite"]:
 		var old: Dictionary = await _letter_trace(kind, true)
 		var next: Dictionary = await _letter_trace(kind, false)

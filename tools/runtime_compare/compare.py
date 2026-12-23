@@ -242,7 +242,7 @@ def compare(profile, left, right):
     return _compare_traces(profile, result, traces)
 
 
-def _compare_traces(profile, result, traces):
+def _compare_traces(profile, result, traces, excluded_payload=(), *, structure_only=False):
     for side in SIDES:
         result["counts"][side] = len(traces[side])
 
@@ -257,8 +257,11 @@ def _compare_traces(profile, result, traces):
             if mismatch:
                 kind, details = mismatch
                 return diff(kind, i, event, side=side, **details)
+        if structure_only:
+            result["counts"]["compared"] += 1
+            continue
         a, b = traces["left"][i], traces["right"][i]
-        wrong = sorted(k for k in a["fields"] if a["fields"][k] != b["fields"][k])
+        wrong = sorted(k for k in a["fields"] if (i, k) not in excluded_payload and a["fields"][k] != b["fields"][k])
         if wrong:
             return diff("wrong_payload", i, event, fields=wrong)
         tolerance = profile["events"][event].get("max_delta_us")
@@ -399,36 +402,53 @@ def _extra_action_check(sessions, views):
     return "pass", None
 
 
-def _aligned_payload_positions(traces, keys):
+def _aligned_payload_pairs(traces, keys):
     # Whole-window type order plus scope-bound identities for repeats.
     # Equal totals alone cannot align missing, reordered or ambiguous rows.
     left, right = (traces[side] for side in SIDES)
     if len(left) != len(right):
-        return ()
+        return None
     repeats = Counter(row["event"] for row in left)
-    seen, changes = set(), []
-    for i, (a, b) in enumerate(zip(left, right)):
+    seen = set()
+    for a, b in zip(left, right):
         name = a["event"]
         if name != b["event"]:
-            return ()
+            return None
         fields = keys.get(name)
         if fields is None:
             if repeats[name] > 1:
-                return ()
+                return None
         else:
             av, bv = (tuple(row["fields"][field] for field in fields) for row in (a, b))
             key = name, av
             if av != bv or key in seen:
-                return ()
+                return None
             seen.add(key)
-        if 0 < i < len(left) - 1:
-            wrong = tuple(sorted(field for field in a["fields"] if a["fields"][field] != b["fields"][field]))
-            if wrong:
-                changes.append((i, name, wrong))
+    return tuple(enumerate(zip(left[1:-1], right[1:-1]), 1))
+
+
+def _aligned_payload_positions(traces, keys, excluded):
+    changes = []
+    for i, (a, b) in _aligned_payload_pairs(traces, keys) or ():
+        wrong = tuple(sorted(k for k in a["fields"] if (i, k) not in excluded and a["fields"][k] != b["fields"][k]))
+        if wrong:
+            changes.append((i, a["event"], wrong))
     return tuple(changes)
 
 
-def _window_proof(profile, first, traces, aligned_payload_keys):
+def _payload_coverage(traces, declarations):
+    if declarations is None:
+        return ()
+    gaps = {}
+    for side in SIDES:
+        for i, row in enumerate(traces[side][1:-1], 1):
+            fields = tuple(sorted(k for k in declarations.get(row["event"], ()) if row["fields"][k] == "unverified"))
+            if fields:
+                gaps.setdefault((i, row["event"]), {})[side] = fields
+    return tuple((i, name, fields.get("left", ()), fields.get("right", ())) for (i, name), fields in sorted(gaps.items()))
+
+
+def _window_proof(profile, first, traces, aligned_payload_keys, excluded_payload, coverage):
     # Replay the same ordered typed evidence, even for a matching window.
     # Keep the verdict, including timing class/side, but not raw time values.
     # The comparison itself still enforces the declared timing tolerances.
@@ -446,9 +466,9 @@ def _window_proof(profile, first, traces, aligned_payload_keys):
                        for i, (a, b) in enumerate(zip(traces["left"], traces["right"]))
                        if (limit := profile["events"][a["event"]].get("max_delta_us")) is not None
                        and abs(delta := b["t_us"] - a["t_us"]) > limit)
-    payload = _aligned_payload_positions(traces, aligned_payload_keys) \
+    payload = _aligned_payload_positions(traces, aligned_payload_keys, excluded_payload) \
         if first and aligned_payload_keys is not None else ()
-    return signature, digest, timing, payload
+    return signature, digest, timing, payload, coverage
 
 
 def _event_count_diffs(traces):
@@ -472,7 +492,7 @@ def _read_action_trace(profile, side, callback):
 
 
 def _explore_action(profile, sessions, views, action, *, observe, event_counts=None, report_extra_actions=False,
-                    aligned_payload_keys=None):
+                    aligned_payload_keys=None, unverified_payload_fields=None):
     callbacks = {side: sessions[side].actions.get(action) for side in SIDES}
     for side, fn in callbacks.items():
         if not callable(fn):
@@ -505,14 +525,35 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
         except (Refused, OSError) as err:
             return "not_run", {"kind": _explore_error(err), "side": side}, None
 
-    # Use the observed reference event order, not the profile's handwritten
-    # route. The typed event schema and optional time tolerances are unchanged.
+    coverage = _payload_coverage(traces, unverified_payload_fields)
+    excluded = ()
+    structure_only = False
+    if coverage:
+        # Never mask fields across unmatched occurrences or different
+        # settlements. The accepted/settled boundaries are always strict.
+        if not _same_settlement(reached, compare_terminal=not report_extra_actions):
+            return "diff", {"kind": "state_mismatch"}, None
+        if not _same_settlement(reached):
+            return "not_run", {"kind": "explore_media_coverage"}, None
+        if _aligned_payload_pairs(traces, aligned_payload_keys) is None:
+            # Both streams still attest actual event presence and order.
+            # Compare that structure, never guess field/time correspondence.
+            structure_only, coverage = True, None
+        else:
+            excluded = {(i, field) for i, _, left, right in coverage for field in (*left, *right)}
+
+    # Use observed reference event order, not a handwritten route. Never
+    # substitute peer values for unavailable fields in the retained evidence.
     dynamic = {**profile, "route": [{"expect": row["event"]} for row in traces["left"]]}
-    result = _compare_traces(dynamic, _result(dynamic), traces)
+    result = _compare_traces(dynamic, _result(dynamic), traces, excluded, structure_only=structure_only)
     status, first = result["status"], result["first"]
+    if structure_only and status == "pass":
+        return "not_run", {"kind": "explore_media_coverage"}, None
+    if coverage and status == "pass":
+        status, first = "not_run", {"kind": "explore_media_coverage"}
     if not _same_settlement(reached, compare_terminal=not report_extra_actions):
         return "diff", first or {"kind": "state_mismatch"}, None
-    if status == "diff" or report_extra_actions:
+    if status == "diff" or coverage or report_extra_actions:
         # The left may have moved while the right was settling. Keep any
         # already observed window diff, but don't use a stale successor.
         changed = _recheck_views(observe, sessions, reached)
@@ -526,8 +567,8 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
         event_counts.update(_event_count_diffs(traces))
     # Legacy catalog mode can preserve a single closed-window discrepancy
     # when one terminal claim is unverified; do not expand it into a list.
-    keys = aligned_payload_keys if _same_settlement(reached) else None
-    checkpoint = (reached, _window_proof(profile, first, traces, keys))
+    keys = aligned_payload_keys if not structure_only and _same_settlement(reached) else None
+    checkpoint = (reached, _window_proof(profile, first, traces, keys, excluded, coverage))
     if report_extra_actions:
         checkpoint += (catalog,)
     return status, first, checkpoint
@@ -535,7 +576,7 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
 
 def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
             prepare_right_first=False, report_event_counts=False, report_extra_actions=False,
-            continuous=False, aligned_payload_keys=None):
+            continuous=False, aligned_payload_keys=None, unverified_payload_fields=None):
     """Discover and compare a bounded original-led action tree.
 
     Only a trusted local harness calls this API. The factories return context
@@ -577,6 +618,13 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     only. The report contains up to eight positions and field names, never
     values, identity or inferred matches after an insertion or reorder.
 
+    A code-supplied unverified_payload_fields declaration can opt individual
+    string fields into an explicit "unverified" marker, only on untimed
+    events with separately declared payload identity keys. On fully closed,
+    aligned windows those fields are not_run; independent known differences
+    survive. A different declared event order/count can still differ, without
+    aligning those fields. This never aligns clocks or replays a manufactured value.
+
     With `report_extra_actions`, `catalog_complete: True` attests the whole
     enabled catalog and the meaning of `terminal` for the compared flow,
     not just known candidates or an ended measurement window. Both catalogs
@@ -602,6 +650,16 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         "explore_payload_keys")
     if aligned_payload_keys is not None:
         aligned_payload_keys = dict(aligned_payload_keys)
+    _require(unverified_payload_fields is None or (
+        type(unverified_payload_fields) is dict and aligned_payload_keys is not None and all(
+            event in aligned_payload_keys and event not in ("action.accepted", "scene.ready")
+            and "max_delta_us" not in profile["events"][event] and type(fields) is tuple and bool(fields)
+            and all(type(field) is str and profile["events"][event]["fields"].get(field) == "str"
+                    and field not in aligned_payload_keys[event] for field in fields)
+            and len(set(fields)) == len(fields) for event, fields in unverified_payload_fields.items())),
+        "explore_media_coverage")
+    if unverified_payload_fields is not None:
+        unverified_payload_fields = dict(unverified_payload_fields)
     factories = {"left": start_left, "right": start_right}
     open_order = SIDES[::-1] if prepare_right_first else SIDES
 
@@ -630,7 +688,8 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             counts = event_counts if step == len(path) else None
             status, reason, checkpoint = _explore_action(
                 profile, sessions, views, action, observe=observe, event_counts=counts,
-                report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys)
+                report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys,
+                unverified_payload_fields=unverified_payload_fields)
             if step < len(path) and checkpoint != checkpoints[path[:step]]:
                 return "not_run", {"kind": "replay_changed"}, None
             if checkpoint is None:
@@ -679,7 +738,8 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     else:
                         status, reason, checkpoint = _explore_action(
                             profile, sessions, views, action, observe=observe, event_counts=event_counts,
-                            report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys)
+                            report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys,
+                            unverified_payload_fields=unverified_payload_fields)
                 completed = True
             _require(completed, "explore_action_receipt")
             return outcomes
@@ -703,7 +763,16 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         if checkpoint is not None and event_counts:
             result["event_count_diffs"] = event_counts
         if checkpoint is not None and path:
-            _, _, timing, payload = checkpoint[1]
+            _, _, timing, payload, coverage = checkpoint[1]
+            if coverage is None:
+                result["payload_coverage"] = {"status": "not_run", "reason": "unaligned_occurrences"}
+            elif coverage:
+                result["payload_coverage"] = {
+                    "status": "partial",
+                    "entries": [{"step": i, "event": event, "left": list(left), "right": list(right)}
+                                for i, event, left, right in coverage[:MAX_EVENT_COUNT_DIFFS]],
+                    "omitted_occurrences": max(0, len(coverage) - MAX_EVENT_COUNT_DIFFS),
+                }
             if len(timing) > 1:
                 result["timing_diffs"] = {
                     "entries": [{"step": i, "event": event, "side": side}

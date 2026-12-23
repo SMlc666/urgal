@@ -49,6 +49,12 @@ func _initialize() -> void:
 		quit(1)
 		return
 	print("[PASS] Masked Q7 RGBA, signed-floor equivalence and source ownership")
+	if not _check_water_warp(codec):
+		push_error("Water native warp, scalar fallback or extent mismatch")
+		quit(1)
+		return
+	print("[PASS] Water warp all phases, signed clamps, packed alpha and malformed extents")
+
 
 	# 2. Live HyPack archive test if game dir passed via env var URGAL_SR_DIR
 	var sr_dir := OS.get_environment("URGAL_SR_DIR")
@@ -134,6 +140,95 @@ func _check_q7_masked_rgba(codec: Object) -> bool:
 			return false
 	weights[255] = 129
 	return codec.call("masked_crossfade_q7_rgba", source, target, mask, weights).is_empty()
+
+
+class WaterWarpProbe extends RefCounted:
+	var codec: Object
+	var calls := 0
+	var refuse := false
+
+	func water_warp_rgba(src: PackedByteArray, radius: PackedByteArray, offsets: PackedByteArray) -> PackedByteArray:
+		calls += 1
+		return PackedByteArray() if refuse else codec.call("water_warp_rgba", src, radius, offsets)
+
+
+func _check_water_warp(codec: Object) -> bool:
+	if not codec.has_method("water_warp_rgba"):
+		return false
+	var dist := PackedByteArray()
+	dist.resize(HyStageWater.DIST_BYTES)
+	for i in dist.size() / 2:
+		dist.encode_u16(i * 2, (i * 131 + (i / 320) * 17) & 65535)
+	var sine := PackedByteArray()
+	sine.resize(HyStageWater.SIN_BYTES)
+	for i in sine.size():
+		sine[i] = (i * 73) % 255
+	var amp := PackedByteArray()
+	amp.resize(HyStageWater.MULTI_BYTES)
+	for i in amp.size():
+		amp[i] = (i * 73 + (i / 255) * 53) & 255
+
+	# Each packed source byte varies, including alpha. A wrong copy order or
+	# in-place gather can no longer be hidden by a flat opaque test image.
+	var outgoing := PackedByteArray()
+	outgoing.resize(HyStageWater.FRAME_BYTES)
+	var incoming := outgoing.duplicate()
+	for i in outgoing.size() / 4:
+		var x := i % HyStageWater.WIDTH
+		var y := i / HyStageWater.WIDTH
+		outgoing.encode_u32(i * 4, (x & 255) | ((y & 255) << 8) | (((x ^ y) & 255) << 16) | (((x + y) & 255) << 24))
+		incoming.encode_u32(i * 4, 0xffffffff ^ outgoing.decode_u32(i * 4))
+	var old_copy := outgoing.duplicate()
+	var new_copy := incoming.duplicate()
+
+	var scalar := HyStageWater.new()
+	var probe := WaterWarpProbe.new()
+	probe.codec = codec
+	var accelerated := HyStageWater.new(probe)
+	if not scalar.configure(dist, sine, amp) or not accelerated.configure(dist, sine, amp):
+		return false
+	scalar.begin(outgoing)
+	accelerated.begin(outgoing)
+	var blend := Callable(codec, "crossfade_rgba")
+	for phase in range(HyStageWater.TERMINAL + 1):
+		var expected := scalar.draw(incoming, phase, blend)
+		if accelerated.draw(incoming, phase, blend) != expected:
+			return false
+		if phase == 32 and accelerated.draw(incoming, phase, blend) != expected:
+			return false
+	if probe.calls != HyStageWater.TERMINAL - 1 or outgoing != old_copy or incoming != new_copy:
+		return false
+
+	# Identity and invalid input through the real GDExtension entry, not
+	# through the script fallback that could hide a binding refusal.
+	var identity := PackedByteArray()
+	identity.resize(HyStageWater.SIN_BYTES)
+	identity.fill(127)
+	if codec.call("water_warp_rgba", outgoing, scalar._radius, identity) != outgoing:
+		return false
+	for bias: int in [0, 255]:
+		identity.fill(bias)
+		var shifted: PackedByteArray = codec.call("water_warp_rgba", outgoing, scalar._radius, identity)
+		if shifted.size() != outgoing.size():
+			return false
+		for pt: Vector2i in [Vector2i(0, 0), Vector2i(639, 0), Vector2i(0, 479),
+				Vector2i(639, 479), Vector2i(319, 239), Vector2i(320, 240)]:
+			var sx := clampi(pt.x + bias - 127, 0, 639)
+			var sy := clampi(pt.y + bias - 127, 0, 479)
+			if shifted.decode_u32(4 * (pt.y * 640 + pt.x)) != outgoing.decode_u32(4 * (sy * 640 + sx)):
+				return false
+	var over := outgoing.duplicate()
+	over.append(0)
+	for invalid: Array in [
+		[outgoing.slice(0, 639 * 480 * 4), scalar._radius, identity],
+		[over, scalar._radius, identity],
+		[outgoing, scalar._radius.slice(1), identity],
+		[outgoing, scalar._radius, identity.slice(1)],
+	]:
+		if not codec.callv("water_warp_rgba", invalid).is_empty():
+			return false
+	probe.refuse = true
+	return accelerated.warp_rgba(outgoing, 31, 31) == scalar.warp_rgba(outgoing, 31, 31)
 
 
 func _check_manifests(hy: Object, entis: Object) -> bool:

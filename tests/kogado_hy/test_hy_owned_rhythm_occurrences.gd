@@ -5,7 +5,7 @@ extends "res://tests/kogado_hy/test_hy_launcher.gd"
 const Sequence := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_occurrences.gd")
 const KEY_BUS := &"GeneratedRhythmKeyOnly"
 const RETURN_MODES := ["normal", "flat", "silent", "gap", "normal-alt",
-	"visual-normal", "visual-clef", "visual-upper", "visual-hidden", "multi"]
+	"visual-normal", "visual-clef", "visual-upper", "visual-hidden", "multi", "visual-hidden-partial", "visual-hidden-quiet"]
 
 
 class FlatVisualModel extends HyMusicuController:
@@ -80,7 +80,7 @@ static func _make_owned_pair(game: String, kind: String, shape: int, returning :
 			"songtitle": UrgalSurface.new(100, 25, Color.ORANGE).image.save_png_to_buffer(),
 			"song": chart.to_ascii_buffer(),
 			"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()})
-		var quiet_second := kind in ["silent", "multi"]
+		var quiet_second := kind in ["silent", "multi", "hidden-quiet"]
 		_write_pack_entries(directory.path_join("Key.pak"), {
 			"key1": _cue(440, quiet_second and shape == 1),
 			"key2": _cue(660, quiet_second and shape == 0)})
@@ -103,9 +103,9 @@ static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
 		var flat := FlatRenderer.new()
 		flat.view.flat_index = 0 if kind == "multi" else 1
 		foil = flat
-	elif kind in ["clef", "upper", "hidden"]:
+	elif kind in ["clef", "upper", "hidden", "hidden-partial", "hidden-quiet"]:
 		foil = SecondVisualFoil.new()
-		foil.kind = kind
+		foil.kind = "hidden" if kind.begins_with("hidden") else kind
 	if foil != null:
 		foil.configure(p.surface_renderer)
 		foil.set_musicu_form(p.engine.get_dfm_form("TMusicUnit"))
@@ -118,7 +118,7 @@ static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
 
 
 func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary, sealed: Dictionary,
-		visual := false) -> Dictionary:
+		visual := false, partial_visual := false) -> Dictionary:
 	var p := session._player
 	var owner := session._rhythm_owner()
 	var chart := p.engine.musicu
@@ -132,7 +132,7 @@ func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary,
 	chart.note_committed.connect(commit)
 	chart.key_received.connect(key)
 	var window := Sequence.new()
-	sealed.episode = await window.capture(session, KEY_BUS, visual)
+	sealed.episode = await window.capture(session, KEY_BUS, visual, partial_visual)
 	sealed.old_first = window.first_window
 	chart.note_committed.disconnect(commit)
 	chart.key_received.disconnect(key)
@@ -148,9 +148,10 @@ func _prepare_return_pair(p: KogadoHyMainPlayer, mode: String) -> Callable:
 	var kind := mode.trim_prefix("visual-").trim_suffix("-alt")
 	_setup_pair_player(p, kind)
 	var visual := mode.begins_with("visual-")
+	var partial_visual := kind in ["hidden-partial", "hidden-quiet"]
 	return func(session: OwnedPointerSession) -> Dictionary:
 		# Each ordinary Play obtains its own bounded same-transport episode.
-		return await _sample_pair(session, kind, {"chart": null, "commits": [], "keys": 0}, {}, visual)
+		return await _sample_pair(session, kind, {"chart": null, "commits": [], "keys": 0}, {}, visual, partial_visual)
 
 
 func _audit_case(kind: String, shape: int) -> Dictionary:

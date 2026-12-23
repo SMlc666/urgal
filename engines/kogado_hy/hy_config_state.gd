@@ -140,12 +140,12 @@ func typewriter_delay_units(script_speed: int, protected: bool) -> int:
 	return 0 if multiplier == 0 else maxi(1, int(interval * multiplier / 100))
 
 
-static func step_typewriter_reveal(visible: float, delta: float, interval: int, novel: bool) -> float:
+static func step_typewriter_reveal(visible: float, delta: float, interval: int) -> float:
 	var next := visible + delta * 3000.0 / interval
-	if novel and delta > 0.0:
-		# Repeated fractional deliveries can land just below a whole Novel
-		# cell. Recover only roundoff, at most 10 ns at the slowest authored
-		# interval, not a genuinely early reveal or a zero-time dispatch.
+	if delta > 0.0:
+		# Both modes credit the same units. Repeated fractional deliveries
+		# can land just below a whole cell. Repair roundoff within 10 ns at
+		# the slowest interval, never during a zero-time dispatch.
 		var cell := ceilf(next)
 		if cell - next <= 1e-9:
 			return cell

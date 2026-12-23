@@ -66,6 +66,38 @@ void call_actor_alpha_q7_rgba(void*, GDExtensionClassInstancePtr, const GDExtens
     set_return_bytes(r_ret, dst);
 }
 
+// Stage Water gather: per-phase biased offsets supplied by the renderer.
+void call_water_warp_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args,
+                          GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    constexpr int width = 640;
+    constexpr int height = 480;
+    constexpr size_t frame_bytes = width * height * 4;
+    constexpr size_t radius_bytes = width * height / 4;
+    const auto radius = variant_to_bytes(args[1], radius_bytes);
+    const auto offsets = variant_to_bytes(args[2], 256);
+    if (radius.size() != radius_bytes || offsets.size() != 256) {
+        set_return_bytes(r_ret, {});
+        return;
+    }
+    const auto source = variant_to_bytes(args[0], frame_bytes);
+    if (source.size() != frame_bytes) {
+        set_return_bytes(r_ret, {});
+        return;
+    }
+    std::vector<uint8_t> output(frame_bytes);
+    for (int y = 0; y < height; ++y) {
+        const auto* quadrant_row = radius.data() + std::min(y, height - 1 - y) * (width / 2);
+        for (int x = 0; x < width; ++x) {
+            const int delta = static_cast<int>(offsets[quadrant_row[std::min(x, width - 1 - x)]]) - 127;
+            const int sy = std::clamp(y + delta, 0, height - 1);
+            const int sx = std::clamp(x + delta, 0, width - 1);
+            // Copy the complete packed pixel without alignment or endian assumptions.
+            std::memcpy(output.data() + 4 * (y * width + x), source.data() + 4 * (sy * width + sx), 4);
+        }
+    }
+    set_return_bytes(r_ret, output);
+}
+
 // Novel tone: scale channels, quantize to RGB565, then expand back
 // to RGBA8. This differs from halving 8-bit bytes. Preserve source alpha.
 void call_half_rgb565_rgba(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
@@ -262,6 +294,9 @@ void register_hy_codec_bindings() {
         register_method(cls, "actor_alpha_q7_rgba", call_actor_alpha_q7_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"dst", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
              {"opacity", GDEXTENSION_VARIANT_TYPE_INT}, {"opaque", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "water_warp_rgba", call_water_warp_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+            {{"src", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"radius", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY},
+             {"offsets", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
         register_method(cls, "half_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"rgba", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"width", GDEXTENSION_VARIANT_TYPE_INT}, {"height", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "tone_rgb565_rgba", call_half_rgb565_rgba, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,

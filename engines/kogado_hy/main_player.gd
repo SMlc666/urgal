@@ -1438,7 +1438,7 @@ func _process(delta: float) -> void:
 		avg_rain_time += delta
 		avg_dirty = avg_dirty or (manual_mes and not _manual_mes.has_hidden_canvas(_presented_avg)) or skipping \
 			or (avg_auto_mode and not (visible_mes and surface_renderer.has_submitted_auto_mes(_presented_avg))) \
-			or draw_stage_terminal or _budget_resume_id != 0 or not surface_renderer.can_step_idle_rain(
+			or draw_stage_terminal or _budget_resume_id != 0 or not surface_renderer.can_step_unpainted_rain(
 				engine.vm, _presented_avg, _last_committed_stage_state, avg_visible_chars, config_state.effect_mode)
 	# The manual crop masks the HUD, not its clocks.
 	if surface_renderer.tick_time_separator(delta) and not manual_mes:
@@ -1462,7 +1462,7 @@ func _process(delta: float) -> void:
 	if manual_mes:
 		# 435360 / 435E1A: modal time is not VM reveal, timer or AUTO time.
 		if _manual_mes.step(delta) or avg_dirty \
-				or (script_rain and surface_renderer.advance_idle_script_rain(avg_rain_time, _presented_avg)):
+				or (script_rain and surface_renderer.advance_unpainted_rain(avg_rain_time, _presented_avg)):
 			_render_current_state()
 		return
 
@@ -1478,7 +1478,7 @@ func _process(delta: float) -> void:
 	var resume := engine.vm.visibility_yield
 	if engine.vm.waiting_stage:
 		if stage_actors.motion_active() or surface_renderer.is_transition_active():
-			if avg_dirty:
+			if avg_dirty or (script_rain and surface_renderer.advance_unpainted_rain(avg_rain_time, _presented_avg)):
 				_render_current_state()
 			return
 		if _uniform_release_owner == engine.vm.get_instance_id() and not skipping:
@@ -1525,7 +1525,7 @@ func _process(delta: float) -> void:
 		var before := int(avg_visible_chars)
 		var interval := _typewriter_interval()
 		avg_visible_chars = float(total_chars) if interval == 0 else minf(float(total_chars),
-			HyConfigState.step_typewriter_reveal(avg_visible_chars, delta, interval, engine.vm.novel_mode))
+			HyConfigState.step_typewriter_reveal(avg_visible_chars, delta, interval))
 		if int(avg_visible_chars) != before:
 			if perf_probe != null:
 				perf_probe.reveal(self)
@@ -1557,7 +1557,7 @@ func _process(delta: float) -> void:
 			avg_auto_accum = 0.0
 			advance_or_confirm()
 	if script_rain and not avg_dirty:
-		avg_dirty = surface_renderer.advance_idle_script_rain(avg_rain_time, _presented_avg)
+		avg_dirty = surface_renderer.advance_unpainted_rain(avg_rain_time, _presented_avg)
 	if avg_dirty:
 		_render_current_state()
 
@@ -1740,7 +1740,7 @@ func build_avg_render_state() -> Dictionary:
 		state.stage_asset = _last_committed_stage_state.stage_asset
 		state.perspective_rain = _last_committed_stage_state.perspective_rain
 		state.masked_window_rain = _last_committed_stage_state.masked_window_rain
-	return state
+	return surface_renderer.stamp_stage_draw(state)
 
 
 # The in-game TExitUnit originally wired for maps also overlays AVG. Keep

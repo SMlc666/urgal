@@ -83,22 +83,21 @@ class Occurrence extends One:
 		if visual_scope and _last_pose_tick != prior_age:
 			pose_count = pose_count + 1 if _last_pose_tick == pose_count else -1
 
-	func visual_fields(receipt: Dictionary) -> Dictionary:
+	func visual_fields(receipt: Dictionary, partial_visual: bool) -> Dictionary:
 		var treble: String = receipt.get("treble", "unverified")
 		var art: String = receipt.get("upper_art", "unverified")
-		if _clef_interrupted or not _known_neutral(_clef_pre, _clef_neutral_layer) \
-				or art not in One.OUTPUTS.upper_art:
-			return {}
+		var clef_known := not _clef_interrupted and _known_neutral(_clef_pre, _clef_neutral_layer)
 		if treble == "unchanged_samples":
 			# Observing no changes requires the whole uninterrupted age span.
-			if pose_count != MAX_TICKS + 1:
-				return {}
-		elif treble != "animated" or not _proved_clef_prefix(
-				_clef_pre, _clef_neutral_layer, _clef_onset_phase, _clef_prefix):
-			# Require actual distinct owned clef pixels in the prefix and a
-			# later return, not merely an arbitrary change in the sample area.
+			clef_known = clef_known and pose_count == MAX_TICKS + 1
+		else:
+			# Actual distinct owned clef pixels and later neutral return.
+			clef_known = clef_known and treble == "animated" and _proved_clef_prefix(
+				_clef_pre, _clef_neutral_layer, _clef_onset_phase, _clef_prefix)
+		var art_known: bool = art in One.OUTPUTS.upper_art
+		if not partial_visual and (not clef_known or not art_known):
 			return {}
-		return {"treble": treble, "upper_art": art}
+		return {"treble": treble if clef_known else "unverified", "upper_art": art if art_known else "unverified"}
 
 	static func _known_neutral(frame: PackedInt32Array, layer: PackedInt32Array) -> bool:
 		if frame.size() != layer.size():
@@ -131,8 +130,8 @@ class Occurrence extends One:
 
 # key_bus must be a dedicated owned software bus installed by the caller's
 # profile for this capture. Never apply bus overrides to an installed game.
-func capture(session: Session, key_bus: StringName, visual := false) -> Dictionary:
-	if _used or key_bus.is_empty() or AudioServer.get_bus_index(key_bus) <= 0 \
+func capture(session: Session, key_bus: StringName, visual := false, partial_visual := false) -> Dictionary:
+	if _used or (partial_visual and not visual) or key_bus.is_empty() or AudioServer.get_bus_index(key_bus) <= 0 \
 			or session._settled_state().get("scene") != "rhythm_ready":
 		return _unknown("unverified_scope")
 	_used = true
@@ -169,7 +168,7 @@ func capture(session: Session, key_bus: StringName, visual := false) -> Dictiona
 		if fields.is_empty():
 			return _unknown("unverified_note")
 		if visual:
-			var pixels := note.visual_fields(receipt)
+			var pixels := note.visual_fields(receipt, partial_visual)
 			if pixels.is_empty():
 				return _unknown("visual_unverified")
 			fields.merge(pixels)

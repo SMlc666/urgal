@@ -435,7 +435,7 @@ func _water_available(paths: PackedStringArray) -> bool:
 		return false
 	if framebuffer.surface.get_width() != WIDTH or framebuffer.surface.get_height() != HEIGHT:
 		return false
-	var water := HyStageWater.new()
+	var water := HyStageWater.new(blend_codec)
 	if not water.configure(vfs.read_bytes(paths[0]), vfs.read_bytes(paths[1]), vfs.read_bytes(paths[2])):
 		return false
 	_stage_water = water
@@ -663,21 +663,36 @@ func has_submitted_auto_mes(presented: Dictionary) -> bool:
 		and has_painted_auto_animation()
 
 
-# Only an already-published, stable click wait may advance the particle
-# clock without painting. Other phases keep their usual render/update order.
-func can_step_idle_rain(vm: SR01ScriptVM, presented: Dictionary, stage: Dictionary,
+func stamp_stage_draw(state: Dictionary) -> Dictionary:
+	if is_stage_draw_stepped():
+		state["stage_draw_owner"] = _stage_effect.get_instance_id()
+		state["stage_draw_phase"] = _stage_draw_phase
+	return state
+
+
+# Keep the ordinary idle proof; a local-draw stage may also preserve its
+# last submission while the same foreground rain and draw phase are held.
+func can_step_unpainted_rain(vm: SR01ScriptVM, presented: Dictionary, stage: Dictionary,
 		visible_chars: float, effect_mode: int) -> bool:
 	var perspective := bool(stage.get("perspective_rain", false))
-	return vm.waiting_click and not vm.waiting_choice and not vm.waiting_stage and not vm.revealing_text \
+	var held: bool = vm.waiting_click and not vm.waiting_stage and not is_transition_active() \
+		and presented.get("waiting_click", false)
+	if vm.waiting_stage and not vm.waiting_click and vm.rain_active and not perspective and is_stage_draw_stepped():
+		held = presented.get("stage_draw_owner") == _stage_effect.get_instance_id() \
+			and presented.get("stage_draw_phase") == _stage_draw_phase \
+			and stage.has("stage_asset") and stage.get("bg_id") == vm.active_bg \
+			and presented.get("stage_asset") == stage.get("stage_asset") \
+			and presented.get("chars") == vm.active_chars and int(presented.get("manual_mes_cut", 0)) < 0
+	return held and not vm.waiting_choice and not vm.revealing_text \
 		and vm.pause_phase == SR01ScriptVM.Pause.NONE and not vm.visibility_yield and vm.wait_timer_ms <= 0 \
-		and visible_chars >= float(vm.message_buffer.length()) and not is_transition_active() and not avg_has_capture() \
+		and visible_chars >= float(vm.message_buffer.length()) and not avg_has_capture() \
 		and (vm.rain_active or (perspective and stage.get("bg_id") == vm.active_bg)) \
-		and presented.get("waiting_click", false) and presented.get("bg_id") == vm.active_bg \
+		and presented.get("bg_id") == vm.active_bg \
 		and presented.get("rain_active") == vm.rain_active and presented.get("perspective_rain", false) == perspective \
 		and presented.get("rain_level") == vm.rain_level and presented.get("effect_mode") == effect_mode
 
 
-func advance_idle_script_rain(rain_time: float, presented: Dictionary) -> bool:
+func advance_unpainted_rain(rain_time: float, presented: Dictionary) -> bool:
 	if advance_script_rain_clock(rain_time):
 		return true
 	# The image is unchanged. Keep its modal-backdrop reuse stamp current

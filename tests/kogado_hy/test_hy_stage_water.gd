@@ -44,6 +44,7 @@ func _mount(p: KogadoHyMainPlayer) -> Pack:
 func _run() -> void:
 	_geometry()
 	_schedule()
+	_wet_schedule()
 	_skip()
 	_missing()
 	var path := OS.get_environment("URGAL_SR_DIR")
@@ -129,6 +130,90 @@ func _schedule() -> void:
 	check(not vm.waiting_stage and vm.pc == 16 and vm.wait_timer_ms == 1000,
 		"terminal Water leaves the subsequent millisecond wait whole")
 	p.free()
+
+
+func _wet_frame_equal(p: KogadoHyMainPlayer, ref: KogadoHyMainPlayer) -> bool:
+	var a := p.surface_renderer.rain_effect
+	var b := ref.surface_renderer.rain_effect
+	return p.framebuffer.surface.image.get_data() == ref.framebuffer.surface.image.get_data() \
+		and p.avg_rain_time == ref.avg_rain_time \
+		and p.surface_renderer._last_rain_time == ref.surface_renderer._last_rain_time \
+		and a.tick_counter == b.tick_counter and a._time_accum == b._time_accum \
+		and a._rng.state == b._rng.state and a.x == b.x and a.y == b.y
+
+
+func _wet_schedule() -> void:
+	var p := _make_player()
+	var ref := _make_player()
+	var ink := UrgalSurface.new(540, 120, Color8(170, 39, 125, 136)).image.save_png_to_buffer()
+	for player: KogadoHyMainPlayer in [p, ref]:
+		var pack := _mount(player)
+		pack.entries["MesBack"] = ink
+		var vm := player.engine.vm
+		vm.rain_active = true
+		vm.rain_level = 1
+		vm.message_visible = true
+		vm.waiting_click = true
+		player._render_current_state()
+		# First idle half-step makes real rain changes possible during an
+		# unchanged stage phase, rather than locking the clocks together.
+		player._process(1.0 / 60.0)
+		vm.waiting_click = false
+		_start(player)
+		player.framebuffer.perf_sample = true
+		player._render_current_state()
+	var sr := p.surface_renderer
+	check(p._presented_avg.mes_visible and sr._avg_panels().tree.visible("MesBack") \
+		and int(p._presented_avg.mes_alpha) in range(1, 255) and sr.load_surface("SR/MesBack") != null,
+		"wet Water contains a real translucent message layer")
+	var avoided := 0
+	var local_rain_paints := 0
+	for dt: float in [0.0, 1.0 / 60.0, 0.0, 1.0 / 60.0, 1.0 / 120.0, 0.0, 1.0 / 120.0]:
+		var prior := p.framebuffer.surface.image.get_data()
+		var seq := p.framebuffer.perf_submit_sequence
+		var phase := sr._stage_draw_phase
+		ref.avg_dirty = true # Keep the old always-paint counterfactual.
+		ref._process(dt)
+		p._process(dt)
+		check(_wet_frame_equal(p, ref), "wet Water exact RGBA, coupled clock and particle state")
+		var changed := prior != p.framebuffer.surface.image.get_data()
+		if not changed and sr._stage_draw_phase == phase:
+			avoided += int(p.framebuffer.perf_submit_sequence == seq)
+		elif changed:
+			check(p.framebuffer.perf_submit_sequence == seq + 1, "an independent wet change still publishes")
+			local_rain_paints += int(sr._stage_draw_phase == phase)
+	check(avoided >= 3 and local_rain_paints >= 1, "wet held frames skip only redundant painting")
+	for key: String in ["stage_draw_owner", "stage_draw_phase"]:
+		var before := p.framebuffer.perf_submit_sequence
+		p._presented_avg[key] = -1
+		ref.avg_dirty = true
+		ref._process(0.0)
+		p._process(0.0)
+		check(p.framebuffer.perf_submit_sequence == before + 1 and _wet_frame_equal(p, ref),
+			"unproven wet stage %s is freshly painted" % key)
+	var rain_time := p.avg_rain_time
+	var paused_phase := sr._stage_draw_phase
+	p.app_state = p.AppState.CONFIG_MENU
+	p._process(0.5)
+	check(p.avg_rain_time == rain_time and sr._stage_draw_phase == paused_phase,
+		"a covering screen spends neither the wet stage nor the rain clock")
+	p.app_state = p.AppState.AVG
+	var before := p.framebuffer.perf_submit_sequence
+	ref.avg_dirty = true
+	ref._process(0.0)
+	p._process(0.0)
+	check(p.framebuffer.perf_submit_sequence == before + 1 and _wet_frame_equal(p, ref),
+		"return from a covering screen restores the wet stage before suppressing repeats")
+	before = p.framebuffer.perf_submit_sequence
+	p.avg_skip_mode = true
+	ref.avg_skip_mode = true
+	ref._process(0.0)
+	p._process(0.0)
+	check(p.framebuffer.perf_submit_sequence == before + 1 and p.engine.vm.waiting_stage \
+		and not sr.is_transition_active() and _wet_frame_equal(p, ref),
+		"wet skip still submits the real terminal before releasing the VM")
+	p.free()
+	ref.free()
 
 
 func _skip() -> void:

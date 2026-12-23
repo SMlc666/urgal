@@ -13,9 +13,9 @@ _REFUSALS = frozenset({
 })
 
 
-def note_occurrence_rows(packet, *, visual=False):
+def note_occurrence_rows(packet, *, visual=False, partial_visual=False):
     """An incomplete window is not an omitted event or a malformed receipt."""
-    if type(packet) is not dict or packet.get("end") is not True:
+    if (partial_visual and not visual) or type(packet) is not dict or packet.get("end") is not True:
         return (), "invalid"
     if packet.get("status") == "not_run":
         reason = packet.get("reason")
@@ -39,7 +39,8 @@ def note_occurrence_rows(packet, *, visual=False):
                 or not 0 < f["points"] <= 311 or f["motion"] not in ("bounced", "stationary")
                 or f["key_mix"] not in ("present", "quiet")):
             return (), "invalid"
-        if visual and (f["treble"] not in ("animated", "unchanged_samples")
-                       or f["upper_art"] not in ("matched_samples", "different_samples")):
+        unknown = ("unverified",) if partial_visual else ()
+        if visual and (f["treble"] not in ("animated", "unchanged_samples", *unknown)
+                       or f["upper_art"] not in ("matched_samples", "different_samples", *unknown)):
             return (), "invalid"
     return tuple(rows), None
