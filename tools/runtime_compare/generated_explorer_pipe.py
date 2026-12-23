@@ -4,14 +4,16 @@ from functools import partial
 import os
 from pathlib import Path
 
-from canvas_phase_window import phase_action_rows
+from canvas_phase_window import phase_action_rows, phase_action_tracks
 from closed_audio_cues import audio_cue_rows
 from compare import Refused
+from hy_owned_rhythm_rows import note_occurrence_rows
 from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _IncompleteMedia, _check, start_owned_port
 from title_channel import PROJECT
 
 # Profiles and wire packets cannot select a script, launch option, or code.
 _HY_CODES = {"free_play": b"F", "back": b"B", "next": b"N", "exit": b"E"}
+_HY_PLAY_CODES = {**_HY_CODES, "play": b"P"}
 _HY_CHOICE_CODES = {"start": b"S", "advance": b"A", **{f"choose_{i}": bytes([48 + i]) for i in range(4)}}
 _ENTIS_CODES = {"config": b"C", "continue": b"L", "cancel_request": b"K"}
 _HY_RETURN_CODES = {**_HY_CODES, "album": b"G", "album_exit": b"Q", "album_page_one": b"1", "album_page_two": b"2"}
@@ -33,9 +35,13 @@ HY_RETURN_PHASE_WINDOW = {"boundary": "cpu_canvas_submit", "scope": "hy_generate
                           "channel": "return", "phases": ("album", "dim", "loading", "blank", "erase_right",
                                                           "erase_left", "uniform", "title"),
                           "max_gap_us": 1_000_000, "max_samples": 96}
+HY_IDLE_ACTOR_WINDOW = {"boundary": "cpu_canvas_submit", "scope": "hy_generated_idle_actor",
+                       "channels": {"eye": ("open", "half", "shut"), "feather": ("rest", "first", "second")},
+                       "max_gap_us": 1_000_000}
 _PHASE_BINDINGS = {
-    "entis_phases": (ENTIS_PHASE_WINDOW, "cancel_request", {"page": "save_shelf"}),
-    "hy_return_phases": (HY_RETURN_PHASE_WINDOW, "album_exit", {"scene": "album"}),
+    "entis_phases": (ENTIS_PHASE_WINDOW, "cancel_request", {"page": "save_shelf"}, None),
+    "hy_return_phases": (HY_RETURN_PHASE_WINDOW, "album_exit", {"scene": "album"}, None),
+    "hy_idle_actor": (HY_IDLE_ACTOR_WINDOW, "advance", {"scene": "story_wait"}, "hy.actor_idle"),
 }
 _AUDIO_CUES = {
     "hy_audio": {"free_play": "activation"},
@@ -45,11 +51,15 @@ _FIXTURES = {
     "hy": (b"HY_GENERATED_POINTER_V1 ", "tests/kogado_hy/test_hy_launcher.gd", "--generated-hy-owned-pointer-v1",
            _HY_CODES),
     "hy_rhythm_return": (b"HY_GENERATED_RHYTHM_RETURN_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
-                         "--generated-hy-owned-rhythm-return-v1", {**_HY_CODES, "play": b"P"}),
+                         "--generated-hy-owned-rhythm-return-v1", _HY_PLAY_CODES),
+    "hy_rhythm_notes": (b"HY_GENERATED_RHYTHM_RETURN_V1 ", "tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd",
+                        "--generated-hy-owned-rhythm-return-v1", _HY_PLAY_CODES),
     "hy_choice": (b"HY_GENERATED_CHOICE_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
                   "--generated-hy-owned-choice-v1", _HY_CHOICE_CODES),
     "hy_visual": (b"HY_GENERATED_POINTER_VISUAL_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
                   "--generated-hy-owned-visual-v1", _HY_CODES),
+    "hy_idle_actor": (b"HY_GENERATED_IDLE_ACTOR_V1 ", "tests/kogado_hy/test_hy_motion_matrix.gd",
+                      "--generated-hy-owned-idle-v1", {**_HY_CODES, "start": b"S", "advance": b"A"}),
     "hy_return_phases": (b"HY_GENERATED_POINTER_VISUAL_V1 ", "tests/kogado_hy/test_hy_launcher.gd",
                          "--generated-hy-owned-visual-v1", _HY_RETURN_CODES),
     "hy_audio": (b"HY_GENERATED_POINTER_AUDIO_V1 ", "tests/test_hy_owned_action_pcm.gd",
@@ -117,16 +127,20 @@ def _audio_rows(state, packet, cue="activation", packets=None):
 
 class _GeneratedPort(OwnedPort):
     def __init__(self, *args, visual_layers=None, visual_packets=None,
-                 audio_cues=None, audio_packets=None, cue_episode=None, phase_window=None, **kwargs):
+                 audio_cues=None, audio_packets=None, cue_episode=None, phase_window=None,
+                 note_occurrences=False, note_packets=None, **kwargs):
         self.visual_layers, self.visual_packets = visual_layers, visual_packets
         self.audio_cues, self.audio_packets = audio_cues, audio_packets
         self.cue_episode = cue_episode
-        self.phase_window, self.phase_action, self.phase_before = phase_window or (None, None, {})
+        self.note_occurrences, self.note_packets = note_occurrences, note_packets
+        self.phase_window, self.phase_action, self.phase_before, self.phase_event = (
+            phase_window or (None, None, {}, None))
         super().__init__(*args, **kwargs)
 
     def _media_fields(self, action):
         fields = set()
-        if (self.cue_episode is not None and action in _ENTIS_CODES
+        if (self.note_occurrences and action == "play"
+                or self.cue_episode is not None and action in _ENTIS_CODES
                 or self.phase_window is not None and action == self.phase_action
                 and all(self.state["fields"].get(k) == v for k, v in self.phase_before.items())):
             fields.add("post_action")
@@ -162,8 +176,17 @@ class _GeneratedPort(OwnedPort):
             _check(media == {"post_action"})
             packet = row["post_action"]
             if self.phase_window is not None:
-                rows, reason = phase_action_rows(packet, **self.phase_window)
+                if self.phase_event is None:
+                    rows, reason = phase_action_rows(packet, **self.phase_window)
+                else:
+                    tracks, reason = phase_action_tracks(packet, **self.phase_window)
+                    # A closed post-WAIT episode in action order, not a
+                    # timestamp assertion about the click or blink writes.
+                    rows = ({"event": self.phase_event, "t_us": 0, "fields": tracks},)
                 packets = self.visual_packets
+            elif self.note_occurrences:
+                rows, reason = note_occurrence_rows(packet)
+                packets = self.note_packets
             else:
                 rows, reason = audio_cue_rows(packet, *self.cue_episode)
                 packets = self.audio_packets
@@ -183,8 +206,12 @@ class _GeneratedHyReturnPort(_GeneratedPort):
 
 
 @contextmanager
-def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packets=None, visual_packets=None):
+def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packets=None, visual_packets=None,
+                   note_packets=None, side="right"):
     _check(type(fixture) is str and fixture in _FIXTURES and type(layout) is int)
+    # A separate live generated reference uses the exact same normal adapter.
+    _check(side == "right" or (side == "left" and fixture == "hy_rhythm_notes"))
+    natural_return = fixture in ("hy_rhythm_return", "hy_rhythm_notes")
     variants = (0, 1, 2, 3) if fixture in _AUDIO_CUES else (range(6) if fixture == "entis_visual" else (0, 1))
     if fixture == "entis_cues":
         variants = range(4, 10)  # New generated identities, not old cue-bit variants.
@@ -192,25 +219,33 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
         variants = range(6, 10)  # Distinct from the legacy first-mixed projection.
     elif fixture == "hy_return_phases":
         variants = range(2, 7)
-    _check(layout in (range(8) if fixture == "hy_rhythm_return" else (0, 1, 2) if fixture == "hy_choice" else variants))
+    elif fixture == "hy_idle_actor":
+        variants = range(4)
+    elif natural_return:
+        variants = range(8) if fixture == "hy_rhythm_return" else range(5)
+    elif fixture == "hy_choice":
+        variants = (0, 1, 2)
+    _check(layout in variants)
     prefix, script, flag, codes = _FIXTURES[fixture]
-    header = {"schema": 1, **profile["right"], "status": "ready"}
+    header = {"schema": 1, **profile[side], "status": "ready"}
     session_class = _GeneratedHyReturnPort if fixture == "hy_return_phases" else _GeneratedPort
     factory = partial(session_class, visual_layers=_VISUAL_LAYERS.get(fixture), visual_packets=visual_packets,
                       audio_cues=_AUDIO_CUES.get(fixture), audio_packets=audio_packets,
                       cue_episode=ENTIS_CUE_EPISODE if fixture == "entis_cues" else None,
-                      phase_window=_PHASE_BINDINGS.get(fixture))
+                      phase_window=_PHASE_BINDINGS.get(fixture),
+                      note_occurrences=fixture == "hy_rhythm_notes", note_packets=note_packets)
     options = {}
-    if fixture == "hy_rhythm_return":
+    if natural_return:
         # Only generated data. The longest Play reply includes both authored
         # preparation and a short uninterrupted natural performance.
         options["timeout"] = 14
+    if fixture == "hy_rhythm_return":
         factory = partial(factory, closed_refusals={"action": frozenset((
             "abort", "truncated", "owner", "missing_result", "missing_score", "stale_selector_redrawn",
         ))})
     with start_owned_port(Path(GENERATED_GODOT).resolve(strict=True), PROJECT, script, flag, (str(layout),),
                           header, prefix, codes, map_state, session_factory=factory,
-                          action_limit=OWNED_CONTINUATION_ACTIONS if fixture in ("hy_choice", "hy_rhythm_return") else 2,
+                          action_limit=OWNED_CONTINUATION_ACTIONS if natural_return or fixture == "hy_choice" else 2,
                           **options) as session:
         sessions.append((session.enabled, session.history))
         yield session

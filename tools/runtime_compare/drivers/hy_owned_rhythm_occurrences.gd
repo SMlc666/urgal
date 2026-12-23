@@ -1,0 +1,144 @@
+extends RefCounted
+## A bounded local profile scope, not a pipe action or an original adapter.
+## Each occurrence uses the existing accepted-key/CPU-frame witness. Never
+## park playback, redirect a failed later candidate, or export chart data.
+const Session := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
+const One := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_window.gd")
+const Mix := preload("res://tools/runtime_compare/drivers/owned_mixer_window.gd")
+const M := preload("res://engines/kogado_hy/musicu_controller.gd")
+const COUNT := 2
+const FRAMES := 3072
+
+var first_window := {}
+var _used := false
+
+
+class Occurrence extends One:
+	var required_index := -1
+	var deadline := 0
+	var end_cursor := 0
+	var key_bus: StringName
+	var cue := Mix.new()
+	var cue_span := {}
+	var audio_slot := -1
+	var sampled_slot := -1
+	var grade := -1
+	var points := -1
+	var score_before := -1
+	var score_after := -1
+	var in_great_aperture := false
+	var cue_ready := false
+
+	func _watch(tree: SceneTree) -> Dictionary:
+		_deadline_ms = mini(_deadline_ms, deadline)
+		_end_cursor = mini(_end_cursor, end_cursor)
+		return await super._watch(tree)
+
+	func _prepare_glyph() -> bool:
+		return (required_index < 0 or _index == required_index) and super._prepare_glyph()
+
+	func _fire(tree: SceneTree) -> Dictionary:
+		var audio := _player.audio_mgr
+		var isolated := not audio.keysound_pool.is_empty()
+		for player: AudioStreamPlayer in [audio.bgm_player, audio._fading_bgm, audio.ui_se_player,
+				audio.voice_player, audio.se_player, audio.env_player, audio.rain_player, audio.video_player]:
+			isolated = isolated and (player == null or player.bus != key_bus)
+		for player: AudioStreamPlayer in audio.keysound_pool:
+			isolated = isolated and player.bus == key_bus and not player.playing
+		if not isolated or not cue.attach(key_bus, 0.25):
+			cue.close()
+			return {"status": "not_run", "reason": "key_mix_unobserved"}
+		cue_ready = true
+		audio_slot = audio._pool_cursor
+		score_before = _chart.score
+		var receipt := await super._fire(tree)
+		score_after = _chart.score
+		cue.close()
+		return receipt
+
+	func _key_received(key: String, stamp: int) -> void:
+		super._key_received(key, stamp)
+		if cue_ready and _receipt_ok and _in_down and _keys == 1 and cue.mark_receiver():
+			var pcm := int(_row.pcm_pos)
+			var at := clampi(pcm, _chart._judgment_start, _chart.current_pcm_pos)
+			in_great_aperture = absi(pcm - at) < M.WIN_GREAT
+			_read_cue(_player.get_tree())
+
+	func _read_cue(tree: SceneTree) -> void:
+		cue_span = await cue.read(tree, FRAMES)
+		if _live():
+			sampled_slot = _player.audio_mgr._pool_cursor
+
+	func _note_committed(pcm: int, key: String, tier: int, delta: int, stamp: int) -> void:
+		super._note_committed(pcm, key, tier, delta, stamp)
+		if _receipt_ok and _in_down and _commits == 1:
+			grade = tier
+			points = delta
+
+	func fields(receipt: Dictionary) -> Dictionary:
+		if receipt.get("status") != "observed" or not in_great_aperture \
+				or points <= 0 or score_after != score_before + points \
+				or grade not in [M.Judgment.GREAT, M.Judgment.GOOD] \
+				or receipt.get("note_motion") not in One.OUTPUTS.note_motion \
+				or receipt.get("key_voice") != "started" or sampled_slot != audio_slot + 1 \
+				or _player.audio_mgr._pool_cursor != sampled_slot \
+				or cue_span.get("status") != "observed" or cue_span.get("boundary") != Mix.BOUNDARY \
+				or cue_span.get("frames") != FRAMES or cue_span.get("sample_rate") != roundi(AudioServer.get_mix_rate()):
+			return {}
+		var peak: Vector2 = cue_span.peak
+		var level := maxf(peak.x, peak.y)
+		if not peak.is_finite() or (level > 0.003 and level < 0.05):
+			return {}
+		return {"judge": "great" if grade == M.Judgment.GREAT else "good", "points": points,
+			"motion": receipt.note_motion, "key_mix": "present" if level >= 0.05 else "quiet"}
+
+
+# key_bus must be a dedicated owned software bus installed by the caller's
+# profile for this capture. Never apply bus overrides to an installed game.
+func capture(session: Session, key_bus: StringName) -> Dictionary:
+	if _used or key_bus.is_empty() or AudioServer.get_bus_index(key_bus) <= 0 \
+			or session._settled_state().get("scene") != "rhythm_ready":
+		return _unknown("unverified_scope")
+	_used = true
+	var player := session._player
+	var owner := session._rhythm_owner()
+	var chart := player.engine.musicu
+	var end := chart.current_pcm_pos + One.PROGRESS_LIMIT
+	var deadline := Time.get_ticks_msec() + One.WALL_MS
+	var rows := []
+	var prior := -1
+	var cursor := chart.current_pcm_pos
+	for ordinal in range(1, COUNT + 1):
+		if owner.is_empty() or session._rhythm_owner() != owner or chart.current_pcm_pos < cursor:
+			return _unknown("unverified_scope")
+		if Time.get_ticks_msec() >= deadline:
+			return _unknown("wall_budget")
+		if chart.current_pcm_pos >= end:
+			return _unknown("progress_budget")
+		var note := Occurrence.new()
+		note.required_index = prior + 1 if prior >= 0 else -1
+		note.deadline = deadline
+		note.end_cursor = end
+		note.key_bus = key_bus
+		var receipt := await note.capture(session)
+		if ordinal == 1:
+			first_window = receipt
+		if receipt.get("status") != "observed":
+			return _unknown(receipt.get("reason", "unverified_note"))
+		if session._rhythm_owner() != owner or chart.current_pcm_pos < cursor \
+				or (prior >= 0 and note._index != prior + 1):
+			return _unknown("unverified_scope")
+		var fields := note.fields(receipt)
+		if fields.is_empty():
+			return _unknown("unverified_note")
+		fields["ordinal"] = ordinal
+		# Observation order, not access to a hardware clock or chart timing.
+		rows.append({"event": "rhythm.note", "t_us": 0, "fields": fields})
+		prior = note._index
+		cursor = chart.current_pcm_pos
+	return {"status": "observed", "rows": rows, "end": true}
+
+
+static func _unknown(reason: String) -> Dictionary:
+	return {"status": "not_run", "reason": reason if reason in One.REFUSALS or reason in [
+		"unverified_scope", "unverified_note", "key_mix_unobserved"] else "unverified_note", "end": true}

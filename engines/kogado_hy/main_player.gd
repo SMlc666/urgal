@@ -1437,13 +1437,14 @@ func _process(delta: float) -> void:
 		avg_dirty = avg_dirty or manual_mes or skipping or avg_auto_mode or draw_stage_terminal or _budget_resume_id != 0 \
 			or not surface_renderer.can_step_idle_rain(engine.vm, _presented_avg, _last_committed_stage_state,
 				avg_visible_chars, config_state.effect_mode)
-	if surface_renderer.tick_time_separator(delta):
+	# The manual crop masks the HUD, not its clocks.
+	if surface_renderer.tick_time_separator(delta) and not manual_mes:
 		avg_dirty = true
 
 	# A visible 0x46 cut settles both owners in _advance_script_pause.
 	# A carried calendar fraction can reach a tick before the VM phase does.
 	var calendar_skip := skipping and engine.vm.pause_phase != SR01ScriptVM.Pause.MODE_SWITCH
-	if surface_renderer.tick_calendar(delta, calendar_skip):
+	if surface_renderer.tick_calendar(delta, calendar_skip) and not manual_mes:
 		avg_dirty = true
 
 	if avg_place_tick >= 0:
@@ -1455,9 +1456,8 @@ func _process(delta: float) -> void:
 		if config_state.place_show == 0 or avg_place_tick >= HySurfaceRenderer.PLACE_HIDE_TICK:
 			avg_place_tick = -1
 			_place_tick_fraction = 0.0
-		if old_tick != avg_place_tick and (old_tick < 8 or avg_place_tick > 70 or avg_place_tick < 0):
+		if not manual_mes and old_tick != avg_place_tick and (old_tick < 8 or avg_place_tick > 70 or avg_place_tick < 0):
 			avg_dirty = true
-
 	if manual_mes:
 		# 435360 / 435E1A: modal time is not VM reveal, timer or AUTO time.
 		var changed := _manual_mes.step(delta)

@@ -55,7 +55,7 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
 		_capture_rhythm = capture_rhythm
-		_natural_return = natural_return and not _capture_rhythm.is_valid() and not _story_enabled
+		_natural_return = natural_return and not _story_enabled
 	# This scope is supplied by a trusted local profile binding, never by a
 	# request/recording. It attests which authored sites can cross the wire.
 	if _story_enabled and not _story_timing and not _rhythm_enabled:
@@ -445,7 +445,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 						result["canvas_window"] = canvas.finish_settled(cpu.seq)
 					break
 			await tree.process_frame
-	if playing and result.get("kind") == "action" and _capture_rhythm.is_valid():
+	if playing and result.get("kind") == "action" and not _natural_return and _capture_rhythm.is_valid():
 		# Keep the same owner, ordinary frames, and audio clock running.
 		# A sidecar belongs to this Play; it is never another pipe command.
 		var one_shot := _capture_rhythm
@@ -456,11 +456,11 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
 		result["rhythm_window"] = evidence
 	if playing and result.get("kind") == "action" and _natural_return:
-		var returned := await _observe_natural_return(tree, result.state)
+		var returned := await _observe_natural_return(tree, result.state, _capture_rhythm)
 		if returned.is_empty():
 			result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
 		else:
-			result.state = returned
+			result.merge(returned, true)
 	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
 		_vm.dialogue_emitted.disconnect(on_text)
 	if dialogue_witness != null:
@@ -482,7 +482,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 # An opt-in generated observation inside Play, never a new action. Keep
 # the main thread running: parking at rhythm_ready would lose both frames
 # and provenance of the live audio clock.
-func _observe_natural_return(tree: SceneTree, ready: Dictionary) -> Dictionary:
+func _observe_natural_return(tree: SceneTree, ready: Dictionary, capture := Callable()) -> Dictionary:
 	var live := _rhythm_owner()
 	if live.is_empty() or ready != {"scene": "rhythm_ready", "selection": live[1]}:
 		return {}
@@ -537,6 +537,9 @@ func _observe_natural_return(tree: SceneTree, ready: Dictionary) -> Dictionary:
 	renderer.musicu_cpu_submitted.connect(finished)
 	_fb.canvas_submitted.connect(selector)
 	transport.result_delivered.connect(receive)
+	# All natural-end observers must be armed before awaiting the live media.
+	# A complete media window alone cannot establish the result or next offer.
+	var media: Variant = await capture.call(self) if capture.is_valid() else null
 	while same_player.call() and transport._request == live[0] and _player.app_state == _player.AppState.MUSICU \
 			and transport.error.is_empty() and Time.get_ticks_msec() < end:
 		await tree.process_frame
@@ -551,7 +554,12 @@ func _observe_natural_return(tree: SceneTree, ready: Dictionary) -> Dictionary:
 	renderer.musicu_cpu_submitted.disconnect(finished)
 	if is_instance_valid(_fb):
 		_fb.canvas_submitted.disconnect(selector)
-	return settled
+	if settled.is_empty():
+		return {}
+	var returned := {"state": settled}
+	if capture.is_valid():
+		returned["rhythm_window"] = media
+	return returned
 
 
 static func _album_state(page: int) -> Dictionary:

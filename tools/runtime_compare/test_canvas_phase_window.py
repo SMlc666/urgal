@@ -3,7 +3,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from canvas_phase_window import compare_closed_canvas_phases
+from canvas_phase_window import compare_closed_canvas_phases, phase_action_tracks
 from compare import _json
 
 SCOPE = "generated_two_tracks"
@@ -33,6 +33,16 @@ class CanvasPhases(unittest.TestCase):
                         (300, "base", "base")])
         report = self.run_window(other)
         self.assertEqual((report["status"], report["timing"]), ("pass", "not_run"))
+
+    def test_shared_action_tracks_do_not_compare_interleaving_or_partial_capture(self):
+        same = window([(-1, "base", "base"), (15, "base", "a"), (22, "a", "a"), (26, "a", "b"),
+                       (70, "b", "b"), (80, "b", "base"), (300, "base", "base")])
+        binding = dict(boundary="cpu_canvas_submit", scope=SCOPE, channels=RULES, max_gap_us=800)
+        expected = ({"near": "base.a.b.base", "far": "base.a.b.base"}, None)
+        self.assertEqual(phase_action_tracks(self.left, **binding), expected)
+        self.assertEqual(phase_action_tracks(same, **binding), expected)
+        same["samples"].pop(2)
+        self.assertEqual(phase_action_tracks(same, **binding), (None, "invalid"))
 
     def test_missing_phase_in_one_track_despite_same_endpoints(self):
         for i, label in ((1, "near"), (2, "far")):

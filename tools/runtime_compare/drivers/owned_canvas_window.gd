@@ -7,10 +7,11 @@ extends RefCounted
 ## scope, or an invalid value for unreadable). Nothing retains the Image.
 ## Keep boundaries/identity definitions separate per engine/profile.
 ##
-## Attach before the outgoing submit. Mark only in an independently verified
-## accepted-input callback, before its output submissions. Finish only with a
-## sequence independently bound to the observed stable endpoint. This recorder
-## itself proves neither input acceptance nor scene readiness.
+## Attach before the outgoing submit. Anchor a driven window in its verified
+## accepted-input callback, or a passive window at its verified first ready
+## submission after that action. Finish only with a sequence independently
+## bound to the same episode's endpoint. This recorder proves neither
+## input acceptance nor scene readiness.
 
 const MAX_FRAMES := 256
 const MAX_WINDOW_US := 5_000_000
@@ -49,6 +50,16 @@ func attach(canvas: UrgalFramebuffer, identify: Callable, max_frames := MAX_FRAM
 
 
 func mark_accepted() -> bool:
+	return _mark_anchor(0)
+
+
+# Optional passive episode on a freshly committed owned WAIT. The caller
+# independently verifies its accepted action and stable input owner first.
+func mark_settled_anchor(sequence: int) -> bool:
+	return sequence > 0 and _mark_anchor(sequence)
+
+
+func _mark_anchor(sequence: int) -> bool:
 	if _closed or not _reason.is_empty():
 		return false
 	if _accepted_us >= 0:
@@ -61,6 +72,9 @@ func mark_accepted() -> bool:
 	if _frames.is_empty() or _frames.back().seq != _canvas.perf_submit_sequence \
 			or _frames.back().stamp > now:
 		_reason = "baseline_missing"
+		return false
+	if sequence > 0 and sequence != _frames.back().seq:
+		_reason = "settled_frame_unverified"
 		return false
 	if now - _frames.back().stamp > _max_gap_us:
 		_reason = "sample_coverage_gap"

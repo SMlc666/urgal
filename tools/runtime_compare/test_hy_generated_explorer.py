@@ -417,6 +417,91 @@ class _ReturnPhaseReference:
 
 
 class HyGeneratedVisualExplorerTests(_GeneratedExplorerCase):
+    def test_discovered_story_advance_observes_independent_idle_actor_tracks(self):
+        from generated_explorer_pipe import HY_IDLE_ACTOR_WINDOW
+
+        phase_event = "hy.actor_idle"
+        eye = "open.half.shut.half.open.half.shut.half.open"
+        feather = ".".join(("rest", *("first", "second", "first", "rest") * 3))
+        contract = HY_IDLE_ACTOR_WINDOW
+        profile = load_profile(_stream({
+            "schema": 1, "id": "hy_generated_idle_actor",
+            "left": {"adapter": "hy_idle_story_model", "fingerprint": "r1"},
+            "right": {"adapter": "hy_idle_story_child", "fingerprint": "r1"},
+            "events": {"scene.ready": {"fields": {"scene": "str", "selection": "str"}},
+                       "action.accepted": {"fields": {"name": "str"}},
+                       phase_event: {"fields": {"eye": "str", "feather": "str"}}},
+            "route": [{"expect": "scene.ready"}],
+        }))
+
+        class Reference:
+            # Independent order of each generated pose track. No right
+            # script offset, pixel coordinates, interleaving, or clock.
+            edges = {
+                ("title", "none"): {"start": ("story_wait", "none"), "free_play": ("song_select", "SR01")},
+                ("song_select", "SR01"): {"next": ("song_select", "SR02")},
+                ("song_select", "SR02"): {"back": ("song_select", "SR01")},
+                ("story_wait", "none"): {"advance": ("story_wait", "none")},
+            }
+            header = {"schema": 1, **profile["left"], "status": "ready"}
+
+            def __init__(self):
+                self.state = ("title", "none")
+                self.actions = {a: partial(self.act, a) for offers in self.edges.values() for a in offers}
+
+            def observe(self):
+                return _view(self.state, self.edges[self.state], complete=False)
+
+            @contextmanager
+            def act(self, action):
+                self.state = self.edges[self.state][action]
+                passive = ({"event": phase_event, "t_us": 0, "fields": {"eye": eye, "feather": feather}},) \
+                    if action == "advance" else ()
+                yield _stream(self.header, accepted_action(action), *passive, self.observe()["state"], {"end": True})
+
+        @contextmanager
+        def reference():
+            yield Reference()
+
+        def mapped(state):
+            return _ready("story_wait") if state == {"scene": "story_wait"} else _parse_state(state)
+
+        expected = (("open", "rest"), ("open", "rest"))
+        for variant, changed in ((0, None), (1, "eye"), (2, "feather"), (3, "gap")):
+            with self.subTest(variant=variant):
+                packets, sessions = [], []
+                factory = partial(generated_port, "hy_idle_actor", mapped, profile, variant, sessions,
+                                  visual_packets=packets)
+                report = explore(profile, reference, factory, max_edges=4, max_depth=2,
+                                 report_event_counts=True, report_extra_actions=True)
+                self.assertEqual({tuple(h) for _, h in sessions if len(h) == 2},
+                                 {("start", "advance"), ("free_play", "next")}, report)
+                outcomes = {edge["path"]: edge for edge in report["results"]}
+                self.assertTrue(all(outcomes[p]["action_window_status"] == "pass"
+                                    for p in (("free_play",), ("free_play", "next"), ("start",))), report)
+                match = outcomes["start", "advance"]
+                packet, = packets  # Only the actual fresh WAIT chosen by Advance has a passive scope.
+                self.assertEqual((packet["boundary"], packet["scope"]), (contract["boundary"], contract["scope"]))
+                if changed == "gap":
+                    self.assertEqual((packet["status"], packet["reason"]), ("incomplete", "capture_gap"), report)
+                    self.assertEqual((report["status"], match["first"]),
+                                     ("not_run", {"kind": "adapter_unavailable", "side": "right"}), report)
+                    self.assertNotIn("action_window_status", match)
+                    continue
+                samples = packet["samples"]
+                self.assertEqual([r[0] for r in samples], list(range(len(samples))))
+                self.assertEqual((tuple(samples[0][3]), tuple(samples[-1][3])), expected)
+                tracks = [".".join(name for name, _ in groupby(s[3][i] for s in samples)) for i in range(2)]
+                self.assertEqual(tracks, ["open" if changed == "eye" else eye,
+                                          "rest" if changed == "feather" else feather], report)
+                if changed is None:
+                    self.assertEqual((report["status"], match["action_window_status"]), ("not_run", "pass"), report)
+                else:
+                    self.assertEqual((report["status"], match["first"]["kind"], match["first"]["event"],
+                                      match["first"]["fields"]), ("diff", "wrong_payload", phase_event, [changed]),
+                                     report)
+                    self.assertNotIn("event_count_diffs", match)
+
     def test_shared_exploration_compares_real_loading_and_ordered_title_erasure(self):
         profile = load_profile(_stream({
             "schema": 1, "id": "hy_generated_return_phases",
