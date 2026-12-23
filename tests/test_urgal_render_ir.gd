@@ -163,6 +163,28 @@ func _initialize() -> void:
 	assert(main_cmds[1]["texture_keys"]["tex5"] == "fg_char_nrm.g00", "Expected tex5 normal map key")
 	assert(main_cmds[1]["texture_keys"]["tex6"] == "toon_lut.g00", "Expected tex6 toon LUT key")
 
+	# The native JSON path restores exact integer types in a private parse tree.
+	var parsed: Dictionary = UrgalRenderIR.normalize_json_draw_plan(JSON.stringify(plan_a_dict))
+	assert(parsed.ok, "Canonical native JSON must still be admitted")
+	var parsed_plan: Dictionary = parsed["plan"]
+	_assert_all_commands_valid(parsed_plan, "parsed_plan")
+	assert(typeof(parsed_plan["schema_version"]) == TYPE_INT)
+	assert(typeof(parsed_plan["logical_size"][0]) == TYPE_INT and parsed_plan["logical_size"] == [1280, 720])
+	var parsed_mesh: Dictionary = parsed_plan["passes"][1]["commands"][1]
+	var diffuse: Array = parsed_mesh["uniforms"]["light_diffuse"]
+	assert(typeof(diffuse[0]) == TYPE_INT and diffuse[0] == 1)
+	assert(typeof(diffuse[1]) == TYPE_FLOAT and is_equal_approx(diffuse[1], 0.95))
+	assert(typeof(parsed_mesh["uniforms"]["shadow_cast"]) == TYPE_BOOL and parsed_mesh["uniforms"]["shadow_cast"])
+	assert(parsed_mesh["texture_keys"]["tex0"] == "fg_char.g00")
+	assert(parsed_plan["passes"][0]["commands"][0]["scissor_rect"] == null)
+	var legacy: Dictionary = UrgalRenderIR.normalize_json_draw_plan(JSON.stringify(frame_a))
+	assert(legacy.ok, "Legacy sprite-form JSON must still be admitted")
+	_assert_all_commands_valid(legacy["plan"], "legacy_json")
+	assert(legacy["plan"]["passes"][1]["commands"][1]["texture_keys"] == parsed_mesh["texture_keys"])
+	assert(not UrgalRenderIR.normalize_json_draw_plan("{").ok, "Malformed JSON must be rejected")
+	assert(not UrgalRenderIR.normalize_json_draw_plan('{"schema_version":1,"logical_size":[1.5,480],"passes":[]}').ok)
+	assert(not UrgalRenderIR.normalize_json_draw_plan('{"schema_version":1,"logical_size":[9007199254740992.0,480],"passes":[]}').ok)
+
 	# 2b. Multi-shadow + multi-E-mote out-of-order determinism test
 	var sh1: Dictionary = _base_sprite()
 	sh1["sorter_order"] = 1
