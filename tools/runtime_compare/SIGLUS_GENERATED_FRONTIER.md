@@ -54,3 +54,11 @@ build is introduced. The native
 lane exercises full, short and silent routes, wrong-key and held
 non-advancement, stale ticket and removed offer rejection, and a real
 release whose submission counter is intentionally not observed.
+
+The same CI lane also compares two independent owned Siglus runs with
+the shared explorer. It finds the missing cue on both discovered first
+gestures and checks a matching successor action after replaying one
+differing prefix. The held and released CPU submissions and windows
+remain at the generated scope; the catalog is still incomplete. This
+fixture does not observe arbitrary intermediate visual effects or
+compare whole frames.

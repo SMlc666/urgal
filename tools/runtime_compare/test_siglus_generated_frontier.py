@@ -1,10 +1,12 @@
 """Power the owned Siglus route with generated native files, not a mock core."""
+from functools import partial
 import os
 from pathlib import Path
 import unittest
 
-from compare import Refused
+from compare import Refused, explore, load_profile
 from siglus_generated_frontier import _generated_port, _state, _window_rows, frontier_profile, walk_siglus_frontier
+from title_channel import _stream
 
 
 class Packet(unittest.TestCase):
@@ -52,6 +54,36 @@ class NativeFrontier(unittest.TestCase):
         self.assertEqual(silent["windows"], [
             {"action": "advance_key", "events": ["frame.submitted"]},
             {"action": "advance_pointer", "events": ["frame.submitted"]}])
+
+    def test_shared_explorer_detects_missing_native_cue_at_same_successor(self):
+        # This test's reference is a separate owned Siglus process with its
+        # own generated files. The public port-only profile is unchanged.
+        port_only = frontier_profile()
+        profile = load_profile(_stream({**port_only, "id": "siglus_generated_two_ports_v1",
+                                        "left": port_only["right"]}))
+        godot = Path(os.environ["URGAL_SIGLUS_EXPLORE_GODOT"])
+        generator = Path(os.environ["URGAL_SIGLUS_EXPLORE_FIXTURE_GEN"])
+        start = partial(_generated_port, godot, generator, profile)
+        report = explore(profile, partial(start, "siglus_explore"), partial(start, "siglus_explore_silent"),
+                         max_edges=3, max_depth=2, report_event_counts=True, report_extra_actions=True)
+        self.assertEqual(report["status"], "diff")
+        windows = {entry["path"]: entry for entry in report["results"]}
+        self.assertEqual(windows[()]["first"]["kind"], "action_catalog_incomplete")
+        for action in ("advance_key", "advance_pointer"):
+            with self.subTest(action=action):
+                window = windows[(action,)]
+                self.assertEqual(window["status"], "diff")
+                self.assertEqual(window["first"], {"kind": "missing_event", "step": 2, "event": "audio.cue",
+                                                    "side": "right", "observed": "scene.ready"})
+                self.assertEqual(window["event_count_diffs"], {
+                    "entries": [{"event": "audio.cue", "left": 1, "right": 0}], "omitted_event_types": 0})
+        # A closed mismatch at the same successor is not a traversal blocker.
+        # The shared explorer repeats the real prefix and compares one next offer.
+        deeper = [entry for entry in windows.values() if len(entry["path"]) == 2]
+        self.assertEqual(len(deeper), 1)
+        self.assertEqual(deeper[0]["action_window_status"], "pass")
+        self.assertEqual(deeper[0]["status"], "not_run")
+        self.assertEqual(deeper[0]["first"]["kind"], "action_catalog_incomplete")
 
     def test_disabled_offer_and_an_actual_missing_submission_refuse(self):
         profile = frontier_profile()
