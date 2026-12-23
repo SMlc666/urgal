@@ -1557,30 +1557,49 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
             return json.dumps({"first": {"kind": "original_not_run"}, "original": "not_run",
                                "right": {**right, **extra}, "status": "not_run"}, sort_keys=True, separators=(",", ":"))
 
-        good = encode(rhythm_ready=True)
+        from title_channel import _HY_RHYTHM_WINDOW_FIELDS, _HY_RHYTHM_WINDOW_REFUSALS
+
+        observed = {"status": "observed", "note_motion": "bounced", "treble": "animated",
+                    "upper_art": "matched_samples", "software_mix": "nonquiet", "key_voice": "started"}
+        ready = {"rhythm_ready": True, "rhythm_window": observed}
+        good = encode(**ready)
         default = encode()
-        cases = [([good], 3, True, False, 8, True),
-                 ([default], 3, False, False, 8, True),
-                 ([encode(verified_steps=16, frontier="action_limit")], 3, False, False, 16, True),
-                 ([good], 3, False, False, 8, False),
-                 ([good], 3, True, False, 16, False),
-                 ([good], 3, True, True, 8, False),
-                 ([good], 2, True, False, 8, False),
-                 ([good, good], 3, True, False, 8, False),
-                 ([default], 3, True, False, 8, False)]
+        cases = [([good], 3, True, False, 8, True, True),
+                 ([default], 3, False, False, 8, True, True),
+                 ([encode(verified_steps=16, frontier="action_limit")], 3, False, False, 16, True, True),
+                 ([good], 3, False, False, 8, False, False),
+                 ([good], 3, True, False, 16, False, False),
+                 ([good], 3, True, True, 8, False, False),
+                 ([good], 2, True, False, 8, False, False),
+                 ([good, good], 3, True, False, 8, False, False),
+                 ([default], 3, True, False, 8, False, False),
+                 ([encode(rhythm_ready=True)], 3, True, False, 8, False, False)]
+        for field, vocab in _HY_RHYTHM_WINDOW_FIELDS.items():
+            for value in vocab | {"unverified"}:
+                sample = {**observed, field: value}
+                cases.append(([encode(rhythm_ready=True, rhythm_window=sample)], 3, True, False, 8, True,
+                              sample["note_motion"] != "unverified"))
+        for reason in _HY_RHYTHM_WINDOW_REFUSALS:
+            row = encode(rhythm_ready=True, rhythm_window={"status": "not_run", "reason": reason})
+            cases.append(([row], 3, True, False, 8, True, False))
         for extra in ({"rhythm_ready": False}, {"rhythm_ready": "true"}, {"rhythm_ready": 1},
                       {"verified_steps": 1}, {"verified_steps": 9}, {"verified_steps": 2.0},
                       {"frontier": "action_limit", "verified_steps": 8}, {"terminal": True},
                       {"catalog_complete": True}, {"selection": "SR01"}, {"verified_story_advances": 1},
-                      {"dialogue_timing": [{"status": "unobserved"}], "verified_story_advances": 1}):
-            cases.append(([encode(**{"rhythm_ready": True, **extra})], 3, True, False, 8, False))
-        cases += [([bad], 3, True, False, 8, False) for bad in (
-            good + "\n", good.replace("true", "true,\"rhythm_ready\":true"),
+                      {"dialogue_timing": [{"status": "unobserved"}], "verified_story_advances": 1},
+                      {"rhythm_window": {}}, {"rhythm_window": {**observed, "software_mix": 3}},
+                      {"rhythm_window": {**observed, "raw": "private"}},
+                      {"rhythm_window": {"status": "not_run", "reason": "external_label"}},
+                      {"rhythm_window": {"status": "not_run", "reason": "candidate_stale", "raw": 1}}):
+            cases.append(([encode(**{**ready, **extra})], 3, True, False, 8, False, False))
+        cases += [([bad], 3, True, False, 8, False, False) for bad in (
+            good + "\n", good.replace("true", 'true,"rhythm_ready":true'),
+            good.replace('"key_voice":"started"', '"key_voice":"started","key_voice":"unverified"'),
             good.replace('"original":"not_run"', '"original":"pass"'))]
         with tempfile.TemporaryDirectory(prefix="hy-rhythm-entry-ps-fixture-") as tmp:
             data = Path(tmp, "cases.json")
             data.write_text(json.dumps([dict(rows=rows, code=code, rhythm=rhythm, timed=timed, limit=limit)
-                                        for rows, code, rhythm, timed, limit, _ in cases]), encoding="utf-8")
+                                        for rows, code, rhythm, timed, limit, _, _ in cases]), encoding="utf-8")
             script = Path(tmp, "fixture.ps1")
             script.write_text("param([string]$Cases)\n$ErrorActionPreference='Stop'\n" + parsers +
                               "\nfunction Read-Receipt($portRows,$portExit,$hyPortRhythmEntry,$ownedAcceptanceTiming,$ownedActionLimit){\n" +
@@ -1596,9 +1615,9 @@ ConvertTo-Json -InputObject @($actual) -Compress
         self.assertEqual(checked.returncode, 0, checked.stderr)
         actual = json.loads(checked.stdout)
         self.assertEqual(len(actual), len(cases))
-        for index, ((_, _, rhythm, _, _, valid), output) in enumerate(zip(cases, actual)):
+        for index, ((rows, _, rhythm, _, _, valid, success), output) in enumerate(zip(cases, actual)):
             with self.subTest(case=index):
-                self.assertEqual(output["code"], 0 if valid else 2)
+                self.assertEqual(output["code"], 0 if success else 2)
                 prefix, sep, raw = output["line"].partition("=")
                 self.assertEqual((prefix, sep), ("HY_PORT_CONTINUOUS", "="))
                 receipt = json.loads(raw)
@@ -1606,6 +1625,10 @@ ConvertTo-Json -InputObject @($actual) -Compress
                                  ("not_run", "not_run", False))
                 self.assertEqual(receipt["right"], "observed" if valid else "incomplete")
                 self.assertEqual(receipt.get("rhythm_ready"), True if valid and rhythm else None)
+                expected_window = json.loads(rows[0])["right"]["rhythm_window"] if valid and rhythm else None
+                if expected_window and expected_window.get("note_motion") == "unverified":
+                    expected_window["reason"] = "note_motion_unverified"
+                self.assertEqual(receipt.get("rhythm_window"), expected_window)
                 self.assertNotIn("selection", receipt)
                 if not valid:
                     self.assertNotIn("verified_steps", receipt)

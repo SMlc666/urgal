@@ -1,6 +1,6 @@
 extends RefCounted
 ## Read-only local evidence for the tested Entis authored choice ABI. This
-## does not feed the explorer or dispatch input. An unsupported setup ABI,
+## does not dispatch input. An unsupported setup ABI,
 ## ambiguous row or stale projection leaves the choice catalog unverified.
 const Player := preload("res://engines/entis_gls/generated/hosted_player.gd")
 const VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
@@ -180,7 +180,7 @@ func _snapshot() -> Dictionary:
 			return {}
 		nodes.append_array(sprite.children)
 	return {"targets": targets, "scope": _epoch.scope, "frame": _epoch.frame, "window": _epoch.window,
-		"poll": poll.get_instance_id(), "output": poll.output.get_instance_id(),
+		"count": _epoch.count, "poll": poll.get_instance_id(), "output": poll.output.get_instance_id(),
 		"redraw": [window.redraw_revision, _host.runtime_redraw_revision]}
 
 
@@ -273,7 +273,9 @@ func _projected() -> void:
 		return
 	for record: Array in _transaction.rows:
 		var row := record[0].get_ref() as Host.HostSprite
-		if row != null and row.get_root_window() == window:
+		# The next authored menu may reuse a HostSprite object, but not
+		# the retired attachment that received this choice.
+		if row != null and row.get_root_window() == window and row.window_attachment_generation == record[1]:
 			return
 	_transaction.projection = revisions
 

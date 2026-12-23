@@ -1,9 +1,11 @@
+import ast
 import contextlib
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+from queue import Empty
 import shutil
 import stat
 import subprocess
@@ -15,8 +17,14 @@ from unittest.mock import patch
 
 import run_hy_port_authored_smoke as smoke
 from compare import Refused
-from owned_explorer_pipe import OwnedPortFailure, _save_scope_entry
-from title_channel import HY_POINTER_ADAPTER, _stream, _verify_hy_pointer_saves, accepted_action
+from owned_explorer_pipe import OwnedActionWindow, OwnedPort, OwnedPortFailure, _save_scope_entry
+from title_channel import (HY_POINTER_ADAPTER, _HY_PLAY_WINDOW_RECEIVE_SECONDS, _HY_RHYTHM_WINDOW_FIELDS,
+                           _HY_RHYTHM_WINDOW_REFUSALS, _hy_pointer_state, _hy_rhythm_window, _stream,
+                           _verify_hy_pointer_saves, accepted_action)
+
+_OBSERVED = {"status": "observed", "key_voice": "started", "note_motion": "bounced",
+             "software_mix": "nonquiet", "treble": "animated", "upper_art": "matched_samples"}
+_NO_NOTE = {"status": "not_run", "reason": "note_overlap"}
 
 
 class PointerSession:
@@ -26,6 +34,7 @@ class PointerSession:
         self.problem, self.observations, self.rhythm = problem, 0, rhythm
         self.history = []
         self.action_limit = 8
+        self.sealed = False
         self.actions = {name: lambda name=name: self.submit(name)
                         for name in ("free_play", "start", "next", "back", "exit", "play")}
 
@@ -51,6 +60,12 @@ class PointerSession:
                           "fields": {"scene": scene, "selection": selection}},
                 "enabled": enabled, "catalog_complete": False, "terminal": False}
 
+    @property
+    def closed_action_window(self):
+        if not self.sealed or self.history[-1] != "play":
+            raise Refused("explore_action_receipt")
+        return _OBSERVED.copy()
+
     @contextlib.contextmanager
     def submit(self, name):
         assert name in self.observe()["enabled"]
@@ -59,6 +74,121 @@ class PointerSession:
         if self.problem != "truncated":
             rows.append({"end": True})
         yield _stream(*rows)
+
+
+class HyRhythmWindowWireTests(unittest.TestCase):
+    def wire(self, packet, *, play_present=True, close_present=True, side_window=True, ordinary_extra=False):
+        nonce, prefix = "a" * 32, b"GENERATED "
+        pending, budgets, sent = [], [], []
+        push = lambda kind, step, **fields: pending.append(json.dumps(
+            {"kind": kind, "step": step, "nonce": nonce, **fields}).encode())
+        push("offer", 0, state={"scene": "title"}, enabled=["free_play"])
+
+        def send(request):
+            sent.append(request[-1:])
+            op = request[-1:]
+            if op == b"F":
+                push("action", 1, state={"scene": "song_select", "selection": "SR01"},
+                     enabled=["play"], accepted="free_play", **({"post_action": _OBSERVED} if ordinary_extra else {}))
+            elif op == b"P" and packet is not ...:
+                push("action", 2, state={"scene": "rhythm_ready", "selection": "SR01"},
+                     enabled=[], accepted="play", **({"post_action": packet} if play_present else {}))
+            elif op == b"X" and close_present:
+                push("closed", 2)
+                pending.append(None)
+            return len(request)
+
+        def read(*, timeout):
+            budgets.append(timeout)
+            if not pending:
+                raise Empty()
+            return pending.pop(0)
+
+        proc = SimpleNamespace(poll=lambda: None, wait=lambda **__: 0,
+                               stdin=SimpleNamespace(write=send, flush=lambda: None, close=lambda: None))
+        with patch("owned_explorer_pipe.Thread"):
+            port = OwnedPort(proc, {"schema": 1, "adapter": HY_POINTER_ADAPTER, "fingerprint": "t", "status": "ready"},
+                             nonce, prefix, {"free_play": b"F", "play": b"P"},
+                             lambda state: _hy_pointer_state(state, rhythm_entry=True), timeout=65, action_limit=8,
+                             action_window=OwnedActionWindow("play", _HY_PLAY_WINDOW_RECEIVE_SECONDS, _hy_rhythm_window)
+                             if side_window else None)
+        port.records = SimpleNamespace(get=read, empty=lambda: not pending)
+        port._ready_reply()
+        return port, budgets, sent
+
+    @staticmethod
+    def send(port, action):
+        with port.actions[action]() as window:
+            return json.loads(window.readline())
+
+    def test_finite_vocabulary_matches_child_and_public_projection(self):
+        source = (smoke.ROOT / "tools/runtime_compare/drivers/hy_owned_rhythm_window.gd").read_text()
+        reasons = source.split("const REFUSALS := ", 1)[1].split("\nconst OUTPUTS", 1)[0]
+        fields = source.split("const OUTPUTS := ", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(set(ast.literal_eval(reasons)), _HY_RHYTHM_WINDOW_REFUSALS)
+        self.assertEqual({k: set(v) for k, v in ast.literal_eval(fields).items()}, _HY_RHYTHM_WINDOW_FIELDS)
+        wf = (smoke.ROOT / ".github/workflows/native-runtime-profile.yml").read_text()
+        public = wf.split("function Read-HyRhythmWindow", 1)[1].split("$reasons = '", 1)[1].split("'", 1)[0]
+        self.assertEqual(set(public.split("|")), _HY_RHYTHM_WINDOW_REFUSALS)
+
+    def test_only_play_uses_extension_and_sidecar_stays_private_until_cleanup(self):
+        for packet in (_OBSERVED, _NO_NOTE):
+            with self.subTest(packet=packet):
+                port, budgets, sent = self.wire(packet)
+                self.send(port, "free_play")
+                self.send(port, "play")
+                with self.assertRaises(Refused):
+                    _ = port.closed_action_window
+                port.close()
+                with self.assertRaises(Refused):
+                    _ = port.closed_action_window
+                port._action_window_sealed = port._closed  # The factory also checks saves and temporary removal.
+                self.assertEqual(port.closed_action_window, packet)
+                self.assertEqual(sent, [b"F", b"P", b"X"])
+                self.assertEqual(budgets[:2] + budgets[3:], [65, 65, 65, 65])
+                self.assertGreater(budgets[2], 82.0)
+                self.assertLessEqual(budgets[2], 83.0)
+        port._reply_deadline = 110
+        with patch("owned_explorer_pipe.monotonic", return_value=110):
+            with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                port._remaining()
+
+    def test_missing_invalid_wrong_action_or_timed_out_sidecar_never_seals(self):
+        for packet, opts in (
+                (_OBSERVED, {"play_present": False}), (_OBSERVED, {"side_window": False}),
+                (_OBSERVED, {"ordinary_extra": True}), ({**_OBSERVED, "software_mix": False}, {}),
+                ({**_OBSERVED, "selection": "private"}, {}), ({"status": "not_run", "reason": "unrecognized"}, {}),
+                ({"status": "not_run", "reason": "note_overlap", "extra": 1}, {}), (None, {}), (..., {})):
+            with self.subTest(packet=packet, opts=opts):
+                port, budgets, sent = self.wire(packet, **opts)
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                    self.send(port, "free_play")
+                    self.send(port, "play")
+                port.close()
+                with self.assertRaises(Refused):
+                    _ = port.closed_action_window
+                self.assertNotIn(b"X", sent)
+                self.assertIsNone(port._reply_deadline)
+                self.assertEqual(port._remaining(), 65)
+                if packet is ...:
+                    self.assertGreater(budgets[-1], 82.0)
+        port, budgets, _ = self.wire(_OBSERVED, close_present=False)
+        self.send(port, "free_play")
+        self.send(port, "play")
+        with self.assertRaises(Refused):
+            port.close()
+        with self.assertRaises(Refused):
+            _ = port.closed_action_window
+        self.assertEqual(budgets[-1], 65)
+
+    def test_ordinary_readiness_wire_does_not_request_or_infer_a_window(self):
+        port, budgets, _ = self.wire(_OBSERVED, play_present=False, side_window=False)
+        self.send(port, "free_play")
+        self.send(port, "play")
+        port.close()
+        self.assertEqual(budgets, [65] * 5)
+        with self.assertRaises(Refused):
+            _ = port.closed_action_window
 
 
 class OwnedHySaveScopeTests(unittest.TestCase):
@@ -292,12 +422,14 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                 @contextlib.contextmanager
                 def start(_godot, profile, _game, **options):
                     self.assertTrue(options.get("rhythm_entry"))
+                    self.assertTrue(options.get("rhythm_window"))
                     self.assertFalse(options.get("dialogue_timing"))
                     self.assertFalse(options.get("extended_continuation"))
                     self.assertFalse(options.get("acceptance_timing"))
                     session = PointerSession(profile, problem=fault, rhythm=True)
                     sessions.append(session)
                     yield session
+                    session.sealed = True
 
                 with patch.object(smoke, "start_hy_authored_pointer_port", start):
                     result, code = smoke._pointer_only(self.game, self.godot, "d" * 40, self.root, rhythm_entry=True)
@@ -306,7 +438,8 @@ class AuthoredHyPortSmoke(unittest.TestCase):
                     self.assertEqual(code, 3)
                     self.assertEqual(result, {"status": "not_run", "first": {"kind": "original_not_run"},
                         "original": "not_run", "right": {"status": "observed", "catalog_complete": False,
-                        "frontier": "actions_unverified", "verified_steps": 2, "rhythm_ready": True}})
+                        "frontier": "actions_unverified", "verified_steps": 2, "rhythm_ready": True,
+                        "rhythm_window": _OBSERVED}})
                 else:
                     self.assertEqual((result, code), ("POINTER_UNVERIFIED", 2))
 

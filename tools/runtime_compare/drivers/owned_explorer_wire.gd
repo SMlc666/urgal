@@ -51,7 +51,8 @@ static func mark_failure(diagnostic: Dictionary, step: int, phase: String) -> vo
 
 static func serve(session: Variant, nonce: String, prefix: String, codes: Dictionary, map_state: Callable,
 		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray(),
-		action_limit := 2, diagnostic := {}, acceptance_timing := false, project_timing := Callable()) -> int:
+		action_limit := 2, diagnostic := {}, acceptance_timing := false, project_timing := Callable(),
+		project_post_action := Callable()) -> int:
 	if not is_nonce(nonce) or action_limit < 1 \
 			or (action_limit > CONTINUATION_ACTIONS and action_limit != EXTENDED_CONTINUATION_ACTIONS):
 		return -1
@@ -71,6 +72,12 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 			"state": ready, "enabled": Array(view.candidates)}
 		if step > 0:
 			row["accepted"] = receipt.accepted
+			if project_post_action.is_valid():
+				var sidecar: Variant = project_post_action.call(receipt, view)
+				if typeof(sidecar) != TYPE_DICTIONARY:
+					return -1 # A malformed expected window is not an ordinary receipt.
+				if not sidecar.is_empty():
+					row["post_action"] = sidecar
 			if acceptance_timing:
 				# One bounded engine-local span, never a timestamp or trace event.
 				var duration: Variant = receipt.get("acceptance_duration_us")

@@ -108,6 +108,7 @@ possible local callers outside the repository.
 ## Durable tool admissions
 
 - `tools/runtime_compare/drivers/entis_choice_ordinal_witness.gd`: local observer for independently qualified Entis choice construction, ordered operand references, typed command consumption, same-receiver result write and new CPU projection; unknown setup contracts remain unverified. Generated normal viewport controls qualify the observer without external game execution.
+- `tools/runtime_compare/drivers/entis_local_choices.gd`: optional ordinary owned Entis choice registry and viewport press binding; process-local occurrence tokens require the existing exact ordinal witness and cannot name cross-side states.
 - `tools/runtime_compare/profiles/entis_choice_generated_v1.json`: separate generated Entis choice semantic schema; no executable or commercial script selected by reference data.
 - `tools/runtime_compare/test_entis_owned_choice.py`: codec-enabled generated actual CSX choice branch discovery from an independent reference, wrong result and wrong CPU-paint negatives, stale/foreign controls and incomplete-catalog handling through the shared explorer.
 

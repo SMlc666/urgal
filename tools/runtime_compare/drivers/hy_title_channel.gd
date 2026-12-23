@@ -6,6 +6,7 @@ const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_
 const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
 const OwnedWire := preload("res://tools/runtime_compare/drivers/owned_explorer_wire.gd")
 const LocalChoiceSites := preload("res://tools/runtime_compare/drivers/hy_local_choice_sites.gd")
+const RhythmWindow := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_window.gd")
 const PREFIX := "HY_TITLE_CHANNEL_V1 "
 const ACTIONS := {"S": "start", "F": "free_play"}
 const POINTER_PREFIX := "HY_POINTER_CHANNEL_V1 "
@@ -20,7 +21,8 @@ func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var mode := args[0] if not args.is_empty() else ""
 	var dialogue_timing := mode == "--hy-pointer-dialogue-diagnostic-v1"
-	var rhythm := mode == "--hy-pointer-rhythm-diagnostic-v1"
+	var rhythm_window := mode == "--hy-pointer-rhythm-window-diagnostic-v1"
+	var rhythm := rhythm_window or mode == "--hy-pointer-rhythm-diagnostic-v1"
 	var local_choice := mode == "--hy-pointer-local-choice-diagnostic-v1"
 	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing or rhythm or local_choice
 	var options := args.slice(3)
@@ -35,7 +37,7 @@ func _run() -> void:
 	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm or local_choice else {}
 	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing,
 		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS,
-		rhythm, local_choice)
+		rhythm, local_choice, rhythm_window)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -66,7 +68,10 @@ static func _read_request(reader: Callable, nonce: String) -> String:
 
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
 		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS,
-		rhythm := false, local_choice := false) -> Dictionary:
+		rhythm := false, local_choice := false, rhythm_window := false) -> Dictionary:
+	if rhythm_window and (not continuous or not rhythm or diagnostic.is_empty() or timing or dialogue_timing \
+			or local_choice or action_limit != OwnedWire.CONTINUATION_ACTIONS):
+		return {}
 	if local_choice and (not continuous or diagnostic.is_empty() or timing or dialogue_timing or rhythm \
 			or action_limit != OwnedWire.CONTINUATION_ACTIONS):
 		return {}
@@ -115,8 +120,9 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var story := not timing and not diagnostic.is_empty()
 					var sites := LocalChoiceSites.new() if local_choice else null
 					var choice_scope := sites.project if sites != null else Callable()
-					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story, dialogue_timing,
-						rhythm, choice_scope)
+					var window: RhythmWindow = RhythmWindow.new() if rhythm_window else null
+					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story,
+						dialogue_timing, rhythm, choice_scope, window.capture if window != null else Callable())
 					var codes := POINTER_ACTIONS.merged({"A": "advance"}) if story else POINTER_ACTIONS
 					if rhythm:
 						codes = codes.merged({"P": "play"})
@@ -126,7 +132,8 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var state_map := _local_choice_state if local_choice else _pointer_state.bind(rhythm)
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, codes,
 						state_map, Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
-						_project_start_timing if stage_timing else (_project_dialogue_timing if dialogue_timing else Callable()))
+						_project_start_timing if stage_timing else (_project_dialogue_timing if dialogue_timing else Callable()),
+						_project_rhythm_window if rhythm_window else Callable())
 					session.detach_story()
 					result = {"step": step} if step >= 0 else {}
 					break
@@ -144,6 +151,9 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 	if continuous:
 		var owned := saves != null and saves.root_dir == folder
 		host.free()
+		if rhythm_window and stopped and owned and not result.is_empty():
+			# After the normal close request, outside the observation window.
+			await tree.create_timer(0.12).timeout # Dummy retires its stopped WAV.
 		if not stopped or (not result.is_empty() and not owned):
 			OwnedWire.mark_failure(diagnostic, diagnostic.get("step", 0), "port_game_close")
 		return result if stopped and owned else {}
@@ -170,6 +180,15 @@ static func _project_dialogue_timing(receipt: Dictionary, _view: Dictionary) -> 
 		return {}
 	var phases: Variant = receipt.get("dialogue_phases")
 	return {"dialogue_phases": phases if typeof(phases) == TYPE_DICTIONARY else {"status": "unobserved"}}
+
+
+static func _project_rhythm_window(receipt: Dictionary, view: Dictionary) -> Variant:
+	if receipt.get("accepted") != "play":
+		return null if receipt.has("rhythm_window") else {}
+	if view.state.get("scene") != "rhythm_ready" or not view.candidates.is_empty():
+		return null
+	var canonical := RhythmWindow.project_window(receipt.get("rhythm_window"))
+	return canonical if not canonical.is_empty() else null
 
 
 static func _pointer_state(state: Dictionary, rhythm := false) -> Dictionary:

@@ -7,6 +7,7 @@ const Player := preload("res://engines/entis_gls/generated/hosted_player.gd")
 const VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 const Host := preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
 const StoryInput := preload("res://tools/runtime_compare/drivers/entis_story_input_witness.gd")
+const LocalChoices := preload("res://tools/runtime_compare/drivers/entis_local_choices.gd")
 const SETTLE_MS := 3000
 const MAX_LOCAL_MODALS := 64
 const STORY_SETTLE_MS := 20000
@@ -26,10 +27,12 @@ var _acceptance_timing: bool
 var _story_enabled: bool
 var _story_committed := {}
 var _story_input: StoryInput
+var _local_choices: LocalChoices
+var _choice_branch_owner := {}
 var catalog_reason := "not_story_wait"
 
 
-func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled := false) -> void:
+func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled := false, local_choices := false) -> void:
 	_launcher = launcher
 	_acceptance_timing = acceptance_timing
 	_story_enabled = story_enabled and not acceptance_timing
@@ -43,9 +46,16 @@ func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled :=
 		if _story_enabled and _vm != null and _host != null:
 			_story_input = StoryInput.new()
 			_story_input.attach(_vm, _host, _viewport, _player, _same_session)
+			if local_choices:
+				var choices := LocalChoices.new()
+				if choices.witness.attach(_player):
+					_local_choices = choices
 
 
 func detach_story() -> void:
+	if _local_choices != null:
+		_local_choices.witness.detach()
+		_local_choices = null
 	if _story_input != null:
 		_story_input.detach()
 		_story_input = null
@@ -149,6 +159,23 @@ func _story_wait_owner() -> Dictionary:
 		"steps": _vm.executed_instructions}
 
 
+# A live projected command poll identifies the modal, not its ordinal
+# mapping. Without exact receiver/array/attachment evidence it is unverified.
+func _choice_snapshot(owner: Dictionary) -> Dictionary:
+	if _local_choices == null or owner.is_empty() or _player.is_title_mode:
+		return {}
+	var frame := _vm.front_native_modal_frame(false)
+	var poll := _vm._pending_modal_command
+	if frame == null or frame.name != "AdvScreen::startSelect" or frame.get_instance_id() != owner.frame \
+			or poll == null or poll.modal_ref.get_ref() != frame or poll.scope != owner.scope \
+			or poll.window_ref.get_ref() != _vm.native_ui_host_window() or poll.consume != 1 or poll.call_resume_ip != owner.ip or not poll.output is Host.HostWndSpriteCmd or poll.output.host != _host:
+		return {}
+	var choice := _local_choices.project(owner.frame)
+	return {"scope": &"choice_unverified" if choice.is_empty() else &"choice_menu",
+		"owner": owner, "frame": Engine.get_process_frames(),
+		"names": choice.get("actions", PackedStringArray()), "choice": choice}
+
+
 func _snapshot() -> Dictionary:
 	if _story_enabled and not _story_committed.is_empty():
 		var story := _story_wait_owner()
@@ -160,6 +187,9 @@ func _snapshot() -> Dictionary:
 	var owner := _projected_owner()
 	if owner.is_empty():
 		return {}
+	var choice := _choice_snapshot(owner)
+	if not choice.is_empty():
+		return choice
 	var title := Title.observe_title_actions(_player, _story_enabled)
 	if not title.is_empty():
 		var names := PackedStringArray(title.targets.keys())
@@ -167,6 +197,9 @@ func _snapshot() -> Dictionary:
 		return {"scope": &"title", "owner": owner, "frame": Engine.get_process_frames(), "names": names, "title": title}
 	var modal := _player.observe_modal_cancel_request()
 	if modal.is_empty():
+		if not _choice_branch_owner.is_empty() and _choice_branch_owner == owner:
+			return {"scope": &"choice_branch", "owner": owner, "frame": Engine.get_process_frames(),
+				"names": PackedStringArray()}
 		return {}
 	return {"scope": &"cancel_request", "owner": owner, "frame": Engine.get_process_frames(),
 		"names": modal.candidates, "projected": _player._projected_modal_cancel.duplicate()}
@@ -177,6 +210,10 @@ func _state(snapshot: Dictionary) -> Dictionary:
 		return {"scene": "title"}
 	if snapshot.scope == &"story_wait":
 		return {"scene": "story_wait"}
+	if snapshot.scope == &"choice_menu":
+		return {"scene": "choice_menu", "site": snapshot.choice.site}
+	if snapshot.scope in [&"choice_unverified", &"choice_branch"]:
+		return {"scene": String(snapshot.scope)}
 	var modal: int = snapshot.owner.modal
 	if not _local_modals.has(modal):
 		if _local_modals.size() >= MAX_LOCAL_MODALS:
@@ -212,6 +249,11 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 	if not offer.names.has(action) or _snapshot() != offer:
 		return {}
 	_busy = true
+	_choice_branch_owner = {}
+	if offer.scope == &"choice_menu":
+		var choice := await _submit_choice(offer, action)
+		_busy = false
+		return choice
 	var receipt := {"seen": 0, "matched": false, "projection": {}, "projected_at": -1}
 	var story_advance: bool = action == "advance" and offer.scope == &"story_wait"
 	var story_successor := action in ["new_game", "advance"]
@@ -246,6 +288,12 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 				if not receipt.matched:
 					break
 				result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+				if story_successor and _local_choices != null:
+					var owner := _projected_owner()
+					var selection := _choice_snapshot(owner)
+					if not selection.is_empty() and owner.redraw != offer.owner.redraw:
+						result = {"kind": "action", "accepted": action, "state": _state(selection)}
+						break
 				if not receipt.projection.is_empty():
 					if story_successor:
 						if receipt.projection != _story_wait_owner() or (story_advance and not _story_input.successor(offer.owner, receipt.projection)):
@@ -278,6 +326,39 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 	if story_advance and _story_input != null:
 		_story_input.disarm()
 	_busy = false
+	return result
+
+
+func _submit_choice(offer: Dictionary, action: String) -> Dictionary:
+	var ordinal := action.trim_prefix("select_").to_int()
+	var witness := _local_choices.witness
+	if not _local_choices.press(offer.choice.binding, ordinal, _viewport):
+		witness.disarm()
+		return {}
+	var result := {}
+	var deadline := Time.get_ticks_msec() + STORY_SETTLE_MS
+	while _same_session() and _player.is_running and Time.get_ticks_msec() < deadline:
+		await _launcher.get_tree().process_frame
+		var returned := witness.receipt()
+		if returned.is_empty() or returned.ordinal != ordinal:
+			continue
+		# A matching row must be consumed and the exact receiver must write a
+		# result in the retired modal. Do not assume a universal numerical ABI.
+		var owner := _projected_owner()
+		if owner.is_empty():
+			continue
+		var story := _story_wait_owner()
+		if not story.is_empty():
+			_story_committed = story.duplicate(true)
+		_choice_branch_owner = owner
+		var successor := _snapshot()
+		var state := _state(successor) if not successor.is_empty() else {}
+		if not state.is_empty():
+			result = {"kind": "action", "accepted": action, "state": state}
+			break
+	if result.is_empty() and witness.consumed():
+		result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+	witness.disarm()
 	return result
 
 
