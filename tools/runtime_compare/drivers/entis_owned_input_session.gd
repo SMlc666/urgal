@@ -6,6 +6,7 @@ const Title := preload("res://tools/runtime_compare/drivers/entis_config.gd")
 const Player := preload("res://engines/entis_gls/generated/hosted_player.gd")
 const VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 const Host := preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
+const Bgm := preload("res://tools/runtime_compare/drivers/entis_bgm_frontier.gd")
 const StoryConfig := preload("res://tools/runtime_compare/drivers/entis_story_config.gd")
 const StoryInput := preload("res://tools/runtime_compare/drivers/entis_story_input_witness.gd")
 const LocalChoices := preload("res://tools/runtime_compare/drivers/entis_local_choices.gd")
@@ -29,12 +30,13 @@ var _story_enabled: bool
 var _story_committed := {}
 var _story_input: StoryInput
 var _story_config: StoryConfig
+var _bgm_enabled := false
 var _local_choices: LocalChoices
 var _choice_branch_owner := {}
 var catalog_reason := "not_story_wait"
 
 
-func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled := false, local_choices := false, story_config := false) -> void:
+func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled := false, local_choices := false, story_config := false, story_bgm := false) -> void:
 	_launcher = launcher
 	_acceptance_timing = acceptance_timing
 	_story_enabled = story_enabled and not acceptance_timing
@@ -48,7 +50,8 @@ func _init(launcher: UrgalLauncher, acceptance_timing := false, story_enabled :=
 		if _story_enabled and _vm != null and _host != null:
 			_story_input = StoryInput.new()
 			_story_input.attach(_vm, _host, _viewport, _player, _same_session)
-			if story_config and _player is StoryConfig.Yosuga:
+			if (story_config or story_bgm) and _player is StoryConfig.Yosuga:
+				_bgm_enabled = story_bgm
 				_story_config = StoryConfig.new()
 				_story_config.attach(_player)
 			if local_choices:
@@ -212,8 +215,14 @@ func _snapshot() -> Dictionary:
 	var modal := _player.observe_modal_cancel_request()
 	var config := _story_config.modal_surface(owner) if _story_config != null else 0
 	if config != 0:
-		return {"scope": &"story_config", "owner": owner, "frame": Engine.get_process_frames(), "surface": config,
-			"names": modal.get("candidates", PackedStringArray())}
+		var names: PackedStringArray = modal.get("candidates", PackedStringArray())
+		var offer := {"scope": &"story_config", "owner": owner, "frame": Engine.get_process_frames(), "surface": config}
+		if _bgm_enabled:
+			var bgm := Bgm.observe(_player, owner, config)
+			offer["bgm"] = bgm
+			names.append_array(PackedStringArray(bgm.get("actions", {}).keys()))
+		offer["names"] = names
+		return offer
 	if modal.is_empty():
 		if not _choice_branch_owner.is_empty() and _choice_branch_owner == owner:
 			return {"scope": &"choice_branch", "owner": owner, "frame": Engine.get_process_frames(),
@@ -226,6 +235,8 @@ func _snapshot() -> Dictionary:
 func _state(snapshot: Dictionary) -> Dictionary:
 	if snapshot.scope == &"title":
 		return {"scene": "title"}
+	if snapshot.scope == &"story_config" and _bgm_enabled:
+		return {"scene": "story_config", "bgm_step": snapshot.bgm.get("step", -1)}
 	if snapshot.scope in [&"story_wait", &"story_config"]:
 		return {"scene": String(snapshot.scope)}
 	if snapshot.scope == &"choice_menu":
@@ -275,11 +286,17 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 	var receipt := {"seen": 0, "matched": false, "projection": {}, "projected_at": -1}
 	var story_advance: bool = action == "advance" and offer.scope == &"story_wait"
 	var opens_config := _story_config != null and action == "story_config"
-	var returns_story: bool = _story_config != null and offer.scope == &"story_config"
+	var changes_bgm := _bgm_enabled and Bgm.TARGETS.has(action)
+	var returns_story: bool = _story_config != null and offer.scope == &"story_config" and action == "cancel_request"
 	var story_successor: bool = action in ["new_game", "advance"] or returns_story
 	var return_cycle := _story_config.cycle if returns_story else -1
-	var source := _story_config.arm(offer, _snapshot, receipt) if opens_config else (
-		_arm_receipt(offer, action, receipt, on_consumed) if not story_advance else {})
+	var source := {}
+	if opens_config:
+		source = _story_config.arm(offer, _snapshot, receipt)
+	elif changes_bgm:
+		source = Bgm.arm(_player, offer, action, _snapshot, receipt)
+	elif not story_advance:
+		source = _arm_receipt(offer, action, receipt, on_consumed)
 	var story_pressed: bool = story_advance and _story_input != null and _story_input.press(offer.advance, offer.owner, receipt)
 	var result := {}
 	if not source.is_empty() or story_pressed:
@@ -333,7 +350,8 @@ func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Di
 					var successor := _snapshot()
 					if (not successor.is_empty() and successor.owner == receipt.projection
 							and (not story_successor or successor.scope == &"story_wait")
-							and (not opens_config or successor.scope == &"story_config")):
+							and (not opens_config or successor.scope == &"story_config")
+							and (not changes_bgm or Bgm.settled(offer, successor, receipt))):
 						var state := _state(successor)
 						if not state.is_empty():
 							result = {"kind": "action", "accepted": action, "state": state}

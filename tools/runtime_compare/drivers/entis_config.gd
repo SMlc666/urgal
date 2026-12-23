@@ -341,16 +341,19 @@ static func read_modal_catalog(player: Variant, lease: Dictionary) -> Dictionary
 # Consult the projection's own shape and every clipped ancestor; send no hover.
 static func _modal_button_has_sample(button: TextureButton) -> bool:
 	var center := button.size * 0.5
-	var transform := button.get_global_transform_with_canvas()
-	if not button.size.is_finite() or not Rect2(Vector2.ZERO, button.size).has_area() \
-			or not transform.is_finite() or is_zero_approx(transform.determinant()) \
-			or not button.has_method("_has_point") or not bool(button.call("_has_point", center)):
+	return button.has_method("_has_point") and bool(button.call("_has_point", center)) and _projected_sample(button, center)
+
+
+static func _projected_sample(control: Control, local: Vector2) -> bool:
+	var transform := control.get_global_transform_with_canvas()
+	if not control.size.is_finite() or not Rect2(Vector2.ZERO, control.size).has_point(local) \
+			or not transform.is_finite() or is_zero_approx(transform.determinant()):
 		return false
-	var point := transform * center
-	var viewport := button.get_viewport()
+	var point := transform * local
+	var viewport := control.get_viewport()
 	if not point.is_finite() or not viewport.get_visible_rect().has_point(point):
 		return false
-	var parent := button.get_parent()
+	var parent := control.get_parent()
 	while parent != null and parent != viewport:
 		var clipper := parent as Control
 		if clipper != null and clipper.clip_contents:

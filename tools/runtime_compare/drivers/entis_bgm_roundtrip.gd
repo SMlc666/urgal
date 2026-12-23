@@ -117,7 +117,7 @@ func _open_config(host: UrgalLauncher, player: Variant, returning: bool) -> bool
 				and _typed_poll(player, "Title", TITLE_POLL) and not player._native_stack_contains("ConfigWindow::run") \
 				and player._native_window_ready_for_input(window) and player.host.pending_command_count() == 0:
 			var buttons: Array[TextureButton] = []
-			_find_controls(player, window.root_sprites, buttons)
+			_find_controls(player, window.root_sprites, "ID_CONFIG", buttons)
 			if buttons.size() > 1:
 				return false
 			if buttons.size() == 1:
@@ -187,7 +187,7 @@ func _cancel_config(host: UrgalLauncher, player: Variant, expected_modal: int) -
 	return false
 
 
-func _model_bgm(player: Variant) -> float:
+static func _model_bgm(player: Variant) -> float:
 	var config: Variant = player.vm.globals_by_name.get("cnfObj", null)
 	if not config is Object or not config.has_method("get_field"):
 		return -1.0
@@ -195,7 +195,7 @@ func _model_bgm(player: Variant) -> float:
 	return float(volume) if volume is float or volume is int else -1.0
 
 
-func _bgm_player(player: Variant) -> AudioStreamPlayer:
+static func _bgm_player(player: Variant) -> AudioStreamPlayer:
 	var bgm := player.host._audio_player_for_channel("bgm") as AudioStreamPlayer
 	if bgm == null or not bgm.playing or not bgm.stream is AudioStreamWAV \
 			or bgm.get_meta("csx_play_type", -1) != MUSIC:
@@ -203,7 +203,7 @@ func _bgm_player(player: Variant) -> AudioStreamPlayer:
 	return bgm
 
 
-func _matches_audio(player: Variant, position: int) -> bool:
+static func _matches_audio(player: Variant, position: int) -> bool:
 	var bgm := _bgm_player(player)
 	if bgm == null:
 		return false
@@ -224,11 +224,11 @@ func _matches_audio(player: Variant, position: int) -> bool:
 	return true
 
 
-func _matches_gain(gain: float, position: int) -> bool:
+static func _matches_gain(gain: float, position: int) -> bool:
 	return is_equal_approx(gain, float(position) / VOLUME_STEPS)
 
 
-func _matches_projection(state: Dictionary, position: int) -> bool:
+static func _matches_projection(state: Dictionary, position: int) -> bool:
 	var slider := state.slider as Slider
 	var art: Variant = state.art
 	if not is_instance_valid(slider) or not is_instance_valid(art) or not slider.is_visible_in_tree() \
