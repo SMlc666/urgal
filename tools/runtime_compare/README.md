@@ -347,6 +347,15 @@ rows, score, and natural selector return intact while changing only the
 last note's motion and key mix. This is not coverage of dense charts, other
 song content, the original runtime, or output-device timing.
 
+In a separate generated opaque-sheet scope, a uniquely visible note can
+also be absent from its expected stem/letter footprint after a verified
+hit. Five uninterrupted actual CPU samples must equal the independently
+known opaque sheet in that entire unclipped area, without another note or
+a later panel covering it. An authored panel painted over a real note can
+leave those same backing pixels; the real cover control remains unverified
+rather than becoming absence. The default note-motion scope never treats
+a failed glyph match as disappearance.
+
 After importing the prepared project and building the native extension,
 run the legacy one-action checks and the multi-action suites:
 

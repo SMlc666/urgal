@@ -67,6 +67,22 @@ class OwnedNoteOccurrenceAdmission(unittest.TestCase):
                 with generated_port("hy_rhythm_notes", None, {}, layout, [], side="left", note_visual=True):
                     self.fail("a mutation must not open a reference child")
 
+    def test_opaque_backing_absence_is_local_opt_in_not_a_legacy_note_verdict(self):
+        rows = [{"event": _EVENT, "t_us": 0, "fields": {
+            "ordinal": i, "judge": "great", "points": 15 + 20 * i, "motion": "absent_samples",
+            "key_mix": "present", "treble": "animated", "upper_art": "matched_samples"}}
+                for i in range(1, 5)]
+        packet = {"status": "observed", "rows": rows, "end": True}
+        self.assertEqual(note_occurrence_rows(packet, visual=True, expected_count=4, allow_absence=True),
+                         (tuple(rows), None))
+        self.assertEqual(note_occurrence_rows(packet, visual=True, expected_count=4), ((), "invalid"))
+        self.assertEqual(note_occurrence_rows(packet, visual=True, partial_visual=True,
+                                              expected_count=4, allow_absence=True), ((), "invalid"))
+        for layout in (18, 19):
+            with self.subTest(layout=layout), self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                with generated_port("hy_rhythm_notes", None, {}, layout, [], side="left", note_visual=True):
+                    self.fail("an absence or cover mutation must not open a reference child")
+
     def test_visual_profile_does_not_admit_prefix_lost_layer_or_mixed_schema(self):
         f = {"ordinal": 1, "judge": "great", "points": 35, "motion": "bounced", "key_mix": "present",
              "treble": "animated", "upper_art": "matched_samples"}
@@ -143,6 +159,8 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
         count = len(expected_points)
         if count != 2:
             scope += f"_authored_{count}"
+        if left == 17:
+            scope += "_opaque_sheet"
         profile = load_profile(_stream({
             "schema": 1, "id": scope,
             "left": {"adapter": "hy_generated_note_reference", "fingerprint": "authored-hy-reference"},
@@ -235,6 +253,28 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
                 self.assertEqual([c.history for c in children["right"] if "play" in c.history],
                                  [["free_play", "play"]], report)
                 self.assertFalse(any(path[:2] == ("free_play", "play") and len(path) > 2 for path in windows), report)
+
+    def test_actual_disappearing_fourth_note_is_different_over_known_opaque_sheet(self):
+        report, windows, _, packets = self.walk(
+            18, left=17, visual=True, expected_points=(35, 55, 75, 95), follow=True,
+            aligned_payload_keys={_EVENT: ("ordinal",)})
+        self.assertEqual(windows[("free_play", "play")]["first"], {
+            "kind": "wrong_payload", "step": 4, "event": _EVENT, "fields": ["motion"]}, report)
+        for healthy, absent in zip(packets["left"], packets["right"], strict=True):
+            self.assertEqual(absent["rows"][:3], healthy["rows"][:3], report)
+            self.assertEqual(absent["rows"][3]["fields"],
+                             dict(healthy["rows"][3]["fields"], motion="absent_samples"), report)
+        self.assertEqual(windows[("free_play", "play", "exit")]["status"], "pass", report)
+
+    def test_actual_cover_matching_backing_is_not_known_glyph_absence(self):
+        report, windows, children, packets = self.walk(
+            19, left=17, visual=True, expected_points=(35, 55, 75, 95), follow=True)
+        self.assertEqual(windows[("free_play", "play")]["first"],
+                         {"kind": "adapter_unavailable", "side": "right"}, report)
+        self.assertEqual(packets["right"], [{"status": "not_run", "reason": "unverified_note", "end": True}], report)
+        self.assertEqual([c.history for c in children["right"] if "play" in c.history],
+                         [["free_play", "play"]], report)
+        self.assertFalse(any(path[:2] == ("free_play", "play") and len(path) > 2 for path in windows), report)
 
     def check_second_note(self, variant, field):
         report, windows, _, packets = self.walk(variant)

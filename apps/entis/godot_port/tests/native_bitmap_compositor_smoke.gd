@@ -17,11 +17,66 @@ func _run() -> void:
 	_test_bounds_and_budgets()
 	_test_plain_affine()
 	_test_byte_tone()
+	_test_partial_alpha_native()
 	if failures > 0:
 		quit(1)
 		return
 	print("PASS scene-free bitmap compositor: shared paint order, pixels, omissions, limits, and affine DrawImage")
 	quit(0)
+
+
+func _test_partial_alpha_native() -> void:
+	if not ClassDB.class_exists("YzkCodec"):
+		_expect(not OS.get_cmdline_user_args().has("--require-native-alpha"), "native alpha codec is required")
+		return # The same compositor still runs in the extension-free lane.
+	if not _expect(ClassDB.class_has_method("YzkCodec", "blend_translated_rgba8"), "native alpha operator is present"):
+		return
+	var existing_failures := failures
+	var codec: RefCounted = ClassDB.instantiate("YzkCodec")
+	const SIZE := Vector2i(256, 256)
+	var source_bytes := PackedByteArray()
+	var target_bytes := PackedByteArray()
+	source_bytes.resize(4 * SIZE.x * SIZE.y)
+	target_bytes.resize(source_bytes.size())
+	for i in SIZE.x * SIZE.y:
+		# Every source/destination alpha pair, with varied RGB behind zero alpha.
+		for k in 3:
+			source_bytes[4 * i + k] = (i * (17 + k * 6) + k * 79) & 255
+			target_bytes[4 * i + k] = (i * (7 + k * 8) + k * 31) & 255
+		source_bytes[4 * i + 3] = i & 255
+		target_bytes[4 * i + 3] = i >> 8
+	var source := Image.create_from_data(SIZE.x, SIZE.y, false, Image.FORMAT_RGBA8, source_bytes)
+	var target := Image.create_from_data(SIZE.x, SIZE.y, false, Image.FORMAT_RGBA8, target_bytes)
+	for origin: Vector2i in [Vector2i.ZERO, Vector2i(-11, 7)]:
+		var transform := Transform2D(0.0, Vector2(origin))
+		var visible := Rect2i(origin, SIZE).intersection(Rect2i(Vector2i.ZERO, SIZE))
+		for opacity: float in [1.0 / 256.0, 139.0 * 213.0 / 65536.0, 0.5, 255.0 / 256.0]:
+			var direct := target.duplicate() as Image
+			var scalar := target.duplicate() as Image
+			var dispatch := target.duplicate() as Image
+			var a := BitmapCompositor.Budget.new()
+			var b := BitmapCompositor.Budget.new()
+			var scalar_ok := BitmapCompositor._blend_affine(scalar, source, SIZE, transform, opacity,
+				a, Color.TRANSPARENT, null, 256, 0, false) == BitmapCompositor.Status.OK
+			var native_ok: bool = codec.call("blend_translated_rgba8", direct, source,
+				Rect2i(visible.position - origin, visible.size), visible.position, opacity) == true
+			var dispatch_ok := BitmapCompositor._paint_layer(dispatch, source, SIZE, transform, opacity,
+				b, Color.TRANSPARENT) == BitmapCompositor.Status.OK
+			_expect(scalar_ok and native_ok and dispatch_ok and direct.get_data() == scalar.get_data()
+				and dispatch.get_data() == scalar.get_data() and a.layer_pixels == b.layer_pixels,
+				"native alpha copies every RGBA byte exactly (origin %s, opacity %s)" % [origin, opacity])
+	var denied := BitmapCompositor.Budget.new()
+	denied.layer_pixels = SIZE.x * SIZE.y - 1
+	_expect(BitmapCompositor._paint_layer(target, source, SIZE, Transform2D.IDENTITY, 0.5,
+		denied, Color.TRANSPARENT) == BitmapCompositor.Status.WORK_LIMIT
+		and target.get_data() == target_bytes, "native alpha cannot bypass the existing layer budget")
+	_expect(codec.call("blend_translated_rgba8", target, target, Rect2i(Vector2i.ZERO, SIZE),
+		Vector2i.ZERO, 0.5) == false and codec.call("blend_translated_rgba8", target, source,
+		Rect2i(Vector2i.ZERO, SIZE), Vector2i.ONE, 0.5) == false
+		and target.get_data() == target_bytes and source.get_data() == source_bytes,
+		"native alpha refuses alias or invalid bounds without touching either operand")
+	if failures == existing_failures:
+		print("PASS translated RGBA8: exact native/scalar pixels, crop, alpha, rejection and budget")
 
 
 func _test_byte_tone() -> void:

@@ -6,6 +6,8 @@ const Isolation := preload("res://tests/kogado_hy/isolated_player.gd")
 const ManualWipe := preload("res://tests/kogado_hy/manual_page_wipe.gd")
 const WINDMILL := "SR/FadeMask14_Windmill.bmp"
 const S := KogadoHyMainPlayer.AppState
+const FPS_RADIOS := ["fps_nosync", "fps_normal", "fps_30"]
+const FPS_SELECTED := Color8(49, 154, 92)
 var failures := 0
 
 
@@ -70,6 +72,50 @@ func _matches(sample: PackedByteArray, old: PackedByteArray, new: PackedByteArra
 	return true
 
 
+func _finish_option_wipe(p: KogadoHyMainPlayer) -> void:
+	var wipe = p._page_wipe
+	if wipe.active():
+		wipe.advance(p, 1.1)
+		wipe.advance(p, 0.05)
+
+
+func _select_option_fps(p: KogadoHyMainPlayer, fps: int) -> void:
+	var option := p.surface_renderer.title_rect("config").get_center()
+	_mouse(option, true)
+	_mouse(option, false)
+	_finish_option_wipe(p)
+	var layout := p.system_ui_renderer.config_layout
+	_expect(p.app_state == S.CONFIG_MENU and not p._page_wipe.active() and layout.uses_authored_form,
+		"normal Title Option release opens its authored Config")
+	var control: String = FPS_RADIOS[fps]
+	var point := layout.rect(control).get_center()
+	_expect(layout.hit_test(point) == {"type": "button", "id": control, "group": "fps", "val": fps},
+		"current authored receiver for " + control)
+	var fb := p.framebuffer as Frame
+	fb.perf_sample = true
+	var old := p.config_state.fps_mode
+	_mouse(point, true)
+	_expect(layout.has_capture() and p.config_state.fps_mode == old, "frame mode waits for its matching release")
+	var submitted := fb.perf_submit_sequence
+	_mouse(point, false)
+	_expect(not layout.has_capture() and p.config_state.fps_mode == fps
+		and fb.perf_submit_sequence == submitted + 1,
+		"ordinary radio release commits and actually submits " + control)
+	for radio: String in FPS_RADIOS:
+		var pixel := fb.surface.image.get_pixelv(layout.rect(radio).get_center())
+		_expect((pixel == FPS_SELECTED) == (radio == control), "submitted selected radio: " + radio)
+	var exit := layout.rect("cfg_exit").get_center()
+	_mouse(exit, true)
+	_mouse(exit, false)
+	_finish_option_wipe(p)
+	var saved := HyConfigState.new()
+	var token: String = ["NoSync", "Full", "30"][fps]
+	var ini := "FPSMode=%s\r\n" % token
+	_expect(p.app_state == S.TITLE and not p._page_wipe.active() and saved.load_from_sandbox(p.saves)
+		and saved.fps_mode == fps and p.saves.read_bytes("SR.ini").get_string_from_ascii().contains(ini),
+		"ordinary Config Exit persists the exact selected frame mode")
+
+
 func _check_release(p: KogadoHyMainPlayer, authored: bool, fps: int) -> void:
 	var free := Vector2i(p.surface_renderer.title_rect("free_play").get_center())
 	var play := Vector2i(p.extra_ui_renderer.component_rect("TSongSelectMenu", "BtnPlay").get_center())
@@ -97,7 +143,8 @@ func _check_release(p: KogadoHyMainPlayer, authored: bool, fps: int) -> void:
 	var generation := p.audio_mgr._async_generation
 	var bgm := p.audio_mgr.bgm_player.stream
 	var audio_owned := p.audio_mgr.owns_title_bgm()
-	p.config_state.fps_mode = fps
+	if authored:
+		p.config_state.fps_mode = fps # Preserve the old optional resource probe.
 	_mouse(free, false)
 	var source := released.image.get_data()
 	_expect(p.app_state == S.SONG_SELECT and p.song_sel_codes == PackedStringArray(["SR01"])
@@ -188,6 +235,11 @@ func _fixture(p: KogadoHyMainPlayer) -> void:
 	button.image.fill_rect(Rect2i(0, 24, 126, 24), Color.YELLOW)
 	button.image.fill_rect(Rect2i(0, 48, 126, 24), Color.ORANGE)
 	cache["SR/TitleFree"] = button
+	cache["SR/TitleOption"] = button
+	cache["SR/CfgBack"] = UrgalSurface.new(640, 480, Color.DARK_BLUE)
+	var cfg := UrgalSurface.new(552, 224, Color.INDIGO)
+	cfg.fill_rect(Rect2i(0, 56, 552, 28), FPS_SELECTED)
+	cache["SR/CfgParts"] = cfg
 	cache["SR/SSelBtnPlay"] = UrgalSurface.new(100, 162, Color.ORANGE)
 	cache["SR/SSelBtnNext"] = UrgalSurface.new(100, 162, Color.INDIGO)
 	var mask := UrgalSurface.new(640, 480, Color.WHITE)
@@ -228,6 +280,8 @@ func _run() -> void:
 		_expect(p.extra_ui_renderer.uses_authored_form("TSongSelectMenu") and not p.saves.has_file("SRSys.sav"),
 			"pinned original-resource test uses authored selector, no save seed")
 	for fps in [0, 1, 2]:
+		if game.is_empty():
+			_select_option_fps(p, fps)
 		_check_release(p, not game.is_empty(), fps)
 		p.enter_title()
 	if game.is_empty():
@@ -250,7 +304,7 @@ func _run() -> void:
 		p.enter_title()
 		# Fully white generated rule reaches the destination at p1, but must
 		# still explicitly submit p32 and hold the terminal input barrier.
-		p.config_state.fps_mode = 0
+		_select_option_fps(p, 0)
 		p.surface_renderer._surface_cache[WINDMILL] = UrgalSurface.new(640, 480, Color.WHITE)
 		_mouse(point, true)
 		_mouse(point, false)

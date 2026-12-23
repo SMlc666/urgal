@@ -227,6 +227,15 @@ static func _paint_layer(target: Image, source: Image, extent: Vector2i, placeme
 			var clip_rect := Rect2i(Vector2i.ZERO, visible.size)
 			_blend_bitmap_region(target, clip, clip_rect, visible.position)
 			return Status.OK
+		if (0.0 < opacity and opacity < 1.0 and placement.origin == rounded and mask == null and tone == null
+				and source != null and source.get_size() == extent and source.get_format() == Image.FORMAT_RGBA8
+				and visible.get_area() >= 16_384 and visible.get_area() <= budget.layer_pixels
+				and ClassDB.class_exists("YzkCodec") and ClassDB.class_has_method("YzkCodec", "blend_translated_rgba8")):
+			var codec: RefCounted = ClassDB.instantiate("YzkCodec")
+			if codec.call("blend_translated_rgba8", target, source,
+					Rect2i(visible.position - origin, visible.size), visible.position, opacity) == true:
+				budget.layer_pixels -= visible.get_area()
+				return Status.OK
 		if opacity == 1.0 and mask == null and tone == null:
 			budget.layer_pixels -= visible.get_area()
 			if budget.layer_pixels < 0:

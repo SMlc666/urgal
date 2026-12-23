@@ -115,6 +115,8 @@ func render_layer(target: UrgalSurface, rain_tier: int, foreground: bool) -> voi
 	var count := get_drop_count(rain_tier)
 	var start_idx := HALF_DROPS if foreground else 0
 	var end_idx := mini(MAX_DROPS, start_idx + count)
+	if count >= 51 and _render_dense_layer(target, start_idx, end_idx):
+		return
 
 	for i in range(start_idx, end_idx):
 		var px := x[i]
@@ -130,6 +132,41 @@ func render_layer(target: UrgalSurface, rain_tier: int, foreground: bool) -> voi
 				minf(1.0, c.b + ADD_DELTA),
 				1.0
 			))
+
+
+func _render_dense_layer(target: UrgalSurface, first: int, end: int) -> bool:
+	var img := target.image
+	var codec := target.partial_alpha_codec
+	if codec == null or not codec.has_method("rain_streaks_rgba") \
+			or img.get_size() != Vector2i(SCREEN_W, SCREEN_H) \
+			or img.get_format() != Image.FORMAT_RGBA8 or img.has_mipmaps():
+		return false
+	var lines := PackedByteArray()
+	lines.resize((end - first) * 6)
+	var used := 0
+	var pixels := 0
+	for i in range(first, end):
+		var start := maxi(0, y[i])
+		var stop := mini(SCREEN_H, y[i] + STREAK_LEN)
+		if x[i] < 0 or x[i] >= SCREEN_W or start >= stop:
+			continue
+		lines.encode_u16(used, x[i])
+		lines.encode_u16(used + 2, start)
+		lines.encode_u16(used + 4, stop)
+		used += 6
+		pixels += stop - start
+	# For lightly populated or mostly clipped streaks, moving the entire
+	# packed canvas costs more than keeping the local Image writes.
+	if pixels < 6000:
+		return false
+	lines.resize(used)
+	var data := img.get_data()
+	var rendered: PackedByteArray = codec.call("rain_streaks_rgba", data, lines)
+	if rendered.size() != data.size():
+		return false
+	if rendered != data:
+		img.set_data(SCREEN_W, SCREEN_H, false, Image.FORMAT_RGBA8, rendered)
+	return true
 
 
 # 42DCF4..42DDD2 -> 40CB3C. Type 5 belongs to WeatherBack, not

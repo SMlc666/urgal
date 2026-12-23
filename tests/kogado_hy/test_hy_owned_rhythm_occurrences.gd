@@ -6,7 +6,11 @@ const Sequence := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_o
 const KEY_BUS := &"GeneratedRhythmKeyOnly"
 const RETURN_MODES := ["normal", "flat", "silent", "gap", "normal-alt",
 	"visual-normal", "visual-clef", "visual-upper", "visual-hidden", "multi", "visual-hidden-partial",
-	"visual-hidden-quiet", "series-normal", "series-late", "series-gap", "series-overlap", "series-alt"]
+	"visual-hidden-quiet", "series-normal", "series-late", "series-gap", "series-overlap", "series-alt",
+	"series-ink-reference", "series-ink-vanish", "series-ink-cover"]
+const COVER := Rect2i(48, 42, 78, 111) # Authored test panel, local to the score sheet.
+const COVER_MARK := Color8(245, 133, 73)
+const SERIES_SCORES := {12: 260, 13: 260, 14: 260, 15: 0, 16: 165, 17: 260, 18: 260, 19: 260}
 
 
 static func _series(mode: String) -> Array:
@@ -25,10 +29,15 @@ static func _series(mode: String) -> Array:
 class FlatVisualModel extends HyMusicuController:
 	var source: HyMusicuController
 	var flat_index := 1
+	var disappear := false
 	func get_visible_notes(ahead: int = 264600, behind: int = 44100) -> Array[Dictionary]:
 		var out := source.get_visible_notes(ahead, behind)
 		for i in out.size():
 			if is_same(out[i], source.notes[flat_index if flat_index >= 0 else source.notes.size() - 1]):
+				if disappear:
+					if out[i].judged:
+						out.remove_at(i)
+					break
 				out[i] = out[i].duplicate()
 				# Drop bounce only from the visual copy; never touch receiver
 				# timing, judgment or the actual row and score.
@@ -38,8 +47,15 @@ class FlatVisualModel extends HyMusicuController:
 
 class FlatRenderer extends HyMusicuRenderer:
 	var view := FlatVisualModel.new()
+	var cover_last := false
+
+	func render_musicu_frame(chart: HyMusicuController, tick: int = 0, publish: bool = true) -> bool:
+		if cover_last:
+			tree.set_state("FrameRight", {"visible": not chart.notes.is_empty() and chart.notes.back().judged})
+		return super.render_musicu_frame(chart, tick, publish)
+
 	func _render_scrolling_notes(chart: HyMusicuController, sheet: Rect2i) -> void:
-		if chart.notes.size() < 2:
+		if cover_last or chart.notes.size() < 2:
 			super._render_scrolling_notes(chart, sheet)
 			return
 		view.source = chart
@@ -83,7 +99,18 @@ class SecondVisualFoil extends HyMusicuRenderer:
 
 
 static func _make_owned_pair(game: String, kind: String, shape: int, returning := false, authored := []) -> void:
-	_make_title_offer_fixture(game, true, not returning, 0, false, not returning, "return_pair" if returning else "live")
+	var art := {}
+	if kind.begins_with("series-ink-"):
+		var sheet := UrgalSurface.new(486, 180, Color8(70, 83, 97))
+		for y in range(12, 180, 13):
+			sheet.fill_rect(Rect2i(0, y, 486, 1), Color8(102, 114, 126))
+		art["SongSheet"] = sheet.image.save_png_to_buffer()
+		if kind == "series-ink-cover":
+			var cover := sheet.image.get_region(COVER)
+			cover.set_pixelv(Vector2i.ZERO, COVER_MARK) # Outside the tested note footprint.
+			art["SongFrameRight"] = cover.save_png_to_buffer()
+	_make_title_offer_fixture(game, true, not returning, 0, false, not returning,
+		"return_pair" if returning else "live", "", -1, art)
 	for code in ["SR01", "SR02"]:
 		var directory := game.path_join("Song/" + code)
 		var chart := "88200,1,key1,d\n208880,2.368,key2,j" if shape == 0 else "107100,1.214,key2,v\n237356,2.691,key1,e"
@@ -119,16 +146,26 @@ static func _cue(hz: int, blank: bool) -> PackedByteArray:
 
 static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
 	var foil: HyMusicuRenderer
-	if kind in ["flat", "multi", "series-late"]:
+	if kind in ["flat", "multi", "series-late", "series-ink-vanish", "series-ink-cover"]:
 		var flat := FlatRenderer.new()
-		flat.view.flat_index = -1 if kind == "series-late" else (0 if kind == "multi" else 1)
+		flat.view.flat_index = -1 if kind.begins_with("series-") else (0 if kind == "multi" else 1)
+		flat.view.disappear = kind == "series-ink-vanish"
+		flat.cover_last = kind == "series-ink-cover"
 		foil = flat
 	elif kind in ["clef", "upper", "hidden", "hidden-partial", "hidden-quiet"]:
 		foil = SecondVisualFoil.new()
 		foil.kind = "hidden" if kind.begins_with("hidden") else kind
 	if foil != null:
 		foil.configure(p.surface_renderer)
-		foil.set_musicu_form(p.engine.get_dfm_form("TMusicUnit"))
+		var form := p.engine.get_dfm_form("TMusicUnit")
+		if kind == "series-ink-cover":
+			form = form.duplicate(true)
+			var position := HyOriginalLayout.MUSIC_SHEET_POS + COVER.position
+			for node: Dictionary in form.children:
+				if node.name == "FrameRight":
+					node.props.merge({"OffsetX": position.x, "OffsetY": position.y,
+						"SizeX": COVER.size.x, "SizeY": COVER.size.y, "Visible": false}, true)
+		foil.set_musicu_form(form)
 		p.musicu_renderer = foil
 	AudioServer.add_bus()
 	AudioServer.set_bus_name(AudioServer.bus_count - 1, KEY_BUS)
@@ -152,8 +189,14 @@ func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary,
 				_drop_note_frame.call_deferred()
 	chart.note_committed.connect(commit)
 	chart.key_received.connect(key)
+	var cover := {"ages": 0}
+	var submitted := _verify_cover.bind(p, chart, cover)
+	if kind == "series-ink-cover":
+		p.framebuffer.canvas_submitted.connect(submitted)
 	var window := Sequence.new()
-	sealed.episode = await window.capture(session, KEY_BUS, visual, partial_visual, authored)
+	sealed.episode = await window.capture(session, KEY_BUS, visual, partial_visual, authored, kind.begins_with("series-ink-"))
+	if kind == "series-ink-cover":
+		p.framebuffer.canvas_submitted.disconnect(submitted)
 	sealed.old_first = window.first_window
 	chart.note_committed.disconnect(commit)
 	chart.key_received.disconnect(key)
@@ -162,13 +205,33 @@ func _sample_pair(session: OwnedPointerSession, kind: String, bound: Dictionary,
 		var attributable: bool = true
 		if kind == "series-overlap":
 			attributable = bound.keys == 0 and bound.commits.is_empty()
-		elif sealed.episode.get("status") == "observed":
+		elif sealed.episode.get("status") == "observed" or kind == "series-ink-cover":
 			attributable = bound.keys == authored.size() and bound.commits.size() == authored.size()
 			for i in bound.commits.size():
 				attributable = attributable and i < authored.size() and bound.commits[i][0] == authored[i][0]
-		if not attributable:
+		if not attributable or (kind == "series-ink-cover" and cover.ages != 5):
 			sealed.episode = {"status": "not_run", "reason": "unverified_scope", "end": true}
 	return sealed.episode
+
+
+# Confirm actual cover pixels and exact background-like footprint in the
+# control. A logical visibility flag alone cannot validate the foil.
+static func _verify_cover(_seq: int, _stamp: int, image: Image, p: KogadoHyMainPlayer,
+		chart: HyMusicuController, seen: Dictionary) -> void:
+	var row: Dictionary = chart.notes.back()
+	var onset: int = row.get("hit_visual_tick", -1)
+	if onset < 0 or seen.ages >= 5 or chart._visual_tick - onset != seen.ages:
+		return
+	var sheet := p.musicu_renderer.tree.rect("SheetP")
+	var lane := HyOriginalLayout.get_qwerty_tile(row.key).x
+	var x := RhythmWindow.Trace.glyph_pos(sheet.position, lane, row.pcm_pos, chart.current_pcm_pos).x
+	var region := Rect2i(Vector2i(x, sheet.position.y + HyOriginalLayout.MUSIC_NOTE_Y[lane]),
+		HyMusicuRenderer.NOTE_SIZE + Vector2i(0, 16))
+	var backing := p.surface_renderer.load_surface("SR/SongSheet")
+	if backing != null and sheet.encloses(region) and image.get_pixelv(sheet.position + COVER.position) == COVER_MARK \
+			and image.get_region(region).get_data() == backing.image.get_region(
+				Rect2i(region.position - sheet.position, region.size)).get_data():
+		seen.ages += 1
 
 
 static func _stage_return_pair(game: String, mode: String) -> void:
@@ -268,7 +331,7 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if not args.is_empty() and args[0] == "--generated-hy-owned-rhythm-return-v1":
 		var index := int(args[2]) if args.size() == 3 else -1 # The existing runner validates this variant.
-		var score: int = {12: 260, 13: 260, 14: 260, 15: 0, 16: 165}.get(index, 90)
+		var score: int = SERIES_SCORES.get(index, 90)
 		call_deferred("_run_owned_rhythm_return", args.slice(1), RETURN_MODES, _stage_return_pair,
 			_prepare_return_pair, score)
 	else:

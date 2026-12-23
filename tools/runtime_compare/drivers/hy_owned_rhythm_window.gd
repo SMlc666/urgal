@@ -563,7 +563,7 @@ func _prepare_clef() -> void:
 
 # Read the authored keyed layer already built by the real renderer. Never
 # ask it to draw, alter the phase, or substitute its layer for the CPU frame.
-func _clef_layer(phase: int) -> PackedInt32Array:
+func _clef_authored_surface(phase: int) -> UrgalSurface:
 	var tree := _renderer.tree
 	var state: Dictionary = tree.node("GClef").get("state", {})
 	var tile := Rect2i(Vector2i.ZERO, _clef_bounds.size)
@@ -571,9 +571,14 @@ func _clef_layer(phase: int) -> PackedInt32Array:
 			or state.get("asset") != "SR/SongGclef" or state.get("blocks") != 1 \
 			or state.get("offset", Vector2i.ZERO) != Vector2i.ZERO or state.get("alpha", 255) != 255 \
 			or state.get("tile", tile) != tile or state.has("blit"):
-		return PackedInt32Array()
+		return null
 	var art: UrgalSurface = _renderer._clef_cache.get(phase)
-	if art == null or not art.is_valid() or art.image.get_size() != _clef_bounds.size:
+	return art if art != null and art.is_valid() and art.image.get_size() == _clef_bounds.size else null
+
+
+func _clef_layer(phase: int) -> PackedInt32Array:
+	var art := _clef_authored_surface(phase)
+	if art == null:
 		return PackedInt32Array()
 	var rgba := PackedInt32Array()
 	for point in _clef_points:
