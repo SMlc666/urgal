@@ -62,6 +62,23 @@ static func selection_surfaces(window: CsxHostClass.HostWindow, saved_roots: Arr
 	return surfaces
 
 
+## Record only explicit receiver ownership, not a global form or a layout guess.
+static func remember_receiver_form(forms: Array[WeakRef], fields: Dictionary, sprite: CsxHostClass.HostSprite) -> void:
+	for value: Variant in fields.values():
+		# Original form fields can be scalar sprites or ordered arrays of panes.
+		if not ((value is CsxHostClass.HostSprite and value == sprite) or (value is Array and value.has(sprite))):
+			continue
+		for index in range(forms.size() - 1, -1, -1):
+			var form: Variant = forms[index].get_ref()
+			if form == sprite:
+				return
+			if form == null:
+				forms.remove_at(index)
+		if forms.size() < 256:
+			forms.append(weakref(sprite))
+		return
+
+
 ## A method can inherit several authored sibling panels from one receiver.
 ## An independently created form local to a nested continuation owns only
 ## itself, even when that continuation shares the parent's receiver.

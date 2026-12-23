@@ -13,6 +13,9 @@ signal scoped_filter_press_returned(window: CsxHostClass.HostWindow, scope: int,
 signal owned_story_input_sample(phase: StringName, receiver: RefCounted, key: int, dev: int, value: int)
 signal owned_story_idle_committed(frame: StackFrame)
 signal owned_story_message_output(sprite: CsxHostClass.HostSprite, revision: int)
+# Optional owned VM witnesses, emitted after the authored operations succeed.
+signal owned_select_row_attached(setup: StackFrame, window: CsxHostClass.HostWindow, row: CsxHostClass.HostSprite)
+signal owned_select_result_written(frame: StackFrame, receiver: CsxInstance, value: Variant)
 
 const MAX_CONSTSTR_ENTRIES := 1000000
 const MAX_CONSTSTR_SECTION_BYTES := 67108864
@@ -1409,6 +1412,11 @@ func step() -> bool:
 						if not ref.set_value(res_val):
 							last_error = "store 数组/字段索引超过上限。"
 							return false
+					if owned_select_result_written.has_connections() and not is_synchronous_call and cur_frame != null \
+							and cur_frame.name == "AdvScreen::startSelect" and ref.container is CsxInstance \
+							and (ref.key == "selectResult" or (ref.key is int and ref.key >= 0 \
+								and ref.key < ref.container.field_names.size() and ref.container.field_names[ref.key] == "selectResult")):
+						owned_select_result_written.emit(cur_frame, ref.container, res_val)
 				elif lhs is String:
 					res_val = "" if rhs == null else str(rhs)
 				elif lhs is int:
@@ -2560,19 +2568,7 @@ func _record_authored_frame_form(sprite: CsxHostClass.HostSprite) -> void:
 	if not frame.this_obj is CsxInstance:
 		return
 	var receiver := frame.this_obj as CsxInstance
-	for value: Variant in receiver.fields.values():
-		# Original form fields can be scalar sprites or ordered arrays of panes.
-		if not ((value is CsxHostClass.HostSprite and value == sprite) or (value is Array and value.has(sprite))):
-			continue
-		for index in range(receiver.authored_form_refs.size() - 1, -1, -1):
-			var form: Variant = receiver.authored_form_refs[index].get_ref()
-			if form == sprite:
-				return
-			if form == null:
-				receiver.authored_form_refs.remove_at(index)
-		if receiver.authored_form_refs.size() < 256:
-			receiver.authored_form_refs.append(weakref(sprite))
-		return
+	NativeUiModal.remember_receiver_form(receiver.authored_form_refs, receiver.fields, sprite)
 
 
 func native_ui_host_window() -> CsxHostClass.HostWindow:
@@ -3155,7 +3151,11 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 			return win.set_focus("")
 		"AddSprite":
 			if args.size() >= 2:
+				var witness := owned_select_row_attached.has_connections() and args[1] is CsxHostClass.HostSprite and not win.has_sprite_attachment(args[1])
 				win.add_sprite(_to_int(args[0]), args[1], false)
+				if witness and not is_synchronous_call and win == native_ui_host_window() and not call_stack.is_empty() \
+						and call_stack.back().name == "AdvScreen::setupSelectItem" and win.has_sprite_attachment(args[1]):
+					owned_select_row_attached.emit(call_stack.back(), win, args[1])
 			return 0
 		"DetachSprite":
 			if args.size() > 0 and not _defer_window_detach(win, args[0]):
