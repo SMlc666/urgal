@@ -115,6 +115,8 @@ class OwnedActionWindow:
 
 class OwnedPort:
     """Own one parked Godot player, with a bounded reply and close protocol."""
+    MAX_RECORD_BYTES = 2048
+
     def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2,
                  closed_refusals=None, acceptance_timing=False, acceptance_validator=None, catalog_reason_validator=None,
                  action_window=None):
@@ -146,12 +148,13 @@ class OwnedPort:
     def _read_pipe(self):
         marked = 0
         try:
+            limit = self.MAX_RECORD_BYTES
             for _ in range(64):
-                raw = self.proc.stdout.readline(2049)
+                raw = self.proc.stdout.readline(limit + 1)
                 if not raw:
                     self.records.put(None)
                     return
-                if (len(raw) > 2048 or not raw.endswith(b"\n") or
+                if (len(raw) > limit or not raw.endswith(b"\n") or
                         b"SCRIPT ERROR:" in raw or b"Parse Error:" in raw):
                     break
                 if raw.startswith(self.prefix):

@@ -16,6 +16,7 @@ const MAX_FRAMES := 256
 const MAX_WINDOW_US := 5_000_000
 const MAX_ID := 0xffffffff
 const MAX_PHASE_SAMPLES := 48
+const MAX_EXTENDED_PHASE_SAMPLES := 96
 const MAX_PHASE_CHANNELS := 4
 const MAX_ALLOWED_SAMPLE_GAP_US := 1_000_000
 const DEFAULT_SAMPLE_GAP_US := 50_000
@@ -149,11 +150,12 @@ func finish_settled(settled_sequence: int) -> Dictionary:
 ## Keep every actual submit (including repeats); stripping a sample here
 ## would make downstream completeness indistinguishable from missing motion.
 func finish_phases(settled_sequence: int, scope: String, channels: PackedStringArray,
-		phase_table: Dictionary) -> Dictionary:
+		phase_table: Dictionary, max_phase_samples := MAX_PHASE_SAMPLES) -> Dictionary:
 	var window := finish_settled(settled_sequence)
 	if window.status != "observed":
 		return window
-	if not _phase_token(scope) or window.samples.size() > MAX_PHASE_SAMPLES \
+	if not _phase_token(scope) or max_phase_samples < 2 or max_phase_samples > MAX_EXTENDED_PHASE_SAMPLES \
+			or window.samples.size() > max_phase_samples \
 			or channels.is_empty() or channels.size() > MAX_PHASE_CHANNELS:
 		return _incomplete("unverified_phase_scope")
 	var seen := {}

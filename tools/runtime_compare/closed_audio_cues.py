@@ -13,6 +13,7 @@ from title_channel import _stream
 BOUNDARY = "godot_software_stereo_bus_mix"
 _TOKEN = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _INCOMPLETE = ("capture_gap", "source_unavailable", "receiver_unverified", "unverified")
+_TRANSPORT = ("playing", "quiet", "not_started", "stopped", "restarted")
 
 
 def _name(value):
@@ -25,6 +26,10 @@ def audio_cue_rows(packet, scope, stages, cues):
     A malformed packet is distinct from a properly closed coverage gap.
     The trusted caller supplies the stage and cue allowlists.
     """
+    return _audio_rows(packet, scope, stages, cues, "cue")
+
+
+def _audio_rows(packet, scope, stages, values, field):
     if (type(packet) is not dict or packet.get("scope") != scope
             or packet.get("boundary") != BOUNDARY or packet.get("end") is not True):
         return None, "invalid"
@@ -39,17 +44,21 @@ def audio_cue_rows(packet, scope, stages, cues):
     for stage, entry in zip(stages, packet["windows"]):
         if type(entry) is not list or len(entry) != 2 or entry[0] != stage:
             return None, "invalid"
-        cue = entry[1]
-        if cue is not None:
-            if not _name(cue) or cue not in cues:
+        value = entry[1]
+        if value is not None or field == "transport":
+            if not _name(value) or value not in values:
                 return None, "invalid"
-            rows.append({"event": f"audio.{stage}.cue", "t_us": 0, "fields": {"cue": cue}})
+            rows.append({"event": f"audio.{stage}.{field}", "t_us": 0, "fields": {field: value}})
         rows.append({"event": "audio.stage_done", "t_us": 0, "fields": {"stage": stage}})
     return rows, None
 
 
 def audio_cue_events(stages):
-    return {**{f"audio.{name}.cue": {"fields": {"cue": "str"}} for name in stages},
+    return _audio_events(stages, "cue")
+
+
+def _audio_events(stages, field):
+    return {**{f"audio.{name}.{field}": {"fields": {field: "str"}} for name in stages},
             "audio.stage_done": {"fields": {"stage": "str"}}}
 
 
@@ -61,21 +70,36 @@ def compare_closed_audio_cues(left, right, *, scope, stages, cues):
     separation. Stages are observation boundaries, not a list of actions to
     execute. Unsupported stages and acquisition gaps cannot prove omission.
     """
-    result = {"scope": "owned_software_cue_episode", "status": "not_run"}
+    return _compare_episode(left, right, scope, stages, cues, "cue")
+
+
+def compare_closed_audio_transport(left, right, *, scope, stages):
+    """Compare admitted software BGM and its retained transport.
+
+    The caller binds this scope to a source expected to continue across
+    these stages; an intentional handoff belongs to another scope.
+    Neither a song identity nor an unobserved playhead/interval is implied.
+    """
+    return _compare_episode(left, right, scope, stages, _TRANSPORT, "transport")
+
+
+def _compare_episode(left, right, scope, stages, values, field):
+    result = {"scope": f"owned_software_{field}_episode", "status": "not_run"}
     if (not _name(scope) or type(stages) is not tuple or not 1 <= len(stages) <= 16
             or not all(map(_name, stages)) or len(set(stages)) != len(stages)
-            or type(cues) is not tuple or not 1 <= len(cues) <= 16
-            or not all(map(_name, cues)) or len(set(cues)) != len(cues)):
-        return {**result, "first": {"kind": "cue_scope_unverified"}}
+            or type(values) is not tuple or not 1 <= len(values) <= 16
+            or not all(map(_name, values)) or len(set(values)) != len(values)):
+        return {**result, "first": {"kind": f"{field}_scope_unverified"}}
     windows = {}
     for side, packet in (("left", left), ("right", right)):
-        windows[side], reason = audio_cue_rows(packet, scope, stages, cues)
+        windows[side], reason = _audio_rows(packet, scope, stages, values, field)
         if reason is not None:
-            return {**result, "first": {"kind": "cue_window_unverified", "side": side,
+            return {**result, "first": {"kind": f"{field}_window_unverified", "side": side,
                                         "reason": "unverified" if reason == "invalid" else reason}}
-    header = {"schema": 1, "adapter": "owned_software_cues", "fingerprint": scope, "status": "ready"}
+    adapter = "owned_software_cues" if field == "cue" else "owned_software_transport"
+    header = {"schema": 1, "adapter": adapter, "fingerprint": scope, "status": "ready"}
     identity = {k: header[k] for k in ("adapter", "fingerprint")}
-    profile = {"id": scope, "left": identity, "right": identity, "events": audio_cue_events(stages),
+    profile = {"id": scope, "left": identity, "right": identity, "events": _audio_events(stages, field),
                "route": [{"expect": row["event"]} for row in windows["left"]]}
     return {**result, **compare(profile, *(_stream(header, *windows[side], {"end": True})
                                          for side in ("left", "right")))}

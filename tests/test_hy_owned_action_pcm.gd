@@ -19,7 +19,29 @@ const QUIET := 0.002
 const MENU_CUES := {"hover": 4800.0, "activate": 9500.0, "exit": 14000.0}
 const MENU_STAGES := ["hover", "repeat", "press", "activate", "exit_press", "exit", "settled"]
 const MENU_SCOPE := "hy_generated_menu_cues"
+const BGM_SCOPE := "hy_generated_retained_title_bgm"
+const BGM_CASES := ["quiet", "not_started", "stopped", "restarted", "seek", "unavailable"]
 var failures := 0
+
+
+class MusicFault extends HyAudioManager:
+	# Mutation only in the generated launcher fixture. The same valid
+	# staged title WAV and the ordinary menu callback still lead here.
+	var fault := ""
+	var injected := false
+
+	func play_title_bgm(path: String) -> void:
+		if fault == "not_started":
+			injected = not path.is_empty() and FileAccess.file_exists(path)
+			return
+		if not injected and owns_title_bgm() and get_parent().app_state == KogadoHyMainPlayer.AppState.ALBUM_MENU:
+			injected = true
+			match fault:
+				"stopped": bgm_player.stop()
+				"restarted": bgm_player.play()
+				"seek": bgm_player.seek(0.02)
+			return
+		super.play_title_bgm(path)
 
 
 class ActionSession extends RefCounted:
@@ -171,8 +193,11 @@ func _case(base: String, number: int, nonce := "") -> Dictionary:
 	# Boot applies SR.ini before the actual track starts; do not catch a
 	# different part of an asynchronous native gain ramp on each branch.
 	var bgm := p.audio_mgr.bgm_player
+	var loop := bgm.stream as AudioStreamWAV
 	var initial_gain_ready := p.config_state.bgm_vol == 100 and p.config_state.se_vol == 100 \
-		and p.audio_mgr.owns_title_bgm() and bgm.playing and is_zero_approx(bgm.volume_db)
+		and p.audio_mgr.owns_title_bgm() and bgm.playing and is_zero_approx(bgm.volume_db) \
+		and loop != null and loop.loop_mode == AudioStreamWAV.LOOP_FORWARD \
+		and loop.get_length() < 0.22 # A same-playback 0.22s receipt outlives this loop's duration.
 	var session := ActionSession.new(host, p, bus, number)
 	var result := {}
 	var saves := p.saves
@@ -204,14 +229,15 @@ func _case(base: String, number: int, nonce := "") -> Dictionary:
 	return result
 
 
-static func _make_menu_pcm_fixture(game: String, variant: int) -> bool:
+static func _make_menu_pcm_fixture(game: String, variant: int, music_fault: String) -> bool:
 	FIXTURE._make_fixture(game, false, true)
 	var form := FORMS.title()
 	var forms := TPF.serialize(form) + TPF.serialize(ALBUM.get_form("TAlbumMenu"))
 	var music := game.path_join("BGM")
 	if DirAccess.make_dir_recursive_absolute(music) != OK \
 			or not _write(game.path_join("FixtureRuntime.exe"), forms) \
-			or not _write(music.path_join("Track14.bgm"), _tone(false, 4096)) \
+			or (music_fault != "unavailable" and not _write(music.path_join("Track14.bgm"),
+				_tone(false, 2 * roundi(AudioServer.get_mix_rate()), 0.0 if music_fault == "quiet" else 9500.0))) \
 			or not _write(game.path_join("SR.ini"), "[SR]\nVolumeBGM=100\nVolumeSE=100\n".to_ascii_buffer()):
 		return false
 	var art := RETURN_ART.new()
@@ -263,12 +289,27 @@ func _menu_measure(p: KogadoHyMainPlayer, bus: StringName, dispatch := Callable(
 	var dispatched: bool = not dispatch.is_valid() or dispatch.call()
 	if not scope.is_empty():
 		p._forms.pointer_release_received.disconnect(before)
+	var early := _menu_transport(p, bus)
 	if dispatched and seen.marked and (scope.is_empty() or seen.count == 1):
 		if lose:
 			await create_timer(0.15).timeout # Actual discarded software mixer frames.
 		result = await mix.read(self, 128 if lose else roundi(AudioServer.get_mix_rate() * 0.14))
 	mix.close()
+	result["early"] = early
+	result["late"] = _menu_transport(p, bus)
 	return result
+
+
+static func _menu_transport(p: KogadoHyMainPlayer, bus: StringName) -> Dictionary:
+	var audio := p.audio_mgr
+	var player := audio.bgm_player
+	var wav := player.stream as AudioStreamWAV
+	var expected := p.engine.profile.title_bgm_path(p.engine.game_dir)
+	return {"wired": player.bus == bus and audio.ui_se_player.bus == bus,
+		"owned": audio.owns_title_bgm() and audio.last_bgm_path == expected,
+		"playing": player.playing, "tail": audio._fading_bgm.playing,
+		"loop": wav != null and wav.loop_mode == AudioStreamWAV.LOOP_FORWARD,
+		"playback": player.get_stream_playback() if player.playing else null}
 
 
 func _menu_cue_ended(player: AudioStreamPlayer) -> bool:
@@ -278,15 +319,15 @@ func _menu_cue_ended(player: AudioStreamPlayer) -> bool:
 	return not player.playing
 
 
-func _observe_menu(host: UrgalLauncher, p: KogadoHyMainPlayer, bus: StringName, lose: bool) -> Dictionary:
+func _observe_menu(host: UrgalLauncher, p: KogadoHyMainPlayer, bus: StringName, lose: bool,
+		measure_bgm: bool) -> Dictionary:
 	var a := p.audio_mgr
-	var music := a.bgm_player.get_stream_playback()
+	var music := _menu_transport(p, bus)
 	var same_owner := func() -> bool:
-		return host.active_player == p and host.active_engine == p.engine and a.owns_title_bgm() \
-			and a.bgm_player.bus == bus and a.ui_se_player.bus == bus \
-			and a.bgm_player.playing and a.bgm_player.get_stream_playback() == music
+		return host.active_player == p and host.active_engine == p.engine \
+			and a.bgm_player.bus == bus and a.ui_se_player.bus == bus
 	var album := p.surface_renderer.title_rect("album")
-	if music == null or not same_owner.call() or not album.has_area() \
+	if not same_owner.call() or not p.is_title_boot_ready() or not album.has_area() \
 			or p.surface_renderer.title_mouse_enter_event("album", "") != "BtnMouseEnter":
 		return {}
 	var point := album.get_center()
@@ -303,6 +344,12 @@ func _observe_menu(host: UrgalLauncher, p: KogadoHyMainPlayer, bus: StringName, 
 		return {}
 	windows["activate"] = await _menu_measure(p, bus, _menu_pointer.bind(p, point, 0), &"title", "album")
 	if p.app_state != p.AppState.ALBUM_MENU or not same_owner.call() or not await _menu_cue_ended(a.ui_se_player):
+		return {}
+	# The release-aligned cue capture contains pre-dispatch mixer residue
+	# and a possible transport handoff. Independently close a stable BGM
+	# span after the same accepted callback, without clicking again.
+	var album_bgm := await _menu_measure(p, bus) if measure_bgm and windows.activate.get("status") == "observed" else {}
+	if p.app_state != p.AppState.ALBUM_MENU or not same_owner.call():
 		return {}
 	var exit_rect := p.extra_ui_renderer.component_rect("TAlbumMenu", "ExitBtn")
 	if not exit_rect.has_area():
@@ -321,10 +368,14 @@ func _observe_menu(host: UrgalLauncher, p: KogadoHyMainPlayer, bus: StringName, 
 	windows["settled"] = await _menu_measure(p, bus)
 	if p.app_state != p.AppState.TITLE or not p.is_title_boot_ready() or not same_owner.call():
 		return {}
-	return {"windows": windows, "hover": hover_pixels, "end": p.framebuffer.surface.image.get_data()}
+	var has_source := FileAccess.file_exists(p.engine.profile.title_bgm_path(p.engine.game_dir))
+	var music_windows := windows.duplicate()
+	music_windows["activate"] = album_bgm
+	return {"windows": windows, "hover": hover_pixels, "end": p.framebuffer.surface.image.get_data(),
+		"bgm": _project_menu_bgm(music_windows, music, has_source), "initial_playback": music.playback}
 
 
-static func _project_menu_cues(windows: Dictionary) -> Dictionary:
+static func _project_menu_cues(windows: Dictionary, initial: AudioStreamPlayback) -> Dictionary:
 	var out := {"scope": MENU_SCOPE, "boundary": MIXER.BOUNDARY, "end": true}
 	var rows := []
 	for name: String in MENU_STAGES:
@@ -334,7 +385,9 @@ static func _project_menu_cues(windows: Dictionary) -> Dictionary:
 				or window.get("frames") != roundi(AudioServer.get_mix_rate() * 0.14) \
 				or window.get("sample_rate") != roundi(AudioServer.get_mix_rate()) \
 				or not peak is Vector2 or not peak.is_finite() or peak.x < 0.0 \
-				or absf(peak.y - 9500.0 / 32768.0) >= 0.012:
+				or absf(peak.y - 9500.0 / 32768.0) >= 0.012 \
+				or not window.early.owned or not window.late.owned or not window.late.playing \
+				or initial == null or window.early.playback != initial or window.late.playback != initial:
 			var reason: String = window.get("reason", "unverified")
 			out.merge({"status": "incomplete", "reason": reason if reason in [
 				"capture_gap", "receiver_unverified", "source_unavailable"] else "unverified"})
@@ -352,20 +405,74 @@ static func _project_menu_cues(windows: Dictionary) -> Dictionary:
 	return out
 
 
+static func _bgm_incomplete(reason: String) -> Dictionary:
+	return {"scope": BGM_SCOPE, "boundary": MIXER.BOUNDARY, "end": true,
+		"status": "incomplete", "reason": reason}
+
+
+static func _project_menu_bgm(windows: Dictionary, music: Dictionary, has_source: bool) -> Dictionary:
+	if not has_source:
+		return _bgm_incomplete("source_unavailable")
+	var retained: AudioStreamPlayback = music.playback
+	var rows := []
+	for phase: String in ["hover", "activate", "exit", "settled"]:
+		var window: Dictionary = windows.get(phase, {})
+		var peak: Variant = window.get("peak")
+		if window.get("status") != "observed" or window.get("boundary") != MIXER.BOUNDARY \
+				or window.get("frames") != roundi(AudioServer.get_mix_rate() * 0.14) \
+				or window.get("sample_rate") != roundi(AudioServer.get_mix_rate()) \
+				or not peak is Vector2 or not peak.is_finite() or peak.x < 0.0008:
+			var reason: String = window.get("reason", "unverified")
+			return _bgm_incomplete(reason if reason in ["capture_gap", "receiver_unverified", "source_unavailable"] else "unverified")
+		var early: Dictionary = window.early
+		var late: Dictionary = window.late
+		if not early.wired or not late.wired or early.tail or late.tail or early.playing != late.playing \
+				or early.playback != late.playback:
+			return _bgm_incomplete("unverified")
+		var state := ""
+		if not late.playing and peak.y <= QUIET:
+			state = "stopped" if retained != null else "not_started"
+		elif late.playing and early.owned and late.owned and late.loop and late.playback != null:
+			if retained == null:
+				retained = late.playback # A delayed first start isn't a restart.
+			if peak.y <= QUIET:
+				state = "quiet"
+			elif absf(peak.y - 9500.0 / 32768.0) < 0.012:
+				# Ordinary loop wrap preserves playback. This describes an
+				# observed replacement of that object, not its playhead.
+				state = "playing" if late.playback == retained else "restarted"
+		if state.is_empty():
+			return _bgm_incomplete("unverified")
+		rows.append([phase, state])
+	return {"scope": BGM_SCOPE, "boundary": MIXER.BOUNDARY, "end": true,
+		"status": "observed", "windows": rows}
+
+
 func _check_menu_audio(base: String, project_episode := false) -> Dictionary:
 	var baseline := {}
 	var reports := {}
-	for variant in range(6 if project_episode else 3):
+	var bgm_reports := {}
+	for variant in range(6 + BGM_CASES.size() if project_episode else 3):
 		var game := base.path_join("menu-pcm-%d" % variant)
-		var fixture := _make_menu_pcm_fixture(game, variant)
+		var music_fault: String = BGM_CASES[variant - 6] if variant >= 6 else ""
+		var fixture := _make_menu_pcm_fixture(game, variant, music_fault)
 		_check(fixture, "create bound Title/Album generated files")
 		if not fixture:
 			continue
 		var host := LAUNCHER.instantiate() as UrgalLauncher
 		host.save_root = base.path_join("menu-saves-%d" % variant)
 		root.add_child(host)
+		var install_fault := func(child: Node) -> void:
+			if child is KogadoHyMainPlayer and music_fault in ["not_started", "stopped", "restarted", "seek"]:
+				var injected := MusicFault.new()
+				injected.fault = music_fault
+				child.audio_mgr.free()
+				child.audio_mgr = injected
+		host.child_entered_tree.connect(install_fault)
 		var result := {}
-		if host.boot_game_dir(game).ok:
+		var boot := host.boot_game_dir(game)
+		host.child_entered_tree.disconnect(install_fault)
+		if boot.ok:
 			var p := host.active_player as KogadoHyMainPlayer
 			p.set_process(false)
 			var bus := StringName("HyOwnedMenuAudio%d" % variant)
@@ -373,12 +480,23 @@ func _check_menu_audio(base: String, project_episode := false) -> Dictionary:
 			AudioServer.set_bus_name(AudioServer.bus_count - 1, bus)
 			p.audio_mgr.bgm_player.bus = bus
 			p.audio_mgr.ui_se_player.bus = bus
+			# Generated left-only pilot below cue threshold. It keeps the
+			# owned capture bus alive if the actual BGM is absent and no
+			# cue is playing. It contributes nothing to the music channel.
+			var pilot := AudioStreamPlayer.new()
+			pilot.stream = p.audio_mgr.decode_audio_bytes(_tone(true, 1024, 48.0), true)
+			pilot.bus = bus
+			p.add_child(pilot)
+			pilot.play()
 			await process_frame
-			result = await _observe_menu(host, p, bus, variant == 4)
+			result = await _observe_menu(host, p, bus, variant == 4, project_episode)
+			if music_fault in ["not_started", "stopped", "restarted", "seek"]:
+				_check(p.audio_mgr is MusicFault and p.audio_mgr.injected, "controlled fault applied by the real title command")
+			pilot.stop()
 			host.stop_game()
 			AudioServer.remove_bus(AudioServer.get_bus_index(bus))
 		host.free()
-		_check(not result.is_empty(), "owned Title -> Album -> Loading -> Title with stable BGM identity")
+		_check(not result.is_empty(), "owned Title -> Album -> Loading -> Title irrespective of measured music")
 		if result.is_empty():
 			continue
 		for key: String in MENU_STAGES:
@@ -395,16 +513,20 @@ func _check_menu_audio(base: String, project_episode := false) -> Dictionary:
 			var peak: Vector2 = window.get("peak", Vector2(-1.0, -1.0))
 			var tolerance := QUIET if amplitude == 0.0 else 0.012
 			_check(peak.x >= 0.0 and absf(peak.x - amplitude / 32768.0) < tolerance
-				and absf(peak.y - 9500.0 / 32768.0) < 0.012,
+				and (variant >= 6 or absf(peak.y - 9500.0 / 32768.0) < 0.012),
 				"menu software cue signature: case=%d edge=%s mixed=%s" % [variant, key, peak])
 		if variant == 0:
 			baseline = result
 		else:
 			_check(not baseline.is_empty() and baseline.hover == result.hover and baseline.end == result.end,
 				"same whole composed endpoints for every owned menu control")
-		if project_episode:
-			reports[["reference", "no_hover", "wrong_exit", "no_click", "gap", "normal"][variant]] = _project_menu_cues(result.windows)
-	return reports
+		if project_episode and variant < 6:
+			reports[["reference", "no_hover", "wrong_exit", "no_click", "gap", "normal"][variant]] = \
+				_project_menu_cues(result.windows, result.initial_playback)
+		if project_episode and (variant in [0, 4, 5] or variant >= 6):
+			var name: String = music_fault if variant >= 6 else ("reference" if variant == 0 else ("gap" if variant == 4 else "normal"))
+			bgm_reports[name] = result.bgm
+	return {"cues": reports, "transport": bgm_reports}
 
 
 func _run_channel(args: PackedStringArray) -> void:

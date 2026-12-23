@@ -13,6 +13,7 @@ from compare import compare
 
 _MAX_US = 5_000_000
 _MAX_SAMPLES = 48       # Match OwnedCanvasWindow.finish_phases.
+_MAX_EXTENDED_SAMPLES = 96
 _MAX_CHANNELS = 4
 _TOKEN = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _CPU_BOUNDARIES = ("cpu_canvas_submit", "entis_native_window_cpu_composite")
@@ -27,7 +28,7 @@ def _integer(value, low, high):
     return type(value) is int and low <= value <= high
 
 
-def _complete(window, scope, rules, gap, minimum, boundary="cpu_canvas_submit"):
+def _complete(window, scope, rules, gap, minimum, boundary="cpu_canvas_submit", max_samples=_MAX_SAMPLES):
     if (type(window) is not dict or window.keys() !=
             {"status", "boundary", "scope", "settled_us", "channels", "samples"}
             or window["status"] != "observed" or window["boundary"] != boundary
@@ -35,7 +36,7 @@ def _complete(window, scope, rules, gap, minimum, boundary="cpu_canvas_submit"):
             or not _integer(window["settled_us"], minimum, _MAX_US)):
         return False
     samples, end = window["samples"], window["settled_us"]
-    if type(samples) is not list or not 2 <= len(samples) <= _MAX_SAMPLES:
+    if type(samples) is not list or not 2 <= len(samples) <= max_samples:
         return False
     previous = None
     for i, row in enumerate(samples):
@@ -77,7 +78,7 @@ def phase_events():
     return {f"visual.{name}": {"fields": {"phase": "str"}} for name in ("begin", "phase", "end")}
 
 
-def phase_action_rows(window, *, boundary, scope, channel, phases, max_gap_us):
+def phase_action_rows(window, *, boundary, scope, channel, phases, max_gap_us, max_samples=_MAX_SAMPLES):
     """Project one independently bound CPU track into a closed action trace.
 
     The adapter owns its same-layer source and anchor; an asserted label is
@@ -86,13 +87,14 @@ def phase_action_rows(window, *, boundary, scope, channel, phases, max_gap_us):
     """
     if (boundary not in _CPU_BOUNDARIES or not _name(scope) or not _name(channel)
             or type(phases) is not tuple or not 1 <= len(phases) <= 8 or not all(map(_name, phases))
-            or len(set(phases)) != len(phases) or not _integer(max_gap_us, 1, 1_000_000)):
+            or len(set(phases)) != len(phases) or not _integer(max_gap_us, 1, 1_000_000)
+            or not _integer(max_samples, 2, _MAX_EXTENDED_SAMPLES)):
         return None, "invalid"
     if (type(window) is dict and window.keys() == {"status", "boundary", "scope", "reason"}
             and window["status"] == "incomplete" and window["boundary"] == boundary
             and window["scope"] == scope and window["reason"] in _INCOMPLETE):
         return None, window["reason"]
-    if not _complete(window, scope, {channel: phases}, max_gap_us, 0, boundary):
+    if not _complete(window, scope, {channel: phases}, max_gap_us, 0, boundary, max_samples):
         return None, "invalid"
     return _events(window["samples"], window["settled_us"], 0), None
 

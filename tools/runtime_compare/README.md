@@ -188,6 +188,15 @@ gap are separate results even when final pixels and BGM agree. This is a
 generated owned scope (not an original-game adapter, audio latency result or
 test of physical speakers); the legacy single-cue action wire is unchanged.
 
+That same fixture separately compares the retained Title loop through
+Title→Album→Title. It qualifies music independently of the cue channel:
+an observed silent loop, a loop not started from the known supplied source,
+an early stop, and a replacement of the same retained transport are distinct
+from capture loss or an unavailable source. Normal loop wrapping is not a
+replacement. The current fixture's seek rebuilds playback and is witnessed
+only as a replacement; it does not prove an in-place playhead jump. A menu
+or scene expected to change music needs its own observation scope.
+
 After importing the prepared project and building the native extension,
 run the legacy one-action checks and the multi-action suites:
 
