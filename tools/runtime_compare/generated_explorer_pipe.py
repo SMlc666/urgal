@@ -223,7 +223,7 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
     elif fixture == "hy_idle_actor":
         variants = range(4)
     elif fixture == "hy_rhythm_notes":
-        variants = range(5, 9) if note_visual else range(5)
+        variants = range(5, 9) if note_visual else (0, 1, 2, 3, 4, 9)
     elif fixture == "hy_rhythm_return":
         variants = range(8)
     elif fixture == "hy_choice":

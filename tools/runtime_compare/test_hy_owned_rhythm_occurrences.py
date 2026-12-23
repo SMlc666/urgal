@@ -99,7 +99,7 @@ class GeneratedOwnedNoteOccurrences(unittest.TestCase):
 
 @unittest.skipUnless(GENERATED_GODOT, "requires Godot and the imported asset-free project")
 class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
-    def walk(self, right, *, follow=False, left=0, visual=False):
+    def walk(self, right, *, follow=False, left=0, visual=False, **diagnostics):
         profile = load_profile(_stream({
             "schema": 1, "id": "hy_generated_discovered_visuals" if visual else "hy_generated_discovered_notes",
             "left": {"adapter": "hy_generated_note_reference", "fingerprint": "authored-hy-reference"},
@@ -118,7 +118,7 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
                 yield child
 
         report = explore(profile, partial(launch, "left", left), partial(launch, "right", right),
-                         continuous=True, max_depth=3 if follow else 2, max_edges=5 if follow else 3)
+                         continuous=True, max_depth=3 if follow else 2, max_edges=5 if follow else 3, **diagnostics)
         windows = {row["path"]: row for row in report["results"]}
         for side in ("left", "right"):
             self.assertTrue(children[side], report)
@@ -162,6 +162,27 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
 
     def test_discovered_play_detects_second_cue_with_same_result(self):
         self.check_second_note(2, "key_mix")
+
+    def test_discovered_real_pair_reports_both_known_payload_diffs_and_keeps_independent_exit(self):
+        report, windows, _, packets = self.walk(
+            9, follow=True, report_event_counts=True, aligned_payload_keys={_EVENT: ("ordinal",)})
+        play = windows[("free_play", "play")]
+        self.assertEqual(play["first"], {
+            "kind": "wrong_payload", "step": 1, "event": _EVENT, "fields": ["motion"]}, report)
+        self.assertNotIn("event_count_diffs", play)
+        self.assertEqual(play["aligned_payload_diffs"], {
+            "entries": [{"step": 1, "event": _EVENT, "fields": ["motion"]},
+                        {"step": 2, "event": _EVENT, "fields": ["key_mix"]}],
+            "total_occurrences": 2, "omitted_occurrences": 0,
+        })
+        for packet in packets["right"]:
+            self.assertEqual([(f["ordinal"], f["points"], f["motion"], f["key_mix"])
+                              for f in (row["fields"] for row in packet["rows"])],
+                             [(1, 35, "stationary", "present"), (2, 55, "bounced", "quiet")])
+        # Both branches independently offer Exit, first at the initial
+        # selector and then after the exact natural return/score 90.
+        self.assertEqual(windows[("free_play", "exit")]["status"], "pass", report)
+        self.assertEqual(windows[("free_play", "play", "exit")]["status"], "pass", report)
 
     def test_discovered_play_does_not_report_gap_or_later_offer_as_known(self):
         report, windows, children, packets = self.walk(3, follow=True)

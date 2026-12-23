@@ -104,7 +104,6 @@ run_generated_lane hy \
     test_compare.HyGeneratedPortChannelTests \
     test_compare.HyGeneratedStoryContinuationTests \
     test_hy_generated_explorer.HyGeneratedOwnedExplorerTests \
-    test_hy_owned_rhythm_occurrences.GeneratedRhythmOccurrenceExplorer \
     test_hy_generated_explorer.HyGeneratedAudioPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
@@ -112,17 +111,19 @@ run_generated_lane hy \
     test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_visual_cut_and_mix \
     test_hy_generated_explorer.HyRecordedMediaExplorerTests.test_recorded_audio_presence_quiet_and_unobserved &
 hy_pid=$!
-run_generated_lane entis \
+# Keep the independent Hy rhythm class after the shorter Entis group.
+run_generated_lane entis_rhythm \
     test_compare.EntisGeneratedPortChannelTests \
     test_entis_generated_explorer.EntisGeneratedOwnedExplorerTests \
     test_entis_generated_explorer.EntisGeneratedVisualPacketTests \
     test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \
     test_entis_generated_explorer.EntisGeneratedVisualTimingTests \
-    test_entis_generated_explorer.EntisGeneratedAudioExplorerTests &
-entis_pid=$!
-wait -n "$hy_pid" "$entis_pid" || stop_generated_children "$?"
+    test_entis_generated_explorer.EntisGeneratedAudioExplorerTests \
+    test_hy_owned_rhythm_occurrences.GeneratedRhythmOccurrenceExplorer &
+entis_rhythm_pid=$!
+wait -n "$hy_pid" "$entis_rhythm_pid" || stop_generated_children "$?"
 wait "$hy_pid"
-wait "$entis_pid"
+wait "$entis_rhythm_pid"
 trap - INT TERM
 
 for test in \
