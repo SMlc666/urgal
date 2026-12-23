@@ -30,6 +30,57 @@ class SignedPackageCache(unittest.TestCase):
     def blob(self, index):
         return self.cache / (self.rows[index].digest + ".deb")
 
+    def test_actual_mirrorlist_uri_shape_preserves_exact_signed_fields(self):
+        direct = row("a_1_amd64.deb", self.a)
+        mirror = row("a_1_amd64.deb", self.a,
+                     "mirror+file:/etc/apt/apt-mirrors.txt/pool/main/a/pkg.deb")
+        self.assertEqual(parse_plan(mirror), parse_plan(direct))
+        for bad in (
+            mirror.replace(b"mirror+file:/", b"mirror+https://"),
+            mirror.replace(b"mirror+file:/", b"mirror+http://"),
+            mirror.replace(b"mirror+file:/", b"mirror+file:relative"),
+            mirror.replace(b"a_1_amd64.deb", b"../a_1_amd64.deb"),
+            mirror.replace(b"SHA256:", b"SHA1:"),
+            mirror.replace(b"SHA256:", b"MD5Sum:"),
+        ):
+            with self.subTest(bad=bad[:60]), self.assertRaises(ValueError):
+                parse_plan(bad)
+
+    def test_rejection_diagnostics_are_typed_and_do_not_echo_record_data(self):
+        script = Path(__file__).with_name("ci_signed_apt_cache.py")
+        plan = self.root / "plan"
+        valid = row("a_1_amd64.deb", self.a)
+        private_record_text = "do-not-echo-path"
+        wrong_scheme = row("b_2_all.deb", self.b,
+                           f"other://example.invalid/{private_record_text}.deb")
+        wrong_hash = row("b_2_all.deb", self.b).replace(b"SHA256:", b"MD5Sum:")
+        for bad, diagnostic in (
+            (valid + wrong_scheme, b"reason=uri line=2 accepted=1 scheme=other hash=SHA256"),
+            (valid + wrong_hash, b"reason=sha256 line=2 accepted=1 scheme=http hash=MD5Sum"),
+            (valid + row("b_2_all.deb", self.b).replace(b"b_2_all.deb", b"../b_2_all.deb"),
+             b"reason=filename line=2 accepted=1 scheme=http hash=SHA256"),
+        ):
+            plan.write_bytes(bad)
+            result = subprocess.run([sys.executable, "-I", str(script), "restore", str(plan),
+                                     str(self.archives), str(self.cache)],
+                                    capture_output=True, check=False, timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(diagnostic, result.stderr)
+            self.assertNotIn(private_record_text.encode(), result.stderr)
+            self.assertNotIn(b"b_2_all.deb", result.stderr)
+            self.assertNotIn(hashlib.sha256(self.b).hexdigest().encode(), result.stderr)
+            self.assertEqual(list(self.archives.iterdir()), [])
+        plan.write_bytes(valid)
+        # An absent cache does not make the fresh signed plan unavailable.
+        missing = self.root / "missing"
+        result = subprocess.run([sys.executable, "-I", str(script), "restore", str(plan),
+                                 str(self.archives), str(missing)],
+                                capture_output=True, check=False, timeout=5)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(b"package plan qualified: 1 packages", result.stdout)
+        self.assertIn(b"input directory absent", result.stdout)
+        self.assertIn(b"verified 0/1 packages", result.stdout)
+
     def test_exact_bytes_roundtrip(self):
         self.blob(0).write_bytes(self.a)
         self.blob(1).write_bytes(self.b)
