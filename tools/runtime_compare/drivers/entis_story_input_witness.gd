@@ -63,13 +63,18 @@ func _owner(receiver: RefCounted) -> Dictionary:
 		if _host.active_input_filter_ref == null or _host.active_input_filter_ref.get_ref() != filter:
 			_owner_reason = "window_filter_unbound"
 			return {}
-	elif receiver != filter:
-		return {}
-	var target: Variant = filter.window_ref
-	if target is WeakRef:
-		target = target.get_ref()
-	if filter.is_open and target != window:
-		_owner_reason = "filter_window_mismatch"
+		# HostWindow delegates to the active filter with its own window ID,
+		# not the filter's OpenFilter argument. Bind the actual query receiver.
+	elif receiver == filter:
+		# A direct filter query has no explicit window ID. An unbound filter
+		# is global; an explicitly different window is not our story owner.
+		var target: Variant = filter.window_ref
+		if target is WeakRef:
+			target = target.get_ref()
+		if filter.is_open and filter.window_ref != null and target != window:
+			_owner_reason = "filter_window_mismatch"
+			return {}
+	else:
 		return {}
 	return {"receiver": receiver.get_instance_id(), "window": window.get_instance_id(),
 		"frame": frame.get_instance_id(), "filter": filter.get_instance_id(), "scope": _host.current_command_scope()}
