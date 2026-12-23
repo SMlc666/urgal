@@ -29,6 +29,20 @@
       },
       "workflow_dispatch": true
     },
+    "siglus_packaging": {
+      "pull_request": {
+        "branches": ["main"],
+        "paths": [
+          "native/cores/siglus/build_android.sh",
+          "native/cores/siglus/Cargo.toml",
+          "native/cores/siglus/Cargo.lock",
+          "native/src/urgal_core_loader.cpp",
+          "third_party/siglus_rs",
+          "tools/checkout_siglus_ci_source.sh"
+        ]
+      },
+      "workflow_dispatch": true
+    },
     "entis": {
       "pull_request": {
         "paths": [

@@ -29,6 +29,18 @@ class CiRoutes(unittest.TestCase):
         self.assertEqual(self.selected("android", "workflow_dispatch", manual="bionic"), {"bionic"})
         self.assertEqual(self.selected("platform", "workflow_dispatch", manual="win32"), {"win32"})
 
+    def test_siglus_packaging_is_separate_from_ordinary_android_exports(self):
+        self.assertEqual(self.selected("android", "workflow_dispatch", manual="urgal"), {"urgal"})
+        self.assertEqual(self.selected("android", "workflow_dispatch", manual="siglus_packaging"),
+                         {"siglus_packaging"})
+        self.assertEqual(self.selected("android", "pull_request",
+                                       paths=["native/cores/siglus/build_android.sh"]),
+                         {"siglus_packaging"})
+        self.assertEqual(self.selected("android", "pull_request", paths=["addons/urgal_core/engine/model.gd"]),
+                         {"urgal"})
+        self.assertEqual(self.selected("android", "pull_request", branch="experiment",
+                                       paths=["native/cores/siglus/build_android.sh"]), set())
+
     def test_save_source_uses_the_windows_godot_contract(self):
         self.assertEqual(self.selected("platform", "pull_request", paths=["addons/urgal_core/save/save_sandbox.gd"]), {"windows_save"})
         self.assertEqual(self.selected("platform", "push", paths=["addons/urgal_core/save/save_sandbox.gd"]), set())

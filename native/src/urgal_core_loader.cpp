@@ -434,6 +434,17 @@ CoreLoadResult UrgalCoreLoader::load_from_search_paths(
         first = false;
     }
 
+#if defined(__ANDROID__)
+    // An opt-in APK can store this packaged library unextracted. Let the
+    // app linker resolve only the built-in Siglus name in that case.
+    if (base_name == "urgal_siglus_core") {
+        auto packaged = load(filename);
+        if (packaged.api) return packaged;
+        result.error = "Urgal core '" + filename + "' not found in search paths: [" + tried.str()
+            + "]; app linker: " + packaged.error;
+        return result;
+    }
+#endif
     result.error = "Urgal core '" + filename + "' not found in search paths: [" + tried.str() + "]";
     return result;
 }

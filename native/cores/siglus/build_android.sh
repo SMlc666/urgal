@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Source-only ARM64 Android Siglus packaging build (no game data or fixture features).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+ndk="${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to NDK r28b}"
+grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*28\.1\.13356709[[:space:]]*$' "$ndk/source.properties"
+
+[[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]]
+toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+cc="$toolchain/aarch64-linux-android24-clang"
+cxx="$toolchain/aarch64-linux-android24-clang++"
+ar="$toolchain/llvm-ar"
+ranlib="$toolchain/llvm-ranlib"
+test -x "$cc"
+test -x "$cxx"
+test -x "$ar"
+
+target_dir="${CARGO_TARGET_DIR:?Use a separate scratch directory for CARGO_TARGET_DIR}"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$cc"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$ar"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+export CC_aarch64_linux_android="$cc"
+export CXX_aarch64_linux_android="$cxx"
+export CXXSTDLIB_aarch64_linux_android="c++_static"
+export AR_aarch64_linux_android="$ar"
+export RANLIB_aarch64_linux_android="$ranlib"
+
+cargo build --locked --release --manifest-path Cargo.toml \
+  --no-default-features --lib --target aarch64-linux-android --target-dir "$target_dir"
+
+built="$target_dir/aarch64-linux-android/release/liburgal_siglus_core.so"
+test -f "$built"
+
+# Validate the new build before placing it at the inspected export path.
+"$toolchain/llvm-nm" -D --defined-only "$built" |
+  awk '$NF=="urgal_core_get_api"{found=1} END{exit !found}'
+dynamic="$("$toolchain/llvm-readelf" -d "$built")"
+if grep -Eq 'lib(c\+\+_shared|stdc\+\+|c\.so\.6|asound|pulse|jack|vulkan|X11|wayland|EGL|GL\.so)' <<<"$dynamic"; then
+  echo "Unexpected host or C++ shared library dependency in Android Siglus core" >&2
+  exit 1
+fi
+grep -F '(NEEDED)' <<<"$dynamic"
+PYTHONPATH="../../../tools" python3 -B - "$built" <<'PY_ELF'
+import sys
+from pathlib import Path
+
+from check_urgal_apk import check_elf
+
+lib = Path(sys.argv[1])
+check_elf(lib.name, lib.read_bytes())
+PY_ELF
+
+out_dir="../../bin/android/arm64-v8a"
+mkdir -p "$out_dir"
+install -m 755 "$built" "$out_dir/liburgal_siglus_core.so"
