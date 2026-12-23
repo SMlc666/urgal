@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "entis_choice_generated_v1",
+  "left": {"adapter": "entis_choice_independent_model", "fingerprint": "entis-choice-rule-v1"},
+  "right": {"adapter": "entis_choice_owned_child", "fingerprint": "entis-choice-csx-v1"},
+  "events": {
+    "scene.ready": {"fields": {"scene": "str", "site": "str", "count": "int", "result": "int", "paint": "str"}},
+    "action.accepted": {"fields": {"name": "str"}}
+  },
+  "route": [{"expect": "scene.ready"}]
+}

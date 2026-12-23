@@ -7,6 +7,7 @@ const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
 const ChoiceFixture := preload("res://tests/kogado_hy/fixture_owned_choice.gd")
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_channel.gd")
+const RhythmWindow := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_window.gd")
 const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
 const DialogueWitness := preload("res://tools/runtime_compare/drivers/hy_dialogue_witness.gd")
 const StartWitness := preload("res://tests/kogado_hy/hy_start_phase_witness.gd")
@@ -24,7 +25,9 @@ var _title_discovery_exercised := false
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	if not args.is_empty() and args[0] == "--generated-hy-title-channel-v1":
+	if args.size() == 2 and args[0] == "--test-owned-rhythm-window":
+		call_deferred("_run_rhythm_window_fixture", args[1])
+	elif not args.is_empty() and args[0] == "--generated-hy-title-channel-v1":
 		call_deferred("_run_title_channel", args.slice(1))
 	elif not args.is_empty() and args[0] in ["--generated-hy-owned-pointer-v1", "--generated-hy-owned-visual-v1"]:
 		call_deferred("_run_owned_pointer_channel", args.slice(1), args[0] == "--generated-hy-owned-visual-v1")
@@ -332,6 +335,21 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 		art["SSelBtnBack"] = UrgalSurface.new(100, 162, Color.MEDIUM_PURPLE).image.save_png_to_buffer()
 		art["SSelBtnNext"] = UrgalSurface.new(100, 162, Color.TEAL).image.save_png_to_buffer()
 		art["SSelBtnExit"] = UrgalSurface.new(60, 56, Color.GOLD).image.save_png_to_buffer()
+	if rhythm.begins_with("live"):
+		var notes := UrgalSurface.new(135, 132, Color.GREEN)
+		for y in 2:
+			for x in 5:
+				notes.fill_rect(Rect2i(x * 27 + 17, y * 66 + 3, 3, 4), Color.VIOLET)
+		var glyphs := UrgalSurface.new(270, 69, Color.GREEN)
+		for y in 3:
+			for x in 10:
+				glyphs.fill_rect(Rect2i(x * 27 + 2, y * 23 + 3, 7, 5), Color8(230 - 4 * x, 20, 180 + 5 * y))
+				glyphs.fill_rect(Rect2i(x * 27 + 11, y * 23 + 9, 4, 7), Color8(20, 190 - 7 * y, 163 + x))
+		var clef := UrgalSurface.new(64, 160, Color.GREEN)
+		clef.fill_rect(Rect2i(4, 8, 14, 132), Color.CORAL)
+		art.merge({"SongNote": notes.image.save_png_to_buffer(), "SongGclef": clef.image.save_png_to_buffer()})
+		if not rhythm.ends_with("_unknown_glyph"):
+			art["SongAlphabet"] = glyphs.image.save_png_to_buffer()
 	_write_pack_entries(game.path_join("SR.pak"), art)
 	var song := game.path_join("Song/SR01")
 	DirAccess.make_dir_recursive_absolute(song)
@@ -344,10 +362,12 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 
 	if not rhythm.is_empty():
 		for directory in [song, game.path_join("Song/SR02")]:
+			var chart := "132300,1.5,key1,v\n352800,4,key1,l" if rhythm.begins_with("live_alt") else "88200,1,key1,d\n352800,4,key1,l"
 			_write_pack_entries(directory.path_join("Song.pak"), {"songtitle": button,
-				"song": "88200,1,key1,d\n352800,4,key1,l".to_ascii_buffer(),
+				"song": chart.to_ascii_buffer(),
 				"songbg": UrgalSurface.new(640, 300, Color.CHARTREUSE).image.save_png_to_buffer()})
-			_write_pack(directory.path_join("Key.pak"), "key1", _generated_rhythm_adp(128))
+			var cue_samples := 3072 if rhythm.begins_with("live") else 128
+			_write_pack(directory.path_join("Key.pak"), "key1", _generated_rhythm_adp(cue_samples))
 			if rhythm != "no_audio":
 				var audio := FileAccess.open(directory.path_join("song.adp"), FileAccess.WRITE)
 				audio.store_buffer(_generated_rhythm_adp(48000))
@@ -961,6 +981,88 @@ func _check_stale_rhythm_offer(host: UrgalLauncher) -> void:
 		print("HY_OWNED_RHYTHM_NEGATIVES=PASS stale_selection pending_wait")
 
 
+func _check_typed_rhythm_outputs() -> void:
+	var baseline := {"status": "observed", "note_motion": "bounced", "treble": "animated",
+		"upper_art": "matched_samples", "software_mix": "nonquiet", "key_voice": "started"}
+	var admitted := RhythmWindow.admit_outputs(baseline)
+	_check(admitted.size() == 5 and not admitted.has("status"), "Only closed typed rhythm domains are admitted")
+	var stationary := baseline.merged({"note_motion": "stationary"}, true)
+	_check(RhythmWindow.admit_outputs(stationary).get("note_motion") != admitted.get("note_motion"),
+		"Known stationary output must differ from an observed bounce")
+	var unknown := baseline.merged({"note_motion": "unverified"}, true)
+	_check(RhythmWindow.admit_outputs(unknown).size() == 4 and not RhythmWindow.admit_outputs(unknown).has("note_motion"),
+		"Unverified movement is neither missing nor equal")
+	for bad in [baseline.merged({"status": "not_run"}, true), baseline.merged({"selection": "fixture"}),
+			baseline.merged({"note_motion": false}, true), baseline.merged({"software_mix": "unrecognized"}, true)]:
+		_check(RhythmWindow.admit_outputs(bad).is_empty(), "Malformed rhythm observation cannot leak a valid suffix")
+
+
+func _run_rhythm_window_fixture(expected: String) -> void:
+	if expected not in ["bounced", "stationary", "unchanged_clef", "missing_upper_art", "quiet_mix", "unknown_glyph"]:
+		quit(2)
+		return
+	root.size = Vector2i(640, 480)
+	# Real process/mixer clocks, no artificial ticks; cap the fixture's
+	# CPU load so it doesn't erase its own 30 Hz observability window.
+	Engine.max_fps = 60
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	root.add_child(host)
+	_check_typed_rhythm_outputs()
+	await _check_live_rhythm_window(host, expected)
+	host.free()
+	quit(0 if failures == 0 else 1)
+
+
+func _check_live_rhythm_window(host: UrgalLauncher, expected := "bounced") -> void:
+	for mode in ["live", "live_alt"]:
+		var temp := DirAccess.create_temp("urgal-owned-rhythm-live")
+		if temp == null:
+			_check(false, "Generated live rhythm fixture")
+			return
+		var game := temp.get_current_dir().path_join("game")
+		host.save_root = temp.get_current_dir().path_join("saves")
+		_make_title_offer_fixture(game, true, true, 0, false, true, mode + ("_unknown_glyph" if expected == "unknown_glyph" else ""))
+		if not host.boot_game_dir(game).ok:
+			_check(false, "Generated live rhythm launcher")
+			return
+		var session := OwnedPointerSession.new(host, Callable(), 7000, false, false, false, false, true)
+		var offer := {}
+		var deadline := Time.get_ticks_msec() + 5000
+		while Time.get_ticks_msec() < deadline:
+			offer = session.observe()
+			if not offer.is_empty():
+				break
+			await process_frame
+		var visits := {}
+		for _step in 8:
+			if offer.is_empty() or offer.candidates.is_empty():
+				break
+			# Generic fresh-offer policy; never synthesize a missing control.
+			var action: String = offer.candidates[0]
+			for candidate: String in offer.candidates:
+				if candidate == "play" or action != "play" and int(visits.get(candidate, 0)) < int(visits.get(action, 0)):
+					action = candidate
+			var result := await session.submit(offer.ticket, action)
+			if result.get("kind") != "action":
+				break
+			visits[action] = int(visits.get(action, 0)) + 1
+			offer = session.observe()
+		var observed := await RhythmWindow.new().capture(session)
+		var wanted := {"status": "observed", "note_motion": "stationary" if expected == "stationary" else "bounced",
+			"treble": "unchanged_samples" if expected == "unchanged_clef" else "animated",
+			"upper_art": "different_samples" if expected == "missing_upper_art" else "matched_samples",
+			"software_mix": "quiet_prefix" if expected == "quiet_mix" else "nonquiet", "key_voice": "started"}
+		if expected == "unknown_glyph":
+			wanted = {"status": "not_run", "reason": "note_unavailable"}
+		var admitted := RhythmWindow.admit_outputs(observed)
+		var matched := observed == wanted and admitted.size() == (0 if expected == "unknown_glyph" else 5)
+		_check(matched, "Generated live rhythm window %s: %s (expected %s)" % [mode, observed, wanted])
+		if matched:
+			print("HY_OWNED_RHYTHM_WINDOW=PASS ", mode, " ", expected)
+		host.stop_game()
+		await process_frame
+
+
 func _check_owned_story_waits(host: UrgalLauncher) -> void:
 	var before := failures
 	var temp := DirAccess.create_temp("urgal-owned-story-waits")
@@ -1215,6 +1317,7 @@ func _run() -> void:
 	_check(_title_discovery_exercised, "Title discovery did not finish both branches and refusal controls")
 	await _check_owned_pointer_continuation(host)
 	await _check_stale_rhythm_offer(host)
+	_check_typed_rhythm_outputs()
 	await _check_owned_start_phases(host)
 	await _check_owned_story_waits(host)
 

@@ -83,3 +83,33 @@ story_methods="$(python3 -B -c 'import unittest; from test_compare import EntisG
 while IFS= read -r method; do
     timeout --kill-after=5s 240s python3 -B -m unittest -v "test_compare.EntisGeneratedStorySuccessorTests.$method"
 done <<< "$story_methods"
+
+# Verify real generated Entis choice ownership with both codecs loaded, then
+# use the same normal owned child in the independent reference explorer.
+choice_log="$run/entis-owned-choice.log"
+if ! timeout --kill-after=5s 120s "$godot" --headless --audio-driver Dummy --path "$root" \
+        --script res://tests/test_entis_owned_choice.gd >"$choice_log" 2>&1 ||
+    grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script|Error loading GDExtension' "$choice_log" ||
+    ! grep -q '^PASS Entis owned choice ordinal:' "$choice_log"; then
+    cat "$choice_log" >&2
+    exit 1
+fi
+cat "$choice_log"
+choice_methods="$(python3 -B - <<'PYCODE'
+import unittest
+import test_entis_owned_choice
+
+def methods(suite):
+    for case in suite:
+        if isinstance(case, unittest.TestSuite):
+            yield from methods(case)
+        else:
+            yield case.id()
+
+print(*methods(unittest.defaultTestLoader.loadTestsFromModule(test_entis_owned_choice)), sep="\n")
+PYCODE
+)"
+[[ -n "$choice_methods" ]] || { echo 'No generated Entis choice tests' >&2; exit 1; }
+while IFS= read -r method; do
+    timeout --kill-after=5s 120s python3 -B -m unittest -v "$method"
+done <<< "$choice_methods"

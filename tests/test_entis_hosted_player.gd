@@ -383,6 +383,10 @@ static func _staged_entis_forms(config_button: bool, story := false) -> PackedBy
 		xml += '<button id="ID_START" style="demo" x="80" y="40"/>'
 	xml += '<button id="ID_CONTINUE" style="demo" x="24" y="57"/></page>'
 	xml += '<page id="generated_config" width="520" height="120"><image rsrc="demo_pixel" x="16" y="16"/></page></forms>'
+	return _pack_staged_forms(xml)
+
+
+static func _pack_staged_forms(xml: String) -> PackedByteArray:
 	# The generated 2x2 Gray8 zero-residual frame used by the codec smoke.
 	var tile := "456e7469731a0000".hex_decode() + _u32(0x03000100) + _u32(0)
 	tile.append_array("Entis Rasterized Image".to_ascii_buffer())

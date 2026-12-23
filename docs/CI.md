@@ -107,6 +107,10 @@ possible local callers outside the repository.
 
 ## Durable tool admissions
 
+- `tools/runtime_compare/drivers/entis_choice_ordinal_witness.gd`: local observer for independently qualified Entis choice construction, ordered operand references, typed command consumption, same-receiver result write and new CPU projection; unknown setup contracts remain unverified. Generated normal viewport controls qualify the observer without external game execution.
+- `tools/runtime_compare/profiles/entis_choice_generated_v1.json`: separate generated Entis choice semantic schema; no executable or commercial script selected by reference data.
+- `tools/runtime_compare/test_entis_owned_choice.py`: codec-enabled generated actual CSX choice branch discovery from an independent reference, wrong result and wrong CPU-paint negatives, stale/foreign controls and incomplete-catalog handling through the shared explorer.
+
 - `tools/runtime_compare/hy_choice_generated.py`: generated-only trusted binding for the owned Hy authored-choice explorer and independently pinned recorded paths. Uses ordinary VM choice receipts and CPU settlement; no stock launch, unverified ordinal mapping, or full parity.
 - `tools/runtime_compare/profiles/hy_sr_generated_choices.json`: separate generated Hy choice semantic schema with scoped site identities; exercised by the ordinary generated explorer tests. The profile cannot select a process or a commercial game.
 
@@ -120,6 +124,7 @@ possible local callers outside the repository.
 - `tools/runtime_compare/drivers/hy_owned_pointer_session.gd`: in-process adapter for scoped, independently accepted title and song-selector actions, plus opt-in untimed actual AVG wait-to-wait advances, shared by the opt-in Hy multi-action port and generated Runtime CI.
 - `tools/runtime_compare/drivers/owned_canvas_window.gd`: shared generated test recorder for bounded CPU framebuffer submissions with declared identity scopes and accepted/settled boundaries; not GPU readback or original-process capture.
 - `tools/runtime_compare/drivers/owned_mixer_window.gd`: shared generated test recorder for bounded software-stereo bus windows in owned Godot sessions, with explicit incomplete or unavailable outcomes; not physical sound output.
+- `tools/runtime_compare/drivers/hy_owned_rhythm_window.gd`: generated-only continuous window after ordinary owned Play. Selects an unambiguous live projected note, pairs one normal viewport key with the same controller commit and actual CPU paint, and probes the submitted glyph, clef and background samples plus owned software mixer prefix. No original execution, on-disk capture, media/latency parity or input into a parked process.
 
 - `tools/runtime_compare/drivers/owned_explorer_wire.gd`: shared bounded action-window wire for owned Godot sessions; validates the parked view, nonce, step and clean close without exposing coordinates or internal owner identities. An opt-in closed reason is independently typed by the trusted parent.
 - `tools/runtime_compare/owned_explorer_pipe.py`: trusted local subprocess transport for the owned Godot wire, shared by generated Hy/Entis and the opted-in authored Hy port, with no original-process launcher.
