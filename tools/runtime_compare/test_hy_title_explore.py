@@ -533,7 +533,7 @@ while True:
              enabled=["back"] if mode=="no_play" else ["play"])
     elif step==1 and value==prefix+b"P":
         step=2
-        if mode!="score_diff":
+        if mode not in ("score_diff","right_unobserved"):
             send("rhythm_natural_window",step,phase="open")
             time.sleep(.20)
             send("rhythm_natural_window",step,phase="closed")
@@ -545,7 +545,7 @@ while True:
         config = json.loads(PROFILE.read_text(encoding="utf-8"))["observer"]
         miss = {"trigger":"timeout","tier":0,"score_before":0,"score_after":0,"motion":"unresolved"}
 
-        for mode in ("same","no_overlap","score_diff","wrong_chart","no_play","wrong_worker","cleanup"):
+        for mode in ("same","no_overlap","score_diff","right_unobserved","wrong_chart","no_play","wrong_worker","cleanup"):
             with self.subTest(mode=mode):
                 self.diag.clear(); self.pids.clear(); self.apis.clear(); self.closed.clear()
                 profile=adapter.title_profile("1"*40,retained=True)
@@ -611,6 +611,8 @@ while True:
                 header, trace=build("godot",natural=True,shift=8000000)
                 rhs={"status":"observed","receipt":dict(miss,tier=1,score_after=8) if mode=="score_diff" else miss,
                      "trace":None if mode=="score_diff" else {**header,"records":trace}}
+                if mode=="right_unobserved":
+                    rhs={"status":"not_run","reason":"playback"}
                 def launch(argv,**kw):
                     self.assertIn("--headless",argv)
                     nonce=argv[argv.index("--hy-pointer-rhythm-natural-diagnostic-v1")+1]
@@ -649,7 +651,7 @@ while True:
                                 worker.start()
                             try:
                                 with original_play() as rows:
-                                    if mode in ("no_overlap","score_diff"):
+                                    if mode in ("no_overlap","score_diff","right_unobserved"):
                                         feed_natural()
                                     if worker is not None:
                                         worker.join(timeout=2)
@@ -697,8 +699,14 @@ while True:
                     self.assertEqual(ports[0].history,["free_play","play"])
                     self.assertEqual(actions,["original_play","port_play"])
                     self.assertEqual(observation["status"],"same_semantic_destination")
-                    self.assertEqual(observation["judgment_comparison"],"diff" if mode=="score_diff" else "pass")
                     self.assertIs(observation["original"]["host_attributed"],False)
+                    if mode=="right_unobserved":
+                        self.assertEqual(observation["port"]["natural_window"], rhs)
+                        self.assertNotIn("natural_judgment", observation["port"])
+                        self.assertEqual(observation["judgment_comparison"], "not_run")
+                        self.assertEqual(observation["render_comparison"], "not_run")
+                        continue
+                    self.assertEqual(observation["judgment_comparison"],"diff" if mode=="score_diff" else "pass")
                     if mode=="same":
                         self.assertGreater(observation["natural_canvas"]["host_receipt_overlap_us"],0)
                         self.assertEqual(observation["render_comparison"],"no_resolved_difference_observed")
@@ -706,6 +714,28 @@ while True:
                         self.assertEqual(observation["render_comparison"],"not_run")
                     if mode=="no_overlap":
                         self.assertEqual(observation["natural_canvas"]["host_receipt_overlap_us"],0)
+
+    def test_closed_natural_refusal_exports_only_admitted_scalar_reason(self):
+        miss = {"trigger":"timeout", "tier":0, "score_before":0, "score_after":0, "motion":"unresolved"}
+        source = SimpleNamespace(sealed_result=lambda: {"receipt": miss})
+        for sidecar, expected in (
+                *[({"status": "not_run", "reason": reason}, {"status": "not_run", "reason": reason})
+                  for reason in adapter._HY_NATURAL_WINDOW_REFUSALS],
+                ({"status": "not_run", "reason": "/private/playback"}, None),
+                ({"status": "not_run", "reason": "playback", "raw": "/private"}, None),
+                ({"status": "not_run", "reason": ["playback"]}, None),
+                ("invalid", None)):
+            with self.subTest(sidecar=sidecar):
+                result = {"status": "same_semantic_destination", "judgment_comparison": "not_run",
+                          "render_comparison": "not_run", "original": {"phase3_returned": True},
+                          "port": {"action_accepted": True}}
+                sealed = adapter._seal_natural_observation(
+                    result, source, SimpleNamespace(closed_action_window=sidecar))
+                self.assertEqual(sealed["port"].get("natural_window"), expected)
+                self.assertEqual(sealed["original"]["natural_judgment"], miss)
+                self.assertEqual(sealed["judgment_comparison"], "not_run")
+                self.assertEqual(sealed["render_comparison"], "not_run")
+                self.assertNotIn("/private", json.dumps(sealed))
 
     def test_semantic_followup_never_reuses_old_observation(self):
         # Even a structurally valid prior native observation must not launch

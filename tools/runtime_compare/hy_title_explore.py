@@ -26,7 +26,8 @@ from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWait
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import observe_owned_window
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
-from title_channel import (HY_AUTHORED_ADAPTER, HY_POINTER_ADAPTER, HY_STATES, accepted_action, scene_state,
+from title_channel import (HY_AUTHORED_ADAPTER, HY_POINTER_ADAPTER, HY_STATES, _HY_NATURAL_WINDOW_REFUSALS,
+                           accepted_action, scene_state,
                            start_hy_authored_title_port, start_hy_authored_pointer_port)
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
@@ -446,7 +447,13 @@ def _seal_natural_observation(result, natural, port):
         return result
     try:
         right = port.closed_action_window
-        if right.get("status") != "observed":
+        if type(right) is not dict or right.get("status") != "observed":
+            # Preserve only the already admitted, closed refusal vocabulary.
+            # Unknown or malformed data never becomes a public diagnostic.
+            if (type(right) is dict and right.keys() == {"status", "reason"}
+                    and right["status"] == "not_run" and type(right["reason"]) is str
+                    and right["reason"] in _HY_NATURAL_WINDOW_REFUSALS):
+                result["port"]["natural_window"] = {"status": "not_run", "reason": right["reason"]}
             return result
         result["port"]["natural_judgment"] = right["receipt"]
         left_bytes = BytesIO(("HY_RHYTHM_NATURAL=" + json.dumps(source["receipt"]) + "\n").encode("ascii"))
