@@ -44,9 +44,9 @@ var _copy := Button.new()
 
 func install(library: Variant) -> void:
 	_modified_switch = Button.new()
-	library._button(_switch, false, _toggle.bind(false))
-	library._button(_modified_switch, false, _toggle.bind(true))
-	library._button(_copy, false, copy_result)
+	library.add_shelf_button(_switch, false, _toggle.bind(false))
+	library.add_shelf_button(_modified_switch, false, _toggle.bind(true))
+	library.add_shelf_button(_copy, false, copy_result)
 	_refresh()
 
 

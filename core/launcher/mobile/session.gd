@@ -27,8 +27,6 @@ var _toast_hide_ms := 0
 
 func _ready() -> void:
 	host = get_parent() as UrgalLauncher
-	if host != null:
-		library._manage_panel.save_root = host.save_root
 	mouse_filter = MOUSE_FILTER_IGNORE
 	process_mode = PROCESS_MODE_ALWAYS
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -118,7 +116,6 @@ func _set_insets(gestures: Vector4i) -> void:
 	if not is_inside_tree():
 		return
 	library.gesture_insets = gestures
-	library._fit()
 	_fit_game()
 
 
@@ -141,20 +138,11 @@ func _orientation(playing: bool) -> void:
 func _play(path: String) -> void:
 	if host.active_engine != null or path != library.candidate:
 		return
-	var raw_patch_opts := library.store.get_patch_options(path)
-	var mapped_extras := PackedStringArray()
-	for extra_uri: String in raw_patch_opts.get("extra_dirs", PackedStringArray()):
-		var mapped := String(library.read_root.call(extra_uri))
-		mapped_extras.append(mapped if not mapped.is_empty() else extra_uri)
-	var patch_opts := {
-		"disabled_ids": raw_patch_opts.get("disabled_ids", PackedStringArray()),
-		"priority_order": raw_patch_opts.get("priority_order", PackedStringArray()),
-		"extra_dirs": mapped_extras,
-	}
+	var patch_opts := library.store.get_patch_options(path, library.read_root)
 	var filter_chain := library.store.get_effective_filter_chain(path)
 	var result := host.boot_game_dir(library.read_root.call(path), path, patch_opts, filter_chain, _compute_game_bounds())
 	if not result.ok:
-		library._error("游戏未能启动：%s" % result.get("message", "请检查原版文件夹是否完整。"))
+		library.show_error("游戏未能启动：%s" % result.get("message", "请检查原版文件夹是否完整。"))
 		return
 	# Commit only after a real launch. Failed persistence leaves the prior
 	# grant unchanged and retires the candidate rather than presenting it.
@@ -163,10 +151,10 @@ func _play(path: String) -> void:
 		_rollback = true
 		host.stop_game()
 		_rollback = false
-		library._error(reason)
+		library.show_error(reason)
 		return
 	var det: Dictionary = result.get("detection", {})
-	var title := String(det.get("title", library._heading.text))
+	var title := String(det.get("title", ""))
 	var eid := String(result.get("engine_id", det.get("engine_id", "")))
 	var gid := String(det.get("game_id", ""))
 	library.record_launch_success(path, title, eid, gid)
@@ -185,8 +173,6 @@ func _play(path: String) -> void:
 		overlay.name = "GameControls"
 		overlay.layout_changed.connect(_fit_game)
 		add_child(overlay)
-	library.current = path
-	library.freshly_picked = false
 	library.hide()
 	_orientation(true)
 	_fit_game()
@@ -280,17 +266,8 @@ func _notification(what: int) -> void:
 				overlay.platform_event(what)
 			else:
 				host.active_engine.mobile_back()
-		elif not library._busy:
-			if library._font_panel.visible:
-				library._font_panel.cancel()
-			elif library._settings_panel.visible:
-				library._settings_panel.cancel()
-			elif library._filter_panel.visible:
-				library._filter_panel.cancel()
-			elif library._manage_panel.visible:
-				library._manage_panel.cancel()
-			else:
-				get_tree().quit()
+		elif not library.handle_back_request():
+			get_tree().quit()
 		return
 
 	if overlay != null:
@@ -308,7 +285,7 @@ func _notification(what: int) -> void:
 				_resume_ticks_ms = now
 				_last_checkpoint_ms = now
 				_foreground = true
-		elif host.active_engine == null and not library._busy:
+		elif host.active_engine == null:
 			library.refresh_grants()
 		_request_insets.call_deferred()
 		_fit_game.call_deferred()

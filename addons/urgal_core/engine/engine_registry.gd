@@ -1,6 +1,15 @@
 class_name UrgalEngineRegistry
 extends RefCounted
 
+## The shelf ID identifies a save namespace, not necessarily the patch family
+## or content root. Resolve those through the selected adapter for every UI.
+class Installation:
+	var detection: Dictionary
+	var engine: UrgalEngine
+	var root := ""
+	var patch_target := ""
+
+
 var _factories: Dictionary = {}
 
 func register_engine(engine_id: String, factory: Callable) -> void:
@@ -40,6 +49,18 @@ func detect_game(game_dir: String) -> Dictionary:
 			best["details"] = res.get("details", {})
 	best["candidates"] = candidates
 	return best
+
+
+func locate_installation(path: String) -> Installation:
+	var located := Installation.new()
+	located.detection = detect_game(path)
+	if located.detection.matched:
+		# Use a fresh instance for hosting, independent of the probe instances.
+		located.engine = create_engine(located.detection.engine_id)
+		if located.engine != null:
+			located.root = located.engine.installation_root(path)
+			located.patch_target = located.engine.patch_target_id(located.detection)
+	return located
 
 
 func inspect_mobile_directory(path: String) -> Dictionary:

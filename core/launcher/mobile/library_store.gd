@@ -279,13 +279,27 @@ func set_steamgriddb_api_key(api_key: String) -> bool:
 	return true
 
 
-func get_patch_options(uri: String) -> Dictionary:
+func get_patch_options(uri: String, read_root := Callable()) -> Dictionary:
 	var entry := get_game(uri)
-	return {
+	var extras := _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray()))
+	var opts := {
 		"disabled_ids": _to_packed_strings(entry.get("disabled_patches", PackedStringArray())),
 		"priority_order": _to_packed_strings(entry.get("patch_order", PackedStringArray())),
-		"extra_dirs": _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray())),
+		"extra_dirs": extras,
 	}
+	if read_root.is_valid():
+		var source_uris := {}
+		var mapped := PackedStringArray()
+		for grant: String in extras:
+			var path := String(read_root.call(grant)).strip_edges()
+			if path.is_empty():
+				path = grant
+			mapped.append(path)
+			# Removal needs the saved URI, not its mapped read path.
+			source_uris.get_or_add(path, grant)
+		opts["extra_dirs"] = mapped
+		opts["source_uris"] = source_uris
+	return opts
 
 
 func set_patch_enabled(uri: String, patch_id: String, enabled: bool) -> bool:

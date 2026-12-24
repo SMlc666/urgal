@@ -23,16 +23,20 @@ var _source_vp: SubViewport = null
 var _player_mount: Control = null
 var _chain: Chain = null
 var _output_rect: TextureRect = null
-var _last_status: Dictionary = {
-	"active_nodes": PackedStringArray(),
-	"skipped_nodes": [],
-	"pass_count": 0,
-	"output_size": Vector2i.ZERO,
-	"used_vram_bytes": 0,
-	"vram_budget_bytes": Chain.DEFAULT_VRAM_BUDGET_BYTES,
-	"has_active_filters": false,
-	"bypassed": true,
-}
+var _last_status := bypassed_status()
+
+
+static func bypassed_status(output_size := Vector2i.ZERO) -> Dictionary:
+	return {
+		"active_nodes": PackedStringArray(),
+		"skipped_nodes": [],
+		"pass_count": 0,
+		"output_size": output_size,
+		"used_vram_bytes": 0,
+		"vram_budget_bytes": Chain.DEFAULT_VRAM_BUDGET_BYTES,
+		"has_active_filters": false,
+		"bypassed": true,
+	}
 
 
 func _ready() -> void:
@@ -60,16 +64,7 @@ func prepare_mount_parent(chain_config: Array, bounds: Rect2, fallback_parent: C
 			_chain_config.append((item as Dictionary).duplicate(true))
 
 	if not Chain.has_enabled_nodes(_chain_config) or not Chain.can_compile_any(_chain_config):
-		_last_status = {
-			"active_nodes": PackedStringArray(),
-			"skipped_nodes": [],
-			"pass_count": 0,
-			"output_size": Vector2i(int(_bounds.size.x), int(_bounds.size.y)),
-			"used_vram_bytes": 0,
-			"vram_budget_bytes": Chain.DEFAULT_VRAM_BUDGET_BYTES,
-			"has_active_filters": false,
-			"bypassed": true,
-		}
+		_last_status = bypassed_status(Vector2i(_bounds.size))
 		return fallback_parent
 
 	_ensure_pipeline()
@@ -210,16 +205,7 @@ func detach() -> void:
 	_engine = null
 	_player = null
 	_chain_config.clear()
-	_last_status = {
-		"active_nodes": PackedStringArray(),
-		"skipped_nodes": [],
-		"pass_count": 0,
-		"output_size": Vector2i.ZERO,
-		"used_vram_bytes": 0,
-		"vram_budget_bytes": Chain.DEFAULT_VRAM_BUDGET_BYTES,
-		"has_active_filters": false,
-		"bypassed": true,
-	}
+	_last_status = bypassed_status()
 
 
 func _ensure_pipeline() -> void:

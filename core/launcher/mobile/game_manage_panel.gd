@@ -32,8 +32,9 @@ var _resolved_engine_id := ""
 var _resolved_game_id := ""
 var _resolved_title := ""
 var _sandbox: UrgalSaveSandbox
+var _installation: UrgalEngineRegistry.Installation
 var _patch_items: Array[Dictionary] = []
-var _picker_active := false
+var _pending_picker: RefCounted
 
 var _selected_source := CoverSearch.SOURCE_VNDB
 var _raw_search_candidates: Array[Dictionary] = []
@@ -173,10 +174,12 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_pending_picker = null
 	_cancel_all_http()
 
 
 func open_game(uri: String) -> void:
+	_pending_picker = null
 	_cancel_all_http()
 	_raw_search_candidates.clear()
 	_search_candidates.clear()
@@ -184,14 +187,13 @@ func open_game(uri: String) -> void:
 	_cover_search_status.hide()
 	active_uri = uri
 	_clear_status()
-	_resolve_game_context()
-	_cover_query_input.text = CoverSearch.clean_search_query(_resolved_title, active_uri)
 	show()
 	refresh()
+	_cover_query_input.text = CoverSearch.clean_search_query(_resolved_title, active_uri)
 
 
 func cancel() -> void:
-	if _picker_active:
+	if _pending_picker != null:
 		return
 	_cancel_all_http()
 	hide()
@@ -208,8 +210,7 @@ func apply_appearance(pal: Dictionary, large: bool) -> void:
 
 
 func refresh() -> void:
-	var entry := store.get_game(active_uri) if store != null else {}
-	_resolved_title = String(entry.get("title", _resolved_title))
+	_resolve_game_context()
 	if _resolved_title.is_empty():
 		_resolved_title = "未命名游戏"
 	_heading.text = _resolved_title
@@ -225,6 +226,7 @@ func refresh() -> void:
 
 
 func _resolve_game_context() -> void:
+	_installation = null
 	_sandbox = null
 	_resolved_engine_id = ""
 	_resolved_game_id = ""
@@ -236,22 +238,34 @@ func _resolve_game_context() -> void:
 	_resolved_engine_id = String(entry.get("engine_id", ""))
 	_resolved_game_id = String(entry.get("game_id", ""))
 
-	if (_resolved_engine_id.is_empty() or _resolved_game_id.is_empty()) and registry != null:
-		var root_path := String(read_root.call(active_uri))
-		if not root_path.is_empty():
-			var det := registry.detect_game(root_path)
-			if bool(det.get("matched", false)):
-				_resolved_engine_id = String(det.get("engine_id", _resolved_engine_id))
-				_resolved_game_id = String(det.get("game_id", _resolved_game_id))
-				if _resolved_title.is_empty():
-					_resolved_title = String(det.get("title", ""))
-				store.upsert_game(active_uri, _resolved_title, _resolved_engine_id, -1, false, _resolved_game_id)
+	# Only an unavailable source may fall back to the last known save ID.
+	# A readable folder can now contain another game under the same grant.
+	var path := String(read_root.call(active_uri))
+	var readable: bool = (grants != null and grants.has_read_grant(active_uri)) if UrgalResourcePath.is_saf(path) else (
+		not path.is_empty() and DirAccess.dir_exists_absolute(path))
+	if readable:
+		_installation = registry.locate_installation(path) if registry != null else null
+		if _installation == null or _installation.engine == null:
+			_resolved_engine_id = ""
+			_resolved_game_id = ""
+			return # A shelf title is still usable for cover search, not for save routing.
+		var det := _installation.detection
+		var changed: bool = (not _resolved_engine_id.is_empty() and _resolved_engine_id != det.engine_id) or (
+			not _resolved_game_id.is_empty() and _resolved_game_id != det.game_id)
+		var incomplete := _resolved_engine_id.is_empty() or _resolved_game_id.is_empty()
+		_resolved_engine_id = det.engine_id
+		_resolved_game_id = det.game_id
+		if changed or _resolved_title.is_empty():
+			_resolved_title = det.title
+		# Backfill an existing legacy entry, but never overwrite the last
+		# successful installation just because someone opened management.
+		if incomplete and not changed and not entry.is_empty():
+			store.upsert_game(active_uri, _resolved_title, _resolved_engine_id, -1, false, _resolved_game_id)
 
 	if not _resolved_engine_id.is_empty() and not _resolved_game_id.is_empty():
 		var sb := UrgalSaveSandbox.new()
-		sb.root_dir = save_root.rstrip("/")
-		sb.game_id = UrgalSaveSandbox.installation_id(_resolved_engine_id, _resolved_game_id, active_uri)
-		_sandbox = sb
+		if sb.configure_installation(_resolved_engine_id, _resolved_game_id, active_uri, save_root, false) == OK:
+			_sandbox = sb
 
 
 # ---------------------------------------------------------------------------
@@ -322,26 +336,44 @@ func extract_local_cover_now() -> Dictionary:
 	)
 
 
-func _request_upload_cover_dialog() -> void:
-	if _picker_active:
+# A native picker may return after a panel is reopened, even for the same URI.
+# Only its owner can consume the result or release a newer pending picker.
+func _pick_path(title: String, mode: DisplayServer.FileDialogMode, filters: PackedStringArray,
+		apply_path: Callable, filename := "") -> void:
+	if _pending_picker != null or active_uri.is_empty():
 		return
+	var ticket := RefCounted.new()
+	_pending_picker = ticket
+	var target := [active_uri, _resolved_engine_id, _resolved_game_id]
+	var completed := func(accepted: bool, paths: PackedStringArray, _index: int) -> void:
+		if _pending_picker != ticket:
+			return
+		_pending_picker = null
+		if not accepted or paths.is_empty() or not is_visible_in_tree():
+			return
+		# The installation under a still-open Android grant may have changed.
+		_resolve_game_context()
+		if target != [active_uri, _resolved_engine_id, _resolved_game_id]:
+			refresh()
+			_show_status("游戏目录已变更，本次选择未应用。请重新选择。", true)
+			return
+		apply_path.call(paths[0])
+	var err := _show_native_dialog(title, filename, mode, filters, completed)
+	if err != OK and _pending_picker == ticket:
+		_pending_picker = null
+		_show_status("此设备无法打开系统选择器。" if err == ERR_UNAVAILABLE else "无法打开选择对话框，请重试。", true)
+
+
+func _show_native_dialog(title: String, filename: String, mode: DisplayServer.FileDialogMode,
+		filters: PackedStringArray, completed: Callable) -> Error:
 	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
-		_show_status("无法打开系统文件选择器，请在支持系统文件应用的设备上上传封面。", true)
-		return
-	_picker_active = true
-	if DisplayServer.file_dialog_show("选择自定义封面图片", "", "", false,
-			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
-			PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp, *.ico ; 封面图片"]),
-			_on_upload_cover_selected) != OK:
-		_picker_active = false
-		_show_status("无法打开图片选择对话框，请重试。", true)
+		return ERR_UNAVAILABLE
+	return DisplayServer.file_dialog_show(title, "", filename, false, mode, filters, completed)
 
 
-func _on_upload_cover_selected(accepted: bool, paths: PackedStringArray, _index: int) -> void:
-	_picker_active = false
-	if not accepted or paths.is_empty():
-		return
-	import_cover_from_path(paths[0])
+func _request_upload_cover_dialog() -> void:
+	_pick_path("选择自定义封面图片", DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
+		PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp, *.ico ; 封面图片"]), import_cover_from_path)
 
 
 func import_cover_from_path(src_path: String) -> Dictionary:
@@ -746,31 +778,24 @@ func _refresh_patches() -> void:
 	if store == null or active_uri.is_empty():
 		_rebuild_patch_list()
 		return
-	var mapped_root := String(read_root.call(active_uri))
-	var raw_opts := store.get_patch_options(active_uri)
-	var mapped_extras := PackedStringArray()
-	for extra_uri: String in raw_opts.get("extra_dirs", PackedStringArray()):
-		var mapped := String(read_root.call(extra_uri))
-		mapped_extras.append(mapped if not mapped.is_empty() else extra_uri)
-	var inspect_opts := {
-		"disabled_ids": raw_opts.get("disabled_ids", PackedStringArray()),
-		"priority_order": raw_opts.get("priority_order", PackedStringArray()),
-		"extra_dirs": mapped_extras,
-	}
-	var report := UrgalPatchCatalog.inspect(mapped_root, _resolved_engine_id, _resolved_game_id, inspect_opts)
-	var items_var: Variant = report.get("items", [])
-	if items_var is Array:
-		for raw_item: Variant in items_var:
-			if raw_item is Dictionary:
-				var item: Dictionary = (raw_item as Dictionary).duplicate(true)
-				var src_root := String(item.get("source_root", ""))
-				if not src_root.is_empty():
-					var raw_extras: PackedStringArray = raw_opts.get("extra_dirs", PackedStringArray())
-					for idx in mapped_extras.size():
-						if mapped_extras[idx] == src_root and idx < raw_extras.size():
-							item["extra_uri"] = raw_extras[idx]
-							break
-				_patch_items.append(item)
+	var opts := store.get_patch_options(active_uri, read_root)
+	if _installation == null or _installation.engine == null:
+		# These are still removable grants, not validated/enabled patches.
+		for uri: String in store.get_patch_options(active_uri)["extra_dirs"]:
+			_patch_items.append({"name": uri.get_file(), "external": true, "extra_uri": uri})
+		_patch_notice.text = "无法确认当前游戏目录，补丁未验证。"
+		if _sandbox != null:
+			_patch_notice.text += "仍可管理上次游玩的本地存档。"
+		_patch_notice.show()
+		_rebuild_patch_list()
+		return
+	var report := UrgalPatchCatalog.inspect(_installation.root, _installation.patch_target,
+		_installation.detection.game_id, opts)
+	for item: Dictionary in report.items:
+		var src := String(item["source_root"])
+		if not src.is_empty():
+			item["extra_uri"] = opts.source_uris[src]
+		_patch_items.append(item)
 
 	var notices := PackedStringArray()
 	var resolve_errs: PackedStringArray = report.get("resolve_errors", PackedStringArray())
@@ -779,21 +804,12 @@ func _refresh_patches() -> void:
 		notices.append("清单错误：" + e)
 	for e: String in resolve_errs:
 		notices.append("补丁校验提示：" + e)
-	if not _engine_supports_hosted_patches() and not _patch_items.is_empty():
+	if not _installation.engine.supports_hosted_patches() and not _patch_items.is_empty():
 		notices.append("提示：当前游戏的引擎尚未接入托管补丁层，启用状态将在引擎支持后生效。")
 	if not notices.is_empty():
 		_patch_notice.text = "\n".join(notices)
 		_patch_notice.show()
 	_rebuild_patch_list()
-
-
-func _engine_supports_hosted_patches() -> bool:
-	if registry == null or _resolved_engine_id.is_empty():
-		return true
-	var eng := registry.create_engine(_resolved_engine_id)
-	if eng == null:
-		return true
-	return eng.supports_hosted_patches()
 
 
 func _rebuild_patch_list() -> void:
@@ -923,24 +939,9 @@ func _move_patch(patch_id: String, delta: int, known_ids: PackedStringArray) -> 
 
 
 func _request_export_dialog() -> void:
-	if _picker_active or _sandbox == null:
-		return
-	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
-		_show_status("无法打开系统文件选择器，请在支持系统文件应用的设备上导出。", true)
-		return
-	_picker_active = true
-	var default_name := "%s-saves.zip" % (_resolved_game_id if not _resolved_game_id.is_empty() else "urgal")
-	if DisplayServer.file_dialog_show("导出存档备份", "", default_name, false,
-			DisplayServer.FILE_DIALOG_MODE_SAVE_FILE, PackedStringArray(["*.zip"]), _on_export_selected) != OK:
-		_picker_active = false
-		_show_status("无法打开保存对话框，请重试。", true)
-
-
-func _on_export_selected(accepted: bool, paths: PackedStringArray, _index: int) -> void:
-	_picker_active = false
-	if not accepted or paths.is_empty():
-		return
-	export_saves_to_path(paths[0])
+	if _sandbox != null:
+		_pick_path("导出存档备份", DisplayServer.FILE_DIALOG_MODE_SAVE_FILE, PackedStringArray(["*.zip"]),
+			export_saves_to_path, "%s-saves.zip" % _resolved_game_id)
 
 
 func export_saves_to_path(dest_path: String) -> Dictionary:
@@ -961,23 +962,9 @@ func export_saves_to_path(dest_path: String) -> Dictionary:
 
 
 func _request_import_dialog() -> void:
-	if _picker_active or _sandbox == null:
-		return
-	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
-		_show_status("无法打开系统文件选择器，请在支持系统文件应用的设备上导入。", true)
-		return
-	_picker_active = true
-	if DisplayServer.file_dialog_show("导入存档备份", "", "", false,
-			DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, PackedStringArray(["*.zip"]), _on_import_selected) != OK:
-		_picker_active = false
-		_show_status("无法打开文件选择对话框，请重试。", true)
-
-
-func _on_import_selected(accepted: bool, paths: PackedStringArray, _index: int) -> void:
-	_picker_active = false
-	if not accepted or paths.is_empty():
-		return
-	import_saves_from_path(paths[0])
+	if _sandbox != null:
+		_pick_path("导入存档备份", DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, PackedStringArray(["*.zip"]),
+			import_saves_from_path)
 
 
 func import_saves_from_path(src_path: String) -> Dictionary:
@@ -998,23 +985,7 @@ func import_saves_from_path(src_path: String) -> Dictionary:
 
 
 func _request_add_patch_dialog() -> void:
-	if _picker_active:
-		return
-	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
-		_show_status("无法打开系统文件夹选择器。", true)
-		return
-	_picker_active = true
-	if DisplayServer.file_dialog_show("选择外部补丁目录", "", "", false,
-			DisplayServer.FILE_DIALOG_MODE_OPEN_DIR, PackedStringArray(), _on_patch_dir_selected) != OK:
-		_picker_active = false
-		_show_status("无法打开目录选择对话框，请重试。", true)
-
-
-func _on_patch_dir_selected(accepted: bool, paths: PackedStringArray, _index: int) -> void:
-	_picker_active = false
-	if not accepted or paths.is_empty():
-		return
-	add_external_patch_dir(paths[0])
+	_pick_path("选择外部补丁目录", DisplayServer.FILE_DIALOG_MODE_OPEN_DIR, PackedStringArray(), add_external_patch_dir)
 
 
 func add_external_patch_dir(dir_uri: String) -> Dictionary:

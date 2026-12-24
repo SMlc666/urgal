@@ -55,13 +55,27 @@ var _font_panel := preload("res://core/launcher/mobile/font_panel.gd").new()
 var _settings_panel := preload("res://core/launcher/mobile/settings_panel.gd").new()
 var _manage_panel := preload("res://core/launcher/mobile/game_manage_panel.gd").new()
 var _filter_panel := preload("res://core/launcher/mobile/filter_panel.gd").new()
+var _panels: Array[Control] = [_font_panel, _settings_panel, _manage_panel, _filter_panel]
+var _active_page: Control = _stack
 var _large := false
 var _palette: Dictionary = ThemeUtil.LIGHT
 var _applied_dark := false
 var _last_title := ""
 var _last_engine_id := ""
-var gesture_insets := Vector4i.ZERO
+var gesture_insets := Vector4i.ZERO:
+	set(value):
+		gesture_insets = value
+		if is_node_ready():
+			_fit()
 const APPEARANCE := "user://urgal-appearance.cfg"
+
+
+func configure_host(engines: UrgalEngineRegistry, tree_grants: Variant, save_root: String, map_tree := Callable()) -> void:
+	registry = engines
+	grants = tree_grants
+	_manage_panel.save_root = save_root
+	if map_tree.is_valid():
+		read_root = map_tree
 
 
 func _ready() -> void:
@@ -89,13 +103,13 @@ func reload() -> void:
 	_present()
 	_rebuild_shelf()
 	if grants == null:
-		_error("此安装包缺少目录选择功能，请更新 Urgal。")
+		show_error("此安装包缺少目录选择功能，请更新 Urgal。")
 		_primary.disabled = true
 	elif not current.is_empty():
 		if grants.has_read_grant(current):
 			_validate(current)
 		else:
-			_error("已失去上次的目录权限。请重新选择游戏文件夹，存档仍保留在本机。")
+			show_error("已失去上次的目录权限。请重新选择游戏文件夹，存档仍保留在本机。")
 
 
 func refresh_grants() -> void:
@@ -108,6 +122,8 @@ func refresh_grants() -> void:
 
 
 func record_launch_success(path: String, title: String, engine_id := "", game_id := "") -> void:
+	current = path
+	freshly_picked = false
 	var resolved_title := title if not title.is_empty() else _last_title
 	var resolved_engine := engine_id if not engine_id.is_empty() else _last_engine_id
 	store.upsert_game(path, resolved_title, resolved_engine, -1, true, game_id)
@@ -207,7 +223,7 @@ func _set_status_badge(text: String, kind: String) -> void:
 	_status_badge.show()
 
 
-func _error(reason: String) -> void:
+func show_error(reason: String) -> void:
 	_busy = false
 	_primary.disabled = false
 	_other.disabled = false
@@ -229,14 +245,14 @@ func _choose() -> void:
 	if _busy or _picker:
 		return
 	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
-		_error("无法打开系统文件选择器。请启用系统的文件应用后重试。")
+		show_error("无法打开系统文件选择器。请启用系统的文件应用后重试。")
 		return
 	_picker = true
 	_working("等待选择文件夹…")
 	if DisplayServer.file_dialog_show("选择游戏文件夹", "", "", false,
 			DisplayServer.FILE_DIALOG_MODE_OPEN_DIR, PackedStringArray(), _selected) != OK:
 		_picker = false
-		_error("无法打开系统文件选择器，请重试。")
+		show_error("无法打开系统文件选择器，请重试。")
 
 
 func _selected(accepted: bool, paths: PackedStringArray, _index: int) -> void:
@@ -245,7 +261,7 @@ func _selected(accepted: bool, paths: PackedStringArray, _index: int) -> void:
 	if not accepted or paths.is_empty():
 		return
 	if paths.size() != 1 or not UrgalResourcePath.is_tree(paths[0]):
-		_error("请选择本机存储中的一个游戏文件夹。")
+		show_error("请选择本机存储中的一个游戏文件夹。")
 		return
 	_validate(paths[0], false, true)
 
@@ -265,7 +281,7 @@ func _select_saved_game(uri: String, launch_now := false) -> void:
 	if _busy or _picker:
 		return
 	if grants == null or not grants.has_read_grant(uri):
-		_error("该游戏目录权限已失效，请重新选择对应的游戏文件夹。")
+		show_error("该游戏目录权限已失效，请重新选择对应的游戏文件夹。")
 		_choose()
 		return
 	_validate(uri, launch_now, false)
@@ -278,13 +294,13 @@ func _remove_saved_game(uri: String) -> void:
 	if backup.is_empty():
 		return
 	if not store.remove_game(uri):
-		_error("无法移除书架条目：保存配置失败，目录授权未改动。")
+		show_error("无法移除书架条目：保存配置失败，目录授权未改动。")
 		return
 	if grants != null and grants.has_method("release_tree"):
 		if not bool(grants.release_tree(uri)):
 			store.restore_game(backup)
 			_rebuild_shelf()
-			_error("无法释放目录授权配置，已保留该书架条目。")
+			show_error("无法释放目录授权配置，已保留该书架条目。")
 			return
 	if grants != null and grants.has_method("release_tree"):
 		for extra_dir: String in backup.get("extra_patch_dirs", PackedStringArray()):
@@ -305,7 +321,7 @@ func _remove_saved_game(uri: String) -> void:
 		if grants != null and grants.has_read_grant(current):
 			_validate(current)
 		else:
-			_error("已失去上次的目录权限。请重新选择游戏文件夹，存档仍保留在本机。")
+			show_error("已失去上次的目录权限。请重新选择游戏文件夹，存档仍保留在本机。")
 
 
 func _validate(path: String, launch := false, picked := false) -> void:
@@ -316,7 +332,7 @@ func _validate(path: String, launch := false, picked := false) -> void:
 	_checking_picker = picked
 	_launch_after_check = launch
 	if registry == null or _check.start(registry.inspect_mobile_directory.bind(read_root.call(path))) != OK:
-		_error("无法检查文件夹，请重试。")
+		show_error("无法检查文件夹，请重试。")
 
 
 func _process(_delta: float) -> void:
@@ -328,7 +344,7 @@ func _process(_delta: float) -> void:
 			candidate = ""
 			freshly_picked = false
 			_present()
-		_error(result.reason if result is Dictionary else "无法读取文件，请重新选择本机文件夹。")
+		show_error(result.reason if result is Dictionary else "无法读取文件，请重新选择本机文件夹。")
 		return
 	candidate = _checking_path
 	freshly_picked = _checking_picker
@@ -355,7 +371,7 @@ func _label(item: Label, words: String, pixels: int, soft := false) -> void:
 	_stack.add_child(item)
 
 
-func _button(item: Button, primary: bool, action: Callable) -> void:
+func add_shelf_button(item: Button, primary: bool, action: Callable) -> void:
 	item.custom_minimum_size.y = 56
 	item.set_meta("pixels", 17)
 	item.set_meta("primary", primary)
@@ -375,31 +391,15 @@ func _build() -> void:
 	_scroll.add_child(center)
 	center.add_child(_stack)
 
-	_font_panel.hide()
-	center.add_child(_font_panel)
-	_font_panel.closed.connect(_close_subpanel)
-
 	_settings_panel.store = store
-	_settings_panel.hide()
-	center.add_child(_settings_panel)
-	_settings_panel.closed.connect(_close_subpanel)
+	for panel: Control in _panels:
+		panel.hide()
+		center.add_child(panel)
+		var parent: Control = _manage_panel if panel == _filter_panel else _stack
+		panel.connect(&"closed", _on_page_closed.bind(panel, parent))
 	_settings_panel.preferences_changed.connect(_on_preferences_changed)
-
-	_manage_panel.store = store
-	_manage_panel.registry = registry
-	_manage_panel.grants = grants
-	_manage_panel.read_root = read_root
-	_manage_panel.cover_cache_dir = cover_cache_dir
-	_manage_panel.hide()
-	center.add_child(_manage_panel)
-	_manage_panel.closed.connect(_close_subpanel)
 	_manage_panel.cover_changed.connect(_rebuild_shelf)
 	_manage_panel.filter_panel_requested.connect(_open_filter_panel)
-
-	_filter_panel.store = store
-	_filter_panel.hide()
-	center.add_child(_filter_panel)
-	_filter_panel.closed.connect(_close_filter_panel)
 
 	_stack.add_theme_constant_override("separation", 14)
 
@@ -431,8 +431,8 @@ func _build() -> void:
 	_label(_heading, "", 31, false)
 	_label(_description, "", 17, true)
 	_label(_message, "", 16, false)
-	_button(_primary, true, _open)
-	_button(_other, false, _choose)
+	add_shelf_button(_primary, true, _open)
+	add_shelf_button(_other, false, _choose)
 	_label(_footer_hint, "仅使用所选目录的读取权限", 14, true)
 
 	_shelf_box.add_theme_constant_override("separation", 10)
@@ -586,26 +586,45 @@ func _rebuild_shelf() -> void:
 	_shelf_box.show()
 
 
+func _show_page(page: Control) -> void:
+	if _active_page != page:
+		_active_page.hide()
+		_active_page = page
+	page.show()
+	_scroll.scroll_vertical = 0
+
+
+func _on_page_closed(page: Control, parent: Control) -> void:
+	if page != _active_page:
+		return # A delayed close belongs to the page that issued it.
+	_show_page(parent)
+	if parent == _manage_panel:
+		_manage_panel.refresh()
+
+
+## True means the library owns Back (including an in-flight file picker).
+## The session only decides whether to quit if the shelf declines it.
+func handle_back_request() -> bool:
+	if _busy or _picker:
+		return true
+	if _active_page == _stack:
+		return false
+	_active_page.call(&"cancel")
+	return true
+
+
 func _open_fonts() -> void:
 	if _busy or _picker:
 		return
-	_stack.hide()
-	_settings_panel.hide()
-	_manage_panel.hide()
-	_filter_panel.hide()
+	_show_page(_font_panel)
 	_font_panel.open()
-	_scroll.scroll_vertical = 0
 
 
 func _open_settings() -> void:
 	if _busy or _picker:
 		return
-	_stack.hide()
-	_font_panel.hide()
-	_manage_panel.hide()
-	_filter_panel.hide()
+	_show_page(_settings_panel)
 	_settings_panel.open()
-	_scroll.scroll_vertical = 0
 
 
 func _open_manage(uri: String) -> void:
@@ -616,21 +635,8 @@ func _open_manage(uri: String) -> void:
 	_manage_panel.grants = grants
 	_manage_panel.read_root = read_root
 	_manage_panel.cover_cache_dir = cover_cache_dir
-	_stack.hide()
-	_font_panel.hide()
-	_settings_panel.hide()
-	_filter_panel.hide()
+	_show_page(_manage_panel)
 	_manage_panel.open_game(uri)
-	_scroll.scroll_vertical = 0
-
-
-func _close_subpanel() -> void:
-	_font_panel.hide()
-	_settings_panel.hide()
-	_manage_panel.hide()
-	_filter_panel.hide()
-	_stack.show()
-	_scroll.scroll_vertical = 0
 
 
 func _on_preferences_changed() -> void:
@@ -649,21 +655,12 @@ func _toggle_type() -> void:
 
 
 func _open_filter_panel(uri: String) -> void:
+	if _active_page != _manage_panel or uri != _manage_panel.active_uri:
+		return
 	_filter_panel.store = store
-	_stack.hide()
-	_font_panel.hide()
-	_settings_panel.hide()
-	_manage_panel.hide()
+	_show_page(_filter_panel)
 	_filter_panel.open_game(uri)
 
-
-func _close_filter_panel() -> void:
-	_filter_panel.hide()
-	if not _manage_panel.active_uri.is_empty():
-		_manage_panel.show()
-		_manage_panel.refresh()
-	else:
-		_close_subpanel()
 
 func _apply_appearance() -> void:
 	_applied_dark = is_dark_theme()
@@ -712,10 +709,8 @@ func _fit() -> void:
 	var safe := safe_rect(self, gesture_insets)
 	_scroll.position = safe.position + Vector2(16, 12)
 	_stack.custom_minimum_size.x = clampf(safe.size.x - 56, 1, 440)
-	_font_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
-	_settings_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
-	_manage_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
-	_filter_panel.custom_minimum_size.x = _stack.custom_minimum_size.x
+	for panel: Control in _panels:
+		panel.custom_minimum_size.x = _stack.custom_minimum_size.x
 	_scroll.size = (safe.size - Vector2(32, 24)).max(Vector2.ONE)
 
 

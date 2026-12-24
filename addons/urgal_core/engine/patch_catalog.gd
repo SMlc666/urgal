@@ -11,7 +11,7 @@ static func resolve(
 ) -> Dictionary:
 	var extra_dirs := _to_string_array(options.get("extra_dirs", []))
 	var disabled_ids := _to_string_set(options.get("disabled_ids", []))
-	var priority_order := _to_string_array(options.get("priority_order", []))
+	var ranks := _priority_ranks(options)
 
 	var manifest_paths := _discover_all_manifests(game_dir, extra_dirs)
 	if manifest_paths.is_empty():
@@ -31,12 +31,7 @@ static func resolve(
 			continue
 		manifests.append(manifest)
 
-	if manifests.is_empty():
-		return {"ok": true, "error": "", "ordered": []}
-
-	_apply_priority_order(manifests, priority_order)
-
-	var resolved: Dictionary = UrgalPatchManifest.resolve_for_game(manifests, engine_id, game_id, game_dir)
+	var resolved := _plan_for_game(manifests, engine_id, game_id, game_dir, ranks)
 	if not bool(resolved.get("ok", false)):
 		var errs: Array = resolved.get("errors", [])
 		var err_parts: PackedStringArray = PackedStringArray()
@@ -63,7 +58,7 @@ static func inspect(
 ) -> Dictionary:
 	var extra_dirs := _to_string_array(options.get("extra_dirs", []))
 	var disabled_ids := _to_string_set(options.get("disabled_ids", []))
-	var priority_order := _to_string_array(options.get("priority_order", []))
+	var ranks := _priority_ranks(options)
 
 	var manifest_paths := _discover_all_manifests(game_dir, extra_dirs)
 	var items: Array[Dictionary] = []
@@ -136,28 +131,10 @@ static func inspect(
 			"overlay_count": 0,
 		})
 
-	_apply_priority_order(enabled_manifests, priority_order)
-	var resolve_errors := PackedStringArray()
-	if not enabled_manifests.is_empty():
-		var res := UrgalPatchManifest.resolve_for_game(enabled_manifests, engine_id, game_id, game_dir)
-		if not bool(res.get("ok", false)):
-			for err_item: Variant in res.get("errors", []):
-				resolve_errors.append(str(err_item))
-
+	var plan := _plan_for_game(enabled_manifests, engine_id, game_id, game_dir, ranks)
+	var resolve_errors := PackedStringArray(plan.get("errors", []))
 	items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		var ia := priority_order.find(String(a["id"]))
-		var ib := priority_order.find(String(b["id"]))
-		if ia >= 0 and ib >= 0 and ia != ib:
-			return ia < ib
-		if ia >= 0 and ib < 0:
-			return true
-		if ia < 0 and ib >= 0:
-			return false
-		var pa := int(a["priority"])
-		var pb := int(b["priority"])
-		if pa != pb:
-			return pa < pb
-		return String(a["id"]) < String(b["id"])
+		return _comes_before(a.id, a.priority, b.id, b.priority, ranks)
 	)
 
 	return {
@@ -201,36 +178,38 @@ static func apply(
 	return {"ok": true, "error": "", "applied": total_applied}
 
 
-static func _apply_priority_order(manifests: Array, priority_order: PackedStringArray) -> void:
-	if priority_order.is_empty():
-		return
-	# Build total deterministic layer order: explicit priority_order first, then remaining manifests by (priority, id).
-	var ordered: Array[UrgalPatchManifest] = []
-	var seen := {}
-	for pid: String in priority_order:
-		for m: UrgalPatchManifest in manifests:
-			if m.id == pid and not seen.has(m.id):
-				ordered.append(m)
-				seen[m.id] = true
-	var rest: Array[UrgalPatchManifest] = []
-	for m: UrgalPatchManifest in manifests:
-		if not seen.has(m.id):
-			rest.append(m)
-	rest.sort_custom(func(a: UrgalPatchManifest, b: UrgalPatchManifest) -> bool:
-		if a.priority == b.priority:
-			return a.id < b.id
-		return a.priority < b.priority
-	)
-	ordered.append_array(rest)
+static func _priority_ranks(options: Dictionary) -> Dictionary:
+	var ranks := {}
+	for id: String in _to_string_array(options.get("priority_order", [])):
+		ranks[id] = ranks.size()
+	return ranks
 
-	# Assign strictly non-overlapping layer bands [band_base, band_base + PATCH_LAYER_STRIDE - 1]
-	# while preserving intra-patch overlay relative priority order.
-	for layer_idx in ordered.size():
-		var m := ordered[layer_idx]
-		var band_base := (layer_idx + 1) * PATCH_LAYER_STRIDE
-		m.priority = band_base
-		_reband_overlays(m.file_overlays, band_base)
-		_reband_overlays(m.archive_overlays, band_base)
+
+static func _comes_before(a_id: String, a_priority: int, b_id: String, b_priority: int, ranks: Dictionary) -> bool:
+	var a_rank := int(ranks.get(a_id, ranks.size()))
+	var b_rank := int(ranks.get(b_id, ranks.size()))
+	if a_rank != b_rank:
+		return a_rank < b_rank
+	return a_id < b_id if a_priority == b_priority else a_priority < b_priority
+
+
+static func _plan_for_game(manifests: Array, engine_id: String, game_id: String, game_dir: String, ranks: Dictionary) -> Dictionary:
+	var active: Array[UrgalPatchManifest] = []
+	for m: UrgalPatchManifest in manifests:
+		if m.matches_engine(engine_id):
+			active.append(m)
+	if not ranks.is_empty():
+		# Only this family's patches can consume its layers. Display and
+		# runtime use the same order; dependency/hash validation stays final.
+		active.sort_custom(func(a: UrgalPatchManifest, b: UrgalPatchManifest) -> bool:
+			return _comes_before(a.id, a.priority, b.id, b.priority, ranks)
+		)
+		for i in active.size():
+			var m := active[i]
+			m.priority = (i + 1) * PATCH_LAYER_STRIDE
+			_reband_overlays(m.file_overlays, m.priority)
+			_reband_overlays(m.archive_overlays, m.priority)
+	return UrgalPatchManifest.resolve_for_game(active, engine_id, game_id, game_dir)
 
 
 static func _reband_overlays(overlays: Array[Dictionary], band_base: int) -> void:
