@@ -157,11 +157,28 @@ def source_guard_fixture(*windows):
 def _report_generated_decoder_failure(decode, launch=subprocess.run):
     """Only expose fixed categories from the generated Windows decoder invocation."""
     def observed(start, stop):
-        stdout = "unobserved"
+        stdout, create_ms, created_at = "unobserved", "unobserved", None
+        popen = subprocess.Popen
+
+        def elapsed_ms(start, finish):
+            return min(60_000, max(0, round((finish - start) * 1000)))
+
+        def timed_popen(*args, **kwargs):
+            nonlocal create_ms, created_at
+            started = monotonic()
+            try:
+                process = popen(*args, **kwargs)
+            finally:
+                create_ms = elapsed_ms(started, monotonic())
+            created_at = monotonic()
+            return process
 
         def invoke(*args, **kwargs):
             nonlocal stdout
-            proc = launch(*args, **kwargs)
+            # Observe only the generated decoder's process creation. The
+            # same subprocess.run still owns communication, timeout and reap.
+            with patch.object(subprocess, "Popen", timed_popen):
+                proc = launch(*args, **kwargs)
             count = len(proc.stdout)  # The production invocation captures bytes.
             stdout = "empty" if count == 0 else "oversize" if count > 0x20000 else "bounded"
             return proc
@@ -188,9 +205,12 @@ def _report_generated_decoder_failure(decode, launch=subprocess.run):
                     result = "stdout_rejected"
                 code = code if type(code) is int and -(1 << 31) <= code < (1 << 32) else "none"
                 stage = "queue" if (start, stop) == (locator.CALLBACK, RETURNS[-1]) else "paint"
-                elapsed = min(60_000, max(0, round((monotonic() - started) * 1000)))
+                finished = monotonic()
+                elapsed = elapsed_ms(started, finished)
+                post_create_ms = elapsed_ms(created_at, finished) if created_at is not None else "unobserved"
                 print(f"ENTIS_GENERATED_LLVM_REFUSED stage={stage} result={result} "
-                      f"stdout={stdout} code={code} elapsed_ms={elapsed}", file=sys.stderr)
+                      f"stdout={stdout} code={code} elapsed_ms={elapsed} "
+                      f"create_ms={create_ms} post_create_ms={post_create_ms}", file=sys.stderr)
             raise
     return observed
 
@@ -269,7 +289,27 @@ class StaticLocatorTests(unittest.TestCase):
                 self.assertNotIn("paint", got)
                 launch.assert_called_once()
                 self.assertRegex(captured.getvalue(), r"\AENTIS_GENERATED_LLVM_REFUSED stage=queue "
-                                 rf"result={result} stdout={stdout} code={code} elapsed_ms=[0-9]+\n\Z")
+                                 rf"result={result} stdout={stdout} code={code} elapsed_ms=[0-9]+ "
+                                 r"create_ms=unobserved post_create_ms=unobserved\n\Z")
+
+    def test_generated_decoder_failure_reports_real_process_creation_separately(self):
+        # A tiny generated process exercises the actual subprocess.run
+        # transport, not the original executable or production disassembler.
+        def launch(_argv, **kwargs):
+            return subprocess.run([sys.executable, "-B", "-c", "raise SystemExit(23)"], **kwargs)
+
+        tool = MagicMock()
+        tool.is_file.return_value = True
+        with patch.object(locator, "os", SimpleNamespace(name="nt")), \
+                patch.object(locator, "Path", return_value=tool), \
+                contextlib.redirect_stderr(io.StringIO()) as captured:
+            got = inspect(fixture(timer=False), _report_generated_decoder_failure(decoder("generated.exe"), launch))
+        self.assertEqual((got["reason"], got["queue"]), ("disassembly_unverified", "both_calls_verified"))
+        self.assertNotIn("queue_ecx", got)
+        self.assertNotIn("paint", got)
+        self.assertRegex(captured.getvalue(), r"\AENTIS_GENERATED_LLVM_REFUSED stage=queue "
+                         r"result=nonzero_exit stdout=unobserved code=23 elapsed_ms=[0-9]+ "
+                         r"create_ms=[0-9]+ post_create_ms=[0-9]+\n\Z")
 
     def test_unique_paint_view_shape_still_manual_only(self):
         got = self.run_fixture()

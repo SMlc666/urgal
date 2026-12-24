@@ -18,12 +18,12 @@ from compare import (EXPLORE_REASONS, Refused, _discovery_view, _header, _read_a
 from native.hy_sr_dispatch import FINGERPRINT
 from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWaiter, TitleOfferChanged,
                                         TitleOfferHostDeadline, read_title_arm_audit, read_title_offer_audit,
-                                        run_title_action, wait_closed_title_offer)
+                                        run_title_action, wait_closed_title_offer, wait_closed_title_selector)
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import observe_owned_window
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
-from title_channel import (HY_AUTHORED_ADAPTER, HY_STATES, accepted_action, scene_state,
-                           start_hy_authored_title_port)
+from title_channel import (HY_AUTHORED_ADAPTER, HY_POINTER_ADAPTER, HY_STATES, accepted_action, scene_state,
+                           start_hy_authored_title_port, start_hy_authored_pointer_port)
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 REFUSALS = frozenset({
@@ -35,7 +35,8 @@ REFUSALS = frozenset({
 
 WINDOW_STATES = frozenset({"dialog", "foreground_expected", "background_expected",
                            "foreground_other", "background_other", "hidden", "unknown", "absent"})
-PORT_CLEANUP_PHASES = frozenset({"port_close", "port_process_cleanup", "port_temp_cleanup"})
+PORT_CLEANUP_PHASES = frozenset({"port_close", "port_process_cleanup", "port_temp_cleanup",
+                                 "port_child_exit", "port_save_scope"})
 
 
 FAILURE_REASONS = EXPLORE_REASONS | frozenset({
@@ -62,23 +63,28 @@ def _failure(phase, error=None, reason=None):
     return {"phase": phase, "reason": reason, "exception": kind}
 
 
-def title_profile(tree):
+def title_profile(tree, *, retained=False):
     if type(tree) is not str or re.fullmatch(r"[0-9a-f]{40}", tree) is None:
         raise Refused("unsupported_fingerprint")
-    raw = {"schema": 1, "id": "hy_authored_title_native_observation",
-           "left": LEFT, "right": {"adapter": HY_AUTHORED_ADAPTER, "fingerprint": tree},
-           "events": {"scene.ready": {"fields": {"scene": "str"}},
+    fields = {"scene": "str", "selection": "str"} if retained else {"scene": "str"}
+    raw = {"schema": 1, "id": ("hy_authored_title_native_observation_retained" if retained
+                               else "hy_authored_title_native_observation"),
+           "left": LEFT, "right": {"adapter": HY_POINTER_ADAPTER if retained else HY_AUTHORED_ADAPTER,
+                                  "fingerprint": tree},
+           "events": {"scene.ready": {"fields": fields},
                       "action.accepted": {"fields": {"name": "str"}}},
            "route": [{"expect": "scene.ready"}]}  # Required v1 shape; explore never drives this.
     return load_profile(BytesIO(json.dumps(raw).encode("ascii")))
 
 
 class OriginalTitle:
-    def __init__(self, live, header, diagnostics, progress, *, timeout=TITLE_TIMEOUT, offers=None):
+    def __init__(self, live, header, diagnostics, progress, *, timeout=TITLE_TIMEOUT, offers=None,
+                 semantic_followup=None):
         self.header = header
         self.offers = offers if offers is not None else ClosedOfferWaiter()
         self.api = live.ui.exports_sync
         self.live, self.diagnostics, self.progress = live, diagnostics, progress
+        self.semantic_followup = semantic_followup
         self.bound = self._offer(timeout, "original_offer")
         if self.bound is None:
             self._offer_failure("original_offer", self._no_offer_reason())
@@ -151,8 +157,20 @@ class OriginalTitle:
             self._offer_failure(phase, self._no_offer_reason() if current is None else "offer_changed")
             raise Refused("explore_view")
         self.progress("title_revalidated")
-        return {"state": scene_state("title"), "enabled": list(self.bound["controls"]),
-                "terminal": False}
+        state = scene_state("title")
+        if self.semantic_followup is not None:
+            state["fields"]["selection"] = "none"  # Title has no song selection.
+        return {"state": state, "enabled": list(self.bound["controls"]), "terminal": False}
+
+    def reobserve_selector(self):
+        if not self.spent or not self._alive():
+            return False
+        try:
+            return (wait_closed_title_selector(self.api, self.bound["id"], self._alive, waiter=self.offers)
+                    and observe_owned_window(self.live.pid, size=(640, 480)) == "foreground_expected"
+                    and self._alive())
+        except Exception:
+            return False  # Owned teardown must reap any timed-out RPC before publication.
 
     def _action(self, name):
         if self.spent or name not in self.bound["controls"] or name not in self.actions:
@@ -183,16 +201,15 @@ class OriginalTitle:
                 "native_action_unavailable"}):
             self.diagnostics["action"]["pointer_audit"] = pointer_audit
 
-        # Native semantic observation does not certify which host input was
-        # consumed or a complete comparable delivered window. Never return
-        # an action.accepted row to the strict explorer. The opted-in
-        # diagnostic may separately observe the ordinary right destination
-        # after this owned original closes; it does not change this refusal.
+        # This separate observational callback runs with both actual
+        # processes still owned. It never produces left action.accepted.
+        if self.semantic_followup is not None:
+            self.semantic_followup(self, self.diagnostics["action"])
         raise Refused("explore_action_receipt")
 
 
 @contextmanager
-def start_hy_original_title(game, profile, diagnostics, progress):
+def start_hy_original_title(game, profile, diagnostics, progress, *, semantic_followup=None):
     if profile.get("left") != LEFT:
         raise Refused("unsupported_fingerprint")
     diagnostics["owned_close_completed"] = False
@@ -215,7 +232,7 @@ def start_hy_original_title(game, profile, diagnostics, progress):
                             ui_only=True, pointer_title=True) as live:
             phase = "original_offer"
             title = OriginalTitle(live, {"schema": 1, **LEFT, "status": "ready"},
-                                  diagnostics, progress, offers=offers)
+                                  diagnostics, progress, offers=offers, semantic_followup=semantic_followup)
             phase = "original_use"
             yield title
         diagnostics["owned_close_completed"] = True
@@ -266,9 +283,10 @@ def _native_semantic_destination(action):
     return None
 
 
-def _observe_semantic_destination(profile, port, diagnostics, action, progress):
+def _observe_semantic_destination(profile, port, diagnostics, action, progress, *, original=None):
     source = _native_semantic_destination(action)
-    if (source is None or diagnostics.get("owned_close_completed") is not True
+    retained = original is not None
+    if (source is None or (not retained and diagnostics.get("owned_close_completed") is not True)
             or diagnostics.get("original_cleanup_failure") or diagnostics.get("original_failure")
             or diagnostics.get("title_candidates") != PAIR):
         return None
@@ -276,14 +294,23 @@ def _observe_semantic_destination(profile, port, diagnostics, action, progress):
               "original": {"native_observation": source, "scene": "song_select",
                            "host_attributed": False, "catalog_complete": False},
               "strict_comparison": "not_run", "render_comparison": "not_run"}
+    if retained:
+        result["lifecycle"] = "retained_pair"
+        result["original"]["selector_revalidated"] = False
+        if not original.reobserve_selector():
+            return {**result, "status": "original_unverified", "reason": "selector_before"}
     phase = "port_offer"
     try:
-        # Same parked right child from the matching inspected title, with
-        # the original already closed. Its normal viewport driver performs
-        # its own live owner/target recheck before sending any input.
-        view = _discovery_view(profile, port)
-        if (_header(profile, "right", port.header) != "ready"
-                or view != (_state_key(scene_state("title")), tuple(sorted(PAIR)), False)
+        # Same parked right child from the matching inspected title. The
+        # retained lane also has the original alive and freshly reobserved.
+        state = scene_state("title")
+        if retained:
+            state["fields"]["selection"] = "none"
+        expected_view = (_state_key(state), tuple(sorted(PAIR)), False)
+        if retained:
+            expected_view += (False,)
+        view = _discovery_view(profile, port, include_catalog=retained)
+        if (_header(profile, "right", port.header) != "ready" or view != expected_view
                 or not callable(port.actions.get("free_play"))):
             raise Refused("explore_view")
         phase = "port_action"
@@ -293,14 +320,26 @@ def _observe_semantic_destination(profile, port, diagnostics, action, progress):
             raise Refused("explore_action_receipt")
         scene = rows[-1]["fields"].get("scene")
         phase = "port_settlement"
-        if (scene not in HY_STATES or rows[-1] != scene_state(scene)
-                or _discovery_view(profile, port) != (_state_key(rows[-1]), (), True)):
+        after = _discovery_view(profile, port, include_catalog=retained)
+        if scene not in HY_STATES or _state_key(rows[-1]) != after[0]:
             raise Refused("explore_settlement")
-        # The right terminal is a bounded channel leaf, not the end of the
-        # game. Both catalogs and all cross-side frame windows are unknown.
+        if retained:
+            if after[2:] != (False, False) or port.history != ["free_play"] or rows[-1]["t_us"] != 0:
+                raise Refused("explore_settlement")
+        elif rows[-1] != scene_state(scene) or after != (_state_key(rows[-1]), (), True):
+            raise Refused("explore_settlement")
         progress("port_semantic_ready")
         result["port"] = {"action_accepted": True, "scene": scene,
                           "cpu_settled": True, "catalog_complete": False}
+        if retained:
+            # Both processes still exist at this point. Do not substitute
+            # the already latched native result for a new closed UI pump.
+            if not original.reobserve_selector():
+                return {**result, "status": "original_unverified", "reason": "selector_after"}
+            result["original"]["selector_revalidated"] = True
+            phase = "port_revalidate"
+            if _discovery_view(profile, port, include_catalog=True) != after:
+                raise Refused("explore_settlement")
         result["status"] = ("same_semantic_destination" if scene == result["original"]["scene"]
                             else "different_semantic_destination")
     except Exception:
@@ -310,15 +349,23 @@ def _observe_semantic_destination(profile, port, diagnostics, action, progress):
     return result
 
 
+def _retained_followup(profile, diagnostics, pair, progress, original, action):
+    if "advisory" not in pair and "port" in pair:
+        pair["advisory"] = _observe_semantic_destination(
+            profile, pair["port"], diagnostics, action, progress, original=original)
+
+
 @contextmanager
 def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, progress,
-                   semantic_observation=False):
+                   semantic_observation=False, retained=None):
     phase = "port_validate"
     body_error = None
     prior_action = diagnostics.get("action")
     advisory = None
-    if semantic_observation:
+    if semantic_observation or retained is not None:
         diagnostics.pop("semantic_observation", None)
+    if retained is not None:
+        retained.clear()
 
     def advance(step):
         nonlocal phase
@@ -326,15 +373,20 @@ def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         progress(step)
 
     try:
-        with start_hy_authored_title_port(godot, profile, game, port_tree=port_tree,
-                                          project=project, progress=advance) as port:
+        factory = start_hy_authored_pointer_port if retained is not None else start_hy_authored_title_port
+        with factory(godot, profile, game, port_tree=port_tree, project=project, progress=advance) as port:
+            if retained is not None:
+                retained["port"] = port
             try:
                 yield port
                 # The strict explorer has already refused the left action.
                 # In this right-first scope the left owner has closed; never
                 # use an older attempt's observation or a historical log.
                 current_action = diagnostics.get("action")
-                if semantic_observation and current_action is not prior_action:
+                if retained is not None:
+                    if diagnostics.get("owned_close_completed") is True and not diagnostics.get("original_cleanup_failure"):
+                        advisory = retained.get("advisory")
+                elif semantic_observation and current_action is not prior_action:
                     advisory = _observe_semantic_destination(profile, port, diagnostics, current_action, advance)
             except Exception as exc:
                 body_error = exc
@@ -349,7 +401,7 @@ def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, pro
                 else:
                     progress("port_abort_closed")
                 raise
-        if advisory is not None:
+        if advisory is not None and (retained is None or port._closed is True):
             diagnostics["semantic_observation"] = advisory  # right owner closed as well
     except Exception as exc:
         if body_error is not None:
@@ -363,6 +415,9 @@ def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         if isinstance(exc, Refused):
             raise
         raise Refused("adapter_unavailable") from exc
+    finally:
+        if retained is not None:
+            retained.clear()
 
 
 def outcome(game, godot, run, codec, *, root=ROOT):
@@ -393,7 +448,7 @@ def outcome(game, godot, run, codec, *, root=ROOT):
         if code or invoke(["git", "diff", "--quiet", "HEAD", "--"], root, run, env, timeout=10)[0]:
             raise Refused("unsupported_fingerprint")
         tree = receipt.strip().decode("ascii", errors="replace")
-        profile = title_profile(tree)
+        profile = title_profile(tree, retained=True)
         phase = "bootstrap_prepare"
         if invoke([sys.executable, str(root / "tools/prepare_entis_player.py")],
                   root, run, env, timeout=55)[0]:
@@ -407,10 +462,12 @@ def outcome(game, godot, run, codec, *, root=ROOT):
         install_attempted = True
         shutil.copyfile(codec, installed)
         phase = "explore"
-        report = explore(profile, partial(start_hy_original_title, game, profile, diagnostic, progress),
+        pair = {}
+        report = explore(profile, partial(start_hy_original_title, game, profile, diagnostic, progress,
+                                 semantic_followup=partial(_retained_followup, profile, diagnostic, pair, progress)),
                          partial(_observed_port, godot, profile, game, port_tree=tree, project=root,
-                                 diagnostics=diagnostic, progress=progress, semantic_observation=True),
-                         max_edges=1, max_depth=1, prepare_right_first=True)
+                                 diagnostics=diagnostic, progress=progress, retained=pair),
+                         max_edges=1, max_depth=1, prepare_right_first=True, continuous=True)
         code = smoke_exit(report, diagnostic)
     except Exception as exc:
         failure = _failure(phase, exc)

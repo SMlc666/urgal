@@ -370,6 +370,137 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 self.assertEqual(adapter.smoke_exit(result, self.diag), 3 if native_kind == "observed" else 2)
 
 
+    def test_retained_pair_is_one_owned_process_per_side_with_new_source_endpoint_checks(self):
+        # Real ordinary OwnedPort child protocol and cleanup, using a tiny
+        # generated child instead of a stock game/Godot executable.
+        import sys
+        from owned_explorer_pipe import OwnedPort
+        child = r"""
+import json, os, pathlib, sys
+nonce, mode = sys.argv[1:]
+(pathlib.Path(os.environ["URGAL_OWNED_EXPLORER_SAVE_DIR"])/("symphonic_rain-"+"0"*32)).mkdir()
+def send(kind, step, **fields):
+    print("HY_POINTER_CHANNEL_V1 "+json.dumps(dict(nonce=nonce,kind=kind,step=step,**fields)),flush=True)
+send("offer",0,state={"scene":"title"},enabled=["start","free_play"])
+step=0
+while True:
+    value=sys.stdin.buffer.read(len(nonce)+4)
+    prefix=(nonce+":"+str(step)+":").encode()
+    if value==prefix+b"X":
+        send("closed",step)
+        sys.exit(2 if mode=="right_cleanup" else 0)
+    if step!=0 or value!=prefix+b"F": sys.exit(2)
+    step+=1
+    state={"scene":"story_wait"} if mode=="wrong_story" else {"scene":"song_select","selection":"SR01"}
+    send("action",step,accepted="free_play",state=state,enabled=[] if mode=="wrong_story" else ["back"])
+"""
+        actual_popen = subprocess.Popen
+        for mode in ("same", "wrong_story", "before_unready", "after_unready", "left_cleanup", "right_cleanup"):
+            with self.subTest(mode=mode):
+                self.diag.clear()
+                self.pids.clear()
+                self.apis.clear()
+                self.closed.clear()
+                profile = adapter.title_profile("1"*40, retained=True)
+                pair, processes, original_processes, renewals = {}, [], [], []
+
+                def launch(argv, **kwargs):
+                    self.assertIn("--hy-pointer-channel-v1", argv)
+                    self.assertIn("--headless", argv)  # Internal viewport input, no OS focus contention.
+                    self.assertNotIn("--display-driver", argv)
+                    self.assertEqual(self.pids, [])
+                    nonce = argv[argv.index("--hy-pointer-channel-v1")+1]
+                    proc = actual_popen([sys.executable, "-u", "-c", child, nonce, mode], **kwargs)
+                    processes.append(proc)
+                    return proc
+
+                @contextmanager
+                def source(*args, **kwargs):
+                    with self.owned(*args, **kwargs) as live:
+                        self.assertEqual(len(processes), 1)
+                        proc = processes[0]
+                        self.assertIsNone(proc.poll())
+                        original_proc = actual_popen([sys.executable, "-u", "-c", "import sys; sys.stdin.buffer.read()"],
+                                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+                        original_processes.append(original_proc)
+                        self.assertNotEqual(original_proc.pid, proc.pid)
+                        api = live.ui.exports_sync
+                        api.await_closed_title_arm.return_value = {"status": "armed", "id": live.pid, "point": [61,212]}
+                        api.admit_title_down.return_value = {"id":live.pid, "admitted":True, "reason":"admitted",
+                                                            "closes":1,"matches":1}
+                        api.admit_title_up.return_value = {"id":live.pid, "admitted":True, "reason":"admitted",
+                            "closes":1,"matches":1,"sample":"matched","loss":"none","current":None,"shape":"flat"}
+                        audit = {"id":live.pid,"release":"callback_outside","callback":"outside_scoped",
+                                 "selector":"not_attempted","empty_closes":1,"close_pending":False,
+                                 "native_only":{"callback":"same_empty_pump_returned","selector":"ready",
+                                                "host_attributed":False}}
+                        api.title_action_result.return_value = {"observed":False,"selector_ready":False,
+                                                                "refused":True,"audit":audit}
+                        def renew(generation, timeout):
+                            self.assertEqual((generation, timeout), (91, 1500))
+                            self.assertEqual(self.closed, [])
+                            self.assertIsNone(proc.poll())
+                            self.assertIsNone(original_proc.poll())
+                            port = pair["port"]
+                            self.assertIsInstance(port, OwnedPort)
+                            renewals.append(list(port.history))
+                            if (mode=="before_unready" and len(renewals)==1
+                                    or mode=="after_unready" and len(renewals)==2):
+                                return {"status":"timeout"}
+                            return {"status":"ready","id":generation}
+                        api.await_closed_title_selector.side_effect = renew
+                        try:
+                            yield live
+                        finally:
+                            original_proc.stdin.close()
+                            self.assertEqual(original_proc.wait(timeout=2), 0)
+                    if mode=="left_cleanup":
+                        raise PermissionError("/private/left_cleanup")
+
+                def tap(pid, **kw):
+                    self.assertEqual(pid, 91)
+                    self.assertTrue(kw["before_press"]() and kw["before_release"]())
+
+                with patch.object(adapter, "verified_runtime", return_value=(None,)*4), \
+                        patch.object(adapter, "owned_hy_child", side_effect=source), \
+                        patch.object(adapter, "observe_owned_window", return_value="foreground_expected"), \
+                        patch.object(native_pointer, "observe_owned_window", return_value="foreground_expected"), \
+                        patch.object(native_pointer, "foreground_owned_client", return_value=8), \
+                        patch.object(native_pointer, "tap_owned_client", side_effect=tap), \
+                        patch.object(subprocess, "Popen", side_effect=launch):
+                    report = explore(profile, partial(adapter.start_hy_original_title, "staged", profile,
+                        self.diag, lambda _:None, semantic_followup=partial(
+                            adapter._retained_followup,profile,self.diag,pair,lambda _:None)),
+                        partial(adapter._observed_port,Path(adapter.__file__),profile,adapter.ROOT,
+                            port_tree=profile["right"]["fingerprint"],project=adapter.ROOT,
+                            diagnostics=self.diag,progress=lambda _:None,retained=pair),
+                        max_edges=1,max_depth=1,prepare_right_first=True,continuous=True)
+                self.assertEqual(self.pids, [91])
+                self.assertEqual(self.closed, [91])
+                self.assertEqual((len(processes), len(original_processes)), (1, 1))
+                self.assertIsNotNone(processes[0].poll())
+                self.assertEqual(original_processes[0].poll(), 0)
+                self.assertEqual(pair, {})
+                self.assertEqual(renewals, [[]] if mode=="before_unready" else [[],["free_play"]])
+                self.assertEqual(report["status"], "not_run")
+                if mode not in ("left_cleanup", "right_cleanup"):
+                    self.assertEqual(report["results"][1]["first"], {"kind":"explore_action_receipt","side":"left"})
+                    observed=self.diag["semantic_observation"]
+                    self.assertEqual((observed["strict_comparison"],observed["render_comparison"]),("not_run","not_run"))
+                    self.assertIs(observed["original"]["host_attributed"],False)
+                    self.assertEqual(observed["lifecycle"],"retained_pair")
+                    if mode in ("same","wrong_story"):
+                        self.assertEqual(observed["status"],"same_semantic_destination" if mode=="same"
+                                         else "different_semantic_destination")
+                        self.assertIs(observed["original"]["selector_revalidated"],True)
+                    else:
+                        self.assertEqual(observed["status"],"original_unverified")
+                        self.assertIs(observed["original"]["selector_revalidated"],False)
+                        self.assertEqual("port" in observed,mode=="after_unready")
+                else:
+                    self.assertNotIn("semantic_observation",self.diag)
+                self.assertEqual(adapter.smoke_exit(report,self.diag),2)
+
     def test_semantic_followup_never_reuses_old_observation(self):
         # Even a structurally valid prior native observation must not launch
         # a port action in a new pair that has emitted no new source action.

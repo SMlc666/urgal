@@ -111,12 +111,12 @@ No new protected run is enabled by this adapter.
 
 Select `hy-sr-title-explore` and `hy_rhythm_source=cache` in the existing
 native-profile workflow, leaving other inputs at their defaults. It uses
-only the exact existing portable fixture and two fresh original launches:
-first discover the scoped Title pair, then let the generic explorer replay
-that live view and select the supported Free Play edge. It starts the
-normal headless Godot title adapter to obtain the independent right view.
-Unknown Start coverage is explicit; the rest of the original Title is
-outside this scope.
+only the exact existing portable fixture and the shared continuous explorer:
+retain one original and one ordinary Godot pointer-channel child from the
+scoped Title discovery through the sole supported Free Play edge. The
+retained profile has the pointer adapter's distinct scene/selection fields;
+the source Title has no selection. Unknown Start coverage is explicit; the
+rest of the original Title is outside this scope.
 
 The diagnostic reports any captured native Free Play callback and
 independently input-ready selector. It withholds the stricter comparative
@@ -139,26 +139,33 @@ earn readiness. Do not infer sender identity from the Windmill or selector.
 The same existing owner-dispatched lane can separately report a non-gating
 `semantic_observation` after a newly observed exact Free Play callback and
 independently closed active selector (including a qualified native-only
-observation) in that attempt. After the owned original closes successfully,
-it checks the same retained, independently authenticated Godot Title offer.
-Only the ordinary right Free Play pointer action is allowed, once; the
-existing right adapter rechecks its live owner and target and requires its
-own real dispatch receipt and fresh CPU-settled destination. A difference
-between the observed source selector and the independently settled right
-scene is a semantic destination advisory. A missing, ambiguous, stale or
-unsealed receipt or failed cleanup cannot qualify that relation. No old
-public receipt causes a host action. Both strict and render comparison
-remain `not_run`, original host attribution remains false, both catalogs
-remain incomplete, and no descendant action is offered by this diagnostic.
-The original and right transition windows have not been compared.
+observation) in that attempt. The original remains alive; a new bounded
+RPC on the **existing** UI pump checks the same private selector binding
+at a newly entered and closed pump. It cannot use the already latched
+action result or an already-open pump. The ordinary retained right port
+rechecks its independently authenticated Title offer, performs one real
+pointer action and requires its own dispatch receipt and newer CPU-settled
+destination. While that right child remains parked, a second distinct
+fresh native selector observation and right parked-view check qualify
+the two semantic endpoints. Only successful cleanup of both owners seals
+the advisory. No old public receipt causes a host action. Both strict and
+render comparison remain `not_run`, original host attribution remains
+false, both catalogs remain incomplete, and no descendant action is sent.
+These are fresh semantic endpoints in retained processes, **not**
+simultaneous frames, continuous scope or elapsed-time equivalence. The
+original and right transition windows have not been compared.
 
 For example, [run 423](https://github.com/SMlc666/urgal/actions/runs/50945236507/job/157271105281)
 reported `same_empty_pump_returned` and `selector: ready`, with
 `host_attributed: false` and completed owned cleanup. It remains a real
 historical original-only semantic observation, not a host acceptance or a
-paired result; no further right gesture was issued in that run. Generated
-provider and ordinary right channel controls exercise the new follow-up,
-not stock execution.
+paired result; no further right gesture was issued in that run.
+[Run 543](https://github.com/SMlc666/urgal/actions/runs/51568494938/job/159381168477)
+subsequently observed the same native-only original and an actual ordinary
+right action reaching the CPU-settled song selector **after** original
+cleanup, with strict/render comparison still not_run. The new retained
+lifecycle and fresh endpoint checks have generated provider and independent
+two-child protocol/cleanup controls, not a new original execution.
 
 No Drive fallback, save-slot operations, WGC, or raw artifacts are added.
 The passive title-census profile remains read-only and unchanged.

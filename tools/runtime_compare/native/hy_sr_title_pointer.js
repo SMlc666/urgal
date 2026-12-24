@@ -9,6 +9,7 @@ function hySrTitlePointer() {
     let captureAudit = null, pressLoss = 'none', closedHoverRequested = false, closedCaptureRequested = false;
     let releaseAudit = null, auditPump = null;
     let nativeOnly = null, nativeSelectorPump = null;
+    let selectorProof = null, selectorRenewal = null;
     const CAPTURE_ROLES = ['root', 'panel', 'menu', 'start', 'free_play'];
     const CAPTURE_CHECKPOINTS = [1, 2, 4, 8, 16, 32, 64, 128, 255];
 
@@ -290,10 +291,40 @@ function hySrTitlePointer() {
         try {
             const after = selectorReady(ticket.sample, thread);
             nativeOnly.selector = after && sameFields(b.selector, after) ? 'ready' : 'unverified';
+            if (nativeOnly.selector === 'ready') selectorProof = after;
         } catch (_) { nativeOnly.selector = 'unverified'; }
     }
 
+    // Reuse the same native pump and exact independently observed selector
+    // binding. This fresh endpoint observation is never input attribution.
+    function retireSelectorProof() {
+        selectorProof = selectorRenewal = null;
+        if (waiting?.kind === 'selector') finishClosed(waiting, {status: 'changed'});
+    }
+    function enterSelectorRenewal(owner, hyp, thread) {
+        const request = waiting, s = ticket.sample;
+        if (request?.kind !== 'selector' || !selectorProof) return null;
+        if (closedExpired(request)) return finishClosed(request, {status: 'timeout'});
+        if (owner !== s.owner || hyp !== s.hyp || !boundWorker(s, thread))
+            return retireSelectorProof();
+        const selector = selectorReady(s, thread);
+        if (!selector) return null;
+        if (!sameFields(selectorProof, selector)) return retireSelectorProof();
+        return selectorRenewal = {request, selector};
+    }
+    function closeSelectorRenewal(before, thread) {
+        selectorRenewal = null;
+        const {request, selector} = before;
+        if (waiting !== request) return;
+        if (closedExpired(request)) return finishClosed(request, {status: 'timeout'});
+        const after = selectorReady(ticket.sample, thread);
+        if (!after || !sameFields(selectorProof, after) || !sameFields(selector, after))
+            return retireSelectorProof();
+        finishClosed(request, {status: 'ready', id: ticket.id});
+    }
+
     function reject(reason = 'read_unavailable') {
+        retireSelectorProof();
         if (nativeOnly?.selector === 'pending') nativeOnly.selector = 'unverified';
         if (releaseAudit) {
             // Never overwrite the first release refusal with a later hook or cleanup.
@@ -319,7 +350,8 @@ function hySrTitlePointer() {
     function enter(owner, hyp, thread) {
         if (phase === 'offer' || phase === 'hover')
             return opened = {offer: readTitleCensus(owner, hyp, thread)};
-        if (!ticket || ready) return null;
+        if (!ticket) return null;
+        if (ready || nativeOnly?.selector === 'ready') return enterSelectorRenewal(owner, hyp, thread);
         if (phase === 'unverified') return enterNativeSelector(owner, hyp, thread);
         const s = ticket.sample;
         const inPress = phase === 'press', inSelector = phase === 'selector';
@@ -390,6 +422,10 @@ function hySrTitlePointer() {
             }
         }
         if (before && before === nativeSelectorPump) return closeNativeSelector(before, thread);
+        if (before && before === selectorRenewal) {
+            try { return closeSelectorRenewal(before, thread); }
+            catch (_) { return retireSelectorProof(); }
+        }
         if (!before || before !== opened) {
             // A wrong wrapper may not keep an old offer alive. An expected
             // release with no queued record is simply not evidence yet.
@@ -496,6 +532,7 @@ function hySrTitlePointer() {
                 const after = selectorReady(s, thread, releaseAudit
                     ? reason => { releaseAudit.selector = 'close_' + reason; } : null);
                 ready = after !== null && sameFields(before.selector, after);
+                if (ready) selectorProof = after;
                 if (after && releaseAudit) releaseAudit.selector = ready ? 'ready' : 'close_binding_changed';
             }
         } catch (_) { badPump('read_unavailable'); reject(); }
@@ -755,6 +792,12 @@ function hySrTitlePointer() {
                 phase = 'release';
                 return reply('admitted');
             } catch (_) { reject(); return reply('read_unavailable'); }
+        },
+        awaitClosedSelector(id, timeoutMs) {
+            if (!closedArmRequested || waiting || !selectorProof || ticket?.id !== id
+                || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 1500)
+                return {status: 'unavailable'};
+            return waitForClose(id, timeoutMs, 'selector');
         },
         result() {
             const refused = phase === 'unverified';
