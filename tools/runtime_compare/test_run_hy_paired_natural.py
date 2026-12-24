@@ -787,14 +787,137 @@ def gh(source, **state):
     return visit(tree.body)
 
 
+def _job_yaml(workflow, job):
+    # This test reads direct job properties in the repository's fixed YAML
+    # indentation; never search the rest of the workflow for an expression.
+    lines = workflow.splitlines()
+    starts = [i for i, line in enumerate(lines) if line == f"  {job}:"]
+    assert len(starts) == 1, f"expected one job: {job}"
+    body = []
+    for line in lines[starts[0] + 1:]:
+        if line.strip() and not line.startswith("    "):
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
+def _job_if(workflow, job):
+    lines = _job_yaml(workflow, job).splitlines()
+    fields = [i for i, line in enumerate(lines) if line.startswith("    if:")]
+    assert len(fields) == 1, f"expected one direct if for {job}"
+    index = fields[0]
+    expr = lines[index].split(":", 1)[1].strip()
+    if expr in (">", ">-", ">+", "|", "|-", "|+"):
+        chunks = []
+        for line in lines[index + 1:]:
+            if line.strip() and not line.startswith("      "):
+                break
+            if line.strip():
+                chunks.append(line.strip())
+        expr = " ".join(chunks)
+    if expr.startswith("${{"):
+        assert expr.endswith("}}"), f"unclosed job expression for {job}"
+        expr = expr[3:-2].strip()
+    assert expr and "${{" not in expr and "}}" not in expr, f"invalid job expression for {job}"
+    return expr
+
+
 class ProtectedPairedRouteTests(unittest.TestCase):
     def gate(self, job, *, auth=None, settings=None, relay="success", entis_cache="skipped", cancelled=False):
-        job_yaml = WORKFLOW.split(f"\n  {job}:\n", 1)[1].split("\n    environment:", 1)[0]
-        condition = job_yaml.split("    if: ", 1)[1]
-        expr = condition.split("${{", 1)[1].split("}}", 1)[0] if "${{" in condition else condition.splitlines()[0]
+        expr = _job_if(WORKFLOW, job)
         return gh(expr, github={**AUTH, **(auth or {})}, inputs={**INPUTS, **(settings or {})},
                   needs={"hy_cache_relay": {"result": relay}, "entis_cache_seed": {"result": entis_cache}},
                   cancelled=cancelled)
+
+    def test_job_if_is_a_bounded_direct_property(self):
+        expected = "github.event_name == 'pull_request' && !inputs.hy_port_continuous"
+        for scalar in (
+            "    if: " + expected,
+            "    if: ${{ " + expected + " }}",
+            "    if: >-\n      ${{ github.event_name == 'pull_request' &&\n      !inputs.hy_port_continuous }}",
+            "    if: |-\n      github.event_name == 'pull_request' &&\n      !inputs.hy_port_continuous",
+        ):
+            with self.subTest(scalar=scalar):
+                workflow = (
+                    "jobs:\n  before:\n    if: ${{ steps.before.outputs.gate }}\n"
+                    "  selected:\n    runs-on: ubuntu-24.04\n" + scalar +
+                    "\n    outputs:\n      key: ${{ steps.seed.outputs.key }}\n"
+                    "    steps:\n      - name: generated\n        if: ${{ steps.other.outputs.gate }}\n"
+                    "  after:\n    if: ${{ steps.after.outputs.gate }}\n"
+                )
+                self.assertEqual(_job_if(workflow, "selected"), expected)
+                self.assertTrue(gh(_job_if(workflow, "selected"), github={"event_name": "pull_request"},
+                                   inputs={"hy_port_continuous": False}))
+                self.assertFalse(gh(_job_if(workflow, "selected"), github={"event_name": "pull_request"},
+                                    inputs={"hy_port_continuous": True}))
+        for invalid in (
+            "jobs:\n  selected:\n    steps:\n      - if: ${{ steps.seed.outputs.key }}\n"
+            "  after:\n    if: ${{ steps.after.outputs.gate }}\n",
+            "jobs:\n  selected:\n    if: github.event_name\n    if: inputs.profile\n",
+            "jobs:\n  selected:\n    if: >-\n      ${{ github.event_name\n"
+            "    outputs:\n      key: ${{ steps.seed.outputs.key }}\n",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                _job_if(invalid, "selected")
+
+    def test_generated_canary_uses_the_executed_seed_key_on_contract_retry(self):
+        seed = _job_yaml(WORKFLOW, "cache_canary_seed")
+        contract = _job_yaml(WORKFLOW, "contract")
+        key_step = seed.split("      - name: Record the exact key for this seed execution\n", 1)[1]
+        key_step, save = key_step.split("      - uses: actions/cache/save@", 1)
+        self.assertIn("        id: canary_key\n", key_step)
+        producer, = re.findall(r"""(?m)^        run: printf '([^'\n]+)' "\$GITHUB_RUN_ID" "\$GITHUB_RUN_ATTEMPT" >> "\$GITHUB_OUTPUT"$""", key_step)
+        self.assertEqual(producer, r"key=urgal-native-hy-portable-canary-v1-%s-%s\n")
+        output_expr, = re.findall(r"(?m)^      cache_key: \$\{\{ (.+) }}$", seed)
+        save_expr, = re.findall(r"(?m)^          key: \$\{\{ (.+) }}$", save)
+
+        guard, restore = contract.split("      - name: Restore an exact generated Ubuntu cache entry\n", 1)
+        restore, verify = restore.split("      - name: Verify generated GPG authentication and pin negatives on Windows\n", 1)
+        restore_expr, = re.findall(r"(?m)^          key: \$\{\{ (.+) }}$", restore)
+        guard_expr, = re.findall(r"(?m)^          CACHE_CANARY_KEY: \$\{\{ (.+) }}$", guard)
+        exact_expr, = re.findall(r"(?m)^          CACHE_EXACT: \$\{\{ (.+) }}$", verify)
+        for block in (save, restore):
+            self.assertIn("          path: .urgal-native-hy-cache/generated.gpg\n", block)
+            self.assertIn("          enableCrossOsArchive: true", block)
+            self.assertNotIn("restore-keys:", block)
+        self.assertIn("          fail-on-cache-miss: true\n", restore)
+        self.assertIn("if ($env:CACHE_EXACT -cne 'true')", verify)
+        self.assertIn("native_hy_cache.py canary-verify .urgal-native-hy-cache/generated.gpg", verify)
+
+        prefix, suffix = re.findall(
+            r"(?m)^          \$keyPattern = '([^']+)' \+ \[regex\]::Escape\(\$env:GITHUB_RUN_ID\) \+ '([^']+)'$", guard)[0]
+        self.assertIn("[string]::IsNullOrEmpty($env:CACHE_CANARY_KEY) -or "
+                      "$env:CACHE_CANARY_KEY -cnotmatch $keyPattern", guard)
+        self.assertIn("Write-Output 'HY_CACHE_CANARY=INVALID_SEED_KEY'; exit 2", guard)
+        run_id = "51572695444"
+        pattern = re.compile((prefix + re.escape(run_id) + suffix).replace(r"\z", r"\Z"))
+        key_for = lambda attempt: (producer % (run_id, str(attempt))).removeprefix("key=").removesuffix(r"\n")
+        for seed_attempt, current_attempt in ((1, 1), (1, 2), (2, 2)):
+            with self.subTest(seed_attempt=seed_attempt, current_attempt=current_attempt):
+                produced = key_for(seed_attempt)
+                saved = {"canary_key": {"outputs": {"key": produced}}}
+                self.assertEqual(gh(save_expr, steps=saved), produced)
+                seed_output = gh(output_expr, steps=saved)
+                self.assertEqual(seed_output, produced)
+                context = {"needs": {"cache_canary_seed": {"outputs": {"cache_key": seed_output}}},
+                           "github": {"run_id": run_id, "run_attempt": current_attempt}}
+                self.assertEqual(gh(guard_expr, **context), produced)
+                self.assertEqual(gh(restore_expr, **context), produced)
+                self.assertIsNotNone(pattern.fullmatch(produced))
+                self.assertTrue(gh(exact_expr, **context, steps={"canary": {"outputs": {
+                    "cache_hit": "true", "cache_matched_key": produced}}}))
+                other = key_for(seed_attempt + 1)
+                self.assertFalse(gh(exact_expr, **context, steps={"canary": {"outputs": {
+                    "cache_hit": "true", "cache_matched_key": other}}}))
+                self.assertFalse(gh(exact_expr, **context, steps={"canary": {"outputs": {
+                    "cache_hit": "false", "cache_matched_key": produced}}}))
+                if seed_attempt != current_attempt:
+                    self.assertNotEqual(gh(restore_expr, **context), key_for(current_attempt))
+        for malformed in ("", key_for(0), key_for(1) + "\n", key_for(1).upper(),
+                          key_for(1).replace(run_id, "51572695445"), "real-private-cache"):
+            self.assertIsNone(pattern.fullmatch(malformed), malformed)
+        self.assertFalse(gh(exact_expr, needs={"cache_canary_seed": {"outputs": {"cache_key": ""}}},
+                            steps={"canary": {"outputs": {"cache_hit": "true", "cache_matched_key": ""}}}))
 
     def test_hy_release_static_is_only_owned_exact_title_cache(self):
         setting = {"profile": "hy-sr-title-census", "hy_title_release_static": True}
