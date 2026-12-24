@@ -377,6 +377,18 @@ jobs:
                       raise SystemExit(f"Generated RealLive color cue not presented by {role}")
           PYEOF
 
+      - name: Compare generated raster files through physical and delegated VFS
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          for fmt in g00 png jpg; do
+            "$CARGO_TARGET_DIR/release/siglus_fixture_gen" --engine siglus_raster --out "$TMP_DIR/$fmt"
+          done
+          timeout --kill-after=5s 30s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tests/siglus/test_vfs_raster.gd -- "$TMP_DIR" | tee "$TMP_DIR/result"
+          grep -Fx 'SIGLUS_READ_PROVIDER=GENERATED_RASTER_MATCH' "$TMP_DIR/result"
+
       - name: Walk generated Siglus port waits with the production launcher
         run: |
           set -euo pipefail
