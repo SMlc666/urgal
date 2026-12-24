@@ -15,6 +15,7 @@ pub mod engine_host;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
 pub mod render_backend;
+mod render_texture;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod synthetic_psb;
 pub mod vfs_bridge;
@@ -1459,6 +1460,66 @@ mod tests {
                 .unwrap()
                 .contains("\"schema_version\":1")
         );
+    }
+
+    #[test]
+    fn emote_vm_releases_current_materials_without_invalidating_a_prior_native_lease() {
+        let dir = TempDir::new("siglus-emote-real-vm");
+        crate::fixture::write_siglus_emote_fixture(&dir.0).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let desc = make_create_desc(root.as_ptr());
+        // SAFETY: root remains live for the complete host lifetime.
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        host.step(16_000).unwrap();
+        let held = host.render_ir_lease(101);
+        // SAFETY: held owns its command bytes, descriptors and pixel allocations.
+        let plan = unsafe {
+            core::slice::from_raw_parts(held.view.command_bytes, held.view.command_byte_len)
+        };
+        let plan = std::str::from_utf8(plan).unwrap();
+        assert!(plan.contains("emote_sprite"), "{plan}");
+        let expected: std::collections::HashSet<_> = plan
+            .split('"')
+            .filter(|key| key.starts_with("img_"))
+            .collect();
+        let mut actual = std::collections::HashSet::new();
+        for texture in &held.textures {
+            // SAFETY: all pixels belong to the retained IR lease.
+            let rgba = unsafe { core::slice::from_raw_parts(texture.pixels, texture.byte_len) };
+            assert_eq!(rgba.len(), (texture.width * texture.height * 4) as usize);
+            actual.insert(format!(
+                "img_{:016x}",
+                crate::render_backend::hash_rgba_image(texture.width, texture.height, rgba)
+            ));
+        }
+        assert!(
+            !actual.is_empty(),
+            "CREATE_EMOTE reached its pass without any leased material"
+        );
+        assert_eq!(
+            actual
+                .iter()
+                .map(String::as_str)
+                .collect::<std::collections::HashSet<_>>(),
+            expected
+        );
+        for _ in 0..7 {
+            host.step(16_000).unwrap();
+        }
+        let gone = host.render_ir_lease(102);
+        assert!(
+            gone.textures.is_empty(),
+            "FREE retained a historical E-mote resource"
+        );
+        drop(host);
+        for texture in &held.textures {
+            // SAFETY: the independent old lease still owns these pixels after FREE/destruction.
+            let rgba = unsafe { core::slice::from_raw_parts(texture.pixels, texture.byte_len) };
+            assert!(actual.contains(&format!(
+                "img_{:016x}",
+                crate::render_backend::hash_rgba_image(texture.width, texture.height, rgba)
+            )));
+        }
     }
 
     #[test]

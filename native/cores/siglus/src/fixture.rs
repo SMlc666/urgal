@@ -812,3 +812,57 @@ pub fn write_siglus_raster_fixture(dir: &Path) -> io::Result<()> {
         b"#SCREEN_SIZE=640,480\r\n#START_SCENE=\"start\",0\r\n",
     )
 }
+
+/// Ordinary VM create -> draw -> free using the generated plain E-mote PSB.
+pub fn write_siglus_emote_fixture(dir: &Path) -> io::Result<()> {
+    use codes::*;
+    let data = dir.join("dat");
+    fs::create_dir_all(&data)?;
+    fs::write(
+        data.join("material.psb"),
+        crate::synthetic_psb::build_synthetic_emote_psb_mdf(),
+    )?;
+    let mut code = Code::default();
+    code.line(1).command(
+        &[ELM_GLOBAL_STAGE, ELM_ARRAY, 1, ELM_STAGE_CREATE_OBJECT],
+        &[1],
+    );
+    code.typed_command_overload(
+        &[
+            ELM_GLOBAL_FRONT,
+            ELM_STAGE_OBJECT,
+            ELM_ARRAY,
+            0,
+            ELM_OBJECT_CREATE_EMOTE,
+        ],
+        2,
+        &[
+            (FM_INT, 64),
+            (FM_INT, 48),
+            (FM_STR, 0),
+            (FM_INT, 1),
+            (FM_INT, 32),
+            (FM_INT, 24),
+        ],
+    );
+    code.command(&[ELM_GLOBAL_TIMEWAIT], &[48]);
+    code.command(
+        &[
+            ELM_GLOBAL_FRONT,
+            ELM_STAGE_OBJECT,
+            ELM_ARRAY,
+            0,
+            ELM_OBJECT_FREE,
+        ],
+        &[],
+    );
+    code.command(&[ELM_GLOBAL_TIMEWAIT], &[10000]);
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("start", scene_chunk(&code.eof(), &["material"]))]),
+    )?;
+    fs::write(
+        dir.join("Gameexe.ini"),
+        b"#SCREEN_SIZE=64,48\r\n#START_SCENE=\"start\",0\r\n",
+    )
+}

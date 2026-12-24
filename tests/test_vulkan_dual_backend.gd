@@ -156,6 +156,8 @@ func _test_production_shaders() -> void:
 func _test_siglus_dual_backend() -> void:
 	var eng := SiglusEngine.new()
 	var real_has_rd := RenderBackend.supports_compute()
+	preload("res://tests/siglus/native_texture_frame_contract.gd").run(_check, real_has_rd)
+	preload("res://tests/siglus/emote_history_contract.gd").run(_check, real_has_rd)
 
 	# 1. auto_select_render_mode defaults to true, gated on native texture bridge + Vulkan RD
 	_check(eng.auto_select_render_mode, "Siglus enables auto_select_render_mode by default (gated on texture bridge)")

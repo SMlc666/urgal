@@ -46,7 +46,6 @@ var _audio_host := UrgalSiglusAudioHost.new()
 var _audio_player: AudioStreamPlayer
 var _sub_ms := 0.0
 var _render_mode_explicit := false
-var _uploaded_ir_texture_keys: Dictionary = {}
 
 
 func patch_target_id(detection: Dictionary) -> String:
@@ -357,7 +356,6 @@ func boot(p_game_dir: String) -> Error:
 	virtual_clock_ms = 0
 	last_step_flags = 0
 	_sub_ms = 0.0
-	_uploaded_ir_texture_keys.clear()
 	renderer.clear_textures()
 	if audio_clock != null:
 		audio_clock.configure(48000, 48000, 0.0)
@@ -529,10 +527,6 @@ func tick(delta_sec: float) -> void:
 func _sync_render_ir_textures(plan: Dictionary) -> Dictionary:
 	if not has_native_render_ir_texture_bridge():
 		return {"ok": true, "uploaded": 0}
-	var tex_count: int = int(core_host.call("get_render_ir_texture_count"))
-	if tex_count <= 0:
-		return {"ok": true, "uploaded": 0}
-
 	# Collect non-img_ aliases (e.g. reallive_<hash>, avg32_<hash>) referenced by commands.
 	var hash_aliases: Dictionary = {}
 	for pass_item: Variant in plan.get("passes", []):
@@ -544,44 +538,22 @@ func _sync_render_ir_textures(plan: Dictionary) -> Dictionary:
 			var tkeys: Variant = (cmd_item as Dictionary).get("texture_keys", {})
 			if not (tkeys is Dictionary):
 				continue
-			var ih: String = String((tkeys as Dictionary).get("image_hash", ""))
-			var t0: String = String((tkeys as Dictionary).get("tex0", ""))
+			# E-mote's previous render target intentionally has tex0:null in native IR.
+			var raw_hash: Variant = (tkeys as Dictionary).get("image_hash")
+			var raw_name: Variant = (tkeys as Dictionary).get("tex0")
+			if raw_hash == null or raw_name == null:
+				continue
+			if not raw_hash is String or not raw_name is String:
+				return {"ok": false, "error": "Invalid native Render IR alias: expected a string name and hash"}
+			var ih: String = raw_hash
+			var t0: String = raw_name
 			if not ih.is_empty() and not t0.is_empty() and t0 != ("img_" + ih):
 				var arr: PackedStringArray = hash_aliases.get(ih, PackedStringArray())
 				if not arr.has(t0):
 					arr.append(t0)
 					hash_aliases[ih] = arr
 
-	var uploaded := 0
-	var has_hash_fn := core_host.has_method("get_render_ir_texture_hash")
-	for i in tex_count:
-		var key: String = String(core_host.call("get_render_ir_texture_key", i))
-		var hash_hex: String = String(core_host.call("get_render_ir_texture_hash", i)) if has_hash_fn else ""
-		var tw: int = int(core_host.call("get_render_ir_texture_width", i))
-		var th: int = int(core_host.call("get_render_ir_texture_height", i))
-		if key.is_empty() or tw <= 0 or th <= 0:
-			continue
-
-		var targets := PackedStringArray()
-		if not _uploaded_ir_texture_keys.has(key):
-			targets.append(key)
-		if not hash_hex.is_empty() and hash_aliases.has(hash_hex):
-			for alias_key: String in (hash_aliases[hash_hex] as PackedStringArray):
-				if not _uploaded_ir_texture_keys.has(alias_key) and not targets.has(alias_key):
-					targets.append(alias_key)
-		if targets.is_empty():
-			continue
-
-		var rgba8: PackedByteArray = core_host.call("get_render_ir_texture_rgba8", i)
-		if rgba8.size() != tw * th * 4:
-			return {"ok": false, "error": "Native Render IR texture '%s' size mismatch (%d != %d)" % [key, rgba8.size(), tw * th * 4]}
-		for tkey: String in targets:
-			var reg := renderer.register_texture(tkey, tw, th, rgba8)
-			if not bool(reg.get("ok", false)):
-				return reg
-			_uploaded_ir_texture_keys[tkey] = true
-			uploaded += 1
-	return {"ok": true, "uploaded": uploaded}
+	return renderer.replace_native_texture_frame(core_host, hash_aliases)
 
 
 func _fail_step(message: String) -> void:
@@ -628,7 +600,6 @@ func shutdown() -> void:
 	framebuffer = null
 	retire_hosted_player(_player)
 	_player = null
-	_uploaded_ir_texture_keys.clear()
 	renderer.clear_textures()
 	renderer.dispose_rd()
 	_input_bridge = UrgalSiglusInputBridge.new()

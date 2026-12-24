@@ -51,7 +51,12 @@ const BLEND_CODE_TO_NAME: Dictionary = {
 	5: "Overlay",
 }
 
-var _textures: Dictionary = {} # key -> {"width": int, "height": int, "rgba8": PackedByteArray}
+# A logical name is a binding, not an allocation. Aliases share one entry/CPU
+# copy and one device slot. Native entries live only for the published IR frame;
+# ordinary registrations and E-mote feedback have independent lifetimes.
+var _textures: Dictionary = {}
+var _emote_targets: Dictionary = {} # Only compositor-owned, successfully presented entries.
+var _next_texture_id := 0
 var _last_capture: Dictionary = {}
 var _last_execution_backend: String = ""
 var _rd_backend: Object = null
@@ -93,12 +98,35 @@ func _ensure_rd_backend() -> Dictionary:
 
 
 func clear_textures() -> void:
+	_emote_targets.clear()
 	_textures.clear()
 	if _rd_backend != null:
 		_rd_backend.clear_textures()
 
 
-func register_texture(key: String, width: int, height: int, rgba8: PackedByteArray) -> Dictionary:
+func _texture_entry(width: int, height: int, rgba8: PackedByteArray) -> Dictionary:
+	_next_texture_id += 1
+	return {"width": width, "height": height, "rgba8": rgba8.duplicate(), "id": _next_texture_id, "refs": 0}
+
+
+## An entry owns exactly one physical buffer; dropping one of several names
+## cannot retire it. Passing an empty entry removes just that logical name.
+func _bind(table: Dictionary, name: String, entry: Dictionary) -> void:
+	var old: Dictionary = table.get(name, {})
+	if is_same(old, entry):
+		return
+	if not old.is_empty():
+		old.refs -= 1
+		if old.refs == 0 and _rd_backend != null:
+			_rd_backend.invalidate_texture(int(old.id))
+	if entry.is_empty():
+		table.erase(name)
+	else:
+		table[name] = entry
+		entry.refs += 1
+
+
+func register_texture(key: String, width: int, height: int, rgba8: PackedByteArray, alias := "") -> Dictionary:
 	if key.is_empty():
 		return _fail("register_texture: empty key")
 	if width <= 0 or height <= 0:
@@ -106,15 +134,51 @@ func register_texture(key: String, width: int, height: int, rgba8: PackedByteArr
 	var expected: int = width * height * 4
 	if rgba8.size() != expected:
 		return _fail("register_texture: byte size %d != expected %d" % [rgba8.size(), expected])
-	var dup_bytes: PackedByteArray = rgba8.duplicate()
-	_textures[key] = {
-		"width": width,
-		"height": height,
-		"rgba8": dup_bytes,
-	}
-	if _rd_backend != null and bool(_rd_backend.is_ready()):
-		_rd_backend.upload_texture(key, dup_bytes)
+	var entry := _texture_entry(width, height, rgba8)
+	for name: String in [key] if alias.is_empty() or alias == key else [key, alias]:
+		_bind(_textures, name, entry)
 	return {"ok": true}
+
+
+## A native lease is a COMPLETE per-frame view, not a delta. Build its bindings
+## first so a malformed frame cannot retire or partially replace the last one.
+## "uploaded" counts newly transferred pixel views; device buffers are allocated on use.
+func replace_native_texture_frame(host: Object, aliases_by_hash: Dictionary) -> Dictionary:
+	var next: Dictionary = {}
+	var uploaded := 0
+	var has_hash := host.has_method("get_render_ir_texture_hash")
+	for i in int(host.call("get_render_ir_texture_count")):
+		var key := String(host.call("get_render_ir_texture_key", i))
+		var w := int(host.call("get_render_ir_texture_width", i))
+		var h := int(host.call("get_render_ir_texture_height", i))
+		if key.is_empty() or w <= 0 or h <= 0:
+			return _fail("Invalid native Render IR texture descriptor at index %d" % i)
+		var entry: Dictionary = next.get(key, _textures.get(key, {}))
+		if entry.get("native_key") != key:
+			var pixels: PackedByteArray = host.call("get_render_ir_texture_rgba8", i)
+			if pixels.size() != w * h * 4:
+				return _fail("Native Render IR texture '%s' size mismatch (%d != %d)" % [key, pixels.size(), w * h * 4])
+			entry = _texture_entry(w, h, pixels)
+			entry["native_key"] = key
+			uploaded += 1
+		elif entry["width"] != w or entry["height"] != h:
+			return _fail("Native Render IR texture '%s' changed dimensions without changing its content key" % key)
+		var names := PackedStringArray([key])
+		if has_hash:
+			names.append_array(aliases_by_hash.get(String(host.call("get_render_ir_texture_hash", i)), PackedStringArray()))
+		for name: String in names:
+			if next.has(name):
+				if not is_same(next[name], entry):
+					return _fail("Ambiguous native Render IR texture binding '%s'" % name)
+				continue
+			next[name] = entry
+
+	for name: String in next:
+		_bind(_textures, name, next[name])
+	for name: String in _textures.keys():
+		if not next.has(name) and _textures[name].has("native_key"):
+			_bind(_textures, name, {})
+	return {"ok": true, "uploaded": uploaded}
 
 
 func register_solid_texture(key: String, width: int, height: int, color: Color) -> Dictionary:
@@ -320,6 +384,19 @@ static func _compute_sha256(bytes: PackedByteArray) -> String:
 	return hc.finish().hex_encode()
 
 
+## JSON numbers cannot represent every u64. Target versions are wire-format
+## decimal strings, kept opaque after a single canonical check.
+static func _valid_target_version(raw: Variant) -> bool:
+	if not raw is String: return false
+	var version: String = raw
+	var n := version.length()
+	if n == 0 or n > 20 or (n > 1 and version[0] == "0"): return false
+	for i in n:
+		var digit := version.unicode_at(i)
+		if digit < 48 or digit > 57: return false
+	return n < 20 or version <= "18446744073709551615"
+
+
 func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 	var st: Dictionary = _validate_plan_structure(plan)
 	if not bool(st.get("ok", false)):
@@ -339,6 +416,8 @@ func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 		if not bool(cls.get("ok", false)):
 			return cls
 		var pass_kind: String = String(cls["pass_kind"])
+		if p_dict.has("target_version") and (pass_kind != "emote_compose" or not _valid_target_version(p_dict.target_version)):
+			return _fail("%s.target_version: expected canonical u64 decimal string on an E-mote target" % ppath)
 		if not SUPPORTED_PASS_KINDS.has(pass_kind):
 			return _fail("%s: unsupported pass kind '%s'" % [ppath, pass_kind])
 
@@ -770,54 +849,155 @@ static func _pack_emote_verts_array(raw_verts: Variant, default_blend_code: int)
 	return {"tri_count": tri_count, "verts": verts}
 
 
-static func _pack_emote_sprite_rd_params(
-	target_w: int,
-	target_h: int,
-	cmd: Dictionary,
-	blend_code: int,
-	textures: Dictionary,
-	rt_name: String = ""
-) -> Dictionary:
-	var uniforms: Dictionary = cmd["uniforms"]
-	var raw_verts: Variant = uniforms.get("vertices", uniforms.get("emote_vertices", []))
-	var vp: Dictionary = _pack_emote_verts_array(raw_verts, blend_code)
-	var tri_count: int = int(vp["tri_count"])
-	if tri_count <= 0:
+## Both color and nested stencil sources reference the same frame's texture table.
+## Only previous-frame feedback may legitimately be absent (new render target).
+static func _pack_emote_layer(size: Vector2i, raw_vertices: Variant, material: Variant, feedback: bool,
+		textures: Dictionary, target: String, blend: int, phase := 0, reference := 0) -> Dictionary:
+	var vp := _pack_emote_verts_array(raw_vertices, blend)
+	if int(vp.tri_count) == 0:
 		return {"ok": true, "skip": true}
-
-	var is_fb: bool = bool(uniforms.get("is_feedback", false))
-	var tex_key: String = ""
-	var tex_w: int = 1
-	var tex_h: int = 1
-	if is_fb:
-		var fb_key: String = "__emote_feedback_%s" % rt_name
-		if not textures.has(fb_key):
+	var key: String
+	if feedback:
+		key = "__emote_feedback_%s" % target
+		if not textures.has(key):
 			return {"ok": true, "skip": true}
-		tex_key = fb_key
-		var fbe: Dictionary = textures[fb_key]
-		tex_w = maxi(1, int(fbe["width"]))
-		tex_h = maxi(1, int(fbe["height"]))
+	elif material is String and not (material as String).is_empty():
+		key = material
 	else:
-		var tex_keys: Dictionary = cmd["texture_keys"]
-		var tex0_var: Variant = tex_keys.get("tex0", null)
-		if tex0_var != null and typeof(tex0_var) == TYPE_STRING and textures.has(String(tex0_var)):
-			tex_key = String(tex0_var)
-			var te: Dictionary = textures[tex_key]
-			tex_w = maxi(1, int(te["width"]))
-			tex_h = maxi(1, int(te["height"]))
+		return _fail("E-mote layer has no material or feedback reference")
+	if not textures.has(key):
+		return _fail("E-mote layer references unavailable texture '%s'" % key)
+	var entry: Dictionary = textures[key]
+	return {"ok": true, "skip": false, "tex_key": key, "verts": vp.verts,
+		"params": PackedFloat32Array([size.x, size.y, entry.width, entry.height, vp.tri_count, blend, phase, reference])}
 
-	var params := PackedFloat32Array([
-		float(target_w), float(target_h), float(tex_w), float(tex_h),
-		float(tri_count), float(blend_code), 0.0, 0.0,
-	])
-	return {
-		"ok": true,
-		"skip": false,
-		"tex_key": tex_key,
-		"verts": vp["verts"],
-		"params": params,
-		"stencil_groups": uniforms.get("stencil_groups", []),
-	}
+
+static func _pack_emote_sprite_rd_params(target_w: int, target_h: int, cmd: Dictionary,
+		blend: int, textures: Dictionary, rt_name: String = "") -> Dictionary:
+	var u: Dictionary = cmd.uniforms
+	return _pack_emote_layer(Vector2i(target_w, target_h), u.get("vertices", u.get("emote_vertices", [])),
+		cmd.texture_keys.get("tex0"), bool(u.get("is_feedback", false)), textures, rt_name, blend)
+
+
+func _dispatch_emote_layer(target: RID, size: Vector2i, packed: Dictionary, stencil: RID, sources: Dictionary) -> Dictionary:
+	if not packed.ok or packed.get("skip", false):
+		return packed
+	return _rd_backend.dispatch_emote_sprite(target, size.x, size.y, packed.tex_key, sources,
+		packed.verts, packed.params, stencil)
+
+
+func _dispatch_emote_stencils(target: RID, size: Vector2i, rt_name: String, stencil: RID,
+		groups: Array, initial_ref: int, final_ref: int, sources: Dictionary) -> Dictionary:
+	var current_ref := initial_ref
+	for phase: int in [1, 2]:
+		for group: Dictionary in groups:
+			if int(group.get("phase", 0)) != phase:
+				continue
+			for source: Dictionary in group.get("sources", []):
+				var layer := _pack_emote_layer(size, source.get("vertices", []), source.get("tex0"),
+					bool(source.get("is_feedback", false)), sources, rt_name, 0, phase,
+					current_ref if phase == 1 else final_ref)
+				var result := _dispatch_emote_layer(target, size, layer, stencil, sources)
+				if not result.ok:
+					return result
+			if phase == 1:
+				current_ref = mini(current_ref + 1, 255)
+	return {"ok": true}
+
+
+func _draw_emote(target: RID, size: Vector2i, rt_name: String, cmd: Dictionary, blend: int, sources: Dictionary) -> Dictionary:
+	var color := _pack_emote_sprite_rd_params(size.x, size.y, cmd, blend, sources, rt_name)
+	if not color.ok or color.get("skip", false):
+		return color
+	var groups: Variant = cmd.uniforms.get("stencil_groups", [])
+	if not groups is Array:
+		return _fail("Invalid E-mote stencil groups")
+	if groups.is_empty():
+		return _dispatch_emote_layer(target, size, color, RID(), sources)
+	var initial_ref := int(cmd.depth_state.get("stencil_initial_reference", 0))
+	var final_ref := int(cmd.depth_state.get("stencil_final_reference", 0))
+	var stencil: RID = _rd_backend.create_stencil_buffer(size.x, size.y, initial_ref)
+	if not stencil.is_valid():
+		return _fail("Unable to create E-mote stencil buffer")
+	var result := _dispatch_emote_stencils(target, size, rt_name, stencil, groups, initial_ref, final_ref, sources)
+	if result.ok:
+		color.params[6] = 3.0
+		color.params[7] = float(final_ref)
+		result = _dispatch_emote_layer(target, size, color, stencil, sources)
+	_rd_backend.free_rt_buffer(stencil)
+	return result
+
+
+## Frame-local view: draws may sample a new target immediately. History is
+## committed only after a complete frame, so failures never poison the next draw.
+class TargetFrame:
+	var active := {}
+	var staged := {}
+	var cached_outputs := {}
+	var sources: Dictionary
+	var prior: Dictionary
+
+	func _init(passes: Array, textures: Dictionary, previous: Dictionary) -> void:
+		prior = previous
+		for p: Dictionary in passes:
+			if p.pass_kind == "emote_compose":
+				active[p.render_target] = true
+		if active.is_empty() and prior.is_empty():
+			sources = textures
+			return
+		sources = textures.duplicate() # entries and their RGBA remain shared
+		for target: String in prior:
+			if not active.has(target):
+				for name: String in [target, "__emote_feedback_" + target]:
+					if is_same(sources.get(name), prior[target]):
+						sources.erase(name)
+
+	func previous(target: String, w: int, h: int) -> Dictionary:
+		var owned: Dictionary = staged.get(target, prior.get(target, {}))
+		var history := "__emote_feedback_" + target
+		if not owned.is_empty() and owned.width == w and owned.height == h:
+			sources[target] = owned
+			if owned.get("feedback_ready", true): sources[history] = owned
+			else: sources.erase(history)
+			return owned
+		sources.erase(history) # new ID/resize: never use another owner's pixels
+		if is_same(sources.get(target), owned):
+			sources.erase(target)
+		return {}
+
+	## A cached immutable target remains a logical buffer without another upload.
+	## Allocate a writable copy only if a later pass actually writes/reads it as an RT.
+	func seed(target: String, w: int, h: int, clear: Variant, fallback: Variant = null) -> PackedByteArray:
+		if clear == null and cached_outputs.has(target):
+			return cached_outputs[target].rgba8
+		return UrgalSiglusGodotRenderer._clear_rgba8_buffer(w, h, clear if clear != null else fallback)
+
+	func stage(target: String, entry: Dictionary) -> Dictionary:
+		var replaced: Dictionary = staged.get(target, {})
+		staged[target] = entry
+		sources[target] = entry
+		if entry.get("feedback_ready", true): sources["__emote_feedback_" + target] = entry
+		else: sources.erase("__emote_feedback_" + target)
+		return replaced
+
+
+func _finish_targets(frame: TargetFrame, accepted: bool) -> void:
+	if not accepted:
+		for entry: Dictionary in frame.staged.values():
+			_rd_backend.invalidate_texture(entry.id)
+		return
+	for target: String in _emote_targets.keys():
+		if not frame.active.has(target):
+			for name: String in [target, "__emote_feedback_" + target]:
+				if is_same(_textures.get(name), _emote_targets[target]):
+					_bind(_textures, name, {})
+			_bind(_emote_targets, target, {})
+	for target: String in frame.active:
+		var entry: Dictionary = frame.staged.get(target, _emote_targets.get(target, {}))
+		if not entry.is_empty():
+			_bind(_emote_targets, target, entry)
+			_bind(_textures, target, entry)
+			_bind(_textures, "__emote_feedback_" + target, entry if entry.get("feedback_ready", true) else {})
 
 
 func _execute_draw_plan_rd_vulkan(
@@ -830,15 +1010,12 @@ func _execute_draw_plan_rd_vulkan(
 	var rt_rids: Dictionary = {} # rt_name -> RID
 	var executed_passes: PackedStringArray = PackedStringArray()
 	var err_out: String = ""
+	var frame := TargetFrame.new(rd_res.rd_passes, _textures, _emote_targets)
 
 	for pi in range(passes.size()):
 		var p_dict: Dictionary = passes[pi]
 		var ppath: String = "plan.passes[%d]" % pi
-		var cls: Dictionary = _classify_pass(p_dict, ppath)
-		if not bool(cls.get("ok", false)):
-			err_out = String(cls.get("error", "classify failed"))
-			break
-		var pass_kind: String = String(cls["pass_kind"])
+		var pass_kind: String = rd_res.rd_passes[pi].pass_kind
 		var rt_name: String = String(p_dict.get("render_target", "swapchain"))
 		var clear_var: Variant = p_dict.get("clear_color", null)
 		var rt_w: int = lw
@@ -848,10 +1025,28 @@ func _execute_draw_plan_rd_vulkan(
 			rt_w = maxi(1, int((tsize_var as Array)[0]))
 			rt_h = maxi(1, int((tsize_var as Array)[1]))
 
+		var version: String = p_dict.get("target_version", "") if pass_kind == "emote_compose" else ""
+		if pass_kind == "emote_compose":
+			var previous := frame.previous(rt_name, rt_w, rt_h)
+			if previous.is_empty() and version == "0":
+				# Upstream creates a transparent version-zero target without usable history.
+				previous = _texture_entry(rt_w, rt_h, _clear_rgba8_buffer(rt_w, rt_h, [0.,0.,0.,0.]))
+				previous.version = version
+				previous.feedback_ready = false
+				var unused := frame.stage(rt_name, previous)
+				if not unused.is_empty(): _rd_backend.invalidate_texture(unused.id)
+			if not version.is_empty() and previous.get("version") == version:
+				if rt_rids.has(rt_name):
+					_rd_backend.free_rt_buffer(rt_rids[rt_name])
+					rt_rids.erase(rt_name)
+				frame.cached_outputs[rt_name] = previous
+				executed_passes.append(pass_kind)
+				continue
+
 		if not rt_rids.has(rt_name) or clear_var != null:
 			if rt_rids.has(rt_name):
 				_rd_backend.free_rt_buffer(rt_rids[rt_name])
-			var init_bytes: PackedByteArray = _clear_rgba8_buffer(rt_w, rt_h, clear_var)
+			var init_bytes: PackedByteArray = frame.seed(rt_name, rt_w, rt_h, clear_var)
 			rt_rids[rt_name] = _rd_backend.create_rt_buffer(init_bytes)
 		var target_rid: RID = rt_rids[rt_name]
 
@@ -875,7 +1070,7 @@ func _execute_draw_plan_rd_vulkan(
 				if not bool(b_res.get("ok", false)):
 					err_out = String(b_res.get("error", "invalid blend"))
 					break
-				var packed: Dictionary = _pack_sprite_2d_rd_params(lw, lh, c_dict, int(b_res["code"]), clip_res["clip"], _textures)
+				var packed: Dictionary = _pack_sprite_2d_rd_params(lw, lh, c_dict, int(b_res["code"]), clip_res["clip"], frame.sources)
 				if not bool(packed.get("ok", false)):
 					err_out = String(packed.get("error", "pack sprite_2d failed"))
 					break
@@ -883,7 +1078,7 @@ func _execute_draw_plan_rd_vulkan(
 					var d_res: Dictionary = _rd_backend.dispatch_sprite_2d(
 						target_rid, lw, lh,
 						String(packed["tex_key"]), String(packed["mask_key"]),
-						_textures, packed["params"]
+						frame.sources, packed["params"]
 					)
 					if not bool(d_res.get("ok", false)):
 						err_out = String(d_res.get("error", "dispatch_sprite_2d failed"))
@@ -895,19 +1090,19 @@ func _execute_draw_plan_rd_vulkan(
 				var curr_key: String = String(tex_keys.get("current", "rt_current"))
 				var next_key: String = String(tex_keys.get("next", "rt_next"))
 				if not rt_rids.has(under_key):
-					rt_rids[under_key] = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 1.0]))
+					rt_rids[under_key] = _rd_backend.create_rt_buffer(frame.seed(under_key, lw, lh, null, [0., 0., 0., 1.]))
 				if not rt_rids.has(curr_key):
-					rt_rids[curr_key] = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+					rt_rids[curr_key] = _rd_backend.create_rt_buffer(frame.seed(curr_key, lw, lh, null, [0., 0., 0., 0.]))
 				if not rt_rids.has(next_key):
-					rt_rids[next_key] = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, [0.0, 0.0, 0.0, 0.0]))
+					rt_rids[next_key] = _rd_backend.create_rt_buffer(frame.seed(next_key, lw, lh, null, [0., 0., 0., 0.]))
 				var mask_key: String = ""
 				var mask_w: int = 1
 				var mask_h: int = 1
 				var has_mask: float = 0.0
 				var mv: Variant = tex_keys.get("mask", null)
-				if mv != null and typeof(mv) == TYPE_STRING and _textures.has(String(mv)):
+				if mv != null and typeof(mv) == TYPE_STRING and frame.sources.has(String(mv)):
 					mask_key = String(mv)
-					var me: Dictionary = _textures[mask_key]
+					var me: Dictionary = frame.sources[mask_key]
 					mask_w = maxi(1, int(me["width"]))
 					mask_h = maxi(1, int(me["height"]))
 					has_mask = 1.0
@@ -927,19 +1122,19 @@ func _execute_draw_plan_rd_vulkan(
 				])
 				var wd_res: Dictionary = _rd_backend.dispatch_wipe_composite(
 					target_rid, rt_rids[under_key], rt_rids[curr_key], rt_rids[next_key],
-					lw, lh, mask_key, _textures, w_params
+					lw, lh, mask_key, frame.sources, w_params
 				)
 				if not bool(wd_res.get("ok", false)):
 					err_out = String(wd_res.get("error", "dispatch_wipe_composite failed"))
 					break
 			elif ckind == "mesh_3d":
-				var mp: Dictionary = _pack_mesh_3d_rd_params(lw, lh, c_dict, _textures)
+				var mp: Dictionary = _pack_mesh_3d_rd_params(lw, lh, c_dict, frame.sources)
 				if not bool(mp.get("ok", false)):
 					err_out = String(mp.get("error", "pack mesh_3d failed"))
 					break
 				if not bool(mp.get("skip", false)):
 					var md_res: Dictionary = _rd_backend.dispatch_mesh_3d(
-						target_rid, lw, lh, String(mp["tex_key"]), _textures, mp["verts"], mp["params"]
+						target_rid, lw, lh, String(mp["tex_key"]), frame.sources, mp["verts"], mp["params"]
 					)
 					if not bool(md_res.get("ok", false)):
 						err_out = String(md_res.get("error", "dispatch_mesh_3d failed"))
@@ -949,94 +1144,10 @@ func _execute_draw_plan_rd_vulkan(
 				if not bool(eb_res.get("ok", false)):
 					err_out = String(eb_res.get("error", "invalid emote blend"))
 					break
-				var ep: Dictionary = _pack_emote_sprite_rd_params(rt_w, rt_h, c_dict, int(eb_res["code"]), _textures, rt_name)
-				if not bool(ep.get("ok", false)):
-					err_out = String(ep.get("error", "pack emote_sprite failed"))
+				var draw := _draw_emote(target_rid, Vector2i(rt_w, rt_h), rt_name, c_dict, int(eb_res.code), frame.sources)
+				if not draw.ok:
+					err_out = "%s: %s" % [cpath, draw.get("error", "E-mote draw failed")]
 					break
-				if not bool(ep.get("skip", false)):
-					var st_groups_var: Variant = ep.get("stencil_groups", [])
-					var st_groups: Array = st_groups_var if typeof(st_groups_var) == TYPE_ARRAY else []
-					if st_groups.is_empty():
-						var ed_res: Dictionary = _rd_backend.dispatch_emote_sprite(
-							target_rid, rt_w, rt_h, String(ep["tex_key"]), _textures, ep["verts"], ep["params"]
-						)
-						if not bool(ed_res.get("ok", false)):
-							err_out = String(ed_res.get("error", "dispatch_emote_sprite failed"))
-							break
-					else:
-						var dstate: Dictionary = c_dict.get("depth_state", {})
-						var init_ref: int = int(dstate.get("stencil_initial_reference", 0))
-						var final_ref: int = int(dstate.get("stencil_final_reference", 0))
-						var st_rid: RID = _rd_backend.create_stencil_buffer(rt_w, rt_h, init_ref)
-						var cur_ref: int = init_ref
-						for g_var in st_groups:
-							var g: Dictionary = g_var
-							if int(g.get("phase", 0)) != 1:
-								continue
-							for s_var in g.get("sources", []):
-								var s_dict: Dictionary = s_var
-								var svp: Dictionary = _pack_emote_verts_array(s_dict.get("vertices", []), 0)
-								var st_tris: int = int(svp["tri_count"])
-								if st_tris <= 0:
-									continue
-								var s_fb: bool = bool(s_dict.get("is_feedback", false))
-								var s_tkey: String = ("__emote_feedback_%s" % rt_name) if s_fb else String(s_dict.get("tex0", ""))
-								if not _textures.has(s_tkey):
-									continue
-								var ste: Dictionary = _textures[s_tkey]
-								var sparms := PackedFloat32Array([
-									float(rt_w), float(rt_h), float(maxi(1, int(ste["width"]))), float(maxi(1, int(ste["height"]))),
-									float(st_tris), 0.0, 1.0, float(cur_ref),
-								])
-								var sr: Dictionary = _rd_backend.dispatch_emote_sprite(
-									target_rid, rt_w, rt_h, s_tkey, _textures, svp["verts"], sparms, st_rid
-								)
-								if not bool(sr.get("ok", false)):
-									err_out = String(sr.get("error", "dispatch_emote_sprite phase1 failed"))
-									break
-							if not err_out.is_empty():
-								break
-							cur_ref = mini(cur_ref + 1, 255)
-						if err_out.is_empty():
-							for g_var in st_groups:
-								var g: Dictionary = g_var
-								if int(g.get("phase", 0)) != 2:
-									continue
-								for s_var in g.get("sources", []):
-									var s_dict: Dictionary = s_var
-									var svp: Dictionary = _pack_emote_verts_array(s_dict.get("vertices", []), 0)
-									var st_tris: int = int(svp["tri_count"])
-									if st_tris <= 0:
-										continue
-									var s_fb: bool = bool(s_dict.get("is_feedback", false))
-									var s_tkey: String = ("__emote_feedback_%s" % rt_name) if s_fb else String(s_dict.get("tex0", ""))
-									if not _textures.has(s_tkey):
-										continue
-									var ste: Dictionary = _textures[s_tkey]
-									var sparms := PackedFloat32Array([
-										float(rt_w), float(rt_h), float(maxi(1, int(ste["width"]))), float(maxi(1, int(ste["height"]))),
-										float(st_tris), 0.0, 2.0, float(final_ref),
-									])
-									var sr: Dictionary = _rd_backend.dispatch_emote_sprite(
-										target_rid, rt_w, rt_h, s_tkey, _textures, svp["verts"], sparms, st_rid
-									)
-									if not bool(sr.get("ok", false)):
-										err_out = String(sr.get("error", "dispatch_emote_sprite phase2 failed"))
-										break
-								if not err_out.is_empty():
-									break
-						if err_out.is_empty():
-							var cparams: PackedFloat32Array = ep["params"]
-							cparams[6] = 3.0
-							cparams[7] = float(final_ref)
-							var ed_res: Dictionary = _rd_backend.dispatch_emote_sprite(
-								target_rid, rt_w, rt_h, String(ep["tex_key"]), _textures, ep["verts"], cparams, st_rid
-							)
-							if not bool(ed_res.get("ok", false)):
-								err_out = String(ed_res.get("error", "dispatch_emote_sprite stenciled color failed"))
-						_rd_backend.free_rt_buffer(st_rid)
-						if not err_out.is_empty():
-							break
 			elif ckind == "shadow_caster" or ckind == "emote_stencil":
 				pass
 			else:
@@ -1045,17 +1156,24 @@ func _execute_draw_plan_rd_vulkan(
 
 		if not err_out.is_empty():
 			break
-		if pass_kind == "emote_compose" and rt_rids.has(rt_name):
-			var emote_rgba: PackedByteArray = _rd_backend.readback_rt_buffer(rt_rids[rt_name])
-			if emote_rgba.size() == rt_w * rt_h * 4:
-				register_texture(rt_name, rt_w, rt_h, emote_rgba)
-				register_texture("__emote_feedback_%s" % rt_name, rt_w, rt_h, emote_rgba)
+		if pass_kind == "emote_compose":
+			var rgba: PackedByteArray = _rd_backend.readback_rt_buffer(rt_rids[rt_name])
+			if rgba.size() != rt_w * rt_h * 4:
+				err_out = "Incomplete E-mote target '%s'" % rt_name
+				break
+			var entry := _texture_entry(rt_w, rt_h, rgba)
+			entry.version = version
+			var replaced := frame.stage(rt_name, entry)
+			if not replaced.is_empty():
+				_rd_backend.invalidate_texture(replaced.id)
 		executed_passes.append(pass_kind)
 
 	var final_rgba: PackedByteArray = PackedByteArray()
 	if err_out.is_empty():
 		if rt_rids.has("swapchain"):
 			final_rgba = _rd_backend.readback_rt_buffer(rt_rids["swapchain"])
+		elif frame.cached_outputs.has("swapchain"):
+			final_rgba = frame.cached_outputs["swapchain"].rgba8
 		else:
 			err_out = "Render IR provided no presentable swapchain"
 
@@ -1063,18 +1181,22 @@ func _execute_draw_plan_rd_vulkan(
 		_rd_backend.free_rt_buffer(rt_rids[k])
 
 	if not err_out.is_empty():
+		_finish_targets(frame, false)
 		return _fail(err_out)
 	if final_rgba.size() != lw * lh * 4:
+		_finish_targets(frame, false)
 		return _fail("RenderingDevice did not produce a complete RGBA8 frame")
 
 	if target_fb != null:
 		if target_fb.logical_size.x != lw or target_fb.logical_size.y != lh or target_fb.surface == null:
 			target_fb.configure(lw, lh)
 		if target_fb.surface == null or target_fb.surface.image == null:
+			_finish_targets(frame, false)
 			return _fail("Unable to bind the Render IR frame to its presentation surface")
 		target_fb.surface.image.set_data(lw, lh, false, Image.FORMAT_RGBA8, final_rgba)
 		target_fb.present()
 
+	_finish_targets(frame, true)
 	_last_execution_backend = "rd_vulkan"
 	_last_capture = {
 		"width": lw,

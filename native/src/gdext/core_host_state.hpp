@@ -102,7 +102,6 @@ struct UrgalCoreHostInstance {
     };
 
     uint64_t frame_index = 0;
-    uint64_t cached_ir_generation = 0;
     std::vector<CachedIrTexture> cached_ir_textures;
     std::atomic<uint64_t> virtual_clock_us{core_host::kNoVirtualClock};
 

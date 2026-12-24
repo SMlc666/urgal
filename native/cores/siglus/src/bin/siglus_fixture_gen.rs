@@ -112,6 +112,8 @@ fn run() -> Result<(), String> {
             write_siglus_explore_transition(&dir, ms)
                 .map_err(|err| format!("failed to write Siglus transition frontier: {err}"))?
         }
+        "siglus_emote" => urgal_siglus_core::fixture::write_siglus_emote_fixture(&dir)
+            .map_err(|err| format!("failed to write Siglus E-mote fixture: {err}"))?,
         "siglus_raster" => urgal_siglus_core::fixture::write_siglus_raster_fixture(&dir)
             .map_err(|err| format!("failed to write Siglus raster fixture: {err}"))?,
         "reallive" => write_synthetic_reallive_fixture(&dir)
@@ -123,7 +125,7 @@ fn run() -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]]|siglus_raster|reallive|avg32|uk2)"
+                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]]|siglus_emote|siglus_raster|reallive|avg32|uk2)"
             ));
         }
     }
