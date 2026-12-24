@@ -15,8 +15,61 @@ from time import monotonic
 from typing import Callable
 from uuid import uuid4
 
-from compare import Refused, _discovery_view, _header, _json, _read_action_trace, _state_key
-from title_channel import PROJECT, TIMEOUT, _isolated_env, _read_bounded_records, _stream, accepted_action
+from compare import Refused, _discovery_view, _header, _json, _read_action_trace, _state_key, _stream, accepted_action
+
+
+PROJECT = Path(__file__).resolve().parents[2]
+TIMEOUT = 8
+_BASE_ENV = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL"})
+_ISOLATED = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
+             "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TEMP", "TMP", "TMPDIR")
+
+
+def _isolated_env(directory):
+    env = {k: v for k, v in os.environ.items() if k.upper() in _BASE_ENV}
+    for key in _ISOLATED:
+        folder = Path(directory) / key
+        folder.mkdir()
+        env[key] = str(folder)
+    return env
+
+
+def _read_bounded_records(proc, output, prefix, bad, *, line_limit, max_lines, max_records,
+                          foreign_prefixes=()):
+    """Only frame bytes and EOF here; individual wires still validate receipts."""
+    marked = 0
+    try:
+        for _ in range(max_lines):
+            line = proc.stdout.readline(line_limit + 1)
+            if not line:
+                output.put(None)
+                return
+            if (len(line) > line_limit or not line.endswith(b"\n")
+                    or b"SCRIPT ERROR:" in line or b"Parse Error:" in line):
+                break
+            if line.startswith(prefix):
+                marked += 1
+                if marked > max_records:
+                    break
+                output.put(line[len(prefix):])
+            elif line.startswith(foreign_prefixes):
+                break
+    except (OSError, ValueError):
+        pass
+    output.put(bad)
+
+
+def _prepared_authored_port(godot, profile, game, port_tree, project, adapter):
+    identity = {"adapter": adapter, "fingerprint": port_tree}
+    if (type(port_tree) is not str or re.fullmatch(r"[0-9a-f]{40}", port_tree) is None
+            or profile.get("right") != identity):
+        raise Refused("unsupported_fingerprint")
+    game = Path(game).resolve(strict=True)
+    project = Path(project).resolve(strict=True)
+    godot = Path(godot).resolve(strict=True)
+    if not game.is_dir() or not (project / "project.godot").is_file() or not godot.is_file():
+        raise Refused("adapter_unavailable")
+    return godot, project, game, {"schema": 1, **identity, "status": "ready"}
 
 
 _BAD = object()
@@ -315,25 +368,48 @@ class OwnedPort:
         self._closed = True
 
 
+@dataclass
+class _OwnedProcess:
+    proc: subprocess.Popen
+    reader: Thread | None = None
+
+
 @contextmanager
 def _owned_child(argv, project, env, progress):
-    proc = subprocess.Popen(argv, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, env=env)
-    body_error = None
+    """One lifetime for either supported wire, including process and pipe cleanup."""
+    child = _OwnedProcess(subprocess.Popen(
+        argv, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, env=env))
     try:
-        with proc:
+        yield child
+    finally:
+        try:
+            proc = child.proc
+            if proc.poll() is None:
+                proc.kill()
+            _exit_code(proc, TIMEOUT)
+            if child.reader is not None:
+                child.reader.join(timeout=TIMEOUT)
+                _check(not child.reader.is_alive())
+            # Never enter Popen.__exit__'s unbounded wait after a failed reap,
+            # or close a buffered pipe still owned by an unretired reader.
             try:
-                yield proc
-            except BaseException as error:
-                body_error = error
-                raise
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        # Popen.__exit__ closes the owned pipe handles. An exception there
-        # is separate from the body (e.g. an incomplete action receipt).
-        if error is not body_error:
+                proc.stdin.close()
+            finally:
+                proc.stdout.close()
+        except Exception:
             progress("port_process_cleanup")
-        raise
+            raise
 
+
+def _dispose_temporary(temporary, progress):
+    try:
+        temporary.cleanup()
+        if os.path.lexists(temporary.name):
+            raise OSError("owned_temporary_directory_not_removed")
+    except Exception:
+        progress("port_temp_cleanup")
+        raise
 
 def _save_scope_entry(path, test):
     metadata = path.lstat()
@@ -401,28 +477,17 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
         if action_window is not None:
             timing_options["action_window"] = action_window
         progress("port_spawn")
-        with _owned_child(argv, project, env, progress) as proc:
-            session = None
-            try:
-                progress("port_offer")
-                session = session_factory(proc, header, nonce, prefix, codes, map_state,
-                                          timeout=timeout, action_limit=action_limit,
-                                          **timing_options)
-                session._ready_reply()
-                progress("port_offer_ready")
-                yield session
-                progress("port_close")
-                session.close(progress=progress)
-            finally:
-                try:
-                    if proc.poll() is None:
-                        proc.kill()
-                    _exit_code(proc, TIMEOUT)
-                    if session is not None:
-                        session.receiver.join(timeout=TIMEOUT)
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    progress("port_process_cleanup")
-                    raise
+        with _owned_child(argv, project, env, progress) as child:
+            progress("port_offer")
+            session = session_factory(child.proc, header, nonce, prefix, codes, map_state,
+                                      timeout=timeout, action_limit=action_limit,
+                                      **timing_options)
+            child.reader = session.receiver
+            session._ready_reply()
+            progress("port_offer_ready")
+            yield session
+            progress("port_close")
+            session.close(progress=progress)
         if verify_saves is not None:
             progress("port_save_scope")
             current = _save_scope_entry(save_dir, stat.S_ISDIR)
@@ -430,14 +495,7 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
                 raise Refused("owned_save_scope")
             verify_saves(save_dir)
     finally:
-        try:
-            temporary.cleanup()
-            if (verify_saves is not None or acceptance_timing or catalog_reason_validator is not None
-                    or action_window is not None) and os.path.lexists(temporary.name):
-                raise OSError("owned_temporary_directory_not_removed")
-        except OSError:
-            progress("port_temp_cleanup")
-            raise
+        _dispose_temporary(temporary, progress)
     if acceptance_timing:
         # A closed wire alone does not seal measurements: handles, owned
         # save validation and private temp removal must all have succeeded.

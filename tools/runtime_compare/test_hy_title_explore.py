@@ -4,6 +4,7 @@ from functools import partial
 from pathlib import Path
 import json
 import subprocess
+import tempfile
 from queue import Queue
 from threading import Event
 from types import SimpleNamespace
@@ -15,8 +16,8 @@ import hy_title_explore as adapter
 from native import hy_sr_title_pointer as native_pointer, windows_game_input
 from native.hy_sr_title_pointer import run_title_action
 from test_windows_game_input import UncoalescedMoveTests
-import title_channel
-from title_channel import scene_state
+import owned_explorer_pipe
+from adapters import hy_port
 
 
 class RightTitle:
@@ -27,7 +28,8 @@ class RightTitle:
         self.actions = {"start": self.never_send, "free_play": self.never_send}
 
     def observe(self):
-        return {"state": scene_state("title"), "enabled": self.enabled, "terminal": False}
+        return {"state": {"event": "scene.ready", "t_us": 0, "fields": {"scene": "title", "selection": "none"}},
+                "enabled": self.enabled, "terminal": False}
 
 
 def generated_closed_rpc(api, expected, timeout):
@@ -244,132 +246,6 @@ class HyOriginalExplorerTests(unittest.TestCase):
             self.assertIsNone(adapter._native_semantic_destination(state))
         self.assertIsNone(adapter._native_semantic_destination({**action, "action": "start"}))
 
-    def test_semantic_advisory_uses_only_current_owned_native_observation_and_port_receipt(self):
-        # The actual production OriginalTitle/run_title_action host reducer
-        # observes generated provider replies. The real TitlePort protocol
-        # consumes a generated child pipe. No stock assets or Godot launch.
-        for native_kind, right_kind in (("native_only", "song_select"), ("native_only", "story_wait"),
-                                        ("observed", "song_select"), ("refused", "song_select"),
-                                        ("native_only", "stale"), ("native_only", "bad_receipt"),
-                                        ("native_only", "cleanup"), ("native_only", "left_cleanup")):
-            with self.subTest(native_kind=native_kind, right_kind=right_kind):
-                self.diag.clear()
-                self.pids.clear()
-                self.apis.clear()
-                self.closed.clear()
-                ports, requests = [], []
-
-                @contextmanager
-                def owned_with_observation(*args, **kwargs):
-                    with self.owned(*args, **kwargs) as live:
-                        api = live.ui.exports_sync
-                        api.await_closed_title_arm.return_value = {"status": "armed", "id": live.pid, "point": [61, 212]}
-                        api.admit_title_down.return_value = {"id": live.pid, "admitted": True, "reason": "admitted",
-                                                            "closes": 1, "matches": 1}
-                        api.admit_title_up.return_value = {"id": live.pid, "admitted": True, "reason": "admitted",
-                            "closes": 1, "matches": 1, "sample": "matched", "loss": "none", "current": None,
-                            "shape": "flat"}
-                        baseline = {"id": live.pid, "release": "observed", "callback": "returned",
-                                    "selector": "ready", "empty_closes": 0, "close_pending": False}
-                        if native_kind == "observed":
-                            api.title_action_result.return_value = {
-                                "observed": True, "selector_ready": True, "refused": False, "audit": baseline}
-                        elif native_kind == "refused":
-                            api.title_action_result.return_value = {"observed": False, "selector_ready": False,
-                                "refused": True, "audit": dict(baseline, release="queue_type", callback="none",
-                                                               selector="not_attempted")}
-                        else:
-                            opened = dict(baseline, release="callback_outside", callback="outside_scoped",
-                                          selector="not_attempted", close_pending=True)
-                            closed = dict(opened, empty_closes=1, close_pending=False)
-                            only = {"callback": "same_empty_pump_returned", "selector": "pending",
-                                    "host_attributed": False}
-                            api.title_action_result.side_effect = [
-                                {"observed": False, "selector_ready": False, "refused": True, "audit": row}
-                                for row in (opened, dict(closed, native_only=only),
-                                            dict(closed, native_only={**only, "selector": "ready"}))]
-                        yield live
-                    if live.pid == 92 and right_kind == "stale":
-                        ports[-1].proc.poll.return_value = 0
-                    if live.pid == 92 and right_kind == "left_cleanup":
-                        raise PermissionError("/private/original_cleanup")
-
-                @contextmanager
-                def right_factory(*args, **kwargs):
-                    nonce = str(len(ports)+1) * 32
-                    proc = Mock()
-                    proc.poll.return_value = None
-                    proc.wait.return_value = 0
-                    with patch.object(title_channel.TitlePort, "_read_pipe", lambda _port: None):
-                        port = title_channel.TitlePort(proc, title_channel._HY_AUTHORED, nonce,
-                                                     {"schema": 1, **self.profile["right"], "status": "ready"}, None)
-                    ports.append(port)
-                    def record(**fields):
-                        port.output.put(json.dumps({"nonce": nonce, **fields}).encode())
-                    record(kind="offer", enabled=["start", "free_play"])
-                    port.read_offer()
-
-                    def send(data):
-                        requests.append(data)
-                        # The original is closed before either ordinary port
-                        # action or initial discovery-only close is issued.
-                        self.assertEqual(self.closed, self.pids)
-                        if data.endswith(b":X"):
-                            record(kind="closed")
-                        elif right_kind == "bad_receipt":
-                            record(kind="action", accepted="start", scene="song_select")
-                        else:
-                            record(kind="action", accepted="free_play",
-                                   scene="song_select" if right_kind == "cleanup" else right_kind)
-                        port.output.put(None)
-                        proc.poll.return_value = 0
-                        return len(data)
-                    proc.stdin.write.side_effect = send
-                    yield port
-                    port.close()
-                    if len(ports) == 2 and right_kind == "cleanup":
-                        kwargs["progress"]("port_process_cleanup")
-                        raise PermissionError("/private/cleanup")
-
-                def tap(pid, **kw):
-                    self.assertEqual(pid, 92)
-                    self.assertTrue(kw["before_press"]() and kw["before_release"]())
-
-                with patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
-                        patch.object(adapter, "owned_hy_child", side_effect=owned_with_observation), \
-                        patch.object(native_pointer, "observe_owned_window", return_value="foreground_expected"), \
-                        patch.object(native_pointer, "foreground_owned_client", return_value=8), \
-                        patch.object(native_pointer, "tap_owned_client", side_effect=tap), \
-                        patch.object(adapter, "start_hy_authored_title_port", side_effect=right_factory):
-                    result = explore(self.profile, lambda: adapter.start_hy_original_title(
-                        "staged", self.profile, self.diag, lambda _: None), partial(
-                        adapter._observed_port, Path(adapter.__file__), self.profile, adapter.ROOT,
-                        port_tree=self.profile["right"]["fingerprint"], project=adapter.ROOT,
-                        diagnostics=self.diag, progress=lambda _: None, semantic_observation=True),
-                        max_edges=1, max_depth=1, prepare_right_first=True)
-                eligible = native_kind != "refused" and right_kind not in ("stale", "left_cleanup")
-                self.assertEqual(requests, [b"1"*32+b":X", b"2"*32+(b":F" if eligible else b":X")])
-                self.assertEqual(self.closed, [91, 92])
-                self.assertEqual(result["status"], "not_run")
-                if right_kind not in ("cleanup", "left_cleanup"):
-                    self.assertEqual(result["results"][1]["first"], {"kind": "explore_action_receipt", "side": "left"})
-                advisory = self.diag.get("semantic_observation")
-                if native_kind == "refused" or right_kind in ("cleanup", "left_cleanup"):
-                    self.assertIsNone(advisory)
-                else:
-                    self.assertEqual((advisory["strict_comparison"], advisory["render_comparison"]), ("not_run", "not_run"))
-                    self.assertIs(advisory["original"]["host_attributed"], False)
-                    if right_kind in ("stale", "bad_receipt"):
-                        self.assertEqual(advisory["status"], "port_unverified")
-                        self.assertNotIn("port", advisory)
-                    else:
-                        self.assertEqual(advisory["status"], "same_semantic_destination" if right_kind == "song_select"
-                                         else "different_semantic_destination")
-                        self.assertEqual(advisory["port"], {"action_accepted": True, "scene": right_kind,
-                                                           "cpu_settled": True, "catalog_complete": False})
-                self.assertEqual(adapter.smoke_exit(result, self.diag), 3 if native_kind == "observed" else 2)
-
-
     def test_retained_pair_is_one_owned_process_per_side_with_new_source_endpoint_checks(self):
         # Real ordinary OwnedPort child protocol and cleanup, using a tiny
         # generated child instead of a stock game/Godot executable.
@@ -392,17 +268,19 @@ while True:
     if step!=0 or value!=prefix+b"F": sys.exit(2)
     step+=1
     state={"scene":"story_wait"} if mode=="wrong_story" else {"scene":"song_select","selection":"SR01"}
-    send("action",step,accepted="free_play",state=state,enabled=[] if mode=="wrong_story" else ["back"])
+    send("action",step,accepted="start" if mode=="bad_receipt" else "free_play",
+         state=state,enabled=[] if mode=="wrong_story" else ["back"])
 """
         actual_popen = subprocess.Popen
-        for mode in ("same", "wrong_story", "before_unready", "after_unready", "left_cleanup", "right_cleanup"):
+        for mode in ("same", "wrong_story", "observed", "refused", "stale_right", "bad_receipt",
+                     "before_unready", "after_unready", "left_cleanup", "right_cleanup"):
             with self.subTest(mode=mode):
                 self.diag.clear()
                 self.pids.clear()
                 self.apis.clear()
                 self.closed.clear()
-                profile = adapter.title_profile("1"*40, retained=True)
-                pair, processes, original_processes, renewals = {}, [], [], []
+                profile = adapter.title_profile("1"*40)
+                pair, processes, original_processes, renewals, ports = {}, [], [], [], []
 
                 def launch(argv, **kwargs):
                     self.assertIn("--hy-pointer-channel-v1", argv)
@@ -418,6 +296,7 @@ while True:
                 def source(*args, **kwargs):
                     with self.owned(*args, **kwargs) as live:
                         self.assertEqual(len(processes), 1)
+                        ports.append(pair["port"])
                         proc = processes[0]
                         self.assertIsNone(proc.poll())
                         original_proc = actual_popen([sys.executable, "-u", "-c", "import sys; sys.stdin.buffer.read()"],
@@ -430,12 +309,27 @@ while True:
                                                             "closes":1,"matches":1}
                         api.admit_title_up.return_value = {"id":live.pid, "admitted":True, "reason":"admitted",
                             "closes":1,"matches":1,"sample":"matched","loss":"none","current":None,"shape":"flat"}
-                        audit = {"id":live.pid,"release":"callback_outside","callback":"outside_scoped",
-                                 "selector":"not_attempted","empty_closes":1,"close_pending":False,
-                                 "native_only":{"callback":"same_empty_pump_returned","selector":"ready",
-                                                "host_attributed":False}}
-                        api.title_action_result.return_value = {"observed":False,"selector_ready":False,
-                                                                "refused":True,"audit":audit}
+                        # Preserve the actual source reducer's observed, refused,
+                        # and pending -> closed native-only cases on this retained pair.
+                        baseline = {"id": live.pid, "release": "observed", "callback": "returned",
+                                    "selector": "ready", "empty_closes": 0, "close_pending": False}
+                        if mode == "observed":
+                            api.title_action_result.return_value = {
+                                "observed": True, "selector_ready": True, "refused": False, "audit": baseline}
+                        elif mode == "refused":
+                            api.title_action_result.return_value = {"observed": False, "selector_ready": False,
+                                "refused": True, "audit": dict(baseline, release="queue_type", callback="none",
+                                                               selector="not_attempted")}
+                        else:
+                            opened = dict(baseline, release="callback_outside", callback="outside_scoped",
+                                          selector="not_attempted", close_pending=True)
+                            closed = dict(opened, empty_closes=1, close_pending=False)
+                            only = {"callback": "same_empty_pump_returned", "selector": "pending",
+                                    "host_attributed": False}
+                            api.title_action_result.side_effect = [
+                                {"observed": False, "selector_ready": False, "refused": True, "audit": row}
+                                for row in (opened, dict(closed, native_only=only),
+                                            dict(closed, native_only={**only, "selector": "ready"}))]
                         def renew(generation, timeout):
                             self.assertEqual((generation, timeout), (91, 1500))
                             self.assertEqual(self.closed, [])
@@ -444,6 +338,9 @@ while True:
                             port = pair["port"]
                             self.assertIsInstance(port, OwnedPort)
                             renewals.append(list(port.history))
+                            if mode == "stale_right" and len(renewals) == 1:
+                                proc.kill()
+                                proc.wait(timeout=2)
                             if (mode=="before_unready" and len(renewals)==1
                                     or mode=="after_unready" and len(renewals)==2):
                                 return {"status":"timeout"}
@@ -471,9 +368,9 @@ while True:
                     report = explore(profile, partial(adapter.start_hy_original_title, "staged", profile,
                         self.diag, lambda _:None, semantic_followup=partial(
                             adapter._retained_followup,profile,self.diag,pair,lambda _:None)),
-                        partial(adapter._observed_port,Path(adapter.__file__),profile,adapter.ROOT,
+                        partial(adapter._retained_port,Path(adapter.__file__),profile,adapter.ROOT,
                             port_tree=profile["right"]["fingerprint"],project=adapter.ROOT,
-                            diagnostics=self.diag,progress=lambda _:None,retained=pair),
+                            diagnostics=self.diag,progress=lambda _:None,pair=pair),
                         max_edges=1,max_depth=1,prepare_right_first=True,continuous=True)
                 self.assertEqual(self.pids, [91])
                 self.assertEqual(self.closed, [91])
@@ -481,25 +378,35 @@ while True:
                 self.assertIsNotNone(processes[0].poll())
                 self.assertEqual(original_processes[0].poll(), 0)
                 self.assertEqual(pair, {})
-                self.assertEqual(renewals, [[]] if mode=="before_unready" else [[],["free_play"]])
+                self.assertEqual(len(ports), 1)
+                no_dispatch = mode in ("refused", "before_unready", "stale_right")
+                self.assertEqual(ports[0].history, [] if no_dispatch else ["free_play"])
+                expected_renewals = ([] if mode == "refused" else [[]]
+                                     if mode in ("before_unready", "stale_right", "bad_receipt")
+                                     else [[], ["free_play"]])
+                self.assertEqual(renewals, expected_renewals)
                 self.assertEqual(report["status"], "not_run")
-                if mode not in ("left_cleanup", "right_cleanup"):
+                if mode in ("refused", "left_cleanup", "right_cleanup", "stale_right", "bad_receipt"):
+                    self.assertNotIn("semantic_observation", self.diag)
+                    if mode in ("right_cleanup", "stale_right", "bad_receipt"):
+                        self.assertFalse(ports[0]._closed)
+                else:
                     self.assertEqual(report["results"][1]["first"], {"kind":"explore_action_receipt","side":"left"})
                     observed=self.diag["semantic_observation"]
                     self.assertEqual((observed["strict_comparison"],observed["render_comparison"]),("not_run","not_run"))
                     self.assertIs(observed["original"]["host_attributed"],False)
                     self.assertEqual(observed["lifecycle"],"retained_pair")
-                    if mode in ("same","wrong_story"):
-                        self.assertEqual(observed["status"],"same_semantic_destination" if mode=="same"
-                                         else "different_semantic_destination")
+                    if mode in ("same", "wrong_story", "observed"):
+                        self.assertEqual(observed["status"], "different_semantic_destination" if mode=="wrong_story"
+                                         else "same_semantic_destination")
                         self.assertIs(observed["original"]["selector_revalidated"],True)
+                        self.assertEqual(observed["original"]["native_observation"],
+                            "closed_native_release_callback" if mode=="observed" else "same_empty_pump_callback")
                     else:
                         self.assertEqual(observed["status"],"original_unverified")
                         self.assertIs(observed["original"]["selector_revalidated"],False)
                         self.assertEqual("port" in observed,mode=="after_unready")
-                else:
-                    self.assertNotIn("semantic_observation",self.diag)
-                self.assertEqual(adapter.smoke_exit(report,self.diag),2)
+                self.assertEqual(adapter.smoke_exit(report,self.diag),3 if mode=="observed" else 2)
 
     def test_retained_natural_continues_actual_generated_owned_pair_twice_then_seals(self):
         # The ordinary existing OwnedPort child protocol is real here. The
@@ -533,7 +440,7 @@ while True:
              enabled=["back"] if mode=="no_play" else ["play"])
     elif step==1 and value==prefix+b"P":
         step=2
-        if mode not in ("score_diff","right_unobserved"):
+        if mode not in ("score_diff","right_unobserved","right_trace_missing"):
             send("rhythm_natural_window",step,phase="open")
             time.sleep(.20)
             send("rhythm_natural_window",step,phase="closed")
@@ -545,13 +452,15 @@ while True:
         config = json.loads(PROFILE.read_text(encoding="utf-8"))["observer"]
         miss = {"trigger":"timeout","tier":0,"score_before":0,"score_after":0,"motion":"unresolved"}
 
-        for mode in ("same","no_overlap","score_diff","right_unobserved","wrong_chart","no_play","wrong_worker","cleanup"):
+        for mode in ("same","no_overlap","score_diff","right_unobserved","right_trace_missing","right_short",
+                     "left_gap","left_incomplete","left_optics_missing","left_duplicate",
+                     "wrong_chart","no_play","wrong_worker","cleanup"):
             with self.subTest(mode=mode):
                 self.diag.clear(); self.pids.clear(); self.apis.clear(); self.closed.clear()
-                profile=adapter.title_profile("1"*40,retained=True)
+                profile=adapter.title_profile("1"*40)
                 pair, right_children, original_children, ports, actions = {},[],[],[],[]
                 class Optics:
-                    def displacement(self, *_): return 0  # generated flat pixels only
+                    def displacement(self, *_): return None if mode == "left_optics_missing" else 0  # generated pixels only
                 natural=RetainedNatural(config,CanvasCollector(Optics()))
                 natural.native=SimpleNamespace(exports_sync=Mock())
                 natural.native.exports_sync.progress.return_value="waiting_free_play"
@@ -564,6 +473,10 @@ while True:
                     # colors, media, or addresses. Relative clocks differ.
                     _, records=build(natural=True,shift=1000000)
                     records[-1]["t_us"]=records[-2]["t_us"]
+                    if mode == "left_incomplete":
+                        records.pop()  # no final window-end marker
+                    if mode == "left_gap":
+                        records = records[:2] + [{"kind":"capture_gap", "t_us":records[1]["t_us"]}]
                     for row in records:
                         r={k:v for k,v in row.items() if k!="note_dy"}
                         frame=r["kind"]=="frame"
@@ -572,6 +485,8 @@ while True:
                         if frame: payload["pcm_cursor"]=r["seq"]
                         natural._receive({"type":"send","payload":payload},bytes(ROI_PIXELS*2) if frame else None)
                     wire("hy.rhythm.judgment",miss)
+                    if mode == "left_duplicate":
+                        wire("hy.rhythm.judgment",miss)
 
                 @contextmanager
                 def source(*args,**kwargs):
@@ -608,9 +523,10 @@ while True:
                     wire("hy.rhythm.perform",{"selection":"SR01","phase":3,
                                               "worker":18 if mode=="wrong_worker" else 17})
 
-                header, trace=build("godot",natural=True,shift=8000000)
+                header, trace=build("godot",natural=True,shift=8000000,
+                                    followup=100 if mode=="right_short" else 225)
                 rhs={"status":"observed","receipt":dict(miss,tier=1,score_after=8) if mode=="score_diff" else miss,
-                     "trace":None if mode=="score_diff" else {**header,"records":trace}}
+                     "trace":None if mode in ("score_diff","right_trace_missing") else {**header,"records":trace}}
                 if mode=="right_unobserved":
                     rhs={"status":"not_run","reason":"playback"}
                 def launch(argv,**kw):
@@ -626,7 +542,7 @@ while True:
                     # Real production scoped right factory, marker reader,
                     # receipt validator, EOF and save validation. Only the
                     # external Godot child is a generated protocol control.
-                    with title_channel.start_hy_authored_pointer_port(godot,prof,game,port_tree=port_tree,
+                    with hy_port.start_hy_authored_pointer_port(godot,prof,game,port_tree=port_tree,
                             project=project,progress=progress,**opts) as port:
                         ports.append(port)
                         original_play=port.actions["play"]
@@ -651,7 +567,7 @@ while True:
                                 worker.start()
                             try:
                                 with original_play() as rows:
-                                    if mode in ("no_overlap","score_diff","right_unobserved"):
+                                    if mode not in ("same","cleanup"):
                                         feed_natural()
                                     if worker is not None:
                                         worker.join(timeout=2)
@@ -675,9 +591,9 @@ while True:
                     report=explore(profile,partial(adapter.start_hy_original_title,"staged",profile,self.diag,lambda _:None,
                         natural=natural,semantic_followup=partial(adapter._retained_followup,profile,self.diag,pair,
                                                                   lambda _:None,natural=natural)),
-                        partial(adapter._observed_port,Path(adapter.__file__),profile,adapter.ROOT,
+                        partial(adapter._retained_port,Path(adapter.__file__),profile,adapter.ROOT,
                             port_tree=profile["right"]["fingerprint"],project=adapter.ROOT,
-                            diagnostics=self.diag,progress=lambda _:None,retained=pair,natural=natural),
+                            diagnostics=self.diag,progress=lambda _:None,pair=pair,natural=natural),
                         max_edges=1,max_depth=1,prepare_right_first=True,continuous=True)
                 self.assertEqual(report["status"],"not_run")
                 self.assertEqual((len(right_children),len(original_children)),(1,1))
@@ -698,14 +614,49 @@ while True:
                 else:
                     self.assertEqual(ports[0].history,["free_play","play"])
                     self.assertEqual(actions,["original_play","port_play"])
-                    self.assertEqual(observation["status"],"same_semantic_destination")
+                    self.assertEqual(observation["status"],"original_unverified" if mode=="left_duplicate"
+                                     else "same_semantic_destination")
                     self.assertIs(observation["original"]["host_attributed"],False)
+                    validity=observation["capture_validity"]
+                    self.assertEqual(set(validity),{"original","godot"})
+                    for forbidden in ("host_window", "t_us", "note_dy", "score_delta", "pcm_cursor", "window_end"):
+                        self.assertNotIn(forbidden,json.dumps(validity))
+                    flat={"status":"validated_trace","frames":10,"identified_frames":10,
+                          "motion":"observed_flat","issues":[]}
+                    if mode=="left_gap":
+                        self.assertEqual(validity["original"],{"status":"unknown","reason":"canvas_gap",
+                            "collector":{"state":"canvas_gap","handoffs":2,"fresh_crops":2,"identified_frames":2}})
+                    elif mode=="left_incomplete":
+                        self.assertEqual(validity["original"],{"status":"unknown","reason":"incomplete",
+                            "collector":{"state":"incomplete","handoffs":10,"fresh_crops":10,"identified_frames":10}})
+                    elif mode=="left_duplicate":
+                        self.assertEqual(validity["original"],{"status":"unknown","reason":"native_receipt_unverified"})
+                        self.assertEqual(validity["godot"],flat)
+                        self.assertEqual(observation["judgment_comparison"],"not_run")
+                        self.assertEqual(observation["render_comparison"],"not_run")
+                        self.assertNotIn("natural_judgment",observation["original"])
+                        continue
+                    else:
+                        ident=0 if mode=="left_optics_missing" else 10
+                        expected={**flat,"identified_frames":ident,
+                            "collector":{"state":"complete","handoffs":10,"fresh_crops":10,"identified_frames":ident}}
+                        if not ident:
+                            expected.update(motion="inconclusive",issues=["baseline_note_unverified"])
+                        self.assertEqual(validity["original"],expected)
                     if mode=="right_unobserved":
+                        self.assertEqual(validity["godot"],{"status":"unknown","reason":"playback"})
                         self.assertEqual(observation["port"]["natural_window"], rhs)
                         self.assertNotIn("natural_judgment", observation["port"])
                         self.assertEqual(observation["judgment_comparison"], "not_run")
                         self.assertEqual(observation["render_comparison"], "not_run")
                         continue
+                    if mode in ("score_diff","right_trace_missing"):
+                        self.assertEqual(validity["godot"],{"status":"unknown","reason":"trace_unavailable"})
+                    elif mode=="right_short":
+                        self.assertEqual(validity["godot"],{**flat,"frames":5,"identified_frames":5,
+                            "motion":"inconclusive","issues":["flat_followup_short"]})
+                    else:
+                        self.assertEqual(validity["godot"],flat)
                     self.assertEqual(observation["judgment_comparison"],"diff" if mode=="score_diff" else "pass")
                     if mode=="same":
                         self.assertGreater(observation["natural_canvas"]["host_receipt_overlap_us"],0)
@@ -724,6 +675,8 @@ while True:
                 ({"status": "not_run", "reason": "/private/playback"}, None),
                 ({"status": "not_run", "reason": "playback", "raw": "/private"}, None),
                 ({"status": "not_run", "reason": ["playback"]}, None),
+                ({"status":"observed", "receipt":miss, "trace":None, "raw":"/private"}, None),
+                ({"status":"observed", "receipt":{**miss,"score_after":"/private"}, "trace":None}, None),
                 ("invalid", None)):
             with self.subTest(sidecar=sidecar):
                 result = {"status": "same_semantic_destination", "judgment_comparison": "not_run",
@@ -732,10 +685,36 @@ while True:
                 sealed = adapter._seal_natural_observation(
                     result, source, SimpleNamespace(closed_action_window=sidecar))
                 self.assertEqual(sealed["port"].get("natural_window"), expected)
+                self.assertEqual(sealed["capture_validity"]["godot"],{"status":"unknown",
+                    "reason":expected["reason"] if expected else "window_unavailable"})
                 self.assertEqual(sealed["original"]["natural_judgment"], miss)
+                self.assertNotIn("natural_judgment",sealed["port"])
                 self.assertEqual(sealed["judgment_comparison"], "not_run")
                 self.assertEqual(sealed["render_comparison"], "not_run")
                 self.assertNotIn("/private", json.dumps(sealed))
+
+    def test_capture_validity_refuses_malformed_scope_and_counts(self):
+        from test_compare_hy_first_l_frames import build
+        header, rows = build("original", natural=True)
+        packet = {**header,"records":rows}
+        summary = {"state":"complete","handoffs":10,"fresh_crops":10,
+                   "identified_frames":10,"note":"identified"}
+        unknown = {"status":"unknown","reason":"trace_unverified"}
+        for broken in ({**packet,"source":"godot"}, {**packet,"records":"private"},
+                       {**packet,"records":[*rows,{"private":"secret"}]},
+                       {**packet,"records":[{**row,"note_dy":True} if row.get("seq")==1 else row for row in rows]}):
+            self.assertEqual(adapter._capture_validity(broken,"original",0,summary),unknown)
+        self.assertEqual(adapter._capture_validity(packet,"original",8,summary),unknown)
+        self.assertEqual(adapter._capture_validity(packet,"original",0,{**summary,"handoffs":11}),unknown)
+        for broken in ({**summary,"state":"/private/path"},{**summary,"fresh_crops":True},
+                       {**summary,"handoffs":257},{**summary,"note":"unidentified"}, {**summary,"raw":"secret"}):
+            self.assertEqual(adapter._capture_validity(packet,"original",0,broken),
+                             {"status":"unknown","reason":"collector_unverified"})
+        self.assertEqual(adapter._capture_validity(packet,"godot",0),unknown)
+        header, rows = build("godot", natural=True, score=8)
+        self.assertEqual(adapter._capture_validity({**header,"records":rows},"godot",8),
+            {"status":"validated_trace","frames":10,"identified_frames":10,"motion":"inconclusive",
+             "issues":["input_anchor_missing"]})
 
     def test_semantic_followup_never_reuses_old_observation(self):
         # Even a structurally valid prior native observation must not launch
@@ -745,17 +724,21 @@ while True:
                    "status": "selector_ready", "release": "observed", "callback": "returned",
                    "selector": "ready", "empty_closes": 0, "close_pending": False}}}
         self.diag.update(action=old, owned_close_completed=True, title_candidates=["start", "free_play"])
+        self.diag.update(semantic_observation=old, rhythm_observation=old)
+        pair = {"advisory": old, "rhythm": old}
         right = RightTitle(self.profile, ["start", "free_play"])
         @contextmanager
         def factory(*args, **kwargs):
             yield right
-        with patch.object(adapter, "start_hy_authored_title_port", side_effect=factory):
-            with adapter._observed_port(Path(adapter.__file__), self.profile, adapter.ROOT,
+        with patch.object(adapter, "start_hy_authored_pointer_port", side_effect=factory):
+            with adapter._retained_port(Path(adapter.__file__), self.profile, adapter.ROOT,
                     port_tree=self.profile["right"]["fingerprint"], project=adapter.ROOT,
-                    diagnostics=self.diag, progress=lambda _: None, semantic_observation=True):
+                    diagnostics=self.diag, progress=lambda _: None, pair=pair):
                 self.assertEqual(adapter._native_semantic_destination(old), "closed_native_release_callback")
         right.never_send.assert_not_called()
         self.assertNotIn("semantic_observation", self.diag)
+        self.assertNotIn("rhythm_observation", self.diag)
+        self.assertEqual(pair, {})
 
     def test_real_host_failure_preserves_only_scoped_pointer_evidence(self):
         class Window(UncoalescedMoveTests.Motion):
@@ -1063,23 +1046,30 @@ class HyExplorerFailureTests(unittest.TestCase):
     def test_actual_port_factory_distinguishes_spawn_offer_and_each_close_boundary(self):
         tree = self.profile["right"]["fingerprint"]
         for expected in ("port_spawn", "port_offer", "port_close", "port_process_cleanup", "port_temp_cleanup"):
-            self.diagnostic.clear()
-            temporary = Mock()
-            temporary.name = "/private/temp"
-            proc, port = Mock(), Mock()
-            proc.poll.return_value = 0
-            with self.subTest(phase=expected), patch.object(Path, "mkdir"), \
-                    patch.object(title_channel.tempfile, "TemporaryDirectory", return_value=temporary), \
-                    patch.object(title_channel.subprocess, "Popen", return_value=proc) as popen, \
-                    patch.object(title_channel, "TitlePort", return_value=port):
-                error = PermissionError("/private/message")
-                failure = {"port_spawn": popen, "port_offer": port.read_offer, "port_close": port.close,
-                           "port_process_cleanup": proc.stdout.close, "port_temp_cleanup": temporary.cleanup}
-                failure[expected].side_effect = error
-                with self.assertRaises(Refused), adapter._observed_port(
-                        Path(adapter.__file__), self.profile, adapter.ROOT, port_tree=tree, project=adapter.ROOT,
-                        diagnostics=self.diagnostic, progress=self.progress):
-                    pass
+            with self.subTest(phase=expected), tempfile.TemporaryDirectory() as outer:
+                self.diagnostic.clear()
+                temporary = tempfile.TemporaryDirectory(dir=outer)
+                self.addCleanup(temporary.cleanup)
+                wrapper = SimpleNamespace(name=temporary.name, cleanup=Mock(side_effect=temporary.cleanup))
+                proc = Mock()
+                proc.poll.return_value = proc.wait.return_value = 0
+                def spawn(_argv, **options):
+                    save = Path(options["env"]["URGAL_OWNED_EXPLORER_SAVE_DIR"])
+                    (save / ("symphonic_rain-" + "0" * 32)).mkdir()
+                    return proc
+                with patch.object(owned_explorer_pipe, "TemporaryDirectory", return_value=wrapper), \
+                        patch.object(owned_explorer_pipe.subprocess, "Popen", side_effect=spawn) as popen, \
+                        patch.object(owned_explorer_pipe.OwnedPort, "_read_pipe", lambda _: None), \
+                        patch.object(owned_explorer_pipe.OwnedPort, "_ready_reply") as offer, \
+                        patch.object(owned_explorer_pipe.OwnedPort, "close") as close:
+                    error = PermissionError("/private/message")
+                    failure = {"port_spawn": popen, "port_offer": offer, "port_close": close,
+                               "port_process_cleanup": proc.stdout.close, "port_temp_cleanup": wrapper.cleanup}
+                    failure[expected].side_effect = error
+                    with self.assertRaises(Refused), adapter._retained_port(
+                            Path(adapter.__file__), self.profile, adapter.ROOT, port_tree=tree, project=adapter.ROOT,
+                            diagnostics=self.diagnostic, progress=self.progress, pair={}):
+                        pass
                 self.assertEqual(self.diagnostic["port_failure"], {"phase": expected,
                                  "reason": "unavailable", "exception": "permission_error"})
                 self.assertNotIn("/private", json.dumps(self.diagnostic))
@@ -1140,40 +1130,58 @@ class HyExplorerFailureTests(unittest.TestCase):
             yield left
 
         def row(**fields):
-            return title_channel.HY_PREFIX + json.dumps({"nonce": nonce, **fields}).encode() + b"\n"
+            return b"HY_POINTER_CHANNEL_V1 " + json.dumps({"nonce": nonce, "step": 0, **fields}).encode() + b"\n"
 
         for failure in (None, "broken_x", "premature_exit", "forced_cleanup"):
             self.diagnostic.clear()
             self.progress.reset_mock()
-            temporary = Mock()
-            temporary.name = "/private/temp"
             proc = Mock()
-            proc.poll.return_value = proc.wait.return_value = 0 if failure is None else 2
-            first = row(kind="offer", enabled=["start", "free_play"])
-            last = row(kind="closed")
-            proc.stdout.readline.side_effect = [first] + ([last] if failure is None else []) + [b""]
+            output = Queue()
+            output.put(row(kind="offer", state={"scene": "title"}, enabled=["start", "free_play"]))
+            proc.poll.return_value = None
+            proc.wait.return_value = 0 if failure is None else 2
+            proc.stdout.readline.side_effect = lambda _: output.get(timeout=2)
+            proc.stdin.write.return_value = len(nonce) + 4
+            closed = [False]
+
+            def finish():
+                if closed[0]:
+                    return
+                closed[0] = True
+                if failure is None:
+                    output.put(row(kind="closed"))
+                output.put(b"")
+                proc.poll.return_value = proc.wait.return_value
+
+            def kill():
+                proc.poll.return_value = 2
+                output.put(b"")
+
+            proc.stdin.close.side_effect = finish
+            proc.kill.side_effect = kill
             if failure in ("broken_x", "forced_cleanup"):
                 proc.stdin.write.side_effect = BrokenPipeError("/private/pipe")
             if failure == "forced_cleanup":
                 proc.stdout.close.side_effect = PermissionError("/private/cleanup")
-            proc.stdin.write.return_value = 34
-            with self.subTest(failure=failure), patch.object(Path, "mkdir"), \
-                    patch.object(title_channel.uuid, "uuid4", return_value=SimpleNamespace(hex=nonce)), \
-                    patch.object(title_channel.tempfile, "TemporaryDirectory", return_value=temporary), \
-                    patch.object(title_channel.subprocess, "Popen", return_value=proc):
+            with self.subTest(failure=failure), \
+                    patch.object(owned_explorer_pipe, "uuid4", return_value=SimpleNamespace(hex=nonce)), \
+                    patch.object(owned_explorer_pipe.subprocess, "Popen", return_value=proc):
                 report = explore(self.profile, reference, partial(
-                    adapter._observed_port, Path(adapter.__file__), self.profile, adapter.ROOT,
-                    port_tree=tree, project=adapter.ROOT, diagnostics=self.diagnostic,
-                    progress=self.progress), max_edges=1, max_depth=1, prepare_right_first=True)
+                    adapter._retained_port, Path(adapter.__file__), self.profile, adapter.ROOT,
+                    port_tree=tree, project=adapter.ROOT, diagnostics=self.diagnostic, progress=self.progress, pair={}),
+                    max_edges=1, max_depth=1, prepare_right_first=True, continuous=True)
             self.assertEqual(report["results"], [
                 {"path": (), "status": "not_run", "first": {"kind": "explore_view"}}])
-            proc.stdin.write.assert_called_once_with(nonce.encode() + b":X")
-            proc.kill.assert_not_called()
+            proc.stdin.write.assert_called_once_with(nonce.encode() + b":0:X")
+            if failure in ("broken_x", "forced_cleanup"):
+                proc.kill.assert_called_once()
+            else:
+                proc.kill.assert_not_called()
             self.assertIn("port_abort_close", [call.args[0] for call in self.progress.call_args_list])
             if failure is None:
                 self.assertEqual(self.diagnostic, {})
                 self.assertIn("port_abort_closed", [call.args[0] for call in self.progress.call_args_list])
-                self.assertEqual(proc.wait.call_count, 2)  # Receipt wait, then owned process cleanup.
+                self.assertEqual(proc.wait.call_count, 2)
             else:
                 kind = "refused" if failure == "premature_exit" else "broken_pipe"
                 note = self.diagnostic["port_abort_close_failure"]

@@ -288,7 +288,7 @@ def replay_owned_semantic_reference(engine, stream, *, reference_identity, sourc
     Both actual right adapters report incomplete catalogs; this compares only
     typed acceptance/ready evidence, not original-live, timing, or media.
     """
-    import title_channel as channel
+    from adapters import entis_port, hy_port
 
     _require(type(engine) is str and engine in ("hy", "entis")
              and type(hy_rhythm_entry) is bool and (engine == "hy" or not hy_rhythm_entry)
@@ -299,8 +299,8 @@ def replay_owned_semantic_reference(engine, stream, *, reference_identity, sourc
     _require(type(port_tree) is str and re.fullmatch(r"[0-9a-f]{40}", port_tree), "unsupported_fingerprint")
 
     if engine == "hy":
-        adapter, events = channel.HY_POINTER_ADAPTER, channel._HY_POINTER_EVENTS
-        launcher, options = channel.start_hy_authored_pointer_port, {"diagnostic": True}
+        adapter, events = hy_port.HY_POINTER_ADAPTER, hy_port._HY_POINTER_EVENTS
+        launcher, options = hy_port.start_hy_authored_pointer_port, {"diagnostic": True}
         if hy_rhythm_entry:
             options["rhythm_entry"] = True
         initial = {"scene": "title", "selection": "none"}
@@ -308,22 +308,22 @@ def replay_owned_semantic_reference(engine, stream, *, reference_identity, sourc
         def admit_state(row):
             fields = row["fields"]
             wire = {"scene": fields["scene"]} if fields["selection"] == "none" else fields
-            return channel._hy_pointer_state(wire, rhythm_entry=hy_rhythm_entry)["fields"] == fields
+            return hy_port._hy_pointer_state(wire, rhythm_entry=hy_rhythm_entry)["fields"] == fields
     elif entis_named_modal:
-        adapter, events = channel.ENTIS_NAMED_MODAL_ADAPTER, channel._ENTIS_NAMED_MODAL_EVENTS
-        launcher, options = channel.start_entis_authored_input_port, {"named_modal": True}
+        adapter, events = entis_port.ENTIS_NAMED_MODAL_ADAPTER, entis_port._ENTIS_NAMED_MODAL_EVENTS
+        launcher, options = entis_port.start_entis_authored_input_port, {"named_modal": True}
         initial = {"scene": "title", "modal_depth": 0, "modal_kind": "none"}
 
         def admit_state(row):
-            return channel._entis_named_modal_state(row["fields"])["fields"] == row["fields"]
+            return entis_port._entis_named_modal_state(row["fields"])["fields"] == row["fields"]
     else:
-        adapter, events = channel.ENTIS_INPUT_ADAPTER, channel._ENTIS_INPUT_EVENTS
-        launcher, options = channel.start_entis_authored_input_port, {"story_successor": True}
+        adapter, events = entis_port.ENTIS_INPUT_ADAPTER, entis_port._ENTIS_INPUT_EVENTS
+        launcher, options = entis_port.start_entis_authored_input_port, {"story_successor": True}
         initial = {"scene": "title", "modal_depth": 0}
 
         def admit_state(row):
             fields = row["fields"]
-            return channel._entis_input_state(fields, story_successor=True)["fields"] == fields
+            return entis_port._entis_input_state(fields, story_successor=True)["fields"] == fields
 
     _require(reference_identity["adapter"] != adapter, "recording_origin")
     profile = {"schema": 1, "id": f"{engine}_owned_recorded_semantic", "left": dict(reference_identity),

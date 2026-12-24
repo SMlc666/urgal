@@ -4,15 +4,18 @@ from functools import partial
 import json
 from pathlib import Path
 from queue import Queue
+import os
+import sys
 import tempfile
+from threading import Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from compare import Refused, explore, load_profile, read_trace
+from compare import Refused, explore, load_profile, read_trace, _stream, accepted_action
 from generated_explorer_pipe import _GeneratedPort, _check
 from owned_explorer_pipe import MAX_ACCEPTANCE_DURATION_US, OwnedPort, OwnedPortFailure, _owned_child, start_owned_port
-from title_channel import HY_POINTER_REFUSALS, _stream, accepted_action
+from adapters.hy_port import HY_POINTER_REFUSALS
 
 
 _PREFIX, _NONCE, _NAME = b"GENERATED_TEST ", "0" * 32, "activate"
@@ -52,7 +55,7 @@ class _Wire:
         self.reply, self.ack, self.trailer, self.exit_code = reply, ack, trailer, exit_code
         self.output, self.writes = Queue(), []
         self.output.put(_frame(_row("offer", 0, state="title", enabled=[_NAME])))
-        self.stdout = SimpleNamespace(readline=lambda _limit: self.output.get())
+        self.stdout = SimpleNamespace(readline=lambda _limit: self.output.get(), close=Mock())
         self.stdin = SimpleNamespace(write=self.write, flush=lambda: None, close=self.finish)
         self.closed, self.waited = False, False
 
@@ -65,6 +68,8 @@ class _Wire:
         return len(data)
 
     def finish(self):
+        if self.closed:
+            return
         self.closed = True
         step = int(_ACTION in self.writes)
         if self.ack is not None:
@@ -101,7 +106,7 @@ def _port(wire, side="right", media="audio", *, acceptance_timing=False):
 class HyStartTimingTests(unittest.TestCase):
     def test_phase_extension_is_scoped_and_partitions_only_the_observed_span(self):
         from copy import deepcopy
-        from title_channel import _HY_START_PHASES, _hy_owned_timing, _hy_pointer_state
+        from adapters.hy_port import _HY_START_PHASES, _hy_owned_timing, _hy_pointer_state
 
         prior = _hy_pointer_state({"scene": "title"})
         end = _hy_pointer_state({"scene": "story_wait"})
@@ -230,18 +235,34 @@ class OwnedHostCleanupTests(unittest.TestCase):
                 (Refused("incomplete body"), OSError("unclosed handle"), ["port_process_cleanup"])):
             with self.subTest(body=body_error, handles=handle_error):
                 proc = MagicMock()
-                proc.__enter__.return_value = proc
-                proc.__exit__.side_effect = handle_error
+                proc.poll.return_value = 0
+                proc.wait.return_value = 0
+                proc.stdin.close.side_effect = handle_error
                 phases = []
                 with patch("owned_explorer_pipe.subprocess.Popen", return_value=proc) as launch:
                     with self.assertRaises(type(handle_error or body_error)):
                         with _owned_child(["trusted-owned-godot"], ".", {}, phases.append) as child:
-                            self.assertIs(child, proc)
+                            self.assertIs(child.proc, proc)
                             if body_error is not None:
                                 raise body_error
                 self.assertEqual(phases, expected)
                 launch.assert_called_once()
-                proc.__exit__.assert_called_once()
+                proc.stdin.close.assert_called_once()
+                proc.stdout.close.assert_called_once()
+
+    def test_owned_child_reaps_a_real_blocked_reader_on_failed_body(self):
+        phases = []
+        with self.assertRaisesRegex(Refused, "^generated_body_failure$"):
+            with _owned_child([sys.executable, "-c", "import time; time.sleep(30)"],
+                              ".", os.environ.copy(), phases.append) as child:
+                process = child.proc
+                child.reader = Thread(target=process.stdout.readline, daemon=True)
+                child.reader.start()
+                raise Refused("generated_body_failure")
+        self.assertIsNotNone(process.poll())
+        self.assertFalse(child.reader.is_alive())
+        self.assertTrue(process.stdin.closed and process.stdout.closed)
+        self.assertEqual(phases, [])
 
     def test_save_tree_validation_and_actual_removal_are_both_required(self):
         for fault, expected in (
@@ -270,11 +291,10 @@ class OwnedHostCleanupTests(unittest.TestCase):
                                      (Path(temporary.name) / "owned-saves").as_posix())
                     self.assertEqual(argv[-2:], [_NONCE, "--owned-acceptance-timing"])
                     proc = MagicMock()
-                    proc.__enter__.return_value = proc
                     proc.stdin, proc.stdout, proc.poll, proc.wait = wire.stdin, wire.stdout, wire.poll, wire.wait
                     proc.kill.side_effect = OSError("mock-owned kill failure")
                     if fault == "handles":
-                        proc.__exit__.side_effect = OSError("mock-owned handle cleanup failure")
+                        wire.stdout.close.side_effect = OSError("mock-owned handle cleanup failure")
                     return proc
 
                 def verify(folder):
@@ -331,7 +351,6 @@ class OwnedHostCleanupTests(unittest.TestCase):
 
                 def spawn(*_args, **_kwargs):
                     proc = MagicMock()
-                    proc.__enter__.return_value = proc
                     proc.stdin, proc.stdout, proc.poll, proc.wait = wire.stdin, wire.stdout, wire.poll, wire.wait
                     return proc
 

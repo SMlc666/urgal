@@ -1,0 +1,394 @@
+"""Hy-only owned Godot profiles and their typed semantic observation adapters."""
+from functools import partial
+import os
+from pathlib import Path
+import re
+import stat
+import time
+
+from compare import Refused, _json
+from owned_explorer_pipe import (
+    PROJECT, EXTENDED_OWNED_CONTINUATION_ACTIONS, OWNED_CONTINUATION_ACTIONS,
+    OwnedActionWindow, OwnedPort, _BAD, _acceptance_sample, _check, _prepared_authored_port,
+    _read_bounded_records, _save_scope_entry, start_owned_port,
+)
+from title_channel import TitleChannel, _start_authored_title_port
+
+
+HY_PREFIX = b"HY_TITLE_CHANNEL_V1 "
+HY_CODES = {"start": b"S", "free_play": b"F"}
+HY_STATES = ("story_wait", "song_select")
+HY_AUTHORED_ADAPTER = "hy_port_title"
+HY_POINTER_ADAPTER = "hy_port_pointer"
+HY_LOCAL_CHOICE_ADAPTER = "hy_port_local_choice"
+HY_LOCAL_CHOICE_EVENTS = {
+    "hy.local_ready": {"fields": {"scene": "str", "selection": "str", "site": "str"}},
+    "action.accepted": {"fields": {"name": "str"}},
+}
+_HY_POINTER_CODES = {**HY_CODES, "back": b"B", "next": b"N", "exit": b"E"}
+_HY_ALBUM_CODES = {"album": b"G", "album_page_one": b"1", "album_page_two": b"2", "album_exit": b"Q"}
+_HY_POINTER_EVENTS = {
+    "scene.ready": {"fields": {"scene": "str", "selection": "str"}},
+    "action.accepted": {"fields": {"name": "str"}},
+}
+HY_POINTER_REFUSALS = {
+    "offer": frozenset({"port_boot", "port_offer", "port_game_close"}),
+    "action": frozenset({"port_dispatch", "port_settlement", "port_game_close"}),
+    "closed": frozenset({"port_close", "port_game_close"}),
+}
+_HY_POINTER_SAVE_NAMES = frozenset({"SRAuthoredRead-v1.dat", "SRSys.sav"})
+_HY_AUTHORED = TitleChannel(
+    HY_PREFIX, "tools/runtime_compare/drivers/hy_title_channel.gd", "--hy-title-channel-v1",
+    HY_CODES, HY_STATES, False)
+
+
+def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PROJECT,
+                                 progress=lambda _: None):
+    """Right factory for an already verified staged, unpatched Hy installation.
+
+    The caller verifies the staged bytes and exact imported project tree; this
+    adapter owns the actual Godot boot, gesture, settled CPU receipt and exit.
+    The tree label binds that caller's verification to the separate Hy profile.
+    """
+    return _start_authored_title_port(godot, profile, game, port_tree, project, progress,
+                                      _HY_AUTHORED, HY_AUTHORED_ADAPTER)
+
+
+def _hy_pointer_state(state, *, rhythm_entry=False, album_entry=False):
+    if type(state) is not dict:
+        raise Refused("explore_settlement")
+    scene = state.get("scene")
+    if scene in ("title", "story_wait") and state.keys() == {"scene"}:
+        selection = "none"
+    elif ((scene == "song_select" or rhythm_entry and scene == "rhythm_ready")
+          and state.keys() == {"scene", "selection"}
+          and type(state["selection"]) is str and re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", state["selection"])):
+        selection = state["selection"]
+    elif album_entry and scene == "album" and state.keys() == {"scene", "selection"} and state["selection"] in (
+            "page_1", "page_2"):
+        selection = state["selection"]
+    else:
+        raise Refused("explore_settlement")
+    return {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "selection": selection}}
+
+
+def _hy_local_choice_state(state):
+    if type(state) is not dict or type(state.get("site")) is not str:
+        raise Refused("explore_settlement")
+    site = state["site"]
+    if state.get("scene") == "choice_wait":
+        if state.keys() != {"scene", "site"} or not re.fullmatch(r"hc_[0-9a-f]{24}_(?:0[1-9]|1[0-6])", site):
+            raise Refused("explore_settlement")
+        fields = {"scene": "choice_wait", "selection": "none"}
+    else:
+        if site != "none":
+            raise Refused("explore_settlement")
+        fields = _hy_pointer_state({key: value for key, value in state.items() if key != "site"})["fields"]
+    return {"event": "hy.local_ready", "t_us": 0, "fields": {**fields, "site": site}}
+
+
+def _verify_hy_pointer_saves(root):
+    # One fresh installation owns this limited window. Ordinary read or
+    # system progress may be written; neither game content nor bytes from
+    # the temporary save files are read or included in the result.
+    with os.scandir(root) as installations:
+        only = next(installations, None)
+        if (only is None or re.fullmatch(r"symphonic_rain-[0-9a-f]{32}", only.name) is None
+                or next(installations, None) is not None):
+            raise Refused("owned_save_scope")
+    directory = Path(only.path)
+    _save_scope_entry(directory, stat.S_ISDIR)
+    with os.scandir(directory) as files:
+        for entry in files:
+            if (entry.name not in _HY_POINTER_SAVE_NAMES
+                    or _save_scope_entry(Path(entry.path), stat.S_ISREG).st_nlink != 1):
+                raise Refused("owned_save_scope")
+
+
+_HY_START_PHASES = (
+    "opening_media", "panel_transition", "script_timer", "stage_transition", "text_reveal",
+    "wait_arrive", "wait_depart", "wait_prepare",
+)
+_HY_START_OFFSETS = ("dispatch_us", "first_avg_cpu_us", "first_non_title_cpu_us", "max_callback_gap_us")
+
+
+def _hy_owned_timing(value, prior, action, state, enabled, media):
+    """A strict optional semantic extension; not a new trace or media event."""
+    _check(type(value) is dict)
+    if "start_phases" not in value:
+        return _acceptance_sample(value)
+    sample = _acceptance_sample({k: v for k, v in value.items() if k != "start_phases"})
+    _check(sample["status"] == "observed" and action == "start"
+           and prior == _hy_pointer_state({"scene": "title"})
+           and state == _hy_pointer_state({"scene": "story_wait"})
+           and not enabled and not media)
+    phases = value["start_phases"]
+    _check(type(phases) is dict)
+    if phases == {"status": "unobserved"}:
+        return value
+    _check(phases.keys() == {"status", *_HY_START_OFFSETS, "preparation", "same_phase_wall_us",
+                             "skipped_process_pairs", "unattributed_wall_us"}
+           and phases["status"] == "observed")
+    total = sample["duration_us"]
+    bounded = lambda n: type(n) is int and 0 <= n <= total
+    walls = phases["same_phase_wall_us"]
+    _check(type(walls) is dict and walls.keys() == set(_HY_START_PHASES)
+           and all(bounded(v) for v in walls.values())
+           and bounded(phases["unattributed_wall_us"])
+           and sum(walls.values()) + phases["unattributed_wall_us"] == total
+           and all(bounded(phases[k]) for k in _HY_START_OFFSETS)
+           and phases["first_non_title_cpu_us"] <= phases["first_avg_cpu_us"]
+           and type(phases["skipped_process_pairs"]) is int
+           and 0 <= phases["skipped_process_pairs"] <= 1_000_000)
+    prep = phases["preparation"]
+    _check(prep is None or (type(prep) is dict and prep.keys() == {"begin_us", "end_us"}
+                           and bounded(prep["begin_us"]) and bounded(prep["end_us"])
+                           and prep["begin_us"] <= prep["end_us"]))
+    return value
+
+
+def _hy_dialogue_timing(value, prior, action, state, enabled, media):
+    """Separate mouse-down to AVG text-state CPU boundaries, not title release."""
+    _check(type(value) is dict)
+    if action != "advance":
+        _check(value == {"status": "unobserved"})
+        return value
+    _check(prior == _hy_pointer_state({"scene": "story_wait"})
+           and state == _hy_pointer_state({"scene": "story_wait"})
+           and set(enabled) <= {"advance"} and not media)
+    if value == {"status": "unobserved"}:
+        return value
+    sample = _acceptance_sample({k: v for k, v in value.items() if k != "dialogue_phases"})
+    phases = value.get("dialogue_phases")
+    _check(sample["status"] == "observed" and type(phases) is dict)
+    if phases == {"status": "unobserved"}:
+        return value
+    keys = ("consume_us", "emit_us", "first_text_state_cpu_us")
+    _check(phases.keys() in ({"status", *keys}, {"status", *keys, "detail"}) and phases["status"] == "observed"
+           and all(type(phases[k]) is int for k in keys)
+           and 0 <= phases[keys[0]] <= phases[keys[1]] <= phases[keys[2]] <= sample["duration_us"])
+    if "detail" in phases:
+        detail = phases["detail"]
+        _check(type(detail) is dict)
+        if detail != {"status": "unobserved"}:
+            exact = {"authored_text_us", "compose_us", "dispatch_return_us", "logical_first_us",
+                     "reveal_delay_units", "texture_update_call_us", "voice_calls", "voice_streams", "voice_us"}
+            _check(detail.keys() in ({"status", *exact}, {"status", *exact, "pre_text_wait"}) and detail["status"] == "observed"
+                   and all(type(detail[k]) is int and detail[k] >= 0 for k in exact))
+            consume, emit, first = (phases[k] for k in keys)
+            _check(consume <= detail["authored_text_us"] <= emit
+                   and detail["authored_text_us"] <= detail["logical_first_us"] <= first
+                   and consume <= detail["dispatch_return_us"] <= sample["duration_us"]
+                   and detail["compose_us"] + detail["texture_update_call_us"] <= first - detail["logical_first_us"]
+                   and detail["voice_us"] <= detail["authored_text_us"] - consume
+                   and detail["voice_streams"] <= detail["voice_calls"] <= 32
+                   and (detail["voice_calls"] > 0 or detail["voice_us"] == 0)
+                   and detail["reveal_delay_units"] <= 30000)
+            if "pre_text_wait" in detail:
+                waits = detail["pre_text_wait"]
+                _check(type(waits) is dict)
+                if waits != {"status": "unobserved"}:
+                    times = {"panel_transition_us", "script_timer_us", "stage_transition_us", "unattributed_us"}
+                    extra = {"max_callback_gap_us", "skipped_pairs"}
+                    span = detail["authored_text_us"] - consume
+                    _check(waits.keys() == {"status", *times, *extra} and waits["status"] == "observed"
+                           and all(type(waits[k]) is int and waits[k] >= 0 for k in times | extra)
+                           and sum(waits[k] for k in times) == span
+                           and waits["max_callback_gap_us"] <= span and waits["skipped_pairs"] <= 1_000_000)
+    return value
+
+
+_HY_RHYTHM_WINDOW_REFUSALS = frozenset({
+    "rhythm_unverified", "invalid_window", "owner_changed", "glyph_source_unavailable", "no_manual_note",
+    "chart_budget", "note_overlap", "progress_budget", "clock_regressed", "clock_stalled",
+    "candidate_stale", "input_unverified", "projection_budget", "note_projection_unobserved",
+    "candidate_window_elapsed", "wall_budget", "key_or_paint_unverified",
+    "post_hit_owner_changed", "post_hit_paint_gap", "post_hit_competing_input",
+    "post_hit_competing_commit", "post_hit_miss_interference", "post_hit_clock_unobserved",
+})
+_HY_RHYTHM_WINDOW_FIELDS = {
+    "note_motion": {"bounced", "stationary"},
+    "treble": {"animated", "animated_prefix", "unchanged_samples"},
+    "upper_art": {"matched_samples", "different_samples"},
+    "software_mix": {"nonquiet", "quiet_prefix"},
+    "key_voice": {"started"},
+}
+_HY_PLAY_WINDOW_RECEIVE_SECONDS = 65 + 18  # Existing 55s settle + 10s margin, plus the bounded child window.
+
+
+def _hy_rhythm_window(value, prior, action, state, enabled, media):
+    _check(type(value) is dict and action == "play" and not enabled and not media)
+    fields = prior.get("fields") if type(prior) is dict else None
+    _check(type(fields) is dict and fields.keys() == {"scene", "selection"})
+    selected = fields["selection"]
+    _check(prior == _hy_pointer_state({"scene": "song_select", "selection": selected})
+           and state == _hy_pointer_state({"scene": "rhythm_ready", "selection": selected}, rhythm_entry=True))
+    if value.get("status") == "not_run":
+        _check(value.keys() == {"status", "reason"} and type(value["reason"]) is str
+               and value["reason"] in _HY_RHYTHM_WINDOW_REFUSALS)
+    else:
+        _check(value.keys() == {"status", *_HY_RHYTHM_WINDOW_FIELDS} and value["status"] == "observed"
+               and all(type(value[k]) is str and (value[k] in vocab or value[k] == "unverified")
+                       for k, vocab in _HY_RHYTHM_WINDOW_FIELDS.items()))
+    return value
+
+
+_HY_NATURAL_WINDOW_REFUSALS = frozenset({
+    "rhythm_unverified", "fixture", "chart", "render", "playback", "owner_changed",
+    "clock_regressed", "competing_input", "pre_timeout", "timeout_unverified", "timeout_unobserved",
+})
+
+
+def _hy_natural_window(value, prior, action, state, enabled, media):
+    from compare_hy_first_l_frames import TraceError, validate
+
+    _check(type(value) is dict and action == "play" and not enabled and not media)
+    fields = prior.get("fields") if type(prior) is dict else None
+    _check(type(fields) is dict and fields.keys() == {"scene", "selection"})
+    selected = fields["selection"]
+    _check(prior == _hy_pointer_state({"scene": "song_select", "selection": selected})
+           and state == _hy_pointer_state({"scene": "rhythm_ready", "selection": selected}, rhythm_entry=True))
+    if value.get("status") == "not_run":
+        _check(value.keys() == {"status", "reason"} and type(value["reason"]) is str
+               and value["reason"] in _HY_NATURAL_WINDOW_REFUSALS)
+        return value
+    _check(value.keys() == {"status", "receipt", "trace"} and value["status"] == "observed"
+           and selected == "SR01")
+    receipt, trace = value["receipt"], value["trace"]
+    _check(type(receipt) is dict and receipt.keys() == {"trigger", "tier", "score_before", "score_after", "motion"}
+           and receipt["trigger"] == "timeout" and receipt["motion"] == "unresolved"
+           and all(type(receipt[k]) is int and 0 <= receipt[k] <= upper
+                   for k, upper in (("tier", 3), ("score_before", 999999999), ("score_after", 999999999))))
+    if trace is not None:
+        _check(type(trace) is dict and type(trace.get("records")) is list and len(trace["records"]) <= 83)
+        try:
+            source, frames, anchors, score, _ = validate(
+                {k: v for k, v in trace.items() if k != "records"}, trace["records"])
+        except TraceError:
+            _check(False)
+        _check(source == "godot" and bool(frames) and set(anchors) == {"judgment", "window_end"}
+               and anchors["judgment"] < anchors["window_end"]
+               and score == receipt["score_after"] - receipt["score_before"])
+    return value
+
+
+class NaturalPort(OwnedPort):
+    # Only this admitted natural mode has a bounded scalar trace and
+    # two lifecycle markers. Timestamp pipe arrival, not queue consumption,
+    # on the same high-resolution host counter as RetainedNatural; never
+    # a child-supplied or the coarse Windows 3.12 monotonic clock.
+    MAX_RECORD_BYTES = 16 * 1024
+
+    def __init__(self, *args, **kwargs):
+        self._natural_host_window = []
+        super().__init__(*args, **kwargs)
+
+    def _read_pipe(self):
+        queue = self.records
+
+        class Arrivals:
+            @staticmethod
+            def put(value):
+                queue.put((time.perf_counter_ns(), value))
+
+        _read_bounded_records(self.proc, Arrivals(), self.prefix, _BAD,
+                              line_limit=self.MAX_RECORD_BYTES, max_lines=66,
+                              max_records=self.action_limit + 4)
+
+    def _next(self):
+        while True:
+            stamp, raw = super()._next()
+            row = _json(raw) if type(raw) is bytes else None
+            if type(row) is not dict or row.get("kind") != "rhythm_natural_window":
+                return raw
+            markers = self._natural_host_window
+            _check(self._reply_deadline is not None and self.history[-1:] == ["play"]
+                   and row.keys() == {"kind", "nonce", "step", "phase"}
+                   and row.get("nonce") == self.nonce and type(row.get("step")) is int
+                   and row["step"] == len(self.history) and len(markers) < 2
+                   and row["phase"] == ("open" if not markers else "closed")
+                   and (not markers or stamp > markers[-1]))
+            markers.append(stamp)
+
+    def _ready_reply(self, action=None):
+        super()._ready_reply(action)
+        if action == "play":
+            _check(len(self._natural_host_window) in (0, 2)
+                   and (self._action_window_value.get("trace") is None
+                        or len(self._natural_host_window) == 2))
+
+    @property
+    def closed_natural_host_window(self):
+        _check(self._action_window_sealed and self._action_window_value is not None)
+        return tuple(self._natural_host_window) if self._action_window_value.get("trace") is not None else None
+
+def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
+                                   progress=lambda _: None, diagnostic=False, acceptance_timing=False, dialogue_timing=False,
+                                   extended_continuation=False, rhythm_entry=False, rhythm_window=False,
+                                   album_entry=False, natural_window=False):
+    """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           HY_POINTER_ADAPTER)
+    # Do not interpret unsampled media as absent or semantic zeroes as timing.
+    if profile.get("events") != _HY_POINTER_EVENTS:
+        raise Refused("explore_state")
+    if (type(dialogue_timing) is not bool or dialogue_timing and (not diagnostic or acceptance_timing)
+            or type(extended_continuation) is not bool or extended_continuation and not dialogue_timing
+            or type(rhythm_entry) is not bool
+            or rhythm_entry and (not diagnostic or acceptance_timing or dialogue_timing or extended_continuation)
+            or type(rhythm_window) is not bool or rhythm_window and not rhythm_entry
+            or type(natural_window) is not bool or natural_window and (not rhythm_entry or rhythm_window)
+            or type(album_entry) is not bool
+            or album_entry and (not diagnostic or acceptance_timing or dialogue_timing or rhythm_entry)):
+        raise Refused("explore_state")
+    state_validator = partial(_hy_pointer_state, rhythm_entry=rhythm_entry, album_entry=album_entry)
+    flag = ("--hy-pointer-album-diagnostic-v1" if album_entry else
+            "--hy-pointer-rhythm-natural-diagnostic-v1" if natural_window else
+            "--hy-pointer-rhythm-window-diagnostic-v1" if rhythm_window else
+            "--hy-pointer-rhythm-diagnostic-v1" if rhythm_entry else
+            "--hy-pointer-dialogue-diagnostic-v1" if dialogue_timing else
+            "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1")
+    validator = _hy_dialogue_timing if dialogue_timing else _hy_owned_timing if acceptance_timing else None
+    port_class = NaturalPort if natural_window else OwnedPort
+    options = {"session_factory": partial(port_class, closed_refusals=HY_POINTER_REFUSALS,
+                                          **({"acceptance_validator": validator} if validator else {}))} if diagnostic else {}
+    codes = {**_HY_POINTER_CODES, "advance": b"A"} if diagnostic and not acceptance_timing else _HY_POINTER_CODES
+    if rhythm_entry:
+        codes = {**codes, "play": b"P"}
+    if album_entry:
+        codes = {**codes, **_HY_ALBUM_CODES}
+    if rhythm_window:
+        options["action_window"] = OwnedActionWindow("play", _HY_PLAY_WINDOW_RECEIVE_SECONDS, _hy_rhythm_window)
+    if natural_window:
+        options["action_window"] = OwnedActionWindow("play", _HY_PLAY_WINDOW_RECEIVE_SECONDS, _hy_natural_window)
+    return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
+                            header, b"HY_POINTER_CHANNEL_V1 ", codes, state_validator,
+                            timeout=65, action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
+                                                      else OWNED_CONTINUATION_ACTIONS), progress=progress,
+                            verify_saves=_verify_hy_pointer_saves, acceptance_timing=acceptance_timing or dialogue_timing, **options)
+
+
+def start_hy_local_choice_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None):
+    """Bounded local offers on a verified staged Hy game; never a parity profile.
+
+    Trusted code must choose this factory and verify the game/tree. The child
+    publishes a process-local namespace, not a reference-matchable site ID.
+    The recorded semantic path expects scene.ready and does not use this lane.
+    """
+    if profile.get("events") != HY_LOCAL_CHOICE_EVENTS:
+        raise Refused("explore_state")
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           HY_LOCAL_CHOICE_ADAPTER)
+    choices = {f"choose_{i}": bytes([48 + i]) for i in range(4)}
+    codes = {**_HY_POINTER_CODES, "advance": b"A", **choices}
+
+    class LocalChoicePort(OwnedPort):
+        def _ready_reply(self, action=None):
+            super()._ready_reply(action)
+            self._bind_local_choices(choices, self.state["fields"]["scene"] == "choice_wait")
+
+    return start_owned_port(godot, project, _HY_AUTHORED.script, "--hy-pointer-local-choice-diagnostic-v1",
+                            (str(game),), header, b"HY_POINTER_CHANNEL_V1 ", codes, _hy_local_choice_state,
+                            timeout=65, action_limit=OWNED_CONTINUATION_ACTIONS, progress=progress,
+                            verify_saves=_verify_hy_pointer_saves,
+                            session_factory=partial(LocalChoicePort, closed_refusals=HY_POINTER_REFUSALS))

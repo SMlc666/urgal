@@ -14,10 +14,13 @@ import sys
 from capture_hy_inline import (TITLE_TIMEOUT, WAIT_TIMEOUT, NativeLaunchRefused, owned_hy_child,
                                verified_runtime)
 from capture_hy_rhythm_natural import RetainedNatural
-from compare_hy_first_l_frames import TraceError, compare as compare_canvas, validate as validate_canvas
-from compare_hy_rhythm_receipts import compare_receipts
-from compare import (EXPLORE_REASONS, Refused, _discovery_view, _header, _read_action_trace,
-                     _state_key, explore, load_profile)
+from compare_hy_first_l_frames import (TraceError, analyze as analyze_canvas, compare as compare_canvas,
+                                       validate as validate_canvas)
+from compare_hy_rhythm_receipts import _trace as receipt_trace, compare_receipts
+from compare import (
+    EXPLORE_REASONS, Refused, _discovery_view, _header, _read_action_trace, _state_key, explore,
+    load_profile, accepted_action,
+)
 from native.hy_sr_dispatch import FINGERPRINT
 from native.hy_sr_rhythm import INSTALL_REFUSALS
 from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWaiter, TitleOfferChanged,
@@ -26,9 +29,8 @@ from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWait
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import observe_owned_window
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
-from title_channel import (HY_AUTHORED_ADAPTER, HY_POINTER_ADAPTER, HY_STATES, _HY_NATURAL_WINDOW_REFUSALS,
-                           accepted_action, scene_state,
-                           start_hy_authored_title_port, start_hy_authored_pointer_port)
+from adapters.hy_port import (HY_POINTER_ADAPTER, HY_STATES, _HY_NATURAL_WINDOW_REFUSALS,
+                              _HY_POINTER_EVENTS, start_hy_authored_pointer_port)
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 REFUSALS = frozenset({
@@ -68,18 +70,18 @@ def _failure(phase, error=None, reason=None):
     return {"phase": phase, "reason": reason, "exception": kind}
 
 
-def title_profile(tree, *, retained=False):
+def title_profile(tree):
     if type(tree) is not str or re.fullmatch(r"[0-9a-f]{40}", tree) is None:
         raise Refused("unsupported_fingerprint")
-    fields = {"scene": "str", "selection": "str"} if retained else {"scene": "str"}
-    raw = {"schema": 1, "id": ("hy_authored_title_native_observation_retained" if retained
-                               else "hy_authored_title_native_observation"),
-           "left": LEFT, "right": {"adapter": HY_POINTER_ADAPTER if retained else HY_AUTHORED_ADAPTER,
-                                  "fingerprint": tree},
-           "events": {"scene.ready": {"fields": fields},
-                      "action.accepted": {"fields": {"name": "str"}}},
+    raw = {"schema": 1, "id": "hy_authored_title_native_observation_retained",
+           "left": LEFT, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+           "events": _HY_POINTER_EVENTS,
            "route": [{"expect": "scene.ready"}]}  # Required v1 shape; explore never drives this.
     return load_profile(BytesIO(json.dumps(raw).encode("ascii")))
+
+
+def _title_state():
+    return {"event": "scene.ready", "t_us": 0, "fields": {"scene": "title", "selection": "none"}}
 
 
 class OriginalTitle:
@@ -162,10 +164,7 @@ class OriginalTitle:
             self._offer_failure(phase, self._no_offer_reason() if current is None else "offer_changed")
             raise Refused("explore_view")
         self.progress("title_revalidated")
-        state = scene_state("title")
-        if self.semantic_followup is not None:
-            state["fields"]["selection"] = "none"  # Title has no song selection.
-        return {"state": state, "enabled": list(self.bound["controls"]), "terminal": False}
+        return {"state": _title_state(), "enabled": list(self.bound["controls"]), "terminal": False}
 
     def reobserve_selector(self):
         if not self.spent or not self._alive():
@@ -293,33 +292,22 @@ def _native_semantic_destination(action):
     return None
 
 
-def _observe_semantic_destination(profile, port, diagnostics, action, progress, *, original=None):
+def _observe_semantic_destination(profile, port, diagnostics, action, progress, *, original):
     source = _native_semantic_destination(action)
-    retained = original is not None
-    if (source is None or (not retained and diagnostics.get("owned_close_completed") is not True)
-            or diagnostics.get("original_cleanup_failure") or diagnostics.get("original_failure")
+    if (source is None or diagnostics.get("original_cleanup_failure") or diagnostics.get("original_failure")
             or diagnostics.get("title_candidates") != PAIR):
         return None
-    result = {"status": "port_unverified", "action": "free_play",
-              "original": {"native_observation": source, "scene": "song_select",
-                           "host_attributed": False, "catalog_complete": False},
+    result = {"status": "port_unverified", "action": "free_play", "lifecycle": "retained_pair",
+              "original": {"native_observation": source, "scene": "song_select", "host_attributed": False,
+                           "catalog_complete": False, "selector_revalidated": False},
               "strict_comparison": "not_run", "render_comparison": "not_run"}
-    if retained:
-        result["lifecycle"] = "retained_pair"
-        result["original"]["selector_revalidated"] = False
-        if not original.reobserve_selector():
-            return {**result, "status": "original_unverified", "reason": "selector_before"}
+    if not original.reobserve_selector():
+        return {**result, "status": "original_unverified", "reason": "selector_before"}
     phase = "port_offer"
     try:
-        # Same parked right child from the matching inspected title. The
-        # retained lane also has the original alive and freshly reobserved.
-        state = scene_state("title")
-        if retained:
-            state["fields"]["selection"] = "none"
-        expected_view = (_state_key(state), tuple(sorted(PAIR)), False)
-        if retained:
-            expected_view += (False,)
-        view = _discovery_view(profile, port, include_catalog=retained)
+        # The same two owned processes, with the original freshly reobserved.
+        expected_view = (_state_key(_title_state()), tuple(sorted(PAIR)), False, False)
+        view = _discovery_view(profile, port, include_catalog=True)
         if (_header(profile, "right", port.header) != "ready" or view != expected_view
                 or not callable(port.actions.get("free_play"))):
             raise Refused("explore_view")
@@ -330,31 +318,24 @@ def _observe_semantic_destination(profile, port, diagnostics, action, progress, 
             raise Refused("explore_action_receipt")
         scene = rows[-1]["fields"].get("scene")
         phase = "port_settlement"
-        after = _discovery_view(profile, port, include_catalog=retained)
-        if scene not in HY_STATES or _state_key(rows[-1]) != after[0]:
-            raise Refused("explore_settlement")
-        if retained:
-            if after[2:] != (False, False) or port.history != ["free_play"] or rows[-1]["t_us"] != 0:
-                raise Refused("explore_settlement")
-        elif rows[-1] != scene_state(scene) or after != (_state_key(rows[-1]), (), True):
+        after = _discovery_view(profile, port, include_catalog=True)
+        if (scene not in HY_STATES or _state_key(rows[-1]) != after[0]
+                or after[2:] != (False, False) or port.history != ["free_play"] or rows[-1]["t_us"] != 0):
             raise Refused("explore_settlement")
         progress("port_semantic_ready")
         result["port"] = {"action_accepted": True, "scene": scene,
                           "cpu_settled": True, "catalog_complete": False}
-        if retained:
-            # Both processes still exist at this point. Do not substitute
-            # the already latched native result for a new closed UI pump.
-            if not original.reobserve_selector():
-                return {**result, "status": "original_unverified", "reason": "selector_after"}
-            result["original"]["selector_revalidated"] = True
-            phase = "port_revalidate"
-            if _discovery_view(profile, port, include_catalog=True) != after:
-                raise Refused("explore_settlement")
+        # Do not substitute the already latched native result for a fresh
+        # closed UI pump, or allow a replaced right destination.
+        if not original.reobserve_selector():
+            return {**result, "status": "original_unverified", "reason": "selector_after"}
+        result["original"]["selector_revalidated"] = True
+        phase = "port_revalidate"
+        if _discovery_view(profile, port, include_catalog=True) != after:
+            raise Refused("explore_settlement")
         result["status"] = ("same_semantic_destination" if scene == result["original"]["scene"]
                             else "different_semantic_destination")
     except Exception:
-        # Fixed diagnostic label only. A missing or unsealed port response
-        # is unknown, not evidence of a different destination.
         result["reason"] = phase
     return result
 
@@ -425,13 +406,58 @@ def _retained_natural_followup(profile, port, original, natural, progress):
     return result
 
 
-def _natural_trace(packet, side):
+def _natural_trace(packet, side, expected_score=0):
     if type(packet) is not dict or "records" not in packet:
         return None
     trace = validate_canvas({k: v for k, v in packet.items() if k != "records"}, packet["records"])
     source, _, anchors, score, _ = trace
-    return (trace if source == side and score == 0 and set(anchors) == {"judgment", "window_end"}
+    return (trace if source == side and score == expected_score and set(anchors) == {"judgment", "window_end"}
             and anchors["judgment"] < anchors["window_end"] else None)
+
+
+_CANVAS_COLLECTOR_STATES = frozenset({"incomplete", "complete", "canvas_wire", "canvas_time", "canvas_clock",
+    "canvas_gap", "canvas_sequence", "canvas_crop_layout", "canvas_anchor", "canvas_canceled", "canvas_optics"})
+_CANVAS_COUNTS = ("handoffs", "fresh_crops", "identified_frames")
+
+
+def _capture_validity(packet, side, expected_score, summary=None):
+    """One closed side's capture evidence, not a paired visual verdict."""
+    unknown = {"status": "unknown", "reason": "trace_unavailable"}
+    collector = {}
+    if side == "original":
+        # Even a partial collector describes only the admitted prefix, never
+        # a complete trace. Its bounded counts are not comparable to GPU FPS.
+        if (type(summary) is not dict or summary.keys() != {"state", "note", *_CANVAS_COUNTS}
+                or type(summary["state"]) is not str or summary["state"] not in _CANVAS_COLLECTOR_STATES
+                or any(type(summary[k]) is not int for k in _CANVAS_COUNTS)
+                or not 0 <= summary["identified_frames"] <= summary["fresh_crops"] <= summary["handoffs"] <= 256
+                or summary["note"] != ("identified" if summary["identified_frames"] else "unidentified")):
+            return {"status": "unknown", "reason": "collector_unverified"}
+        collector = {"collector": {k: summary[k] for k in ("state", *_CANVAS_COUNTS)}}
+        if summary["state"] != "complete":
+            return {"status": "unknown", "reason": summary["state"], **collector}
+    if packet is None:
+        return {**unknown, **collector}
+    try:
+        if (type(packet) is not dict or type(packet.get("records")) is not list
+                or len(packet["records"]) > (258 if side == "original" else 83)
+                or type(expected_score) is not int):
+            raise TraceError("trace_scope_unverified")
+        trace = _natural_trace(packet, side, expected_score)
+        if trace is None:
+            raise TraceError("trace_scope_unverified")
+        frames = len(trace[1])
+        identified = sum(dy is not None for _, dy in trace[1])
+        if (not frames or side == "original" and
+                (frames, identified) != (summary["handoffs"], summary["identified_frames"])):
+            raise TraceError("trace_scope_unverified")
+        checked = analyze_canvas(trace)
+    except (TraceError, KeyError, TypeError, ValueError):
+        return {"status": "unknown", "reason": "trace_unverified"}
+    # Only fixed analyzer labels and counts, no timestamps, displacement
+    # samples, note geometry, or raw records. Inconclusive remains explicit.
+    return {"status": "validated_trace", "frames": frames, "identified_frames": identified,
+            "motion": checked["motion"], "issues": checked["issues"], **collector}
 
 
 def _seal_natural_observation(result, natural, port):
@@ -439,10 +465,18 @@ def _seal_natural_observation(result, natural, port):
     # public report. Both independent owners have already closed.
     if not result.get("original", {}).get("phase3_returned"):
         return result
+    validity = result["capture_validity"] = {
+        "original": {"status": "unknown", "reason": "native_receipt_unverified"},
+        "godot": {"status": "unknown", "reason": "window_unavailable"},
+    }
     source = natural.sealed_result()
     if source is None:
-        return {**result, "status": "original_unverified", "reason": "original_natural_close"}
-    result["original"]["natural_judgment"] = source["receipt"]
+        result.update(status="original_unverified", reason="original_natural_close")
+    else:
+        result["original"]["natural_judgment"] = source["receipt"]
+        receipt = source["receipt"]
+        validity["original"] = _capture_validity(source.get("trace"), "original",
+            receipt["score_after"] - receipt["score_before"], source.get("canvas_summary"))
     if not result.get("port", {}).get("action_accepted"):
         return result
     try:
@@ -454,10 +488,22 @@ def _seal_natural_observation(result, natural, port):
                     and right["status"] == "not_run" and type(right["reason"]) is str
                     and right["reason"] in _HY_NATURAL_WINDOW_REFUSALS):
                 result["port"]["natural_window"] = {"status": "not_run", "reason": right["reason"]}
+                validity["godot"] = {"status": "unknown", "reason": right["reason"]}
             return result
-        result["port"]["natural_judgment"] = right["receipt"]
+        if right.keys() != {"status", "receipt", "trace"}:
+            return result
+        receipt = right["receipt"]
+        right_bytes = BytesIO(("HY_RHYTHM_PORT=" + json.dumps(receipt) + "\n").encode("ascii"))
+        # Independently validate the same existing scalar receipt grammar even
+        # when no original receipt can reach the paired reader.
+        receipt_trace(right_bytes, "right")
+        right_bytes.seek(0)
+        result["port"]["natural_judgment"] = receipt
+        validity["godot"] = _capture_validity(right["trace"], "godot",
+            receipt["score_after"] - receipt["score_before"])
+        if source is None:
+            return result
         left_bytes = BytesIO(("HY_RHYTHM_NATURAL=" + json.dumps(source["receipt"]) + "\n").encode("ascii"))
-        right_bytes = BytesIO(("HY_RHYTHM_PORT=" + json.dumps(right["receipt"]) + "\n").encode("ascii"))
         result["judgment_comparison"] = compare_receipts(left_bytes, right_bytes)["status"]
         if result["judgment_comparison"] == "not_run":
             return result  # The existing exact same-chart profile join is a prerequisite for ROI comparison.
@@ -495,19 +541,14 @@ def _retained_followup(profile, diagnostics, pair, progress, original, action, *
 
 
 @contextmanager
-def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, progress,
-                   semantic_observation=False, retained=None, natural=None):
+def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, progress, pair, natural=None):
     phase = "port_validate"
     body_error = None
-    prior_action = diagnostics.get("action")
     advisory = None
     rhythm_observation = None
-    if natural is not None:
-        diagnostics.pop("rhythm_observation", None)
-    if semantic_observation or retained is not None:
-        diagnostics.pop("semantic_observation", None)
-    if retained is not None:
-        retained.clear()
+    diagnostics.pop("rhythm_observation", None)
+    diagnostics.pop("semantic_observation", None)
+    pair.clear()
 
     def advance(step):
         nonlocal phase
@@ -515,23 +556,17 @@ def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         progress(step)
 
     try:
-        factory = start_hy_authored_pointer_port if retained is not None else start_hy_authored_title_port
         options = {"diagnostic": True, "rhythm_entry": True, "natural_window": True} if natural is not None else {}
-        with factory(godot, profile, game, port_tree=port_tree, project=project, progress=advance, **options) as port:
-            if retained is not None:
-                retained["port"] = port
+        with start_hy_authored_pointer_port(godot, profile, game, port_tree=port_tree,
+                                            project=project, progress=advance, **options) as port:
+            pair["port"] = port
             try:
                 yield port
-                # The strict explorer has already refused the left action.
-                # In this right-first scope the left owner has closed; never
-                # use an older attempt's observation or a historical log.
-                current_action = diagnostics.get("action")
-                if retained is not None:
-                    if diagnostics.get("owned_close_completed") is True and not diagnostics.get("original_cleanup_failure"):
-                        advisory = retained.get("advisory")
-                        rhythm_observation = retained.get("rhythm")
-                elif semantic_observation and current_action is not prior_action:
-                    advisory = _observe_semantic_destination(profile, port, diagnostics, current_action, advance)
+                # The strict explorer refused the left action and the actual
+                # left owner has closed. Only this retained pair's callback counts.
+                if diagnostics.get("owned_close_completed") is True and not diagnostics.get("original_cleanup_failure"):
+                    advisory = pair.get("advisory")
+                    rhythm_observation = pair.get("rhythm")
             except Exception as exc:
                 body_error = exc
                 # The child is parked at the authenticated offer. Request its
@@ -545,9 +580,9 @@ def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, pro
                 else:
                     progress("port_abort_closed")
                 raise
-        if advisory is not None and (retained is None or port._closed is True):
+        if advisory is not None and port._closed is True:
             diagnostics["semantic_observation"] = advisory  # right owner closed as well
-            if rhythm_observation is not None and natural is not None and port._closed is True:
+            if rhythm_observation is not None and natural is not None:
                 diagnostics["rhythm_observation"] = _seal_natural_observation(rhythm_observation, natural, port)
     except Exception as exc:
         if body_error is not None:
@@ -562,8 +597,7 @@ def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, pro
             raise
         raise Refused("adapter_unavailable") from exc
     finally:
-        if retained is not None:
-            retained.clear()
+        pair.clear()
 
 
 def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None):
@@ -594,7 +628,7 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None):
         if code or invoke(["git", "diff", "--quiet", "HEAD", "--"], root, run, env, timeout=10)[0]:
             raise Refused("unsupported_fingerprint")
         tree = receipt.strip().decode("ascii", errors="replace")
-        profile = title_profile(tree, retained=True)
+        profile = title_profile(tree)
         natural = None
         if natural_reference is not None:
             phase = "bootstrap_natural"
@@ -627,8 +661,8 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None):
                                  semantic_followup=partial(_retained_followup, profile, diagnostic, pair, progress,
                                                            natural=natural),
                                  **({"natural": natural} if natural is not None else {})),
-                         partial(_observed_port, godot, profile, game, port_tree=tree, project=root,
-                                 diagnostics=diagnostic, progress=progress, retained=pair,
+                         partial(_retained_port, godot, profile, game, port_tree=tree, project=root,
+                                 diagnostics=diagnostic, progress=progress, pair=pair,
                                  **({"natural": natural} if natural is not None else {})),
                          max_edges=1, max_depth=1, prepare_right_first=True, continuous=True)
         code = smoke_exit(report, diagnostic)

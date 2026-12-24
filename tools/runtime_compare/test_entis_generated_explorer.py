@@ -10,11 +10,10 @@ import unittest
 
 from canvas_phase_window import phase_action_rows, phase_events
 from closed_audio_cues import BOUNDARY, audio_cue_events, audio_cue_rows
-from compare import Refused, explore, load_profile
+from compare import Refused, explore, load_profile, _stream, accepted_action
 from generated_explorer_pipe import (ENTIS_CUE_EPISODE, ENTIS_PHASE_WINDOW, GENERATED_GODOT,
                                      NATIVE_WINDOW_TIMING_BINDING, _check, _visual_rows, generated_port)
-from owned_explorer_pipe import OwnedPort, _IncompleteMedia, start_owned_port
-from title_channel import PROJECT, _stream, accepted_action
+from owned_explorer_pipe import OwnedPort, _IncompleteMedia, start_owned_port, PROJECT
 from reference_replay import replay_recorded_reference
 
 

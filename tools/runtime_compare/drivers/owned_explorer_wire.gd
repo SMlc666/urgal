@@ -18,6 +18,25 @@ static func is_nonce(nonce: String) -> bool:
 	return true
 
 
+# Godot 4.7's Win32 stdin may pad reads beyond their actual byte count.
+# The same one-byte parser handles both old nonce-only and retained nonce:step wires.
+static func read_code(reader: Callable, request_prefix: String) -> String:
+	for expected: int in request_prefix.to_ascii_buffer():
+		var byte: PackedByteArray = reader.call(1)
+		if byte.size() != 1 or byte[0] != expected:
+			return ""
+	var opcode: PackedByteArray = reader.call(1)
+	return opcode.get_string_from_ascii() if opcode.size() == 1 else ""
+
+
+static func read_single_request(reader: Callable, nonce: String, codes: Dictionary) -> String:
+	var code := read_code(reader, nonce + ":")
+	if code.is_empty():
+		return ""
+	var extra: PackedByteArray = reader.call(1)
+	return code if extra.is_empty() and (code == "X" or codes.has(code)) else ""
+
+
 # An optional test-only visual projection is one finite scalar witness,
 # never a frame packet, raw pixels, playfield geometry or arbitrary events.
 static func _visual(row: Dictionary) -> Dictionary:
@@ -100,11 +119,7 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 		# No engine step can replace this offer while the owned pipe is parked.
 		# The parent supplies a deadline and kills only its own failed child.
 		mark_failure(diagnostic, step + 1, "port_dispatch")
-		for expected: int in ("%s:%d:" % [nonce, step]).to_ascii_buffer():
-			var byte := OS.read_buffer_from_stdin(1)
-			if byte.size() != 1 or byte[0] != expected:
-				return -1
-		var code := OS.read_buffer_from_stdin(1).get_string_from_ascii()
+		var code := read_code(OS.read_buffer_from_stdin, "%s:%d:" % [nonce, step])
 		if code == "X":
 			mark_failure(diagnostic, step, "port_close")
 			return step if OS.read_buffer_from_stdin(1).is_empty() else -1

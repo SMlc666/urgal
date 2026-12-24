@@ -9,11 +9,10 @@ import unittest
 from unittest.mock import patch
 
 from canvas_phase_window import phase_action_rows, phase_events
-from compare import Refused, explore, load_profile
+from compare import Refused, explore, load_profile, _stream, accepted_action
 from generated_explorer_pipe import (GENERATED_GODOT, HY_RETURN_PHASE_WINDOW, _GeneratedHyReturnPort,
                                      _audio_rows, _check, _visual_rows, generated_port)
 from hy_choice_generated import _ready as _choice_ready, choice_profile, replay_choice_recording, start_choice_port
-from title_channel import _stream, accepted_action
 from reference_replay import replay_recorded_reference
 
 

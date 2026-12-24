@@ -5,12 +5,11 @@ import os
 from pathlib import Path
 import unittest
 
-from compare import Refused, _discovery_view, _event, explore, load_profile
+from compare import Refused, _discovery_view, _event, explore, load_profile, _stream
 from siglus_generated_frontier import (
     SELBTN_CODES, SiglusSelbtnPort, _generated_port, _selection_allowed, _selection_state,
     native_frontier_profile, selbtn_frontier_profile, walk_siglus_selbtn_frontier,
 )
-from title_channel import _stream
 
 
 class SelectionPacket(unittest.TestCase):

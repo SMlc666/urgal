@@ -555,7 +555,7 @@ existing semantic selector label.
 
 ### Authored Hy port title-entry window
 
-The trusted pair launcher can use `title_channel.start_hy_authored_title_port`
+The legacy one-shot/generated entry can use `adapters.hy_port.start_hy_authored_title_port`
 as the right session factory for `explore`. Supply the prepared Godot binary
 and imported project, a verified staged game directory, and the verified
 project tree as `port_tree`. The separate Hy profile's right adapter is
@@ -580,8 +580,8 @@ no pixel, sound, frame-cadence, timing or hardware equivalence.
 
 ### Opt-in authored Hy pointer session
 
-A separate right factory, `title_channel.start_hy_authored_pointer_port`,
-boots through the same ordinary launcher and keeps its owned child alive
+The retained original-led title explorer uses `adapters.hy_port.start_hy_authored_pointer_port`,
+which boots through the same ordinary launcher and keeps its owned child alive
 for up to eight actions. It takes the same prepared project and staged game
 arguments, with adapter `hy_port_pointer` and the verified tree fingerprint.
 Use `report_extra_actions=True` when exploring: this scoped adapter does not
@@ -593,9 +593,10 @@ tolerances. The selection is an active `SR01` through `SR20` identifier
 in `song_select` or `none` for `title` and `story_wait`. The live port
 independently offers matched title `start`/`free_play` and selector
 `back`/`next`/`exit` only where the current projection supports them.
-It never dispatches selection by guessed index, advances story, or offers
-song playback. Known readiness without a scoped action remains nonterminal
-and incomplete, not negative availability evidence. Visual/audio/timing
+The basic pointer-only scope never dispatches selection by guessed index,
+advances story, or offers song playback. Explicit continuation/rhythm
+scopes below have separate receipts. Known readiness without a scoped action
+remains nonterminal and incomplete, not negative availability evidence. Visual/audio/timing
 profiles are refused rather than scoring unobserved media as missing.
 
 Each receipt requires the matching viewport release, distinct ordinary
@@ -657,7 +658,7 @@ The default fixed smoke keeps its existing behavior.
 
 ### Opt-in authored Entis input session
 
-`title_channel.start_entis_authored_input_port` uses the same trusted local
+`adapters.entis_port.start_entis_authored_input_port` uses the same trusted local
 subprocess transport, with the independent `entis_port_input` adapter and the
 verified tree fingerprint. This factory uses the ordinary launcher and
 keeps the owned Godot child alive for up to eight actions. It does not replace

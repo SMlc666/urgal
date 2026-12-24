@@ -6,6 +6,7 @@ const CsxVMReader = preload("res://engines/entis_gls/generated/scripts/csx_vm.gd
 const CsxHostClass = preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
 ## Drive one authored title action; the hosted player attests the scene boundaries.
 const CHOOSER := preload("res://scenes/urgal_main.tscn")
+const OwnedWire := preload("res://tools/runtime_compare/drivers/owned_explorer_wire.gd")
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -235,21 +236,6 @@ static func _matches_title_command_fields(fields: Dictionary, queued: Dictionary
 		and fields.get("nParameter") is int and fields.nParameter == queued.parameter
 
 
-# Require a whole, single nonce-bound request. One-byte reads also avoid the
-# Win32 Godot stdin padded-buffer behavior at EOF.
-static func read_title_request(reader: Callable, nonce: String) -> String:
-	for expected: int in (nonce + ":").to_ascii_buffer():
-		var byte: PackedByteArray = reader.call(1)
-		if byte.size() != 1 or byte[0] != expected:
-			return ""
-	var opcode: PackedByteArray = reader.call(1)
-	if opcode.size() != 1:
-		return ""
-	var extra: PackedByteArray = reader.call(1)
-	var code := opcode.get_string_from_ascii()
-	return code if extra.is_empty() and (code == "X" or CHANNEL_CODES.has(code)) else ""
-
-
 static func seal_title_action(tracked: Dictionary, scene: String) -> Dictionary:
 	if scene not in ["config", "load"] or tracked.state.seen != 1 or not TITLE_DISCOVERY.has(tracked.state.name):
 		return {}
@@ -435,7 +421,7 @@ func _authored_title_channel(args: PackedStringArray) -> void:
 				continue
 			print(CHANNEL_PREFIX + JSON.stringify({"kind": "offer", "nonce": nonce, "enabled": offer.targets.keys()}))
 			# Park the exact projection until the owned parent chooses an offered action.
-			var code := read_title_request(OS.read_buffer_from_stdin, nonce)
+			var code := OwnedWire.read_single_request(OS.read_buffer_from_stdin, nonce, CHANNEL_CODES)
 			if code == "X":
 				result = {"kind": "closed"}
 			elif CHANNEL_CODES.has(code):

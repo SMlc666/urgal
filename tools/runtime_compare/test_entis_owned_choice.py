@@ -8,11 +8,12 @@ import subprocess
 import tempfile
 import unittest
 
-from compare import Refused, explore, load_profile, read_trace
+from compare import Refused, explore, load_profile, read_trace, _stream, accepted_action
 from generated_explorer_pipe import GENERATED_GODOT
-from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _check, start_owned_port
-from title_channel import (ENTIS_LOCAL_CHOICE_ADAPTER, ENTIS_LOCAL_CHOICE_EVENTS, PROJECT, _stream, accepted_action,
-                           start_entis_local_choice_port)
+from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _check, start_owned_port, PROJECT
+from adapters.entis_port import (ENTIS_LOCAL_CHOICE_ADAPTER, ENTIS_LOCAL_CHOICE_EVENTS,
+    start_entis_local_choice_port,
+)
 
 # Engine-local codes for this one generated profile. The shared transport,
 # production profiles and other fixture registries do not change.

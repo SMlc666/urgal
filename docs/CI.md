@@ -196,7 +196,7 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/runtime_compare/drivers/hy_owned_rhythm_window.gd`: generated-only continuous window after ordinary owned Play. Selects an unambiguous live projected note, pairs one normal viewport key with the same controller commit and actual CPU paint, and probes the submitted glyph, clef and background samples plus owned software mixer prefix. No original execution, on-disk capture, media/latency parity or input into a parked process.
 
 - `tools/runtime_compare/drivers/owned_explorer_wire.gd`: shared bounded action-window wire for owned Godot sessions; validates the parked view, nonce, step and clean close without exposing coordinates or internal owner identities. An opt-in closed reason is independently typed by the trusted parent.
-- `tools/runtime_compare/owned_explorer_pipe.py`: trusted local subprocess transport for the owned Godot wire, shared by generated Hy/Entis and the opted-in authored Hy port, with no original-process launcher.
+- `tools/runtime_compare/owned_explorer_pipe.py`: shared owned subprocess transport, isolated environment and wire framing for generated and authored Godot sessions, with no engine-specific profile or original-process launcher.
 - `tools/runtime_compare/generated_explorer_pipe.py`: maintained asset-free subprocess adapter used by the generated Hy and Entis explorer suites; verifies owned-channel receipts, typed media windows and orderly shutdown without running stock games.
 - `tools/runtime_compare/test_entis_generated_explorer.py`: Runtime CI exercises an independent generated Entis reference through consecutive native Godot actions, comparing complete CPU-composition, mixer-cue and paced timing observations while rejecting capture gaps.
 - `tools/runtime_compare/test_hy_generated_explorer.py`: Runtime CI exercises an independent generated Hy reference through consecutive native Godot selector actions and validates intermediate CPU-frame and mixer-cue differences, including incomplete catalogs.
@@ -215,7 +215,9 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/runtime_compare/inspect_hy_release_static.py`: fixed-window Hy worker source verifier for an owner-staged image; passive library only, with no opener, raw output or live launch.
 - `tools/runtime_compare/test_inspect_hy_release_static.py`: generated PE32 controls for Hy call anchoring, local-order evidence and ambiguous decoded shapes.
 
-- `tools/runtime_compare/title_channel.py`: persistent bounded subprocess adapter for the original-led explorer, with separate authored title-only and scoped multi-action identities and generated Hy/Entis CI controls.
+- `tools/runtime_compare/title_channel.py`: bounded single-action wire retained for existing authored title-only and generated one-shot controls.
+- `tools/runtime_compare/adapters/hy_port.py`: Hy-only authored title, pointer, choice, and rhythm session profiles and typed receipt validators.
+- `tools/runtime_compare/adapters/entis_port.py`: Entis-only title, input, modal, story BGM and choice profiles and typed receipt validators.
 - `tools/runtime_compare/drivers/hy_title_channel.gd`: opt-in authored Hy title-only and pointer entries via the normal Godot launcher, with disposable saves and independently observed CPU settlement; exercised by the generated actual-entry CI contract.
 - `tools/runtime_compare/drivers/entis_input_channel.gd`: opt-in Entis owned-player entry through the normal Godot launcher; reaches the existing projected Title and modal input session with disposable saves. Runtime CI stages generated disk assets for consecutive real viewport gestures.
 
