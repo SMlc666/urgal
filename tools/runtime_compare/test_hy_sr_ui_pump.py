@@ -1045,6 +1045,44 @@ class HyTitleActionHookTests(unittest.TestCase):
             {**strict, "native_only": only}, {**strict, "native_only": only},
             {**strict, "native_only": {**only, "selector": "ready"}}])
 
+    def test_retained_selector_observes_two_new_closed_pumps_without_changing_action_receipt(self):
+        result = rpc("titleActionResult")
+        request = rpc("awaitClosedTitleSelector", 1, 1500)
+        for count in (0, 1):
+            with self.subTest(count=count):
+                out = title_pointer(*authored_flat_title(), title_release(count=count), title_selector(),
+                    result, request, {"checkpoint": True}, title_selector(),
+                    request, {"checkpoint": True}, title_selector(), result)
+                before, first, pending1, second, pending2, after = out["returns"][-6:]
+                self.assertEqual(first, {"status": "ready", "id": 1})
+                self.assertEqual(second, first)
+                self.assertEqual(pending1["pending"], 1)
+                self.assertEqual(pending2["pending"], 1)
+                self.assertEqual(before, after)
+                self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+        # A request inside an already-open eligible pump cannot consume its close.
+        out = title_pointer(*authored_flat_title(), title_release(count=0), title_selector(),
+            dict(title_selector(), during=[request]), {"checkpoint": True}, title_selector())
+        reply, checkpoint = out["returns"][-2:]
+        self.assertEqual(reply, {"status": "ready", "id": 1})
+        self.assertEqual((checkpoint["pending"], checkpoint["replies"][-1]), (1, "pending"))
+
+    def test_retained_selector_refuses_unready_wrong_binding_and_scope_loss(self):
+        request = rpc("awaitClosedTitleSelector", 1, 1500)
+        out = title_pointer(*authored_flat_title(), request, title_release(count=0), request,
+            title_selector(), rpc("awaitClosedTitleSelector", 2, 1500))
+        self.assertEqual(out["returns"][-3:], [{"status": "unavailable"}]*3)
+        # Actual changed owner/window and a changed same-pump binding retire
+        # the separate semantic proof, not the historical native-only result.
+        for changed in (dict(title_selector(), thread=18),
+                        dict(title_selector(), between=[(HYP + 0x14C, u32(1))]),
+                        dict(title_selector(), reenter=True)):
+            with self.subTest(changed=changed):
+                out = title_pointer(*authored_flat_title(), title_release(count=0), title_selector(),
+                    request, changed, request, rpc("titleActionResult"))
+                self.assertEqual(out["returns"][-3:-1], [{"status": "changed"}, {"status": "unavailable"}])
+                self.assertFalse(out["returns"][-1]["observed"])
+
     def test_empty_entry_callback_does_not_credit_unclosed_wrong_or_ambiguous_scope(self):
         result, release = rpc("titleActionResult"), title_release(count=0)
         for step in (
@@ -1345,6 +1383,25 @@ class HyTitleActionHookTests(unittest.TestCase):
 
 
 class HyTitleActionHostTests(unittest.TestCase):
+    def test_retained_selector_host_accepts_only_current_bounded_reply_once(self):
+        for reply, elapsed in (({"status":"ready","id":7}, .1),
+                               ({"status":"ready","id":7}, 1.5),
+                               ({"status":"ready","id":8}, .1),
+                               ({"status":"ready","id":True}, .1),
+                               ({"status":"ready","id":7,"raw":123}, .1),
+                               ({"status":"timeout"}, .1)):
+            with self.subTest(reply=reply,elapsed=elapsed):
+                waiter = Mock()
+                waiter.request_selector.return_value = reply
+                clock = Mock(side_effect=[0,elapsed])
+                api = Mock()
+                self.assertIs(pointer.wait_closed_title_selector(api,7,lambda:True,
+                    waiter=waiter, now=clock), reply=={"status":"ready","id":7} and elapsed<1.5)
+                waiter.request_selector.assert_called_once_with(api,7,1.5)
+        waiter=Mock()
+        self.assertIs(pointer.wait_closed_title_selector(Mock(),7,lambda:False,waiter=waiter),False)
+        waiter.request_selector.assert_not_called()
+
     def test_authored_native_result_rejects_raw_stale_and_contradictory_replies(self):
         good = {"observed": False, "selector_ready": False, "refused": True, "audit": {
             "id": 7, "release": "queue_type", "callback": "outside_scoped", "selector": "not_attempted",

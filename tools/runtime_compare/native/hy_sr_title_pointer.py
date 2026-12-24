@@ -56,6 +56,10 @@ def _closed_capture_rpc(api, expected, seconds):
     return api.admit_title_up(expected, True, int(seconds * 1000))
 
 
+def _closed_selector_rpc(api, expected, seconds):
+    return api.await_closed_title_selector(expected, int(seconds * 1000))
+
+
 class ClosedOfferWaiter:
     """Host deadline for Frida 17.25.2's uncancellable synchronous RPC wait.
 
@@ -76,6 +80,9 @@ class ClosedOfferWaiter:
 
     def request_capture(self, api, expected, seconds):
         return self._request(seconds, _closed_capture_rpc, api, expected)
+
+    def request_selector(self, api, expected, seconds):
+        return self._request(seconds, _closed_selector_rpc, api, expected)
 
     def _request(self, seconds, provider, *args):
         if self.thread is not None:
@@ -136,6 +143,16 @@ def wait_closed_title_offer(api, timeout, alive, *, waiter, expected=None, now=m
         if status == "timeout":
             return None
     raise ValueError("unverified_closed_title_offer")
+
+
+def wait_closed_title_selector(api, expected, alive, *, waiter, now=monotonic, seconds=1.5):
+    """One new closed same-binding selector pump; never a cached action result."""
+    if not alive():
+        return False
+    end = now() + seconds
+    value = waiter.request_selector(api, expected, seconds)
+    return (now() < end and alive() and type(value) is dict and value.keys() == {"status", "id"}
+            and value["status"] == "ready" and type(value["id"]) is int and value["id"] == expected)
 
 
 def _wait_closed_title_arm(api, expected, action, window, seconds, alive, waiter, now):

@@ -226,6 +226,9 @@ rpc.exports = {
         return diagnose === true ? titlePointer?.up(id, true) ?? null : titlePointer?.up(id) === true;
     },
     titleActionResult() { return titlePointer?.result() ?? null; },
+    awaitClosedTitleSelector(id, timeoutMs) {
+        return titlePointer?.awaitClosedSelector(id, timeoutMs) ?? {status: 'unavailable'};
+    },
     latestTarget() {
         const arm = selectorHover;
         if (arm === null) {
