@@ -189,6 +189,7 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/runtime_compare/profiles/siglus_generated_frontier.json`: Siglus-only generated state and media schema for the shared owned walker. No original reference is admitted.
 - `tools/runtime_compare/siglus_generated_frontier.py`: scoped generated Siglus adapter for the shared owned explorer. Admits only normal generated fixture launches, typed frame and software-mix windows, and verified process closure; absence is distinct from unobserved capture.
 - `tools/runtime_compare/test_siglus_generated_frontier.py`: Runtime CI validates the closed receipt shape; the source-only Siglus production-launcher job additionally requires live generated tests, including shared exploration detecting a missing cue at the same verified successor. No original comparison.
+- `tools/runtime_compare/test_siglus_selbtn_frontier.py`: mandatory generated native selector protocol and ordinary two-process traversal regression in the existing Siglus Rust/Godot CI job. Exercises actual original-slot receipts, VM-consumption boundaries, fresh CPU/mixer windows, stale occurrence rejection, retained sessions and incomplete scope; no stock executable or original parity claim.
 
 - `tools/runtime_compare/native/hy_sr_title_pointer.js`: opt-in owned original Hy title pointer observation and callback witness for the title explorer.
 - `tools/runtime_compare/native/hy_sr_title_pointer.py`: the original Hy explorer's bounded normal pointer transport and native callback/selector-state observation.
