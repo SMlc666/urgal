@@ -12,7 +12,10 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-test-fixtures = []
+# The fork tests included below must use the clock already enabled on the
+# native dependency. This alias only selects the test's virtual-clock path.
+test-fixtures = ["virtual-clock"]
+virtual-clock = []
 wgpu-oracle = ["test-fixtures", "dep:winit", "dep:pollster", "dep:env_logger"]
 
 [[bin]]

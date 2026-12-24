@@ -469,6 +469,50 @@ pub struct UrgalCoreInputObservationApiV1 {
     pub observe_input: Option<UrgalCoreObserveInputFn>,
 }
 
+pub const URGAL_CORE_SELBTN_OBSERVATION_VERSION_1: u32 = 1;
+pub const URGAL_SELBTN_SCOPE_UNOBSERVED: u32 = 0;
+pub const URGAL_SELBTN_SCOPE_OFFERS: u32 = 1;
+pub const URGAL_SELBTN_SCOPE_HELD: u32 = 2;
+pub const URGAL_SELBTN_MAX_CHOICES: usize = 128;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UrgalSelbtnChoiceV1 {
+    pub slot: u32,
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[repr(C)]
+pub struct UrgalSelbtnObservationV1 {
+    pub struct_size: u32,
+    pub scope: u32,
+    pub choice_count: u32,
+    pub held_slot: u32,
+    pub frame_index: u64,
+    pub wait_sequence: u64,
+    pub delivered_sequence: u64,
+    pub consumed_sequence: u64,
+    pub delivered_slot: u32,
+    pub consumed_slot: u32,
+    pub choices: [UrgalSelbtnChoiceV1; URGAL_SELBTN_MAX_CHOICES],
+}
+
+pub type UrgalCoreObserveSelbtnFn = unsafe extern "C" fn(
+    instance: *mut UrgalCoreInstance,
+    observation: *mut UrgalSelbtnObservationV1,
+) -> i32;
+
+#[repr(C)]
+pub struct UrgalCoreSelbtnObservationApiV1 {
+    pub input: UrgalCoreInputObservationApiV1,
+    pub selbtn_version: u32,
+    pub selbtn_reserved: u32,
+    pub observe_selbtn: Option<UrgalCoreObserveSelbtnFn>,
+}
+
 pub fn validate_core_api_v1(api: &UrgalCoreApiV1) -> bool {
     if api.abi_version != URGAL_CORE_ABI_VERSION_1 {
         return false;

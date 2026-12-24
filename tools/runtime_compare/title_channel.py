@@ -22,6 +22,40 @@ _ISOLATED = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"
              "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TEMP", "TMP", "TMPDIR")
 
 
+def _isolated_env(directory):
+    env = {k: v for k, v in os.environ.items() if k.upper() in _BASE_ENV}
+    for key in _ISOLATED:
+        folder = Path(directory) / key
+        folder.mkdir()
+        env[key] = str(folder)
+    return env
+
+
+def _read_bounded_records(proc, output, prefix, bad, *, line_limit, max_lines, max_records,
+                          foreign_prefixes=()):
+    """Only frame bytes and EOF here; individual wires still validate receipts."""
+    marked = 0
+    try:
+        for _ in range(max_lines):
+            line = proc.stdout.readline(line_limit + 1)
+            if not line:
+                output.put(None)
+                return
+            if (len(line) > line_limit or not line.endswith(b"\n")
+                    or b"SCRIPT ERROR:" in line or b"Parse Error:" in line):
+                break
+            if line.startswith(prefix):
+                marked += 1
+                if marked > max_records:
+                    break
+                output.put(line[len(prefix):])
+            elif line.startswith(foreign_prefixes):
+                break
+    except (OSError, ValueError):
+        pass
+    output.put(bad)
+
+
 @dataclass(frozen=True)
 class TitleChannel:
     prefix: bytes
@@ -130,26 +164,9 @@ class TitlePort:
         self.actions = {name: partial(self._action, name) for name in self.channel.codes}
 
     def _read_pipe(self):
-        try:
-            marked = 0
-            for _ in range(48):
-                line = self.proc.stdout.readline(2049)
-                if not line:
-                    self.output.put(None)
-                    return
-                if (len(line) > 2048 or not line.endswith(b"\n") or b"SCRIPT ERROR:" in line
-                        or b"Parse Error:" in line):
-                    break
-                if line.startswith(self.channel.prefix):
-                    marked += 1
-                    if marked > 2:
-                        break
-                    self.output.put(line[len(self.channel.prefix):])
-                elif line.startswith(_CHANNEL_FAMILIES):
-                    break
-        except (OSError, ValueError):
-            pass
-        self.output.put(_CHANNEL_BAD_PIPE)
+        _read_bounded_records(self.proc, self.output, self.channel.prefix, _CHANNEL_BAD_PIPE,
+                              line_limit=2048, max_lines=48, max_records=2,
+                              foreign_prefixes=_CHANNEL_FAMILIES)
 
     def _next(self):
         try:
@@ -248,11 +265,7 @@ def start_title_port(godot, channel, header, args, accepts=None, *, project=PROJ
     progress("port_temp")
     temporary = tempfile.TemporaryDirectory(prefix="urgal-title-channel-")
     try:
-        env = {k: v for k, v in os.environ.items() if k.upper() in _BASE_ENV}
-        for key in _ISOLATED:
-            folder = Path(temporary.name) / key
-            folder.mkdir()
-            env[key] = str(folder)
+        env = _isolated_env(temporary.name)
         if channel.trace_scene_ready:
             trace_dir = Path(temporary.name) / "trace"
             trace_dir.mkdir()

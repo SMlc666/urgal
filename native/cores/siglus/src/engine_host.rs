@@ -37,7 +37,7 @@ use siglus_scene_vm::resource::{
 };
 use siglus_scene_vm::runtime::CommandContext;
 use siglus_scene_vm::runtime::input::{VmKey, VmMouseButton};
-use siglus_scene_vm::runtime::{DecideAction, DecidedWait};
+use siglus_scene_vm::runtime::{DecideAction, DecidedWait, PointerReceipt, SelectedChoice};
 use siglus_scene_vm::scene_stream::SceneStream;
 use siglus_scene_vm::vm::{SceneVm, VmConfig};
 
@@ -471,6 +471,7 @@ pub struct EngineHost {
     host: HostCallbackSink,
     input_queue: VecDeque<InputEvent>,
     input_frame: Option<(u64, Option<DecidedWait>)>,
+    selbtn_frame: Option<(Option<SelectedChoice>, Option<SelectedChoice>)>,
     quit_requested: bool,
     last_error: CString,
     ir_json: Arc<Vec<u8>>,
@@ -678,6 +679,7 @@ impl EngineHost {
             host,
             input_queue: VecDeque::with_capacity(32),
             input_frame: None,
+            selbtn_frame: None,
             quit_requested: false,
             last_error: CString::new("").unwrap_or_default(),
             ir_json: Arc::new(Vec::new()),
@@ -846,9 +848,13 @@ impl EngineHost {
         Ok(())
     }
 
-    fn drain_input_queue(&mut self) -> Option<DecidedWait> {
+    fn drain_input_queue(&mut self) -> (Option<DecidedWait>, Option<SelectedChoice>) {
         let mut decided = None;
+        let mut selected = None;
         while let Some(ev) = self.input_queue.pop_front() {
+            // Only a final actual release can bind the immediate SCRIPT pump.
+            // Do not credit a selection across another queued input event.
+            selected = None;
             if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
                 rt.vm.ctx.revalidate_decide_input_proofs();
             }
@@ -890,7 +896,15 @@ impl EngineHost {
                             } else if kind == URGAL_POINTER_UP
                                 && let Some(btn) = map_siglus_mouse_button(button)
                             {
-                                decided = ctx.on_mouse_up_observed(btn, position_valid).or(decided);
+                                match ctx.on_pointer_up_observed(btn, position_valid) {
+                                    Some(PointerReceipt::Decide(receipt)) => {
+                                        decided = Some(receipt)
+                                    }
+                                    Some(PointerReceipt::Selection(receipt)) => {
+                                        selected = Some(receipt)
+                                    }
+                                    None => {}
+                                }
                             } else if kind == URGAL_POINTER_WHEEL && wheel_delta_y.is_finite() {
                                 ctx.on_mouse_wheel(wheel_delta_y.round() as i32);
                             }
@@ -992,7 +1006,7 @@ impl EngineHost {
                 rt.vm.ctx.revalidate_decide_input_proofs();
             }
         }
-        decided
+        (decided, selected)
     }
 
     pub(crate) fn observe_input(&self) -> Result<crate::abi::UrgalInputObservationV1, i32> {
@@ -1041,6 +1055,62 @@ impl EngineHost {
         Ok(result)
     }
 
+    pub(crate) fn observe_selbtn(&self) -> Result<crate::abi::UrgalSelbtnObservationV1, i32> {
+        use crate::abi::{
+            URGAL_SELBTN_MAX_CHOICES, URGAL_SELBTN_SCOPE_HELD, URGAL_SELBTN_SCOPE_OFFERS,
+            URGAL_SELBTN_SCOPE_UNOBSERVED, UrgalSelbtnChoiceV1, UrgalSelbtnObservationV1,
+        };
+        let ActiveRuntime::Siglus(rt) = &self.runtime else {
+            return Err(URGAL_CORE_ERR_UNSUPPORTED);
+        };
+        if !self.input_queue.is_empty() {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        }
+        let Some((frame_index, _)) = self.input_frame else {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        };
+        let Some((delivered, consumed)) = self.selbtn_frame else {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        };
+        let mut result = UrgalSelbtnObservationV1 {
+            struct_size: size_of::<UrgalSelbtnObservationV1>() as u32,
+            scope: URGAL_SELBTN_SCOPE_UNOBSERVED,
+            choice_count: 0,
+            held_slot: 0,
+            frame_index,
+            wait_sequence: 0,
+            delivered_sequence: delivered.map_or(0, |r| r.generation),
+            consumed_sequence: consumed.map_or(0, |r| r.generation),
+            delivered_slot: delivered.map_or(0, |r| r.slot as u32),
+            consumed_slot: consumed.map_or(0, |r| r.slot as u32),
+            choices: [UrgalSelbtnChoiceV1::default(); URGAL_SELBTN_MAX_CHOICES],
+        };
+        if !rt.vm.is_halted() {
+            if let Some(wait) = rt.vm.ctx.observe_selbtn_wait() {
+                if wait.choices.len() > URGAL_SELBTN_MAX_CHOICES {
+                    return Err(URGAL_CORE_ERR_INTERNAL);
+                }
+                result.scope = URGAL_SELBTN_SCOPE_OFFERS;
+                result.wait_sequence = wait.generation;
+                result.choice_count = wait.choices.len() as u32;
+                for (out, row) in result.choices.iter_mut().zip(wait.choices) {
+                    *out = UrgalSelbtnChoiceV1 {
+                        slot: row.slot as u32,
+                        left: row.left,
+                        top: row.top,
+                        right: row.right,
+                        bottom: row.bottom,
+                    };
+                }
+            } else if let Some((generation, slot)) = rt.vm.ctx.observe_held_selbtn() {
+                result.scope = URGAL_SELBTN_SCOPE_HELD;
+                result.wait_sequence = generation;
+                result.held_slot = slot as u32;
+            }
+        }
+        Ok(result)
+    }
+
     pub fn step(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
         let adapter = self.vfs_adapter.clone();
         let save = self.runtime_save_dir.clone();
@@ -1049,17 +1119,28 @@ impl EngineHost {
 
     fn step_scoped(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
         self.input_frame = None;
-        let decided = self.drain_input_queue();
+        self.selbtn_frame = None;
+        let (decided, selected) = self.drain_input_queue();
+        let mut consumed = None;
         let frame_index = self.clock.advance(dt_us);
         let dt_ms: u32 = ((dt_us.saturating_add(500)) / 1000).min(u64::from(u32::MAX)) as u32;
 
         match &mut self.runtime {
             ActiveRuntime::Siglus(rt) => {
                 advance_virtual_clock(Duration::from_millis(u64::from(dt_ms)));
-                if let Err(err) = rt.vm.run_script_proc() {
-                    self.set_error(&format!("Siglus run_script_proc error: {err:#}"));
-                    return Err(URGAL_CORE_ERR_INTERNAL);
+                let script = if let Some(selected) = selected {
+                    rt.vm.run_script_proc_observed_selection(selected)
+                } else {
+                    rt.vm.run_script_proc().map(|running| (running, None))
+                };
+                match script {
+                    Ok((_, returned)) => consumed = returned,
+                    Err(err) => {
+                        self.set_error(&format!("Siglus run_script_proc error: {err:#}"));
+                        return Err(URGAL_CORE_ERR_INTERNAL);
+                    }
                 }
+                rt.vm.ctx.revalidate_decide_input_proofs();
                 if let Err(err) = rt.vm.tick_frame() {
                     self.set_error(&format!("Siglus tick_frame error: {err:#}"));
                     return Err(URGAL_CORE_ERR_INTERNAL);
@@ -1111,6 +1192,7 @@ impl EngineHost {
         }
 
         self.input_frame = Some((frame_index, decided));
+        self.selbtn_frame = Some((selected, consumed));
         Ok(UrgalStepResultV1 {
             struct_size: size_of::<UrgalStepResultV1>() as u32,
             flags,
