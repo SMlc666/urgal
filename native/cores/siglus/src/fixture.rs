@@ -630,3 +630,42 @@ pub fn encode_sine_wav_pcm16(
     }
     out
 }
+
+/// Three small texture objects arrive on successive ordinary VM time waits.
+/// The Godot test writes the same three generated colors as G00, PNG or JPEG.
+pub fn write_siglus_raster_fixture(dir: &Path) -> io::Result<()> {
+    use codes::*;
+
+    fs::create_dir_all(dir)?;
+    let mut code = Code::default();
+    code.line(1).command(
+        &[ELM_GLOBAL_STAGE, ELM_ARRAY, 1, ELM_STAGE_CREATE_OBJECT],
+        &[3],
+    );
+    let names = ["red_tile", "green_tile", "blue_tile"];
+    for i in 0..3 {
+        let x = 32 + 64 * i;
+        code.typed_command_overload(
+            &[
+                ELM_GLOBAL_STAGE,
+                ELM_ARRAY,
+                1,
+                ELM_STAGE_OBJECT,
+                ELM_ARRAY,
+                i,
+                ELM_OBJECT_CREATE,
+            ],
+            2,
+            &[(FM_STR, i), (FM_INT, 1), (FM_INT, x), (FM_INT, 32)],
+        );
+        code.command(&[ELM_GLOBAL_TIMEWAIT], &[if i == 2 { 16_000 } else { 30 }]);
+    }
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("start", scene_chunk(&code.eof(), &names))]),
+    )?;
+    fs::write(
+        dir.join("Gameexe.ini"),
+        b"#SCREEN_SIZE=640,480\r\n#START_SCENE=\"start\",0\r\n",
+    )
+}

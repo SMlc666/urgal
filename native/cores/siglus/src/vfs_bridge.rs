@@ -692,6 +692,22 @@ impl game_fs::GameFsProvider for UrgalGameFsAdapter {
         )
     }
 
+    fn path_kind(&self, path: &std::path::Path) -> io::Result<Option<game_fs::PathKind>> {
+        let rel = self.to_rel_path(path)?;
+        match self.client.stat(&rel) {
+            Ok(st) => match VfsKind::from_raw(st.kind) {
+                VfsKind::File => Ok(Some(game_fs::PathKind::File)),
+                VfsKind::Dir => Ok(Some(game_fs::PathKind::Directory)),
+                VfsKind::None => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "VFS successful stat did not report a file or directory",
+                )),
+            },
+            Err(VfsError::Io(-2)) => Ok(None),
+            Err(e) => Err(vfs_err_to_io(e)),
+        }
+    }
+
     fn file_len(&self, path: &std::path::Path) -> std::io::Result<u64> {
         let rel = self.to_rel_path(path)?;
         let st = self.client.stat(&rel).map_err(vfs_err_to_io)?;

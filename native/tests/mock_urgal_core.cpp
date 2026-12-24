@@ -1,6 +1,9 @@
 #include "urgal_core_api.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -8,6 +11,8 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 struct UrgalCoreInstance {
@@ -34,11 +39,15 @@ struct UrgalCoreInstance {
     std::vector<uint8_t> framebuffer;
     std::string ir_json;
     UrgalTextureViewV1 ir_tex_view{};
+    std::vector<uint8_t> provider_ir_rows;
+    std::array<UrgalTextureViewV1, 3> provider_ir_views{};
     std::string last_error_msg;
     UrgalHostCallbacksV1 host_cb{};
     bool has_host_cb = false;
     bool vfs_boot_seen = false;
     bool vfs_save_seen = false;
+    const UrgalVfsV1* read_provider_vfs = nullptr;
+    UrgalVfsFileHandle retained_read_provider_handle{};
 };
 
 namespace {
@@ -92,6 +101,82 @@ void paint_framebuffer(UrgalCoreInstance* inst) {
     ++inst->fb_generation;
 }
 
+// Generated read provider witness through the real native host C ABI.
+bool verify_read_provider_vfs(UrgalCoreInstance& inst, const UrgalVfsV1& vfs) {
+#define CHECK_VFS(expr) do { if (!(expr)) { \
+    std::fprintf(stderr, "[FAIL] read provider VFS line %d: %s\n", __LINE__, #expr); return false; \
+} } while (false)
+    auto ctx = vfs.ctx;
+    UrgalVfsStat st{};
+    int entry_count = 0;
+    auto count = [](void* user, const char* name, uint32_t len, uint32_t kind) -> int32_t {
+        ++*static_cast<int*>(user);
+        return std::string_view(name, len) == "boot.txt" && kind == URGAL_VFS_KIND_FILE;
+    };
+    CHECK_VFS(vfs.stat(ctx, "game/boot.txt", &st) == 0 && st.kind == URGAL_VFS_KIND_FILE &&
+        st.size_bytes == 4 && st.mtime_unix_ms == 1234 &&
+        st.flags == (URGAL_VFS_FLAG_READONLY | URGAL_VFS_FLAG_FROM_OVERLAY_PATCH));
+    CHECK_VFS(vfs.stat(ctx, "missing", &st) == -ENOENT);
+    CHECK_VFS(vfs.read_dir(ctx, "missing", count, &entry_count) == -ENOENT);
+    CHECK_VFS(vfs.read_dir(ctx, "game/boot.txt", count, &entry_count) == -ENOTDIR);
+    CHECK_VFS(vfs.read_dir(ctx, "blocked", count, &entry_count) == -EACCES);
+    CHECK_VFS(vfs.read_dir(ctx, "broken", count, &entry_count) == -EIO);
+    CHECK_VFS(vfs.read_dir(ctx, "oversize", count, &entry_count) == -EOVERFLOW);
+    CHECK_VFS(vfs.read_dir(ctx, "empty", count, &entry_count) == 0 && entry_count == 0);
+    CHECK_VFS(vfs.read_dir(ctx, "game", count, &entry_count) == 0 && entry_count == 1);
+    std::vector<std::string> names;
+    auto list = [](void* user, const char* name, uint32_t len, uint32_t kind) -> int32_t {
+        if (kind == URGAL_VFS_KIND_FILE)
+            static_cast<std::vector<std::string>*>(user)->emplace_back(name, len);
+        return 0;
+    };
+    // Exact UTF-8 name carried unchanged without delimiter/URI decoding.
+    CHECK_VFS(vfs.read_dir(ctx, "game", list, &names) == 0 && names.size() == 2 &&
+        names[0] == "boot.txt" && names[1] == "\xe8\xad\x9c\xe9\x9d\xa2 +%.txt");
+
+    UrgalVfsFileHandle a{}, b{};
+    CHECK_VFS(vfs.open_read(ctx, "missing", &a) == -ENOENT && !a.opaque);
+    CHECK_VFS(vfs.open_read(ctx, "blocked", &a) == -EACCES && !a.opaque);
+    CHECK_VFS(vfs.open_read(ctx, "game", &a) == -EISDIR && !a.opaque);
+    CHECK_VFS(vfs.open_read(ctx, "game/boot.txt", &a) == 0 && a.opaque);
+    CHECK_VFS(vfs.open_read(ctx, "game/boot.txt", &b) == 0 && b.opaque && a.opaque != b.opaque);
+    int foreign_stat = 0;
+    int64_t foreign_read = 0, foreign_seek = 0;
+    std::thread worker([&] {
+        uint8_t by = 0;
+        UrgalVfsStat ignored{};
+        foreign_stat = vfs.stat(ctx, "game/boot.txt", &ignored);
+        foreign_read = vfs.file_read(ctx, a, &by, 1);
+        foreign_seek = vfs.file_seek(ctx, a, 2, URGAL_VFS_SEEK_SET);
+        vfs.file_close(ctx, a);
+    });
+    worker.join();
+    CHECK_VFS(foreign_stat == -EPERM && foreign_read == -EPERM && foreign_seek == -EPERM);
+    uint8_t bytes[4]{};
+    CHECK_VFS(vfs.file_read(ctx, a, bytes, 1) == 1 && bytes[0] == 'P');
+    CHECK_VFS(vfs.file_seek(ctx, b, -2, URGAL_VFS_SEEK_END) == 2);
+    CHECK_VFS(vfs.file_read(ctx, b, bytes, sizeof(bytes)) == 2 && std::memcmp(bytes, "CK", 2) == 0);
+    CHECK_VFS(vfs.file_read(ctx, b, bytes, sizeof(bytes)) == 0);
+    CHECK_VFS(vfs.file_read(ctx, a, bytes, sizeof(bytes)) == 3 && std::memcmp(bytes, "ACK", 3) == 0);
+    vfs.file_close(ctx, b);
+    CHECK_VFS(vfs.file_read(ctx, b, bytes, 1) == -EBADF);
+    vfs.file_close(ctx, b); // Duplicate close is inert.
+    CHECK_VFS(vfs.read_all(ctx, "game/boot.txt", [](void*, size_t, uint8_t**) -> int32_t { return -ENOMEM; },
+                          nullptr) == -ENOMEM);
+    const auto alloc = [](void* destination, size_t len, uint8_t** out) -> int32_t {
+        if (len != 4) return -EINVAL;
+        *out = static_cast<uint8_t*>(destination);
+        return 0;
+    };
+    CHECK_VFS(vfs.read_all(ctx, "game/boot.txt", alloc, bytes) == 0 && std::memcmp(bytes, "PACK", 4) == 0);
+
+    // Deliberately keep one open lease until teardown, including failed create.
+    inst.read_provider_vfs = &vfs;
+    inst.retained_read_provider_handle = a;
+    return true;
+#undef CHECK_VFS
+}
+
 int32_t mock_create(const UrgalCreateDescV1* desc, UrgalCoreInstance** out_instance) {
     if (!desc || !out_instance) return URGAL_CORE_ERR_INVALID_ARG;
     if (desc->struct_size < sizeof(UrgalCreateDescV1)) return URGAL_CORE_ERR_ABI_MISMATCH;
@@ -123,6 +208,11 @@ int32_t mock_create(const UrgalCreateDescV1* desc, UrgalCoreInstance** out_insta
         // Synthetic fixture: two normal files with the same logical leaf
         // exist in different mount scopes. A save read must select save.
         const auto* vfs = desc->vfs;
+        if (desc->game_root_utf8 && std::string_view(desc->game_root_utf8) == "/urgal_vfs" &&
+            !verify_read_provider_vfs(*inst, *vfs)) {
+            delete inst;
+            return URGAL_CORE_ERR_INVALID_ARG;
+        }
         UrgalVfsFileHandle handle{};
         if (vfs->open_read(vfs->ctx, "@save/slot.txt", &handle) == 0) {
             uint8_t marker = 0;
@@ -139,11 +229,23 @@ int32_t mock_create(const UrgalCreateDescV1* desc, UrgalCoreInstance** out_insta
     paint_framebuffer(inst);
     emit_log(inst, URGAL_LOG_INFO, "mock_urgal_core: instance created");
     *out_instance = inst;
+    if (inst->read_provider_vfs && inst->width == 37) return URGAL_CORE_ERR_INVALID_ARG;
     return URGAL_CORE_OK;
 }
 
 void mock_destroy(UrgalCoreInstance* instance) {
     if (!instance) return;
+    if (const auto* vfs = instance->read_provider_vfs) {
+        uint8_t byte = 0;
+        // Provider and descriptor still live during core destruction. The
+        // native owner then reclaims the unclosed descriptor.
+        if (vfs->file_seek(vfs->ctx, instance->retained_read_provider_handle, 0, URGAL_VFS_SEEK_SET) != 0 ||
+            vfs->file_read(vfs->ctx, instance->retained_read_provider_handle, &byte, 1) != 1 ||
+            byte != 'P') {
+            std::fprintf(stderr, "[FAIL] delegated descriptor released before core destruction\n");
+            std::abort();
+        }
+    }
     emit_log(instance, URGAL_LOG_INFO, "mock_urgal_core: instance destroyed");
     g_total_destroys.fetch_add(1u, std::memory_order_relaxed);
     delete instance;
@@ -154,8 +256,18 @@ int32_t mock_step(UrgalCoreInstance* instance, uint64_t dt_us, UrgalStepResultV1
     if (out_result->struct_size < sizeof(UrgalStepResultV1)) return URGAL_CORE_ERR_ABI_MISMATCH;
     (void)dt_us;
 
+    if (const auto* vfs = instance->read_provider_vfs) {
+        UrgalVfsStat check{};
+        if (vfs->stat(vfs->ctx, "during_step", &check) != 0) return URGAL_CORE_ERR_INVALID_ARG;
+    }
     ++instance->frame_index;
-    paint_framebuffer(instance);
+    if (instance->read_provider_vfs && instance->frame_index == 4u && instance->framebuffer.size() >= 4u) {
+        // Same content except the final pixel: prefix sampling cannot prove equality.
+        instance->framebuffer[instance->framebuffer.size() - 4u] ^= 1u;
+        ++instance->fb_generation;
+    } else {
+        paint_framebuffer(instance);
+    }
 
     out_result->flags = (instance->render_mode == URGAL_RENDER_MODE_RENDER_IR ? URGAL_STEP_FLAG_IR_DIRTY : URGAL_STEP_FLAG_FRAME_DIRTY) | URGAL_STEP_FLAG_AUDIO_ACTIVE;
     if (instance->quit_requested != 0u) {
@@ -503,6 +615,71 @@ const UrgalCoreApiV1 kRenderIrApi = {
     mock_last_error
 };
 
+// A positive, frame-specific observation lets the provider test distinguish
+// host-side refusal from a mock that never had the optional capability.
+const auto kProviderObserverApi = [] {
+    UrgalCoreInputObservationApiV1 api{};
+    api.base = kRenderIrApi;
+    api.base.struct_size = sizeof(api);
+    api.base.acquire_render_ir = [](UrgalCoreInstance* instance, UrgalRenderIrViewV1* out) -> int32_t {
+        if (instance && instance->frame_index == 8u) return URGAL_CORE_ERR_NOT_FOUND;
+        const auto rc = mock_acquire_render_ir(instance, out);
+        if (rc != URGAL_CORE_OK) return rc;
+        if (instance->frame_index < 2u) return rc;
+        // Exercise both padded RGBA rows and normalized BGRA on the same ID.
+        // Padding itself must never contribute to the content hash.
+        auto& tex = instance->ir_tex_view;
+        const size_t row = static_cast<size_t>(tex.width) * 4u;
+        const size_t stride = row + 12;
+        tex.pixel_format = instance->frame_index % 2u == 0u ? URGAL_PIXEL_FORMAT_RGBA8888 : URGAL_PIXEL_FORMAT_BGRA8888;
+        instance->provider_ir_rows.assign(stride * tex.height, 0xA5u);
+        for (uint32_t y = 0; y < tex.height; ++y) {
+            auto* dst = instance->provider_ir_rows.data() + stride * y;
+            const auto* src = instance->framebuffer.data() + row * y;
+            std::memcpy(dst, src, row);
+            if (tex.pixel_format == URGAL_PIXEL_FORMAT_BGRA8888) {
+                for (size_t x = 0; x < row; x += 4u) std::swap(dst[x], dst[x + 2u]);
+            }
+        }
+        tex.stride_bytes = static_cast<uint32_t>(stride);
+        tex.pixels = instance->provider_ir_rows.data();
+        tex.byte_len = instance->provider_ir_rows.size();
+        if (instance->frame_index >= 5u) {
+            static constexpr uint8_t a[] = {1, 2, 3, 255, 10, 20, 30, 64};
+            static constexpr uint8_t b[] = {4, 3, 2, 128, 11, 20, 30, 64};
+            auto tile = [&](uint32_t id, uint32_t width, const uint8_t* pixels) {
+                return UrgalTextureViewV1{sizeof(UrgalTextureViewV1), id, width, 2u / width, width * 4u,
+                                          URGAL_PIXEL_FORMAT_RGBA8888, out->generation, pixels, sizeof(a)};
+            };
+            auto& views = instance->provider_ir_views;
+            views[0] = tex;
+            if (instance->frame_index == 6u) {
+                // Reorder and rename the first ID into an intentional duplicate.
+                views[1] = tile(22u, 2u, b);
+                views[2] = tile(22u, 2u, a);
+            } else {
+                // Equal canonical bytes, different geometry changes the key.
+                const bool tall = instance->frame_index >= 7u;
+                views[1] = tile(tall ? 31u : 21u, tall ? 1u : 2u, a);
+                views[2] = tile(22u, 2u, b);
+            }
+            out->texture_count = static_cast<uint32_t>(views.size());
+            out->textures = views.data();
+        }
+        return rc;
+    };
+    api.observation_version = URGAL_CORE_INPUT_OBSERVATION_VERSION_1;
+    api.observe_input = [](UrgalCoreInstance* instance, UrgalInputObservationV1* out) -> int32_t {
+        if (!instance || !out || out->struct_size != sizeof(*out)) return URGAL_CORE_ERR_INVALID_ARG;
+        if (!instance->frame_index) return URGAL_CORE_ERR_NOT_FOUND;
+        *out = {};
+        out->struct_size = sizeof(*out);
+        out->frame_index = instance->frame_index;
+        return URGAL_CORE_OK; // No admitted action scope in this fixture.
+    };
+    return api;
+}();
+
 const UrgalCoreApiV1 kHybridMissingIrApi = {
     URGAL_CORE_ABI_VERSION_1,
     static_cast<uint32_t>(sizeof(UrgalCoreApiV1)),
@@ -549,6 +726,7 @@ URGAL_CORE_API const UrgalCoreApiV1* urgal_core_get_api(uint32_t requested_abi_v
         if (std::strcmp(mode, "unknown_mode") == 0) return &kUnknownModeApi;
         if (std::strcmp(mode, "hybrid_missing_ir") == 0) return &kHybridMissingIrApi;
         if (std::strcmp(mode, "render_ir") == 0) return &kRenderIrApi;
+        if (std::strcmp(mode, "provider_observer") == 0) return &kProviderObserverApi.base;
     }
     if (requested_abi_version != URGAL_CORE_ABI_VERSION_1) {
         return nullptr;

@@ -63,12 +63,31 @@ std::string save_relative(std::string_view rel) {
     return std::string(rel.substr(kSaveRootPrefix.size() + 1));
 }
 
-struct HostVfsFile {
-    std::FILE* fp = nullptr;
-    uint64_t size = 0;
-    uint64_t pos = 0;
-    ~HostVfsFile() { if (fp) std::fclose(fp); }
-};
+// Opaque session-owned tokens are not pointers to provider descriptors.
+// A stale close cannot match a newly allocated file (or another host).
+void* new_file_token() noexcept {
+    static std::atomic<uintptr_t> next{1};
+    auto token = next.load(std::memory_order_relaxed);
+    while (token != std::numeric_limits<uintptr_t>::max()) {
+        if (next.compare_exchange_weak(token, token + 1, std::memory_order_relaxed))
+            return reinterpret_cast<void*>(token);
+    }
+    return nullptr;
+}
+
+HostVfsFile* find_file(UrgalCoreHostInstance& host, UrgalVfsFileHandle handle) {
+    const auto it = host.open_files.find(handle.opaque);
+    return it == host.open_files.end() ? nullptr : it->second.get();
+}
+
+int32_t register_file(UrgalCoreHostInstance& host, std::unique_ptr<HostVfsFile> file,
+                      UrgalVfsFileHandle& handle) {
+    void* token = new_file_token();
+    if (!token) return -EMFILE;
+    if (!host.open_files.emplace(token, std::move(file)).second) return -EIO;
+    handle.opaque = token;
+    return 0;
+}
 
 int64_t file_time_to_unix_ms(const fs::file_time_type& ft) noexcept {
     using namespace std::chrono;
@@ -100,10 +119,16 @@ int32_t resolve_read_path(const UrgalCoreHostInstance& host, const std::string& 
 int32_t vfs_stat(void* ctx, const char* path_utf8, UrgalVfsStat* out_stat) {
     if (!ctx || !path_utf8 || !out_stat) return -EINVAL;
     auto* host = static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call) return -EBUSY;
     std::string rel;
     if (!sanitize_relative_path(path_utf8, rel, true)) return -EINVAL;
 
     *out_stat = {};
+    if (host->read_provider && !is_save_path(rel)) {
+        const ActiveFlag busy(host->provider_call);
+        return host->read_provider->stat(rel, *out_stat);
+    }
     CheckedPath resolved;
     bool from_overlay = false;
     const int32_t rc = resolve_read_path(*host, rel, resolved, from_overlay);
@@ -135,8 +160,31 @@ int32_t vfs_stat(void* ctx, const char* path_utf8, UrgalVfsStat* out_stat) {
 int32_t vfs_read_dir(void* ctx, const char* path_utf8, UrgalVfsDirEntryCb cb, void* cb_user) {
     if (!ctx || !path_utf8 || !cb) return -EINVAL;
     auto* host = static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call) return -EBUSY;
     std::string rel;
     if (!sanitize_relative_path(path_utf8, rel, true)) return -EINVAL;
+
+    if (host->read_provider && !is_save_path(rel)) {
+        VfsEntries entries;
+        {
+            const ActiveFlag busy(host->provider_call);
+            const int32_t rc = host->read_provider->read_dir(rel, entries);
+            if (rc != 0) return rc;
+        }
+        // Validate the complete typed response before notifying the core.
+        std::unordered_set<std::string_view> names;
+        for (const auto& [name, kind] : entries) {
+            if (!urgal::local_vfs::safe_segment(name) || name.size() > urgal::local_vfs::kMaxPathBytes ||
+                (kind != URGAL_VFS_KIND_FILE && kind != URGAL_VFS_KIND_DIR) || !names.insert(name).second)
+                return -EIO;
+        }
+        for (const auto& [name, kind] : entries) {
+            if (rel.empty() && is_save_path(name)) continue;
+            if (cb(cb_user, name.c_str(), static_cast<uint32_t>(name.size()), kind) != 0) break;
+        }
+        return 0;
+    }
 
     std::vector<fs::path> dirs;
     if (is_save_path(rel)) {
@@ -194,8 +242,22 @@ int32_t vfs_open_read(void* ctx, const char* path_utf8, UrgalVfsFileHandle* out_
     if (!ctx || !path_utf8 || !out_handle) return -EINVAL;
     out_handle->opaque = nullptr;
     auto* host = static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call) return -EBUSY;
     std::string rel;
     if (!sanitize_relative_path(path_utf8, rel, false)) return -EINVAL;
+
+    if (host->read_provider && !is_save_path(rel)) {
+        if (host->open_files.size() >= 256) return -EMFILE;
+        const ActiveFlag busy(host->provider_call);
+        auto file = std::make_unique<HostVfsFile>();
+        const int32_t rc = host->read_provider->open(rel, file->reader);
+        if (rc != 0) return rc;
+        if (!file->reader) return -EIO;
+        file->size = file->reader->length;
+        if (!std::in_range<int64_t>(file->size)) return -EOVERFLOW;
+        return register_file(*host, std::move(file), *out_handle);
+    }
 
     CheckedPath resolved;
     bool from_overlay = false;
@@ -211,13 +273,16 @@ int32_t vfs_open_read(void* ctx, const char* path_utf8, UrgalVfsFileHandle* out_
     file->fp = urgal::local_vfs::open_read_file(resolved.path);
     if (!file->fp) return errno > 0 ? -errno : -EIO;
     file->size = fsize;
-    out_handle->opaque = file.release();
-    return 0;
+    return register_file(*host, std::move(file), *out_handle);
 }
 
-int64_t vfs_file_read(void*, UrgalVfsFileHandle handle, uint8_t* dst, size_t len) {
-    auto* f = static_cast<HostVfsFile*>(handle.opaque);
-    if (!f || !f->fp) return -EBADF;
+int64_t vfs_file_read(void* ctx, UrgalVfsFileHandle handle, uint8_t* dst, size_t len) {
+    if (!ctx) return -EBADF;
+    auto& host = *static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host.on_owner_thread()) return -EPERM;
+    if (host.provider_call) return -EBUSY;
+    auto* f = find_file(host, handle);
+    if (!f) return -EBADF;
     if (len == 0) return 0;
     if (!dst) return -EINVAL;
 
@@ -225,6 +290,15 @@ int64_t vfs_file_read(void*, UrgalVfsFileHandle handle, uint8_t* dst, size_t len
     if (f->pos > f->size) return -EIO;
     const auto req = static_cast<size_t>(std::min<uint64_t>(std::min(len, kMaxI64), f->size - f->pos));
     if (req == 0) return 0;
+    if (f->reader) {
+        const ActiveFlag busy(host.provider_call);
+        if (f->seek_failed) return -EIO;
+        const auto got = f->reader->read(dst, req);
+        // Failure before the measured end of the descriptor is not EOF.
+        if (got == 0 || got > req) return -EIO;
+        f->pos += got;
+        return static_cast<int64_t>(got);
+    }
     const size_t got = std::fread(dst, 1, req, f->fp);
     if (got == 0 && std::ferror(f->fp)) {
         return -EIO;
@@ -233,9 +307,13 @@ int64_t vfs_file_read(void*, UrgalVfsFileHandle handle, uint8_t* dst, size_t len
     return static_cast<int64_t>(got);
 }
 
-int64_t vfs_file_seek(void*, UrgalVfsFileHandle handle, int64_t offset, uint32_t origin) {
-    auto* f = static_cast<HostVfsFile*>(handle.opaque);
-    if (!f || !f->fp) return -EBADF;
+int64_t vfs_file_seek(void* ctx, UrgalVfsFileHandle handle, int64_t offset, uint32_t origin) {
+    if (!ctx) return -EBADF;
+    auto& host = *static_cast<UrgalCoreHostInstance*>(ctx);
+    if (!host.on_owner_thread()) return -EPERM;
+    if (host.provider_call) return -EBUSY;
+    auto* f = find_file(host, handle);
+    if (!f) return -EBADF;
     constexpr uint64_t kMaxI64 = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
     if (f->pos > kMaxI64 || f->size > kMaxI64) return -EOVERFLOW;
 
@@ -249,6 +327,14 @@ int64_t vfs_file_seek(void*, UrgalVfsFileHandle handle, int64_t offset, uint32_t
     if (!checked_add_i64(base, offset, next)) return -EOVERFLOW;
     if (next < 0 || static_cast<uint64_t>(next) > f->size) return -EINVAL;
 
+    if (f->reader) {
+        const ActiveFlag busy(host.provider_call);
+        f->seek_failed = true;
+        if (!f->reader->seek(static_cast<uint64_t>(next))) return -EIO;
+        f->seek_failed = false;
+        f->pos = static_cast<uint64_t>(next);
+        return next;
+    }
 #if defined(_WIN32)
     if (_fseeki64(f->fp, next, SEEK_SET) != 0) return -EIO;
 #else
@@ -259,8 +345,14 @@ int64_t vfs_file_seek(void*, UrgalVfsFileHandle handle, int64_t offset, uint32_t
     return next;
 }
 
-void vfs_file_close(void*, UrgalVfsFileHandle handle) {
-    delete static_cast<HostVfsFile*>(handle.opaque);
+void vfs_file_close(void* ctx, UrgalVfsFileHandle handle) {
+    if (!ctx) return;
+    auto& host = *static_cast<UrgalCoreHostInstance*>(ctx);
+    // Close returns void. An invalid-thread request cannot release a lease;
+    // core destruction/owner cleanup still closes any outstanding file.
+    if (!host.on_owner_thread() || host.provider_call) return;
+    const ActiveFlag busy(host.provider_call);
+    host.open_files.erase(handle.opaque);
 }
 
 int32_t vfs_read_all(void* ctx, const char* path_utf8, UrgalVfsAllocCb alloc_cb, void* cb_user) {
@@ -270,7 +362,8 @@ int32_t vfs_read_all(void* ctx, const char* path_utf8, UrgalVfsAllocCb alloc_cb,
     if (rc != 0) return rc;
 
     ScopeGuard close_file([&] { vfs_file_close(ctx, handle); });
-    const auto* f = static_cast<const HostVfsFile*>(handle.opaque);
+    const auto& host = *static_cast<UrgalCoreHostInstance*>(ctx);
+    const auto* f = host.open_files.at(handle.opaque).get();
     if (!std::in_range<size_t>(f->size)) return -EOVERFLOW;
     const size_t sz = static_cast<size_t>(f->size);
     uint8_t* ptr = nullptr;
@@ -305,6 +398,8 @@ int32_t resolve_writable_path(
 int32_t vfs_write_all(void* ctx, const char* path_utf8, const uint8_t* data, size_t len) {
     if (!ctx || !path_utf8 || (len > 0 && !data)) return -EINVAL;
     const auto* host = static_cast<const UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call) return -EBUSY;
     CheckedPath dst;
     const int32_t rc = resolve_writable_path(host, path_utf8, false, true, dst);
     if (rc != 0) return rc;
@@ -324,6 +419,8 @@ int32_t vfs_write_all(void* ctx, const char* path_utf8, const uint8_t* data, siz
 int32_t vfs_create_dir_all(void* ctx, const char* path_utf8) {
     if (!ctx || !path_utf8) return -EINVAL;
     const auto* host = static_cast<const UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call) return -EBUSY;
     CheckedPath dst;
     const int32_t rc = resolve_writable_path(host, path_utf8, true, true, dst);
     if (rc != 0) return rc;
@@ -335,6 +432,8 @@ int32_t vfs_create_dir_all(void* ctx, const char* path_utf8) {
 int32_t vfs_remove_file(void* ctx, const char* path_utf8) {
     if (!ctx || !path_utf8) return -EINVAL;
     const auto* host = static_cast<const UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call) return -EBUSY;
     CheckedPath dst;
     const int32_t rc = resolve_writable_path(host, path_utf8, false, false, dst);
     if (rc != 0) return rc;
@@ -347,6 +446,8 @@ int32_t vfs_remove_file(void* ctx, const char* path_utf8) {
 int32_t vfs_remove_dir_all(void* ctx, const char* path_utf8) {
     if (!ctx || !path_utf8) return -EINVAL;
     const auto* host = static_cast<const UrgalCoreHostInstance*>(ctx);
+    if (!host->on_owner_thread()) return -EPERM;
+    if (host->provider_call) return -EBUSY;
     CheckedPath dst;
     const int32_t rc = resolve_writable_path(host, path_utf8, false, false, dst);
     if (rc != 0) return rc;

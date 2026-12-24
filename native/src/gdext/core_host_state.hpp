@@ -2,12 +2,16 @@
 #define URGAL_GDEXT_CORE_HOST_STATE_HPP
 
 #include "urgal_core_api.h"
+#include "urgal_reader.hpp"
 
 #include <atomic>
 #include <deque>
 #include <limits>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -28,6 +32,35 @@ struct ScopeGuard {
     ~ScopeGuard() noexcept { try { fn(); } catch (...) {} }
 };
 
+struct ActiveFlag {
+    bool& flag;
+    const bool previous;
+    explicit ActiveFlag(bool& value) noexcept : flag(value), previous(std::exchange(value, true)) {}
+    ActiveFlag(const ActiveFlag&) = delete;
+    ActiveFlag& operator=(const ActiveFlag&) = delete;
+    ~ActiveFlag() { flag = previous; }
+};
+
+// An already-authorized, read-only logical tree. Explicitly no URI parsing,
+// permissions, local fallback, or save operations cross this interface.
+using VfsEntries = std::vector<std::pair<std::string, uint32_t>>;
+struct VfsReadProvider {
+    virtual ~VfsReadProvider() = default;
+    virtual int32_t stat(const std::string& relative, UrgalVfsStat& out) = 0;
+    virtual int32_t read_dir(const std::string& relative, VfsEntries& out) = 0;
+    virtual int32_t open(const std::string& relative, Reader::Ptr& out) = 0;
+};
+
+struct HostVfsFile {
+    std::FILE* fp = nullptr;
+    Reader::Ptr reader;
+    uint64_t size = 0;
+    uint64_t pos = 0;
+    bool seek_failed = false;
+    ~HostVfsFile() { if (fp) std::fclose(fp); }
+};
+
+inline constexpr std::string_view kProviderGameRoot = "/urgal_vfs";
 void init_host_tables(UrgalCoreHostInstance* host);
 
 } // namespace core_host
@@ -42,6 +75,17 @@ struct UrgalCoreHostInstance {
     std::string game_dir;
     std::string save_dir;
     std::string overlay_dir;
+    const std::thread::id owner_thread = std::this_thread::get_id();
+    bool on_owner_thread() const noexcept { return std::this_thread::get_id() == owner_thread; }
+    bool core_transition = false;
+    bool provider_call = false;
+    std::unique_ptr<core_host::VfsReadProvider> read_provider;
+    std::unordered_map<void*, std::unique_ptr<core_host::HostVfsFile>> open_files;
+    void reset_vfs_session() noexcept {
+        const core_host::ActiveFlag busy(core_transition);
+        open_files.clear();
+        read_provider.reset();
+    }
     UrgalVfsV1 vfs{};
     UrgalHostCallbacksV1 host_cb{};
     std::mutex msg_mutex;

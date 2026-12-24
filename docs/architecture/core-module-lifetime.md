@@ -34,3 +34,48 @@ A future unloadable ABI needs an explicit ownership and module retirement
 contract for all table/instance/view and callback users, plus module-thread
 and TLS quiescence the core can guarantee. Do not unload the native library
 on instance destroy as a substitute.
+
+## Read-only provider sessions
+
+The explicit native host entry `create_instance_with_read_provider` takes an
+already-authorized, owner-thread `RefCounted` provider. This is a Layer 1
+read-side contract, not a picker or an Android SAF enable switch. Physical
+`create_instance` remains the ordinary launcher entry and does not accept a
+`content://` root. A provider cannot be replaced in a running instance or
+mixed with a physical overlay. The reserved `@save` namespace continues to
+use the host's existing physical save root and atomic write path.
+
+The host passes a validated relative path to one of three provider methods:
+
+- `vfs_stat(path)` returns `[kind, size_bytes, mtime_unix_ms, overlay]` as
+  integers. Kinds are file (1) and directory (2). A directory reports size 0;
+  overlay is 0 or 1. A provider resource is always read-only.
+- `vfs_read_dir(path)` returns a flat Array of (integer kind, String child
+  name) pairs. An empty Array is a successfully read empty directory.
+  The host bounds entry count and UTF-8 copy size before handing names to
+  the core; it never opens a path returned by the provider.
+- `vfs_open(path)` returns a fresh, seekable read-only `FileAccess`.
+  The provider transfers the lease without retaining or reusing that object.
+
+Any method can instead return an exact symbolic status String: `ENOENT`,
+`ENOTDIR`, `EISDIR`, `EACCES`, `EMFILE`, or `EIO`. The host maps these to
+the platform's C ABI errors; a malformed return maps to `EIO`, never
+absence or an empty directory. Access errors do not fall back to local game
+data. There are at most 256 open streams in a provider session.
+
+Create, calls, destruction, and final release of the host belong to the
+scene owner thread. Foreign-thread VFS calls touching that session fail
+without invoking the provider; a foreign close request cannot release a
+lease. Provider callbacks may not re-enter the active native core, including
+its optional input observer.
+Refused native lookups do not invalidate the owner's existing render
+snapshot, and foreign threads cannot read owner-only native metadata.
+Core destruction runs before the host releases leftover descriptors
+and the provider object, including after a partial failed create. The ABI
+table and all its handles remain scoped to the host instance.
+
+The asset-free desktop tests use a generated provider, real Godot
+`FileAccess`, and a loaded native fixture core. A production Android
+integration still needs its own provider/grant checks, distinct failure and
+empty-directory handling, a validated seekable descriptor, and generated
+on-platform acceptance before the launcher enables `content://`.

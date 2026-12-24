@@ -93,6 +93,7 @@ if(BUILD_TESTING AND NOT ANDROID)
         tests/mock_urgal_core.cpp
     )
     target_include_directories(urgal_mock_core PRIVATE include)
+    target_link_libraries(urgal_mock_core PRIVATE Threads::Threads)
     set_target_properties(urgal_mock_core PROPERTIES
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
