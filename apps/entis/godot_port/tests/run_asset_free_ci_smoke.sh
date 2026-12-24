@@ -30,6 +30,7 @@ case "$mode" in
       host_command_queue
       host_flush_integration
       host_sprite_release_lifecycle
+      host_movie_owner_lifecycle
       host_unsupported_api
       host_window_projection
       mei_catchup_budget

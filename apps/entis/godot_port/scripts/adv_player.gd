@@ -1986,26 +1986,8 @@ func _has_valid_mei_initial_frame(decoded: Dictionary) -> bool:
 
 
 func _cleanup_abandoned_movie_owner() -> void:
-	if host == null or host.movie_owner_instance_id == -1 or host.movie_owner_ref == null:
-		return
-	if host.movie_owner_ref.get_ref() != null:
-		return
-	# HostMovieSprite is RefCounted and the engine owns the decoder. A script
-	# may drop its last Sprite reference without calling CloseMovie, so release
-	# the engine-side stream when the weak owner expires.
-	host.movie_resource_request_instance_id = host.movie_owner_instance_id
-	host.emit_signal("movie_stop_requested")
-	host.emit_signal("movie_close_requested")
-	host.is_movie_playing = false
-	host.movie_opened = false
-	host.active_movie_instance_id = -1
-	host.movie_owner_instance_id = -1
-	host.movie_owner_ref = null
-	host.movie_current_frame = -1
-	host.movie_decoder_cursor = -1
-	host.movie_total_frames = 0
-	host.movie_stored_frame_count = 0
-	host.movie_total_time_ms = 0
+	if host != null:
+		host.release_abandoned_movie_owner()
 
 
 func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int = -1, end_frame: int = -1, repeat_portion: bool = false, movie_instance_id: int = -1) -> bool:
@@ -3324,32 +3306,12 @@ func _close_native_mei_movie() -> void:
 	mei_movie_decode_flags = 0
 	mei_movie_last_decode_error = ""
 	if host != null:
-		host.movie_opened = false
-		host.movie_current_frame = -1
-		host.movie_decoder_cursor = -1
-		host.movie_total_frames = 0
-		host.movie_stored_frame_count = 0
-		host.movie_total_time_ms = 0
+		host.clear_movie_frame_projection()
 
 
 func _finish_mei_movie() -> void:
 	_stop_mei_movie()
 	print("[AdvPlayer] Native MEI playback finished; decoder remains open.")
-
-
-func _restart_mei_movie() -> void:
-	_cancel_mei_background()
-	mei_movie_queue.clear()
-	_mei_group_job = null
-	_mei_loop_seek_job = null
-	mei_movie_anchor_index = 0
-	mei_movie_anchor_rgba = mei_movie_first_reference_rgba
-	_mei_anchor_reservation = mei_movie_decoded.get("media_reservation")
-	mei_movie_elapsed = 0.0
-	mei_movie_audio_clock_frame = 0
-	if mei_audio_player != null and mei_audio_player.stream != null:
-		mei_audio_player.stop()
-		mei_audio_player.play()
 
 
 func _on_movie_stop_requested() -> void:
@@ -3444,10 +3406,6 @@ func _activate_runtime_entry(function_name: String, args: Array, context_id: Str
 		return false
 	_presentation_held = false
 	return true
-
-
-func _reset_story_interaction_state(context_id: String = "story-transition") -> void:
-	runtime_kernel.reset_interaction(host, context_id)
 
 
 # An explicit developer launch of a scenario can hand the initialized VM
