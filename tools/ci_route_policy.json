@@ -19,6 +19,7 @@
           "project.godot",
           "tests/test_mobile_fonts.gd",
           "tools/check_urgal_apk.py",
+          "tools/android_saf_probe/**",
           "tools/ci_route.py",
           "tools/ci_route_policy.json",
           "tools/prepare_entis_player.py",

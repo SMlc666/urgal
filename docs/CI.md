@@ -125,6 +125,8 @@ acceptance or Release publishing.
 
 ### Opt-in Siglus ARM64 packaging audit
 
+For the separate generated SAF device test, use the same manual packaging lane with `saf_probe=true`; see [Android SAF device witness](ANDROID_SAF_WITNESS.md). No production SAF switch is enabled.
+
 Use Android CI with `package=siglus_packaging` on owner-dispatched main,
 or matching packaging changes on an in-repository PR. This cross-builds
 the pinned source-only Siglus core into a separately named debug APK.
@@ -134,6 +136,17 @@ Entis and local exports are unchanged. This lane does not launch Android,
 exercise SAF, or claim Siglus is playable on mobile.
 
 ## Durable tool admissions
+
+- `tools/android_saf_probe/read_provider.gd`: read-only generated diagnostic provider with complete-list qualification, opaque child IDs, known-length and genuinely seekable individual FileAccess leases. Not the product SAF enable switch.
+- `tools/android_saf_probe/android_documents.gd`: Android API26+ diagnostic-only tree URI grant and typed ContentResolver cursor bridge, refusing incomplete and failed queries without inferring absence. Does not access arbitrary installations.
+- `tools/android_saf_probe/witness.gd`: same-device physical versus delegated native generated RGB CPU raster witness, independent read cursors, isolated app-private save sandbox, descriptor cleanup and explicit untested boundaries.
+- `tools/android_saf_probe/screen.gd`: standalone opt-in picker, generated fixture verification, explicit report copying and newly acquired grant release in the separate diagnostic package.
+- `tools/android_saf_probe/screen.tscn`: standalone debug scene, deliberately excluded from the ordinary launcher and exports.
+- `tools/android_saf_probe/stage_fixture.py`: creates a tiny separate ZIP from the pinned public authored Siglus raster generator and a trusted manifest for the separate SAF debug APK; no game-folder input.
+- `tools/android_saf_probe/stage_export.py`: temporary diagnostic scene and package overlay for the disposable owner-only Android CI checkout, with stock restoration.
+- `tools/android_saf_probe/test_stage_export.py`: generated fixture ZIP, exact restore, distinct diagnostic manifest and forbidden permissions regression controls.
+- `tools/android_saf_probe/test_read_provider.gd`: pure opaque-tree and actual local FileAccess contracts, including sparse 64-bit seek and nonseekable negative; no Android acceptance.
+- `tools/android_saf_probe/test_witness.gd`: ordinary generated native C++ host and Siglus core through physical and delegated readers, wrong fixture marker/digest controls; not Android/stock parity.
 
 - `tools/ci_signed_apt_cache.py`: Runtime Ubuntu dependency provisioning may reuse public opaque package blobs only against the same run's fresh signed APT SHA256 plan, exact size and copied-byte digest. Invalid or unavailable plan falls back to signed APT; a package cache never includes metadata, executables installed in place, or game resources. One immutable cache key is seeded only by a complete validated canonical main build-and-test job; update the key when measured useful coverage declines. Full workflow status still governs merge.
 - `tools/test_ci_signed_apt_cache.py`: generated package-byte and plan admission controls covering same-size corruption, stale/missing data, path/link refusal, invalid or duplicate records and exact copied bytes. No package acquisition, installation or game resources.

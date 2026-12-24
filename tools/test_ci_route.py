@@ -69,6 +69,7 @@ class CiRoutes(unittest.TestCase):
     def test_new_android_guide_is_not_an_apk_trigger(self):
         self.assertEqual(self.selected("android", "pull_request", paths=["docs/android-host.md"]), set())
         self.assertEqual(self.selected("android", "pull_request", paths=["engines/kogado_hy/mobile/hy_perf_probe.gd"]), {"urgal"})
+        self.assertEqual(self.selected("android", "pull_request", paths=["tools/android_saf_probe/read_provider.gd"]), {"urgal"})
         self.assertEqual(self.selected("android", "pull_request", paths=["apps/entis/godot_port/tools/codec/codec.cpp"]), {"bionic"})
 
 

@@ -18,12 +18,15 @@ OPTIONAL_LIBS = {
     "liburgal_siglus_core.so": "native/bin/android/arm64-v8a/liburgal_siglus_core.so",
 }
 EXTENSIONS = ("urgal.gdextension", ENTIS + "tools/yzk_codec.gdextension")
+SAF = "assets/diagnostics/android_saf_probe/"
 PROTECTED = (".noa", ".pak", ".bmp", ".csx", ".eri", ".mei", ".mio", ".adp",
              ".exe", ".mpg", ".bgm", ".sav", ".keystore", ".jks", ".zip", ".7z")
 
 
-def check_manifest(path, perf=False):
-    package = "org.urgal.player.preview.perf" if perf else "org.urgal.player.preview"
+def check_manifest(path, perf=False, saf=False):
+    if perf and saf:
+        raise ValueError("diagnostic modes are mutually exclusive")
+    package = "org.urgal.player.preview" + (".perf" if perf else ".saf" if saf else "")
     manifest = ElementTree.parse(path).getroot()
     android = "{http://schemas.android.com/apk/res/android}"
     app = manifest.find("application")
@@ -42,7 +45,8 @@ def check_manifest(path, perf=False):
     for provider in app.findall("provider"):
         for authority in provider.get(android + "authorities", "").split(";"):
             if (not authority.startswith(package + ".") or
-                    (not perf and authority.startswith("org.urgal.player.preview.perf."))):
+                    (not perf and not saf and authority.startswith(
+                        ("org.urgal.player.preview.perf.", "org.urgal.player.preview.saf.")))):
                 raise ValueError("Provider authority must be scoped to the preview app")
 
 
@@ -65,8 +69,8 @@ def check_elf(name, elf):
     print(f"{name}: ARM64, {loads} aligned load segments, SHA-256 {sha256(elf).hexdigest()}")
 
 
-def inspect(path, manifest, template, root=ROOT, *, perf=False):
-    check_manifest(manifest, perf)
+def inspect(path, manifest, template, root=ROOT, *, perf=False, saf_manifest=None):
+    check_manifest(manifest, perf, saf_manifest is not None)
     with ZipFile(path) as apk:
         names = set(apk.namelist())
         if apk.testzip() or len(names) != len(apk.namelist()):
@@ -110,6 +114,17 @@ def inspect(path, manifest, template, root=ROOT, *, perf=False):
                          "assets/addons/urgal_core/text/game_fonts.gdc"))
         required.update("assets/" + item for item in EXTENSIONS)
         required.update("lib/arm64-v8a/" + item for item in LIBS)
+        if saf_manifest is not None:
+            required.update(SAF + name for name in ("read_provider.gdc", "android_documents.gdc",
+                            "witness.gdc", "screen.gdc", "fixture_manifest.json"))
+            required.add("lib/arm64-v8a/liburgal_siglus_core.so")
+            if not ({SAF + "screen.tscn", SAF + "screen.tscn.remap"} & names):
+                raise ValueError("Missing standalone SAF debug scene")
+            trusted = Path(saf_manifest).read_bytes()
+            if len(trusted) > 16384 or apk.read(SAF + "fixture_manifest.json") != trusted:
+                raise ValueError("Wrong packaged trusted SAF fixture manifest")
+        elif any(name.startswith(SAF) for name in names):
+            raise ValueError("SAF debug files leaked into ordinary export")
         if required - names:
             raise ValueError(f"Missing files: {sorted(required - names)}")
         for name in names:
@@ -166,6 +181,8 @@ if __name__ == "__main__":
     parser.add_argument("apk")
     parser.add_argument("manifest")
     parser.add_argument("template")
-    parser.add_argument("--perf", action="store_true", help="require the side-by-side diagnostic package")
+    diagnostic = parser.add_mutually_exclusive_group()
+    diagnostic.add_argument("--perf", action="store_true", help="require the side-by-side performance package")
+    diagnostic.add_argument("--saf-manifest", type=Path, help="require the separate SAF diagnostic and exact generated manifest")
     args = parser.parse_args()
-    inspect(args.apk, args.manifest, args.template, perf=args.perf)
+    inspect(args.apk, args.manifest, args.template, perf=args.perf, saf_manifest=args.saf_manifest)

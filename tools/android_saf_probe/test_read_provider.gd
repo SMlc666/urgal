@@ -1,0 +1,269 @@
+extends SceneTree
+
+## Pure tree-policy + actual generated local FileAccess tests. No Android
+## permission, provider, JNI, or native Siglus acceptance is claimed here.
+const Provider = preload("read_provider.gd")
+const Android = preload("android_documents.gd")
+const ROOT := "opaque:some/root+%"
+const FOLDER := "unrelated%id:37"
+const EMPTY := "not/a/path-to-root"
+const TEXT := "uid-of-text:+/"
+const LARGE := "64-bit-file#data"
+const EMPTY_FILE := "uid:zero"
+const NAME := "譜面 +%.txt"
+const OFFSET := (1 << 31) + 13
+var _checks := 0
+var _errors := 0
+
+func _check(condition: bool, label: String) -> void:
+	_checks += 1
+	if not condition:
+		_errors += 1
+		printerr("SAF contract failed: ", label)
+
+static func _row(id: String, name: String, kind: int, size: int) -> Dictionary:
+	return {"id": id, "name": name, "kind": kind, "size": size, "mtime": 0}
+
+class FakeTree extends RefCounted:
+	var rows := {}
+	var paths := {}
+	var grant := ""
+	var queries: Array[String] = []
+	var opens := 0
+	var reused: FileAccess
+	var last_open: WeakRef
+
+	func check_grant() -> String:
+		return grant
+
+	func root_row() -> Variant:
+		queries.append(ROOT)
+		return {"id": ROOT, "name": "not used as a path", "kind": 2, "size": 0, "mtime": 0}
+
+	func list_children(id: String) -> Variant:
+		queries.append(id)
+		return rows.get(id, "EIO")
+
+	func open_document(id: String) -> Variant:
+		opens += 1
+		var file := reused if reused != null else FileAccess.open(paths[id], FileAccess.READ)
+		if file == null:
+			return "EIO"
+		last_open = weakref(file)
+		return file
+
+# A fake Java transport checks the actual cursor classifier and closure
+# paths on desktop. It cannot attest JNI overload selection on a handset.
+class FakeJava extends RefCounted:
+	var problem: Variant
+	func get_exception() -> Variant:
+		return problem
+
+class FakeSecurityException extends RefCounted:
+	func get_java_class() -> RefCounted:
+		return self
+	func get_java_class_name() -> String:
+		return "java.lang.SecurityException"
+
+class FakeExtras extends RefCounted:
+	var loading := false
+	var error := false
+	func getBoolean(_key: String, _default: bool) -> bool:
+		return loading
+	func containsKey(_key: String) -> bool:
+		return error
+
+class FakeCursor extends RefCounted:
+	var java: FakeJava
+	var row := ["opaque:file", "file.txt", "text/plain", 4, null]
+	var index := -1
+	var closes := 0
+	var mode := ""
+	var extras := FakeExtras.new()
+	func getColumnIndex(name: String) -> int:
+		return Android.PROJECTION.find(name)
+	func moveToNext() -> bool:
+		index += 1
+		if mode == "denied":
+			java.problem = FakeSecurityException.new()
+			return false
+		return index == 0 and mode != "empty"
+	func getExtras() -> RefCounted:
+		extras.loading = mode == "loading" or (mode == "late_loading" and index > 0)
+		extras.error = mode == "error"
+		return extras
+	func getType(col: int) -> int:
+		match typeof(row[col]):
+			TYPE_NIL: return 0
+			TYPE_INT: return 1
+			TYPE_FLOAT: return 2
+			TYPE_STRING: return 3
+			_: return 4
+	func getString(col: int) -> String:
+		# Cursor accessors may coerce underlying values to another type.
+		return str(row[col])
+	func getLong(col: int) -> int:
+		return int(row[col])
+	func close() -> void:
+		closes += 1
+		java.problem = null
+
+class FakeResolver extends RefCounted:
+	var java: FakeJava
+	var cursor: FakeCursor
+	var null_denied := false
+	var shape_ok := false
+	func query(uri: Variant, projection: PackedStringArray, query_args: Variant, signal_arg: Variant) -> Variant:
+		shape_ok = uri is RefCounted and projection == PackedStringArray(Android.PROJECTION) \
+			and query_args == null and signal_arg == null
+		java.problem = FakeSecurityException.new() if null_denied else null
+		return cursor
+
+func _test_cursor() -> void:
+	var backend := Android.new()
+	var java := FakeJava.new()
+	var resolver := FakeResolver.new()
+	resolver.java = java
+	backend._java = java
+	backend._resolver = resolver
+	var uri := RefCounted.new()
+	for mode in ["", "empty", "loading", "late_loading", "error", "denied", "malformed", "unknown_length", "numeric_id", "text_size", "float_size"]:
+		var cursor := FakeCursor.new()
+		cursor.java = java
+		cursor.mode = mode
+		if mode == "malformed":
+			cursor.row[1] = null
+		if mode == "unknown_length":
+			cursor.row[3] = null
+		if mode == "numeric_id":
+			cursor.row[0] = 123
+		if mode == "text_size":
+			cursor.row[3] = "4"
+		if mode == "float_size":
+			cursor.row[3] = 4.0
+		resolver.cursor = cursor
+		var result: Variant = backend._query(uri)
+		match mode:
+			"", "unknown_length":
+				var size := 4 if mode.is_empty() else -1
+				_check(result == [{"id": "opaque:file", "name": "file.txt", "kind": 1,
+					"size": size, "mtime": 0}], "typed complete cursor row")
+			"empty":
+				_check(result == [], "complete cursor can be empty")
+			"denied":
+				_check(result == "EACCES", "cursor permission exception")
+			_:
+				_check(result == "EIO", "partial or malformed cursor is not absence")
+		_check(cursor.closes == 1 and resolver.shape_ok, "four-argument query and cursor close")
+	resolver.cursor = null
+	_check(backend._query(uri) == "EIO", "null cursor is not empty")
+	resolver.null_denied = true
+	_check(backend._query(uri) == "EACCES", "null cursor with SecurityException")
+
+func _initialize() -> void:
+	_test_cursor()
+	_check(Android._direct_document_uri("content://provider/tree/root%3Aid/document/opaque%2F%2B%25"), "direct tree-bound encoded document")
+	for bad_uri in ["content://provider/tree/root/document/..", "content://provider/document/opaque",
+			"content://provider/tree/root/document/opaque#x", "content://provider/tree/root/document/opaque?x",
+			"content://provider/tree/root/document/foo\\bar"]:
+		_check(not Android._direct_document_uri(bad_uri), "refuse direct URI normalization or non-tree document")
+	var root := "user://generated-saf-contract"
+	DirAccess.make_dir_recursive_absolute(root)
+	var text := root.path_join("tiny.bin")
+	var large := root.path_join("sparse.bin")
+	var empty := root.path_join("empty.bin")
+	var writer := FileAccess.open(text, FileAccess.WRITE)
+	writer.store_buffer("PACK".to_utf8_buffer())
+	writer.close()
+	writer = FileAccess.open(large, FileAccess.WRITE)
+	writer.store_8(17)
+	writer.seek(OFFSET)
+	writer.store_8(93)
+	writer.close()
+	writer = FileAccess.open(empty, FileAccess.WRITE)
+	writer.close()
+	writer = null
+	_check(FileAccess.get_size(large) == OFFSET + 1, "generated >2 GiB sparse length")
+	var tree := FakeTree.new()
+	tree.paths = {TEXT: text, LARGE: large, EMPTY_FILE: empty}
+	tree.rows = {ROOT: [_row(FOLDER, "probe", 2, 0), _row(EMPTY, "empty", 2, 0),
+		_row(EMPTY_FILE, "empty.bin", 1, 0), _row(LARGE, "sparse.bin", 1, OFFSET + 1),
+		_row("reserved", "@save", 2, 0)], FOLDER: [_row(TEXT, NAME, 1, 4)], EMPTY: []}
+	var provider := Provider.new(tree)
+	_check(Android.new().setup("content://test/tree/fixture") == "EACCES", "no non-Android setup")
+	_check(provider.vfs_stat("") == [2, 0, 0, 0], "root directory")
+	_check(provider.vfs_read_dir("") == [2, "probe", 2, "empty", 1, "empty.bin", 1, "sparse.bin"], "root listing excludes @save")
+	_check(provider.vfs_read_dir("empty") == [], "qualified empty directory")
+	_check(provider.vfs_stat("probe/" + NAME) == [1, 4, 0, 0], "Unicode/plus/percent display name")
+	_check(tree.queries.has(FOLDER) and not tree.queries.has("probe"), "opaque child IDs not reconstructed")
+	_check(provider.vfs_stat("empty/missing") == "ENOENT", "missing after complete enumeration")
+	_check(provider.vfs_read_dir("probe/" + NAME) == "ENOTDIR", "file cannot be listed")
+	_check(provider.vfs_open("probe") == "EISDIR", "directory cannot be opened")
+	for bad in ["../x", "probe/../x", "/probe", "probe//x", "probe\\x", "@save", "@save/slot.txt"]:
+		_check(provider.vfs_stat(bad) == "EACCES", "refuse invalid/reserved logical path")
+	_check(provider.vfs_stat("probe/" + NAME.uri_encode()) == "ENOENT", "no URI percent decoding of logical names")
+
+	var first: Variant = provider.vfs_open("probe/" + NAME)
+	var second: Variant = provider.vfs_open("probe/" + NAME)
+	_check(first is FileAccess and second is FileAccess and first != second, "independent actual descriptors")
+	if first is FileAccess and second is FileAccess:
+		_check(first.get_buffer(1) == "P".to_utf8_buffer(), "actual first cursor")
+		second.seek(2)
+		_check(second.get_buffer(2) == "CK".to_utf8_buffer(), "actual second seek")
+		_check(first.get_buffer(3) == "ACK".to_utf8_buffer(), "first cursor unchanged")
+		tree.reused = first
+		first.seek(1)
+		_check(provider.vfs_open("probe/" + NAME) == "EIO" and first.get_position() == 1 and first.is_open(), "reuse refused without touching first")
+		tree.reused = null
+		first.close()
+		second.close()
+	first = null
+	second = null
+	_check(provider.opened.size() == 2 and provider.opened[0].get_ref() == null \
+			and provider.opened[1].get_ref() == null, "released descriptor references")
+
+	var big: Variant = provider.vfs_open("sparse.bin")
+	_check(big is FileAccess, "length and real nonzero seek accepted")
+	if big is FileAccess:
+		big.seek(OFFSET)
+		_check(big.get_position() == OFFSET and big.get_8() == 93, "64-bit position and tail sentinel")
+		big.seek(0)
+		_check(big.get_8() == 17, "seek back to distinct value")
+		big.close()
+	var zero: Variant = provider.vfs_open("empty.bin")
+	_check(zero is FileAccess and zero.get_length() == 0, "empty seekable descriptor")
+	if zero is FileAccess:
+		zero.close()
+
+	var valid: Array = tree.rows[FOLDER]
+	tree.rows[FOLDER] = [_row(TEXT, NAME, 1, -1)]
+	_check(provider.vfs_read_dir("probe") == [1, NAME], "unknown size permits listing only")
+	var before := tree.opens
+	_check(provider.vfs_stat("probe/" + NAME) == "EIO" and provider.vfs_open("probe/" + NAME) == "EIO" and tree.opens == before, "unknown length refused before opening")
+	tree.rows[FOLDER] = [_row(TEXT, NAME, 1, 3)]
+	_check(provider.vfs_open("probe/" + NAME) == "EIO" and tree.last_open.get_ref() == null, "size mismatch closes descriptor")
+	if OS.get_name() == "Linux":
+		tree.paths[TEXT] = "/dev/null"
+		tree.rows[FOLDER] = [_row(TEXT, NAME, 1, 0)]
+		_check(provider.vfs_open("probe/" + NAME) == "EIO", "local nonseekable zero-position negative")
+		tree.paths[TEXT] = text
+	for broken in ["ENOENT", "EIO", null, [valid[0], valid[0]], [_row(TEXT, "..", 1, 4)],
+			[_row(TEXT, NAME, 1, 4), _row(TEXT, "different", 1, 4)],
+			[_row(FOLDER, "loop", 2, 0)]]:
+		tree.rows[FOLDER] = broken
+		_check(provider.vfs_stat("probe/missing") == "EIO" and provider.vfs_read_dir("probe") == "EIO", "malformed or failed list is not absence")
+	tree.rows[FOLDER] = [_row(ROOT, "parent", 2, 0)]
+	_check(provider.vfs_stat("probe/parent") == "EIO", "refuse ancestor cycle")
+	tree.rows[FOLDER] = "EACCES"
+	_check(provider.vfs_read_dir("probe") == "EACCES", "explicit denied cursor is not empty")
+	tree.rows[FOLDER] = valid
+	tree.grant = "EACCES"
+	before = tree.queries.size()
+	_check(provider.vfs_stat("") == "EACCES" and provider.vfs_open("probe/" + NAME) == "EACCES" \
+			and provider.vfs_read_dir("probe") == "EACCES" and tree.queries.size() == before, "revoked grant refuses before queries")
+
+	for path in [text, large, empty]:
+		DirAccess.remove_absolute(path)
+	DirAccess.remove_absolute(root)
+	print("SAF read-provider contract: %d checks; failures=%d (not Android)" % [_checks, _errors])
+	quit(0 if _errors == 0 else 1)
