@@ -36,6 +36,8 @@ on:
       - "native/include/urgal_local_*.hpp"
       - "tests/siglus/**"
       - "tools/checkout_siglus_ci_source.sh"
+      - "tools/ci_signed_apt_cache.py"
+      - "tools/test_ci_signed_apt_cache.py"
       - "tools/asset_free_ci_guard.sh"
       - "apps/entis/godot_port/tests/asset_free_checkout_guard.sh"
       - "tools/runtime_compare/siglus_publisher_replay.py"
@@ -81,6 +83,8 @@ on:
       - "native/include/urgal_local_*.hpp"
       - "tests/siglus/**"
       - "tools/checkout_siglus_ci_source.sh"
+      - "tools/ci_signed_apt_cache.py"
+      - "tools/test_ci_signed_apt_cache.py"
       - "tools/asset_free_ci_guard.sh"
       - "apps/entis/godot_port/tests/asset_free_checkout_guard.sh"
       - "tools/runtime_compare/siglus_publisher_replay.py"
@@ -247,7 +251,7 @@ jobs:
   siglus-wgpu-godot-diff:
     name: Upstream wgpu Oracle vs Godot 4.7 Renderer Diff
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Set independent cargo target paths
         run: |
@@ -274,16 +278,95 @@ jobs:
         with:
           workspaces: native/cores/siglus
 
+      - name: Verify signed package cache byte admission
+        run: /usr/bin/python3 -B -m unittest discover -s tools -p test_ci_signed_apt_cache.py -v
+      - name: Restore opaque signed-package cache candidates
+        id: apt_cache
+        continue-on-error: true # Only cache transport is optional.
+        timeout-minutes: 3
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
+          key: urgal-siglus-oracle-apt-noble-x64-debs-v1
       - name: Install Xvfb, Lavapipe (Mesa Vulkan), and audio dev libs
+        id: apt_provision
+        env:
+          APT_CACHE_DIR: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
+          SEED_APT_CACHE: ${{ github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config libasound2-dev \
-            xvfb xauth libx11-6 libx11-xcb1 libxcb-dri3-0 libxcb-present0 \
-            libxkbcommon-x11-0 libxkbcommon0 \
-            libvulkan1 mesa-vulkan-drivers vulkan-tools \
-            libegl1 libgles2 libgl1-mesa-dri libglx-mesa0 \
-            unzip curl fonts-dejavu-core
+          set -euo pipefail
+          # Download the existing oracle dependencies only from signed Ubuntu archives.
+          # Do not query preinstalled vendor feeds for this job.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_sources=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::AllowInsecureRepositories=false
+            -o Acquire::AllowWeakRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Languages=none
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=45
+            -o Acquire::https::Timeout=45
+          )
+          packages=(build-essential cmake pkg-config libasound2-dev
+                    xvfb xauth libx11-6 libx11-xcb1 libxcb-dri3-0 libxcb-present0
+                    libxkbcommon-x11-0 libxkbcommon0
+                    libvulkan1 mesa-vulkan-drivers vulkan-tools
+                    libegl1 libgles2 libgl1-mesa-dri libglx-mesa0
+                    unzip curl fonts-dejavu-core)
+          echo "Refreshing signed Ubuntu package indexes."
+          sudo apt-get "${apt_sources[@]}" -o APT::Update::Error-Mode=any update -q
+          echo "Installing signed Ubuntu oracle packages."
+          # The data cache is not package metadata or an installed toolchain.
+          # Derive SHA256 expectations from today's authenticated resolver in an
+          # empty, root-owned archive. A missing or unsupported plan must not
+          # authorize any cached byte.
+          qualified_cache=false
+          if provision="$(sudo mktemp -d -- /var/cache/apt/urgal-siglus-oracle.XXXXXXXX)"; then
+            trap 'sudo rm -rf -- "$provision"' EXIT
+            archives="$provision/archives"
+            plan="$provision/plan"
+            if sudo chmod 0755 "$provision" \
+                && sudo install -d -m 0755 "$archives" \
+                && sudo install -d -o _apt -g root -m 0700 "$archives/partial" \
+                && sudo env LC_ALL=C apt-get "${apt_sources[@]}" -o Dir::Cache::Archives="$archives/" \
+                  -o Acquire::ForceHash=SHA256 --print-uris install -y --no-install-recommends "${packages[@]}" \
+                  | sudo tee "$plan" >/dev/null \
+                && sudo /usr/bin/python3 -I tools/ci_signed_apt_cache.py restore \
+                  "$plan" "$archives" "$APT_CACHE_DIR"; then
+              qualified_cache=true
+            fi
+          fi
+          if [[ "$qualified_cache" == true ]]; then
+            # Normal signed APT downloads every miss and installs the complete
+            # unchanged dependency list. No explicit .deb install or offline
+            # bypass, even on a complete cache hit.
+            sudo apt-get "${apt_sources[@]}" -o Dir::Cache::Archives="$archives/" \
+              -o APT::Keep-Downloaded-Packages=true install -y --no-install-recommends "${packages[@]}"
+            if [[ "$SEED_APT_CACHE" == true ]]; then
+              seed_cache() {
+                local discarded
+                discarded="$(mktemp -d -- "$RUNNER_TEMP/urgal-siglus-oracle-apt-old.XXXXXXXX")" || return 1
+                if [[ -e "$APT_CACHE_DIR" || -L "$APT_CACHE_DIR" ]]; then
+                  mv -T -- "$APT_CACHE_DIR" "$discarded/restored" || return 1
+                fi
+                mkdir -- "$APT_CACHE_DIR" || return 1
+                /usr/bin/python3 -I tools/ci_signed_apt_cache.py export \
+                  "$plan" "$archives" "$APT_CACHE_DIR"
+              }
+              if seed_cache; then
+                printf 'cache_ready=true\n' >> "$GITHUB_OUTPUT"
+              else
+                echo "Signed packages installed, but complete cache seed unavailable."
+              fi
+            fi
+          else
+            echo "No qualified SHA256 package plan; using ordinary signed Ubuntu provisioning."
+            sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends "${packages[@]}"
+          fi
 
       - name: Restore pinned Godot 4.7 archive cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
@@ -452,3 +535,12 @@ jobs:
       - name: Report publisher benchmark scope
         run: |
           echo 'SIGLUS_PUBLISHER_REPLAY=NOT_RUN (optional local renderer-only replay; see docs/SIGLUS_INTEGRATION_REVIEW.md)'
+
+      - name: Save verified public package bytes after all Siglus oracle checks
+        if: success() && github.repository == 'SMlc666/urgal' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt_cache.outputs.cache-hit != 'true' && steps.apt_provision.outputs.cache_ready == 'true'
+        continue-on-error: true # Never changes the actual test result.
+        timeout-minutes: 3
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/urgal-siglus-oracle-noble-apt-debs-v1
+          key: urgal-siglus-oracle-apt-noble-x64-debs-v1
