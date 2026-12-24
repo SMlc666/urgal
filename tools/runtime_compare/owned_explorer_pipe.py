@@ -16,7 +16,7 @@ from typing import Callable
 from uuid import uuid4
 
 from compare import Refused, _discovery_view, _header, _json, _read_action_trace, _state_key
-from title_channel import PROJECT, TIMEOUT, _BASE_ENV, _ISOLATED, _stream, accepted_action
+from title_channel import PROJECT, TIMEOUT, _isolated_env, _read_bounded_records, _stream, accepted_action
 
 
 _BAD = object()
@@ -156,25 +156,9 @@ class OwnedPort:
         self.receiver.start()
 
     def _read_pipe(self):
-        marked = 0
-        try:
-            limit = self.MAX_RECORD_BYTES
-            for _ in range(64):
-                raw = self.proc.stdout.readline(limit + 1)
-                if not raw:
-                    self.records.put(None)
-                    return
-                if (len(raw) > limit or not raw.endswith(b"\n") or
-                        b"SCRIPT ERROR:" in raw or b"Parse Error:" in raw):
-                    break
-                if raw.startswith(self.prefix):
-                    marked += 1
-                    if marked > self.action_limit + 2:
-                        break
-                    self.records.put(raw[len(self.prefix):])
-        except (OSError, ValueError):
-            pass
-        self.records.put(_BAD)
+        _read_bounded_records(self.proc, self.records, self.prefix, _BAD,
+                              line_limit=self.MAX_RECORD_BYTES, max_lines=64,
+                              max_records=self.action_limit + 2)
 
     def _remaining(self):
         if self._deadline is None and self._reply_deadline is None:
@@ -398,11 +382,7 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
     temporary = TemporaryDirectory(prefix="urgal-owned-explore-")
     try:
         path = temporary.name
-        env = {k: v for k, v in os.environ.items() if k.upper() in _BASE_ENV}
-        for key in _ISOLATED:
-            folder = Path(path) / key
-            folder.mkdir()
-            env[key] = str(folder)
+        env = _isolated_env(path)
         if verify_saves is not None:
             save_dir = Path(path) / "owned-saves"
             save_dir.mkdir()
