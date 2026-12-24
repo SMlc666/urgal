@@ -137,6 +137,8 @@ exercise SAF, or claim Siglus is playable on mobile.
 
 ## Durable tool admissions
 
+- `tools/runtime_compare/siglus_mwnd_next_fixture.py`: authored two-page generated message fixture with real read flags, reveal completion and hard Enter waits; uses only the distro font, no game resources.
+- `tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd`: ordinary generated launcher continuation witness, dynamically chooses stable native wait, verifies real consumption and distinct next-page ink, records CPU service and virtual time; not original or device latency acceptance.
 - `tools/android_saf_probe/read_provider.gd`: read-only generated diagnostic provider with complete-list qualification, opaque child IDs, known-length and genuinely seekable individual FileAccess leases. Not the product SAF enable switch.
 - `tools/android_saf_probe/android_documents.gd`: Android API26+ diagnostic-only tree URI grant and typed ContentResolver cursor bridge, refusing incomplete and failed queries without inferring absence. Does not access arbitrary installations.
 - `tools/android_saf_probe/witness.gd`: same-device physical versus delegated native generated RGB CPU raster witness, independent read cursors, isolated app-private save sandbox, descriptor cleanup and explicit untested boundaries.
