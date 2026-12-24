@@ -10,6 +10,7 @@ export URGAL_SR_DIR='' KOGADO_SR_DIR='' YOSUGA_GAME_DIR=''
 bash tools/asset_free_ci_guard.sh
 python3 tools/prepare_entis_player.py
 python3 tools/prepare_entis_player.py --check
+python3 -B -m unittest discover -s tools -p test_run_codec_method_batch.py -q
 python3 -B -m unittest discover -s tools/runtime_compare -q
 
 # Isolate Godot caches and save fixtures from the checkout and subsequent runs.
