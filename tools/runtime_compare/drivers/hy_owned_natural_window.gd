@@ -37,7 +37,7 @@ var _window_open := false
 # in-process test may bind its own existing authored fixture/profile; it can
 # never produce the comparison profile or be admitted by project_window.
 func _init(game: String, generated_profile: Dictionary = {}) -> void:
-	_game = game
+	_game = UrgalResourcePath.canonical(game)
 	_comparable = generated_profile.is_empty()
 	var profile: Variant = JSON.parse_string(FileAccess.get_file_as_string(PROFILE)) \
 		if _comparable else generated_profile
@@ -47,11 +47,16 @@ func _init(game: String, generated_profile: Dictionary = {}) -> void:
 			or typeof(profile.get("track_sha256")) != TYPE_STRING or profile.track_sha256.length() != 64):
 		return
 	_profile = profile.duplicate(true)
-	var song := game.path_join("Song").path_join(_profile.tag)
-	_track = song.path_join("song.adp")
+	# Use the exact same checked, canonical path spelling as the ordinary
+	# launcher and HyRhythmPlayback. Python's Windows Path uses backslashes;
+	# String.path_join alone preserves those, breaking live stream identity.
+	var song := UrgalResourcePath.child(_game, "Song/%s" % _profile.tag)
+	_track = UrgalResourcePath.child(song, "song.adp")
+	var pack := UrgalResourcePath.child(song, "Song.pak")
 	# Verify the admitted chart and song before the retained Play starts its
 	# audio clock. No asset content or hash crosses the child wire.
-	_fixture_verified = (FileAccess.get_sha256(song.path_join("Song.pak")) == _profile.packed_sha256
+	_fixture_verified = (not pack.is_empty() and not _track.is_empty()
+		and FileAccess.get_sha256(pack) == _profile.packed_sha256
 		and FileAccess.get_sha256(_track) == _profile.track_sha256)
 
 
@@ -143,7 +148,7 @@ func capture(session: Session) -> Dictionary:
 	_owner = session._rhythm_owner()
 	_player = session._player
 	if (_owner.is_empty() or not _fixture_verified
-			or _player.engine.game_dir.simplify_path().replace("\\", "/").rstrip("/") != _game.simplify_path().replace("\\", "/").rstrip("/")
+			or UrgalResourcePath.canonical(_player.engine.game_dir) != _game
 			or _owner[1] != _profile.get("tag")):
 		return _unknown("fixture")
 	_chart = _player.engine.musicu

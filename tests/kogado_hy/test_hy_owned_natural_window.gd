@@ -28,7 +28,13 @@ func _run_natural() -> void:
 			"track_sha256": FileAccess.get_sha256(song.path_join("song.adp")),
 			"count": 3 if with_glyph else 2, "rows": [
 				{"clock": 88200, "lane": 2}, {"clock": 111132 if with_glyph else 352800, "lane": 6}]}
-		var witness := NaturalWindow.new(game, profile)
+		# Exercise the Python Windows Path spelling against the ordinary engine's
+		# canonical root and actual playing stream; Linux fixture data also
+		# verifies that a backslash spelling must never be used as a raw path.
+		var spelled_game := game if with_glyph else game.replace("/", "\\")
+		var witness := NaturalWindow.new(spelled_game, profile)
+		_check(witness._fixture_verified and witness._track == UrgalResourcePath.child(game, "Song/SR01/song.adp"),
+			"Natural source must use the same checked track identity as the engine")
 		if not host.boot_game_dir(game).ok:
 			_check(false, "Boot existing generated natural fixture")
 			break
