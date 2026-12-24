@@ -32,10 +32,15 @@ static func _visual(row: Dictionary) -> Dictionary:
 	return {"status": "observed", "settled_us": end, "mixed_us": mixed}
 
 
-# Audio stays one cue bit or an allow-listed incomplete condition. No
-# waveform, peak, mixer timestamp, asset ID, or other payload crosses.
-static func _audio(row: Dictionary) -> Dictionary:
-	if row.size() == 2 and row.get("status") == "observed" and typeof(row.get("cue")) == TYPE_BOOL:
+# Audio defaults to one cue bit or an allowed incomplete condition.
+# An explicit generated level profile can add one finite scalar category;
+# no waveform, peak, mixer timestamp or asset identity crosses either wire.
+static func _audio(row: Dictionary, level_bands := false) -> Dictionary:
+	if level_bands and row.size() == 3 and row.get("status") == "observed" and typeof(row.get("cue")) == TYPE_BOOL:
+		var band: Variant = row.get("level_band")
+		if typeof(band) == TYPE_STRING and ((row.cue and band in ["nominal", "louder"]) or (not row.cue and band == "quiet")):
+			return {"status": "observed", "cue": row.cue, "level_band": band}
+	if not level_bands and row.size() == 2 and row.get("status") == "observed" and typeof(row.get("cue")) == TYPE_BOOL:
 		return {"status": "observed", "cue": row.cue}
 	if row.size() == 2 and row.get("status") == "incomplete" \
 			and row.get("reason") in INCOMPLETE_MEDIA:
@@ -52,7 +57,7 @@ static func mark_failure(diagnostic: Dictionary, step: int, phase: String) -> vo
 static func serve(session: Variant, nonce: String, prefix: String, codes: Dictionary, map_state: Callable,
 		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray(),
 		action_limit := 2, diagnostic := {}, acceptance_timing := false, project_timing := Callable(),
-		project_post_action := Callable()) -> int:
+		project_post_action := Callable(), audio_level_bands := false) -> int:
 	if not is_nonce(nonce) or action_limit < 1 \
 			or (action_limit > CONTINUATION_ACTIONS and action_limit != EXTENDED_CONTINUATION_ACTIONS):
 		return -1
@@ -90,7 +95,7 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 				if map_visual.is_valid():
 					row["visual"] = _visual(map_visual.call(receipt))
 				if map_audio.is_valid():
-					row["audio"] = _audio(map_audio.call(receipt))
+					row["audio"] = _audio(map_audio.call(receipt), audio_level_bands)
 		print(prefix + JSON.stringify(row))
 		# No engine step can replace this offer while the owned pipe is parked.
 		# The parent supplies a deadline and kills only its own failed child.

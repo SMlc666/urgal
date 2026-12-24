@@ -37,20 +37,22 @@ use siglus_scene_vm::resource::{
 };
 use siglus_scene_vm::runtime::CommandContext;
 use siglus_scene_vm::runtime::input::{VmKey, VmMouseButton};
+use siglus_scene_vm::runtime::{DecideAction, DecidedWait};
 use siglus_scene_vm::scene_stream::SceneStream;
 use siglus_scene_vm::vm::{SceneVm, VmConfig};
 
 use crate::abi::{
     URGAL_CORE_ERR_ABI_MISMATCH, URGAL_CORE_ERR_INTERNAL, URGAL_CORE_ERR_INVALID_ARG,
-    URGAL_CORE_ERR_IO, URGAL_CORE_ERR_UNSUPPORTED, URGAL_KEY_DOWN, URGAL_KEY_REPEAT, URGAL_KEY_UP,
-    URGAL_LOG_ERROR, URGAL_LOG_INFO, URGAL_MOUSE_BUTTON_LEFT, URGAL_MOUSE_BUTTON_MIDDLE,
-    URGAL_MOUSE_BUTTON_RIGHT, URGAL_NLS_BIG5, URGAL_NLS_EUC_KR, URGAL_NLS_GBK, URGAL_NLS_SHIFT_JIS,
-    URGAL_NLS_UTF8, URGAL_NLS_WINDOWS_1252, URGAL_PIXEL_FORMAT_RGBA8888, URGAL_POINTER_DOWN,
-    URGAL_POINTER_MOVE, URGAL_POINTER_UP, URGAL_POINTER_WHEEL, URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
-    URGAL_RENDER_MODE_HYBRID, URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_AUDIO_ACTIVE,
-    URGAL_STEP_FLAG_FRAME_DIRTY, URGAL_STEP_FLAG_IR_DIRTY, URGAL_STEP_FLAG_QUIT_REQUESTED,
-    UrgalCreateDescV1, UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1,
-    UrgalStepResultV1, UrgalTextureViewV1,
+    URGAL_CORE_ERR_IO, URGAL_CORE_ERR_NOT_FOUND, URGAL_CORE_ERR_UNSUPPORTED, URGAL_KEY_DOWN,
+    URGAL_KEY_REPEAT, URGAL_KEY_UP, URGAL_LOG_ERROR, URGAL_LOG_INFO, URGAL_MOUSE_BUTTON_LEFT,
+    URGAL_MOUSE_BUTTON_MIDDLE, URGAL_MOUSE_BUTTON_RIGHT, URGAL_NLS_BIG5, URGAL_NLS_EUC_KR,
+    URGAL_NLS_GBK, URGAL_NLS_SHIFT_JIS, URGAL_NLS_UTF8, URGAL_NLS_WINDOWS_1252,
+    URGAL_PIXEL_FORMAT_RGBA8888, URGAL_POINTER_DOWN, URGAL_POINTER_MOVE, URGAL_POINTER_UP,
+    URGAL_POINTER_WHEEL, URGAL_RENDER_MODE_CPU_FRAMEBUFFER, URGAL_RENDER_MODE_HYBRID,
+    URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_AUDIO_ACTIVE, URGAL_STEP_FLAG_FRAME_DIRTY,
+    URGAL_STEP_FLAG_IR_DIRTY, URGAL_STEP_FLAG_QUIT_REQUESTED, UrgalCreateDescV1,
+    UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1, UrgalStepResultV1,
+    UrgalTextureViewV1,
 };
 use crate::render_backend::{
     ImageHashMemo, translate_flat_rgba_frame, translate_siglus_render_frame_with_memo,
@@ -468,6 +470,7 @@ pub struct EngineHost {
     runtime_save_dir: Option<PathBuf>,
     host: HostCallbackSink,
     input_queue: VecDeque<InputEvent>,
+    input_frame: Option<(u64, Option<DecidedWait>)>,
     quit_requested: bool,
     last_error: CString,
     ir_json: Arc<Vec<u8>>,
@@ -674,6 +677,7 @@ impl EngineHost {
             runtime_save_dir,
             host,
             input_queue: VecDeque::with_capacity(32),
+            input_frame: None,
             quit_requested: false,
             last_error: CString::new("").unwrap_or_default(),
             ir_json: Arc::new(Vec::new()),
@@ -842,8 +846,12 @@ impl EngineHost {
         Ok(())
     }
 
-    fn drain_input_queue(&mut self) {
+    fn drain_input_queue(&mut self) -> Option<DecidedWait> {
+        let mut decided = None;
         while let Some(ev) = self.input_queue.pop_front() {
+            if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
+                rt.vm.ctx.revalidate_decide_input_proofs();
+            }
             match ev {
                 InputEvent::Pointer {
                     kind,
@@ -857,22 +865,34 @@ impl EngineHost {
                     let iy = if y.is_finite() { y.round() as i32 } else { 0 };
                     match &mut self.runtime {
                         ActiveRuntime::Siglus(rt) => {
+                            let ctx = &mut rt.vm.ctx;
+                            let position_valid = x.is_finite()
+                                && y.is_finite()
+                                && x >= 0.0
+                                && y >= 0.0
+                                && f64::from(x) < f64::from(ctx.screen_w)
+                                && f64::from(y) < f64::from(ctx.screen_h)
+                                && u32::try_from(ix).is_ok_and(|ix| ix < ctx.screen_w)
+                                && u32::try_from(iy).is_ok_and(|iy| iy < ctx.screen_h);
+                            if !position_valid {
+                                ctx.invalidate_decide_pointer_proof();
+                            }
                             if kind == URGAL_POINTER_MOVE
                                 || kind == URGAL_POINTER_DOWN
                                 || kind == URGAL_POINTER_UP
                             {
-                                rt.vm.ctx.on_mouse_move(ix, iy);
+                                ctx.on_mouse_move(ix, iy);
                             }
                             if kind == URGAL_POINTER_DOWN
                                 && let Some(btn) = map_siglus_mouse_button(button)
                             {
-                                rt.vm.ctx.on_mouse_down(btn);
+                                ctx.on_mouse_down_observed(btn, position_valid);
                             } else if kind == URGAL_POINTER_UP
                                 && let Some(btn) = map_siglus_mouse_button(button)
                             {
-                                rt.vm.ctx.on_mouse_up(btn);
+                                decided = ctx.on_mouse_up_observed(btn, position_valid).or(decided);
                             } else if kind == URGAL_POINTER_WHEEL && wheel_delta_y.is_finite() {
-                                rt.vm.ctx.on_mouse_wheel(wheel_delta_y.round() as i32);
+                                ctx.on_mouse_wheel(wheel_delta_y.round() as i32);
                             }
                         }
                         ActiveRuntime::RealLive(engine) => {
@@ -934,9 +954,11 @@ impl EngineHost {
                     ActiveRuntime::Siglus(rt) => {
                         if let Some(vm_key) = map_siglus_key(keycode) {
                             if kind == URGAL_KEY_DOWN || kind == URGAL_KEY_REPEAT {
-                                rt.vm.ctx.on_key_down(vm_key);
+                                rt.vm
+                                    .ctx
+                                    .on_key_down_observed(vm_key, kind == URGAL_KEY_REPEAT);
                             } else if kind == URGAL_KEY_UP {
-                                rt.vm.ctx.on_key_up(vm_key);
+                                decided = rt.vm.ctx.on_key_up_observed(vm_key).or(decided);
                             }
                         }
                     }
@@ -959,13 +981,64 @@ impl EngineHost {
                 },
                 InputEvent::Resize { width, height } => {
                     if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
+                        rt.vm.ctx.invalidate_decide_pointer_proof();
                         rt.vm.ctx.set_screen_size(width, height);
                         self.logical_width = width;
                         self.logical_height = height;
                     }
                 }
             }
+            if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
+                rt.vm.ctx.revalidate_decide_input_proofs();
+            }
         }
+        decided
+    }
+
+    pub(crate) fn observe_input(&self) -> Result<crate::abi::UrgalInputObservationV1, i32> {
+        use crate::abi::{
+            URGAL_INPUT_OFFER_ENTER, URGAL_INPUT_OFFER_PRIMARY_POINTER,
+            URGAL_INPUT_SCOPE_HARD_DECIDE, URGAL_INPUT_SCOPE_UNOBSERVED, UrgalInputObservationV1,
+        };
+        let ActiveRuntime::Siglus(rt) = &self.runtime else {
+            return Err(URGAL_CORE_ERR_UNSUPPORTED);
+        };
+        if !self.input_queue.is_empty() {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        }
+        let Some((frame_index, decided)) = self.input_frame else {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        };
+        let wait = (!rt.vm.is_halted())
+            .then(|| rt.vm.ctx.observe_decide_wait())
+            .flatten();
+        let mut result = UrgalInputObservationV1 {
+            struct_size: size_of::<UrgalInputObservationV1>() as u32,
+            scope: URGAL_INPUT_SCOPE_UNOBSERVED,
+            offers: 0,
+            consumed: 0,
+            frame_index,
+            wait_sequence: 0,
+            consumed_wait_sequence: 0,
+        };
+        if let Some(wait) = wait {
+            result.scope = URGAL_INPUT_SCOPE_HARD_DECIDE;
+            result.wait_sequence = wait.generation;
+            if wait.enter {
+                result.offers |= URGAL_INPUT_OFFER_ENTER;
+            }
+            if wait.primary_pointer {
+                result.offers |= URGAL_INPUT_OFFER_PRIMARY_POINTER;
+            }
+        }
+        if let Some(decided) = decided {
+            result.consumed_wait_sequence = decided.generation;
+            result.consumed = match decided.action {
+                DecideAction::Enter => URGAL_INPUT_OFFER_ENTER,
+                DecideAction::PrimaryPointer => URGAL_INPUT_OFFER_PRIMARY_POINTER,
+            };
+        }
+        Ok(result)
     }
 
     pub fn step(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
@@ -975,7 +1048,8 @@ impl EngineHost {
     }
 
     fn step_scoped(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
-        self.drain_input_queue();
+        self.input_frame = None;
+        let decided = self.drain_input_queue();
         let frame_index = self.clock.advance(dt_us);
         let dt_ms: u32 = ((dt_us.saturating_add(500)) / 1000).min(u64::from(u32::MAX)) as u32;
 
@@ -990,6 +1064,7 @@ impl EngineHost {
                     self.set_error(&format!("Siglus tick_frame error: {err:#}"));
                     return Err(URGAL_CORE_ERR_INTERNAL);
                 }
+                rt.vm.ctx.revalidate_decide_input_proofs();
                 if !rt.vm.ctx.globals.system.active_flag && !self.quit_requested {
                     self.quit_requested = true;
                     self.host.request_quit(0);
@@ -1035,6 +1110,7 @@ impl EngineHost {
             flags |= URGAL_STEP_FLAG_QUIT_REQUESTED;
         }
 
+        self.input_frame = Some((frame_index, decided));
         Ok(UrgalStepResultV1 {
             struct_size: size_of::<UrgalStepResultV1>() as u32,
             flags,

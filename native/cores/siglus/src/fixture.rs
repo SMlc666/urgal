@@ -238,6 +238,20 @@ pub fn write_siglus_audio_fixture(dir: &Path) -> io::Result<()> {
 /// rectangle, SE and forced key-wait commands. No observation code runs in
 /// the fixture; the host receives exactly the normal authored formats.
 pub fn write_siglus_explore_fixture(dir: &Path, short: bool, silent: bool) -> io::Result<()> {
+    write_siglus_explore_scope(dir, short, silent, None)
+}
+
+/// Same owned waits and terminal, optionally with a real authored wipe.
+pub fn write_siglus_explore_transition(dir: &Path, wipe_ms: i32) -> io::Result<()> {
+    write_siglus_explore_scope(dir, false, true, Some(wipe_ms))
+}
+
+fn write_siglus_explore_scope(
+    dir: &Path,
+    short: bool,
+    silent: bool,
+    wipe_ms: Option<i32>,
+) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let tone = "urgal-explore-tone";
     let rect = [
@@ -261,8 +275,24 @@ pub fn write_siglus_explore_fixture(dir: &Path, short: bool, silent: bool) -> io
                 &[(codes::FM_STR, 0)],
             );
         }
-        code.command(&rect, &[0, 0, 64, 64, 48, 208, 96, 255, 1])
-            .command(&wait, &[]);
+        if let Some(duration) = wipe_ms {
+            let mut incoming = rect;
+            incoming[0] = codes::ELM_GLOBAL_BACK;
+            code.command(
+                &[
+                    codes::ELM_GLOBAL_STAGE,
+                    codes::ELM_ARRAY,
+                    0,
+                    codes::ELM_STAGE_CREATE_OBJECT,
+                ],
+                &[4],
+            )
+            .command(&incoming, &[16, 8, 64, 64, 48, 208, 96, 255, 1])
+            .command(&[codes::ELM_GLOBAL_WIPE_ALL], &[0, duration, 0]);
+        } else {
+            code.command(&rect, &[0, 0, 64, 64, 48, 208, 96, 255, 1]);
+        }
+        code.command(&wait, &[]);
     }
     code.line(3)
         .command(&rect, &[0, 0, 64, 64, 64, 112, 224, 255, 1])
@@ -397,6 +427,42 @@ pub fn write_siglus_font_switch_fixture(dir: &Path, face_ids: &[i32]) -> io::Res
     fs::write(
         dir.join("Scene.pck"),
         scene_pack(&[("start", scene_chunk(&code.eof(), &names))]),
+    )
+}
+
+/// Same submitted background at every wait: the generated native observation
+/// control cannot discover its changing offers by matching a color phase.
+pub fn write_siglus_observe_inputs_fixture(dir: &Path, short: bool) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut code = Code::default();
+    let wait = [codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE];
+    code.line(1)
+        .command(
+            &[
+                codes::ELM_GLOBAL_FRONT,
+                codes::ELM_STAGE_OBJECT,
+                codes::ELM_ARRAY,
+                0,
+                codes::ELM_OBJECT_CREATE_RECT,
+            ],
+            &[0, 0, 64, 64, 224, 32, 64, 255, 1],
+        )
+        .command(&wait, &[]);
+    if !short {
+        code.line(2)
+            .command(
+                &[codes::ELM_GLOBAL_SCRIPT, codes::ELM_SCRIPT_SET_KEY_DISABLE],
+                &[0x0d],
+            )
+            .command(&wait, &[]);
+    }
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("start", scene_chunk(&code.eof(), &[]))]),
+    )?;
+    fs::write(
+        dir.join("Gameexe.dat"),
+        gameexe_with_size(160, 120, "start"),
     )
 }
 

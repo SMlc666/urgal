@@ -60,5 +60,44 @@ the shared explorer. It finds the missing cue on both discovered first
 gestures and checks a matching successor action after replaying one
 differing prefix. The held and released CPU submissions and windows
 remain at the generated scope; the catalog is still incomplete. This
-fixture does not observe arbitrary intermediate visual effects or
+default fixture does not observe arbitrary intermediate visual effects or
 compare whole frames.
+
+An explicit generated-level profile (separate fingerprint, default disabled)
+reuses the same owned software mixer and the existing shared comparator.
+Only fresh native audio delivery and the measured stereo peak bands around the authored 0.30
+and 0.60 levels can qualify the same cue's `level_band` payload; silence
+still omits the cue. Both generated tones keep identical duration, frequency,
+commands and visual successor. Unclassified nonzero signal, muted or detached
+source, and acquisition gaps are unverified, not silence. This checks a
+bounded software level category, not arbitrary waveform equality, device
+volume or input-to-sound latency.
+
+A separate generated wipe profile uses the actual native `WIPE_ALL`
+command and a closed CPU submission window. The full generated raster
+is independently qualified at each submitted phase; a 96 ms wipe and
+a deliberate 0 ms cut yield the same final scene and later successor, but
+only the wipe submits the five known intermediate blends. An intentionally
+lost sample is incomplete observation, not a missing animation. This scope
+does not claim arbitrary visual identity, authored timing in another game,
+GPU/display output, or joint audio-and-visual order; the wipe and level
+opt-ins cannot be mixed.
+
+## Native hard-wait opt-in
+
+The existing generated launcher and shared owned wire also admit the separate
+native-observer profile through `--generated-siglus-native-frontier-v1`. Only
+the generated `siglus_observe_inputs[_short]` fixtures are admitted by its
+trusted launcher. These fixtures leave the same CPU raster at distinct native
+waits. Offers come from the versioned native observer's mask, not from colors.
+The driver credits an action only when the immediately following independently
+submitted frame carries the exact native release receipt for the previously
+verified wait and action. The next wait is then independently settled with a
+fresh CPU submission and measured contiguous software mix from the same live
+owned playback (quiet bus without its producer is unverified, not absence;
+this is not physical silence). Missing capability,
+receipt or media refuses; no fallback to the generated color projection.
+Scope zero is unobserved, not a complete catalog or a terminal scene. Native
+generation is local to a generated VM and not a cross-engine synchronization key.
+The existing generated color and phase fixtures remain independent regressions;
+this is still port-side generated evidence, not stock original parity.

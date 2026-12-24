@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use urgal_siglus_core::fixture::{
-    write_avg32_fixture, write_siglus_explore_fixture, write_siglus_fixture,
-    write_synthetic_reallive_fixture, write_uk2_fixture,
+    write_avg32_fixture, write_siglus_explore_fixture, write_siglus_explore_transition,
+    write_siglus_fixture, write_siglus_observe_inputs_fixture, write_synthetic_reallive_fixture,
+    write_uk2_fixture,
 };
 
 fn parse_u32(flag: &str, raw: &str) -> Result<u32, String> {
@@ -83,6 +84,19 @@ fn run() -> Result<(), String> {
             )
             .map_err(|err| format!("failed to write Siglus frontier: {err}"))?
         }
+        "siglus_observe_inputs" | "siglus_observe_inputs_short" => {
+            write_siglus_observe_inputs_fixture(&dir, engine == "siglus_observe_inputs_short")
+                .map_err(|err| format!("failed to write Siglus input fixture: {err}"))?
+        }
+        "siglus_explore_wipe" | "siglus_explore_cut" => {
+            let ms = if engine == "siglus_explore_wipe" {
+                96
+            } else {
+                0
+            };
+            write_siglus_explore_transition(&dir, ms)
+                .map_err(|err| format!("failed to write Siglus transition frontier: {err}"))?
+        }
         "reallive" => write_synthetic_reallive_fixture(&dir)
             .map_err(|err| format!("failed to write RealLive fixture: {err}"))?,
         "avg32" => write_avg32_fixture(&dir)
@@ -92,7 +106,7 @@ fn run() -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent]|reallive|avg32|uk2)"
+                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|reallive|avg32|uk2)"
             ));
         }
     }
