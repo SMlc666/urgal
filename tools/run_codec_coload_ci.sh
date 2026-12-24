@@ -100,9 +100,28 @@ for suite in (EntisGeneratedStorySuccessorTests, EntisGeneratedStorySoundTests,
 PYCODE
 )"
 [[ -n "$story_methods" ]] || { echo 'No generated Entis story tests' >&2; exit 1; }
-while IFS= read -r method; do
-    timeout --kill-after=5s 240s python3 -B -m unittest -v "$method"
-done <<< "$story_methods"
+# The imported project and extension order are fixed before these fixture
+# batches. Workers only read that shared project; each method gets a private
+# HOME/XDG/temp tree. Keep the original per-method deadlines and full logs.
+stop_codec_batch() {
+    trap '' INT TERM
+    local -a active=()
+    mapfile -t active < <(jobs -pr)
+    if ((${#active[@]})); then kill -TERM "${active[@]}" 2>/dev/null || :; fi
+    wait || :
+    exit "$1"
+}
+run_codec_batch() {
+    local name="$1" seconds="$2" methods="$3" pid status=0
+    trap 'stop_codec_batch 130' INT
+    trap 'stop_codec_batch 143' TERM
+    python3 -B tools/run_codec_method_batch.py "$run/$name-methods" "$seconds" <<< "$methods" &
+    pid=$!
+    wait "$pid" || status=$?
+    trap - INT TERM
+    return "$status"
+}
+run_codec_batch story 240 "$story_methods"
 
 # Verify real generated Entis choice ownership with both codecs loaded, then
 # use the same normal owned child in the independent reference explorer.
@@ -130,9 +149,7 @@ print(*methods(unittest.defaultTestLoader.loadTestsFromModule(test_entis_owned_c
 PYCODE
 )"
 [[ -n "$choice_methods" ]] || { echo 'No generated Entis choice tests' >&2; exit 1; }
-while IFS= read -r method; do
-    timeout --kill-after=5s 120s python3 -B -m unittest -v "$method"
-done <<< "$choice_methods"
+run_codec_batch choice 120 "$choice_methods"
 
 # The full Runtime lane already provides the same isolated Xvfb/llvmpipe
 # setup as the standalone native font pixel test. Keep CLI headless by default.
