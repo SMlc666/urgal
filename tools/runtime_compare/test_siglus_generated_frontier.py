@@ -6,9 +6,8 @@ from pathlib import Path
 import unittest
 
 from canvas_phase_window import phase_events
-from compare import Refused, explore, load_profile
+from compare import Refused, explore, load_profile, _stream
 from siglus_generated_frontier import _generated_port, _state, _window_rows, frontier_profile, walk_siglus_frontier
-from title_channel import _stream
 from owned_explorer_pipe import _IncompleteMedia
 
 

@@ -8,8 +8,9 @@ from canvas_phase_window import phase_action_rows, phase_action_tracks
 from closed_audio_cues import audio_cue_rows
 from compare import Refused
 from hy_owned_rhythm_rows import note_occurrence_rows
-from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPort, _IncompleteMedia, _check, start_owned_port
-from title_channel import PROJECT
+from owned_explorer_pipe import (
+    OWNED_CONTINUATION_ACTIONS, OwnedPort, _IncompleteMedia, _check, start_owned_port, PROJECT,
+)
 
 # Profiles and wire packets cannot select a script, launch option, or code.
 _HY_CODES = {"free_play": b"F", "back": b"B", "next": b"N", "exit": b"E"}

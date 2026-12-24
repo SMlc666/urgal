@@ -16,11 +16,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import run_hy_port_authored_smoke as smoke
-from compare import Refused
+from compare import Refused, _stream, accepted_action
 from owned_explorer_pipe import OwnedActionWindow, OwnedPort, OwnedPortFailure, _save_scope_entry
-from title_channel import (HY_POINTER_ADAPTER, _HY_PLAY_WINDOW_RECEIVE_SECONDS, _HY_RHYTHM_WINDOW_FIELDS,
-                           _HY_RHYTHM_WINDOW_REFUSALS, _hy_pointer_state, _hy_rhythm_window, _stream,
-                           _verify_hy_pointer_saves, accepted_action)
+from adapters.hy_port import (HY_POINTER_ADAPTER, _HY_PLAY_WINDOW_RECEIVE_SECONDS,
+    _HY_RHYTHM_WINDOW_FIELDS, _HY_RHYTHM_WINDOW_REFUSALS, _hy_pointer_state, _hy_rhythm_window,
+    _verify_hy_pointer_saves,
+)
 
 _OBSERVED = {"status": "observed", "key_voice": "started", "note_motion": "bounced",
              "software_mix": "nonquiet", "treble": "animated", "upper_art": "matched_samples"}

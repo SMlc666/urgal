@@ -13,16 +13,19 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from compare import MAX_EVENT_COUNT_DIFFS, Refused, compare, explore, load_profile, read_trace, replay
+from compare import (
+    MAX_EVENT_COUNT_DIFFS, Refused, compare, explore, load_profile, read_trace, replay, accepted_action as
+    _accepted_action, scene_state as _scene_state,
+)
 from demo import CASES, ROOT, demo_rows
-from owned_explorer_pipe import MAX_ACCEPTANCE_DURATION_US
-from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, HY_AUTHORED_ADAPTER,
-                           HY_CODES, HY_POINTER_ADAPTER, HY_PREFIX, HY_STATES,
-                           TIMEOUT as _CHANNEL_TIMEOUT,
-                           TitleChannel, TitlePort, TitlePortFailure, _ENTIS_AUTHORED,
-                           _entis_input_state, start_entis_authored_input_port,
-                           accepted_action as _accepted_action, scene_state as _scene_state,
-                           start_hy_authored_pointer_port, start_hy_authored_title_port, start_title_port)
+from owned_explorer_pipe import MAX_ACCEPTANCE_DURATION_US, TIMEOUT as _CHANNEL_TIMEOUT
+from adapters.entis_port import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, _ENTIS_AUTHORED,
+    _entis_input_state, start_entis_authored_input_port,
+)
+from adapters.hy_port import (HY_AUTHORED_ADAPTER, HY_CODES, HY_POINTER_ADAPTER, HY_PREFIX, HY_STATES,
+    start_hy_authored_pointer_port, start_hy_authored_title_port,
+)
+from title_channel import TitleChannel, TitlePort, TitlePortFailure, start_title_port
 
 
 def file_for(name):
@@ -1698,7 +1701,7 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
                 "fields": {"scene": scene, "modal_depth": int(scene == "story_config")}}
 
     def _menu_profile(self):
-        from title_channel import ENTIS_STORY_CONFIG_ADAPTER, ENTIS_STORY_CONFIG_EVENTS
+        from adapters.entis_port import ENTIS_STORY_CONFIG_ADAPTER, ENTIS_STORY_CONFIG_EVENTS
 
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
         return load_profile(stream({
@@ -1709,13 +1712,13 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
         }))
 
     def _menu_start(self, profile, project, game):
-        from title_channel import start_entis_story_config_port
+        from adapters.entis_port import start_entis_story_config_port
 
         return partial(start_entis_story_config_port, self.godot, profile, game,
                        port_tree=profile["right"]["fingerprint"], project=project)
 
     def _bgm_profile(self):
-        from title_channel import ENTIS_STORY_BGM_ADAPTER, ENTIS_STORY_BGM_EVENTS
+        from adapters.entis_port import ENTIS_STORY_BGM_ADAPTER, ENTIS_STORY_BGM_EVENTS
 
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
         return load_profile(stream({
@@ -1726,7 +1729,7 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
         }))
 
     def _bgm_start(self, profile, project, game):
-        from title_channel import start_entis_story_bgm_port
+        from adapters.entis_port import start_entis_story_bgm_port
 
         return partial(start_entis_story_bgm_port, self.godot, profile, game,
                        port_tree=profile["right"]["fingerprint"], project=project)
@@ -2373,7 +2376,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             _assert_observed_durations(self, port.acceptance_timings)
 
     def test_owned_album_discovers_new_rendered_successors_and_returns_on_real_noise_endpoint(self):
-        from title_channel import _HY_POINTER_EVENTS
+        from adapters.hy_port import _HY_POINTER_EVENTS
 
         tree = "c" * 40  # Staged owned fixture, not an observation of the original.
         profile = {**self.profile, "id": "hy_owned_album",
@@ -2425,7 +2428,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
         self.assertTrue(all(p.proc.returncode == 0 and p.action_limit == 8 for p in live))
 
     def test_owned_album_disabled_and_legacy_opt_out_never_dispatch(self):
-        from title_channel import _HY_POINTER_EVENTS, _hy_pointer_state
+        from adapters.hy_port import _HY_POINTER_EVENTS, _hy_pointer_state
 
         tree = "c" * 40
         profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
@@ -2450,7 +2453,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             self.assertEqual(port.proc.returncode, 0)
 
     def test_owned_local_choices_discover_unknown_sites_and_revisit_only_current_slots(self):
-        from title_channel import HY_LOCAL_CHOICE_ADAPTER, HY_LOCAL_CHOICE_EVENTS, start_hy_local_choice_port
+        from adapters.hy_port import HY_LOCAL_CHOICE_ADAPTER, HY_LOCAL_CHOICE_EVENTS, start_hy_local_choice_port
 
         tree = "c" * 40  # Owned fixture build stamp, not an independent game reference.
         profile = {**self.profile, "id": "hy_local_choice_fixture",
@@ -2556,7 +2559,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
     def test_owned_generated_free_play_naturally_returns_and_reoffers_real_selector(self):
         from generated_explorer_pipe import generated_port
         from owned_explorer_pipe import walk_owned_actions
-        from title_channel import _HY_POINTER_EVENTS, _hy_pointer_state
+        from adapters.hy_port import _HY_POINTER_EVENTS, _hy_pointer_state
 
         profile = {**self.profile, "events": _HY_POINTER_EVENTS}
         initial = {"scene": "title", "selection": "none"}
@@ -2580,7 +2583,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
     def test_owned_generated_rhythm_end_does_not_accept_abort_or_unwitnessed_return(self):
         from generated_explorer_pipe import generated_port
         from owned_explorer_pipe import OwnedPortFailure, walk_owned_actions
-        from title_channel import _HY_POINTER_EVENTS, _hy_pointer_state
+        from adapters.hy_port import _HY_POINTER_EVENTS, _hy_pointer_state
 
         profile = {**self.profile, "events": _HY_POINTER_EVENTS}
         initial = {"scene": "title", "selection": "none"}
@@ -2692,7 +2695,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
 
         with _stage_hy_fixture(self, rhythm="ready") as (project, game):
             phases = []
-            with patch("title_channel._verify_hy_pointer_saves", side_effect=Refused("unexported test path")) as verify:
+            with patch("adapters.hy_port._verify_hy_pointer_saves", side_effect=Refused("unexported test path")) as verify:
                 receipt, code = smoke._pointer_only(game, self.godot, "f" * 40, project, phases.append, rhythm_entry=True)
             verify.assert_called_once()
             self.assertEqual((receipt, code), ("POINTER_UNVERIFIED", 2))
@@ -2725,7 +2728,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
 
     def test_owned_pointer_discards_real_authored_read_file_only_after_the_child_closes(self):
         from run_hy_port_authored_smoke import _pointer_only
-        from title_channel import _verify_hy_pointer_saves
+        from adapters.hy_port import _verify_hy_pointer_saves
 
         with self._staged_title(authored_read=True) as (project, game), tempfile.TemporaryDirectory() as exterior:
             outside = Path(exterior).resolve()
@@ -2748,7 +2751,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                             (install / ".unexpected").write_bytes(b"generated refusal")
                         _verify_hy_pointer_saves(folder)
 
-                    with patch("title_channel._verify_hy_pointer_saves", inspect), patch.dict(os.environ, {
+                    with patch("adapters.hy_port._verify_hy_pointer_saves", inspect), patch.dict(os.environ, {
                             "URGAL_OWNED_EXPLORER_SAVE_DIR": str(outside), "HOME": str(outside),
                             "APPDATA": str(outside), "USERPROFILE": str(outside)}):
                         result, code = _pointer_only(game, self.godot, "e" * 40, project, phases.append,
@@ -2776,7 +2779,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
 
     def test_opened_owned_pointer_reports_a_closed_boot_refusal_on_empty_game(self):
         from owned_explorer_pipe import OwnedPortFailure
-        from title_channel import _HY_POINTER_EVENTS
+        from adapters.hy_port import _HY_POINTER_EVENTS
 
         with tempfile.TemporaryDirectory(prefix="urgal-hy-empty-fixture-") as empty:
             tree = "f" * 40
@@ -2788,7 +2791,7 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
 
     def test_owned_pointer_diagnostic_refuses_a_trailing_close_byte_and_withholds_timing(self):
         from owned_explorer_pipe import OwnedPortFailure
-        from title_channel import _HY_POINTER_EVENTS
+        from adapters.hy_port import _HY_POINTER_EVENTS
 
         tree = "f" * 40
         profile = {"right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree}, "events": _HY_POINTER_EVENTS}
@@ -2877,7 +2880,7 @@ class HyGeneratedStoryContinuationTests(unittest.TestCase):
 
 class HyDialogueTimingBoundaryTests(unittest.TestCase):
     def test_receipt_is_bound_to_advance_and_ordered_cpu_text_state(self):
-        from title_channel import _hy_dialogue_timing, _hy_pointer_state
+        from adapters.hy_port import _hy_dialogue_timing, _hy_pointer_state
 
         story = _hy_pointer_state({"scene": "story_wait"})
         title = _hy_pointer_state({"scene": "title"})
@@ -2938,7 +2941,7 @@ class HyDialogueTimingBoundaryTests(unittest.TestCase):
 
 class EntisFinalCatalogReasonTests(unittest.TestCase):
     def test_ordinal_reason_is_bound_to_final_parked_story_without_catalog_claim(self):
-        from title_channel import ENTIS_STORY_FRONTIER_REASONS, _entis_catalog_reason, _entis_input_state
+        from adapters.entis_port import ENTIS_STORY_FRONTIER_REASONS, _entis_catalog_reason, _entis_input_state
 
         story = _entis_input_state({"scene": "story_wait", "modal_depth": 0}, story_successor=True)
         title = _entis_input_state({"scene": "title", "modal_depth": 0})
@@ -2974,7 +2977,7 @@ class AuthoredTitleFactoryTests(unittest.TestCase):
     def test_continuous_hy_factory_rejects_one_action_identity_and_wrong_state_schema(self):
         tree = "d" * 40
         profile = _hy_generated_profile()
-        with patch("owned_explorer_pipe.start_owned_port") as launch:
+        with patch("adapters.hy_port.start_owned_port") as launch:
             for adapter, reason in ((HY_AUTHORED_ADAPTER, "unsupported_fingerprint"),
                                     (HY_POINTER_ADAPTER, "explore_state")):
                 candidate = {**profile, "right": {"adapter": adapter, "fingerprint": tree}}
@@ -2994,7 +2997,7 @@ class AuthoredTitleFactoryTests(unittest.TestCase):
         tree = "e" * 40
         events = {"scene.ready": {"fields": {"scene": "str", "modal_depth": "int"}},
                   "action.accepted": {"fields": {"name": "str"}}}
-        with patch("owned_explorer_pipe.start_owned_port") as launch:
+        with patch("adapters.entis_port.start_owned_port") as launch:
             for adapter, schema, reason in (
                     (ENTIS_AUTHORED_ADAPTER, events, "unsupported_fingerprint"),
                     (ENTIS_INPUT_ADAPTER, _entis_generated_profile()["events"], "explore_state"),

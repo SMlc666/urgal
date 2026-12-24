@@ -942,7 +942,7 @@ func _run_discovery_channel(args: PackedStringArray) -> void:
 		var offer := await _wait_discovery_offer(p)
 		if not offer.is_empty():
 			print(CHANNEL_PREFIX + JSON.stringify({"nonce": nonce, "kind": "offer", "enabled": offer.targets.keys()}))
-			var op := ENTIS_COMPARE.read_title_request(OS.read_buffer_from_stdin, nonce)
+			var op := OWNED_WIRE.read_single_request(OS.read_buffer_from_stdin, nonce, ENTIS_COMPARE.CHANNEL_CODES)
 			if op == "X":
 				result = {"kind": "closed"}
 			elif ENTIS_COMPARE.CHANNEL_CODES.has(op):

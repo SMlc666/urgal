@@ -7,11 +7,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from compare import Refused, explore, load_profile
-from owned_explorer_pipe import (OwnedPort, STORY_FRAMEBUFFER_CI, STORY_FRAMEBUFFER_FLAG,
-                                STORY_FRAMEBUFFER_SCRIPT, _check, _IncompleteMedia,
-                                _story_framebuffer_env, start_owned_port)
-from title_channel import PROJECT, _stream
+from compare import Refused, explore, load_profile, _stream
+from owned_explorer_pipe import (
+    OwnedPort, STORY_FRAMEBUFFER_CI, STORY_FRAMEBUFFER_FLAG, STORY_FRAMEBUFFER_SCRIPT, _check,
+    _IncompleteMedia, _story_framebuffer_env, start_owned_port, PROJECT,
+)
 
 _CODES = {"new_game": b"N", "advance": b"A"}
 _PREFIX = b"ENTIS_GENERATED_STORY_INK_V1 "

@@ -8,11 +8,11 @@ import struct
 import wave
 
 from canvas_phase_window import phase_action_rows
-from compare import load_profile
+from compare import load_profile, _stream
 from owned_explorer_pipe import (
     _check, _IncompleteMedia, OwnedPort, OWNED_CONTINUATION_ACTIONS, start_owned_port, walk_owned_actions,
+    PROJECT,
 )
-from title_channel import PROJECT, _stream
 
 FLAG = "--generated-siglus-frontier-v1"
 PREFIX = b"SIGLUS_GENERATED_FRONTIER_V1 "

@@ -12,14 +12,17 @@ import tempfile
 import zipfile
 
 from adapters import entis_yosuga_native as native
-from compare import (Refused, _discovery_view, _header, _mismatch, _state_key, compare,
-                     load_profile, read_trace)
+from compare import (
+    Refused, _discovery_view, _header, _mismatch, _state_key, compare, load_profile, read_trace,
+    accepted_action, scene_state,
+)
 from owned_explorer_pipe import walk_owned_actions
 from stage_entis_original import stage
-from title_channel import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, ENTIS_PORT_REFUSALS,
-                           ENTIS_SUCCESSOR_CATALOG_STATES, _ENTIS_INPUT_EVENTS, TitlePortFailure,
-                           accepted_action, scene_state, start_entis_authored_input_port,
-                           start_entis_authored_title_port)
+from adapters.entis_port import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, ENTIS_PORT_REFUSALS,
+    ENTIS_SUCCESSOR_CATALOG_STATES, _ENTIS_INPUT_EVENTS, start_entis_authored_input_port,
+    start_entis_authored_title_port,
+)
+from title_channel import TitlePortFailure
 from native.windows_yosuga_inline import (DIALOGUE_EMPTY_LATCH_REASONS, DIALOGUE_PHASE_PREFIX,
                                           DIALOGUE_PHASES, DIALOGUE_WITNESS_REASONS)
 

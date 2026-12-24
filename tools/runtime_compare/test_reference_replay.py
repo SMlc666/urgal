@@ -9,10 +9,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from compare import load_profile
+from compare import load_profile, _stream, accepted_action
 from owned_explorer_pipe import OwnedPort
 from reference_replay import MAX_RECORDING_BYTES, replay_owned_semantic_reference, replay_recorded_reference
-from title_channel import _stream, accepted_action
 
 _PROFILE = load_profile(_stream({
     "schema": 1, "id": "offline_recording_fixture",
@@ -440,11 +439,11 @@ class RecordedReferenceTests(unittest.TestCase):
 
 class OwnedSemanticReplayAdmissionTests(unittest.TestCase):
     def test_named_entis_modal_scope_rejects_unmapped_or_incompatible_recording(self):
-        from title_channel import _entis_named_modal_state
+        from adapters.entis_port import _entis_named_modal_state
 
         valid = {"scene": "front_modal", "modal_depth": 1, "modal_kind": "config"}
         self.assertEqual(_entis_named_modal_state(valid)["fields"], valid)
-        with patch("title_channel.start_entis_authored_input_port") as launch:
+        with patch("adapters.entis_port.start_entis_authored_input_port") as launch:
             for kind, depth in (("none", 1), ("save", 1), ("unknown", 1), (True, 1),
                                 ("config", True), ("load", 0), ("load", 65)):
                 with self.subTest(kind=kind, depth=depth):
@@ -478,7 +477,7 @@ class OwnedSemanticReplayAdmissionTests(unittest.TestCase):
                 edge["ready"]["state"]["fields"] = {"scene": "rhythm_ready", "selection": selection}
                 edge["window"][2] = edge["ready"]["state"]
                 raw = json.dumps(doc).encode("ascii")
-                with patch("title_channel.start_hy_authored_pointer_port") as launch:
+                with patch("adapters.hy_port.start_hy_authored_pointer_port") as launch:
                     report = replay_owned_semantic_reference(
                         "hy", BytesIO(raw), reference_identity=_PROFILE["left"], source="generated_fixture",
                         expected_sha256=sha256(raw).hexdigest(), godot=None, game=None, project=None,
@@ -494,7 +493,7 @@ class OwnedSemanticReplayAdmissionTests(unittest.TestCase):
             ("entis", "start_entis_authored_input_port", {"scene": "front_modal", "modal_depth": 65},
              {"scene": "front_modal", "modal_depth": 1}),
         ):
-            with self.subTest(engine=engine), patch(f"title_channel.{factory}") as launch:
+            with self.subTest(engine=engine), patch(f"adapters.{engine}_port.{factory}") as launch:
                 doc = _recording("choose_a")
                 for state, pinned, reason in ((invalid, True, "recording_scope"),
                                                (invalid, False, "recording_pin"),

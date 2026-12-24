@@ -1025,7 +1025,22 @@ func _check_title_request_framing() -> void:
 				if win_padding and not block.is_empty():
 					block.resize(count)
 				return block
-			_check(TitleChannel._read_request(reader, nonce) == entry[1], "Require one exact title request and EOF")
+			_check(OwnedWire.read_single_request(reader, nonce, TitleChannel.ACTIONS) == entry[1], "Require one exact title request and EOF")
+	# The continuing protocol must bind the current step and leave subsequent
+	# bytes for the next parked offer (unlike the single-shot EOF rule).
+	var expected := nonce + ":2:"
+	for entry: Array in [[expected + "F" + nonce + ":3:B", "F"],
+			[nonce + ":1:F", ""], [expected, ""]]:
+		var payload: PackedByteArray = String(entry[0]).to_ascii_buffer()
+		var offset: Array[int] = [0]
+		var reader := func(count: int) -> PackedByteArray:
+			var finish := mini(offset[0] + count, payload.size())
+			var block := payload.slice(offset[0], finish)
+			offset[0] = finish
+			return block
+		_check(OwnedWire.read_code(reader, expected) == entry[1], "Require current retained nonce and step")
+		if not String(entry[1]).is_empty():
+			_check(offset[0] == expected.length() + 1, "Do not consume the next retained request")
 
 
 func _observe_title_canvas(host: UrgalLauncher, p: KogadoHyMainPlayer, offer: Dictionary,

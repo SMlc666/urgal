@@ -1680,7 +1680,7 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
             return json.dumps({"first": {"kind": "original_not_run"}, "original": "not_run",
                                "right": {**right, **extra}, "status": "not_run"}, sort_keys=True, separators=(",", ":"))
 
-        from title_channel import _HY_RHYTHM_WINDOW_FIELDS, _HY_RHYTHM_WINDOW_REFUSALS
+        from adapters.hy_port import _HY_RHYTHM_WINDOW_FIELDS, _HY_RHYTHM_WINDOW_REFUSALS
 
         observed = {"status": "observed", "note_motion": "bounced", "treble": "animated",
                     "upper_art": "matched_samples", "software_mix": "nonquiet", "key_voice": "started"}
@@ -2058,7 +2058,7 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         for rows, code in (([literal], 0), ([literal], 2), ([literal, literal], 3), ([], 3)):
             self.assertFalse(accepted(rows, code))
         from compare_entis_owned import _PORT_TITLE_FAILURES, _PORT_TITLE_TIMEOUTS
-        from title_channel import ENTIS_PORT_REFUSALS
+        from adapters.entis_port import ENTIS_PORT_REFUSALS
         reasons = ENTIS_PORT_REFUSALS | frozenset(_PORT_TITLE_FAILURES.values()) | frozenset(
             _PORT_TITLE_TIMEOUTS.values()) | {
                 "profile_unavailable", "unexpected_port_codec", "entis_codec_unavailable", "unverified_port_tree",

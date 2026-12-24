@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -40,6 +41,45 @@ class CiRoutes(unittest.TestCase):
                          {"urgal"})
         self.assertEqual(self.selected("android", "pull_request", branch="experiment",
                                        paths=["native/cores/siglus/build_android.sh"]), set())
+
+    def test_siglus_live_frontier_direct_dependencies_are_routed(self):
+        # This is the real native/Godot lane; the generic runtime lane skips
+        # these subprocess cases without its fixture generator and Godot env.
+        workflow = POLICY.parents[1] / ".github/workflows/siglus-core-ci.yml"
+        header = workflow.read_text(encoding="utf-8").split("\npermissions:", 1)[0]
+        dependencies = (
+            "tools/runtime_compare/canvas_phase_window.py",
+            "tools/runtime_compare/compare.py",
+            "tools/runtime_compare/owned_explorer_pipe.py",
+            "tools/runtime_compare/drivers/owned_canvas_window.gd",
+            "tools/runtime_compare/drivers/owned_explorer_wire.gd",
+            "tools/runtime_compare/drivers/owned_mixer_window.gd",
+            "tools/runtime_compare/drivers/siglus_generated_frontier.gd",
+            "tools/runtime_compare/siglus_generated_frontier.py",
+            "tools/runtime_compare/test_siglus_generated_frontier.py",
+            "tools/runtime_compare/test_siglus_selbtn_frontier.py",
+            "tests/fixture_audio_retirement.gd",
+            "scenes/urgal_main.tscn",
+            "engines/builtin_launcher.gd",
+            "core/launcher/urgal_launcher.gd",
+            "project.godot",
+            "urgal.gdextension",
+            "native/src/urgal_core_loader.cpp",
+        )
+        by_event = {}
+        for event in ("pull_request", "push"):
+            match = re.search(rf"(?m)^  {event}:\n    paths:\n((?:      - [^\n]+\n)+)", header)
+            self.assertIsNotNone(match, f"missing {event} path filters")
+            filters = [json.loads(line.removeprefix("      - "))
+                       for line in match.group(1).splitlines()]
+            self.assertEqual(len(filters), len(set(filters)), event)
+            by_event[event] = set(filters)
+            rule = {event: {"paths": filters}}
+            for path in dependencies:
+                with self.subTest(event=event, path=path):
+                    self.assertTrue(selects(rule, event, "main", [path], "", "siglus"))
+            self.assertFalse(selects(rule, event, "main", ["docs/GENERAL.md"], "", "siglus"))
+        self.assertEqual(by_event["pull_request"], by_event["push"])
 
     def test_save_source_uses_the_windows_godot_contract(self):
         self.assertEqual(self.selected("platform", "pull_request", paths=["addons/urgal_core/save/save_sandbox.gd"]), {"windows_save"})

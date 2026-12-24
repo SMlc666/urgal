@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from contextlib import ExitStack
+from io import BytesIO
 import hashlib
 import json
 import re
@@ -18,6 +19,18 @@ KINDS = {"bool": bool, "int": int, "str": str}
 
 class Refused(ValueError):
     """Fixed diagnostics, never arbitrary trace content."""
+
+
+def scene_state(scene, t_us=0):
+    return {"event": "scene.ready", "t_us": t_us, "fields": {"scene": scene}}
+
+
+def accepted_action(name):
+    return {"event": "action.accepted", "t_us": 0, "fields": {"name": name}}
+
+
+def _stream(*rows):
+    return BytesIO(b"".join(json.dumps(row, separators=(",", ":")).encode("ascii") + b"\n" for row in rows))
 
 
 def _require(ok, reason):

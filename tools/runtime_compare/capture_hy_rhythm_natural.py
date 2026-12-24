@@ -306,7 +306,8 @@ class RetainedNatural:
         window = ((self.canvas_open_ns, self.canvas_end_ns)
                   if packet is not None and type(self.canvas_open_ns) is type(self.canvas_end_ns) is int
                   and self.armed_ns < self.canvas_open_ns < self.canvas_end_ns else None)
-        return {"receipt": self.verdict, "trace": packet, "host_window": window}
+        return {"receipt": self.verdict, "trace": packet, "host_window": window,
+                "canvas_summary": self.canvas.summary()}
 
 
 def _title_wgc_status(status):

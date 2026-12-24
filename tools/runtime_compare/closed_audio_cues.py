@@ -7,8 +7,7 @@ No packet authenticates its source, selects a game, or claims native output.
 """
 import re
 
-from compare import compare
-from title_channel import _stream
+from compare import compare, _stream
 
 BOUNDARY = "godot_software_stereo_bus_mix"
 _TOKEN = re.compile(r"[a-z][a-z0-9_]{0,31}")

@@ -5,10 +5,10 @@ import os
 from pathlib import Path
 import unittest
 
-from compare import Refused, _json, compare, explore, load_profile
+from compare import Refused, _json, compare, explore, load_profile, _stream
 from generated_explorer_pipe import GENERATED_GODOT, _GeneratedPort, generated_port
 from hy_owned_rhythm_rows import FIELDS as _FIELDS, NOTE as _EVENT, VISUAL_FIELDS, note_occurrence_rows
-from title_channel import _HY_POINTER_EVENTS, _hy_pointer_state, _stream
+from adapters.hy_port import _HY_POINTER_EVENTS, _hy_pointer_state
 
 _PREFIX = b"HY_OWNED_NOTE_EPISODE "
 

@@ -12,8 +12,9 @@ import tempfile
 
 from compare import Refused
 from owned_explorer_pipe import OWNED_CONTINUATION_ACTIONS, OwnedPortFailure, walk_owned_actions
-from title_channel import (HY_POINTER_ADAPTER, HY_POINTER_REFUSALS, _HY_POINTER_EVENTS,
-                           start_hy_authored_pointer_port)
+from adapters.hy_port import (HY_POINTER_ADAPTER, HY_POINTER_REFUSALS, _HY_POINTER_EVENTS,
+    start_hy_authored_pointer_port,
+)
 from native.hy_sr_dispatch import EXE_SHA256
 from native.hy_first_l_optics import PACK_DIGEST, PACK_SIZE
 

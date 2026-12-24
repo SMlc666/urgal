@@ -12,8 +12,7 @@ from unittest.mock import patch
 
 from compare import Refused
 from owned_explorer_pipe import OwnedActionWindow
-from title_channel import (
-    HY_POINTER_ADAPTER, _HY_POINTER_EVENTS, _hy_natural_port_type,
+from adapters.hy_port import (HY_POINTER_ADAPTER, _HY_POINTER_EVENTS, NaturalPort,
     _hy_natural_window, _hy_pointer_state, start_hy_authored_pointer_port,
 )
 
@@ -106,7 +105,7 @@ send({"kind":"closed","nonce":nonce,"step":1})
                 with subprocess.Popen([sys.executable, "-c", child, nonce, case, json.dumps(row)],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL) as proc:
-                    port = _hy_natural_port_type()(
+                    port = NaturalPort(
                         proc, {}, nonce, b"HY_POINTER_CHANNEL_V1 ", {"play": b"P"},
                         partial(_hy_pointer_state, rhythm_entry=True), timeout=3, action_limit=8,
                         action_window=OwnedActionWindow("play", 4, _hy_natural_window))
