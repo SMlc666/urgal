@@ -436,6 +436,56 @@ void call_core_host_observe_input(void*, GDExtensionClassInstancePtr instance, c
     set_return_string(r_ret, value);
 }
 
+void call_core_host_observe_selbtn(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*,
+                                   GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
+    const auto* ext = (inst && can_enter_core(*inst)) ? selbtn_observation_api(inst->api) : nullptr;
+    if (!ext || !inst->core_instance) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    UrgalSelbtnObservationV1 row{};
+    row.struct_size = static_cast<uint32_t>(sizeof(row));
+    constexpr auto exact = (uint64_t{1} << 53) - 1;
+    if (ext->observe_selbtn(inst->core_instance, &row) != URGAL_CORE_OK ||
+        row.struct_size != sizeof(row) || !row.frame_index ||
+        row.frame_index != inst->frame_index || row.frame_index > exact ||
+        row.wait_sequence > exact || row.delivered_sequence > exact || row.consumed_sequence > exact ||
+        row.scope > URGAL_SELBTN_SCOPE_HELD || row.choice_count > URGAL_SELBTN_MAX_CHOICES ||
+        bool(row.scope) != bool(row.wait_sequence) ||
+        (row.scope != URGAL_SELBTN_SCOPE_OFFERS && row.choice_count) ||
+        (row.scope == URGAL_SELBTN_SCOPE_HELD ? row.held_slot >= URGAL_SELBTN_MAX_CHOICES : row.held_slot != 0) ||
+        (row.delivered_sequence ? row.delivered_slot >= URGAL_SELBTN_MAX_CHOICES : row.delivered_slot != 0) ||
+        (row.consumed_sequence ? (row.consumed_sequence != row.delivered_sequence ||
+                                row.consumed_slot != row.delivered_slot) : row.consumed_slot != 0)) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    bool seen[URGAL_SELBTN_MAX_CHOICES]{};
+    std::string choices = "[";
+    for (uint32_t i = 0; i < row.choice_count; ++i) {
+        const auto& choice = row.choices[i];
+        if (choice.slot >= URGAL_SELBTN_MAX_CHOICES || seen[choice.slot] ||
+            choice.left < 0 || choice.top < 0 || choice.right <= choice.left || choice.bottom <= choice.top ||
+            choice.right > int32_t(kMaxFramebufferDim) || choice.bottom > int32_t(kMaxFramebufferDim)) {
+            set_return_string(r_ret, "");
+            return;
+        }
+        seen[choice.slot] = true;
+        if (i) choices += ",";
+        choices += "[" + std::to_string(choice.slot) + "," + std::to_string(choice.left) +
+            "," + std::to_string(choice.top) + "," + std::to_string(choice.right) +
+            "," + std::to_string(choice.bottom) + "]";
+    }
+    choices += "]";
+    const std::string value = "{\"schema\":1,\"frame\":" + std::to_string(row.frame_index) +
+        ",\"scope\":" + std::to_string(row.scope) + ",\"wait_sequence\":" + std::to_string(row.wait_sequence) +
+        ",\"held_slot\":" + std::to_string(row.held_slot) + ",\"delivered_sequence\":" + std::to_string(row.delivered_sequence) +
+        ",\"delivered_slot\":" + std::to_string(row.delivered_slot) + ",\"consumed_sequence\":" + std::to_string(row.consumed_sequence) +
+        ",\"consumed_slot\":" + std::to_string(row.consumed_slot) + ",\"choices\":" + choices + "}";
+    set_return_string(r_ret, value);
+}
+
 // push_input_event(kind, code, x, y, pressed):
 //   kind 0: pointer move   (x, y, button=code)
 //   kind 1: pointer button (pressed ? DOWN : UP, x, y, button=code)
@@ -855,6 +905,7 @@ void register_core_host_bindings() {
             {{"dt_ms", GDEXTENSION_VARIANT_TYPE_INT}, {"virtual_clock_ms", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "get_frame_index", call_core_host_get_frame_index, GDEXTENSION_VARIANT_TYPE_INT, {});
         register_method(cls, "observe_input_json", call_core_host_observe_input, GDEXTENSION_VARIANT_TYPE_STRING, {});
+        register_method(cls, "observe_selbtn_json", call_core_host_observe_selbtn, GDEXTENSION_VARIANT_TYPE_STRING, {});
         register_method(cls, "push_input_event", call_core_host_push_input_event, GDEXTENSION_VARIANT_TYPE_BOOL,
             {{"kind", GDEXTENSION_VARIANT_TYPE_INT}, {"code", GDEXTENSION_VARIANT_TYPE_INT},
              {"x", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"y", GDEXTENSION_VARIANT_TYPE_FLOAT},

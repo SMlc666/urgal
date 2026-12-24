@@ -32,6 +32,15 @@ inline const UrgalCoreInputObservationApiV1* input_observation_api(const UrgalCo
            extended->observation_reserved == 0 && extended->observe_input ? extended : nullptr;
 }
 
+/** The second tail retains the entire old optional input observation prefix. */
+inline const UrgalCoreSelbtnObservationApiV1* selbtn_observation_api(const UrgalCoreApiV1* api) noexcept {
+    if (!input_observation_api(api) ||
+        api->struct_size < sizeof(UrgalCoreSelbtnObservationApiV1)) return nullptr;
+    const auto* extended = reinterpret_cast<const UrgalCoreSelbtnObservationApiV1*>(api);
+    return extended->selbtn_version == URGAL_CORE_SELBTN_OBSERVATION_VERSION_1 &&
+           extended->selbtn_reserved == 0 && extended->observe_selbtn ? extended : nullptr;
+}
+
 /**
  * Cross-platform selective on-demand engine core loader.
  *

@@ -12,7 +12,7 @@ use std::io;
 use std::path::Path;
 
 use siglus_scene_vm::formats::keys::GAMEEXE_KEY;
-use siglus_scene_vm::runtime::constants::cd;
+use siglus_scene_vm::runtime::constants::{cd, op};
 use siglus_scene_vm::runtime::forms::codes;
 
 fn put(out: &mut [u8], word: usize, value: usize) {
@@ -41,6 +41,10 @@ pub fn gameexe_with_size(width: u32, height: u32, menu: &str) -> Vec<u8> {
     let text = format!(
         "#SCREEN_SIZE={width},{height}\r\n#START_SCENE=\"start\",0\r\n#MENU_SCENE=\"{menu}\",0\r\n"
     );
+    gameexe_from_text(&text)
+}
+
+fn gameexe_from_text(text: &str) -> Vec<u8> {
     let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let packed = literals(&utf16);
     let mut out = vec![0; 8]; // native header version=0, exe-key mode=0
@@ -464,6 +468,78 @@ pub fn write_siglus_observe_inputs_fixture(dir: &Path, short: bool) -> io::Resul
         dir.join("Gameexe.dat"),
         gameexe_with_size(160, 120, "start"),
     )
+}
+
+/// Normal authored native menu; identical labels and an OFF hole ensure
+/// only the real original integer slot can reach the exact script successor.
+/// The late-sync variant leaves native pending delivery but not a same-step
+/// VM return. The wrong-index variant deliberately refuses slot 2.
+pub fn write_siglus_selbtn_fixture(dir: &Path, late: bool, wrong_index: bool) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut c = Code::default();
+    c.line(42);
+    let args = [
+        (codes::FM_STR, 0),
+        (codes::FM_INT, 1),
+        (codes::FM_STR, 0),
+        (codes::FM_INT, 0),
+        (codes::FM_STR, 0),
+        (codes::FM_INT, 1),
+        (codes::FM_STR, 0),
+        (codes::FM_INT, 2),
+    ];
+    c.0.push(cd::ELM_POINT);
+    c.0.push(cd::PUSH);
+    c.word(codes::FM_INT).word(codes::ELM_GLOBAL_SELBTN);
+    for (form, value) in args {
+        c.0.push(cd::PUSH);
+        c.word(form).word(value);
+    }
+    c.0.push(cd::COMMAND);
+    c.word(0).word(args.len() as i32);
+    for (form, _) in args.into_iter().rev() {
+        c.word(form);
+    }
+    c.word(0).word(codes::FM_INT).word(0); // native SELBTN read flag
+    c.0.push(cd::COPY);
+    c.word(codes::FM_INT);
+    c.0.push(cd::GOTO_FALSE);
+    c.word(1);
+    c.0.push(cd::PUSH);
+    c.word(codes::FM_INT).word(if wrong_index { 1 } else { 2 });
+    c.0.push(cd::OPERATE_2);
+    c.word(codes::FM_INT).word(codes::FM_INT);
+    c.0.push(op::EQUAL);
+    c.0.push(cd::GOTO_TRUE);
+    c.word(2);
+    c.line(999);
+    c.0.push(cd::EOF);
+    let zero = c.0.len() as i32;
+    c.0.push(cd::POP);
+    c.word(codes::FM_INT);
+    let wait = [codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE];
+    c.line(100).command(&wait, &[]);
+    c.0.push(cd::EOF);
+    let second = c.0.len() as i32;
+    c.line(200)
+        .command(
+            &[codes::ELM_GLOBAL_SCRIPT, codes::ELM_SCRIPT_SET_KEY_DISABLE],
+            &[13],
+        )
+        .command(&wait, &[]);
+    let mut body = scene_chunk(&c.eof(), &["row"]);
+    let labels = body.len();
+    for address in [0, zero, second] {
+        body.extend(address.to_le_bytes());
+    }
+    put(&mut body, 7, labels);
+    put(&mut body, 8, 3);
+    fs::write(dir.join("Scene.pck"), scene_pack(&[("start", body)]))?;
+    let close = if late { "1,500" } else { "0,0" };
+    let config = format!(
+        "#SCREEN_SIZE=160,120\r\n#START_SCENE=\"start\",0\r\n#MENU_SCENE=\"start\",0\r\n#SELBTN.CNT=1\r\n#SELBTN.0.BASE_POS=12,12\r\n#SELBTN.0.REP_POS=0,30\r\n#SELBTN.0.OPEN_ANIME=0,0\r\n#SELBTN.0.DECIDE_ANIME=0,0\r\n#SELBTN.0.CLOSE_ANIME={close}\r\n"
+    );
+    fs::write(dir.join("Gameexe.dat"), gameexe_from_text(&config))
 }
 
 // ---------------------------------------------------------------------------

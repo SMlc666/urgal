@@ -19,9 +19,14 @@ PREFIX = b"SIGLUS_GENERATED_FRONTIER_V1 "
 NATIVE_FLAG = "--generated-siglus-native-frontier-v1"
 NATIVE_PREFIX = b"SIGLUS_NATIVE_GENERATED_FRONTIER_V1 "
 NATIVE_MODES = ("siglus_observe_inputs", "siglus_observe_inputs_short")
+SELBTN_FLAG = "--generated-siglus-selbtn-frontier-v1"
+SELBTN_PREFIX = b"SIGLUS_SELBTN_GENERATED_FRONTIER_V1 "
+SELBTN_MODES = ("siglus_selbtn", "siglus_selbtn_late", "siglus_selbtn_wrong_index")
 NATIVE_BITS = {"advance_key": 1, "advance_pointer": 2}
 SCRIPT = "tools/runtime_compare/drivers/siglus_generated_frontier.gd"
 CODES = {"advance_key": b"K", "advance_pointer": b"P"}
+SELBTN_CODES = {**CODES, **{f"select_choice_{slot}": bytes([code])
+                          for slot, code in enumerate(b"0123456789abcdef")}}
 PHASES = ("first_wait", "second_wait", "scope_end")
 FRAME_LAYER = "siglus_submitted_cpu_frame"
 AUDIO_LAYER = "godot_software_stereo_bus_mix"
@@ -51,6 +56,35 @@ def _native_state(value):
 def _native_allowed(fields):
     _native_state(fields)
     return {name for name, bit in NATIVE_BITS.items() if fields["offer_mask"] & bit}
+
+
+def _selection_state(value):
+    _check(type(value) is dict and set(value) == {"scene", "wait_sequence", "offer_mask", "choice_slots"})
+    slots = value["choice_slots"]
+    _check(type(slots) is str and len(slots) <= 48)
+    if value["scene"] == "native_selbtn":
+        seq = value["wait_sequence"]
+        _check(type(seq) is int and 0 < seq <= 2**53-1 and type(value["offer_mask"]) is int
+               and value["offer_mask"] == 0)
+        parsed = slots.split(",") if slots else []
+        _check(all(token in tuple(map(str, range(16))) for token in parsed)
+               and parsed == sorted(set(parsed), key=int))
+    else:
+        _check(slots == "")
+        _native_state({k: v for k, v in value.items() if k != "choice_slots"})
+    return {"event": "scene.ready", "t_us": 0, "fields": value}
+
+
+def _selection_allowed(fields):
+    _selection_state(fields)
+    if fields["scene"] == "native_selbtn":
+        return {f"select_choice_{slot}" for slot in fields["choice_slots"].split(",") if slot}
+    return _native_allowed({k: v for k, v in fields.items() if k != "choice_slots"})
+
+
+def _selection_accept(action, rows):
+    return (action in SELBTN_CODES and [row["event"] for row in rows] in
+            (["frame.submitted"], ["frame.submitted", "audio.cue"]))
 
 
 def _allowed(state):
@@ -123,6 +157,32 @@ class SiglusNativePort(SiglusPort):
         return window
 
 
+class SiglusSelbtnPort(SiglusPort):
+    def _window(self, state, row, action, media):
+        fields = state["fields"]
+        _check(set(self.enabled) == _selection_allowed(fields))
+        if action is None:
+            _check(fields["scene"] == "native_selbtn")
+            self._previous = dict(fields)
+            self.action_evidence = []
+            return (state,)
+        previous = self._previous
+        _check(action in _selection_allowed(previous))
+        if previous["scene"] == "native_selbtn":
+            # Selector and hard-wait IDs are distinct typed domains. Never
+            # compare their numeric generations or assert terminal on unknown.
+            _check(action.startswith("select_choice_") and
+                   (fields["scene"] == "hard_decide" or
+                    (fields["scene"] == "native_selbtn" and fields["wait_sequence"] > previous["wait_sequence"])))
+        else:
+            _check(fields["scene"] in ("scope_unobserved", "native_selbtn") or
+                   (fields["scene"] == "hard_decide" and fields["wait_sequence"] > previous["wait_sequence"]))
+        window = _window_rows(state, row["visual"], row["audio"])
+        self._previous = dict(fields)
+        self.action_evidence.append({"action": action, "events": [event["event"] for event in window[:-1]]})
+        return window
+
+
 class SiglusPhasePort(SiglusPort):
     def _media_fields(self, action):
         return set() if action is None else {"post_action"}
@@ -170,13 +230,16 @@ def _generated_port(godot, generator, profile, mode, *, negative_stale_canvas=Fa
                     level_bands=False, tone_gain=1.0, negative_muted_source=False):
     phase = mode in PHASE_MODES
     native = mode in NATIVE_MODES
+    selection = mode in SELBTN_MODES
     native_identity = native_frontier_profile()["right"]
-    _check((profile["right"] == native_identity) == native)
-    _check((mode in MODES or phase or native) and not (native and (phase_gap or level_bands)) and type(level_bands) is bool
+    selection_identity = selbtn_frontier_profile()["right"]
+    _check((profile["right"] == native_identity) == native and
+           (profile["right"] == selection_identity) == selection)
+    _check((mode in MODES or phase or native or selection) and not ((native or selection) and (phase_gap or level_bands)) and type(level_bands) is bool
            and not (phase and (negative_stale_canvas or level_bands))
            and (not phase_gap or mode == "siglus_explore_wipe")
            and (tone_gain == 1.0 or level_bands and mode == "siglus_explore" and tone_gain in (1.5, 2.0))
-           and (not negative_muted_source or (level_bands or native) and not negative_stale_canvas))
+           and (not negative_muted_source or (level_bands or native or selection) and not negative_stale_canvas))
     cue_fields = {"cue": "str", "layer": "str"}
     if level_bands:
         cue_fields["level_band"] = "str"
@@ -196,11 +259,15 @@ def _generated_port(godot, generator, profile, mode, *, negative_stale_canvas=Fa
             launch.append("--negative-muted-source")
         if negative_stale_canvas:
             launch.append("--negative-stale-canvas")
-        with start_owned_port(godot, PROJECT, SCRIPT, NATIVE_FLAG if native else FLAG, launch,
+        flag = SELBTN_FLAG if selection else NATIVE_FLAG if native else FLAG
+        prefix = SELBTN_PREFIX if selection else NATIVE_PREFIX if native else PREFIX
+        codes = SELBTN_CODES if selection else CODES
+        state = _selection_state if selection else _native_state if native else _state
+        port_type = (SiglusSelbtnPort if selection else SiglusNativePort if native else SiglusPhasePort if phase
+                     else partial(SiglusPort, level_bands=level_bands))
+        with start_owned_port(godot, PROJECT, SCRIPT, flag, launch,
                               {"schema": 1, **profile["right"], "status": "ready"},
-                              NATIVE_PREFIX if native else PREFIX, CODES, _native_state if native else _state,
-                              session_factory=(SiglusNativePort if native else SiglusPhasePort if phase else
-                                               partial(SiglusPort, level_bands=level_bands)),
+                              prefix, codes, state, session_factory=port_type,
                               action_limit=OWNED_CONTINUATION_ACTIONS) as port:
             yield port
         _check(port._closed)  # A parsed prefix alone is not a result.
@@ -247,6 +314,26 @@ def walk_siglus_native_frontier(godot, generator, mode, *, prefer_once=None):
         states, reason = walk_owned_actions(profile, port, initial, _native_allowed,
             preferred_action=prefer_once, prefer_once=prefer_once is not None,
             accept_intermediate=_accept)
+    _check(reason == "actions_unverified")
+    return {"status": "generated_port_only", "states": states,
+            "windows": port.action_evidence, "frontier": "actions_unverified"}
+
+
+def selbtn_frontier_profile():
+    profile = frontier_profile()
+    return load_profile(_stream({**profile, "id": "siglus_selbtn_generated_frontier_v1",
+        "right": {"adapter": "siglus_selbtn_generated_owned_port", "fingerprint": "siglus-native-selbtn-v1"},
+        "events": {**profile["events"], "scene.ready": {"fields":
+            {"scene": "str", "wait_sequence": "int", "offer_mask": "int", "choice_slots": "str"}}}}))
+
+
+def walk_siglus_selbtn_frontier(godot, generator, *, prefer_once=None):
+    profile = selbtn_frontier_profile()
+    with _generated_port(godot, generator, profile, "siglus_selbtn") as port:
+        initial = port.observe()["state"]["fields"]
+        states, reason = walk_owned_actions(profile, port, initial, _selection_allowed,
+            preferred_action=prefer_once, prefer_once=prefer_once is not None,
+            accept_intermediate=_selection_accept)
     _check(reason == "actions_unverified")
     return {"status": "generated_port_only", "states": states,
             "windows": port.action_evidence, "frontier": "actions_unverified"}

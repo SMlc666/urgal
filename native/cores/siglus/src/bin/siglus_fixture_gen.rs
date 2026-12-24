@@ -88,6 +88,14 @@ fn run() -> Result<(), String> {
             write_siglus_observe_inputs_fixture(&dir, engine == "siglus_observe_inputs_short")
                 .map_err(|err| format!("failed to write Siglus input fixture: {err}"))?
         }
+        "siglus_selbtn" | "siglus_selbtn_late" | "siglus_selbtn_wrong_index" => {
+            urgal_siglus_core::fixture::write_siglus_selbtn_fixture(
+                &dir,
+                engine == "siglus_selbtn_late",
+                engine == "siglus_selbtn_wrong_index",
+            )
+            .map_err(|err| format!("failed to write native selection fixture: {err}"))?
+        }
         "siglus_explore_wipe" | "siglus_explore_cut" => {
             let ms = if engine == "siglus_explore_wipe" {
                 96
@@ -108,7 +116,7 @@ fn run() -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_raster|reallive|avg32|uk2)"
+                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index]|siglus_raster|reallive|avg32|uk2)"
             ));
         }
     }

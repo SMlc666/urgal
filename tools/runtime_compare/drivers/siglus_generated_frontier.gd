@@ -28,6 +28,9 @@ const PREFIX := "SIGLUS_GENERATED_FRONTIER_V1 "
 const FLAG := "--generated-siglus-frontier-v1"
 const NATIVE_FLAG := "--generated-siglus-native-frontier-v1"
 const NATIVE_PREFIX := "SIGLUS_NATIVE_GENERATED_FRONTIER_V1 "
+const SELBTN_FLAG := "--generated-siglus-selbtn-frontier-v1"
+const SELBTN_PREFIX := "SIGLUS_SELBTN_GENERATED_FRONTIER_V1 "
+const SELBTN_CODES := "0123456789abcdef"
 const NATIVE_BITS := {"advance_key": 1, "advance_pointer": 2}
 const CODES := {"K": "advance_key", "P": "advance_pointer"}
 const MIX_FRAMES := 7200
@@ -50,6 +53,10 @@ var _negative_phase_gap := false
 var _omitted_phase_sample := false
 var _audio_level_bands := false
 var _native_mode := false
+var _selbtn_mode := false
+var _selbtn_offer := {}
+var _selbtn_held := {}
+var _selbtn_expected := {}
 var _native_withhold_mixer_owner := false
 var _native_record := {}
 var _native_expected := {}
@@ -108,6 +115,7 @@ func _native_tick(image: Image, frame: int) -> String:
 	if (raw.scope == 0 and (raw.wait_sequence != 0 or raw.offers != 0)) \
 			or (raw.scope == 1 and raw.wait_sequence == 0):
 		return ""
+	var hard_release := not _native_expected.is_empty()
 	if _native_expected.is_empty():
 		if raw.consumed != 0:
 			return ""
@@ -116,6 +124,56 @@ func _native_tick(image: Image, frame: int) -> String:
 				or (raw.scope == 1 and raw.wait_sequence <= _native_expected.sequence):
 			return ""
 		_native_expected = {}
+	if _selbtn_mode:
+		var selection := _read_selection(frame, image.get_size())
+		if selection.is_empty():
+			return ""
+		if not _selbtn_expected.is_empty():
+			if selection.delivered_sequence != _selbtn_expected.sequence \
+					or selection.consumed_sequence != _selbtn_expected.sequence \
+					or selection.delivered_slot != _selbtn_expected.slot \
+					or selection.consumed_slot != _selbtn_expected.slot:
+				return ""
+			var hard_successor: bool = selection.scope == 0 and raw.scope == 1
+			var selection_successor: bool = selection.scope == 1 and raw.scope == 0 \
+					and selection.wait_sequence > _selbtn_expected.sequence
+			if not hard_successor and not selection_successor:
+				return ""
+			# Native result, actual synchronous VM int return, then a fresh
+			# admitted successor. CPU and mixer settlement are still separate.
+			_selbtn_expected = {}
+		elif selection.delivered_sequence != 0 or selection.consumed_sequence != 0:
+			return ""
+		if not _selbtn_held.is_empty():
+			if selection.scope != 2 or selection.wait_sequence != _selbtn_held.sequence \
+					or selection.held_slot != _selbtn_held.slot or raw.scope != 0 or raw.consumed != 0:
+				return ""
+			# A real press may visibly highlight the row. This sample proves
+			# the held native owner, not unchanged pixels or an available offer.
+			return state
+		if selection.scope == 1:
+			if raw.scope != 0 or (raw.consumed != 0 and not hard_release):
+				return ""
+			var admitted := {}
+			for choice: Array in selection.choices:
+				if int(choice[0]) < SELBTN_CODES.length():
+					admitted[int(choice[0])] = choice
+			var slots := PackedStringArray()
+			for slot: int in admitted:
+				slots.append(str(slot))
+			var key := "selbtn:%d:%s" % [selection.wait_sequence, ",".join(slots)]
+			var selection_pixels := image.get_data()
+			if selection_pixels.is_empty() or (key == _native_state and \
+					(selection_pixels != _native_pixels or admitted != _selbtn_offer.get("rows"))):
+				return ""
+			_selbtn_offer = {"sequence": selection.wait_sequence, "rows": admitted, "slots": ",".join(slots)}
+			_native_record = raw
+			_native_state = key
+			_native_pixels = selection_pixels
+			return key
+		if selection.scope != 0:
+			return ""
+		_selbtn_offer = {}
 	var state_key := "%d:%d:%d" % [raw.scope, raw.wait_sequence, raw.offers]
 	var pixels := image.get_data()
 	if pixels.is_empty() or (state_key == _native_state and pixels != _native_pixels):
@@ -126,13 +184,100 @@ func _native_tick(image: Image, frame: int) -> String:
 	return state_key
 
 
+func _read_selection(frame: int, size: Vector2i) -> Dictionary:
+	if not engine.core_host.has_method("observe_selbtn_json"):
+		return {}
+	var encoded := String(engine.core_host.call("observe_selbtn_json"))
+	if encoded.is_empty():
+		return {}
+	var raw: Variant = JSON.parse_string(encoded)
+	if not raw is Dictionary or raw.size() != 10 or not raw.get("choices") is Array:
+		return {}
+	for key in ["schema", "frame", "scope", "wait_sequence", "held_slot", "delivered_sequence", "delivered_slot", "consumed_sequence", "consumed_slot"]:
+		var value: Variant = raw.get(key)
+		if typeof(value) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(float(value)) \
+				or value < 0 or value > 9007199254740991 or float(int(value)) != float(value):
+			return {}
+		raw[key] = int(value)
+	if raw.schema != 1 or raw.frame != frame or raw.scope not in [0, 1, 2] \
+			or (raw.scope == 0) != (raw.wait_sequence == 0) or raw.choices.size() > 128 \
+			or (raw.scope != 1 and not raw.choices.is_empty()) \
+			or (raw.scope == 2 and raw.held_slot >= 128) or (raw.scope != 2 and raw.held_slot != 0) \
+			or (raw.delivered_sequence == 0 and raw.delivered_slot != 0) or raw.delivered_slot >= 128 \
+			or (raw.consumed_sequence == 0 and raw.consumed_slot != 0) \
+			or (raw.consumed_sequence != 0 and (raw.consumed_sequence != raw.delivered_sequence or raw.consumed_slot != raw.delivered_slot)):
+		return {}
+	var previous := -1
+	for choice: Variant in raw.choices:
+		if not choice is Array or choice.size() != 5:
+			return {}
+		for i in range(5):
+			if typeof(choice[i]) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(float(choice[i])) \
+					or choice[i] < 0 or choice[i] > 16384 or float(int(choice[i])) != float(choice[i]):
+				return {}
+			choice[i] = int(choice[i])
+		if choice[0] <= previous or choice[0] >= 128 or choice[1] >= choice[3] or choice[2] >= choice[4] \
+				or choice[3] > size.x or choice[4] > size.y:
+			return {}
+		previous = choice[0]
+	return raw
+
+
+func _codes() -> Dictionary:
+	var result := CODES.duplicate()
+	if _selbtn_mode:
+		for i in range(SELBTN_CODES.length()):
+			result[SELBTN_CODES[i]] = "select_choice_%d" % i
+	return result
+
+
+func _selection_gesture(action: String, pressed: bool) -> bool:
+	var slot := int(action.trim_prefix("select_choice_"))
+	if pressed:
+		if not _selbtn_held.is_empty() or not _selbtn_offer.get("rows", {}).has(slot):
+			return false
+		var row: Array = _selbtn_offer.rows[slot]
+		var rect := fb.get_global_rect()
+		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
+			return false
+		# Invert the actual aspect-preserving TextureRect mapping, not a
+		# stretch across letterboxed bars. Check the normal mapping back to
+		# the intended interior game pixel before sending any input.
+		var center := Vector2i(floori((row[1] + row[3]) * 0.5), floori((row[2] + row[4]) * 0.5))
+		var logical := Vector2(fb.logical_size)
+		var scale_factor := minf(rect.size.x / logical.x, rect.size.y / logical.y)
+		var offset := rect.position + (rect.size - logical * scale_factor) * 0.5
+		var position := offset + (Vector2(center) + Vector2(0.5, 0.5)) * scale_factor
+		if fb.screen_to_logical(position) != center:
+			return false
+		_selbtn_held = {"sequence": _selbtn_offer.sequence, "slot": slot, "position": position}
+	elif _selbtn_held.is_empty() or _selbtn_held.slot != slot:
+		return false
+	var click := InputEventMouseButton.new()
+	click.position = _selbtn_held.position
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = pressed
+	if not engine.host_input(click):
+		return false
+	if not pressed:
+		_selbtn_expected = {"sequence": _selbtn_held.sequence, "slot": _selbtn_held.slot}
+		_selbtn_held = {}
+	return true
+
+
 func _map_state(value: String) -> Dictionary:
 	if not _native_mode:
 		return {"scene": value}
 	if value != _native_state or _native_record.is_empty():
 		return {}
-	return {"scene": "hard_decide" if _native_record.scope == 1 else "scope_unobserved",
+	if _selbtn_mode and not _selbtn_offer.is_empty():
+		return {"scene": "native_selbtn", "wait_sequence": _selbtn_offer.sequence,
+			"offer_mask": 0, "choice_slots": _selbtn_offer.slots}
+	var result := {"scene": "hard_decide" if _native_record.scope == 1 else "scope_unobserved",
 		"wait_sequence": _native_record.wait_sequence, "offer_mask": _native_record.offers}
+	if _selbtn_mode:
+		result["choice_slots"] = ""
+	return result
 
 
 func _key(code: Key, pressed: bool) -> bool:
@@ -147,6 +292,8 @@ func _key(code: Key, pressed: bool) -> bool:
 func _gesture(action: String, pressed: bool) -> bool:
 	if not _owned():
 		return false
+	if _selbtn_mode and action.begins_with("select_choice_"):
+		return _selection_gesture(action, pressed)
 	# Use the regular host input method (Siglus viewport→ABI bridge).
 	# The generated pointer action depends on the viewport rect, not a
 	# per-game named control or absolute coordinates.
@@ -169,9 +316,13 @@ func observe() -> Dictionary:
 		return {}
 	if _native_mode:
 		if state.is_empty() or state != _native_state or not _native_expected.is_empty() \
-				or _native_record.consumed != 0:
+				or _native_record.consumed != 0 or not _selbtn_held.is_empty() or not _selbtn_expected.is_empty():
 			return {}
 		var candidates: Array[String] = []
+		if _selbtn_mode and not _selbtn_offer.is_empty():
+			for slot: int in _selbtn_offer.rows:
+				candidates.append("select_choice_%d" % slot)
+			return {"state": state, "ticket": ticket, "catalog_complete": false, "candidates": candidates}
 		for action: String in NATIVE_BITS:
 			if (int(_native_record.offers) & int(NATIVE_BITS[action])) != 0:
 				candidates.append(action)
@@ -241,7 +392,7 @@ func submit(lease: int, action: String) -> Dictionary:
 		_refusal = "release_settlement"
 		origin = Time.get_ticks_usec()
 		if _gesture(action, false):
-			if _native_mode:
+			if _native_mode and not action.begins_with("select_choice_"):
 				_native_expected = {"bit": NATIVE_BITS[action], "sequence": _native_record.wait_sequence}
 			# Negative control suppresses only the submission witness.
 			# The native release and launcher render tick still execute.
@@ -342,11 +493,12 @@ func _submit_phase(action: String) -> Dictionary:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() < 3 or args.size() > 5 or args[0] not in [FLAG, NATIVE_FLAG] or not WIRE.is_nonce(args[1]) \
+	if args.size() < 3 or args.size() > 5 or args[0] not in [FLAG, NATIVE_FLAG, SELBTN_FLAG] or not WIRE.is_nonce(args[1]) \
 			or not args[2].begins_with("--game-dir="):
 		quit(2)
 		return
-	_native_mode = args[0] == NATIVE_FLAG
+	_selbtn_mode = args[0] == SELBTN_FLAG
+	_native_mode = args[0] == NATIVE_FLAG or _selbtn_mode
 	var options := args.slice(3)
 	for option: String in options:
 		if option not in ["--negative-stale-canvas", "--owned-audio-level", "--negative-muted-source",
@@ -396,7 +548,8 @@ func _run() -> void:
 	var playback_bound := retirement.watch(engine._audio_player)
 	state = _tick_state()
 	if (not _native_mode and state != "first_wait") \
-			or (_native_mode and (state.is_empty() or _native_record.get("scope") != 1)) or _tick_state() != state \
+			or (_native_mode and not _selbtn_mode and (state.is_empty() or _native_record.get("scope") != 1)) \
+			or (_selbtn_mode and (state.is_empty() or _selbtn_offer.is_empty())) or _tick_state() != state \
 			or not _key(KEY_A, true) or _tick_state() != state \
 			or not _key(KEY_A, false) or _tick_state() != state \
 			or not (await submit(-1, "advance_key")).is_empty():
@@ -407,13 +560,14 @@ func _run() -> void:
 			AudioServer.remove_bus(bus_index)
 		quit(2)
 		return
-	var prefix := NATIVE_PREFIX if _native_mode else PREFIX
+	var prefix := SELBTN_PREFIX if _selbtn_mode else (NATIVE_PREFIX if _native_mode else PREFIX)
+	var codes := _codes()
 	var map_state := _map_state
 	var visual := Callable() if _phase_window else func(receipt: Dictionary): return receipt.visual
 	var audio := Callable() if _phase_window else func(receipt: Dictionary): return receipt.audio
 	var phases := func(receipt: Dictionary, _view: Dictionary): return receipt.get("post_action", {})
-	var step := await WIRE.serve(self, args[1], prefix, CODES, map_state, visual, audio,
-		PackedStringArray(CODES.values()), WIRE.CONTINUATION_ACTIONS, {}, false, Callable(), phases, _audio_level_bands)
+	var step := await WIRE.serve(self, args[1], prefix, codes, map_state, visual, audio,
+		PackedStringArray(codes.values()), WIRE.CONTINUATION_ACTIONS, {}, false, Callable(), phases, _audio_level_bands)
 	launcher.stop_game()
 	var clean: bool = playback_bound and await retirement.wait_for_all(self)
 	AudioServer.remove_bus(bus_index)

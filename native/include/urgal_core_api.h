@@ -304,6 +304,45 @@ typedef struct UrgalCoreInputObservationApiV1 {
     int32_t (*observe_input)(UrgalCoreInstance* instance, UrgalInputObservationV1* out_observation);
 } UrgalCoreInputObservationApiV1;
 
+/* Optional second tail. No text or complete menu catalog is exported.
+ * Scope 0 is unknown, 1 is admitted pointer offers, 2 is the actual held
+ * pointer proof. delivered is native pending result delivery; consumed is
+ * the synchronous normal VM integer return from that very producer. Neither
+ * is a settled successor or a frame/audio equivalence claim.
+ * The two receipt sequences describe this successful step only.
+ */
+#define URGAL_CORE_SELBTN_OBSERVATION_VERSION_1 1u
+#define URGAL_SELBTN_SCOPE_UNOBSERVED 0u
+#define URGAL_SELBTN_SCOPE_OFFERS 1u
+#define URGAL_SELBTN_SCOPE_HELD 2u
+#define URGAL_SELBTN_MAX_CHOICES 128u
+
+typedef struct UrgalSelbtnChoiceV1 {
+    uint32_t slot;
+    int32_t left, top, right, bottom; /* half-open game viewport rectangle */
+} UrgalSelbtnChoiceV1;
+
+typedef struct UrgalSelbtnObservationV1 {
+    uint32_t struct_size;
+    uint32_t scope;
+    uint32_t choice_count;
+    uint32_t held_slot;
+    uint64_t frame_index;
+    uint64_t wait_sequence;
+    uint64_t delivered_sequence;
+    uint64_t consumed_sequence;
+    uint32_t delivered_slot;
+    uint32_t consumed_slot;
+    UrgalSelbtnChoiceV1 choices[URGAL_SELBTN_MAX_CHOICES];
+} UrgalSelbtnObservationV1;
+
+typedef struct UrgalCoreSelbtnObservationApiV1 {
+    UrgalCoreInputObservationApiV1 input;
+    uint32_t selbtn_version;
+    uint32_t selbtn_reserved;
+    int32_t (*observe_selbtn)(UrgalCoreInstance*, UrgalSelbtnObservationV1*);
+} UrgalCoreSelbtnObservationApiV1;
+
 /*
  * Single exported entrypoint required on every Urgal dynamic core library:
  *   URGAL_CORE_API const UrgalCoreApiV1* urgal_core_get_api(uint32_t requested_abi_version);

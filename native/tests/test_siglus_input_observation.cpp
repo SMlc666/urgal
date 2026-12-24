@@ -220,10 +220,109 @@ void refused_gestures_keep_gameplay(const UrgalCoreApiV1* api, const char* game)
               next.offers == URGAL_INPUT_OFFER_PRIMARY_POINTER);
     }
 }
+
+UrgalSelbtnObservationV1 selection(const Runtime& rt) {
+    const auto* ext = urgal::selbtn_observation_api(rt.api);
+    CHECK(ext);
+    UrgalSelbtnObservationV1 row{};
+    row.struct_size = sizeof(row);
+    CHECK(ext->observe_selbtn(rt.instance, &row) == URGAL_CORE_OK);
+    CHECK(row.frame_index == rt.frame);
+    return row;
+}
+
+void selection_controls(const UrgalCoreApiV1* api, const char* game,
+                        bool late, bool wrong_index) {
+    for (const std::size_t choice_index : {0U, 1U}) {
+        if (wrong_index && choice_index == 0U) continue;
+        Runtime rt(api, game);
+        const auto* ext = urgal::selbtn_observation_api(api);
+        CHECK(ext);
+        UrgalSelbtnObservationV1 row{};
+        row.struct_size = sizeof(row);
+        CHECK(ext->observe_selbtn(rt.instance, &row) == URGAL_CORE_ERR_NOT_FOUND);
+        rt.tick();
+        row.struct_size = sizeof(row) - 1;
+        CHECK(ext->observe_selbtn(rt.instance, &row) == URGAL_CORE_ERR_ABI_MISMATCH);
+        CHECK(row.frame_index == 0);
+        const auto first = selection(rt);
+        CHECK(first.scope == URGAL_SELBTN_SCOPE_OFFERS && first.wait_sequence &&
+              first.choice_count == 2 && first.choices[0].slot == 0 &&
+              first.choices[1].slot == 2 && !first.delivered_sequence && !first.consumed_sequence);
+        const auto& target = first.choices[choice_index];
+        const auto& other = first.choices[1U - choice_index];
+        auto center_x = [](const UrgalSelbtnChoiceV1& v) {
+            return static_cast<float>(v.left + (v.right - v.left) / 2);
+        };
+        auto center_y = [](const UrgalSelbtnChoiceV1& v) {
+            return static_cast<float>(v.top + (v.bottom - v.top) / 2);
+        };
+        const auto x = center_x(target);
+        const auto y = center_y(target);
+
+        // A release without down and a native hit of another row do not
+        // deliver an action, and the original offer remains live.
+        rt.pointer(URGAL_POINTER_UP, x, y);
+        rt.tick();
+        CHECK(selection(rt).wait_sequence == first.wait_sequence);
+        CHECK(!selection(rt).delivered_sequence);
+        rt.pointer(URGAL_POINTER_DOWN, x, y);
+        row.struct_size = sizeof(row);
+        CHECK(ext->observe_selbtn(rt.instance, &row) == URGAL_CORE_ERR_NOT_FOUND);
+        rt.tick();
+        const auto held = selection(rt);
+        CHECK(held.scope == URGAL_SELBTN_SCOPE_HELD && !held.choice_count &&
+              held.wait_sequence == first.wait_sequence && held.held_slot == target.slot &&
+              !held.delivered_sequence && !held.consumed_sequence);
+        rt.pointer(URGAL_POINTER_UP, center_x(other), center_y(other));
+        rt.tick();
+        CHECK(selection(rt).wait_sequence == first.wait_sequence && !selection(rt).delivered_sequence);
+
+        rt.pointer(URGAL_POINTER_DOWN, x, y);
+        rt.tick();
+        CHECK(selection(rt).scope == URGAL_SELBTN_SCOPE_HELD &&
+              selection(rt).held_slot == target.slot);
+        rt.pointer(URGAL_POINTER_UP, x, y);
+        rt.tick();
+        const auto returned = selection(rt);
+        CHECK(returned.delivered_sequence == first.wait_sequence && returned.delivered_slot == target.slot);
+        if (late) {
+            CHECK(!returned.consumed_sequence);
+            for (int i = 0; i < 60; ++i) {
+                rt.tick();
+                CHECK(!selection(rt).consumed_sequence && !selection(rt).delivered_sequence);
+            }
+        } else {
+            CHECK(returned.consumed_sequence == first.wait_sequence && returned.consumed_slot == target.slot);
+        }
+        const auto successor = rt.observation();
+        CHECK(successor.offers == (wrong_index ? 0U : target.slot == 0U ? 3U : 2U));
+        rt.tick();
+        CHECK(!selection(rt).consumed_sequence && !selection(rt).delivered_sequence);
+    }
+
+    if (!late && !wrong_index) {
+        Runtime rt(api, game);
+        rt.tick();
+        const auto first = selection(rt);
+        const auto& row = first.choices[1];
+        const float x = static_cast<float>(row.left + (row.right - row.left) / 2);
+        const float y = static_cast<float>(row.top + (row.bottom - row.top) / 2);
+        rt.pointer(URGAL_POINTER_DOWN, x, y);
+        rt.tick();
+        rt.pointer(URGAL_POINTER_DOWN, x, y);
+        rt.tick();
+        CHECK(selection(rt).scope == URGAL_SELBTN_SCOPE_UNOBSERVED);
+        rt.pointer(URGAL_POINTER_UP, x, y);
+        rt.tick();
+        CHECK(!selection(rt).delivered_sequence && !selection(rt).consumed_sequence);
+        CHECK(rt.observation().offers == 2U); // gameplay still works
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
-    CHECK(argc == 5);
+    CHECK(argc == 5 || argc == 8);
     auto current = urgal::UrgalCoreLoader::instance().load(argv[1]);
     auto old = urgal::UrgalCoreLoader::instance().load(argv[2]);
     CHECK(current.ok() && old.ok());
@@ -246,6 +345,26 @@ int main(int argc, char** argv) {
     wrong.observe_input = nullptr;
     CHECK(urgal::input_observation_api(&wrong.base) == nullptr);
 
+    CHECK(urgal::selbtn_observation_api(old.api) == nullptr);
+    auto only_v1 = *known;
+    only_v1.base.struct_size = sizeof(only_v1);
+    CHECK(urgal::selbtn_observation_api(&only_v1.base) == nullptr &&
+          urgal::input_observation_api(&only_v1.base));
+    if (argc == 8) {
+        const auto* tail = urgal::selbtn_observation_api(current.api);
+        CHECK(tail);
+        auto bad = *tail;
+        bad.selbtn_version += 1;
+        CHECK(!urgal::selbtn_observation_api(&bad.input.base) &&
+              urgal::input_observation_api(&bad.input.base));
+        bad = *tail;
+        bad.observe_selbtn = nullptr;
+        CHECK(!urgal::selbtn_observation_api(&bad.input.base));
+        selection_controls(current.api, argv[5], false, false);
+        selection_controls(current.api, argv[6], true, false);
+        selection_controls(current.api, argv[7], false, true);
+        std::cout << "SIGLUS_SELBTN_OBSERVATION=GENERATED_NATIVE_PASS\n";
+    }
     controls(current.api, argv[3], false);
     controls(current.api, argv[4], true);
     refused_gestures_keep_gameplay(current.api, argv[3]);

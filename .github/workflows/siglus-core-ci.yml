@@ -28,6 +28,7 @@ on:
       - "tools/runtime_compare/profiles/siglus_generated_frontier.json"
       - "tools/runtime_compare/siglus_generated_frontier.py"
       - "tools/runtime_compare/test_siglus_generated_frontier.py"
+      - "tools/runtime_compare/test_siglus_selbtn_frontier.py"
       - "tests/fixture_audio_retirement.gd"
       - "core/launcher/urgal_launcher.gd"
       - "engines/siglus/**"
@@ -72,6 +73,7 @@ on:
       - "tools/runtime_compare/profiles/siglus_generated_frontier.json"
       - "tools/runtime_compare/siglus_generated_frontier.py"
       - "tools/runtime_compare/test_siglus_generated_frontier.py"
+      - "tools/runtime_compare/test_siglus_selbtn_frontier.py"
       - "tests/fixture_audio_retirement.gd"
       - "core/launcher/urgal_launcher.gd"
       - "engines/siglus/**"
@@ -182,13 +184,16 @@ jobs:
           test -f "$SO_PATH"
           "$FIXTURE_GEN" --engine siglus_observe_inputs --out "$TMP_DIR/full"
           "$FIXTURE_GEN" --engine siglus_observe_inputs_short --out "$TMP_DIR/short"
+          "$FIXTURE_GEN" --engine siglus_selbtn --out "$TMP_DIR/selection"
+          "$FIXTURE_GEN" --engine siglus_selbtn_late --out "$TMP_DIR/selection-late"
+          "$FIXTURE_GEN" --engine siglus_selbtn_wrong_index --out "$TMP_DIR/selection-wrong"
           g++ -std=c++20 -fPIC -shared -Inative/include native/tests/mock_urgal_core.cpp \
             -o "$TMP_DIR/legacy.so"
           g++ -std=c++20 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror \
             -Inative/include native/src/urgal_core_loader.cpp native/tests/test_siglus_input_observation.cpp \
             -ldl -pthread -o "$TMP_DIR/test-siglus-input-observation"
           timeout 60 "$TMP_DIR/test-siglus-input-observation" "$SO_PATH" "$TMP_DIR/legacy.so" \
-            "$TMP_DIR/full" "$TMP_DIR/short"
+            "$TMP_DIR/full" "$TMP_DIR/short" "$TMP_DIR/selection" "$TMP_DIR/selection-late" "$TMP_DIR/selection-wrong"
 
       - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and cross-implementation Lockstep E2E
         run: |
@@ -416,6 +421,8 @@ jobs:
           timeout --kill-after=10s 90s python3 -B -m unittest -v \
             test_siglus_generated_frontier.NativeOwnedWaits \
             test_siglus_generated_frontier.NativePacket test_siglus_generated_frontier.Packet
+          timeout --kill-after=10s 90s python3 -B -m unittest discover \
+            -s tools/runtime_compare -p test_siglus_selbtn_frontier.py -v
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
           "$URGAL_SIGLUS_EXPLORE_FIXTURE_GEN" --engine siglus_observe_inputs --out "$TMP_DIR/native-waits"
