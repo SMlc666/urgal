@@ -19,6 +19,7 @@ var _clip: Rect2i
 var _origin: Vector2i
 var _lane: int
 var _note: int
+var _key := "l"
 var _next: int
 var _samples: Array[Dictionary] = []
 var _frame_count := 0
@@ -28,7 +29,7 @@ var _closed := false
 
 
 func attach(fb: UrgalFramebuffer, mc: HyMusicuController, sheet: Rect2i,
-		glyph: Image, lane: int, note: int, next: int) -> bool:
+		glyph: Image, lane: int, note: int, next: int, key := "l") -> bool:
 	if not sheet.has_area() or glyph == null or glyph.get_size() != R.LETTER_SIZE or next <= note:
 		return false
 	var points := glyph_points(glyph)
@@ -43,6 +44,7 @@ func attach(fb: UrgalFramebuffer, mc: HyMusicuController, sheet: Rect2i,
 	_lane = lane
 	_note = note
 	_next = next
+	_key = key
 	_fb.canvas_submitted.connect(_on_submit)
 	_mc.key_received.connect(_on_key)
 	_mc.note_committed.connect(_on_commit)
@@ -74,12 +76,12 @@ func _on_submit(seq: int, t_us: int, image: Image) -> void:
 
 
 func _on_key(key: String, t_us: int) -> void:
-	if key.to_lower() == "l" and _mc.current_pcm_pos >= _note - PRE_UNITS and _mc.current_pcm_pos < _next:
+	if key.to_lower() == _key and _mc.current_pcm_pos >= _note - PRE_UNITS and _mc.current_pcm_pos < _next:
 		_anchor("input_received", t_us)
 
 
 func _on_commit(pcm_pos: int, key: String, _tier: int, score_delta: int, t_us: int) -> void:
-	if pcm_pos == _note and key == "l":
+	if pcm_pos == _note and key == _key:
 		_anchor("judgment", t_us, {"score_delta": score_delta})
 
 
@@ -99,12 +101,15 @@ func collecting() -> bool:
 
 
 func finish() -> Array[Dictionary]:
-	if _closed or _fb == null:
+	if _closed or _mc == null:
 		return []
 	_closed = true
-	_fb.canvas_submitted.disconnect(_on_submit)
-	_mc.key_received.disconnect(_on_key)
-	_mc.note_committed.disconnect(_on_commit)
+	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(_on_submit):
+		_fb.canvas_submitted.disconnect(_on_submit)
+	if _mc.key_received.is_connected(_on_key):
+		_mc.key_received.disconnect(_on_key)
+	if _mc.note_committed.is_connected(_on_commit):
+		_mc.note_committed.disconnect(_on_commit)
 	_anchor("window_end", Time.get_ticks_usec())
 	for record in _samples:
 		var crop: Image = record.get("crop")

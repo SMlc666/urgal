@@ -137,6 +137,8 @@ exercise SAF, or claim Siglus is playable on mobile.
 
 ## Durable tool admissions
 
+- `tools/runtime_compare/drivers/hy_owned_natural_window.gd`: retained Hy ordinary Play observer; verifies the selected chart, no-key natural judgment and scoped final CPU canvas, with missing visual evidence explicit. Reuses the existing owned pipe and comparator; no separate launcher or raw media export.
+- `tools/runtime_compare/test_hy_retained_natural.py`: bounded retained-window wire and generated ordinary Godot worker tests, including stale marker, mismatched receipt, absent visual evidence and unrelated generated chart refusal.
 - `tools/runtime_compare/siglus_mwnd_next_fixture.py`: authored two-page generated message fixture with real read flags, reveal completion and hard Enter waits; uses only the distro font, no game resources.
 - `tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd`: ordinary generated launcher continuation witness, dynamically chooses stable native wait, verifies real consumption and distinct next-page ink, records CPU service and virtual time; not original or device latency acceptance.
 - `tools/android_saf_probe/read_provider.gd`: read-only generated diagnostic provider with complete-list qualification, opaque child IDs, known-length and genuinely seekable individual FileAccess leases. Not the product SAF enable switch.

@@ -501,6 +501,212 @@ while True:
                     self.assertNotIn("semantic_observation",self.diag)
                 self.assertEqual(adapter.smoke_exit(report,self.diag),2)
 
+    def test_retained_natural_continues_actual_generated_owned_pair_twice_then_seals(self):
+        # The ordinary existing OwnedPort child protocol is real here. The
+        # original process is a generated sentinel; its native producer is
+        # independently tested in the JS memory fixtures, not run on stock.
+        import sys
+        from time import monotonic, sleep
+        from threading import Thread
+        from capture_hy_rhythm_natural import RetainedNatural, PROFILE
+        from native.hy_sr_canvas import CanvasCollector, ROI_PIXELS
+        from test_compare_hy_first_l_frames import build
+        import capture_hy_rhythm_natural as natural_host
+
+        child = r"""
+import json,os,pathlib,sys,time
+nonce, mode, sidecar = sys.argv[1:]
+(pathlib.Path(os.environ["URGAL_OWNED_EXPLORER_SAVE_DIR"])/("symphonic_rain-"+"0"*32)).mkdir()
+def send(kind,step,**fields):
+    print("HY_POINTER_CHANNEL_V1 "+json.dumps(dict(nonce=nonce,kind=kind,step=step,**fields)),flush=True)
+send("offer",0,state={"scene":"title"},enabled=["free_play","start"])
+step=0
+while True:
+    value=sys.stdin.buffer.read(len(nonce)+4)
+    prefix=(nonce+":"+str(step)+":").encode()
+    if value==prefix+b"X":
+        send("closed",step)
+        sys.exit(2 if mode=="cleanup" else 0)
+    if step==0 and value==prefix+b"F":
+        step=1
+        send("action",step,accepted="free_play",state={"scene":"song_select","selection":"SR01"},
+             enabled=["back"] if mode=="no_play" else ["play"])
+    elif step==1 and value==prefix+b"P":
+        step=2
+        if mode!="score_diff":
+            send("rhythm_natural_window",step,phase="open")
+            time.sleep(.20)
+            send("rhythm_natural_window",step,phase="closed")
+        send("action",step,accepted="play",state={"scene":"rhythm_ready","selection":"SR01"},
+             enabled=[],post_action=json.loads(sidecar))
+    else: sys.exit(2)
+"""
+        actual_popen = subprocess.Popen
+        config = json.loads(PROFILE.read_text(encoding="utf-8"))["observer"]
+        miss = {"trigger":"timeout","tier":0,"score_before":0,"score_after":0,"motion":"unresolved"}
+
+        for mode in ("same","no_overlap","score_diff","wrong_chart","no_play","wrong_worker","cleanup"):
+            with self.subTest(mode=mode):
+                self.diag.clear(); self.pids.clear(); self.apis.clear(); self.closed.clear()
+                profile=adapter.title_profile("1"*40,retained=True)
+                pair, right_children, original_children, ports, actions = {},[],[],[],[]
+                class Optics:
+                    def displacement(self, *_): return 0  # generated flat pixels only
+                natural=RetainedNatural(config,CanvasCollector(Optics()))
+                natural.native=SimpleNamespace(exports_sync=Mock())
+                natural.native.exports_sync.progress.return_value="waiting_free_play"
+
+                def wire(event,fields):
+                    natural._receive({"type":"send","payload":{"schema":1,"event":event,"fields":fields}},None)
+
+                def feed_natural():
+                    # Generated real CanvasCollector transport; no original
+                    # colors, media, or addresses. Relative clocks differ.
+                    _, records=build(natural=True,shift=1000000)
+                    records[-1]["t_us"]=records[-2]["t_us"]
+                    for row in records:
+                        r={k:v for k,v in row.items() if k!="note_dy"}
+                        frame=r["kind"]=="frame"
+                        payload={"schema":1,"event":"hy.canvas.record","record":r,
+                                 "layout":"rgb565le" if frame else None}
+                        if frame: payload["pcm_cursor"]=r["seq"]
+                        natural._receive({"type":"send","payload":payload},bytes(ROI_PIXELS*2) if frame else None)
+                    wire("hy.rhythm.judgment",miss)
+
+                @contextmanager
+                def source(*args,**kwargs):
+                    with self.owned(*args,**kwargs) as live:
+                        proc=actual_popen([sys.executable,"-u","-c","import sys;sys.stdin.buffer.read()"],
+                                          stdin=subprocess.PIPE,stdout=subprocess.DEVNULL)
+                        original_children.append(proc)
+                        self.assertIsNone(right_children[0].poll())
+                        api=live.ui.exports_sync
+                        api.await_closed_title_selector.side_effect=lambda generation,_ms: {"status":"ready","id":generation}
+                        api.await_closed_title_play.return_value={"status":"ready","id":live.pid,
+                            "selection":"SR02" if mode=="wrong_chart" else "SR01","worker":17,"window":99,
+                            "target":{"observation":1,"surface":"free_play_selector","point":[67,63],"hovered":False}}
+                        api.arm_selector_hover.return_value=True
+                        api.latest_target.return_value={"observation":2,"surface":"free_play_selector",
+                                                        "point":[67,63],"hovered":True}
+                        try: yield live
+                        finally:
+                            proc.stdin.close()
+                            self.assertEqual(proc.wait(timeout=2),0)
+
+                def original_title(_pid,_api,_name,*args,**kw):
+                    kw["pointer_audit"]["native"]={"status":"refused","release":"callback_outside",
+                        "callback":"outside_scoped","selector":"not_attempted","empty_closes":1,
+                        "close_pending":False,"native_only":{"callback":"same_empty_pump_returned",
+                            "selector":"ready","host_attributed":False}}
+                    return None,"inline_title_action_native_unverified"
+
+                def tap(_pid,**kw):
+                    self.assertIsNone(original_children[0].poll())
+                    self.assertIsNone(right_children[0].poll())
+                    self.assertTrue(kw["before_press"]())
+                    actions.append("original_play")
+                    wire("hy.rhythm.perform",{"selection":"SR01","phase":3,
+                                              "worker":18 if mode=="wrong_worker" else 17})
+
+                header, trace=build("godot",natural=True,shift=8000000)
+                rhs={"status":"observed","receipt":dict(miss,tier=1,score_after=8) if mode=="score_diff" else miss,
+                     "trace":None if mode=="score_diff" else {**header,"records":trace}}
+                def launch(argv,**kw):
+                    self.assertIn("--headless",argv)
+                    nonce=argv[argv.index("--hy-pointer-rhythm-natural-diagnostic-v1")+1]
+                    proc=actual_popen([sys.executable,"-u","-c",child,nonce,mode,json.dumps(rhs)],**kw)
+                    right_children.append(proc)
+                    return proc
+
+                @contextmanager
+                def right_factory(godot,prof,game,*,port_tree,project,progress,**opts):
+                    self.assertEqual(opts,{"diagnostic":True,"rhythm_entry":True,"natural_window":True})
+                    # Real production scoped right factory, marker reader,
+                    # receipt validator, EOF and save validation. Only the
+                    # external Godot child is a generated protocol control.
+                    with title_channel.start_hy_authored_pointer_port(godot,prof,game,port_tree=port_tree,
+                            project=project,progress=progress,**opts) as port:
+                        ports.append(port)
+                        original_play=port.actions["play"]
+
+                        @contextmanager
+                        def joined():
+                            self.assertEqual(port.history,["free_play"])
+                            self.assertIsNone(original_children[0].poll())
+                            self.assertIsNone(right_children[0].poll())
+                            actions.append("port_play")
+                            received=[]
+                            def while_open():
+                                end=monotonic()+2
+                                while not port._natural_host_window and monotonic()<end:
+                                    sleep(.001)
+                                if len(port._natural_host_window)==1:
+                                    feed_natural()
+                                    received.append(True)
+                            worker=None
+                            if mode in ("same","cleanup"):
+                                worker=Thread(target=while_open,daemon=True)
+                                worker.start()
+                            try:
+                                with original_play() as rows:
+                                    if mode in ("no_overlap","score_diff"):
+                                        feed_natural()
+                                    if worker is not None:
+                                        worker.join(timeout=2)
+                                        self.assertEqual(received,[True])
+                                    yield rows
+                            finally:
+                                if worker is not None: worker.join(timeout=2)
+                        port.actions["play"]=joined
+                        yield port
+
+                with patch.object(adapter,"verified_runtime",return_value=(None,)*4), \
+                     patch.object(adapter,"owned_hy_child",side_effect=source), \
+                     patch.object(adapter,"observe_owned_window",return_value="foreground_expected"), \
+                     patch.object(adapter,"run_title_action",side_effect=original_title), \
+                     patch.object(natural_host,"foreground_owned_client",return_value=99), \
+                     patch.object(natural_host,"monotonic_ns",return_value=1_000_000_000), \
+                     patch("time.monotonic_ns",return_value=1_000_000_000), \
+                     patch.object(natural_host,"tap_owned_client",side_effect=tap), \
+                     patch.object(adapter,"start_hy_authored_pointer_port",side_effect=right_factory), \
+                     patch.object(subprocess,"Popen",side_effect=launch):
+                    report=explore(profile,partial(adapter.start_hy_original_title,"staged",profile,self.diag,lambda _:None,
+                        natural=natural,semantic_followup=partial(adapter._retained_followup,profile,self.diag,pair,
+                                                                  lambda _:None,natural=natural)),
+                        partial(adapter._observed_port,Path(adapter.__file__),profile,adapter.ROOT,
+                            port_tree=profile["right"]["fingerprint"],project=adapter.ROOT,
+                            diagnostics=self.diag,progress=lambda _:None,retained=pair,natural=natural),
+                        max_edges=1,max_depth=1,prepare_right_first=True,continuous=True)
+                self.assertEqual(report["status"],"not_run")
+                self.assertEqual((len(right_children),len(original_children)),(1,1))
+                self.assertEqual(original_children[0].poll(),0)
+                self.assertIsNotNone(right_children[0].poll())
+                self.assertEqual(pair,{})
+                if mode=="cleanup":
+                    self.assertNotIn("rhythm_observation",self.diag)
+                    continue
+                observation=self.diag["rhythm_observation"]
+                self.assertEqual(observation["strict_comparison"],"not_run")
+                self.assertNotIn('"records"',json.dumps(observation))
+                if mode in ("wrong_chart","no_play","wrong_worker"):
+                    self.assertEqual(ports[0].history,["free_play"])
+                    self.assertEqual(actions,["original_play"] if mode=="wrong_worker" else [])
+                    self.assertEqual(observation["judgment_comparison"],"not_run")
+                    self.assertEqual(observation["render_comparison"],"not_run")
+                else:
+                    self.assertEqual(ports[0].history,["free_play","play"])
+                    self.assertEqual(actions,["original_play","port_play"])
+                    self.assertEqual(observation["status"],"same_semantic_destination")
+                    self.assertEqual(observation["judgment_comparison"],"diff" if mode=="score_diff" else "pass")
+                    self.assertIs(observation["original"]["host_attributed"],False)
+                    if mode=="same":
+                        self.assertGreater(observation["natural_canvas"]["host_receipt_overlap_us"],0)
+                        self.assertEqual(observation["render_comparison"],"no_resolved_difference_observed")
+                    else:
+                        self.assertEqual(observation["render_comparison"],"not_run")
+                    if mode=="no_overlap":
+                        self.assertEqual(observation["natural_canvas"]["host_receipt_overlap_us"],0)
+
     def test_semantic_followup_never_reuses_old_observation(self):
         # Even a structurally valid prior native observation must not launch
         # a port action in a new pair that has emitted no new source action.
@@ -949,7 +1155,7 @@ class HyExplorerFailureTests(unittest.TestCase):
 
 
 class HyExplorerBootstrapTests(unittest.TestCase):
-    def outcome(self, *, invokes=(), explore=None, unlink=None):
+    def outcome(self, *, invokes=(), explore=None, unlink=None, natural_reference=None):
         root = Path("/generated")
         temp = root / "temp"
         run = temp / "lane"
@@ -962,7 +1168,7 @@ class HyExplorerBootstrapTests(unittest.TestCase):
                 patch.object(adapter, "isolated_env", return_value={}), \
                 patch.object(adapter, "invoke", side_effect=iter(invokes)), \
                 patch.object(adapter.shutil, "copyfile"), patch.object(adapter, "explore", side_effect=explore):
-            return adapter.outcome(run / "game", godot, run, codec, root=root)
+            return adapter.outcome(run / "game", godot, run, codec, root=root, natural_reference=natural_reference)
 
     def test_bootstrap_import_timeout_retains_fixed_stage_and_class(self):
         receipt = (0, b"1" * 40)
@@ -973,6 +1179,50 @@ class HyExplorerBootstrapTests(unittest.TestCase):
                                              "exception": "process_timeout"})
         self.assertEqual(result["native"]["title_candidates"], [])
         self.assertNotIn("/private", json.dumps(result))
+
+    def test_natural_reference_reader_must_be_this_runs_built_helper(self):
+        expected=Path("/generated/temp/lane/urgal-native/Release/urgal_hy_first_l_refs.dll")
+        natural=Mock()
+        def explore_stub(_profile,left,right,**_):
+            self.assertIs(left.keywords["natural"],natural)
+            self.assertIs(right.keywords["natural"],natural)
+            return {"status":"not_run","results":[]}
+        with patch.object(adapter.RetainedNatural,"prepare",return_value=natural) as prepare:
+            result,code=self.outcome(invokes=[(0,b"1"*40)]*4,explore=explore_stub,natural_reference=expected)
+            self.assertNotIn("failure",result)
+            prepare.assert_called_once_with(Path("/generated/temp/lane/game"),expected)
+        for bad in (Path("/different/urgal_hy_first_l_refs.dll"),expected.with_name("urgal_native.dll")):
+            with self.subTest(bad=bad),patch.object(adapter.RetainedNatural,"prepare") as prepare:
+                result,code=self.outcome(invokes=[(0,b"1"*40)]*2,natural_reference=bad)
+                self.assertEqual(code,2)
+                self.assertEqual(result["failure"]["phase"],"bootstrap_natural")
+                self.assertEqual(result["failure"]["reason"],"scope_unverified")
+                prepare.assert_not_called()
+
+    def test_optional_exact_natural_preparation_failure_keeps_title_only_explorer(self):
+        expected=Path("/generated/temp/lane/urgal-native/Release/urgal_hy_first_l_refs.dll")
+        called=[]
+        def explore_stub(_profile,left,right,**_):
+            called.append(True)
+            self.assertNotIn("natural",left.keywords)
+            self.assertNotIn("natural",right.keywords)
+            self.assertIsNone(left.keywords["semantic_followup"].keywords["natural"])
+            self.assertEqual(left.args[2]["rhythm_provider"],
+                             {"status":"unavailable","reason":"natural_preparation_unavailable"})
+            return {"status":"not_run","results":[]}
+        for error in (OSError("/private/reader"),ValueError("/private/chart"),
+                      KeyError("/private/profile"),AttributeError("/private/codec")):
+            with self.subTest(error=type(error)), \
+                    patch.object(adapter.RetainedNatural,"prepare",side_effect=error) as prepare:
+                result,code=self.outcome(invokes=[(0,b"1"*40)]*4,explore=explore_stub,natural_reference=expected)
+                self.assertNotIn("failure",result)
+                self.assertEqual(code,2)
+                self.assertNotIn("rhythm_observation",result["native"])
+                self.assertEqual(result["native"]["rhythm_provider"],
+                                 {"status":"unavailable","reason":"natural_preparation_unavailable"})
+                self.assertNotIn("/private",json.dumps(result))
+                prepare.assert_called_once_with(Path("/generated/temp/lane/game"),expected)
+        self.assertEqual(len(called),4)
 
     def test_both_explorer_and_codec_cleanup_failures_preserve_native_evidence(self):
         permission = PermissionError("/private/locked")

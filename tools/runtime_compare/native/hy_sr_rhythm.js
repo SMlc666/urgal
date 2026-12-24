@@ -11,7 +11,7 @@ const SCORERS = [KEY_ZERO, 0x441920, 0x441954, 0x441977];
 const UNIT_SLOT = 0x5dc750, UNIT_GLOBAL = 0x5882d0, UNIT_TYPE = 0x589a78;
 const MAX_CURSOR = 0x7fffffff;
 const registered = [];
-let stage = 'not_installed';
+let stage = 'not_installed', installStage = 'not_installed';
 let terminal = false;
 
 const u8 = p => ptr(p).readU8();
@@ -68,14 +68,17 @@ const rowState = p => s32(p + 0x18);
 const fresh = unit => s32(unit + 0x2018) === 0 && s32(unit + 0x2014) === 20
     && s32(unit + 0x201c) === 0;
 
-function install(path, config, captureCanvas = false, firstLOpportunity = false, firstLKeyed = false, observed = false) {
+function install(path, config, captureCanvas = false, firstLOpportunity = false, firstLKeyed = false, observed = false, retained = false) {
+    installStage = 'module_scope';
     const module = Process.mainModule;
     const winPath = s => s.replace(/^\\\\\?\\/, '').toLowerCase();
     if (stage !== 'not_installed' || Process.platform !== 'windows' || Process.arch !== 'ia32'
         || Process.pointerSize !== 4 || module.base.toUInt32() !== BASE || module.size !== SIZE
         || typeof path !== 'string' || !/^[a-z]:\\.+\\sr\.exe$/i.test(winPath(path))
-        || winPath(path) !== winPath(module.path) || !valid(config))
+        || winPath(path) !== winPath(module.path))
         return false;
+    installStage = 'profile_scope';
+    if (!valid(config)) return false;
     // The input/score hook remains general. This optional canvas trial has its
     // own exact chart identity and must be staged by the authenticated host.
     if (typeof captureCanvas !== 'boolean' || (captureCanvas &&
@@ -85,6 +88,8 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             || config.next.clock !== 888294 || config.next.lane !== 5))) return false;
     if (typeof firstLOpportunity !== 'boolean' || typeof firstLKeyed !== 'boolean'
         || typeof observed !== 'boolean' || (observed && !firstLKeyed)
+        || typeof retained !== 'boolean' || (retained && (!captureCanvas || config.mode !== 'natural'
+            || firstLOpportunity || firstLKeyed || observed))
         || (firstLKeyed && !firstLOpportunity)
         || (firstLOpportunity && (!captureCanvas || config.mode !== (firstLKeyed ? 'keyboard' : 'natural'))))
         return false;
@@ -309,17 +314,24 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
     }
 
     try {
+        // Fixed functional stage only; no exception strings, addresses or bytes.
+        installStage = 'session_site';
         if (!matches(START, [0x55,0x8b,0xec,0x83,0xc4,0xc8,0x53,0x56,0x57])
-            || !matches(FRAME, [0x55,0x8b,0xec,0x81,0xc4,0x60,0xff,0xff,0xff,0x53,0x56,0x57])
-            || !matches(KEY, [0x53,0x56,0x8b,0xf2,0x8b,0xd8,0x57,0x55])
-            || !matches(SCORE, [0x53,0x56,0x8b,0xd8,0x33,0xc0,0x83,0xfa,0x03])
+            || !isCall(FREE_PLAY, START)) return false;
+        installStage = 'perform_site';
+        if (!matches(FRAME, [0x55,0x8b,0xec,0x81,0xc4,0x60,0xff,0xff,0xff,0x53,0x56,0x57])
+            || !isCall(PERFORM, FRAME)) return false;
+        installStage = 'key_site';
+        if (!matches(KEY, [0x53,0x56,0x8b,0xf2,0x8b,0xd8,0x57,0x55])
+            || !isCall(BUFFERED, KEY) || !isCall(IMMEDIATE, KEY)) return false;
+        installStage = 'score_site';
+        if (!matches(SCORE, [0x53,0x56,0x8b,0xd8,0x33,0xc0,0x83,0xfa,0x03])
             || !matches(0x4414eb, [0xc7,0x46,0x18,0x01,0x00,0x00,0x00])
             || !matches(0x44189f, [0xc7,0x44,0xaa,0x18,0x05,0x00,0x00,0x00])
-            || !isCall(FREE_PLAY, START) || !isCall(PERFORM, FRAME)
-            || !isCall(BUFFERED, KEY) || !isCall(IMMEDIATE, KEY)
-            || ![MISS, ...SCORERS].every(ret => isCall(ret, SCORE))
-            || s32(0x57dc7c + scan * 4) !== target.lane)
-            return false;
+            || ![MISS, ...SCORERS].every(ret => isCall(ret, SCORE))) return false;
+        installStage = 'lane_mapping';
+        if (s32(0x57dc7c + scan * 4) !== target.lane) return false;
+        installStage = 'keyboard_site';
         if ((predictive || firstLOpportunity) && (!isCall(PERFORM_POLL, POLL)
             || !matches(POLL, [0x53,0x51,0x8b,0xd8,0xc7,0x04,0x24,0x20,0,0,0])
             || !matches(POLL_RETURN-3, [0xff,0x50,0x28,0x3d,0x1e,0,0x07,0x80,0x74,0x07])
@@ -327,6 +339,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             || !matches(0x43a6d5, [0x6a,0,0x8d,0x93,0x48,0x02,0,0,0x52,0x68,0xc0,0xd7,0x5c,0,0x68,0x20,0xd7,0x5c,0])
             || !matches(0x5cd720, KEYBOARD_GUID)))
             return false;
+        installStage = 'keyboard_attach';
         if (predictive || firstLOpportunity)
             registered.push(Interceptor.attach(ptr(POLL_RETURN), firstLOpportunity ? function() {
                 if (terminal) return;
@@ -337,7 +350,9 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                 }
             } : guarded(observePoll)));
         if (captureCanvas) {
+            installStage = 'canvas_clock';
             canvas = hySrCanvasTrace();
+            installStage = 'canvas_site';
             const enabled = tid => !!session && session.capture && session.thread === tid
                 && canvas.active() && typedUnit(session.unit) && u8(session.unit + 0x135) === 3
                 && u32(session.unit + 0xbe0) === session.chart && u32(session.unit + 0x229) === tag;
@@ -349,8 +364,9 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     if (crop && enabled(tid)) cursor = u32(session.unit + 0xbf0);
                 } catch (_) { /* No optical match without the frame's cursor. */ }
                 canvas.frame(record, crop, cursor);
-            })());
+            }, phase => { installStage = phase; })());
         }
+        installStage = 'rhythm_attach';
         hook(START, function() {
             if (ra(this) !== FREE_PLAY || reg(this.context, 'edx') !== 1) return;
             invariant(session === null);
@@ -375,6 +391,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                 award: null, previous: u32(unit + 0xbf0)};
             invariant(sameFrame(frame) && integer(frame.previous, 0, MAX_CURSOR));
             if (session.first) {
+                frame.initial = true;
                 invariant(frame.previous === 0 && rowState(frame.row) === 0 && fresh(unit));
                 for (let i = 0; i < target.index; i++) invariant(!ordinary(rowAt(chart, i)));
                 session.first = false;
@@ -413,6 +430,13 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             }
             if (!frame.award) {
                 invariant(rowState(frame.row) === 0);
+                if (retained && frame.initial) {
+                    invariant(fresh(frame.unit) && integer(u32(frame.unit + 0xbf0), 0, target.clock - 1));
+                    // Existing actual first Perform return, not the entry's latched progress stage.
+                    // Worker identity stays inside the owned host's private join.
+                    send({schema: 1, event: 'hy.rhythm.perform',
+                        fields: {selection: config.tag, phase: 3, worker: session.thread}});
+                }
                 return;
             }
             const a = frame.award;
@@ -520,8 +544,10 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             invariant(this.award.before === 0 && this.award.after === [0, 0, 8, 35][this.award.tier]);
             frame.award = this.award;
         });
+        installStage = 'flush';
         Interceptor.flush();
         stage = 'waiting_free_play';
+        installStage = 'ready';
         return true;
     } catch (_) {
         for (const item of registered.splice(0)) item.detach();
@@ -530,4 +556,4 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
     }
 }
 
-rpc.exports = {install, progress: () => stage};
+rpc.exports = {install, progress: () => stage, installStatus: () => installStage};

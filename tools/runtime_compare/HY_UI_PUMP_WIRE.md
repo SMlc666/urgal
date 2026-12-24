@@ -267,3 +267,48 @@ while a continuously selected toolbar traverses two actually completed
 operands after reloading the saved read ledger and stops at the first unseen
 operand. This is a port-only software-input check, not a measurement of
 physical keyboard delivery or original live timing.
+
+
+### Retained natural selector continuation
+
+The optional `hy_title_explore.py --natural-reference-reader` lane uses the
+same two owned children and the same incomplete title profile. It does not
+replay the original title or start a separate rhythm launcher. The helper
+must be the existing local build in this run; the original chart and local
+reference reader are authenticated by the existing SR01 natural profile.
+The ordinary title-only path remains available without this option.
+
+A later, distinct closed selector pump uses the existing typed Free Play
+probe to witness the actual single chart row and enabled Play callback
+binding. The host gets one private Play candidate for the same worker and
+window. The current actual hover path and the existing normal pointer gate
+must still admit the ordinary click. No other song, changed selector, key
+input, or presumed chart from a title result is eligible. No new native
+hook address is used. The already existing Musicu observer now supplies a
+separate typed first *closed* phase-3 Perform return in this opt-in lane;
+the native worker must match the selector worker, and the subsequent
+existing natural timeout receipt belongs to that same fresh chart/session.
+The original gesture is still not host-attributed.
+
+Only after the original actual Perform return does the retained port
+receive its own currently offered ordinary Play. Both independently
+observed natural judgments are collected from the same living pair,
+then the existing owned child close/save/EOF checks finish before
+publication. No note key is submitted in this lane. The optional
+natural source can fail before resume with a fixed functional installation
+stage (UI, session/Perform/key/score, canvas clock/draw/copy/unlock/handoff,
+attach/flush). In that case the same title-only observation may continue
+only after the failed optional script's actual destruction; otherwise
+the original launch fails closed. This is not a retry of the source gate.
+
+The existing final-canvas comparator remains scoped to the first-L
+normal-dirty composed-note ROI, not title, full frame, transition or
+display scanout. Native and port clocks remain independently anchored.
+Concurrent ROI comparison additionally needs a positive overlap of the
+two independently received actual capture windows, as in the existing
+paired natural lane. Missing optical samples or overlap remain unknown,
+even if actual natural judgments agree. Only scalar relation, local motion
+classification and overlap duration leave the host. No frame bytes,
+local worker/window, coordinates, timestamps or trace records are printed.
+The original title and Play gestures do not become accepted left actions;
+strict explorer result remains `not_run`.

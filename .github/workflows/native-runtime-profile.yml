@@ -1132,7 +1132,7 @@ jobs:
               $build = Join-Path $run 'urgal-native'
               $buildOptions = @()
               $targets = @('urgal_native')
-              if ($hyPairedNatural) {
+              if ($hyPairedNatural -or $hyTitleExplore) {
                 $buildOptions += '-DBUILD_TESTING=ON'
                 $targets += 'urgal_hy_first_l_refs'
               }
@@ -1155,7 +1155,8 @@ jobs:
                 exit $pairedExit
               }
               if ($hyTitleExplore) {
-                & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec"
+                $references = Join-Path $build 'Release/urgal_hy_first_l_refs.dll'
+                & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec" --natural-reference-reader "$references"
                 $titleExploreExit = $LASTEXITCODE
                 if ($titleExploreExit -eq 3 -and $env:GITHUB_STEP_SUMMARY) {
                   Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @(

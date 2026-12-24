@@ -57,7 +57,7 @@ static func mark_failure(diagnostic: Dictionary, step: int, phase: String) -> vo
 static func serve(session: Variant, nonce: String, prefix: String, codes: Dictionary, map_state: Callable,
 		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray(),
 		action_limit := 2, diagnostic := {}, acceptance_timing := false, project_timing := Callable(),
-		project_post_action := Callable(), audio_level_bands := false) -> int:
+		project_post_action := Callable(), audio_level_bands := false, prepare_action := Callable()) -> int:
 	if not is_nonce(nonce) or action_limit < 1 \
 			or (action_limit > CONTINUATION_ACTIONS and action_limit != EXTENDED_CONTINUATION_ACTIONS):
 		return -1
@@ -109,6 +109,10 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 			mark_failure(diagnostic, step, "port_close")
 			return step if OS.read_buffer_from_stdin(1).is_empty() else -1
 		if step >= action_limit or not codes.has(code) or not view.candidates.has(codes[code]):
+			return -1
+		# Optional trusted-local lifecycle binding for this exact offered
+		# action; no request/recording can add a callback or choose an opcode.
+		if prepare_action.is_valid() and not prepare_action.call(nonce, step + 1, codes[code]):
 			return -1
 		receipt = await session.submit(view.ticket, codes[code])
 		if receipt.get("kind") != "action" or receipt.get("accepted") != codes[code]:

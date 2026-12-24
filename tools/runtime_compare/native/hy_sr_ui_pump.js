@@ -187,9 +187,11 @@ function sameFields(a, b) {
 
 function readBoundSelector(binding, allowHoverTransition = false, diagnosticArm = null) {
     const note = diagnosticArm === null ? null : {};
+    if (binding.proof && !titlePointer?.selectorCurrent(binding.proof)) return null;
     const state = hySrFreePlayProbe({u32,u8}, binding.ctx, 'free_play_selector',
         binding.chartTag, null, true, allowHoverTransition, note);
-    if (state && sameFields(state.witness, binding.witness)) return state;
+    if (state && sameFields(state.witness, binding.witness)
+        && (!binding.proof || titlePointer?.selectorCurrent(binding.proof))) return state;
     if (diagnosticArm !== null)
         diagnosticArm.probe = state ? 'different_binding' : note.reason || 'unverified_read';
     return null;
@@ -229,6 +231,9 @@ rpc.exports = {
     awaitClosedTitleSelector(id, timeoutMs) {
         return titlePointer?.awaitClosedSelector(id, timeoutMs) ?? {status: 'unavailable'};
     },
+    awaitClosedTitlePlay(id, timeoutMs) {
+        return titlePointer?.awaitClosedPlay(id, timeoutMs) ?? {status: 'unavailable'};
+    },
     latestTarget() {
         const arm = selectorHover;
         if (arm === null) {
@@ -253,6 +258,7 @@ rpc.exports = {
                 arm.probe = 'cursor_or_point_mismatch';
                 return null;
             }
+            if (arm.binding.proof && !titlePointer?.selectorCurrent(arm.binding.proof, true)) return null;
             arm.probe = 'issued';
             arm.spent = true;
             return {observation: ++navigationSequence, surface: 'free_play_selector',
@@ -347,10 +353,31 @@ rpc.exports = {
         if (typeof useSpace !== 'boolean' || (useSpace && (chartTag === null
             || typeof hySrSelectorKeyWitness !== 'function'))
             || typeof pairedNatural !== 'boolean' || (pairedNatural && (useSpace || navTag !== 'SR01'))) return false;
+        // The one exact existing natural profile may extend a retained title
+        // child. Both modes still share this single actual UI pump.
+        const retainedNatural = pointerTitle && navTag === 'SR01' && pairedNatural && !useSpace;
         if (typeof passiveTitle !== 'boolean' || typeof pointerTitle !== 'boolean'
-            || ((passiveTitle || pointerTitle) && chartTag !== null)
+            || ((passiveTitle || pointerTitle && !retainedNatural) && chartTag !== null)
             || (pointerTitle && (passiveTitle || typeof hySrTitlePointer !== 'function'))) return false;
-        if (pointerTitle) titlePointer = hySrTitlePointer();
+        if (retainedNatural) titlePointer = hySrTitlePointer(
+            (s, thread, proof) => {
+                const ctx = {hyp: s.hyp, owner: s.owner, ebx: s.owner, returnAddress: WAIT_RETURN,
+                    thread, allowEndedPreview: true};
+                const state = hySrFreePlayProbe({u32,u8}, ctx, 'free_play_selector', chartTag, null, true);
+                return state && state.selector.form === proof[0] && state.selector.root === proof[1]
+                    && state.selector.panel === proof[2] ? state : null;
+            },
+            (state, s, thread, proof) => {
+                if (offeredSelector || selectorHover || navigationSequence >= 0xfffffffe) return null;
+                const ctx = {hyp: s.hyp, owner: s.owner, ebx: s.owner, returnAddress: WAIT_RETURN,
+                    thread, allowEndedPreview: true};
+                const target = {observation: ++navigationSequence, surface: 'free_play_selector',
+                    point: state.point, hovered: state.hovered};
+                const binding = {ctx, chartTag, witness: state.witness, form: state.selector.form, proof};
+                offeredSelector = {target, binding};
+                return {target, worker: thread, window: u32(s.hyp + 0x14c)};
+            });
+        else if (pointerTitle) titlePointer = hySrTitlePointer();
         selectorSpaceEnabled = useSpace;
         let terminal = false, openCensus = null;
         listener = Interceptor.attach(ptr(PUMP), {
@@ -380,6 +407,14 @@ rpc.exports = {
                     reached(3);
                     if (pointerTitle) {
                         this.titlePointerSample = titlePointer.enter(owner, hyp, this.threadId);
+                        if (retainedNatural && offeredSelector && !selectorHover?.spent) {
+                            const binding = offeredSelector.binding;
+                            if (hyp !== binding.ctx.hyp || owner !== binding.ctx.owner
+                                || this.threadId !== binding.ctx.thread || !readBoundSelector(binding, true)) {
+                                if (selectorHover) selectorHover.revoked = true;
+                                offeredSelector = null;
+                            }
+                        }
                         return;
                     }
                     if (passiveTitle) {
