@@ -1789,23 +1789,6 @@ class HostSprite extends RefCounted:
 		if host != null and not host.runtime_shutdown:
 			host._register_runtime_member(&"sprites", host.runtime_sprites, self)
 
-	func _release_owned_movie() -> void:
-		if host == null or host.movie_owner_instance_id != get_instance_id():
-			return
-		host.movie_resource_request_instance_id = get_instance_id()
-		host.emit_signal("movie_stop_requested")
-		host.emit_signal("movie_close_requested")
-		host.is_movie_playing = false
-		host.movie_opened = false
-		host.active_movie_instance_id = -1
-		host.movie_owner_instance_id = -1
-		host.movie_owner_ref = null
-		host.movie_current_frame = -1
-		host.movie_decoder_cursor = -1
-		host.movie_total_frames = 0
-		host.movie_stored_frame_count = 0
-		host.movie_total_time_ms = 0
-
 	func is_button_checked() -> bool:
 		# Older script-driven selection paths used a persistent pushed state
 		# before the CSX CheckButton API was modeled separately.
@@ -3103,63 +3086,21 @@ class HostSprite extends RefCounted:
 		return 0
 
 	func begin_background_movie_open(p_filename: String, resume_ip: int) -> MovieOpenTicket:
-		if host == null or p_filename.is_empty() or not host.movie_background_open_provider.is_valid() or host.movie_open_pending_owner != -1:
-			return null
-		var id := get_instance_id()
-		# Preserve existing synchronous owner recovery as well as ownership
-		# rejection. Only an uncontested stream opts into this continuation.
-		if host.movie_owner_instance_id != -1 and host.movie_owner_instance_id != id:
-			return null
-		var ticket := MovieOpenTicket.new(id, p_filename, resume_ip)
-		if not bool(host.movie_background_open_provider.call(ticket)):
-			return null
-		filename = p_filename
-		host.movie_open_pending_owner = id
-		host.movie_resource_request_instance_id = id
-		host.movie_opened = false
-		return ticket
+		return host.begin_owned_movie_open(self, p_filename, resume_ip) if host != null else null
 
 	func finish_background_movie_open(ticket: MovieOpenTicket) -> int:
-		if host == null or ticket == null or ticket.owner_id != get_instance_id() or not ticket.resolved or ticket.cancelled or ticket.consumed or host.movie_open_pending_owner != ticket.owner_id:
-			return 0
-		ticket.consumed = true
-		host.movie_open_pending_owner = -1
-		host.movie_opened = ticket.succeeded
-		host.movie_owner_instance_id = ticket.owner_id if ticket.succeeded else -1
-		host.movie_owner_ref = weakref(self) if ticket.succeeded else null
-		return 1 if ticket.succeeded else 0
+		return host.finish_owned_movie_open(self, ticket) if host != null else 0
 
 	func cancel_background_movie_open(ticket: MovieOpenTicket) -> void:
 		if ticket == null or ticket.consumed:
 			return
 		ticket.cancelled = true
-		if host != null and host.movie_open_pending_owner == ticket.owner_id:
-			host.movie_open_pending_owner = -1
+		if host != null:
+			host.cancel_owned_movie_open(ticket)
 
 	func open_movie(p_filename: String) -> int:
 		filename = p_filename
-		var movie_instance_id := get_instance_id()
-		if host != null and not filename.is_empty() and host.movie_open_pending_owner == -1:
-			if host.movie_owner_instance_id != -1 and host.movie_owner_instance_id != movie_instance_id:
-				var prior_owner: Variant = host.movie_owner_ref.get_ref() if host.movie_owner_ref != null else null
-				if prior_owner != null:
-					return 0
-				# Recover if a script dropped its last MovieSprite reference before
-				# the media owner was explicitly closed.
-				host.movie_resource_request_instance_id = host.movie_owner_instance_id
-				host.emit_signal("movie_close_requested")
-				host.movie_owner_instance_id = -1
-				host.movie_owner_ref = null
-			host.movie_resource_request_instance_id = movie_instance_id
-			host.movie_opened = false
-			host.emit_signal("movie_open_requested", filename)
-			if host.movie_opened:
-				host.movie_owner_instance_id = movie_instance_id
-				host.movie_owner_ref = weakref(self)
-				return 1
-			host.movie_owner_instance_id = -1
-			return 0
-		return 0
+		return host.open_owned_movie(self, filename) if host != null else 0
 
 
 	func begin_background_movie_transport(kind: MovieTransportTicket.Kind, mode: int, rewind: int, ending: int, repeat: bool, resume_ip: int) -> MovieTransportTicket:
@@ -3259,28 +3200,13 @@ class HostSprite extends RefCounted:
 		return host.movie_total_time_ms if host != null and host.movie_owner_instance_id == get_instance_id() else 0
 
 	func stop_movie() -> int:
-		if host != null and host.movie_owner_instance_id == get_instance_id():
-			host.movie_resource_request_instance_id = get_instance_id()
-			host.is_movie_playing = false
-			host.emit_signal("movie_stop_requested")
+		if host != null:
+			host.stop_owned_movie(get_instance_id())
 		return 0
 
 	func close_movie() -> int:
-		if host != null and host.movie_owner_instance_id != get_instance_id():
+		if host != null and not host.close_owned_movie(get_instance_id()):
 			return 0
-		stop_movie()
-		if host != null:
-			host.movie_resource_request_instance_id = get_instance_id()
-			host.emit_signal("movie_close_requested")
-			host.movie_opened = false
-			host.active_movie_instance_id = -1
-			host.movie_owner_instance_id = -1
-			host.movie_owner_ref = null
-			host.movie_total_frames = 0
-			host.movie_stored_frame_count = 0
-			host.movie_total_time_ms = 0
-			host.movie_current_frame = -1
-			host.movie_decoder_cursor = -1
 		filename = ""
 		return 0
 
@@ -3800,6 +3726,113 @@ class HostFile extends RefCounted:
 		return 0
 
 
+# A movie decoder is shared by the host. Sprite and viewport callers use
+# these ownership transitions; projection fields have one retirement path.
+func _publish_movie_owner(owner: HostSprite) -> void:
+	movie_owner_instance_id = owner.get_instance_id() if owner != null else -1
+	movie_owner_ref = weakref(owner) if owner != null else null
+
+
+func begin_owned_movie_open(owner: HostSprite, filename: String, resume_ip: int) -> MovieOpenTicket:
+	if filename.is_empty() or not movie_background_open_provider.is_valid() or movie_open_pending_owner != -1:
+		return null
+	var id := owner.get_instance_id()
+	# Only an uncontested stream opts into a cooperative OpenMovie.
+	if movie_owner_instance_id != -1 and movie_owner_instance_id != id:
+		return null
+	var ticket := MovieOpenTicket.new(id, filename, resume_ip)
+	if not bool(movie_background_open_provider.call(ticket)):
+		return null
+	owner.filename = filename
+	movie_open_pending_owner = id
+	movie_resource_request_instance_id = id
+	movie_opened = false
+	return ticket
+
+
+func finish_owned_movie_open(owner: HostSprite, ticket: MovieOpenTicket) -> int:
+	if ticket == null or ticket.owner_id != owner.get_instance_id() or not ticket.resolved or ticket.cancelled or ticket.consumed or movie_open_pending_owner != ticket.owner_id:
+		return 0
+	ticket.consumed = true
+	movie_open_pending_owner = -1
+	movie_opened = ticket.succeeded
+	_publish_movie_owner(owner if ticket.succeeded else null)
+	return 1 if ticket.succeeded else 0
+
+
+func cancel_owned_movie_open(ticket: MovieOpenTicket) -> void:
+	if movie_open_pending_owner == ticket.owner_id:
+		movie_open_pending_owner = -1
+
+
+func open_owned_movie(owner: HostSprite, filename: String) -> int:
+	if filename.is_empty() or movie_open_pending_owner != -1:
+		return 0
+	var id := owner.get_instance_id()
+	if movie_owner_instance_id != -1 and movie_owner_instance_id != id:
+		var prior_owner: Variant = movie_owner_ref.get_ref() if movie_owner_ref != null else null
+		if prior_owner != null:
+			return 0
+		# Synchronous replacement keeps the original Close-only request
+		# before opening a new decoder (the close receiver stops playback).
+		movie_resource_request_instance_id = movie_owner_instance_id
+		movie_close_requested.emit()
+		_publish_movie_owner(null)
+	movie_resource_request_instance_id = id
+	movie_opened = false
+	movie_open_requested.emit(filename)
+	if movie_opened:
+		_publish_movie_owner(owner)
+		return 1
+	movie_owner_instance_id = -1
+	return 0
+
+
+func clear_movie_frame_projection() -> void:
+	movie_opened = false
+	movie_current_frame = -1
+	movie_decoder_cursor = -1
+	movie_total_frames = 0
+	movie_stored_frame_count = 0
+	movie_total_time_ms = 0
+
+
+func _retire_movie_owner() -> void:
+	active_movie_instance_id = -1
+	_publish_movie_owner(null)
+	clear_movie_frame_projection()
+
+
+func stop_owned_movie(owner_id: int) -> bool:
+	if owner_id == -1 or movie_owner_instance_id != owner_id:
+		return false
+	movie_resource_request_instance_id = owner_id
+	is_movie_playing = false
+	movie_stop_requested.emit()
+	return true
+
+
+func close_owned_movie(owner_id: int) -> bool:
+	if not stop_owned_movie(owner_id):
+		return false
+	movie_resource_request_instance_id = owner_id
+	movie_close_requested.emit()
+	_retire_movie_owner()
+	return true
+
+
+func release_abandoned_movie_owner() -> void:
+	# A script can drop its last MovieSprite without CloseMovie. The host
+	# owns the weak identity; the viewport supplies only the idle call.
+	if movie_owner_instance_id == -1 or movie_owner_ref == null or movie_owner_ref.get_ref() != null:
+		return
+	movie_resource_request_instance_id = movie_owner_instance_id
+	movie_stop_requested.emit()
+	movie_close_requested.emit()
+	is_movie_playing = false
+	_retire_movie_owner()
+
+
 ## One native input edge leased to an exact window, CSX frame and filter index.
 ## begin_command_scope clears it before a new owner can read it.
 func queue_scoped_input_press(window_id: int, frame: RefCounted, index: int, filter: HostInputFilter = null) -> void:
@@ -4193,8 +4226,7 @@ func shutdown_runtime() -> void:
 	_command_events.shutdown()
 	native_command_dispatch_windows.clear()
 	clear_command_cursor_override()
-	movie_owner_ref = null
-	movie_owner_instance_id = -1
+	_publish_movie_owner(null)
 	active_movie_instance_id = -1
 	is_movie_playing = false
 	for window_ref: WeakRef in runtime_windows.values():
