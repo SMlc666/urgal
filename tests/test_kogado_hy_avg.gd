@@ -27,14 +27,21 @@ func _initialize() -> void:
 		steps, eng.vm.dialogue_log.size(), String(eng.vm.dialogue_log[0]["text"]).substr(0, 32)
 	])
 
-	# 2. Verify Stageu 640x480 BMP loading + Rain formula
+	# 2. Verify the real Stage framebuffer and the VM intensity-to-tier path.
 	var bg_entries := vfs.list_entries("EvBG")
 	assert(bg_entries.size() > 0, "EvBG entries empty")
 	var first_bg := bg_entries[0].get_file()
-	assert(eng.stage.show_background(first_bg), "Failed to load EvBG BMP: " + first_bg)
-	var drops := eng.stage.set_rain(true, 100)
-	assert(drops == (100 * 64 + 64) / 5, "Rain drop formula mismatch")
-	print("[PASS] Stageu live EvBG/%s loaded (640x480), rain(100)=%d streaks" % [first_bg, drops])
+	var fb := UrgalFramebuffer.new()
+	root.add_child(fb)
+	var renderer := HySurfaceRenderer.new()
+	renderer.configure(vfs, fb)
+	renderer.blend_codec = eng.codec
+	assert(comp.logical_size == Vector2i(640, 480), "Shared host geometry must remain configured")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").smoke_stage_rain(renderer, first_bg),
+		"Real Stage failed to decode EvBG or render the tier-2 rain state")
+	assert(fb.surface.image.get_size() == Vector2i(640, 480), "Real Stage size mismatch")
+	print("[PASS] Stage framebuffer live EvBG/%s decoded; generated intensity 100 selects tier 2 (38 drops/layer)" % first_bg)
+	fb.queue_free()
 
 	# 3. Verify SRSys.sav + SR00.sav round-trip inside SaveSandbox
 	var sys_blob := HySaveFormat.build_srsys(eng.codec, [0, 1, 7, 42, 127], {0x34: true, 0x36: true, 0x3C: true}, {1: [[1, 6], [10, 12]]})

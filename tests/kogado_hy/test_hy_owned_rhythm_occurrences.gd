@@ -1,5 +1,7 @@
 extends "res://tests/kogado_hy/test_hy_launcher.gd"
 
+const RuntimeForms := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+
 # Generated-only audit of the existing one-note witness. All ordinary
 # gestures come from the current offered path and live chart projection.
 const Sequence := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_occurrences.gd")
@@ -160,7 +162,7 @@ static func _setup_pair_player(p: KogadoHyMainPlayer, kind: String) -> void:
 		var form := p.engine.get_dfm_form("TMusicUnit")
 		if kind == "series-ink-cover":
 			form = form.duplicate(true)
-			var position := HyOriginalLayout.MUSIC_SHEET_POS + COVER.position
+			var position := RuntimeForms.MUSIC_SHEET_POS + COVER.position
 			for node: Dictionary in form.children:
 				if node.name == "FrameRight":
 					node.props.merge({"OffsetX": position.x, "OffsetY": position.y,

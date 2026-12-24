@@ -12,7 +12,6 @@ var scene_table: HySceneTable = HySceneTable.new()
 var dfm_forms: Dictionary = {}
 var _dfm_rects_cache: Dictionary = {}
 var vm: SR01ScriptVM = null
-var stage: HyStageController = null
 var musicu: HyMusicuController = null
 var mounted_paks: PackedStringArray = PackedStringArray()
 
@@ -305,8 +304,10 @@ func boot(p_game_dir: String) -> Error:
 	if audio_clock != null:
 		audio_clock.configure(44100, HyMusicuController.AUDIO_UNITS_PER_SEC, 0.0)
 
-	stage = HyStageController.new()
-	stage.configure(vfs, compositor)
+	# Keep the shared host compositor geometry for legacy embeddings. Hy's
+	# actual stage always belongs to the player's UrgalFramebuffer renderer.
+	if compositor != null:
+		compositor.configure_resolution(HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H)
 
 	vm = SR01ScriptVM.new()
 	musicu = HyMusicuController.new()
@@ -351,15 +352,10 @@ func can_enter_scene(alias: String) -> bool:
 	var script := String(rec.get("script_file", ""))
 	if script.is_empty() or vfs == null or vm == null:
 		return false
-	var candidate := vm
-	if alias != vm.current_scene_alias:
-		var raw := vfs.read_bytes("Script/" + script, 4 * 1024 * 1024)
-		if raw.size() < 52 or raw.decode_u32(28) + raw.decode_u32(32) > raw.size() \
-				or raw.decode_u32(36) > 65536 or raw.decode_u32(48) > 65536:
-			return false
-		candidate = SR01ScriptVM.new()
-		if not candidate.load_script(raw):
-			return false
+	var candidate := vm._image() if alias == vm.current_scene_alias \
+		else SR01ScriptVM.parse_script_image(vfs.read_bytes("Script/" + script, 4 * 1024 * 1024))
+	if candidate.is_empty():
+		return false
 	var start := int(rec.get("start_pc", 0))
 	if start == 0 and not candidate.functions.is_empty():
 		start = int(candidate.functions[0].entry_pc)

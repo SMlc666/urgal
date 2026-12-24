@@ -75,7 +75,7 @@ func _run() -> void:
 	_check(player.framebuffer.surface.image.get_pixelv(moved.get_center()) == Color.FUCHSIA, "Moved button paints at hit origin")
 	_check(r.press_song_select(moved.get_center()) == "next" and r.captured_song_select() == "next", "Callback follows renamed control")
 	_check(r.release_song_select(moved.end).is_empty(), "Half-open release cancels")
-	_check(r.hit_test_song_select(HyOriginalLayout.SSEL_BTN_NEXT_RECT.get_center()).is_empty(), "No stale song target")
+	_check(r.hit_test_song_select(Layout.SSEL_BTN_NEXT_RECT.get_center()).is_empty(), "No stale song target")
 	var row := r.component_rect("TMusicSelMenu", "BtnSelBgm17")
 	r.render_music_sel(17, false, false, false)
 	_check(r.component_rect("TMusicSelMenu", "LightPanel") == row and row.position == Vector2i(7, 33), "Music light follows relocated row")

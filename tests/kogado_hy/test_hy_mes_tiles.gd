@@ -133,7 +133,7 @@ func _private(p: KogadoHyMainPlayer, dir: String) -> void:
 			continue
 		for frame in range(blocks):
 			renderer.clear()
-			renderer._draw_mes_btn(btn, frame)
+			renderer._avg_panels().draw_button(renderer.framebuffer.surface, btn.id, frame, 0)
 			var oracle := UrgalSurface.new(17, 18, Color.BLACK)
 			oracle.blit_alpha(art, Rect2i(0, 17 * frame, 17, 17), Vector2i.ZERO)
 			var crop := p.framebuffer.surface.image.get_region(Rect2i(575, btn.y, 17, 18))

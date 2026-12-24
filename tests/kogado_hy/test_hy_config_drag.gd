@@ -17,6 +17,38 @@ const SLIDERS := [
 	["key_vol", "KeyV", 0, 100],
 ]
 
+# Independent complete button contract from the old callback/atlas and initializer tables.
+const EXPECTED_BUTTONS := [
+	["sys_default", "SysBtnNormalSet", Vector2i(245, 45), Vector2i(5, 1), "action", "sys_default"],
+	["disp_full", "DispFullBtn", Vector2i(137, 153), Vector2i(0, 0), "disp", 0],
+	["disp_window", "DispWindowBtn", Vector2i(210, 153), Vector2i(1, 0), "disp", 1],
+	["fps_nosync", "FpsNoSyncBtn", Vector2i(102, 181), Vector2i(2, 0), "fps", 0],
+	["fps_normal", "FpsFullBtn", Vector2i(174, 181), Vector2i(0, 0), "fps", 1],
+	["fps_30", "Fps30Btn", Vector2i(246, 181), Vector2i(3, 0), "fps", 2],
+	["adv_default", "AdvBtnNormalSet", Vector2i(245, 257), Vector2i(5, 1), "action", "adv_default"],
+	["fx_normal", "EffectNormal", Vector2i(138, 399), Vector2i(4, 0), "effect", 0],
+	["fx_simple", "EffectSimple", Vector2i(210, 399), Vector2i(5, 0), "effect", 1],
+	["place_on", "PlaceON", Vector2i(138, 427), Vector2i(6, 0), "place", 1],
+	["place_off", "PlaceOFF", Vector2i(210, 427), Vector2i(7, 0), "place", 0],
+	["music_default", "MusicBtnNormalSet", Vector2i(565, 45), Vector2i(5, 1), "action", "music_default"],
+	["auto_adv_on", "AutoAdvON", Vector2i(458, 134), Vector2i(6, 0), "auto_adv", 1],
+	["auto_adv_off", "AutoAdvOFF", Vector2i(530, 134), Vector2i(7, 0), "auto_adv", 0],
+	["auto_free_on", "AutoFreeON", Vector2i(458, 162), Vector2i(6, 0), "auto_free", 1],
+	["auto_free_off", "AutoFreeOFF", Vector2i(530, 162), Vector2i(7, 0), "auto_free", 0],
+	["rank_easy", "RankEasy", Vector2i(422, 220), Vector2i(0, 1), "rank", 0],
+	["rank_normal", "RankNormal", Vector2i(494, 220), Vector2i(4, 0), "rank", 1],
+	["rank_hard", "RankHard", Vector2i(566, 220), Vector2i(1, 1), "rank", 2],
+	["word_normal", "WordNormal", Vector2i(422, 279), Vector2i(4, 0), "word", 0],
+	["word_hiqual", "WordHiQuality", Vector2i(494, 279), Vector2i(2, 1), "word", 1],
+	["word_off", "WordOFF", Vector2i(566, 279), Vector2i(7, 0), "word", 2],
+	["anime_on", "AnimeON", Vector2i(458, 337), Vector2i(6, 0), "anime", 1],
+	["anime_off", "AnimeOFF", Vector2i(530, 337), Vector2i(7, 0), "anime", 0],
+	["timing_sound", "TimingSound", Vector2i(458, 365), Vector2i(3, 1), "timing", 0],
+	["timing_timer", "TimingTimer", Vector2i(530, 365), Vector2i(4, 1), "timing", 1],
+	["cfg_exit", "BtnExit", Vector2i(564, 424), Vector2i(6, 1), "action", "exit"],
+]
+
+
 class Parts extends RefCounted:
 	func has_entry(path: String) -> bool:
 		return path == "CfgParts"
@@ -444,6 +476,8 @@ func _case(game: String) -> void:
 		"boot or an explicit test fixture binds Config; absent form cannot synthesize controls")
 	if not game.is_empty():
 		_native_geometry(p)
+	else:
+		_check_all_button_specs(p)
 	_check_buttons(p)
 	_slider_pixels(p, not game.is_empty())
 	if game.is_empty():
@@ -736,6 +770,24 @@ func _relocated(p: KogadoHyMainPlayer, old_track: Vector2, old_left: Vector2) ->
 		_move(p, Vector2(quarter), true)
 		_mouse(p, point, MOUSE_BUTTON_LEFT, false)
 	_expect(cfg.bgm_vol == 67 and layout.tree.capture.is_empty(), "missing or unrelated bindings stay inert")
+
+
+func _check_all_button_specs(p: KogadoHyMainPlayer) -> void:
+	var layout := p.system_ui_renderer.config_layout
+	for row in EXPECTED_BUTTONS:
+		var id: String = row[0]
+		var bounds := Rect2i(row[2], Vector2i(69, 28))
+		var tile := Rect2i(Vector2i(row[3]) * Vector2i(69, 112), bounds.size)
+		var point := bounds.get_center()
+		var node := layout.tree.hit_test(point)
+		var expected := {"type": "button", "id": id, "group": row[4], "val": row[5]}
+		_expect(layout.rect(id) == bounds and layout.tree.event_name(node, "OnClick") == row[1] + "Click",
+			"Config physical component and authored callback: " + id)
+		_expect(layout.tree.node(node).get("state", {}).get("tile") == tile
+			and layout.hit_test(point) == expected, "Config atlas and action: " + id)
+		_expect(layout.press(point) == expected and layout.tree.capture == node
+			and layout.release(point) == expected and layout.tree.capture.is_empty(),
+			"Config real matched component release: " + id)
 
 
 func _check_buttons(p: KogadoHyMainPlayer) -> void:

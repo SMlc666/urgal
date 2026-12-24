@@ -230,7 +230,10 @@ func _case(live: bool) -> void:
 		check(false, "fresh player")
 		p.free()
 		return
+	q.save_selected_slot = 2
 	q.open_load_menu()
+	check(q.save_slots_meta[2].loadable and q.save_selected_slot == -1,
+		"Title Load opens unarmed even with an inherited valid native slot")
 	_click(q, Points.slot(q, 2))
 	_click(q, Points.save_button(q))
 	var restored := q.engine.vm

@@ -26,12 +26,11 @@ func _initialize() -> void:
 	# Verify 100% original-faithful 640x480 UrgalFramebuffer + HySurfaceRenderer (ZERO fake Godot UI)
 	assert(player.framebuffer != null and player.framebuffer.logical_size == Vector2i(640, 480), "Framebuffer must be 640x480")
 	assert(player.surface_renderer != null, "HySurfaceRenderer missing")
-	assert(player.surface_renderer.composite_original_title(), "Original SR.pak TitleBack+TitleStart composite failed")
-	assert(player.surface_renderer.composite_original_adv_frame("srbg010", true), "Original EvBG+MesBack+MesFrame composite failed")
-	assert(player.surface_renderer.composite_original_music_screen(), "Original SR.pak MusicScreen composite failed")
-	assert(player.surface_renderer.apply_rule_wipe("srbg010", "FadeMask14_Windmill", 128), "Original FadeMask14_Windmill rule wipe failed")
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").smoke_authored_render(
+		player.surface_renderer, player.extra_ui_renderer, player.engine.profile),
+		"Authored Title, AVG, MusicSel and native Windmill composition failed")
 	assert(player.framebuffer.surface.get_width() == 640 and player.framebuffer.surface.get_height() == 480, "Surface size mismatch")
-	print("[PASS] 100% Original SR.pak/EvBG.pak 640x480 UrgalFramebuffer compositing verified (0 fake UI)")
+	print("[PASS] Authored SR.pak/EvBG.pak 640x480 port framebuffer compositing smoke")
 
 	# Verify Musicu SR01 exact score 68,441
 	assert(player.engine.load_song("SR01"), "Failed to load SR01")

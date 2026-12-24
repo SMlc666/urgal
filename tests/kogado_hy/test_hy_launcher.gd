@@ -1893,6 +1893,7 @@ func _run() -> void:
 	_check_title_request_framing()
 	var host := LAUNCHER.instantiate() as UrgalLauncher
 	root.add_child(host)
+	host.compositor.configure_resolution(321, 123)
 	var fixture := OS.get_cache_dir().path_join("urgal_launcher_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
 	if DirAccess.dir_exists_absolute(fixture):
 		push_error("Refusing to reuse an existing test directory")
@@ -1916,6 +1917,8 @@ func _run() -> void:
 		_check(host.active_engine == p.engine and host.vfs == p.vfs and host.input_bus == p.input_bus \
 			and host.audio_clock == p.clock and host.save_sandbox == p.saves, "Launcher must use player's services")
 		_check(not host.get_node("VBox").visible and not host.compositor.visible, "Launcher obscures player")
+		_check(p.engine.compositor == host.compositor and host.compositor.logical_size == Vector2i(640, 480),
+			"Hy boot retains shared compositor geometry compatibility while the real player owns its viewport")
 		_check(p.saves.get_game_dir() == host.save_root.path_join(UrgalSaveSandbox.installation_id("kogado_hy", "symphonic_rain", fixture)) \
 			and shared_legacy.read_bytes("manual-recovery.txt") == marker and p.saves.list_files().is_empty() \
 			and not p.system_data.has_global_flag(0x3D), "Synthetic fresh profile must start empty")

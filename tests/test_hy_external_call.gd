@@ -6,10 +6,17 @@ class TestPlayer extends KogadoHyMainPlayer:
 
 class Source extends RefCounted:
 	var scripts: Dictionary = {}
+	var reads: Dictionary = {}
+	var limits: Array[int] = []
 	func has_entry(path: String) -> bool:
 		return scripts.has(path)
 	func read_entry(path: String) -> PackedByteArray:
+		reads[path] = int(reads.get(path, 0)) + 1
 		return scripts.get(path, PackedByteArray())
+	func read_entry_bounded(path: String, limit: int) -> PackedByteArray:
+		limits.append(limit)
+		var raw: PackedByteArray = scripts.get(path, PackedByteArray())
+		return read_entry(path) if raw.size() <= limit else PackedByteArray()
 
 var failures := 0
 func check(ok: bool, label: String) -> void:
@@ -68,6 +75,19 @@ func _initialize() -> void:
 	vm.ret_reg = 88
 	vm.flags[99] = 1
 	vm.active_bg = 12
+	var caller_image := vm._image()
+	var caller_pc := vm.pc
+	var reads := src.reads.duplicate()
+	src.scripts["scr0003"] = PackedByteArray([0])
+	check(eng.can_enter_scene("scr0001") and src.reads == reads, "Current-scene preflight needs no second script read")
+	check(eng.can_enter_scene("scr0002") and src.reads.get("scr0002") == 1, "Other-scene preflight parses exactly one script")
+	check(not eng.can_enter_scene("scr0003") and src.reads.get("scr0003") == 1
+		and not eng.can_enter_scene("missing") and src.limits == [4 * 1024 * 1024, 4 * 1024 * 1024],
+		"Malformed and absent preflight refuses; provider keeps exact 4 MiB bound")
+	src.scripts.erase("scr0003")
+	check(eng.vm == vm and vm._image() == caller_image and vm.pc == caller_pc and vm.stack == [100]
+		and vm.ret_reg == 88 and vm.flags[99] == 1 and vm.active_bg == 12,
+		"Scene preflight never installs an image or modifies caller execution")
 	vm.run_steps(3, false, false)
 	check(vm.script_id == 2 and vm.pc == 32 and vm.waiting_click, "resolve second named function and enter callee")
 	check(vm.call_stack == [22] and vm.call_frames.size() == 1 and vm.call_frames[0] == PackedInt32Array([1, 0xf0123401, 22, 0, 2, 88]), "capture caller frame before target pop")
