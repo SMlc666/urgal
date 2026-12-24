@@ -897,7 +897,9 @@ impl EngineHost {
                                 && let Some(btn) = map_siglus_mouse_button(button)
                             {
                                 match ctx.on_pointer_up_observed(btn, position_valid) {
-                                    Some(PointerReceipt::Decide(receipt)) => decided = Some(receipt),
+                                    Some(PointerReceipt::Decide(receipt)) => {
+                                        decided = Some(receipt)
+                                    }
                                     Some(PointerReceipt::Selection(receipt)) => {
                                         selected = Some(receipt)
                                     }
