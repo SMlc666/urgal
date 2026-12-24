@@ -16,6 +16,8 @@ UrgalCoreHostInstance::~UrgalCoreHostInstance() {
 }
 
 void UrgalCoreHostInstance::destroy_instance() {
+    const core_host::ActiveFlag busy(core_transition);
+    core_host::ScopeGuard close_vfs([&] { reset_vfs_session(); });
     auto* old = std::exchange(core_instance, nullptr);
     fb_width = 0;
     fb_height = 0;
@@ -33,6 +35,7 @@ void UrgalCoreHostInstance::destroy_instance() {
 namespace {
 
 namespace fs = std::filesystem;
+using core_host::ActiveFlag;
 using core_host::init_host_tables;
 using core_host::kNoVirtualClock;
 using core_host::ScopeGuard;
@@ -57,6 +60,23 @@ bool has_embedded_nul(const std::string& s) noexcept {
     return s.find('\0') != std::string::npos;
 }
 
+bool can_read_owner_state(const UrgalCoreHostInstance* host) {
+    return host && host->on_owner_thread();
+}
+
+bool can_enter_core(const UrgalCoreHostInstance& host) {
+    return host.on_owner_thread() && !host.core_transition && !host.provider_call;
+}
+
+bool can_change_core(UrgalCoreHostInstance& host) {
+    if (!host.on_owner_thread()) return false; // Do not touch owner state off thread.
+    if (!can_enter_core(host)) {
+        host.last_error = "Core lifecycle cannot change inside a core/provider callback";
+        return false;
+    }
+    return true;
+}
+
 GDExtensionObjectPtr core_host_create(void*) noexcept {
     return create_refcounted<UrgalCoreHostInstance>("UrgalCoreHost", init_host_tables);
 }
@@ -64,6 +84,7 @@ GDExtensionObjectPtr core_host_create(void*) noexcept {
 void call_core_host_load_core(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!can_change_core(*inst)) { set_return_bool(r_ret, false); return; }
     std::string path = variant_to_std_string(args[0]);
     if (path.empty() || has_embedded_nul(path)) {
         inst->last_error = "load_core: invalid library path";
@@ -87,6 +108,7 @@ void call_core_host_load_core(void*, GDExtensionClassInstancePtr instance, const
 void call_core_host_load_core_from_dirs(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!can_change_core(*inst)) { set_return_bool(r_ret, false); return; }
     std::string base_name = variant_to_std_string(args[0]);
     std::string csv = variant_to_std_string(args[1]);
     if (base_name.empty() || has_embedded_nul(base_name) || has_embedded_nul(csv)) {
@@ -123,11 +145,12 @@ void call_core_host_load_core_from_dirs(void*, GDExtensionClassInstancePtr insta
 
 void call_core_host_get_last_error(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!inst->on_owner_thread()) { set_return_string(r_ret, "Core host owner thread required"); return; }
     if (!inst->last_error.empty()) {
         set_return_string(r_ret, inst->last_error);
         return;
     }
-    if (inst->core_instance && inst->api && inst->api->last_error) {
+    if (can_enter_core(*inst) && inst->core_instance && inst->api && inst->api->last_error) {
         const char* core_err = inst->api->last_error(inst->core_instance);
         if (core_err && core_err[0] != '\0') {
             const std::string snapshot(core_err);
@@ -140,17 +163,20 @@ void call_core_host_get_last_error(void*, GDExtensionClassInstancePtr instance, 
 
 void call_core_host_get_core_name(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
-    set_return_string(r_ret, (inst->api && inst->api->core_name_utf8) ? inst->api->core_name_utf8 : "");
+    set_return_string(r_ret, (can_read_owner_state(inst) && inst->api && inst->api->core_name_utf8)
+        ? inst->api->core_name_utf8 : "");
 }
 
 void call_core_host_get_supported_render_modes(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
-    set_return_int(r_ret, inst->api ? static_cast<int64_t>(inst->api->supported_render_modes) : 0);
+    set_return_int(r_ret, can_read_owner_state(inst) && inst->api
+        ? static_cast<int64_t>(inst->api->supported_render_modes) : 0);
 }
 
 void call_core_host_set_overlay_dir(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr, GDExtensionCallError* err) {
     if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!can_change_core(*inst) || inst->read_provider) return;
     std::string dir = variant_to_std_string(args[0]);
     // Keep the requested overlay even if invalid: its filesystem errors
     // must remain visible to the caller, not silently select base content.
@@ -201,16 +227,17 @@ void call_core_host_replace_file_same_fs(void*, GDExtensionClassInstancePtr, con
     set_return_int(r_ret, rc == 0 ? godot_ok : godot_err_file_cant_write);
 }
 
-void call_core_host_create_instance(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
-    if (argc < 5) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
-    auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+void create_core_instance(UrgalCoreHostInstance* inst, const GDExtensionConstVariantPtr* args,
+                          GDExtensionVariantPtr r_ret, bool with_provider) {
+    if (!can_change_core(*inst)) { set_return_bool(r_ret, false); return; }
+    const ActiveFlag busy(inst->core_transition);
     if (!inst->api) {
         inst->last_error = "create_instance: no core library loaded";
         set_return_bool(r_ret, false);
         return;
     }
 
-    std::string game_dir = variant_to_std_string(args[0]);
+    std::string game_dir = with_provider ? std::string{} : variant_to_std_string(args[0]);
     std::string save_dir = variant_to_std_string(args[1]);
     int64_t render_mode = variant_to_int64(args[2]);
     int64_t logical_w = variant_to_int64(args[3]);
@@ -246,9 +273,25 @@ void call_core_host_create_instance(void*, GDExtensionClassInstancePtr instance,
         return;
     }
 
+    std::unique_ptr<core_host::VfsReadProvider> provider;
+    if (with_provider) {
+        if (inst->core_instance || !inst->overlay_dir.empty()) {
+            inst->last_error = "create_instance_with_read_provider: requires inactive host and no physical overlay";
+            set_return_bool(r_ret, false);
+            return;
+        }
+        provider = make_godot_read_provider(args[0]);
+        if (!provider) {
+            inst->last_error = "create_instance_with_read_provider: invalid RefCounted read provider";
+            set_return_bool(r_ret, false);
+            return;
+        }
+        game_dir = core_host::kProviderGameRoot;
+    }
     inst->destroy_instance();
     inst->game_dir = std::move(game_dir);
     inst->save_dir = std::move(save_dir);
+    inst->read_provider = std::move(provider);
     init_host_tables(inst);
 
     UrgalCreateDescV1 desc{};
@@ -266,7 +309,11 @@ void call_core_host_create_instance(void*, GDExtensionClassInstancePtr instance,
     desc.host_callbacks = &inst->host_cb;
 
     UrgalCoreInstance* created = nullptr;
+    bool committed = false;
     ScopeGuard release_failed_create([&] {
+        if (!committed) inst->reset_vfs_session();
+    });
+    ScopeGuard destroy_failed_create([&] {
         if (created && inst->api->destroy) inst->api->destroy(created);
     });
     int32_t rc = inst->api->create(&desc, &created);
@@ -277,25 +324,35 @@ void call_core_host_create_instance(void*, GDExtensionClassInstancePtr instance,
     }
 
     inst->core_instance = std::exchange(created, nullptr);
+    committed = true;
     inst->fb_width = static_cast<uint32_t>(logical_w);
     inst->fb_height = static_cast<uint32_t>(logical_h);
     inst->last_error.clear();
     set_return_bool(r_ret, true);
 }
 
+void call_core_host_create_instance(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    create_core_instance(static_cast<UrgalCoreHostInstance*>(instance), args, r_ret, false);
+}
+
+void call_core_host_create_instance_with_read_provider(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    create_core_instance(static_cast<UrgalCoreHostInstance*>(instance), args, r_ret, true);
+}
+
 void call_core_host_destroy_instance(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
-    inst->destroy_instance();
+    if (can_change_core(*inst)) inst->destroy_instance();
 }
 
 void call_core_host_is_instance_active(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
-    set_return_bool(r_ret, inst->core_instance != nullptr);
+    set_return_bool(r_ret, can_read_owner_state(inst) && inst->core_instance != nullptr);
 }
 
 void call_core_host_step(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!can_enter_core(*inst)) { set_return_int(r_ret, URGAL_CORE_ERR_INVALID_ARG); return; }
     if (!inst->core_instance || !inst->api || !inst->api->step) {
         inst->last_error = "step: no active core instance";
         set_return_int(r_ret, URGAL_CORE_ERR_INVALID_ARG);
@@ -339,13 +396,15 @@ void call_core_host_step(void*, GDExtensionClassInstancePtr instance, const GDEx
 
 void call_core_host_get_frame_index(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
-    set_return_int(r_ret, static_cast<int64_t>(inst->frame_index));
+    set_return_int(r_ret, can_read_owner_state(inst) ? static_cast<int64_t>(inst->frame_index) : 0);
 }
 
 void call_core_host_observe_input(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*,
                                   GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
-    const auto* ext = input_observation_api(inst->api);
+    // Never read the API/instance or call a native observer from inside
+    // its provider callback, or from a thread that does not own the host.
+    const auto* ext = (inst && can_enter_core(*inst)) ? input_observation_api(inst->api) : nullptr;
     if (!ext || !inst->core_instance) {
         set_return_string(r_ret, "");
         return;
@@ -385,6 +444,7 @@ void call_core_host_observe_input(void*, GDExtensionClassInstancePtr instance, c
 void call_core_host_push_input_event(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 5) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
+    if (!can_enter_core(*inst)) { set_return_bool(r_ret, false); return; }
     if (!inst->core_instance || !inst->api) {
         inst->last_error = "push_input_event: no active core instance";
         set_return_bool(r_ret, false);
@@ -449,7 +509,7 @@ void call_core_host_pull_audio_f32_bytes(void*, GDExtensionClassInstancePtr inst
     if (argc < 1) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     int64_t frame_count = variant_to_int64(args[0]);
-    if (!inst->core_instance || !inst->api || !inst->api->audio_pull_f32 || frame_count <= 0) {
+    if (!can_enter_core(*inst) || !inst->core_instance || !inst->api || !inst->api->audio_pull_f32 || frame_count <= 0) {
         set_return_raw_bytes(r_ret, nullptr, 0);
         return;
     }
@@ -469,7 +529,7 @@ void call_core_host_pull_audio_f32_bytes(void*, GDExtensionClassInstancePtr inst
 
 void call_core_host_acquire_framebuffer_rgba8(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
-    if (!inst || !inst->core_instance || !inst->api || !inst->api->acquire_framebuffer || !inst->api->release_framebuffer) {
+    if (!inst || !can_enter_core(*inst) || !inst->core_instance || !inst->api || !inst->api->acquire_framebuffer || !inst->api->release_framebuffer) {
         set_return_raw_bytes(r_ret, nullptr, 0);
         return;
     }
@@ -545,11 +605,13 @@ void call_core_host_acquire_framebuffer_rgba8(void*, GDExtensionClassInstancePtr
 }
 
 void call_core_host_get_framebuffer_width(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
-    set_return_int(r_ret, static_cast<int64_t>(static_cast<UrgalCoreHostInstance*>(instance)->fb_width));
+    const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
+    set_return_int(r_ret, can_read_owner_state(inst) ? static_cast<int64_t>(inst->fb_width) : 0);
 }
 
 void call_core_host_get_framebuffer_height(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
-    set_return_int(r_ret, static_cast<int64_t>(static_cast<UrgalCoreHostInstance*>(instance)->fb_height));
+    const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
+    set_return_int(r_ret, can_read_owner_state(inst) ? static_cast<int64_t>(inst->fb_height) : 0);
 }
 
 constexpr uint32_t kMaxRenderIrTextures = 512u;
@@ -571,16 +633,18 @@ std::string compute_fnv1a_rgba_hex(uint32_t width, uint32_t height, const std::v
 
 void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
-    if (!inst || !inst->core_instance || !inst->api || !inst->api->acquire_render_ir || !inst->api->release_render_ir) {
-        if (inst) {
-            inst->cached_ir_textures.clear();
-            inst->cached_ir_generation = 0;
-        }
+    if (!inst || !can_enter_core(*inst)) {
+        // A refused lookup must not retire the owner's previously returned
+        // texture snapshot, including while a provider callback is active.
         set_return_string(r_ret, "");
         return;
     }
     inst->cached_ir_textures.clear();
     inst->cached_ir_generation = 0;
+    if (!inst->core_instance || !inst->api || !inst->api->acquire_render_ir || !inst->api->release_render_ir) {
+        set_return_string(r_ret, "");
+        return;
+    }
 
     UrgalRenderIrViewV1 view{};
     view.struct_size = static_cast<uint32_t>(sizeof(UrgalRenderIrViewV1));
@@ -655,13 +719,13 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
 
 void call_core_host_get_render_ir_texture_count(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*, GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
-    set_return_int(r_ret, inst ? static_cast<int64_t>(inst->cached_ir_textures.size()) : 0);
+    set_return_int(r_ret, can_read_owner_state(inst) ? static_cast<int64_t>(inst->cached_ir_textures.size()) : 0);
 }
 
 void call_core_host_get_render_ir_texture_id(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
-    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+    if (!can_read_owner_state(inst) || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
         set_return_int(r_ret, 0);
         return;
     }
@@ -671,7 +735,7 @@ void call_core_host_get_render_ir_texture_id(void*, GDExtensionClassInstancePtr 
 void call_core_host_get_render_ir_texture_key(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
-    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+    if (!can_read_owner_state(inst) || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
         set_return_string(r_ret, "");
         return;
     }
@@ -681,7 +745,7 @@ void call_core_host_get_render_ir_texture_key(void*, GDExtensionClassInstancePtr
 void call_core_host_get_render_ir_texture_hash(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
-    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+    if (!can_read_owner_state(inst) || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
         set_return_string(r_ret, "");
         return;
     }
@@ -691,7 +755,7 @@ void call_core_host_get_render_ir_texture_hash(void*, GDExtensionClassInstancePt
 void call_core_host_get_render_ir_texture_width(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
-    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+    if (!can_read_owner_state(inst) || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
         set_return_int(r_ret, 0);
         return;
     }
@@ -701,7 +765,7 @@ void call_core_host_get_render_ir_texture_width(void*, GDExtensionClassInstanceP
 void call_core_host_get_render_ir_texture_height(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
-    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+    if (!can_read_owner_state(inst) || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
         set_return_int(r_ret, 0);
         return;
     }
@@ -711,7 +775,7 @@ void call_core_host_get_render_ir_texture_height(void*, GDExtensionClassInstance
 void call_core_host_get_render_ir_texture_rgba8(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
     auto* inst = static_cast<UrgalCoreHostInstance*>(instance);
     const int64_t idx = (argc >= 1) ? variant_to_int64(args[0]) : -1;
-    if (!inst || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
+    if (!can_read_owner_state(inst) || idx < 0 || static_cast<size_t>(idx) >= inst->cached_ir_textures.size()) {
         set_return_raw_bytes(r_ret, nullptr, 0);
         return;
     }
@@ -757,6 +821,9 @@ void register_core_host_bindings() {
             {{"game_dir", GDEXTENSION_VARIANT_TYPE_STRING}, {"save_dir", GDEXTENSION_VARIANT_TYPE_STRING},
              {"render_mode", GDEXTENSION_VARIANT_TYPE_INT}, {"logical_w", GDEXTENSION_VARIANT_TYPE_INT},
              {"logical_h", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "create_instance_with_read_provider", call_core_host_create_instance_with_read_provider, GDEXTENSION_VARIANT_TYPE_BOOL,
+            {{"provider", GDEXTENSION_VARIANT_TYPE_OBJECT}, {"save_dir", GDEXTENSION_VARIANT_TYPE_STRING},
+             {"render_mode", GDEXTENSION_VARIANT_TYPE_INT}, {"logical_w", GDEXTENSION_VARIANT_TYPE_INT}, {"logical_h", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "destroy_instance", call_core_host_destroy_instance, GDEXTENSION_VARIANT_TYPE_NIL, {});
         register_method(cls, "is_instance_active", call_core_host_is_instance_active, GDEXTENSION_VARIANT_TYPE_BOOL, {});
         register_method(cls, "step", call_core_host_step, GDEXTENSION_VARIANT_TYPE_INT,

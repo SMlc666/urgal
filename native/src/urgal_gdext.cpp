@@ -1,8 +1,10 @@
 #include "gdext/godot_bindings.hpp"
+#include "gdext/core_host_state.hpp"
 #include "urgal_reader.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -25,6 +27,9 @@ GDExtensionInterfaceStringNewWithUtf8CharsAndLen fn_str_new_len = nullptr;
 GDExtensionInterfaceStringToUtf8Chars fn_str_to_utf8 = nullptr;
 GDExtensionInterfaceVariantDestroy fn_variant_destroy = nullptr;
 GDExtensionInterfaceVariantNewNil fn_variant_new_nil = nullptr;
+GDExtensionInterfaceVariantNewCopy fn_variant_copy = nullptr;
+GDExtensionInterfaceVariantCall fn_variant_call = nullptr;
+GDExtensionInterfaceVariantGetIndexed fn_variant_get_indexed = nullptr;
 GDExtensionInterfaceVariantGetType fn_variant_type = nullptr;
 GDExtensionInterfaceVariantGetPtrDestructor fn_get_destructor = nullptr;
 GDExtensionInterfaceVariantGetPtrConstructor fn_get_constructor = nullptr;
@@ -52,6 +57,7 @@ GDExtensionVariantFromTypeConstructorFunc var_from_int = nullptr;
 GDExtensionVariantFromTypeConstructorFunc var_from_float = nullptr;
 GDExtensionVariantFromTypeConstructorFunc var_from_string = nullptr;
 GDExtensionVariantFromTypeConstructorFunc var_from_pba = nullptr;
+GDExtensionTypeFromVariantConstructorFunc bool_from_var = nullptr;
 GDExtensionTypeFromVariantConstructorFunc int_from_var = nullptr;
 GDExtensionTypeFromVariantConstructorFunc float_from_var = nullptr;
 GDExtensionTypeFromVariantConstructorFunc string_from_var = nullptr;
@@ -104,16 +110,21 @@ struct ScopedPackedBytes {
     }
 };
 
+std::optional<std::string> bounded_utf8(GDExtensionConstVariantPtr v, size_t max_bytes) {
+    ScopedString s(v);
+    const auto len = fn_str_to_utf8(s.ptr(), nullptr, 0);
+    if (!std::in_range<size_t>(len) || static_cast<size_t>(len) > max_bytes) return std::nullopt;
+    std::string out(static_cast<size_t>(len), '\0');
+    if (len != 0 && fn_str_to_utf8(s.ptr(), out.data(), len) != len) return std::nullopt;
+    return out;
+}
+
 } // namespace
 
 std::string variant_to_std_string(GDExtensionConstVariantPtr v) {
-    ScopedString s(v);
-    const auto len = fn_str_to_utf8(s.ptr(), nullptr, 0);
-    if (!std::in_range<size_t>(len)) throw VariantConversionError{};
-    std::string out(static_cast<size_t>(len), '\0');
-    if (len != 0 && fn_str_to_utf8(s.ptr(), out.data(), len) != len)
-        throw VariantConversionError{};
-    return out;
+    auto out = bounded_utf8(v, std::numeric_limits<size_t>::max());
+    if (!out) throw VariantConversionError{};
+    return std::move(*out);
 }
 
 int64_t variant_to_int64(GDExtensionConstVariantPtr v) {
@@ -198,8 +209,8 @@ void set_return_float(GDExtensionVariantPtr r_ret, double val) {
 
 namespace {
 
-// Variant owns the FileAccess RefCounted for the complete decoder lifetime.
-// Each decoder/worker opens its own handle; there is no shared seek position.
+// Owned Godot Variant. For FileAccess the Variant retains the RefCounted
+// descriptor for the entire lease; no script-side token or late close call.
 struct FileVariant {
     alignas(8) uint8_t data[40]{};
     bool live = true;
@@ -216,11 +227,48 @@ struct FileVariant {
         call(data);
         live = true;
     }
+
+    void copy_from(GDExtensionConstVariantPtr value) {
+        construct_result([&](GDExtensionUninitializedVariantPtr out) { fn_variant_copy(out, value); });
+    }
+
+    GDExtensionVariantType type() const { return fn_variant_type(data); }
+
+    bool call_method(const char* method, FileVariant& out,
+                     const GDExtensionConstVariantPtr* args = nullptr, GDExtensionInt count = 0) {
+        ScopedStringName name(method);
+        GDExtensionCallError error{};
+        out.construct_result([&](GDExtensionUninitializedVariantPtr result) {
+            fn_variant_call(data, name.ptr(), args, count, result, &error);
+        });
+        return !error.error;
+    }
+
+    bool at(int64_t index, FileVariant& out) const {
+        GDExtensionBool valid = false, oob = false;
+        out.construct_result([&](GDExtensionUninitializedVariantPtr result) {
+            fn_variant_get_indexed(data, index, result, &valid, &oob);
+        });
+        return valid && !oob;
+    }
+
+    bool is_true() {
+        GDExtensionBool result = false;
+        if (type() != GDEXTENSION_VARIANT_TYPE_BOOL) return false;
+        bool_from_var(&result, data);
+        return result;
+    }
 };
+
+bool predicate(FileVariant& value, const char* method, std::string_view argument) {
+    FileVariant str, out;
+    set_return_string(str.data, argument);
+    const GDExtensionConstVariantPtr args[] = {str.data};
+    return value.call_method(method, out, args, 1) && out.is_true();
+}
 
 struct GodotReader final : urgal::Reader {
     FileVariant file;
-    static inline GDExtensionInterfaceVariantCall call;
     static inline GDExtensionInterfaceObjectMethodBindCall invoke;
     static inline GDExtensionInterfaceClassdbGetMethodBind lookup;
 
@@ -238,36 +286,40 @@ struct GodotReader final : urgal::Reader {
         reader->file.construct_result([&](GDExtensionUninitializedVariantPtr result) {
             invoke(bind, nullptr, args, 2, result, &error);
         });
-        if (error.error || fn_variant_type(reader->file.data) != GDEXTENSION_VARIANT_TYPE_OBJECT) return {};
-        auto length = reader->integer_method("get_length");
-        if (length < 0) return {};
-        reader->length = static_cast<uint64_t>(length);
-        if (!reader->seek(0)) return {};
+        if (error.error || reader->file.type() != GDEXTENSION_VARIANT_TYPE_OBJECT || !reader->prepare()) return {};
         return reader;
     }
 
+    static Ptr adopt(FileVariant& opened) {
+        if (opened.type() != GDEXTENSION_VARIANT_TYPE_OBJECT || !predicate(opened, "is_class", "FileAccess"))
+            return {};
+        auto reader = std::make_unique<GodotReader>();
+        reader->file.copy_from(opened.data);
+        FileVariant is_open;
+        if (!reader->file.call_method("is_open", is_open) || !is_open.is_true() || !reader->prepare()) return {};
+        return reader;
+    }
+
+    bool prepare() {
+        const auto size = integer_method("get_length");
+        if (size < 0) return false;
+        length = static_cast<uint64_t>(size);
+        return seek(0);
+    }
+
     int64_t integer_method(const char* method) {
-        ScopedStringName name(method);
-        GDExtensionCallError error{};
         FileVariant output;
-        output.construct_result([&](GDExtensionUninitializedVariantPtr result) {
-            call(file.data, name.ptr(), nullptr, 0, result, &error);
-        });
-        return !error.error && fn_variant_type(output.data) == GDEXTENSION_VARIANT_TYPE_INT ?
+        return file.call_method(method, output) && output.type() == GDEXTENSION_VARIANT_TYPE_INT ?
             variant_to_int64(output.data) : -1;
     }
 
     bool seek(uint64_t offset) override {
         if (offset > length || !std::in_range<int64_t>(offset)) return false;
-        ScopedStringName method("seek");
         FileVariant position, result;
         set_return_int(position.data, static_cast<int64_t>(offset));
         GDExtensionConstVariantPtr args[] = {position.data};
-        GDExtensionCallError error{};
-        result.construct_result([&](GDExtensionUninitializedVariantPtr out) {
-            call(file.data, method.ptr(), args, 1, out, &error);
-        });
-        return !error.error && integer_method("get_position") == static_cast<int64_t>(offset);
+        return file.call_method("seek", result, args, 1) &&
+            integer_method("get_position") == static_cast<int64_t>(offset);
     }
 
     size_t read(uint8_t* dst, size_t count) override {
@@ -275,24 +327,99 @@ struct GodotReader final : urgal::Reader {
         const int64_t position = integer_method("get_position");
         if (position < 0 || static_cast<uint64_t>(position) > length) return 0;
         count = static_cast<size_t>(std::min<uint64_t>(count, length - static_cast<uint64_t>(position)));
-        ScopedStringName method("get_buffer");
         size_t total = 0;
         while (total < count) {
             FileVariant amount, buffer;
             const auto chunk = std::min<size_t>(count - total, 1024 * 1024);
             set_return_int(amount.data, static_cast<int64_t>(chunk));
             GDExtensionConstVariantPtr args[] = {amount.data};
-            GDExtensionCallError error{};
-            buffer.construct_result([&](GDExtensionUninitializedVariantPtr out) {
-                call(file.data, method.ptr(), args, 1, out, &error);
-            });
-            if (error.error || fn_variant_type(buffer.data) != GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY) break;
-            auto bytes = variant_to_bytes(buffer.data);
+            if (!file.call_method("get_buffer", buffer, args, 1) ||
+                buffer.type() != GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY) break;
+            auto bytes = variant_to_bytes(buffer.data, chunk);
             if (bytes.empty() || bytes.size() > chunk) break;
             std::memcpy(dst + total, bytes.data(), bytes.size());
             total += bytes.size();
         }
         return total;
+    }
+};
+
+int32_t provider_error(const FileVariant& reply) {
+    if (reply.type() != GDEXTENSION_VARIANT_TYPE_STRING) return 0;
+    const auto code = bounded_utf8(reply.data, 8);
+    if (code == "ENOENT") return -ENOENT;
+    if (code == "ENOTDIR") return -ENOTDIR;
+    if (code == "EISDIR") return -EISDIR;
+    if (code == "EACCES") return -EACCES;
+    if (code == "EMFILE") return -EMFILE;
+    return -EIO; // "EIO" and invalid provider statuses never become absence.
+}
+
+int64_t array_count(FileVariant& reply) {
+    FileVariant size;
+    return reply.type() == GDEXTENSION_VARIANT_TYPE_ARRAY && reply.call_method("size", size) &&
+        size.type() == GDEXTENSION_VARIANT_TYPE_INT ? variant_to_int64(size.data) : -1;
+}
+
+struct GodotReadProvider final : core_host::VfsReadProvider {
+    FileVariant provider;
+
+    int32_t request(const char* method, const std::string& relative, FileVariant& reply) {
+        FileVariant path;
+        set_return_string(path.data, relative);
+        const GDExtensionConstVariantPtr args[] = {path.data};
+        return provider.call_method(method, reply, args, 1) ? provider_error(reply) : -EIO;
+    }
+
+    int32_t stat(const std::string& relative, UrgalVfsStat& out) override {
+        FileVariant reply;
+        if (const auto rc = request("vfs_stat", relative, reply); rc) return rc;
+        if (array_count(reply) != 4) return -EIO;
+        std::array<int64_t, 4> fields;
+        for (size_t i = 0; i < fields.size(); ++i) {
+            FileVariant value;
+            if (!reply.at(static_cast<int64_t>(i), value) || value.type() != GDEXTENSION_VARIANT_TYPE_INT)
+                return -EIO;
+            fields[i] = variant_to_int64(value.data);
+        }
+        const auto [kind, size, mtime_ms, is_overlay] = fields;
+        if ((kind != URGAL_VFS_KIND_FILE && kind != URGAL_VFS_KIND_DIR) || size < 0 ||
+            (kind == URGAL_VFS_KIND_DIR && size != 0) || (is_overlay != 0 && is_overlay != 1))
+            return -EIO;
+        out = {static_cast<uint32_t>(kind), URGAL_VFS_FLAG_READONLY |
+                    (is_overlay ? URGAL_VFS_FLAG_FROM_OVERLAY_PATCH : 0u),
+               static_cast<uint64_t>(size), mtime_ms};
+        return 0;
+    }
+
+    int32_t read_dir(const std::string& relative, core_host::VfsEntries& out) override {
+        FileVariant reply;
+        if (const auto rc = request("vfs_read_dir", relative, reply); rc) return rc;
+        const auto size = array_count(reply);
+        if (size < 0 || size % 2 != 0) return -EIO;
+        if (size > 2 * 65536) return -EOVERFLOW;
+        out.reserve(static_cast<size_t>(size / 2));
+        size_t name_budget = 8 * 1024 * 1024;
+        for (int64_t i = 0; i < size; i += 2) {
+            FileVariant kind, name;
+            if (!reply.at(i, kind) || kind.type() != GDEXTENSION_VARIANT_TYPE_INT ||
+                !reply.at(i + 1, name) || name.type() != GDEXTENSION_VARIANT_TYPE_STRING)
+                return -EIO;
+            const auto value = variant_to_int64(kind.data);
+            if (value != URGAL_VFS_KIND_FILE && value != URGAL_VFS_KIND_DIR) return -EIO;
+            auto child = bounded_utf8(name.data, std::min<size_t>(32768, name_budget));
+            if (!child) return -EOVERFLOW;
+            name_budget -= child->size();
+            out.emplace_back(std::move(*child), static_cast<uint32_t>(value));
+        }
+        return 0;
+    }
+
+    int32_t open(const std::string& relative, Reader::Ptr& out) override {
+        FileVariant reply;
+        if (const auto rc = request("vfs_open", relative, reply); rc) return rc;
+        out = GodotReader::adopt(reply);
+        return out ? 0 : -EIO;
     }
 };
 
@@ -304,7 +431,7 @@ struct MethodCallSpec {
     bool is_static = false;
 };
 // Fixed storage keeps userdata pointers stable across all registrations.
-constexpr size_t kRegisteredMethodCount = 65;
+constexpr size_t kRegisteredMethodCount = 66;
 std::array<MethodCallSpec, kRegisteredMethodCount> method_specs{};
 size_t method_spec_count = 0;
 
@@ -464,6 +591,18 @@ void register_method(
     fn_register_method(g_library, cls_name, &mi);
 }
 
+std::unique_ptr<core_host::VfsReadProvider> make_godot_read_provider(GDExtensionConstVariantPtr value) {
+    auto read_provider = std::make_unique<GodotReadProvider>();
+    auto& object = read_provider->provider;
+    object.copy_from(value);
+    if (object.type() != GDEXTENSION_VARIANT_TYPE_OBJECT || !predicate(object, "is_class", "RefCounted"))
+        return {};
+    for (const auto* method : {"vfs_stat", "vfs_read_dir", "vfs_open"}) {
+        if (!predicate(object, "has_method", method)) return {};
+    }
+    return read_provider;
+}
+
 } // namespace urgal::gdext
 
 extern "C" {
@@ -486,7 +625,9 @@ GDExtensionBool urgal_native_init(
     g_library = p_library;
     fn_variant_destroy = reinterpret_cast<GDExtensionInterfaceVariantDestroy>(g_get_proc("variant_destroy"));
     fn_variant_new_nil = reinterpret_cast<GDExtensionInterfaceVariantNewNil>(g_get_proc("variant_new_nil"));
-    GodotReader::call = reinterpret_cast<GDExtensionInterfaceVariantCall>(g_get_proc("variant_call"));
+    fn_variant_copy = reinterpret_cast<GDExtensionInterfaceVariantNewCopy>(g_get_proc("variant_new_copy"));
+    fn_variant_call = reinterpret_cast<GDExtensionInterfaceVariantCall>(g_get_proc("variant_call"));
+    fn_variant_get_indexed = reinterpret_cast<GDExtensionInterfaceVariantGetIndexed>(g_get_proc("variant_get_indexed"));
     fn_variant_type = reinterpret_cast<GDExtensionInterfaceVariantGetType>(g_get_proc("variant_get_type"));
     GodotReader::lookup = reinterpret_cast<GDExtensionInterfaceClassdbGetMethodBind>(g_get_proc("classdb_get_method_bind"));
     GodotReader::invoke = reinterpret_cast<GDExtensionInterfaceObjectMethodBindCall>(g_get_proc("object_method_bind_call"));
@@ -511,7 +652,8 @@ GDExtensionBool urgal_native_init(
 
     if (!fn_sn_new || !fn_str_new || !fn_str_new_len || !fn_str_to_utf8 ||
         !fn_variant_destroy || !fn_variant_new_nil || !fn_variant_type ||
-        !GodotReader::call || !GodotReader::lookup || !GodotReader::invoke ||
+        !fn_variant_copy || !fn_variant_call || !fn_variant_get_indexed ||
+        !GodotReader::lookup || !GodotReader::invoke ||
         !fn_get_destructor || !fn_get_constructor || !fn_get_builtin_method ||
         !fn_var_from_type || !fn_type_from_var || !fn_pba_index || !fn_pba_const_index ||
         !fn_construct_obj || !fn_obj_set_instance || !fn_destroy_obj ||
@@ -530,6 +672,7 @@ GDExtensionBool urgal_native_init(
     var_from_float = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_FLOAT);
     var_from_string = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_STRING);
     var_from_pba = fn_var_from_type(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
+    bool_from_var = fn_type_from_var(GDEXTENSION_VARIANT_TYPE_BOOL);
     int_from_var = fn_type_from_var(GDEXTENSION_VARIANT_TYPE_INT);
     float_from_var = fn_type_from_var(GDEXTENSION_VARIANT_TYPE_FLOAT);
     string_from_var = fn_type_from_var(GDEXTENSION_VARIANT_TYPE_STRING);
@@ -543,7 +686,7 @@ GDExtensionBool urgal_native_init(
     }
 
     if (!var_from_bool || !var_from_int || !var_from_float || !var_from_string || !var_from_pba ||
-        !int_from_var || !float_from_var || !string_from_var || !pba_from_var ||
+        !bool_from_var || !int_from_var || !float_from_var || !string_from_var || !pba_from_var ||
         !pba_size_method || !pba_resize_method) {
         return 0;
     }

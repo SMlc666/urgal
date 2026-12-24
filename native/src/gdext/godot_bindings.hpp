@@ -70,5 +70,8 @@ void register_entis_codec_bindings();
 void register_mpeg1_decoder_bindings();
 void register_core_host_bindings();
 
+namespace core_host { struct VfsReadProvider; }
+std::unique_ptr<core_host::VfsReadProvider> make_godot_read_provider(GDExtensionConstVariantPtr value);
+
 } // namespace urgal::gdext
 #endif

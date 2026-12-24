@@ -123,6 +123,174 @@ func _test_urgal_core_host() -> void:
 	print("[PASS] UrgalCoreHost lifecycle, VFS overlay, step, input, audio, framebuffer, IR, destroy")
 
 
+class _GeneratedReadProvider extends RefCounted:
+	var root: String
+	var files: Array[WeakRef] = []
+	var host_ref: WeakRef = null
+	var reentry_status := 0
+	var reentry_ir := "not_called"
+	var reentry_observation := "not_called"
+
+	func _init(directory: String) -> void:
+		root = directory
+
+	func vfs_stat(path: String) -> Variant:
+		match path:
+			"game/boot.txt":
+				return [1, 4, 1234, 1]
+			"during_step":
+				var host: Object = host_ref.get_ref() if host_ref != null else null
+				assert(host != null)
+				reentry_status = int(host.call("step", 0, 0))
+				reentry_ir = String(host.call("acquire_render_ir_json"))
+				reentry_observation = String(host.call("observe_input_json"))
+				return [1, 0, 0, 0]
+			"", "game", "empty":
+				return [2, 0, 0, 0]
+			"blocked":
+				return "EACCES"
+		return "ENOENT"
+
+	func vfs_read_dir(path: String) -> Variant:
+		match path:
+			"game":
+				return [1, "boot.txt", 1, "譜面 +%.txt"]
+			"empty":
+				return []
+			"game/boot.txt":
+				return "ENOTDIR"
+			"blocked":
+				return "EACCES"
+			"broken":
+				return [1, "boot.txt", 2] # Invalid typed listing, not an empty directory.
+			"oversize":
+				return [1, "n".repeat(32769)]
+		return "ENOENT"
+
+	func vfs_open(path: String) -> Variant:
+		match path:
+			"game/boot.txt":
+				var f := FileAccess.open(root.path_join(path), FileAccess.READ)
+				assert(f != null, "Generated fixture descriptor must exist")
+				files.append(weakref(f))
+				return f
+			"game", "empty":
+				return "EISDIR"
+			"blocked":
+				return "EACCES"
+		return "ENOENT"
+
+
+func _live_descriptors(files: Array[WeakRef]) -> int:
+	var live := 0
+	for descriptor: WeakRef in files:
+		if descriptor.get_ref() != null:
+			live += 1
+	return live
+
+
+func _test_native_read_provider() -> void:
+	var host: Object = ClassDB.instantiate("UrgalCoreHost")
+	var root: String = ProjectSettings.globalize_path("res://").rstrip("/")
+	var mock: String = root.path_join("native/build/liburgal_mock_core.so")
+	var ir_mock := _tmp_root.path_join("liburgal_provider_fixture_ir.so")
+	assert(DirAccess.copy_absolute(mock, ir_mock) == OK, "Copy generated IR fixture core")
+	# The loader caches by path; use the observation-capable IR fixture without
+	# changing the previous physical CPU-only fixture in this process.
+	var mode_key := "URGAL_MOCK_CORE_MODE"
+	var had_mode := OS.has_environment(mode_key)
+	var old_mode := OS.get_environment(mode_key)
+	OS.set_environment(mode_key, "provider_observer")
+	var ir_loaded := bool(host.call("load_core", ir_mock))
+	if had_mode:
+		OS.set_environment(mode_key, old_mode)
+	else:
+		OS.unset_environment(mode_key)
+	assert(ir_loaded, "Mock IR load failed")
+	assert(not bool(host.call("create_instance", "content://generated/test", "", 0, 64, 48)),
+		"Physical launcher entry must not accept an unqualified content URI")
+	assert(not bool(host.call("create_instance_with_read_provider", RefCounted.new(), "", 0, 64, 48)),
+		"Missing provider methods must fail before native create")
+	var fixture_path := _tmp_root.path_join("generated_provider")
+	var save_dir := fixture_path.path_join("local_save")
+	_write_text(fixture_path.path_join("game/boot.txt"), "PACK")
+	_write_text(save_dir.path_join("slot.txt"), "S")
+	var provider := _GeneratedReadProvider.new(fixture_path)
+	provider.host_ref = weakref(host)
+	var provider_lifetime: WeakRef = weakref(provider)
+	assert(bool(host.call("create_instance_with_read_provider", provider, save_dir, 0, 64, 48)),
+		"Native VFS provider create failed: " + String(host.call("get_last_error")))
+	assert(not bool(host.call("create_instance_with_read_provider", provider, save_dir, 0, 64, 48)),
+		"An active provider session cannot be replaced")
+	assert(not String(host.call("acquire_render_ir_json")).is_empty(), "Generated IR payload must be real")
+	var ir_key := String(host.call("get_render_ir_texture_key", 0))
+	var ir_pixels: PackedByteArray = host.call("get_render_ir_texture_rgba8", 0)
+	assert(not ir_key.is_empty() and ir_pixels.size() == 64 * 48 * 4, "Generated IR texture must be real")
+	assert(int(host.call("step", 16, 16)) >= 0 and provider.reentry_status < 0 and provider.reentry_ir.is_empty(),
+		"Provider callback must not recursively enter a live core")
+	assert(int(host.call("get_frame_index")) == 1, "Only the owning step may advance")
+	var owner_observation: Variant = JSON.parse_string(String(host.call("observe_input_json")))
+	assert(owner_observation is Dictionary and int(owner_observation.get("frame", -1)) == 1,
+		"The real owner must be able to query this extended core after a step")
+	# Step twice: during the second callback the previous nonzero frame
+	# still matches the host, so a missing reentry guard would return it.
+	provider.reentry_observation = "not_called"
+	assert(int(host.call("step", 16, 32)) >= 0, "Generated second step must run")
+	owner_observation = JSON.parse_string(String(host.call("observe_input_json")))
+	assert(owner_observation is Dictionary and int(owner_observation.get("frame", -1)) == 2,
+		"Refused nested observation must leave the owner's next sample readable")
+	assert(int(host.call("get_render_ir_texture_count")) == 1 \
+		and String(host.call("get_render_ir_texture_key", 0)) == ir_key \
+		and host.call("get_render_ir_texture_rgba8", 0) == ir_pixels,
+		"Refused provider reentry must not clear the already returned IR texture snapshot")
+	# Refused off-owner queries return neutral values without touching
+	# shared metadata. Join before reading the owner's snapshot again.
+	var other := Thread.new()
+	assert(other.start(func() -> Array:
+		return [
+			bool(host.call("is_instance_active")), int(host.call("get_frame_index")),
+			int(host.call("get_framebuffer_width")), int(host.call("get_framebuffer_height")),
+			int(host.call("get_supported_render_modes")), String(host.call("get_core_name")),
+			int(host.call("get_render_ir_texture_count")), int(host.call("get_render_ir_texture_id", 0)),
+			String(host.call("get_render_ir_texture_key", 0)), String(host.call("get_render_ir_texture_hash", 0)),
+			int(host.call("get_render_ir_texture_width", 0)), int(host.call("get_render_ir_texture_height", 0)),
+			(host.call("get_render_ir_texture_rgba8", 0) as PackedByteArray).size(),
+			String(host.call("acquire_render_ir_json")), String(host.call("observe_input_json")),
+		]
+	) == OK, "Generated foreign thread must start")
+	var foreign: Array = other.wait_to_finish()
+	assert(foreign == [false, 0, 0, 0, 0, "", 0, 0, "", "", 0, 0, 0, "", ""]
+		and provider.reentry_observation.is_empty(),
+		"Observation must refuse foreign and provider calls: foreign=%s nested=%s" % [foreign.back(), provider.reentry_observation])
+	assert(host.call("get_render_ir_texture_rgba8", 0) == ir_pixels,
+		"Refused foreign queries must not alter the owner cache")
+	var descriptors: Array[WeakRef] = provider.files.duplicate()
+	assert(descriptors.size() == 4 and _live_descriptors(descriptors) == 1,
+		"Only the one lease retained by the core may outlive create")
+	assert(FileAccess.get_file_as_string(save_dir.path_join("slot.txt")) == "New",
+		"Delegated reads must not swallow the local save namespace")
+	provider = null
+	assert(provider_lifetime.get_ref() != null, "Instance must retain its provider independently")
+	host.call("destroy_instance")
+	assert(provider_lifetime.get_ref() == null and _live_descriptors(descriptors) == 0,
+		"Owner destroy must close remaining leases then release its provider")
+
+	var failed := _GeneratedReadProvider.new(fixture_path)
+	var failed_lifetime: WeakRef = weakref(failed)
+	assert(not bool(host.call("create_instance_with_read_provider", failed, "", 0, 37, 48)),
+		"Generated native core deliberately rejects after returning a partial instance")
+	assert(failed.files.size() == 4 and _live_descriptors(failed.files) == 0,
+		"Failed native create must also close outstanding descriptors")
+	failed = null
+	assert(failed_lifetime.get_ref() == null and not bool(host.call("is_instance_active")),
+		"Failed native create must not retain its provider")
+	assert(bool(host.call("create_instance", fixture_path, "", 0, 64, 48)),
+		"Normal physical open still works after provider teardown")
+	host.call("destroy_instance")
+	_passed_sections += 1
+	print("[PASS] Native read-provider errno, descriptor custody, owner thread, failure cleanup, and scoped saves")
+
+
 class _StepCore extends RefCounted:
 	var payload := ""
 	var flags := UrgalSiglusEngine.IR_DIRTY | UrgalSiglusEngine.FRAME_DIRTY
@@ -426,12 +594,13 @@ func _initialize() -> void:
 	DirAccess.make_dir_recursive_absolute(_tmp_root)
 
 	_test_urgal_core_host()
+	_test_native_read_provider()
 	_test_ir_step_has_no_fallback()
 	_test_renderer_2d_blends_clip_wipe_and_fail_closed()
 	_test_siglus_engine_and_patch_vfs()
 
 	_remove_dir_recursive(_tmp_root)
-	if _passed_sections != 4:
+	if _passed_sections != 5:
 		printerr("Core host regression stopped before all assertions completed")
 		quit(1)
 		return
