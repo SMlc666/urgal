@@ -187,13 +187,14 @@ jobs:
           "$FIXTURE_GEN" --engine siglus_selbtn --out "$TMP_DIR/selection"
           "$FIXTURE_GEN" --engine siglus_selbtn_late --out "$TMP_DIR/selection-late"
           "$FIXTURE_GEN" --engine siglus_selbtn_wrong_index --out "$TMP_DIR/selection-wrong"
+          "$FIXTURE_GEN" --engine siglus_selbtn_continuous --out "$TMP_DIR/selection-continuous"
           g++ -std=c++20 -fPIC -shared -Inative/include native/tests/mock_urgal_core.cpp \
             -o "$TMP_DIR/legacy.so"
           g++ -std=c++20 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror \
             -Inative/include native/src/urgal_core_loader.cpp native/tests/test_siglus_input_observation.cpp \
             -ldl -pthread -o "$TMP_DIR/test-siglus-input-observation"
           timeout 60 "$TMP_DIR/test-siglus-input-observation" "$SO_PATH" "$TMP_DIR/legacy.so" \
-            "$TMP_DIR/full" "$TMP_DIR/short" "$TMP_DIR/selection" "$TMP_DIR/selection-late" "$TMP_DIR/selection-wrong"
+            "$TMP_DIR/full" "$TMP_DIR/short" "$TMP_DIR/selection" "$TMP_DIR/selection-late" "$TMP_DIR/selection-wrong" "$TMP_DIR/selection-continuous"
 
       - name: Build and run C++20 dlopen bridge test (ASan + UBSan) and cross-implementation Lockstep E2E
         run: |
@@ -421,8 +422,26 @@ jobs:
           timeout --kill-after=10s 90s python3 -B -m unittest -v \
             test_siglus_generated_frontier.NativeOwnedWaits \
             test_siglus_generated_frontier.NativePacket test_siglus_generated_frontier.Packet
-          timeout --kill-after=10s 90s python3 -B -m unittest discover \
-            -s tools/runtime_compare -p test_siglus_selbtn_frontier.py -v
+          python3 -B - <<'PYEOF'
+          import unittest
+          import test_siglus_selbtn_frontier as suite
+          loader = unittest.TestLoader()
+          groups = (suite.SelectionPacket, suite.OwnedNativeSelection, suite.ContinuousOwnedSelection)
+          def ids(tests):
+              for test in tests:
+                  if isinstance(test, unittest.TestSuite):
+                      yield from ids(test)
+                  else:
+                      yield test.id()
+          all_ids = list(ids(loader.loadTestsFromModule(suite)))
+          grouped = [name for group in groups for name in ids(loader.loadTestsFromTestCase(group))]
+          if sorted(all_ids) != sorted(grouped) or len(grouped) != len(set(grouped)):
+              raise SystemExit("Generated SELBTN test partition is incomplete")
+          PYEOF
+          timeout --kill-after=10s 90s python3 -B -m unittest -v \
+            test_siglus_selbtn_frontier.SelectionPacket test_siglus_selbtn_frontier.OwnedNativeSelection
+          timeout --kill-after=10s 90s python3 -B -m unittest -v \
+            test_siglus_selbtn_frontier.ContinuousOwnedSelection
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
           "$URGAL_SIGLUS_EXPLORE_FIXTURE_GEN" --engine siglus_observe_inputs --out "$TMP_DIR/native-waits"

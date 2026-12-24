@@ -96,6 +96,13 @@ fn run() -> Result<(), String> {
             )
             .map_err(|err| format!("failed to write native selection fixture: {err}"))?
         }
+        "siglus_selbtn_continuous" | "siglus_selbtn_continuous_single" => {
+            urgal_siglus_core::fixture::write_siglus_selbtn_continuous_fixture(
+                &dir,
+                engine == "siglus_selbtn_continuous_single",
+            )
+            .map_err(|err| format!("failed to write continuous selection fixture: {err}"))?
+        }
         "siglus_explore_wipe" | "siglus_explore_cut" => {
             let ms = if engine == "siglus_explore_wipe" {
                 96
@@ -116,7 +123,7 @@ fn run() -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index]|siglus_raster|reallive|avg32|uk2)"
+                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]]|siglus_raster|reallive|avg32|uk2)"
             ));
         }
     }

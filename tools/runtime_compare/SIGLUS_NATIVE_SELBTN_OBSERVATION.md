@@ -31,8 +31,17 @@ fixture has two identical labels with raw slots 0 and 2, an OFF hole and a
 READ-disabled visible row. The actual script tests the exact integer; a
 mutant requiring compressed index 1 refuses the successor even though
 native delivery/consumption of slot 2 was genuine. The late-close fixture
-retains delivery without same-step consumption. These are public-generated
-native scenarios only, not publisher or complete cross-engine parity.
+retains delivery without same-step consumption. The continuous authored fixture verifies every original integer across two
+adjacent selectors, a hard wait, a third selector and another hard wait.
+A one-live-offer variant lets the shared left-led explorer retain both
+independently owned sessions over all five real actions. The multi-offer
+control also refuses a previously offered slot when the next generation
+does not offer it, and an old choice callback when the same slot is offered
+again. The callback holds the typed selector generation and owned action
+step; a fresh binding from the new offer can still act. The final unknown
+scope is not terminal. These are
+public-generated native scenarios only, not publisher or complete
+cross-engine parity.
 
 The ordinary Siglus CI jobs use the same test-fixtures build for the fork
 tests (with its virtual clock), the C++ input observer checks and the

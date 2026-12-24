@@ -1,4 +1,5 @@
 """Generated native selector frontier. No stock game or original adapter."""
+from contextlib import contextmanager
 from functools import partial
 import os
 from pathlib import Path
@@ -6,7 +7,7 @@ import unittest
 
 from compare import Refused, explore, load_profile
 from siglus_generated_frontier import (
-    _generated_port, _selection_allowed, _selection_state,
+    SELBTN_CODES, SiglusSelbtnPort, _generated_port, _selection_allowed, _selection_state,
     native_frontier_profile, selbtn_frontier_profile, walk_siglus_selbtn_frontier,
 )
 from title_channel import _stream
@@ -30,6 +31,65 @@ class SelectionPacket(unittest.TestCase):
             with self.assertRaises(Refused):
                 with _generated_port(Path("/not-a-godot"), Path("/not-a-generator"), profile, mode):
                     self.fail("foreign profile launched")
+
+    def test_choice_callback_is_leased_to_native_occurrence(self):
+        # Pure protocol/control test: no process or real input is claimed.
+        # Exercise the actual binding points after successful typed replies.
+        port = SiglusSelbtnPort.__new__(SiglusSelbtnPort)
+        port.history = []
+        port.codes = SELBTN_CODES
+
+        @contextmanager
+        def dispatch(name):
+            self.assertIn(name, port.enabled)
+            port.history.append(name)
+            yield
+
+        port.act = dispatch
+        port.actions = {name: partial(port.act, name) for name in SELBTN_CODES}
+        hard = port.actions["advance_pointer"]
+
+        def offer(scene, seq, mask, slots, action=None):
+            fields = {"scene": scene, "wait_sequence": seq, "offer_mask": mask, "choice_slots": slots}
+            port.state = _selection_state(fields)
+            port.enabled = tuple(sorted(_selection_allowed(fields)))
+            port._window(port.state, {"visual": {"status": "observed", "mixed_us": 1, "settled_us": 2},
+                                      "audio": {"status": "observed", "cue": False}}, action, set())
+
+        offer("native_selbtn", 7, 0, "1,3")
+        old = port.actions["select_choice_3"]
+        original_state = port.state
+        # Isolate both lease fields from the history guard. These synthetic
+        # Python states test refusal only, not a native transition.
+        for scene, seq, mask, slots in (("native_selbtn", 8, 0, "1,3"),
+                                       ("hard_decide", 7, 2, "")):
+            port.state = _selection_state({"scene": scene, "wait_sequence": seq,
+                                           "offer_mask": mask, "choice_slots": slots})
+            with self.assertRaises(Refused), old():
+                self.fail("wrong typed generation accepted at the same action step")
+            self.assertEqual(port.history, [])
+        port.state = original_state
+        with old():
+            pass
+        offer("hard_decide", 7, 2, "", "select_choice_3")
+        # A numerically equal ID in the other domain is not a selector.
+        self.assertIs(port.actions["advance_pointer"], hard)
+        with self.assertRaises(Refused), old():
+            self.fail("prior selector callback accepted at hard wait")
+        with hard():
+            pass
+        offer("native_selbtn", 8, 0, "0,3", "advance_pointer")
+        before = port.history.copy()
+        with self.assertRaises(Refused), old():
+            self.fail("same raw slot accepted a prior occurrence callback")
+        self.assertEqual(port.history, before)
+        fresh = port.actions["select_choice_3"]
+        with fresh():
+            pass
+        self.assertEqual(port.history, before + ["select_choice_3"])
+        # Even before the next reply binds callbacks, the action step changed.
+        with self.assertRaises(Refused), fresh():
+            self.fail("same-step callback used twice")
 
 
 @unittest.skipUnless(os.environ.get("URGAL_SIGLUS_EXPLORE_GODOT") and
@@ -89,6 +149,126 @@ class OwnedNativeSelection(unittest.TestCase):
         self.assertEqual(paths[()]["first"]["kind"], "action_catalog_incomplete")
         for name in ("select_choice_0", "select_choice_2"):
             self.assertEqual(paths[(name,)]["action_window_status"], "pass")
+
+
+@unittest.skipUnless(os.environ.get("URGAL_SIGLUS_EXPLORE_GODOT") and
+                     os.environ.get("URGAL_SIGLUS_EXPLORE_FIXTURE_GEN"),
+                     "requires hosted production fixture lane")
+class ContinuousOwnedSelection(unittest.TestCase):
+    def setUp(self):
+        self.godot = Path(os.environ["URGAL_SIGLUS_EXPLORE_GODOT"])
+        self.generator = Path(os.environ["URGAL_SIGLUS_EXPLORE_FIXTURE_GEN"])
+
+    def test_live_selector_to_selector_and_hard_to_selector(self):
+        report = walk_siglus_selbtn_frontier(self.godot, self.generator,
+                                            mode="siglus_selbtn_continuous")
+        states = report["states"]
+        self.assertEqual([state["scene"] for state in states],
+                         ["native_selbtn", "native_selbtn", "hard_decide",
+                          "native_selbtn", "hard_decide", "scope_unobserved"])
+        selectors = [state for state in states if state["scene"] == "native_selbtn"]
+        self.assertEqual([state["choice_slots"] for state in selectors], ["0,2", "1,3", "0,3"])
+        generations = [state["wait_sequence"] for state in selectors]
+        self.assertEqual(generations, sorted(set(generations)))
+        hard = [state["wait_sequence"] for state in states if state["scene"] == "hard_decide"]
+        self.assertEqual(hard, sorted(set(hard)))
+        self.assertEqual(len(report["windows"]), 5)
+        for offered, window in zip(states, report["windows"]):
+            self.assertIn(window["action"], _selection_allowed(offered))
+            self.assertEqual(window["events"], ["frame.submitted"])
+        self.assertEqual(report["frontier"], "actions_unverified")
+
+    def test_old_offer_and_unknown_scope_cannot_submit(self):
+        profile = selbtn_frontier_profile()
+        with _generated_port(self.godot, self.generator, profile, "siglus_selbtn_continuous") as port:
+            old = port.observe()
+            first = old["enabled"][0]
+            with port.act(first):
+                pass
+            second = port.observe()
+            self.assertGreater(second["state"]["fields"]["wait_sequence"],
+                               old["state"]["fields"]["wait_sequence"])
+            self.assertEqual(set(second["enabled"]), {"select_choice_1", "select_choice_3"})
+            for stale in old["enabled"]:
+                with self.assertRaises(Refused), port.act(stale):
+                    self.fail("prior selector slot accepted by new owner")
+            self.assertEqual(port.observe(), second)
+            # Keep an actual B-slot-3 binding, through the hard wait to C,
+            # where the same raw slot is offered by the new native generation.
+            self.assertFalse(second["terminal"] or second["catalog_complete"])
+            self.assertIn("select_choice_3", second["enabled"])
+            stale_same_slot = port.actions["select_choice_3"]
+            with stale_same_slot():
+                pass
+            hard = port.observe()
+            self.assertFalse(hard["terminal"] or hard["catalog_complete"])
+            self.assertEqual(hard["state"]["fields"]["scene"], "hard_decide")
+            with port.actions[hard["enabled"][0]]():
+                pass
+            third = port.observe()
+            self.assertFalse(third["terminal"] or third["catalog_complete"])
+            self.assertIn("select_choice_3", third["enabled"])
+            self.assertGreater(third["state"]["fields"]["wait_sequence"],
+                               second["state"]["fields"]["wait_sequence"])
+            history = port.history.copy()
+            with self.assertRaises(Refused), stale_same_slot():
+                self.fail("old same-slot binding acted on the new native selector")
+            self.assertEqual(port.observe(), third)
+            self.assertEqual(port.history, history)
+            with port.actions["select_choice_3"]():
+                pass
+            hard = port.observe()
+            self.assertFalse(hard["terminal"] or hard["catalog_complete"])
+            self.assertEqual(hard["state"]["fields"]["scene"], "hard_decide")
+            with port.actions[hard["enabled"][0]]():
+                pass
+            last = port.observe()
+            self.assertEqual(last["state"]["fields"]["scene"], "scope_unobserved")
+            self.assertFalse(last["terminal"] or last["catalog_complete"])
+            self.assertFalse(last["enabled"])
+            with self.assertRaises(Refused), port.act(first):
+                self.fail("unknown scope accepted a stale action")
+
+    def test_shared_left_led_pair_continues_one_real_offer_per_wait(self):
+        one = selbtn_frontier_profile()
+        profile = load_profile(_stream({**one, "id": "siglus_selbtn_continuous_pair_v1",
+                                        "left": one["right"]}))
+        starts = {"left": 0, "right": 0}
+        children = {"left": [], "right": []}
+
+        @contextmanager
+        def start(side):
+            starts[side] += 1
+            with _generated_port(self.godot, self.generator, profile,
+                                 "siglus_selbtn_continuous_single") as port:
+                children[side].append(port)
+                yield port
+
+        report = explore(profile, partial(start, "left"), partial(start, "right"),
+                         max_edges=5, max_depth=5, continuous=True, report_extra_actions=True)
+        # The fixture declares exactly one live offer at each native wait.
+        # The *shared explorer* discovers it from the left; this is only
+        # an assertion on the resulting trace, not an input sequence.
+        expected = ("select_choice_2", "select_choice_1", "advance_pointer",
+                    "select_choice_3", "advance_pointer")
+        results = {tuple(entry["path"]): entry for entry in report["results"]}
+        self.assertEqual(set(results), {expected[:n] for n in range(6)})
+        self.assertEqual(results[()]["first"]["kind"], "action_catalog_incomplete")
+        for n in range(1, 6):
+            self.assertEqual(results[expected[:n]]["action_window_status"], "pass")
+        self.assertEqual(report["status"], "not_run")
+        # A successful replay per edge is not one contiguous execution.
+        # Count actual factory entries and inspect the owned sessions after
+        # teardown; the histories must cover all five actions on two PIDs.
+        self.assertEqual(starts, {"left": 1, "right": 1}, report)
+        for side in starts:
+            with self.subTest(side=side):
+                self.assertEqual(len(children[side]), 1, report)
+                (port,) = children[side]
+                self.assertEqual(tuple(port.history), expected, report)
+                self.assertTrue(port._closed, report)
+                self.assertEqual(port.proc.returncode, 0, report)
+        self.assertNotEqual(children["left"][0].proc.pid, children["right"][0].proc.pid)
 
 
 if __name__ == "__main__":

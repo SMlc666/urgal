@@ -21,7 +21,8 @@ NATIVE_PREFIX = b"SIGLUS_NATIVE_GENERATED_FRONTIER_V1 "
 NATIVE_MODES = ("siglus_observe_inputs", "siglus_observe_inputs_short")
 SELBTN_FLAG = "--generated-siglus-selbtn-frontier-v1"
 SELBTN_PREFIX = b"SIGLUS_SELBTN_GENERATED_FRONTIER_V1 "
-SELBTN_MODES = ("siglus_selbtn", "siglus_selbtn_late", "siglus_selbtn_wrong_index")
+SELBTN_MODES = ("siglus_selbtn", "siglus_selbtn_late", "siglus_selbtn_wrong_index",
+                "siglus_selbtn_continuous", "siglus_selbtn_continuous_single")
 NATIVE_BITS = {"advance_key": 1, "advance_pointer": 2}
 SCRIPT = "tools/runtime_compare/drivers/siglus_generated_frontier.gd"
 CODES = {"advance_key": b"K", "advance_pointer": b"P"}
@@ -158,6 +159,22 @@ class SiglusNativePort(SiglusPort):
 
 
 class SiglusSelbtnPort(SiglusPort):
+    def _bind_selection_choices(self, fields):
+        # The same raw slot can be offered by a different native selector.
+        # Bind only selection handlers, after a validated parked reply.
+        lease = fields["scene"], fields["wait_sequence"], len(self.history)
+        for name in self.codes:
+            if name not in CODES:
+                self.actions[name] = partial(self._leased_selection_choice, name, lease)
+
+    @contextmanager
+    def _leased_selection_choice(self, name, lease):
+        fields = self.state["fields"]
+        _check(lease[0] == "native_selbtn" and
+               (fields["scene"], fields["wait_sequence"], len(self.history)) == lease)
+        with self.act(name) as window:
+            yield window
+
     def _window(self, state, row, action, media):
         fields = state["fields"]
         _check(set(self.enabled) == _selection_allowed(fields))
@@ -165,6 +182,7 @@ class SiglusSelbtnPort(SiglusPort):
             _check(fields["scene"] == "native_selbtn")
             self._previous = dict(fields)
             self.action_evidence = []
+            self._bind_selection_choices(fields)
             return (state,)
         previous = self._previous
         _check(action in _selection_allowed(previous))
@@ -180,6 +198,7 @@ class SiglusSelbtnPort(SiglusPort):
         window = _window_rows(state, row["visual"], row["audio"])
         self._previous = dict(fields)
         self.action_evidence.append({"action": action, "events": [event["event"] for event in window[:-1]]})
+        self._bind_selection_choices(fields)
         return window
 
 
@@ -327,9 +346,10 @@ def selbtn_frontier_profile():
             {"scene": "str", "wait_sequence": "int", "offer_mask": "int", "choice_slots": "str"}}}}))
 
 
-def walk_siglus_selbtn_frontier(godot, generator, *, prefer_once=None):
+def walk_siglus_selbtn_frontier(godot, generator, *, prefer_once=None, mode="siglus_selbtn"):
+    _check(mode in ("siglus_selbtn", "siglus_selbtn_continuous", "siglus_selbtn_continuous_single"))
     profile = selbtn_frontier_profile()
-    with _generated_port(godot, generator, profile, "siglus_selbtn") as port:
+    with _generated_port(godot, generator, profile, mode) as port:
         initial = port.observe()["state"]["fields"]
         states, reason = walk_owned_actions(profile, port, initial, _selection_allowed,
             preferred_action=prefer_once, prefer_once=prefer_once is not None,

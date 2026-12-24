@@ -319,10 +319,89 @@ void selection_controls(const UrgalCoreApiV1* api, const char* game,
         CHECK(rt.observation().offers == 2U); // gameplay still works
     }
 }
+
+void continuous_selection_controls(const UrgalCoreApiV1* api, const char* game) {
+    for (const bool second : {false, true}) {
+        Runtime rt(api, game);
+        rt.tick();
+        uint64_t prior_selection = 0;
+        uint64_t prior_hard = 0;
+        auto advance_selection = [&](uint32_t first_slot, uint32_t last_slot) {
+            const auto offered = selection(rt);
+            CHECK(offered.scope == URGAL_SELBTN_SCOPE_OFFERS && offered.choice_count == 2 &&
+                  offered.wait_sequence > prior_selection && offered.choices[0].slot == first_slot &&
+                  offered.choices[1].slot == last_slot && !offered.delivered_sequence &&
+                  !offered.consumed_sequence);
+            const auto& target = offered.choices[second ? 1U : 0U];
+            const float x = static_cast<float>(target.left + (target.right - target.left) / 2);
+            const float y = static_cast<float>(target.top + (target.bottom - target.top) / 2);
+            rt.pointer(URGAL_POINTER_DOWN, x, y);
+            rt.tick();
+            const auto held = selection(rt);
+            CHECK(held.scope == URGAL_SELBTN_SCOPE_HELD &&
+                  held.wait_sequence == offered.wait_sequence && held.held_slot == target.slot);
+            rt.pointer(URGAL_POINTER_UP, x, y);
+            rt.tick();
+            const auto consumed = selection(rt);
+            CHECK(consumed.delivered_sequence == offered.wait_sequence &&
+                  consumed.consumed_sequence == offered.wait_sequence &&
+                  consumed.delivered_slot == target.slot && consumed.consumed_slot == target.slot);
+            prior_selection = offered.wait_sequence;
+            // If the ordinary successor is another menu, an old-generation
+            // duplicate UP cannot consume its same physical point.
+            if (consumed.scope == URGAL_SELBTN_SCOPE_OFFERS) {
+                CHECK(consumed.wait_sequence > prior_selection);
+                rt.pointer(URGAL_POINTER_UP, x, y);
+                rt.tick();
+                const auto reopened = selection(rt);
+                CHECK(reopened.scope == URGAL_SELBTN_SCOPE_OFFERS &&
+                      reopened.wait_sequence == consumed.wait_sequence &&
+                      !reopened.delivered_sequence && !reopened.consumed_sequence);
+            } else {
+                rt.tick();
+                CHECK(!selection(rt).delivered_sequence && !selection(rt).consumed_sequence);
+            }
+        };
+        auto advance_hard = [&]() {
+            const auto offered = rt.observation();
+            CHECK(offered.scope == URGAL_INPUT_SCOPE_HARD_DECIDE &&
+                  offered.wait_sequence > prior_hard && offered.offers == 3U);
+            CHECK(selection(rt).scope == URGAL_SELBTN_SCOPE_UNOBSERVED);
+            if (second) {
+                rt.pointer(URGAL_POINTER_DOWN);
+                rt.tick();
+                rt.pointer(URGAL_POINTER_UP);
+            } else {
+                rt.key(0x0d, URGAL_KEY_DOWN);
+                rt.tick();
+                rt.key(0x0d, URGAL_KEY_UP);
+            }
+            rt.tick();
+            const auto consumed = rt.observation();
+            CHECK(consumed.consumed_wait_sequence == offered.wait_sequence &&
+                  consumed.consumed == (second ? URGAL_INPUT_OFFER_PRIMARY_POINTER : URGAL_INPUT_OFFER_ENTER));
+            const auto next = selection(rt);
+            CHECK(!next.delivered_sequence && !next.consumed_sequence);
+            prior_hard = offered.wait_sequence;
+        };
+        advance_selection(0, 2);
+        advance_selection(1, 3);
+        advance_hard();
+        // Hard generation and selection generation are different domains.
+        CHECK(selection(rt).scope == URGAL_SELBTN_SCOPE_OFFERS &&
+              selection(rt).wait_sequence > prior_selection);
+        advance_selection(0, 3);
+        advance_hard();
+        CHECK(selection(rt).scope == URGAL_SELBTN_SCOPE_UNOBSERVED &&
+              rt.observation().scope == URGAL_INPUT_SCOPE_UNOBSERVED);
+        rt.tick();
+        CHECK(!selection(rt).delivered_sequence && !selection(rt).consumed_sequence);
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
-    CHECK(argc == 5 || argc == 8);
+    CHECK(argc == 5 || argc == 8 || argc == 9);
     auto current = urgal::UrgalCoreLoader::instance().load(argv[1]);
     auto old = urgal::UrgalCoreLoader::instance().load(argv[2]);
     CHECK(current.ok() && old.ok());
@@ -350,7 +429,7 @@ int main(int argc, char** argv) {
     only_v1.base.struct_size = sizeof(only_v1);
     CHECK(urgal::selbtn_observation_api(&only_v1.base) == nullptr &&
           urgal::input_observation_api(&only_v1.base));
-    if (argc == 8) {
+    if (argc >= 8) {
         const auto* tail = urgal::selbtn_observation_api(current.api);
         CHECK(tail);
         auto bad = *tail;
@@ -363,6 +442,10 @@ int main(int argc, char** argv) {
         selection_controls(current.api, argv[5], false, false);
         selection_controls(current.api, argv[6], true, false);
         selection_controls(current.api, argv[7], false, true);
+        if (argc == 9) {
+            continuous_selection_controls(current.api, argv[8]);
+            std::cout << "SIGLUS_SELBTN_CONTINUOUS=GENERATED_NATIVE_PASS\n";
+        }
         std::cout << "SIGLUS_SELBTN_OBSERVATION=GENERATED_NATIVE_PASS\n";
     }
     controls(current.api, argv[3], false);

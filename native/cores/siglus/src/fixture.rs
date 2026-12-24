@@ -470,6 +470,34 @@ pub fn write_siglus_observe_inputs_fixture(dir: &Path, short: bool) -> io::Resul
     )
 }
 
+// An ordinary compiled selector command: each row is a string followed by
+// its original native item type. All labels intentionally share string 0.
+fn write_selbtn_command(c: &mut Code, kinds: [i32; 4], read_flag: i32) {
+    c.0.push(cd::ELM_POINT);
+    c.0.push(cd::PUSH);
+    c.word(codes::FM_INT).word(codes::ELM_GLOBAL_SELBTN);
+    for kind in kinds {
+        c.0.push(cd::PUSH);
+        c.word(codes::FM_STR).word(0);
+        c.0.push(cd::PUSH);
+        c.word(codes::FM_INT).word(kind);
+    }
+    c.0.push(cd::COMMAND);
+    c.word(0).word(8);
+    for _ in kinds {
+        c.word(codes::FM_INT).word(codes::FM_STR);
+    }
+    c.word(0).word(codes::FM_INT).word(read_flag);
+}
+
+fn write_selbtn_config(dir: &Path, late: bool) -> io::Result<()> {
+    let close = if late { "1,500" } else { "0,0" };
+    let config = format!(
+        "#SCREEN_SIZE=160,120\r\n#START_SCENE=\"start\",0\r\n#MENU_SCENE=\"start\",0\r\n#SELBTN.CNT=1\r\n#SELBTN.0.BASE_POS=12,12\r\n#SELBTN.0.REP_POS=0,30\r\n#SELBTN.0.OPEN_ANIME=0,0\r\n#SELBTN.0.DECIDE_ANIME=0,0\r\n#SELBTN.0.CLOSE_ANIME={close}\r\n"
+    );
+    fs::write(dir.join("Gameexe.dat"), gameexe_from_text(&config))
+}
+
 /// Normal authored native menu; identical labels and an OFF hole ensure
 /// only the real original integer slot can reach the exact script successor.
 /// The late-sync variant leaves native pending delivery but not a same-step
@@ -478,29 +506,7 @@ pub fn write_siglus_selbtn_fixture(dir: &Path, late: bool, wrong_index: bool) ->
     fs::create_dir_all(dir)?;
     let mut c = Code::default();
     c.line(42);
-    let args = [
-        (codes::FM_STR, 0),
-        (codes::FM_INT, 1),
-        (codes::FM_STR, 0),
-        (codes::FM_INT, 0),
-        (codes::FM_STR, 0),
-        (codes::FM_INT, 1),
-        (codes::FM_STR, 0),
-        (codes::FM_INT, 2),
-    ];
-    c.0.push(cd::ELM_POINT);
-    c.0.push(cd::PUSH);
-    c.word(codes::FM_INT).word(codes::ELM_GLOBAL_SELBTN);
-    for (form, value) in args {
-        c.0.push(cd::PUSH);
-        c.word(form).word(value);
-    }
-    c.0.push(cd::COMMAND);
-    c.word(0).word(args.len() as i32);
-    for (form, _) in args.into_iter().rev() {
-        c.word(form);
-    }
-    c.word(0).word(codes::FM_INT).word(0); // native SELBTN read flag
+    write_selbtn_command(&mut c, [1, 0, 1, 2], 0);
     c.0.push(cd::COPY);
     c.word(codes::FM_INT);
     c.0.push(cd::GOTO_FALSE);
@@ -535,11 +541,72 @@ pub fn write_siglus_selbtn_fixture(dir: &Path, late: bool, wrong_index: bool) ->
     put(&mut body, 7, labels);
     put(&mut body, 8, 3);
     fs::write(dir.join("Scene.pck"), scene_pack(&[("start", body)]))?;
-    let close = if late { "1,500" } else { "0,0" };
-    let config = format!(
-        "#SCREEN_SIZE=160,120\r\n#START_SCENE=\"start\",0\r\n#MENU_SCENE=\"start\",0\r\n#SELBTN.CNT=1\r\n#SELBTN.0.BASE_POS=12,12\r\n#SELBTN.0.REP_POS=0,30\r\n#SELBTN.0.OPEN_ANIME=0,0\r\n#SELBTN.0.DECIDE_ANIME=0,0\r\n#SELBTN.0.CLOSE_ANIME={close}\r\n"
-    );
-    fs::write(dir.join("Gameexe.dat"), gameexe_from_text(&config))
+    write_selbtn_config(dir, late)
+}
+
+// Author a script branch that accepts either genuine original slot and
+// stops on any other integer (e.g. an observer's compressed index).
+fn require_selbtn_result(c: &mut Code, labels: &mut Vec<i32>, slots: [i32; 2]) {
+    let label = labels.len() as i32;
+    for slot in slots {
+        c.0.push(cd::COPY);
+        c.word(codes::FM_INT);
+        c.0.push(cd::PUSH);
+        c.word(codes::FM_INT).word(slot);
+        c.0.push(cd::OPERATE_2);
+        c.word(codes::FM_INT).word(codes::FM_INT);
+        c.0.push(op::EQUAL);
+        c.0.push(cd::GOTO_TRUE);
+        c.word(label);
+    }
+    c.0.push(cd::EOF);
+    labels.push(c.0.len() as i32);
+    c.0.push(cd::POP);
+    c.word(codes::FM_INT);
+}
+
+/// Different real native selectors in one ordinary file-backed script.
+/// The authored program verifies each returned integer, independently of
+/// whichever live action the owned explorer chooses.
+pub fn write_siglus_selbtn_continuous_fixture(dir: &Path, single: bool) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut c = Code::default();
+    let mut labels = vec![0i32];
+    let wait = [codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE];
+    if single {
+        // One genuinely live offer per wait allows the shared left-led
+        // continuous explorer to retain its independently owned pair.
+        c.line(41).command(
+            &[codes::ELM_GLOBAL_SCRIPT, codes::ELM_SCRIPT_SET_KEY_DISABLE],
+            &[13],
+        );
+    }
+    c.line(42);
+    write_selbtn_command(&mut c, if single { [0, 2, 1, 2] } else { [1, 0, 1, 2] }, 0);
+    require_selbtn_result(&mut c, &mut labels, if single { [2, 2] } else { [0, 2] });
+    c.line(43);
+    write_selbtn_command(&mut c, if single { [2, 1, 0, 2] } else { [0, 1, 2, 1] }, 1);
+    require_selbtn_result(&mut c, &mut labels, if single { [1, 1] } else { [1, 3] });
+    c.line(44).command(&wait, &[]);
+    c.line(45);
+    write_selbtn_command(&mut c, if single { [2, 0, 2, 1] } else { [1, 2, 0, 1] }, 2);
+    require_selbtn_result(&mut c, &mut labels, if single { [3, 3] } else { [0, 3] });
+    c.line(46).command(&wait, &[]);
+    let mut body = scene_chunk(&c.eof(), &["row"]);
+    let label_base = body.len();
+    for &address in &labels {
+        body.extend(address.to_le_bytes());
+    }
+    put(&mut body, 7, label_base);
+    put(&mut body, 8, labels.len());
+    let flag_base = body.len();
+    for line in [42i32, 43, 45] {
+        body.extend(line.to_le_bytes());
+    }
+    put(&mut body, 31, flag_base);
+    put(&mut body, 32, 3);
+    fs::write(dir.join("Scene.pck"), scene_pack(&[("start", body)]))?;
+    write_selbtn_config(dir, false)
 }
 
 // ---------------------------------------------------------------------------
