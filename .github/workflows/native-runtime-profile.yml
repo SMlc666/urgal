@@ -171,7 +171,39 @@ jobs:
         run: |
           if ($env:CACHE_EXACT -cne 'true') { Write-Output 'HY_CACHE_CANARY=MISS'; exit 2 }
           py -3.12 -B tools/runtime_compare/native_hy_cache.py canary-verify .urgal-native-hy-cache/generated.gpg
-      - run: py -3.12 -B -m unittest discover -s tools/runtime_compare -q
+      - name: Verify generated Entis static locator before other runtime process tests
+        id: entis_static_locator
+        run: py -3.12 -B -m unittest discover -s tools/runtime_compare -p test_inspect_entis_title_static.py -q
+      - name: Run every remaining generated native runtime test
+        if: ${{ !cancelled() && (steps.entis_static_locator.outcome == 'success' || steps.entis_static_locator.outcome == 'failure') }}
+        shell: pwsh
+        run: |
+          @'
+          import unittest
+          from collections import Counter
+
+          def flatten(suite):
+              for item in suite:
+                  if isinstance(item, unittest.TestSuite):
+                      yield from flatten(item)
+                  else:
+                      yield item
+
+          root = "tools/runtime_compare"
+          all_tests = list(flatten(unittest.TestLoader().discover(root)))
+          isolated = list(flatten(unittest.TestLoader().discover(root, pattern="test_inspect_entis_title_static.py")))
+          prefix = "test_inspect_entis_title_static."
+          excluded = [test.id() for test in all_tests if test.id().startswith(prefix)]
+          rest = [test for test in all_tests if not test.id().startswith(prefix)]
+          all_ids = [test.id() for test in all_tests]
+          rest_ids = [test.id() for test in rest]
+          if (not excluded or excluded != [test.id() for test in isolated] or len(set(excluded)) != len(excluded)
+                  or Counter(all_ids) != Counter(excluded + rest_ids)):
+              raise RuntimeError("native runtime test partition does not match discovery")
+          print(f"NATIVE_RUNTIME_TEST_PARTITION isolated={len(isolated)} remaining={len(rest)} total={len(all_tests)}", flush=True)
+          raise SystemExit(not unittest.TextTestRunner(verbosity=0, warnings="default").run(unittest.TestSuite(rest)).wasSuccessful())
+          '@ | py -3.12 -B -
+          exit $LASTEXITCODE
       - run: node --test tools/runtime_compare/test_hy_sr_freeplay_probe.cjs tools/runtime_compare/test_hy_sr_rhythm.js tools/runtime_compare/test_hy_sr_canvas.js
       - name: Measure Japanese code-page compatibility in Win32
         shell: pwsh
