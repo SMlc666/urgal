@@ -965,13 +965,6 @@ class TargetFrame:
 			sources.erase(target)
 		return {}
 
-	## A cached immutable target remains a logical buffer without another upload.
-	## Allocate a writable copy only if a later pass actually writes/reads it as an RT.
-	func seed(target: String, w: int, h: int, clear: Variant, fallback: Variant = null) -> PackedByteArray:
-		if clear == null and cached_outputs.has(target):
-			return cached_outputs[target].rgba8
-		return UrgalSiglusGodotRenderer._clear_rgba8_buffer(w, h, clear if clear != null else fallback)
-
 	func stage(target: String, entry: Dictionary) -> Dictionary:
 		var replaced: Dictionary = staged.get(target, {})
 		staged[target] = entry
@@ -979,6 +972,14 @@ class TargetFrame:
 		if entry.get("feedback_ready", true): sources["__emote_feedback_" + target] = entry
 		else: sources.erase("__emote_feedback_" + target)
 		return replaced
+
+
+## A cached immutable target remains a logical buffer without another upload.
+## Allocate a writable copy only if a later pass actually writes/reads it as an RT.
+static func _seed_target(frame: TargetFrame, target: String, w: int, h: int, clear: Variant, fallback: Variant = null) -> PackedByteArray:
+	if clear == null and frame.cached_outputs.has(target):
+		return frame.cached_outputs[target].rgba8
+	return _clear_rgba8_buffer(w, h, clear if clear != null else fallback)
 
 
 func _finish_targets(frame: TargetFrame, accepted: bool) -> void:
@@ -1046,7 +1047,7 @@ func _execute_draw_plan_rd_vulkan(
 		if not rt_rids.has(rt_name) or clear_var != null:
 			if rt_rids.has(rt_name):
 				_rd_backend.free_rt_buffer(rt_rids[rt_name])
-			var init_bytes: PackedByteArray = frame.seed(rt_name, rt_w, rt_h, clear_var)
+			var init_bytes: PackedByteArray = _seed_target(frame, rt_name, rt_w, rt_h, clear_var)
 			rt_rids[rt_name] = _rd_backend.create_rt_buffer(init_bytes)
 		var target_rid: RID = rt_rids[rt_name]
 
@@ -1090,11 +1091,11 @@ func _execute_draw_plan_rd_vulkan(
 				var curr_key: String = String(tex_keys.get("current", "rt_current"))
 				var next_key: String = String(tex_keys.get("next", "rt_next"))
 				if not rt_rids.has(under_key):
-					rt_rids[under_key] = _rd_backend.create_rt_buffer(frame.seed(under_key, lw, lh, null, [0., 0., 0., 1.]))
+					rt_rids[under_key] = _rd_backend.create_rt_buffer(_seed_target(frame, under_key, lw, lh, null, [0., 0., 0., 1.]))
 				if not rt_rids.has(curr_key):
-					rt_rids[curr_key] = _rd_backend.create_rt_buffer(frame.seed(curr_key, lw, lh, null, [0., 0., 0., 0.]))
+					rt_rids[curr_key] = _rd_backend.create_rt_buffer(_seed_target(frame, curr_key, lw, lh, null, [0., 0., 0., 0.]))
 				if not rt_rids.has(next_key):
-					rt_rids[next_key] = _rd_backend.create_rt_buffer(frame.seed(next_key, lw, lh, null, [0., 0., 0., 0.]))
+					rt_rids[next_key] = _rd_backend.create_rt_buffer(_seed_target(frame, next_key, lw, lh, null, [0., 0., 0., 0.]))
 				var mask_key: String = ""
 				var mask_w: int = 1
 				var mask_h: int = 1
