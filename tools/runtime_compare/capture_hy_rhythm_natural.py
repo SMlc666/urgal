@@ -133,7 +133,10 @@ class RetainedNatural:
         return installed and disabled
 
     def _receive(self, message, data):
-        stamp = monotonic_ns()
+        # CPython 3.12 Windows monotonic_ns is the coarse GetTickCount64
+        # clock. Use the same high-resolution host counter as NaturalPort
+        # for strict ordering and window overlap, never the child's clock.
+        stamp = perf_counter_ns()
         with self.lock:
             if self.closed or self.armed_ns is None or stamp <= self.armed_ns:
                 self.fault.set()
@@ -188,7 +191,7 @@ class RetainedNatural:
             return None
         end = self.armed_ns + 32_000_000_000
         while self._alive(alive):
-            remaining = (end - monotonic_ns()) / 1e9
+            remaining = (end - perf_counter_ns()) / 1e9
             try:
                 value = (self.inbox.get_nowait() if remaining <= 0 else
                          self.inbox.get(timeout=min(.1, remaining)))
@@ -233,7 +236,7 @@ class RetainedNatural:
                 with self.lock:
                     if self.seen or self.fault.is_set() or self.armed_ns is not None:
                         return False
-                    self.armed_ns = monotonic_ns()
+                    self.armed_ns = perf_counter_ns()
                 return True
 
             return tap_owned_client(live.pid, size=(640, 480), point=point, before_press=admit,

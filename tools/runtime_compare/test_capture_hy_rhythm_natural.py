@@ -203,7 +203,18 @@ class RetainedNaturalTests(unittest.TestCase):
                 self.assertIsNone(natural.install_waiter.thread)
                 self.assertFalse(natural.disabled)
 
+    def test_prearm_or_equal_high_resolution_receipts_are_still_refused(self):
+        for arm, stamp in ((None,1000),(1000,999),(1000,1000)):
+            with self.subTest(arm=arm,stamp=stamp):
+                natural,_,_=self.create()
+                natural.armed_ns=arm
+                with patch.object(host,"perf_counter_ns",return_value=stamp):
+                    self.send(natural,"hy.rhythm.perform",dict(selection="SR01",phase=3,worker=17))
+                self.assertTrue(natural.fault.is_set())
+                self.assertTrue(natural.inbox.empty())
+
     def test_real_host_gate_decodes_current_selected_offer_and_actual_native_events(self):
+        from itertools import count
         for mode in ("good","foreign_worker","duplicate","wrong_chart","foreign_window","disabled","early"):
             with self.subTest(mode=mode):
                 changes = {"selection":"SR02"} if mode=="wrong_chart" else {"window":101} if mode=="foreign_window" else {}
@@ -221,7 +232,13 @@ class RetainedNaturalTests(unittest.TestCase):
                     self.assertTrue(args["before_press"]())
                     self.send(natural,"hy.rhythm.perform",dict(selection="SR01",phase=3,
                               worker=18 if mode=="foreign_worker" else 17))
-                with patch.object(host,"foreground_owned_client",return_value=99), \
+                ticks=count(1_000_000_000,1000)
+                # Windows CPython 3.12 may return the very same coarse tick
+                # at arm and callback. Give the separate high-res clock
+                # deterministic ordered arrivals; no sleeps or weakened gate.
+                with patch.object(host,"monotonic_ns",return_value=1_000_000_000), \
+                        patch.object(host,"perf_counter_ns",side_effect=lambda:next(ticks)), \
+                        patch.object(host,"foreground_owned_client",return_value=99), \
                         patch.object(host,"tap_owned_client",side_effect=tap) as tapped:
                     offered = natural.prepare_play(live,7,waiter,lambda:True)
                     if mode in ("wrong_chart","foreign_window","disabled","early"):

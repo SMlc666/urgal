@@ -550,12 +550,13 @@ def _hy_natural_window(value, prior, action, state, enabled, media):
 
 def _hy_natural_port_type():
     from owned_explorer_pipe import _BAD, _check, OwnedPort
-    from time import monotonic_ns
+    from time import perf_counter_ns
 
     class NaturalPort(OwnedPort):
         # Only this admitted natural mode has a bounded scalar trace and
-        # two lifecycle markers. Timestamp pipe arrivals on the host's own
-        # clock, never a child-supplied clock or later queue consumption.
+        # two lifecycle markers. Timestamp pipe arrival, not queue consumption,
+        # on the same high-resolution host counter as RetainedNatural; never
+        # a child-supplied or the coarse Windows 3.12 monotonic clock.
         MAX_RECORD_BYTES = 16 * 1024
 
         def __init__(self, *args, **kwargs):
@@ -568,7 +569,7 @@ def _hy_natural_port_type():
             class Arrivals:
                 @staticmethod
                 def put(value):
-                    queue.put((monotonic_ns(), value))
+                    queue.put((perf_counter_ns(), value))
 
             _read_bounded_records(self.proc, Arrivals(), self.prefix, _BAD,
                                   line_limit=self.MAX_RECORD_BYTES, max_lines=66,

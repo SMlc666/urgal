@@ -1,12 +1,14 @@
 """Closed retained no-key scalar wire controls and generated-only real port."""
 from copy import deepcopy
 from functools import partial
+from itertools import count
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from compare import Refused
 from owned_explorer_pipe import OwnedActionWindow
@@ -74,7 +76,7 @@ class NaturalWireTests(unittest.TestCase):
         # Transport controls only. These scalar packets are deliberately
         # synthetic; the real generated launcher test below has no stock trace.
         child = r"""
-import json, sys, time
+import json, sys
 nonce, case, raw = sys.argv[1:]
 def send(value):
     print("HY_POINTER_CHANNEL_V1 " + json.dumps(value), flush=True)
@@ -83,16 +85,21 @@ assert sys.stdin.buffer.read(36) == (nonce+":0:P").encode()
 window = {"kind":"rhythm_natural_window","nonce":nonce,"step":1}
 if case not in ("missing", "no_trace"):
     if case == "wrong_step": window["step"] = 0
+    if case == "wrong_nonce": window["nonce"] = "c"*32
     send(dict(window,phase="closed" if case=="reverse" else "open"))
-    time.sleep(.01)
     if case != "open_only": send(dict(window,phase="closed"))
 send({"kind":"action","nonce":nonce,"step":1,"state":{"scene":"rhythm_ready","selection":"SR01"},
       "enabled":[],"accepted":"play","post_action":json.loads(raw)})
 assert sys.stdin.buffer.read(36) == (nonce+":1:X").encode()
 send({"kind":"closed","nonce":nonce,"step":1})
 """
-        for case in ("valid", "missing", "no_trace", "reverse", "wrong_step", "open_only"):
-            with self.subTest(case=case):
+        for case in ("valid", "missing", "no_trace", "reverse", "wrong_step", "wrong_nonce", "open_only", "same_tick"):
+            ticks=count(1_000_000_000,1000)
+            # The coarse Windows clock may be constant across these marker
+            # arrivals. Only the independently increasing high-res host counter
+            # qualifies; equal high-res stamps still refuse.
+            with self.subTest(case=case), patch("time.monotonic_ns",return_value=1_000_000_000), \
+                    patch("time.perf_counter_ns",side_effect=lambda:1_000_000_000 if case=="same_tick" else next(ticks)):
                 nonce = "b" * 32
                 row = {"status": "observed", "receipt": _receipt(),
                        "trace": None if case == "no_trace" else _packet()}

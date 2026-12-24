@@ -665,6 +665,8 @@ while True:
                      patch.object(adapter,"observe_owned_window",return_value="foreground_expected"), \
                      patch.object(adapter,"run_title_action",side_effect=original_title), \
                      patch.object(natural_host,"foreground_owned_client",return_value=99), \
+                     patch.object(natural_host,"monotonic_ns",return_value=1_000_000_000), \
+                     patch("time.monotonic_ns",return_value=1_000_000_000), \
                      patch.object(natural_host,"tap_owned_client",side_effect=tap), \
                      patch.object(adapter,"start_hy_authored_pointer_port",side_effect=right_factory), \
                      patch.object(subprocess,"Popen",side_effect=launch):
