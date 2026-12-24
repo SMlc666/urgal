@@ -988,6 +988,40 @@ class HyTitleActionHookTests(unittest.TestCase):
                 self.assertEqual(closed, later)
                 self.assertFalse(closed["observed"])
 
+    def test_release_callback_revalidates_current_title_and_button_binding(self):
+        result = rpc("titleActionResult")
+        swaps = (
+            ("different Title instance", ((TITLE_GLOBAL, u32(ROOT)),)),
+            ("same Title memory but wrong type", ((TITLE, u32(0x5C9D20)),)),
+            ("equivalent-looking replacement button",
+             ((TITLE + 0x68, u32(ALT_FREE)), (MENU_MEMBERS + 4, u32(ALT_FREE)))),
+            ("button no longer belongs to the current menu", ((FREE + 0x2C, u32(PANEL)),)),
+            ("changed method", ((FREE + 0xB0, u32(0x442EA8)),)),
+            ("changed method receiver", ((FREE + 0xB4, u32(OWNER)),)),
+        )
+        for name, change in swaps:
+            for count in (0, 1):
+                with self.subTest(change=name, queued_at_entry=bool(count)):
+                    release = title_release(count=count)
+                    # Pump-entry memory is healthy: only the live receiver
+                    # mapping at the real callback has changed.
+                    release["click"][0]["before"] = change
+                    row = title_pointer(*authored_flat_title(), release, title_selector(), result)["returns"][-1]
+                    parsed = pointer._native_result(row, 1)
+                    self.assertEqual((row["observed"], row["selector_ready"], row["refused"]),
+                                     (False, False, True), parsed)
+                    self.assertNotIn("native_only", parsed)
+                    self.assertEqual((parsed["release"], parsed["callback"]),
+                                     ("callback_receiver", "none") if count else
+                                     ("callback_outside", "outside_receiver"))
+
+        # Normal native dispatch can clear capture and the down flag before
+        # calling OnClick. These must not be re-required at callback entry.
+        release = title_release()
+        release["click"][0]["before"] = (*release["between"], (START + 0x54, u32(0)), (FREE + 0x54, u32(0)))
+        row = title_pointer(*authored_flat_title(), release, title_selector(), result)["returns"][-1]
+        self.assertEqual((row["observed"], row["selector_ready"], row["refused"]), (True, True, False))
+
     def test_empty_entry_callback_and_later_selector_are_native_qa_only(self):
         result = rpc("titleActionResult")
         release = dict(title_release(count=0), afterClick=[result])

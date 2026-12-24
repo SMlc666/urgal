@@ -208,16 +208,23 @@ input positions, raw IDs, or pointers. A first queued command before
 the baseline, a foreign command, owner drift, and malformed/overlapping
 samples are non-passes. Nobody should interpret a timeout as a mismatch.
 
-This is a command-consumption witness, **not** an accepted receipt
-attributable to a host click. The previous Config and Continue CI jobs
-prove selected paths in different sessions, not that both controls were
-offered from one live native Title. Static form coordinates and a Title
-poll cannot identify currently visible, enabled, front-owner controls.
-Before automated exploration may dispatch either action, first establish
-that same-poll owned control snapshot through a source-pinned passive
-observer, then correlate an ordinary press/release with its live
-receiver and subsequent command. The new diagnostic has generated
-positive and rejection controls only; no new stock run is implied.
+After that queue output, the same listener may report a separate
+next poll. It classifies Config or Title-owned Load from the actual
+typed continuation, not from the command alias. Keep the Title interpreter
+and queue receiver, revalidate the enclosing Title and immediate modal
+across the same call, and require it to close without successful output.
+An unsupported first poll, changed owner, another command, or a missing
+close leaves the next poll unverified without promoting the command.
+This observes a logical poll, not command copyback, actual input
+readiness, a rendered state, or proof that the command caused it.
+
+The earlier Config and Continue CI jobs compared selected logical
+checkpoints in different sessions, not two controls offered from one
+live native Title. Static form coordinates and a Title poll cannot
+identify currently visible, enabled, front-owner controls. Before
+automated exploration can admit an action, verify its live offer,
+receiver-side consumption and fresh settled state. This diagnostic has
+generated positive and rejection controls only; no new stock run is implied.
 
 ## Passive Title accessibility census
 

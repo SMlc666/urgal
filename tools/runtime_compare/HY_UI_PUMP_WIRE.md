@@ -87,8 +87,10 @@ single type-2 release at that point under the same capture and own
 worker. Only the observed entry and normal return of its real
 `BtnFreePlayClick` (443070), on the same Title owner and inside that
 pump's release bracket, followed by queue drain, yields a native
-observation. The hook attaches only after re-finding the authenticated
-live binding; it does not invoke any game method.
+observation. Revalidate the current typed Title, Free Play button and
+its method/receiver at callback entry; the same receiver register from
+an old binding is not enough. Do not re-require the pressed flag or
+capture links at OnClick. The hook does not invoke any game method.
 
 The independent sequel checks the newly attached, active
 TSongSelectMenu's own idle input route (422168, 4D66D0, panel key owner
@@ -96,8 +98,13 @@ TSongSelectMenu's own idle input route (422168, 4D66D0, panel key owner
 native callback can be observed without adequate sequel evidence;
 `selector_ready=false` is not parity. Neither SendInput's return,
 a native press alone, nor the next screen proves the sender of the
-native event. The result deliberately retains `host_attributed=false`;
-no audio, frame, timing equivalence or route completeness is claimed.
+native event. The result deliberately retains `host_attributed=false`.
+A [Win32 mouse event tag](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput)
+can identify delivery only at the corresponding GUI message. The existing
+samples do not bind that message to the exact engine FIFO record later
+consumed by the worker. A reused queue slot, matching coordinates, or close
+timestamps cannot substitute. No audio, frame, timing equivalence or route
+completeness is claimed.
 No new protected run is enabled by this adapter.
 
 ## Owner-only live original-led diagnostic

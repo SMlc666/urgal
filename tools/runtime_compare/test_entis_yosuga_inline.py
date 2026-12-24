@@ -683,9 +683,10 @@ class YosugaInlineTests(unittest.TestCase):
 
         def poll(*, command="ID_CONFIG", retval=0, window=0x50100, parent=0x20500,
                  frame_name="Title", resume=0x25196, caller=0x448615, ctx=None,
-                 wrong_tag=False, continuation=0x2702F):
+                 wrong_tag=False, continuation=0x2702F, next_scene=None, modal=0x20800,
+                 modal_name=None, load_mode=True):
             s = _Snapshot()
-            s.words(s.frames + 8, parent)
+            s.words(s.frames + (4 if next_scene else 8), parent)
             s.words(parent, 0x52CC54)
             s.words(parent + 0x2C, 0x529518, 0x70500, len(frame_name), len(frame_name))
             s.mem[0x70500] = frame_name.encode("utf-16le")
@@ -693,6 +694,26 @@ class YosugaInlineTests(unittest.TestCase):
             s.words(s.values + 12, 0x30500)
             s.words(0x30500, 0x529DA0, 4)
             s.words(0x3051C, resume)
+            if next_scene:
+                load = next_scene == "load"
+                continuation = 0x33CBA if load else 0x37622
+                s.mem[s.image + continuation - 30] = s.mem[s.image + 0x27011]
+                name = modal_name or ("LoadSaveWindow::run" if load else "ConfigWindow::run")
+                s.words(s.frames + 8, modal)
+                s.words(modal, 0x52CC54)
+                s.words(modal + 0x2C, 0x529518, 0x70600, len(name), len(name))
+                s.mem[0x70600] = name.encode("utf-16le")
+                s.words(modal + 0x3C, 6)
+                s.words(s.values + 20, 0x30600)
+                s.words(0x30600, 0x529DA0, 4)
+                # Load's parent continuation is source-pinned. Config only
+                # checks the live modal frame's typed identity at both samples.
+                s.words(0x3061C, 0x27233 if load else 0x27342)
+                mode = "ffffffff" if load_mode else "00000000"
+                s.mem[s.image + 0x27167] = bytes.fromhex(
+                    "020004" + mode + "08020200000006000000630072006500610074006500")
+                s.mem[s.image + 0x2721C] = bytes.fromhex(
+                    "0201040a00000008020100000003000000720075006e00")
             s.words(s.saved + 0x1C, continuation)
             s.words(s.esp + 4, 0x70300)
             if command is not None:
@@ -718,8 +739,35 @@ class YosugaInlineTests(unittest.TestCase):
         for raw, control in (("ID_CONFIG", "config"), ("ID_CONTINUE", "continue")):
             with self.subTest(control=control):
                 recognized = {"marker": "title_command_seen", "control": control}
-                self.assertEqual(run(idle, poll(command=raw), poll())["messages"], ["title", recognized])
+                self.assertEqual(run(idle, poll(command=raw))["messages"], ["title", recognized])
         self.assertEqual(run(idle, poll())["installs"], [0x45BCC0])
+        command_seen = ["title", {"marker": "title_command_seen", "control": "config"}]
+        config = poll(next_scene="config", command=None, retval=4)
+        load = poll(next_scene="load", command=None, retval=4)
+        for scene, ready in (("config", config), ("load", load)):
+            with self.subTest(scene=scene):
+                # No synthesized Config from ID_CONFIG: the next observed
+                # poll may have a different typed modal but isn't an action.
+                self.assertEqual(run(idle, poll(), ready, poll())["messages"],
+                                 [*command_seen, {"marker": "title_command_next_poll", "scene": scene}])
+        invalid_next = (
+            poll(), poll(next_scene="config", window=0x50104, retval=4),
+            poll(next_scene="config", parent=0x20600, retval=4),
+            poll(next_scene="config", modal_name="Unrelated::run", retval=4),
+            poll(next_scene="load", load_mode=False, retval=4),
+            dict(config, leaveMem=poll(next_scene="config", modal=0x21200)["mem"]),
+            dict(config, leaveMem=load["mem"]),
+        )
+        for bad in invalid_next:
+            # No looking ahead to an unrelated/deeper poll to salvage a
+            # candidate rejected in the same interpreter.
+            self.assertEqual(run(idle, poll(), bad, config)["messages"],
+                             [*command_seen, "title_command_next_scope_lost"])
+        self.assertEqual(run(idle, poll(), dict(config, retval=0), config)["messages"],
+                         [*command_seen, "title_command_next_busy"])
+        self.assertEqual(run(idle, poll(), dict(config, ctx=0x40004))["messages"], command_seen)
+        self.assertEqual(run(idle, poll(), poll(next_scene="config", retval=None))["messages"], command_seen)
+        self.assertEqual(run(idle, config, poll())["messages"], ["title", "title_command_context_unavailable"])
         self.assertEqual(run(idle, poll(), mode=None)["messages"], ["title"])
         self.assertEqual(run(idle, poll(), mode=None)["installs"], [0x45BCC0, 0x41AA50])
         for mode, route in (("any_command", None), ("title_command", rules[:2]), (False, None)):
@@ -1174,8 +1222,23 @@ class YosugaInlineTests(unittest.TestCase):
     def test_passive_title_command_diagnostic_has_no_input_side_effect(self):
         exe = Path("fixture") / "yosuga.exe"
         candidate = {"marker": "title_command_seen", "control": "continue"}
+        def next_poll(*, scene=None, reason=None):
+            row = {"status": "observed", "scene": scene} if scene else {"status": "unverified", "reason": reason}
+            return {"title": inline.TITLE, "command_seen": "continue", "next_poll": row}, None
+
+        modal = {"marker": "title_command_next_poll", "scene": "config"}
         for sequence, expected in (
-            (["title", candidate], ({"title": inline.TITLE, "command_seen": "continue"}, None)),
+            (["title", candidate], next_poll(reason="inline_title_command_next_unobserved")),
+            (["title", candidate, modal], next_poll(scene="config")),
+            (["title", candidate, "title_command_next_busy"], next_poll(reason="inline_title_command_next_busy")),
+            (["title", candidate, "title_command_next_scope_lost"],
+             next_poll(reason="inline_title_command_next_scope_lost")),
+            (["title", candidate, dict(modal, scene="title")],
+             next_poll(reason="inline_title_command_next_message_unavailable")),
+            (["title", candidate, dict(modal, native_address=1)],
+             next_poll(reason="inline_title_command_next_message_unavailable")),
+            (["title", candidate, candidate, modal], next_poll(reason="inline_title_command_next_message_unavailable")),
+            (["title", modal, candidate], (None, "inline_title_command_message_unavailable")),
             ([candidate, "title"], (None, "inline_title_command_message_unavailable")),
             (["title", dict(candidate, control="unknown")], (None, "inline_title_command_message_unavailable")),
             (["title", dict(candidate, coordinate=[1, 2])], (None, "inline_title_command_message_unavailable")),

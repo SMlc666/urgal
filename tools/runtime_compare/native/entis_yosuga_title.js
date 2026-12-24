@@ -235,18 +235,34 @@ function dialogueInputBuffer(sprite) {
 }
 
 // Take a stronger owner sample only for the opt-in diagnostic. The shared
-// GetCommand frame can be allocated afresh each poll. Require its direct
-// enclosing Title frame, not a deeper unrelated frame with a familiar name.
-function titleOwner(ctx, window) {
+// GetCommand frame can be allocated afresh each poll. Require the Title
+// frame directly above it or the single known modal, not a deeper namesake.
+function titleOwner(ctx, window, nested = false) {
     if (!bounded(window, 4) || (window & 3)) throw new Error();
     const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
-    if (depth < 2 || depth > 128 || !bounded(frames, depth * 4)) throw new Error();
+    const level = nested ? 3 : 2;
+    if (depth < level || depth > 128 || !bounded(frames, depth * 4)) throw new Error();
     const wrapper = namedObject(u32(frames + (depth - 1) * 4), 0x52cc54, 0x40);
-    const title = namedObject(u32(frames + (depth - 2) * 4), 0x52cc54, 0x40);
-    const boundary = u32(title + 0x3c);
-    if (!boundary || boundary >= u32(wrapper + 0x3c) || wideCompare(title + 0x2c, 'Title') ||
-        typedContinuation(ctx, boundary) !== TITLE_RETURN_TO_STARTING) throw new Error();
+    const title = namedObject(u32(frames + (depth - level) * 4), 0x52cc54, 0x40);
+    const child = nested ? namedObject(u32(frames + (depth - 2) * 4), 0x52cc54, 0x40) : wrapper;
+    const boundary = u32(title + 0x3c), childBoundary = u32(child + 0x3c);
+    if (!boundary || boundary >= childBoundary || (nested && childBoundary >= u32(wrapper + 0x3c)) ||
+        wideCompare(title + 0x2c, 'Title') || typedContinuation(ctx, boundary) !== TITLE_RETURN_TO_STARTING)
+        throw new Error();
     return [ctx, window, title, boundary].join(':');
+}
+
+function titleNextPoll(ctx, window, title) {
+    // No prediction from the command alias. Both supported modal continuations
+    // are classified from the live poll, and must retain the parent Title.
+    const scene = windowPoll(ctx, {continuation: CONFIG_POLL_CONTINUATION}) ? 'config' :
+        windowPoll(ctx, {continuation: LOAD_POLL_RETURN, parent_continuation: TITLE_LOAD_RETURN}) ? 'load' : null;
+    if (scene === null || titleOwner(ctx, window, true) !== title.key) throw new Error();
+    const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
+    const modal = namedObject(u32(frames + (depth - 2) * 4), 0x52cc54, 0x40);
+    if (wideCompare(modal + 0x2c, scene === 'config' ? 'ConfigWindow::run' : 'LoadSaveWindow::run')) throw new Error();
+    const boundary = u32(modal + 0x3c);
+    return {scene, owner: [modal, boundary, typedContinuation(ctx, boundary)].join(':')};
 }
 
 function titleCommand(command) {
@@ -360,7 +376,8 @@ function validRules(rules) {
         if (!keys(rule, 'family,marker,where') || typeof rule.marker !== 'string' ||
             !/^[a-z][a-z0-9_]{0,31}$/.test(rule.marker) || ['context_unavailable', 'bgm_command_context_unavailable', 'bgm_command',
                  'title_command_seen', 'title_command_context_unavailable', 'title_command_prebaseline',
-                 'title_command_other', 'title_accessibility_ready', 'title_accessibility_before',
+                 'title_command_other', 'title_command_next_poll', 'title_command_next_scope_lost',
+                 'title_command_next_busy', 'title_accessibility_ready', 'title_accessibility_before',
                  'title_accessibility_after', 'title_accessibility_scope_lost'].includes(rule.marker) ||
             markers.has(rule.marker)) return false;
         markers.add(rule.marker);
@@ -476,6 +493,7 @@ rpc.exports = {
             rules[0].family !== 'window.poll' || rules[0].marker !== 'title' ||
             !keys(rules[0].where, 'continuation') || rules[0].where.continuation !== TITLE_POLL)) return false;
         let title = null, titleClosed = false, titlePending = null, titleRetired = false;
+        let followingTitleCommand = false;
         let accessibilityPhase = 0, requestedPhase = 0, windowRequest = null;
 
         function retireTitle(reason) {
@@ -488,6 +506,17 @@ rpc.exports = {
         function enterTitlePoll(invocation, ctx) {
             if (titleRetired) return;
             const window = invocation.context.ecx.toUInt32();
+            if (followingTitleCommand) {
+                if (ctx !== title.ctx) return;
+                try {
+                    if (titlePending) throw new Error();
+                    titlePending = {ctx, window, nextPoll: titleNextPoll(ctx, window, title)};
+                    invocation.titleReceipt = titlePending;
+                } catch (_) {
+                    retireTitle('title_command_next_scope_lost');
+                }
+                return;
+            }
             try {
                 if (!windowPoll(ctx, {continuation: TITLE_POLL})) {
                     // A different script poll in the bound interpreter means
@@ -512,8 +541,21 @@ rpc.exports = {
 
         function leaveTitlePoll(invocation, result) {
             if (titleRetired || !titlePending || invocation.titleReceipt !== titlePending) return;
-            const {command, ctx, window, key, phase, entryRequest} = titlePending;
+            const {command, ctx, window, key, phase, entryRequest, nextPoll} = titlePending;
             titlePending = null;
+            if (nextPoll) {
+                try {
+                    const after = titleNextPoll(ctx, window, title);
+                    if (after.scene !== nextPoll.scene || after.owner !== nextPoll.owner) throw new Error();
+                    // Report only a closed logical poll without successful output.
+                    // Not a proven input-ready render, offer, or command copyback.
+                    retireTitle(result.toInt32() === 0 ? 'title_command_next_busy' :
+                        {marker: 'title_command_next_poll', scene: after.scene});
+                } catch (_) {
+                    retireTitle('title_command_next_scope_lost');
+                }
+                return;
+            }
             try {
                 if (!windowPoll(ctx, {continuation: TITLE_POLL}) || titleOwner(ctx, window) !== key) throw new Error();
                 if (watchWindowEntry) {
@@ -568,7 +610,12 @@ rpc.exports = {
                     return;
                 }
                 const control = titleCommand(command);
-                retireTitle(control === null ? 'title_command_other' : {marker: 'title_command_seen', control});
+                if (control === null) {
+                    retireTitle('title_command_other');
+                    return;
+                }
+                followingTitleCommand = true;
+                send({marker: 'title_command_seen', control});
             } catch (_) {
                 retireTitle(watchWindowEntry ? (titleClosed ? 'title_window_entry_close_invalid' :
                     'title_window_entry_ready_invalid') : 'title_command_context_unavailable');
