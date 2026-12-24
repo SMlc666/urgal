@@ -2516,6 +2516,11 @@ def main():
         print(channel + "=" + json.dumps(free_play_details, separators=(",", ":")))
     if album_exit_details is not None:
         print("OPENING_ALBUM_EXIT=" + json.dumps(album_exit_details, separators=(",", ":")))
+        if stage == "album_exit":
+            from opening_album_exit import sampled_advisory
+            advisory = sampled_advisory(album_exit_details, run_id=os.environ.get("GITHUB_RUN_ID"))
+            if advisory is not None:
+                print("OPENING_SAMPLED_INTERVAL_ADVISORY=" + json.dumps(advisory, separators=(",", ":")))
     if title_click_details is not None:
         print("OPENING_TITLE_CLICK=" + json.dumps(title_click_details, separators=(",", ":")))
     if title_hover_details is not None:

@@ -47,6 +47,35 @@ def relative_ms(lo, hi, key):
             (hi - key.begin + NS_MS - 1) // NS_MS]
 
 
+def sampled_interval_separations(original, port, metrics):
+    """Advisory arithmetic only, over already-qualified same-run sampled bounds.
+
+    A touching endpoint is still overlap. Different first-qualified samples
+    do not establish different actual onset, native consumption or timing.
+    """
+    if type(original) is not dict or type(port) is not dict:
+        return None
+    pairs = []
+    for metric in metrics:
+        a, b = original.get(metric), port.get(metric)
+        if any(type(v) is not list or len(v) != 2
+               or any(type(n) is not int for n in v) or v[0] > v[1]
+               for v in (a, b)):
+            return None  # Refuse the full packet, not merely the bad metric.
+        pairs.append((metric, a, b))
+    candidates = []
+    for metric, a, b in pairs:
+        if a[1] < b[0]:
+            earlier, gap = "original", b[0] - a[1]
+        elif b[1] < a[0]:
+            earlier, gap = "port", a[0] - b[1]
+        else:
+            continue
+        candidates.append({"metric": metric, "original_ms": list(a), "port_ms": list(b),
+                           "earlier_qualified_interval": earlier, "minimum_gap_ms": gap})
+    return candidates
+
+
 def geometry(image):
     return getattr(image, "size", None) == (640, 480) and getattr(image, "mode", None) == "L"
 

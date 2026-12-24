@@ -41,6 +41,25 @@ parity. Native and port loading/Noise evidence remain unverified until
 an actual protected run reports both role receipts. This runner is
 not a Windows, handset, non-NoSync, or physical scanout measurement.
 
+A separate, non-gating `OPENING_SAMPLED_INTERVAL_ADVISORY` may accompany the
+unchanged pair row after both roles are fully `OBSERVED`. It reports only
+strictly disjoint (not merely touching) qualified sampled bounds and their
+minimum gap, with the run ID, X11 optical boundary and X-server release
+anchor. It never changes `ORIGINAL_PAIR=NOT_RUN`, and explicitly leaves
+current-build and formal comparison status `not_run`. Unknown, refused,
+release-only or overlapping samples do not produce an advisory; silence
+is not equality. The same reader can summarize an already admitted
+historical scalar row with its observed run ID, without original binaries,
+images, or re-running the game.
+
+For example, [run 113](https://github.com/SMlc666/urgal/actions/runs/49834943252/job/153552685499)
+reported Loading qualification at 68–125 ms on the original and 24–52 ms
+on the port: the recorded brackets are disjoint by at least 16 ms; the
+other three brackets overlap. This is a concrete historical investigation
+candidate, not measured onset latency or a verified current discrepancy.
+As discussed below, different source pixel formats can qualify the heading
+at different blend weights; the advisory cannot determine the cause.
+
 The independently run asset-backed Urgal software compositor qualified
 its neutral, held, fade, loading, Noise, and stable-title pictures with
 this classifier. That check used known virtual times and programmatic

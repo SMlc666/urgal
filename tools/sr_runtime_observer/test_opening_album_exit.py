@@ -26,6 +26,55 @@ def painted(im,box,shade):
     return out
 
 
+class HistoricalSampleAdvisory(unittest.TestCase):
+    def test_published_run_113_first_qualified_loading_bounds(self):
+        from opening_album_exit import sampled_advisory, KEYS
+        from opening_escape_stable import sampled_interval_separations
+
+        # Public scalar only, run 49834943252 / job 153552685499.
+        row = {"original": {"status": "OBSERVED", "first_fade_ms": [35, 92],
+                            "loading_ms": [68, 125], "noise_ms": [1240, 1285],
+                            "stable_title_ms": [2097, 2280]},
+               "port": {"status": "OBSERVED", "first_fade_ms": [24, 52],
+                        "loading_ms": [24, 52], "noise_ms": [1212, 1241],
+                        "stable_title_ms": [2048, 2250]}}
+        before = deepcopy(row)
+        report = sampled_advisory(row, run_id="49834943252")
+        self.assertEqual(report, {
+            "status": "advisory", "scope": "historical_same_run",
+            "source_run_id": "49834943252", "source": "hy_album_exit_x11_nosync",
+            "window": "owned_app_window_optical", "anchor": "x_server_release_receipt",
+            "metric_semantics": "qualified_sample_bounds_not_actual_onset",
+            "comparison_status": "not_run", "current_build_status": "not_run",
+            "candidates": [{"metric": "loading_ms", "original_ms": [68, 125],
+                            "port_ms": [24, 52], "earlier_qualified_interval": "port",
+                            "minimum_gap_ms": 16}]})
+        self.assertEqual(row, before)
+        self.assertIsNotNone(safe_receipt(row))  # Existing wire format unchanged.
+        reverse = {"original": row["port"], "port": row["original"]}
+        self.assertEqual(sampled_advisory(reverse, run_id="1")["candidates"], [
+            {"metric": "loading_ms", "original_ms": [24, 52], "port_ms": [68, 125],
+             "earlier_qualified_interval": "original", "minimum_gap_ms": 16}])
+        overlap = deepcopy(row)
+        overlap["original"]["loading_ms"] = [52, 125]  # Touching endpoint is overlap.
+        self.assertIsNone(sampled_advisory(overlap, run_id="1"))
+        refused = {"status": "NOT_RUN", "stage": "held_button_remains_hover",
+                   "native_button": "down_with_pressed_tile",
+                   "atlas_button": {"earlier_sample": "hover_tile", "held_sample": "hover_tile"},
+                   "release_only": row["original"]}
+        partial = {"original": refused, "port": row["port"]}
+        self.assertIsNotNone(safe_receipt(partial))
+        self.assertIsNone(sampled_advisory(partial, run_id="1"))
+        for bad in ([True, 125], [126, 125], [68, 6001]):
+            mutated = deepcopy(row)
+            mutated["original"]["loading_ms"] = bad
+            self.assertIsNone(sampled_advisory(mutated, run_id="1"))
+        invalid = dict(row["port"], noise_ms=[None, 1241])
+        self.assertIsNone(sampled_interval_separations(row["original"], invalid, KEYS))
+        for run_id in (None, 1, "", "00", "١", "1/raw", "1" * 21):
+            self.assertIsNone(sampled_advisory(row, run_id=run_id))
+
+
 class Album(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

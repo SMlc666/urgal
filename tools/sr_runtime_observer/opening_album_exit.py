@@ -6,7 +6,7 @@ from PIL import Image
 
 from opening_album_atlas import valid_details
 
-from opening_escape_stable import Interval, NS_MS, Unobserved, valid
+from opening_escape_stable import Interval, NS_MS, Unobserved, valid, sampled_interval_separations
 from opening_letter_x11 import ALBUM_ENTRY, ALBUM_EXIT, ALBUM_FRAME_MS
 from native_album_held import INPUT_STATES
 
@@ -457,3 +457,22 @@ def safe_receipt(row):
         if not _valid_observed(side):
             return None
     return row
+
+
+def sampled_advisory(row, *, run_id):
+    """Summarize one already-admitted published NoSync pair, never a live gate."""
+    if (type(run_id) is not str or not 1 <= len(run_id) <= 20
+            or not run_id.isascii() or not run_id.isdecimal() or run_id.startswith("0")):
+        return None
+    admitted = safe_receipt(row)
+    if admitted is None or any(side["status"] != "OBSERVED" for side in admitted.values()):
+        return None  # Nested release-only and per-side refusals are not pairs.
+    candidates = sampled_interval_separations(admitted["original"], admitted["port"], KEYS)
+    if not candidates:
+        return None  # Overlap is no advisory, not a parity claim.
+    return {"status": "advisory", "scope": "historical_same_run",
+            "source_run_id": run_id, "source": "hy_album_exit_x11_nosync",
+            "window": "owned_app_window_optical", "anchor": "x_server_release_receipt",
+            "metric_semantics": "qualified_sample_bounds_not_actual_onset",
+            "comparison_status": "not_run", "current_build_status": "not_run",
+            "candidates": candidates}
