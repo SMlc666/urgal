@@ -367,31 +367,63 @@ def _retained_natural_followup(profile, port, original, natural, progress):
             return {**result, "status": "different_selection", "reason": phase}
         if "play" not in view[1] or not callable(port.actions.get("play")):
             return {**result, "status": "port_unverified", "reason": phase}
+        port_phase, port_status = "port_revalidate", None
+
+        def observe_during(read_perform):
+            nonlocal port_phase, port_status
+            result["original"]["pointer_pair_submitted"] = True
+            read_started = False
+
+            def consume_original():
+                nonlocal read_started
+                if not read_started:
+                    read_started = True
+                    try:
+                        read_perform()
+                    except Exception:
+                        pass  # An unavailable original never fabricates a receipt.
+
+            def on_submitted():
+                result["port"]["request_submitted"] = True
+                # The normal P command is already in the owned Godot child;
+                # its reader remains active during this actual native wait.
+                consume_original()
+
+            try:
+                if _discovery_view(profile, port, include_catalog=True) != view:
+                    raise Refused("explore_view")
+                port_phase = "port_play"
+                progress("port_rhythm_action")
+                rows = _read_action_trace(profile, "right", partial(port.actions["play"], on_submitted=on_submitted))
+                if len(rows) != 2 or rows[0] != accepted_action("play"):
+                    raise Refused("explore_action_receipt")
+                port_phase = "port_rhythm_settlement"
+                after = _discovery_view(profile, port, include_catalog=True)
+                final = rows[-1]["fields"]
+                if (_state_key(rows[-1]) != after[0] or after[2:] != (False, False)
+                        or port.history != ["free_play", "play"] or rows[-1]["t_us"] != 0
+                        or not result["port"].get("request_submitted")
+                        or _discovery_view(profile, port, include_catalog=True) != after):
+                    raise Refused("explore_settlement")
+                result["port"].update(action_accepted=True, scene=final.get("scene"), cpu_settled=True)
+                port_status = ("same_semantic_destination" if final == {"scene": "rhythm_ready", "selection": selected}
+                               else "different_semantic_destination")
+                progress("port_rhythm_ready")
+            except Exception:
+                pass  # Preserve this side's first fixed refusal, still read original.
+            finally:
+                consume_original()  # A rejected/stale right offer submitted nothing.
+
         phase = "original_play"
-        if natural.play(original.live, original.offers, original._alive, progress) != "perform":
+        if natural.play(original.live, original.offers, original._alive, progress,
+                        observe_during=observe_during) != "perform":
             return {**result, "reason": phase}
         performed = True
         result["original"]["phase3_returned"] = True
-        phase = "port_revalidate"
-        if _discovery_view(profile, port, include_catalog=True) != view:
-            raise Refused("explore_view")
-        phase = "port_play"
-        progress("port_rhythm_action")
-        rows = _read_action_trace(profile, "right", port.actions["play"])
-        if len(rows) != 2 or rows[0] != accepted_action("play"):
-            raise Refused("explore_action_receipt")
-        phase = "port_rhythm_settlement"
-        after = _discovery_view(profile, port, include_catalog=True)
-        final = rows[-1]["fields"]
-        if (_state_key(rows[-1]) != after[0] or after[2:] != (False, False)
-                or port.history != ["free_play", "play"] or rows[-1]["t_us"] != 0):
-            raise Refused("explore_settlement")
-        result["port"].update(action_accepted=True, scene=final.get("scene"), cpu_settled=True)
-        result["status"] = ("same_semantic_destination" if final == {"scene": "rhythm_ready", "selection": selected}
-                            else "different_semantic_destination")
-        progress("port_rhythm_ready")
-        if _discovery_view(profile, port, include_catalog=True) != after:
-            raise Refused("explore_settlement")
+        if port_status is None:
+            result.update(status="port_unverified", reason=port_phase)
+        else:
+            result["status"] = port_status
     except Exception:
         result.update(status="port_unverified" if phase.startswith("port_") else "original_unverified", reason=phase)
     finally:
@@ -456,28 +488,71 @@ def _capture_validity(packet, side, expected_score, summary=None):
         return {"status": "unknown", "reason": "trace_unverified"}
     # Only fixed analyzer labels and counts, no timestamps, displacement
     # samples, note geometry, or raw records. Inconclusive remains explicit.
+    # Sample coverage is relative to this side's verified judgment, not a
+    # wall-clock frame rate. A dirty handoff or ROI observation is not every
+    # presented frame. Missing baseline/sample times remain None.
+    judged, ending = (trace[2][name] for name in ("judgment", "window_end"))
+    before = [(t, dy) for t, dy in trace[1] if t < judged]
+    after = [(t, dy) for t, dy in trace[1] if t >= judged]
+    coverage = {
+        "frames_before_judgment": len(before), "frames_at_or_after_judgment": len(after),
+        "identified_before_judgment": sum(dy is not None for _, dy in before),
+        "identified_at_or_after_judgment": sum(dy is not None for _, dy in after),
+        "last_pre_to_judgment_us": judged - before[-1][0] if before else None,
+        "judgment_to_first_post_us": after[0][0] - judged if after else None,
+        "judgment_to_last_post_us": after[-1][0] - judged if after else None,
+        "judgment_to_window_end_us": ending - judged, "max_gap_us": checked["max_gap_us"],
+    }
     return {"status": "validated_trace", "frames": frames, "identified_frames": identified,
-            "motion": checked["motion"], "issues": checked["issues"], **collector}
+            "motion": checked["motion"], "issues": checked["issues"], "coverage": coverage, **collector}
+
+
+def _host_receipt_timing(left, right):
+    # These two windows are local host perf_counter_ns arrivals from the
+    # retained original collector and owned port reader, not child ticks.
+    # Never align or export the absolute timestamps, or call this scanout.
+    def valid(value):
+        return (type(value) is tuple and len(value) == 2 and all(type(t) is int for t in value)
+                and 0 <= value[0] < value[1])
+    if not valid(left) or not valid(right):
+        return None, None
+
+    def signed_us(ns):
+        return (1 if ns >= 0 else -1) * (abs(ns) // 1000)
+
+    intersection = min(left[1], right[1]) - max(left[0], right[0])
+    return max(0, intersection // 1000), {
+        "basis": "host_receipt_envelope",
+        "relation": "overlap" if intersection > 0 else "disjoint" if intersection < 0 else "touching",
+        "original_span_us": (left[1] - left[0]) // 1000,
+        "godot_span_us": (right[1] - right[0]) // 1000,
+        "godot_minus_original_open_us": signed_us(right[0] - left[0]),
+        "godot_minus_original_close_us": signed_us(right[1] - left[1]),
+        "disjoint_gap_us": max(0, -intersection) // 1000,
+    }
 
 
 def _seal_natural_observation(result, natural, port):
     # No raw frame, native worker/window, coordinates or trace records in the
     # public report. Both independent owners have already closed.
-    if not result.get("original", {}).get("phase3_returned"):
+    phase3 = result.get("original", {}).get("phase3_returned") is True
+    right_accepted = result.get("port", {}).get("action_accepted") is True
+    if not phase3 and not right_accepted:
         return result
     validity = result["capture_validity"] = {
         "original": {"status": "unknown", "reason": "native_receipt_unverified"},
         "godot": {"status": "unknown", "reason": "window_unavailable"},
     }
-    source = natural.sealed_result()
+    source = natural.sealed_result() if phase3 else None
     if source is None:
-        result.update(status="original_unverified", reason="original_natural_close")
+        if phase3:
+            result.update(status="original_unverified", reason="original_natural_close")
     else:
         result["original"]["natural_judgment"] = source["receipt"]
         receipt = source["receipt"]
         validity["original"] = _capture_validity(source.get("trace"), "original",
             receipt["score_after"] - receipt["score_before"], source.get("canvas_summary"))
-    if not result.get("port", {}).get("action_accepted"):
+    if not right_accepted:
         return result
     try:
         right = port.closed_action_window
@@ -510,16 +585,13 @@ def _seal_natural_observation(result, natural, port):
         a, b = _natural_trace(source.get("trace"), "original"), _natural_trace(right.get("trace"), "godot")
         if a is not None and b is not None:
             canvas = compare_canvas(a, b)
-            left_window, right_window = source.get("host_window"), getattr(port, "closed_natural_host_window", None)
-            overlap = None
-            def valid_window(value):
-                return (type(value) is tuple and len(value) == 2 and all(type(t) is int for t in value)
-                        and 0 <= value[0] < value[1])
-            if valid_window(left_window) and valid_window(right_window):
-                overlap = max(0, (min(left_window[1], right_window[1]) - max(left_window[0], right_window[0])) // 1000)
+            overlap, timing = _host_receipt_timing(source.get("host_window"),
+                                                    getattr(port, "closed_natural_host_window", None))
             result["natural_canvas"] = {"scope": "first_l_composed_note_roi",
                 "relation": canvas["relation"], "original_motion": canvas["original"]["motion"],
                 "godot_motion": canvas["godot"]["motion"], "host_receipt_overlap_us": overlap}
+            if timing is not None:
+                result["natural_canvas"]["host_receipt_timing"] = timing
             # Independent semantic/ROI observations can remain useful;
             # the existing concurrent criterion still needs positive host
             # capture-window overlap, and qualified optics on each side.

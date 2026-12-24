@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from run_hy_paired_natural import (GODOT_CONSOLE, OPPORTUNITY_ENV, _child_phase, _cleanup_processes,
+from run_hy_paired_natural import (GODOT_CONSOLE, OPPORTUNITY_ENV, _Output, _child_phase, _cleanup_processes,
                                    _in_scratch, _opportunity_scope, _prepare, _run_pair, _verified_godot)
 from hy_paired_evidence import PairEvidence
 
@@ -91,7 +91,7 @@ if case.startswith('selector:'):
                             'free_play_selector_input_refused'), flush=True)
     sys.exit(2)
 peer = 'godot' if side == 'original' else 'original'
-if case == 'start_after_peer': wait(peer + '.closed')
+if case == 'start_after_peer': wait(peer + '.host_closed')
 out('open')
 (p / (side + '.open')).touch()
 if case != 'end_early': wait(peer + '.open')
@@ -228,6 +228,19 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 owned.append(proc)
                 cleanup.callback(reap_on_test_failure, proc)
                 return proc
+
+            if "start_after_peer" in (original, godot):
+                # The assertion concerns host *receipt* windows, not child
+                # stdout emission order. Let the real reader acknowledge its
+                # actual close timestamp before the other child can open.
+                phase_impl = _Output._phase
+
+                def received_phase(output, phase):
+                    phase_impl(output, phase)
+                    if phase == "capture_closed":
+                        (root / (output.side + ".host_closed")).touch()
+
+                cleanup.enter_context(patch.object(_Output, "_phase", received_phase))
 
             with patch("run_hy_paired_natural.subprocess.Popen", side_effect=launch):
                 result = _run_pair(specs, root, timeout=timeout, evidence=evidence, keyed=keyed)

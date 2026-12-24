@@ -172,6 +172,18 @@ behavior, not repeatability across launches. Live original launchers and
 provided recordings retain isolated replay by default; the recording API
 currently admits this opt-in only for generated fixtures.
 
+The existing owner-dispatched Hy natural observation is a separate retained
+advisory. After a fresh matching selector and scoped original pointer-pair
+submission, the ordinary Godot Play request runs while the host reads the
+independent native phase-3 receipt. Submission is not consumption; either
+accepted observation may be absent. Only closed owners yield per-side
+`capture_validity` (counts, fixed analysis reasons and sampled coverage
+relative to each actual judgment). Host receipt envelopes describe signed
+arrival skew, spans and gaps only when both are verified; they are not a
+frame rate or simultaneous physical presentation. No resolved visual
+comparison is reported without the existing same-layer and overlap
+requirements. Neither time nor note identity is inferred from the dispatch.
+
 ### Generated Siglus port frontier
 
 The [Siglus fixture](SIGLUS_GENERATED_FRONTIER.md) uses its own scoped action

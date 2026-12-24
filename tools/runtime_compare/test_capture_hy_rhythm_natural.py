@@ -213,6 +213,40 @@ class RetainedNaturalTests(unittest.TestCase):
                 self.assertTrue(natural.fault.is_set())
                 self.assertTrue(natural.inbox.empty())
 
+    def test_concurrent_submission_cannot_invent_or_retry_native_perform(self):
+        from itertools import count
+        for mode in ("submission_return", "retry_foreign", "tap_refused"):
+            with self.subTest(mode=mode):
+                natural, live, waiter = self.create()
+                submitted = []
+                def tap(_pid, **args):
+                    self.assertTrue(args["before_press"]())
+                    if mode == "tap_refused":
+                        return "native_input_up_unverified"
+                    if mode == "retry_foreign":
+                        self.send(natural,"hy.rhythm.perform",dict(selection="SR01",phase=3,worker=18))
+                        self.send(natural,"hy.rhythm.perform",dict(selection="SR01",phase=3,worker=17))
+                def during(read_perform):
+                    submitted.append(True)
+                    if mode == "retry_foreign":
+                        self.assertFalse(read_perform())
+                        self.assertFalse(read_perform())  # Must not consume the later row.
+                    return True  # A caller's success is not a source receipt.
+                ticks=count(1_000_000_000,1000)
+                with patch.object(host,"perf_counter_ns",side_effect=lambda:next(ticks)), \
+                     patch.object(host,"foreground_owned_client",return_value=99), \
+                     patch.object(host,"tap_owned_client",side_effect=tap):
+                    self.assertTrue(natural.prepare_play(live,7,waiter,lambda:True))
+                    result=natural.play(live,waiter,lambda:True,lambda _:None,observe_during=during)
+                self.assertEqual(result,"free_play_selector_input_refused" if mode=="tap_refused" else "perform_unobserved")
+                self.assertEqual(submitted,[] if mode=="tap_refused" else [True])
+                self.assertIsNone(natural.perform_ns)
+                if mode=="retry_foreign":
+                    self.assertEqual(natural.inbox.qsize(),1)
+                natural.close()
+                self.assertIsNone(natural.sealed_result())
+                self.assertTrue(waiter.reap_after_close())
+
     def test_real_host_gate_decodes_current_selected_offer_and_actual_native_events(self):
         from itertools import count
         for mode in ("good","foreign_worker","duplicate","wrong_chart","foreign_window","disabled","early"):

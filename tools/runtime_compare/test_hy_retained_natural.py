@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from compare import Refused
 from owned_explorer_pipe import OwnedActionWindow
+import owned_explorer_pipe
 from adapters.hy_port import (HY_POINTER_ADAPTER, _HY_POINTER_EVENTS, NaturalPort,
     _hy_natural_window, _hy_pointer_state, start_hy_authored_pointer_port,
 )
@@ -92,7 +93,7 @@ send({"kind":"action","nonce":nonce,"step":1,"state":{"scene":"rhythm_ready","se
 assert sys.stdin.buffer.read(36) == (nonce+":1:X").encode()
 send({"kind":"closed","nonce":nonce,"step":1})
 """
-        for case in ("valid", "missing", "no_trace", "reverse", "wrong_step", "wrong_nonce", "open_only", "same_tick"):
+        for case in ("valid", "missing", "no_trace", "reverse", "wrong_step", "wrong_nonce", "open_only", "same_tick", "deadline"):
             ticks=count(1_000_000_000,1000)
             # The coarse Windows clock may be constant across these marker
             # arrivals. Only the independently increasing high-res host counter
@@ -126,6 +127,23 @@ send({"kind":"closed","nonce":nonce,"step":1})
                             # save + temporary cleanup seal.
                             with self.assertRaises(Refused):
                                 _ = port.closed_natural_host_window
+                        elif case == "deadline":
+                            host_time=[100.0]
+                            submitted=[]
+                            def consume_source():
+                                submitted.append(True)
+                                self.assertEqual(port._reply_deadline,104.0)
+                                self.assertEqual(port.history,["play"])
+                                self.assertIsNone(port._action_window_value)
+                                host_time[0]=105.0  # A read cannot renew the established reply deadline.
+                            with patch.object(owned_explorer_pipe,"monotonic",side_effect=lambda:host_time[0]), \
+                                 self.assertRaises(Refused):
+                                with port.act("play",on_submitted=consume_source):
+                                    self.fail("expired reply must not be accepted")
+                            self.assertEqual(submitted,[True])
+                            self.assertTrue(port.broken)
+                            self.assertIsNone(port._action_window_value)
+                            self.assertIsNone(port._reply_deadline)
                         else:
                             with self.assertRaises(Refused):
                                 with port.act("play"):
@@ -150,11 +168,24 @@ class NaturalGeneratedPortTests(unittest.TestCase):
             with start_hy_authored_pointer_port(self.godot, profile, game, project=project, port_tree=tree,
                                                 diagnostic=True, rhythm_entry=True, natural_window=True) as port:
                 self.assertIn("free_play", port.observe()["enabled"])
+                submitted=[]
+                def consume_source():
+                    submitted.append(True)
+                    self.assertEqual(port.history,["free_play","play"])
+                    self.assertIsNone(port._action_window_value)
+                    self.assertIsNotNone(port._reply_deadline)
+                    self.assertIsNone(port.proc.poll())
+                with self.assertRaises(Refused):
+                    with port.actions["free_play"](on_submitted=consume_source):
+                        self.fail("callback must be exclusive to the actual bounded window")
+                self.assertEqual(submitted,[])
+                self.assertEqual(port.history,[])
                 with port.actions["free_play"]():
                     pass
                 self.assertIn("play", port.observe()["enabled"])
-                with port.actions["play"]():
+                with port.actions["play"](on_submitted=consume_source):
                     pass
+                self.assertEqual(submitted,[True])
                 self.assertEqual(port.observe()["state"]["fields"], {"scene": "rhythm_ready", "selection": "SR01"})
                 with self.assertRaises(Refused):
                     _ = port.closed_action_window
