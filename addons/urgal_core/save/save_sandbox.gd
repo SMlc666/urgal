@@ -12,12 +12,13 @@ func configure(p_game_id: String, p_root_dir: String = "user://urgal_saves") -> 
 ## No legacy shared profile is imported implicitly: the contents cannot be
 ## attributed to the currently selected installation.
 func configure_installation(engine_id: String, title_id: String, game_root: String,
-		save_root: String = "user://urgal_saves") -> Error:
+		save_root: String = "user://urgal_saves", create_directory := true) -> Error:
 	if game_root.is_empty() or (UrgalResourcePath.is_saf(game_root) and not UrgalResourcePath.is_tree(game_root)):
 		return ERR_INVALID_PARAMETER
 	game_id = installation_id(engine_id, title_id, game_root)
 	root_dir = save_root.rstrip("/")
-	if DirAccess.dir_exists_absolute(get_game_dir()):
+	# The management screen may locate an offline save without creating it.
+	if not create_directory or DirAccess.dir_exists_absolute(get_game_dir()):
 		return OK
 	return DirAccess.make_dir_recursive_absolute(get_game_dir())
 

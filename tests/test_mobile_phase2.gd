@@ -17,6 +17,24 @@ var failures := 0
 var checks := 0
 
 
+# Only the native chooser UI is replaced. All four production actions,
+# installation checks, files, ZIPs, patches and cover caches remain real.
+class PickerPanel extends "res://core/launcher/mobile/game_manage_panel.gd":
+	var completed: Callable
+	var modes: Array[int] = []
+	var filenames := PackedStringArray()
+	var next_error: Error = OK
+
+	func _show_native_dialog(_title: String, filename: String, mode: DisplayServer.FileDialogMode,
+			_filters: PackedStringArray, callback: Callable) -> Error:
+		completed = callback
+		modes.append(mode)
+		filenames.append(filename)
+		var err := next_error
+		next_error = OK
+		return err
+
+
 class MockGrants:
 	var active := ""
 	var valid_trees := {}
@@ -85,7 +103,7 @@ static func _write_text(path: String, content: String) -> void:
 	f.close()
 
 
-func _test_save_archive_roundtrip_limits_and_rollback(tmp: String) -> void:
+func _test_save_archive_roundtrip_limits_and_rollback(tmp: String) -> bool:
 	var save_root := tmp.path_join("saves")
 	var sb_src := UrgalSaveSandbox.new()
 	_check(sb_src.configure_installation("kogado_hy", "symphonic_rain", "content://synthetic/tree/storage%3Ag1", save_root) == OK,
@@ -206,9 +224,10 @@ func _test_save_archive_roundtrip_limits_and_rollback(tmp: String) -> void:
 	var raw_res := SaveArchive.import_to_sandbox(sb_other, raw_zip, {"engine_id": "entis_gls", "game_id": "entis_gls_title"})
 	_check(bool(raw_res["ok"]) and sb_other.read_bytes("pc_slot.sav").get_string_from_utf8() == "PC-SAVE",
 		"Allow importing safe raw ZIP without manifest")
+	return true
 
 
-func _test_patch_layers_auxiliary_grants_and_rollback(tmp: String) -> void:
+func _test_patch_layers_auxiliary_grants_and_rollback(tmp: String) -> bool:
 	# P1-2: UrgalAndroidTreeGrant.store_tree(patch_uri, false) must NOT overwrite selected_root()
 	var gcfg := tmp.path_join("aux-grants.cfg")
 	var g := Grant.new(gcfg)
@@ -322,9 +341,10 @@ priority = 100
 	_check(opts["extra_dirs"].has(p2_dir) and opts["disabled_ids"].has("hi_fix")
 		and opts["priority_order"] == PackedStringArray(["hi_fix", "base_tl"]),
 		"Reload persisted per-game patch preferences cleanly")
+	return true
 
 
-func _test_mobile_manage_panel_end_to_end(tmp: String) -> void:
+func _test_mobile_manage_panel_end_to_end(tmp: String) -> bool:
 	root.content_scale_size = Vector2i(400, 720)
 	var hy := tmp.path_join("hy")
 	Hy._make_fixture(hy, false)
@@ -458,13 +478,287 @@ priority = 150
 		"Simulated restart after external patch lifecycle keeps active game intact")
 
 	host.free()
+	return true
+
+
+func _test_order_ignores_foreign_patch_ids(tmp: String) -> bool:
+	var dir := tmp.path_join("family_order")
+	for spec: Array in [["00_foreign", "accent", "siglus"], ["10_base", "base", "reallive"], ["20_text", "accent", "reallive"]]:
+		var patch_dir := dir.path_join("patches").path_join(spec[0])
+		_write_text(patch_dir.path_join("urgal_patch.toml"), "id = '%s'\nengine = '%s'\n[[file_overlays]]\npath = 'overlay'\n" % [spec[1], spec[2]])
+		_write_text(patch_dir.path_join("overlay/selected.txt"), spec[0])
+	var opts := {"priority_order": ["base", "accent"]}
+	var inspection := UrgalPatchCatalog.inspect(dir, "reallive", "demo", opts)
+	_check(inspection.ok and inspection.items.size() == 2 and inspection.items[0].id == "base"
+		and inspection.items[1].id == "accent", "Inspection orders matching manifests without foreign ID collision")
+	var plan := UrgalPatchCatalog.resolve(dir, "reallive", "demo", opts)
+	var patches: Array[UrgalPatchManifest] = []
+	patches.assign(plan.ordered)
+	var vfs := UrgalVFS.new()
+	_check(plan.ok and patches.size() == 2 and UrgalPatchCatalog.apply(vfs, patches, "reallive").ok
+		and vfs.read_bytes("selected.txt").get_string_from_utf8() == "20_text",
+		"An inactive family cannot consume an active patch's preference or change the winning bytes")
+	_write_text(dir.path_join("patches/30_duplicate/urgal_patch.toml"), "id = 'accent'\nengine = 'reallive'\n")
+	_check(not UrgalPatchCatalog.resolve(dir, "reallive", "demo", opts).ok and not UrgalPatchCatalog.inspect(dir, "reallive", "demo", opts).ok,
+		"Duplicate IDs in the selected family still fail closed")
+	return true
+
+
+# A bookshelf keeps the registered adapter ID, not the patch-family ID. Drive
+# the real manager and ordinary launcher against the same generated installs.
+# Native execution uses our ABI fixture, not an installed game or Android SAF.
+func _test_manager_matches_runtime_patch_target(tmp: String) -> bool:
+	var host := Launcher.instantiate() as UrgalLauncher
+	host.save_root = tmp.path_join("target_saves")
+	root.add_child(host)
+	var roots := {}
+	var read_root := func(uri: String) -> String: return String(roots.get(uri, ""))
+	host._start_mobile(MockGrants.new(), read_root)
+	var view: Variant = host.mobile.library
+	view.store = Store.new(tmp.path_join("target-store.cfg"), tmp.path_join("target-legacy.cfg"))
+	view.store.load_store()
+	var mock := ProjectSettings.globalize_path("res://native/build/liburgal_mock_core.so")
+	host.registry.register_engine("siglus", func() -> UrgalEngine:
+		var engine := UrgalSiglusEngine.new()
+		engine.core_library_override = mock
+		return engine
+	)
+	for family: String in ["siglus", "reallive", "avg32"]:
+		var dir := tmp.path_join(family)
+		var grant := "content://synthetic/tree/root%3A" + family
+		roots[grant] = dir
+		if family == "siglus":
+			_write_text(dir.path_join("Scene.pck"), "generated marker")
+		else:
+			_write_text(dir.path_join("Gameexe.ini"), "INI")
+			if family == "reallive":
+				var seen := FileAccess.open(dir.path_join("SEEN0000.TXT"), FileAccess.WRITE)
+				seen.store_32(0x1d0)
+				seen.close()
+			else:
+				_write_text(dir.path_join("SEEN0000.TXT"), "TPC32")
+		var other := "avg32" if family == "siglus" else "siglus"
+		for target: String in [family, other]:
+			var patch_dir := dir.path_join("patches").path_join(target)
+			_write_text(patch_dir.path_join("urgal_patch.toml"), "id = '%s'\nengine = '%s'\n[[file_overlays]]\npath = 'overlay'\n" % [target, target])
+			_write_text(patch_dir.path_join("overlay/selected.txt"), target)
+		view.store.upsert_game(grant, "Stored title", "siglus", -1, false, family + "_title")
+		view._open_manage(grant)
+		var panel: Variant = view._manage_panel
+		var items: Array = panel._patch_items
+		var preview_id := String(items[0].get("id", "")) if items.size() == 1 else ""
+		_check(panel._sandbox != null and not DirAccess.dir_exists_absolute(panel._sandbox.get_game_dir()),
+			"Opening %s management does not create or modify saves" % family)
+		var launch := host.boot_game_dir(dir, grant)
+		_check(launch.ok and host.active_patches.size() == 1
+			and host.vfs.read_bytes("selected.txt").get_string_from_utf8() == family,
+			"Native launcher mounts only the detected %s patch" % family)
+		_check(preview_id == family and not panel._patch_notice.visible,
+			"Manager and native launcher agree on %s rather than the shelf adapter ID" % family)
+		if family == "reallive":
+			_check(host.save_sandbox.write_bytes_atomic("owned.sav", "offline".to_utf8_buffer()) == OK,
+				"Create a save only after the generated runtime booted")
+		host.stop_game()
+		view._manage_panel.cancel()
+
+	var offline_grant := "content://synthetic/tree/root%3Areallive"
+	var auxiliary_grant := "content://synthetic/tree/root%3Aexternal"
+	roots.erase(offline_grant)
+	var external_dir := tmp.path_join("still_readable_external")
+	roots[auxiliary_grant] = external_dir
+	_write_text(external_dir.path_join("urgal_patch.toml"), "id = 'not_verified'\nengine = 'siglus'\n")
+	view.store.add_extra_patch_dir(offline_grant, auxiliary_grant)
+	view._open_manage(offline_grant)
+	var offline: Variant = view._manage_panel
+	_check(offline._sandbox != null and offline._sandbox.read_bytes("owned.sav").get_string_from_utf8() == "offline"
+		and not offline._export_btn.disabled, "Revoked game access still permits the original local save backup")
+	_check(offline._patch_items.size() == 1 and not offline._patch_items[0].get("enabled", false)
+		and offline._patch_items[0].extra_uri == auxiliary_grant and offline._patch_notice.visible,
+		"Offline patch grants are removable and never presented as validated")
+	view._manage_panel.cancel()
+
+	# An Android URI can be reused by its owner for a different game.
+	# Inspect the new game without migrating the old installation's saves or
+	# overwriting the last *successfully launched* shelf identity on sight.
+	roots[offline_grant] = tmp.path_join("avg32")
+	view._open_manage(offline_grant)
+	var replaced: Variant = view._manage_panel
+	var old_id := UrgalSaveSandbox.installation_id("siglus", "reallive_title", offline_grant)
+	var new_id := UrgalSaveSandbox.installation_id("siglus", "avg32_title", offline_grant)
+	var old_save := host.save_root.path_join(old_id).path_join("owned.sav")
+	var preview_save := String(replaced._sandbox.game_id)
+	_check(preview_save == new_id and not replaced._sandbox.has_file("owned.sav") and replaced._export_btn.disabled
+		and not DirAccess.dir_exists_absolute(host.save_root.path_join(new_id)),
+		"Changed files at the same URI cannot present previous game saves as current")
+	_check(replaced._resolved_title == "AVG32 Title" and view.store.get_game(offline_grant).game_id == "reallive_title",
+		"Management identifies changed files without recording a successful launch")
+	var new_launch := host.boot_game_dir(roots[offline_grant], offline_grant)
+	_check(new_launch.ok and host.save_sandbox.game_id == preview_save and new_id != old_id
+		and FileAccess.get_file_as_string(old_save) == "offline", "New launch uses the preview's namespace; old save bytes stay intact")
+	host.stop_game()
+
+	# A provider can map two saved grants to one read directory. Whitespace
+	# falls back to the grant; the exact saved URI is used for removal.
+	var alias_a := "content://synthetic/tree/patch%3Afirst"
+	var alias_b := "content://synthetic/tree/patch%3Asecond"
+	var aliases_dir := tmp.path_join("aliased_patch")
+	_write_text(aliases_dir.path_join("urgal_patch.toml"), "id = 'aliased'\nengine = 'avg32'\n")
+	roots[alias_a] = "  " + aliases_dir + "  "
+	roots[alias_b] = aliases_dir
+	view.store.add_extra_patch_dir(offline_grant, alias_a)
+	view.store.add_extra_patch_dir(offline_grant, alias_b)
+	var blank := "content://synthetic/tree/patch%3Aunmapped"
+	roots[blank] = "  "
+	view.store.add_extra_patch_dir(offline_grant, blank)
+	view._open_manage(offline_grant)
+	var missing: Array = replaced._patch_items.filter(func(it: Dictionary) -> bool: return it.get("extra_uri", "") == blank)
+	_check(missing.size() == 1 and not missing[0].valid,
+		"Whitespace-only read mappings leave the original saved grant removable")
+	var aliased_items: Array = replaced._patch_items.filter(func(it: Dictionary) -> bool: return it.get("id") == "aliased")
+	_check(aliased_items.size() == 1 and aliased_items[0].get("extra_uri") == alias_a,
+		"Trimmed/equivalent read roots map generated patch to its first saved grant")
+	var removed: bool = replaced.remove_external_patch_dir(alias_a)
+	aliased_items = replaced._patch_items.filter(func(it: Dictionary) -> bool: return it.get("id") == "aliased")
+	_check(removed and aliased_items.size() == 1 and aliased_items[0].get("extra_uri") == alias_b,
+		"Removing one aliased grant keeps the second and its patch available")
+	view._manage_panel.cancel()
+
+	var unknown := tmp.path_join("unrecognised_new_content")
+	_write_text(unknown.path_join("other.txt"), "not a game")
+	roots[offline_grant] = unknown
+	view._open_manage(offline_grant)
+	_check(replaced._sandbox == null and replaced._export_btn.disabled and FileAccess.get_file_as_string(old_save) == "offline",
+		"A readable but unrecognised replacement cannot present the previous game's saves as current")
+	view._manage_panel.cancel()
+
+	# A selected local Entis system directory resolves to its installation
+	# parent. Its patch is visible but not supported; neither path may apply it.
+	var entis_root := tmp.path_join("entis_target")
+	var system := entis_root.path_join("system")
+	var entis_grant := "content://synthetic/tree/root%3Aentis"
+	roots[entis_grant] = system
+	_write_text(system.path_join("yosuga.csx"), "generated marker")
+	_write_text(entis_root.path_join("patches/entis/urgal_patch.toml"), "id = 'entis_only'\nengine = 'entis_gls'\n")
+	view.store.upsert_game(entis_grant, "Stored Entis", "entis_gls", -1, false, "entis_gls_title")
+	view._open_manage(entis_grant)
+	var ep: Variant = view._manage_panel
+	var er := host.boot_game_dir(system, entis_grant)
+	_check(not er.ok and int(er.error) == ERR_UNAVAILABLE and host.active_engine == null,
+		"Entis runtime refuses unsupported patch from the normalized installation")
+	_check(ep._patch_items.size() == 1 and ep._patch_items[0].id == "entis_only" and ep._patch_notice.visible,
+		"Entis manager finds the same normalized root and states that patch mounting is unavailable")
+	host.free()
+	await process_frame
+	return true
+
+
+func _test_native_picker_ownership(tmp: String) -> bool:
+	var panel := PickerPanel.new()
+	panel.save_root = tmp.path_join("picker_saves")
+	panel.cover_cache_dir = tmp.path_join("picker_covers")
+	panel.store = Store.new(tmp.path_join("picker.cfg"), "")
+	var a := tmp.path_join("offline_copy_a")
+	var b := tmp.path_join("offline_copy_b")
+	root.add_child(panel)
+	# Same engine and game; an archive is compatible with both, so metadata
+	# validation alone cannot identify which installation opened the picker.
+	for uri: String in [a, b]:
+		panel.store.upsert_game(uri, "Generated", "engine", 1, false, "shared")
+		panel.open_game(uri)
+		_check(panel._sandbox.write_bytes_atomic("slot.sav", uri.get_file().to_utf8_buffer()) == OK,
+			"Set a distinct save in each generated installation")
+	var b_sandbox := panel._sandbox
+	panel.open_game(a)
+	var a_zip := tmp.path_join("picker-a.zip")
+	_check(panel.export_saves_to_path(a_zip).ok, "Create a genuine compatible ZIP from A")
+	var cover := tmp.path_join("picker.png")
+	var art := Image.create(32, 48, false, Image.FORMAT_RGBA8)
+	art.fill(Color.CORNFLOWER_BLUE)
+	_check(art.save_png(cover) == OK, "Create the selected cover")
+	var patch := tmp.path_join("picker-overlay")
+	_write_text(patch.path_join("layer/x.txt"), "fixture")
+	_write_text(patch.path_join("urgal_patch.toml"), "id = 'synthetic'\nengine = 'any'\n[[file_overlays]]\npath = 'layer'\nmount_point = ''\n")
+	var wrong_zip := tmp.path_join("picker-stale.zip")
+	for op: Array in [[panel._request_upload_cover_dialog, cover], [panel._request_add_patch_dialog, patch],
+			[panel._request_export_dialog, wrong_zip], [panel._request_import_dialog, a_zip]]:
+		panel.open_game(a)
+		(op[0] as Callable).call()
+		var from_a := panel.completed
+		panel.open_game(b)
+		from_a.call(true, PackedStringArray([op[1]]), 0)
+	_check(String(panel.store.get_game(b).cover_path).is_empty(), "Stale chooser cannot set B's cover")
+	_check(panel.store.get_patch_options(b).extra_dirs.is_empty(), "Stale chooser cannot attach A's patch to B")
+	_check(not FileAccess.file_exists(wrong_zip), "Stale chooser cannot export B's saves to A's selected path")
+	_check(b_sandbox.read_bytes("slot.sav").get_string_from_utf8() == b.get_file(),
+		"Stale chooser cannot replace B's progress with A's otherwise-compatible archive")
+
+	panel.open_game(a)
+	panel._request_export_dialog()
+	var old := panel.completed
+	var opens := panel.modes.size()
+	panel.open_game(b)
+	panel._request_export_dialog()
+	var live := panel.completed
+	_check(panel.modes.size() == opens + 1 and panel.modes[-1] == DisplayServer.FILE_DIALOG_MODE_SAVE_FILE
+		and panel.filenames[-1] == "shared-saves.zip", "A reopened page starts a fresh, correctly configured picker")
+	old.call(false, PackedStringArray(), 0)
+	panel.cancel()
+	_check(panel.visible, "A late cancellation must not release the new native picker")
+	var b_zip := tmp.path_join("picker-b.zip")
+	live.call(true, PackedStringArray([b_zip]), 0)
+	var reader := ZIPReader.new()
+	var opened := reader.open(b_zip) == OK
+	_check(opened and reader.read_file("slot.sav") == b.get_file().to_utf8_buffer(), "The new picker exports B only")
+	if opened:
+		reader.close()
+	var duplicate := tmp.path_join("picker-duplicate.zip")
+	live.call(true, PackedStringArray([duplicate]), 0)
+	_check(not FileAccess.file_exists(duplicate), "A native completion is consumed only once")
+
+	panel.registry = UrgalEngineRegistry.new()
+	panel.registry.register_engine("siglus", func() -> UrgalEngine: return UrgalSiglusEngine.new())
+	_write_text(b.path_join("Gameexe.ini"), "INI")
+	var header := FileAccess.open(b.path_join("SEEN0000.TXT"), FileAccess.WRITE)
+	header.store_32(0x1d0)
+	header.close()
+	panel.open_game(b)
+	_check(panel._resolved_game_id == "reallive_title", "Picker opens on the detected generated RealLive installation")
+	panel._request_upload_cover_dialog()
+	var before_change := panel.completed
+	_write_text(b.path_join("SEEN0000.TXT"), "TPC32")
+	before_change.call(true, PackedStringArray([cover]), 0)
+	_check(String(panel.store.get_game(b).cover_path).is_empty(), "Replacing the game behind one URI revokes its pending write")
+	panel._request_upload_cover_dialog()
+	panel.completed.call(true, PackedStringArray([cover]), 0)
+	_check(FileAccess.file_exists(String(panel.store.get_game(b).cover_path)), "A fresh upload still applies the chosen cover")
+	panel._request_add_patch_dialog()
+	panel.completed.call(true, PackedStringArray([patch]), 0)
+	_check(panel.store.get_patch_options(b).extra_dirs.has(patch), "A fresh directory choice still attaches the patch")
+	panel.open_game(a)
+	panel._sandbox.write_bytes_atomic("slot.sav", "changed".to_utf8_buffer())
+	panel._request_import_dialog()
+	panel.completed.call(true, PackedStringArray([a_zip]), 0)
+	_check(panel._sandbox.read_bytes("slot.sav") == a.get_file().to_utf8_buffer(), "An accepted import still restores A")
+	panel.next_error = ERR_UNAVAILABLE
+	panel._request_upload_cover_dialog()
+	panel.cancel()
+	_check(not panel.visible, "A failed native open releases Back")
+	panel.queue_free()
+	await process_frame
+	return true
 
 
 func _run() -> void:
 	var temp := DirAccess.create_temp("urgal-mobile-phase2")
 	var tmp := temp.get_current_dir()
-	_test_save_archive_roundtrip_limits_and_rollback(tmp)
-	_test_patch_layers_auxiliary_grants_and_rollback(tmp)
-	await _test_mobile_manage_panel_end_to_end(tmp)
+	# Godot can resume a caller after a script error in a dependency. Merely
+	# checking failures would pass an aborted test as long as it never reached
+	# its failing assertion. Require each test to reach its successful return.
+	for suite: Callable in [_test_save_archive_roundtrip_limits_and_rollback,
+			_test_patch_layers_auxiliary_grants_and_rollback, _test_order_ignores_foreign_patch_ids,
+			_test_mobile_manage_panel_end_to_end, _test_manager_matches_runtime_patch_target, _test_native_picker_ownership]:
+		var finished: Variant = await suite.call(tmp)
+		if finished != true:
+			_check(false, "%s did not finish" % suite.get_method())
 	print("Phase 2 mobile checks: ", checks, "; failures=", failures)
 	quit(1 if failures else 0)

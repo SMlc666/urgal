@@ -13,6 +13,19 @@ retires its input and makes its player invisible immediately, then defers
 destruction. A deferred exit is bound to the originating engine instance and
 cannot stop a newer one.
 
+The launcher commits one session, not separate mutable pointers for the
+player, VFS, clock, input, saves and filter. Inspect those services only
+after a successful boot; they are null while idle. The empty patch list
+and full bypass filter status remain available without creating an idle
+filter node. A failed candidate never borrows the current session's filter.
+
+An explicit stop unpublishes the outgoing session before its callbacks run;
+a successor started by such a callback owns its own display. In contrast, a
+synchronous reentry into an already-running boot returns `ERR_BUSY` without
+starting a third game. A tick result or shutdown diagnostic applies only to
+its producing session. Removing the launcher from the scene tree releases its
+player and native resources; reattaching it permits a fresh boot.
+
 Launcher save namespaces include the engine, title and normalized installation
 root; Android uses the persisted tree identity instead of an internal read
 path. Existing shared legacy directories are left unchanged. They cannot

@@ -2867,9 +2867,10 @@ func _run() -> void:
 			"Hosted CSX lost sibling resources after selecting the system folder")
 		_check(launcher.vfs.read_bytes("fixture.txt").get_string_from_utf8() == "sibling" and launcher.vfs.exists("system/yosuga.csx"),
 			"Launcher VFS must share the selected game's root")
+		var selected_install := launcher.save_sandbox.game_id
 		launcher.stop_game()
 		var expected_install := UrgalSaveSandbox.installation_id("entis_gls", "entis_gls_title", game)
-		_check(launcher.save_sandbox.game_id == expected_install
+		_check(launcher.save_sandbox == null and selected_install == expected_install
 			and UrgalSaveSandbox.installation_id("entis_gls", "entis_gls_title", game.path_join("other")) != expected_install,
 			"Selecting system/ must share the real installation, but other roots must not")
 	DirAccess.remove_absolute(loose_path)

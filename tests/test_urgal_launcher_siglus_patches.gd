@@ -7,6 +7,7 @@ extends SceneTree
 ##      resolves dependencies/conflicts via UrgalPatchManifest.resolve_set(), and applies
 ##      universal overlays to shared UrgalVFS across engines (zero overhead when absent).
 
+const SessionLifetime := preload("res://tests/fixture_launcher_session_lifetime.gd")
 const AudioRetirement := preload("res://tests/fixture_audio_retirement.gd")
 var _audio_retirement := AudioRetirement.new()
 var _retired_players: Array[WeakRef] = []
@@ -273,7 +274,7 @@ func _test_universal_patch_stack_in_launcher() -> bool:
 		entis_dir.path_join("patches/entis_chs/urgal_patch.toml"),
 		"schema_version = 1\nid = \"entis_chs\"\nengine = \"entis_gls\"\npriority = 150\n\n[[file_overlays]]\nmount_point = \"\"\npath = \"overlay\"\npriority = 150\n"
 	)
-	var entis_plan: Dictionary = UrgalLauncher.resolve_game_patches(entis_dir, "entis_gls")
+	var entis_plan: Dictionary = UrgalPatchCatalog.resolve(entis_dir, "entis_gls")
 	assert(bool(entis_plan.get("ok", false)), "Entis patch resolve failed: " + String(entis_plan.get("error", "")))
 	var entis_manifests: Array[UrgalPatchManifest] = []
 	var entis_ordered: Array = entis_plan["ordered"]
@@ -282,7 +283,7 @@ func _test_universal_patch_stack_in_launcher() -> bool:
 		entis_manifests.append(m)
 	var entis_vfs: UrgalVFS = UrgalVFS.new()
 	entis_vfs.mount_directory("", entis_dir, 0, "base")
-	var entis_apply: Dictionary = UrgalLauncher.apply_resolved_patches(entis_vfs, entis_manifests, "entis_gls")
+	var entis_apply: Dictionary = UrgalPatchCatalog.apply(entis_vfs, entis_manifests, "entis_gls")
 	assert(bool(entis_apply.get("ok", false)) and int(entis_apply.get("applied", 0)) == 1, "Entis patch apply failed")
 	assert(entis_vfs.read_bytes("text/msg.txt").get_string_from_utf8() == "patched_entis_chs", "Entis patch overlay mismatch")
 
@@ -303,6 +304,7 @@ func _run() -> void:
 
 	_test_builtin_engines_and_4_family_detection()
 	var passed: bool = _test_universal_patch_stack_in_launcher()
+	var lifetime: Variant = await SessionLifetime.new().run(self, _tmp_root, _audio_retirement)
 	_remove_dir_recursive(_tmp_root)
 	var retired_audio := await _audio_retirement.wait_for_all(self)
 	await process_frame # Queued player ownership must have ended as well.
@@ -311,7 +313,7 @@ func _run() -> void:
 			push_error("Old native player was not freed after launcher stop")
 			quit(1)
 			return
-	if not (passed and retired_audio):
+	if not (passed and lifetime == true and retired_audio):
 		quit(1)
 		return
 	print("PASS urgal_launcher_siglus_patches: all checks passed")

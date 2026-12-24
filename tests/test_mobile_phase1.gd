@@ -210,6 +210,16 @@ func _test_multi_engine_ui_habits_and_lifecycle(tmp: String) -> void:
 	view._settings_button.pressed.emit()
 	await process_frame
 	_check(view._settings_panel.visible and not view._stack.visible, "Open mobile settings panel")
+	view._font_panel.closed.emit() # A delayed signal from an inactive view.
+	_check(view._settings_panel.visible and not view._stack.visible, "An inactive panel cannot close the live settings page")
+	if not view._settings_panel.visible:
+		view._settings_button.pressed.emit()
+	view._manage_panel.filter_panel_requested.emit(tree_hy)
+	_check(view._settings_panel.visible and not view._filter_panel.visible,
+		"A stale manage-page request cannot open filters on top of settings")
+	if not view._settings_panel.visible:
+		view._settings_button.pressed.emit()
+
 	view.store.path = tmp.path_join("no_such_dir/ui-lib.cfg")
 	view._settings_panel._theme_dark.pressed.emit()
 	await process_frame
@@ -388,6 +398,26 @@ func _test_multi_engine_ui_habits_and_lifecycle(tmp: String) -> void:
 		and view._status_badge_label.text == "SAF 权限正常",
 		"Removing active game auto-validates remaining valid remembered tree")
 
+	view._open_manage(tree_entis)
+	view._manage_panel._filter_btn.pressed.emit()
+	_check(view._filter_panel.visible and not view._manage_panel.visible, "Management opens filters for its current game")
+	view._settings_panel.closed.emit()
+	_check(view._filter_panel.visible and not view._stack.visible, "A hidden top-level page cannot close the nested filter page")
+	if not view._filter_panel.visible:
+		view._open_manage(tree_entis)
+		view._manage_panel._filter_btn.pressed.emit()
+	host.mobile._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	_check(view._manage_panel.visible and not view._filter_panel.visible and not view._stack.visible,
+		"System Back from nested filters restores management, not the shelf or another game")
+	host.mobile._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	_check(view._stack.visible and not view._manage_panel.visible, "Second Back returns to the shelf")
+	view._font_button.pressed.emit()
+	view._font_panel._picking = true # A native file dialog owns the pending selection.
+	host.mobile._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	_check(view._font_panel.visible and not view._stack.visible, "Pending font picker consumes Back without leaving its page")
+	view._font_panel._picking = false
+	host.mobile._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	_check(view._stack.visible and not view._font_panel.visible, "After picker completion Back closes the same font page")
 	host.free()
 
 
