@@ -155,18 +155,19 @@ func _native_tick(image: Image, frame: int) -> String:
 			if raw.scope != 0 or (raw.consumed != 0 and not hard_release):
 				return ""
 			var admitted := {}
+			var choice_mask := 0
 			for choice: Array in selection.choices:
-				if int(choice[0]) < SELBTN_CODES.length():
-					admitted[int(choice[0])] = choice
-			var slots := PackedStringArray()
-			for slot: int in admitted:
-				slots.append(str(slot))
-			var key := "selbtn:%d:%s" % [selection.wait_sequence, ",".join(slots)]
+				var slot := int(choice[0])
+				if slot < SELBTN_CODES.length():
+					admitted[slot] = choice
+					# Bits identify native result slots, never compressed ordinals.
+					choice_mask |= 1 << slot
+			var key := "selbtn:%d:%d" % [selection.wait_sequence, choice_mask]
 			var selection_pixels := image.get_data()
 			if selection_pixels.is_empty() or (key == _native_state and \
 					(selection_pixels != _native_pixels or admitted != _selbtn_offer.get("rows"))):
 				return ""
-			_selbtn_offer = {"sequence": selection.wait_sequence, "rows": admitted, "slots": ",".join(slots)}
+			_selbtn_offer = {"sequence": selection.wait_sequence, "rows": admitted, "mask": choice_mask}
 			_native_record = raw
 			_native_state = key
 			_native_pixels = selection_pixels
@@ -272,11 +273,11 @@ func _map_state(value: String) -> Dictionary:
 		return {}
 	if _selbtn_mode and not _selbtn_offer.is_empty():
 		return {"scene": "native_selbtn", "wait_sequence": _selbtn_offer.sequence,
-			"offer_mask": 0, "choice_slots": _selbtn_offer.slots}
+			"offer_mask": 0, "choice_mask": _selbtn_offer.mask}
 	var result := {"scene": "hard_decide" if _native_record.scope == 1 else "scope_unobserved",
 		"wait_sequence": _native_record.wait_sequence, "offer_mask": _native_record.offers}
 	if _selbtn_mode:
-		result["choice_slots"] = ""
+		result["choice_mask"] = 0
 	return result
 
 

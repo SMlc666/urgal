@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import unittest
 
-from compare import Refused, explore, load_profile
+from compare import Refused, _discovery_view, _event, explore, load_profile
 from siglus_generated_frontier import (
     SELBTN_CODES, SiglusSelbtnPort, _generated_port, _selection_allowed, _selection_state,
     native_frontier_profile, selbtn_frontier_profile, walk_siglus_selbtn_frontier,
@@ -15,14 +15,16 @@ from title_channel import _stream
 
 class SelectionPacket(unittest.TestCase):
     def test_sparse_original_slot_catalog_is_typed(self):
-        offered = {"scene": "native_selbtn", "wait_sequence": 37, "offer_mask": 0, "choice_slots": "0,2"}
+        offered = {"scene": "native_selbtn", "wait_sequence": 37, "offer_mask": 0, "choice_mask": 0b101}
         self.assertEqual(_selection_allowed(offered), {"select_choice_0", "select_choice_2"})
-        self.assertEqual(_selection_allowed({**offered, "choice_slots": ""}), set())
-        for bad in ({}, {**offered, "choice_slots": "0,1,0"}, {**offered, "choice_slots": "2,0"},
-                    {**offered, "choice_slots": "01"}, {**offered, "choice_slots": "16"},
-                    {**offered, "choice_slots": [0,2]}, {**offered, "wait_sequence": False},
-                    {**offered, "offer_mask": 1}, {**offered, "scene": "scope_unobserved"},
-                    {**offered, "choice_slots": "0,2", "pixels": "foreign"}):
+        self.assertEqual(_selection_allowed({**offered, "choice_mask": 0}), set())
+        self.assertEqual(_selection_allowed({**offered, "choice_mask": 1 << 15}), {"select_choice_15"})
+        for bad in ({}, {**offered, "choice_mask": -1}, {**offered, "choice_mask": 1 << 16},
+                    {**offered, "choice_mask": True}, {**offered, "choice_mask": 5.0},
+                    {**offered, "choice_mask": "0,2"}, {**offered, "choice_mask": ""},
+                    {**offered, "choice_mask": [0, 2]}, {**offered, "wait_sequence": False},
+                    {**offered, "offer_mask": 1}, {**offered, "scene": "hard_decide"},
+                    {**offered, "scene": "scope_unobserved"}, {**offered, "pixels": "foreign"}):
             with self.subTest(bad=bad), self.assertRaises(Refused):
                 _selection_state(bad)
         self.assertNotEqual(selbtn_frontier_profile()["right"], native_frontier_profile()["right"])
@@ -31,6 +33,47 @@ class SelectionPacket(unittest.TestCase):
             with self.assertRaises(Refused):
                 with _generated_port(Path("/not-a-godot"), Path("/not-a-generator"), profile, mode):
                     self.fail("foreign profile launched")
+
+    def test_selector_state_uses_shared_event_and_discovery_validator(self):
+        profile = selbtn_frontier_profile()
+        # Exercise the actual shared entry point which previously refused
+        # comma-separated slot strings and the empty no-offer string.
+        fields = (
+            {"scene": "native_selbtn", "wait_sequence": 37, "offer_mask": 0, "choice_mask": 0b101},
+            {"scene": "native_selbtn", "wait_sequence": 38, "offer_mask": 0, "choice_mask": 0},
+            {"scene": "native_selbtn", "wait_sequence": 39, "offer_mask": 0, "choice_mask": 0xffff},
+            {"scene": "hard_decide", "wait_sequence": 37, "offer_mask": 2, "choice_mask": 0},
+            {"scene": "scope_unobserved", "wait_sequence": 0, "offer_mask": 0, "choice_mask": 0},
+        )
+
+        class View:
+            def __init__(self, state):
+                self.state = state
+
+            def observe(self):
+                return {"state": _selection_state(self.state), "enabled": sorted(_selection_allowed(self.state)),
+                        "terminal": False, "catalog_complete": False}
+
+        for state in fields:
+            with self.subTest(state=state):
+                row = _selection_state(state)
+                self.assertEqual(_event(profile, row, None), row)
+                observed = _discovery_view(profile, View(state), include_catalog=True)
+                self.assertEqual(dict(observed[0][1]), state)
+                self.assertEqual(set(observed[1]), _selection_allowed(state))
+                self.assertEqual(observed[2:], (False, False))
+        for malformed in ("0,2", "", True, 5.0, [0, 2]):
+            packet = {"event": "scene.ready", "t_us": 0, "fields": {**fields[0], "choice_mask": malformed}}
+            with self.subTest(malformed=malformed), self.assertRaisesRegex(Refused, "event_fields"):
+                _event(profile, packet, None)
+        old_profile = native_frontier_profile()
+        old_row = {"event": "scene.ready", "t_us": 0, "fields":
+                   {"scene": "hard_decide", "wait_sequence": 37, "offer_mask": 2}}
+        self.assertEqual(_event(old_profile, old_row, None), old_row)
+        with self.assertRaisesRegex(Refused, "event_fields"):
+            _event(profile, old_row, None)
+        with self.assertRaisesRegex(Refused, "event_fields"):
+            _event(old_profile, _selection_state(fields[3]), None)
 
     def test_choice_callback_is_leased_to_native_occurrence(self):
         # Pure protocol/control test: no process or real input is claimed.
@@ -49,36 +92,36 @@ class SelectionPacket(unittest.TestCase):
         port.actions = {name: partial(port.act, name) for name in SELBTN_CODES}
         hard = port.actions["advance_pointer"]
 
-        def offer(scene, seq, mask, slots, action=None):
-            fields = {"scene": scene, "wait_sequence": seq, "offer_mask": mask, "choice_slots": slots}
+        def offer(scene, seq, mask, choices, action=None):
+            fields = {"scene": scene, "wait_sequence": seq, "offer_mask": mask, "choice_mask": choices}
             port.state = _selection_state(fields)
             port.enabled = tuple(sorted(_selection_allowed(fields)))
             port._window(port.state, {"visual": {"status": "observed", "mixed_us": 1, "settled_us": 2},
                                       "audio": {"status": "observed", "cue": False}}, action, set())
 
-        offer("native_selbtn", 7, 0, "1,3")
+        offer("native_selbtn", 7, 0, 0b1010)
         old = port.actions["select_choice_3"]
         original_state = port.state
         # Isolate both lease fields from the history guard. These synthetic
         # Python states test refusal only, not a native transition.
-        for scene, seq, mask, slots in (("native_selbtn", 8, 0, "1,3"),
-                                       ("hard_decide", 7, 2, "")):
+        for scene, seq, mask, choices in (("native_selbtn", 8, 0, 0b1010),
+                                         ("hard_decide", 7, 2, 0)):
             port.state = _selection_state({"scene": scene, "wait_sequence": seq,
-                                           "offer_mask": mask, "choice_slots": slots})
+                                           "offer_mask": mask, "choice_mask": choices})
             with self.assertRaises(Refused), old():
                 self.fail("wrong typed generation accepted at the same action step")
             self.assertEqual(port.history, [])
         port.state = original_state
         with old():
             pass
-        offer("hard_decide", 7, 2, "", "select_choice_3")
+        offer("hard_decide", 7, 2, 0, "select_choice_3")
         # A numerically equal ID in the other domain is not a selector.
         self.assertIs(port.actions["advance_pointer"], hard)
         with self.assertRaises(Refused), old():
             self.fail("prior selector callback accepted at hard wait")
         with hard():
             pass
-        offer("native_selbtn", 8, 0, "0,3", "advance_pointer")
+        offer("native_selbtn", 8, 0, 0b1001, "advance_pointer")
         before = port.history.copy()
         with self.assertRaises(Refused), old():
             self.fail("same raw slot accepted a prior occurrence callback")
@@ -106,10 +149,11 @@ class OwnedNativeSelection(unittest.TestCase):
                 report = walk_siglus_selbtn_frontier(
                     self.godot, self.generator, prefer_once=f"select_choice_{slot}")
                 first, next_state, last = report["states"]
-                self.assertEqual(first["choice_slots"], "0,2")
-                self.assertEqual((next_state["scene"], next_state["offer_mask"]), ("hard_decide", mask))
+                self.assertEqual(first["choice_mask"], 0b101)
+                self.assertEqual((next_state["scene"], next_state["offer_mask"], next_state["choice_mask"]),
+                                 ("hard_decide", mask, 0))
                 self.assertEqual(last, {"scene": "scope_unobserved", "wait_sequence": 0,
-                                        "offer_mask": 0, "choice_slots": ""})
+                                        "offer_mask": 0, "choice_mask": 0})
                 self.assertEqual(report["frontier"], "actions_unverified")
                 self.assertEqual(report["windows"][0]["action"], f"select_choice_{slot}")
 
@@ -167,7 +211,8 @@ class ContinuousOwnedSelection(unittest.TestCase):
                          ["native_selbtn", "native_selbtn", "hard_decide",
                           "native_selbtn", "hard_decide", "scope_unobserved"])
         selectors = [state for state in states if state["scene"] == "native_selbtn"]
-        self.assertEqual([state["choice_slots"] for state in selectors], ["0,2", "1,3", "0,3"])
+        self.assertEqual([state["choice_mask"] for state in selectors], [0b101, 0b1010, 0b1001])
+        self.assertTrue(all(state["choice_mask"] == 0 for state in states if state["scene"] != "native_selbtn"))
         generations = [state["wait_sequence"] for state in selectors]
         self.assertEqual(generations, sorted(set(generations)))
         hard = [state["wait_sequence"] for state in states if state["scene"] == "hard_decide"]

@@ -21,7 +21,11 @@ a same-step consumed proof. Do not label that action consumed.
 
 The existing owned generated explorer binds select_choice_N from live
 native offer slots (bounded wire vocabulary 0 through 15; always
-incomplete), derives its point from the native rectangle through the inverse aspect-preserving viewport and normal
+incomplete). Shared typed scene evidence projects those slots as a 16-bit
+integer choice_mask; each bit retains the raw original slot, and a hard
+wait or unknown scope has mask zero. This does not expand the shared event
+token grammar. The owned driver derives its point from the native rectangle
+through the inverse aspect-preserving viewport and normal
 Godot input bridge, qualifies the actual held ticket, and requires both
 matched delivery and synchronous consumption. The next fresh admitted selector or hard wait,
 independently submitted CPU frame and closed contiguous software mixer

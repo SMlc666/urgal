@@ -60,27 +60,26 @@ def _native_allowed(fields):
 
 
 def _selection_state(value):
-    _check(type(value) is dict and set(value) == {"scene", "wait_sequence", "offer_mask", "choice_slots"})
-    slots = value["choice_slots"]
-    _check(type(slots) is str and len(slots) <= 48)
+    _check(type(value) is dict and set(value) == {"scene", "wait_sequence", "offer_mask", "choice_mask"})
+    mask = value["choice_mask"]
+    # The shared trace admits typed integers, not comma-separated strings
+    # or an empty string. Keep raw native slot bits within our wire registry.
+    _check(type(mask) is int and 0 <= mask < 1 << 16)
     if value["scene"] == "native_selbtn":
         seq = value["wait_sequence"]
         _check(type(seq) is int and 0 < seq <= 2**53-1 and type(value["offer_mask"]) is int
                and value["offer_mask"] == 0)
-        parsed = slots.split(",") if slots else []
-        _check(all(token in tuple(map(str, range(16))) for token in parsed)
-               and parsed == sorted(set(parsed), key=int))
     else:
-        _check(slots == "")
-        _native_state({k: v for k, v in value.items() if k != "choice_slots"})
+        _check(mask == 0)
+        _native_state({k: v for k, v in value.items() if k != "choice_mask"})
     return {"event": "scene.ready", "t_us": 0, "fields": value}
 
 
 def _selection_allowed(fields):
     _selection_state(fields)
     if fields["scene"] == "native_selbtn":
-        return {f"select_choice_{slot}" for slot in fields["choice_slots"].split(",") if slot}
-    return _native_allowed({k: v for k, v in fields.items() if k != "choice_slots"})
+        return {f"select_choice_{slot}" for slot in range(16) if fields["choice_mask"] & (1 << slot)}
+    return _native_allowed({k: v for k, v in fields.items() if k != "choice_mask"})
 
 
 def _selection_accept(action, rows):
@@ -343,7 +342,7 @@ def selbtn_frontier_profile():
     return load_profile(_stream({**profile, "id": "siglus_selbtn_generated_frontier_v1",
         "right": {"adapter": "siglus_selbtn_generated_owned_port", "fingerprint": "siglus-native-selbtn-v1"},
         "events": {**profile["events"], "scene.ready": {"fields":
-            {"scene": "str", "wait_sequence": "int", "offer_mask": "int", "choice_slots": "str"}}}}))
+            {"scene": "str", "wait_sequence": "int", "offer_mask": "int", "choice_mask": "int"}}}}))
 
 
 def walk_siglus_selbtn_frontier(godot, generator, *, prefer_once=None, mode="siglus_selbtn"):
