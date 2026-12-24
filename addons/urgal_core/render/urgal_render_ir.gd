@@ -1288,19 +1288,24 @@ static func normalize_json_draw_plan(json: String) -> Dictionary:
 	return normalize_draw_plan(data)
 
 
+# Only walk the private, freshly parsed JSON tree; never mutate a caller's DrawPlan.
 static func _exact_json_numbers(value: Variant) -> Variant:
 	if value is float and absf(value) < 9007199254740992.0 and value == floorf(value):
 		return int(value)
 	if value is Array:
-		var result: Array = []
-		for item: Variant in value:
-			result.append(_exact_json_numbers(item))
-		return result
+		var arr: Array = value
+		for i in range(arr.size()):
+			var item: Variant = arr[i]
+			if item is float or item is Array or item is Dictionary:
+				arr[i] = _exact_json_numbers(item)
+		return arr
 	if value is Dictionary:
-		var result: Dictionary = {}
-		for key: String in value:
-			result[key] = _exact_json_numbers(value[key])
-		return result
+		var dict: Dictionary = value
+		for key: Variant in dict:
+			var item: Variant = dict[key]
+			if item is float or item is Array or item is Dictionary:
+				dict[key] = _exact_json_numbers(item)
+		return dict
 	return value
 
 
