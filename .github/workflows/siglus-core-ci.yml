@@ -386,8 +386,24 @@ jobs:
           test -x "$URGAL_SIGLUS_EXPLORE_FIXTURE_GEN"
           test -r native/bin/linux/liburgal_native.so
           test -r native/bin/linux/liburgal_siglus_core.so
-          timeout --kill-after=10s 90s python3 -B -m unittest discover \
-            -s tools/runtime_compare -p test_siglus_generated_frontier.py -v
+          # Each group is bounded independently. Check that the partition covers
+          # the entire discovered suite so a future test class cannot be skipped.
+          export PYTHONPATH="$PWD/tools/runtime_compare${PYTHONPATH:+:$PYTHONPATH}"
+          python3 -B - <<'PYEOF'
+          import unittest
+          import test_siglus_generated_frontier as suite
+          loader = unittest.TestLoader()
+          groups = (suite.NativeFrontier, suite.NativeOwnedWaits, suite.NativePacket, suite.Packet)
+          if loader.loadTestsFromModule(suite).countTestCases() != sum(
+              loader.loadTestsFromTestCase(group).countTestCases() for group in groups
+          ):
+              raise SystemExit("Generated Siglus test partition is incomplete")
+          PYEOF
+          timeout --kill-after=10s 90s python3 -B -m unittest -v \
+            test_siglus_generated_frontier.NativeFrontier
+          timeout --kill-after=10s 90s python3 -B -m unittest -v \
+            test_siglus_generated_frontier.NativeOwnedWaits \
+            test_siglus_generated_frontier.NativePacket test_siglus_generated_frontier.Packet
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
           "$URGAL_SIGLUS_EXPLORE_FIXTURE_GEN" --engine siglus_observe_inputs --out "$TMP_DIR/native-waits"
