@@ -418,7 +418,7 @@ int main(int argc, char** argv) {
     wrong.observation_version += 1;
     CHECK(urgal::input_observation_api(&wrong.base) == nullptr);
     wrong.observation_version = URGAL_CORE_INPUT_OBSERVATION_VERSION_1;
-    wrong.base.struct_size -= 1;
+    wrong.base.struct_size = sizeof(wrong) - 1;
     CHECK(urgal::input_observation_api(&wrong.base) == nullptr);
     wrong.base.struct_size = sizeof(wrong);
     wrong.observe_input = nullptr;
@@ -434,6 +434,10 @@ int main(int argc, char** argv) {
         CHECK(tail);
         auto bad = *tail;
         bad.selbtn_version += 1;
+        CHECK(!urgal::selbtn_observation_api(&bad.input.base) &&
+              urgal::input_observation_api(&bad.input.base));
+        bad = *tail;
+        bad.input.base.struct_size = sizeof(bad) - 1;
         CHECK(!urgal::selbtn_observation_api(&bad.input.base) &&
               urgal::input_observation_api(&bad.input.base));
         bad = *tail;
