@@ -264,6 +264,79 @@ func _test_native_read_provider() -> void:
 		"Observation must refuse foreign and provider calls: foreign=%s nested=%s" % [foreign.back(), provider.reentry_observation])
 	assert(host.call("get_render_ir_texture_rgba8", 0) == ir_pixels,
 		"Refused foreign queries must not alter the owner cache")
+	# The mock mutates pixels and physical layout while retaining the texture ID.
+	# A fresh successful acquisition must check bytes, not reuse by ID,
+	# generation or address. Repeating that acquisition must preserve them.
+	var fresh_plan := String(host.call("acquire_render_ir_json"))
+	var fresh_key := String(host.call("get_render_ir_texture_key", 0))
+	var fresh_pixels: PackedByteArray = host.call("get_render_ir_texture_rgba8", 0)
+	var parsed: Variant = JSON.parse_string(fresh_plan)
+	assert(parsed is Dictionary and int(host.call("get_render_ir_texture_id", 0)) == 1,
+		"Same generated texture ID must remain available")
+	var source_hash: String = parsed["passes"][0]["commands"][0]["texture_keys"]["image_hash"]
+	assert(fresh_pixels != ir_pixels and fresh_key != ir_key
+		and fresh_pixels == host.call("acquire_framebuffer_rgba8")
+		and fresh_key == "img_" + source_hash,
+		"Reused texture identity must not hide changed bytes or content hash")
+	assert(String(host.call("acquire_render_ir_json")) == fresh_plan
+		and String(host.call("get_render_ir_texture_hash", 0)) == source_hash
+		and String(host.call("get_render_ir_texture_key", 0)) == fresh_key
+		and host.call("get_render_ir_texture_rgba8", 0) == fresh_pixels,
+		"Repeated acquisitions preserve exact owned texture metadata and pixels")
+	assert(int(host.call("step", 16, 48)) >= 0, "Generated BGRA frame must run")
+	var bgra_text := String(host.call("acquire_render_ir_json"))
+	var bgra_plan: Variant = JSON.parse_string(bgra_text)
+	assert(bgra_plan is Dictionary and int(host.call("get_render_ir_texture_id", 0)) == 1)
+	var bgra_hash: String = bgra_plan["passes"][0]["commands"][0]["texture_keys"]["image_hash"]
+	var bgra_pixels: PackedByteArray = host.call("get_render_ir_texture_rgba8", 0)
+	assert(bgra_hash != source_hash and bgra_pixels == host.call("acquire_framebuffer_rgba8")
+		and String(host.call("get_render_ir_texture_key", 0)) == "img_" + bgra_hash,
+		"Padded BGRA conversion must produce exact canonical RGBA and content hash")
+	assert(String(host.call("acquire_render_ir_json")) == bgra_text
+		and host.call("get_render_ir_texture_rgba8", 0) == bgra_pixels,
+		"Repeated BGRA acquisitions must preserve canonical bytes")
+	assert(int(host.call("step", 16, 64)) >= 0, "Generated tail-pixel mutation must run")
+	var tail_plan: Variant = JSON.parse_string(String(host.call("acquire_render_ir_json")))
+	assert(tail_plan is Dictionary)
+	var tail_hash: String = tail_plan["passes"][0]["commands"][0]["texture_keys"]["image_hash"]
+	var tail_pixels: PackedByteArray = host.call("get_render_ir_texture_rgba8", 0)
+	assert(tail_pixels.slice(0, tail_pixels.size() - 4) == bgra_pixels.slice(0, bgra_pixels.size() - 4)
+		and tail_pixels != bgra_pixels and tail_hash != bgra_hash
+		and tail_pixels == host.call("acquire_framebuffer_rgba8")
+		and String(host.call("get_render_ir_texture_key", 0)) == "img_" + tail_hash,
+		"Matching prefixes and stable texture ID cannot hide a last-pixel mutation")
+	# Three descriptors: real full frame and two 8-byte known tiles.
+	# Reordering/renaming into duplicate IDs cannot select stale content;
+	# equal bytes with a new shape must still produce a distinct key.
+	var a := PackedByteArray([1, 2, 3, 255, 10, 20, 30, 64])
+	var b := PackedByteArray([4, 3, 2, 128, 11, 20, 30, 64])
+	for frame_no in [5, 6, 7, 9]:
+		if frame_no == 9:
+			assert(int(host.call("step", 16, 128)) >= 0)
+			assert(String(host.call("acquire_render_ir_json")).is_empty()
+				and int(host.call("get_render_ir_texture_count")) == 0
+				and host.call("get_render_ir_texture_rgba8", 0).is_empty()
+				and String(host.call("get_render_ir_texture_key", 0)).is_empty(),
+				"Failed acquisition must retire the previous successful snapshot")
+		assert(int(host.call("step", 16, frame_no * 16)) >= 0)
+		assert(not String(host.call("acquire_render_ir_json")).is_empty()
+			and int(host.call("get_render_ir_texture_count")) == 3,
+			"All descriptors must survive reorder, shape change and recovery")
+		var expected: Array = [[21, 2, 1, "8a09fa56f945f83f", a], [22, 2, 1, "16fd56a0f852a054", b]]
+		if frame_no == 6:
+			expected = [[22, 2, 1, "16fd56a0f852a054", b], [22, 2, 1, "8a09fa56f945f83f", a]]
+		elif frame_no >= 7:
+			expected[0] = [31, 1, 2, "796f9eb2c8507d6f", a]
+		assert(host.call("get_render_ir_texture_rgba8", 0) == host.call("acquire_framebuffer_rgba8"))
+		for j in 2:
+			var index := j + 1
+			assert([int(host.call("get_render_ir_texture_id", index)),
+				int(host.call("get_render_ir_texture_width", index)),
+				int(host.call("get_render_ir_texture_height", index)),
+				String(host.call("get_render_ir_texture_hash", index)),
+				host.call("get_render_ir_texture_rgba8", index)] == expected[j]
+				and String(host.call("get_render_ir_texture_key", index)) == "img_" + expected[j][3],
+				"Texture descriptor %d failed in frame %d" % [index, frame_no])
 	var descriptors: Array[WeakRef] = provider.files.duplicate()
 	assert(descriptors.size() == 4 and _live_descriptors(descriptors) == 1,
 		"Only the one lease retained by the core may outlive create")
@@ -272,6 +345,8 @@ func _test_native_read_provider() -> void:
 	provider = null
 	assert(provider_lifetime.get_ref() != null, "Instance must retain its provider independently")
 	host.call("destroy_instance")
+	assert(int(host.call("get_render_ir_texture_count")) == 0,
+		"Destroyed instances must retire cached texture contents")
 	assert(provider_lifetime.get_ref() == null and _live_descriptors(descriptors) == 0,
 		"Owner destroy must close remaining leases then release its provider")
 

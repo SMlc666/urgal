@@ -639,7 +639,9 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
         set_return_string(r_ret, "");
         return;
     }
-    inst->cached_ir_textures.clear();
+    // Keep the last owned snapshot locally during this acquisition. ABI
+    // generations identify leases, not immutable texture contents.
+    auto previous = std::exchange(inst->cached_ir_textures, {});
     inst->cached_ir_generation = 0;
     if (!inst->core_instance || !inst->api || !inst->api->acquire_render_ir || !inst->api->release_render_ir) {
         set_return_string(r_ret, "");
@@ -676,7 +678,7 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
                 if (tv.pixel_format != URGAL_PIXEL_FORMAT_RGBA8888 && tv.pixel_format != URGAL_PIXEL_FORMAT_BGRA8888) continue;
                 const size_t row_bytes = static_cast<size_t>(tv.width) * 4u;
                 if (tv.stride_bytes < row_bytes) continue;
-                const size_t min_bytes = static_cast<size_t>(tv.height - 1u) * static_cast<size_t>(tv.stride_bytes) + row_bytes;
+                const uint64_t min_bytes = static_cast<uint64_t>(tv.height - 1u) * tv.stride_bytes + row_bytes;
                 if (tv.byte_len < min_bytes) continue;
                 const size_t packed_bytes = row_bytes * static_cast<size_t>(tv.height);
                 if (total_tex_bytes + packed_bytes > kMaxRenderIrTextureTotalBytes) {
@@ -684,26 +686,49 @@ void call_core_host_acquire_render_ir_json(void*, GDExtensionClassInstancePtr in
                     break;
                 }
                 UrgalCoreHostInstance::CachedIrTexture cached{};
+                const size_t index = inst->cached_ir_textures.size();
+                if (index < previous.size()) {
+                    auto& prior = previous[index];
+                    if (prior.width == tv.width && prior.height == tv.height && prior.rgba8.size() == packed_bytes) {
+                        cached = std::move(prior);
+                    } else {
+                        // Discard the remaining unmatched buffers before any
+                        // larger allocation, so two full snapshots cannot coexist.
+                        // A reordered/replaced texture is always safe to rebuild.
+                        previous.clear();
+                    }
+                }
+                bool unchanged = cached.rgba8.size() == packed_bytes && tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888;
+                if (unchanged && tv.stride_bytes == row_bytes) {
+                    unchanged = std::memcmp(cached.rgba8.data(), tv.pixels, packed_bytes) == 0;
+                } else if (unchanged) {
+                    for (uint32_t y = 0; unchanged && y < tv.height; ++y) {
+                        unchanged = std::memcmp(cached.rgba8.data() + static_cast<size_t>(y) * row_bytes,
+                                                tv.pixels + static_cast<size_t>(y) * tv.stride_bytes, row_bytes) == 0;
+                    }
+                }
                 cached.texture_id = tv.texture_id;
                 cached.width = tv.width;
                 cached.height = tv.height;
-                cached.rgba8.resize(packed_bytes);
-                for (uint32_t y = 0; y < tv.height; ++y) {
-                    const uint8_t* src_row = tv.pixels + static_cast<size_t>(y) * static_cast<size_t>(tv.stride_bytes);
-                    uint8_t* dst_row = cached.rgba8.data() + static_cast<size_t>(y) * row_bytes;
-                    if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888) {
-                        std::memcpy(dst_row, src_row, row_bytes);
-                    } else {
-                        for (uint32_t x = 0; x < tv.width; ++x) {
-                            dst_row[x * 4u + 0u] = src_row[x * 4u + 2u];
-                            dst_row[x * 4u + 1u] = src_row[x * 4u + 1u];
-                            dst_row[x * 4u + 2u] = src_row[x * 4u + 0u];
-                            dst_row[x * 4u + 3u] = src_row[x * 4u + 3u];
+                if (!unchanged) {
+                    cached.rgba8.resize(packed_bytes);
+                    for (uint32_t y = 0; y < tv.height; ++y) {
+                        const uint8_t* src_row = tv.pixels + static_cast<size_t>(y) * static_cast<size_t>(tv.stride_bytes);
+                        uint8_t* dst_row = cached.rgba8.data() + static_cast<size_t>(y) * row_bytes;
+                        if (tv.pixel_format == URGAL_PIXEL_FORMAT_RGBA8888) {
+                            std::memcpy(dst_row, src_row, row_bytes);
+                        } else {
+                            for (uint32_t x = 0; x < tv.width; ++x) {
+                                dst_row[x * 4u + 0u] = src_row[x * 4u + 2u];
+                                dst_row[x * 4u + 1u] = src_row[x * 4u + 1u];
+                                dst_row[x * 4u + 2u] = src_row[x * 4u + 0u];
+                                dst_row[x * 4u + 3u] = src_row[x * 4u + 3u];
+                            }
                         }
                     }
+                    cached.hash_hex = compute_fnv1a_rgba_hex(cached.width, cached.height, cached.rgba8);
+                    cached.key = "img_" + cached.hash_hex;
                 }
-                cached.hash_hex = compute_fnv1a_rgba_hex(cached.width, cached.height, cached.rgba8);
-                cached.key = "img_" + cached.hash_hex;
                 total_tex_bytes += packed_bytes;
                 inst->cached_ir_textures.push_back(std::move(cached));
             }

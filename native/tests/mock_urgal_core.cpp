@@ -1,5 +1,7 @@
 #include "urgal_core_api.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cmath>
@@ -37,6 +39,8 @@ struct UrgalCoreInstance {
     std::vector<uint8_t> framebuffer;
     std::string ir_json;
     UrgalTextureViewV1 ir_tex_view{};
+    std::vector<uint8_t> provider_ir_rows;
+    std::array<UrgalTextureViewV1, 3> provider_ir_views{};
     std::string last_error_msg;
     UrgalHostCallbacksV1 host_cb{};
     bool has_host_cb = false;
@@ -257,7 +261,13 @@ int32_t mock_step(UrgalCoreInstance* instance, uint64_t dt_us, UrgalStepResultV1
         if (vfs->stat(vfs->ctx, "during_step", &check) != 0) return URGAL_CORE_ERR_INVALID_ARG;
     }
     ++instance->frame_index;
-    paint_framebuffer(instance);
+    if (instance->read_provider_vfs && instance->frame_index == 4u && instance->framebuffer.size() >= 4u) {
+        // Same content except the final pixel: prefix sampling cannot prove equality.
+        instance->framebuffer[instance->framebuffer.size() - 4u] ^= 1u;
+        ++instance->fb_generation;
+    } else {
+        paint_framebuffer(instance);
+    }
 
     out_result->flags = (instance->render_mode == URGAL_RENDER_MODE_RENDER_IR ? URGAL_STEP_FLAG_IR_DIRTY : URGAL_STEP_FLAG_FRAME_DIRTY) | URGAL_STEP_FLAG_AUDIO_ACTIVE;
     if (instance->quit_requested != 0u) {
@@ -611,6 +621,53 @@ const auto kProviderObserverApi = [] {
     UrgalCoreInputObservationApiV1 api{};
     api.base = kRenderIrApi;
     api.base.struct_size = sizeof(api);
+    api.base.acquire_render_ir = [](UrgalCoreInstance* instance, UrgalRenderIrViewV1* out) -> int32_t {
+        if (instance && instance->frame_index == 8u) return URGAL_CORE_ERR_NOT_FOUND;
+        const auto rc = mock_acquire_render_ir(instance, out);
+        if (rc != URGAL_CORE_OK) return rc;
+        if (instance->frame_index < 2u) return rc;
+        // Exercise both padded RGBA rows and normalized BGRA on the same ID.
+        // Padding itself must never contribute to the content hash.
+        auto& tex = instance->ir_tex_view;
+        const size_t row = static_cast<size_t>(tex.width) * 4u;
+        const size_t stride = row + 12;
+        tex.pixel_format = instance->frame_index % 2u == 0u ? URGAL_PIXEL_FORMAT_RGBA8888 : URGAL_PIXEL_FORMAT_BGRA8888;
+        instance->provider_ir_rows.assign(stride * tex.height, 0xA5u);
+        for (uint32_t y = 0; y < tex.height; ++y) {
+            auto* dst = instance->provider_ir_rows.data() + stride * y;
+            const auto* src = instance->framebuffer.data() + row * y;
+            std::memcpy(dst, src, row);
+            if (tex.pixel_format == URGAL_PIXEL_FORMAT_BGRA8888) {
+                for (size_t x = 0; x < row; x += 4u) std::swap(dst[x], dst[x + 2u]);
+            }
+        }
+        tex.stride_bytes = static_cast<uint32_t>(stride);
+        tex.pixels = instance->provider_ir_rows.data();
+        tex.byte_len = instance->provider_ir_rows.size();
+        if (instance->frame_index >= 5u) {
+            static constexpr uint8_t a[] = {1, 2, 3, 255, 10, 20, 30, 64};
+            static constexpr uint8_t b[] = {4, 3, 2, 128, 11, 20, 30, 64};
+            auto tile = [&](uint32_t id, uint32_t width, const uint8_t* pixels) {
+                return UrgalTextureViewV1{sizeof(UrgalTextureViewV1), id, width, 2u / width, width * 4u,
+                                          URGAL_PIXEL_FORMAT_RGBA8888, out->generation, pixels, sizeof(a)};
+            };
+            auto& views = instance->provider_ir_views;
+            views[0] = tex;
+            if (instance->frame_index == 6u) {
+                // Reorder and rename the first ID into an intentional duplicate.
+                views[1] = tile(22u, 2u, b);
+                views[2] = tile(22u, 2u, a);
+            } else {
+                // Equal canonical bytes, different geometry changes the key.
+                const bool tall = instance->frame_index >= 7u;
+                views[1] = tile(tall ? 31u : 21u, tall ? 1u : 2u, a);
+                views[2] = tile(22u, 2u, b);
+            }
+            out->texture_count = static_cast<uint32_t>(views.size());
+            out->textures = views.data();
+        }
+        return rc;
+    };
     api.observation_version = URGAL_CORE_INPUT_OBSERVATION_VERSION_1;
     api.observe_input = [](UrgalCoreInstance* instance, UrgalInputObservationV1* out) -> int32_t {
         if (!instance || !out || out->struct_size != sizeof(*out)) return URGAL_CORE_ERR_INVALID_ARG;
