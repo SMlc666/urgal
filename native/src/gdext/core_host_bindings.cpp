@@ -342,6 +342,41 @@ void call_core_host_get_frame_index(void*, GDExtensionClassInstancePtr instance,
     set_return_int(r_ret, static_cast<int64_t>(inst->frame_index));
 }
 
+void call_core_host_observe_input(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr*,
+                                  GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
+    const auto* ext = input_observation_api(inst->api);
+    if (!ext || !inst->core_instance) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    UrgalInputObservationV1 observation{};
+    observation.struct_size = static_cast<uint32_t>(sizeof(observation));
+    constexpr uint32_t offers = URGAL_INPUT_OFFER_ENTER | URGAL_INPUT_OFFER_PRIMARY_POINTER;
+    // Godot's JSON representation uses floating-point numeric values.
+    constexpr uint64_t max_exact_json = (uint64_t{1} << 53) - 1;
+    if (ext->observe_input(inst->core_instance, &observation) != URGAL_CORE_OK ||
+        observation.struct_size != sizeof(observation) || observation.frame_index == 0 ||
+        observation.frame_index != inst->frame_index || observation.scope > URGAL_INPUT_SCOPE_HARD_DECIDE ||
+        (observation.offers & ~offers) ||
+        (observation.scope == URGAL_INPUT_SCOPE_UNOBSERVED && (observation.offers || observation.wait_sequence)) ||
+        (observation.scope == URGAL_INPUT_SCOPE_HARD_DECIDE && !observation.wait_sequence) ||
+        (observation.consumed != 0 && observation.consumed != URGAL_INPUT_OFFER_ENTER &&
+         observation.consumed != URGAL_INPUT_OFFER_PRIMARY_POINTER) ||
+        bool(observation.consumed) != bool(observation.consumed_wait_sequence) ||
+        observation.frame_index > max_exact_json || observation.wait_sequence > max_exact_json ||
+        observation.consumed_wait_sequence > max_exact_json) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    std::string value = "{\"schema\":1,\"frame\":" + std::to_string(observation.frame_index) +
+        ",\"scope\":" + std::to_string(observation.scope) + ",\"offers\":" + std::to_string(observation.offers) +
+        ",\"wait_sequence\":" + std::to_string(observation.wait_sequence) +
+        ",\"consumed\":" + std::to_string(observation.consumed) +
+        ",\"consumed_wait_sequence\":" + std::to_string(observation.consumed_wait_sequence) + "}";
+    set_return_string(r_ret, value);
+}
+
 // push_input_event(kind, code, x, y, pressed):
 //   kind 0: pointer move   (x, y, button=code)
 //   kind 1: pointer button (pressed ? DOWN : UP, x, y, button=code)
@@ -727,6 +762,7 @@ void register_core_host_bindings() {
         register_method(cls, "step", call_core_host_step, GDEXTENSION_VARIANT_TYPE_INT,
             {{"dt_ms", GDEXTENSION_VARIANT_TYPE_INT}, {"virtual_clock_ms", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "get_frame_index", call_core_host_get_frame_index, GDEXTENSION_VARIANT_TYPE_INT, {});
+        register_method(cls, "observe_input_json", call_core_host_observe_input, GDEXTENSION_VARIANT_TYPE_STRING, {});
         register_method(cls, "push_input_event", call_core_host_push_input_event, GDEXTENSION_VARIANT_TYPE_BOOL,
             {{"kind", GDEXTENSION_VARIANT_TYPE_INT}, {"code", GDEXTENSION_VARIANT_TYPE_INT},
              {"x", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"y", GDEXTENSION_VARIANT_TYPE_FLOAT},

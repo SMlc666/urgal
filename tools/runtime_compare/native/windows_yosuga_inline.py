@@ -85,6 +85,10 @@ _TITLE_COMMAND_FAILURES = {
     "title_command_prebaseline": "inline_title_command_prebaseline",
     "title_command_other": "inline_title_command_other",
 }
+_TITLE_COMMAND_NEXT = {
+    "title_command_next_scope_lost": "inline_title_command_next_scope_lost",
+    "title_command_next_busy": "inline_title_command_next_busy",
+}
 
 
 _TITLE_ENTRY_CANDIDATES = frozenset({"class_only", "instance_only", "same_entry", "distinct_entries"})
@@ -137,10 +141,11 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
             title_window_locator=False):
     """Never attaches by an external process id or name; no hardware fallback.
 
-    title_command opts into a passive Title-only diagnostic. It sends no
-    input, and reports a known command consumed, not a witnessed offer or
-    attribution to a host press. title_accessibility is a separate passive
-    examiner of OS-provided button properties between scoped Title polls.
+    title_command passively observes one scoped Title queue output, then
+    independently samples the first same-interpreter poll if it still
+    belongs to that Title's Config or Load modal. It sends no input and
+    attests no offer, CSX copyback, or host attribution. title_accessibility
+    separately examines OS-provided button properties between scoped Title polls.
     title_window_entry is a one-request, same-owner closed-poll sample;
     it does not run UIA or report more than a Win32 metadata classification.
     title_window_locator is a separate off-creator metadata-only reviewer;
@@ -340,7 +345,7 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
         with (PROFILES / profile_name).open("rb") as f:
             profile = load_profile(f)
     accessibility_markers = ("title_accessibility_ready", "title_accessibility_before", "title_accessibility_after")
-    results = Queue(maxsize=4 if passive else len(expected)+1)
+    results = Queue(maxsize=4 if passive else 3 if title_command else len(expected)+1)
     lock = Lock()
     received = 0
     settled = False
@@ -408,11 +413,21 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
                     received = 1
                     results.put_nowait(("title", None, None))
                     return
-                settled = True
                 if (received == 1 and type(payload) is dict and payload.keys() == {"marker", "control"}
                         and payload["marker"] == "title_command_seen" and type(payload["control"]) is str
                         and payload["control"] in ("config", "continue")):
+                    received = 2
                     results.put_nowait(("title_command_seen", payload["control"], None))
+                    return
+                settled = True
+                if received == 2:
+                    if (type(payload) is dict and payload.keys() == {"marker", "scene"}
+                            and payload["marker"] == "title_command_next_poll"
+                            and type(payload["scene"]) is str and payload["scene"] in ("config", "load")):
+                        results.put_nowait(("title_command_next_poll", payload["scene"], None))
+                    else:
+                        reason = _TITLE_COMMAND_NEXT.get(marker, "inline_title_command_next_message_unavailable")
+                        results.put_nowait((None, None, reason))
                 else:
                     reason = _TITLE_COMMAND_FAILURES.get(marker, "inline_title_command_message_unavailable")
                     results.put_nowait((None, None, reason))
@@ -516,7 +531,14 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
                         return None, "inline_title_command_unobserved"
                     if failure or outcome != "title_command_seen":
                         return None, failure or "inline_title_command_message_unavailable"
-                    return {"title": TITLE, "command_seen": control}, None
+                    try:
+                        next_marker, scene, failure = results.get(timeout=max(0, until - monotonic()))
+                    except Empty:
+                        next_marker, scene, failure = None, None, "inline_title_command_next_unobserved"
+                    next_poll = ({"status": "observed", "scene": scene}
+                                 if next_marker == "title_command_next_poll" and failure is None else
+                                 {"status": "unverified", "reason": failure})
+                    return {"title": TITLE, "command_seen": control, "next_poll": next_poll}, None
                 tick = monotonic_ns()
                 if first is None:
                     first = tick

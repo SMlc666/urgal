@@ -303,7 +303,9 @@ struct MethodCallSpec {
     size_t argc = 0;
     bool is_static = false;
 };
-std::array<MethodCallSpec, 64> method_specs{};
+// Fixed storage keeps userdata pointers stable across all registrations.
+constexpr size_t kRegisteredMethodCount = 65;
+std::array<MethodCallSpec, kRegisteredMethodCount> method_specs{};
 size_t method_spec_count = 0;
 
 void guarded_method_call(void* data, GDExtensionClassInstancePtr instance,
@@ -364,6 +366,7 @@ void initialize_urgal(void*, GDExtensionInitializationLevel level) noexcept try 
     register_entis_codec_bindings();
     register_mpeg1_decoder_bindings();
     register_core_host_bindings();
+    if (method_spec_count != kRegisteredMethodCount) throw VariantConversionError{};
 } catch (...) {
     unregister_urgal_classes();
     std::fputs("Urgal native registration was stopped.\n", stderr);

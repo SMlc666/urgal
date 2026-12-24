@@ -12,7 +12,7 @@ from canvas_phase_window import phase_action_rows, phase_events
 from compare import Refused, explore, load_profile
 from generated_explorer_pipe import (GENERATED_GODOT, HY_RETURN_PHASE_WINDOW, _GeneratedHyReturnPort,
                                      _audio_rows, _check, _visual_rows, generated_port)
-from hy_choice_generated import choice_profile, replay_choice_recording, start_choice_port
+from hy_choice_generated import _ready as _choice_ready, choice_profile, replay_choice_recording, start_choice_port
 from title_channel import _stream, accepted_action
 from reference_replay import replay_recorded_reference
 
@@ -341,6 +341,48 @@ class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
         self.assertIn(prefix + ("choose_2", "choose_0"), histories)
         self.assertNotEqual(id(sessions[-1][1]), id(sessions[-2][1]))
         self.assertTrue(all("choose_1" not in path and "choose_3" not in path for path in histories))
+
+    def test_actual_reference_discovers_both_slots_and_wrong_branch_without_an_action_table(self):
+        # Retain the independent authored-model and recording tests above.
+        # Here an independently launched healthy VM has a different pinned
+        # program layout and panel geometry. Only its actual enabled actions
+        # drive the shared explorer. The scoped site labels are code-bound
+        # generated fixture facts, not cross-session object IDs.
+        profile = load_profile(_stream({
+            "schema": 1, "id": "hy_generated_choice_live_pair",
+            "left": {"adapter": "hy_choice_relocated_fixture", "fingerprint": "choice-relocated-normal-v1"},
+            "right": {"adapter": "hy_choice_generated_fixture", "fingerprint": "choice-normal-or-mutant-v1"},
+            "events": choice_profile()["events"],
+            "route": [{"expect": "scene.ready"}],
+        }))
+        prefix = ("start", "advance")
+        for variant in (0, 1):
+            with self.subTest(variant=variant):
+                sessions = {"left": [], "right": []}
+                left = partial(generated_port, "hy_choice", _choice_ready, profile, 3,
+                               sessions["left"], side="left")
+                right = partial(generated_port, "hy_choice", _choice_ready, profile, variant,
+                                sessions["right"])
+                report = explore(profile, left, right, max_edges=5, max_depth=4,
+                                 continuous=True, report_extra_actions=True)
+                rows = {row["path"]: row for row in report["results"]}
+                paths = (prefix + ("choose_0",), prefix + ("choose_2",))
+                self.assertEqual(rows[prefix]["action_window_status"], "pass", report)
+                self.assertNotIn(prefix + ("choose_1",), rows, report)
+                self.assertNotIn(prefix + ("choose_3",), rows, report)
+                for histories in sessions.values():
+                    observed = {tuple(history) for _, history in histories}
+                    self.assertTrue(all(any(h[:len(p)] == p for h in observed) for p in paths), report)
+                    self.assertTrue(all("choose_1" not in h and "choose_3" not in h for h in observed), report)
+                if variant == 0:
+                    for path in (*paths, prefix + ("choose_2", "choose_0")):
+                        self.assertEqual(rows[path]["action_window_status"], "pass", report)
+                    self.assertEqual(report["status"], "not_run", report) # Partial catalogs.
+                else:
+                    for path in paths:
+                        self.assertEqual(rows[path]["first"]["kind"], "wrong_payload", report)
+                        self.assertEqual(set(rows[path]["first"]["fields"]), {"scene", "site"}, report)
+                    self.assertEqual(report["status"], "diff", report)
 
     def test_wrong_authored_jump_is_diff_even_with_correct_slot_receipt(self):
         profile = choice_profile()

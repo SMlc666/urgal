@@ -910,7 +910,7 @@ static func _drop_generated_return_receiver(transport: Variant, keep: Callable, 
 
 
 func _run_owned_choice_channel(args: PackedStringArray) -> void:
-	var variant := OwnedWire.layout(args, ["0", "1", "2"])
+	var variant := OwnedWire.layout(args, ["0", "1", "2", "3"])
 	var temp := DirAccess.create_temp("urgal-hy-owned-choice") if variant >= 0 else null
 	if temp == null:
 		quit(2)
@@ -919,12 +919,14 @@ func _run_owned_choice_channel(args: PackedStringArray) -> void:
 	var game := folder.path_join("game")
 	_make_title_offer_fixture(game, false)
 	var mutation := int(variant == 1)
-	var image := ChoiceFixture.script_image(mutation)
-	if HySaveFormat.slot_digest(image).hex_encode() != ChoiceFixture.IMAGE[mutation]:
+	var relocated := variant == 3
+	var image := ChoiceFixture.script_image(mutation, relocated)
+	var expected: String = ChoiceFixture.RELOCATED_IMAGE if relocated else ChoiceFixture.IMAGE[mutation]
+	if HySaveFormat.slot_digest(image).hex_encode() != expected:
 		quit(2)
 		return
 	_write_pack(game.path_join("Script.pak"), "a01", image)
-	_append_authored_choice_form(game)
+	_append_authored_choice_form(game, relocated)
 	root.size = Vector2i(640, 480)
 	var host := LAUNCHER.instantiate() as UrgalLauncher
 	host.save_root = folder.path_join("saves")
@@ -938,7 +940,7 @@ func _run_owned_choice_channel(args: PackedStringArray) -> void:
 			p.config_state.text_speed = 0
 			saved_scope = p.saves.root_dir == host.save_root
 			var session := OwnedPointerSession.new(host, Callable(), 5000, false, false, true, false, false,
-				ChoiceFixture.projection.bind(mutation))
+				ChoiceFixture.projection.bind(mutation, relocated))
 			if variant != 2 or await _reject_stale_choice(session, p):
 				var codes := {"S": "start", "A": "advance"}
 				for slot in OwnedPointerSession.CHOICE_ACTIONS.size():
@@ -953,14 +955,14 @@ func _run_owned_choice_channel(args: PackedStringArray) -> void:
 	OwnedWire.finish(self, CHOICE_PREFIX, args[0], step, clean and not DirAccess.dir_exists_absolute(folder))
 
 
-static func _append_authored_choice_form(game: String) -> void:
+static func _append_authored_choice_form(game: String, relocated := false) -> void:
 	# Exercise an authored and offset SelText tree, not hardcoded screen coordinates.
 	var panels := preload("res://engines/kogado_hy/profiles/sr_subwin.gd")._fallback()
 	panels["class"] = "TSubWinUnit"
 	for node: Dictionary in panels.children:
 		if node.name == "SelWin":
-			node.props.OffsetX += 18
-			node.props.OffsetY += 7
+			node.props.OffsetX += -13 if relocated else 18
+			node.props.OffsetY += -11 if relocated else 7
 	var stream := FileAccess.open(game.path_join("FixtureRuntime.exe"), FileAccess.READ_WRITE)
 	stream.seek_end()
 	stream.store_buffer(TitleFixture.serialize(panels))

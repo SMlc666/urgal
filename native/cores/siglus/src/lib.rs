@@ -31,9 +31,10 @@ use siglus_scene_vm::audio::pull_backend::PullAudioOutput;
 
 use crate::abi::{
     URGAL_CORE_ABI_VERSION_1, URGAL_CORE_ERR_ABI_MISMATCH, URGAL_CORE_ERR_INTERNAL,
-    URGAL_CORE_ERR_INVALID_ARG, URGAL_CORE_ERR_NOT_FOUND, URGAL_CORE_OK, URGAL_ENGINE_SIGLUS,
-    URGAL_RENDER_MODE_KNOWN_MASK, UrgalCoreApiV1, UrgalCoreInstance, UrgalCreateDescV1,
-    UrgalFramebufferViewV1, UrgalRenderIrViewV1, UrgalStepResultV1, UrgalTextureViewV1,
+    URGAL_CORE_ERR_INVALID_ARG, URGAL_CORE_ERR_NOT_FOUND, URGAL_CORE_INPUT_OBSERVATION_VERSION_1,
+    URGAL_CORE_OK, URGAL_ENGINE_SIGLUS, URGAL_RENDER_MODE_KNOWN_MASK, UrgalCoreApiV1,
+    UrgalCoreInputObservationApiV1, UrgalCoreInstance, UrgalCreateDescV1, UrgalFramebufferViewV1,
+    UrgalInputObservationV1, UrgalRenderIrViewV1, UrgalStepResultV1, UrgalTextureViewV1,
 };
 use crate::engine_host::{EngineHost, FramebufferLease, InputEvent, RenderIrLease};
 
@@ -41,30 +42,35 @@ const CORE_NAME_CSTR: &[u8] = b"urgal_siglus_core\0";
 const CORE_VERSION_CSTR: &[u8] = b"0.1.0\0";
 const EMPTY_ERROR_CSTR: &[u8] = b"\0";
 
-static SIGLUS_CORE_API_V1: UrgalCoreApiV1 = UrgalCoreApiV1 {
-    abi_version: URGAL_CORE_ABI_VERSION_1,
-    struct_size: size_of::<UrgalCoreApiV1>() as u32,
-    engine_kind: URGAL_ENGINE_SIGLUS,
-    supported_render_modes: URGAL_RENDER_MODE_KNOWN_MASK,
-    core_name_utf8: CORE_NAME_CSTR.as_ptr().cast::<c_char>(),
-    core_version_utf8: CORE_VERSION_CSTR.as_ptr().cast::<c_char>(),
-    create: Some(siglus_create),
-    destroy: Some(siglus_destroy),
-    step: Some(siglus_step),
-    acquire_framebuffer: Some(siglus_acquire_framebuffer),
-    release_framebuffer: Some(siglus_release_framebuffer),
-    acquire_render_ir: Some(siglus_acquire_render_ir),
-    release_render_ir: Some(siglus_release_render_ir),
-    acquire_texture: Some(siglus_acquire_texture),
-    audio_pull_f32: Some(siglus_audio_pull_f32),
-    on_pointer: Some(siglus_on_pointer),
-    on_key: Some(siglus_on_key),
-    on_resize: Some(siglus_on_resize),
-    last_error: Some(siglus_last_error),
+static SIGLUS_CORE_API_V1: UrgalCoreInputObservationApiV1 = UrgalCoreInputObservationApiV1 {
+    base: UrgalCoreApiV1 {
+        abi_version: URGAL_CORE_ABI_VERSION_1,
+        struct_size: size_of::<UrgalCoreInputObservationApiV1>() as u32,
+        engine_kind: URGAL_ENGINE_SIGLUS,
+        supported_render_modes: URGAL_RENDER_MODE_KNOWN_MASK,
+        core_name_utf8: CORE_NAME_CSTR.as_ptr().cast::<c_char>(),
+        core_version_utf8: CORE_VERSION_CSTR.as_ptr().cast::<c_char>(),
+        create: Some(siglus_create),
+        destroy: Some(siglus_destroy),
+        step: Some(siglus_step),
+        acquire_framebuffer: Some(siglus_acquire_framebuffer),
+        release_framebuffer: Some(siglus_release_framebuffer),
+        acquire_render_ir: Some(siglus_acquire_render_ir),
+        release_render_ir: Some(siglus_release_render_ir),
+        acquire_texture: Some(siglus_acquire_texture),
+        audio_pull_f32: Some(siglus_audio_pull_f32),
+        on_pointer: Some(siglus_on_pointer),
+        on_key: Some(siglus_on_key),
+        on_resize: Some(siglus_on_resize),
+        last_error: Some(siglus_last_error),
+    },
+    observation_version: URGAL_CORE_INPUT_OBSERVATION_VERSION_1,
+    observation_reserved: 0,
+    observe_input: Some(siglus_observe_input),
 };
 
 pub fn core_api_v1() -> &'static UrgalCoreApiV1 {
-    &SIGLUS_CORE_API_V1
+    &SIGLUS_CORE_API_V1.base
 }
 
 struct CoreInstance {
@@ -231,6 +237,20 @@ unsafe extern "C" fn siglus_step(
         owner_call(instance, |state| {
             check_struct(out_result)?;
             out_result.write(state.host.step(dt_us)?);
+            Ok(())
+        })
+    }
+}
+
+unsafe extern "C" fn siglus_observe_input(
+    instance: *mut UrgalCoreInstance,
+    out_observation: *mut UrgalInputObservationV1,
+) -> i32 {
+    // SAFETY: Caller owns the instance and output; only the size field is read.
+    unsafe {
+        owner_call(instance, |state| {
+            check_struct(out_observation)?;
+            out_observation.write(state.host.observe_input()?);
             Ok(())
         })
     }

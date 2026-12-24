@@ -438,6 +438,37 @@ pub struct UrgalCoreApiV1 {
 // SAFETY: `UrgalCoreApiV1` holds only immutable static C strings and function pointers.
 unsafe impl Sync for UrgalCoreApiV1 {}
 
+pub const URGAL_CORE_INPUT_OBSERVATION_VERSION_1: u32 = 1;
+pub const URGAL_INPUT_SCOPE_UNOBSERVED: u32 = 0;
+pub const URGAL_INPUT_SCOPE_HARD_DECIDE: u32 = 1;
+pub const URGAL_INPUT_OFFER_ENTER: u32 = 1;
+pub const URGAL_INPUT_OFFER_PRIMARY_POINTER: u32 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UrgalInputObservationV1 {
+    pub struct_size: u32,
+    pub scope: u32,
+    pub offers: u32,
+    pub consumed: u32,
+    pub frame_index: u64,
+    pub wait_sequence: u64,
+    pub consumed_wait_sequence: u64,
+}
+
+pub type UrgalCoreObserveInputFn = unsafe extern "C" fn(
+    instance: *mut UrgalCoreInstance,
+    observation: *mut UrgalInputObservationV1,
+) -> i32;
+
+#[repr(C)]
+pub struct UrgalCoreInputObservationApiV1 {
+    pub base: UrgalCoreApiV1,
+    pub observation_version: u32,
+    pub observation_reserved: u32,
+    pub observe_input: Option<UrgalCoreObserveInputFn>,
+}
+
 pub fn validate_core_api_v1(api: &UrgalCoreApiV1) -> bool {
     if api.abi_version != URGAL_CORE_ABI_VERSION_1 {
         return false;

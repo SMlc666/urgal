@@ -23,6 +23,15 @@ struct CoreLoadResult {
     }
 };
 
+/** A known optional tail, never read from an old or incomplete V1 table. */
+inline const UrgalCoreInputObservationApiV1* input_observation_api(const UrgalCoreApiV1* api) noexcept {
+    if (!api || api->abi_version != URGAL_CORE_ABI_VERSION_1 ||
+        api->struct_size < sizeof(UrgalCoreInputObservationApiV1)) return nullptr;
+    const auto* extended = reinterpret_cast<const UrgalCoreInputObservationApiV1*>(api);
+    return extended->observation_version == URGAL_CORE_INPUT_OBSERVATION_VERSION_1 &&
+           extended->observation_reserved == 0 && extended->observe_input ? extended : nullptr;
+}
+
 /**
  * Cross-platform selective on-demand engine core loader.
  *

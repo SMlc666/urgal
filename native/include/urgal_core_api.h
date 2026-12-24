@@ -274,6 +274,36 @@ typedef struct UrgalCoreApiV1 {
     const char* (*last_error)(UrgalCoreInstance* instance);
 } UrgalCoreApiV1;
 
+/* Optional input observation, independent of rendering and frame leases.
+ * State 0 means no admitted action scope, not terminal. The consumed fields
+ * describe only the last successful step, not a queue or persistent history.
+ * Wait sequences are instance-local and never identify a game scene. */
+#define URGAL_CORE_INPUT_OBSERVATION_VERSION_1 1u
+#define URGAL_INPUT_SCOPE_UNOBSERVED      0u
+#define URGAL_INPUT_SCOPE_HARD_DECIDE     1u
+#define URGAL_INPUT_OFFER_ENTER           (1u << 0)
+#define URGAL_INPUT_OFFER_PRIMARY_POINTER (1u << 1)
+
+typedef struct UrgalInputObservationV1 {
+    uint32_t struct_size;
+    uint32_t scope;
+    uint32_t offers;
+    uint32_t consumed;
+    uint64_t frame_index;
+    uint64_t wait_sequence;
+    uint64_t consumed_wait_sequence;
+} UrgalInputObservationV1;
+
+/* Existing V1 tables remain the same size. Check base.struct_size before
+ * treating a table as having this optional first tail, then check the
+ * callback. Query on the creating thread, after a successful step. */
+typedef struct UrgalCoreInputObservationApiV1 {
+    UrgalCoreApiV1 base;
+    uint32_t observation_version; /* URGAL_CORE_INPUT_OBSERVATION_VERSION_1 */
+    uint32_t observation_reserved;
+    int32_t (*observe_input)(UrgalCoreInstance* instance, UrgalInputObservationV1* out_observation);
+} UrgalCoreInputObservationApiV1;
+
 /*
  * Single exported entrypoint required on every Urgal dynamic core library:
  *   URGAL_CORE_API const UrgalCoreApiV1* urgal_core_get_api(uint32_t requested_abi_version);

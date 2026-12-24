@@ -250,7 +250,7 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
     # authored layout. The ordinary owned adapter launches each child.
     _check(side == "right" or (side == "left" and (fixture == "hy_rhythm_notes"
            or (fixture, layout) in (("hy_audio", 0), ("hy_idle_actor", 0), ("hy_return_phases", 2),
-                                   ("hy_idle_weather", 4), ("hy_idle_weather_timing", 8)))))
+                                   ("hy_idle_weather", 4), ("hy_idle_weather_timing", 8), ("hy_choice", 3)))))
     _check(type(note_visual) is bool and (not note_visual or fixture == "hy_rhythm_notes")
            and type(partial_note_visual) is bool and (not partial_note_visual or note_visual))
     natural_return = fixture in ("hy_rhythm_return", "hy_rhythm_notes")
@@ -274,7 +274,7 @@ def generated_port(fixture, map_state, profile, layout, sessions, *, audio_packe
     elif fixture == "hy_rhythm_return":
         variants = range(8)
     elif fixture == "hy_choice":
-        variants = (0, 1, 2)
+        variants = (3,) if side == "left" else (0, 1, 2)
     _check(layout in variants)
     prefix, script, flag, codes = _FIXTURES[fixture]
     header = {"schema": 1, **profile[side], "status": "ready"}

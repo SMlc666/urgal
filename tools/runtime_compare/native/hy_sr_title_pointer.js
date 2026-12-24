@@ -505,6 +505,16 @@ function hySrTitlePointer() {
         armSnapshot = snapshot;
         return null;
     }
+    function liveClickBinding(s, call) {
+        // Dispatch may clear capture and the pressed byte before OnClick.
+        // Recheck just the live semantic binding, not the previous hold.
+        const [, , menu, button] = s.path;
+        return call.context.eax.toUInt32() === s.title
+            && boundGlobal(TITLE_SLOT, TITLE_GLOBAL) === s.title && typed(s.title, TITLE_TYPE, 0xb0)
+            && u32(s.title + 0x54) === menu && u32(s.title + 0x68) === button
+            && typed(button, BUTTON_TYPE, 0xb8) && u32(button + 0x2c) === menu
+            && u32(button + 0xb0) === CLICK && u32(button + 0xb4) === s.title;
+    }
     function noteOutsideCallback(s, call) {
         // The site can run even when no queued release was verified at
         // entry. Log only this hook's entry, not an accepted action.
@@ -513,7 +523,7 @@ function hySrTitlePointer() {
         else {
             try {
                 releaseAudit.callback = !boundWorker(s, call.threadId) ? 'outside_scope'
-                    : call.context.eax.toUInt32() !== s.title ? 'outside_receiver' : 'outside_scoped';
+                    : !liveClickBinding(s, call) ? 'outside_receiver' : 'outside_scoped';
             } catch (_) { releaseAudit.callback = 'outside_unreadable'; }
         }
     }
@@ -528,7 +538,7 @@ function hySrTitlePointer() {
         try {
             // Keep the exact live Title receiver witnessed at this pump;
             // do not attribute the callback to any particular UP record.
-            if (boundGlobal(TITLE_SLOT, TITLE_GLOBAL) !== s.title) return;
+            if (!liveClickBinding(s, call)) return;
             b.nativeCallback = 'entered';
             call.emptyTitleCallback = b;
         } catch (_) { /* diagnostics only */ }
@@ -558,7 +568,7 @@ function hySrTitlePointer() {
                         return reject(releaseAudit ? 'callback_outside' : undefined);
                     }
                     if (!boundWorker(s, this.threadId)) return reject('callback_scope');
-                    if (this.context.eax.toUInt32() !== s.title) return reject('callback_receiver');
+                    if (!liveClickBinding(s, this)) return reject('callback_receiver');
                     if (++b.callbacks !== 1) return reject('callback_duplicate');
                     if (releaseAudit) releaseAudit.callback = 'entered';
                     this.titleRelease = b;
