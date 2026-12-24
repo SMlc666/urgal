@@ -542,14 +542,50 @@ func _run() -> void:
 	expect(host.save_object_file("root_dictionary.json", dictionary_source), "A cyclic dictionary root must save")
 	expect(host.load_object_file("root_dictionary.json", root_dictionary, vm), "A dictionary root must load into the caller's existing container")
 	expect(root_dictionary.get("label") == "restored" and is_same(root_dictionary.get("self"), root_dictionary), "Root dictionary identity and self-reference must survive staged commit")
+	# Direct root arrays, as well as dictionary and instance roots, carry
+	# identity into the existing caller-owned container.
+	var root_array: Array = ["old"]
+	var array_source: Array = []
+	array_source.append({"owner": array_source})
+	expect(host.save_object_file("root_array.json", array_source) and host.load_object_file("root_array.json", root_array, vm), "Cyclic array root must round-trip")
+	expect(root_array.size() == 1 and is_same(root_array[0].get("owner"), root_array), "Array root references must point to the original destination")
+	root_array.clear()
+	array_source.clear()
+	# Neither the tone/resource field nor the sprite parameter/style edges
+	# are reachable through the ordinary fields dictionary.
+	source_sprite.sprite_parameters["save_owner"] = source_sprite
+	source_sprite.message_style["save_owner"] = source_sprite
+	source_tone_filter.fields["save_owner"] = source_sprite
+	source_resource.fields["save_owner"] = source_sprite
+	var edge_resource := CsxHostClass.HostResource.new("", "", -1, 0, 0, host)
+	edge_resource.volume_envelope.assign([Vector2.ONE, Vector2(0.8, 0.8), Vector2(0.5, 0.5), Vector2.ZERO])
+	edge_resource.volume_envelope_duration_ms = 500.0
+	source_tone_filter.fields["edge_resource"] = edge_resource
 	var root_sprite = CsxHostClass.HostSprite.new(8, host)
 	root_sprite.sprite_parameters["stale_target_key"] = true
 	expect(host.save_object_file("root_sprite.json", source_sprite), "A root HostSprite snapshot must save")
-	expect(host.load_object_file("root_sprite.json", root_sprite, vm), "A root HostSprite snapshot must load into the supplied instance")
+	var root_loaded := host.load_object_file("root_sprite.json", root_sprite, vm)
+	expect(root_loaded, "A root HostSprite snapshot must load into the supplied instance: " + host.last_error)
+	if not root_loaded:
+		quit(1)
+		return
 	expect(not root_sprite.sprite_parameters.has("stale_target_key"), "Restoring a sprite must replace, not merge, its saved parameter dictionary")
 	expect(root_sprite.children.size() == 1 and root_sprite.children[0].parent_sprite == root_sprite, "Root HostSprite restoration must replace its child tree and rebind parent links")
 	expect(is_same(root_sprite.children[0].fields.get("root_owner"), root_sprite), "Root HostSprite references from descendants must rebind to the caller's root instance")
 	expect(is_same(root_sprite.children, root_sprite.fields.get("children_alias")), "Root HostSprite commit must preserve child-array aliases to its fields")
+	expect(is_same(root_sprite.sprite_parameters.get("save_owner"), root_sprite), "Sprite parameter edge must rebind the destination root")
+	expect(is_same(root_sprite.message_style.get("save_owner"), root_sprite), "Sprite style edge must rebind the destination root")
+	expect(is_same(root_sprite.tone_filter.fields.get("save_owner"), root_sprite), "Tone filter field edge must rebind the destination root")
+	expect(is_same(root_sprite.attached_resource.fields.get("save_owner"), root_sprite), "Resource field edge must rebind the destination root")
+	var edge_restored := root_sprite.tone_filter.fields.get("edge_resource") as CsxHostClass.HostResource
+	expect(edge_restored != null and host.active_volume_envelopes.has(edge_restored.get_instance_id()), "An envelope reachable only through the tone filter must be registered after commit")
+	# Unlink the deliberately added cycles before the remaining fixtures.
+	for sprite in [source_sprite, root_sprite]:
+		sprite.sprite_parameters.erase("save_owner")
+		sprite.message_style.erase("save_owner")
+		sprite.tone_filter.fields.erase("save_owner")
+		sprite.attached_resource.fields.erase("save_owner")
+		sprite.tone_filter.fields.erase("edge_resource")
 
 	# HostFile calls must carry their creating VM into object restoration.
 	var vm_file: Variant = vm.create_object("File")

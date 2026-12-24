@@ -6007,121 +6007,90 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 	return false
 
 
+# Restored graph edges, not runtime object ownership (host, weak parents,
+# textures and playback handles). Root rebinding before commit and runtime
+# registration after commit must agree on this closed set.
+const RESTORED_SPRITE_EDGES := [
+	"fields", "sprite_parameters", "message_style", "activation_curves",
+	"activation_durations", "attached_resource", "alpha_resource", "tone_filter",
+	"button_image_sources", "children",
+]
+
+
+static func _restored_object_edges(value: RefCounted) -> Array:
+	if value is HostSprite:
+		return RESTORED_SPRITE_EDGES
+	if value is HostResource or value is HostToneFilter or (value.get("type_name") != null and value.get("fields") is Dictionary):
+		return ["fields"]
+	return []
+
+
+static func _claim_restored_graph_node(value: Variant, visited: Array) -> bool:
+	if value == null or not (value is Array or value is Dictionary or value is RefCounted):
+		return false
+	for seen in visited:
+		if is_same(seen, value):
+			return false
+	visited.append(value)
+	return true
+
+
 func _rebind_staged_root(staged: Variant, target: Variant) -> void:
-	var visited: Array = [staged]
-	if staged is Array:
-		for index in staged.size():
-			staged[index] = _replace_root_references(staged[index], staged, target, visited)
-	elif staged is Dictionary:
-		for key in staged.keys():
-			staged[key] = _replace_root_references(staged[key], staged, target, visited)
-	elif staged is HostSprite:
-		var sprite := staged as HostSprite
-		sprite.fields = _replace_root_references(sprite.fields, staged, target, visited)
-		sprite.sprite_parameters = _replace_root_references(sprite.sprite_parameters, staged, target, visited)
-		sprite.message_style = _replace_root_references(sprite.message_style, staged, target, visited)
-		sprite.activation_curves = _replace_root_references(sprite.activation_curves, staged, target, visited)
-		sprite.attached_resource = _replace_root_references(sprite.attached_resource, staged, target, visited)
-		sprite.alpha_resource = _replace_root_references(sprite.alpha_resource, staged, target, visited)
-		sprite.tone_filter = _replace_root_references(sprite.tone_filter, staged, target, visited)
-		sprite.activation_durations = _replace_root_references(sprite.activation_durations, staged, target, visited)
-		sprite.button_image_sources = _replace_root_references(sprite.button_image_sources, staged, target, visited)
-		sprite.children = _replace_root_references(sprite.children, staged, target, visited)
-	elif staged is HostToneFilter:
-		var tone_filter := staged as HostToneFilter
-		tone_filter.fields = _replace_root_references(tone_filter.fields, staged, target, visited)
-	elif staged is HostResource:
-		(staged as HostResource).fields = _replace_root_references((staged as HostResource).fields, staged, target, visited)
-	elif staged is RefCounted and staged.get("type_name") != null and staged.get("fields") is Dictionary:
-		staged.fields = _replace_root_references(staged.fields, staged, target, visited)
+	# Retain the staged root itself until commit. All references to it
+	# within its graph must instead name the caller's existing destination.
+	_rebind_graph_children(staged, staged, target, [staged])
 
 
 func _replace_root_references(value: Variant, old_root: Variant, new_root: Variant, visited: Array) -> Variant:
 	if is_same(value, old_root):
 		return new_root
-	if value == null or not (value is Array or value is Dictionary or value is RefCounted):
-		return value
-	for seen in visited:
-		if is_same(seen, value):
-			return value
-	visited.append(value)
-	if value is Array:
-		var array_value: Array = value
-		for index in array_value.size():
-			array_value[index] = _replace_root_references(array_value[index], old_root, new_root, visited)
-	elif value is Dictionary:
-		var dictionary_value: Dictionary = value
-		for key in dictionary_value.keys():
-			dictionary_value[key] = _replace_root_references(dictionary_value[key], old_root, new_root, visited)
-	elif value is HostSprite:
-		var sprite := value as HostSprite
-		sprite.fields = _replace_root_references(sprite.fields, old_root, new_root, visited)
-		sprite.sprite_parameters = _replace_root_references(sprite.sprite_parameters, old_root, new_root, visited)
-		sprite.message_style = _replace_root_references(sprite.message_style, old_root, new_root, visited)
-		sprite.activation_curves = _replace_root_references(sprite.activation_curves, old_root, new_root, visited)
-		sprite.attached_resource = _replace_root_references(sprite.attached_resource, old_root, new_root, visited)
-		sprite.alpha_resource = _replace_root_references(sprite.alpha_resource, old_root, new_root, visited)
-		sprite.tone_filter = _replace_root_references(sprite.tone_filter, old_root, new_root, visited)
-		sprite.activation_durations = _replace_root_references(sprite.activation_durations, old_root, new_root, visited)
-		sprite.button_image_sources = _replace_root_references(sprite.button_image_sources, old_root, new_root, visited)
-		sprite.children = _replace_root_references(sprite.children, old_root, new_root, visited)
-	elif value is HostToneFilter:
-		var tone_filter := value as HostToneFilter
-		tone_filter.fields = _replace_root_references(tone_filter.fields, old_root, new_root, visited)
-	elif value is HostResource:
-		var resource := value as HostResource
-		resource.fields = _replace_root_references(resource.fields, old_root, new_root, visited)
-	elif value.get("type_name") != null and value.get("fields") is Dictionary:
-		value.fields = _replace_root_references(value.fields, old_root, new_root, visited)
+	if _claim_restored_graph_node(value, visited):
+		_rebind_graph_children(value, old_root, new_root, visited)
 	return value
 
 
+func _rebind_graph_children(value: Variant, old_root: Variant, new_root: Variant, visited: Array) -> void:
+	if value is Array:
+		for index in value.size():
+			value[index] = _replace_root_references(value[index], old_root, new_root, visited)
+	elif value is Dictionary:
+		for key in value.keys():
+			value[key] = _replace_root_references(value[key], old_root, new_root, visited)
+	elif value is RefCounted:
+		for field: String in _restored_object_edges(value):
+			value.set(field, _replace_root_references(value.get(field), old_root, new_root, visited))
+
+
 func _register_restored_runtime_bindings(value: Variant, visited: Array) -> void:
-	if value == null or not (value is Array or value is Dictionary or value is RefCounted):
+	if not _claim_restored_graph_node(value, visited):
 		return
-	for seen in visited:
-		if is_same(seen, value):
-			return
-	visited.append(value)
 	if value is Array:
 		for item in value:
 			_register_restored_runtime_bindings(item, visited)
 	elif value is Dictionary:
 		for item in value.values():
 			_register_restored_runtime_bindings(item, visited)
-	elif value is HostSprite:
-		var sprite := value as HostSprite
-		if sprite.host != null:
-			sprite.host.active_messages.erase(sprite.get_instance_id())
-			sprite.host.active_sprites.erase(sprite.get_instance_id())
-			sprite.host.active_animated_sprites.erase(sprite.get_instance_id())
-			if sprite.message_pending:
-				sprite.host.active_messages[sprite.get_instance_id()] = weakref(sprite)
-			if sprite.is_activating:
-				sprite.host.active_sprites[sprite.get_instance_id()] = weakref(sprite)
-			if sprite.animation_loop_count != 0:
-				sprite.host.active_animated_sprites[sprite.get_instance_id()] = weakref(sprite)
-		_register_restored_runtime_bindings(sprite.fields, visited)
-		_register_restored_runtime_bindings(sprite.sprite_parameters, visited)
-		_register_restored_runtime_bindings(sprite.message_style, visited)
-		_register_restored_runtime_bindings(sprite.activation_curves, visited)
-		_register_restored_runtime_bindings(sprite.activation_durations, visited)
-		_register_restored_runtime_bindings(sprite.attached_resource, visited)
-		_register_restored_runtime_bindings(sprite.alpha_resource, visited)
-		_register_restored_runtime_bindings(sprite.tone_filter, visited)
-		_register_restored_runtime_bindings(sprite.button_image_sources, visited)
-		_register_restored_runtime_bindings(sprite.children, visited)
-	elif value is HostToneFilter:
-		_register_restored_runtime_bindings((value as HostToneFilter).fields, visited)
-	elif value is HostResource:
-		var resource := value as HostResource
-		if resource.host != null:
-			resource.host.active_volume_envelopes.erase(resource.get_instance_id())
-			if resource.is_volume_envelope_pending() != 0:
-				resource.host.active_volume_envelopes[resource.get_instance_id()] = weakref(resource)
-		_register_restored_runtime_bindings(resource.fields, visited)
-	elif value.get("type_name") != null and value.get("fields") is Dictionary:
-		_register_restored_runtime_bindings(value.fields, visited)
+	else:
+		if value is HostSprite:
+			var sprite := value as HostSprite
+			if sprite.host != null:
+				sprite.host.active_messages.erase(sprite.get_instance_id())
+				sprite.host.active_sprites.erase(sprite.get_instance_id())
+				sprite.host.active_animated_sprites.erase(sprite.get_instance_id())
+				if sprite.message_pending:
+					sprite.host.active_messages[sprite.get_instance_id()] = weakref(sprite)
+				if sprite.is_activating:
+					sprite.host.active_sprites[sprite.get_instance_id()] = weakref(sprite)
+				if sprite.animation_loop_count != 0:
+					sprite.host.active_animated_sprites[sprite.get_instance_id()] = weakref(sprite)
+		elif value is HostResource:
+			var resource := value as HostResource
+			if resource.host != null:
+				resource.host.active_volume_envelopes.erase(resource.get_instance_id())
+				if resource.is_volume_envelope_pending() != 0:
+					resource.host.active_volume_envelopes[resource.get_instance_id()] = weakref(resource)
+		for field: String in _restored_object_edges(value):
+			_register_restored_runtime_bindings(value.get(field), visited)
 
 
 func read_save_snapshot(path: String, allow_backup: bool = true, object_only: bool = false, include_native: bool = true) -> Dictionary:
@@ -6193,25 +6162,6 @@ func _read_save_payload(sp: String) -> Variant:
 	if not _validate_save_graph(parsed):
 		return null
 	return parsed
-
-
-func _validate_save_tree(value: Variant, depth: int, state: Dictionary) -> bool:
-	if depth > MAX_SERIALIZATION_DEPTH:
-		return false
-	state.count = int(state.count) + 1
-	if int(state.count) > 250000:
-		return false
-	if value is Array:
-		for item in value:
-			if not _validate_save_tree(item, depth + 1, state):
-				return false
-	elif value is Dictionary:
-		if value.size() > 100000:
-			return false
-		for key in value.keys():
-			if not _validate_save_tree(value[key], depth + 1, state):
-				return false
-	return true
 
 
 func _validate_save_graph(value: Variant) -> bool:
