@@ -67,8 +67,9 @@ function fixture({format = 1, bpp = 2, badSite = false} = {}) {
     };
     const make = vm.runInNewContext(source + '\nhySrCanvas', context);
     let t = 1e6;
+    const stages = [];
     const install = make(() => (t += 33333), tid => tid === 9,
-        (row, crop) => rows.push({row:{...row}, crop}));
+        (row, crop) => rows.push({row:{...row}, crop}), phase => stages.push(phase));
     function paint(rgbWord, {wrongThread=false, noCopy=false, abandoned=false, wrongUnlock=false,
         failCopy=false, duplicateIndex=false, truncated=false, wrongHandoff=false, badLock=false,
         besideRoi=false}={}) {
@@ -94,7 +95,7 @@ function fixture({format = 1, bpp = 2, badSite = false} = {}) {
         if (!abandoned) enter(HANDOFF,wrongHandoff?0x419dd5:0x41aca4,{eax:DRIVER,ebp:FP})();
         endDraw();
     }
-    return {install,paint,reads,rows,word,byte};
+    return {install,paint,reads,rows,word,byte,stages};
 }
 
 const cropWord = (capture, x, y) => {
@@ -102,6 +103,18 @@ const cropWord = (capture, x, y) => {
     const index = ((y-345)*118 + x-190)*2;
     return data[index] | data[index+1]<<8;
 };
+
+test('canvas installation identifies which unchanged existing source gate refused', () => {
+    for (const [at, stage] of [[DRAW,'canvas_draw_site'],[COPY,'canvas_copy_site'],
+                               [UNLOCK,'canvas_unlock_site'],[HANDOFF,'canvas_handoff_site']]) {
+        const f = fixture(); f.byte(at,0xcc);
+        assert.throws(f.install,/hy_canvas_site/);
+        assert.equal(f.stages.at(-1),stage);
+        assert.deepEqual(f.rows,[]);
+    }
+    const f=fixture(); f.install();
+    assert.equal(f.stages.at(-1),'canvas_attach');
+});
 
 test('one changed pitched RGB565 frame is neither stale nor the following frame', () => {
     const f = fixture();

@@ -118,6 +118,7 @@ run_generated_lane entis_rhythm \
     test_entis_generated_explorer.EntisGeneratedVisualTimingTests \
     test_entis_generated_explorer.EntisGeneratedAudioExplorerTests \
     test_hy_owned_rhythm_occurrences.GeneratedRhythmOccurrenceExplorer \
+    test_hy_retained_natural.NaturalGeneratedPortTests \
     test_compare.HyGeneratedStoryContinuationTests \
     test_hy_generated_explorer.HyGeneratedOwnedExplorerTests &
 entis_rhythm_pid=$!
@@ -168,6 +169,7 @@ direct_tests=(\
     tests/kogado_hy/test_hy_judgment_interval.gd \
     tests/kogado_hy/test_hy_rhythm_playback.gd \
     tests/kogado_hy/test_hy_owned_rhythm_occurrences.gd \
+    tests/kogado_hy/test_hy_owned_natural_window.gd \
     tests/kogado_hy/test_hy_keysound_polyphony.gd \
     tests/kogado_hy/test_hy_musicu_visual_gaps.gd \
     tests/kogado_hy/test_hy_composite_trace.gd \

@@ -49,8 +49,10 @@ class NativeLaunchRefused(RuntimeError):
 
 @contextmanager
 def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
-                   pointer_title=False, title_census=False, adapted=False, voiced=False):
+                   pointer_title=False, title_census=False, adapted=False, voiced=False, natural=None):
     """Reuse the same verified launch and cleanup in both Hy adapters."""
+    if natural is not None and (not ui_only or not pointer_title or title_census or adapted or voiced):
+        raise NativeLaunchRefused("inline_site_unavailable")
     start = monotonic_ns()
     inbox, overflow, detached, exited = Queue(maxsize=256), Event(), Event(), Event()
     progress("spawn")
@@ -82,12 +84,15 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
             source = provider.SCRIPT.read_text(encoding="utf-8")
             if pointer_title:
                 source += "\n" + ui.SCRIPT.with_name("hy_sr_title_pointer.js").read_text(encoding="utf-8")
+                if natural is not None:
+                    source += "\n" + ui.SCRIPT.with_name("hy_sr_freeplay_probe.js").read_text(encoding="utf-8")
             script = session.create_script(source)
             script.on("message", lambda m, d, p=provider: received(p, m, d))
             script.load()
             progress("install_" + name)
             if pointer_title:
-                installed = script.exports_sync.install(str(exe), None, False, False, False, True)
+                installed = script.exports_sync.install(str(exe), "SR01" if natural is not None else None,
+                                                         False, natural is not None, False, True)
             elif title_census:
                 installed = script.exports_sync.install(str(exe), None, False, False, True)
             else:
@@ -95,6 +100,16 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
             if installed is not True:
                 raise NativeLaunchRefused("inline_site_unavailable")
             scripts.append(script)
+        if natural is not None:
+            progress("install_rhythm")
+            if not natural.install(session, exe):
+                progress(natural.install_failure)
+                # The title provider is independent. Continue only if the
+                # optional failed provider is actually gone before resume.
+                if not natural.disable_failed_provider():
+                    progress("rhythm_disable_unverified")
+                    raise NativeLaunchRefused("inline_site_unavailable")
+                progress("rhythm_disabled")
         compat = None
         if adapted:
             progress("load_compatibility")
@@ -123,6 +138,8 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
             if session is not None and not session.is_detached:
                 progress("detach")
                 session.detach()
+        if natural is not None and not natural.reap_after_close():
+            raise NativeLaunchRefused("inline_site_unavailable")
         progress("closed")
 
 

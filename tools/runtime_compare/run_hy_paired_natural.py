@@ -21,7 +21,8 @@ from hy_paired_evidence import PairEvidence, TRACE_PREFIX
 from native.hy_sr_canvas import KEYED_OPTICS_WITNESSES
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
-from native.hy_sr_rhythm import KEYED_ADMISSION_PREFIX, KEYED_OBSERVED, OPPORTUNITY_STATES, keyed_admission
+from native.hy_sr_rhythm import (INSTALL_REFUSALS, KEYED_ADMISSION_PREFIX, KEYED_OBSERVED,
+                                 OPPORTUNITY_STATES, keyed_admission)
 from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,7 +70,7 @@ CHILD_PHASES = frozenset({
     "canvas_packet_unavailable", "capture_refused", "first_l_opportunity_unavailable",
     "first_l_dispatch_refused", "first_l_receipt_unverified",
     "first_l_realtime_api_unavailable", "first_l_winmm_api_unavailable", "first_l_observer_clock_unavailable",
-})
+}) | INSTALL_REFUSALS
 GODOT_FAILURES = frozenset({
     "paired_configuration", "configuration", "fixture", "boot", "title", "selector",
     "paired_start_unavailable", "play", "playback", "render", "chart", "render_trace_unavailable",

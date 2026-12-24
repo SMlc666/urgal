@@ -508,10 +508,106 @@ def _hy_rhythm_window(value, prior, action, state, enabled, media):
     return value
 
 
+_HY_NATURAL_WINDOW_REFUSALS = frozenset({
+    "rhythm_unverified", "fixture", "chart", "render", "playback", "owner_changed",
+    "clock_regressed", "competing_input", "pre_timeout", "timeout_unverified", "timeout_unobserved",
+})
+
+
+def _hy_natural_window(value, prior, action, state, enabled, media):
+    from owned_explorer_pipe import _check
+    from compare_hy_first_l_frames import TraceError, validate
+
+    _check(type(value) is dict and action == "play" and not enabled and not media)
+    fields = prior.get("fields") if type(prior) is dict else None
+    _check(type(fields) is dict and fields.keys() == {"scene", "selection"})
+    selected = fields["selection"]
+    _check(prior == _hy_pointer_state({"scene": "song_select", "selection": selected})
+           and state == _hy_pointer_state({"scene": "rhythm_ready", "selection": selected}, rhythm_entry=True))
+    if value.get("status") == "not_run":
+        _check(value.keys() == {"status", "reason"} and type(value["reason"]) is str
+               and value["reason"] in _HY_NATURAL_WINDOW_REFUSALS)
+        return value
+    _check(value.keys() == {"status", "receipt", "trace"} and value["status"] == "observed"
+           and selected == "SR01")
+    receipt, trace = value["receipt"], value["trace"]
+    _check(type(receipt) is dict and receipt.keys() == {"trigger", "tier", "score_before", "score_after", "motion"}
+           and receipt["trigger"] == "timeout" and receipt["motion"] == "unresolved"
+           and all(type(receipt[k]) is int and 0 <= receipt[k] <= upper
+                   for k, upper in (("tier", 3), ("score_before", 999999999), ("score_after", 999999999))))
+    if trace is not None:
+        _check(type(trace) is dict and type(trace.get("records")) is list and len(trace["records"]) <= 83)
+        try:
+            source, frames, anchors, score, _ = validate(
+                {k: v for k, v in trace.items() if k != "records"}, trace["records"])
+        except TraceError:
+            _check(False)
+        _check(source == "godot" and bool(frames) and set(anchors) == {"judgment", "window_end"}
+               and anchors["judgment"] < anchors["window_end"]
+               and score == receipt["score_after"] - receipt["score_before"])
+    return value
+
+
+def _hy_natural_port_type():
+    from owned_explorer_pipe import _BAD, _check, OwnedPort
+    from time import monotonic_ns
+
+    class NaturalPort(OwnedPort):
+        # Only this admitted natural mode has a bounded scalar trace and
+        # two lifecycle markers. Timestamp pipe arrivals on the host's own
+        # clock, never a child-supplied clock or later queue consumption.
+        MAX_RECORD_BYTES = 16 * 1024
+
+        def __init__(self, *args, **kwargs):
+            self._natural_host_window = []
+            super().__init__(*args, **kwargs)
+
+        def _read_pipe(self):
+            queue = self.records
+
+            class Arrivals:
+                @staticmethod
+                def put(value):
+                    queue.put((monotonic_ns(), value))
+
+            _read_bounded_records(self.proc, Arrivals(), self.prefix, _BAD,
+                                  line_limit=self.MAX_RECORD_BYTES, max_lines=66,
+                                  max_records=self.action_limit + 4)
+
+        def _next(self):
+            while True:
+                stamp, raw = super()._next()
+                row = _json(raw) if type(raw) is bytes else None
+                if type(row) is not dict or row.get("kind") != "rhythm_natural_window":
+                    return raw
+                markers = self._natural_host_window
+                _check(self._reply_deadline is not None and self.history[-1:] == ["play"]
+                       and row.keys() == {"kind", "nonce", "step", "phase"}
+                       and row.get("nonce") == self.nonce and type(row.get("step")) is int
+                       and row["step"] == len(self.history) and len(markers) < 2
+                       and row["phase"] == ("open" if not markers else "closed")
+                       and (not markers or stamp > markers[-1]))
+                markers.append(stamp)
+
+        def _ready_reply(self, action=None):
+            super()._ready_reply(action)
+            if action == "play":
+                _check(len(self._natural_host_window) in (0, 2)
+                       and (self._action_window_value.get("trace") is None
+                            or len(self._natural_host_window) == 2))
+
+        @property
+        def closed_natural_host_window(self):
+            _check(self._action_window_sealed and self._action_window_value is not None)
+            return tuple(self._natural_host_window) if self._action_window_value.get("trace") is not None else None
+
+    return NaturalPort
+
+
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
                                    progress=lambda _: None, diagnostic=False, acceptance_timing=False, dialogue_timing=False,
                                    extended_continuation=False, rhythm_entry=False, rhythm_window=False,
-                                   album_entry=False):
+                                   album_entry=False, natural_window=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
     from owned_explorer_pipe import (EXTENDED_OWNED_CONTINUATION_ACTIONS, OWNED_CONTINUATION_ACTIONS,
                                      OwnedActionWindow, OwnedPort, start_owned_port)
@@ -526,17 +622,20 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
             or type(rhythm_entry) is not bool
             or rhythm_entry and (not diagnostic or acceptance_timing or dialogue_timing or extended_continuation)
             or type(rhythm_window) is not bool or rhythm_window and not rhythm_entry
+            or type(natural_window) is not bool or natural_window and (not rhythm_entry or rhythm_window)
             or type(album_entry) is not bool
             or album_entry and (not diagnostic or acceptance_timing or dialogue_timing or rhythm_entry)):
         raise Refused("explore_state")
     state_validator = partial(_hy_pointer_state, rhythm_entry=rhythm_entry, album_entry=album_entry)
     flag = ("--hy-pointer-album-diagnostic-v1" if album_entry else
+            "--hy-pointer-rhythm-natural-diagnostic-v1" if natural_window else
             "--hy-pointer-rhythm-window-diagnostic-v1" if rhythm_window else
             "--hy-pointer-rhythm-diagnostic-v1" if rhythm_entry else
             "--hy-pointer-dialogue-diagnostic-v1" if dialogue_timing else
             "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1")
     validator = _hy_dialogue_timing if dialogue_timing else _hy_owned_timing if acceptance_timing else None
-    options = {"session_factory": partial(OwnedPort, closed_refusals=HY_POINTER_REFUSALS,
+    port_class = _hy_natural_port_type() if natural_window else OwnedPort
+    options = {"session_factory": partial(port_class, closed_refusals=HY_POINTER_REFUSALS,
                                           **({"acceptance_validator": validator} if validator else {}))} if diagnostic else {}
     codes = {**_HY_POINTER_CODES, "advance": b"A"} if diagnostic and not acceptance_timing else _HY_POINTER_CODES
     if rhythm_entry:
@@ -545,6 +644,8 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
         codes = {**codes, **_HY_ALBUM_CODES}
     if rhythm_window:
         options["action_window"] = OwnedActionWindow("play", _HY_PLAY_WINDOW_RECEIVE_SECONDS, _hy_rhythm_window)
+    if natural_window:
+        options["action_window"] = OwnedActionWindow("play", _HY_PLAY_WINDOW_RECEIVE_SECONDS, _hy_natural_window)
     return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
                             header, b"HY_POINTER_CHANNEL_V1 ", codes, state_validator,
                             timeout=65, action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation

@@ -1,7 +1,7 @@
 'use strict';
 // Optional diagnostic for one ordinary title gesture on an owned exact SR.
 // No input API here. A native chain is not a Win32 sender attribution.
-function hySrTitlePointer() {
+function hySrTitlePointer(playOffer = null, publishPlay = null) {
     const CONTROLS = ['start', 'free_play'], CLICK = 0x443070;
     let candidate = null, sequence = 0, issued = 0, ticket = null, busy = false, opened = null;
     let phase = 'offer', receipt = false, ready = false, closedArmRequested = false;
@@ -9,7 +9,7 @@ function hySrTitlePointer() {
     let captureAudit = null, pressLoss = 'none', closedHoverRequested = false, closedCaptureRequested = false;
     let releaseAudit = null, auditPump = null;
     let nativeOnly = null, nativeSelectorPump = null;
-    let selectorProof = null, selectorRenewal = null;
+    let selectorProof = null, selectorRenewal = null, playRequested = false;
     const CAPTURE_ROLES = ['root', 'panel', 'menu', 'start', 'free_play'];
     const CAPTURE_CHECKPOINTS = [1, 2, 4, 8, 16, 32, 64, 128, 255];
 
@@ -230,11 +230,11 @@ function hySrTitlePointer() {
         if (note) note('native_window_mismatch');
         return false;
     }
-    function selectorReady(s, thread, note = null) {
+    function selectorReady(s, thread, note = null, allowPending = false) {
         const no = reason => { if (note) note(reason); return null; };
         if (!boundWorker(s, thread) || u8(s.owner + 0x0c) !== 0 || u8(s.owner + 0x34) !== 0)
             return no('worker_scope');
-        if (![2, 4].includes(u8(s.hyp + 0x2d8)) || u32(s.hyp + 0x388) !== 0)
+        if (![2, 4].includes(u8(s.hyp + 0x2d8)) || (!allowPending && u32(s.hyp + 0x388) !== 0))
             return no('not_idle');
         const form = boundGlobal(0x5dc76c, 0x58c624), root = u32(s.hyp + 0x4d8);
         if (!typed(form, 0x58cbac, 0x85) || u8(form + 0x70) !== 1
@@ -299,27 +299,38 @@ function hySrTitlePointer() {
     // binding. This fresh endpoint observation is never input attribution.
     function retireSelectorProof() {
         selectorProof = selectorRenewal = null;
-        if (waiting?.kind === 'selector') finishClosed(waiting, {status: 'changed'});
+        if (['selector', 'play'].includes(waiting?.kind)) finishClosed(waiting, {status: 'changed'});
     }
     function enterSelectorRenewal(owner, hyp, thread) {
         const request = waiting, s = ticket.sample;
-        if (request?.kind !== 'selector' || !selectorProof) return null;
+        if (!['selector', 'play'].includes(request?.kind) || !selectorProof) return null;
         if (closedExpired(request)) return finishClosed(request, {status: 'timeout'});
         if (owner !== s.owner || hyp !== s.hyp || !boundWorker(s, thread))
             return retireSelectorProof();
         const selector = selectorReady(s, thread);
         if (!selector) return null;
         if (!sameFields(selectorProof, selector)) return retireSelectorProof();
-        return selectorRenewal = {request, selector};
+        const play = request.kind === 'play' ? playOffer(s, thread, selector) : null;
+        if (request.kind === 'play' && !play) return finishClosed(request, {status: 'unavailable'});
+        return selectorRenewal = {request, selector, play};
     }
     function closeSelectorRenewal(before, thread) {
         selectorRenewal = null;
-        const {request, selector} = before;
+        const {request, selector, play} = before;
         if (waiting !== request) return;
         if (closedExpired(request)) return finishClosed(request, {status: 'timeout'});
         const after = selectorReady(ticket.sample, thread);
         if (!after || !sameFields(selectorProof, after) || !sameFields(selector, after))
             return retireSelectorProof();
+        if (request.kind === 'play') {
+            const current = playOffer(ticket.sample, thread, after);
+            if (!current || !sameFields(play.witness, current.witness) || !sameFields(play.point, current.point)
+                || play.hovered !== current.hovered)
+                return finishClosed(request, {status: 'unavailable'});
+            const target = publishPlay(current, ticket.sample, thread, after);
+            return finishClosed(request, target ? {status: 'ready', id: ticket.id,
+                selection: 'SR01', ...target} : {status: 'unavailable'});
+        }
         finishClosed(request, {status: 'ready', id: ticket.id});
     }
 
@@ -798,6 +809,22 @@ function hySrTitlePointer() {
                 || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 1500)
                 return {status: 'unavailable'};
             return waitForClose(id, timeoutMs, 'selector');
+        },
+        awaitClosedPlay(id, timeoutMs) {
+            if (typeof playOffer !== 'function' || typeof publishPlay !== 'function' || playRequested
+                || !closedArmRequested || waiting || !selectorProof || ticket?.id !== id
+                || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 1500)
+                return {status: 'unavailable'};
+            playRequested = true;
+            return waitForClose(id, timeoutMs, 'play');
+        },
+        selectorCurrent(proof, idle = false) {
+            // Current worker/window and form identity, not a second offer.
+            // Pending mouse motion may be observed, but cannot admit a click.
+            try {
+                return !!selectorProof && sameFields(selectorProof, proof)
+                    && sameFields(selectorProof, selectorReady(ticket.sample, ticket.sample.thread, null, !idle));
+            } catch (_) { return false; }
         },
         result() {
             const refused = phase === 'unverified';

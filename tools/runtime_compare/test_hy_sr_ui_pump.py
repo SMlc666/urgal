@@ -67,9 +67,11 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
              mainModule:{base:ptr(0x400000),size:sample.size,path}}};
 load(sample.init);
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8')
-    + (sample.pointer ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_title_pointer.js'),'utf8') : ''), scope);
+    + (sample.pointer ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_title_pointer.js'),'utf8') : '')
+    + (sample.retainedNatural ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_freeplay_probe.js'),'utf8') : ''), scope);
 const executable = sample.wrongPath ? 'C:\\Other\\SR.exe' : '\\\\?\\'+path;
-out.ready = sample.pointer ? scope.rpc.exports.install(executable, null, false, false, sample.passive === true, true)
+out.ready = sample.pointer ? scope.rpc.exports.install(executable, sample.retainedNatural ? 'SR01' : null,
+    false, sample.retainedNatural === true, sample.passive === true, true)
     : sample.passive ? scope.rpc.exports.install(executable, sample.navigation ?? null, false, false, true)
     : scope.rpc.exports.install(executable);
 if (sample.pointer) out.returns = [];
@@ -485,6 +487,25 @@ def title_selector(handler=0x449390):
         (SEL_PANEL + 0x24, [1, 1, 1]), (SEL_PANEL + 0x108, u32(handler)),
         (SEL_PANEL + 0x10C, u32(SEL)), (ROOT + 0x38, u32(ROOT_MEMBERS + 4)),
         (ROOT_MEMBERS, u32(SEL_PANEL)))
+
+PLAY, CHART_LIST, CHART_ROWS, CHART_TAG = 0x713000, 0x714000, 0x715000, 0x716000
+
+
+def natural_selector(*extra, hovered=False):
+    # Generated ordinary chart/control fields, not data read from the game.
+    rows = [*title_selector()["rows"],
+            *component(SEL_PANEL, 0x5C9D20, ROOT, (17, 30, 250, 300)),
+            *component(PLAY, 0x5C9E94, SEL_PANEL, (15, 18, 70, 30), callback=0x44924C),
+            (SEL_PANEL + 0x24, [1, 1, 1, 1]), (PLAY + 0xB4, u32(SEL)),
+            (SEL + 0x64, u32(PLAY)), (SEL + 0x78, u32(CHART_LIST)),
+            (SEL + 0x7C, u32(0)), (SEL + 0x80, [0]),
+            (0x5FD120, [0]), (0x5FD121, [0]), (0x57DD6E, [0]),
+            (CHART_LIST, u32(0x5193F4)), (CHART_LIST + 0x10, u32(1)),
+            (CHART_LIST + 0xC, u32(CHART_ROWS)), (CHART_ROWS, u32(CHART_TAG)),
+            (CHART_TAG - 4, u32(4)), (CHART_TAG, list(b"SR01")),
+            (ROOT + 0x58, u32(SEL_PANEL)), (SEL_PANEL + 0x58, u32(PLAY if hovered else 0)),
+            (HYP + 0x328, u32(0)), (HYP + 0x32C, u32(67)), (HYP + 0x330, u32(63))]
+    return census_call(*rows, *extra)
 
 
 @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
@@ -1066,6 +1087,44 @@ class HyTitleActionHookTests(unittest.TestCase):
         reply, checkpoint = out["returns"][-2:]
         self.assertEqual(reply, {"status": "ready", "id": 1})
         self.assertEqual((checkpoint["pending"], checkpoint["replies"][-1]), (1, "pending"))
+
+    def test_retained_play_uses_actual_selector_probe_and_one_fresh_hover(self):
+        request = rpc("awaitClosedTitlePlay", 1, 1500)
+        arm = rpc("armSelectorHover", 67, 63)
+        poll = rpc("latestTarget")
+        out = title_pointer(*authored_flat_title(), title_release(count=0), title_selector(),
+                            request, {"checkpoint": True}, natural_selector(), arm,
+                            natural_selector(hovered=True), poll, poll, request, retainedNatural=True)
+        offer, pending, armed, hovered, spent, again = out["returns"][-6:]
+        self.assertEqual(offer, {"status": "ready", "id": 1, "selection": "SR01", "worker": 17,
+            "window": TITLE_HWND, "target": {"observation": 1, "surface": "free_play_selector",
+                                             "point": [67, 63], "hovered": False}})
+        self.assertEqual(pending["replies"][-1], "pending")
+        self.assertIs(armed, True)
+        self.assertEqual(hovered, {"observation": 2, "surface": "free_play_selector",
+                                   "point": [67, 63], "hovered": True})
+        self.assertIsNone(spent)
+        self.assertEqual(again, {"status": "unavailable"})
+        self.assertEqual((out["sites"], out["messages"]), ([PUMP, 0x443070], []))
+
+    def test_retained_play_refuses_wrong_chart_disabled_changed_and_stale_scope(self):
+        request = rpc("awaitClosedTitlePlay", 1, 1500)
+        for bound in (natural_selector((CHART_TAG, list(b"SR02"))),
+                      natural_selector((CHART_LIST + 0x10, u32(2))),
+                      natural_selector((PLAY + 0x148, [0])),
+                      natural_selector((0x5FD121, [1])),
+                      dict(natural_selector(), between=[(CHART_TAG, list(b"SR02"))]),
+                      dict(natural_selector(), between=[(HYP + 0x14C, u32(TITLE_HWND+1))])):
+            with self.subTest(bound=bound):
+                out = title_pointer(*authored_flat_title(), title_release(count=0), title_selector(),
+                    request, bound, rpc("armSelectorHover", 67, 63), retainedNatural=True)
+                self.assertNotEqual(out["returns"][-2].get("status"), "ready")
+                self.assertIs(out["returns"][-1], False)
+        out = title_pointer(*authored_flat_title(), title_release(count=0), title_selector(),
+            request, natural_selector(), rpc("armSelectorHover", 67, 63),
+            natural_selector((CHART_TAG, list(b"SR02")), hovered=True),
+            natural_selector(hovered=True), rpc("latestTarget"), retainedNatural=True)
+        self.assertIsNone(out["returns"][-1])  # Same pointer geometry cannot revive a retired Play offer.
 
     def test_retained_selector_refuses_unready_wrong_binding_and_scope_loss(self):
         request = rpc("awaitClosedTitleSelector", 1, 1500)

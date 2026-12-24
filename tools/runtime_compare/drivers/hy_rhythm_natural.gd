@@ -6,6 +6,7 @@ const PROFILE := "res://tools/runtime_compare/profiles/hy_sr_rhythm_port.json"
 const S := KogadoHyMainPlayer.AppState
 const M := preload("res://engines/kogado_hy/musicu_controller.gd")
 const RenderTrace := preload("res://tools/runtime_compare/drivers/hy_rhythm_render_trace.gd")
+const NaturalWindow := preload("res://tools/runtime_compare/drivers/hy_owned_natural_window.gd")
 var _render_trace: RenderTrace
 var _host: UrgalLauncher
 var _paired_dir := ""
@@ -164,32 +165,12 @@ func _observe(p: KogadoHyMainPlayer, profile: Dictionary, track: String,
 			if sample > 0 and player.get_playback_position() > 0.0 and pcm_ready and fresh_submit:
 				before = {"score": mc.score, "submit": p.framebuffer.perf_submit_sequence}
 			continue
-		var judged := 0
-		for count: int in mc.counts.values():
-			judged += count
-		if (before.is_empty() or mc.notes[1].judged or judged != 1
-				or mc._judgment_start - int(row.pcm_pos) < M.WIN_BAD
-				or row.has("hit_visual_tick") or mc.last_judgment != row.judgment
-				or int(mc.counts.get(row.judgment, 0)) != 1
-				or p.framebuffer.perf_submit_sequence <= before.submit):
-			return {"stage": "timeout_unverified"}
-		return {"trigger": "timeout", "tier": int(row.judgment),
-			"score_before": before.score, "score_after": mc.score, "motion": "unresolved"}
+		return NaturalWindow.timeout_receipt(mc, before, p.framebuffer.perf_submit_sequence)
 	return {"stage": "timeout_unobserved"}
 
 
 func _anchored(mc: HyMusicuController, profile: Dictionary) -> bool:
-	if (mc == null or mc.performance_rank != 1 or mc.full_auto or mc.notes.size() < 2
-			or mc.notes.size() + mc.lyrics.size() != int(profile.count)
-			or (not mc.lyrics.is_empty() and int(mc.lyrics[0].pcm_pos) <= int(profile.rows[1].clock))):
-		return false
-	for i in range(2):
-		var row: Dictionary = mc.notes[i]
-		var expected: Dictionary = profile.rows[i]
-		if (int(row.pcm_pos) != int(expected.clock) or row["automatic"] or row.judged
-				or HyOriginalLayout.get_qwerty_tile(row.key) != Vector2i(int(expected.lane), 0)):
-			return false
-	return true
+	return NaturalWindow.anchored(mc, profile)
 
 
 func _tap(fb: UrgalFramebuffer, point: Vector2i) -> bool:
@@ -213,16 +194,8 @@ func _tap(fb: UrgalFramebuffer, point: Vector2i) -> bool:
 func _arm_trace(p: KogadoHyMainPlayer, mc: HyMusicuController, profile: Dictionary) -> bool:
 	if OS.get_environment("URGAL_HY_COMPOSITE_TRACE") != "1":
 		return true
-	var render := p.musicu_renderer
-	var atlas := render.surface_renderer.load_surface("SR/SongAlphabet")
-	var tile := HyOriginalLayout.get_qwerty_tile(String(mc.notes[0].key))
-	if atlas == null or not atlas.is_valid() or tile.x < 0 \
-			or atlas.image.get_size() != RenderTrace.R.LETTER_SIZE * Vector2i(10, 3):
-		return false
-	var glyph := atlas.image.get_region(Rect2i(tile * RenderTrace.R.LETTER_SIZE, RenderTrace.R.LETTER_SIZE))
-	_render_trace = RenderTrace.new()
-	return _render_trace.attach(p.framebuffer, mc, render.tree.rect("SheetP"), glyph,
-		tile.x, int(profile.rows[0].clock), int(profile.rows[1].clock))
+	_render_trace = NaturalWindow.attach_trace(p, mc, profile)
+	return _render_trace != null
 
 
 func _emit_trace(records: Array[Dictionary]) -> void:

@@ -83,6 +83,13 @@ class Target:
     point: tuple[int, int]
     hovered: bool
 
+    @classmethod
+    def from_wire(cls, value):
+        if (type(value) is not dict or value.keys() != {"observation", "surface", "point", "hovered"}
+                or type(value["point"]) is not list):
+            return None
+        return cls(value["observation"], value["surface"], tuple(value["point"]), value["hovered"])
+
     def valid_after(self, surface, observation):
         return (type(self.observation) is int and observation < self.observation < 2**32
                 and self.surface == surface and type(self.hovered) is bool
@@ -90,7 +97,7 @@ class Target:
                 and all(type(v) is int and 0 < v < end for v, end in zip(self.point, (639,479))))
 
 
-def run_free_play_route(await_target, tap, await_perform, *, selector_key=None):
+def run_free_play_route(await_target, tap, await_perform, *, selector_key=None, selector_only=False):
     """Call once for one fresh owned child. Return first refusal, never retry.
 
     await_target(surface, after, point) waits for bounded fresh pump receipt;
@@ -103,8 +110,12 @@ def run_free_play_route(await_target, tap, await_perform, *, selector_key=None):
     await_perform(after) consumes only the independent typed rhythm adapter's
     actual Musicu phase-3 Free Play join, newer than the last selector witness.
     """
+    # A retained title adapter may already have consumed its actual title
+    # route. Continue on the same owner with the very same selector gate.
+    if type(selector_only) is not bool:
+        return "free_play_selector_target_unavailable"
     sequence = 0
-    for surface in ("title", "free_play_selector"):
+    for surface in ("free_play_selector",) if selector_only else ("title", "free_play_selector"):
         target = await_target(surface, sequence, None)
         if type(target) is not Target or not target.valid_after(surface, sequence):
             return f"{surface}_target_unavailable"

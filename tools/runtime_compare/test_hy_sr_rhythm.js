@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, observed = false, clockFailure = ''} = {}) {
+function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, observed = false, clockFailure = '', retained = false} = {}) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -102,7 +102,7 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         v.hySrCanvas = () => () => []; // Generated context: no native drawing or input.
     }
     vm.runInNewContext(source,v);
-    const installed = v.rpc.exports.install(mutation.installPath, role, captureCanvas, opportunity, keyed, observed);
+    const installed = v.rpc.exports.install(mutation.installPath, role, captureCanvas, opportunity, keyed, observed, retained);
     word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
     byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
     const tag = [...role.tag].reduce((n, ch, i) => n | ch.charCodeAt(0) << (8*i), 0);
@@ -203,6 +203,7 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
     }
     return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
         UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,playedL,judgments,
+        installStatus:v.rpc.exports.installStatus,
         setForeground: next => { hwnd = next; }};
 }
 
@@ -230,6 +231,47 @@ for (const [tier,score] of [[1,0],[2,8],[3,35]]) {
         assert.deepEqual(f.results,[verdict('buffered_edge',tier,score)]);
     });
 }
+
+test('installation reports one fixed functional stage without weakening the exact source checks', () => {
+    for (const [change, expected] of [
+        [m => {m.Process.arch='x64';},'module_scope'],
+        [m => {m.role.next.lane=29;},'profile_scope'],
+        [m => m.byte(0x421be4,0xcc),'session_site'],
+        [m => m.byte(0x441200,0xcc),'perform_site'],
+        [m => m.byte(0x44183c,0xcc),'key_site'],
+        [m => m.byte(0x4410e8,0xcc),'score_site'],
+        [m => m.word(0x57dc7c+0x24*4,9),'lane_mapping'],
+    ]) {
+        const f = setup({},change);
+        assert.equal(f.installed,false);
+        assert.equal(f.installStatus(),expected);
+        assert.deepEqual(f.results,[]);
+    }
+    assert.equal(setup().installStatus(),'ready');
+});
+
+test('retained natural emits a distinct actual closed first Perform before the existing first miss', () => {
+    const f = setup({mode:'natural'}, () => {}, {captureCanvas:true, retained:true});
+    assert.equal(f.installed,true);
+    f.start();
+    const close = f.frame();
+    assert.deepEqual(f.results,[]); // Entry and latched progress are insufficient.
+    close();
+    const first = {schema:1,event:'hy.rhythm.perform',fields:{selection:'SR01',phase:3,worker:11}};
+    assert.deepEqual(f.results,[first]);
+    f.frame()(); f.miss();
+    assert.deepEqual(f.results,[first,verdict('timeout',0,0)]);
+    const changed = setup({mode:'natural'}, () => {}, {captureCanvas:true, retained:true});
+    changed.start();
+    const closeChanged = changed.frame();
+    changed.word(changed.UNIT+0xbe0,changed.CHART+28);
+    closeChanged();
+    assert.deepEqual(changed.results,['context_unavailable']);
+    for (const mode of ['keyboard','predictive']) {
+        assert.equal(setup({mode}, () => {}, {captureCanvas:true,retained:true}).installed,false);
+    }
+    assert.equal(setup({mode:'natural'}, () => {}, {retained:true}).installed,false);
+});
 
 test('natural timeout is actual row expiry, not absence of score', () => {
     const f = setup({mode:'natural'});

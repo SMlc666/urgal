@@ -60,6 +60,10 @@ def _closed_selector_rpc(api, expected, seconds):
     return api.await_closed_title_selector(expected, int(seconds * 1000))
 
 
+def _closed_play_rpc(api, expected, seconds):
+    return api.await_closed_title_play(expected, int(seconds * 1000))
+
+
 class ClosedOfferWaiter:
     """Host deadline for Frida 17.25.2's uncancellable synchronous RPC wait.
 
@@ -83,6 +87,14 @@ class ClosedOfferWaiter:
 
     def request_selector(self, api, expected, seconds):
         return self._request(seconds, _closed_selector_rpc, api, expected)
+
+    def request_play(self, api, expected, seconds):
+        return self._request(seconds, _closed_play_rpc, api, expected)
+
+    def request_call(self, provider, *args, seconds):
+        # Existing synchronous RPCs also need the same single pending worker
+        # and actual host deadline; a timeout is never followed by another RPC.
+        return self._request(seconds, lambda _deadline: provider(*args))
 
     def _request(self, seconds, provider, *args):
         if self.thread is not None:

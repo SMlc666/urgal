@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import capture_hy_rhythm_natural as host
 
@@ -65,6 +65,197 @@ class Device:
     def resume(self,pid): self.actions.append(("resume",pid))
     def kill(self,pid): self.actions.append(("kill",pid))
     def detach(self): self.actions.append(("detach",))
+
+class RetainedNaturalTests(unittest.TestCase):
+    def create(self, **changes):
+        from native.hy_sr_title_pointer import ClosedOfferWaiter
+        config = json.loads(host.PROFILE.read_text(encoding="utf-8"))["observer"]
+        natural = host.RetainedNatural(config, host.canvas_wire.CanvasCollector())
+        api, native = Mock(), Mock()
+        natural.native = SimpleNamespace(exports_sync=native)
+        native.progress.return_value = "waiting_free_play"
+        api.await_closed_title_play.return_value = {
+            **dict(status="ready", id=7, selection="SR01", worker=17, window=99, target=TARGETS[2]),
+            **changes}
+        api.arm_selector_hover.return_value = True
+        api.latest_target.return_value = TARGETS[3]
+        return natural, SimpleNamespace(pid=41, ui=SimpleNamespace(exports_sync=api)), ClosedOfferWaiter()
+
+    @staticmethod
+    def send(natural, event, fields, data=None):
+        natural._receive({"type":"send","payload":{"schema":1,"event":event,"fields":fields}}, data)
+
+    @staticmethod
+    def send_canvas(natural):
+        rows = [dict(kind="frame", seq=0, t_us=10),
+                dict(kind="anchor", name="judgment", action_id="first_l", t_us=20, score_delta=0),
+                dict(kind="frame", seq=1, t_us=30),
+                dict(kind="anchor", name="window_end", action_id="first_l", t_us=30)]
+        for row in rows:
+            natural._receive({"type":"send","payload":{"schema":1,"event":"hy.canvas.record",
+                                                       "record":row,"layout":None}},None)
+
+    def test_same_owned_bootstrap_installs_existing_observers_before_resume(self):
+        import capture_hy_inline as inline
+        config = json.loads(host.PROFILE.read_text(encoding="utf-8"))["observer"]
+        natural = host.RetainedNatural(config, host.canvas_wire.CanvasCollector())
+        device, ui, native = Mock(), Mock(), Mock()
+        device.spawn.return_value = 41
+        session = device.attach.return_value
+        session.is_detached = False
+        session.create_script.side_effect = [ui, native]
+        ui.exports_sync.install.return_value = native.exports_sync.install.return_value = True
+        phases = []
+        with inline.owned_hy_child(device, ".", Path("SR.exe"), ProcessLookupError,
+                                   progress=phases.append, ui_only=True, pointer_title=True,
+                                   natural=natural) as live:
+            self.assertEqual(live.pid,41)
+            self.assertLess(phases.index("install_rhythm"),phases.index("resume"))
+            self.assertIs(natural.native,native)
+            self.assertIn("hySrFreePlayProbe",session.create_script.call_args_list[0].args[0])
+            self.assertIn("hySrCanvasTrace",session.create_script.call_args_list[1].args[0])
+            ui.exports_sync.install.assert_called_once_with("SR.exe", "SR01", False, True, False, True)
+            native.exports_sync.install.assert_called_once_with("SR.exe", config, True, False, False, False, True)
+        device.spawn.assert_called_once()
+        device.resume.assert_called_once_with(41)
+        device.kill.assert_called_once_with(41)
+        session.detach.assert_called_once()
+
+    def test_optional_failed_provider_continues_title_only_after_confirmed_script_destroy(self):
+        import capture_hy_inline as inline
+        config = json.loads(host.PROFILE.read_text(encoding="utf-8"))["observer"]
+        for safe in (True, False):
+            with self.subTest(safe=safe):
+                natural = host.RetainedNatural(config, host.canvas_wire.CanvasCollector())
+                device, ui, native = Mock(), Mock(), Mock()
+                device.spawn.return_value = 41
+                session = device.attach.return_value
+                session.is_detached = False
+                session.create_script.side_effect = [ui,native]
+                ui.exports_sync.install.return_value = True
+                native.exports_sync.install.return_value = False
+                native.exports_sync.install_status.return_value = "canvas_unlock_site"
+                signals = {}
+                native.on.side_effect = lambda name, callback: signals.update({name:callback})
+                def unload():
+                    if not safe:
+                        raise PermissionError("private sentinel")
+                    signals["destroyed"]()
+                native.unload.side_effect = unload
+                phases = []
+                with contextlib.ExitStack() as stack:
+                    if not safe:
+                        stack.enter_context(self.assertRaises(inline.NativeLaunchRefused))
+                    with inline.owned_hy_child(device,".",Path("SR.exe"),ProcessLookupError,
+                            progress=phases.append,ui_only=True,pointer_title=True,natural=natural):
+                        self.assertTrue(natural.disabled)
+                        self.assertFalse(natural.prepare_play(None,0,None,lambda:True))
+                self.assertIn("site_rhythm_canvas_unlock_site_unavailable",phases)
+                self.assertEqual(natural.disabled,safe)
+                self.assertEqual(device.resume.call_count,int(safe))
+                native.unload.assert_called_once()
+                device.kill.assert_called_once_with(41)
+                session.detach.assert_called_once()
+        api=Mock()
+        api.install_status.return_value="/private/unknown"
+        self.assertEqual(host.rhythm.install_failure(api),"site_rhythm_unavailable")
+
+    def test_timed_out_optional_install_or_status_rpc_never_unloads_or_resumes_before_owned_close(self):
+        import capture_hy_inline as inline
+        from threading import Event
+        config = json.loads(host.PROFILE.read_text(encoding="utf-8"))["observer"]
+        for stage in ("install","status"):
+            with self.subTest(stage=stage):
+                natural = host.RetainedNatural(config,host.canvas_wire.CanvasCollector())
+                device,ui,native=Mock(),Mock(),Mock()
+                device.spawn.return_value=41
+                session=device.attach.return_value
+                session.is_detached=False
+                session.create_script.side_effect=[ui,native]
+                ui.exports_sync.install.return_value=True
+                release,entered=Event(),Event()
+                def blocked(*_):
+                    entered.set()
+                    release.wait(timeout=2)
+                    return False
+                if stage=="install":
+                    native.exports_sync.install.side_effect=blocked
+                else:
+                    native.exports_sync.install.return_value=False
+                    native.exports_sync.install_status.side_effect=blocked
+                device.kill.side_effect=lambda _:release.set()
+                phases=[]
+                with patch.object(host,"NATURAL_INSTALL_SECONDS",.05), \
+                        patch.object(host,"NATURAL_INSTALL_STATUS_SECONDS",.05):
+                    with self.assertRaises(inline.NativeLaunchRefused):
+                        with inline.owned_hy_child(device,".",Path("SR.exe"),ProcessLookupError,
+                                progress=phases.append,ui_only=True,pointer_title=True,natural=natural):
+                            self.fail("pending optional provider must never resume")
+                self.assertTrue(entered.is_set())
+                self.assertIn("site_rhythm_rpc_unavailable",phases)
+                self.assertIn("rhythm_disable_unverified",phases)
+                native.exports_sync.install.assert_called_once()
+                self.assertEqual(native.exports_sync.install_status.call_count,int(stage=="status"))
+                native.unload.assert_not_called()
+                device.resume.assert_not_called()
+                device.kill.assert_called_once_with(41)
+                session.detach.assert_called_once()
+                self.assertIsNone(natural.install_waiter.thread)
+                self.assertFalse(natural.disabled)
+
+    def test_real_host_gate_decodes_current_selected_offer_and_actual_native_events(self):
+        for mode in ("good","foreign_worker","duplicate","wrong_chart","foreign_window","disabled","early"):
+            with self.subTest(mode=mode):
+                changes = {"selection":"SR02"} if mode=="wrong_chart" else {"window":101} if mode=="foreign_window" else {}
+                natural, live, waiter = self.create(**changes)
+                api = live.ui.exports_sync
+                if mode=="disabled":
+                    api.await_closed_title_play.return_value = {"status":"unavailable"}
+                if mode=="early":
+                    self.send(natural,"hy.rhythm.perform",dict(selection="SR01",phase=3,worker=17))
+                def tap(pid, **args):
+                    self.assertEqual(pid,41)
+                    self.assertEqual(args["point"],SELECTOR)
+                    self.assertTrue(args["recheck"] and args["uncoalesced_move"])
+                    self.assertEqual(args["expected_window"],99)
+                    self.assertTrue(args["before_press"]())
+                    self.send(natural,"hy.rhythm.perform",dict(selection="SR01",phase=3,
+                              worker=18 if mode=="foreign_worker" else 17))
+                with patch.object(host,"foreground_owned_client",return_value=99), \
+                        patch.object(host,"tap_owned_client",side_effect=tap) as tapped:
+                    offered = natural.prepare_play(live,7,waiter,lambda:True)
+                    if mode in ("wrong_chart","foreign_window","disabled","early"):
+                        self.assertFalse(offered)
+                        tapped.assert_not_called()
+                        continue
+                    self.assertTrue(offered)
+                    result = natural.play(live,waiter,lambda:True,lambda _:None)
+                    tapped.assert_called_once()
+                    if mode=="foreign_worker":
+                        self.assertEqual(result,"perform_unobserved")
+                        continue
+                    self.assertEqual(result,"perform")
+                    self.assertIsNone(natural.sealed_result())
+                    self.send_canvas(natural)
+                    self.send(natural,"hy.rhythm.judgment",MISS)
+                    if mode=="duplicate":
+                        self.send(natural,"hy.rhythm.judgment",MISS)
+                        self.assertFalse(natural.finish(live,lambda:True))
+                    else:
+                        self.assertTrue(natural.finish(live,lambda:True))
+                    self.assertIsNone(natural.sealed_result())  # No result before child cleanup.
+                    natural.close()
+                    sealed = natural.sealed_result()
+                    if mode=="duplicate":
+                        self.assertIsNone(sealed)
+                    else:
+                        self.assertEqual(sealed["receipt"],MISS)
+                        self.assertEqual(sealed["trace"]["source"],"original")
+                        self.assertEqual(sealed["trace"]["records"][-1]["name"],"window_end")
+                        self.assertLess(*sealed["host_window"])
+                        self.assertEqual(natural.play(live,waiter,lambda:True,lambda _:None),
+                                         "free_play_selector_target_unavailable")
+                    self.assertTrue(waiter.reap_after_close())
 
 
 class HostTests(unittest.TestCase):

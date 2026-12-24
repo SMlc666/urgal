@@ -2166,7 +2166,9 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         run = 'hy_title_explore.py "$game" "$godot" "$run" "$codec"'
         self.assertEqual(WORKFLOW.count(run), 1)
         specific = WORKFLOW.split("              if ($hyTitleExplore) {", 1)[1]
-        self.assertIn(run, specific)
+        self.assertIn(run + ' --natural-reference-reader "$references"', specific)
+        self.assertIn("$references = Join-Path $build 'Release/urgal_hy_first_l_refs.dll'", specific)
+        self.assertIn("if ($hyPairedNatural -or $hyTitleExplore) {", WORKFLOW)
         self.assertIn("exit $titleExploreExit", specific)
         self.assertIn("no parity verdict.", specific)
 

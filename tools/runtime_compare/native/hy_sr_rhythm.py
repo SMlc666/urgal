@@ -10,6 +10,26 @@ SCRIPT = Path(__file__).with_name("hy_sr_rhythm.js")
 EXE_SHA256 = "2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f"
 STATUS = ("context_unavailable", "trial_mismatch", "phase_unobserved", "trial_unobserved",
           "predictive_input_seen", "first_l_observer_clock_unavailable")
+INSTALL_STAGES = frozenset({
+    "module_scope", "profile_scope", "session_site", "perform_site", "key_site", "score_site",
+    "lane_mapping", "keyboard_site", "keyboard_attach", "canvas_clock", "canvas_site",
+    "canvas_draw_site", "canvas_copy_site", "canvas_unlock_site", "canvas_handoff_site",
+    "canvas_attach", "rhythm_attach", "flush",
+})
+INSTALL_REFUSALS = frozenset({"site_ui_unavailable", "site_rhythm_unavailable",
+    "site_rhythm_load_unavailable", "site_rhythm_rpc_unavailable",
+    *("site_rhythm_" + phase + "_unavailable" for phase in INSTALL_STAGES)})
+
+
+def install_failure(api):
+    # A fixed source stage only. No exception details, code bytes or addresses.
+    try:
+        phase = api.install_status()
+    except Exception:
+        phase = None
+    return "site_rhythm_" + phase + "_unavailable" if type(phase) is str and phase in INSTALL_STAGES else "site_rhythm_unavailable"
+
+
 OPPORTUNITY_EVENT = "hy.rhythm.first-l-opportunity"
 OPPORTUNITY_STATES = frozenset({"delivered_fresh", "missing", "transport_missing", "stale",
                                 "refused", "cadence_noncomparable"})

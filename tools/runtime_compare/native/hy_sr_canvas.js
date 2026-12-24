@@ -1,7 +1,7 @@
 // Opt-in Hy windowed software canvas, before DirectDraw presentation.
 // Load alongside the owned SR.exe rhythm observer. Not a stand-alone RPC.
 'use strict';
-function hySrCanvas(nowUs, enabled, queue) {
+function hySrCanvas(nowUs, enabled, queue, installStage = () => {}) {
     const DRAW = 0x419eac, COPY = 0x4cd314, UNLOCK = 0x4abda8, HANDOFF = 0x4aea48;
     const COPY_RETURN = 0x41ab10, UNLOCK_RETURN = 0x41ab56, HANDOFF_RETURN = 0x41aca4;
     const FORMAT = {
@@ -121,14 +121,21 @@ function hySrCanvas(nowUs, enabled, queue) {
         try { f.call(this, arg); } catch (_) { batch = null; }
     };
     return () => {
+        installStage('canvas_draw_site');
         if (!exact(DRAW, [0x55,0x8b,0xec,0x81,0xc4,0x4c,0xfd,0xff,0xff])
-            || !exact(COPY, [0x55,0x8b,0xec,0x83,0xc4,0xb8,0x53,0x56,0x57])
-            || !exact(UNLOCK, [0x53,0x8b,0xd8,0x8a,0x43,0x34,0x84,0xc0])
-            || !exact(HANDOFF, [0x55,0x8b,0xec,0x83,0xc4,0xcc,0x53,0x56])
-            || !call(COPY_RETURN, COPY) || !call(HANDOFF_RETURN, HANDOFF)
-            || !call(0x4168f4, DRAW) || !exact(UNLOCK_RETURN - 3, [0xff,0x52,0x4c])
+            || !call(0x4168f4, DRAW)) throw new Error('hy_canvas_site');
+        installStage('canvas_copy_site');
+        if (!exact(COPY, [0x55,0x8b,0xec,0x83,0xc4,0xb8,0x53,0x56,0x57])
+            || !call(COPY_RETURN, COPY)) throw new Error('hy_canvas_site');
+        installStage('canvas_unlock_site');
+        if (!exact(UNLOCK, [0x53,0x8b,0xd8,0x8a,0x43,0x34,0x84,0xc0])
+            || !exact(UNLOCK_RETURN - 3, [0xff,0x52,0x4c])
             || u32(0x5c2480 + 0x48) !== 0x4abc88 || u32(0x5c2480 + 0x4c) !== UNLOCK)
             throw new Error('hy_canvas_site');
+        installStage('canvas_handoff_site');
+        if (!exact(HANDOFF, [0x55,0x8b,0xec,0x83,0xc4,0xcc,0x53,0x56])
+            || !call(HANDOFF_RETURN, HANDOFF)) throw new Error('hy_canvas_site');
+        installStage('canvas_attach');
         const result = [];
         try {
             for (const [address, onEnter, onLeave] of [

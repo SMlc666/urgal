@@ -24,6 +24,8 @@ from native.windows_game_input import (FirstLClockUnavailable, FirstLDispatch, F
                                        press_owned_selector_space, tap_owned_client)
 
 PROFILE = Path(__file__).with_name("profiles") / "hy_sr_rhythm_natural.json"
+NATURAL_INSTALL_SECONDS = 10
+NATURAL_INSTALL_STATUS_SECONDS = 1.5
 SELECTOR_REFUSALS = frozenset({
     "request", "selector_state", "selector_preview_inactive", "pump_binding", "gui_form",
     "gui_window", "gui_key_binding", "worker_thread", "keyboard_mode", "queue_nonempty",
@@ -46,6 +48,262 @@ def _profile(game):
     if any(p.suffix.casefold() == ".sav" for p in game.iterdir()):
         raise ValueError("chart_profile_unavailable")
     return config
+
+
+
+class RetainedNatural:
+    """One native natural window on the already-owned title child.
+
+    The existing profile, selector gate, rhythm hook and canvas collector
+    remain the sources. Only the process owner supplies this continuation.
+    The host gets a real closed Perform return before driving the other side.
+    """
+    def __init__(self, config, canvas):
+        self.config, self.canvas = config, canvas
+        self.inbox, self.fault = Queue(maxsize=2), Event()
+        self.lock = Lock()
+        self.native = None
+        self.disabled = False
+        self.install_failure = "site_rhythm_unavailable"
+        self.install_waiter = self.disable_waiter = None
+        self.armed_ns = self.perform_ns = None
+        self.seen = 0
+        self.offer = None
+        self.spent = self.closed = self.complete = False
+        self.verdict = None
+        self.canvas_ready = False
+        self.canvas_open_ns = self.canvas_end_ns = None
+
+    @classmethod
+    def prepare(cls, game, reader):
+        # The exact same source/profile and in-memory references as the
+        # existing no-key natural lane, before the disposable child starts.
+        return cls(_profile(game), canvas_wire.CanvasCollector(
+            load_optics(game, reader), defer_optics=True))
+
+    def install(self, session, exe):
+        if self.native is not None:
+            return False
+        source = canvas_wire.SCRIPT.read_text(encoding="utf-8") + "\n" + rhythm.SCRIPT.read_text(encoding="utf-8")
+        try:
+            self.native = session.create_script(source)
+            self.native.on("message", self._receive)
+            self.native.load()
+        except Exception:
+            self.install_failure = "site_rhythm_load_unavailable"
+            return False
+        from native.hy_sr_title_pointer import ClosedOfferWaiter
+        self.install_waiter = ClosedOfferWaiter()
+        try:
+            installed = self.install_waiter.request_call(self.native.exports_sync.install,
+                str(exe), self.config, True, False, False, False, True, seconds=NATURAL_INSTALL_SECONDS)
+            if installed is not True:
+                self.install_failure = self.install_waiter.request_call(
+                    rhythm.install_failure, self.native.exports_sync, seconds=NATURAL_INSTALL_STATUS_SECONDS)
+                return False
+        except Exception:
+            self.install_failure = "site_rhythm_rpc_unavailable"
+            return False
+        return True
+
+    def disable_failed_provider(self):
+        """Only before resume: destroy the optional failed script, not the title owner."""
+        from native.hy_sr_title_pointer import ClosedOfferWaiter
+        if (self.native is None or self.disabled
+                or self.install_waiter is not None and self.install_waiter.thread is not None):
+            # A timed-out synchronous RPC cannot be cancelled or followed by
+            # another operation on this provider. The owned child must close.
+            return False
+        self.disable_waiter = ClosedOfferWaiter()
+        destroyed = Event()
+        try:
+            self.native.on("destroyed", lambda *_: destroyed.set())
+            self.disable_waiter.request_call(self.native.unload, seconds=1.5)
+            if not destroyed.wait(timeout=1):
+                return False
+        except Exception:
+            return False
+        self.native = None
+        self.disabled = True
+        return True
+
+    def reap_after_close(self):
+        installed = self.install_waiter is None or self.install_waiter.reap_after_close()
+        disabled = self.disable_waiter is None or self.disable_waiter.reap_after_close()
+        return installed and disabled
+
+    def _receive(self, message, data):
+        stamp = monotonic_ns()
+        with self.lock:
+            if self.closed or self.armed_ns is None or stamp <= self.armed_ns:
+                self.fault.set()
+                return
+            if self.canvas.accept(message, data):
+                if self.canvas_open_ns is None and self.canvas.summary()["handoffs"]:
+                    self.canvas_open_ns = stamp
+                if self.canvas_end_ns is None and self.canvas.done.is_set() \
+                        and self.canvas.summary()["state"] == "complete":
+                    self.canvas_end_ns = stamp
+                return
+            self.seen += 1
+            if self.seen > 2:
+                self.fault.set()
+                return
+            try:
+                self.inbox.put_nowait((message, data, stamp))
+            except Full:
+                self.fault.set()
+
+    def _alive(self, alive):
+        return alive() and not self.fault.is_set()
+
+    def _foreground(self, live):
+        return self.offer is not None and foreground_owned_client(live.pid) == self.offer[2]
+
+    def prepare_play(self, live, expected, waiter, alive):
+        # A single fresh, closed selector pump supplies the actual chart
+        # row and native Play geometry. No selection can be assumed from title.
+        if self.disabled or self.native is None or self.offer is not None or self.spent \
+                or not self._alive(alive) or not self.inbox.empty():
+            return False
+        deadline = monotonic() + 1.5
+        value = waiter.request_play(live.ui.exports_sync, expected, 1.5)
+        if (monotonic() >= deadline or not self._alive(alive) or type(value) is not dict
+                or value.keys() != {"status", "id", "selection", "target", "worker", "window"}
+                or value["status"] != "ready" or type(value["id"]) is not int or value["id"] != expected
+                or value["selection"] != self.config["tag"]
+                or any(type(value[k]) is not int or not 0 < value[k] < 2**32 for k in ("worker", "window"))):
+            return False
+        target = Target.from_wire(value["target"])
+        if target is None or not target.valid_after("free_play_selector", 0):
+            return False
+        self.offer = (target, value["worker"], value["window"])
+        return self._foreground(live)
+
+    def _next(self, alive):
+        # The original can finish while the other owned process runs.
+        # A queued event is usable only if it actually arrived inside this
+        # trial's bound, even if the host reads it later.
+        if self.armed_ns is None:
+            return None
+        end = self.armed_ns + 32_000_000_000
+        while self._alive(alive):
+            remaining = (end - monotonic_ns()) / 1e9
+            try:
+                value = (self.inbox.get_nowait() if remaining <= 0 else
+                         self.inbox.get(timeout=min(.1, remaining)))
+            except Empty:
+                if remaining <= 0:
+                    return None
+                continue
+            return value if self.armed_ns < value[2] <= end and self._alive(alive) else None
+        return None
+
+    def play(self, live, waiter, alive, progress):
+        if self.offer is None or self.spent or not self._alive(alive) or not self._foreground(live):
+            return "free_play_selector_target_unavailable"
+        self.spent = True
+        target, worker, window = self.offer
+        api = live.ui.exports_sync
+
+        def await_target(surface, after, point):
+            if point is None:
+                return target if target.valid_after(surface, after) and self._alive(alive) else None
+            end = monotonic() + 1.5
+            while self._alive(alive) and self._foreground(live) and self.inbox.empty() and monotonic() < end:
+                row = waiter.request_call(api.latest_target, seconds=max(.001, end - monotonic()))
+                value = Target.from_wire(row)
+                if (monotonic() < end and value is not None and value.valid_after(surface, after)
+                        and value.hovered and value.point == point):
+                    return value
+                sleep(min(.02, max(0, end - monotonic())))
+            return None
+
+        def tap(point, gate):
+            if waiter.request_call(api.arm_selector_hover, *point, seconds=1.5) is not True:
+                return "native_input_unexpected_prior_event"
+
+            def admit():
+                # Same existing ordinary hover route, again checked by the
+                # Win32 helper immediately before a single normal pair.
+                if waiter.request_call(self.native.exports_sync.progress, seconds=1.5) != "waiting_free_play":
+                    return False
+                if not gate() or not self._alive(alive) or not self._foreground(live) or not self.inbox.empty():
+                    return False
+                with self.lock:
+                    if self.seen or self.fault.is_set() or self.armed_ns is not None:
+                        return False
+                    self.armed_ns = monotonic_ns()
+                return True
+
+            return tap_owned_client(live.pid, size=(640, 480), point=point, before_press=admit,
+                                    recheck=True, expected_window=window, uncoalesced_move=True)
+
+        def await_perform(_after):
+            value = self._next(alive)
+            if value is None or not self._foreground(live):
+                return False
+            message, data, stamp = value
+            payload = message.get("payload") if type(message) is dict and message.get("type") == "send" else None
+            if (data is not None or type(payload) is not dict or payload.keys() != {"schema", "event", "fields"}
+                    or type(payload["schema"]) is not int or payload["schema"] != 1
+                    or payload["event"] != "hy.rhythm.perform"):
+                return False
+            fields = payload["fields"]
+            if (type(fields) is not dict or fields.keys() != {"selection", "phase", "worker"}
+                    or fields["selection"] != self.config["tag"] or type(fields["phase"]) is not int
+                    or fields["phase"] != 3 or type(fields["worker"]) is not int or fields["worker"] != worker):
+                return False
+            self.perform_ns = stamp
+            progress("original_rhythm_ready")
+            return True
+
+        return run_free_play_route(await_target, tap, await_perform, selector_only=True)
+
+    def finish(self, live, alive):
+        if self.perform_ns is None or self.verdict is not None or not self._foreground(live):
+            return False
+        value = self._next(alive)
+        if value is None or value[2] <= self.perform_ns or not self._foreground(live):
+            return False
+        message, data, _ = value
+        target = self.config["target"]
+        try:
+            rhythm.decode_message(message, data, target=Row(1, target["index"], target["clock"], target["lane"]),
+                                  mode="natural")
+        except rhythm.RhythmUnavailable:
+            return False
+        self.verdict = dict(message["payload"]["fields"])
+        self.canvas_ready = self.canvas.done.wait(timeout=1)
+        self.complete = self._alive(alive) and self._foreground(live)
+        return self.complete
+
+    def close(self):
+        # Called only after the existing owned process is killed/detached.
+        # A duplicate/early/foreign source event invalidates the receipt.
+        with self.lock:
+            self.closed = True
+
+    def sealed_result(self):
+        if (not self.closed or not self.complete or self.fault.is_set() or self.seen != 2 or not self.inbox.empty()
+                or self.verdict is None):
+            return None
+        packet = self.canvas.packet() if self.canvas_ready else None
+        if packet is not None:
+            try:
+                source, _, anchors, score, _ = validate(
+                    {k: v for k, v in packet.items() if k != "records"}, packet["records"])
+                if (source != "original" or score != 0 or set(anchors) != {"judgment", "window_end"}
+                        or anchors["judgment"] >= anchors["window_end"]):
+                    packet = None
+            except (TraceError, KeyError, TypeError):
+                packet = None
+        # Only the independently received actual window bounds may
+        # support a same-host overlap check. Never compare either local clock.
+        window = ((self.canvas_open_ns, self.canvas_end_ns)
+                  if packet is not None and type(self.canvas_open_ns) is type(self.canvas_end_ns) is int
+                  and self.armed_ns < self.canvas_open_ns < self.canvas_end_ns else None)
+        return {"receipt": self.verdict, "trace": packet, "host_window": window}
 
 
 def _title_wgc_status(status):
@@ -201,9 +459,10 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         extras = ((True, True, True, True) if first_l_keyed_observation else (True, True, True) if first_l_keyed else
                   (True, True) if opportunity_clock is not None else (True,) if canvas is not None else ())
         paired = (True,) if paired_start is not None else ()
-        if (nav.exports_sync.install(str(exe), config["tag"], predictive, *paired) is not True
-                or (native is not None and native.exports_sync.install(str(exe), config, *extras) is not True)):
-            return None, "site_unavailable"
+        if nav.exports_sync.install(str(exe), config["tag"], predictive, *paired) is not True:
+            return None, "site_ui_unavailable"
+        if native is not None and native.exports_sync.install(str(exe), config, *extras) is not True:
+            return None, rhythm.install_failure(native.exports_sync)
         progress("wait_title")
         device.resume(child)
         title_deadline = now() + timeout
