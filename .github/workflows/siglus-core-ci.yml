@@ -35,6 +35,7 @@ on:
       - "native/src/**"
       - "native/include/urgal_local_*.hpp"
       - "tests/siglus/**"
+      - "tools/android_saf_probe/**"
       - "tools/checkout_siglus_ci_source.sh"
       - "tools/ci_signed_apt_cache.py"
       - "tools/test_ci_signed_apt_cache.py"
@@ -82,6 +83,7 @@ on:
       - "native/src/**"
       - "native/include/urgal_local_*.hpp"
       - "tests/siglus/**"
+      - "tools/android_saf_probe/**"
       - "tools/checkout_siglus_ci_source.sh"
       - "tools/ci_signed_apt_cache.py"
       - "tools/test_ci_signed_apt_cache.py"
@@ -477,6 +479,36 @@ jobs:
           timeout --kill-after=5s 30s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
             --script res://tests/siglus/test_vfs_raster.gd -- "$TMP_DIR" | tee "$TMP_DIR/result"
           grep -Fx 'SIGLUS_READ_PROVIDER=GENERATED_RASTER_MATCH' "$TMP_DIR/result"
+
+      - name: Qualify generated SAF read-provider and native CPU witness (desktop only)
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          export XDG_CACHE_HOME="$TMP_DIR/cache" XDG_DATA_HOME="$TMP_DIR/data" XDG_CONFIG_HOME="$TMP_DIR/config"
+          timeout --kill-after=5s 30s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tools/android_saf_probe/test_read_provider.gd | tee "$TMP_DIR/contract"
+          grep -Fx 'SAF read-provider contract: 72 checks; failures=0 (not Android)' "$TMP_DIR/contract"
+          python3 -B tools/android_saf_probe/stage_fixture.py \
+            --fixture-generator "$CARGO_TARGET_DIR/release/siglus_fixture_gen" --out "$TMP_DIR/fixture"
+          python3 -m zipfile -e "$TMP_DIR/fixture/urgal-saf-witness.zip" "$TMP_DIR/fixture"
+          timeout --kill-after=5s 30s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tools/android_saf_probe/test_witness.gd -- \
+            "$TMP_DIR/fixture/urgal-saf-witness" "$TMP_DIR/fixture/fixture_manifest.json" \
+            "$PWD/native/bin/linux/liburgal_siglus_core.so" | tee "$TMP_DIR/witness"
+          python3 - "$TMP_DIR/witness" <<'PYEOF'
+          import json, sys
+          from pathlib import Path
+
+          prefix = "SAF_NATIVE_GENERATED_CONTROL="
+          reports = [json.loads(line[len(prefix):]) for line in Path(sys.argv[1]).read_text().splitlines()
+                     if line.startswith(prefix)]
+          if (len(reports) != 1 or reports[0].get("status") != "pass"
+                  or reports[0].get("native_provider_cpu") != "pass"
+                  or reports[0].get("cpu_frames") != 6 or reports[0].get("cpu_frame_matches") != 6
+                  or reports[0].get("descriptor_close") != "pass"):
+              raise SystemExit("Incomplete generated desktop SAF native witness")
+          PYEOF
 
       - name: Walk generated Siglus port waits with the production launcher
         run: |

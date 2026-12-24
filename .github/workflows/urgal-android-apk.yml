@@ -14,12 +14,16 @@ on:
         description: "Urgal only: separately named APK with the opt-in local Hy performance probe"
         type: boolean
         default: false
+      saf_probe:
+        description: "Siglus packaging only: separate generated SAF device diagnostic APK + fixture"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.package || 'pr' }}${{ inputs.perf_probe == true && '-perf' || '' }}
+  group: android-ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.package || 'pr' }}${{ inputs.perf_probe == true && '-perf' || '' }}${{ inputs.saf_probe == true && '-saf' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -37,12 +41,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Reject unsupported optional diagnostic combinations
+        if: github.event_name == 'workflow_dispatch' && inputs.saf_probe == true
+        env:
+          PACKAGE: ${{ inputs.package }}
+          PERF_PROBE: ${{ inputs.perf_probe }}
+        run: |
+          test "$PACKAGE" = "siglus_packaging"
+          test "$PERF_PROBE" != "true"
       - name: Match changed files and verify the routing policy
         id: select
         env:
           CI_LANE: ${{ inputs.package }}
         run: |
           python3 -B -m unittest discover -s tools -p test_ci_route.py
+          python3 -B -m unittest discover -s tools/android_saf_probe -p test_stage_export.py
           python3 -B tools/ci_route.py android
 
   debug-apk:
@@ -56,9 +69,10 @@ jobs:
       SIGLUS_PACKAGING: ${{ needs.route.outputs.siglus_packaging }}
     steps:
       - name: Authorize optional diagnostic build
-        if: github.event_name == 'workflow_dispatch' && (inputs.perf_probe == true || inputs.package == 'siglus_packaging')
+        if: github.event_name == 'workflow_dispatch' && (inputs.perf_probe == true || inputs.saf_probe == true || inputs.package == 'siglus_packaging')
         env:
           PERF_PROBE: ${{ inputs.perf_probe }}
+          SAF_PROBE: ${{ inputs.saf_probe }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = 'refs/heads/main'
@@ -66,6 +80,9 @@ jobs:
           test "${GITHUB_TRIGGERING_ACTOR,,}" = "${GITHUB_REPOSITORY_OWNER,,}"
           if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
             test "$PERF_PROBE" != "true"
+          fi
+          if [[ "$SAF_PROBE" = "true" ]]; then
+            test "$SIGLUS_PACKAGING" = "true"
           fi
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -132,6 +149,7 @@ jobs:
         id: audit
         env:
           PERF_PROBE: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_probe == true }}
+          SAF_PROBE: ${{ github.event_name == 'workflow_dispatch' && inputs.saf_probe == true }}
         run: |
           set -euo pipefail
           apps/entis/godot_port/tests/asset_free_checkout_guard.sh --after-build "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
@@ -141,7 +159,11 @@ jobs:
           tmp="$(mktemp -d "$RUNNER_TEMP/entis-debug.XXXXXXXX")"
           key="$tmp/debug.keystore"
           suffix=""
-          if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
+          if [[ "$SAF_PROBE" = "true" ]]; then
+            test "$SIGLUS_PACKAGING" = "true"
+            test "$PERF_PROBE" != "true"
+            suffix="-saf"
+          elif [[ "$SIGLUS_PACKAGING" = "true" ]]; then
             test "$PERF_PROBE" != "true"
             suffix="-siglus-packaging"
           elif [[ "$PERF_PROBE" = "true" ]]; then
@@ -151,17 +173,30 @@ jobs:
           apk="$tmp/$apk_name"
           preset_backup="$tmp/export_presets.cfg"
           extension_backup="$tmp/urgal.gdextension"
+          saf_backup="$tmp/saf-backup"
+          saf_fixture="$tmp/saf-fixture"
+          restore_saf() {
+            if [[ -f "$saf_backup/owned-project.txt" ]]; then
+              python3 -B tools/android_saf_probe/stage_export.py restore \
+                --project "$GITHUB_WORKSPACE" --backup "$saf_backup"
+            fi
+          }
           restore_extension() {
             if [[ -f "$extension_backup" ]]; then
               cp -- "$extension_backup" "$GITHUB_WORKSPACE/urgal.gdextension"
             fi
           }
           cleanup() {
-            restore_extension
+            # Even if one restore fails, attempt every other cleanup, including
+            # removal of the temporary signing key. Report any cleanup failure.
+            local rc=0
+            restore_saf || rc=$?
+            restore_extension || rc=$?
             if [[ -f "$preset_backup" ]]; then
-              cp -- "$preset_backup" "$GITHUB_WORKSPACE/export_presets.cfg"
+              cp -- "$preset_backup" "$GITHUB_WORKSPACE/export_presets.cfg" || rc=$?
             fi
-            rm -f -- "$key" "$apk" "$apk.idsig"
+            rm -f -- "$key" "$apk" "$apk.idsig" || rc=$?
+            return "$rc"
           }
           trap cleanup EXIT
           keytool -genkeypair -noprompt -keystore "$key" -storetype JKS \
@@ -213,6 +248,19 @@ jobs:
                              remainder.replace(app_id, perf_id, 1).replace(label, perf_label, 1))
           PY
           fi
+          if [[ "$SAF_PROBE" = "true" ]]; then
+            # Build only the public generated fixture tool for the host. The
+            # packaged ARM64 production library remains fixture-feature-free.
+            fixture_target="$RUNNER_TEMP/siglus-saf-fixture-target"
+            cargo build --locked --release --manifest-path native/cores/siglus/Cargo.toml \
+              --features test-fixtures --bin siglus_fixture_gen --target-dir "$fixture_target"
+            python3 -B tools/android_saf_probe/stage_fixture.py \
+              --fixture-generator "$fixture_target/release/siglus_fixture_gen" --out "$saf_fixture"
+            python3 -B tools/android_saf_probe/stage_export.py stage \
+              --project "$GITHUB_WORKSPACE" --backup "$saf_backup" \
+              --manifest "$saf_fixture/fixture_manifest.json"
+            godot --import
+          fi
           if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
             test -s native/bin/android/arm64-v8a/liburgal_siglus_core.so
             if grep -Fxq '[dependencies]' urgal.gdextension; then
@@ -229,11 +277,13 @@ jobs:
           SIGLUS_DEPS
           fi
           godot --export-debug "Android ARM64" "$apk"
+          restore_saf
           restore_extension
           if [[ -f "$preset_backup" ]]; then
             cp -- "$preset_backup" export_presets.cfg
           fi
-          git diff --exit-code -- export_presets.cfg urgal.gdextension
+          git diff --exit-code -- export_presets.cfg urgal.gdextension project.godot
+          test ! -e diagnostics/android_saf_probe
           signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           "$signer" verify --verbose --print-certs "$apk" | tee "$tmp/certs"
           digest="$(keytool -exportcert -alias androiddebugkey -keystore "$key" -storepass android | sha256sum | cut -d' ' -f1)"
@@ -242,7 +292,10 @@ jobs:
           grep -Eq '^Verified using v3 scheme .*: true$' "$tmp/certs"
           "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" > "$tmp/badging"
           audit_mode=()
-          if [[ "$PERF_PROBE" = "true" ]]; then
+          if [[ "$SAF_PROBE" = "true" ]]; then
+            grep -Fx "application-label:'Urgal SAF Preview'" "$tmp/badging"
+            audit_mode=(--saf-manifest "$saf_fixture/fixture_manifest.json")
+          elif [[ "$PERF_PROBE" = "true" ]]; then
             grep -Fx "application-label:'Urgal Perf Preview'" "$tmp/badging"
             audit_mode=(--perf)
           else
@@ -251,7 +304,7 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
           "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > "$tmp/manifest.xml"
           python3 tools/check_urgal_apk.py "$apk" "$tmp/manifest.xml" "$XDG_DATA_HOME/godot/export_templates/4.7.stable/android_debug.apk" "${audit_mode[@]}"
-          python3 - "$apk" "$PERF_PROBE" <<'PY'
+          python3 - "$apk" "$PERF_PROBE" "$SAF_PROBE" <<'PY'
           import io, struct, sys, zipfile
 
           with zipfile.ZipFile(sys.argv[1]) as apk:
@@ -263,38 +316,59 @@ jobs:
               return struct.unpack("<I", settings.read(4))[0]
 
           features = []
+          main_scene = None
           for _ in range(u32()):
               key = settings.read(u32())
               value = settings.read(u32())
-              if key == b"_custom_features":
+              if key in (b"_custom_features", b"application/run/main_scene"):
                   kind, length = struct.unpack_from("<II", value)
                   if kind != 4 or length > len(value) - 8:
-                      raise SystemExit("Unexpected packaged custom-feature list")
-                  features += value[8:8 + length].split(b",")
+                      raise SystemExit("Unexpected packaged diagnostic setting")
+                  raw = value[8:8 + length]
+                  if key == b"_custom_features":
+                      features += raw.split(b",")
+                  else:
+                      main_scene = raw
           if (b"urgal_perf_probe" in features) != (sys.argv[2] == "true"):
               raise SystemExit("Packaged local performance feature does not match the dispatch input")
+          if (b"urgal_saf_probe" in features) != (sys.argv[3] == "true"):
+              raise SystemExit("Packaged SAF diagnostic feature does not match the dispatch input")
+          expected_main = (b"res://diagnostics/android_saf_probe/screen.tscn" if sys.argv[3] == "true"
+                           else b"res://scenes/urgal_main.tscn")
+          if main_scene != expected_main:
+              raise SystemExit("Packaged Android main scene does not match the dispatch input")
           PY
           stage="$(mktemp -d "$RUNNER_TEMP/urgal-audited.XXXXXXXX")"
           install -m 644 "$apk" "$stage/$apk_name"
-          (cd "$stage" && sha256sum "$apk_name" | tee SHA256SUMS && sha256sum -c SHA256SUMS)
+          files=("$apk_name")
+          if [[ "$SAF_PROBE" = "true" ]]; then
+            install -m 644 "$saf_fixture/urgal-saf-witness.zip" "$stage/urgal-saf-witness.zip"
+            files+=("urgal-saf-witness.zip")
+            echo "fixture=$stage/urgal-saf-witness.zip" >> "$GITHUB_OUTPUT"
+          fi
+          (cd "$stage" && sha256sum "${files[@]}" | tee SHA256SUMS && sha256sum -c SHA256SUMS)
           echo "stage=$stage" >> "$GITHUB_OUTPUT"
           echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
           echo "apk_name=$apk_name" >> "$GITHUB_OUTPUT"
           if [[ "$PERF_PROBE" = "true" ]]; then
             echo "Optional local Hy performance probe feature enabled. No device run performed." >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [[ "$SAF_PROBE" = "true" ]]; then
+            echo "Separate SAF debug APK and generated fixture packaged. Actual content provider, cursor, native CPU and device acceptance still require the handset." >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [[ "$SIGLUS_PACKAGING" = "true" ]]; then
             echo "Siglus ARM64 library packaged and audited; no Android dynamic load, SAF, audio, or device run performed." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "Audited asset-free ARM64 debug APK with a temporary signing identity. Device launch and SAF not verified." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Retain only the verified debug APK and checksum
+      - name: Retain verified debug APK, checksum and opt-in generated SAF fixture
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: urgal-preview-arm64-debug${{ steps.audit.outputs.suffix }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ steps.audit.outputs.stage }}/${{ steps.audit.outputs.apk_name }}
             ${{ steps.audit.outputs.stage }}/SHA256SUMS
+            ${{ steps.audit.outputs.fixture }}
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
