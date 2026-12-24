@@ -14,6 +14,8 @@ on:
       - "native/tests/test_siglus_input_observation.cpp"
       - "native/tests/mock_urgal_core.cpp"
       - "tools/runtime_compare/drivers/siglus_native_input_probe.gd"
+      - "tools/runtime_compare/siglus_mwnd_next_fixture.py"
+      - "tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd"
       - "tools/runtime_compare/render_lockstep_diff.py"
       - "tools/runtime_compare/test_render_lockstep_diff.py"
       - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
@@ -62,6 +64,8 @@ on:
       - "native/tests/test_siglus_input_observation.cpp"
       - "native/tests/mock_urgal_core.cpp"
       - "tools/runtime_compare/drivers/siglus_native_input_probe.gd"
+      - "tools/runtime_compare/siglus_mwnd_next_fixture.py"
+      - "tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd"
       - "tools/runtime_compare/render_lockstep_diff.py"
       - "tools/runtime_compare/test_render_lockstep_diff.py"
       - "tools/runtime_compare/verify_siglus_lockstep_e2e.py"
@@ -619,6 +623,54 @@ jobs:
           timeout --kill-after=10s 60s "$URGAL_SIGLUS_EXPLORE_GODOT" --headless --audio-driver Dummy --path . \
             --script res://tools/runtime_compare/drivers/siglus_native_input_probe.gd -- \
             --generated-siglus-observation --game-dir="$TMP_DIR/native-waits"
+
+      - name: Verify generated ordinary Siglus message continuation
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          python3 -B tools/runtime_compare/siglus_mwnd_next_fixture.py "$TMP_DIR/fixture" /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          sha256sum "$TMP_DIR/fixture/Scene.pck" "$TMP_DIR/fixture/Gameexe.ini" "$TMP_DIR/fixture/font/AuditSans.ttf"
+          for i in 1 2; do
+            export XDG_CACHE_HOME="$TMP_DIR/cache-$i" XDG_DATA_HOME="$TMP_DIR/data-$i" XDG_CONFIG_HOME="$TMP_DIR/config-$i"
+            if ! timeout --kill-after=10s 90s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+              --script res://tools/runtime_compare/drivers/siglus_mwnd_next_probe.gd -- \
+              --generated-siglus-mwnd-next "--game-dir=$TMP_DIR/fixture" \
+              > "$TMP_DIR/next-$i.out" 2> "$TMP_DIR/next-$i.err"; then
+              tail -30 "$TMP_DIR/next-$i.out" "$TMP_DIR/next-$i.err"
+              exit 1
+            fi
+          done
+          python3 -B - "$TMP_DIR" <<'PYEOF'
+          from pathlib import Path
+          import hashlib
+          import json
+          import sys
+
+          root = Path(sys.argv[1])
+          sequences, observations = [], []
+          for i in (1, 2):
+              lines = (root / f"next-{i}.out").read_text().splitlines()
+              def read_tag(tag):
+                  values = [json.loads(line[len(tag) + 1:]) for line in lines if line.startswith(tag + " ")]
+                  if len(values) != 1:
+                      raise SystemExit(f"Missing or duplicate {tag}")
+                  return values[0]
+              rows = read_tag("MWND_NEXT_ROWS")
+              phases = read_tag("MWND_NEXT_PHASES")
+              times = read_tag("MWND_NEXT_TIMES")
+              if not len(rows) == len(times) == phases["rows"] or not 1 <= len(rows) <= 360:
+                  raise SystemExit("Incomplete ordinary generated continuation")
+              if not (0 < phases["down"] < phases["release"] == phases["receipt"] < phases["first_new_ink"] < phases["next_wait"] <= len(rows)):
+                  raise SystemExit("Missing actual continuation event order")
+              sequences.append(rows)
+              observations.append({k: v for k, v in phases.items() if not k.endswith("_us")})
+              print("MWND_NEXT_PHASES", json.dumps(phases, sort_keys=True))
+          if sequences[0] != sequences[1] or observations[0] != observations[1]:
+              raise SystemExit("Independent ordinary continuation observations differ")
+          digest = hashlib.sha256(json.dumps(sequences[0], separators=(",", ":")).encode()).hexdigest()
+          print(f"MWND_NEXT_CURRENT_GENERATED_PASS frames={len(sequences[0])} rows_sha256={digest}")
+          PYEOF
 
       - name: Report publisher benchmark scope
         run: |

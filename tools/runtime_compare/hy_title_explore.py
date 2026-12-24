@@ -13,15 +13,17 @@ import sys
 
 from capture_hy_inline import (TITLE_TIMEOUT, WAIT_TIMEOUT, NativeLaunchRefused, owned_hy_child,
                                verified_runtime)
-from compare import EXPLORE_REASONS, Refused, explore, load_profile
+from compare import (EXPLORE_REASONS, Refused, _discovery_view, _header, _read_action_trace,
+                     _state_key, explore, load_profile)
 from native.hy_sr_dispatch import FINGERPRINT
-from native.hy_sr_title_pointer import (SUPPORTED_ACTIONS, ClosedOfferWaiter, TitleOfferChanged,
+from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWaiter, TitleOfferChanged,
                                         TitleOfferHostDeadline, read_title_arm_audit, read_title_offer_audit,
                                         run_title_action, wait_closed_title_offer)
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import observe_owned_window
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
-from title_channel import HY_AUTHORED_ADAPTER, scene_state, start_hy_authored_title_port
+from title_channel import (HY_AUTHORED_ADAPTER, HY_STATES, accepted_action, scene_state,
+                           start_hy_authored_title_port)
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 REFUSALS = frozenset({
@@ -182,8 +184,10 @@ class OriginalTitle:
             self.diagnostics["action"]["pointer_audit"] = pointer_audit
 
         # Native semantic observation does not certify which host input was
-        # consumed or a complete comparable delivered window. Do not invent
-        # an action.accepted row, drive the right child, or call this a pass.
+        # consumed or a complete comparable delivered window. Never return
+        # an action.accepted row to the strict explorer. The opted-in
+        # diagnostic may separately observe the ordinary right destination
+        # after this owned original closes; it does not change this refusal.
         raise Refused("explore_action_receipt")
 
 
@@ -230,10 +234,91 @@ def start_hy_original_title(game, profile, diagnostics, progress):
                 "original_close", reason="offer_rpc_waiter_unreleased")
 
 
+def _native_semantic_destination(action):
+    """Only a closed exact Free Play callback plus separately ready selector.
+
+    This is a semantic observation, not a receipt for the host's gesture.
+    The native-only path has no sampled release FIFO identity.
+    """
+    if type(action) is not dict or action.get("action") != "free_play":
+        return None
+    audit = action.get("pointer_audit")
+    native = audit.get("native") if type(audit) is dict else None
+    fields = {"status", "release", "callback", "selector", "empty_closes", "close_pending"}
+    if (type(native) is not dict or native.get("close_pending") is not False
+            or type(native.get("empty_closes")) is not int or not 0 <= native["empty_closes"] <= 255):
+        return None
+    signs = (native.get("status"), native.get("release"), native.get("callback"), native.get("selector"))
+    if (set(action) == {"status", "action", "selector_ready", "host_attributed", "pointer_audit"}
+            and action["status"] == "native_observed" and action["host_attributed"] is False
+            and action["selector_ready"] is True and set(native) == fields
+            and signs == ("selector_ready", "observed", "returned", "ready")):
+        return "closed_native_release_callback"
+    only = native.get("native_only")
+    if (set(action) == {"status", "action", "reason", "pointer_audit"}
+            and action["status"] == "unverified" and action["reason"] == "inline_title_action_native_unverified"
+            and set(native) == fields | {"native_only"} and native["empty_closes"] > 0
+            and signs == ("refused", "callback_outside", "outside_scoped", "not_attempted")
+            and type(only) is dict and set(only) == {"callback", "selector", "host_attributed"}
+            and only["callback"] == "same_empty_pump_returned" and only["selector"] == "ready"
+            and only["host_attributed"] is False):
+        return "same_empty_pump_callback"
+    return None
+
+
+def _observe_semantic_destination(profile, port, diagnostics, action, progress):
+    source = _native_semantic_destination(action)
+    if (source is None or diagnostics.get("owned_close_completed") is not True
+            or diagnostics.get("original_cleanup_failure") or diagnostics.get("original_failure")
+            or diagnostics.get("title_candidates") != PAIR):
+        return None
+    result = {"status": "port_unverified", "action": "free_play",
+              "original": {"native_observation": source, "scene": "song_select",
+                           "host_attributed": False, "catalog_complete": False},
+              "strict_comparison": "not_run", "render_comparison": "not_run"}
+    phase = "port_offer"
+    try:
+        # Same parked right child from the matching inspected title, with
+        # the original already closed. Its normal viewport driver performs
+        # its own live owner/target recheck before sending any input.
+        view = _discovery_view(profile, port)
+        if (_header(profile, "right", port.header) != "ready"
+                or view != (_state_key(scene_state("title")), tuple(sorted(PAIR)), False)
+                or not callable(port.actions.get("free_play"))):
+            raise Refused("explore_view")
+        phase = "port_action"
+        progress("port_semantic_action")
+        rows = _read_action_trace(profile, "right", port.actions["free_play"])
+        if len(rows) != 2 or rows[0] != accepted_action("free_play"):
+            raise Refused("explore_action_receipt")
+        scene = rows[-1]["fields"].get("scene")
+        phase = "port_settlement"
+        if (scene not in HY_STATES or rows[-1] != scene_state(scene)
+                or _discovery_view(profile, port) != (_state_key(rows[-1]), (), True)):
+            raise Refused("explore_settlement")
+        # The right terminal is a bounded channel leaf, not the end of the
+        # game. Both catalogs and all cross-side frame windows are unknown.
+        progress("port_semantic_ready")
+        result["port"] = {"action_accepted": True, "scene": scene,
+                          "cpu_settled": True, "catalog_complete": False}
+        result["status"] = ("same_semantic_destination" if scene == result["original"]["scene"]
+                            else "different_semantic_destination")
+    except Exception:
+        # Fixed diagnostic label only. A missing or unsealed port response
+        # is unknown, not evidence of a different destination.
+        result["reason"] = phase
+    return result
+
+
 @contextmanager
-def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, progress):
+def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, progress,
+                   semantic_observation=False):
     phase = "port_validate"
     body_error = None
+    prior_action = diagnostics.get("action")
+    advisory = None
+    if semantic_observation:
+        diagnostics.pop("semantic_observation", None)
 
     def advance(step):
         nonlocal phase
@@ -245,6 +330,12 @@ def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, pro
                                           project=project, progress=advance) as port:
             try:
                 yield port
+                # The strict explorer has already refused the left action.
+                # In this right-first scope the left owner has closed; never
+                # use an older attempt's observation or a historical log.
+                current_action = diagnostics.get("action")
+                if semantic_observation and current_action is not prior_action:
+                    advisory = _observe_semantic_destination(profile, port, diagnostics, current_action, advance)
             except Exception as exc:
                 body_error = exc
                 # The child is parked at the authenticated offer. Request its
@@ -258,6 +349,8 @@ def _observed_port(godot, profile, game, *, port_tree, project, diagnostics, pro
                 else:
                     progress("port_abort_closed")
                 raise
+        if advisory is not None:
+            diagnostics["semantic_observation"] = advisory  # right owner closed as well
     except Exception as exc:
         if body_error is not None:
             if exc is not body_error:
@@ -316,8 +409,8 @@ def outcome(game, godot, run, codec, *, root=ROOT):
         phase = "explore"
         report = explore(profile, partial(start_hy_original_title, game, profile, diagnostic, progress),
                          partial(_observed_port, godot, profile, game, port_tree=tree, project=root,
-                                 diagnostics=diagnostic, progress=progress), max_edges=1, max_depth=1,
-                         prepare_right_first=True)
+                                 diagnostics=diagnostic, progress=progress, semantic_observation=True),
+                         max_edges=1, max_depth=1, prepare_right_first=True)
         code = smoke_exit(report, diagnostic)
     except Exception as exc:
         failure = _failure(phase, exc)
