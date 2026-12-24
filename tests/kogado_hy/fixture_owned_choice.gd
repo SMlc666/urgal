@@ -5,7 +5,11 @@ const IMAGE := ["c73bdfb38bb6e8b533de3e3f2a91e768d1358066106c0293dc444991924da80
 	"0da4246254b4b1ee5f577ef836c6d6ad508df2f5c797a2f033b8ae9a97f74860"]
 
 
-static func script_image(mutation: int) -> PackedByteArray:
+const RELOCATED_IMAGE := "bd1acf7190a0975e1af4f63071888dcf46e179079e0e8876730c23c70d2af96f"
+const RELOCATION := 14
+
+
+static func script_image(mutation: int, relocated := false) -> PackedByteArray:
 	# PRINT/WAIT, duplicate captions at slots 0 and 2, then JZ to the shelter.
 	var body := "01000300000040004900010001000000010000000000010002000000010000000000780004003e000000".hex_decode()
 	if mutation == 1:
@@ -15,6 +19,11 @@ static func script_image(mutation: int) -> PackedByteArray:
 	# Both story successors render exactly the same text.
 	body.append_array(("0100010000000100ca00000024000100050000000100000000000100000000000100000000007800"
 		+ "02004200010004000000400049000f0001000100000001006500000024004200010004000000400049000f00").hex_decode())
+	if relocated:
+		var padding := PackedByteArray()
+		padding.resize(RELOCATION) # Generated no-ops, not a new route.
+		padding.append_array(body)
+		body = padding
 	return _script_image(body, ["Same caption", "Same caption", "Before choice", "Same visible successor", "Continue"])
 
 
@@ -71,19 +80,21 @@ static func _script_image(body: PackedByteArray, words: Array[String]) -> Packed
 	return data
 
 
-static func projection(vm: SR01ScriptVM, offer: Dictionary, mutation: int) -> Dictionary:
-	if vm.authored_image_sha.hex_encode() != IMAGE[mutation] or vm.script_id != 1 or not vm.call_stack.is_empty():
+static func projection(vm: SR01ScriptVM, offer: Dictionary, mutation: int, relocated := false) -> Dictionary:
+	var delta := RELOCATION if relocated else 0
+	var image: String = RELOCATED_IMAGE if relocated else IMAGE[mutation]
+	if vm.authored_image_sha.hex_encode() != image or vm.script_id != 1 or not vm.call_stack.is_empty():
 		return {}
 	if not offer.is_empty():
-		if offer.site == 51 and offer.operands == PackedInt64Array([1, 0, 2, 0]) and offer.enabled_mask == 5:
+		if offer.site == 51 + delta and offer.operands == PackedInt64Array([1, 0, 2, 0]) and offer.enabled_mask == 5:
 			return {"site": "fork"}
-		if offer.site == 97 and offer.operands == PackedInt64Array([5, 0, 0, 0]) and offer.enabled_mask == 1 and vm.vars[1] == 202:
+		if offer.site == 97 + delta and offer.operands == PackedInt64Array([5, 0, 0, 0]) and offer.enabled_mask == 1 and vm.vars[1] == 202:
 			return {"site": "crossing"}
 		return {}
-	if vm.pc == 27 and vm.vars[1] == 0:
+	if vm.pc == 27 + delta and vm.vars[1] == 0:
 		return {"site": "approach", "advance": true}
-	if vm.pc == 113 and vm.vars[1] == 202:
+	if vm.pc == 113 + delta and vm.vars[1] == 202:
 		return {"site": "bridge"}
-	if vm.pc == 141 and vm.vars[1] == 101:
+	if vm.pc == 141 + delta and vm.vars[1] == 101:
 		return {"site": "shelter"}
 	return {}
