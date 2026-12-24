@@ -226,6 +226,170 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 self.assertEqual(result["results"][1]["first"], {"kind": "explore_action_receipt", "side": "left"})
                 self.assertEqual(adapter.smoke_exit(result, self.diag), 3 if status == "armed" else 2)
 
+
+    def test_historical_native_only_semantic_observation_not_a_host_receipt(self):
+        # Public run 423, job 157271105281. No old record is ever sent to a player.
+        native = {"status": "refused", "release": "callback_outside", "callback": "outside_scoped",
+                  "selector": "not_attempted", "empty_closes": 1, "close_pending": False,
+                  "native_only": {"callback": "same_empty_pump_returned", "selector": "ready",
+                                  "host_attributed": False}}
+        action = {"status": "unverified", "action": "free_play", "reason": "inline_title_action_native_unverified",
+                  "pointer_audit": {"native": native}}
+        self.assertEqual(adapter._native_semantic_destination(action), "same_empty_pump_callback")
+        for delta in ({"close_pending": True}, {"empty_closes": 0}, {"callback": "outside_receiver"},
+                      {"native_only": {**native["native_only"], "selector": "pending"}},
+                      {"native_only": {**native["native_only"], "host_attributed": True}},
+                      {"native_only": {**native["native_only"], "selector": "unverified"}}):
+            state = {**action, "pointer_audit": {"native": {**native, **delta}}}
+            self.assertIsNone(adapter._native_semantic_destination(state))
+        self.assertIsNone(adapter._native_semantic_destination({**action, "action": "start"}))
+
+    def test_semantic_advisory_uses_only_current_owned_native_observation_and_port_receipt(self):
+        # The actual production OriginalTitle/run_title_action host reducer
+        # observes generated provider replies. The real TitlePort protocol
+        # consumes a generated child pipe. No stock assets or Godot launch.
+        for native_kind, right_kind in (("native_only", "song_select"), ("native_only", "story_wait"),
+                                        ("observed", "song_select"), ("refused", "song_select"),
+                                        ("native_only", "stale"), ("native_only", "bad_receipt"),
+                                        ("native_only", "cleanup"), ("native_only", "left_cleanup")):
+            with self.subTest(native_kind=native_kind, right_kind=right_kind):
+                self.diag.clear()
+                self.pids.clear()
+                self.apis.clear()
+                self.closed.clear()
+                ports, requests = [], []
+
+                @contextmanager
+                def owned_with_observation(*args, **kwargs):
+                    with self.owned(*args, **kwargs) as live:
+                        api = live.ui.exports_sync
+                        api.await_closed_title_arm.return_value = {"status": "armed", "id": live.pid, "point": [61, 212]}
+                        api.admit_title_down.return_value = {"id": live.pid, "admitted": True, "reason": "admitted",
+                                                            "closes": 1, "matches": 1}
+                        api.admit_title_up.return_value = {"id": live.pid, "admitted": True, "reason": "admitted",
+                            "closes": 1, "matches": 1, "sample": "matched", "loss": "none", "current": None,
+                            "shape": "flat"}
+                        baseline = {"id": live.pid, "release": "observed", "callback": "returned",
+                                    "selector": "ready", "empty_closes": 0, "close_pending": False}
+                        if native_kind == "observed":
+                            api.title_action_result.return_value = {
+                                "observed": True, "selector_ready": True, "refused": False, "audit": baseline}
+                        elif native_kind == "refused":
+                            api.title_action_result.return_value = {"observed": False, "selector_ready": False,
+                                "refused": True, "audit": dict(baseline, release="queue_type", callback="none",
+                                                               selector="not_attempted")}
+                        else:
+                            opened = dict(baseline, release="callback_outside", callback="outside_scoped",
+                                          selector="not_attempted", close_pending=True)
+                            closed = dict(opened, empty_closes=1, close_pending=False)
+                            only = {"callback": "same_empty_pump_returned", "selector": "pending",
+                                    "host_attributed": False}
+                            api.title_action_result.side_effect = [
+                                {"observed": False, "selector_ready": False, "refused": True, "audit": row}
+                                for row in (opened, dict(closed, native_only=only),
+                                            dict(closed, native_only={**only, "selector": "ready"}))]
+                        yield live
+                    if live.pid == 92 and right_kind == "stale":
+                        ports[-1].proc.poll.return_value = 0
+                    if live.pid == 92 and right_kind == "left_cleanup":
+                        raise PermissionError("/private/original_cleanup")
+
+                @contextmanager
+                def right_factory(*args, **kwargs):
+                    nonce = str(len(ports)+1) * 32
+                    proc = Mock()
+                    proc.poll.return_value = None
+                    proc.wait.return_value = 0
+                    with patch.object(title_channel.TitlePort, "_read_pipe", lambda _port: None):
+                        port = title_channel.TitlePort(proc, title_channel._HY_AUTHORED, nonce,
+                                                     {"schema": 1, **self.profile["right"], "status": "ready"}, None)
+                    ports.append(port)
+                    def record(**fields):
+                        port.output.put(json.dumps({"nonce": nonce, **fields}).encode())
+                    record(kind="offer", enabled=["start", "free_play"])
+                    port.read_offer()
+
+                    def send(data):
+                        requests.append(data)
+                        # The original is closed before either ordinary port
+                        # action or initial discovery-only close is issued.
+                        self.assertEqual(self.closed, self.pids)
+                        if data.endswith(b":X"):
+                            record(kind="closed")
+                        elif right_kind == "bad_receipt":
+                            record(kind="action", accepted="start", scene="song_select")
+                        else:
+                            record(kind="action", accepted="free_play",
+                                   scene="song_select" if right_kind == "cleanup" else right_kind)
+                        port.output.put(None)
+                        proc.poll.return_value = 0
+                        return len(data)
+                    proc.stdin.write.side_effect = send
+                    yield port
+                    port.close()
+                    if len(ports) == 2 and right_kind == "cleanup":
+                        kwargs["progress"]("port_process_cleanup")
+                        raise PermissionError("/private/cleanup")
+
+                def tap(pid, **kw):
+                    self.assertEqual(pid, 92)
+                    self.assertTrue(kw["before_press"]() and kw["before_release"]())
+
+                with patch.object(adapter, "verified_runtime", return_value=(None,) * 4), \
+                        patch.object(adapter, "owned_hy_child", side_effect=owned_with_observation), \
+                        patch.object(native_pointer, "observe_owned_window", return_value="foreground_expected"), \
+                        patch.object(native_pointer, "foreground_owned_client", return_value=8), \
+                        patch.object(native_pointer, "tap_owned_client", side_effect=tap), \
+                        patch.object(adapter, "start_hy_authored_title_port", side_effect=right_factory):
+                    result = explore(self.profile, lambda: adapter.start_hy_original_title(
+                        "staged", self.profile, self.diag, lambda _: None), partial(
+                        adapter._observed_port, Path(adapter.__file__), self.profile, adapter.ROOT,
+                        port_tree=self.profile["right"]["fingerprint"], project=adapter.ROOT,
+                        diagnostics=self.diag, progress=lambda _: None, semantic_observation=True),
+                        max_edges=1, max_depth=1, prepare_right_first=True)
+                eligible = native_kind != "refused" and right_kind not in ("stale", "left_cleanup")
+                self.assertEqual(requests, [b"1"*32+b":X", b"2"*32+(b":F" if eligible else b":X")])
+                self.assertEqual(self.closed, [91, 92])
+                self.assertEqual(result["status"], "not_run")
+                if right_kind not in ("cleanup", "left_cleanup"):
+                    self.assertEqual(result["results"][1]["first"], {"kind": "explore_action_receipt", "side": "left"})
+                advisory = self.diag.get("semantic_observation")
+                if native_kind == "refused" or right_kind in ("cleanup", "left_cleanup"):
+                    self.assertIsNone(advisory)
+                else:
+                    self.assertEqual((advisory["strict_comparison"], advisory["render_comparison"]), ("not_run", "not_run"))
+                    self.assertIs(advisory["original"]["host_attributed"], False)
+                    if right_kind in ("stale", "bad_receipt"):
+                        self.assertEqual(advisory["status"], "port_unverified")
+                        self.assertNotIn("port", advisory)
+                    else:
+                        self.assertEqual(advisory["status"], "same_semantic_destination" if right_kind == "song_select"
+                                         else "different_semantic_destination")
+                        self.assertEqual(advisory["port"], {"action_accepted": True, "scene": right_kind,
+                                                           "cpu_settled": True, "catalog_complete": False})
+                self.assertEqual(adapter.smoke_exit(result, self.diag), 3 if native_kind == "observed" else 2)
+
+
+    def test_semantic_followup_never_reuses_old_observation(self):
+        # Even a structurally valid prior native observation must not launch
+        # a port action in a new pair that has emitted no new source action.
+        old = {"status": "native_observed", "action": "free_play", "selector_ready": True,
+               "host_attributed": False, "pointer_audit": {"native": {
+                   "status": "selector_ready", "release": "observed", "callback": "returned",
+                   "selector": "ready", "empty_closes": 0, "close_pending": False}}}
+        self.diag.update(action=old, owned_close_completed=True, title_candidates=["start", "free_play"])
+        right = RightTitle(self.profile, ["start", "free_play"])
+        @contextmanager
+        def factory(*args, **kwargs):
+            yield right
+        with patch.object(adapter, "start_hy_authored_title_port", side_effect=factory):
+            with adapter._observed_port(Path(adapter.__file__), self.profile, adapter.ROOT,
+                    port_tree=self.profile["right"]["fingerprint"], project=adapter.ROOT,
+                    diagnostics=self.diag, progress=lambda _: None, semantic_observation=True):
+                self.assertEqual(adapter._native_semantic_destination(old), "closed_native_release_callback")
+        right.never_send.assert_not_called()
+        self.assertNotIn("semantic_observation", self.diag)
+
     def test_real_host_failure_preserves_only_scoped_pointer_evidence(self):
         class Window(UncoalescedMoveTests.Motion):
             def GetClientRect(self, _, rect):

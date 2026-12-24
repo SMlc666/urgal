@@ -119,10 +119,11 @@ Unknown Start coverage is explicit; the rest of the original Title is
 outside this scope.
 
 The diagnostic reports any captured native Free Play callback and
-independently input-ready selector. It currently withholds the stricter
-comparative action window, so it does not send a corresponding right
-gesture or call the edge a parity pass. Exit 3 means a complete native
-observation with that deliberate comparison refusal, not a test pass.
+independently input-ready selector. It withholds the stricter comparative
+action window: the generic explorer does not credit the action or send a
+corresponding right gesture from an unproved left acceptance. Exit 3 still
+means a complete native observation with that deliberate comparison
+refusal, not a test pass.
 If the release queue was sampled empty, a separate optional `native_only`
 result can show that the exact Title callback entered and returned once in
 that same owned pump, with the freshly rechecked hold at entry and an idle
@@ -134,6 +135,30 @@ pump. This is only a native callback and sequel observation; it preserves
 `callback_outside`, `host_attributed=false`, the strict comparison refusal
 and exit 2. Unreadable, duplicate, changed, unclosed or late evidence cannot
 earn readiness. Do not infer sender identity from the Windmill or selector.
+
+The same existing owner-dispatched lane can separately report a non-gating
+`semantic_observation` after a newly observed exact Free Play callback and
+independently closed active selector (including a qualified native-only
+observation) in that attempt. After the owned original closes successfully,
+it checks the same retained, independently authenticated Godot Title offer.
+Only the ordinary right Free Play pointer action is allowed, once; the
+existing right adapter rechecks its live owner and target and requires its
+own real dispatch receipt and fresh CPU-settled destination. A difference
+between the observed source selector and the independently settled right
+scene is a semantic destination advisory. A missing, ambiguous, stale or
+unsealed receipt or failed cleanup cannot qualify that relation. No old
+public receipt causes a host action. Both strict and render comparison
+remain `not_run`, original host attribution remains false, both catalogs
+remain incomplete, and no descendant action is offered by this diagnostic.
+The original and right transition windows have not been compared.
+
+For example, [run 423](https://github.com/SMlc666/urgal/actions/runs/50945236507/job/157271105281)
+reported `same_empty_pump_returned` and `selector: ready`, with
+`host_attributed: false` and completed owned cleanup. It remains a real
+historical original-only semantic observation, not a host acceptance or a
+paired result; no further right gesture was issued in that run. Generated
+provider and ordinary right channel controls exercise the new follow-up,
+not stock execution.
 
 No Drive fallback, save-slot operations, WGC, or raw artifacts are added.
 The passive title-census profile remains read-only and unchanged.
