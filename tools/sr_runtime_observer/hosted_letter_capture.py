@@ -9,7 +9,7 @@ import time
 
 import native_opening_calibration as cal
 import opening_pair
-from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved
+from opening_escape_stable import Acquired, Interval, NS_MS, Unobserved, sampled_interval_separations
 from opening_escape_x11 import record_scope
 from opening_first_route import OwnedOpeningWindow, VirtualOpeningWindow, opening_refs
 from opening_letter_route import (Bracket, CELL, INTERLUDE, State, TARGET, WAITS,
@@ -182,3 +182,29 @@ def published(row):
               or not valid_timing(side["down_to_ink_ms"], side["release_to_ink_ms"])):
             return None
     return row
+
+
+def sampled_advisory(row, *, run_id):
+    """One historical first-ink candidate with two agreeing input anchors."""
+    if (type(run_id) is not str or not 1 <= len(run_id) <= 20
+            or not run_id.isascii() or not run_id.isdecimal() or run_id.startswith("0")):
+        return None
+    admitted = published(row)
+    if admitted is None or any(side["status"] != "OBSERVED" for side in admitted.values()):
+        return None
+    candidates = sampled_interval_separations(
+        admitted["original"], admitted["port"], ("down_to_ink_ms", "release_to_ink_ms"))
+    # The two brackets describe the same ink event, not two differences. A
+    # variable hold could change the order under one anchor; do not conflate.
+    if (candidates is None or len(candidates) != 2
+            or candidates[0]["earlier_qualified_interval"] != candidates[1]["earlier_qualified_interval"]):
+        return None
+    down, release = candidates
+    return {"status": "advisory", "scope": "historical_same_run",
+            "source_run_id": run_id, "source": "hy_a01_letter_continuation_x11_nosync",
+            "window": "owned_app_window_optical", "language": "unmodified_japanese_desktop",
+            "anchor": "x_server_button1_down_receipt",
+            "metric_semantics": "first_qualified_ink_acquisition_not_actual_onset",
+            "comparison_status": "not_run", "current_build_status": "not_run",
+            "candidates": [{**down, "same_ink_corroboration": {
+                "anchor": "x_server_button1_release_receipt", **release}}]}

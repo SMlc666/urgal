@@ -48,6 +48,53 @@ PORT_1 = State(250, "reveal", glyphs=1)
 NATIVE = State(250, "reveal")
 
 
+class HistoricalFirstInkAdvisory(unittest.TestCase):
+    def test_public_run_first_ink_is_one_candidate_with_two_anchors(self):
+        # Public scalar only, run 49730745988 / job 153196022657.
+        row = {"original": {"status": "OBSERVED", "down_to_ink_ms": [214, 229],
+                            "release_to_ink_ms": [154, 169]},
+               "port": {"status": "OBSERVED", "down_to_ink_ms": [164, 180],
+                        "release_to_ink_ms": [104, 120]}}
+        before = deepcopy(row)
+        self.assertEqual(hosted.sampled_advisory(row, run_id="49730745988"), {
+            "status": "advisory", "scope": "historical_same_run",
+            "source_run_id": "49730745988", "source": "hy_a01_letter_continuation_x11_nosync",
+            "window": "owned_app_window_optical", "language": "unmodified_japanese_desktop",
+            "anchor": "x_server_button1_down_receipt",
+            "metric_semantics": "first_qualified_ink_acquisition_not_actual_onset",
+            "comparison_status": "not_run", "current_build_status": "not_run",
+            "candidates": [{"metric": "down_to_ink_ms", "original_ms": [214, 229],
+                            "port_ms": [164, 180], "earlier_qualified_interval": "port",
+                            "minimum_gap_ms": 34, "same_ink_corroboration": {
+                "anchor": "x_server_button1_release_receipt", "metric": "release_to_ink_ms",
+                "original_ms": [154, 169], "port_ms": [104, 120],
+                "earlier_qualified_interval": "port", "minimum_gap_ms": 34}}]})
+        self.assertEqual(row, before)
+        self.assertIsNotNone(hosted.published(row))
+        reverse = {"original": row["port"], "port": row["original"]}
+        candidate, = hosted.sampled_advisory(reverse, run_id="1")["candidates"]
+        self.assertEqual(candidate["earlier_qualified_interval"], "original")
+        self.assertEqual(candidate["same_ink_corroboration"]["earlier_qualified_interval"], "original")
+        touch = deepcopy(row)
+        touch["original"]["down_to_ink_ms"] = [180, 229]
+        self.assertIsNotNone(hosted.published(touch))
+        self.assertIsNone(hosted.sampled_advisory(touch, run_id="1"))
+        contrary = deepcopy(row)
+        contrary["original"]["release_to_ink_ms"] = [100, 115]
+        contrary["port"]["release_to_ink_ms"] = [130, 145]
+        self.assertIsNotNone(hosted.published(contrary))
+        self.assertIsNone(hosted.sampled_advisory(contrary, run_id="1"))
+        partial = {"original": {"status": "NOT_RUN", "stage": "first_ink_unobserved"},
+                   "port": row["port"]}
+        self.assertIsNotNone(hosted.published(partial))
+        self.assertIsNone(hosted.sampled_advisory(partial, run_id="1"))
+        malformed = deepcopy(row)
+        malformed["port"]["release_to_ink_ms"] = [True, 120]
+        self.assertIsNone(hosted.sampled_advisory(malformed, run_id="1"))
+        for run_id in (None, "", "1/raw"):
+            self.assertIsNone(hosted.sampled_advisory(row, run_id=run_id))
+
+
 class VisualWitness(unittest.TestCase):
     def setUp(self):
         self.clear = make(40, 48, WAIT)

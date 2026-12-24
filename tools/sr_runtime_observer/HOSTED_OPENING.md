@@ -447,3 +447,15 @@ on state transitions and the capture/observation cadence can perturb the
 measured interval; interpret it as instrumented acquisition evidence. The ordinary five-checkpoint verdict
 does not depend on optional continuation success. This mode does not fetch,
 upload, reseal or save the original, and never publishes raw capture data.
+
+The same non-gating `OPENING_SAMPLED_INTERVAL_ADVISORY` used for Album EXIT
+can also report one first-ink candidate when both top-level letter roles
+are fully observed and disjoint sampled bounds agree in direction under
+the down and release anchors. The release bounds are corroboration for
+one event, not another defect. [Historical run 49730745988](https://github.com/SMlc666/urgal/actions/runs/49730745988/job/153196022657)
+reported original 214–229 ms vs port 164–180 ms from down, and original
+154–169 ms vs port 104–120 ms from release. Both sampled interval
+separations are at least 34 ms. The advisory leaves the original opening
+verdict unchanged and the continuation/current-build acceptance
+`not_run`; it neither measures actual ink onset nor diagnoses the
+reported Android Chinese-patch lag.

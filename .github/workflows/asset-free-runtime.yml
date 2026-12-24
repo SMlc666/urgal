@@ -553,6 +553,9 @@ jobs:
           /usr/bin/python3 -m unittest discover -s tests -p test_compare_checkpoints.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_audio_replay.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_hosted_opening.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_album_exit.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_escape_stable.py
+          /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_letter_route.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_cache_seed.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_c10_phase.py
           /usr/bin/python3 -B -m unittest discover -s tools/sr_runtime_observer -p test_opening_a01_port_five_graphical.py

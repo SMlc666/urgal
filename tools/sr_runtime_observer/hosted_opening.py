@@ -2516,6 +2516,11 @@ def main():
         print(channel + "=" + json.dumps(free_play_details, separators=(",", ":")))
     if album_exit_details is not None:
         print("OPENING_ALBUM_EXIT=" + json.dumps(album_exit_details, separators=(",", ":")))
+        if stage == "album_exit":
+            from opening_album_exit import sampled_advisory
+            advisory = sampled_advisory(album_exit_details, run_id=os.environ.get("GITHUB_RUN_ID"))
+            if advisory is not None:
+                print("OPENING_SAMPLED_INTERVAL_ADVISORY=" + json.dumps(advisory, separators=(",", ":")))
     if title_click_details is not None:
         print("OPENING_TITLE_CLICK=" + json.dumps(title_click_details, separators=(",", ":")))
     if title_hover_details is not None:
@@ -2524,6 +2529,12 @@ def main():
         print("OPENING_ESCAPE_PANEL=" + json.dumps(opening_details["escape_panel"], separators=(",", ":")))
     if "letter_continuation" in opening_details:
         print("OPENING_LETTER_CONTINUATION=" + json.dumps(opening_details["letter_continuation"], separators=(",", ":")))
+        if (status, stage) == ("PASS", "first_visual_pause"):
+            from hosted_letter_capture import sampled_advisory
+            advisory = sampled_advisory(opening_details["letter_continuation"],
+                                        run_id=os.environ.get("GITHUB_RUN_ID"))
+            if advisory is not None:
+                print("OPENING_SAMPLED_INTERVAL_ADVISORY=" + json.dumps(advisory, separators=(",", ":")))
     if port_natural_pc134 and story_details is None:
         from hosted_port_natural_pc134 import actor_result, result
         story_details = actor_result("worker_not_run") if port_natural_room else result("worker_not_run")
