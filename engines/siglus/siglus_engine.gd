@@ -95,6 +95,36 @@ func get_supported_titles() -> PackedStringArray:
 	])
 
 
+# Recognition does not admit mobile playback. Keep the product gate closed
+# until the real Android provider and normal runtime pass device acceptance.
+func matches_mobile_directory(path: String) -> bool:
+	return not _mobile_family(path).is_empty()
+
+
+func validate_mobile_directory(path: String) -> Dictionary:
+	var family := _mobile_family(path)
+	if family.is_empty():
+		return {"ok": false, "reason": "未找到可识别的 Siglus 系游戏文件布局。"}
+	if family == "uk2":
+		return {"ok": false, "reason": "已识别 UK2 文件布局，但此引擎尚未支持正常游戏运行。"}
+	var label := String({"siglus": "SiglusEngine", "reallive": "RealLive", "avg32": "AVG32"}.get(family, family))
+	return {"ok": false, "reason": "已识别 %s 文件布局，但 Android SAF 目录读取与游戏运行尚未完成真机验收，暂不支持移动端启动。" % label}
+
+
+func _mobile_family(path: String) -> String:
+	var details: Dictionary = probe_game_dir(path).get("details", {})
+	var family := String(details.get("family", ""))
+	if family != "siglus":
+		return family
+	# A lone generic Gameexe.dat is only a weak desktop hint. It must not
+	# veto another playable mobile adapter; a Scene.pck marker identifies
+	# the layout, but still does not validate the game's contents.
+	for marker: String in details.get("markers", PackedStringArray()):
+		if marker.to_lower() == "scene.pck":
+			return family
+	return ""
+
+
 func bind_framebuffer(p_fb: UrgalFramebuffer) -> void:
 	framebuffer = p_fb
 	if framebuffer != null:

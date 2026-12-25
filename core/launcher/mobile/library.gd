@@ -209,7 +209,8 @@ func _present(title := "") -> void:
 		var display_title := title if not title.is_empty() else String(entry.get("title", _last_title))
 		_heading.text = display_title
 		var parts := PackedStringArray()
-		var eng_label := Store.engine_label(String(entry.get("engine_id", _last_engine_id)))
+		var preview_engine := _last_engine_id if not _last_engine_id.is_empty() else String(entry.get("engine_id", ""))
+		var eng_label := Store.engine_label(preview_engine)
 		if not eng_label.is_empty():
 			parts.append(eng_label)
 		var play_sec := int(entry.get("play_seconds", 0))

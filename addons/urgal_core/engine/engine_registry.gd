@@ -74,7 +74,10 @@ func inspect_mobile_directory(path: String) -> Dictionary:
 		matched = candidate
 	if matched == null:
 		return {"ok": false, "reason": "没有找到可在移动端打开的游戏。请确认文件已解压，并选择游戏的主目录。"}
-	return matched.validate_mobile_directory(path)
+	var result := matched.validate_mobile_directory(path)
+	if bool(result.get("ok", false)):
+		result["engine_id"] = matched.get_engine_id()
+	return result
 
 
 func configure_mobile_library(library: Control) -> void:

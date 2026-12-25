@@ -51,6 +51,78 @@ func _wait_ready(view: Variant) -> void:
 	_check(false, "Timed out waiting for mobile picker")
 
 
+func _write_probe_marker(path: String, bytes: PackedByteArray) -> void:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	_check(file != null, "Write generated directory marker")
+	if file != null:
+		file.store_buffer(bytes)
+		file.close()
+
+
+func _check_siglus_mobile_preflight(host: UrgalLauncher, view: Variant, grants: Grants,
+		base: String, hy: String, tree: String, locations: Dictionary) -> void:
+	# These are generated layout markers, not executable Siglus games. A
+	# mapped synthetic tree exercises the ordinary picker path; it is not a
+	# physical Android document-provider acceptance.
+	var previous := view.store.games.duplicate(true) as Dictionary
+	var prior_grants := [grants.saved, grants.writes, grants.attempts, grants.valid]
+	var prior_current: String = view.current
+	var cases := [
+		["siglus_dat", "siglus", "SiglusEngine", {"Scene.pck": "PCK", "Gameexe.dat": "DAT"}],
+		["siglus_generated", "siglus", "SiglusEngine", {"Scene.pck": "PCK", "Gameexe.ini": "INI"}],
+		["siglus_lower", "siglus", "SiglusEngine", {"scene.pck": "PCK"}],
+		["reallive", "reallive", "RealLive", {"Gameexe.ini": "INI", "SEEN0000.TXT": "d0010000".hex_decode()}],
+		["avg32", "avg32", "AVG32", {"Gameexe.ini": "INI", "DAT/SEEN0000.TXT": "TPC32"}],
+		["uk2", "uk2", "UK2", {"UK2.CFG": "generated marker"}],
+	]
+	for spec: Array in cases:
+		var path := base.path_join(String(spec[0]))
+		var uri := "content://synthetic/tree/storage%%3A%s" % String(spec[0])
+		var files: Dictionary = spec[3]
+		for leaf: String in files:
+			var raw: Variant = files[leaf]
+			var bytes: PackedByteArray = raw if raw is PackedByteArray else String(raw).to_utf8_buffer()
+			_write_probe_marker(path.path_join(leaf), bytes)
+		var detected := host.registry.detect_game(path)
+		_check(detected.get("engine_id") == "siglus" and detected.details.get("family") == spec[1],
+			"Generated %s marker follows the ordinary detector" % spec[0])
+		var direct := host.registry.inspect_mobile_directory(path)
+		_check(not direct.ok and String(direct.get("reason", "")).contains(String(spec[2]))
+			and String(direct.get("reason", "")).contains("尚未"),
+			"%s is recognized on mobile but does not claim launch support" % spec[0])
+		locations[uri] = path
+		view._selected(true, [uri], 0)
+		await _wait_ready(view)
+		_check(view._message.visible and view._message.text == direct.get("reason")
+			and view.candidate == tree and view.current == prior_current and host.active_engine == null,
+			"Rejected %s preview keeps the previous usable game and its reason" % spec[0])
+		_check([grants.saved, grants.writes, grants.attempts, grants.valid] == prior_grants
+			and view.store.games == previous and view.store.get_game(uri).is_empty(),
+			"Rejected %s preview cannot grant or register an unplayable game" % spec[0])
+
+	# A stray data filename is a weak desktop candidate, not an independently
+	# recognized scene layout that may hide a valid mobile game.
+	_write_probe_marker(hy.path_join("Gameexe.dat"), "unrelated generated marker".to_utf8_buffer())
+	var weak := host.registry.inspect_mobile_directory(hy)
+	_check(weak.ok and weak.get("engine_id") == "kogado_hy", "Weak Gameexe.dat cannot hide valid Hy or its engine identity")
+	_write_probe_marker(hy.path_join("Scene.pck"), "generated second layout".to_utf8_buffer())
+	var mixed := host.registry.inspect_mobile_directory(hy)
+	_check(not mixed.ok and String(mixed.get("reason", "")).contains("多款游戏"),
+		"Two independently recognizable engine layouts must be refused as ambiguous")
+	_check(DirAccess.remove_absolute(hy.path_join("Gameexe.dat")) == OK
+		and DirAccess.remove_absolute(hy.path_join("Scene.pck")) == OK, "Restore generated Hy layout")
+
+	# Missing and malformed companion files must not be advertised as Siglus family.
+	var unknown := base.path_join("weak_marker")
+	_write_probe_marker(unknown.path_join("Gameexe.dat"), "not a scene".to_utf8_buffer())
+	_write_probe_marker(unknown.path_join("Gameexe.ini"), "INI".to_utf8_buffer())
+	_write_probe_marker(unknown.path_join("SEEN0000.TXT"), "bad header".to_utf8_buffer())
+	var invalid := host.registry.inspect_mobile_directory(unknown)
+	_check(not invalid.ok and not String(invalid.get("reason", "")).contains("已识别"),
+		"Generic marker or malformed scenario cannot claim mobile layout recognition")
+
+
 func _capture(view: Variant, state: String) -> void:
 	var target := OS.get_environment("URGAL_MOBILE_SHOTS")
 	if target.is_empty():
@@ -278,6 +350,21 @@ func _run() -> void:
 	view._selected(true, [tree], 0)
 	await _wait_ready(view)
 	_check(view.candidate == tree and grants.writes == 0 and view._other.visible, "Preview must not persist")
+	_check(view._last_engine_id == "kogado_hy" and view._description.text.contains("Kogado Hy"),
+		"An admitted mobile preview must carry the independently chosen engine label")
+	# A saved source URI may now point to a different recognized game. The
+	# fresh preview uses the detected identity without updating the old row.
+	_check(not view.store.upsert_game(tree, "Previous generated installation", "entis_gls",
+		1000, false, "entis_gls_title").is_empty(), "Create previous shelf identity for reused URI")
+	view._selected(true, [tree], 0)
+	await _wait_ready(view)
+	_check(view._description.text.contains("Kogado Hy") and not view._description.text.contains("Entis Gls")
+		and view.store.get_game(tree).get("engine_id") == "entis_gls" and grants.writes == 0,
+		"Fresh validated engine label wins over stale saved metadata without changing the row")
+	_check(view.store.remove_game(tree), "Remove generated stale preview fixture")
+	view._selected(true, [tree], 0)
+	await _wait_ready(view)
+	await _check_siglus_mobile_preflight(host, view, grants, base, hy, tree, locations)
 	view._primary.pressed.emit()
 	await _wait_ready(view)
 	_check(host.active_player is KogadoHyMainPlayer and grants.saved == tree and not view.visible, "Open Hy through mobile UI")
@@ -376,6 +463,8 @@ func _run() -> void:
 	view._selected(true, [other_tree], 0)
 	await _wait_ready(view)
 	_check(view.candidate == other_tree and grants.saved == tree, "Preview replacement without losing existing game")
+	_check(view._last_engine_id == "entis_gls" and view._description.text.contains("Entis Gls"),
+		"The successfully admitted replacement preview has the new engine label")
 	await _capture(view, "confirm")
 	grants.fail = true
 	view._primary.pressed.emit()
