@@ -33,6 +33,23 @@ def wait(name):
         sleep(.005)
 def out(name):
     print('HY_PAIR_WINDOW=' + name, flush=True)
+def hold_stdout(mode, payload):
+    if not mode.startswith('held_stdout'): return
+    # An actual bounded, same-owned descendant keeps the pipe after the
+    # worker exits, independently of the reader's scheduling.
+    import subprocess
+    if mode == 'held_stdout_timeout':
+        tail_wait = ("import sys,time,pathlib\n"
+                     "p=pathlib.Path(sys.argv[1]); until=time.monotonic()+8\n"
+                     "while not (p / 'tail_release').exists() and time.monotonic()<until:\n"
+                     " time.sleep(.01)\n"
+                     "(p / 'tail_done').touch()\n")
+        subprocess.Popen([sys.executable, '-B', '-c', tail_wait, str(p)])
+    else:
+        tail = (payload if mode == 'held_stdout_duplicate' else
+                'HY_COMPOSITE_TRACE=observation:{' if mode == 'held_stdout_malformed' else '')
+        subprocess.Popen([sys.executable, '-B', '-c',
+            'import sys,time;time.sleep(.28);print(sys.argv[1],flush=True) if sys.argv[1] else None', tail])
 wait('launch')
 if os.name == 'nt':
     import ctypes as C
@@ -114,7 +131,7 @@ if case.startswith('great:peer_open_'):
         sys.exit(2)
     if case == 'great:peer_open_timeout':
         sleep(40)
-out('closed')
+if case != 'observation:bounce;held_stdout_missing_close': out('closed')
 (p / (side + '.closed')).touch()
 if case == 'missing': sys.exit(0)
 if case == 'late': sleep(40)
@@ -190,6 +207,7 @@ if observation:
         print('HY_PAIR_FIRST_L_RECEIPT=buffered_edge', flush=True)
     print('HY_PAIR_CHILD=' + ('first_l_opportunity_unavailable' if kind == 'wrong_phase' else
                              'first_l_receipt_unverified'), flush=True)
+    hold_stdout(optics_marker, 'HY_COMPOSITE_TRACE=observation:' + payload)
     if kind in ('note_missing', 'bounce', 'wrong_grade', 'wrong_score', 'bad_dispatch'):
         (p / 'original.observation_done').touch()
     sys.exit(1 if kind == 'exit_one' else 2)
@@ -215,6 +233,7 @@ if keyed_case and kind not in ('missing_receipt', 'early_receipt', 'delayed_no_r
         print('HY_PAIR_FIRST_L_RECEIPT=' + label, flush=True)
 if keyed_case and kind == 'peer_open_conflicting_terminal':
     print('HY_RHYTHM_PORT_KEY=key_unobserved', flush=True)
+if keyed_case: hold_stdout(optics_marker, 'HY_COMPOSITE_TRACE=duplicate')
 if keyed_case and kind == 'peer_open_packet_hang':
     sleep(40)  # Valid-looking packet, but no independent EOF/normal exit.
 if keyed_case and kind == 'peer_open_packet_refuse':
@@ -655,6 +674,101 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 self.assertEqual(result["original_motion_issues"],issues)
                 self.assertNotIn("scores",result)
                 self.assertNotIn("key_receipts",result)
+
+    def test_exited_observer_waits_for_natural_terminal_pipe_drain(self):
+        for peer in ('great:bounce', 'great:peer_open_valid'):
+            with self.subTest(peer=peer):
+                def evidence(root):
+                    exits=json.loads((root / 'logs' / 'outcome.json').read_text())['process_exits']
+                    self.assertEqual(exits, {'original':{'before_cleanup':2,'after_cleanup':2},
+                                             'godot':{'before_cleanup':0,'after_cleanup':0}})
+                    self.assertTrue((root / 'traces' / 'original.json').is_file())
+                    self.assertTrue((root / 'traces' / 'godot.json').is_file())
+                result,code=self.pair('observation:bounce;held_stdout',peer,keyed=True,
+                                      observational=True,inspect_evidence=evidence)
+                self.assertEqual((result['status'],result['reason'],code),('not_run','original_child_failed',2))
+                self.assertEqual(result['godot_observation'],{'status':'observed_trace_only'})
+                self.assertEqual(result['keyed_motion_observation']['original_motion'],'observed_excursion_return')
+                self.assertEqual(result['keyed_motion_observation']['godot_motion'],'observed_excursion_return')
+                self.assertNotIn('scores',result)
+                self.assertNotIn('key_receipts',result)
+
+    def test_pending_terminal_cannot_admit_invalid_or_late_duplicate_original(self):
+        for source in ('observation:wrong_score;held_stdout', 'observation:wrong_source;held_stdout',
+                       'observation:wrong_terminal_frame;held_stdout', 'observation:bounce;held_stdout_missing_close',
+                       'observation:bounce;held_stdout_duplicate', 'observation:bounce;held_stdout_malformed'):
+            with self.subTest(source=source):
+                def evidence(root):
+                    self.assertFalse((root / 'traces' / 'original.json').is_file())
+                    self.assertFalse((root / 'traces' / 'godot.json').is_file())
+                result,code=self.pair(source,'great:peer_open_valid',keyed=True,
+                                      observational=True,inspect_evidence=evidence)
+                self.assertEqual((result['status'],code),('not_run',2))
+                self.assertIn(result['reason'],('original_child_failed','original_output_unverified'))
+                self.assertNotIn('godot_observation',result)
+                self.assertNotIn('keyed_motion_observation',result)
+                self.assertNotIn('scores',result)
+                self.assertNotIn('key_receipts',result)
+
+    def _release_generated_tail(self, root):
+        # The non-Windows stand-in has no Win32-owned Job; release
+        # its bounded generated descendant before deleting the tree.
+        if os.name != 'nt':
+            from time import monotonic, sleep
+            gate=root.parent
+            (gate / 'tail_release').touch()
+            until=monotonic()+2
+            while not (gate / 'tail_done').is_file() and monotonic()<until:
+                sleep(.01)
+            self.assertTrue((gate / 'tail_done').is_file())
+
+    def test_pending_pipe_expires_at_same_pair_deadline_without_peer_certification(self):
+        def evidence(root):
+            try:
+                exits=json.loads((root / 'logs' / 'outcome.json').read_text())['process_exits']
+                self.assertIsNone(exits['godot']['before_cleanup'])
+                self.assertNotEqual(exits['godot']['after_cleanup'],0)
+                self.assertFalse((root / 'traces' / 'godot.json').is_file())
+                self.assertFalse((root / 'traces' / 'original.json').is_file())
+            finally:
+                self._release_generated_tail(root)
+        result,code=self.pair('observation:bounce;held_stdout_timeout','great:peer_open_timeout',
+                              keyed=True,observational=True,timeout=4 if os.name=='nt' else 1.1,
+                              inspect_evidence=evidence)
+        self.assertEqual((result['status'],result['reason'],code),('not_run','original_child_failed',2))
+        self.assertNotIn('godot_observation',result)
+        self.assertNotIn('keyed_motion_observation',result)
+        self.assertNotIn('original_motion_issues',result)
+        self.assertNotIn(result.get('original_key_admission',{}).get('native'),
+                         ('unattributed_great_bounce_observed','unattributed_great_flat_observed'))
+        self.assertNotIn('scores',result)
+        self.assertNotIn('key_receipts',result)
+
+    def test_successful_peer_exit_with_stuck_pipe_is_not_an_independent_trace(self):
+        def evidence(root):
+            try:
+                exits=json.loads((root / 'logs' / 'outcome.json').read_text())['process_exits']
+                self.assertEqual(exits['godot'],{'before_cleanup':0,'after_cleanup':0})
+                self.assertTrue((root / 'traces' / 'original.json').is_file())
+                self.assertFalse((root / 'traces' / 'godot.json').is_file())
+            finally:
+                self._release_generated_tail(root)
+        result,code=self.pair('observation:bounce','great:peer_open_valid;held_stdout_timeout',
+                              keyed=True,observational=True,timeout=4 if os.name=='nt' else 1.2,
+                              inspect_evidence=evidence)
+        self.assertEqual((result['status'],result['reason'],code),('not_run','original_child_failed',2))
+        self.assertEqual(result['godot_observation'],{'status':'not_run','reason':'capture_timeout'})
+        self.assertNotIn('keyed_motion_observation',result)
+        self.assertNotIn('key_receipts',result)
+
+    def test_pending_pipe_does_not_upgrade_later_peer_refusal(self):
+        result,code=self.pair('observation:bounce;held_stdout','great:peer_open_refused',keyed=True,
+                              observational=True,inspect_evidence=lambda root: self.assertFalse(
+                                  (root / 'traces' / 'godot.json').is_file()))
+        self.assertEqual((result['status'],result['reason'],code),('not_run','original_child_failed',2))
+        self.assertEqual(result['godot_observation'],{'status':'not_run','reason':'godot_child_failed'})
+        self.assertNotIn('keyed_motion_observation',result)
+        self.assertNotIn('key_receipts',result)
 
     def test_invalid_original_never_admits_wait_for_still_open_peer(self):
         for source in ("wrong_grade","wrong_score","bad_dispatch"):
