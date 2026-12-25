@@ -16,7 +16,7 @@ default = []
 # native dependency. This alias only selects the test's virtual-clock path.
 test-fixtures = ["virtual-clock"]
 virtual-clock = []
-wgpu-oracle = ["test-fixtures", "dep:winit", "dep:pollster", "dep:env_logger"]
+wgpu-oracle = ["test-fixtures", "dep:winit", "dep:pollster", "dep:env_logger", "dep:wgpu"]
 
 [[bin]]
 name = "siglus_fixture_gen"
@@ -35,6 +35,7 @@ env_logger = { version = "0.11", optional = true }
 flate2 = "1"
 pollster = { version = "0.3", optional = true }
 winit = { version = "=0.31.0-beta.3", optional = true }
+wgpu = { version = "=30.0.1", features = ["wgsl"], optional = true }
 avg32 = { path = "../../../third_party/siglus_rs/crates/avg32", default-features = false }
 engine-detect = { path = "../../../third_party/siglus_rs/crates/engine-detect" }
 game_fs = { path = "../../../third_party/siglus_rs/crates/game_fs" }

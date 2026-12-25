@@ -22,6 +22,8 @@
 use std::cell::RefCell;
 #[path = "support/emote_clip_cases.rs"]
 mod emote_clip_cases;
+#[path = "support/emote_stencil_alpha_cases.rs"]
+mod emote_stencil_alpha_cases;
 #[path = "support/texture_export.rs"]
 mod texture_export;
 use std::env;
@@ -1105,9 +1107,25 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
     (images, handles, frames)
 }
 
+#[derive(Clone, Copy)]
+enum OracleSuite {
+    Standard,
+    ClipControls(u32, u32),
+    StencilAlphaControls,
+}
+
+impl OracleSuite {
+    fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::ClipControls(width, height) => (width, height),
+            Self::Standard | Self::StencilAlphaControls => (WIDTH, HEIGHT),
+        }
+    }
+}
+
 struct OracleApp {
     out_dir: PathBuf,
-    clip_controls: Option<(u32, u32)>,
+    suite: OracleSuite,
     result: Rc<RefCell<Option<Result<()>>>>,
 }
 
@@ -1116,7 +1134,7 @@ impl OracleApp {
         fs::create_dir_all(&self.out_dir)
             .with_context(|| format!("create output dir {}", self.out_dir.display()))?;
 
-        let (width, height) = self.clip_controls.unwrap_or((WIDTH, HEIGHT));
+        let (width, height) = self.suite.dimensions();
         let window: &'static dyn Window = Box::leak(
             elwt.create_window(
                 WindowAttributes::default()
@@ -1132,12 +1150,19 @@ impl OracleApp {
         renderer
             .resize_with_logical_viewport(width, height, 1.0, width, height, 0, 0, width, height);
 
-        let (images, _handles, frames, mut verifier) = if self.clip_controls.is_some() {
-            let (images, frames, verifier) = emote_clip_cases::build(width, height)?;
-            (images, Vec::new(), frames, Some(verifier))
-        } else {
-            let (images, handles, frames) = build_test_suite();
-            (images, handles, frames, None)
+        let (images, _handles, frames, mut verifier) = match self.suite {
+            OracleSuite::StencilAlphaControls => {
+                let (images, frames) = emote_stencil_alpha_cases::build(width, height)?;
+                (images, Vec::new(), frames, None)
+            }
+            OracleSuite::ClipControls(..) => {
+                let (images, frames, verifier) = emote_clip_cases::build(width, height)?;
+                (images, Vec::new(), frames, Some(verifier))
+            }
+            OracleSuite::Standard => {
+                let (images, handles, frames) = build_test_suite();
+                (images, handles, frames, None)
+            }
         };
 
         let mut tex_exporter = TextureExporter::new(self.out_dir.clone());
@@ -1217,10 +1242,10 @@ impl ApplicationHandler for OracleApp {
     fn window_event(&mut self, _elwt: &dyn ActiveEventLoop, _id: WindowId, _event: WindowEvent) {}
 }
 
-fn parse_args() -> Result<(PathBuf, Option<(u32, u32)>)> {
+fn parse_args() -> Result<(PathBuf, OracleSuite)> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut out_dir: Option<PathBuf> = None;
-    let mut clip_controls = None;
+    let mut suite = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1234,14 +1259,20 @@ fn parse_args() -> Result<(PathBuf, Option<(u32, u32)>)> {
             "--clip-controls" => {
                 i += 1;
                 let size = args.get(i).map(String::as_str);
-                if clip_controls.is_some() {
-                    bail!("duplicate --clip-controls");
+                if suite.is_some() {
+                    bail!("only one diagnostic suite can be selected");
                 }
-                clip_controls = Some(match size {
-                    Some("1280x720") => (1280, 720),
-                    Some("1920x1080") => (1920, 1080),
+                suite = Some(match size {
+                    Some("1280x720") => OracleSuite::ClipControls(1280, 720),
+                    Some("1920x1080") => OracleSuite::ClipControls(1920, 1080),
                     _ => bail!("--clip-controls requires 1280x720 or 1920x1080"),
                 });
+            }
+            "--stencil-alpha-controls" => {
+                if suite.is_some() {
+                    bail!("only one diagnostic suite can be selected");
+                }
+                suite = Some(OracleSuite::StencilAlphaControls);
             }
             other => bail!("unknown argument: {other}"),
         }
@@ -1249,7 +1280,7 @@ fn parse_args() -> Result<(PathBuf, Option<(u32, u32)>)> {
     }
     Ok((
         out_dir.ok_or_else(|| anyhow!("missing required --out <dir>"))?,
-        clip_controls,
+        suite.unwrap_or(OracleSuite::Standard),
     ))
 }
 
@@ -1258,13 +1289,21 @@ fn main() -> ExitCode {
         env_logger::Env::default().default_filter_or("wgpu_hal=info,wgpu_core=warn"),
     )
     .init();
-    let (out_dir, clip_controls) = match parse_args() {
+    let (out_dir, suite) = match parse_args() {
         Ok(args) => args,
         Err(err) => {
             eprintln!("[FAIL] siglus_wgpu_oracle: {err:#}");
             return ExitCode::from(2);
         }
     };
+    // Separate, generated Vulkan sampling witness, with no production shader
+    // instrumentation; release this device before creating the actual renderer.
+    if matches!(suite, OracleSuite::StencilAlphaControls)
+        && let Err(err) = emote_stencil_alpha_cases::probe_sampler(&out_dir)
+    {
+        eprintln!("[FAIL] stencil alpha sampler witness: {err:#}");
+        return ExitCode::from(2);
+    }
     let event_loop = match EventLoop::new() {
         Ok(el) => el,
         Err(err) => {
@@ -1275,7 +1314,7 @@ fn main() -> ExitCode {
     let result = Rc::new(RefCell::new(None));
     let app = OracleApp {
         out_dir,
-        clip_controls,
+        suite,
         result: Rc::clone(&result),
     };
     if let Err(err) = event_loop.run_app(app) {
