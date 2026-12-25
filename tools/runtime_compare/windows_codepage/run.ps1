@@ -33,7 +33,29 @@ try {
             throw 'Unexpected generated buffered-input receipt'
         }
         Write-Output ('HY_WINDOWS_FIRST_L_BUFFERED ' + $line[0] + ' ORIGINAL_PAIR=NOT_RUN')
-        exit $code
+        if ($code -ne 0) { exit $code }
+
+        # A separate generated process requests a 1ms WinMM period, seeks a
+        # bounded early coarse-tick phase without input, and sends at most one
+        # marked L pair. An unavailable phase is a genuine untested outcome.
+        $PSNativeCommandUseErrorActionPreference = $false
+        $phase = @(& $probe '--highres-phase')
+        $phaseCode = $LASTEXITCODE
+        $notRun = '^result=(timer_resolution_unavailable|phase_unavailable) old_clock=unobserved di_vs_precise=unobserved di_vs_winmm=unobserved di_win32_time=unobserved empty_winmm_span=unobserved empty_tickcount_span=unobserved$'
+        if ($phaseCode -eq 2 -and $phase.Count -eq 1 -and $phase[0] -cmatch $notRun) {
+            Write-Output ('HY_WINDOWS_FIRST_L_PHASE ' + $phase[0] + ' ORIGINAL_PAIR=NOT_RUN')
+            exit 0
+        }
+        $measured = '^result=both_observed old_clock=(within|refused) di_vs_precise=(earlier|equal|later|unobserved) di_vs_winmm=(earlier|equal|later|unobserved) di_win32_time=(equal|different) empty_winmm_span=(within|before_empty|beyond_span|half_wrap) empty_tickcount_span=(within|before_empty|beyond_span|half_wrap)$'
+        if ($phaseCode -ne 0 -or $phase.Count -ne 2 -or
+            $phase[0] -cnotmatch '^phase=highres_requested coarse_bucket=(stable|changed) di_empty_coarse=(both_equal|not_both_equal)$' -or
+            $phase[1] -cnotmatch $measured -or
+            ($phase[0].EndsWith(' di_empty_coarse=both_equal') -and
+             $phase[1] -cnotmatch ' empty_winmm_span=before_empty empty_tickcount_span=within$')) {
+            throw 'Unexpected generated high-resolution phase receipt'
+        }
+        Write-Output ('HY_WINDOWS_FIRST_L_PHASE ' + $phase[0] + ' ' + $phase[1] + ' ORIGINAL_PAIR=NOT_RUN')
+        exit 0
     }
     if ($CreatorDispatchFixture) {
         $PSNativeCommandUseErrorActionPreference = $false
