@@ -26,7 +26,7 @@ def _need(condition, reason):
         raise _Refused(reason)
 
 
-def _code_slice(image):
+def _mapped_sections(image):
     invalid = "pe_layout_unverified"
     _need(image[:2] == b"MZ" and struct.unpack_from("<I", image, 0x3C)[0] == 0x200, invalid)
     sig, machine, count, _, _, _, opt, flags = _COFF.unpack_from(image, 0x200)
@@ -38,7 +38,7 @@ def _code_slice(image):
           and struct.unpack_from("<I", image, p + 28)[0] == _BASE
           and struct.unpack_from("<II", image, p + 56) == (_IMAGE_SIZE, _HEADERS)
           and struct.unpack_from("<I", image, p + 92)[0] == 16, invalid)
-    raw, loaded, code = [], [], []
+    raw, loaded, sections = [], [], []
     for i in range(count):
         _, virtual, rva, size, offset, _, _, _, _, flags = _SECTION.unpack_from(image, p + opt + i * 40)
         _need(virtual and _HEADERS <= rva < rva + virtual <= _IMAGE_SIZE, invalid)
@@ -48,11 +48,16 @@ def _code_slice(image):
         _need(_HEADERS <= offset < offset + size <= len(image), invalid)
         raw.append((offset, offset + size))
         end = rva + min(virtual, size)
-        if (flags & 0x60000020 == 0x60000020 and rva <= _START < _STOP <= end
-                and all(rva <= dst < end for _, dst in (_MOVE, _RELEASE))):
-            code.append(offset + _START - rva)
+        sections.append((rva, end, offset, flags))
     for spans in (sorted(raw), sorted(loaded)):
         _need(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), invalid)
+    return sections
+
+
+def _code_slice(image):
+    code = [offset + _START - rva for rva, end, offset, flags in _mapped_sections(image)
+            if (flags & 0x60000020 == 0x60000020 and rva <= _START < _STOP <= end
+                and all(rva <= dst < end for _, dst in (_MOVE, _RELEASE)))]
     _need(len(code) == 1, "worker_mapping_unverified")
     return image[code[0]:code[0] + _STOP - _START]
 

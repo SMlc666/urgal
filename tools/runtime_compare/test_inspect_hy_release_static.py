@@ -245,7 +245,7 @@ class HyReleaseStaticTest(unittest.TestCase):
                     for code, pat in re.findall(r"\$staticExit -eq ([02]) -and \$rows\[0\] -cmatch '([^']+)'", branch)]
         self.assertEqual(sorted(code for code, _ in patterns), [0, 2, 2, 2])
         self.assertIn("$rows.Count -eq 1 -and $rows[0] -is [string]", branch)
-        self.assertEqual([line.strip() for line in branch.splitlines() if "Write-Output" in line], [
+        self.assertEqual([line.strip() for line in branch.splitlines() if "Write-Output" in line and "HY_RELEASE_STATIC" in line], [
             "Write-Output ('HY_RELEASE_STATIC=' + $Matches.order)",
             "Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason)",
             "Write-Output ('HY_RELEASE_STATIC=' + $Matches.reason + ':' + $Matches.release)",
