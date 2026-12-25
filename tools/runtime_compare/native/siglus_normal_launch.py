@@ -5,6 +5,7 @@ before starting its process. This module neither starts nor modifies, reads
 memory from, sends input to, or kills another process. Only the status leaves
 the observer; a client observation is not a game frame or semantic readiness.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 import ctypes as C
@@ -43,8 +44,24 @@ class _ProcessEntry(C.Structure):
     ]
 
 
+class _RetainedExit:
+    """Wait for one exact, retained process object; never terminate it."""
+    def __init__(self, api, handle):
+        self._api, self._handle = api, handle
+
+    def wait_exit(self, milliseconds):
+        if (self._handle is None or type(milliseconds) is not int or not 0 <= milliseconds <= 5000
+                or self._api.WaitForSingleObject(self._handle, milliseconds) != 0):
+            raise OSError("owned_process_exit_unverified")
+
+    def close(self):
+        handle, self._handle = self._handle, None
+        if handle is not None and not self._api.CloseHandle(handle):
+            raise OSError("owned_process_handle_close_unverified")
+
+
 class WindowsMetadata:
-    """Only the OS process table, creation time and full image path."""
+    """Passive OS identity and explicitly retained owned-process exit waits."""
     def __init__(self):
         if os.name != "nt":
             raise OSError("Windows process source unavailable")
@@ -55,6 +72,7 @@ class WindowsMetadata:
             ("Process32NextW", W.BOOL, [W.HANDLE, C.POINTER(_ProcessEntry)]),
             ("OpenProcess", W.HANDLE, [W.DWORD, W.BOOL, W.DWORD]),
             ("GetProcessTimes", W.BOOL, [W.HANDLE, *[C.POINTER(W.FILETIME)] * 4]),
+            ("IsProcessInJob", W.BOOL, [W.HANDLE, W.HANDLE, C.POINTER(W.BOOL)]),
             ("QueryFullProcessImageNameW", W.BOOL, [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)]),
             ("WaitForSingleObject", W.DWORD, [W.HANDLE, W.DWORD]),
             ("CloseHandle", W.BOOL, [W.HANDLE]),
@@ -84,12 +102,8 @@ class WindowsMetadata:
         finally:
             k.CloseHandle(snap)
 
-    def identity(self, pid):
-        # QUERY_LIMITED_INFORMATION | SYNCHRONIZE, not VM read or control.
+    def _handle_identity(self, pid, handle):
         k = self.api
-        handle = k.OpenProcess(0x101000, False, pid)
-        if not handle:
-            return None
         try:
             times = [W.FILETIME() for _ in range(4)]
             path = C.create_unicode_buffer(32768)
@@ -104,8 +118,42 @@ class WindowsMetadata:
             return Identity(pid, born, _image(path.value)) if born else None
         except (OSError, ValueError):
             return None
+
+    def identity(self, pid):
+        # QUERY_LIMITED_INFORMATION | SYNCHRONIZE, not VM read or control.
+        k = self.api
+        handle = k.OpenProcess(0x101000, False, pid)
+        if not handle:
+            return None
+        try:
+            return self._handle_identity(pid, handle)
         finally:
             k.CloseHandle(handle)
+
+    @contextmanager
+    def retain_job_member(self, identity, job):
+        """Require the same live creation/image identity and the caller's Job.
+
+        The caller still initiates owned termination. Metadata becoming
+        unavailable is not an exit witness; wait on this exact retained
+        process object, even when it subsequently leaves the process table.
+        """
+        if (not isinstance(identity, Identity) or type(identity.pid) is not int
+                or not 0 < identity.pid <= 0xffffffff or type(job) is not int or job <= 0):
+            raise OSError("owned_process_identity_unverified")
+        k = self.api
+        handle = k.OpenProcess(0x101000, False, identity.pid)
+        if not handle:
+            raise OSError("owned_process_identity_unverified")
+        witness = _RetainedExit(k, handle)
+        try:
+            assigned = W.BOOL()
+            if (self._handle_identity(identity.pid, handle) != identity
+                    or not k.IsProcessInJob(handle, job, C.byref(assigned)) or not assigned.value):
+                raise OSError("owned_process_identity_unverified")
+            yield witness
+        finally:
+            witness.close()
 
 
 class NormalLaunchObserver:

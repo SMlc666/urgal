@@ -365,9 +365,15 @@ class MetadataTests(unittest.TestCase):
                         (("Parent", ident("TitleMenu")), ("OnClick", ident("MissingClick")))), 1)
             set_dfm(image, root, raw)
             result = inspect(image)
-            self.assertEqual(result["title"], {
+            expected = {
                 "field_count": 12, "method_count": 9, "root_method_names": 9,
-                "dfm_binding": "unverified", "dfm_binding_reason": reason}, mode)
+                "dfm_binding": "unverified", "dfm_binding_reason": reason}
+            if mode == "duplicate_component":
+                expected["dfm_duplicate_ambiguities"] = {
+                    "groups": 1, "published_field": 1, "root_identity": 0,
+                    "parent_target": 0, "lexical_container": 0, "same_placement": 1,
+                    "callback": 1, "possible_root_reachability": 1, "path_unverified": 0}
+            self.assertEqual(result["title"], expected, mode)
             self.assertTrue(result["perform_call"], mode)
             self.assertEqual(result["staff_calls"], 3, mode)
             self.assertEqual(result["row_paint_join"], "unverified", mode)
@@ -447,10 +453,82 @@ class MetadataTests(unittest.TestCase):
                 result = inspect(image)
                 self.assertEqual(result["title"]["dfm_binding"], "unverified")
                 self.assertEqual(result["title"]["dfm_binding_reason"], expected)
+                if expected == "dfm_parent_unverified":
+                    self.assertNotIn("dfm_duplicate_ambiguities", result["title"])
+                else:
+                    counts = result["title"]["dfm_duplicate_ambiguities"]
+                    self.assertTrue(all(type(n) is int and 0 <= n <= counts["groups"]
+                                        for n in counts.values()))
                 for key in ("field_count", "method_count", "root_method_names"):
                     self.assertEqual(result["title"][key], old["title"][key])
                 self.assertEqual({k:v for k,v in result.items() if k != "title"},
                                  {k:v for k,v in old.items() if k != "title"})
+
+    def test_all_duplicate_ambiguities_are_aggregated_after_full_projection(self):
+        def leaf(name, props=()):
+            return component("THyRGBText", name, props)
+
+        def holder(name, *children):
+            return component("THyRGBPanel", name, children=children)
+
+        def parent(name):
+            return (("Parent", ident(name)),)
+
+        image, _, root, raw = bound_fixture(nested=True)
+        suffix = b"".join((
+            holder("ScopeAlias", leaf("AliasLoad")),
+            holder("ScopePanel", leaf("TITLEMENU")),
+            holder("ScopeShareA", component("THyRGBPanel", "Shared",
+                children=(leaf("Reference", parent("Shared")), leaf("Below")))),
+            holder("ScopeShareB", component("THyRGBPanel", "sHaReD")),
+            holder("ScopeBelowB", leaf("below")),
+            holder("ScopeSame", leaf("Same"), leaf("sAME", (("OnClick", ident("Other")),))),
+            holder("ScopeReachA", leaf("Reach", parent("TitleMenu"))),
+            holder("ScopeReachB", leaf("reach")),
+            holder("ScopeCycleA", leaf("CycleLeaf", parent("Cycle"))),
+            holder("ScopeCycleB", leaf("cycleleaf")),
+            component("THyRGBPanel", "Cycle", parent("Cycle")),
+            holder("ScopeMissingA", leaf("MissingLeaf", parent("Absent"))),
+            holder("ScopeMissingB", leaf("missingleaf")),
+        ))
+        complete = raw[:-1] + suffix + b"\0"
+        set_dfm(image, root, complete)
+        got = inspect(image)
+        self.assertEqual(got["title"], {
+            "field_count": 12, "method_count": 9, "root_method_names": 9,
+            "dfm_binding": "unverified", "dfm_binding_reason": "dfm_projection_duplicate_component_unverified",
+            "dfm_duplicate_ambiguities": {
+                "groups": 8, "published_field": 2, "root_identity": 1,
+                "parent_target": 2, "lexical_container": 2, "same_placement": 1,
+                "callback": 2, "possible_root_reachability": 3, "path_unverified": 5}})
+        self.assertEqual(got["row_paint_join"], "unverified")
+        self.assertEqual(got["staff_calls"], 3)
+        # A later grammar failure invalidates the whole projection, so no
+        # duplicate census from the structurally incomplete prefix can escape.
+        set_dfm(image, root, complete + b"\0")
+        malformed = inspect(image)["title"]
+        self.assertEqual(malformed["dfm_binding_reason"], "dfm_projection_trailing_unverified")
+        self.assertNotIn("dfm_duplicate_ambiguities", malformed)
+
+    def test_duplicate_aggregate_counts_the_bounded_maximum(self):
+        image, _, _, root = fixture()
+        children = [component("THyRGBText", "Fixture")]
+        for i in range(63):
+            children.extend((component("THyRGBText", "Group" + str(i)),) * 2)
+        raw = b"TPF0" + component("TTitleMenu", "Fixture", children=children)
+        set_dfm(image, root, raw)
+        title = inspect(image)["title"]
+        self.assertEqual(title["dfm_binding_reason"], "dfm_projection_duplicate_component_unverified")
+        self.assertEqual(title["dfm_duplicate_ambiguities"], {
+            "groups": 64, "published_field": 0, "root_identity": 1,
+            "parent_target": 0, "lexical_container": 1, "same_placement": 63,
+            "callback": 0, "possible_root_reachability": 0, "path_unverified": 64})
+        # Every repeated declaration counts towards the existing node budget.
+        children.append(component("THyRGBText", "TooMany"))
+        set_dfm(image, root, b"TPF0" + component("TTitleMenu", "Fixture", children=children))
+        title = inspect(image)["title"]
+        self.assertEqual(title["dfm_binding_reason"], "dfm_projection_bounds_unverified")
+        self.assertNotIn("dfm_duplicate_ambiguities", title)
 
     def test_projection_never_accepts_truncated_or_deep_payload(self):
         raw = bound_fixture()[3]
@@ -517,10 +595,28 @@ class MetadataTests(unittest.TestCase):
         bound = inspect(bound_fixture(extra=True)[0])
         self.assertTrue(admitted(0, bound))
         self.assertFalse(admitted(0, {**bound, "title": {**bound["title"], "dfm_extra_root_controls": 128}}))
-        for reason in ("truncated", "identifier", "component_prefix", "duplicate_property", "duplicate_component",
+        for reason in ("truncated", "identifier", "component_prefix", "duplicate_property",
                        "value_tag", "collection_item", "bounds", "trailing", "header"):
             self.assertTrue(admitted(0, {**result, "title": {**result["title"],
                 "dfm_binding_reason": "dfm_projection_" + reason + "_unverified"}}), reason)
+        duplicate_image, _, duplicate_root, duplicate_raw = bound_fixture()
+        set_dfm(duplicate_image, duplicate_root, duplicate_raw[:-1] +
+                component("THyRGBText", "AliasLoad") + b"\0")
+        duplicate = inspect(duplicate_image)
+        self.assertTrue(admitted(0, duplicate))
+        self.assertFalse(admitted(2, duplicate))
+        title = duplicate["title"]
+        counts = title["dfm_duplicate_ambiguities"]
+        for bad in ({"groups": 0}, {"groups": 65}, {"callback": 65},
+                    {"path_unverified": "raw/path"}, {"name": "spare"}, {"parent_target": -1}):
+            self.assertFalse(admitted(0, {**duplicate, "title": {**title,
+                "dfm_duplicate_ambiguities": {**counts, **bad}}}))
+        self.assertFalse(admitted(0, {**duplicate, "title": {
+            k: v for k, v in title.items() if k != "dfm_duplicate_ambiguities"}}))
+        self.assertFalse(admitted(0, {**result, "title": {**result["title"],
+            "dfm_duplicate_ambiguities": counts}}))
+        self.assertFalse(admitted(0, {**bound, "title": {**bound["title"],
+            "dfm_duplicate_ambiguities": counts}}))
         for bad in ("raw/path", "dfm_projection_unverified", "dfm_projection_private_unverified"):
             self.assertFalse(admitted(0, {**result, "title": {**result["title"], "dfm_binding_reason": bad}}))
         self.assertFalse(admitted(0, {**bound, "title": {**bound["title"], "dfm_binding": "live"}}))

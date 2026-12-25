@@ -150,3 +150,14 @@ Windows branch checks real Job and client metadata, and Linux executes
 actual generated binaries with a test-owned process group and generated
 window API. This is lifecycle/identity evidence, not original startup,
 title readiness, semantic actions, or parity.
+
+
+For Windows generated normal-launch fixtures, the owner retains a
+SYNCHRONIZE/query handle to the exact live inner executable, rechecks
+creation/image and its Job association, initiates Job termination, then
+waits for that process object to become signaled before closing the
+handle and deleting the generated executables. A failed, timed-out or
+inaccessible process query is not a retirement receipt. The worker and
+direct launcher are separately reaped; this is exact generated child
+retirement evidence, not a claim that every possible descendant of an
+arbitrary stock launch has been enumerated.

@@ -1,4 +1,5 @@
 """Generated ordinary executable launch, exact metadata/install pins and owned cleanup."""
+from contextlib import ExitStack
 import hashlib
 import ctypes as C
 import json
@@ -18,7 +19,7 @@ from unittest.mock import MagicMock, Mock, patch, call
 import zipfile
 
 from native import normal_launch_bridge as bridge
-from native.siglus_normal_launch import NormalLaunchObserver, WindowsMetadata, CLIENT, CHILD_ONLY, OUTER_ONLY
+from native.siglus_normal_launch import NormalLaunchObserver, WindowsMetadata, Identity, _image, CLIENT, CHILD_ONLY, OUTER_ONLY
 from native.windows_game_input import observe_owned_window
 from test_siglus_normal_launch import _LinuxGeneratedMetadata, _GeneratedWindow, _proc
 
@@ -354,6 +355,64 @@ class NormalStartBridge(unittest.TestCase):
                              "normal_entry_unavailable")
         self.assertFalse(self.parent_pid.exists())
 
+    def _fake_retained_member(self, *, member=True, born=31, image=None, wait=0, closed=True):
+        source = object.__new__(WindowsMetadata)
+        api = source.api = Mock()
+        api.OpenProcess.return_value = 97
+        api.CloseHandle.return_value = closed
+        api.WaitForSingleObject.side_effect = [258, 258, wait]
+        def times(_handle, creation, _exit, _kernel, _user):
+            creation._obj.dwLowDateTime = born
+            return True
+        def path(_handle, _flags, out, length):
+            path = str(self.inst_runtime if image is None else image)
+            out.value = path
+            length._obj.value = len(path)
+            return True
+        def is_member(_handle, _job, result):
+            result._obj.value = member
+            return True
+        api.GetProcessTimes.side_effect = times
+        api.QueryFullProcessImageNameW.side_effect = path
+        api.IsProcessInJob.side_effect = is_member
+        identity = Identity(42, 31, _image(self.inst_runtime))
+        return source, identity, api
+
+    def test_retained_member_wait_is_exact_and_handle_is_closed(self):
+        source, identity, api = self._fake_retained_member()
+        with source.retain_job_member(identity, 73) as exit_witness:
+            exit_witness.wait_exit(1500)
+            api.CloseHandle.assert_not_called()
+        api.OpenProcess.assert_called_once_with(0x101000, False, identity.pid)
+        self.assertEqual(api.IsProcessInJob.call_args.args[:2], (97, 73))
+        self.assertEqual(api.WaitForSingleObject.call_args_list, [call(97, 0), call(97, 0), call(97, 1500)])
+        api.CloseHandle.assert_called_once_with(97)
+        with self.assertRaisesRegex(OSError, "owned_process_exit_unverified"):
+            exit_witness.wait_exit(0)
+
+    def test_retained_member_refuses_foreign_job_and_reused_identity(self):
+        for options in ({"member": False}, {"born": 32}, {"image": self.inst_entry}):
+            with self.subTest(options=options):
+                source, identity, api = self._fake_retained_member(**options)
+                with self.assertRaisesRegex(OSError, "owned_process_identity_unverified"):
+                    with source.retain_job_member(identity, 73):
+                        self.fail("unverified process was retained")
+                api.CloseHandle.assert_called_once_with(97)
+
+    def test_retained_member_refuses_unsignaled_or_failed_wait_and_closes(self):
+        for wait in (258, 0xffffffff):
+            with self.subTest(wait=wait):
+                source, identity, api = self._fake_retained_member(wait=wait)
+                with self.assertRaisesRegex(OSError, "owned_process_exit_unverified"):
+                    with source.retain_job_member(identity, 73) as exit_witness:
+                        exit_witness.wait_exit(10)
+                api.CloseHandle.assert_called_once_with(97)
+        source, identity, api = self._fake_retained_member(closed=False)
+        with self.assertRaisesRegex(OSError, "owned_process_handle_close_unverified"):
+            with source.retain_job_member(identity, 73) as exit_witness:
+                exit_witness.wait_exit(10)
+        api.CloseHandle.assert_called_once_with(97)
+
     def _windows(self):
         from run_hy_paired_natural import _Job
         job = _Job()  # same existing caller-owned worker gate as the pair probe
@@ -369,13 +428,33 @@ class NormalStartBridge(unittest.TestCase):
             self.assertEqual(worker.returncode, 0)
             status = output.decode("ascii").strip()
         finally:
-            try:
-                job.close()  # retire descendants before accepting the worker receipt
-            finally:
-                if worker is not None:
-                    if worker.poll() is None:
-                        worker.kill()  # also retire a pre-gate worker if assignment refused
-                    worker.wait(timeout=5)
+            # The worker reaps the nothing-injected direct Start executable.
+            # The generated inner process remains in the caller's Job, and
+            # must have a retained, identity-qualified handle before the job
+            # termination request. Query failure after termination is not
+            # evidence that the executable's image section has been released.
+            with ExitStack() as held:
+                inner = None
+                try:
+                    if self.inner_pid.is_file():
+                        source = WindowsMetadata()
+                        identity = source.identity(int(self.inner_pid.read_text()))
+                        self.assertIsNotNone(identity)
+                        self.assertEqual(identity.image, _image(self.inst_runtime))
+                        inner = held.enter_context(source.retain_job_member(identity, job.handle))
+                        with self.assertRaisesRegex(OSError, "owned_process_exit_unverified"):
+                            inner.wait_exit(0)  # actual generated runtime is still alive
+                finally:
+                    deadline = time.monotonic() + 5
+                    try:
+                        job.close()  # initiates termination, not completion
+                        if inner is not None:
+                            inner.wait_exit(max(0, int((deadline - time.monotonic()) * 1000)))
+                    finally:
+                        if worker is not None:
+                            if worker.poll() is None:
+                                worker.kill()  # also retire a pre-gate worker if assignment refused
+                            worker.wait(timeout=max(0, deadline - time.monotonic()))
         return status
 
     def _linux(self, mode):
@@ -408,19 +487,24 @@ class NormalStartBridge(unittest.TestCase):
         self.assertEqual(result, expected)
         self.assertTrue(self.parent_pid.is_file())
         self.assertEqual(self.inner_pid.is_file(), mode != "outer")
-        # The trusted owner retired its actual process group/Job, including
-        # the native runtime even if the direct launcher was already killed.
-        pids = [int(p.read_text()) for p in (self.parent_pid, self.inner_pid) if p.is_file()]
-        source = WindowsMetadata() if os.name == "nt" else None
-        def live(pid):
-            if source is not None:
-                return source.identity(pid) is not None
-            state = _proc(pid)
-            return state is not None and state[2] != "Z"
-        until = time.monotonic() + 3
-        while time.monotonic() < until and any(live(pid) for pid in pids):
-            time.sleep(.02)
-        self.assertFalse(any(live(pid) for pid in pids))
+        if os.name == "nt":
+            # _windows waited on the exact generated inner process handle
+            # (if present), the worker, and the direct launcher was reaped
+            # by the worker. Do not conflate a missing PID query with exit,
+            # or claim complete enumeration of every possible descendant.
+            # An actual image still locked after those waits is a failure,
+            # not a deletion to retry or silently skip.
+            self.inst_runtime.unlink()
+            self.inst_entry.unlink()
+        else:
+            pids = [int(p.read_text()) for p in (self.parent_pid, self.inner_pid) if p.is_file()]
+            def live(pid):
+                state = _proc(pid)
+                return state is not None and state[2] != "Z"
+            until = time.monotonic() + 3
+            while time.monotonic() < until and any(live(pid) for pid in pids):
+                time.sleep(.02)
+            self.assertFalse(any(live(pid) for pid in pids))
 
     def test_actual_normal_entry_inner_client_and_cleanup(self):
         self._actual("client", CLIENT)
