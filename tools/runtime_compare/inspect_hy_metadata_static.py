@@ -3,6 +3,7 @@
 This is a diagnostic of compiler metadata, never a live action catalog or a
 row/paint join. All source addresses, strings and bytes remain local.
 """
+from collections import Counter
 import hashlib
 import re
 import struct
@@ -211,7 +212,7 @@ class _DfmProjection:
     _widths = {2: 1, 3: 2, 4: 4, 5: 10, 15: 4, 16: 8, 17: 8, 19: 8}
 
     def __init__(self, data):
-        self.data, self.pos, self.values, self.nodes = data, 4, 0, {}
+        self.data, self.pos, self.values, self.nodes = data, 4, 0, []
 
     def take(self, n):
         _need(0 <= n <= len(self.data) - self.pos, "dfm_projection_truncated_unverified")
@@ -288,18 +289,19 @@ class _DfmProjection:
         self.byte()
         return refs
 
-    def component(self, depth):
+    def component(self, depth, ancestors=()):
         _need(depth <= 24 and len(self.nodes) < 128, "dfm_projection_bounds_unverified")
         # Inherited/inline/position-prefix forms need validated ancestor
         # semantics; ordinary streams have no filer flags prefix. A byte in
         # this range cannot be a supported class identifier length anyway.
         _need(self.peek() & 0xf0 != 0xf0, "dfm_projection_component_prefix_unverified")
         kind, name = self.identifier(), self.identifier()
-        _need(name not in self.nodes, "dfm_projection_duplicate_component_unverified")
         refs = self.properties(0, project=True)
-        self.nodes[name] = (kind, refs.get("parent"), refs.get("onclick"))
+        # Retain all declarations, even when an unrelated nested name repeats.
+        # Lexical ancestry is not proof of Delphi Owner or runtime Parent.
+        self.nodes.append((name, (kind, refs.get("parent"), refs.get("onclick")), ancestors))
         while self.peek():
-            self.component(depth + 1)
+            self.component(depth + 1, ancestors + (name,))
         self.byte()
         return name
 
@@ -312,21 +314,49 @@ class _DfmProjection:
 
 def _title_button_bindings(data, fields, methods):
     # Local authored direct root button declarations, never live actions.
-    root, nodes = _DfmProjection(data).project()
+    root, components = _DfmProjection(data).project()
+    scopes = {"titlemenupanel", "titlemenu"}
+    counts = Counter(name for name, _, _ in components)
+    duplicates = {name for name, count in counts.items() if count != 1}
+    # A published field, explicit Parent target, root identity or lexical
+    # container cannot be resolved through ambiguous names. Only unique
+    # declarations enter this lookup; no duplicate is overwritten or hidden.
+    required = {root} | scopes | set(fields)
+    for _, (_, parent, _), ancestors in components:
+        if parent is not None:
+            required.add(parent)
+        required.update(ancestors)
+    _need(not duplicates & required, "dfm_projection_duplicate_component_unverified")
+    nodes = {name: node for name, node, _ in components if name not in duplicates}
     outer, inner = nodes.get("titlemenupanel"), nodes.get("titlemenu")
     _need(nodes[root][0] == "ttitlemenu" and outer and inner
           and outer[0] == inner[0] == "thyrgbpanel" and inner[1] == "titlemenupanel"
           and outer[1] in (None, root), "dfm_parent_unverified")
     # Explicit Parent identifiers must resolve without cycles. The lexical
     # streaming containment alone is not a runtime Parent reference.
-    for name in nodes:
-        seen, parent = {name}, nodes[name][1]
+    def parent_chain(name, parent):
+        seen = {name}
         while parent is not None:
             _need(parent in nodes and parent not in seen, "dfm_parent_unverified")
             seen.add(parent)
             parent = nodes[parent][1]
+        return seen
+
+    paths = {name: parent_chain(name, node[1]) for name, node in nodes.items()}
+    duplicate_sites = set()
+    for name, (_, parent, callback), ancestors in components:
+        if name in duplicates:
+            # Only isolated leaves with no callback and no potential path to
+            # the reviewed root may repeat. Even lexical containment can
+            # suggest possible reachability, though it cannot prove Owner.
+            _need((name, ancestors) not in duplicate_sites and callback is None
+                  and not scopes & parent_chain(name, parent)
+                  and not any(scopes & paths[ancestor] for ancestor in ancestors),
+                  "dfm_projection_duplicate_component_unverified")
+            duplicate_sites.add((name, ancestors))
+
     known, used, bound = set(methods) & _ROOT_NAMES, set(), {}
-    for name, (kind, parent, callback) in nodes.items():
+    for name, (kind, parent, callback), _ in components:
         if callback in known:
             _need(parent == "titlemenu" and kind == "thyrgbbtn", "dfm_root_scope_unverified")
         if parent != "titlemenu":
