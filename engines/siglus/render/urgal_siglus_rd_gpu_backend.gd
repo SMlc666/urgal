@@ -67,7 +67,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
 layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
 layout(set = 0, binding = 2, std430) readonly buffer MaskBuf { uint mask_px[]; };
-layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[11]; };
+layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[13]; };
 
 """ + _GLSL_COMMON + """
 
@@ -109,6 +109,30 @@ vec4 sample_mask(int mw, int mh, float u, float v) {
 	return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
 }
 
+// Affine quad rasterization on the same subpixel grid as the E-mote
+// triangles. The top-left rule owns a shared diagonal exactly once.
+float affine_edge(vec2 a,vec2 b,vec2 q) {
+	return (q.x-a.x)*(b.y-a.y)-(q.y-a.y)*(b.x-a.x);
+}
+bool affine_top_left(vec2 a,vec2 b) {
+	return (b.y>a.y)||(b.y==a.y&&b.x<a.x);
+}
+bool affine_in_triangle(vec2 q,vec2 a,vec2 b,vec2 c,vec2 ta,vec2 tb,vec2 tc,out vec2 uv) {
+	float area=affine_edge(a,b,c);
+	if (area==0.0) return false;
+	if (area<0.0) {
+		vec2 swap=b;b=c;c=swap;
+		swap=tb;tb=tc;tc=swap;area=-area;
+	}
+	vec3 e=vec3(affine_edge(b,c,q),affine_edge(c,a,q),affine_edge(a,b,q));
+	if (!(affine_top_left(b,c)?e.x>=0.0:e.x>0.0) ||
+		!(affine_top_left(c,a)?e.y>=0.0:e.y>0.0) ||
+		!(affine_top_left(a,b)?e.z>=0.0:e.z>0.0)) return false;
+	vec3 weights=e/area;
+	uv=ta*weights.x+tb*weights.y+tc*weights.z;
+	return true;
+}
+
 void main() {
 	int fb_w = int(p[0].x);
 	int fb_h = int(p[0].y);
@@ -128,10 +152,22 @@ void main() {
 	float rect_h = p[2].w;
 	float fx_center = float(px) + 0.5;
 	float fy_center = float(py) + 0.5;
-	if (fx_center < rect_l || fx_center >= rect_l + rect_w || fy_center < rect_t || fy_center >= rect_t + rect_h) return;
-
-	float uv_u = p[3].x + ((fx_center - rect_l) / rect_w) * (p[3].z - p[3].x);
-	float uv_v = p[3].y + ((fy_center - rect_t) / rect_h) * (p[3].w - p[3].y);
+	float uv_u; float uv_v;
+	if (p[10].w > 0.5) {
+		vec2 q=vec2(fx_center,fy_center);
+		vec2 tl=round(p[11].xy*256.0)/256.0;
+		vec2 tr=round(p[11].zw*256.0)/256.0;
+		vec2 br=round(p[12].xy*256.0)/256.0;
+		vec2 bl=round(p[12].zw*256.0)/256.0;
+		vec2 uv;
+		if (!affine_in_triangle(q,tl,tr,br,p[3].xy,p[3].zy,p[3].zw,uv) &&
+			!affine_in_triangle(q,tl,br,bl,p[3].xy,p[3].zw,p[3].xw,uv)) return;
+		uv_u=uv.x;uv_v=uv.y;
+	} else {
+		if (fx_center < rect_l || fx_center >= rect_l + rect_w || fy_center < rect_t || fy_center >= rect_t + rect_h) return;
+		uv_u = p[3].x + ((fx_center - rect_l) / rect_w) * (p[3].z - p[3].x);
+		uv_v = p[3].y + ((fy_center - rect_t) / rect_h) * (p[3].w - p[3].y);
+	}
 
 	int tex_w = int(p[0].z);
 	int tex_h = int(p[0].w);
@@ -806,6 +842,8 @@ func dispatch_sprite_2d(
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
+	if params_f32.size() != 52:
+		return {"ok": false, "error": "Invalid sprite_2d parameter length"}
 	return _dispatch_compute(_sprite_shader, _sprite_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
 	])

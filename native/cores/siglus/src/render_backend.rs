@@ -364,6 +364,18 @@ fn append_siglus_sprite_command(
         "\"explicit_height\":{explicit_h},\"explicit_width\":{explicit_w},\"fit\":"
     );
     push_json_escaped(json, sprite_fit_name(sp.fit));
+    // The 2-D backend needs the original anchor and center-relative pivot.
+    // Match the normalized GDScript transform schema; leave common defaults
+    // absent so existing ordinary IR bytes are unchanged.
+    if sp.mesh_kind == 0 {
+        if sp.object_anchor {
+            json.push_str(",\"object_anchor\":true");
+        }
+        if sp.pivot_x != 0.0 || sp.pivot_y != 0.0 || sp.pivot_z != 0.0 {
+            json.push_str(",\"pivot\":");
+            push_json_vec3(json, [sp.pivot_x, sp.pivot_y, sp.pivot_z])?;
+        }
+    }
     json.push_str(",\"rotate\":");
     push_json_f32(json, sp.rotate)?;
     json.push_str(",\"scale_x\":");
@@ -374,6 +386,16 @@ fn append_siglus_sprite_command(
     push_json_escaped(json, sprite_size_mode_name(sp.size_mode));
     json.push_str(",\"src_clip\":");
     push_json_clip(json, sp.src_clip);
+    if sp.mesh_kind == 0
+        && sp.object_anchor
+        && (sp.texture_center_x != 0.0 || sp.texture_center_y != 0.0)
+    {
+        json.push_str(",\"texture_center\":[");
+        push_json_f32(json, sp.texture_center_x)?;
+        json.push(',');
+        push_json_f32(json, sp.texture_center_y)?;
+        json.push(']');
+    }
     if sp.mesh_kind != 0 {
         json.push_str(",\"view_angle_deg\":");
         push_json_f32(json, sp.camera_view_angle_deg)?;
@@ -1092,6 +1114,44 @@ pub fn translate_flat_rgba_frame(
 mod tests {
     use super::*;
     use crate::render_texture::RECENT_IMAGE_HASHES;
+
+    #[test]
+    fn native_sprite_affine_metadata_is_present_only_when_relevant() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let handle = images.solid_rgba((51, 85, 153, 255));
+        let default = Sprite {
+            visible: true,
+            image_id: Some(handle),
+            ..Sprite::default()
+        };
+        let frame =
+            |sprite: Sprite| RenderFrame::ordinary(vec![RenderSprite::new(None, None, sprite)]);
+        let ordinary =
+            translate_siglus_render_frame(&frame(default.clone()), &images, 64, 48, 1).unwrap();
+        let text = std::str::from_utf8(&ordinary.ir_json).unwrap();
+        assert!(
+            !text.contains("\"object_anchor\"")
+                && !text.contains("\"pivot\"")
+                && !text.contains("\"texture_center\"")
+        );
+        let mut changed = default;
+        changed.object_anchor = true;
+        changed.pivot_x = 3.;
+        changed.pivot_y = -2.;
+        changed.texture_center_x = 8.;
+        changed.texture_center_y = 5.;
+        changed.scale_x = -1.;
+        changed.rotate = 0.5;
+        let out = translate_siglus_render_frame(&frame(changed), &images, 64, 48, 1).unwrap();
+        let text = std::str::from_utf8(&out.ir_json).unwrap();
+        assert!(text.contains(r#""object_anchor":true"#));
+        assert!(text.contains(r#""pivot":[3.0,-2.0,0.0]"#));
+        assert!(text.contains(r#""texture_center":[8.0,5.0]"#));
+        assert!(text.contains(r#""scale_x":-1.0"#));
+        assert!(text.contains(r#""rotate":0.5"#));
+        // Only IR metadata changes. Legacy CPU composition remains intact.
+        assert_eq!(out.framebuffer_rgba, ordinary.framebuffer_rgba);
+    }
 
     #[test]
     fn unscaled_normal_sprite_preserves_clips_and_alpha() {

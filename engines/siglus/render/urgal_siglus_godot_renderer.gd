@@ -521,6 +521,18 @@ func _prepare_plan(plan: Variant, detailed: bool) -> Dictionary:
 
 
 
+# The native draw-plan carries scalar scale/rotate fields, whereas the
+# normalized script plan carries arrays. Validate and use the same 2-D
+# affine inputs rather than silently normalizing a negative scale to +1.
+static func _finite_transform_vector(value: Variant, count: int) -> bool:
+	if not value is Array or value.size() != count:
+		return false
+	for component: Variant in value:
+		if not (component is int or component is float) or not is_finite(float(component)):
+			return false
+	return true
+
+
 static func _pack_sprite_2d_rd_params(
 	target_w: int,
 	target_h: int,
@@ -564,20 +576,41 @@ static func _pack_sprite_2d_rd_params(
 	var size_mode: String = String(tr_dict.get("size_mode", "Intrinsic"))
 	var dst_x: float = float(int(tr_dict.get("x", 0)))
 	var dst_y: float = float(int(tr_dict.get("y", 0)))
-	var scale_x: float = float(tr_dict.get("scale_x", 1.0))
-	var scale_y: float = float(tr_dict.get("scale_y", 1.0))
-	if scale_x <= 0.0:
-		scale_x = 1.0
-	if scale_y <= 0.0:
-		scale_y = 1.0
+	var scale: Variant = tr_dict.get("scale", [tr_dict.get("scale_x", 1.0), tr_dict.get("scale_y", 1.0), 1.0])
+	var rotation: Variant = tr_dict.get("rotate", 0.0)
+	if not rotation is Array:
+		rotation = [0.0, 0.0, rotation]
+	var pivot: Variant = tr_dict.get("pivot", [0.0, 0.0, 0.0])
+	var texture_center: Variant = tr_dict.get("texture_center", [0.0, 0.0])
+	var object_anchor: Variant = tr_dict.get("object_anchor", false)
+	if not _finite_transform_vector(scale, 3) or not _finite_transform_vector(rotation, 3) \
+			or not _finite_transform_vector(pivot, 3) or not _finite_transform_vector(texture_center, 2) \
+			or not object_anchor is bool:
+		return _fail("sprite_2d: invalid affine transform")
+	# The 3-D/camera path is not addressed by this affine correction. Preserve
+	# the old 2-D fallback for those already-unmodeled projections.
+	var plane_2d := not bool(tr_dict.get("camera_enabled", false)) and not bool(tr_dict.get("billboard", false)) \
+		and float(scale[2]) == 1.0 and float(rotation[0]) == 0.0 and float(rotation[1]) == 0.0 and float(pivot[2]) == 0.0
+	var scale_x: float = float(scale[0]) if plane_2d else maxf(float(tr_dict.get("scale_x", 1.0)), 0.0)
+	var scale_y: float = float(scale[1]) if plane_2d else maxf(float(tr_dict.get("scale_y", 1.0)), 0.0)
+	var angle: float = float(rotation[2]) if plane_2d else 0.0
+	var pivot_xy := Vector2(float(pivot[0]), float(pivot[1])) if plane_2d else Vector2.ZERO
+	var center_xy := Vector2(float(texture_center[0]), float(texture_center[1])) if plane_2d and object_anchor else Vector2.ZERO
+	var anchored := plane_2d and bool(object_anchor)
+	if not plane_2d:
+		if scale_x <= 0.0: scale_x = 1.0
+		if scale_y <= 0.0: scale_y = 1.0
+	if scale_x == 0.0 or scale_y == 0.0:
+		return {"ok": true, "skip": true}
 
 	var logical_w: float = float(target_w)
 	var logical_h: float = float(target_h)
 	if fit_str == "FullScreen":
 		dst_x = 0.0
 		dst_y = 0.0
-		scale_x = 1.0
-		scale_y = 1.0
+		if not plane_2d:
+			scale_x = 1.0
+			scale_y = 1.0
 		logical_w = float(target_w)
 		logical_h = float(target_h)
 	elif size_mode == "Explicit":
@@ -597,6 +630,10 @@ static func _pack_sprite_2d_rd_params(
 	var local_top: float = 0.0
 	var local_right: float = logical_w
 	var local_bottom: float = logical_h
+	var uv_u0: float = 0.0
+	var uv_v0: float = 0.0
+	var uv_u1: float = 1.0
+	var uv_v1: float = 1.0
 	var src_clip_var: Variant = cmd.get("src_clip", tr_dict.get("src_clip", null))
 	if src_clip_var != null:
 		var sc_res: Dictionary = _validate_clip_opt(src_clip_var, "sprite_2d.src_clip")
@@ -604,24 +641,55 @@ static func _pack_sprite_2d_rd_params(
 			return sc_res
 		var sc_dict: Dictionary = sc_res["clip"]
 		if fit_str == "PixelRect":
-			local_left = maxf(0.0, float(int(sc_dict["left"])))
-			local_top = maxf(0.0, float(int(sc_dict["top"])))
-			local_right = minf(logical_w, float(int(sc_dict["right"])))
-			local_bottom = minf(logical_h, float(int(sc_dict["bottom"])))
+			# Native Tona3 source clips are center-relative. Translate the
+			# intersection back to texture-local coordinates for both UV
+			# and geometry, matching render_plan::tona_src_clip_local_rect.
+			var source_center := pivot_xy + center_xy
+			local_left = maxf(0.0, float(int(sc_dict["left"])) + source_center.x)
+			local_top = maxf(0.0, float(int(sc_dict["top"])) + source_center.y)
+			local_right = minf(logical_w, float(int(sc_dict["right"])) + source_center.x)
+			local_bottom = minf(logical_h, float(int(sc_dict["bottom"])) + source_center.y)
 			if local_right <= local_left or local_bottom <= local_top:
 				return {"ok": true, "skip": true}
+		elif plane_2d and has_tex:
+			# Fullscreen source clips refer to texture pixels, not logical
+			# screen pixels; stretch the cropped UV range to the screen.
+			var src_l: float = clampf(float(int(sc_dict["left"])), 0.0, float(tex_w))
+			var src_t: float = clampf(float(int(sc_dict["top"])), 0.0, float(tex_h))
+			var src_r: float = clampf(float(int(sc_dict["right"])), 0.0, float(tex_w))
+			var src_b: float = clampf(float(int(sc_dict["bottom"])), 0.0, float(tex_h))
+			if src_l < src_r and src_t < src_b:
+				uv_u0 = src_l / float(tex_w)
+				uv_v0 = src_t / float(tex_h)
+				uv_u1 = src_r / float(tex_w)
+				uv_v1 = src_b / float(tex_h)
+	if fit_str == "PixelRect":
+		uv_u0 = local_left / logical_w
+		uv_v0 = local_top / logical_h
+		uv_u1 = local_right / logical_w
+		uv_v1 = local_bottom / logical_h
 
 	var quad_x0: float = dst_x + local_left * scale_x
 	var quad_y0: float = dst_y + local_top * scale_y
 	var quad_w: float = (local_right - local_left) * scale_x
 	var quad_h: float = (local_bottom - local_top) * scale_y
-	if quad_w <= 0.0 or quad_h <= 0.0:
+	# Keep the established axis-aligned arithmetic unchanged for the common
+	# case; use a quad only when the actual affine transform requires one.
+	var affine := plane_2d and (scale_x < 0.0 or scale_y < 0.0 or angle != 0.0 or pivot_xy != Vector2.ZERO or center_xy != Vector2.ZERO)
+	var corners := PackedFloat32Array()
+	corners.resize(8)
+	if affine:
+		var anchor := Vector2(dst_x, dst_y) + (Vector2.ZERO if anchored else pivot_xy)
+		var local_origin := pivot_xy + center_xy
+		var local_points := [Vector2(local_left, local_top), Vector2(local_right, local_top), Vector2(local_right, local_bottom), Vector2(local_left, local_bottom)]
+		for i in range(4):
+			var pt: Vector2 = ((local_points[i] - local_origin) * Vector2(scale_x, scale_y)).rotated(angle) + anchor
+			if not pt.is_finite() or absf(pt.x) > 1000000.0 or absf(pt.y) > 1000000.0:
+				return _fail("sprite_2d: affine corner outside finite raster domain")
+			corners[i * 2] = pt.x
+			corners[i * 2 + 1] = pt.y
+	elif quad_w <= 0.0 or quad_h <= 0.0:
 		return {"ok": true, "skip": true}
-
-	var uv_u0: float = local_left / logical_w
-	var uv_v0: float = local_top / logical_h
-	var uv_u1: float = local_right / logical_w
-	var uv_v1: float = local_bottom / logical_h
 
 	var clip_l: int = 0
 	var clip_t: int = 0
@@ -711,8 +779,9 @@ static func _pack_sprite_2d_rd_params(
 		# p[9]
 		float(int(uniforms.get("mask_offset_x", 0))), float(int(uniforms.get("mask_offset_y", 0))), solid_r, solid_g,
 		# p[10]
-		solid_b, float(int(uniforms.get("mask_center_x", 0))), float(int(uniforms.get("mask_center_y", 0))), 0.0,
+		solid_b, float(int(uniforms.get("mask_center_x", 0))), float(int(uniforms.get("mask_center_y", 0))), 1.0 if affine else 0.0,
 	])
+	params.append_array(corners) # p[11..12]: transformed TL, TR, BR, BL
 	return {"ok": true, "skip": false, "tex_key": tex_key, "mask_key": mask_key, "params": params}
 
 
