@@ -12,7 +12,7 @@ const SHADER := """//!HOOK MAIN
 //!SAVE CACHE
 //!WIDTH MAIN.w
 //!HEIGHT MAIN.h
-vec4 hook() { return vec4(1.0, 0.0, 0.0, 1.0); }
+vec4 hook() { return MAIN_tex(MAIN_pos).bgra; }
 //!HOOK MAIN
 //!BIND CACHE
 //!SAVE KEEP
@@ -82,12 +82,34 @@ static func verify_gpu(tree: SceneTree, check: Callable, read_texture: Callable)
 	check.call(bool(comp.get("ok", false)), "Live RD compiles repeated SAVE shader")
 	if comp.get("ok", false):
 		var texture := ImageTexture.create_from_image(source)
+		var first: WeakRef = weakref(texture)
 		check.call(live.schedule_gpu_dispatch(texture), "Live RD schedules repeated SAVE shader")
+		texture = null # Drop before a separate render thread consumes the queued work.
 		for i in 3:
 			await tree.process_frame
 		var actual: Image = await read_texture.call(live.output_texture, 8, 8)
 		check.call(actual != null and actual.get_data() == expected.get_data(), "Live RD preserves all 64 red pixels of first texture version")
-		check.call(live.get_dispatch_count() == 1 and not live.has_runtime_error(), "Live RD delivers one successful versioned dispatch")
+		check.call(first.get_ref() == null, "Completed dispatch does not pin the first borrowed input")
+
+		# A different, immediately released source must survive submission and
+		# invalidate the old cached bindings without freeing an already dead set.
+		texture = ImageTexture.create_from_image(expected)
+		var second: WeakRef = weakref(texture)
+		check.call(live.schedule_gpu_dispatch(texture), "Live RD accepts a replacement after the first source is released")
+		texture = null
+		for i in 3:
+			await tree.process_frame
+		var replaced: Image = await read_texture.call(live.output_texture, 8, 8)
+		check.call(replaced != null and replaced.get_data() == source.get_data(), "Replacement input yields all 64 blue pixels, not stale red")
+		check.call(second.get_ref() == null and live.get_dispatch_count() == 2 and not live.has_runtime_error(), "Two submitted inputs release normally without a stale dispatch")
+	var state := live._state
 	live.dispose()
+	var teardown := {"done": false}
+	RenderingServer.call_on_render_thread(func() -> void:
+		teardown.done = state == null or (state.disposed and state.cached_uniform_sets.is_empty() and state.tex_pool.is_empty())
+	)
+	for i in 3:
+		await tree.process_frame
+	check.call(teardown.done, "Released inputs allow complete render-thread teardown")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	await tree.process_frame

@@ -171,7 +171,7 @@ class _RenderState:
 			floats[base + 3] = 1.0 / float(maxi(1, sz.y))
 		return floats.to_byte_array()
 
-	func dispatch_on_render_thread(in_tex_rid: RID) -> void:
+	func dispatch_on_render_thread(in_tex_rid: RID, _source_lifetime: Texture2D) -> void:
 		if disposed or not initialized or rd == null or pass_pipelines.is_empty():
 			return
 		var in_rd_rid := RenderingServer.texture_get_rd_texture(in_tex_rid)
@@ -239,7 +239,9 @@ class _RenderState:
 	func _free_cached_uniform_sets() -> void:
 		if rd != null:
 			for uset: RID in cached_uniform_sets:
-				if uset.is_valid():
+				# Free only sets that the device still owns. Dropping a
+				# borrowed input can already invalidate its dependent sets.
+				if rd.uniform_set_is_valid(uset):
 					rd.free_rid(uset)
 		cached_uniform_sets.clear()
 		cached_in_rd_rid = RID()
@@ -485,7 +487,9 @@ func schedule_gpu_dispatch(in_texture: Texture2D) -> bool:
 	if not tex_rid.is_valid():
 		runtime_error = "Input Texture2D RID is invalid"
 		return false
-	RenderingServer.call_on_render_thread(st.dispatch_on_render_thread.bind(tex_rid))
+	# Keep the source alive until the queued lookup and submission, not for
+	# the life of the cached uniform sets.
+	RenderingServer.call_on_render_thread(st.dispatch_on_render_thread.bind(tex_rid, in_texture))
 	return true
 
 
@@ -514,6 +518,8 @@ static func execute_file_offline(shader_path: String, src_image: Image, p_scale 
 		transpiled.append(tr)
 	var texture_schedule := _plan_texture_bindings(transpiled)
 
+	# A local device belongs to its caller thread, not the global render
+	# thread. Allocate, execute and free it here even with a separate renderer.
 	var local_rd := RenderingServer.create_local_rendering_device()
 	if local_rd == null:
 		return {"ok": false, "error": "create_local_rendering_device returned null"}
@@ -557,7 +563,7 @@ static func execute_file_offline(shader_path: String, src_image: Image, p_scale 
 			for r: RID in cleanup_rids:
 				if r.is_valid():
 					local_rd.free_rid(r)
-			RenderingServer.call_on_render_thread(local_rd.free)
+			local_rd.free()
 			return {"ok": false, "error": cerr}
 
 		var sh_rid := local_rd.shader_create_from_spirv(spirv)
@@ -646,7 +652,7 @@ static func execute_file_offline(shader_path: String, src_image: Image, p_scale 
 	for r: RID in cleanup_rids:
 		if r.is_valid():
 			local_rd.free_rid(r)
-	RenderingServer.call_on_render_thread(local_rd.free)
+	local_rd.free()
 	return {"ok": true, "image": out_img, "output_size": out_sz, "pass_count": passes_desc.size()}
 
 
