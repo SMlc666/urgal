@@ -89,6 +89,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$venv/Scripts/python.exe" -I -m unittest discover -s tools -p test_private_release_assets.py
           exit $LASTEXITCODE
+      # One-time owner-authorized evaluation on this disposable runner.
+      # Reuse the existing signed, hash-pinned endpoint and stock DirectSound
+      # acceptance before any private source or secrets are provided.
+      - name: Provision and preflight the Windows render endpoint
+        timeout-minutes: 8
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_render/run.ps1
       - name: Run the exact authenticated original inner executable once
         shell: pwsh
         env:
