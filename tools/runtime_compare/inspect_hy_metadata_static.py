@@ -312,6 +312,57 @@ class _DfmProjection:
         return root, self.nodes
 
 
+class _DuplicateAmbiguity(_Refused):
+    def __init__(self, summary):
+        super().__init__("dfm_projection_duplicate_component_unverified")
+        self.summary = summary
+
+
+def _duplicate_ambiguities(root, components, fields, scopes, duplicates):
+    # Only called after complete structural projection and a binding refusal.
+    # Counts overlap: each duplicate name group contributes at most once per
+    # category; no name or value is exported. At most 128 nodes / 64 groups.
+    unique = {name: node for name, node, _ in components if name not in duplicates}
+    sites = Counter((name, ancestors) for name, _, ancestors in components if name in duplicates)
+    categories = {
+        "published_field": duplicates & fields.keys(),
+        "root_identity": duplicates & ({root} | scopes),
+        "parent_target": duplicates & {node[1] for _, node, _ in components},
+        "lexical_container": duplicates.intersection(a for _, _, ancestry in components for a in ancestry),
+        "same_placement": {name for (name, _), count in sites.items() if count > 1},
+        "callback": {name for name, node, _ in components if name in duplicates and node[2] is not None},
+        "possible_root_reachability": set(),
+        "path_unverified": set(),
+    }
+
+    def path_state(name, parent):
+        seen, possible = {name}, name in scopes
+        # Traverse only unique names. Cycles, absent or ambiguous targets end
+        # the bounded walk; a partial chain is not evidence of absence.
+        while parent is not None:
+            possible |= parent in scopes
+            if parent in seen or parent not in unique:
+                return possible, True
+            seen.add(parent)
+            parent = unique[parent][1]
+        return possible, False
+
+    paths = {name: path_state(name, node[1]) for name, node in unique.items()}
+    for name, (_, parent, _), ancestors in components:
+        if name not in duplicates:
+            continue
+        possible, unresolved = path_state(name, parent)
+        for ancestor in ancestors:
+            ancestor_possible, ancestor_unresolved = paths.get(ancestor, (ancestor in scopes, True))
+            possible |= ancestor_possible
+            unresolved |= ancestor_unresolved
+        if possible:
+            categories["possible_root_reachability"].add(name)
+        if unresolved:
+            categories["path_unverified"].add(name)
+    return {"groups": len(duplicates), **{key: len(names) for key, names in categories.items()}}
+
+
 def _title_button_bindings(data, fields, methods):
     # Local authored direct root button declarations, never live actions.
     root, components = _DfmProjection(data).project()
@@ -326,7 +377,11 @@ def _title_button_bindings(data, fields, methods):
         if parent is not None:
             required.add(parent)
         required.update(ancestors)
-    _need(not duplicates & required, "dfm_projection_duplicate_component_unverified")
+    def refuse_duplicates():
+        raise _DuplicateAmbiguity(_duplicate_ambiguities(root, components, fields, scopes, duplicates))
+
+    if duplicates & required:
+        refuse_duplicates()
     nodes = {name: node for name, node, _ in components if name not in duplicates}
     outer, inner = nodes.get("titlemenupanel"), nodes.get("titlemenu")
     _need(nodes[root][0] == "ttitlemenu" and outer and inner
@@ -349,10 +404,10 @@ def _title_button_bindings(data, fields, methods):
             # Only isolated leaves with no callback and no potential path to
             # the reviewed root may repeat. Even lexical containment can
             # suggest possible reachability, though it cannot prove Owner.
-            _need((name, ancestors) not in duplicate_sites and callback is None
-                  and not scopes & parent_chain(name, parent)
-                  and not any(scopes & paths[ancestor] for ancestor in ancestors),
-                  "dfm_projection_duplicate_component_unverified")
+            if not ((name, ancestors) not in duplicate_sites and callback is None
+                    and not scopes & parent_chain(name, parent)
+                    and not any(scopes & paths[ancestor] for ancestor in ancestors)):
+                refuse_duplicates()
             duplicate_sites.add((name, ancestors))
 
     known, used, bound = set(methods) & _ROOT_NAMES, set(), {}
@@ -384,6 +439,8 @@ def _title(pe):
         title.update(dfm_binding="static_bound", dfm_extra_root_controls=extras)
     except _Refused as exc:
         title.update(dfm_binding="unverified", dfm_binding_reason=str(exc))
+        if isinstance(exc, _DuplicateAmbiguity):
+            title["dfm_duplicate_ambiguities"] = exc.summary
     return title
 
 
