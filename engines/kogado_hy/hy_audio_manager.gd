@@ -362,18 +362,25 @@ static func _ms_pcm_bytes(data_size: int, block_align: int, channels: int) -> in
 		+ (channels * 4 + (tail - header) * 4 if tail >= header else 0)
 
 
+func _native_ms_adpcm(data: PackedByteArray, block_align: int, channels: int, coef1: PackedInt32Array, coef2: PackedInt32Array) -> PackedByteArray:
+	# Keep custom predictors and older extensions on the compatibility path.
+	if codec == null or coef1 != MS_ADPCM_COEF1 or coef2 != MS_ADPCM_COEF2:
+		return PackedByteArray()
+	if codec.has_method("decode_ms_adpcm"):
+		return codec.call("decode_ms_adpcm", data, block_align, channels)
+	if channels == 1 and codec.has_method("decode_ms_adpcm_mono"):
+		return codec.call("decode_ms_adpcm_mono", data, block_align)
+	return PackedByteArray()
+
+
 func _decode_ms_adpcm_mono(data: PackedByteArray, block_align: int, coef1: PackedInt32Array, coef2: PackedInt32Array) -> PackedByteArray:
 	var size := _ms_pcm_bytes(data.size(), block_align, 1)
 	if size == 0 or size > MAX_AUDIO_PCM_BYTES or coef1.is_empty() or coef1.size() != coef2.size():
 		return PackedByteArray()
-	# Preserve the software path for custom predictor tables and older builds.
-	if codec != null and codec.has_method("decode_ms_adpcm_mono") \
-			and coef1 == MS_ADPCM_COEF1 and coef2 == MS_ADPCM_COEF2:
-		var native: PackedByteArray = codec.call("decode_ms_adpcm_mono", data, block_align)
-		if not native.is_empty():
-			return native if native.size() == size else PackedByteArray()
-		# Older GDExt builds may decline a block. The software decoder
-		# below uses the same bounds and checked predictor arithmetic.
+	var native := _native_ms_adpcm(data, block_align, 1, coef1, coef2)
+	if not native.is_empty():
+		return native if native.size() == size else PackedByteArray()
+	# If the extension declines, use the bounded compatibility decoder.
 	@warning_ignore("integer_division")
 	var num_blocks := (data.size() + block_align - 1) / block_align
 	var out := PackedByteArray()
@@ -423,6 +430,9 @@ func _decode_ms_adpcm_stereo(data: PackedByteArray, block_align: int, coef1: Pac
 	var size := _ms_pcm_bytes(data.size(), block_align, 2)
 	if size == 0 or size > MAX_AUDIO_PCM_BYTES or coef1.is_empty() or coef1.size() != coef2.size():
 		return PackedByteArray()
+	var native := _native_ms_adpcm(data, block_align, 2, coef1, coef2)
+	if not native.is_empty():
+		return native if native.size() == size else PackedByteArray()
 	@warning_ignore("integer_division")
 	var num_blocks := (data.size() + block_align - 1) / block_align
 	var out := PackedByteArray()
@@ -583,6 +593,22 @@ func play_vm_bgm(path: String, loop: bool, fade: bool) -> bool:
 	return play_bgm_file_async(path, loop, Callable(), true)
 
 
+# BGM request admission is distinct (sync invalidation or an admitted worker
+# generation); both install the same current playback and gain owner.
+func _install_bgm(path: String, wav: AudioStreamWAV, vm_owned: bool) -> void:
+	if wav == null or bgm_player == null:
+		return
+	last_bgm_path = path
+	_begin_bgm_gain(vm_owned)
+	_play_stream(bgm_player, wav)
+
+
+static func _play_stream(player: AudioStreamPlayer, wav: AudioStreamWAV) -> void:
+	player.stream = wav
+	if player.is_inside_tree():
+		player.play()
+
+
 func play_bgm_file(path: String, loop: bool = true, max_bytes: int = -1, vm_owned: bool = false) -> AudioStreamWAV:
 	_ensure_players()
 	if not FileAccess.file_exists(path):
@@ -595,11 +621,7 @@ func play_bgm_file(path: String, loop: bool = true, max_bytes: int = -1, vm_owne
 			_cache_put(cache_key, wav)
 	if wav != null and bgm_player != null:
 		_cancel_bgm_decode() # Invalidate a late completion on synchronous replacement.
-		last_bgm_path = path
-		_begin_bgm_gain(vm_owned)
-		bgm_player.stream = wav
-		if bgm_player.is_inside_tree():
-			bgm_player.play()
+		_install_bgm(path, wav, vm_owned)
 	return wav
 
 
@@ -647,26 +669,9 @@ func _finish_async_bgm(path: String, cache_key: String, wav: AudioStreamWAV, gen
 		return
 	if wav != null:
 		_cache_put(cache_key, wav)
-	if wav != null and bgm_player != null:
-		last_bgm_path = path
-		_begin_bgm_gain(vm_owned)
-		bgm_player.stream = wav
-		if bgm_player.is_inside_tree():
-			bgm_player.play()
+	_install_bgm(path, wav, vm_owned)
 	if gen == _async_generation and on_ready.is_valid():
 		on_ready.call(wav)
-
-
-func play_adp1_bgm(adp_bytes: PackedByteArray, loop: bool = true) -> AudioStreamWAV:
-	_ensure_players()
-	var wav := decode_adp1_to_wav(adp_bytes, loop)
-	if wav != null and bgm_player != null:
-		_cancel_bgm_decode()
-		_begin_bgm_gain(false)
-		bgm_player.stream = wav
-		if bgm_player.is_inside_tree():
-			bgm_player.play()
-	return wav
 
 
 func stop_bgm() -> void:
@@ -688,25 +693,26 @@ func _resolve_se_candidates(se_id: int) -> PackedStringArray:
 	])
 
 
+# EvSE and ENV share the same ordered archive lookup. An empty or rejected
+# first existing entry never falls through to a different sample.
+func _decode_event_wave(id: int, loop: bool) -> AudioStreamWAV:
+	if vfs == null or id <= 0:
+		return null
+	for path: String in _resolve_se_candidates(id):
+		if vfs.exists(path):
+			var raw := vfs.read_bytes(path)
+			return null if raw.is_empty() else decode_audio_bytes(raw, loop)
+	return null
+
+
 func play_se_id(se_id: int, loop: bool = false, pair: Vector2i = Vector2i.ZERO) -> AudioStreamWAV:
 	_ensure_players()
-	if vfs == null or se_id <= 0:
-		return null
-	var raw := PackedByteArray()
-	for p: String in _resolve_se_candidates(se_id):
-		if vfs.exists(p):
-			raw = vfs.read_bytes(p)
-			break
-	if raw.is_empty():
-		return null
-	var wav := decode_audio_bytes(raw, loop)
+	var wav := _decode_event_wave(se_id, loop)
 	if wav != null and se_player != null:
 		last_se_id = se_id
 		se_placement = SourcePlacement.new(pair)
 		placement_changed.emit()
-		se_player.stream = wav
-		if se_player.is_inside_tree():
-			se_player.play()
+		_play_stream(se_player, wav)
 	return wav
 
 
@@ -758,25 +764,14 @@ func play_env_id(env_id: int, loop: bool = true, pair: Vector2i = Vector2i.ZERO,
 			_env_stopping = false
 			return env_player.stream
 	stop_env()
-	if vfs == null or env_id <= 0:
-		return null
-	var raw := PackedByteArray()
-	for p: String in _resolve_se_candidates(env_id):
-		if vfs.exists(p):
-			raw = vfs.read_bytes(p)
-			break
-	if raw.is_empty():
-		return null
-	var wav := decode_audio_bytes(raw, loop)
+	var wav := _decode_event_wave(env_id, loop)
 	if wav != null and env_player != null:
 		last_env_id = env_id
 		env_placement = SourcePlacement.new(pair)
 		placement_changed.emit()
 		_env_gain = 0 if fade_in else _env_target
 		env_player.volume_db = _native_gain_db(_env_gain)
-		env_player.stream = wav
-		if env_player.is_inside_tree():
-			env_player.play()
+		_play_stream(env_player, wav)
 	return wav
 
 
@@ -839,9 +834,7 @@ func play_voice_id(voice_id: int, game_dir: String, script_id: int = 1, p_profil
 		last_voice_id = voice_id
 		voice_placement = SourcePlacement.new(pair)
 		placement_changed.emit()
-		voice_player.stream = wav
-		if voice_player.is_inside_tree():
-			voice_player.play()
+		_play_stream(voice_player, wav)
 	return wav
 
 
@@ -918,9 +911,7 @@ func play_rain_pair(id: int) -> void:
 	rain_id = id
 	_rain_gain = _rain_target
 	_apply_rain_gain()
-	rain_player.stream = wav
-	if rain_player.is_inside_tree():
-		rain_player.play()
+	_play_stream(rain_player, wav)
 
 
 func _cached_rain_pair(id: int, left: PackedByteArray, right: PackedByteArray) -> AudioStreamWAV:
@@ -1039,9 +1030,7 @@ func trigger_keysound(keysound_name: String) -> bool:
 	_pool_cursor += 1
 	var player := keysound_pool[slot]
 	_keysound_ids[slot] = id
-	player.stream = wav
-	if player.is_inside_tree():
-		player.play()
+	_play_stream(player, wav)
 	return true
 
 

@@ -25,12 +25,18 @@ func _initialize() -> void:
 
 	var audio := HyAudioManager.new()
 	var mono_ok := _check_ms_mono(codec, audio)
+	var stereo_ok := _check_ms_stereo(codec, audio)
 	audio.free()
 	if not mono_ok:
 		push_error("Mono MS ADPCM native/software mismatch")
 		quit(1)
 		return
 	print("[PASS] Mono MS ADPCM signed predictors, partial blocks and software fallback")
+	if not stereo_ok:
+		push_error("Stereo MS ADPCM native/software or legacy dispatch mismatch")
+		quit(1)
+		return
+	print("[PASS] Shared MS ADPCM predictors, interleaved stereo, all prefixes and native/legacy/custom dispatch")
 
 	if not _check_novel_tone(codec):
 		push_error("NovelWin RGB565 tone or cache mismatch")
@@ -408,6 +414,119 @@ func _check_ms_mono(codec: Object, audio: HyAudioManager) -> bool:
 	audio.codec = RefCounted.new() # A legacy extension without the new method.
 	return probe.calls == 2 and got == audio._decode_ms_adpcm_mono(stream, 10, custom, c2) \
 		and audio._decode_ms_adpcm_mono(block, 10, c1, c2) == codec.call("decode_ms_adpcm_mono", block, 10)
+
+
+class StereoProbe extends RefCounted:
+	var calls: Array[int] = []
+	var result := PackedByteArray()
+	func decode_ms_adpcm(_data: PackedByteArray, _align: int, channels: int) -> PackedByteArray:
+		calls.append(channels)
+		return result
+
+
+func _check_ms_stereo(codec: Object, audio: HyAudioManager) -> bool:
+	if not codec.has_method("decode_ms_adpcm"):
+		return false
+	audio.codec = null
+	var c1 := PackedInt32Array([256, 512, 0, 192, 240, 460, 392])
+	var c2 := PackedInt32Array([0, -256, 0, 64, 0, -208, -232])
+	var block := PackedByteArray([0, 2, 16, 0, 32, 0, 100, 0, 56, 255, 24, 252, 232, 3, 0x78, 0x1f])
+	var expected := PackedByteArray([24, 252, 232, 3, 100, 0, 56, 255, 212, 0, 0, 255, 250, 0, 160, 255])
+	if codec.call("decode_ms_adpcm", block, 16, 2) != expected \
+			or audio._decode_ms_adpcm_stereo(block, 16, c1, c2) != expected:
+		return false
+	var stream := PackedByteArray()
+	for left in [0, 1, 2, 3, 4, 5, 6, 255]:
+		for right in [0, 1, 2, 3, 4, 5, 6, 255]:
+			block[0] = left
+			block[1] = right
+			block.encode_s16(2, -32768 if left % 2 else 32767)
+			block.encode_s16(4, 32767 if right % 2 else -32768)
+			block.encode_s16(6, -32768 if left % 2 else 32767)
+			block.encode_s16(8, 32767 if right % 2 else -32768)
+			for byte in [0x01, 0x45, 0x89, 0xcd]:
+				block[14] = byte
+				block[15] = byte + 0x22
+				stream.append_array(block)
+				# Exercise every byte boundary on every independent pair.
+				for length in range(block.size() + 1):
+					var prefix := block.slice(0, length)
+					if codec.call("decode_ms_adpcm", prefix, 16, 2) != audio._decode_ms_adpcm_stereo(prefix, 16, c1, c2):
+						return false
+	# Also test the complete multiblock stream and every final block tail,
+	# without repeatedly decoding all previous blocks for each prefix.
+	for tail in range(block.size() + 1):
+		var prefix := stream.slice(0, stream.size() - tail)
+		if codec.call("decode_ms_adpcm", prefix, 16, 2) != audio._decode_ms_adpcm_stereo(prefix, 16, c1, c2):
+			return false
+	for channels in [-1, 0, 3, 32767]:
+		if not codec.call("decode_ms_adpcm", stream, 16, channels).is_empty():
+			return false
+	for align in [-1, 0, 13, 65536]:
+		if not codec.call("decode_ms_adpcm", stream, align, 2).is_empty():
+			return false
+	for byte in [0x80, 0x08]:
+		var runaway := block.slice(0, 14)
+		runaway.encode_s16(2, 32767)
+		runaway.encode_s16(4, 32767)
+		runaway.resize(64)
+		for i in range(14, 64):
+			runaway[i] = byte
+		if not codec.call("decode_ms_adpcm", runaway, 64, 2).is_empty() \
+				or not audio._decode_ms_adpcm_stereo(runaway, 64, c1, c2).is_empty():
+			return false
+	var software := audio._decode_ms_adpcm_stereo(stream, 16, c1, c2)
+	var custom := c1.duplicate()
+	custom[0] = -127
+	var custom_pcm := audio._decode_ms_adpcm_stereo(stream, 16, custom, c2)
+	if software == custom_pcm or software.is_empty() or custom_pcm.is_empty():
+		return false
+	var legacy := MonoProbe.new()
+	audio.codec = legacy
+	if audio._decode_ms_adpcm_stereo(stream, 16, c1, c2) != software or legacy.calls != 0:
+		return false
+	var probe := StereoProbe.new()
+	audio.codec = probe
+	if audio._decode_ms_adpcm_stereo(stream, 16, c1, c2) != software or probe.calls != [2]:
+		return false
+	if audio._decode_ms_adpcm_stereo(stream, 16, custom, c2) != custom_pcm or probe.calls != [2]:
+		return false
+	probe.result = PackedByteArray([1])
+	if not audio._decode_ms_adpcm_stereo(stream, 16, c1, c2).is_empty() or probe.calls != [2, 2]:
+		return false
+	probe.result = software
+	if audio._decode_ms_adpcm_stereo(stream, 16, c1, c2) != software or probe.calls != [2, 2, 2]:
+		return false
+	var mono := PackedByteArray([0, 0, 32, 255, 127, 0, 128, 0x78, 0x8f, 0x01])
+	for length in range(mono.size() + 1):
+		var prefix := mono.slice(0, length)
+		if codec.call("decode_ms_adpcm", prefix, 10, 1) != codec.call("decode_ms_adpcm_mono", prefix, 10):
+			return false
+	# Real RIFF entry: exact PCM and stereo loop metadata, with and without
+	# native. The odd data chunk's alignment byte is not a sample.
+	var riff := "RIFF".to_ascii_buffer()
+	riff.resize(8)
+	riff.append_array("WAVEfmt ".to_ascii_buffer())
+	riff.resize(36)
+	riff.encode_u32(16, 16)
+	riff.encode_u16(20, 2)
+	riff.encode_u16(22, 2)
+	riff.encode_u32(24, 22050)
+	riff.encode_u16(32, 16)
+	riff.encode_u16(34, 4)
+	riff.append_array("data".to_ascii_buffer())
+	riff.resize(44)
+	riff.append_array(stream)
+	riff.encode_u32(4, riff.size() - 8)
+	riff.encode_u32(40, stream.size() - 1)
+	audio.codec = null
+	var old := audio.decode_riff_wav(riff, true)
+	audio.codec = codec
+	var new := audio.decode_riff_wav(riff, true)
+	audio.codec = null
+	return old != null and new != null and old.data == new.data and new.stereo \
+		and new.mix_rate == 22050 and new.format == AudioStreamWAV.FORMAT_16_BITS \
+		and new.loop_mode == AudioStreamWAV.LOOP_FORWARD and new.loop_end == old.loop_end
 
 
 class ToneProbe extends RefCounted:
