@@ -600,8 +600,6 @@ static func _pack_sprite_2d_rd_params(
 	if not plane_2d:
 		if scale_x <= 0.0: scale_x = 1.0
 		if scale_y <= 0.0: scale_y = 1.0
-	if scale_x == 0.0 or scale_y == 0.0:
-		return {"ok": true, "skip": true}
 
 	var logical_w: float = float(target_w)
 	var logical_h: float = float(target_h)
@@ -650,7 +648,7 @@ static func _pack_sprite_2d_rd_params(
 			local_right = minf(logical_w, float(int(sc_dict["right"])) + source_center.x)
 			local_bottom = minf(logical_h, float(int(sc_dict["bottom"])) + source_center.y)
 			if local_right <= local_left or local_bottom <= local_top:
-				return {"ok": true, "skip": true}
+				return {"ok": true, "skip": true, "omitted_draw": true}
 		elif plane_2d and has_tex:
 			# Fullscreen source clips refer to texture pixels, not logical
 			# screen pixels; stretch the cropped UV range to the screen.
@@ -668,6 +666,24 @@ static func _pack_sprite_2d_rd_params(
 		uv_v0 = local_top / logical_h
 		uv_u1 = local_right / logical_w
 		uv_v1 = local_bottom / logical_h
+
+	# Omitted source/scissor clips take priority over degenerate geometry:
+	# upstream plans no command for an empty clip, even at zero scale.
+	var clip_l: int = 0
+	var clip_t: int = 0
+	var clip_r: int = target_w
+	var clip_b: int = target_h
+	if clip_opt != null:
+		var c_dict: Dictionary = clip_opt
+		clip_l = maxi(clip_l, int(c_dict["left"]))
+		clip_t = maxi(clip_t, int(c_dict["top"]))
+		clip_r = mini(clip_r, int(c_dict["right"]))
+		clip_b = mini(clip_b, int(c_dict["bottom"]))
+	if clip_l >= clip_r or clip_t >= clip_b:
+		return {"ok": true, "skip": true, "omitted_draw": true}
+
+	if scale_x == 0.0 or scale_y == 0.0:
+		return {"ok": true, "skip": true}
 
 	var quad_x0: float = dst_x + local_left * scale_x
 	var quad_y0: float = dst_y + local_top * scale_y
@@ -691,23 +707,12 @@ static func _pack_sprite_2d_rd_params(
 	elif quad_w <= 0.0 or quad_h <= 0.0:
 		return {"ok": true, "skip": true}
 
-	var clip_l: int = 0
-	var clip_t: int = 0
-	var clip_r: int = target_w
-	var clip_b: int = target_h
-	if clip_opt != null:
-		var c_dict: Dictionary = clip_opt
-		clip_l = maxi(clip_l, int(c_dict["left"]))
-		clip_t = maxi(clip_t, int(c_dict["top"]))
-		clip_r = mini(clip_r, int(c_dict["right"]))
-		clip_b = mini(clip_b, int(c_dict["bottom"]))
-	if clip_l >= clip_r or clip_t >= clip_b:
-		return {"ok": true, "skip": true}
-
 	var u_alpha: float = clampf(float(int(uniforms.get("alpha", 255))) / 255.0, 0.0, 1.0)
 	var u_tr: float = clampf(float(int(uniforms.get("tr", 255))) / 255.0, 0.0, 1.0)
 	var eff_alpha: float = u_alpha * u_tr
-	if eff_alpha <= 0.0:
+	# Zero-opacity Overlay still writes the group's original backdrop
+	# unless alpha_test discards it; it is not a no-op over earlier members.
+	if eff_alpha <= 0.0 and blend_code != 5:
 		return {"ok": true, "skip": true}
 
 	var tint_r: float = 0.0
@@ -1114,12 +1119,17 @@ func _execute_draw_plan_rd_vulkan(
 			var init_bytes: PackedByteArray = _seed_target(frame, rt_name, rt_w, rt_h, clear_var)
 			rt_rids[rt_name] = _rd_backend.create_rt_buffer(init_bytes)
 		var target_rid: RID = rt_rids[rt_name]
+		# One GPU snapshot allocation per pass, refreshed only at the start of
+		# each actual consecutive Overlay group. Every member borrows it.
+		var overlay_snapshot := RID()
+		var overlay_group := false
 
 		var cmds: Array = p_dict["commands"]
 		for ci in range(cmds.size()):
 			var c_dict: Dictionary = cmds[ci]
 			var cpath: String = "%s.commands[%d]" % [ppath, ci]
 			var ckind: String = String(c_dict["kind"])
+			if ckind != "sprite_2d": overlay_group = false
 
 			if ckind == "clear":
 				var u_clear: Dictionary = c_dict["uniforms"]
@@ -1132,11 +1142,23 @@ func _execute_draw_plan_rd_vulkan(
 				if not bool(packed.get("ok", false)):
 					err_out = String(packed.get("error", "pack sprite_2d failed"))
 					break
+				var overlay := int(prepared.blend_code) == 5
+				# Upstream omits empty source/scissor clips from its draw list;
+				# degenerate geometry still occupies a group boundary.
+				if not overlay and not bool(packed.get("omitted_draw", false)):
+					overlay_group = false
 				if not bool(packed.get("skip", false)):
+					if overlay and not overlay_group:
+						var snapshot: Dictionary = _rd_backend.snapshot_overlay_backdrop(target_rid, lw, lh, overlay_snapshot)
+						if not snapshot.ok:
+							err_out = String(snapshot.error)
+							break
+						overlay_snapshot = snapshot.rid
+						overlay_group = true
 					var d_res: Dictionary = _rd_backend.dispatch_sprite_2d(
 						target_rid, lw, lh,
 						String(packed["tex_key"]), String(packed["mask_key"]),
-						frame.sources, packed["params"]
+						frame.sources, packed["params"], overlay_snapshot if overlay else RID()
 					)
 					if not bool(d_res.get("ok", false)):
 						err_out = String(d_res.get("error", "dispatch_sprite_2d failed"))
@@ -1209,6 +1231,9 @@ func _execute_draw_plan_rd_vulkan(
 				err_out = "%s: unhandled command kind '%s'" % [cpath, ckind]
 				break
 
+		# Completed GPU copies and sprite dispatches are synchronized before
+		# release; this also runs after any command/refusal in the pass.
+		if overlay_snapshot.is_valid(): _rd_backend.free_rt_buffer(overlay_snapshot)
 		if not err_out.is_empty():
 			break
 		if pass_kind == "emote_compose":

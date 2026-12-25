@@ -161,6 +161,7 @@ func _test_siglus_dual_backend() -> void:
 	var real_has_rd := RenderBackend.supports_compute()
 	preload("res://tests/siglus/frame_presentation_contract.gd").run(_check, real_has_rd)
 	preload("res://tests/siglus/sprite_affine_contract.gd").run(_check, real_has_rd)
+	preload("res://tests/siglus/overlay_backdrop_contract.gd").run(_check, real_has_rd)
 	preload("res://tests/siglus/native_texture_frame_contract.gd").run(_check, real_has_rd)
 	preload("res://tests/siglus/emote_history_contract.gd").run(_check, real_has_rd)
 
