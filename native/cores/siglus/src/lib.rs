@@ -1523,6 +1523,78 @@ mod tests {
     }
 
     #[test]
+    fn emote_vm_reports_cpu_omission_only_in_framebuffer_modes() {
+        use crate::abi::{
+            URGAL_RENDER_MODE_CPU_FRAMEBUFFER, URGAL_RENDER_MODE_RENDER_IR,
+            URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE,
+        };
+        let dir = TempDir::new("siglus-emote-frame-status");
+        crate::fixture::write_siglus_emote_fixture(&dir.0).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        for (mode, render_flags) in [
+            (
+                URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
+                URGAL_STEP_FLAG_FRAME_DIRTY,
+            ),
+            (URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_IR_DIRTY),
+            (
+                URGAL_RENDER_MODE_HYBRID,
+                URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY,
+            ),
+        ] {
+            let mut desc = make_create_desc(root.as_ptr());
+            desc.render_mode = mode;
+            // SAFETY: root remains live while the generated VM is driven on this thread.
+            let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+            let mut saw_draw = false;
+            let mut saw_free = false;
+            for frame in 1..=8 {
+                let step = host.step(16_000).unwrap();
+                assert_eq!(step.frame_index, frame);
+                assert_eq!(
+                    step.flags & (URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY),
+                    render_flags
+                );
+                let ir = host.render_ir_lease(step.frame_index);
+                // SAFETY: the lease owns these command bytes until the end of the iteration.
+                let commands = unsafe {
+                    core::slice::from_raw_parts(ir.view.command_bytes, ir.view.command_byte_len)
+                };
+                let has_emote = std::str::from_utf8(commands)
+                    .unwrap()
+                    .contains("emote_sprite");
+                // The upstream test clock is process-wide; other cargo test
+                // threads can advance this timed wait. Test actual commands
+                // and require both phases without assuming a wait length.
+                if has_emote {
+                    assert!(!saw_free, "the freed object must not return");
+                    saw_draw = true;
+                } else if saw_draw {
+                    saw_free = true;
+                }
+                assert_eq!(ir.textures.len(), if has_emote { 2 } else { 0 });
+                let fb = host.framebuffer_lease(step.frame_index);
+                assert_eq!(
+                    (fb.view.width, fb.view.height, fb.view.byte_len),
+                    (64, 48, 64 * 48 * 4)
+                );
+                // SAFETY: the lease owns these RGBA bytes.
+                let rgba = unsafe { core::slice::from_raw_parts(fb.view.pixels, fb.view.byte_len) };
+                assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
+                assert_eq!(
+                    step.flags & URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE != 0,
+                    has_emote && (render_flags & URGAL_STEP_FLAG_FRAME_DIRTY) != 0,
+                    "mode {mode}, frame {frame}"
+                );
+            }
+            assert!(
+                saw_draw && saw_free,
+                "CREATE and FREE must both reach a frame"
+            );
+        }
+    }
+
+    #[test]
     fn generated_g00_images_reach_native_resource_lookup_and_album_reuse() {
         let dir = TempDir::new("siglus-g00-lookup");
         let g00 = dir.0.join("g00");

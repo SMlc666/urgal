@@ -95,6 +95,10 @@ func _run() -> void:
 				frame + 1, active, engine.last_step_flags, submitted, previous_submission, engine.last_error
 			])
 			return
+		if (engine.last_step_flags & UrgalSiglusEngine.CPU_FRAME_OMITS_EMOTE) != 0:
+			launcher.stop_game()
+			_fail("Frame %d: E-mote composition is not supported by the native CPU framebuffer" % (frame + 1))
+			return
 		var image := fb.surface.image
 		if frame == 0:
 			width = image.get_width()

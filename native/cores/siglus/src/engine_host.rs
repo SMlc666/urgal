@@ -49,10 +49,10 @@ use crate::abi::{
     URGAL_NLS_GBK, URGAL_NLS_SHIFT_JIS, URGAL_NLS_UTF8, URGAL_NLS_WINDOWS_1252,
     URGAL_PIXEL_FORMAT_RGBA8888, URGAL_POINTER_DOWN, URGAL_POINTER_MOVE, URGAL_POINTER_UP,
     URGAL_POINTER_WHEEL, URGAL_RENDER_MODE_CPU_FRAMEBUFFER, URGAL_RENDER_MODE_HYBRID,
-    URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_AUDIO_ACTIVE, URGAL_STEP_FLAG_FRAME_DIRTY,
-    URGAL_STEP_FLAG_IR_DIRTY, URGAL_STEP_FLAG_QUIT_REQUESTED, UrgalCreateDescV1,
-    UrgalFramebufferViewV1, UrgalHostCallbacksV1, UrgalRenderIrViewV1, UrgalStepResultV1,
-    UrgalTextureViewV1,
+    URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_AUDIO_ACTIVE,
+    URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE, URGAL_STEP_FLAG_FRAME_DIRTY, URGAL_STEP_FLAG_IR_DIRTY,
+    URGAL_STEP_FLAG_QUIT_REQUESTED, UrgalCreateDescV1, UrgalFramebufferViewV1,
+    UrgalHostCallbacksV1, UrgalRenderIrViewV1, UrgalStepResultV1, UrgalTextureViewV1,
 };
 use crate::render_backend::{
     ImageHashMemo, translate_flat_rgba_frame, translate_siglus_render_frame_with_memo,
@@ -775,9 +775,9 @@ impl EngineHost {
         });
     }
 
-    fn capture_current_frame(&mut self) -> Result<(), i32> {
+    fn capture_current_frame(&mut self) -> Result<bool, i32> {
         let frame_index = self.clock.frame_index();
-        match &mut self.runtime {
+        let cpu_frame_omits_emote = match &mut self.runtime {
             ActiveRuntime::Siglus(rt) => {
                 let render_frame = rt.vm.ctx.render_frame_with_effects();
                 let lw = rt.vm.ctx.screen_w.max(1);
@@ -803,6 +803,7 @@ impl EngineHost {
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.retained_images = out.referenced_images;
                 self.rebuild_texture_views_from_retained();
+                out.cpu_frame_omits_emote
             }
             ActiveRuntime::RealLive(engine) => {
                 let surf = engine.render();
@@ -823,6 +824,7 @@ impl EngineHost {
                 self.framebuffer_rgba = Arc::new(surf.rgba);
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.rebuild_texture_view_from_framebuffer();
+                false
             }
             ActiveRuntime::Avg32(engine) => {
                 let rgba = engine.frame_rgba();
@@ -843,9 +845,10 @@ impl EngineHost {
                 self.framebuffer_rgba = Arc::new(rgba);
                 self.fb_generation = self.fb_generation.saturating_add(1);
                 self.rebuild_texture_view_from_framebuffer();
+                false
             }
-        }
-        Ok(())
+        };
+        Ok(cpu_frame_omits_emote)
     }
 
     fn drain_input_queue(&mut self) -> (Option<DecidedWait>, Option<SelectedChoice>) {
@@ -1168,7 +1171,7 @@ impl EngineHost {
             }
         }
 
-        self.capture_current_frame()?;
+        let cpu_frame_omits_emote = self.capture_current_frame()?;
 
         let mut flags = match self.render_mode {
             URGAL_RENDER_MODE_CPU_FRAMEBUFFER => URGAL_STEP_FLAG_FRAME_DIRTY,
@@ -1176,6 +1179,9 @@ impl EngineHost {
             URGAL_RENDER_MODE_HYBRID => URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY,
             _ => URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY,
         };
+        if cpu_frame_omits_emote && (flags & URGAL_STEP_FLAG_FRAME_DIRTY) != 0 {
+            flags |= URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE;
+        }
         if let ActiveRuntime::Siglus(rt) = &mut self.runtime {
             let ctx = &mut rt.vm.ctx;
             if ctx.audio.is_enabled()

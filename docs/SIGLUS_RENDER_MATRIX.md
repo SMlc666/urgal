@@ -68,6 +68,13 @@ Every 2D sprite fragment MUST execute these stages in exact order:
 
 ## 3. E-mote Compositor (`render/emote.rs`, `render_plan/emote.rs`, `render/shaders/emote.wgsl`)
 
+The native CPU fallback does not composite E-mote targets. A submitted
+visible E-mote draw sets `URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE` whenever a
+CPU frame is reported. Playback still receives its best-effort framebuffer,
+but CPU capture does not qualify it as visual evidence. A hidden packet can
+still update the GPU target without marking the CPU frame. This flag does not
+certify other CPU features; the Render IR and Vulkan path are unchanged.
+
 Each E-mote object renders into an offscreen `Rgba8Unorm` target with a `Depth24PlusStencil8` attachment and a persistent `feedback` texture before being drawn as a normal outer Siglus sprite.
 
 - **6 Native Blend Modes** (`low = blend_mode & 0xFF0F`; optional `(blend_mode & 0xF0) == 0x10` doubles RGB clamped to `[0,1]`):
