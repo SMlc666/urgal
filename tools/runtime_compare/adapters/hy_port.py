@@ -239,8 +239,11 @@ _HY_NATURAL_WINDOW_REFUSALS = frozenset({
 })
 
 
+_HY_PORT_OPTICS_UNMATCHED = frozenset({"outside_aperture", "other_row_overlap", "target_unverified", "crop_unmatched"})
+
+
 def _hy_natural_window(value, prior, action, state, enabled, media):
-    from compare_hy_first_l_frames import TraceError, validate
+    from compare_hy_first_l_frames import TraceError, bounded_natural_optics, validate
 
     _check(type(value) is dict and action == "play" and not enabled and not media)
     fields = prior.get("fields") if type(prior) is dict else None
@@ -252,8 +255,8 @@ def _hy_natural_window(value, prior, action, state, enabled, media):
         _check(value.keys() == {"status", "reason"} and type(value["reason"]) is str
                and value["reason"] in _HY_NATURAL_WINDOW_REFUSALS)
         return value
-    _check(value.keys() == {"status", "receipt", "trace"} and value["status"] == "observed"
-           and selected == "SR01")
+    _check(value.keys() in ({"status", "receipt", "trace"}, {"status", "receipt", "trace", "optics"})
+           and value["status"] == "observed" and selected == "SR01")
     receipt, trace = value["receipt"], value["trace"]
     _check(type(receipt) is dict and receipt.keys() == {"trigger", "tier", "score_before", "score_after", "motion"}
            and receipt["trigger"] == "timeout" and receipt["motion"] == "unresolved"
@@ -269,6 +272,13 @@ def _hy_natural_window(value, prior, action, state, enabled, media):
         _check(source == "godot" and bool(frames) and set(anchors) == {"judgment", "window_end"}
                and anchors["judgment"] < anchors["window_end"]
                and score == receipt["score_after"] - receipt["score_before"])
+        if "optics" in value:
+            judged = anchors["judgment"]
+            before = [(t, dy) for t, dy in frames if t < judged]
+            after = [(t, dy) for t, dy in frames if t >= judged]
+            _check(bounded_natural_optics(value["optics"], before, after, _HY_PORT_OPTICS_UNMATCHED) is not None)
+    elif "optics" in value:
+        _check(False)
     return value
 
 

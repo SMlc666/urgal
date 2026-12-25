@@ -441,6 +441,10 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 					# A later independently rendered row expires after the
 					# target's fifth bounce pose, but before the clef can seal.
 					chart = "88200,1,key1,d\n111132,1.26,key1,l\n352800,4,key1,w"
+				"live_natural_neighbor":
+					chart = "88200,1,key1,d\n102753,1.165,key1,d\n352800,4,key1,w"
+				"live_natural_overlap":
+					chart = "88200,1,key1,d\n95256,1.08,key1,d\n352800,4,key1,w"
 				"live_post_early_miss":
 					# A non-QWERTY row can't own a glyph/key, but the ordinary
 					# chart still expires it while the target is animating.

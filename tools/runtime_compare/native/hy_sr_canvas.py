@@ -14,6 +14,10 @@ HEADER = {"schema": 1, "profile": "hy_sr01_first_l", "source": "original",
 # The aperture starts inside its horizontal range and the note Y range
 # intersects it. This only labels possible overlap, never actual clef pixels.
 CLEF_ENVELOPE_RIGHT = 236
+NATURAL_OPTICS_UNMATCHED = frozenset({
+    "no_crop", "no_cursor", "left_of_aperture", "right_of_aperture",
+    "unmatched_clef_envelope", "unmatched_outside_clef_envelope",
+})
 KEYED_OPTICS_WITNESSES = frozenset({
     "no_crop", "no_cursor", "left_of_aperture", "right_of_aperture", "projected_x_mismatch",
     "transparent_underlay_changed", "opaque_unmatched_in_scope", "ambiguous_pose",
@@ -286,7 +290,7 @@ class CanvasCollector:
             return self._keyed_first_unknown if self._ended and not self._failure else None
 
     def optics_diagnostic(self):
-        """For the private paired-natural stderr only; never put this in a trace."""
+        """Fixed geometry/recognition classes, not pixels or proof of absence."""
         with self._lock:
             if (self._failure or not self._ended or self._matching or self._pending_optics
                     or self._anchors != ["judgment", "window_end"]

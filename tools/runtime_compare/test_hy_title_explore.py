@@ -842,6 +842,45 @@ while True:
                 "last_pre_to_judgment_us":15000,"judgment_to_first_post_us":10000,
                 "judgment_to_last_post_us":185000,"judgment_to_window_end_us":186000,"max_gap_us":None}})
 
+    def test_original_optics_explains_unidentified_real_crops_without_inventing_absence(self):
+        from native.hy_sr_canvas import CanvasCollector
+        from test_hy_first_l_optics import LETTER, STEM, canvas, models, sample
+        from test_hy_sr_canvas import anchor, message
+
+        c = CanvasCollector(models(), optics_diagnostics=True, defer_optics=True)
+        def frame(seq, t, x=None, draw=False):
+            layout = "bgr24" if x is not None else None
+            msg = message("frame", t, layout, seq=seq)
+            if x is not None:
+                msg["payload"]["pcm_cursor"] = sample(x)
+            c.accept(msg, None if layout is None else canvas(layout, [(x, 0, LETTER, STEM)] if draw else []))
+
+        frame(0, 60_000, 246, draw=True)
+        frame(1, 100_000, 223)
+        c.accept(anchor("judgment", 120_000, score_delta=0), None)
+        frame(2, 140_000, 211)  # In the conservative clef overlap envelope; no proof of occlusion.
+        frame(3, 180_000, 189)  # Outside the aperture, not a vanished note.
+        frame(4, 220_000)
+        c.accept(anchor("window_end", 220_000), None)
+
+        packet = c.packet()
+        optics = c.optics_diagnostic()
+        self.assertIsNotNone(optics)
+        got = adapter._capture_validity(packet, "original", 0, c.summary(), optics=optics)
+        self.assertEqual(got["motion"], "inconclusive")
+        self.assertEqual(got["issues"], ["baseline_note_unverified"])
+        self.assertEqual(got["optics"], {"last_pre": "unmatched_clef_envelope", "post": {
+            "unmatched_clef_envelope": 1, "left_of_aperture": 1, "no_crop": 1}})
+        self.assertEqual(got["identified_frames"], 1)
+        for bad in (
+                {**optics, "raw": "private"}, {**optics, "last_pre": "matched_zero"},
+                {**optics, "post_total": 4}, {**optics, "post": {"despawn": 3}},
+                {**optics, "post": {"matched_zero": 3}}, {**optics, "post": {"no_crop": 3}},
+                {**optics, "post": {"no_crop": True, "left_of_aperture": 2}}):
+            with self.subTest(bad=bad):
+                refused = adapter._capture_validity(packet, "original", 0, c.summary(), optics=bad)
+                self.assertEqual(refused, {k: v for k, v in got.items() if k != "optics"})
+
     def test_capture_coverage_missing_baseline_or_post_remains_inconclusive(self):
         from test_compare_hy_first_l_frames import build
         header, rows=build("godot",natural=True)
