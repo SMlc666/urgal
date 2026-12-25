@@ -12,6 +12,24 @@ PROGRESS = frozenset({
 })
 
 
+INSTALL_STAGES = frozenset({
+    "module_scope", "path_scope", "pump_site", "wrapper_site", "navigation_scope",
+    "free_play_probe", "mode_scope", "selector_key_probe", "title_pointer_probe",
+    "pump_attach", "flush",
+})
+INSTALL_REFUSALS = frozenset({"site_ui_unavailable",
+    *("site_ui_" + stage + "_unavailable" for stage in INSTALL_STAGES)})
+
+
+def install_failure(api):
+    # Only the fixed stage, even if the installer raised or the RPC vanished.
+    try:
+        stage = api.install_status()
+    except Exception:
+        stage = None
+    return "site_ui_" + stage + "_unavailable" if type(stage) is str and stage in INSTALL_STAGES else "site_ui_unavailable"
+
+
 def decode_message(message, data, t_us):
     """Accept only positive semantic admission and a host receipt timestamp."""
     if type(message) is not dict or message.get("type") != "send" or data is not None:

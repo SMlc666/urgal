@@ -51,6 +51,11 @@ if case == 'private_failure':
     print('HY_PAIR_CHILD=private secret error', flush=True)
     print('HY_RHYTHM_PORT=C:/private/file', flush=True)
     sys.exit(5)
+if case == 'ui_install_refused':
+    print('HY_PAIR_CHILD=closed', flush=True)
+    print('HY_PAIR_CHILD=site_ui_pump_site_unavailable', flush=True)
+    print('HY_PAIR_CHILD=site_ui_private_path_unavailable', flush=True)
+    sys.exit(2)
 if case == 'slow_ready': sleep(.10)
 (p / (side + '.ready')).touch()
 out('ready')
@@ -410,6 +415,16 @@ class ConcurrentNaturalTests(unittest.TestCase):
     def test_failure_kills_other_owned_child_before_gate(self):
         self.assertEqual(self.pair("exit_failure", "hang_before_ready")[0]["reason"],
                          "original_child_failed")
+
+    def test_ui_install_refusal_stays_typed_and_unknown_text_is_not_forwarded(self):
+        with io.StringIO() as wire, redirect_stdout(wire):
+            _child_phase("site_ui_pump_site_unavailable")
+            _child_phase("site_ui_private_path_unavailable")
+            self.assertEqual(wire.getvalue().splitlines(), ["HY_PAIR_CHILD=site_ui_pump_site_unavailable"])
+        result, code = self.pair("ui_install_refused", "hang_before_ready")
+        self.assertEqual((result["status"],result["reason"],code), ("not_run","original_child_failed",2))
+        self.assertEqual(result["last_child_phase"]["original"], "site_ui_pump_site_unavailable")
+        self.assertNotIn("scores", result)
 
     def test_late_packet_cannot_be_treated_as_zero(self):
         result, code = self.pair("normal", "late", timeout=4 if os.name == "nt" else .6)

@@ -310,6 +310,42 @@ class RetainedNaturalTests(unittest.TestCase):
 
 
 class HostTests(unittest.TestCase):
+    def test_paired_keyed_ui_install_refusal_gets_typed_stage_without_resuming_child(self):
+        config = json.loads(host.PROFILE.read_text(encoding="utf-8"))["observer"]
+        config["mode"] = "keyboard"
+        for status, throws, expected in (
+                ("wrapper_site", False, "site_ui_wrapper_site_unavailable"),
+                ("pump_attach", True, "site_ui_pump_attach_unavailable"),
+                ("private sentinel", False, "site_ui_unavailable"),
+                (RuntimeError("private status error"), True, "site_ui_unavailable")):
+            with self.subTest(status=status, throws=throws):
+                device, nav, native = Mock(), Mock(), Mock()
+                device.spawn.return_value = 41
+                session = device.attach.return_value
+                session.is_detached = False
+                session.create_script.side_effect = [nav,native]
+                if throws:
+                    nav.exports_sync.install.side_effect = RuntimeError("private install error")
+                else:
+                    nav.exports_sync.install.return_value = False
+                if isinstance(status, Exception):
+                    nav.exports_sync.install_status.side_effect = status
+                else:
+                    nav.exports_sync.install_status.return_value = status
+                phases = []
+                result = host.observe(device, ".", Path("SR.exe"), config, ProcessLookupError,
+                                      progress=phases.append, paired_start=Mock(), own_child=lambda _: True,
+                                      canvas=host.canvas_wire.CanvasCollector(), opportunity_clock=lambda:0,
+                                      first_l_keyed_observation=True)
+                self.assertEqual(result, (None,expected))
+                self.assertEqual(phases, ["attach","closed"])
+                nav.exports_sync.install.assert_called_once_with("SR.exe","SR01",False,True)
+                nav.exports_sync.install_status.assert_called_once_with()
+                native.exports_sync.install.assert_not_called()
+                device.resume.assert_not_called()
+                device.kill.assert_called_once_with(41)
+                session.detach.assert_called_once()
+
     def drive(self, targets=TARGETS, *, failure_edge=None, payload=MISS, early=False,
               bypass=False, coincident=False, final_stage="perform_verified",
               refused_before_hover=None, refused_after_hover=None,

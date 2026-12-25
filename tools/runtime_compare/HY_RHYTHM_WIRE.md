@@ -355,6 +355,20 @@ A [Win32 motion event](https://learn.microsoft.com/en-us/windows/win32/api/winus
 is not proof of engine acceptance: the same newer typed native hover and the
 post-hover ownership and geometry checks still gate the single Play click.
 
+## Refused UI installation before the paired trial
+
+The navigation/UI provider is installed in the fresh suspended owned
+child, before the rhythm hook and before resume. A failed install returns
+a bounded stage in the existing original child phase: module/path scope,
+pump/wrapper landmark validation, navigation/mode scope, required provider
+probe, pump attach or flush. The fallback remains `site_ui_unavailable`
+when the status RPC itself provides no admitted category. These labels
+report which guard or install operation refused, not raw code bytes,
+addresses, exception text, or evidence that gameplay was reached.
+The same guard conditions and hook site remain in force. A refusal still
+closes the owned process and cannot produce a score or rendered-frame
+verdict.
+
 ## Optional first-L delivery canary (paired natural, no note input)
 
 On the existing protected owner/main exact-cache `hy-sr-paired-natural`

@@ -9,7 +9,7 @@ const TITLE_SLOT = BASE + 0x1dc75c, TITLE_GLOBAL = BASE + 0x18a080;
 const OWNER_TYPE = BASE + 0x184824;
 const TITLE_TYPE = BASE + 0x18a4e4, PANEL_TYPE = BASE + 0x1c9d20;
 const BUTTON_TYPE = BASE + 0x1c9e94;
-let listener = null;
+let listener = null, installStage = 'not_installed';
 let navigationSnapshot = null, navigationSequence = 0;
 let selectorBinding = null, offeredSelector = null, selectorHover = null;
 let selectorSpaceEnabled = false, selectorSpaceSpent = false;
@@ -334,31 +334,43 @@ rpc.exports = {
         const evidence = {cursor: observed.cursor, route: observed.route, queue: observed.queue};
         return includeProbe === true ? {...evidence, probe: observed.probe, hit: observed.hit} : evidence;
     },
+    installStatus: () => installStage,
     install(expectedPath, navTag, useSpace = false, pairedNatural = false, passiveTitle = false, pointerTitle = false) {
+        // A fixed source stage, never the native error, address or bytes.
+        installStage = 'module_scope';
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
         if (listener !== null || Process.platform !== 'windows' || Process.arch !== 'ia32'
-            || module.base.toUInt32() !== BASE || module.size !== IMAGE_SIZE
-            || typeof expectedPath !== 'string' || windowsPath(module.path) !== windowsPath(expectedPath)
-            || !matches(PUMP, [0x55, 0x8b, 0xec, 0x83, 0xc4, 0xd8, 0x53, 0x56, 0x57])
-            || !matches(WAIT_RETURN - 5, [0xe8, 0xc1, 0x76, 0xff, 0xff]))
-            return false;
+            || module.base.toUInt32() !== BASE || module.size !== IMAGE_SIZE) return false;
+        installStage = 'path_scope';
+        if (typeof expectedPath !== 'string' || windowsPath(module.path) !== windowsPath(expectedPath)) return false;
+        installStage = 'pump_site';
+        if (!matches(PUMP, [0x55, 0x8b, 0xec, 0x83, 0xc4, 0xd8, 0x53, 0x56, 0x57])) return false;
+        installStage = 'wrapper_site';
+        if (!matches(WAIT_RETURN - 5, [0xe8, 0xc1, 0x76, 0xff, 0xff])) return false;
 
         // JSON RPC represents the unused optional chart argument as null.
+        installStage = 'navigation_scope';
         if ((passiveTitle === true || pointerTitle === true) && navTag === null) navTag = undefined;
-        if (navTag !== undefined && (typeof navTag !== 'string' || !/^[A-Za-z0-9]{4}$/.test(navTag)
-            || typeof hySrFreePlayProbe !== 'function')) return false;
+        if (navTag !== undefined && (typeof navTag !== 'string' || !/^[A-Za-z0-9]{4}$/.test(navTag))) return false;
+        installStage = 'free_play_probe';
+        if (navTag !== undefined && typeof hySrFreePlayProbe !== 'function') return false;
         const chartTag = navTag === undefined ? null
             : [...navTag].reduce((n, c, i) => (n | (c.charCodeAt(0) << (8 * i))) >>> 0, 0);
-        if (typeof useSpace !== 'boolean' || (useSpace && (chartTag === null
-            || typeof hySrSelectorKeyWitness !== 'function'))
-            || typeof pairedNatural !== 'boolean' || (pairedNatural && (useSpace || navTag !== 'SR01'))) return false;
+        installStage = 'mode_scope';
+        if (typeof useSpace !== 'boolean' || (useSpace && chartTag === null)) return false;
+        installStage = 'selector_key_probe';
+        if (useSpace && typeof hySrSelectorKeyWitness !== 'function') return false;
+        installStage = 'mode_scope';
+        if (typeof pairedNatural !== 'boolean' || (pairedNatural && (useSpace || navTag !== 'SR01'))) return false;
         // The one exact existing natural profile may extend a retained title
         // child. Both modes still share this single actual UI pump.
         const retainedNatural = pointerTitle && navTag === 'SR01' && pairedNatural && !useSpace;
         if (typeof passiveTitle !== 'boolean' || typeof pointerTitle !== 'boolean'
             || ((passiveTitle || pointerTitle && !retainedNatural) && chartTag !== null)
-            || (pointerTitle && (passiveTitle || typeof hySrTitlePointer !== 'function'))) return false;
+            || (pointerTitle && passiveTitle)) return false;
+        installStage = 'title_pointer_probe';
+        if (pointerTitle && typeof hySrTitlePointer !== 'function') return false;
         if (retainedNatural) titlePointer = hySrTitlePointer(
             (s, thread, proof) => {
                 const ctx = {hyp: s.hyp, owner: s.owner, ebx: s.owner, returnAddress: WAIT_RETURN,
@@ -380,6 +392,7 @@ rpc.exports = {
         else if (pointerTitle) titlePointer = hySrTitlePointer();
         selectorSpaceEnabled = useSpace;
         let terminal = false, openCensus = null;
+        installStage = 'pump_attach';
         listener = Interceptor.attach(ptr(PUMP), {
             onEnter() {
                 if (terminal) return;
@@ -537,7 +550,9 @@ rpc.exports = {
                     });
             }
         });
+        installStage = 'flush';
         Interceptor.flush();
+        installStage = 'ready';
         return true;
     }
 };

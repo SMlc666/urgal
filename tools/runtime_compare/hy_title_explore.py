@@ -165,7 +165,9 @@ class OriginalTitle:
             self._offer_failure(phase, self._no_offer_reason() if current is None else "offer_changed")
             raise Refused("explore_view")
         self.progress("title_revalidated")
-        return {"state": _title_state(), "enabled": list(self.bound["controls"]), "terminal": False}
+        # The native pump attests only this pair, not all enabled title controls.
+        return {"state": _title_state(), "enabled": list(self.bound["controls"]),
+                "terminal": False, "catalog_complete": False}
 
     def reobserve_selector(self):
         if not self.spent or not self._alive():
@@ -745,7 +747,8 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None):
                          partial(_retained_port, godot, profile, game, port_tree=tree, project=root,
                                  diagnostics=diagnostic, progress=progress, pair=pair,
                                  **({"natural": natural} if natural is not None else {})),
-                         max_edges=1, max_depth=1, prepare_right_first=True, continuous=True)
+                         max_edges=1, max_depth=1, prepare_right_first=True, continuous=True,
+                         report_extra_actions=True)
         code = smoke_exit(report, diagnostic)
     except Exception as exc:
         failure = _failure(phase, exc)
