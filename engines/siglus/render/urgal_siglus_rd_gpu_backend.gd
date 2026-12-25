@@ -622,7 +622,7 @@ var _mesh3d_pipeline: RID = RID()
 var _emote_shader: RID = RID()
 var _emote_pipeline: RID = RID()
 
-var _tex_rids: Dictionary = {} # key -> RID (storage buffer)
+var _tex_rids: Dictionary[int, RID] = {} # backing entry id -> storage buffer
 var _dummy_rid: RID = RID()
 
 
@@ -710,25 +710,15 @@ func clear_textures() -> void:
 	_tex_rids.clear()
 
 
-func upload_texture(key: String, rgba8: PackedByteArray) -> void:
-	if not is_ready():
-		return
-	if _tex_rids.has(key):
-		var old_rid: RID = _tex_rids[key]
-		if old_rid.is_valid():
-			_rd.free_rid(old_rid)
-		_tex_rids.erase(key)
-	var data: PackedByteArray = rgba8 if rgba8.size() >= 4 else PackedByteArray([0, 0, 0, 0])
-	_tex_rids[key] = _rd.storage_buffer_create(data.size(), data)
-
-
 func _ensure_tex_rid(key: String, textures: Dictionary) -> RID:
 	if key.is_empty() or not textures.has(key):
 		return _dummy_rid
-	if not _tex_rids.has(key):
-		var tex: Dictionary = textures[key]
-		upload_texture(key, tex["rgba8"] as PackedByteArray)
-	return _tex_rids[key]
+	var entry: Dictionary = textures[key]
+	var id := int(entry["id"])
+	if not _tex_rids.has(id):
+		var bytes: PackedByteArray = entry["rgba8"]
+		_tex_rids[id] = _rd.storage_buffer_create(bytes.size(), bytes)
+	return _tex_rids[id]
 
 
 static func _make_storage_uniform(binding: int, rid: RID) -> RDUniform:
@@ -861,14 +851,10 @@ func dispatch_mesh_3d(
 	return {"ok": true}
 
 
-func invalidate_texture(tex_key: String) -> void:
-	if _rd == null or tex_key.is_empty():
-		return
-	if _tex_rids.has(tex_key):
-		var old_rid: RID = _tex_rids[tex_key]
-		if old_rid.is_valid():
-			_rd.free_rid(old_rid)
-		_tex_rids.erase(tex_key)
+func invalidate_texture(id: int) -> void:
+	if _tex_rids.has(id):
+		free_rt_buffer(_tex_rids[id])
+		_tex_rids.erase(id)
 
 
 func create_stencil_buffer(fb_w: int, fb_h: int, initial_ref: int) -> RID:
@@ -924,11 +910,7 @@ func dispatch_emote_sprite(
 func dispose() -> void:
 	if _rd == null:
 		return
-	for k in _tex_rids.keys():
-		var rid: RID = _tex_rids[k]
-		if rid.is_valid():
-			_rd.free_rid(rid)
-	_tex_rids.clear()
+	clear_textures()
 	for rid in [_dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
 		if rid.is_valid():
 			_rd.free_rid(rid)

@@ -20,13 +20,14 @@
 //!   - Frame 10: Fixed FRONT wipe (`wipe_type = 1`) + `wipe.over` overlay
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+#[path = "support/texture_export.rs"]
+mod texture_export;
 use std::env;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use texture_export::TextureExporter;
 
 use anyhow::{Context, Result, anyhow, bail};
 use siglus_scene_vm::assets::RgbaImage;
@@ -39,7 +40,7 @@ use siglus_scene_vm::layer::{
 use siglus_scene_vm::render::Renderer;
 use siglus_scene_vm::runtime::FrameCaptureBackend;
 use siglus_scene_vm::text_render::{FontCache, PositionedTextGlyph, TextStyle};
-use urgal_siglus_core::render_backend::{hash_rgba_image, translate_siglus_render_frame};
+use urgal_siglus_core::render_backend::translate_siglus_render_frame;
 use urgal_siglus_core::synthetic_psb::{
     build_emote_feature_matrix_packets, build_synthetic_emote_psb_mdf,
 };
@@ -880,60 +881,16 @@ impl OracleApp {
         renderer
             .resize_with_logical_viewport(WIDTH, HEIGHT, 1.0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
 
-        let (images, handles, frames) = build_test_suite();
+        let (images, _handles, frames) = build_test_suite();
 
-        // Export texture payloads with the exact `img_{hash:016x}` keys emitted in IR.
-        let mut tex_manifest = String::from("{\n  \"textures\": [\n");
-        for (idx, handle) in handles.iter().enumerate() {
-            let img = images
-                .get(handle)
-                .ok_or_else(|| anyhow!("missing texture handle {idx}"))?;
-            let hash = hash_rgba_image(img.width, img.height, &img.rgba);
-            let key = format!("img_{hash:016x}");
-            let filename = format!("tex_{idx}.rgba");
-            fs::write(self.out_dir.join(&filename), &img.rgba)?;
-            if idx > 0 {
-                tex_manifest.push_str(",\n");
-            }
-            let _ = write!(
-                tex_manifest,
-                "    {{\"key\": \"{key}\", \"width\": {}, \"height\": {}, \"file\": \"{filename}\"}}",
-                img.width, img.height
-            );
-        }
-        let mut emote_tex_entries: BTreeMap<String, (u32, u32, Vec<u8>)> = BTreeMap::new();
-        for frame in &frames {
-            for item in &frame.sprites {
-                if let Some(emote) = &item.sprite.emote_render {
-                    for (&res_idx, tex) in emote.textures.as_ref() {
-                        let key = format!("emote_tex_{}_{res_idx}", emote.render_id);
-                        emote_tex_entries
-                            .entry(key)
-                            .or_insert_with(|| (tex.width, tex.height, tex.rgba.as_ref().clone()));
-                    }
-                }
-            }
-        }
-        for (idx, (key, (tw, th, rgba))) in emote_tex_entries.into_iter().enumerate() {
-            let filename = format!("{key}.rgba");
-            fs::write(self.out_dir.join(&filename), &rgba)?;
-            if handles.len() + idx > 0 {
-                tex_manifest.push_str(",\n");
-            }
-            let _ = write!(
-                tex_manifest,
-                "    {{\"key\": \"{key}\", \"width\": {tw}, \"height\": {th}, \"file\": \"{filename}\"}}"
-            );
-        }
-        tex_manifest.push_str("\n  ]\n}\n");
-        fs::write(self.out_dir.join("textures_manifest.json"), tex_manifest)?;
-
+        let mut tex_exporter = TextureExporter::new(self.out_dir.clone());
         let mut frame_indices = Vec::with_capacity(frames.len());
         for (idx, frame) in frames.iter().enumerate() {
             let frame_index = (idx as u64) + 1;
             let translated =
                 translate_siglus_render_frame(frame, &images, WIDTH, HEIGHT, frame_index)
                     .map_err(anyhow::Error::msg)?;
+            tex_exporter.export_lease(&translated.referenced_images)?;
             fs::write(
                 self.out_dir.join(format!("frame_{idx}_ir.json")),
                 &translated.ir_json,
@@ -965,6 +922,8 @@ impl OracleApp {
             )?;
             frame_indices.push(frame_index);
         }
+
+        tex_exporter.write_manifest()?;
 
         let indices_str = frame_indices
             .iter()

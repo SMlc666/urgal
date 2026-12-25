@@ -337,6 +337,35 @@ func _test_native_read_provider() -> void:
 				host.call("get_render_ir_texture_rgba8", index)] == expected[j]
 				and String(host.call("get_render_ir_texture_key", index)) == "img_" + expected[j][3],
 				"Texture descriptor %d failed in frame %d" % [index, frame_no])
+	# Complete IR lease or no snapshot: invalid rows, count, table and
+	# allocation bounds cannot silently hide a descriptor from the renderer.
+	# Framebuffer alone retains the legacy zero-stride convention.
+	for frame_no in range(10, 22):
+		assert(int(host.call("step", 16, frame_no * 16)) >= 0)
+		var frame_bytes: PackedByteArray = host.call("acquire_framebuffer_rgba8")
+		var raw_json := String(host.call("acquire_render_ir_json"))
+		if frame_no in [10, 11, 12, 14, 15, 17, 18, 20]:
+			assert(raw_json.is_empty() and int(host.call("get_render_ir_texture_count")) == 0
+				and host.call("get_render_ir_texture_rgba8", 0).is_empty(),
+				"Invalid IR must expose no partial texture snapshot at frame %d" % frame_no)
+			if frame_no <= 11:
+				assert(frame_bytes.is_empty(), "Malformed framebuffer rows must be refused")
+			else:
+				assert(frame_bytes.size() == 64 * 48 * 4, "Valid framebuffer must remain independent")
+		elif frame_no == 16:
+			var clear_plan: Variant = JSON.parse_string(raw_json)
+			assert(clear_plan is Dictionary and clear_plan["passes"][0]["commands"].is_empty()
+				and int(host.call("get_render_ir_texture_count")) == 0,
+				"A valid clear-only IR plan must not require texture descriptors")
+		else:
+			assert(not raw_json.is_empty() and not frame_bytes.is_empty()
+				and int(host.call("get_render_ir_texture_count")) == 3
+				and host.call("get_render_ir_texture_rgba8", 0) == frame_bytes,
+				"Valid padded views must recover after invalid descriptors")
+		# The mock rejects a subsequent acquire if a successful borrowed view
+		# was not released exactly once, including malformed/empty snapshots.
+		assert(String(host.call("acquire_render_ir_json")) == raw_json,
+			"Repeated acquisition must preserve complete/refused state")
 	var descriptors: Array[WeakRef] = provider.files.duplicate()
 	assert(descriptors.size() == 4 and _live_descriptors(descriptors) == 1,
 		"Only the one lease retained by the core may outlive create")

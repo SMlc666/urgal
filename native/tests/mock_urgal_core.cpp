@@ -40,6 +40,9 @@ struct UrgalCoreInstance {
     std::string ir_json;
     UrgalTextureViewV1 ir_tex_view{};
     std::vector<uint8_t> provider_ir_rows;
+    std::vector<uint8_t> provider_fb_rows;
+    bool provider_ir_lease_active = false;
+    bool provider_ir_release_fault = false;
     std::array<UrgalTextureViewV1, 3> provider_ir_views{};
     std::string last_error_msg;
     UrgalHostCallbacksV1 host_cb{};
@@ -621,11 +624,51 @@ const auto kProviderObserverApi = [] {
     UrgalCoreInputObservationApiV1 api{};
     api.base = kRenderIrApi;
     api.base.struct_size = sizeof(api);
+    api.base.acquire_framebuffer = [](UrgalCoreInstance* instance, UrgalFramebufferViewV1* out) -> int32_t {
+        const auto rc = mock_acquire_framebuffer(instance, out);
+        if (rc != URGAL_CORE_OK) return rc;
+        if (instance->frame_index == 1u || instance->frame_index == 12u || instance->frame_index == 13u) {
+            out->stride_bytes = 0u; // Legacy tightly packed framebuffer ABI.
+            return rc;
+        }
+        if (instance->frame_index < 2u) return rc;
+        const size_t row = size_t(out->width) * 4u;
+        const size_t stride = row + 16u;
+        out->pixel_format = instance->frame_index % 2u == 0u ? URGAL_PIXEL_FORMAT_RGBA8888 : URGAL_PIXEL_FORMAT_BGRA8888;
+        // A valid view ends at the last actual pixel, not the last padding byte.
+        instance->provider_fb_rows.assign(stride * (out->height - 1u) + row, 0xC7u);
+        for (uint32_t y = 0; y < out->height; ++y) {
+            auto* dst = instance->provider_fb_rows.data() + stride * y;
+            const auto* src = instance->framebuffer.data() + row * y;
+            std::memcpy(dst, src, row);
+            if (out->pixel_format == URGAL_PIXEL_FORMAT_BGRA8888)
+                for (size_t x = 0; x < row; x += 4u) std::swap(dst[x], dst[x + 2u]);
+        }
+        out->stride_bytes = static_cast<uint32_t>(stride);
+        out->pixels = instance->provider_fb_rows.data();
+        out->byte_len = instance->provider_fb_rows.size();
+        if (instance->frame_index == 10u) --out->byte_len;
+        if (instance->frame_index == 11u) out->stride_bytes = static_cast<uint32_t>(row - 1u);
+        return rc;
+    };
     api.base.acquire_render_ir = [](UrgalCoreInstance* instance, UrgalRenderIrViewV1* out) -> int32_t {
+        if (instance && (instance->provider_ir_lease_active || instance->provider_ir_release_fault))
+            return URGAL_CORE_ERR_INVALID_ARG;
         if (instance && instance->frame_index == 8u) return URGAL_CORE_ERR_NOT_FOUND;
         const auto rc = mock_acquire_render_ir(instance, out);
         if (rc != URGAL_CORE_OK) return rc;
+        instance->provider_ir_lease_active = true;
         if (instance->frame_index < 2u) return rc;
+        if (instance->frame_index == 16u) {
+            // A valid clear-only IR plan owns no native textures.
+            instance->ir_json = R"({"logical_size":[64,48],"passes":[{"name":"main","render_target":"swapchain","clear_color":[0,0,0,1],"commands":[]}],"schema_version":1})";
+            out->command_bytes = reinterpret_cast<const uint8_t*>(instance->ir_json.data());
+            out->command_byte_len = instance->ir_json.size();
+            out->command_count = 0;
+            out->texture_count = 0;
+            out->textures = nullptr;
+            return rc;
+        }
         // Exercise both padded RGBA rows and normalized BGRA on the same ID.
         // Padding itself must never contribute to the content hash.
         auto& tex = instance->ir_tex_view;
@@ -643,7 +686,10 @@ const auto kProviderObserverApi = [] {
         }
         tex.stride_bytes = static_cast<uint32_t>(stride);
         tex.pixels = instance->provider_ir_rows.data();
-        tex.byte_len = instance->provider_ir_rows.size();
+        tex.byte_len = stride * (tex.height - 1u) + row;
+        if (instance->frame_index == 10u) --tex.byte_len;
+        if (instance->frame_index == 11u) tex.stride_bytes = static_cast<uint32_t>(row - 1u);
+        if (instance->frame_index == 12u) tex.stride_bytes = 0u; // IR requires explicit stride.
         if (instance->frame_index >= 5u) {
             static constexpr uint8_t a[] = {1, 2, 3, 255, 10, 20, 30, 64};
             static constexpr uint8_t b[] = {4, 3, 2, 128, 11, 20, 30, 64};
@@ -665,8 +711,25 @@ const auto kProviderObserverApi = [] {
             }
             out->texture_count = static_cast<uint32_t>(views.size());
             out->textures = views.data();
+            if (instance->frame_index == 14u) out->texture_count = 513u;
+            if (instance->frame_index == 15u) out->textures = nullptr;
+            if (instance->frame_index == 17u) views[1].struct_size = 0u;
+            if (instance->frame_index == 20u) out->struct_size = 0u;
+            if (instance->frame_index == 18u) {
+                // This descriptor must be refused before touching its pixels.
+                views[1].width = views[1].height = 8192u;
+                views[1].stride_bytes = 8192u * 4u;
+                views[1].byte_len = size_t(8192u) * 8192u * 4u;
+            }
         }
         return rc;
+    };
+    api.base.release_render_ir = [](UrgalCoreInstance* instance, const UrgalRenderIrViewV1* view) {
+        if (!instance) return;
+        if (!instance->provider_ir_lease_active || !view)
+            instance->provider_ir_release_fault = true;
+        instance->provider_ir_lease_active = false;
+        mock_release_render_ir(instance, view);
     };
     api.observation_version = URGAL_CORE_INPUT_OBSERVATION_VERSION_1;
     api.observe_input = [](UrgalCoreInstance* instance, UrgalInputObservationV1* out) -> int32_t {

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::render_texture::FrameTexture;
 use anyhow::{Context, Result};
 use avg32::{
     AVG32_HEIGHT, AVG32_WIDTH, Avg32Engine, EngineOptions as Avg32Options, Key as Avg32Key,
@@ -28,7 +29,6 @@ use reallive::input::{
 };
 use siglus_assets::gameexe::{GameexeConfig, decode_gameexe_dat_bytes};
 use siglus_assets::scene_pck::ScenePck;
-use siglus_scene_vm::assets::RgbaImage;
 use siglus_scene_vm::audio::{AudioHub, pull_backend::PullAudioOutput};
 use siglus_scene_vm::platform_time::advance_virtual_clock;
 use siglus_scene_vm::resource::{
@@ -454,7 +454,7 @@ pub(crate) struct RenderIrLease {
     pub(crate) textures: Box<[UrgalTextureViewV1]>,
     _commands: Arc<Vec<u8>>,
     _flat_pixels: Arc<Vec<u8>>,
-    _images: Vec<(u32, Arc<RgbaImage>)>,
+    _images: Vec<(u32, FrameTexture)>,
 }
 
 pub struct EngineHost {
@@ -479,7 +479,7 @@ pub struct EngineHost {
     ir_generation: u64,
     framebuffer_rgba: Arc<Vec<u8>>,
     fb_generation: u64,
-    retained_images: Vec<(u32, Arc<RgbaImage>)>,
+    retained_images: Vec<(u32, FrameTexture)>,
     texture_views: Vec<UrgalTextureViewV1>,
 }
 
@@ -753,8 +753,8 @@ impl EngineHost {
                 stride_bytes: img.width.saturating_mul(4),
                 pixel_format: URGAL_PIXEL_FORMAT_RGBA8888,
                 generation: self.fb_generation,
-                pixels: img.rgba.as_ptr(),
-                byte_len: img.rgba.len(),
+                pixels: img.rgba().as_ptr(),
+                byte_len: img.rgba().len(),
             });
         }
     }

@@ -11,13 +11,14 @@
 //! `textures_manifest.json` + `tex_{k}.rgba`, `frame_{i}_ir.json`, and
 //! `frame_{i}_fb.rgba`.
 
-use std::collections::BTreeSet;
+#[path = "support/texture_export.rs"]
+mod texture_export;
 use std::env;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
+use texture_export::TextureExporter;
 
 use anyhow::{Context, Result, bail};
 use avg32::{
@@ -84,48 +85,6 @@ fn resolve_start_scene(cfg: Option<&GameexeConfig>) -> (String, i32) {
     parsed.unwrap_or_else(|| ("_start".to_string(), 0))
 }
 
-struct TextureExporter {
-    out_dir: PathBuf,
-    seen_keys: BTreeSet<String>,
-    entries: Vec<(String, u32, u32, String)>,
-}
-
-impl TextureExporter {
-    fn new(out_dir: PathBuf) -> Self {
-        Self {
-            out_dir,
-            seen_keys: BTreeSet::new(),
-            entries: Vec::new(),
-        }
-    }
-
-    fn export_if_new(&mut self, key: String, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-        if self.seen_keys.insert(key.clone()) {
-            let idx = self.entries.len();
-            let filename = format!("tex_{idx}.rgba");
-            fs::write(self.out_dir.join(&filename), rgba)?;
-            self.entries.push((key, width, height, filename));
-        }
-        Ok(())
-    }
-
-    fn write_manifest(&self) -> Result<()> {
-        let mut out = String::from("{\n  \"textures\": [\n");
-        for (idx, (key, w, h, file)) in self.entries.iter().enumerate() {
-            if idx > 0 {
-                out.push_str(",\n");
-            }
-            let _ = write!(
-                out,
-                "    {{\"key\": \"{key}\", \"width\": {w}, \"height\": {h}, \"file\": \"{file}\"}}"
-            );
-        }
-        out.push_str("\n  ]\n}\n");
-        fs::write(self.out_dir.join("textures_manifest.json"), out)?;
-        Ok(())
-    }
-}
-
 fn run_siglus(
     game_dir: &Path,
     out_dir: &Path,
@@ -186,15 +145,7 @@ fn run_siglus(
         let translated =
             translate_siglus_render_frame(&render_frame, &vm.ctx.images, lw, lh, frame_index)
                 .map_err(anyhow::Error::msg)?;
-        for (_id, img) in &translated.referenced_images {
-            let hash = hash_rgba_image(img.width, img.height, &img.rgba);
-            tex_exporter.export_if_new(
-                format!("img_{hash:016x}"),
-                img.width,
-                img.height,
-                &img.rgba,
-            )?;
-        }
+        tex_exporter.export_lease(&translated.referenced_images)?;
         final_w = translated.logical_width;
         final_h = translated.logical_height;
         frame_indices.push(frame_index);

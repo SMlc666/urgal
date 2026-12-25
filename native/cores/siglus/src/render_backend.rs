@@ -11,14 +11,17 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+use crate::render_texture::FrameTextures;
+pub(crate) use crate::render_texture::ImageHashMemo;
+pub use crate::render_texture::{FrameTexture, hash_rgba_image};
 use eluna::{
     EmoteDrawFrameInfo, EmoteDrawPass, EmoteMeshPatch, EmoteStaticScene, EmoteStaticSprite,
 };
 use siglus_scene_vm::emote::EmoteRenderPacket;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use siglus_scene_vm::assets::RgbaImage;
 use siglus_scene_vm::image_manager::{ImageHandle, ImageManager};
@@ -109,21 +112,6 @@ fn mesh_command_kind(mesh_kind: u8) -> &'static str {
     } else {
         "mesh_3d"
     }
-}
-
-/// Deterministic 64-bit FNV-1a content hash of an RGBA8 image `(width, height, rgba)`.
-pub fn hash_rgba_image(width: u32, height: u32, rgba: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in width
-        .to_le_bytes()
-        .into_iter()
-        .chain(height.to_le_bytes())
-        .chain(rgba.iter().copied())
-    {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 fn resolve_sprite_dimensions(
@@ -234,58 +222,44 @@ fn push_json_clip(out: &mut String, clip: Option<ClipRect>) {
     }
 }
 
-const RECENT_IMAGE_HASHES: usize = 128;
-const MIN_CACHED_IMAGE_BYTES: usize = 1024;
-
-/// Per-Siglus-instance memo for immutable pixel allocations. Never retains pixels.
-#[derive(Default)]
-pub(crate) struct ImageHashMemo {
-    recent: VecDeque<(Weak<RgbaImage>, u64)>,
-}
-
-impl ImageHashMemo {
-    fn hash(&mut self, image: &Arc<RgbaImage>) -> u64 {
-        let hash_pixels = || hash_rgba_image(image.width, image.height, &image.rgba);
-        // Tiny glyphs and icons are cheaper to hash directly and must not
-        // displace frame-sized art in a scene with many small sprites.
-        if image.rgba.len() < MIN_CACHED_IMAGE_BYTES {
-            return hash_pixels();
-        }
-        // The weak reference keeps this allocation identity reserved, even
-        // after its pixels are released. ImageHandle alone is not sufficient:
-        // text and movie updates can replace pixels under the same handle.
-        if let Some(index) = self
-            .recent
-            .iter()
-            .position(|(owner, _)| owner.as_ptr() == Arc::as_ptr(image))
-        {
-            let entry = self.recent.remove(index).expect("known recent image");
-            let hash = entry.1;
-            self.recent.push_front(entry);
-            return hash;
-        }
-        let hash = hash_pixels();
-        if self.recent.len() == RECENT_IMAGE_HASHES {
-            self.recent.pop_back();
-        }
-        self.recent.push_front((Arc::downgrade(image), hash));
-        hash
-    }
-}
-
 struct TranslateCtx<'a> {
     images: &'a ImageManager,
     logical_width: u32,
     logical_height: u32,
     frame_index: u64,
     image_hashes: Option<&'a mut ImageHashMemo>,
+    textures: FrameTextures,
 }
 
 impl TranslateCtx<'_> {
-    fn image_hash(&mut self, image: &Arc<RgbaImage>) -> u64 {
-        match self.image_hashes.as_deref_mut() {
-            Some(memo) => memo.hash(image),
-            None => hash_rgba_image(image.width, image.height, &image.rgba),
+    fn sprite(&mut self, handle: Option<&ImageHandle>) -> Option<(Arc<RgbaImage>, u64)> {
+        let handle = handle?;
+        let img = self.images.get(handle)?;
+        let hash = self.textures.sprite(
+            handle.key().0.saturating_add(1),
+            &img,
+            self.image_hashes.as_deref_mut(),
+        );
+        Some((img, hash))
+    }
+
+    fn emote_binding(
+        &mut self,
+        packet: &EmoteRenderPacket,
+        texture: EmoteTexRef,
+    ) -> Result<(Option<String>, bool), String> {
+        match texture {
+            EmoteTexRef::Resource(idx) => {
+                let material = packet.textures.get(&idx).ok_or("missing E-mote material")?;
+                Ok((
+                    Some(
+                        self.textures
+                            .material(material, self.image_hashes.as_deref_mut())?,
+                    ),
+                    false,
+                ))
+            }
+            EmoteTexRef::Feedback => Ok((None, true)), // previous composed target, never a native texture
         }
     }
 }
@@ -297,10 +271,9 @@ fn append_siglus_sprite_command(
     ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
     let sp = &item.sprite;
-    let img = sp.image_id.as_ref().and_then(|h| ctx.images.get(h));
+    let img = ctx.sprite(sp.image_id.as_ref());
     let (img_w, img_h, img_hash_str, tex0_key) = match img.as_ref() {
-        Some(im) => {
-            let hash = ctx.image_hash(im);
+        Some((im, hash)) => {
             let h_str = format!("{hash:016x}");
             let key = format!("img_{h_str}");
             (im.width, im.height, Some(h_str), Some(key))
@@ -315,18 +288,15 @@ fn append_siglus_sprite_command(
             None => (0, 0, None, None),
         },
     };
-    let mask_img = sp.mask_image_id.as_ref().and_then(|h| ctx.images.get(h));
+    let mask_img = ctx.sprite(sp.mask_image_id.as_ref());
     let (mask_key, mask_center_x, mask_center_y) = match mask_img.as_ref() {
-        Some(im) => {
-            let hash = ctx.image_hash(im);
-            (Some(format!("img_{hash:016x}")), im.center_x, im.center_y)
-        }
+        Some((im, hash)) => (Some(format!("img_{hash:016x}")), im.center_x, im.center_y),
         None => (None, 0, 0),
     };
     let (explicit_w, explicit_h) = resolve_sprite_dimensions(
         sp,
-        img.as_deref()
-            .map(|im| (im.width, im.height))
+        img.as_ref()
+            .map(|(im, _)| (im.width, im.height))
             .or_else(|| sp.emote_render.as_deref().map(|e| (e.width, e.height))),
         ctx.logical_width,
         ctx.logical_height,
@@ -501,10 +471,9 @@ fn append_wipe_composite_command(
     wipe: &WipeRenderPlan,
     ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
-    let mask_img = wipe.mask_image_id.as_ref().and_then(|h| ctx.images.get(h));
-    let mask_hash = mask_img
-        .as_ref()
-        .map(|im| format!("{:016x}", ctx.image_hash(im)));
+    let mask_hash = ctx
+        .sprite(wipe.mask_image_id.as_ref())
+        .map(|(_, hash)| format!("{hash:016x}"));
     let pass_name = RenderPassKind::WipeComposite.pass_name();
     let target = RenderPassKind::WipeComposite.render_target();
     let w = ctx.logical_width;
@@ -896,15 +865,14 @@ fn push_emote_vertices_json(json: &mut String, verts: &[[f32; 18]]) {
 fn append_emote_compose_passes(
     json: &mut String,
     sprites: &[RenderSprite],
-    ctx: &TranslateCtx<'_>,
+    ctx: &mut TranslateCtx<'_>,
     emitted_passes: &mut usize,
     total_cmds: &mut u32,
-) {
+) -> Result<(), String> {
     let mut seen_ids: Vec<u64> = Vec::new();
     for item in sprites {
-        if !item.sprite.visible {
-            continue;
-        }
+        // The upstream compositor prepares every submitted packet. Object visibility
+        // affects the main draw, not whether a still-live offscreen target can update.
         let Some(emote) = &item.sprite.emote_render else {
             continue;
         };
@@ -924,12 +892,7 @@ fn append_emote_compose_passes(
                 json.push(',');
             }
             let rgb_mul_2 = (draw.blend_mode & 0xF0) == 0x10;
-            let (tex0_key, is_feedback) = match draw.texture {
-                EmoteTexRef::Resource(idx) => {
-                    (Some(format!("emote_tex_{}_{idx}", emote.render_id)), false)
-                }
-                EmoteTexRef::Feedback => (None, true),
-            };
+            let (tex0_key, is_feedback) = ctx.emote_binding(emote, draw.texture)?;
             let stencil_phase = if draw.stencil_groups.is_empty() { 0 } else { 1 };
             let _ = write!(
                 json,
@@ -965,12 +928,7 @@ fn append_emote_compose_passes(
                     if si > 0 {
                         json.push(',');
                     }
-                    let (src_tex, src_fb) = match source.texture {
-                        EmoteTexRef::Resource(idx) => {
-                            (Some(format!("emote_tex_{}_{idx}", emote.render_id)), false)
-                        }
-                        EmoteTexRef::Feedback => (None, true),
-                    };
+                    let (src_tex, src_fb) = ctx.emote_binding(emote, source.texture)?;
                     let _ = write!(
                         json,
                         "{{\"is_feedback\":{},\"tex0\":",
@@ -990,11 +948,12 @@ fn append_emote_compose_passes(
         }
         let _ = write!(
             json,
-            "],\"name\":\"{pass_name}\",\"render_target\":\"{rt_name}\",\"target_size\":[{},{}]}}",
-            emote.width, emote.height
+            "],\"name\":\"{pass_name}\",\"render_target\":\"{rt_name}\",\"target_size\":[{},{}],\"target_version\":\"{}\"}}",
+            emote.width, emote.height, emote.version
         );
         *emitted_passes += 1;
     }
+    Ok(())
 }
 
 fn append_pass_from_sprites(
@@ -1238,7 +1197,7 @@ pub struct TranslatedRenderOutput {
     pub ir_json: Vec<u8>,
     pub command_count: u32,
     pub framebuffer_rgba: Vec<u8>,
-    pub referenced_images: Vec<(u32, Arc<RgbaImage>)>,
+    pub referenced_images: Vec<(u32, FrameTexture)>,
 }
 
 /// Translate an upstream `siglus_scene_vm::layer::RenderFrame` and `ImageManager`
@@ -1278,6 +1237,7 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
         logical_height,
         frame_index,
         image_hashes,
+        textures: FrameTextures::default(),
     };
 
     let mut json = String::with_capacity(512 + frame.submitted_sprite_count() * 384);
@@ -1293,10 +1253,10 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
             append_emote_compose_passes(
                 &mut json,
                 slice,
-                &ctx,
+                &mut ctx,
                 &mut emitted_passes,
                 &mut total_cmds,
-            );
+            )?;
         }
         if emitted_passes > 0 {
             json.push(',');
@@ -1347,10 +1307,10 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
         append_emote_compose_passes(
             &mut json,
             &frame.sprites,
-            &ctx,
+            &mut ctx,
             &mut emitted_passes,
             &mut total_cmds,
-        );
+        )?;
         if emitted_passes > 0 {
             json.push(',');
         }
@@ -1397,44 +1357,7 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
         composite_sprite_slice(&mut fb, lw, lh, &frame.sprites, images, 255);
     }
 
-    // Collect distinct referenced textures so C ABI `acquire_texture` can expose them.
-    let mut referenced_images: Vec<(u32, Arc<RgbaImage>)> = Vec::new();
-    let mut collect_handle = |handle: &ImageHandle| {
-        let tex_id = handle.key().0.saturating_add(1);
-        if !referenced_images.iter().any(|(id, _)| *id == tex_id)
-            && let Some(img) = images.get(handle)
-        {
-            referenced_images.push((tex_id, img));
-        }
-    };
-    if let Some(wipe) = &frame.wipe {
-        if let Some(mask_h) = &wipe.mask_image_id {
-            collect_handle(mask_h);
-        }
-        for item in wipe
-            .under
-            .iter()
-            .chain(&wipe.current)
-            .chain(&wipe.next)
-            .chain(&wipe.over)
-        {
-            if let Some(h) = &item.sprite.image_id {
-                collect_handle(h);
-            }
-            if let Some(h) = &item.sprite.mask_image_id {
-                collect_handle(h);
-            }
-        }
-    } else {
-        for item in &frame.sprites {
-            if let Some(h) = &item.sprite.image_id {
-                collect_handle(h);
-            }
-            if let Some(h) = &item.sprite.mask_image_id {
-                collect_handle(h);
-            }
-        }
-    }
+    let referenced_images = ctx.textures.into_lease()?;
 
     Ok(TranslatedRenderOutput {
         logical_width,
@@ -1491,6 +1414,7 @@ pub fn translate_flat_rgba_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render_texture::RECENT_IMAGE_HASHES;
 
     #[test]
     fn unscaled_normal_sprite_preserves_clips_and_alpha() {
@@ -1582,14 +1506,14 @@ mod tests {
         assert_eq!(held.ir_json, baseline.ir_json);
         assert_eq!(held.framebuffer_rgba, baseline.framebuffer_rgba);
         assert_eq!(held.referenced_images.len(), 1);
-        assert_eq!(memo.recent.len(), 1); // same allocation as sprite and both masks
+        assert_eq!(memo.len(), 1); // same allocation as sprite and both masks
         assert!(Arc::ptr_eq(
-            &held.referenced_images[0].1,
-            &baseline.referenced_images[0].1
+            &held.referenced_images[0].1.owner,
+            &baseline.referenced_images[0].1.owner
         ));
         drop(baseline);
 
-        let old_owner = Arc::downgrade(&held.referenced_images[0].1);
+        let old_owner = Arc::downgrade(&held.referenced_images[0].1.owner);
         let old_ir = String::from_utf8_lossy(&held.ir_json);
         let old_key = image.key();
         images
@@ -1611,18 +1535,21 @@ mod tests {
         );
         assert!(now_ir.contains(r#""mask_center_x":6"#));
         assert!(old_ir.contains(r#""mask_center_x":0"#));
-        assert_eq!(held.referenced_images[0].1.rgba[0], 30);
-        assert_eq!(actual.referenced_images[0].1.rgba[0], 195);
+        assert_eq!(held.referenced_images[0].1.rgba()[0], 30);
+        assert_eq!(actual.referenced_images[0].1.rgba()[0], 195);
         assert_eq!(actual.referenced_images[0].0, held.referenced_images[0].0);
         assert_eq!(image.key(), old_key);
         assert_eq!(actual.ir_json, baseline.ir_json);
         assert_eq!(actual.framebuffer_rgba, baseline.framebuffer_rgba);
-        assert!(Arc::ptr_eq(&actual.referenced_images[0].1, &current));
-        assert!(!Arc::ptr_eq(
-            &actual.referenced_images[0].1,
-            &held.referenced_images[0].1
+        assert!(std::ptr::eq(
+            actual.referenced_images[0].1.rgba().as_ptr(),
+            current.rgba.as_ptr()
         ));
-        assert_eq!(memo.recent.len(), 2);
+        assert!(!Arc::ptr_eq(
+            &actual.referenced_images[0].1.owner,
+            &held.referenced_images[0].1.owner
+        ));
+        assert_eq!(memo.len(), 2);
         drop(held);
         assert!(old_owner.upgrade().is_none()); // memo must never extend pixel lifetime
 
@@ -1657,9 +1584,9 @@ mod tests {
             );
             assert_eq!(Arc::strong_count(&next), 1);
             assert_eq!(memo.hash(&image), live_hash);
-            assert!(memo.recent.len() <= RECENT_IMAGE_HASHES);
+            assert!(memo.len() <= RECENT_IMAGE_HASHES);
         }
-        assert_eq!(memo.recent.len(), RECENT_IMAGE_HASHES);
+        assert_eq!(memo.len(), RECENT_IMAGE_HASHES);
         let tiny = Arc::new(RgbaImage {
             width: 1,
             height: 1,
@@ -1669,7 +1596,7 @@ mod tests {
         });
         assert_eq!(memo.hash(&tiny), hash_rgba_image(1, 1, &tiny.rgba));
         assert_eq!(Arc::weak_count(&tiny), 0);
-        assert!(memo.recent.iter().all(|(owner, _)| !owner.ptr_eq(&witness))); // evicted
+        assert!(!memo.contains_sprite(&witness)); // evicted
         let live_owner = Arc::downgrade(&image);
         drop(image);
         assert!(live_owner.upgrade().is_none());
@@ -1733,5 +1660,134 @@ mod tests {
         assert!(text.contains("\"option\":[1,0]"));
         assert!(text.contains("\"wipe_type\":900"));
         assert_eq!(out.referenced_images.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod emote_material_lease_tests {
+    use super::*;
+
+    fn frame(packet: Arc<EmoteRenderPacket>) -> RenderFrame {
+        RenderFrame {
+            sprites: vec![RenderSprite::new(
+                None,
+                None,
+                Sprite {
+                    visible: true,
+                    emote_render: Some(packet),
+                    ..Sprite::default()
+                },
+            )],
+            wipe: None,
+        }
+    }
+
+    #[test]
+    fn hidden_packet_still_prepares_its_target_without_drawing_the_object() {
+        let images = ImageManager::new(std::env::temp_dir());
+        let (packet, _) = crate::synthetic_psb::build_emote_feature_matrix_packets(64, 48).unwrap();
+        let mut hidden = frame(packet.clone());
+        hidden.sprites[0].sprite.visible = false;
+        let out = translate_siglus_render_frame(&hidden, &images, 64, 48, 0).unwrap();
+        let ir = std::str::from_utf8(&out.ir_json).unwrap();
+        assert!(ir.contains(&format!(
+            r#""render_target":"rt_emote_{}""#,
+            packet.render_id
+        )));
+        assert!(ir.contains(&format!(r#""target_version":"{}""#, packet.version)));
+        assert!(
+            !ir.contains(r#""kind":"sprite_2d""#),
+            "hidden object must not draw to the main scene"
+        );
+        assert!(
+            !out.referenced_images.is_empty(),
+            "a live packet can update its hidden target"
+        );
+    }
+
+    #[test]
+    fn emote_color_and_stencil_are_leased_once_and_feedback_is_not_a_phantom_source() {
+        let images = ImageManager::new(std::env::temp_dir());
+        let (a, b) = crate::synthetic_psb::build_emote_feature_matrix_packets(64, 48).unwrap();
+        let mut memo = ImageHashMemo::default();
+        for (i, packet) in [a, b].into_iter().enumerate() {
+            let out = translate_siglus_render_frame_with_memo(
+                &frame(packet.clone()),
+                &images,
+                64,
+                48,
+                i as u64,
+                Some(&mut memo),
+            )
+            .unwrap();
+            let ir = std::str::from_utf8(&out.ir_json).unwrap();
+            let ids: &[u32] = if i == 0 { &[0, 1, 2] } else { &[1] };
+            let mut expected = HashSet::new();
+            for &index in ids {
+                let original = &packet.textures[&index];
+                let hash = hash_rgba_image(original.width, original.height, &original.rgba);
+                let entry = out
+                    .referenced_images
+                    .iter()
+                    .find(|(_, e)| e.hash == hash)
+                    .unwrap();
+                assert_eq!(
+                    entry.1.rgba().as_ptr(),
+                    original.rgba.as_ptr(),
+                    "material pixels were cloned"
+                );
+                expected.insert(format!("img_{hash:016x}"));
+            }
+            let used: HashSet<_> = ir
+                .split('"')
+                .filter(|key| key.starts_with("img_"))
+                .collect();
+            assert_eq!(
+                used,
+                expected.iter().map(String::as_str).collect(),
+                "unleased or unused material"
+            );
+            assert_eq!(
+                out.referenced_images.len(),
+                ids.len(),
+                "duplicate color/stencil registration"
+            );
+            assert_eq!(ir.contains(r#""is_feedback":true"#), i == 1);
+            assert_eq!(ir.contains(r#""phase":2"#), i == 0);
+        }
+    }
+
+    #[test]
+    fn malformed_requested_material_fails_without_exposing_a_partial_lease() {
+        let images = ImageManager::new(std::env::temp_dir());
+        let (a, _) = crate::synthetic_psb::build_emote_feature_matrix_packets(64, 48).unwrap();
+        let mut malformed = a.as_ref().clone();
+        let mut mats = malformed.textures.as_ref().clone();
+        // The material is present and referenced, but its claimed dimensions do not fit.
+        mats.get_mut(&2).unwrap().width += 1;
+        malformed.textures = Arc::new(mats);
+        assert!(
+            translate_siglus_render_frame(&frame(Arc::new(malformed)), &images, 64, 48, 1)
+                .unwrap_err()
+                .contains("RGBA8 length")
+        );
+
+        let mut ctx = TranslateCtx {
+            images: &images,
+            logical_width: 64,
+            logical_height: 48,
+            frame_index: 1,
+            image_hashes: None,
+            textures: FrameTextures::default(),
+        };
+        assert!(
+            ctx.emote_binding(&a, EmoteTexRef::Resource(u32::MAX))
+                .is_err()
+        );
+        assert_eq!(
+            ctx.emote_binding(&a, EmoteTexRef::Feedback).unwrap(),
+            (None, true)
+        );
+        assert!(ctx.textures.into_lease().unwrap().is_empty());
     }
 }
