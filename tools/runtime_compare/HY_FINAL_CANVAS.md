@@ -73,11 +73,10 @@ Generated tests exercise the one-frame asymmetric red/blue/red marker,
 retained pixels under an adjacent dirty write, pitch, encoding, ownership
 and drops. Separate optical controls cover RGB565, RGB555, BGR24 and BGRx32,
 including a partial letter, lost stem, duplicate marks, and changed staff.
-Do not modify a frame in the original just to test the marker. No live
-Windows stock frame or keyed original
-result has been collected with this adapter, and the original timing cost
-of the bounded ROI copy is unmeasured. The WGC title prerequisite is not
-used by this profile.
+Do not modify a frame in the original just to test the marker. Later
+verified keyed observations are recorded below; the original timing cost
+of the bounded ROI copy remains unmeasured. The WGC title prerequisite is
+not used by this profile.
 
 
 ## Same-host natural-miss comparison (explicit Windows launch)
@@ -135,6 +134,15 @@ protected job records that precise diagnosis in its summary. Generated
 stand-ins prove the launcher contract, not Windows graphics, audio, or
 stock behavior.
 
+
+A completed original keyed observation can deliberately exit 2 because
+request attribution remains unverified. Only a fully validated source
+packet and closed worker permit the same already-owned Godot peer to
+finish inside the existing pair deadline. Its ordinary exit, verified EOF,
+closed markers and +35 receipt/trace are independent. The primary
+`not_run` remains unchanged; `godot_observation` reports only a verified
+peer trace or a fixed refusal, never strict input acceptance or parity.
+A peer that has merely produced a packet and is then killed is not closed.
 
 For failed pairs, HY_PAIRED_PHASE reports fixed coordinator milestones
 only after the relevant checks. The terminal HY_PAIRED_NATURAL record
