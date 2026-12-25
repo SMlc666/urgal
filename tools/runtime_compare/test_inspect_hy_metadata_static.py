@@ -111,6 +111,77 @@ def fixture(indirect=False):
     return image, field_pos, method_pos, root
 
 
+def ident(value):
+    return b"\x07" + short(value)
+
+
+def component(kind, name, properties=(), children=()):
+    return (short(kind) + short(name)
+            + b"".join(short(key) + value for key, value in properties)
+            + b"\0" + b"".join(children) + b"\0")
+
+
+def set_dfm(image, root, raw):
+    write(image, root+0xC4, "<I", len(raw))
+    image[meta._DFM_RAW:meta._DFM_RAW+len(raw)] = raw
+
+
+def bound_fixture(nested=False, extra=False):
+    image, _, method_pos, root = fixture()
+    # No name-suffix heuristic: several invented aliases explicitly bind
+    # root published methods with unrelated component names.
+    pairs = [
+        ("BtnStart", "BtnStartClick"), ("AliasLoad", "BtnLoadClick"),
+        ("AliasAlbum", "BtnAlbumClick"), ("BtnMusic", "BtnMusicClick"),
+        ("BtnFreePlay", "BtnFreePlayClick"), ("AliasRank", "BtnRankingClick"),
+        ("AliasNet", "BtnNetRankingClick"), ("AliasConfig", "BtnConfigClick"),
+        ("AliasExit", "BtnExitClick"),
+    ]
+    fields = dict(meta._FIELDS, unknownfixture=(0x80, meta._BUTTON))
+    aliases = ("AliasLoad", "AliasAlbum", "AliasRank", "AliasNet", "AliasConfig", "AliasExit")
+    for i, name in enumerate(aliases):
+        fields[name.lower()] = ((0x6C,0x70,0x74,0x78,0x7C,0x84)[i], meta._BUTTON)
+    if extra:
+        pairs.append(("ExtraControl", "ExtraClick"))
+        fields["extracontrol"] = (0x88, meta._BUTTON)
+        at = method_pos["btnmusicclick"]
+        at += struct.unpack_from("<H", image, offset(at))[0]
+        data = struct.pack("<I", 0x440030) + short("ExtraClick")
+        put(image, at, struct.pack("<H", 2+len(data)) + data)
+        put(image, 0x440030, b"\xc3")
+        write(image, _METHOD_TABLE, "<H", 10)
+    write(image, meta._FIELD_TABLE, "<HI", len(fields), _CLASS_TABLE)
+    pos = meta._FIELD_TABLE+6
+    field_pos = {}
+    for name, (off, cls) in fields.items():
+        field_pos[name] = pos
+        data = struct.pack("<IH", off, int(cls == meta._BUTTON)) + short(name)
+        put(image, pos, data)
+        pos += len(data)
+    buttons = tuple(component("THyRGBBtn", name,
+        (("OnClick", ident(callback)), ("Parent", ident("TitleMenu"))))
+        for name, callback in pairs)
+    # Fake component/callback strings inside payloads must never be interpreted.
+    unrelated = component("THyRGBText", "Decorative", (
+        ("Parent", ident("TitleMenu")),
+        ("Data", b"\x0a"+struct.pack("<I",len(buttons[0]))+buttons[0]),
+        ("Items", b"\x01\x02\x05\x06"+short("OnClick")+b"\0"),
+        ("SetItems", b"\x0b"+short("OnClick")+b"\0"),
+        ("Collection", b"\x0e\x02\x00\x01"+short("OnClick")+ident("NotAMethod")+b"\0\0"),
+    ))
+    panels = (component("THyRGBPanel", "TitleMenuPanel",
+                        children=(component("THyRGBPanel", "TitleMenu", (("Parent", ident("TitleMenuPanel")),),
+                                            children=buttons+(unrelated,)),))
+              if nested else None)
+    children = ((panels,) if nested else
+                (component("THyRGBPanel", "TitleMenuPanel"),
+                 component("THyRGBPanel", "TitleMenu", (("Parent", ident("TitleMenuPanel")),)))+
+                buttons+(unrelated,))
+    raw = b"TPF0"+component("TTitleMenu", "Fixture", children=children)
+    set_dfm(image, root, raw)
+    return image, field_pos, root, raw
+
+
 def inspect(image):
     data = bytes(image)
     with patch.object(meta, "EXE_SHA256", hashlib.sha256(data).hexdigest()):
@@ -122,7 +193,8 @@ class MetadataTests(unittest.TestCase):
         for indirect in (False, True):
             result = inspect(fixture(indirect)[0])
             self.assertEqual(result, {"status": "static_review", "title": {
-                "field_count": 6, "method_count": 9, "root_method_names": 9, "dfm_binding": "unverified"},
+                "field_count": 6, "method_count": 9, "root_method_names": 9, "dfm_binding": "unverified",
+                "dfm_binding_reason": "dfm_reference_unverified"},
                 "perform_call": True, "invalidation_call": True, "staff_calls": 3,
                 "handoff_call": True, "list_clear_shape": True, "list_increment_shape": True,
                 "row_paint_join": "unverified"})
@@ -210,6 +282,102 @@ class MetadataTests(unittest.TestCase):
         image[i] ^= 1
         self.assertEqual(inspect(image)["title"]["dfm_binding"], "unverified")
 
+    def test_explicit_declared_root_bindings_not_name_suffix_or_lexical_parent(self):
+        for nested in (False, True):
+            for extra in (False, True):
+                image, _, _, raw = bound_fixture(nested, extra)
+                result = inspect(image)
+                self.assertEqual(result["title"], {
+                    "field_count": 12+int(extra), "method_count": 9+int(extra),
+                    "root_method_names": 9, "dfm_binding": "static_bound",
+                    "dfm_extra_root_controls": int(extra)})
+                self.assertEqual(result["row_paint_join"], "unverified")
+                pe = meta.Image(bytes(image))
+                fields, methods = meta._title_fields(pe, 0xD0), meta._title_methods(pe)
+                bound, extras = meta._title_button_bindings(raw, fields, methods)
+                self.assertEqual(bound["aliasload"], (0x6C, methods["btnloadclick"]))
+                self.assertEqual(len(bound), 9+int(extra))
+                self.assertEqual(extras, int(extra))
+
+    def test_unverified_binding_preserves_independent_tables_and_calls(self):
+        for mode, reason in (
+            ("wrong_type", "dfm_reference_unverified"),
+            ("duplicate_property", "dfm_projection_unverified"),
+            ("duplicate_component", "dfm_projection_unverified"),
+            ("unknown_value", "dfm_projection_unverified"),
+            ("trailing", "dfm_projection_unverified"),
+            ("prefix", "dfm_projection_unverified"),
+            ("parent_cycle", "dfm_parent_unverified"),
+            ("unresolved_parent", "dfm_parent_unverified"),
+            ("missing_parent", "dfm_root_scope_unverified"),
+            ("wrong_parent", "dfm_root_scope_unverified"),
+            ("wrong_class", "dfm_root_scope_unverified"),
+            ("wrong_field", "dfm_field_unverified"),
+            ("unknown_method", "dfm_method_unverified"),
+            ("duplicate_method", "dfm_method_unverified"),
+            ("extra_nonbutton", "dfm_root_scope_unverified"),
+        ):
+            image, fields, root, raw = bound_fixture(nested=True)
+            click = short("OnClick")+ident("BtnLoadClick")
+            parent = short("Parent")+ident("TitleMenu")
+            alias = component("THyRGBBtn", "AliasLoad",
+                              (("OnClick", ident("BtnLoadClick")), ("Parent", ident("TitleMenu"))))
+            match mode:
+                case "wrong_type":
+                    raw = raw.replace(click, short("OnClick")+b"\x06"+short("BtnLoadClick"), 1)
+                case "duplicate_property":
+                    raw = raw.replace(click, click+short("onclick")+ident("BtnLoadClick"), 1)
+                case "duplicate_component":
+                    raw = raw.replace(alias, alias+alias, 1)
+                case "unknown_value":
+                    raw = raw.replace(click, click+short("Other")+b"\xff", 1)
+                case "trailing":
+                    raw += b"\0"
+                case "prefix":
+                    raw = raw.replace(alias, b"\xf1"+alias, 1)
+                case "parent_cycle":
+                    raw = raw.replace(short("Parent")+ident("TitleMenuPanel"), parent, 1)
+                case "unresolved_parent":
+                    raw = raw.replace(alias, alias.replace(parent, short("Parent")+ident("Missing")), 1)
+                case "missing_parent":
+                    raw = raw.replace(alias, alias.replace(parent, b""), 1)
+                case "wrong_parent":
+                    raw = raw.replace(alias, alias.replace(parent, short("Parent")+ident("TitleMenuPanel")), 1)
+                case "wrong_class":
+                    raw = raw.replace(alias, alias.replace(short("THyRGBBtn"), short("THyRGBPanel"), 1), 1)
+                case "wrong_field":
+                    write(image, fields["aliasload"]+4, "<H", 0)
+                case "unknown_method":
+                    raw = raw.replace(click, short("OnClick")+ident("MissingClick"), 1)
+                case "duplicate_method":
+                    raw = raw.replace(click, short("OnClick")+ident("BtnMusicClick"), 1)
+                case "extra_nonbutton":
+                    raw = raw.replace(alias, alias + component("THyRGBPanel", "Extra",
+                        (("Parent", ident("TitleMenu")), ("OnClick", ident("MissingClick")))), 1)
+            set_dfm(image, root, raw)
+            result = inspect(image)
+            self.assertEqual(result["title"], {
+                "field_count": 12, "method_count": 9, "root_method_names": 9,
+                "dfm_binding": "unverified", "dfm_binding_reason": reason}, mode)
+            self.assertTrue(result["perform_call"], mode)
+            self.assertEqual(result["staff_calls"], 3, mode)
+            self.assertEqual(result["row_paint_join"], "unverified", mode)
+
+    def test_projection_never_accepts_truncated_or_deep_payload(self):
+        raw = bound_fixture()[3]
+        for n in range(len(raw)):
+            with self.assertRaises(meta._Refused, msg=str(n)):
+                meta._DfmProjection(raw[:n]).project()
+        # Actual bounds do not depend on a name search or recursion error.
+        deep = b"TPF0"+component("TTitleMenu", "Fixture",
+                         (("Data", b"\x01"*32 + b"\0"*32),))
+        with self.assertRaises(meta._Refused):
+            meta._DfmProjection(deep).project()
+        long_set = b"TPF0"+component("TTitleMenu", "Fixture",
+                             (("Data", b"\x0b"+short("X")*8200+b"\0"),))
+        with self.assertRaises(meta._Refused):
+            meta._DfmProjection(long_set).project()
+
     def test_list_shape_is_not_row_or_unit_proof(self):
         for clear in (b"\xc7\x83" + struct.pack("<II", 0x1C00, 1),
                       b"\xc7\x83" + struct.pack("<II", 0x1C04, 0),
@@ -253,6 +421,11 @@ class MetadataTests(unittest.TestCase):
         result = inspect(fixture()[0])
         self.assertTrue(admitted(0, result))
         self.assertFalse(admitted(2, result))
+        bound = inspect(bound_fixture(extra=True)[0])
+        self.assertTrue(admitted(0, bound))
+        self.assertFalse(admitted(0, {**bound, "title": {**bound["title"], "dfm_extra_root_controls": 128}}))
+        self.assertFalse(admitted(0, {**result, "title": {**result["title"], "dfm_binding_reason": "raw/path"}}))
+        self.assertFalse(admitted(0, {**bound, "title": {**bound["title"], "dfm_binding": "live"}}))
         image = fixture()[0]
         write(image, meta._TITLE-0x4C, "<I", 0)
         self.assertTrue(admitted(0, inspect(image)))

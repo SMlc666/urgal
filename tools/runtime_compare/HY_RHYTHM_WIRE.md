@@ -420,16 +420,27 @@ it does not establish a move anchor, local order, reachability, or input admissi
 The existing owner/main `hy-sr-title-census` exact-cache workflow with
 `hy_title_release_static=true` also inspects the pinned PE32's metadata
 under its existing immutable read lease. It does not start the game,
-install hooks, decode resources, or introduce a second route.
+install hooks, decode media resources, or introduce a second route.
 
 The old Delphi field and published-method table format (see the
 [Delphi 4 RTTI study, Appendix A.1–A.3](https://umu.diva-portal.org/smash/get/diva2%3A2072737/FULLTEXT01.pdf))
 is checked against this executable's already documented Title VMT and
 field table, five named field anchors, six published callback targets,
 distinct bounded records, and the rooted TTitleMenu RCDATA stream at its
-documented file landmark. Only table counts and matching known root
-method names are reported. This does not derive a component's OnClick
-binding from a DFM, its enabled state, or a complete live action catalog.
+documented file landmark. A bounded structural cursor follows the existing
+Hy DFM loader's TPF0 value grammar, but skips non-reference payloads
+instead of decoding or rendering them. Require explicit Parent and OnClick
+identifier references ([TReader.ReadIdent](https://docwiki.embarcadero.com/Libraries/Athens/en/System.Classes.TReader.ReadIdent)),
+unique ordinary components and properties, closed resource extent and
+acyclic named parents. An immediate root button under TitleMenu must join
+by its declared name/class to a published THyRGBBtn field and by its
+declared OnClick to a published method; no callback is guessed from a
+component name. All known root methods must occur in those distinct
+bindings; extra structurally bound root controls are counted separately.
+Only `dfm_binding=static_bound` plus the extra count or a fixed unverified
+reason is published alongside the prior table counts. This is authored
+static binding, not evidence of enabled state, complete live catalog,
+actual callback consumption, geometry or a native action receipt.
 
 The same check independently verifies the raw near-call spelling at
 the documented Perform, candidate invalidation, three staff blit, and
@@ -441,5 +452,7 @@ paint ordering, or pixels. In particular, `row_paint_join` always remains
 unverified. The existing release-worker result and its exit status remain
 independent. No field names, pointers, code bytes, or resource data leave
 the check. Generated PE controls test duplicates, invalid extents,
-class/handler anchors, orphan/truncated DFM, and incorrect opcode/target
-or count-write shape before any authorized stock run.
+class/handler anchors, orphan/truncated DFM, explicit parent and method
+aliases, unrelated embedded strings, unknown/malformed values, and
+incorrect opcode/target or count-write shape before any authorized stock
+run.
