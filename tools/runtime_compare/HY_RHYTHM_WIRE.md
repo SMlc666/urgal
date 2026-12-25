@@ -414,3 +414,32 @@ call must start on a decoded row, agree with the signed raw E8 displacement,
 and have its decoded successor exactly five bytes later. An end match supports
 the return-address interpretation only. The receipt remains unavailable:
 it does not establish a move anchor, local order, reachability, or input admission.
+
+## Read-only compiler metadata and rhythm landmarks
+
+The existing owner/main `hy-sr-title-census` exact-cache workflow with
+`hy_title_release_static=true` also inspects the pinned PE32's metadata
+under its existing immutable read lease. It does not start the game,
+install hooks, decode resources, or introduce a second route.
+
+The old Delphi field and published-method table format (see the
+[Delphi 4 RTTI study, Appendix A.1–A.3](https://umu.diva-portal.org/smash/get/diva2%3A2072737/FULLTEXT01.pdf))
+is checked against this executable's already documented Title VMT and
+field table, five named field anchors, six published callback targets,
+distinct bounded records, and the rooted TTitleMenu RCDATA stream at its
+documented file landmark. Only table counts and matching known root
+method names are reported. This does not derive a component's OnClick
+binding from a DFM, its enabled state, or a complete live action catalog.
+
+The same check independently verifies the raw near-call spelling at
+the documented Perform, candidate invalidation, three staff blit, and
+final handoff sites and the literal clear/increment instruction shapes
+at the documented list-count sites. An alternate spelling is unverified.
+These scalar checks are static landmarks, not proof of an instruction
+boundary by disassembly, a live receiver, chart ordinal, list generation,
+paint ordering, or pixels. In particular, `row_paint_join` always remains
+unverified. The existing release-worker result and its exit status remain
+independent. No field names, pointers, code bytes, or resource data leave
+the check. Generated PE controls test duplicates, invalid extents,
+class/handler anchors, orphan/truncated DFM, and incorrect opcode/target
+or count-write shape before any authorized stock run.

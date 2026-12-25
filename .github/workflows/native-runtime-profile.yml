@@ -32,7 +32,7 @@ on:
         options: [third, alternate, primary, cache]
         default: third
       hy_title_release_static:
-        description: Read the pinned Hy Title worker only (title census, exact cache, no launch or input)
+        description: Read pinned Hy static worker and compiler metadata (title census, exact cache, no launch or input)
         type: boolean
         default: false
       hy_observe_first_key_window:
@@ -1005,13 +1005,28 @@ jobs:
               $PSNativeCommandUseErrorActionPreference = $false
               $rows = @()
               $staticExit = 2
+              $metadataRows = @()
+              $metadataExit = 2
               try {
                 $source = [IO.File]::Open((Join-Path $game 'SR.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
                 try {
+                  $metadataRows = @(& py -3.12 -B tools/runtime_compare/inspect_hy_metadata_static.py "$game" 2>$null)
+                  $metadataExit = $LASTEXITCODE
                   $rows = @(& py -3.12 -B tools/runtime_compare/inspect_hy_release_static.py "$game" 2>$null)
                   $staticExit = $LASTEXITCODE
                 } finally { $source.Dispose() }
               } catch {}
+              # Keep the independent metadata verdict even if the historical
+              # release-worker anchor is unavailable. No raw child output.
+              $metadataReceipt = 'receipt_unverified'
+              if ($metadataRows.Count -eq 1 -and $metadataRows[0] -is [string]) {
+                if ($metadataExit -eq 0 -and $metadataRows[0] -cmatch '\A\{"status":"static_review","title":(?:\{"field_count":(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8]),"method_count":(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8]),"root_method_names":[6-9],"dfm_binding":"unverified"\}|\{"reason":"(?:mapping_unverified|name_unverified|vmt_unverified|field_table_unverified|field_anchors_unverified|method_table_unverified|method_anchors_unverified|dfm_resource_unverified|dfm_identity_unverified)"\}),"perform_call":(?:true|false),"invalidation_call":(?:true|false),"staff_calls":[0-3],"handoff_call":(?:true|false),"list_clear_shape":(?:true|false),"list_increment_shape":(?:true|false),"row_paint_join":"unverified"\}\z') {
+                  $metadataReceipt = $metadataRows[0]
+                } elseif ($metadataExit -eq 2 -and $metadataRows[0] -cmatch '\A\{"status":"unavailable","reason":"(?:staged_read_unavailable|staged_source_changed|unsupported_original_build|pe_layout_unverified)"\}\z') {
+                  $metadataReceipt = $metadataRows[0]
+                }
+              }
+              Write-Output ('HY_METADATA_STATIC=' + $metadataReceipt)
               if ($rows.Count -eq 1 -and $rows[0] -is [string]) {
                 if ($staticExit -eq 0 -and $rows[0] -cmatch '\A\{"status":"static_review","dispatch":"type2_call_site_verified","record_order":"(?<order>local_front_and_count_before_call|unverified)"\}\z') {
                   Write-Output ('HY_RELEASE_STATIC=' + $Matches.order)
