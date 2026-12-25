@@ -372,6 +372,86 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(result["staff_calls"], 3, mode)
             self.assertEqual(result["row_paint_join"], "unverified", mode)
 
+    def test_duplicate_unreferenced_nested_leaves_do_not_hide_bindings(self):
+        for other_spelling in ("Spare", "sPaRe"):
+            with self.subTest(other_spelling=other_spelling):
+                image, _, root, raw = bound_fixture(nested=True, extra=True)
+                expected = inspect(image)
+                left = component("THyRGBPanel", "ScopeA",
+                                 children=(component("THyRGBText", "Spare"),))
+                right = component("THyRGBPanel", "ScopeB",
+                                  children=(component("THyRGBNum", other_spelling),))
+                raw = raw[:-1] + left + right + b"\0"
+                set_dfm(image, root, raw)
+                self.assertEqual(inspect(image), expected)
+                name, records = meta._DfmProjection(raw).project()
+                self.assertEqual(name, "fixture")
+                self.assertEqual([(node, ancestors[-1]) for ident_name, node, ancestors in records
+                                  if ident_name == "spare"],
+                                 [(("thyrgbtext", None, None), "scopea"),
+                                  (("thyrgbnum", None, None), "scopeb")])
+
+    def test_duplicate_semantic_or_possible_root_identity_remains_unverified(self):
+        def leaf(name="Spare", props=(), children=()):
+            return component("THyRGBText", name, props, children)
+
+        def holder(name, child, props=()):
+            return component("THyRGBPanel", name, props, children=(child,))
+
+        spare = leaf()
+        other = holder("ScopeB", leaf("sPaRe"))
+        known = component("THyRGBBtn", "AliasLoad",
+                          (("OnClick", ident("BtnLoadClick")), ("Parent", ident("TitleMenu"))))
+        root_parent = (("Parent", ident("TitleMenu")),)
+        for mode in ("published", "root", "panel", "referenced", "callback", "root_parent",
+                     "root_chain", "lexical_root", "lexical_chain", "lexical_container", "same_container",
+                     "cycle", "missing"):
+            with self.subTest(mode=mode):
+                image, _, root, raw = bound_fixture(nested=True)
+                old = inspect(image)
+                suffix = other
+                expected = "dfm_projection_duplicate_component_unverified"
+                match mode:
+                    case "published":
+                        suffix = holder("ScopeA", leaf("aliasLOAD"))
+                    case "root":
+                        suffix = holder("ScopeA", leaf("fIXTURE"))
+                    case "panel":
+                        suffix = holder("ScopeA", leaf("TITLEMENU"))
+                    case "referenced":
+                        suffix += holder("ScopeA", spare)
+                        suffix += leaf("Reference", (("Parent", ident("Spare")),))
+                    case "callback":
+                        suffix += holder("ScopeA", leaf(props=(("OnClick", ident("UnknownClick")),)))
+                    case "root_parent":
+                        suffix += holder("ScopeA", leaf(props=root_parent))
+                    case "root_chain":
+                        suffix += holder("ScopeA", leaf(props=(("Parent", ident("Intermediate")),)))
+                        suffix += component("THyRGBPanel", "Intermediate", root_parent)
+                    case "lexical_root":
+                        raw = raw.replace(known, known + spare, 1)
+                    case "lexical_chain":
+                        suffix += holder("ScopeA", spare, root_parent)
+                    case "lexical_container":
+                        suffix += holder("ScopeA", leaf(children=(leaf("Nested"),)))
+                    case "same_container":
+                        suffix = component("THyRGBPanel", "ScopeA", children=(spare, leaf("sPaRe")))
+                    case "cycle":
+                        suffix += holder("ScopeA", leaf(props=(("Parent", ident("Cycle")),)))
+                        suffix += component("THyRGBPanel", "Cycle", (("Parent", ident("Cycle")),))
+                        expected = "dfm_parent_unverified"
+                    case "missing":
+                        suffix += holder("ScopeA", leaf(props=(("Parent", ident("Absent")),)))
+                        expected = "dfm_parent_unverified"
+                set_dfm(image, root, raw[:-1] + suffix + b"\0")
+                result = inspect(image)
+                self.assertEqual(result["title"]["dfm_binding"], "unverified")
+                self.assertEqual(result["title"]["dfm_binding_reason"], expected)
+                for key in ("field_count", "method_count", "root_method_names"):
+                    self.assertEqual(result["title"][key], old["title"][key])
+                self.assertEqual({k:v for k,v in result.items() if k != "title"},
+                                 {k:v for k,v in old.items() if k != "title"})
+
     def test_projection_never_accepts_truncated_or_deep_payload(self):
         raw = bound_fixture()[3]
         for n in range(len(raw)):
