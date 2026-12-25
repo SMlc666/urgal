@@ -153,6 +153,8 @@ exercise SAF, or claim Siglus is playable on mobile.
 
 - `tools/runtime_compare/native/siglus_normal_launch.py`: opt-in passive normal-launch process/window observer for #668; requires an already-owned, caller-admitted normal installation entry and runtime image, no launch/input/asset access.
 - `tools/runtime_compare/test_siglus_normal_launch.py`: actual generated shell/child process identity and cleanup controls, stale/foreign process refusal, passive client classification; Windows GUI and Linux generated window-API controls, never stock.
+- `tools/runtime_compare/native/normal_launch_bridge.py`: worker-only normal entry bridge for a separately admitted installed root, exact private in-memory archive metadata pair, independent image pins/client geometry and an existing non-breakaway owned Windows Job. No stock workflow or installation admission.
+- `tools/runtime_compare/test_normal_launch_bridge.py`: generated ordinary executable and inner runtime metadata/identity, actual launcher receipts and owned cleanup; Windows Job/GUI and Linux native process/mock-client controls. No private archive or game launch.
 
 - `tools/runtime_compare/drivers/hy_owned_natural_window.gd`: retained Hy ordinary Play observer; verifies the selected chart, no-key natural judgment and scoped final CPU canvas, with missing visual evidence explicit. Reuses the existing owned pipe and comparator; no separate launcher or raw media export.
 - `tools/runtime_compare/test_hy_retained_natural.py`: bounded retained-window wire and generated ordinary Godot worker tests, including stale marker, mismatched receipt, absent visual evidence and unrelated generated chart refusal.

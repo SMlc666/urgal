@@ -123,3 +123,27 @@ controls; their Windows branch creates a generated popup, and Linux combines
 real process identities with the existing passive window API fixture. No
 stock profile is enabled by this addition, nor does it admit a commercial
 game or establish original-led parity.
+
+The next worker-only `native.normal_launch_bridge.observe_in_owned_job` binds
+the private in-memory metadata pair from the verified archive to two exact
+image paths in a separately admitted, already-installed root. It needs
+independent SHA-256 pins of the installed entry and expected runtime and
+the expected client geometry; the prior scalar metadata result establishes
+none of those facts. Without them it refuses rather than guessing or
+manufacturing an installation. The two executable pins do not authenticate
+dependencies or license/configuration state; the independently admitted root
+must correspond to the exact private metadata paths rather than an inferred
+extraction or automatic remapping. The trusted caller must supply an already
+contained, non-breakaway Windows Job and retire that whole Job before
+accepting any worker observation. The bridge checks current Job membership,
+holds read-only image leases while sampling, and calls only the normal
+entry executable with no flags or input and no inherited private
+verification secrets. It neither extracts an archive nor changes or
+supplies any configuration, license state, or entitlement. The owner must
+establish the appropriate ordinary installed/portable source and authorized
+Windows environment before a real run; no stock workflow is enabled here.
+Generated tests compile and launch a normal entry and inner runtime; the
+Windows branch checks real Job and client metadata, and Linux executes
+actual generated binaries with a test-owned process group and generated
+window API. This is lifecycle/identity evidence, not original startup,
+title readiness, semantic actions, or parity.
