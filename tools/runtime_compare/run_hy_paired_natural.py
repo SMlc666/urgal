@@ -16,7 +16,8 @@ from threading import Event, Thread
 from time import monotonic, monotonic_ns, sleep
 import zipfile
 
-from compare_hy_first_l_frames import TraceError, analyze, compare, validate, _obj
+from compare_hy_first_l_frames import (TraceError, analyze, compare, summarize_keyed_observation,
+                                       validate, _obj)
 from hy_paired_evidence import PairEvidence, TRACE_PREFIX
 from native.hy_sr_canvas import KEYED_OPTICS_WITNESSES
 from native.hy_sr_freeplay_navigation import (
@@ -300,12 +301,14 @@ class _Output:
         return trace
 
 
-def _retain_original_observation(out, evidence):
-    """Archive a completed observation, never a strict input or parity result."""
+def _closed_original_observation(out):
+    """Validate an already-closed source observation, without archiving it."""
     if (not out.observational or not out.done.is_set() or not out.eof or out.fault
-            or out.great_receipt or out.phase != "first_l_receipt_unverified" or not out.key_admission
+            or out.great_receipt or out.phase != "first_l_receipt_unverified" or type(out.key_admission) is not dict
             or out.play_released_at is None or len(out.events) != 3
-            or not out.events[0] <= out.play_released_at <= out.events[1] < out.events[2]):
+            or not out.events[0] <= out.play_released_at <= out.events[1] < out.events[2]
+            or any(out.key_admission.get(k) != v for k, v in (("host", "delivered_fresh"), ("source", "offered"),
+                                                             ("dispatch", "submitted"), ("submission", "returned_full")))):
         return None
     packet = out.packet()
     trace = validate({k: v for k, v in packet.items() if k != "records"}, packet["records"])
@@ -320,8 +323,26 @@ def _retain_original_observation(out, evidence):
             or type(issues) is not list or len(issues) > 2
             or any(type(issue) is not str or issue not in OBSERVED_MOTION_ISSUES for issue in issues)):
         return None
+    return packet, issues
+
+
+def _retain_original_observation(out, evidence):
+    """Archive a completed observation, never a strict input or parity result."""
+    closed = _closed_original_observation(out)
+    if closed is None:
+        return None
+    packet, issues = closed
     evidence.trace("original", packet)
     return issues
+
+
+def _closed_godot_observation(out, released):
+    """A peer's actual typed trace and complete receipt-window boundaries."""
+    if (not out.done.is_set() or not out.eof or out.fault or out.phase != "capture_closed"
+            or released is None or len(out.events) != 3
+            or not out.events[0] <= released <= out.events[1] < out.events[2]):
+        raise TraceError("window_markers_unverified")
+    return out.great_trace("godot")
 
 
 def _unavailable(reason):
@@ -447,12 +468,22 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
             if out.done.is_set() and not out.observational:
                 try:
                     if side == "godot" and keyed and outputs["original"].observational:
-                        if not out.eof:
+                        # An EOF obtained by terminating a still-running peer
+                        # cannot authenticate an independently closed action.
+                        if before.get(side) != 0 or procs[side].returncode != 0:
                             continue
-                        out.great_trace(side)
+                        _closed_godot_observation(out, outputs["original"].play_released_at)
                     evidence.trace(side, out.packet())
                 except (TraceError, ValueError, RecursionError):
                     pass  # Keep valid peers independently; never archive rejected records.
+        if (not problems and outcome[0].get("godot_observation") == {"status": "observed_trace_only"}
+                and evidence.traces.keys() == {"original", "godot"}):
+            try:
+                optics = summarize_keyed_observation(evidence.traces["original"], evidence.traces["godot"])
+            except (ValueError, RecursionError):
+                pass  # No summary without two valid, independently closed sources.
+            else:
+                outcome[0]["keyed_motion_observation"] = {"status": "observed_trace_only", **optics}
     if outcome[1] == 2 and "scores" not in outcome[0]:
         phases = {side: out.phase for side, out in outputs.items() if out.phase is not None}
         if phases:
@@ -487,36 +518,60 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence,
     _at("launch_gate", lambda: (gate / "launch").touch(exist_ok=False))
     progress("workers_launched")
     released = None
+    original_observed = False
+
+    def unavailable(reason):
+        if not original_observed:
+            return _unavailable(reason)
+        # This source deliberately failed the strict receipt. Report the
+        # independent peer's outcome, never reinterpret the pair as a pass.
+        result, code = _unavailable("original_child_failed")
+        result["godot_observation"] = {"status": "not_run", "reason": reason}
+        return result, code
+
     while True:
         codes = {side: _at(side + "_poll", p.poll) for side, p in procs.items()}
         for side, code in codes.items():
+            if side == "original" and original_observed:
+                continue  # already exited 2, fully drained and independently verified
             if code not in (None, 0):
                 out = outputs[side]
-                out.done.wait(timeout=.1)  # bounded final breadcrumb drain
-                if (side == "original" and code == 2 and evidence is not None
-                        and out.observational and out.done.is_set() and out.eof and not out.fault
-                        and out.play_released_at is not None and len(out.events) == 3
-                        and out.phase == "first_l_receipt_unverified" and len(out.packets) == 1
-                        and out.key_admission and out.key_admission["host"] == "delivered_fresh"
-                        and out.key_admission["native"] in KEYED_OBSERVED.values()
-                        and out.key_admission["dispatch"] == "submitted"
-                        and out.key_admission["submission"] == "returned_full"):
-                    # This observation deliberately exits nonzero. Let an already
-                    # closed Godot window finish reducing and flushing its scalars
-                    # before owned cleanup, without extending the pair deadline.
-                    peer = outputs["godot"]
-                    if peer.phase == "capture_closed" and not peer.fault and not peer.done.is_set():
-                        remaining = deadline - monotonic()
-                        if remaining > 0:
-                            peer.done.wait(timeout=min(1., remaining))
-                return _unavailable(side + "_child_failed")
+                bounded = out.observational or original_observed
+                out.done.wait(timeout=min(.1, max(0., deadline - monotonic())) if bounded else .1)
+                if side == "original" and code == 2 and evidence is not None and out.observational:
+                    try:
+                        original_observed = _closed_original_observation(out) is not None
+                    except (TraceError, ValueError, RecursionError):
+                        original_observed = False
+                    if original_observed:
+                        # The native buffered hit and its optical packet are
+                        # valid despite unprovable request attribution. Let the
+                        # same healthy Godot owner finish, with no new input or
+                        # deadline. Incomplete/malformed source exits do not wait.
+                        continue
+                return unavailable(side + "_child_failed")
             if outputs[side].fault:
-                return _unavailable(side + "_output_unverified")
+                return unavailable(side + "_output_unverified")
         if not released and all(len(o.events) >= 1 for o in outputs.values()):
             released = monotonic_ns()
             outputs["original"].play_released_at = released
             _at("play_gate", lambda: (gate / "go").touch(exist_ok=False))
             progress("paired_play_released")
+        if original_observed:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return unavailable("capture_timeout")
+            peer = outputs["godot"]
+            if codes["godot"] == 0 and peer.done.is_set():
+                try:
+                    _closed_godot_observation(peer, released)
+                except (TraceError, ValueError, RecursionError):
+                    return unavailable("godot_trace_unverified")
+                result, code = _unavailable("original_child_failed")
+                result["godot_observation"] = {"status": "observed_trace_only"}
+                return result, code
+            sleep(min(.01, remaining))
+            continue
         if all(code == 0 for code in codes.values()) and all(o.done.is_set() for o in outputs.values()):
             break
         if monotonic() >= deadline:

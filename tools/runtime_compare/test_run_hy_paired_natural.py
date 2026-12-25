@@ -99,6 +99,16 @@ if case == 'overflow':
     print('x' * 160000, flush=True)
     sleep(40)  # Require owned termination rather than a naturally exiting writer.
 sleep(.06)
+if case.startswith('great:peer_open_'):
+    # The same already-owned peer has real open-window output but cannot
+    # close before the independent original observational worker finishes.
+    wait('original.observation_done')
+    sleep(.35)
+    if case == 'great:peer_open_refused':
+        print('HY_RHYTHM_PORT_KEY=key_unobserved', flush=True)
+        sys.exit(2)
+    if case == 'great:peer_open_timeout':
+        sleep(40)
 out('closed')
 (p / (side + '.closed')).touch()
 if case == 'missing': sys.exit(0)
@@ -124,18 +134,19 @@ if keyed_case:
     rows = [frame(0, 0), anchor('input_received', 15000), anchor('judgment', 20000, score_delta=35)]
     rows += [frame(i, i * 30000) for i in range(1, 8)]
     rows += [anchor('window_end', 215000)]
-    if kind not in ('flat', 'short_flat'):
+    if kind not in ('flat', 'short_flat', 'peer_open_flat'):
         for f, dy in zip(rows[3:8], [16, 12, 8, 4, 0]):
             f['note_dy'] = dy
     if kind == 'short_flat': rows = rows[:5] + [anchor('window_end', 70000)]
-    if kind in ('zero', 'delayed_zero'): rows[2]['score_delta'] = 0
+    if kind in ('zero', 'delayed_zero', 'peer_open_invalid'): rows[2]['score_delta'] = 0
+    if kind == 'peer_open_unknown': del rows[3]['note_dy']
     if kind == 'no_input': del rows[1]
     if kind == 'wrong_action': rows[1]['action_id'] = 'later_l'
     if kind == 'early_receipt':
         print('HY_PAIR_FIRST_L_RECEIPT=' + key_receipts[side], flush=True)
 if observation:
     rows[-1]['t_us'] = rows[-2]['t_us']
-    if kind != 'short_flat':
+    if kind not in ('short_flat', 'bounce'):
         del rows[3 if kind == 'note_missing' else 0]['note_dy']
     if kind == 'tainted':
         rows[0]['raw_payload'] = 'test-only-private-field'
@@ -145,10 +156,10 @@ if observation:
         rows[2]['score_delta'] = 0
     if kind == 'wrong_terminal_frame':
         rows[-1]['t_us'] += 1
-    motion = 'bounce_observed' if kind == 'wrong_grade' else 'motion_unverified'
+    motion = 'bounce_observed' if kind in ('wrong_grade', 'bounce') else 'motion_unverified'
     if kind != 'missing_admission':
-        print('HY_PAIR_CHILD=keyed_admission:delivered_fresh:offered:unattributed_great_' +
-              motion + ':submitted:returned_full', flush=True)
+        dispatch = ':first_l_pair_unverified:returned_zero' if kind == 'bad_dispatch' else ':submitted:returned_full'
+        print('HY_PAIR_CHILD=keyed_admission:delivered_fresh:offered:unattributed_great_' + motion + dispatch, flush=True)
     print('HY_PAIR_CHILD=closed', flush=True)
     payload = json.dumps({'schema':1,'profile':'hy_sr01_first_l','source':side,'surface':'final_game_canvas',
                           'clock':'monotonic_us','records':rows})
@@ -171,7 +182,7 @@ if observation:
         print('HY_PAIR_FIRST_L_RECEIPT=buffered_edge', flush=True)
     print('HY_PAIR_CHILD=' + ('first_l_opportunity_unavailable' if kind == 'wrong_phase' else
                              'first_l_receipt_unverified'), flush=True)
-    if kind == 'note_missing':
+    if kind in ('note_missing', 'bounce', 'wrong_grade', 'wrong_score', 'bad_dispatch'):
         (p / 'original.observation_done').touch()
     sys.exit(2)
 if keyed_case and kind.startswith('delayed_'):
@@ -194,6 +205,12 @@ if keyed_case and kind not in ('missing_receipt', 'early_receipt', 'delayed_no_r
     print('HY_PAIR_FIRST_L_RECEIPT=' + label, flush=True)
     if kind == 'duplicate_receipt':
         print('HY_PAIR_FIRST_L_RECEIPT=' + label, flush=True)
+if keyed_case and kind == 'peer_open_conflicting_terminal':
+    print('HY_RHYTHM_PORT_KEY=key_unobserved', flush=True)
+if keyed_case and kind == 'peer_open_packet_hang':
+    sleep(40)  # Valid-looking packet, but no independent EOF/normal exit.
+if keyed_case and kind == 'peer_open_packet_refuse':
+    sys.exit(2)
 """
 
 
@@ -536,6 +553,122 @@ class ConcurrentNaturalTests(unittest.TestCase):
                                  ("not_run", "original_child_failed", 2))
                 self.assertNotIn("scores", result)
                 self.assertNotIn("key_receipts", result)
+
+    def test_observed_original_waits_for_same_still_open_peer_within_pair_deadline(self):
+        for source, issues in (("bounce", []), ("note_missing", ["note_sample_unobserved"])):
+            with self.subTest(source=source):
+                def evidence(root):
+                    for side in ("original", "godot"):
+                        packet=json.loads((root / "traces" / (side + ".json")).read_text())
+                        self.assertEqual(packet["source"],side)
+                        self.assertEqual(next(r["score_delta"] for r in packet["records"]
+                                              if r.get("name")=="judgment"),35)
+                    exits=json.loads((root / "logs" / "outcome.json").read_text())["process_exits"]
+                    self.assertEqual(exits,{"original":{"before_cleanup":2,"after_cleanup":2},
+                                            "godot":{"before_cleanup":0,"after_cleanup":0}})
+                result,code=self.pair("observation:"+source,"great:peer_open_valid",keyed=True,
+                                      observational=True,inspect_evidence=evidence)
+                self.assertEqual((result["status"],result["reason"],code),("not_run","original_child_failed",2))
+                self.assertEqual(result["godot_observation"],{"status":"observed_trace_only"})
+                self.assertEqual(result["original_motion_issues"],issues)
+                self.assertNotIn("scores",result)
+                self.assertNotIn("key_receipts",result)
+
+    def test_invalid_original_never_admits_wait_for_still_open_peer(self):
+        for source in ("wrong_grade","wrong_score","bad_dispatch"):
+            with self.subTest(source=source):
+                def evidence(root):
+                    self.assertFalse((root / "traces" / "original.json").exists())
+                    self.assertFalse((root / "traces" / "godot.json").exists())
+                    exits=json.loads((root / "logs" / "outcome.json").read_text())["process_exits"]
+                    self.assertIsNone(exits["godot"]["before_cleanup"])
+                    self.assertNotEqual(exits["godot"]["after_cleanup"],0)
+                result,code=self.pair("observation:"+source,"great:peer_open_timeout",keyed=True,
+                                      observational=True,inspect_evidence=evidence)
+                self.assertEqual((result["status"],result["reason"],code),("not_run","original_child_failed",2))
+                self.assertNotIn("godot_observation",result)
+                self.assertNotIn("keyed_motion_observation", result)
+                self.assertNotIn("scores",result)
+                self.assertNotIn("key_receipts",result)
+
+    def test_observed_original_does_not_certify_peer_refusal_timeout_or_forced_eof(self):
+        for peer, reason, before in (("refused","godot_child_failed",2),
+                ("invalid","godot_trace_unverified",0), ("conflicting_terminal","godot_trace_unverified",0),
+                ("timeout","capture_timeout",None),
+                ("packet_hang","capture_timeout",None), ("packet_refuse","godot_child_failed",2)):
+            with self.subTest(peer=peer):
+                def evidence(root):
+                    self.assertTrue((root / "traces" / "original.json").exists())
+                    self.assertFalse((root / "traces" / "godot.json").exists())
+                    exits=json.loads((root / "logs" / "outcome.json").read_text())["process_exits"]
+                    self.assertEqual(exits["godot"]["before_cleanup"],before)
+                    if before is None:
+                        self.assertNotEqual(exits["godot"]["after_cleanup"],0)
+                result,code=self.pair("observation:bounce","great:peer_open_"+peer,keyed=True,
+                                      observational=True,timeout=4 if os.name=="nt" else 1.4,inspect_evidence=evidence)
+                self.assertEqual((result["status"],result["reason"],code),("not_run","original_child_failed",2))
+                self.assertEqual(result["godot_observation"],{"status":"not_run","reason":reason})
+                self.assertEqual(result["original_motion_issues"],[])
+                self.assertNotIn("keyed_motion_observation", result)
+                self.assertNotIn("scores",result)
+                self.assertNotIn("key_receipts",result)
+
+    def test_closed_keyed_peer_requires_actual_admitted_marker_order_and_eof(self):
+        from types import SimpleNamespace
+        from compare_hy_first_l_frames import TraceError
+        from run_hy_paired_natural import _closed_godot_observation
+        done=Mock();done.is_set.return_value=True
+        actual=Mock(return_value="verified")
+        peer=SimpleNamespace(done=done,eof=True,fault=False,phase="capture_closed",
+                             events=[100,300,500],great_trace=actual)
+        self.assertEqual(_closed_godot_observation(peer,200),"verified")
+        actual.assert_called_once_with("godot")
+        for changes,release in (({},None), ({},301), ({"events":[100,300,300]},200),
+                                 ({"events":[100,300]},200), ({"eof":False},200), ({"fault":True},200),
+                                 ({"phase":"godot_key_unobserved"},200)):
+            with self.subTest(changes=changes,release=release),self.assertRaises(TraceError):
+                _closed_godot_observation(SimpleNamespace(**{**vars(peer),**changes}),release)
+        actual.assert_called_once_with("godot")
+        done.is_set.return_value=False
+        with self.assertRaises(TraceError):
+            _closed_godot_observation(peer,200)
+
+    def test_keyed_motion_summary_uses_only_two_independently_closed_traces(self):
+        bounce, unknown, flat = "observed_excursion_return", "inconclusive", "observed_flat"
+        overlap = "observation_brackets_overlap"
+        for source, peer, a, b, displacement, bounds in (
+                ("bounce", "valid", bounce, bounce, "aligned_samples_no_difference_observed", overlap),
+                ("bounce", "flat", bounce, flat, "aligned_difference_observed", unknown),
+                ("bounce", "unknown", bounce, unknown, unknown, unknown),
+                ("note_missing", "valid", unknown, bounce, unknown, unknown)):
+            with self.subTest(source=source, peer=peer):
+                expected = {"status": "observed_trace_only", "original_motion": a, "godot_motion": b,
+                            "displacement": displacement, "first_change": bounds, "return": bounds}
+
+                def evidence(root):
+                    recorded = json.loads((root / "logs" / "outcome.json").read_text())
+                    self.assertEqual(recorded["result"]["keyed_motion_observation"], expected)
+                    self.assertEqual(recorded["exit_code"], 2)
+
+                result, code = self.pair("observation:" + source, "great:peer_open_" + peer, keyed=True,
+                                         observational=True, inspect_evidence=evidence)
+                self.assertEqual((result["status"], result["reason"], code),
+                                 ("not_run", "original_child_failed", 2))
+                self.assertEqual(result["keyed_motion_observation"], expected)
+                for prohibited in ("scores", "key_receipts", "note_dy", "records", "t_us"):
+                    self.assertNotIn(prohibited, json.dumps(result))
+
+    def test_keyed_motion_summary_is_absent_if_owned_cleanup_is_unverified(self):
+        def fail_verification(job, procs, outputs):
+            # Keep real subprocess cleanup; add a fixed failure receipt.
+            return _cleanup_processes(job, procs, outputs) + [{"phase": "job_close", "cause": "system_error"}]
+
+        with patch("run_hy_paired_natural._cleanup_processes", side_effect=fail_verification):
+            result, code = self.pair("observation:bounce", "great:peer_open_valid", keyed=True,
+                                     observational=True, inspect_evidence=lambda _root: None)
+        self.assertEqual((result["status"], code), ("cleanup_unverified", 2))
+        self.assertEqual(result["prior_failure"]["godot_observation"], {"status": "observed_trace_only"})
+        self.assertNotIn("keyed_motion_observation", json.dumps(result))
 
     def test_keyed_optics_witness_is_opt_in_and_never_exported_without_admitted_missed_frame(self):
         def evidence(root):
