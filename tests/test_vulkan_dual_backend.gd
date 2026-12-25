@@ -159,6 +159,7 @@ func _test_production_shaders() -> void:
 func _test_siglus_dual_backend() -> void:
 	var eng := SiglusEngine.new()
 	var real_has_rd := RenderBackend.supports_compute()
+	preload("res://tests/siglus/frame_presentation_contract.gd").run(_check, real_has_rd)
 	preload("res://tests/siglus/native_texture_frame_contract.gd").run(_check, real_has_rd)
 	preload("res://tests/siglus/emote_history_contract.gd").run(_check, real_has_rd)
 
@@ -173,6 +174,7 @@ func _test_siglus_dual_backend() -> void:
 
 	# 3. With texture bridge satisfied (require_texture_bridge=false), Vulkan RD unlocks Render IR
 	var decision := eng.resolve_render_mode(true, -1, false)
+	preload("res://tests/siglus/compute_dispatch_contract.gd").run(_check, eng.renderer._rd_backend if real_has_rd else null)
 	if real_has_rd:
 		_check(
 			int(decision.get("mode", -1)) == SiglusEngine.RENDER_MODE_RENDER_IR,

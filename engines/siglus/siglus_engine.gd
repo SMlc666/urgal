@@ -494,7 +494,7 @@ func tick(delta_sec: float) -> void:
 		if not bool(sync_res.get("ok", false)):
 			_fail_step(String(sync_res.get("error", "Failed to transfer native Render IR textures")))
 			return
-		var exec_res: Dictionary = renderer.execute_draw_plan(norm["plan"], framebuffer)
+		var exec_res: Dictionary = renderer.execute_draw_plan(norm["plan"], framebuffer, false)
 		if not bool(exec_res.get("ok", false)):
 			_fail_step(String(exec_res.get("error", "RenderingDevice refused Render IR")))
 			return

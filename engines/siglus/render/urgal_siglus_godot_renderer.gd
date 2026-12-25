@@ -184,24 +184,14 @@ func replace_native_texture_frame(host: Object, aliases_by_hash: Dictionary) -> 
 func register_solid_texture(key: String, width: int, height: int, color: Color) -> Dictionary:
 	if width <= 0 or height <= 0:
 		return _fail("register_solid_texture: invalid dimensions %dx%d" % [width, height])
-	var buf: PackedByteArray = PackedByteArray()
-	buf.resize(width * height * 4)
-	var r8: int = clampi(int(round(color.r * 255.0)), 0, 255)
-	var g8: int = clampi(int(round(color.g * 255.0)), 0, 255)
-	var b8: int = clampi(int(round(color.b * 255.0)), 0, 255)
-	var a8: int = clampi(int(round(color.a * 255.0)), 0, 255)
-	var i: int = 0
-	var total: int = buf.size()
-	while i < total:
-		buf[i] = r8
-		buf[i + 1] = g8
-		buf[i + 2] = b8
-		buf[i + 3] = a8
-		i += 4
-	return register_texture(key, width, height, buf)
+	return register_texture(key, width, height, _filled_rgba8(width, height, color.r, color.g, color.b, color.a))
 
 
 func get_last_frame_capture() -> Dictionary:
+	# Ordinary play never pays for an observer digest. Keep the submitted bytes
+	# alive (already needed for presentation), and compute it once if requested.
+	if not _last_capture.is_empty() and not _last_capture.has("sha256"):
+		_last_capture["sha256"] = _compute_sha256(_last_capture.rgba8)
 	return _last_capture
 
 
@@ -352,29 +342,20 @@ static func _validate_clip_opt(clip_var: Variant, path: String) -> Dictionary:
 	return {"ok": true, "clip": vr["value"]}
 
 
-static func _clear_rgba8_buffer(width: int, height: int, clear_color_var: Variant) -> PackedByteArray:
-	var buf: PackedByteArray = PackedByteArray()
-	buf.resize(width * height * 4)
-	var r8: int = 0
-	var g8: int = 0
-	var b8: int = 0
-	var a8: int = 255
-	if typeof(clear_color_var) == TYPE_ARRAY:
-		var cc: Array = clear_color_var
-		if cc.size() == 4:
-			r8 = clampi(int(round(float(cc[0]) * 255.0)), 0, 255)
-			g8 = clampi(int(round(float(cc[1]) * 255.0)), 0, 255)
-			b8 = clampi(int(round(float(cc[2]) * 255.0)), 0, 255)
-			a8 = clampi(int(round(float(cc[3]) * 255.0)), 0, 255)
-	var i: int = 0
-	var total: int = buf.size()
-	while i < total:
-		buf[i] = r8
-		buf[i + 1] = g8
-		buf[i + 2] = b8
-		buf[i + 3] = a8
-		i += 4
-	return buf
+## Quantize before Image.fill: clear colors come from JSON doubles while Color
+## channels are float32. Do not move the byte rounding across that conversion.
+static func _filled_rgba8(w: int, h: int, r: float=0.0, g: float=0.0, b: float=0.0, a: float=1.0) -> PackedByteArray:
+	if w <= 0 or h <= 0: return PackedByteArray()
+	var image := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
+	image.fill(Color8(clampi(roundi(r * 255.0), 0, 255), clampi(roundi(g * 255.0), 0, 255),
+		clampi(roundi(b * 255.0), 0, 255), clampi(roundi(a * 255.0), 0, 255)))
+	return image.get_data()
+
+
+static func _clear_rgba8_buffer(width: int, height: int, clear: Variant) -> PackedByteArray:
+	if clear is Array and clear.size() == 4:
+		return _filled_rgba8(width, height, float(clear[0]), float(clear[1]), float(clear[2]), float(clear[3]))
+	return _filled_rgba8(width, height) # the old invalid/missing-color default is opaque black
 
 
 static func _compute_sha256(bytes: PackedByteArray) -> String:
@@ -398,6 +379,12 @@ static func _valid_target_version(raw: Variant) -> bool:
 
 
 func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
+	return _prepare_plan(plan, true)
+
+
+## Both paths validate the same commands. The game only needs their resolved
+## blend codes; the inspector keeps a detached snapshot of uniforms/geometry.
+func _prepare_plan(plan: Variant, detailed: bool) -> Dictionary:
 	var st: Dictionary = _validate_plan_structure(plan)
 	if not bool(st.get("ok", false)):
 		return st
@@ -450,6 +437,9 @@ func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 				if not bool(b_res.get("ok", false)):
 					return b_res
 
+			if not detailed:
+				draws.append({"blend_code": int(b_res.code)})
+				continue
 			var uniforms: Dictionary = c_dict["uniforms"]
 			var tex_keys: Dictionary = c_dict["texture_keys"]
 			var depth_state: Dictionary = c_dict["depth_state"]
@@ -507,6 +497,9 @@ func build_rd_pass_descriptors(plan: Variant) -> Dictionary:
 				}
 			draws.append(draw_desc)
 
+		if not detailed:
+			rd_passes.append({"pass_kind": pass_kind, "render_target": p_dict.get("render_target", "swapchain"), "draws": draws})
+			continue
 		var ds_format: String = "D32_SFLOAT" if pass_kind == "shadow_map" else (
 			"D24_UNORM_S8_UINT" if (pass_kind == "emote_stencil" or pass_kind == "emote_compose") else "D24_UNORM_S8_UINT"
 		)
@@ -1006,10 +999,12 @@ func _execute_draw_plan_rd_vulkan(
 	lh: int,
 	passes: Array,
 	rd_res: Dictionary,
-	target_fb: Variant
+	target_fb: Variant,
+	detailed: bool
 ) -> Dictionary:
 	var rt_rids: Dictionary = {} # rt_name -> RID
 	var executed_passes: PackedStringArray = PackedStringArray()
+	var retained_targets := PackedStringArray()
 	var err_out: String = ""
 	var frame := TargetFrame.new(rd_res.rd_passes, _textures, _emote_targets)
 
@@ -1041,7 +1036,7 @@ func _execute_draw_plan_rd_vulkan(
 					_rd_backend.free_rt_buffer(rt_rids[rt_name])
 					rt_rids.erase(rt_name)
 				frame.cached_outputs[rt_name] = previous
-				executed_passes.append(pass_kind)
+				if detailed: retained_targets.append(rt_name)
 				continue
 
 		if not rt_rids.has(rt_name) or clear_var != null:
@@ -1056,10 +1051,6 @@ func _execute_draw_plan_rd_vulkan(
 			var c_dict: Dictionary = cmds[ci]
 			var cpath: String = "%s.commands[%d]" % [ppath, ci]
 			var ckind: String = String(c_dict["kind"])
-			var clip_res: Dictionary = _validate_clip_opt(c_dict.get("scissor_rect", null), "%s.scissor_rect" % cpath)
-			if not bool(clip_res.get("ok", false)):
-				err_out = String(clip_res.get("error", "invalid scissor_rect"))
-				break
 
 			if ckind == "clear":
 				var u_clear: Dictionary = c_dict["uniforms"]
@@ -1067,11 +1058,8 @@ func _execute_draw_plan_rd_vulkan(
 				target_rid = _rd_backend.create_rt_buffer(_clear_rgba8_buffer(lw, lh, u_clear.get("clear_color", clear_var)))
 				rt_rids[rt_name] = target_rid
 			elif ckind == "sprite_2d":
-				var b_res: Dictionary = _resolve_blend_code(c_dict["blend_state"], "%s.blend_state" % cpath)
-				if not bool(b_res.get("ok", false)):
-					err_out = String(b_res.get("error", "invalid blend"))
-					break
-				var packed: Dictionary = _pack_sprite_2d_rd_params(lw, lh, c_dict, int(b_res["code"]), clip_res["clip"], frame.sources)
+				var prepared: Dictionary = rd_res.rd_passes[pi].draws[ci]
+				var packed: Dictionary = _pack_sprite_2d_rd_params(lw, lh, c_dict, prepared.blend_code, c_dict.get("scissor_rect", null), frame.sources)
 				if not bool(packed.get("ok", false)):
 					err_out = String(packed.get("error", "pack sprite_2d failed"))
 					break
@@ -1141,11 +1129,8 @@ func _execute_draw_plan_rd_vulkan(
 						err_out = String(md_res.get("error", "dispatch_mesh_3d failed"))
 						break
 			elif ckind == "emote_sprite":
-				var eb_res: Dictionary = _resolve_emote_blend_state(c_dict["blend_state"], "%s.blend_state" % cpath)
-				if not bool(eb_res.get("ok", false)):
-					err_out = String(eb_res.get("error", "invalid emote blend"))
-					break
-				var draw := _draw_emote(target_rid, Vector2i(rt_w, rt_h), rt_name, c_dict, int(eb_res.code), frame.sources)
+				var prepared: Dictionary = rd_res.rd_passes[pi].draws[ci]
+				var draw := _draw_emote(target_rid, Vector2i(rt_w, rt_h), rt_name, c_dict, prepared.blend_code, frame.sources)
 				if not draw.ok:
 					err_out = "%s: %s" % [cpath, draw.get("error", "E-mote draw failed")]
 					break
@@ -1167,7 +1152,7 @@ func _execute_draw_plan_rd_vulkan(
 			var replaced := frame.stage(rt_name, entry)
 			if not replaced.is_empty():
 				_rd_backend.invalidate_texture(replaced.id)
-		executed_passes.append(pass_kind)
+		if detailed: executed_passes.append(pass_kind)
 
 	var final_rgba: PackedByteArray = PackedByteArray()
 	if err_out.is_empty():
@@ -1205,34 +1190,34 @@ func _execute_draw_plan_rd_vulkan(
 		"format": "RGBA8",
 		"byte_len": final_rgba.size(),
 		"rgba8": final_rgba,
-		"sha256": _compute_sha256(final_rgba),
 	}
+	if not detailed: return {"ok": true}
 	return {
 		"ok": true,
 		"width": lw,
 		"height": lh,
 		"rgba8": final_rgba,
-		"frame_capture": _last_capture,
+		"frame_capture": get_last_frame_capture(),
 		"executed_passes": executed_passes,
+		"retained_targets": retained_targets,
 		"rd_passes": rd_res["rd_passes"],
 		"execution_backend": "rd_vulkan",
 		"rd_device_name": get_rd_device_name(),
 	}
 
 
-func execute_draw_plan(plan: Variant, target_fb: Variant = null) -> Dictionary:
+## Direct/diagnostic callers retain full descriptors, capture, and digest by default.
+## Normal gameplay only needs success; get_last_frame_capture() remains available.
+func execute_draw_plan(plan: Variant, target_fb: Variant = null, detailed: bool = true) -> Dictionary:
 	_last_execution_backend = ""
 	_last_capture = {}
-	var rd_res: Dictionary = build_rd_pass_descriptors(plan)
-	if not bool(rd_res.get("ok", false)):
-		return rd_res
-
-	var st: Dictionary = _validate_plan_structure(plan)
-	var lw: int = int(st["width"])
-	var lh: int = int(st["height"])
-	var passes: Array = st["passes"]
+	var rd_res := _prepare_plan(plan, detailed)
+	if not rd_res.ok: return rd_res
+	var lw: int = rd_res.logical_size[0]
+	var lh: int = rd_res.logical_size[1]
+	var passes: Array = plan.passes
 
 	var rd_init: Dictionary = _ensure_rd_backend()
 	if not bool(rd_init.get("ok", false)):
 		return rd_init
-	return _execute_draw_plan_rd_vulkan(lw, lh, passes, rd_res, target_fb)
+	return _execute_draw_plan_rd_vulkan(lw, lh, passes, rd_res, target_fb, detailed)
