@@ -9,7 +9,7 @@ class Recorder extends Fixture.EmoteDispatchRecorder:
 	func create_rt_buffer(data: PackedByteArray) -> RID:
 		creates += 1; return super.create_rt_buffer(data)
 	func dispatch_sprite_2d(_t: RID, _w: int, _h: int, _c: String, _m: String,
-			_catalog: Dictionary, _params: PackedFloat32Array) -> Dictionary:
+			_catalog: Dictionary, _params: PackedFloat32Array, _overlay: RID = RID()) -> Dictionary:
 		return {"ok": true}
 
 

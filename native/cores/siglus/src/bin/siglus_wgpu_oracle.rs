@@ -982,6 +982,124 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         ]));
     }
 
+    // Frames 31–44 exercise the consecutive Overlay backdrop contract,
+    // including the upstream copy-pass uniform lifetime and independent wipe
+    // partitions. These controls use only generated solid-color materials.
+    let ov_bg = images.solid_rgba((51, 85, 153, 255));
+    let ov_a = images.solid_rgba((255, 0, 255, 255));
+    let ov_b = images.solid_rgba((0, 255, 0, 255));
+    let ov_normal = images.solid_rgba((153, 51, 85, 255));
+    let ov_white = images.solid_rgba((255, 255, 255, 255));
+    let ov_zero_mask = images.solid_rgba((255, 255, 255, 0));
+    let ov_transparent = images.solid_rgba((51, 85, 153, 85));
+    handles.extend([
+        ov_bg.clone(),
+        ov_a.clone(),
+        ov_b.clone(),
+        ov_normal.clone(),
+        ov_white.clone(),
+        ov_zero_mask.clone(),
+        ov_transparent.clone(),
+    ]);
+    let bg = |image: &ImageHandle| Sprite {
+        visible: true,
+        fit: SpriteFit::FullScreen,
+        image_id: Some(image.clone()),
+        ..Sprite::default()
+    };
+    let list = |sprites: Vec<Sprite>| {
+        sprites
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| RenderSprite::with_sorter(None, None, 0, i as i32, s))
+            .collect::<Vec<_>>()
+    };
+    let mut a = make_rect_sprite(ov_a, 4, 4, 36, 28, SpriteBlend::Overlay);
+    a.alpha = 170;
+    let mut b = make_rect_sprite(ov_b.clone(), 15, 7, 36, 28, SpriteBlend::Overlay);
+    b.alpha = 85;
+    let normal = make_rect_sprite(ov_normal.clone(), 18, 8, 8, 8, SpriteBlend::Normal);
+    let mut zero = b.clone();
+    zero.alpha = 0;
+    let mut raw_off = b.clone();
+    raw_off.alpha_blend = false;
+    let mut raw_bg = bg(&ov_transparent);
+    raw_bg.alpha_blend = false;
+    let mut empty_scissor = normal.clone();
+    empty_scissor.dst_clip = Some(ClipRect {
+        left: 70,
+        top: 5,
+        right: 80,
+        bottom: 10,
+    });
+    let mut degenerate = normal.clone();
+    degenerate.scale_x = 0.;
+    let mut masked = b.clone();
+    masked.mask_image_id = Some(ov_zero_mask);
+    masked.mask_mode = 2;
+    masked.alpha_test = true;
+    let mut nonoverlap = make_rect_sprite(ov_b, 44, 4, 16, 20, SpriteBlend::Overlay);
+    nonoverlap.alpha = 85;
+    let mut empty_src = normal.clone();
+    empty_src.src_clip = Some(ClipRect {
+        left: 90,
+        top: 90,
+        right: 100,
+        bottom: 100,
+    });
+    let mut colored_bg = bg(&ov_bg);
+    colored_bg.color_rate = 255;
+    colored_bg.color_r = 153;
+    colored_bg.color_g = 51;
+    colored_bg.color_b = 85;
+    let mut omitted_degenerate_scissor = degenerate.clone();
+    omitted_degenerate_scissor.dst_clip = empty_scissor.dst_clip;
+    let mut omitted_degenerate_src = degenerate.clone();
+    omitted_degenerate_src.src_clip = empty_src.src_clip;
+    for sprites in [
+        vec![bg(&ov_bg), a.clone(), b.clone()],
+        vec![bg(&ov_bg), a.clone(), normal.clone(), b.clone()],
+        vec![bg(&ov_bg), a.clone(), zero],
+        vec![bg(&ov_bg), raw_off],
+        vec![raw_bg, b.clone()],
+        vec![bg(&ov_bg), a.clone(), empty_scissor, b.clone()],
+        vec![bg(&ov_bg), a.clone(), degenerate, b.clone()],
+        vec![bg(&ov_bg), a.clone(), masked],
+        vec![bg(&ov_bg), a.clone(), nonoverlap],
+        vec![bg(&ov_bg), a.clone(), empty_src, b.clone()],
+        vec![b.clone()],
+        vec![colored_bg, b.clone()],
+    ] {
+        frames.push(RenderFrame::ordinary(list(sprites)));
+    }
+    for over in [vec![b.clone()], vec![normal, b.clone()]] {
+        frames.push(RenderFrame {
+            sprites: vec![],
+            wipe: Some(WipeRenderPlan {
+                under: list(vec![bg(&ov_white)]),
+                current: list(vec![bg(&ov_bg), a.clone(), b.clone()]),
+                next: list(vec![bg(&ov_normal), b.clone(), a.clone()]),
+                over: list(over),
+                wipe_type: 1,
+                progress: 0.5,
+                option: vec![],
+                mask_image_id: None,
+                random_seed: 1,
+            }),
+        });
+    }
+
+    // Frames 45–46: an omitted clip wins over degenerate scale; the
+    // upstream draw list does not contain the clipped-out normal sprite.
+    for omitted in [omitted_degenerate_scissor, omitted_degenerate_src] {
+        frames.push(RenderFrame::ordinary(list(vec![
+            bg(&ov_bg),
+            a.clone(),
+            omitted,
+            b.clone(),
+        ])));
+    }
+
     (images, handles, frames)
 }
 

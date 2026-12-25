@@ -68,6 +68,7 @@ layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
 layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
 layout(set = 0, binding = 2, std430) readonly buffer MaskBuf { uint mask_px[]; };
 layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[13]; };
+layout(set = 0, binding = 4, std430) readonly buffer OverlayBackdropBuf { uint backdrop_px[]; };
 
 """ + _GLSL_COMMON + """
 
@@ -233,6 +234,16 @@ void main() {
 	}
 
 	int didx = py * fb_w + px;
+	// Overlay has its own source shader: read the fixed pre-group backdrop
+	// and write an opaque result, independent of the raw alpha-blend switch.
+	if (blend_code == 5) {
+		vec3 backdrop = unpack_rgba8(backdrop_px[didx]).rgb;
+		vec3 low = 2.0 * backdrop * c_xf;
+		vec3 high = 1.0 - 2.0 * (1.0 - backdrop) * (1.0 - c_xf);
+		vec3 ov = mix(high, low, lessThan(backdrop, vec3(0.5)));
+		target_px[didx] = pack_rgba8(vec4(mix(backdrop, ov, sa), 1.0));
+		return;
+	}
 	if (!alpha_blend) {
 		target_px[didx] = pack_rgba8(vec4(c_xf, sa));
 		return;
@@ -249,13 +260,6 @@ void main() {
 	} else if (blend_code == 4) { // Screen
 		vec3 scr = vec3(1.0) - (vec3(1.0) - dc.rgb) * (vec3(1.0) - c_xf);
 		out_rgb = dc.rgb * (1.0 - sa) + scr * sa;
-	} else if (blend_code == 5) { // Overlay
-		vec3 ov = vec3(
-			(dc.r < 0.5) ? (2.0 * dc.r * c_xf.r) : (1.0 - 2.0 * (1.0 - dc.r) * (1.0 - c_xf.r)),
-			(dc.g < 0.5) ? (2.0 * dc.g * c_xf.g) : (1.0 - 2.0 * (1.0 - dc.g) * (1.0 - c_xf.g)),
-			(dc.b < 0.5) ? (2.0 * dc.b * c_xf.b) : (1.0 - 2.0 * (1.0 - dc.b) * (1.0 - c_xf.b))
-		);
-		out_rgb = dc.rgb * (1.0 - sa) + ov * sa;
 	} else { // Normal
 		out_rgb = dc.rgb * (1.0 - sa) + c_xf * sa;
 	}
@@ -782,6 +786,25 @@ func create_rt_buffer(rgba8: PackedByteArray) -> RID:
 	return _rd.storage_buffer_create(rgba8.size(), rgba8)
 
 
+## Copy a writable target on the GPU before an Overlay group. The caller
+## owns the returned buffer and may reuse it at the next group on this pass.
+func snapshot_overlay_backdrop(source_rid: RID, width: int, height: int, reuse: RID = RID()) -> Dictionary:
+	if not is_ready() or not source_rid.is_valid() or source_rid == reuse or width <= 0 or height <= 0 or width > 16384 or height > 16384:
+		return {"ok": false, "error": "Invalid Overlay backdrop copy"}
+	var byte_count := width * height * 4
+	var snapshot := reuse if reuse.is_valid() else _rd.storage_buffer_create(byte_count)
+	if not snapshot.is_valid():
+		return {"ok": false, "error": "Overlay backdrop allocation failed"}
+	if _rd.buffer_copy(source_rid, snapshot, 0, 0, byte_count) != OK:
+		if not reuse.is_valid(): free_rt_buffer(snapshot)
+		return {"ok": false, "error": "Overlay backdrop copy failed"}
+	# Complete the copy before borrowing the buffer or freeing it on a later
+	# dispatch setup failure. No CPU framebuffer transfer is involved.
+	_rd.submit()
+	_rd.sync()
+	return {"ok": true, "rid": snapshot}
+
+
 func readback_rt_buffer(rt_rid: RID) -> PackedByteArray:
 	return _rd.buffer_get_data(rt_rid)
 
@@ -844,14 +867,19 @@ func dispatch_sprite_2d(
 	tex_key: String,
 	mask_key: String,
 	textures: Dictionary,
-	params_f32: PackedFloat32Array
+	params_f32: PackedFloat32Array,
+	overlay_backdrop: RID = RID()
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
 	if params_f32.size() != 52:
 		return {"ok": false, "error": "Invalid sprite_2d parameter length"}
+	var overlay := int(params_f32[32]) == 5
+	if overlay and (not overlay_backdrop.is_valid() or overlay_backdrop == target_rid):
+		return {"ok": false, "error": "Overlay requires a separate pre-group backdrop"}
 	return _dispatch_compute(_sprite_shader, _sprite_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
+		overlay_backdrop if overlay else _dummy_rid,
 	])
 
 
