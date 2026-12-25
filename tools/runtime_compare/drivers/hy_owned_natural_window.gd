@@ -103,7 +103,7 @@ static func attach_trace(p: KogadoHyMainPlayer, mc: HyMusicuController, profile:
 	var glyph := atlas.image.get_region(Rect2i(tile * Trace.R.LETTER_SIZE, Trace.R.LETTER_SIZE))
 	var trace := Trace.new()
 	return trace if trace.attach(p.framebuffer, mc, render.tree.rect("SheetP"), glyph,
-		tile.x, int(profile.rows[0].clock), int(profile.rows[1].clock), key, natural_followup) else null
+		tile.x, int(profile.rows[0].clock), int(profile.rows[1].clock), key, natural_followup, render) else null
 
 
 static func _unknown(reason: String) -> Dictionary:

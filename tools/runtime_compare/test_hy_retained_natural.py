@@ -61,6 +61,25 @@ class NaturalWireTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(Refused):
                 _validate({**good, **bad})
 
+    def test_submitted_row_clip_and_possible_clef_overlap_are_only_unknown_optics(self):
+        for reason in ("partially_clipped", "clef_overlap_unverified", "outside_aperture"):
+            with self.subTest(reason=reason):
+                value = {"status": "observed", "receipt": _receipt(), "trace": _packet(),
+                         "optics": {"schema": 1, "post_total": 1, "last_pre": "matched_zero",
+                                    "post": {reason: 1}}}
+                self.assertEqual(_validate(value), value)
+                # A possible overlap or clip never contributes identified pixels.
+                self.assertNotIn("note_dy", value["trace"]["records"][2])
+                value["trace"]["records"][2]["note_dy"] = 0
+                with self.assertRaises(Refused):
+                    _validate(value)
+        for reason in ("occluded", "despawn", "row_address"):
+            value = {"status": "observed", "receipt": _receipt(), "trace": _packet(),
+                     "optics": {"schema": 1, "post_total": 1, "last_pre": "matched_zero",
+                                "post": {reason: 1}}}
+            with self.assertRaises(Refused):
+                _validate(value)
+
     def test_trace_is_godot_natural_final_canvas_only(self):
         good = {"status": "observed", "receipt": _receipt(), "trace": _packet()}
         self.assertEqual(_validate(good), good)

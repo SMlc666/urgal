@@ -13,8 +13,8 @@ const MAX_FRAMES := 80
 # Same judgment-relative observation horizon as the original canvas handoff.
 # Only the retained no-key observer uses it; other lanes keep their old scope.
 const NATURAL_FOLLOWUP_US := 200_000
-const OPTICS_STATES := ["outside_aperture", "other_row_overlap", "target_unverified",
-	"crop_unmatched", "matched_zero", "matched_displaced"]
+const OPTICS_STATES := ["outside_aperture", "partially_clipped", "other_row_overlap", "target_unverified",
+	"clef_overlap_unverified", "crop_unmatched", "matched_zero", "matched_displaced"]
 
 var _fb: UrgalFramebuffer
 var _mc: HyMusicuController
@@ -27,6 +27,8 @@ var _note: int
 var _key := "l"
 var _next: int
 var _natural_target := {}
+var _renderer: HyMusicuRenderer
+var _pending_canvas := []
 var _natural_judgment_us := -1
 var _natural_end_us := -1
 var natural_optics: Dictionary = {}
@@ -38,11 +40,12 @@ var _closed := false
 
 
 func attach(fb: UrgalFramebuffer, mc: HyMusicuController, sheet: Rect2i,
-		glyph: Image, lane: int, note: int, next: int, key := "l", natural_followup := false) -> bool:
+		glyph: Image, lane: int, note: int, next: int, key := "l", natural_followup := false,
+		renderer: HyMusicuRenderer = null) -> bool:
 	if not sheet.has_area() or glyph == null or glyph.get_size() != R.LETTER_SIZE or next <= note:
 		return false
 	var points := glyph_points(glyph)
-	if (points.size() < 20 or (natural_followup and (mc.notes.is_empty()
+	if (points.size() < 20 or (natural_followup and (renderer == null or mc.notes.is_empty()
 			or int(mc.notes[0].pcm_pos) != note or String(mc.notes[0].key) != key))):
 		return false
 	_fb = fb
@@ -57,13 +60,31 @@ func attach(fb: UrgalFramebuffer, mc: HyMusicuController, sheet: Rect2i,
 	_key = key
 	if natural_followup:
 		_natural_target = mc.notes[0]
-	_fb.canvas_submitted.connect(_on_submit)
+		_renderer = renderer
+		_fb.canvas_submitted.connect(_remember_canvas)
+		_renderer.musicu_note_layout_submitted.connect(_on_note_layout)
+	else:
+		_fb.canvas_submitted.connect(_on_submit)
 	_mc.key_received.connect(_on_key)
 	_mc.note_committed.connect(_on_commit)
 	return true
 
 
-func _on_submit(seq: int, t_us: int, image: Image) -> void:
+func _remember_canvas(seq: int, t_us: int, image: Image) -> void:
+	# Borrow only until the same synchronous renderer submission receipt.
+	_pending_canvas = [seq, t_us, image]
+
+
+func _on_note_layout(fb: UrgalFramebuffer, mc: HyMusicuController, seq: int, layout: Dictionary) -> void:
+	var pending := _pending_canvas
+	_pending_canvas = []
+	if (fb != _fb or mc != _mc or pending.size() != 3 or pending[0] != seq
+			or not is_same(fb.surface.image, pending[2])):
+		return
+	_on_submit(seq, pending[1], pending[2], layout if layout.get("source_chart") == mc else {})
+
+
+func _on_submit(seq: int, t_us: int, image: Image, layout: Dictionary = {}) -> void:
 	# Keyed and standalone probes retain the row-2 boundary. The retained
 	# no-key observer closes on an actual judgment-relative canvas submission,
 	# without crediting other chart rows to this one.
@@ -84,40 +105,65 @@ func _on_submit(seq: int, t_us: int, image: Image) -> void:
 		return
 	_frame_count += 1
 	var out := {"kind": "frame", "seq": seq, "t_us": t_us}
-	var pos := glyph_pos(_origin, _lane, _note, cursor)
-	var bounds := Rect2i(pos + Vector2i(0, MIN_CAPTURE_DY),
-		_glyph.get_size() + Vector2i(0, MAX_CAPTURE_DY - MIN_CAPTURE_DY))
-	var inside := _clip.encloses(bounds) and Rect2i(Vector2i.ZERO, image.get_size()).encloses(bounds)
-	var reason := "outside_aperture" if not inside else (_natural_crop_scope(bounds, cursor) if natural else "")
-	if reason.is_empty():
-		out["crop"] = image.get_region(bounds)
-	elif natural:
-		out["optics"] = reason # Kept local; finish emits only bounded aggregate counts.
+	if natural:
+		var scope := note_crop_scope(layout, _natural_target, image.get_size())
+		if scope.has("bounds"):
+			out["crop"] = image.get_region(scope.bounds)
+			if scope.get("clef_overlap", false):
+				out["optics"] = "clef_overlap_unverified"
+		else:
+			out["optics"] = scope.reason
+	else:
+		var pos := glyph_pos(_origin, _lane, _note, cursor)
+		var bounds := Rect2i(pos + Vector2i(0, MIN_CAPTURE_DY),
+			_glyph.get_size() + Vector2i(0, MAX_CAPTURE_DY - MIN_CAPTURE_DY))
+		if _clip.encloses(bounds) and Rect2i(Vector2i.ZERO, image.get_size()).encloses(bounds):
+			out["crop"] = image.get_region(bounds)
 	_samples.append(out)
 
 
-func _natural_crop_scope(bounds: Rect2i, cursor: int) -> String:
-	# Geometry can refuse an ambiguous observation, not supply a match.
-	# Include every row whose stem or glyph could overlap the target crop.
-	var size := Vector2i(maxi(R.NOTE_SIZE.x, R.LETTER_SIZE.x), maxi(R.NOTE_SIZE.y, R.LETTER_SIZE.y))
-	var scroll_x := _origin.x + R.NOTE_ORIGIN_X
-	var reach := (maxi(absi(bounds.position.x - scroll_x), absi(bounds.end.x - scroll_x))
-		+ size.x + 2) * R.PCM_PER_PIXEL # Include both independently rounded positions.
-	var seen_target := false
-	for n: Dictionary in _mc.get_visible_notes(reach, reach):
-		if is_same(n, _natural_target):
-			if seen_target:
-				return "target_unverified"
-			seen_target = true
+static func note_crop_scope(layout: Dictionary, target: Dictionary, image_size: Vector2i) -> Dictionary:
+	# Row identity comes from the actual painter, not an inferred nearest
+	# glyph. The nominal column only localizes the independent pixel search.
+	if layout.get("sheet_count") != 1 or not layout.has("clip") or not layout.get("source_chart") is HyMusicuController:
+		return {"reason": "target_unverified"}
+	var clip: Rect2i = layout.clip.intersection(Rect2i(Vector2i.ZERO, image_size))
+	if not clip.has_area():
+		return {"reason": "target_unverified"}
+	var match_row := {}
+	for row: Dictionary in layout.rows:
+		if not is_same(row.row, target):
 			continue
-		var tile := HyOriginalLayout.get_qwerty_tile(String(n.key))
-		if tile.x < 0:
+		if not match_row.is_empty():
+			return {"reason": "target_unverified"}
+		match_row = row
+	if match_row.is_empty():
+		var occurrences := 0
+		for live: Dictionary in layout.source_chart.notes:
+			occurrences += int(is_same(live, target))
+		if occurrences != 1:
+			return {"reason": "target_unverified"}
+		# Actual submitted sheet/scroll geometry can bound a completely
+		# out-of-view row; an in-view row missing from the list stays unknown.
+		var x: int = layout.scroll_x + int(int(target.pcm_pos) / R.PCM_PER_PIXEL) - layout.clock_x
+		return {"reason": "outside_aperture" if x + R.NOTE_SIZE.x <= clip.position.x or x >= clip.end.x
+			else "target_unverified"}
+	var glyph: Rect2i = match_row.letter_full
+	if not glyph.has_area():
+		return {"reason": "target_unverified"}
+	if not glyph.intersects(clip):
+		return {"reason": "outside_aperture"}
+	var nominal: Rect2i = match_row.nominal_letter
+	var bounds := Rect2i(nominal.position + Vector2i(0, MIN_CAPTURE_DY),
+		nominal.size + Vector2i(0, MAX_CAPTURE_DY - MIN_CAPTURE_DY))
+	if not clip.encloses(glyph) or not clip.encloses(bounds):
+		return {"reason": "partially_clipped"}
+	for row: Dictionary in layout.rows:
+		if is_same(row.row, target):
 			continue
-		var pos := glyph_pos(_origin, tile.x, int(n.pcm_pos), cursor)
-		pos.y = _origin.y + int(HyOriginalLayout.MUSIC_NOTE_Y[tile.x]) + _mc.note_visual_y(n)
-		if bounds.intersects(Rect2i(pos, size)):
-			return "other_row_overlap"
-	return "" if seen_target else "target_unverified"
+		if bounds.intersects(row.stem) or bounds.intersects(row.letter):
+			return {"reason": "other_row_overlap"}
+	return {"bounds": bounds, "clef_overlap": bounds.intersects(layout.later_clef)}
 
 
 func _on_key(key: String, t_us: int) -> void:
@@ -157,6 +203,11 @@ func finish() -> Array[Dictionary]:
 	_closed = true
 	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(_on_submit):
 		_fb.canvas_submitted.disconnect(_on_submit)
+	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(_remember_canvas):
+		_fb.canvas_submitted.disconnect(_remember_canvas)
+	if _renderer != null and _renderer.musicu_note_layout_submitted.is_connected(_on_note_layout):
+		_renderer.musicu_note_layout_submitted.disconnect(_on_note_layout)
+	_pending_canvas = []
 	if _mc.key_received.is_connected(_on_key):
 		_mc.key_received.disconnect(_on_key)
 	if _mc.note_committed.is_connected(_on_commit):
