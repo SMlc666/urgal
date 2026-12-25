@@ -184,6 +184,14 @@ frame rate or simultaneous physical presentation. No resolved visual
 comparison is reported without the existing same-layer and overlap
 requirements. Neither time nor note identity is inferred from the dispatch.
 
+The retained no-key port continues to a real CPU canvas submission at least
+200 ms after the first judgment, as the original handoff observer does.
+Crossing a later row does not change the target score or match another glyph:
+a competing row's projected bounds can refuse the crop, never prove motion.
+The two per-side optics summaries distinguish capture geometry from a pixel
+match. Unmatched, possibly occluded, clipped, and overlapping samples do not
+establish absence or count toward the existing 175 ms identified-flat gate.
+
 ### Generated Siglus port frontier
 
 The [Siglus fixture](SIGLUS_GENERATED_FRONTIER.md) uses its own scoped action

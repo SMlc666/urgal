@@ -103,6 +103,32 @@ def validate(header, records):
     return header["source"], frames, anchors, score, sorted(gaps)
 
 
+def bounded_natural_optics(value, before, after, unmatched):
+    # This is a diagnostic for a sealed trace, never a visual score
+    # or a substitute for compositor evidence. Even a possible clef overlap
+    # is not proof of occlusion, and no recognition bucket proves despawn.
+    if (type(value) is not dict or value.keys() != {"schema", "last_pre", "post_total", "post"}
+            or type(value["schema"]) is not int or value["schema"] != 1
+            or type(value["post_total"]) is not int or value["post_total"] != len(after)
+            or not after or type(value["post"]) is not dict or type(value["last_pre"]) is not str):
+        return None
+    post = value["post"]
+    states = unmatched | {"matched_zero", "matched_displaced"}
+    if (not post.keys() <= states or any(type(n) is not int or not 0 < n <= len(after) for n in post.values())
+            or sum(post.values()) != len(after)
+            or post.get("matched_zero", 0) != sum(dy == 0 for _, dy in after)
+            or post.get("matched_displaced", 0) != sum(dy not in (None, 0) for _, dy in after)):
+        return None
+    last_pre = value["last_pre"]
+    if not before:
+        valid = last_pre == "no_pre_frame"
+    elif before[-1][1] is None:
+        valid = last_pre in unmatched
+    else:
+        valid = last_pre == ("matched_zero" if before[-1][1] == 0 else "matched_displaced")
+    return {"last_pre": last_pre, "post": dict(post)} if valid else None
+
+
 def analyze(trace):
     _, frames, anchors, score, gaps = trace
     received, judged, end = (anchors.get(name) for name in ANCHORS)
