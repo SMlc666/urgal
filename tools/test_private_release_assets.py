@@ -311,12 +311,29 @@ class SiglusNormalPreflightTests(unittest.TestCase):
         reparse.external_attr = 0x400
         for extra in (
             "../escape", "/root", "fixture/C:/file", "fixture/.. /file",
-            "fixture/LPT1.txt", "fixture/COM¹", "fixture\\evil",
+            "fixture/LPT1.txt", "fixture/COM¹",
             "fixture/start.EXE", "FIXTURE/other.txt", "fixture/Start.exe/chained",
             symlink, reparse,
         ):
             with self.subTest(extra=extra), self.assertRaisesRegex(v.Refused, "^NORMAL_ARCHIVE_UNSAFE$"):
                 self.inspect(_normal_zip((*_NORMAL, extra)))
+
+        # ZipInfo normalizes Windows separators when writing, so write the
+        # safe spelling first, then corrupt both generated header names.
+        safe = b"fixture/evil"
+        unsafe = b"fixture\\evil"
+        plain = _normal_zip((*_NORMAL, safe.decode("ascii")))
+        self.assertEqual(plain.count(safe), 2)  # local and central headers
+        self.assertEqual(self.inspect(plain)[0], ("fixture", "Start.exe"))
+        plain = plain.replace(safe, unsafe)
+        self.assertEqual(plain.count(unsafe), 2)
+        self.assertNotIn(safe, plain)
+        for separator in ("/", "\\"):
+            with self.subTest(separator=separator), patch.object(zipfile.os, "sep", separator):
+                with zipfile.ZipFile(io.BytesIO(plain)) as bundle:
+                    self.assertEqual(bundle.infolist()[-1].orig_filename.encode("ascii"), unsafe)
+                with self.assertRaisesRegex(v.Refused, "^NORMAL_ARCHIVE_UNSAFE$"):
+                    self.inspect(plain)
 
     def test_central_unicode_alias_does_not_invent_normal_entry(self):
         member = zipfile.ZipInfo(_NORMAL[0])
