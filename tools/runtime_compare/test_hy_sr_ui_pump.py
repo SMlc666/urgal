@@ -77,12 +77,15 @@ vm.runInNewContext((sample.pairedInstall && !sample.missingProbe ? probe() + '\n
 if (sample.missingSelectorKey) vm.runInNewContext('hySrSelectorKeyWitness = undefined', scope);
 const executable = sample.wrongPath ? 'C:\\Other\\SR.exe' : '\\\\?\\'+path;
 try {
-    out.ready = sample.pairedInstall ? scope.rpc.exports.install(executable, sample.navTag ?? 'SR01',
-        sample.useSpace ?? false, true)
-        : sample.pointer ? scope.rpc.exports.install(executable, sample.retainedNatural ? 'SR01' : null,
-            false, sample.retainedNatural === true, sample.passive === true, true)
-        : sample.passive ? scope.rpc.exports.install(executable, sample.navigation ?? null, false, false, true)
-        : scope.rpc.exports.install(executable);
+    const args = sample.rpcArgs !== undefined ? [executable, ...sample.rpcArgs]
+        : sample.pairedInstall ? [executable, sample.navTag ?? 'SR01', sample.useSpace ?? false, true, false, false]
+        : sample.pointer ? [executable, sample.retainedNatural ? 'SR01' : null, false,
+            sample.retainedNatural === true, sample.passive === true, true]
+        : sample.passive ? [executable, sample.navigation ?? null, false, false, true, false]
+        : [executable, null, false, false, false, false];
+    // Frida 17.25.2 GumJS message-dispatcher calls exports with ...args,
+    // data; the no-binary Python request supplies null as the trailing arg.
+    out.ready = scope.rpc.exports.install(...args, null);
 } catch (err) {
     if (!sample.installDiagnostic) throw err;
     out.ready = false;
@@ -221,6 +224,25 @@ class HyUIPumpHookTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 self.assertEqual(run(call(), **settings), dict(ready=False, sites=[], messages=[], progress="no_pump"))
 
+
+    def test_frida_rpc_default_modes_and_absent_chart_are_not_confused_with_binary_null(self):
+        for flags, settings, expected in (
+                (["SR01", False, True], dict(pairedInstall=True), "mode_scope"),
+                (["SR01", False, True, False, False], dict(pairedInstall=True), "ready"),
+                ([None, False, False, True], dict(passive=True), "mode_scope"),
+                ([None, False, False, True, False], dict(passive=True), "ready"),
+                ([None, False, False, False, False], {}, "ready"),
+                (["SR01", False, True, None, False], dict(pairedInstall=True), "mode_scope"),
+                (["SR01", False, True, False, None], dict(pairedInstall=True), "mode_scope"),
+                (["SR01", False, None, False, False], dict(pairedInstall=True), "mode_scope"),
+                ([None, None, False, False, False], {}, "mode_scope"),
+                ([None, False, True, False, False], {}, "mode_scope"),
+                ([None, True, False, False, False], {}, "mode_scope")):
+            with self.subTest(flags=flags):
+                row = run(installDiagnostic=True, rpcArgs=flags, **settings)
+                ready = expected == "ready"
+                self.assertEqual((row["ready"],row["sites"],row["installStatus"]),
+                                 (ready,[PUMP] if ready else [],expected))
 
     def test_actual_paired_source_install_distinguishes_refused_guard_and_attach(self):
         good = run(installDiagnostic=True, pairedInstall=True)
@@ -394,7 +416,7 @@ class HyTitleCensusHostTests(unittest.TestCase):
         self.assertEqual(capture.observe(device, ".", exe, None, (), title_census=True),
                          (CANDIDATES, None))
         self.assertEqual(session.create_script.call_count, 1)
-        script.exports_sync.install.assert_called_once_with(exe, None, False, False, True)
+        script.exports_sync.install.assert_called_once_with(exe, None, False, False, True, False)
         window.assert_called_once_with(78211, size=(640, 480))
         tap.assert_not_called()
         device.kill.assert_called_once_with(78211)

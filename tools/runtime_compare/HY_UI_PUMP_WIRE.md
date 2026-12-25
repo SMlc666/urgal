@@ -316,3 +316,20 @@ classification and overlap duration leave the host. No frame bytes,
 local worker/window, coordinates, timestamps or trace records are printed.
 The original title and Play gestures do not become accepted left actions;
 strict explorer result remains `not_run`.
+
+### Explicit Frida RPC mode arguments
+
+Frida 17.25.2's [Gum message dispatcher](https://github.com/frida/frida-gum/blob/17.25.2/bindings/gumjs/runtime/message-dispatcher.js)
+appends its binary data argument to every export call. An ordinary
+Python RPC sends null data, so omitting the final mode argument does
+not reliably produce the JavaScript default. In actual owner/main
+run #570 the four-argument paired navigation install refused at mode
+scope before resume. The host supplies every declared mode boolean
+for navigation and rhythm installation, including false flags.
+JSON null represents only the optional absent chart; a paired or
+Space navigation still requires its chart and all mode flags must
+be booleans. Plain readiness, passive census and retained title
+installation use the same explicit navigation call. The separate
+one-argument VM install is unchanged. Generated controls exercise
+the trailing null behavior and malformed explicit modes; a real
+Windows rerun is still required to establish original runtime progress.

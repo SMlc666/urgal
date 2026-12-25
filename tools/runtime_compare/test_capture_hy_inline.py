@@ -131,6 +131,9 @@ class HyOwnedFlow(unittest.TestCase):
 
                 with patch.object(host, "tap_owned_client", side_effect=click):
                     rows, reason = host.observe(dev, Path("hy"), Path("hy/SR.exe"), profile, ProcessLookupError)
+                scripts[0].exports_sync.install.assert_called_once_with(
+                    str(Path("hy/SR.exe")), None, False, False, False, False)
+                scripts[1].exports_sync.install.assert_called_once_with(str(Path("hy/SR.exe")))
                 if not dbcs or not cp932:
                     self.assertEqual((rows, reason), (None, "inline_text_host_incompatible"))
                     self.assertEqual(points, [(103, 48)])

@@ -90,11 +90,11 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
             script.on("message", lambda m, d, p=provider: received(p, m, d))
             script.load()
             progress("install_" + name)
-            if pointer_title:
+            if provider is ui:
+                # Frida appends the binary payload to RPC arguments. Fill
+                # the optional chart and every UI mode flag explicitly.
                 installed = script.exports_sync.install(str(exe), "SR01" if natural is not None else None,
-                                                         False, natural is not None, False, True)
-            elif title_census:
-                installed = script.exports_sync.install(str(exe), None, False, False, True)
+                                                         False, natural is not None, title_census, pointer_title)
             else:
                 installed = script.exports_sync.install(str(exe))
             if installed is not True:
