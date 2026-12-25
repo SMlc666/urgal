@@ -193,12 +193,11 @@ func _persist_playtime(force_touch := false, now_ms := -1) -> void:
 	var now := now_ms if now_ms >= 0 else _now_msec()
 	_accumulate_playtime(now)
 	var whole_sec := int(_session_accum_ms / 1000)
-	if whole_sec > 0:
-		_session_accum_ms -= whole_sec * 1000
-		library.record_session_duration(_active_path, whole_sec)
-		_last_checkpoint_ms = now
-	elif force_touch:
-		library.record_session_duration(_active_path, 0)
+	if whole_sec > 0 or force_touch:
+		if library.record_session_duration(_active_path, whole_sec):
+			_session_accum_ms -= whole_sec * 1000
+		# Keep missed seconds for the next checkpoint or pause; do not retry
+		# a failed disk write every frame.
 		_last_checkpoint_ms = now
 
 

@@ -41,6 +41,7 @@ var _raw_search_candidates: Array[Dictionary] = []
 var _search_candidates: Array[Dictionary] = []
 var _last_search_source := ""
 var _search_gen := 0
+var _cover_rows_gen := 0
 var _cover_op_gen := 0
 var _active_search_http: Array[HTTPRequest] = []
 var _active_thumb_http: Array[HTTPRequest] = []
@@ -626,7 +627,9 @@ func render_search_candidates(items: Array[Dictionary], fetch_thumbs_gen := -1) 
 
 
 func _rebuild_cover_results(fetch_thumbs_gen := -1) -> void:
+	_cover_rows_gen += 1
 	for child: Node in _cover_results_list.get_children():
+		_cover_results_list.remove_child(child)
 		child.queue_free()
 	if _search_candidates.is_empty():
 		return
@@ -678,7 +681,7 @@ func _rebuild_cover_results(fetch_thumbs_gen := -1) -> void:
 		pick_btn.size_flags_vertical = SIZE_SHRINK_CENTER
 		pick_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(13, _large))
 		ThemeUtil.style_button(pick_btn, true, _palette, 12)
-		pick_btn.pressed.connect(_download_and_apply_cover.bind(item))
+		pick_btn.pressed.connect(_download_and_apply_cover.bind(item, _cover_rows_gen, active_uri))
 		row.add_child(pick_btn)
 
 		_cover_results_list.add_child(card)
@@ -720,14 +723,16 @@ func _pump_thumb_queue() -> void:
 			req.queue_free()
 
 
-func _download_and_apply_cover(item: Dictionary) -> void:
+func _download_and_apply_cover(item: Dictionary, row_gen: int, target_uri: String) -> void:
+	# A queued old button must not start a request under a new page or row owner.
+	if not is_visible_in_tree() or row_gen != _cover_rows_gen or target_uri != active_uri:
+		return
 	var image_url := String(item.get("image_url", ""))
 	var source_id := String(item.get("source", ""))
 	if image_url.is_empty():
 		_show_status("该候选条目没有可用的图片链接。", true)
 		return
 	var op_gen := _begin_cover_op()
-	var target_uri := active_uri
 	_show_status("正在下载封面并写入本地离线缓存…", false)
 	var req := _spawn_http(CoverCache.MAX_INPUT_BYTES)
 	_cover_download_http = req
@@ -1028,7 +1033,7 @@ func remove_external_patch_dir(dir_uri: String) -> bool:
 		_show_status("无法移除外部补丁目录：保存配置失败。", true)
 		return false
 	if grants != null and UrgalResourcePath.is_tree(dir_uri) and grants.has_method("release_tree") \
-			and not store.is_patch_dir_referenced_elsewhere(active_uri, dir_uri):
+			and not store.is_tree_referenced(dir_uri):
 		if not bool(grants.release_tree(dir_uri)):
 			store.add_extra_patch_dir(active_uri, dir_uri)
 			_show_status("无法释放补丁目录授权，已保留该条目。", true)

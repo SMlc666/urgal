@@ -47,6 +47,7 @@ var _footer_hint := Label.new()
 var _shelf_box := VBoxContainer.new()
 var _shelf_title := Label.new()
 var _shelf_list := VBoxContainer.new()
+var _shelf_cards: Dictionary[String, Dictionary] = {}
 var _busy := false
 var _type_button := Button.new()
 var _font_button := Button.new()
@@ -150,11 +151,11 @@ func _maybe_auto_extract_local_cover(uri: String) -> void:
 		CoverCache.remove_cover(new_path, cover_cache_dir)
 
 
-func record_session_duration(path: String, elapsed_seconds: int) -> void:
-	if path.is_empty():
-		return
-	store.record_play_session(path, elapsed_seconds)
+func record_session_duration(path: String, elapsed_seconds: int) -> bool:
+	if store.record_play_session(path, elapsed_seconds).is_empty():
+		return false
 	_rebuild_shelf()
+	return true
 
 
 func is_dark_theme() -> bool:
@@ -296,15 +297,23 @@ func _remove_saved_game(uri: String) -> void:
 	if not store.remove_game(uri):
 		show_error("无法移除书架条目：保存配置失败，目录授权未改动。")
 		return
-	if grants != null and grants.has_method("release_tree"):
-		if not bool(grants.release_tree(uri)):
-			store.restore_game(backup)
+	if grants != null and grants.has_method("release_game_tree"):
+		var remaining := PackedStringArray()
+		if grants.selected_root() == uri:
+			var grant_set: Variant = _grant_snapshot()
+			for entry: Dictionary in store.ordered_games():
+				var other := String(entry.get("uri", ""))
+				if _has_grant(other, grant_set):
+					remaining.append(other)
+		if not bool(grants.release_game_tree(uri, store.is_tree_referenced(uri), remaining)):
+			var restored := store.restore_game(backup)
 			_rebuild_shelf()
-			show_error("无法释放目录授权配置，已保留该书架条目。")
+			show_error("无法更新目录授权，已保留该书架条目。" if restored
+				else "目录授权仍保留，但无法恢复书架配置。请重新打开游戏。")
 			return
 	if grants != null and grants.has_method("release_tree"):
 		for extra_dir: String in backup.get("extra_patch_dirs", PackedStringArray()):
-			if UrgalResourcePath.is_tree(extra_dir) and not store.is_patch_dir_referenced_elsewhere(uri, extra_dir):
+			if extra_dir != uri and UrgalResourcePath.is_tree(extra_dir) and not store.is_tree_referenced(extra_dir):
 				grants.release_tree(extra_dir)
 	var old_cover := String(backup.get("cover_path", ""))
 	if not old_cover.is_empty() and not store.is_cover_referenced_elsewhere(uri, old_cover):
@@ -470,120 +479,155 @@ func _build() -> void:
 	_apply_appearance()
 
 
+func _grant_snapshot() -> Variant:
+	return grants.persisted_read_grants() if grants != null and grants.has_method("persisted_read_grants") else null
+
+
+func _has_grant(uri: String, snapshot: Variant) -> bool:
+	return snapshot.has(uri) if snapshot is Dictionary else grants != null and bool(grants.has_read_grant(uri))
+
+
 func _rebuild_shelf() -> void:
-	for child: Node in _shelf_list.get_children():
-		child.queue_free()
-	var entries := store.ordered_games()
-	if entries.is_empty():
-		_shelf_box.hide()
-		return
-	var grant_set: Variant = null
-	if grants != null and grants.has_method("persisted_read_grants"):
-		grant_set = grants.persisted_read_grants()
-	_shelf_title.text = "游戏书架（%d）" % entries.size()
-	for entry: Dictionary in entries:
+	var grant_set: Variant = _grant_snapshot()
+	var retained: Dictionary[String, Dictionary] = {}
+	for entry: Dictionary in store.ordered_games():
 		var uri := String(entry.get("uri", ""))
 		if uri.is_empty():
 			continue
-		var has_grant := false
-		if grant_set is Dictionary:
-			has_grant = grant_set.has(uri)
-		elif grants != null:
-			has_grant = bool(grants.has_read_grant(uri))
-		var is_active := (uri == candidate) or (candidate.is_empty() and uri == current)
-		var card := PanelContainer.new()
-		ThemeUtil.style_card(card, _palette, 16, 12, is_active)
-
-		var box := VBoxContainer.new()
-		box.size_flags_horizontal = SIZE_EXPAND_FILL
-		box.add_theme_constant_override("separation", 8)
-
+		var title := String(entry.get("title", "未命名游戏"))
 		var cover_path := String(entry.get("cover_path", ""))
-		var cover_tex := CoverCache.load_cover_texture(cover_path) if not cover_path.is_empty() else null
-		if cover_tex != null:
-			var card_row := HBoxContainer.new()
-			card_row.add_theme_constant_override("separation", 12)
-			var cover_rect := TextureRect.new()
-			cover_rect.name = "CoverThumb"
-			cover_rect.texture = cover_tex
-			cover_rect.custom_minimum_size = Vector2(56, 76)
-			cover_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			cover_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-			cover_rect.size_flags_vertical = SIZE_SHRINK_CENTER
-			card_row.add_child(cover_rect)
-			card_row.add_child(box)
-			card.add_child(card_row)
-		else:
-			card.add_child(box)
+		var details := _shelf_details(entry)
+		var has_grant := _has_grant(uri, grant_set)
+		var is_active := uri == (current if candidate.is_empty() else candidate)
+		var cover_stamp := 0 if cover_path.is_empty() else FileAccess.get_modified_time(cover_path)
+		var key := [title, details, cover_path, cover_stamp, has_grant, is_active, _large, _applied_dark]
+		var cached: Dictionary = _shelf_cards.get(uri, {})
+		if cached.get("key") != key:
+			if not cached.is_empty():
+				_retire_shelf_card(cached["node"])
+			var card := _make_shelf_card(uri, title, details, cover_path, has_grant, is_active)
+			_shelf_list.add_child(card)
+			cached = {"key": key, "node": card}
+		var node: PanelContainer = cached["node"]
+		if node.get_index() != retained.size():
+			_shelf_list.move_child(node, retained.size())
+		retained[uri] = cached
+	for uri: String in _shelf_cards:
+		if not retained.has(uri):
+			_retire_shelf_card(_shelf_cards[uri]["node"])
+	_shelf_cards = retained
+	_shelf_box.visible = not retained.is_empty()
+	_shelf_title.text = "游戏书架（%d）" % retained.size()
 
-		var top_row := HBoxContainer.new()
-		top_row.add_theme_constant_override("separation", 8)
-		box.add_child(top_row)
-		var title_lbl := Label.new()
-		title_lbl.text = String(entry.get("title", "未命名游戏"))
-		title_lbl.size_flags_horizontal = SIZE_EXPAND_FILL
-		title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		title_lbl.add_theme_font_size_override("font_size", ThemeUtil.scale_px(18, _large))
-		title_lbl.add_theme_color_override("font_color", _palette["ink"])
-		top_row.add_child(title_lbl)
 
-		var badge := PanelContainer.new()
-		badge.size_flags_vertical = SIZE_SHRINK_CENTER
-		var badge_lbl := Label.new()
-		badge_lbl.text = "已授权" if has_grant else "需重新授权"
-		badge_lbl.add_theme_font_size_override("font_size", ThemeUtil.scale_px(12, _large))
-		ThemeUtil.style_badge(badge, badge_lbl, "ok" if has_grant else "warn", _palette)
-		badge.add_child(badge_lbl)
-		top_row.add_child(badge)
+func _retire_shelf_card(card: PanelContainer) -> void:
+	_shelf_list.remove_child(card)
+	card.queue_free()
 
-		var meta_parts := PackedStringArray()
-		var eng_name := Store.engine_label(String(entry.get("engine_id", "")))
-		if not eng_name.is_empty():
-			meta_parts.append(eng_name)
-		meta_parts.append("游玩 " + Store.format_playtime(int(entry.get("play_seconds", 0))))
-		var last_ts := int(entry.get("last_played_unix", 0))
-		if last_ts > 0:
-			meta_parts.append(Store.format_last_played(last_ts))
-		var meta_lbl := Label.new()
-		meta_lbl.text = " · ".join(meta_parts)
-		meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		meta_lbl.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
-		meta_lbl.add_theme_color_override("font_color", _palette["soft"])
-		box.add_child(meta_lbl)
 
-		var actions := HBoxContainer.new()
-		actions.add_theme_constant_override("separation", 8)
-		box.add_child(actions)
-		var play_btn := Button.new()
-		play_btn.text = "继续游玩" if has_grant else "重新授权"
-		play_btn.accessibility_name = play_btn.text + "：" + title_lbl.text
-		play_btn.custom_minimum_size.y = 44
-		play_btn.size_flags_horizontal = SIZE_EXPAND_FILL
-		play_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(15, _large))
-		ThemeUtil.style_button(play_btn, is_active and has_grant, _palette, 14)
-		play_btn.pressed.connect(_select_saved_game.bind(uri, has_grant))
-		actions.add_child(play_btn)
+func _shelf_action(card: PanelContainer, action: Callable) -> Callable:
+	return func() -> void:
+		if card.get_parent() == _shelf_list:
+			action.call()
 
-		var manage_btn := Button.new()
-		manage_btn.text = "管理"
-		manage_btn.accessibility_name = "管理封面、存档与补丁：" + title_lbl.text
-		manage_btn.custom_minimum_size = Vector2(68, 44)
-		manage_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
-		ThemeUtil.style_flat_button(manage_btn, _palette)
-		manage_btn.pressed.connect(_open_manage.bind(uri))
-		actions.add_child(manage_btn)
 
-		var remove_btn := Button.new()
-		remove_btn.text = "移除"
-		remove_btn.accessibility_name = "从书架移除：" + title_lbl.text
-		remove_btn.custom_minimum_size = Vector2(72, 44)
-		remove_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
-		ThemeUtil.style_flat_button(remove_btn, _palette)
-		remove_btn.pressed.connect(_remove_saved_game.bind(uri))
-		actions.add_child(remove_btn)
+static func _shelf_details(entry: Dictionary) -> String:
+	var fields := PackedStringArray()
+	var eng_name := Store.engine_label(String(entry.get("engine_id", "")))
+	if not eng_name.is_empty():
+		fields.append(eng_name)
+	fields.append("游玩 " + Store.format_playtime(int(entry.get("play_seconds", 0))))
+	var last_ts := int(entry.get("last_played_unix", 0))
+	if last_ts > 0:
+		fields.append(Store.format_last_played(last_ts))
+	return " · ".join(fields)
 
-		_shelf_list.add_child(card)
-	_shelf_box.show()
+
+func _make_shelf_card(uri: String, title: String, details: String, cover_path: String,
+		has_grant: bool, is_active: bool) -> PanelContainer:
+	var card := PanelContainer.new()
+	ThemeUtil.style_card(card, _palette, 16, 12, is_active)
+
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 8)
+
+	var cover_tex := CoverCache.load_cover_texture(cover_path) if not cover_path.is_empty() else null
+	if cover_tex != null:
+		var card_row := HBoxContainer.new()
+		card_row.add_theme_constant_override("separation", 12)
+		var cover_rect := TextureRect.new()
+		cover_rect.name = "CoverThumb"
+		cover_rect.texture = cover_tex
+		cover_rect.custom_minimum_size = Vector2(56, 76)
+		cover_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		cover_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		cover_rect.size_flags_vertical = SIZE_SHRINK_CENTER
+		card_row.add_child(cover_rect)
+		card_row.add_child(box)
+		card.add_child(card_row)
+	else:
+		card.add_child(box)
+
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 8)
+	box.add_child(top_row)
+	var title_lbl := Label.new()
+	title_lbl.text = title
+	title_lbl.size_flags_horizontal = SIZE_EXPAND_FILL
+	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title_lbl.add_theme_font_size_override("font_size", ThemeUtil.scale_px(18, _large))
+	title_lbl.add_theme_color_override("font_color", _palette["ink"])
+	top_row.add_child(title_lbl)
+
+	var badge := PanelContainer.new()
+	badge.size_flags_vertical = SIZE_SHRINK_CENTER
+	var badge_lbl := Label.new()
+	badge_lbl.text = "已授权" if has_grant else "需重新授权"
+	badge_lbl.add_theme_font_size_override("font_size", ThemeUtil.scale_px(12, _large))
+	ThemeUtil.style_badge(badge, badge_lbl, "ok" if has_grant else "warn", _palette)
+	badge.add_child(badge_lbl)
+	top_row.add_child(badge)
+
+	var meta_lbl := Label.new()
+	meta_lbl.text = details
+	meta_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	meta_lbl.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
+	meta_lbl.add_theme_color_override("font_color", _palette["soft"])
+	box.add_child(meta_lbl)
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	box.add_child(actions)
+	var play_btn := Button.new()
+	play_btn.text = "继续游玩" if has_grant else "重新授权"
+	play_btn.accessibility_name = play_btn.text + "：" + title_lbl.text
+	play_btn.custom_minimum_size.y = 44
+	play_btn.size_flags_horizontal = SIZE_EXPAND_FILL
+	play_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(15, _large))
+	ThemeUtil.style_button(play_btn, is_active and has_grant, _palette, 14)
+	play_btn.pressed.connect(_shelf_action(card, _select_saved_game.bind(uri, has_grant)))
+	actions.add_child(play_btn)
+
+	var manage_btn := Button.new()
+	manage_btn.text = "管理"
+	manage_btn.accessibility_name = "管理封面、存档与补丁：" + title_lbl.text
+	manage_btn.custom_minimum_size = Vector2(68, 44)
+	manage_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
+	ThemeUtil.style_flat_button(manage_btn, _palette)
+	manage_btn.pressed.connect(_shelf_action(card, _open_manage.bind(uri)))
+	actions.add_child(manage_btn)
+
+	var remove_btn := Button.new()
+	remove_btn.text = "移除"
+	remove_btn.accessibility_name = "从书架移除：" + title_lbl.text
+	remove_btn.custom_minimum_size = Vector2(72, 44)
+	remove_btn.add_theme_font_size_override("font_size", ThemeUtil.scale_px(14, _large))
+	ThemeUtil.style_flat_button(remove_btn, _palette)
+	remove_btn.pressed.connect(_shelf_action(card, _remove_saved_game.bind(uri)))
+	actions.add_child(remove_btn)
+
+	return card
 
 
 func _show_page(page: Control) -> void:

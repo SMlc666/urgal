@@ -59,6 +59,20 @@ class MultiGrants:
 					break
 		return true
 
+	func release_game_tree(path: String, retain_permission: bool, fallback_games: PackedStringArray) -> bool:
+		if fail_release:
+			return false
+		if not retain_permission:
+			valid_trees.erase(path)
+			released.append(path)
+		if active == path:
+			active = ""
+			for k: String in fallback_games:
+				if k != path and bool(valid_trees.get(k, false)):
+					active = k
+					break
+		return true
+
 
 func _check(ok: bool, message: String) -> void:
 	checks += 1
@@ -147,6 +161,25 @@ func _test_store_grants_and_rollback(tmp: String) -> void:
 	s2.path = cfg_path
 	_check(s2.remove_game(u2) and s2.ordered_games().size() == 1, "Remove game succeeds on writable path")
 
+	var before := s2.get_game(u1).duplicate(true)
+	var before_bytes := FileAccess.get_file_as_bytes(cfg_path)
+	var journal := cfg_path + ".new"
+	_check(DirAccess.make_dir_absolute(journal) == OK, "Block the real ConfigFile staging name")
+	_check(s2.upsert_game(u2, "Ghost", "entis_gls", 4000).is_empty() and not s2.games.has(u2),
+		"A failed new installation write must not create a ghost shelf entry")
+	_check(s2.upsert_game(u1, "Renamed", "other", 4100, true, "changed").is_empty()
+		and s2.get_game(u1) == before, "A failed existing installation write keeps the complete original row")
+	_check(s2.record_play_session(u1, 35, 4200).is_empty() and s2.get_game(u1) == before,
+		"A failed playtime write cannot advance the in-memory time or timestamp")
+	var replacement := before.duplicate(true)
+	replacement["title"] = "Replacement"
+	_check(not s2.restore_game(replacement) and s2.get_game(u1) == before
+		and FileAccess.get_file_as_bytes(cfg_path) == before_bytes,
+		"A failed restoration preserves prior memory and persisted bytes")
+	_check(DirAccess.remove_absolute(journal) == OK, "Unblock the real ConfigFile staging name")
+	_check(int(s2.record_play_session(u1, 35, 4200).get("play_seconds", 0)) == 130,
+		"A successful retry counts the same time exactly once")
+
 	# Multi-tree SAF config persistence + write-failure guard
 	var grant_cfg := tmp.path_join("grants.cfg")
 	var g := Grant.new(grant_cfg)
@@ -160,6 +193,23 @@ func _test_store_grants_and_rollback(tmp: String) -> void:
 
 	_check(g.release_tree(u2) and g.selected_root() == u1 and g.remembered_trees().size() == 1,
 		"Releasing active tree falls back to remaining remembered tree")
+
+	var patch := "content://synthetic/tree/storage%3Apatch"
+	var g_roles := Grant.new(tmp.path_join("grant-roles.cfg"))
+	_check(g_roles.store_tree(patch, false) and g_roles.store_root(u2) and g_roles.store_root(u1),
+		"Store patch-only, next game, and active-game grants in that order")
+	if g_roles.has_method("release_game_tree"):
+		_check(bool(g_roles.call("release_game_tree", u1, true, PackedStringArray([u2]))),
+			"Remove the active game role while its patch role retains read permission")
+		var restarted := Grant.new(g_roles.path)
+		_check(restarted.selected_root() == u2 and restarted.remembered_trees().has(u1)
+			and restarted.remembered_trees().has(patch), "Game and patch ownership survive restarting the grant store")
+		_check(bool(restarted.call("release_game_tree", u2, false, PackedStringArray())),
+			"Remove the last remembered game")
+		_check(restarted.selected_root().is_empty() and not restarted.remembered_trees().has(u2)
+			and restarted.remembered_trees().has(patch), "Patch-only permissions never become a selected game")
+	else:
+		_check(false, "No grant removal path can preserve a patch role while selecting another game")
 
 
 func _test_multi_engine_ui_habits_and_lifecycle(tmp: String) -> void:
@@ -184,6 +234,8 @@ func _test_multi_engine_ui_habits_and_lifecycle(tmp: String) -> void:
 	var tree_hy := "content://synthetic/tree/storage%3Ahy1"
 	var tree_entis := "content://synthetic/tree/storage%3Aentis1"
 	var grants := MultiGrants.new()
+	var patch_only := "content://synthetic/tree/storage%3Ashared-patch"
+	grants.valid_trees[patch_only] = true
 	var host := Launcher.instantiate() as UrgalLauncher
 	root.add_child(host)
 	host._start_mobile(grants, func(uri: String) -> String:
@@ -288,6 +340,12 @@ func _test_multi_engine_ui_habits_and_lifecycle(tmp: String) -> void:
 		"Periodic checkpoint persists playtime to disk while running")
 
 	fake_now[0] += 15000 # +15s foreground before pause
+	var blocked_write := ui_cfg + ".new"
+	_check(DirAccess.make_dir_absolute(blocked_write) == OK, "Block one live playtime checkpoint")
+	host.mobile._persist_playtime()
+	_check(host.mobile._session_accum_ms == 15000 and int(view.store.get_game(tree_hy).play_seconds) == 31,
+		"Failed live checkpoint leaves pending time and never advances the saved shelf row")
+	_check(DirAccess.remove_absolute(blocked_write) == OK, "Allow the paused checkpoint to retry")
 	host.mobile._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
 	var after_pause := Store.new(ui_cfg, tmp.path_join("ui-legacy.cfg"))
 	after_pause.load_store()
@@ -391,12 +449,14 @@ func _test_multi_engine_ui_habits_and_lifecycle(tmp: String) -> void:
 
 	# P2-2: Removing active game (tree_hy) when fallback game (tree_entis) has valid grant
 	# auto-validates tree_entis instead of showing 'SAF 权限已失效'
+	_check(view.store.add_extra_patch_dir(tree_entis, tree_hy)
+		and view.store.add_extra_patch_dir(tree_entis, patch_only), "Game B uses both a shared tree and a patch-only tree")
 	view._remove_saved_game(tree_hy)
 	await _wait_ready(view)
-	_check(view._shelf_list.get_child_count() == 1 and grants.released.has(tree_hy)
-		and view.current == tree_entis and view.candidate == tree_entis
+	_check(view._shelf_list.get_child_count() == 1 and not grants.released.has(tree_hy)
+		and grants.has_read_grant(tree_hy) and view.current == tree_entis and view.candidate == tree_entis
 		and view._status_badge_label.text == "SAF 权限正常",
-		"Removing active game auto-validates remaining valid remembered tree")
+		"Removing active A retains B's patch permission and opens B, not a patch-only tree")
 
 	view._open_manage(tree_entis)
 	view._manage_panel._filter_btn.pressed.emit()
