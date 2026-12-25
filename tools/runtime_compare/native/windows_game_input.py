@@ -77,7 +77,7 @@ def observe_owned_window(pid, *, size, api=None):
             if not u.GetClientRect(window, C.byref(rect)):
                 candidates.add("unknown")
                 return 1
-            expected = (rect.left, rect.top, rect.right, rect.bottom) == (0, 0, *size)
+            expected = size is not None and (rect.left, rect.top, rect.right, rect.bottom) == (0, 0, *size)
             focus = window == foreground
             candidates.add(("foreground" if focus else "background") + ("_expected" if expected else "_other"))
             return 1

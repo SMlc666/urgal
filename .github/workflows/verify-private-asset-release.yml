@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: "Verify the approved private bundle once, without running or publishing it"
+        description: "Authorize one run of the approved private bundle in the selected mode (never publish)"
+        type: boolean
+        default: false
+      siglus_inner_run:
+        description: "Run actual verified Siglus inner executable directly in its data directory, without input or flags"
         type: boolean
         default: false
       siglus_normal_preflight:
@@ -26,7 +30,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      inputs.confirm
+      inputs.confirm && !inputs.siglus_inner_run
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -60,3 +64,49 @@ jobs:
         run: |
           rm -rf -- "${RUNNER_TEMP:?}/urgal-private-assets-verified-v1" \
             "${RUNNER_TEMP:?}/urgal-private-assets-venv"
+
+  siglus_inner:
+    if: >-
+      github.repository == 'SMlc666/urgal' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      inputs.confirm && inputs.siglus_inner_run && !inputs.siglus_normal_preflight
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the pinned Windows decoder and verify generated transport controls
+        shell: pwsh
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP 'urgal-private-assets-venv'
+          py -3.12 -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$venv/Scripts/python.exe" -m pip --isolated install --index-url https://pypi.org/simple --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r tools/private_release_assets_requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$venv/Scripts/python.exe" -I -m unittest discover -s tools -p test_private_release_assets.py
+          exit $LASTEXITCODE
+      - name: Run the exact authenticated original inner executable once
+        shell: pwsh
+        env:
+          URGAL_PRIVATE_ASSETS_TOKEN: ${{ secrets.PRIVATE_ASSETS_TOKEN }}
+          URGAL_PRIVATE_ASSETS_PASSWORD: ${{ secrets.URGAL_PRIVATE_ASSETS_PASSWORD }}
+          URGAL_PRIVATE_ASSETS_MANIFEST_SHA256: ${{ secrets.URGAL_PRIVATE_ASSETS_MANIFEST_SHA256 }}
+          URGAL_PRIVATE_ASSETS_SIGLUS_INNER_RUN: ${{ inputs.siglus_inner_run }}
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP 'urgal-private-assets-venv'
+          & "$venv/Scripts/python.exe" -I tools/private_release_assets.py
+          exit $LASTEXITCODE
+      - name: Remove the job's temporary private files
+        if: always()
+        shell: pwsh
+        run: |
+          try {
+            foreach ($leaf in @('urgal-private-assets-verified-v1', 'urgal-private-assets-venv')) {
+              $path = Join-Path $env:RUNNER_TEMP $leaf
+              if (Test-Path -LiteralPath $path) { Remove-Item -Recurse -Force -LiteralPath $path -ErrorAction Stop }
+            }
+          } catch { Write-Output 'PRIVATE_CLEANUP_UNVERIFIED'; exit 2 }
