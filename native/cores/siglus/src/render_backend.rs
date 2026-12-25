@@ -16,7 +16,9 @@ use std::fmt::Write as _;
 use crate::render_texture::FrameTextures;
 pub(crate) use crate::render_texture::ImageHashMemo;
 pub use crate::render_texture::{FrameTexture, hash_rgba_image};
-use siglus_scene_vm::emote::{EmoteRenderPacket, EmoteTexture, EmoteVertex, plan_emote_draws};
+use siglus_scene_vm::emote::{
+    EmoteRenderPacket, EmoteTexture, EmoteVertex, emote_target_clip, plan_emote_draws,
+};
 use std::sync::Arc;
 
 use siglus_scene_vm::assets::RgbaImage;
@@ -606,9 +608,14 @@ fn append_emote_compose_passes(
             let rgb_mul_2 = (draw.blend_mode & 0xF0) == 0x10;
             let (tex0_key, is_feedback) = ctx.emote_binding(emote, draw.texture)?;
             let stencil_phase = if draw.stencil_groups.is_empty() { 0 } else { 1 };
+            let mut projected_clip = String::new();
+            push_json_clip(
+                &mut projected_clip,
+                Some(emote_target_clip(emote, &draw.vertices).map_err(str::to_owned)?),
+            );
             let _ = write!(
                 json,
-                "{{\"blend_state\":{{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"{}\",\"blend_code\":{},\"blend_index\":{},\"culling\":false,\"rgb_mul_2\":{}}},\"depth_state\":{{\"depth_test\":false,\"depth_write\":false,\"stencil_final_reference\":{},\"stencil_initial_reference\":{},\"stencil_phase\":{}}},\"kind\":\"emote_sprite\",\"pass_name\":\"{pass_name}\",\"render_target\":\"{rt_name}\",\"scissor_rect\":null,\"texture_keys\":{{\"tex0\":",
+                "{{\"blend_state\":{{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"{}\",\"blend_code\":{},\"blend_index\":{},\"culling\":false,\"rgb_mul_2\":{}}},\"depth_state\":{{\"depth_test\":false,\"depth_write\":false,\"stencil_final_reference\":{},\"stencil_initial_reference\":{},\"stencil_phase\":{}}},\"kind\":\"emote_sprite\",\"pass_name\":\"{pass_name}\",\"render_target\":\"{rt_name}\",\"scissor_rect\":{projected_clip},\"texture_keys\":{{\"tex0\":",
                 emote_blend_name(draw.blend_index),
                 draw.blend_mode,
                 draw.blend_index,
@@ -643,9 +650,14 @@ fn append_emote_compose_passes(
                     let (src_tex, src_fb) = ctx.emote_binding(emote, source.texture)?;
                     let _ = write!(
                         json,
-                        "{{\"is_feedback\":{},\"tex0\":",
+                        "{{\"is_feedback\":{},\"scissor_rect\":",
                         if src_fb { "true" } else { "false" }
                     );
+                    push_json_clip(
+                        json,
+                        Some(emote_target_clip(emote, &source.vertices).map_err(str::to_owned)?),
+                    );
+                    json.push_str(",\"tex0\":");
                     push_json_opt_str(json, src_tex.as_deref());
                     json.push_str(",\"vertices\":");
                     push_emote_vertices_json(json, &source.vertices);
@@ -653,7 +665,11 @@ fn append_emote_compose_passes(
                 }
                 json.push_str("]}");
             }
-            let _ = write!(json, "],\"version\":{},\"vertices\":", emote.version);
+            let _ = write!(
+                json,
+                "],\"target_clip_projected\":true,\"version\":{},\"vertices\":",
+                emote.version
+            );
             push_emote_vertices_json(json, &draw.vertices);
             json.push_str("}}");
             *total_cmds = total_cmds.saturating_add(1);

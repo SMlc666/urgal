@@ -488,7 +488,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
 layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
 layout(set = 0, binding = 2, std430) readonly buffer VertsBuf { float vdata[]; };
-layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[2]; };
+layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[4]; };
 layout(set = 0, binding = 4, std430) buffer StencilBuf { uint stencil_px[]; };
 
 """ + _GLSL_COMMON + """
@@ -572,6 +572,11 @@ void main() {
 	int stencil_mode = int(p[1].z + 0.5); // 0=color, 1=mask_inc, 2=mask_dec, 3=stenciled_color
 	uint stencil_ref = uint(p[1].w + 0.5);
 
+	// Native projected scissor uses exclusive target pixel bounds. A manual
+	// or older IR without this flag still uses its original model clipping.
+	bool projected_clip = p[3].x > 0.5;
+	if (projected_clip && (px < int(p[2].x) || py < int(p[2].y) || px >= int(p[2].z) || py >= int(p[2].w))) return;
+
 	vec2 sample_pt = vec2(float(px) + 0.5, float(py) + 0.5);
 	int didx = py * fb_w + px;
 	vec4 dst_c = unpack_rgba8(target_px[didx]);
@@ -614,9 +619,11 @@ void main() {
 		float l1 = w1 / area;
 		float l2 = w2 / area;
 
-		vec2 mod_pos = l0 * vec2(vdata[b0 + 2], vdata[b0 + 3]) + l1 * vec2(vdata[b1 + 2], vdata[b1 + 3]) + l2 * vec2(vdata[b2 + 2], vdata[b2 + 3]);
-		vec4 clip_rect = vec4(vdata[b0 + 11], vdata[b0 + 12], vdata[b0 + 13], vdata[b0 + 14]);
-		if (mod_pos.x < clip_rect.x - 1e-5 || mod_pos.y < clip_rect.y - 1e-5 || mod_pos.x > clip_rect.z + 1e-5 || mod_pos.y > clip_rect.w + 1e-5) continue;
+		if (!projected_clip) {
+			vec2 mod_pos = l0 * vec2(vdata[b0 + 2], vdata[b0 + 3]) + l1 * vec2(vdata[b1 + 2], vdata[b1 + 3]) + l2 * vec2(vdata[b2 + 2], vdata[b2 + 3]);
+			vec4 clip_rect = vec4(vdata[b0 + 11], vdata[b0 + 12], vdata[b0 + 13], vdata[b0 + 14]);
+			if (mod_pos.x < clip_rect.x - 1e-5 || mod_pos.y < clip_rect.y - 1e-5 || mod_pos.x > clip_rect.z + 1e-5 || mod_pos.y > clip_rect.w + 1e-5) continue;
+		}
 
 		vec2 uv = l0 * vec2(vdata[b0 + 4], vdata[b0 + 5]) + l1 * vec2(vdata[b1 + 4], vdata[b1 + 5]) + l2 * vec2(vdata[b2 + 4], vdata[b2 + 5]);
 		vec4 vcol = l0 * vec4(vdata[b0 + 6], vdata[b0 + 7], vdata[b0 + 8], vdata[b0 + 9])
@@ -948,6 +955,13 @@ func dispatch_emote_sprite(
 		return {"ok": false, "error": "RD backend not initialized"}
 	if verts_f32.is_empty():
 		return {"ok": true}
+	# The older direct dispatch interface used 8 floats. Extend it locally
+	# with the legacy model-clip flag clear; do not reinterpret old callers.
+	if params_f32.size() == 8:
+		params_f32 = params_f32.duplicate()
+		params_f32.resize(16)
+	elif params_f32.size() != 16:
+		return {"ok": false, "error": "Invalid E-mote parameter block"}
 	var stencil := stencil_rid if stencil_rid.is_valid() else _dummy_rid
 	return _dispatch_compute(_emote_shader, _emote_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), verts_f32.to_byte_array(), params_f32.to_byte_array(), stencil,

@@ -919,7 +919,19 @@ static func _pack_emote_verts_array(raw_verts: Variant, default_blend_code: int)
 ## Both color and nested stencil sources reference the same frame's texture table.
 ## Only previous-frame feedback may legitimately be absent (new render target).
 static func _pack_emote_layer(size: Vector2i, raw_vertices: Variant, material: Variant, feedback: bool,
-		textures: Dictionary, target: String, blend: int, phase := 0, reference := 0) -> Dictionary:
+		textures: Dictionary, target: String, blend: int, phase := 0, reference := 0,
+		projected_clip := false, scissor: Variant = null) -> Dictionary:
+	var bounds := Vector4i(0, 0, size.x, size.y)
+	if projected_clip:
+		var validated := _validate_clip_opt(scissor, "E-mote projected target clip")
+		if not validated.ok:
+			return validated
+		if validated.clip == null:
+			return _fail("Projected E-mote clip missing target scissor")
+		var c: Dictionary = validated.clip
+		if c.left < 0 or c.top < 0 or c.right > size.x or c.bottom > size.y:
+			return _fail("Projected E-mote clip outside target bounds")
+		bounds = Vector4i(c.left, c.top, c.right, c.bottom)
 	var vp := _pack_emote_verts_array(raw_vertices, blend)
 	if int(vp.tri_count) == 0:
 		return {"ok": true, "skip": true}
@@ -935,15 +947,22 @@ static func _pack_emote_layer(size: Vector2i, raw_vertices: Variant, material: V
 	if not textures.has(key):
 		return _fail("E-mote layer references unavailable texture '%s'" % key)
 	var entry: Dictionary = textures[key]
+	if projected_clip and (bounds.x == bounds.z or bounds.y == bounds.w):
+		return {"ok": true, "skip": true}
 	return {"ok": true, "skip": false, "tex_key": key, "verts": vp.verts,
-		"params": PackedFloat32Array([size.x, size.y, entry.width, entry.height, vp.tri_count, blend, phase, reference])}
+		"params": PackedFloat32Array([size.x, size.y, entry.width, entry.height, vp.tri_count, blend, phase, reference,
+			bounds.x, bounds.y, bounds.z, bounds.w, 1.0 if projected_clip else 0.0, 0.0, 0.0, 0.0])}
 
 
 static func _pack_emote_sprite_rd_params(target_w: int, target_h: int, cmd: Dictionary,
 		blend: int, textures: Dictionary, rt_name: String = "") -> Dictionary:
 	var u: Dictionary = cmd.uniforms
+	var projected: Variant = u.get("target_clip_projected", false)
+	if not projected is bool:
+		return _fail("Invalid E-mote target clip space flag")
 	return _pack_emote_layer(Vector2i(target_w, target_h), u.get("vertices", u.get("emote_vertices", [])),
-		cmd.texture_keys.get("tex0"), bool(u.get("is_feedback", false)), textures, rt_name, blend)
+		cmd.texture_keys.get("tex0"), bool(u.get("is_feedback", false)), textures, rt_name, blend, 0, 0,
+		projected, cmd.get("scissor_rect", null))
 
 
 func _dispatch_emote_layer(target: RID, size: Vector2i, packed: Dictionary, stencil: RID, sources: Dictionary) -> Dictionary:
@@ -954,7 +973,7 @@ func _dispatch_emote_layer(target: RID, size: Vector2i, packed: Dictionary, sten
 
 
 func _dispatch_emote_stencils(target: RID, size: Vector2i, rt_name: String, stencil: RID,
-		groups: Array, initial_ref: int, final_ref: int, sources: Dictionary) -> Dictionary:
+		groups: Array, initial_ref: int, final_ref: int, sources: Dictionary, projected_clip := false) -> Dictionary:
 	var current_ref := initial_ref
 	for phase: int in [1, 2]:
 		for group: Dictionary in groups:
@@ -963,7 +982,7 @@ func _dispatch_emote_stencils(target: RID, size: Vector2i, rt_name: String, sten
 			for source: Dictionary in group.get("sources", []):
 				var layer := _pack_emote_layer(size, source.get("vertices", []), source.get("tex0"),
 					bool(source.get("is_feedback", false)), sources, rt_name, 0, phase,
-					current_ref if phase == 1 else final_ref)
+					current_ref if phase == 1 else final_ref, projected_clip, source.get("scissor_rect", null))
 				var result := _dispatch_emote_layer(target, size, layer, stencil, sources)
 				if not result.ok:
 					return result
@@ -986,7 +1005,8 @@ func _draw_emote(target: RID, size: Vector2i, rt_name: String, cmd: Dictionary, 
 	var stencil: RID = _rd_backend.create_stencil_buffer(size.x, size.y, initial_ref)
 	if not stencil.is_valid():
 		return _fail("Unable to create E-mote stencil buffer")
-	var result := _dispatch_emote_stencils(target, size, rt_name, stencil, groups, initial_ref, final_ref, sources)
+	var result := _dispatch_emote_stencils(target, size, rt_name, stencil, groups, initial_ref, final_ref, sources,
+		bool(cmd.uniforms.get("target_clip_projected", false)))
 	if result.ok:
 		color.params[6] = 3.0
 		color.params[7] = float(final_ref)
