@@ -8,10 +8,15 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
+import struct
+import unicodedata
+import warnings
 from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import urlsplit
 import zipfile
+import zlib
 
 REPOSITORY = "SMlc666/urgal-private-assets"
 TAG = "bundle-01-20261223"
@@ -23,6 +28,9 @@ WORKFLOW_REF = "SMlc666/urgal/.github/workflows/verify-private-asset-release.yml
 TOKEN_ENV = "URGAL_PRIVATE_ASSETS_TOKEN"
 PASSWORD_ENV = "URGAL_PRIVATE_ASSETS_PASSWORD"
 MANIFEST_ENV = "URGAL_PRIVATE_ASSETS_MANIFEST_SHA256"
+SIGLUS_PREFLIGHT_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_NORMAL_PREFLIGHT"
+NORMAL_DIRECTORY_LIMIT = 8 << 20
+NORMAL_ENTRY_LIMIT = 32768
 LIMIT_PART = 600 << 20
 MAX_PARTS = 16
 ZIP_LIMIT = 12 << 30
@@ -187,11 +195,138 @@ class Release:
         _require(digest.hexdigest() == pin, stage)
 
 
+def _normal_directory(stream):
+    # Bound the central directory before ZipFile allocates any member records.
+    # Support the ordinary single-volume ZIP64 footer used by large packages.
+    size = stream.seek(0, 2)
+    _require(22 <= size <= ZIP_LIMIT, "NORMAL_ARCHIVE_UNVERIFIED")
+    start = max(0, size - 65557)
+    stream.seek(start)
+    tail = stream.read(65557)
+    at = tail.rfind(b"PK\x05\x06")
+    reason = "NORMAL_ARCHIVE_UNVERIFIED"
+    _require(0 <= at <= len(tail) - 22, reason)
+    _, disk, cd_disk, here, count, length, offset, comment = struct.unpack_from("<4s4H2LH", tail, at)
+    end = start + at
+    _require(disk == cd_disk == 0 and here == count and at + 22 + comment == len(tail), reason)
+    if end >= 20:
+        stream.seek(end - 20)
+        locator = stream.read(20)
+        if locator.startswith(b"PK\x06\x07"):
+            _, zip_disk, zip_end, disks = struct.unpack("<4sLQL", locator)
+            _require(zip_disk == 0 and disks == 1 and zip_end + 56 == end - 20, reason)
+            stream.seek(zip_end)
+            sig, record, _, _, a, b, n, total, cd_len, cd_off = struct.unpack("<4sQ2H2L4Q", stream.read(56))
+            _require(sig == b"PK\x06\x06" and record == 44 and a == b == 0 and n == total
+                     and count in (n, 0xffff) and length in (cd_len, 0xffffffff)
+                     and offset in (cd_off, 0xffffffff), reason)
+            count, length, offset, end = total, cd_len, cd_off, zip_end
+    _require(0 < count <= NORMAL_ENTRY_LIMIT and count * 46 <= length <= NORMAL_DIRECTORY_LIMIT
+             and offset + length == end, reason)
+    return count, offset
+
+
+def _normal_name(raw, directory):
+    path = tuple((raw[:-1] if directory else raw).split("/"))
+    _require(1 <= len(path) <= 32 and len(raw.encode("utf-8")) <= 1024
+             and all(part not in ("", ".", "..") and not part.endswith((".", " "))
+                     and not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³]",
+                                          part.split(".", 1)[0].rstrip(" ").upper())
+                     and all(ord(ch) >= 32 and ord(ch) != 127 and ch not in '\\<>:"|?*' for ch in part)
+                     for part in path), "NORMAL_ARCHIVE_UNSAFE")
+    return path, tuple(unicodedata.normalize("NFC", p).casefold() for p in path)
+
+
+def _normal_name_extra(extra, raw, name):
+    # Some tools prefer a Unicode Path extra-field name over the header name.
+    # A path identity must not depend on which spelling a ZIP reader chooses.
+    while extra:
+        _require(len(extra) >= 4, "NORMAL_ARCHIVE_UNSAFE")
+        tag, length = struct.unpack_from("<HH", extra)
+        _require(length <= len(extra) - 4, "NORMAL_ARCHIVE_UNSAFE")
+        data, extra = extra[4:4 + length], extra[4 + length:]
+        if tag == 0x7075:
+            _require(length >= 5 and data[0] == 1
+                     and int.from_bytes(data[1:5], "little") == zlib.crc32(raw)
+                     and data[5:].decode("utf-8") == name, "NORMAL_ARCHIVE_UNSAFE")
+
+
+def _siglus_normal_candidate(stream):
+    """Existing authenticated ZIP only: return a unique structural pair, not installation proof."""
+    try:
+        count, central = _normal_directory(stream)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            bundle = zipfile.ZipFile(stream)
+        with bundle:
+            infos = sorted(bundle.infolist(), key=lambda row: row.header_offset)
+            _require(len(infos) == count and bundle.start_dir == central, "NORMAL_ARCHIVE_UNVERIFIED")
+            seen, entries, files = {}, set(), {}
+            expanded = local_metadata = 0
+            for i, info in enumerate(infos):
+                directory = info.is_dir()
+                raw = info.orig_filename
+                path, key = _normal_name(raw, directory)
+                mode = stat.S_IFMT(info.external_attr >> 16) if info.create_system == 3 else 0
+                _require(raw == info.filename and key not in entries and mode in (0, stat.S_IFDIR if directory else stat.S_IFREG)
+                         and not info.external_attr & 0x400  # Windows reparse point
+                         and (not info.external_attr & 0x10 or directory)
+                         and info.volume == 0 and not info.flag_bits & 0x41
+                         and info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                         and (not directory or not info.file_size), "NORMAL_ARCHIVE_UNSAFE")
+                entries.add(key)
+                for end in range(1, len(path) + 1):
+                    prefix = (path[:end], end < len(path) or directory)
+                    _require(seen.setdefault(key[:end], prefix) == prefix, "NORMAL_ARCHIVE_UNSAFE")
+                expanded += info.file_size
+                # Read only each local-header metadata (never open or decompress a
+                # member). An authenticated archive can still have conflicting
+                # local and central names, duplicate offsets or unsafe metadata.
+                next_header = infos[i + 1].header_offset if i + 1 < count else central
+                _require(0 <= info.header_offset <= next_header - 30 <= central - 30
+                         and 0 <= info.compress_size and 0 <= info.file_size
+                         and expanded <= ZIP_LIMIT * 4, "NORMAL_ARCHIVE_UNSAFE")
+                stream.seek(info.header_offset)
+                sig, _, flags, method, _, _, _, _, _, namesize, extrasize = struct.unpack("<4s5H3L2H", stream.read(30))
+                _require(sig == b"PK\x03\x04" and flags == info.flag_bits and method == info.compress_type
+                         and 0 < namesize <= 1024 and info.header_offset + 30 + namesize + extrasize
+                         + info.compress_size <= next_header, "NORMAL_ARCHIVE_UNSAFE")
+                local_metadata += 30 + namesize + extrasize
+                _require(local_metadata <= NORMAL_DIRECTORY_LIMIT, "NORMAL_ARCHIVE_UNSAFE")
+                local_raw = stream.read(namesize)
+                _require(local_raw.decode("utf-8" if flags & 0x800 else "cp437") == raw,
+                         "NORMAL_ARCHIVE_UNSAFE")
+                _normal_name_extra(stream.read(extrasize), local_raw, raw)
+                _normal_name_extra(info.extra, local_raw, raw)
+                if not directory and info.file_size:
+                    files[key] = path
+            pairs = []
+            for key, runtime in files.items():
+                data = key[:-1]
+                if len(data) < 1 or data[-1] != "data" or key[-1] != "siglusengine.exe":
+                    continue
+                if not all(data + (name,) in files for name in ("scene.pck", "gameexe.dat")):
+                    continue
+                # Start.exe must be a separate ancestor-rooted entry, not a
+                # launcher/runtime guessed from arbitrary matching basenames.
+                for length in range(len(data)):
+                    entry = data[:length] + ("start.exe",)
+                    if entry in files:
+                        pairs.append((files[entry], runtime))
+                        _require(len(pairs) == 1, "NORMAL_ENTRY_AMBIGUOUS")
+            _require(len(pairs) == 1, "NORMAL_ENTRY_MISSING")
+            return pairs[0]
+    except Refused:
+        raise
+    except (OSError, ValueError, struct.error, zipfile.BadZipFile, NotImplementedError, OverflowError, Warning):
+        raise Refused("NORMAL_ARCHIVE_UNVERIFIED") from None
+
+
 def _private_file(path):
     return os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w+b")
 
 
-def _decrypt(ciphertext, pending, plain, password):
+def _decrypt(ciphertext, pending, plain, password, *, siglus_preflight=False):
     # Imported only after main has removed all private values from the environment.
     from py7zr import SevenZipFile
     from py7zr.exceptions import PasswordRequired
@@ -254,6 +389,8 @@ def _decrypt(ciphertext, pending, plain, password):
             stream.flush()
             stream.seek(0)
             _require(zipfile.is_zipfile(stream), "PLAINTEXT_NOT_ZIP")
+            if siglus_preflight:
+                _siglus_normal_candidate(stream)
     except Refused:
         raise
     except Exception:
@@ -261,7 +398,7 @@ def _decrypt(ciphertext, pending, plain, password):
         raise Refused("ARCHIVE_UNVERIFIED") from None
 
 
-def prepare(release, manifest_pin, password, workspace):
+def prepare(release, manifest_pin, password, workspace, *, siglus_preflight=False):
     _require(_sha(manifest_pin), "MANIFEST_PIN_UNAVAILABLE")
     _require(type(password) is str and 0 < len(password) <= 1024 and "\0" not in password, "PASSWORD_UNAVAILABLE")
     assets = release.assets()
@@ -292,7 +429,7 @@ def prepare(release, manifest_pin, password, workspace):
                     release.fetch(assets[part["name"]], part["size"], part["sha256"], append, "PART_UNVERIFIED")
                 _require(ciphertext.tell() == encrypted["size"] and digest.hexdigest() == encrypted["sha256"],
                          "CIPHERTEXT_UNVERIFIED")
-            _decrypt(sealed, pending, plain, password)
+            _decrypt(sealed, pending, plain, password, siglus_preflight=siglus_preflight)
             os.replace(pending, workspace / "payload.zip")  # Same private filesystem.
         return len(parts)
     except BaseException:
@@ -305,6 +442,8 @@ def main():
     token = os.environ.pop(TOKEN_ENV, "")
     password = os.environ.pop(PASSWORD_ENV, "")
     manifest_pin = os.environ.pop(MANIFEST_ENV, "")
+    preflight = os.environ.pop(SIGLUS_PREFLIGHT_ENV, "")
+    siglus = preflight == "true"
     try:
         owner = os.environ.get("GITHUB_REPOSITORY_OWNER")
         _require(os.environ.get("GITHUB_REPOSITORY") == "SMlc666/urgal"
@@ -313,15 +452,20 @@ def main():
                  and os.environ.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
                  and owner == "SMlc666" and os.environ.get("GITHUB_ACTOR") == owner
                  and os.environ.get("GITHUB_TRIGGERING_ACTOR") == owner, "TRUSTED_MAIN_REQUIRED")
+        _require(preflight in ("", "false", "true"), "NORMAL_PREFLIGHT_MODE")
         scratch = Path(os.environ["RUNNER_TEMP"])
         _require(scratch.is_absolute() and scratch.is_dir() and not scratch.is_symlink(), "PRIVATE_WORKSPACE")
-        count = prepare(Release(token), manifest_pin, password, scratch / WORKSPACE)
-        print(f"PRIVATE_ASSET=VERIFIED parts={count} duration_ms={round((monotonic() - started) * 1000)}")
+        count = prepare(Release(token), manifest_pin, password, scratch / WORKSPACE, siglus_preflight=siglus)
+        receipt = ("SIGLUS_NORMAL_PREFLIGHT=ENTRY_METADATA_CANDIDATE startup=not_run comparison=not_run"
+                   if siglus else "PRIVATE_ASSET=VERIFIED")
+        print(f"{receipt} parts={count} duration_ms={round((monotonic() - started) * 1000)}")
         return 0
     except Refused as error:
-        print("PRIVATE_ASSET=" + str(error))
+        print("SIGLUS_NORMAL_PREFLIGHT=" + str(error) + " startup=not_run comparison=not_run"
+              if siglus else "PRIVATE_ASSET=" + str(error))
     except Exception:
-        print("PRIVATE_ASSET=UNAVAILABLE")
+        print("SIGLUS_NORMAL_PREFLIGHT=UNAVAILABLE startup=not_run comparison=not_run"
+              if siglus else "PRIVATE_ASSET=UNAVAILABLE")
     return 2
 
 

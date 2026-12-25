@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import stat
+import struct
+import zlib
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -24,11 +26,11 @@ def _pin(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _fixture(*, header=True, extra=False, is_zip=True):
+def _fixture(*, header=True, extra=False, is_zip=True, inner=None):
     zip_out = io.BytesIO()
     with zipfile.ZipFile(zip_out, "w") as z:
         z.writestr("generated-fixture.txt", b"Publicly redistributable test data written by this unit test.")
-    plain = zip_out.getvalue() if is_zip else b"not a zip"
+    plain = (zip_out.getvalue() if inner is None else inner) if is_zip else b"not a zip"
     cipher_out = io.BytesIO()
     with py7zr.SevenZipFile(cipher_out, "w", password=FIXTURE_PASSWORD, header_encryption=header) as sealed:
         sealed.writestr(plain, "payload.zip")
@@ -238,3 +240,172 @@ class PrivateReleaseTests(unittest.TestCase):
             constructor.assert_not_called()
             self.assertEqual(log.getvalue(), "PRIVATE_ASSET=TRUSTED_MAIN_REQUIRED\n")
             self.assertFalse({v.TOKEN_ENV, v.PASSWORD_ENV, v.MANIFEST_ENV} & set(os.environ))
+
+# Public generated metadata only; the dummy EXE and data contents are never
+# parsed or executed, nor opened through the ZIP member interface.
+_NORMAL = ("fixture/Start.exe", "fixture/nested/data/SiglusEngine.exe",
+           "fixture/nested/data/Scene.pck", "fixture/nested/data/Gameexe.dat")
+
+
+def _normal_zip(names=_NORMAL, *, zip64=False):
+    out = io.BytesIO()
+    # A reduced writer limit creates a genuine ZIP64 footer and local headers
+    # without allocating a multi-gigabyte test file.
+    with patch.object(zipfile, "ZIP64_LIMIT", 64 if zip64 else zipfile.ZIP64_LIMIT):
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as z:
+            for name in names:
+                z.writestr(name, b"generated metadata-only member")
+    return out.getvalue()
+
+
+class SiglusNormalPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.workspace = Path(self.temp.name) / v.WORKSPACE
+
+    def inspect(self, plain):
+        # A future accidental use of ZipFile.open/read/extract is a red test.
+        with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("member opened")):
+            return v._siglus_normal_candidate(io.BytesIO(plain))
+
+    def test_exact_nested_normal_entry_and_inner_runtime_standard_and_zip64(self):
+        for use_zip64 in (False, True):
+            with self.subTest(zip64=use_zip64):
+                self.assertEqual(self.inspect(_normal_zip(zip64=use_zip64)),
+                                 (("fixture", "Start.exe"),
+                                  ("fixture", "nested", "data", "SiglusEngine.exe")))
+        self.assertEqual(self.inspect(_normal_zip(("fixture/START.EXE",
+                         "fixture/nested/DATA/SIGLUSENGINE.EXE",
+                         "fixture/nested/DATA/SCENE.PCK", "fixture/nested/DATA/GAMEEXE.DAT",
+                         "unrelated/Start.exe"))),
+                         (("fixture", "START.EXE"), ("fixture", "nested", "DATA", "SIGLUSENGINE.EXE")))
+
+    def test_missing_or_wrong_inner_runtime_does_not_qualify_outer_launcher(self):
+        controls = (
+            _NORMAL[1:],  # no ordinary Start entry
+            (_NORMAL[0], "fixture/SiglusEngine.exe", *_NORMAL[2:]),  # outer only
+            (_NORMAL[0], _NORMAL[1], _NORMAL[2]),  # no Gameexe.dat
+            ("other/Start.exe", *_NORMAL[1:]),  # no common installed ancestor
+            ("fixture/nested/data/Start.exe", *_NORMAL[1:]),  # no distinct outer root
+            (_NORMAL[0], "fixture/nested/assets/SiglusEngine.exe",
+             "fixture/nested/assets/Scene.pck", "fixture/nested/assets/Gameexe.dat"),
+        )
+        for names in controls:
+            with self.subTest(names=names), self.assertRaisesRegex(v.Refused, "^NORMAL_ENTRY_MISSING$"):
+                self.inspect(_normal_zip(names))
+
+    def test_multiple_complete_roots_or_multiple_plausible_start_ancestors_refuse(self):
+        for names in (_NORMAL + ("fixture/nested/Start.exe",),
+                      _NORMAL + tuple(n.replace("fixture/", "second/", 1) for n in _NORMAL)):
+            with self.subTest(names=names), self.assertRaisesRegex(v.Refused, "^NORMAL_ENTRY_AMBIGUOUS$"):
+                self.inspect(_normal_zip(names))
+
+    def test_unsafe_names_and_metadata_refuse_without_member_access(self):
+        symlink = zipfile.ZipInfo("fixture/alias")
+        symlink.create_system = 3
+        symlink.external_attr = (stat.S_IFLNK | 0o600) << 16
+        reparse = zipfile.ZipInfo("fixture/reparse")
+        reparse.create_system = 0
+        reparse.external_attr = 0x400
+        for extra in (
+            "../escape", "/root", "fixture/C:/file", "fixture/.. /file",
+            "fixture/LPT1.txt", "fixture/COM¹", "fixture\\evil",
+            "fixture/start.EXE", "FIXTURE/other.txt", "fixture/Start.exe/chained",
+            symlink, reparse,
+        ):
+            with self.subTest(extra=extra), self.assertRaisesRegex(v.Refused, "^NORMAL_ARCHIVE_UNSAFE$"):
+                self.inspect(_normal_zip((*_NORMAL, extra)))
+
+    def test_central_unicode_alias_does_not_invent_normal_entry(self):
+        member = zipfile.ZipInfo(_NORMAL[0])
+        alt = b"fixture/other.exe"
+        extra = struct.pack("<BL", 1, zlib.crc32(_NORMAL[0].encode("ascii"))) + alt
+        member.extra = struct.pack("<HH", 0x7075, len(extra)) + extra
+        plain = _normal_zip((member, *_NORMAL[1:]))
+        with zipfile.ZipFile(io.BytesIO(plain)) as bundle:
+            self.assertEqual(bundle.infolist()[0].filename, alt.decode())
+        with self.assertRaisesRegex(v.Refused, "^NORMAL_ARCHIVE_UNSAFE$"):
+            self.inspect(plain)
+
+    def test_local_unicode_alias_refuses_even_if_central_spelling_is_exact(self):
+        member = zipfile.ZipInfo(_NORMAL[0])
+        name = _NORMAL[0].encode()
+        extra = struct.pack("<BL", 1, zlib.crc32(name)) + name
+        member.extra = struct.pack("<HH", 0x7075, len(extra)) + extra
+        plain = bytearray(_normal_zip((member, *_NORMAL[1:])))
+        # Normal redundant Unicode extra accepted; altered local alternate
+        # spelling is refused even though the central table remains identical.
+        self.assertEqual(self.inspect(bytes(plain))[0], ("fixture", "Start.exe"))
+        at = 30 + len(name) + 4 + 5
+        plain[at:at + len(name)] = b"fixture/other.exe"
+        with zipfile.ZipFile(io.BytesIO(plain)) as bundle:
+            self.assertEqual(bundle.infolist()[0].filename, _NORMAL[0])
+        with self.assertRaisesRegex(v.Refused, "^NORMAL_ARCHIVE_UNSAFE$"):
+            self.inspect(bytes(plain))
+
+    def test_local_header_mismatch_footer_identity_and_bounded_directory(self):
+        plain = _normal_zip()
+        with zipfile.ZipFile(io.BytesIO(plain)) as z:
+            off = z.infolist()[0].header_offset
+        damaged = bytearray(plain)
+        damaged[off + 30] = ord("x")  # local name differs from the authenticated central name
+        with self.assertRaisesRegex(v.Refused, "^NORMAL_ARCHIVE_UNSAFE$"):
+            self.inspect(bytes(damaged))
+        damaged = bytearray(plain)
+        damaged[-12:-10] = (99).to_bytes(2, "little")  # EOCD entries total
+        with self.assertRaisesRegex(v.Refused, "^NORMAL_ARCHIVE_UNVERIFIED$"):
+            self.inspect(bytes(damaged))
+        with patch.object(v, "NORMAL_DIRECTORY_LIMIT", 12), self.assertRaisesRegex(
+                v.Refused, "^NORMAL_ARCHIVE_UNVERIFIED$"):
+            self.inspect(plain)
+
+    def _run(self, plain, *, option="true", actor="SMlc666"):
+        _, chunks, doc = _fixture(inner=plain)
+        provider = Provider(doc, chunks, self.workspace)
+        digest = _pin(provider.manifest)
+        env = {v.TOKEN_ENV: FIXTURE_TOKEN, v.PASSWORD_ENV: FIXTURE_PASSWORD, v.MANIFEST_ENV: digest,
+               v.SIGLUS_PREFLIGHT_ENV: option, "GITHUB_REPOSITORY": "SMlc666/urgal",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_WORKFLOW_REF": v.WORKFLOW_REF, "GITHUB_REPOSITORY_OWNER": "SMlc666",
+               "GITHUB_ACTOR": actor, "GITHUB_TRIGGERING_ACTOR": actor, "RUNNER_TEMP": self.temp.name}
+        client = v.Release(FIXTURE_TOKEN, connection=provider.connect)
+        with patch.dict(os.environ, env, clear=True), patch.object(v, "Release", return_value=client):
+            with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("member opened")):
+                with redirect_stdout(io.StringIO()) as out:
+                    code = v.main()
+            self.assertFalse({v.SIGLUS_PREFLIGHT_ENV, v.TOKEN_ENV, v.PASSWORD_ENV, v.MANIFEST_ENV}
+                             & set(os.environ))
+        return code, out.getvalue(), provider.calls
+
+    def test_opt_in_reuses_real_encrypted_fixture_transport_only(self):
+        plain = _normal_zip()
+        code, output, calls = self._run(plain)
+        self.assertEqual(code, 0)
+        self.assertRegex(output, r"^SIGLUS_NORMAL_PREFLIGHT=ENTRY_METADATA_CANDIDATE startup=not_run comparison=not_run parts=3 duration_ms=[0-9]+\n$")
+        self.assertEqual([host for host, _, _, _ in calls], [v.API, v.API, *[v.API, CDN] * 3])
+        self.assertEqual((self.workspace / "payload.zip").read_bytes(), plain)
+        self.assertEqual([p.name for p in self.workspace.iterdir()], ["payload.zip"])
+        for private in ("fixture", "Start.exe", "SiglusEngine.exe", FIXTURE_TOKEN, FIXTURE_PASSWORD,
+                        _pin(plain), v.TAG):
+            self.assertNotIn(private, output)
+
+    def test_opt_in_refusal_cleans_plaintext_and_never_retries(self):
+        code, output, calls = self._run(_normal_zip(_NORMAL[1:]))
+        self.assertEqual((code, output), (2, "SIGLUS_NORMAL_PREFLIGHT=NORMAL_ENTRY_MISSING startup=not_run comparison=not_run\n"))
+        self.assertEqual(len(calls), 8)
+        self.assertFalse(self.workspace.exists())
+
+    def test_default_transport_unchanged_and_flags_fail_closed(self):
+        # Existing verification-only route never parses the path metadata.
+        with patch.object(v, "_siglus_normal_candidate", side_effect=AssertionError("must not inspect")):
+            code, output, calls = self._run(_normal_zip(_NORMAL[1:]), option="false")
+        self.assertEqual(code, 0)
+        self.assertRegex(output, r"^PRIVATE_ASSET=VERIFIED parts=3 duration_ms=[0-9]+\n$")
+        self.assertEqual(len(calls), 8)
+        self.assertTrue(self.workspace.exists())
+        for option, actor in (("true", "other"), ("forged", "SMlc666")):
+            code, output, calls = self._run(_normal_zip(), option=option, actor=actor)
+            self.assertEqual(code, 2)
+            self.assertIn("TRUSTED_MAIN_REQUIRED" if actor == "other" else "NORMAL_PREFLIGHT_MODE", output)
+            self.assertEqual(calls, [])

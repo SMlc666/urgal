@@ -7,6 +7,10 @@ on:
         description: "Verify the approved private bundle once, without running or publishing it"
         type: boolean
         default: false
+      siglus_normal_preflight:
+        description: "Inspect only bounded ZIP path metadata for a unique Siglus normal-entry candidate (no execution)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,6 +49,7 @@ jobs:
           URGAL_PRIVATE_ASSETS_TOKEN: ${{ secrets.PRIVATE_ASSETS_TOKEN }}
           URGAL_PRIVATE_ASSETS_PASSWORD: ${{ secrets.URGAL_PRIVATE_ASSETS_PASSWORD }}
           URGAL_PRIVATE_ASSETS_MANIFEST_SHA256: ${{ secrets.URGAL_PRIVATE_ASSETS_MANIFEST_SHA256 }}
+          URGAL_PRIVATE_ASSETS_SIGLUS_NORMAL_PREFLIGHT: ${{ inputs.siglus_normal_preflight }}
         run: |
           set +x
           umask 077

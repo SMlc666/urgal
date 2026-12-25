@@ -123,6 +123,20 @@ publishes it only inside the runner's private temporary directory, and
 cleans up that directory. This is a transport/integrity proof, not game
 acceptance or Release publishing.
 
+Optional `siglus_normal_preflight=true` reuses that same authenticated ZIP
+stream in the same owner-only job. It reads bounded central and local-header
+names only, looking for one structural `Start.exe` ancestor of a distinct
+`data/SiglusEngine.exe` beside `Scene.pck` and `Gameexe.dat`. Unsafe,
+malformed, missing or ambiguous layout fails with a fixed reason and no
+member content, path, or hash output. It does **not** extract members, start
+anything, or establish a legitimate installed or portable game. A positive
+receipt is only `ENTRY_METADATA_CANDIDATE`, with startup and comparison both
+`not_run`. Before any future ordinary launch, the owner must independently
+establish the normal installed/portable entry, runtime path and client
+geometry; only those exact images may be passed to the passive normal-launch
+observer (issue #668). No auto-generated configuration or authorization
+handling is part of this preflight.
+
 ### Opt-in Siglus ARM64 packaging audit
 
 For the separate generated SAF device test, use the same manual packaging lane with `saf_probe=true`; see [Android SAF device witness](ANDROID_SAF_WITNESS.md). No production SAF switch is enabled.
