@@ -506,6 +506,24 @@ class NormalStartBridge(unittest.TestCase):
                 time.sleep(.02)
             self.assertFalse(any(live(pid) for pid in pids))
 
+    @unittest.skipUnless(os.name == "nt", "Windows direct inner process")
+    def test_actual_direct_inner_job_without_outer_start(self):
+        from run_siglus_inner_direct import run_direct
+        result = run_direct(self.inst_runtime, self.pins[1], seconds=3)
+        self.assertEqual(result, "process_created identity=verified window=visible state=running_at_cutoff exit_code=none")
+        self.assertFalse(self.parent_pid.exists())
+        self.assertTrue(self.inner_pid.exists())
+        self.inst_runtime.unlink()
+
+    def test_direct_inner_receipt_refuses_unverified_window_and_non_scalar(self):
+        from run_siglus_inner_direct import _valid_result
+        self.assertTrue(_valid_result("process_created identity=verified window=dialog state=exited exit_code=1"))
+        for bad in ("process_created identity=unobserved window=visible state=exited exit_code=0",
+                    "process_created identity=verified window=visible state=running_at_cutoff exit_code=0",
+                    "process_created identity=verified window=visible state=exited exit_code=none",
+                    "C:/private/path"):
+            self.assertFalse(_valid_result(bad))
+
     def test_actual_normal_entry_inner_client_and_cleanup(self):
         self._actual("client", CLIENT)
 

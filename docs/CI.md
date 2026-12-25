@@ -123,6 +123,16 @@ publishes it only inside the runner's private temporary directory, and
 cleans up that directory. This is a transport/integrity proof, not game
 acceptance or Release publishing.
 
+Explicit `siglus_inner_run=true` (with owner/main `confirm`, mutually exclusive
+with the metadata preflight) runs the approved private bundle on the Windows
+runner. The same pinned manifest and verified ZIP are used; only this mode
+stages the exact original installation subtree and launches its unique
+inner executable from the data directory, no arguments or input. It reports
+bounded process identity, window category and natural exit or observation
+cutoff, not title, frame, audio, or comparison parity. No licensing state
+is fabricated, no authorization dialog is handled, no media or package
+is uploaded; private files are removed before the receipt.
+
 Optional `siglus_normal_preflight=true` reuses that same authenticated ZIP
 stream in the same owner-only job. It reads bounded central and local-header
 names only, looking for one structural `Start.exe` ancestor of a distinct
@@ -176,8 +186,9 @@ exercise SAF, or claim Siglus is playable on mobile.
 
 - `native/cores/siglus/build_android.sh`: asset-free ARM64 Siglus NDK cross-build for the separately labeled APK packaging audit; validates the release ABI symbol and aligned ELF. No Android runtime validation.
 
+- `tools/runtime_compare/run_siglus_inner_direct.py`: owner-only explicit private-source direct inner execution in a gated Windows Job; scalar process/window/exit observation, no input or frame/audio capture.
 - `tools/private_release_assets.py`: owner/main-only private Release transport, bounded exact ciphertext and raw ZIP verification, and private atomic staging; no artifact/cache upload.
-- `tools/private_release_assets_requirements.txt`: reviewed binary-wheel hashes for the private verification workflow's stock 7z decoder and its dependencies on Ubuntu 24.04 x86_64.
+- `tools/private_release_assets_requirements.txt`: reviewed binary-wheel hashes for the private verification workflow's stock 7z decoder and its dependencies on Ubuntu/Windows x86_64.
 - `tools/test_private_release_assets.py`: generated AES/header-encrypted fixture, mocked GitHub transport, redirect credential, integrity and cleanup controls; no network or proprietary assets.
 
 - `tools/run_hy_desktop_mode_x11.sh`: Runtime CI launches the ordinary generated Hy desktop-mode test in a bounded Xvfb session with a real Openbox window manager and validates the actual owned X11 window state and client geometry. Cleans up its own fixture and window manager, requires the native success marker, and uses no original game or external display. Run `GODOT_BIN=/path/to/pinned/godot bash tools/run_hy_desktop_mode_x11.sh` after the native asset-free build with signed Noble `xvfb`, `xauth`, `openbox`, and `x11-utils`.

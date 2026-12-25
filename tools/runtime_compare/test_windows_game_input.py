@@ -57,6 +57,7 @@ class OwnedInputTests(unittest.TestCase):
 
         f = Windows()
         self.assertEqual(action.observe_owned_window(33, size=(800, 600), api=f), "foreground_expected")
+        self.assertEqual(action.observe_owned_window(33, size=None, api=f), "foreground_other")
         f.foreground = 50
         self.assertEqual(action.observe_owned_window(33, size=(640, 480), api=f), "background_other")
         f.dialog = True

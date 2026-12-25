@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import struct
+import sys
 import unicodedata
 import warnings
 from tempfile import TemporaryDirectory
@@ -29,6 +30,7 @@ TOKEN_ENV = "URGAL_PRIVATE_ASSETS_TOKEN"
 PASSWORD_ENV = "URGAL_PRIVATE_ASSETS_PASSWORD"
 MANIFEST_ENV = "URGAL_PRIVATE_ASSETS_MANIFEST_SHA256"
 SIGLUS_PREFLIGHT_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_NORMAL_PREFLIGHT"
+SIGLUS_INNER_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_INNER_RUN"
 NORMAL_DIRECTORY_LIMIT = 8 << 20
 NORMAL_ENTRY_LIMIT = 32768
 LIMIT_PART = 600 << 20
@@ -251,7 +253,7 @@ def _normal_name_extra(extra, raw, name):
                      and data[5:].decode("utf-8") == name, "NORMAL_ARCHIVE_UNSAFE")
 
 
-def _siglus_normal_candidate(stream):
+def _siglus_normal_candidate(stream, *, stage=None):
     """Existing authenticated ZIP only: return a unique structural pair, not installation proof."""
     try:
         count, central = _normal_directory(stream)
@@ -315,15 +317,56 @@ def _siglus_normal_candidate(stream):
                         pairs.append((files[entry], runtime))
                         _require(len(pairs) == 1, "NORMAL_ENTRY_AMBIGUOUS")
             _require(len(pairs) == 1, "NORMAL_ENTRY_MISSING")
-            return pairs[0]
+            return _stage_direct_inner(bundle, infos, pairs[0], stage) if stage is not None else pairs[0]
     except Refused:
         raise
     except (OSError, ValueError, struct.error, zipfile.BadZipFile, NotImplementedError, OverflowError, Warning):
         raise Refused("NORMAL_ARCHIVE_UNVERIFIED") from None
 
 
+def _stage_direct_inner(bundle, infos, pair, destination):
+    # The authenticated, explicitly requested direct-run mode alone stages
+    # the original installation subtree. Preserve surrounding dependencies
+    # and the exact case-preserved inner path; never repair/replace config.
+    base = pair[0][:-1]
+    selected = [(info, _normal_name(info.orig_filename, info.is_dir())[0]) for info in infos]
+    selected = [(info, path) for info, path in selected if path[:len(base)] == base]
+    total = sum(info.file_size for info, _ in selected)
+    _require(0 < total <= ZIP_LIMIT * 4 and shutil.disk_usage(destination.parent).free >= total + (64 << 20),
+             "NORMAL_STAGE_SPACE")
+    destination.mkdir(mode=0o700)
+    digest = None
+    for info, path in selected:
+        target = destination.joinpath(*path)
+        _require(target.is_relative_to(destination), "NORMAL_ARCHIVE_UNSAFE")
+        if info.is_dir():
+            target.mkdir(mode=0o700, parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _require(target.parent.resolve(strict=True) == target.parent, "NORMAL_ARCHIVE_UNSAFE")
+        current = sha256() if path == pair[1] else None
+        remaining = info.file_size
+        with bundle.open(info) as reader, _private_file(target) as writer:
+            while remaining:
+                data = reader.read(min(BLOCK, remaining))
+                _require(0 < len(data) <= remaining and writer.write(data) == len(data), "NORMAL_STAGE_UNVERIFIED")
+                if current is not None:
+                    current.update(data)
+                remaining -= len(data)
+            _require(reader.read(1) == b"", "NORMAL_STAGE_UNVERIFIED")
+        if current is not None:
+            digest = current.hexdigest()
+    target = destination.joinpath(*pair[1])
+    _require(digest is not None and target.is_file() and target.resolve(strict=True) == target,
+             "NORMAL_STAGE_UNVERIFIED")
+    return target, digest
+
+
 def _private_file(path):
-    return os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w+b")
+    # New, exclusive files in a fresh private runner workspace. O_EXCL
+    # refuses existing names on Windows; retain NOFOLLOW on POSIX.
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    return os.fdopen(os.open(path, flags, 0o600), "w+b")
 
 
 def _decrypt(ciphertext, pending, plain, password, *, siglus_preflight=False):
@@ -398,7 +441,7 @@ def _decrypt(ciphertext, pending, plain, password, *, siglus_preflight=False):
         raise Refused("ARCHIVE_UNVERIFIED") from None
 
 
-def prepare(release, manifest_pin, password, workspace, *, siglus_preflight=False):
+def prepare(release, manifest_pin, password, workspace, *, siglus_preflight=False, siglus_inner=False):
     _require(_sha(manifest_pin), "MANIFEST_PIN_UNAVAILABLE")
     _require(type(password) is str and 0 < len(password) <= 1024 and "\0" not in password, "PASSWORD_UNAVAILABLE")
     assets = release.assets()
@@ -431,10 +474,37 @@ def prepare(release, manifest_pin, password, workspace, *, siglus_preflight=Fals
                          "CIPHERTEXT_UNVERIFIED")
             _decrypt(sealed, pending, plain, password, siglus_preflight=siglus_preflight)
             os.replace(pending, workspace / "payload.zip")  # Same private filesystem.
+        if siglus_inner:
+            payload = workspace / "payload.zip"
+            with payload.open("rb") as stream:
+                _require(os.fstat(stream.fileno()).st_size == plain["size"]
+                         and sha256_file(stream) == plain["sha256"], "PLAINTEXT_UNVERIFIED")
+                target, pin = _siglus_normal_candidate(stream, stage=workspace / "install")
+            payload.unlink()
+            return len(parts), target, pin
         return len(parts)
     except BaseException:
         shutil.rmtree(workspace)
         raise
+
+
+def sha256_file(stream):
+    digest = sha256()
+    while chunk := stream.read(BLOCK):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _run_direct(target, pin):
+    # -I normally excludes the script directory. Only the checked-in
+    # trusted runtime_compare source is admitted, never the game directory.
+    source = str(Path(__file__).resolve().parent / "runtime_compare")
+    sys.path.insert(0, source)
+    try:
+        from run_siglus_inner_direct import run_direct
+        return run_direct(target, pin)
+    finally:
+        sys.path.remove(source)
 
 
 def main():
@@ -443,7 +513,9 @@ def main():
     password = os.environ.pop(PASSWORD_ENV, "")
     manifest_pin = os.environ.pop(MANIFEST_ENV, "")
     preflight = os.environ.pop(SIGLUS_PREFLIGHT_ENV, "")
+    direct = os.environ.pop(SIGLUS_INNER_ENV, "")
     siglus = preflight == "true"
+    inner = direct == "true"
     try:
         owner = os.environ.get("GITHUB_REPOSITORY_OWNER")
         _require(os.environ.get("GITHUB_REPOSITORY") == "SMlc666/urgal"
@@ -453,18 +525,37 @@ def main():
                  and owner == "SMlc666" and os.environ.get("GITHUB_ACTOR") == owner
                  and os.environ.get("GITHUB_TRIGGERING_ACTOR") == owner, "TRUSTED_MAIN_REQUIRED")
         _require(preflight in ("", "false", "true"), "NORMAL_PREFLIGHT_MODE")
+        _require(direct in ("", "false", "true") and not (siglus and inner), "NORMAL_INNER_MODE")
+        _require(not inner or os.name == "nt", "NORMAL_INNER_REQUIRES_WINDOWS")
         scratch = Path(os.environ["RUNNER_TEMP"])
         _require(scratch.is_absolute() and scratch.is_dir() and not scratch.is_symlink(), "PRIVATE_WORKSPACE")
-        count = prepare(Release(token), manifest_pin, password, scratch / WORKSPACE, siglus_preflight=siglus)
+        workspace = (scratch.resolve(strict=True) if inner else scratch) / WORKSPACE
+        if inner:
+            prepared = False
+            try:
+                count, target, pin = prepare(Release(token), manifest_pin, password, workspace, siglus_inner=True)
+                prepared = True
+                receipt = _run_direct(target, pin)
+            finally:
+                if prepared:
+                    try:
+                        shutil.rmtree(workspace)
+                    except OSError:
+                        raise Refused("NORMAL_INNER_CLEANUP_UNVERIFIED") from None
+            print(f"SIGLUS_INNER_DIRECT={receipt} parts={count} duration_ms={round((monotonic() - started) * 1000)} frame=not_observed comparison=not_run")
+            return 0 if receipt.startswith("process_created ") else 2
+        count = prepare(Release(token), manifest_pin, password, workspace, siglus_preflight=siglus)
         receipt = ("SIGLUS_NORMAL_PREFLIGHT=ENTRY_METADATA_CANDIDATE startup=not_run comparison=not_run"
                    if siglus else "PRIVATE_ASSET=VERIFIED")
         print(f"{receipt} parts={count} duration_ms={round((monotonic() - started) * 1000)}")
         return 0
     except Refused as error:
-        print("SIGLUS_NORMAL_PREFLIGHT=" + str(error) + " startup=not_run comparison=not_run"
+        print("SIGLUS_INNER_DIRECT=" + str(error) + " frame=not_observed comparison=not_run"
+              if inner else "SIGLUS_NORMAL_PREFLIGHT=" + str(error) + " startup=not_run comparison=not_run"
               if siglus else "PRIVATE_ASSET=" + str(error))
     except Exception:
-        print("SIGLUS_NORMAL_PREFLIGHT=UNAVAILABLE startup=not_run comparison=not_run"
+        print("SIGLUS_INNER_DIRECT=UNAVAILABLE frame=not_observed comparison=not_run"
+              if inner else "SIGLUS_NORMAL_PREFLIGHT=UNAVAILABLE startup=not_run comparison=not_run"
               if siglus else "PRIVATE_ASSET=UNAVAILABLE")
     return 2
 

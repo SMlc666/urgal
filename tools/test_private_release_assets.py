@@ -122,8 +122,9 @@ class PrivateReleaseTests(unittest.TestCase):
         self.assertEqual(provider.prepare(), 3)
         output = self.workspace / "payload.zip"
         self.assertEqual(output.read_bytes(), plain)
-        self.assertEqual(stat.S_IMODE(self.workspace.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(self.workspace.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
         self.assertEqual([p.name for p in self.workspace.iterdir()], ["payload.zip"])
         self.assertEqual([host for host, _, _, _ in provider.calls], [v.API, v.API, *[v.API, CDN] * 3])
         for host, method, _, headers in provider.calls:
@@ -377,6 +378,50 @@ class SiglusNormalPreflightTests(unittest.TestCase):
             self.assertFalse({v.SIGLUS_PREFLIGHT_ENV, v.TOKEN_ENV, v.PASSWORD_ENV, v.MANIFEST_ENV}
                              & set(os.environ))
         return code, out.getvalue(), provider.calls
+
+    def test_direct_inner_stages_only_verified_original_installation_subtree(self):
+        names = ("fixture/Start.exe", "fixture/StartData/GameData/data/SiglusEngine.exe",
+                 "fixture/StartData/GameData/data/Gameexe.dat", "fixture/StartData/GameData/data/Scene.pck",
+                 "fixture/StartData/GameData/dependency.dll", "unrelated/other.txt")
+        plain = _normal_zip(names, zip64=True)
+        _, chunks, doc = _fixture(inner=plain)
+        workspace = self.workspace.resolve()
+        provider = Provider(doc, chunks, workspace)
+        count, target, pin = v.prepare(v.Release(FIXTURE_TOKEN, connection=provider.connect),
+                                      _pin(provider.manifest), FIXTURE_PASSWORD, workspace, siglus_inner=True)
+        self.assertEqual(count, 3)
+        self.assertEqual(target, workspace.joinpath("install", *names[1].split("/")))
+        for name in names[:-1]:
+            self.assertEqual(workspace.joinpath("install", *name.split("/")).read_bytes(),
+                             b"generated metadata-only member")
+        self.assertFalse((workspace / "install/unrelated").exists())
+        self.assertFalse((workspace / "payload.zip").exists())
+        self.assertEqual(pin, _pin(target.read_bytes()))
+
+    def test_direct_inner_unsafe_archive_refuses_before_any_member_open(self):
+        plain = _normal_zip((*_NORMAL, "../escape"))
+        _, chunks, doc = _fixture(inner=plain)
+        provider = Provider(doc, chunks, self.workspace)
+        with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("unsafe member opened")):
+            with self.assertRaisesRegex(v.Refused, "^NORMAL_ARCHIVE_UNSAFE$"):
+                v.prepare(v.Release(FIXTURE_TOKEN, connection=provider.connect),
+                          _pin(provider.manifest), FIXTURE_PASSWORD, self.workspace, siglus_inner=True)
+        self.assertFalse(self.workspace.exists())
+
+    def test_direct_mode_requires_owner_and_exclusive_option_before_transport(self):
+        env = {v.TOKEN_ENV: FIXTURE_TOKEN, v.PASSWORD_ENV: FIXTURE_PASSWORD, v.MANIFEST_ENV: "f" * 64,
+               v.SIGLUS_INNER_ENV: "true", v.SIGLUS_PREFLIGHT_ENV: "true",
+               "GITHUB_REPOSITORY": "SMlc666/urgal", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_REF": v.WORKFLOW_REF,
+               "GITHUB_REPOSITORY_OWNER": "SMlc666", "GITHUB_ACTOR": "SMlc666",
+               "GITHUB_TRIGGERING_ACTOR": "SMlc666", "RUNNER_TEMP": self.temp.name}
+        for changed, reason in (({}, "NORMAL_INNER_MODE"),
+                                ({"GITHUB_ACTOR": "foreign"}, "TRUSTED_MAIN_REQUIRED")):
+            with patch.dict(os.environ, {**env, **changed}, clear=True), patch.object(v, "Release") as provider, redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(v.main(), 2)
+                self.assertEqual(log.getvalue(), f"SIGLUS_INNER_DIRECT={reason} frame=not_observed comparison=not_run\n")
+                provider.assert_not_called()
+        self.assertFalse(self.workspace.exists())
 
     def test_opt_in_reuses_real_encrypted_fixture_transport_only(self):
         plain = _normal_zip()
