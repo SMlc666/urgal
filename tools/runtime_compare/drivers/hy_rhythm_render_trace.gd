@@ -184,6 +184,41 @@ func _anchor(name: String, t_us: int, values: Dictionary = {}) -> void:
 	_samples.append(out)
 
 
+static func hit_phase_credit(mc: HyMusicuController, target: Dictionary, pcm_pos: int,
+		key: String, tier: int, delta: int) -> int:
+	if (pcm_pos != target.get("pcm_pos") or key != target.get("key") or tier != HyMusicuController.Judgment.GREAT
+			or delta != 35 or mc.score != 35 or target.get("judgment") != tier or not target.get("judged", false)
+			or target.get("hit_visual_tick", -1) != mc._visual_tick
+			or not is_finite(mc._visual_fraction) or mc._visual_fraction < 0.0 or mc._visual_fraction >= 1.0):
+		return -1
+	var occurrences := 0
+	for row: Dictionary in mc.notes:
+		occurrences += int(is_same(row, target))
+	return floori(mc._visual_fraction * 1_000_000.0 / HyMusicuController.VISUAL_TICKS_PER_SECOND) if occurrences == 1 else -1
+
+
+func retained_hit_frame(seq: int, judgment_us: int) -> bool:
+	if _first_seq < 0 or _overflow or _closed:
+		return false
+	for sample: Dictionary in _samples:
+		if (sample.kind == "frame" and sample.seq == seq - _first_seq
+				and sample.t_us >= judgment_us and sample.get("crop") is Image):
+			return true
+	return false
+
+
+static func hit_phase_frame_matches(records: Array[Dictionary], seq: int, judgment_us: int) -> bool:
+	# The final deferred optical sample must agree with this exact submitted
+	# occurrence. Layout and a mutable framebuffer read alone are not pixels.
+	var matches := 0
+	for record in records:
+		if record.kind == "frame" and record.seq == seq:
+			if record.t_us < judgment_us or record.get("note_dy") != FIRST_BOUNCE_PX:
+				return false
+			matches += 1
+	return matches == 1
+
+
 func has_frames() -> bool:
 	return _frame_count > 0
 

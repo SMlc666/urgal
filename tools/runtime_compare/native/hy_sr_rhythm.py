@@ -244,6 +244,35 @@ def decode_keyed(message, data, *, target, offer, dispatch):
     return {k: v for k, v in fields.items() if k != "keyed_receipt"}, times
 
 
+HIT_PHASE_PREFIX = "hit_phase:"
+
+
+def hit_phase_marker(side, value):
+    """Fixed diagnostic values only; never native-pointer, timestamp or paint inference."""
+    if type(value) is not str or not value.startswith(HIT_PHASE_PREFIX + side + ":"):
+        return None
+    values = value[len(HIT_PHASE_PREFIX + side + ":"):].split(":")
+    if (side == "original" and len(values) == 2 and values[0] in ("0", "1", "2", "3", "4")
+            and values[1] in ("1", "2", "3", "4", "5")):
+        return {"delivered_ticks": "4_plus" if values[0] == "4" else int(values[0]),
+                "post_perform_draw_state": int(values[1]), "row_paint": "unverified"}
+    if (side == "godot" and len(values) == 2 and values[1] == "0" and len(values[0]) <= 5
+            and values[0].isascii() and values[0].isdecimal()):
+        credit = int(values[0])
+        if str(credit) == values[0] and 0 <= credit <= 33333:
+            return {"visual_credit_us": credit, "first_submit_ticks_after_hit": 0, "row_paint": "verified"}
+    return None
+
+
+def keyed_hit_phase(message):
+    """Only called after independently validating the existing native join."""
+    value = message["payload"]["fields"]["keyed_receipt"].get("hit_phase")
+    if (type(value) is list and len(value) == 2 and _integer(value[0], 4)
+            and type(value[1]) is int and 1 <= value[1] <= 5):
+        return HIT_PHASE_PREFIX + "original:" + ":".join(map(str, value))
+    return None
+
+
 def decode_keyed_observation(message, data, *, target, offer, dispatch):
     """Return native anchor times and clock classification, never an attributable award."""
     _, times, relation = _decode_keyed(message, data, target, offer, dispatch, observational=True)
@@ -269,7 +298,8 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
             or type(offer) is not dict
             or not all(_integer(offer.get(k)) for k in ("worker", "window", "sequence", "tick"))
             or not _integer(offer.get("sampled_us"), 2**53 - 1)
-            or type(r) is not dict or r.keys() != (receipt_keys | {"clock"} if observational else receipt_keys)
+            or type(r) is not dict or not (r.keys() in (receipt_keys | {"clock"}, receipt_keys | {"clock", "hit_phase"})
+                                           if observational else r.keys() == receipt_keys)
             or not all(_integer(r[k]) and r[k] == offer[k] for k in ("worker", "window"))
             or not all(_integer(r[k], 2**53 - 1) for k in ("input_us", "judgment_us"))):
         raise RhythmUnavailable("first_l_receipt_unverified")

@@ -23,8 +23,8 @@ from native.hy_sr_canvas import KEYED_OPTICS_WITNESSES
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
 from native.hy_sr_ui_pump import INSTALL_REFUSALS as UI_INSTALL_REFUSALS
-from native.hy_sr_rhythm import (COARSE_OBSERVATION, INSTALL_REFUSALS, KEYED_ADMISSION_PREFIX, KEYED_OBSERVED,
-                                 OPPORTUNITY_STATES, keyed_admission)
+from native.hy_sr_rhythm import (COARSE_OBSERVATION, HIT_PHASE_PREFIX, INSTALL_REFUSALS, KEYED_ADMISSION_PREFIX,
+                                 KEYED_OBSERVED, OPPORTUNITY_STATES, hit_phase_marker, keyed_admission)
 from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -166,6 +166,7 @@ class _Output:
         self.stderr_owned = False
         self.selector = {}
         self.key_admission = None
+        self.hit_phase = None
         self.opportunity = None
         self.selector_at = None
         self.play_released_at = None
@@ -208,6 +209,15 @@ class _Output:
                                 self.key_admission = keyed_admission(value) or False
                             else:
                                 self.key_admission = False
+                        elif self.keyed and value.startswith(HIT_PHASE_PREFIX):
+                            qualified = len(self.events) == 3
+                            if self.side == "original":
+                                qualified &= (self.play_released_at is not None and self.observational
+                                              and self.key_admission is None)
+                            else:
+                                qualified &= self.great_receipt and len(self.packets) == 1
+                            self.hit_phase = (hit_phase_marker(self.side, value) or False
+                                              if self.hit_phase is None and qualified else False)
                         elif self.side == "original" and self.events:
                             self._selector_refusal(value)
                     elif self.keyed and self.side == "godot" and line.startswith(GODOT_GREAT_RESULT):
@@ -527,6 +537,10 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                 pass  # No summary without two valid, independently closed sources.
             else:
                 outcome[0]["keyed_motion_observation"] = {"status": "observed_trace_only", **optics}
+                if all(optics[k] == "observed_excursion_return" for k in ("original_motion", "godot_motion")):
+                    phase = {side: out.hit_phase or {"status": "unobserved"} for side, out in outputs.items()}
+                    if any(out.hit_phase for out in outputs.values()):
+                        outcome[0]["hit_phase_observation"] = phase
     if outcome[1] == 2 and "scores" not in outcome[0]:
         phases = {side: out.phase for side, out in outputs.items() if out.phase is not None}
         if phases:
@@ -676,7 +690,8 @@ def _mark(name):
 
 def _child_phase(category):
     if type(category) is str and (category in CHILD_PHASES or selector_diagnostic(category) is not None
-                                  or is_selector_hover_probe_phase(category) or keyed_admission(category) is not None):
+                                  or is_selector_hover_probe_phase(category) or keyed_admission(category) is not None
+                                  or hit_phase_marker("original", category) is not None):
         # Only the coordinator's verified fixed diagnostics leave child stdout.
         print(CHILD_PHASE.decode("ascii") + category, flush=True)
 
@@ -949,7 +964,7 @@ def _profile(a, progress, evidence=None):
         if keyed:
             original[GREAT_ENV] = port[GREAT_ENV] = "1"
         if observational:
-            original[OBSERVE_GREAT_ENV] = "1"
+            original[OBSERVE_GREAT_ENV] = port[OBSERVE_GREAT_ENV] = "1"
         if opportunity:
             original[OPPORTUNITY_ENV] = "1"
         error = _prepare(game, godot, codec, run, port, progress, evidence)

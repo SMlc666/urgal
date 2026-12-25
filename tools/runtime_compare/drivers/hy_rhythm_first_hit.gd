@@ -4,12 +4,22 @@ extends "res://tools/runtime_compare/drivers/hy_rhythm_natural.gd"
 const R := preload("res://engines/kogado_hy/hy_musicu_renderer.gd")
 const MOTION_SETTLED := 0
 const MOTION_FIRST_DRAW := 16
+var _hit_phase := -1
+var _hit_phase_seq := -1
+var _hit_phase_judgment_us := -1
+
+func _emit_trace(records: Array[Dictionary]) -> void:
+	if _hit_phase >= 0 and not RenderTrace.hit_phase_frame_matches(records, _hit_phase_seq, _hit_phase_judgment_us):
+		_hit_phase = -1
+	super._emit_trace(records)
 
 func _end(stage: String, receipt: Dictionary = {}) -> void:
 	if _host != null:
 		_host.stop_game()
 	if not receipt.is_empty() and _paired_open and OS.get_environment("URGAL_HY_PAIR_FIRST_L_GREAT") == "1":
 		print("HY_PAIR_FIRST_L_RECEIPT=viewport_edge")
+		if _hit_phase >= 0:
+			print("HY_PAIR_CHILD=hit_phase:godot:%d:0" % _hit_phase)
 	print("HY_RHYTHM_PORT_KEY=" + (stage if receipt.is_empty() else JSON.stringify(receipt)))
 	quit(2 if receipt.is_empty() else 0)
 
@@ -97,6 +107,24 @@ func _keyed_frame(p: KogadoHyMainPlayer, mc: HyMusicuController,
 	var seq := p.framebuffer.perf_submit_sequence
 	var hit_tick := mc._visual_tick
 	var score := mc.score
+	var phase := {"commits": 0, "credit": -1, "submit": -1}
+	var diagnose := (_paired_open and _render_trace != null
+		and OS.get_environment("URGAL_HY_PAIR_FIRST_L_OBSERVATION") == "1")
+	var on_commit := func(pcm: int, key: String, tier: int, delta: int, t_us: int) -> void:
+		phase.commits += 1
+		phase.credit = RenderTrace.hit_phase_credit(mc, row, pcm, key, tier, delta)
+		phase.judgment_us = t_us
+	var on_layout := func(fb: UrgalFramebuffer, chart: HyMusicuController, submitted: int, layout: Dictionary) -> void:
+		if (phase.commits == 1 and phase.credit >= 0 and fb == p.framebuffer and chart == mc
+				and submitted == seq + 1 and layout.get("source_chart") == mc
+				and _render_trace.retained_hit_frame(submitted, phase.judgment_us)):
+			var scope := RenderTrace.note_crop_scope(layout, row, fb.surface.image.get_size())
+			if scope.has("bounds"):
+				phase.submit = submitted
+				phase.bounds = scope.bounds
+	if diagnose:
+		mc.note_committed.connect(on_commit)
+		render.musicu_note_layout_submitted.connect(on_layout)
 	for edge: bool in [true, false]:
 		var key := InputEventKey.new()
 		key.keycode = KEY_L
@@ -104,6 +132,9 @@ func _keyed_frame(p: KogadoHyMainPlayer, mc: HyMusicuController,
 		key.unicode = 108
 		key.pressed = edge
 		root.push_input(key, true)
+	if diagnose:
+		mc.note_committed.disconnect(on_commit)
+		render.musicu_note_layout_submitted.disconnect(on_layout)
 	var awards := 0
 	for count: int in mc.counts.values():
 		awards += count
@@ -121,6 +152,13 @@ func _keyed_frame(p: KogadoHyMainPlayer, mc: HyMusicuController,
 	var motion := "unresolved"
 	if moved == [MOTION_FIRST_DRAW] and armed:
 		motion = "bounced"
+		var retained_bounds := Rect2i(after_base + Vector2i(0, RenderTrace.MIN_CAPTURE_DY),
+			glyph.get_size() + Vector2i(0, RenderTrace.MAX_CAPTURE_DY - RenderTrace.MIN_CAPTURE_DY))
+		if (diagnose and phase.commits == 1 and phase.credit >= 0
+				and phase.submit == p.framebuffer.perf_submit_sequence and phase.get("bounds") == retained_bounds):
+			_hit_phase = phase.credit
+			_hit_phase_seq = phase.submit - _render_trace._first_seq
+			_hit_phase_judgment_us = phase.judgment_us
 	elif moved == [MOTION_SETTLED]:
 		motion = "stationary_first_draw"
 	return {"trigger": "key", "tier": int(row.judgment),

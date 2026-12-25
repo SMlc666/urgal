@@ -42,20 +42,49 @@ func _case(kind: String) -> void:
 	mc.set_clock_pcm(NOTE)
 	_draw(fb, glyph, mc.current_pcm_pos, 0)
 	fb.present()
+	var phase := {"credit": -1, "commit_us": -1}
+	var target := mc.notes[0]
+	var on_commit := func(pcm: int, key: String, tier: int, delta: int, t_us: int) -> void:
+		phase.credit = Trace.hit_phase_credit(mc, target, pcm, key, tier, delta)
+		phase.commit_us = t_us
+		_need(Trace.hit_phase_credit(mc, target.duplicate(true), pcm, key, tier, delta) == -1,
+			"Equal copy is not actual chart-row occurrence")
+	if kind == "hit":
+		mc.advance_visual(0.5 / 30.0)
+		mc.note_committed.connect(on_commit)
 	if kind != "miss":
 		mc.handle_key_press("l")
 	else:
 		mc.set_clock_pcm(NOTE + M.WIN_BAD)
+	if kind == "hit":
+		mc.note_committed.disconnect(on_commit)
+		_need(phase.credit == 16666 and phase.commit_us >= 0, "Actual commit fractional phase (half tick)")
+		_need(not trace.retained_hit_frame(fb.perf_submit_sequence, phase.commit_us), "Pre-hit CPU frame cannot certify a hit")
 	var offsets := {
 		"hit": [16, 12, 8, 4, 0], "reverse": [-16, -12, -8, -4, 0],
 		"overshoot": [24, 16, 8, 4, 0],
 	}.get(kind, [0, 0, 0, 0, 0]) as Array
 	for dy: int in offsets:
+		if kind == "hit":
+			_need(mc.note_visual_y(target) == dy, "Actual 30Hz controller state matches generated pose")
 		_draw(fb, glyph, mc.current_pcm_pos, dy)
 		fb.present()
+		if kind == "hit":
+			_need(trace.retained_hit_frame(fb.perf_submit_sequence, phase.commit_us), "Fresh actual CPU frame after commit")
+			_need(not trace.retained_hit_frame(fb.perf_submit_sequence + 1, phase.commit_us), "Never credit an unsubmitted frame")
+			mc.advance_visual(1.0 / 30.0)
 	# A mutation after the last present must not rewrite any retained frame.
 	_draw(fb, glyph, mc.current_pcm_pos, 13)
 	var frames: Array[Dictionary] = trace.finish()
+	if kind == "hit":
+		_need(Trace.hit_phase_frame_matches(frames, 1, phase.commit_us), "Exact final retained hit pixels qualify")
+		_need(not Trace.hit_phase_frame_matches(frames, 0, phase.commit_us), "Pre-hit frame cannot certify")
+		_need(not Trace.hit_phase_frame_matches(frames, 2, phase.commit_us), "Later pose cannot certify first draw")
+		var tampered: Array[Dictionary] = frames.duplicate(true)
+		for item in tampered:
+			if item.kind == "frame" and item.seq == 1:
+				item.erase("note_dy")
+		_need(not Trace.hit_phase_frame_matches(tampered, 1, phase.commit_us), "Unmatched pixels cannot inherit layout credit")
 	fb.present()
 	_need(trace.finish().is_empty(), kind + " disconnects")
 	_need(frames.size() == (8 if kind == "miss" else 9), kind + " bounded record count")
