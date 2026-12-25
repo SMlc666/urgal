@@ -479,16 +479,19 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
         nav.load()
         if native is not None:
             native.load()
-        extras = ((True, True, True, True) if first_l_keyed_observation else (True, True, True) if first_l_keyed else
-                  (True, True) if opportunity_clock is not None else (True,) if canvas is not None else ())
-        paired = (True,) if paired_start is not None else ()
+        # Frida RPC appends the optional binary payload (null for our
+        # requests). Supply every positional mode flag so it cannot occupy
+        # an omitted JS default. Neither provider changes its mode guards.
         try:
-            installed = nav.exports_sync.install(str(exe), config["tag"], predictive, *paired) is True
+            installed = nav.exports_sync.install(str(exe), config["tag"], predictive,
+                                                  paired_start is not None, False, False) is True
         except Exception:
             installed = False
         if not installed:
             return None, ui.install_failure(nav.exports_sync)
-        if native is not None and native.exports_sync.install(str(exe), config, *extras) is not True:
+        if native is not None and native.exports_sync.install(
+                str(exe), config, canvas is not None, opportunity_clock is not None,
+                first_l_keyed, first_l_keyed_observation, False) is not True:
             return None, rhythm.install_failure(native.exports_sync)
         progress("wait_title")
         device.resume(child)

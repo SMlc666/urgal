@@ -339,7 +339,7 @@ class HostTests(unittest.TestCase):
                                       first_l_keyed_observation=True)
                 self.assertEqual(result, (None,expected))
                 self.assertEqual(phases, ["attach","closed"])
-                nav.exports_sync.install.assert_called_once_with("SR.exe","SR01",False,True)
+                nav.exports_sync.install.assert_called_once_with("SR.exe","SR01",False,True,False,False)
                 nav.exports_sync.install_status.assert_called_once_with()
                 native.exports_sync.install.assert_not_called()
                 device.resume.assert_not_called()
@@ -385,7 +385,7 @@ class HostTests(unittest.TestCase):
                     nonlocal tick
                     row = prior_target()
                     if row and row["surface"] == "free_play_selector" and row["hovered"]:
-                        if ended_preview and device.paired != (True,):
+                        if ended_preview and device.paired != (True, False, False):
                             return None  # Model the legacy refused receipt; JS tests exercise real probe logic.
                         if late_selector_rpc:
                             tick += 2
@@ -542,10 +542,9 @@ class HostTests(unittest.TestCase):
         if canvas is not None:
             self.assertIn(("install",str(Path("/fixture/SR.exe")),False,True), device.actions)
         self.assertIn(("install", str(Path("/fixture/SR.exe")), True, mode == "predictive"), device.actions)
-        self.assertEqual(device.paired, (True,) if paired else ())
-        if opportunity is not None:
-            self.assertEqual(device.rhythm_options, (True, True, True, True) if keyed_observation
-                             else (True, True, True) if keyed else (True, True))
+        self.assertEqual(device.paired, (paired, False, False))
+        self.assertEqual(device.rhythm_options, (canvas is not None, opportunity is not None,
+                                                keyed, keyed_observation, False))
         self.assertEqual(device.actions[-2:], [("kill",41),("detach",)])
         self.assertEqual(stages[-1], "closed")
         return value, pressed, stages

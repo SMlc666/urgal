@@ -351,7 +351,7 @@ rpc.exports = {
 
         // JSON RPC represents the unused optional chart argument as null.
         installStage = 'navigation_scope';
-        if ((passiveTitle === true || pointerTitle === true) && navTag === null) navTag = undefined;
+        if (navTag === null) navTag = undefined;
         if (navTag !== undefined && (typeof navTag !== 'string' || !/^[A-Za-z0-9]{4}$/.test(navTag))) return false;
         installStage = 'free_play_probe';
         if (navTag !== undefined && typeof hySrFreePlayProbe !== 'function') return false;

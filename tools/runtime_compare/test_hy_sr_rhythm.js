@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, observed = false, clockFailure = '', retained = false} = {}) {
+function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, observed = false, clockFailure = '', retained = false, rpcArgs = null} = {}) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -102,7 +102,10 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         v.hySrCanvas = () => () => []; // Generated context: no native drawing or input.
     }
     vm.runInNewContext(source,v);
-    const installed = v.rpc.exports.install(mutation.installPath, role, captureCanvas, opportunity, keyed, observed, retained);
+    // The exact Frida RPC dispatcher appends no-binary requests' null
+    // data after the host's declared arguments, not JS undefined.
+    const args = rpcArgs ?? [captureCanvas, opportunity, keyed, observed, retained];
+    const installed = v.rpc.exports.install(mutation.installPath, role, ...args, null);
     word(0x5dc750,0x5882d0); word(0x5882d0,UNIT); word(UNIT,0x589a78);
     byte(UNIT+0x135,3); byte(UNIT+0x224,0); byte(UNIT+0x225,0); word(UNIT+0x238,0);
     const tag = [...role.tag].reduce((n, ch, i) => n | ch.charCodeAt(0) << (8*i), 0);
@@ -248,6 +251,21 @@ test('installation reports one fixed functional stage without weakening the exac
         assert.deepEqual(f.results,[]);
     }
     assert.equal(setup().installStatus(),'ready');
+});
+
+test('Frida trailing binary null cannot occupy an omitted rhythm mode', () => {
+    for (const [flags, options, expected] of [
+        [[], {}, false],
+        [[false,false,false,false,false], {}, true],
+        [[true,true,true,true], {captureCanvas:true,opportunity:true,keyed:true,observed:true}, false],
+        [[true,true,true,true,false], {captureCanvas:true,opportunity:true,keyed:true,observed:true}, true],
+        [[true,true,true,true,null], {captureCanvas:true,opportunity:true,keyed:true,observed:true}, false],
+        [[false,null,false,false,false], {}, false],
+    ]) {
+        const f = setup({},()=>{},{...options,rpcArgs:flags});
+        assert.equal(f.installed,expected,JSON.stringify(flags));
+        assert.equal(f.installStatus(),expected ? 'ready' : 'profile_scope');
+    }
 });
 
 test('retained natural emits a distinct actual closed first Perform before the existing first miss', () => {
