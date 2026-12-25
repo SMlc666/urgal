@@ -99,7 +99,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
     const forecast = {best: 0, inside_good: false, device_refused: false};
     const early = target.clock - 1764;
     let session = null, canvas = null, opportunity = null, coarse = false, frameSequence = 0;
-    let keyed = null, uptime, foreground, keyedOfferSent = false;
+    let keyed = null, uptime, coarseUptime, foreground, keyedOfferSent = false;
     function finish(value) {
         if (!terminal) {
             stage = typeof value === 'string' ? value : 'complete';
@@ -182,14 +182,22 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
         invariant(!address.isNull());
         const path = p => p.replace(/\\/g, '/').replace(/^\/\/\?\//, '').toLowerCase();
         const root = /^(.+)\/(?:system32|syswow64)\/kernel32\.dll$/.exec(path(kernel.path))?.[1];
-        const backing = Process.findModuleByAddress(address);
-        const file = backing && path(backing.path);
-        invariant(root && file && file.startsWith(root + '/')
-            && /^(?:system32|syswow64)\/[^/]+\.dll$/.test(file.slice(root.length + 1)));
+        const systemClock = p => {
+            const backing = Process.findModuleByAddress(p), file = backing && path(backing.path);
+            return root && file && file.startsWith(root + '/')
+                && /^(?:system32|syswow64)\/[^/]+\.dll$/.test(file.slice(root.length + 1));
+        };
+        invariant(systemClock(address));
         foreground = bind(Process.getModuleByName('user32.dll').getExportByName('GetForegroundWindow'),
             'pointer', []);
         if (observed) {
             uptime = bind(address, 'uint32', []);
+            // Optional independently sampled system clock, not a replacement
+            // for the native clock or a strict timestamp fence.
+            try {
+                const coarseAddress = kernel.getExportByName('GetTickCount');
+                if (systemClock(coarseAddress)) coarseUptime = bind(coarseAddress, 'uint32', []);
+            } catch (_) {}
         } else {
             const clock = bind(address, 'void', ['pointer']);
             const slot = Memory.alloc(8);
@@ -198,6 +206,15 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                 return Number(BigInt(slot.readU64().toString()) / 10000n & 0xffffffffn);
             };
         }
+    }
+
+    function clockSample() {
+        if (!coarseUptime) return [uptime()];
+        let before = null, after = null;
+        try { before = coarseUptime(); } catch (_) {}
+        const tick = uptime();
+        try { after = coarseUptime(); } catch (_) {}
+        return [tick, integer(before, 0, 0xffffffff) && before === after ? before : null];
     }
 
     // Existing read-only site after GetDeviceData returned, not the next poll.
@@ -239,9 +256,9 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             frame.opportunity = {...binding, sampled_us};
             if (firstLKeyed) {
                 bindKeyedClocks();
-                const window = foreground().toUInt32(), tick = uptime();
+                const window = foreground().toUInt32(), [tick, coarseTick] = clockSample();
                 if (!integer(window, 1, 0xffffffff)) { opportunity = 'foreground_refused'; return; }
-                Object.assign(frame.opportunity, {window, tick});
+                Object.assign(frame.opportunity, {window, tick, coarseTick});
             }
             return;
         }
@@ -272,7 +289,9 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
         const edges = Array.from({length:n}, (_, i) => edgeAt(frame.unit, i));
         invariant(edges.every(e => e[0] === scan));
         frame.poll = current;
-        const row = [frame.sequence, frame.ordinal++, uptime(), canvas.now(), edges];
+        const [tick, coarseTick] = clockSample();
+        const row = [frame.sequence, frame.ordinal++, tick, canvas.now(), edges];
+        if (coarseUptime) row.push(coarseTick);
         frame.keyPoll = row;
         keyed.polls.push(row);
         if (n === 0 && frame.award) keyed.closed = true;
@@ -300,12 +319,18 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             if (opportunity === 'offered') {
                 const fields = {worker:session.thread, sequence:frame.sequence, sampled_us, previous, current};
                 if (firstLKeyed) {
-                    const {window,tick} = frame.opportunity;
+                    const {window,tick,coarseTick} = frame.opportunity;
                     if (foreground().toUInt32() !== window) { opportunity = 'foreground_refused'; return; }
                     keyed = {device,vtable,entry,window,current,closed:false,
                         polls:[[frame.sequence,0,tick,sampled_us,[]]]};
                     Object.assign(fields,{window,tick});
-                    if (observed) fields.clock = 'winmm';
+                    if (observed) {
+                        fields.clock = coarseUptime ? 'winmm_coarse' : 'winmm';
+                        if (coarseUptime) {
+                            fields.coarse_tick = coarseTick;
+                            keyed.polls[0].push(coarseTick);
+                        }
+                    }
                 }
                 send({schema:1, event:'hy.rhythm.first-l-opportunity', fields});
                 if (firstLKeyed) keyedOfferSent = true;
@@ -464,7 +489,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     && sameKeyboard(frame.unit, keyed));
                 fields.keyed_receipt = {worker:session.thread, window:keyed.window,
                     polls:keyed.polls, consumed:a.edge, input_us:a.inputUs, judgment_us:a.timeUs};
-                if (observed) fields.keyed_receipt.clock = 'winmm';
+                if (observed) fields.keyed_receipt.clock = coarseUptime ? 'winmm_coarse' : 'winmm';
             } else if (firstLOpportunity) {
                 fields.opportunity = opportunity || (coarse ? 'cadence_noncomparable' : 'missing');
             }

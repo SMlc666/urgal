@@ -3,7 +3,7 @@ from pathlib import Path
 
 from hy_first_l_provenance import (
     BUFFERED_GREAT_REFUSALS, OBSERVED_EDGE_TICK_REFUSALS, Attempt, Edge, NativeCommit, Poll,
-    buffered_great_refusal, certify)
+    buffered_great_refusal, coarse_bucket_great_observed, certify)
 from .windows_game_input import FIRST_L_SUBMISSIONS, FirstLDispatch, FirstLObservedDispatch
 from .hy_rhythm_receipt import Judgment, Result, Row, Score, Tier, Trigger, reduce_note
 
@@ -35,6 +35,7 @@ OPPORTUNITY_EVENT = "hy.rhythm.first-l-opportunity"
 OPPORTUNITY_STATES = frozenset({"delivered_fresh", "missing", "transport_missing", "stale",
                                 "refused", "cadence_noncomparable"})
 KEYED_ADMISSION_PREFIX = "keyed_admission:"
+COARSE_OBSERVATION = "coarse_bucket_unattributed"
 _OBSERVATION_JOIN_STAGES = frozenset(
     f"judgment_join_{reason}" for reason in BUFFERED_GREAT_REFUSALS | {"dispatch_unavailable", "qpc_unverified"})
 KEYED_RECEIPT_STAGES = _OBSERVATION_JOIN_STAGES | {
@@ -122,9 +123,12 @@ def decode_opportunity(message, data, *, keyed=False, observational=False):
         keys |= {"window", "tick"}
     if observational:
         keys |= {"clock"}
+        if type(f) is dict and f.get("clock") == "winmm_coarse":
+            keys |= {"coarse_tick"}
     if (type(f) is not dict or f.keys() != keys
-            or (observational and (not keyed or f["clock"] != "winmm"))
-            or any(type(f[k]) is not int for k in keys - {"clock"})
+            or (observational and (not keyed or f["clock"] not in ("winmm", "winmm_coarse")))
+            or ("coarse_tick" in keys and f["coarse_tick"] is not None and not _integer(f["coarse_tick"]))
+            or any(type(f[k]) is not int for k in keys - {"clock", "coarse_tick"})
             or not all(0 < f[k] < 2**32 for k in ("worker", "sequence"))
             or not 0 <= f["sampled_us"] < 2**53
             or not 869395 - 1764 <= f["previous"] < f["current"] <= 869395):
@@ -204,6 +208,11 @@ def keyed_admission(phase):
         return None
     admission = {"host":host, "source":source, "native":native, "dispatch":dispatch, "submission":submission}
     if len(values) == 6:
+        if values[5] == COARSE_OBSERVATION:
+            if (native not in KEYED_OBSERVED.values()
+                    or (host, source, dispatch, submission) != ("delivered_fresh", "offered", "submitted", "returned_full")):
+                return None
+            return {**admission, "clock_relation": COARSE_OBSERVATION, "host_attributed": False}
         if (values[5] not in KEYED_RECEIPT_STAGES or (host, source, native, dispatch, submission) !=
                 ("delivered_fresh", "unobserved", "unobserved", "submitted", "returned_full")):
             return None
@@ -231,14 +240,14 @@ def _edge(value):
 
 def decode_keyed(message, data, *, target, offer, dispatch):
     """Join the typed local native record to the strict one-dose fence."""
-    fields, times = _decode_keyed(message, data, target, offer, dispatch, observational=False)
+    fields, times, _ = _decode_keyed(message, data, target, offer, dispatch, observational=False)
     return {k: v for k, v in fields.items() if k != "keyed_receipt"}, times
 
 
 def decode_keyed_observation(message, data, *, target, offer, dispatch):
-    """Return anchor times only; not an attributable award."""
-    _, times = _decode_keyed(message, data, target, offer, dispatch, observational=True)
-    return times
+    """Return native anchor times and clock classification, never an attributable award."""
+    _, times, relation = _decode_keyed(message, data, target, offer, dispatch, observational=True)
+    return times, relation
 
 
 def _decode_keyed(message, data, target, offer, dispatch, *, observational):
@@ -268,8 +277,14 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
             or not 0 <= dispatch.start_us - offer["sampled_us"] <= 8000
             or not 0 <= dispatch.end_us - dispatch.start_us <= 8000):
         refuse("qpc_unverified")
+    coarse = False
+    relation = None
     if observational:
-        if r["clock"] != "winmm" or offer.get("clock") != "winmm":
+        if r["clock"] not in ("winmm", "winmm_coarse") or offer.get("clock") != r["clock"]:
+            raise RhythmUnavailable("first_l_receipt_unverified")
+        coarse = r["clock"] == "winmm_coarse"
+        if coarse != ("coarse_tick" in offer) or (coarse and offer["coarse_tick"] is not None
+                                                     and not _integer(offer["coarse_tick"])):
             raise RhythmUnavailable("first_l_receipt_unverified")
     elif "clock" in offer or not _integer(dispatch.lower_tick):
         raise RhythmUnavailable("first_l_receipt_unverified")
@@ -280,21 +295,26 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
         raise RhythmUnavailable("first_l_receipt_unverified")
     polls, matching_stamp, last_us = [], None, offer["sampled_us"]
     for row in rows:
-        if (type(row) is not list or len(row) != 5 or not all(_integer(x) for x in row[:3])
-                or not _integer(row[3], 2**53 - 1) or type(row[4]) is not list or len(row[4]) > 2):
+        if (type(row) is not list or len(row) != (6 if coarse else 5)
+                or not all(_integer(x) for x in row[:3])
+                or not _integer(row[3], 2**53 - 1) or type(row[4]) is not list or len(row[4]) > 2
+                or (coarse and row[5] is not None and not _integer(row[5]))):
             raise RhythmUnavailable("first_l_receipt_unverified")
         if not last_us <= row[3] <= dispatch.start_us + 50_000:
             refuse("qpc_unverified")
-        frame, ordinal, tick, last_us, edges = row
+        frame, ordinal, tick, last_us, edges = row[:5]
         if not observational:
             # Preserve the original strict-mode clock check.
             elapsed_ms = (tick - offer["tick"]) & 0xffffffff
             if abs(elapsed_ms * 1000 - (last_us - offer["sampled_us"])) > 2500:
                 raise RhythmUnavailable("first_l_receipt_unverified")
-        polls.append(Poll(1, frame, ordinal, tick, 0, tuple(_edge(e) for e in edges)))
+        polls.append(Poll(1, frame, ordinal, tick, 0, tuple(_edge(e) for e in edges), row[5] if coarse else None))
         if [frame, ordinal] == consumed[:2]:
             matching_stamp = last_us
-    if rows[0] != [offer["sequence"], 0, offer["tick"], offer["sampled_us"], []] or matching_stamp is None:
+    first_poll = [offer["sequence"], 0, offer["tick"], offer["sampled_us"], []]
+    if coarse:
+        first_poll.append(offer["coarse_tick"])
+    if rows[0] != first_poll or matching_stamp is None:
         raise RhythmUnavailable("first_l_receipt_unverified")
     if not dispatch.start_us < matching_stamp <= r["input_us"] or r["judgment_us"] > last_us:
         refuse("qpc_unverified")
@@ -303,7 +323,15 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
     if observational:
         # Native ticks only sanity-check the actual buffer sequence, not the host request.
         if reason := buffered_great_refusal(tuple(polls), commit):
-            refuse(reason)
+            # Only the exact full structural before-empty refusal can be
+            # refined by a measured stable coarse bucket. The host request
+            # is NOT identified by equality, regardless of which path passed.
+            if (reason != "edge_tick_before_empty" or not coarse
+                    or matching_stamp < dispatch.end_us
+                    or not coarse_bucket_great_observed(tuple(polls), commit,
+                                                        dispatch.coarse_before, dispatch.coarse_after)):
+                refuse(reason)
+            relation = COARSE_OBSERVATION
     else:
         # The last successful drain closes the strict fence. The actual
         # request's timestamp bucket stays inconclusive.
@@ -311,7 +339,7 @@ def _decode_keyed(message, data, target, offer, dispatch, *, observational):
                          tuple(polls), commit)
         if not result.attributed_hit:
             raise RhythmUnavailable("first_l_receipt_unverified")
-    return fields, (r["input_us"], r["judgment_us"])
+    return fields, (r["input_us"], r["judgment_us"]), relation
 
 
 def opportunity_result(source, receipt):

@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, observed = false, clockFailure = '', retained = false, rpcArgs = null} = {}) {
+function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, observed = false, clockFailure = '', retained = false, rpcArgs = null, coarseReads = null} = {}) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -65,13 +65,15 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         send: x => results.push(JSON.parse(JSON.stringify(x)))};
     let qpc = 1000000, hwnd = 99;
     if (keyed) {
-        const address = 0x13000000, lookup = mutation.Process.findModuleByAddress;
+        const address = 0x13000000, coarseAddress = 0x13000010, lookup = mutation.Process.findModuleByAddress;
         const backing = observed ? 'winmm.dll' : 'KernelBase.dll';
         mutation.Process.findModuleByAddress = p => p.toUInt32() === address ?
             {path:(clockFailure === 'foreign' ? 'D:/fake/System32/' : 'C:/Windows/SysWOW64/') + backing}
-            : lookup(p);
+            : p.toUInt32() === coarseAddress ? {path:(clockFailure === 'coarse_foreign'
+                ? 'D:/fake/System32/' : 'C:/Windows/SysWOW64/') + 'KernelBase.dll'} : lookup(p);
         mutation.Process.getModuleByName = dll => ({
-            path:'C:/Windows/System32/' + dll, getExportByName:name => name
+            path:'C:/Windows/System32/' + dll,
+            getExportByName:name => name === 'GetTickCount' ? ptr(coarseAddress) : name
         });
         v.Memory = {alloc:() => ({readU64:() => BigInt(qpc) * 10n}), allocUtf16String:s => s, allocUtf8String:s => s};
         v.NativeFunction = function(name, result, args, opts) {
@@ -91,6 +93,10 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
                 assert.equal(result, observed ? 'uint32' : 'void');
                 assert.equal(args.join(','), observed ? '' : 'pointer');
                 return observed ? () => 1000 : () => {};
+            }
+            if (typeof name === 'object' && name.toUInt32() === coarseAddress) {
+                assert.equal(result,'uint32'); assert.equal(args.length,0);
+                return () => coarseReads ? coarseReads.shift() : 996;
             }
             if (name === 'GetForegroundWindow') return () => ptr(hwnd);
             throw new Error('unmodeled native API');
@@ -153,7 +159,7 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         exit();
     }
     function playedL({count=2, close=true, result=0, tier=3, lostFocus=false, wrongWorker=false,
-                      corruptRecord=false}={}) {
+                      corruptRecord=false, edgeTick=1007}={}) {
         qpc += 13000;
         const endFrame = frame();
         word(EBP-0x30, clock + 600);
@@ -163,7 +169,7 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
             word(data-4,scan); word(data,keyDown ? 0x80 : 0);
             word(data+4,tick); word(data+8,seq);
         };
-        fillEdge(0,true,1007,70); fillEdge(1,false,1007,72);
+        fillEdge(0,true,edgeTick,70); fillEdge(1,false,edgeTick,72);
         if (lostFocus) hwnd++;
         poll({count,result,tid:wrongWorker ? 13 : 11});
         if (corruptRecord) word(SLICE+8,80); // Same slot with different immutable identity.
@@ -549,13 +555,37 @@ test('explicit observation uses the separate real-API clock shape without creati
     assert.equal(f.installed, true);
     f.start(); f.observeFrame(f.clock-1600,3);
     f.observeFrame(f.clock-600,3,{commitDelayUs:250});
-    assert.equal(candidate(f)[0].fields.clock, 'winmm');
+    assert.equal(candidate(f)[0].fields.clock, 'winmm_coarse');
     assert.equal(candidate(f)[0].fields.tick, 1000);
+    assert.equal(candidate(f)[0].fields.coarse_tick, 996);
     f.playedL();
     const proof = f.results.at(-1).fields.keyed_receipt;
-    assert.equal(proof.clock, 'winmm');
+    assert.equal(proof.clock, 'winmm_coarse');
     assert.deepEqual(proof.polls.map(poll => poll[2]), [1000,1000,1000]);
+    assert.deepEqual(proof.polls.map(poll => poll[5]), [996,996,996]);
     assert.deepEqual(proof.consumed,[3,0,0,[0x26,true,1007,70]]);
+    const earlier = setup({}, undefined, options);
+    earlier.start(); earlier.observeFrame(earlier.clock-1600,3);
+    earlier.observeFrame(earlier.clock-600,3,{commitDelayUs:250});
+    earlier.playedL({edgeTick:996});
+    const earlierProof = earlier.results.at(-1).fields.keyed_receipt;
+    assert.deepEqual(earlierProof.consumed,[3,0,0,[0x26,true,996,70]]);
+    assert(earlierProof.polls.every(p => p[5]===996));
+
+    const crossing = setup({}, undefined, {...options, coarseReads:[996,997,997,997,997,998]});
+    crossing.start(); crossing.observeFrame(crossing.clock-1600,3);
+    crossing.observeFrame(crossing.clock-600,3,{commitDelayUs:250});
+    assert.equal(candidate(crossing)[0].fields.coarse_tick,null);
+    crossing.playedL();
+    assert.deepEqual(crossing.results.at(-1).fields.keyed_receipt.polls.map(poll => poll[5]),
+        [null,997,null]);
+    const partial = setup({}, undefined, {...options, clockFailure:'coarse_foreign'});
+    partial.start(); partial.observeFrame(partial.clock-1600,3);
+    partial.observeFrame(partial.clock-600,3,{commitDelayUs:250});
+    assert.equal(candidate(partial)[0].fields.clock,'winmm');
+    assert.equal(candidate(partial)[0].fields.coarse_tick,undefined);
+    partial.playedL();
+    assert(partial.results.at(-1).fields.keyed_receipt.polls.every(p => p.length===5));
     const wrong = setup({}, undefined, {...options, clockFailure:'foreign'});
     wrong.start();
     assert.deepEqual(wrong.results,[keyedTerminal('first_l_observer_clock_unavailable','unobserved')]);
