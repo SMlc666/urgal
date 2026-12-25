@@ -317,10 +317,18 @@ func _test_multi_engine_ui_habits_and_lifecycle(tmp: String) -> void:
 	view._settings_panel._theme_light.pressed.emit()
 	await process_frame
 
+	var launched_identity := host.registry.detect_game(hy)
+	var launch_write := ui_cfg + ".new"
+	_check(DirAccess.make_dir_absolute(launch_write) == OK, "Block the initial library registration write")
 	view._primary.pressed.emit()
 	await _wait_ready(view)
 	_check(host.active_engine != null and host.active_engine.get_engine_id() == "kogado_hy" and not view.visible,
 		"Launch Hy into active session")
+	_check(view.store.get_game(tree_hy).is_empty(), "A failed initial registration must not publish a ghost row")
+	_check(DirAccess.remove_absolute(launch_write) == OK, "Leave the live game running and restore library writes")
+	# UI metadata can move on independently; the checkpoint belongs to the launched installation.
+	view._last_title = "Unrelated shelf title"
+	view._last_engine_id = "unrelated_engine"
 
 	# P1-1: Hy in-game / modal Back must NOT trigger exit toast or exit
 	var hy_player: Variant = host.active_player
@@ -338,6 +346,11 @@ func _test_multi_engine_ui_habits_and_lifecycle(tmp: String) -> void:
 	after_ckpt.load_store()
 	_check(int(after_ckpt.get_game(tree_hy).get("play_seconds", 0)) == 31,
 		"Periodic checkpoint persists playtime to disk while running")
+	var registered := after_ckpt.get_game(tree_hy)
+	_check(launched_identity.matched and String(registered.get("engine_id", "")) == String(launched_identity.engine_id)
+		and String(registered.get("game_id", "")) == String(launched_identity.game_id)
+		and String(registered.get("title", "")) == String(launched_identity.title),
+		"Recovering the first checkpoint must persist the exact launched title and identity, not a blank or current UI row")
 
 	fake_now[0] += 15000 # +15s foreground before pause
 	var blocked_write := ui_cfg + ".new"

@@ -63,6 +63,7 @@ var _palette: Dictionary = ThemeUtil.LIGHT
 var _applied_dark := false
 var _last_title := ""
 var _last_engine_id := ""
+var _pending_registration: Dictionary[String, String] = {}
 var gesture_insets := Vector4i.ZERO:
 	set(value):
 		gesture_insets = value
@@ -125,11 +126,27 @@ func refresh_grants() -> void:
 func record_launch_success(path: String, title: String, engine_id := "", game_id := "") -> void:
 	current = path
 	freshly_picked = false
-	var resolved_title := title if not title.is_empty() else _last_title
-	var resolved_engine := engine_id if not engine_id.is_empty() else _last_engine_id
-	store.upsert_game(path, resolved_title, resolved_engine, -1, true, game_id)
-	_maybe_auto_extract_local_cover(path)
+	_pending_registration = {
+		"uri": path,
+		"title": title if not title.is_empty() else _last_title,
+		"engine_id": engine_id if not engine_id.is_empty() else _last_engine_id,
+		"game_id": game_id,
+	}
+	_persist_registration(path)
 	_rebuild_shelf()
+
+
+func _persist_registration(path: String) -> bool:
+	if _pending_registration.is_empty() or _pending_registration["uri"] != path:
+		return true
+	# A launched game keeps its detected identity until storage recovers;
+	# a time-only checkpoint must not create an unnamed replacement row.
+	if store.upsert_game(path, _pending_registration["title"], _pending_registration["engine_id"],
+			-1, true, _pending_registration["game_id"]).is_empty():
+		return false
+	_pending_registration.clear()
+	_maybe_auto_extract_local_cover(path)
+	return true
 
 
 func _maybe_auto_extract_local_cover(uri: String) -> void:
@@ -152,7 +169,7 @@ func _maybe_auto_extract_local_cover(uri: String) -> void:
 
 
 func record_session_duration(path: String, elapsed_seconds: int) -> bool:
-	if store.record_play_session(path, elapsed_seconds).is_empty():
+	if not _persist_registration(path) or store.record_play_session(path, elapsed_seconds).is_empty():
 		return false
 	_rebuild_shelf()
 	return true
