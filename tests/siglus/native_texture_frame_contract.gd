@@ -139,6 +139,7 @@ static func run(check: Callable, vulkan: bool) -> void:
 	check.call(reload.ok and engine.renderer._textures.has("current"), "Renderer clear followed by the same lease reloads it")
 	_test_emote_feedback(check, engine, host, vulkan)
 	_test_emote_missing_materials(check, vulkan)
+	_test_projected_clip(check, vulkan)
 	engine.renderer.dispose_rd()
 	print("[Siglus texture residency] frames=%d/132 peak_bindings=%d peak_RD_buffers=%s transfer_reads=%d" % [
 		equal_frames, max_bindings, str(max_rd_buffers) if vulkan else "not_run", host.reads])
@@ -269,3 +270,80 @@ static func _test_emote_missing_materials(check: Callable, vulkan: bool) -> void
 		check.call(vulkan or recorder.buffers.is_empty(), "E-mote released frame and stencil resources (missing layer %d)" % absent)
 	if vulkan:
 		renderer.dispose_rd()
+
+
+static func _test_projected_clip(check: Callable, vulkan: bool) -> void:
+	var renderer := UrgalSiglusGodotRenderer.new()
+	var recorder := EmoteDispatchRecorder.new()
+	if not vulkan:
+		renderer._rd_backend = recorder
+	var row := _row(9)
+	renderer.register_texture("ink", 8, 4, row.pixels)
+	# Deliberately empty model clip: old manual IR must keep its original
+	# behavior. The explicit native marker selects the target-pixel clip.
+	var cmd := _emote_command(-2.0, {"tex0": "ink"}, false)
+	cmd.render_target = "swapchain"
+	var scissor := {"left": 2, "top": 1, "right": 6, "bottom": 3}
+	cmd["scissor_rect"] = scissor
+	var old := renderer._pack_emote_sprite_rd_params(8, 4, cmd, 0, renderer._textures)
+	check.call(old.ok and old.params[12] == 0.0, "Legacy E-mote IR still uses its model clip")
+	cmd.uniforms["target_clip_projected"] = true
+	var projected := renderer._pack_emote_sprite_rd_params(8, 4, cmd, 0, renderer._textures)
+	check.call(projected.ok and projected.params.slice(8, 13) == PackedFloat32Array([2, 1, 6, 3, 1]), "Native projected clip packs exact target pixels")
+	for bad: Variant in [null, {"left": -1, "top": 0, "right": 6, "bottom": 3}, {"left": 0, "top": 0, "right": 9, "bottom": 4}, {"left": 3, "top": 0, "right": 2, "bottom": 4}, {"left": 4294967296, "top": 0, "right": 4294967300, "bottom": 4}]:
+		cmd["scissor_rect"] = bad
+		var rejected := renderer._pack_emote_sprite_rd_params(8, 4, cmd, 0, renderer._textures)
+		check.call(not rejected.ok, "Malformed or out-of-bounds projected clip refuses: %s" % str(bad))
+	cmd["scissor_rect"] = {"left": 0, "top": 0, "right": 0, "bottom": 0}
+	var empty := renderer._pack_emote_sprite_rd_params(8, 4, cmd, 0, renderer._textures)
+	check.call(empty.ok and empty.skip, "Empty projected clip issues no draw")
+	cmd["scissor_rect"] = scissor
+	cmd.uniforms["target_clip_projected"] = "true"
+	check.call(not renderer._pack_emote_sprite_rd_params(8, 4, cmd, 0, renderer._textures).ok,
+		"Projected clip space marker must be bool")
+	cmd.uniforms["target_clip_projected"] = true
+	var plan := {"schema_version": 1, "logical_size": [8, 4], "passes": [{"name": "emote_compose_7",
+		"render_target": "swapchain", "clear_color": [0, 0, 0, 0], "commands": [cmd]}]}
+	var result := renderer.execute_draw_plan(plan)
+	var expected := PackedByteArray(); expected.resize(8 * 4 * 4)
+	for y in range(1, 3):
+		for x in range(2, 6):
+			for c in 4:
+				var off := (y * 8 + x) * 4 + c
+				expected[off] = row.pixels[off]
+	check.call(result.ok and (result.rgba8 == expected if vulkan else recorder.stages.size() == 1),
+		"Projected E-mote color clip matches exact target rectangle")
+	cmd.uniforms.erase("target_clip_projected")
+	result = renderer.execute_draw_plan(plan)
+	if vulkan:
+		var zero := PackedByteArray(); zero.resize(8 * 4 * 4)
+		check.call(result.ok and result.rgba8 == zero, "Manual E-mote clip is not silently reinterpreted")
+	cmd.uniforms["target_clip_projected"] = true
+	cmd["scissor_rect"] = {"left": 2, "top": 0, "right": 8, "bottom": 4}
+	cmd.depth_state = {"stencil_initial_reference": 1, "stencil_final_reference": 2}
+	var inner := {"tex0": "ink", "vertices": cmd.uniforms.vertices,
+		"scissor_rect": {"left": 1, "top": 0, "right": 7, "bottom": 4}}
+	var outer := {"tex0": "ink", "vertices": cmd.uniforms.vertices,
+		"scissor_rect": {"left": 2, "top": 1, "right": 4, "bottom": 3}}
+	cmd.uniforms["stencil_groups"] = [{"phase": 1, "sources": [inner]}, {"phase": 2, "sources": [outer]}]
+	recorder.stages.clear()
+	result = renderer.execute_draw_plan(plan)
+	expected.fill(0)
+	for y in 4:
+		for x in range(2, 7):
+			if y >= 1 and y < 3 and x < 4: continue
+			for c in 4:
+				var off := (y * 8 + x) * 4 + c
+				expected[off] = row.pixels[off]
+	check.call(result.ok and (result.rgba8 == expected if vulkan else recorder.stages == [[1, 1, "ink"], [2, 2, "ink"], [3, 2, "ink"]]),
+		"Projected clip is independent for inner mask, outer mask and destination")
+	inner.scissor_rect = {"left": 0, "top": 0, "right": 0, "bottom": 0}
+	recorder.stages.clear()
+	result = renderer.execute_draw_plan(plan)
+	expected.fill(0)
+	check.call(result.ok and (result.rgba8 == expected if vulkan else recorder.stages == [[2, 2, "ink"], [3, 2, "ink"]]),
+		"Empty stencil source preserves reference progression without issuing a draw")
+	outer.erase("scissor_rect")
+	result = renderer.execute_draw_plan(plan)
+	check.call(not result.ok, "Projected stencil source cannot omit its scissor")
+	if vulkan: renderer.dispose_rd()

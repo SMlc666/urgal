@@ -20,6 +20,8 @@
 //!   - Frame 10: Fixed FRONT wipe (`wipe_type = 1`) + `wipe.over` overlay
 
 use std::cell::RefCell;
+#[path = "support/emote_clip_cases.rs"]
+mod emote_clip_cases;
 #[path = "support/texture_export.rs"]
 mod texture_export;
 use std::env;
@@ -1105,6 +1107,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
 
 struct OracleApp {
     out_dir: PathBuf,
+    clip_controls: Option<(u32, u32)>,
     result: Rc<RefCell<Option<Result<()>>>>,
 }
 
@@ -1113,11 +1116,12 @@ impl OracleApp {
         fs::create_dir_all(&self.out_dir)
             .with_context(|| format!("create output dir {}", self.out_dir.display()))?;
 
+        let (width, height) = self.clip_controls.unwrap_or((WIDTH, HEIGHT));
         let window: &'static dyn Window = Box::leak(
             elwt.create_window(
                 WindowAttributes::default()
                     .with_title("siglus-wgpu-oracle")
-                    .with_surface_size(PhysicalSize::new(WIDTH, HEIGHT)),
+                    .with_surface_size(PhysicalSize::new(width, height)),
             )
             .context("create winit window")?,
         );
@@ -1126,16 +1130,22 @@ impl OracleApp {
             pollster::block_on(Renderer::new(window)).context("initialize upstream Renderer")?;
         let adapter_name = renderer.adapter_name();
         renderer
-            .resize_with_logical_viewport(WIDTH, HEIGHT, 1.0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+            .resize_with_logical_viewport(width, height, 1.0, width, height, 0, 0, width, height);
 
-        let (images, _handles, frames) = build_test_suite();
+        let (images, _handles, frames, mut verifier) = if self.clip_controls.is_some() {
+            let (images, frames, verifier) = emote_clip_cases::build(width, height)?;
+            (images, Vec::new(), frames, Some(verifier))
+        } else {
+            let (images, handles, frames) = build_test_suite();
+            (images, handles, frames, None)
+        };
 
         let mut tex_exporter = TextureExporter::new(self.out_dir.clone());
         let mut frame_indices = Vec::with_capacity(frames.len());
         for (idx, frame) in frames.iter().enumerate() {
             let frame_index = (idx as u64) + 1;
             let translated =
-                translate_siglus_render_frame(frame, &images, WIDTH, HEIGHT, frame_index)
+                translate_siglus_render_frame(frame, &images, width, height, frame_index)
                     .map_err(anyhow::Error::msg)?;
             tex_exporter.export_lease(&translated.referenced_images)?;
             fs::write(
@@ -1144,24 +1154,27 @@ impl OracleApp {
             )?;
 
             let captured = renderer
-                .capture_render_frame(&images, frame, WIDTH, HEIGHT)
+                .capture_render_frame(&images, frame, width, height)
                 .with_context(|| format!("upstream wgpu capture_render_frame {idx}"))?;
-            if captured.width != WIDTH || captured.height != HEIGHT {
+            if captured.width != width || captured.height != height {
                 bail!(
                     "frame {idx}: wgpu capture size {}x{} != expected {}x{}",
                     captured.width,
                     captured.height,
-                    WIDTH,
-                    HEIGHT
+                    width,
+                    height
                 );
             }
-            let expected_len = (WIDTH as usize) * (HEIGHT as usize) * 4;
+            let expected_len = (width as usize) * (height as usize) * 4;
             if captured.rgba.len() != expected_len {
                 bail!(
                     "frame {idx}: wgpu capture len {} != expected {}",
                     captured.rgba.len(),
                     expected_len
                 );
+            }
+            if let Some(ref mut verifier) = verifier {
+                verifier.verify(idx, &captured.rgba)?;
             }
             fs::write(
                 self.out_dir.join(format!("frame_{idx}_fb.rgba")),
@@ -1179,13 +1192,13 @@ impl OracleApp {
             .join(", ");
         let escaped_adapter = adapter_name.replace('\\', "\\\\").replace('"', "\\\"");
         let manifest = format!(
-            "{{\n  \"adapter_name\": \"{escaped_adapter}\",\n  \"width\": {WIDTH},\n  \"height\": {HEIGHT},\n  \"frame_count\": {},\n  \"frame_indices\": [{indices_str}]\n}}\n",
+            "{{\n  \"adapter_name\": \"{escaped_adapter}\",\n  \"width\": {width},\n  \"height\": {height},\n  \"frame_count\": {},\n  \"frame_indices\": [{indices_str}]\n}}\n",
             frames.len()
         );
         fs::write(self.out_dir.join("manifest.json"), manifest)?;
 
         println!(
-            "[OK] siglus_wgpu_oracle: adapter=\"{adapter_name}\" dumped {} frames ({WIDTH}x{HEIGHT}) to {}",
+            "[OK] siglus_wgpu_oracle: adapter=\"{adapter_name}\" dumped {} frames ({width}x{height}) to {}",
             frames.len(),
             self.out_dir.display()
         );
@@ -1204,9 +1217,10 @@ impl ApplicationHandler for OracleApp {
     fn window_event(&mut self, _elwt: &dyn ActiveEventLoop, _id: WindowId, _event: WindowEvent) {}
 }
 
-fn parse_out_dir() -> Result<PathBuf> {
+fn parse_args() -> Result<(PathBuf, Option<(u32, u32)>)> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut out_dir: Option<PathBuf> = None;
+    let mut clip_controls = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1217,11 +1231,26 @@ fn parse_out_dir() -> Result<PathBuf> {
                 };
                 out_dir = Some(PathBuf::from(val));
             }
+            "--clip-controls" => {
+                i += 1;
+                let size = args.get(i).map(String::as_str);
+                if clip_controls.is_some() {
+                    bail!("duplicate --clip-controls");
+                }
+                clip_controls = Some(match size {
+                    Some("1280x720") => (1280, 720),
+                    Some("1920x1080") => (1920, 1080),
+                    _ => bail!("--clip-controls requires 1280x720 or 1920x1080"),
+                });
+            }
             other => bail!("unknown argument: {other}"),
         }
         i += 1;
     }
-    out_dir.ok_or_else(|| anyhow!("missing required --out <dir>"))
+    Ok((
+        out_dir.ok_or_else(|| anyhow!("missing required --out <dir>"))?,
+        clip_controls,
+    ))
 }
 
 fn main() -> ExitCode {
@@ -1229,8 +1258,8 @@ fn main() -> ExitCode {
         env_logger::Env::default().default_filter_or("wgpu_hal=info,wgpu_core=warn"),
     )
     .init();
-    let out_dir = match parse_out_dir() {
-        Ok(dir) => dir,
+    let (out_dir, clip_controls) = match parse_args() {
+        Ok(args) => args,
         Err(err) => {
             eprintln!("[FAIL] siglus_wgpu_oracle: {err:#}");
             return ExitCode::from(2);
@@ -1246,6 +1275,7 @@ fn main() -> ExitCode {
     let result = Rc::new(RefCell::new(None));
     let app = OracleApp {
         out_dir,
+        clip_controls,
         result: Rc::clone(&result),
     };
     if let Err(err) = event_loop.run_app(app) {
