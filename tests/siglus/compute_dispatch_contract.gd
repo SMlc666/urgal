@@ -19,6 +19,7 @@ static func run(check: Callable, real_backend: Variant) -> void:
 		1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1,
 		1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 		0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+		0, 0, 0, 0, 0, 0, 0, 0,
 	])
 	check.call(not real_backend.dispatch_sprite_2d(RID(), 1, 1, "", "", {}, params).ok,
 		"Missing borrowed compute storage refuses before recording")
@@ -26,6 +27,8 @@ static func run(check: Callable, real_backend: Variant) -> void:
 		"Zero-width compute grid refuses before recording")
 	check.call(not real_backend.dispatch_sprite_2d(target, 1, 1, "", "", {}, empty_params).ok,
 		"Empty compute parameters refuse before recording")
+	check.call(not real_backend.dispatch_sprite_2d(target, 1, 1, "", "", {}, params.slice(0, 44)).ok,
+		"Short nonempty sprite parameter buffer refuses before recording")
 	check.call(real_backend.readback_rt_buffer(target) == initial,
 		"Refused compute commands do not mutate the borrowed buffer")
 	check.call(real_backend.dispatch_sprite_2d(target, 1, 1, "", "", {}, params).ok
