@@ -101,3 +101,25 @@ Scope zero is unobserved, not a complete catalog or a terminal scene. Native
 generation is local to a generated VM and not a cross-engine synchronization key.
 The existing generated color and phase fixtures remain independent regressions;
 this is still port-side generated evidence, not stock original parity.
+
+## Passive normal-launch prerequisite for #668
+
+An opt-in `native.siglus_normal_launch.NormalLaunchObserver` now checks a
+**caller-owned, already-started** normal process. The caller must independently
+admit the unmodified installation, exact distinct launcher and game executable
+paths, and the expected client size. This library neither launches or changes
+any executable nor downloads, decrypts, reads game assets, or sends input.
+It checks the live process creation identities and parent links before
+retaining a descendant, then reuses the existing passive window classifier
+only for a verified, unique game process. Results are fixed status strings:
+`outer_only_observed`, `child_seen_no_client`, `normal_client_seen` or
+`unknown`. They carry no names, titles, pixels, paths or process identifiers.
+A sampled outer-only observation does not prove that no short-lived child
+existed. A qualified client is not a title, submitted frame, or wait. The
+caller retains normal owned-process lifecycle and cleanup responsibility.
+
+The existing native-runtime unittest discovery runs generated subprocess
+controls; their Windows branch creates a generated popup, and Linux combines
+real process identities with the existing passive window API fixture. No
+stock profile is enabled by this addition, nor does it admit a commercial
+game or establish original-led parity.
