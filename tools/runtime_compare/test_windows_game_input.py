@@ -101,6 +101,106 @@ class OwnedInputTests(unittest.TestCase):
         self.assertEqual((f.moves,f.flags),([],[]))
 
 
+class OwnedDialogTests(unittest.TestCase):
+    def test_only_explicit_general_message_families_not_generic_license_inference(self):
+        for text, reason in (
+            ("Error", "unclassified"), ("Access denied", "environment"),
+            ("reg.dat cannot be read", "configuration"), ("Gameexe.dat が見つかりません", "data_file_missing"),
+            ("找不到文件", "file_missing"), ("无法打开文件", "file_read_error"),
+            ("d3dx9.dll が見つかりません", "runtime_dependency"), ("DirectDraw initialization failed", "graphics"),
+            ("DirectSound error", "audio"), ("Start.exe から起動", "launcher_or_installation"),
+            ("正常にインストールされていません", "launcher_or_installation"),
+            ("CD-ROM を挿入", "installation_media"), ("ディスク容量不足", "environment"),
+            ("認証が必要", "authorization"),
+            ("需要授权", "authorization"), ("", "text_unavailable"),
+        ):
+            with self.subTest(reason=reason):
+                self.assertEqual(action._dialog_reason([text]), reason)
+
+    class Dialog:
+        tops = (8, 50)
+        children = (9, 10, 11, 12, 13, 14, 15)
+        text = "Gameexe.dat not found GeneratedPrivateCanary"
+        fault = None
+
+        def __init__(self):
+            self.reads = []
+            self.title_reads = []
+            self.changed = False
+
+        def EnumWindows(self, callback, data):
+            return all(callback(w, data) for w in self.tops)
+
+        def EnumChildWindows(self, dialog, callback, data):
+            assert dialog == 8
+            for w in self.children:
+                if not callback(w, data):
+                    break
+
+        def GetWindowThreadProcessId(self, w, owner):
+            owner._obj.value = 100 if w in (10, 50) or w == 9 and self.changed else 33
+            return 1
+
+        def IsWindowVisible(self, w):
+            return w != 11
+
+        def GetClassNameW(self, w, name, size):
+            name.value = {8: "#32770", 50: "#32770", 18: "#32770", 12: "Edit", 13: "Button"}.get(w, "Static")
+            return len(name.value)
+
+        def GetAncestor(self, w, _flag):
+            return 99 if w == 14 else 8
+
+        def GetWindowLongW(self, w, _index):
+            return 3 if w == 15 else 0  # icon, not text
+
+        def GetWindowTextW(self, w, buffer, size):
+            self.title_reads.append(w)
+            buffer.value = "Error"
+            return 5
+
+        def SendMessageTimeoutW(self, w, message, capacity, pointer, flags, timeout, copied):
+            self.reads.append(w)
+            assert message == 0x000d and capacity == 1024 and flags == 0x23 and timeout == 80
+            if self.fault == "timeout":
+                return 0
+            if self.fault == "truncated":
+                copied._obj.value = 1023
+                return 1
+            value = C.create_unicode_buffer(self.text)
+            C.memmove(pointer, value, C.sizeof(value))
+            copied._obj.value = len(self.text)
+            if self.fault == "stale":
+                self.changed = True
+            return 1
+
+    def test_foreign_hidden_edit_button_icon_and_wrong_root_are_never_queried(self):
+        f = self.Dialog()
+        self.assertEqual(action.observe_owned_dialog_reason(33, api=f), "data_file_missing")
+        self.assertEqual((f.title_reads, f.reads), ([8], [9]))
+
+    def test_unknown_timeout_reused_owner_and_multiple_dialogs_fail_closed(self):
+        for fault, reason in (("timeout", "text_unavailable"), ("stale", "text_unavailable"),
+                              ("multiple", "multiple_dialogs"), ("unknown", "unclassified"),
+                              ("truncated", "text_unavailable")):
+            f = self.Dialog()
+            f.fault = fault
+            if fault == "multiple":
+                f.tops = (8, 18, 50)
+            if fault == "unknown":
+                f.text = "GeneratedPrivateCanary"
+            self.assertEqual(action.observe_owned_dialog_reason(33, api=f), reason)
+            if fault == "multiple":
+                self.assertEqual((f.title_reads, f.reads), ([], []))
+
+
+    def test_static_label_read_count_is_bounded(self):
+        f = self.Dialog()
+        f.children = tuple(range(20, 35))
+        self.assertEqual(action.observe_owned_dialog_reason(33, api=f), "data_file_missing")
+        self.assertEqual(f.reads, list(range(20, 28)))
+
+
 class OwnedReleaseWitnessTests(unittest.TestCase):
     class Mouse(WindowFixture):
         held = False

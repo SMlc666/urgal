@@ -3,6 +3,7 @@ import ctypes as C
 from dataclasses import dataclass
 from threading import Lock
 import time
+import unicodedata
 
 LONG, DWORD, HANDLE = C.c_int32, C.c_uint32, C.c_void_p
 _ENUM = getattr(C, "WINFUNCTYPE", C.CFUNCTYPE)(C.c_int, HANDLE, C.c_ssize_t)
@@ -89,6 +90,149 @@ def observe_owned_window(pid, *, size, api=None):
                      if kind in candidates), "absent")
     except (OSError, TypeError, ValueError):
         return "unknown"
+
+
+
+# Dialog text never becomes an exported field. These are literal, general
+# UI-message categories, not a diagnosis inferred from the window class.
+DIALOG_REASONS = frozenset((
+    "not_observed", "text_unavailable", "multiple_dialogs", "unclassified",
+    "authorization", "launcher_or_installation", "installation_media",
+    "runtime_dependency", "data_file_missing", "file_missing", "file_read_error",
+    "graphics", "audio", "configuration", "environment",
+))
+
+
+def _dialog_reason(texts):
+    text = unicodedata.normalize("NFKC", " ".join(texts)).casefold()
+    if not text.strip():
+        return "text_unavailable"
+
+    def mentions(*words):
+        return any(word in text for word in words)
+
+    missing = mentions("not found", "cannot find", "could not find", "missing",
+                       "見つから", "見つかりません", "存在しません", "ありません",
+                       "找不到", "未找到", "不存在", "缺少", "缺失")
+    failure = missing or mentions("cannot", "failed", "error", "unable", "できません",
+                                  "失敗", "エラー", "无法", "不能", "失败", "错误")
+    # Explicit authorization terms only; a generic error, reg.dat or access
+    # denial is not proof of licensing or protection.
+    if mentions("license", "licence", "activation", "activate", "authorization", "authentication",
+                "serial number", "product key", "registration code", "ライセンス", "認証",
+                "シリアル番号", "プロダクトキー", "登録コード", "授权", "授權", "激活",
+                "序列号", "序號", "注册码", "註冊碼"):
+        return "authorization"
+    if mentions("disk space", "ディスク容量", "空き容量", "磁盘空间", "磁碟空間"):
+        return "environment"
+    if mentions("cd-rom", "dvd-rom", "game disc", "game disk", "insert disc", "insert disk",
+                "ゲームディスク", "インストールディスク", "ディスクを挿入", "ディスクを入れ", "光盘", "光碟"):
+        return "installation_media"
+    if mentions("start.exe", "startmenu.exe", "launcher", "ランチャー", "インストール",
+                "installation", "install the", "installed correctly", "安装", "安裝"):
+        return "launcher_or_installation"
+    if failure and mentions(".dll", "directx", "visual c++", "runtime library", "ランタイム",
+                            "运行库", "執行階段"):
+        return "runtime_dependency"
+    if missing and mentions("scene.pck", "gameexe.dat", "game data", "ゲームデータ", "游戏数据", "遊戲資料"):
+        return "data_file_missing"
+    if failure and mentions("direct3d", "directdraw", "graphics", "グラフィック", "描画", "图形", "顯示卡"):
+        return "graphics"
+    if failure and mentions("directsound", "audio", "sound device", "サウンド", "音声", "音频", "音訊"):
+        return "audio"
+    if mentions("registry", "reg.dat", "レジストリ", "注册表", "登錄檔", "configuration",
+                "設定ファイル", "配置文件", "設定檔"):
+        return "configuration"
+    if mentions("access denied", "permission denied", "privilege", "unsupported os", "operating system",
+                "アクセスが拒否", "権限", "動作環境", "权限", "拒绝访问", "操作系统", "執行環境"):
+        return "environment"
+    if mentions("file", "directory", "folder", "ファイル", "ディレクトリ", "フォルダ",
+                "文件", "檔案", "目录", "資料夾"):
+        if missing:
+            return "file_missing"
+        if failure or mentions("読み込め", "開けません", "无法读取", "无法打开", "讀取失敗"):
+            return "file_read_error"
+    return "unclassified"
+
+
+def observe_owned_dialog_reason(pid, *, api=None):
+    """Classify one visible same-process standard dialog, never return its text."""
+    try:
+        u = _user() if api is None else api
+        if api is None:
+            for name, args, result in (
+                ("EnumChildWindows", [HANDLE, _ENUM, C.c_ssize_t], C.c_int),
+                ("GetAncestor", [HANDLE, DWORD], HANDLE),
+                ("GetWindowTextW", [HANDLE, C.POINTER(C.c_wchar), C.c_int], C.c_int),
+                ("GetWindowLongW", [HANDLE, C.c_int], LONG),
+                ("SendMessageTimeoutW", [HANDLE, DWORD, C.c_size_t, C.c_ssize_t, DWORD,
+                                         DWORD, C.POINTER(C.c_size_t)], C.c_ssize_t),
+            ):
+                method = getattr(u, name)
+                method.argtypes, method.restype = args, result
+
+        def owned_class(window, cls):
+            name = C.create_unicode_buffer(32)
+            return (_belongs(u, window, pid) and u.IsWindowVisible(window)
+                    and u.GetClassNameW(window, name, len(name)) and name.value.casefold() == cls)
+
+        dialogs = []
+
+        @_ENUM
+        def top(window, _):
+            if len(dialogs) < 2 and owned_class(window, "#32770"):
+                dialogs.append(window)
+            return 1
+
+        if not u.EnumWindows(top, 0) or not dialogs:
+            return "text_unavailable"
+        if len(dialogs) != 1:
+            return "multiple_dialogs"
+        dialog = dialogs[0]
+        if not owned_class(dialog, "#32770"):
+            return "text_unavailable"
+        texts = []
+        buffer = C.create_unicode_buffer(1024)
+        n = u.GetWindowTextW(dialog, buffer, len(buffer))
+        if 0 < n < len(buffer) - 1 and owned_class(dialog, "#32770"):
+            texts.append(buffer.value)
+
+        def same_static(window):
+            # Static text types only; never query an Edit/password/Button or
+            # icon/bitmap/owner-draw control (WM_GETTEXT can return a handle).
+            return (owned_class(dialog, "#32770") and owned_class(window, "static")
+                    and u.GetAncestor(window, 2) == dialog
+                    and (u.GetWindowLongW(window, -16) & 0x1f) in (0, 1, 2, 11, 12))
+
+        reads, unavailable = 0, False
+
+        @_ENUM
+        def label(window, _):
+            nonlocal reads, unavailable
+            if not same_static(window):
+                return 1
+            if reads >= 8:
+                unavailable = True
+                return 0
+            reads += 1
+            value, copied = C.create_unicode_buffer(1024), C.c_size_t()
+            # WM_GETTEXT for a standard Static; SMTO_BLOCK | ABORTIFHUNG |
+            # ERRORONEXIT. Fixed bounds, no click/focus/key/control mutation.
+            ok = u.SendMessageTimeoutW(window, 0x000d, len(value), C.addressof(value),
+                                       0x23, 80, C.byref(copied))
+            if not ok or copied.value >= len(value) - 1 or not same_static(window):
+                unavailable = True
+            elif copied.value:
+                texts.append(value.value)
+            return 1
+
+        u.EnumChildWindows(dialog, label, 0)
+        if not owned_class(dialog, "#32770"):
+            return "text_unavailable"
+        reason = _dialog_reason(texts)
+        return "text_unavailable" if reason == "unclassified" and unavailable else reason
+    except (OSError, TypeError, ValueError):
+        return "text_unavailable"
 
 
 def foreground_owned_client(pid, *, api=None):

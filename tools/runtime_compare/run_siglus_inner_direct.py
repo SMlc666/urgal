@@ -17,12 +17,12 @@ from native.normal_launch_bridge import (
     _ENV, _already_owned_job, _physical, _read_only_image, _image_identity,
 )
 from native.siglus_normal_launch import WindowsMetadata, _image
-from native.windows_game_input import observe_owned_window
+from native.windows_game_input import DIALOG_REASONS, observe_owned_window, observe_owned_dialog_reason
 from run_hy_paired_natural import _Job
 
 _RESULT = re.compile(
     r"process_created identity=(verified|unobserved) window=(visible|dialog|hidden|absent|unobserved) "
-    r"state=(exited|running_at_cutoff) exit_code=(none|[0-9]{1,10})"
+    r"state=(exited|running_at_cutoff) exit_code=(none|[0-9]{1,10}) dialog_reason=([a-z_]+)"
 )
 _REFUSALS = {"NORMAL_INNER_JOB_UNVERIFIED", "NORMAL_INNER_IMAGE_UNVERIFIED",
              "NORMAL_INNER_WORKER_UNAVAILABLE", "NORMAL_INNER_DIRECT_CLEANUP_UNVERIFIED",
@@ -37,6 +37,7 @@ def _environment():
 def _sample(process, target, seconds):
     source = WindowsMetadata()
     qualified, window = None, "unobserved"
+    reason, attempts, next_read = "not_observed", 0, 0
     deadline = monotonic() + seconds
     categories = {"dialog": "dialog", "hidden": "hidden", "absent": "absent",
                   "foreground_expected": "visible", "background_expected": "visible",
@@ -58,6 +59,13 @@ def _sample(process, target, seconds):
                     value = categories.get(observed, "unobserved")
                     if rank.index(value) > rank.index(window):
                         window = value
+                    if (value == "dialog" and attempts < 3 and monotonic() >= next_read
+                            and reason in ("not_observed", "text_unavailable", "unclassified", "multiple_dialogs")):
+                        attempts += 1
+                        candidate = observe_owned_dialog_reason(process.pid)
+                        if source.identity(process.pid) == qualified and candidate in DIALOG_REASONS:
+                            reason = candidate
+                        next_read = monotonic() + .5
         except (OSError, ValueError, TypeError):
             pass  # process observation unavailable is not a window claim
         if monotonic() >= deadline:
@@ -65,7 +73,7 @@ def _sample(process, target, seconds):
             break
         sleep(min(.1, max(0, deadline - monotonic())))
     return (f"process_created identity={'verified' if qualified is not None else 'unobserved'} "
-            f"window={window} state={state} exit_code={exit_code}")
+            f"window={window} state={state} exit_code={exit_code} dialog_reason={reason}")
 
 
 def _worker(target, pin, job, seconds):
@@ -111,8 +119,10 @@ def _valid_result(value):
     match = _RESULT.fullmatch(value)
     if match is None:
         return False
-    identity, window, state, code = match.groups()
-    return ((identity == "verified" or window == "unobserved")
+    identity, window, state, code, reason = match.groups()
+    return (reason in DIALOG_REASONS
+            and (reason == "not_observed" or identity == "verified" and window in ("dialog", "visible"))
+            and (identity == "verified" or window == "unobserved")
             and ((state == "exited" and code != "none" and int(code) <= 0xffffffff)
                  or (state == "running_at_cutoff" and code == "none")))
 
