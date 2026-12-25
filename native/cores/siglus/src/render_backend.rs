@@ -315,8 +315,26 @@ fn append_siglus_sprite_command(
     let pass_name = pass_kind.pass_name();
     let target = pass_kind.render_target();
 
+    // WGPU's ordinary 2-D pipeline enables alpha composition even if the
+    // sprite's raw alpha-blend switch is off, when an opacity/material
+    // modifier needs it. Keep the separate Overlay and mesh pipelines intact.
+    let alpha_blend = sp.alpha_blend
+        || (sp.mesh_kind == 0
+            && sp.blend != SpriteBlend::Overlay
+            && (sp.alpha < 255
+                || sp.tr < 255
+                || mask_img.is_some()
+                || sp
+                    .tonecurve_image_id
+                    .as_ref()
+                    .is_some_and(|id| ctx.images.get(id).is_some())
+                || sp
+                    .wipe_src_image_id
+                    .as_ref()
+                    .is_some_and(|id| ctx.images.get(id).is_some())
+                || sp.wipe_fx_mode != 0));
     json.push_str("{\"blend_state\":{\"alpha_blend\":");
-    json.push_str(if sp.alpha_blend { "true" } else { "false" });
+    json.push_str(if alpha_blend { "true" } else { "false" });
     json.push_str(",\"alpha_test\":");
     json.push_str(if sp.alpha_test { "true" } else { "false" });
     json.push_str(",\"blend\":");
@@ -968,10 +986,13 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
             &mut total_cmds,
         )?;
         json.push(',');
+        // Upstream renders each independent wipe scene into an opaque
+        // black-cleared scene pair; an uncovered partition is not transparent.
+        // E-mote compose targets still have their own transparent clear.
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeCurrent,
-            Some([0.0, 0.0, 0.0, 0.0]),
+            Some([0.0, 0.0, 0.0, 1.0]),
             &wipe.current,
             &mut ctx,
             &mut total_cmds,
@@ -980,7 +1001,7 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
         append_pass_from_sprites(
             &mut json,
             RenderPassKind::WipeNext,
-            Some([0.0, 0.0, 0.0, 0.0]),
+            Some([0.0, 0.0, 0.0, 1.0]),
             &wipe.next,
             &mut ctx,
             &mut total_cmds,
@@ -1151,6 +1172,126 @@ mod tests {
         assert!(text.contains(r#""rotate":0.5"#));
         // Only IR metadata changes. Legacy CPU composition remains intact.
         assert_eq!(out.framebuffer_rgba, ordinary.framebuffer_rgba);
+    }
+
+    #[test]
+    fn native_sprite_effective_alpha_blend_only_for_ordinary_2d() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let handle = images.solid_rgba((51, 85, 153, 255));
+        let raw = Sprite {
+            visible: true,
+            image_id: Some(handle.clone()),
+            alpha_blend: false,
+            ..Sprite::default()
+        };
+        let test = |sprite: Sprite, expected: bool| {
+            let frame = RenderFrame::ordinary(vec![RenderSprite::new(None, None, sprite)]);
+            let out = translate_siglus_render_frame(&frame, &images, 4, 4, 1).unwrap();
+            let ir = std::str::from_utf8(&out.ir_json).unwrap();
+            assert!(
+                ir.contains(if expected {
+                    r#""alpha_blend":true"#
+                } else {
+                    r#""alpha_blend":false"#
+                }),
+                "{ir}"
+            );
+        };
+        test(raw.clone(), false);
+        test(
+            Sprite {
+                alpha_blend: true,
+                ..raw.clone()
+            },
+            true,
+        );
+        test(
+            Sprite {
+                alpha: 85,
+                ..raw.clone()
+            },
+            true,
+        );
+        test(
+            Sprite {
+                tr: 85,
+                ..raw.clone()
+            },
+            true,
+        );
+        test(
+            Sprite {
+                mask_image_id: Some(handle.clone()),
+                ..raw.clone()
+            },
+            true,
+        );
+        test(
+            Sprite {
+                tonecurve_image_id: Some(handle.clone()),
+                ..raw.clone()
+            },
+            true,
+        );
+        test(
+            Sprite {
+                wipe_src_image_id: Some(handle),
+                ..raw.clone()
+            },
+            true,
+        );
+        test(
+            Sprite {
+                wipe_fx_mode: 1,
+                ..raw.clone()
+            },
+            true,
+        );
+        test(
+            Sprite {
+                blend: SpriteBlend::Overlay,
+                alpha: 85,
+                ..raw.clone()
+            },
+            false,
+        );
+        test(
+            Sprite {
+                mesh_kind: 1,
+                alpha: 85,
+                ..raw
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn independent_wipe_partitions_clear_to_opaque_black() {
+        let images = ImageManager::new(std::env::temp_dir());
+        let frame = RenderFrame {
+            sprites: vec![],
+            wipe: Some(WipeRenderPlan {
+                under: vec![],
+                current: vec![],
+                next: vec![],
+                over: vec![],
+                wipe_type: 0,
+                progress: 0.5,
+                option: vec![],
+                mask_image_id: None,
+                random_seed: 0,
+            }),
+        };
+        let out = translate_siglus_render_frame(&frame, &images, 4, 4, 1).unwrap();
+        let ir = std::str::from_utf8(&out.ir_json).unwrap();
+        for name in ["wipe_under", "wipe_current", "wipe_next"] {
+            assert!(
+                ir.contains(&format!(
+                    r#"{{"clear_color":[0.0,0.0,0.0,1.0],"commands":[],"name":"{name}""#
+                )),
+                "{ir}"
+            );
+        }
     }
 
     #[test]
