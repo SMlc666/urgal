@@ -511,7 +511,7 @@ jobs:
             --script res://tests/test_urgal_siglus_audio_input_loop.gd \
             -- --backend rd_vulkan
 
-      - name: Compare generated RealLive through the production Urgal launcher (CPU surface)
+      - name: Qualify generated CPU surface captures through the production launcher
         run: |
           set -euo pipefail
           RELEASE_DIR="$CARGO_TARGET_DIR/release"
@@ -539,6 +539,29 @@ jobs:
                   if frame.read(4) != bytes((48, 96, 144, 255)):
                       raise SystemExit(f"Generated RealLive color cue not presented by {role}")
           PYEOF
+
+          # Timed CREATE_EMOTE -> FREE is playable, but CPU pixels do not
+          # represent the visible E-mote draw. This is not a parity witness.
+          "$RELEASE_DIR/siglus_fixture_gen" --out "$TMP_DIR/emote_game" --engine siglus_emote
+          launcher_rc=0
+          timeout --kill-after=5s 30s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_urgal_siglus_launcher.gd -- \
+            --game-dir="$TMP_DIR/emote_game" --capture-dir="$TMP_DIR/emote_candidate" \
+            --expect-family=siglus --frames=8 >"$TMP_DIR/emote_candidate.log" 2>&1 || launcher_rc=$?
+          cat "$TMP_DIR/emote_candidate.log"
+          test "$launcher_rc" -eq 2
+          grep -Fx '[FAIL] Urgal launcher capture: Frame 1: E-mote composition is not supported by the native CPU framebuffer' "$TMP_DIR/emote_candidate.log"
+          test ! -e "$TMP_DIR/emote_candidate/manifest.json"
+          test ! -e "$TMP_DIR/emote_candidate/frame_0_fb.rgba"
+
+          oracle_rc=0
+          timeout --kill-after=5s 30s "$RELEASE_DIR/siglus_upstream_oracle" --game-dir "$TMP_DIR/emote_game" \
+            --out "$TMP_DIR/emote_reference" --frames 8 --dt-ms 16 >"$TMP_DIR/emote_reference.log" 2>&1 || oracle_rc=$?
+          cat "$TMP_DIR/emote_reference.log"
+          test "$oracle_rc" -eq 2
+          grep -Fx '[FAIL] siglus_upstream_oracle: Frame 1: E-mote composition is not supported by this CPU oracle' "$TMP_DIR/emote_reference.log"
+          test ! -e "$TMP_DIR/emote_reference/manifest.json"
+          test ! -e "$TMP_DIR/emote_reference/frame_0_fb.rgba"
 
       - name: Compare generated raster files through physical and delegated VFS
         run: |

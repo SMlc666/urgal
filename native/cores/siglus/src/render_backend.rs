@@ -229,6 +229,7 @@ struct TranslateCtx<'a> {
     frame_index: u64,
     image_hashes: Option<&'a mut ImageHashMemo>,
     textures: FrameTextures,
+    cpu_frame_omits_emote: bool,
 }
 
 impl TranslateCtx<'_> {
@@ -271,6 +272,10 @@ fn append_siglus_sprite_command(
     ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
     let sp = &item.sprite;
+    // This command is visible, unlike a merely prepared hidden target. The
+    // CPU body below only draws image_id textures. An ordinary image on the
+    // same sprite cannot witness the omitted offscreen E-mote composition.
+    ctx.cpu_frame_omits_emote |= sp.emote_render.is_some();
     let img = ctx.sprite(sp.image_id.as_ref());
     let (img_w, img_h, img_hash_str, tex0_key) = match img.as_ref() {
         Some((im, hash)) => {
@@ -1197,6 +1202,9 @@ pub struct TranslatedRenderOutput {
     pub ir_json: Vec<u8>,
     pub command_count: u32,
     pub framebuffer_rgba: Vec<u8>,
+    /// Visible render plan requires E-mote. CPU output remains best effort;
+    /// this says nothing about equality or completeness of other features.
+    pub cpu_frame_omits_emote: bool,
     pub referenced_images: Vec<(u32, FrameTexture)>,
 }
 
@@ -1238,6 +1246,7 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
         frame_index,
         image_hashes,
         textures: FrameTextures::default(),
+        cpu_frame_omits_emote: false,
     };
 
     let mut json = String::with_capacity(512 + frame.submitted_sprite_count() * 384);
@@ -1365,6 +1374,7 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
         ir_json: json.into_bytes(),
         command_count: total_cmds,
         framebuffer_rgba: fb,
+        cpu_frame_omits_emote: ctx.cpu_frame_omits_emote,
         referenced_images,
     })
 }
@@ -1703,6 +1713,42 @@ mod emote_material_lease_tests {
             !out.referenced_images.is_empty(),
             "a live packet can update its hidden target"
         );
+        assert!(!out.cpu_frame_omits_emote, "hidden packet is not a draw");
+    }
+
+    #[test]
+    fn visible_emote_in_any_wipe_layer_is_not_cpu_visual_evidence() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let (packet, _) = crate::synthetic_psb::build_emote_feature_matrix_packets(64, 48).unwrap();
+        let mut src = frame(packet);
+        src.sprites[0].sprite.image_id = Some(images.solid_rgba((255, 0, 0, 255)));
+        for position in 0..4 {
+            let mut layers = std::array::from_fn::<_, 4, _>(|_| Vec::new());
+            layers[position] = src.sprites.clone();
+            let [under, current, next, over] = layers;
+            let wipe = RenderFrame {
+                sprites: Vec::new(),
+                wipe: Some(WipeRenderPlan {
+                    under,
+                    current,
+                    next,
+                    over,
+                    wipe_type: 0,
+                    option: Vec::new(),
+                    progress: 0.5,
+                    mask_image_id: None,
+                    random_seed: 0,
+                }),
+            };
+            let out = translate_siglus_render_frame(&wipe, &images, 64, 48, 0).unwrap();
+            assert!(
+                out.cpu_frame_omits_emote,
+                "ordinary image is not E-mote evidence"
+            );
+        }
+        src.sprites[0].sprite.emote_render = None;
+        let out = translate_siglus_render_frame(&src, &images, 64, 48, 0).unwrap();
+        assert!(!out.cpu_frame_omits_emote);
     }
 
     #[test]
@@ -1779,6 +1825,7 @@ mod emote_material_lease_tests {
             frame_index: 1,
             image_hashes: None,
             textures: FrameTextures::default(),
+            cpu_frame_omits_emote: false,
         };
         assert!(
             ctx.emote_binding(&a, EmoteTexRef::Resource(u32::MAX))
