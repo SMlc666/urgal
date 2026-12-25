@@ -341,13 +341,20 @@ class OwnedPort:
         self.proc.stdin.flush()
 
     @contextmanager
-    def act(self, name):
+    def act(self, name, *, on_submitted=None):
         _check(len(self.history) < self.action_limit and name in self.enabled and name in self.actions)
+        # Trusted caller may consume an independent source event while the
+        # ordinary owned child executes a bounded action. A pipe submission
+        # is not an accepted action, and does not extend its reply deadline.
+        _check(on_submitted is None or callable(on_submitted) and self._action_window is not None
+               and name == self._action_window.action)
         self._send(self.codes[name])
         self.history.append(name)
         if self._action_window is not None and name == self._action_window.action:
             self._reply_deadline = monotonic() + self._action_window.receive_seconds
         try:
+            if on_submitted is not None:
+                on_submitted()
             self._ready_reply(name)
         finally:
             self._reply_deadline = None

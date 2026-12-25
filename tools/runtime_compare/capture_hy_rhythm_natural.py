@@ -202,8 +202,9 @@ class RetainedNatural:
             return value if self.armed_ns < value[2] <= end and self._alive(alive) else None
         return None
 
-    def play(self, live, waiter, alive, progress):
-        if self.offer is None or self.spent or not self._alive(alive) or not self._foreground(live):
+    def play(self, live, waiter, alive, progress, *, observe_during=None):
+        if (self.offer is None or self.spent or not self._alive(alive) or not self._foreground(live)
+                or observe_during is not None and not callable(observe_during)):
             return "free_play_selector_target_unavailable"
         self.spent = True
         target, worker, window = self.offer
@@ -242,7 +243,13 @@ class RetainedNatural:
             return tap_owned_client(live.pid, size=(640, 480), point=point, before_press=admit,
                                     recheck=True, expected_window=window, uncoalesced_move=True)
 
-        def await_perform(_after):
+        read_started = False
+
+        def read_perform():
+            nonlocal read_started
+            if read_started:
+                return False  # No retries or substitution of an arbitrary later event.
+            read_started = True
             value = self._next(alive)
             if value is None or not self._foreground(live):
                 return False
@@ -260,6 +267,17 @@ class RetainedNatural:
             self.perform_ns = stamp
             progress("original_rhythm_ready")
             return True
+
+        def await_perform(_after):
+            # Navigation reaches here only after the scoped hover gate and
+            # successful normal down/up submission. The other owner may now
+            # be driven while its independent reader runs. Neither a caller's
+            # return value nor a submitted pointer proves native consumption.
+            if observe_during is None:
+                read_perform()
+            else:
+                observe_during(read_perform)
+            return self.perform_ns is not None
 
         return run_free_play_route(await_target, tap, await_perform, selector_only=True)
 

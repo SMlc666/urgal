@@ -413,7 +413,8 @@ while True:
         # original process is a generated sentinel; its native producer is
         # independently tested in the JS memory fixtures, not run on stock.
         import sys
-        from time import monotonic, sleep
+        from time import monotonic, perf_counter_ns, sleep
+        from dataclasses import replace
         from threading import Thread
         from capture_hy_rhythm_natural import RetainedNatural, PROFILE
         from native.hy_sr_canvas import CanvasCollector, ROI_PIXELS
@@ -440,9 +441,24 @@ while True:
              enabled=["back"] if mode=="no_play" else ["play"])
     elif step==1 and value==prefix+b"P":
         step=2
+        if mode=="right_refused":
+            send("refused",step,phase="port_dispatch")
+            sys.exit(2)
+        if mode=="right_timeout":
+            time.sleep(10)  # The host's existing bounded receive must retire this child.
         if mode not in ("score_diff","right_unobserved","right_trace_missing"):
             send("rhythm_natural_window",step,phase="open")
-            time.sleep(.20)
+            if mode=="parallel":
+                # A real child received P. It cannot produce its final reply
+                # until the independent original perform has been consumed.
+                directory=pathlib.Path(os.environ["TEMP"])
+                (directory/"play-started").touch()
+                end=time.monotonic()+2
+                while not (directory/"source-read").exists() and time.monotonic()<end:
+                    time.sleep(.001)
+                if not (directory/"source-read").exists(): sys.exit(7)
+            else:
+                time.sleep(.20)
             send("rhythm_natural_window",step,phase="closed")
         send("action",step,accepted="play",state={"scene":"rhythm_ready","selection":"SR01"},
              enabled=[],post_action=json.loads(sidecar))
@@ -452,13 +468,15 @@ while True:
         config = json.loads(PROFILE.read_text(encoding="utf-8"))["observer"]
         miss = {"trigger":"timeout","tier":0,"score_before":0,"score_after":0,"motion":"unresolved"}
 
-        for mode in ("same","no_overlap","score_diff","right_unobserved","right_trace_missing","right_short",
+        for mode in ("same","parallel","no_overlap","score_diff","right_unobserved","right_trace_missing","right_short",
                      "left_gap","left_incomplete","left_optics_missing","left_duplicate",
-                     "wrong_chart","no_play","wrong_worker","cleanup"):
+                     "wrong_chart","no_play","tap_refused","wrong_worker","left_timeout",
+                     "right_stale","right_refused","right_timeout","cleanup"):
             with self.subTest(mode=mode):
                 self.diag.clear(); self.pids.clear(); self.apis.clear(); self.closed.clear()
                 profile=adapter.title_profile("1"*40)
                 pair, right_children, original_children, ports, actions = {},[],[],[],[]
+                submitted, child_temporaries, native_reads = [],[],[]
                 class Optics:
                     def displacement(self, *_): return None if mode == "left_optics_missing" else 0  # generated pixels only
                 natural=RetainedNatural(config,CanvasCollector(Optics()))
@@ -519,9 +537,16 @@ while True:
                     self.assertIsNone(original_children[0].poll())
                     self.assertIsNone(right_children[0].poll())
                     self.assertTrue(kw["before_press"]())
+                    if mode=="tap_refused":
+                        actions.append("original_tap_refused")
+                        return "native_input_up_unverified"
                     actions.append("original_play")
-                    wire("hy.rhythm.perform",{"selection":"SR01","phase":3,
-                                              "worker":18 if mode=="wrong_worker" else 17})
+                    if mode not in ("parallel","left_timeout"):
+                        wire("hy.rhythm.perform",{"selection":"SR01","phase":3,
+                                                  "worker":18 if mode=="wrong_worker" else 17})
+                    if mode=="right_stale":
+                        ports[0].enabled=()  # expired parked right offer, before any Play
+                        feed_natural()
 
                 header, trace=build("godot",natural=True,shift=8000000,
                                     followup=100 if mode=="right_short" else 225)
@@ -532,6 +557,7 @@ while True:
                 def launch(argv,**kw):
                     self.assertIn("--headless",argv)
                     nonce=argv[argv.index("--hy-pointer-rhythm-natural-diagnostic-v1")+1]
+                    child_temporaries.append(Path(kw["env"]["TEMP"]))
                     proc=actual_popen([sys.executable,"-u","-c",child,nonce,mode,json.dumps(rhs)],**kw)
                     right_children.append(proc)
                     return proc
@@ -545,10 +571,13 @@ while True:
                     with hy_port.start_hy_authored_pointer_port(godot,prof,game,port_tree=port_tree,
                             project=project,progress=progress,**opts) as port:
                         ports.append(port)
+                        if mode=="right_timeout":
+                            # Local generated-only deadline control, not a production setting.
+                            port._action_window=replace(port._action_window,receive_seconds=.1)
                         original_play=port.actions["play"]
 
                         @contextmanager
-                        def joined():
+                        def joined(*,on_submitted=None):
                             self.assertEqual(port.history,["free_play"])
                             self.assertIsNone(original_children[0].poll())
                             self.assertIsNone(right_children[0].poll())
@@ -565,9 +594,35 @@ while True:
                             if mode in ("same","cleanup"):
                                 worker=Thread(target=while_open,daemon=True)
                                 worker.start()
+                            def after_write():
+                                self.assertEqual(port.history,["free_play","play"])
+                                self.assertIsNotNone(port._reply_deadline)
+                                self.assertIsNone(port._action_window_value)
+                                self.assertTrue(port.broken)
+                                submitted.append(True)
+                                if mode=="parallel":
+                                    marker=child_temporaries[0]/"play-started"
+                                    end=monotonic()+2
+                                    while not marker.exists() and monotonic()<end:
+                                        sleep(.001)
+                                    self.assertTrue(marker.exists())  # actual child's receipt of P
+                                    self.assertIsNone(right_children[0].poll())
+                                    self.assertIsNone(original_children[0].poll())
+                                    wire("hy.rhythm.perform",{"selection":"SR01","phase":3,"worker":17})
+                                self.assertTrue(callable(on_submitted))
+                                on_submitted()
+                                native_reads.append(natural.perform_ns is not None)
+                                if mode=="parallel":
+                                    self.assertIsNotNone(natural.perform_ns)
+                                    feed_natural()
+                                    # The child is still blocked until this actual callback consumed
+                                    # the source phase3, not a hypothetical future action.
+                                    (child_temporaries[0]/"source-read").touch()
+                                elif mode in ("right_refused","right_timeout"):
+                                    feed_natural()
                             try:
-                                with original_play() as rows:
-                                    if mode not in ("same","cleanup"):
+                                with original_play(on_submitted=after_write) as rows:
+                                    if mode not in ("same","cleanup","parallel","wrong_worker","left_timeout"):
                                         feed_natural()
                                     if worker is not None:
                                         worker.join(timeout=2)
@@ -578,12 +633,19 @@ while True:
                         port.actions["play"]=joined
                         yield port
 
+                def source_clock():
+                    if mode=="left_timeout" and natural.armed_ns is not None and submitted:
+                        # Reproducible expiration of the actual existing 32s window.
+                        return natural.armed_ns+33_000_000_000
+                    return perf_counter_ns()
+
                 with patch.object(adapter,"verified_runtime",return_value=(None,)*4), \
                      patch.object(adapter,"owned_hy_child",side_effect=source), \
                      patch.object(adapter,"observe_owned_window",return_value="foreground_expected"), \
                      patch.object(adapter,"run_title_action",side_effect=original_title), \
                      patch.object(natural_host,"foreground_owned_client",return_value=99), \
                      patch.object(natural_host,"monotonic_ns",return_value=1_000_000_000), \
+                     patch.object(natural_host,"perf_counter_ns",side_effect=source_clock), \
                      patch("time.monotonic_ns",return_value=1_000_000_000), \
                      patch.object(natural_host,"tap_owned_client",side_effect=tap), \
                      patch.object(adapter,"start_hy_authored_pointer_port",side_effect=right_factory), \
@@ -600,29 +662,71 @@ while True:
                 self.assertEqual(original_children[0].poll(),0)
                 self.assertIsNotNone(right_children[0].poll())
                 self.assertEqual(pair,{})
-                if mode=="cleanup":
+                self.assertFalse(ports[0].receiver.is_alive())
+                self.assertFalse(child_temporaries[0].exists())
+                if mode in ("cleanup","right_refused","right_timeout"):
                     self.assertNotIn("rhythm_observation",self.diag)
+                    self.assertFalse(ports[0]._closed)
+                    self.assertEqual(actions,["original_play","port_play"])
+                    self.assertEqual(submitted,[True])
+                    self.assertEqual(native_reads,[True])
+                    self.assertTrue(natural.closed and natural.complete)
                     continue
                 observation=self.diag["rhythm_observation"]
                 self.assertEqual(observation["strict_comparison"],"not_run")
                 self.assertNotIn('"records"',json.dumps(observation))
-                if mode in ("wrong_chart","no_play","wrong_worker"):
+                self.assertTrue(ports[0]._closed)
+                if mode in ("wrong_chart","no_play","tap_refused","right_stale"):
                     self.assertEqual(ports[0].history,["free_play"])
-                    self.assertEqual(actions,["original_play"] if mode=="wrong_worker" else [])
+                    self.assertEqual(actions,["original_tap_refused"] if mode=="tap_refused" else
+                                     ["original_play"] if mode=="right_stale" else [])
+                    self.assertEqual(submitted,[])
+                    self.assertEqual(native_reads,[])
                     self.assertEqual(observation["judgment_comparison"],"not_run")
                     self.assertEqual(observation["render_comparison"],"not_run")
+                    if mode=="right_stale":
+                        self.assertTrue(observation["original"]["phase3_returned"])
+                        self.assertTrue(observation["original"]["pointer_pair_submitted"])
+                        self.assertEqual(observation["status"],"port_unverified")
+                        self.assertNotIn("request_submitted",observation["port"])
+                        self.assertEqual(observation["capture_validity"]["original"]["status"],"validated_trace")
+                    else:
+                        self.assertNotIn("pointer_pair_submitted",observation.get("original",{}))
                 else:
                     self.assertEqual(ports[0].history,["free_play","play"])
                     self.assertEqual(actions,["original_play","port_play"])
+                    self.assertEqual(submitted,[True])
+                    self.assertTrue(observation["original"]["pointer_pair_submitted"])
+                    self.assertTrue(observation["port"]["request_submitted"])
+                    self.assertEqual(native_reads,[mode not in ("wrong_worker","left_timeout")])
+                    if mode in ("wrong_worker","left_timeout"):
+                        self.assertEqual(observation["status"],"original_unverified")
+                        self.assertNotIn("phase3_returned",observation["original"])
+                        self.assertNotIn("natural_judgment",observation["original"])
+                        self.assertTrue(observation["port"]["action_accepted"])
+                        self.assertEqual(observation["capture_validity"]["original"],
+                                         {"status":"unknown","reason":"native_receipt_unverified"})
+                        self.assertEqual(observation["capture_validity"]["godot"]["status"],"validated_trace")
+                        self.assertNotIn("natural_canvas",observation)
+                        self.assertEqual(observation["judgment_comparison"],"not_run")
+                        self.assertEqual(observation["render_comparison"],"not_run")
+                        continue
                     self.assertEqual(observation["status"],"original_unverified" if mode=="left_duplicate"
                                      else "same_semantic_destination")
                     self.assertIs(observation["original"]["host_attributed"],False)
                     validity=observation["capture_validity"]
                     self.assertEqual(set(validity),{"original","godot"})
+                    def field_names(value):
+                        return ({*value, *(name for child in value.values() for name in field_names(child))}
+                                if type(value) is dict else set())
                     for forbidden in ("host_window", "t_us", "note_dy", "score_delta", "pcm_cursor", "window_end"):
-                        self.assertNotIn(forbidden,json.dumps(validity))
+                        self.assertNotIn(forbidden,field_names(validity))
+                    coverage={"frames_before_judgment":2,"frames_at_or_after_judgment":8,
+                        "identified_before_judgment":2,"identified_at_or_after_judgment":8,
+                        "last_pre_to_judgment_us":15000,"judgment_to_first_post_us":10000,
+                        "judgment_to_last_post_us":185000,"judgment_to_window_end_us":186000,"max_gap_us":25000}
                     flat={"status":"validated_trace","frames":10,"identified_frames":10,
-                          "motion":"observed_flat","issues":[]}
+                          "motion":"observed_flat","issues":[],"coverage":coverage}
                     if mode=="left_gap":
                         self.assertEqual(validity["original"],{"status":"unknown","reason":"canvas_gap",
                             "collector":{"state":"canvas_gap","handoffs":2,"fresh_crops":2,"identified_frames":2}})
@@ -639,6 +743,9 @@ while True:
                     else:
                         ident=0 if mode=="left_optics_missing" else 10
                         expected={**flat,"identified_frames":ident,
+                            "coverage":{**coverage,"judgment_to_window_end_us":185000,
+                                "identified_before_judgment":2 if ident else 0,
+                                "identified_at_or_after_judgment":8 if ident else 0},
                             "collector":{"state":"complete","handoffs":10,"fresh_crops":10,"identified_frames":ident}}
                         if not ident:
                             expected.update(motion="inconclusive",issues=["baseline_note_unverified"])
@@ -649,22 +756,38 @@ while True:
                         self.assertNotIn("natural_judgment", observation["port"])
                         self.assertEqual(observation["judgment_comparison"], "not_run")
                         self.assertEqual(observation["render_comparison"], "not_run")
+                        self.assertNotIn("natural_canvas",observation)
                         continue
                     if mode in ("score_diff","right_trace_missing"):
                         self.assertEqual(validity["godot"],{"status":"unknown","reason":"trace_unavailable"})
                     elif mode=="right_short":
                         self.assertEqual(validity["godot"],{**flat,"frames":5,"identified_frames":5,
+                            "coverage":{**coverage,"frames_at_or_after_judgment":3,
+                                "identified_at_or_after_judgment":3,"judgment_to_last_post_us":60000,
+                                "judgment_to_window_end_us":61000},
                             "motion":"inconclusive","issues":["flat_followup_short"]})
                     else:
                         self.assertEqual(validity["godot"],flat)
                     self.assertEqual(observation["judgment_comparison"],"diff" if mode=="score_diff" else "pass")
+                    if mode in ("left_gap","left_incomplete","score_diff","right_trace_missing"):
+                        self.assertNotIn("natural_canvas",observation)
                     if mode=="same":
                         self.assertGreater(observation["natural_canvas"]["host_receipt_overlap_us"],0)
+                        timing=observation["natural_canvas"]["host_receipt_timing"]
+                        self.assertEqual((timing["basis"],timing["relation"],timing["disjoint_gap_us"]),
+                                         ("host_receipt_envelope","overlap",0))
                         self.assertEqual(observation["render_comparison"],"no_resolved_difference_observed")
+                    elif mode=="parallel":
+                        overlap=observation["natural_canvas"]["host_receipt_overlap_us"]
+                        self.assertEqual(observation["render_comparison"],"no_resolved_difference_observed" if overlap else "not_run")
                     else:
                         self.assertEqual(observation["render_comparison"],"not_run")
                     if mode=="no_overlap":
                         self.assertEqual(observation["natural_canvas"]["host_receipt_overlap_us"],0)
+                        timing=observation["natural_canvas"]["host_receipt_timing"]
+                        self.assertEqual(timing["relation"],"disjoint")
+                        self.assertLessEqual(timing["godot_minus_original_open_us"],0)
+                        self.assertNotIn("t_us",field_names(timing))
 
     def test_closed_natural_refusal_exports_only_admitted_scalar_reason(self):
         miss = {"trigger":"timeout", "tier":0, "score_before":0, "score_after":0, "motion":"unresolved"}
@@ -700,7 +823,7 @@ while True:
         summary = {"state":"complete","handoffs":10,"fresh_crops":10,
                    "identified_frames":10,"note":"identified"}
         unknown = {"status":"unknown","reason":"trace_unverified"}
-        for broken in ({**packet,"source":"godot"}, {**packet,"records":"private"},
+        for broken in ({**packet,"source":"godot"}, {**packet,"clock":"utc_ms"}, {**packet,"records":"private"},
                        {**packet,"records":[*rows,{"private":"secret"}]},
                        {**packet,"records":[{**row,"note_dy":True} if row.get("seq")==1 else row for row in rows]}):
             self.assertEqual(adapter._capture_validity(broken,"original",0,summary),unknown)
@@ -714,7 +837,83 @@ while True:
         header, rows = build("godot", natural=True, score=8)
         self.assertEqual(adapter._capture_validity({**header,"records":rows},"godot",8),
             {"status":"validated_trace","frames":10,"identified_frames":10,"motion":"inconclusive",
-             "issues":["input_anchor_missing"]})
+             "issues":["input_anchor_missing"],"coverage":{"frames_before_judgment":2,
+                "frames_at_or_after_judgment":8,"identified_before_judgment":2,"identified_at_or_after_judgment":8,
+                "last_pre_to_judgment_us":15000,"judgment_to_first_post_us":10000,
+                "judgment_to_last_post_us":185000,"judgment_to_window_end_us":186000,"max_gap_us":None}})
+
+    def test_capture_coverage_missing_baseline_or_post_remains_inconclusive(self):
+        from test_compare_hy_first_l_frames import build
+        header, rows=build("godot",natural=True)
+        for side in ("pre","post"):
+            with self.subTest(side=side):
+                selected=[r for r in rows if r["kind"]!="frame" or (r["t_us"]<40000)==(side=="pre")]
+                for i,row in enumerate(r for r in selected if r["kind"]=="frame"):
+                    row["seq"]=i
+                checked=adapter._capture_validity({**header,"records":selected},"godot",0)
+                self.assertEqual(checked["motion"],"inconclusive")
+                coverage=checked["coverage"]
+                if side=="pre":
+                    self.assertEqual(checked["issues"],["temporal_coverage_missing"])
+                    self.assertEqual(coverage["frames_at_or_after_judgment"],0)
+                    self.assertIsNone(coverage["judgment_to_first_post_us"])
+                    self.assertIsNone(coverage["judgment_to_last_post_us"])
+                else:
+                    self.assertEqual(checked["issues"],["baseline_frame_missing"])
+                    self.assertEqual(coverage["frames_before_judgment"],0)
+                    self.assertIsNone(coverage["last_pre_to_judgment_us"])
+                    self.assertIsNone(coverage["max_gap_us"])
+
+    def test_host_receipt_envelopes_are_relative_and_refuse_missing_or_foreign_bounds(self):
+        base={"basis":"host_receipt_envelope","original_span_us":200,"godot_span_us":250}
+        self.assertEqual(adapter._host_receipt_timing((100000,300000),(250000,500000)),(50,
+            {**base,"relation":"overlap","godot_minus_original_open_us":150,
+             "godot_minus_original_close_us":200,"disjoint_gap_us":0}))
+        self.assertEqual(adapter._host_receipt_timing((100000,300000),(400000,650000)),(0,
+            {**base,"relation":"disjoint","godot_minus_original_open_us":300,
+             "godot_minus_original_close_us":350,"disjoint_gap_us":100}))
+        self.assertEqual(adapter._host_receipt_timing((400000,600000),(100000,350000)),(0,
+            {**base,"relation":"disjoint","godot_minus_original_open_us":-300,
+             "godot_minus_original_close_us":-250,"disjoint_gap_us":50}))
+        self.assertEqual(adapter._host_receipt_timing((100000,300000),(300000,550000)),(0,
+            {**base,"relation":"touching","godot_minus_original_open_us":200,
+             "godot_minus_original_close_us":250,"disjoint_gap_us":0}))
+        overlap,timing=adapter._host_receipt_timing((100000,200001),(200000,300000))
+        self.assertEqual(overlap,0)  # Existing integer-us gate is unchanged, even with 1ns intersection.
+        self.assertEqual((timing["relation"],timing["disjoint_gap_us"]),("overlap",0))
+        for bad in (None,[100000,300000],("monotonic_us",100000,300000),(True,300000),
+                    (-1,300000),(300000,100000),(100000,100000),(100000,300000.0)):
+            self.assertEqual(adapter._host_receipt_timing(bad,(250000,500000)),(None,None))
+            self.assertEqual(adapter._host_receipt_timing((100000,300000),bad),(None,None))
+
+    def test_unpaired_or_wrong_clock_capture_never_claims_timing(self):
+        from test_compare_hy_first_l_frames import build
+        miss={"trigger":"timeout","tier":0,"score_before":0,"score_after":0,"motion":"unresolved"}
+        left_header,left_rows=build("original",natural=True)
+        right_header,right_rows=build("godot",natural=True)
+        summary={"state":"complete","handoffs":10,"fresh_crops":10,"identified_frames":10,"note":"identified"}
+        for mode in ("left_window_missing","right_window_missing","right_bad_clock"):
+            with self.subTest(mode=mode):
+                left={"receipt":miss,"trace":{**left_header,"records":left_rows},"canvas_summary":summary,
+                      "host_window":None if mode=="left_window_missing" else (100000,300000)}
+                right={"status":"observed","receipt":miss,"trace":{**right_header,"records":right_rows}}
+                if mode=="right_bad_clock":
+                    right["trace"]["clock"]="foreign_clock"
+                observed=adapter._seal_natural_observation(
+                    {"status":"same_semantic_destination","judgment_comparison":"not_run","render_comparison":"not_run",
+                     "original":{"phase3_returned":True},"port":{"action_accepted":True}},
+                    SimpleNamespace(sealed_result=lambda:left),SimpleNamespace(closed_action_window=right,
+                        closed_natural_host_window=None if mode=="right_window_missing" else (250000,500000)))
+                self.assertEqual(observed["capture_validity"]["original"]["status"],"validated_trace")
+                self.assertEqual(observed["judgment_comparison"],"pass")
+                self.assertEqual(observed["render_comparison"],"not_run")
+                if mode=="right_bad_clock":
+                    self.assertNotIn("natural_canvas",observed)
+                    self.assertEqual(observed["capture_validity"]["godot"],{"status":"unknown","reason":"trace_unverified"})
+                else:
+                    self.assertIsNone(observed["natural_canvas"]["host_receipt_overlap_us"])
+                    self.assertNotIn("host_receipt_timing",observed["natural_canvas"])
+                    self.assertEqual(observed["capture_validity"]["godot"]["status"],"validated_trace")
 
     def test_semantic_followup_never_reuses_old_observation(self):
         # Even a structurally valid prior native observation must not launch
