@@ -302,13 +302,14 @@ class _Output:
         return trace
 
 
-def _closed_original_observation(out):
-    """Validate an already-closed source observation, without archiving it."""
-    if (not out.observational or not out.done.is_set() or not out.eof or out.fault
-            or out.great_receipt or out.phase != "first_l_receipt_unverified" or type(out.key_admission) is not dict
+def _original_observation_candidate(out):
+    """Check terminal records; before EOF this qualifies only a pending read."""
+    admission = out.key_admission
+    if (not out.observational or out.fault or out.great_receipt
+            or out.phase != "first_l_receipt_unverified" or type(admission) is not dict
             or out.play_released_at is None or len(out.events) != 3
             or not out.events[0] <= out.play_released_at <= out.events[1] < out.events[2]
-            or any(out.key_admission.get(k) != v for k, v in (("host", "delivered_fresh"), ("source", "offered"),
+            or any(admission.get(k) != v for k, v in (("host", "delivered_fresh"), ("source", "offered"),
                                                              ("dispatch", "submitted"), ("submission", "returned_full")))):
         return None
     packet = out.packet()
@@ -320,11 +321,18 @@ def _closed_original_observation(out):
         return None
     optical = analyze(trace)
     motion, issues = optical.get("motion"), optical.get("issues")
-    if (type(motion) is not str or out.key_admission["native"] != KEYED_OBSERVED.get(motion)
+    if (type(motion) is not str or admission["native"] != KEYED_OBSERVED.get(motion)
             or type(issues) is not list or len(issues) > 2
             or any(type(issue) is not str or issue not in OBSERVED_MOTION_ISSUES for issue in issues)):
         return None
     return packet, issues
+
+
+def _closed_original_observation(out):
+    """Validate an already-closed source observation, without archiving it."""
+    if not out.done.is_set() or not out.eof:
+        return None
+    return _original_observation_candidate(out)
 
 
 def _retain_original_observation(out, evidence):
@@ -432,6 +440,9 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
         outcome = _failed_stage(error)
     finally:
         before = {side: proc.returncode for side, proc in procs.items()}
+        # Job termination can itself close inherited pipes. An observational
+        # trace must have reached natural EOF before this cleanup boundary.
+        natural_eof = {side: out.done.is_set() and out.eof for side, out in outputs.items()}
         problems = _cleanup_processes(job, procs, outputs)
         if evidence is not None:
             for side, proc in procs.items():
@@ -460,7 +471,7 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                 coarse_advisory = admission.get("clock_relation") == COARSE_OBSERVATION
                 coarse_closed = None
                 if coarse_advisory:
-                    if (not original.eof or original.phase != "first_l_receipt_unverified"
+                    if (not natural_eof.get("original") or original.phase != "first_l_receipt_unverified"
                             or before.get("original") != 2 or procs["original"].returncode != 2):
                         admission.pop("clock_relation", None)
                         admission.pop("host_attributed", None)
@@ -474,10 +485,13 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                                 KEYED_OBSERVED["observed_flat"], KEYED_OBSERVED["observed_excursion_return"]):
                             # Native hit does not by itself qualify motion.
                             admission["native"] = KEYED_OBSERVED["inconclusive"]
+                elif observed and not natural_eof.get("original") and admission["native"] in KEYED_OBSERVED.values():
+                    admission.update(source="unobserved", native="unobserved")
                 outcome[0]["original_key_admission"] = admission
                 if observed and original.key_admission["host"] == "delivered_fresh":
                     outcome[0]["trial"] = "first_l_observation"
-                    if evidence is not None and before.get("original") == procs["original"].returncode == 2:
+                    if (evidence is not None and natural_eof.get("original")
+                            and before.get("original") == procs["original"].returncode == 2):
                         try:
                             if coarse_advisory:
                                 issues = None
@@ -499,7 +513,7 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                     if side == "godot" and keyed and outputs["original"].observational:
                         # An EOF obtained by terminating a still-running peer
                         # cannot authenticate an independently closed action.
-                        if before.get(side) != 0 or procs[side].returncode != 0:
+                        if not natural_eof.get(side) or before.get(side) != 0 or procs[side].returncode != 0:
                             continue
                         _closed_godot_observation(out, outputs["original"].play_released_at)
                     evidence.trace(side, out.packet())
@@ -569,6 +583,13 @@ def _collect_pair(specs, gate, timeout, job, procs, outputs, progress, evidence,
                 out.done.wait(timeout=min(.1, max(0., deadline - monotonic())) if bounded else .1)
                 if side == "original" and code == 2 and evidence is not None and out.observational:
                     try:
+                        if not out.done.is_set() and _original_observation_candidate(out) is not None:
+                            # An exited worker can have a complete terminal packet
+                            # while an inherited pipe or scheduled reader still
+                            # awaits EOF. Preserve this same peer and deadline;
+                            # a late duplicate, malformed or non-EOF tail cannot
+                            # qualify the source on the provisional packet.
+                            out.done.wait(timeout=max(0., deadline - monotonic()))
                         original_observed = _closed_original_observation(out) is not None
                     except (TraceError, ValueError, RecursionError):
                         original_observed = False
