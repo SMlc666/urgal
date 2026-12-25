@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 import json
+import os
 import subprocess
 import tempfile
 from queue import Queue
@@ -84,11 +85,11 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 patch.object(adapter, "run_title_action", side_effect=produce) as actual:
             result = explore(self.profile,
                              lambda: adapter.start_hy_original_title("staged", self.profile, self.diag, lambda _: None),
-                             open_right, max_edges=1, max_depth=1)
+                             open_right, max_edges=1, max_depth=1, report_extra_actions=True)
         self.assertEqual((self.pids, self.closed), ([91, 92], [91, 92]))
         self.assertEqual(auth.call_count, 2)
         right.never_send.assert_not_called()
-        self.assertEqual(actual.call_count, 1 if right_buttons is None else 0)
+        self.assertEqual(actual.call_count, int("free_play" in right.enabled))
         return result
 
     def test_valid_initial_title_is_read_only_without_selection(self):
@@ -97,6 +98,7 @@ class HyOriginalExplorerTests(unittest.TestCase):
                 patch.object(adapter, "run_title_action") as consume:
             with adapter.start_hy_original_title("staged", self.profile, self.diag, lambda _: None) as session:
                 self.assertEqual(session.observe()["enabled"], ["start", "free_play"])
+                self.assertIs(session.observe()["catalog_complete"], False)
                 self.assertEqual(set(session.actions), {"free_play"})
                 self.apis[0].arm_title_action.assert_not_called()
                 self.apis[0].admit_title_down.assert_not_called()
@@ -108,7 +110,9 @@ class HyOriginalExplorerTests(unittest.TestCase):
                   "host_attributed": False, "selector_ready": True}
         result = self.run_integration((packet, None))
         self.assertEqual(result["status"], "not_run")
-        self.assertEqual(result["results"], [{"path": (), "status": "pass", "first": None},
+        partial = {"kind": "action_catalog_incomplete", "side": "left"}
+        self.assertEqual(result["results"], [{"path": (), "status": "not_run", "first": partial,
+            "extra_action_check": {"status": "not_run", "first": partial}},
             {"path": ("free_play",), "status": "not_run",
              "first": {"kind": "explore_action_receipt", "side": "left"}}])
         self.assertIn({"at": (), "kind": "unsupported_action", "count": 1}, result["frontier"])
@@ -1057,9 +1061,52 @@ while True:
 
     def test_reference_offer_missing_in_port_is_not_acted_on(self):
         result = self.run_integration((None, None), right_buttons=["start"])
-        self.assertEqual(result["results"][1]["first"], {"kind": "action_missing", "side": "right"})
+        self.assertEqual(result["results"][1]["first"], {"kind": "action_catalog_incomplete", "side": "right"})
         self.assertIsNone(self.diag["action"])
-        self.assertEqual(adapter.smoke_exit(result, self.diag), 1)
+        self.assertEqual(adapter.smoke_exit(result, self.diag), 2)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"),
+                         "opt-in live generated Godot title")
+    def test_partial_native_root_does_not_dispatch_or_label_new_live_port_album(self):
+        from test_compare import _stage_hy_fixture
+
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        ports = []
+        native_observation = {"status": "native_observed", "action": "free_play",
+                              "host_attributed": False, "selector_ready": True}
+        with _stage_hy_fixture(self, album="open") as (project, game):
+            @contextmanager
+            def right():
+                with hy_port.start_hy_authored_pointer_port(
+                        self.godot, self.profile, game, project=project,
+                        port_tree=self.profile["right"]["fingerprint"],
+                        diagnostic=True, album_entry=True) as port:
+                    ports.append(port)
+                    self.assertIn("album", port.observe()["enabled"])
+                    self.assertFalse(port.observe()["catalog_complete"])
+                    yield port
+
+            with patch.object(adapter, "verified_runtime", return_value=(object(), ".", "SR.exe", ())), \
+                    patch.object(adapter, "owned_hy_child", side_effect=self.owned), \
+                    patch.object(adapter, "run_title_action", return_value=(native_observation, None)) as source:
+                result = explore(self.profile, lambda: adapter.start_hy_original_title(
+                    "staged", self.profile, self.diag, lambda _: None), right,
+                    max_edges=1, max_depth=1, report_extra_actions=True,
+                    prepare_right_first=True, continuous=True)
+            source.assert_called_once()
+            self.assertEqual(source.call_args.args[2], "free_play")
+
+        self.assertEqual(self.pids, [91])
+        self.assertEqual(self.closed, [91])
+        self.assertEqual(len(ports), 1)
+        self.assertEqual(ports[0].history, [])
+        self.assertEqual(ports[0].proc.returncode, 0)
+        self.assertEqual(result["status"], "not_run", result)
+        self.assertEqual(result["results"][0]["first"], {"kind": "action_catalog_incomplete", "side": "left"})
+        self.assertEqual(len(result["results"]), 2, result)
+        self.assertEqual(result["results"][1]["path"], ("free_play",))
+        self.assertEqual(result["results"][1]["first"], {"kind": "explore_action_receipt", "side": "left"})
+        self.assertIn({"at": (), "kind": "unsupported_action", "count": 1}, result["frontier"])
 
     def test_raw_or_sender_claims_cannot_fill_a_comparable_window(self):
         packet = {"status": "native_observed", "action": "free_play", "host_attributed": True,
@@ -1508,6 +1555,7 @@ class HyExplorerBootstrapTests(unittest.TestCase):
         for raises in (False, True):
             def compare(*args, **kwargs):
                 self.assertIs(kwargs["prepare_right_first"], True)
+                self.assertIs(kwargs["report_extra_actions"], True)
                 args[1].args[2].update(title_candidates=["start", "free_play"], owned_close_completed=True,
                                        action={"status": "native_observed", "action": "free_play",
                                                "selector_ready": True, "host_attributed": False})

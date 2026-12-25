@@ -116,7 +116,11 @@ retain one original and one ordinary Godot pointer-channel child from the
 scoped Title discovery through the sole supported Free Play edge. The
 retained profile has the pointer adapter's distinct scene/selection fields;
 the source Title has no selection. Unknown Start coverage is explicit; the
-rest of the original Title is outside this scope.
+rest of the original Title is outside this scope. The common explorer's
+catalog check classifies this partial root as unknown, even if both ready
+endpoint labels match. An unobserved counterpart offer in a partial catalog
+does not become a missing-action difference; a positive jointly offered
+action can still proceed, never an unobserved port-only control.
 
 The diagnostic reports any captured native Free Play callback and
 independently input-ready selector. It withholds the stricter comparative

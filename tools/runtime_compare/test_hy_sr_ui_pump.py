@@ -53,10 +53,13 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
             click=callbacks;
             load(sample.clickAttachRows || []);
             clock += sample.clickAttachMs || 0;
-        } else hook=callbacks;
+        } else {
+            if (sample.pumpAttachThrows) throw Error('private pump attach error');
+            hook=callbacks;
+        }
         return {};
     },flush(){
-        if (sample.clickFlush && click) throw Error('private flush error');
+        if ((sample.pumpFlushThrows && hook) || (sample.clickFlush && click)) throw Error('private flush error');
     }},
     Process:{platform:sample.platform,arch:sample.arch,
              findRangeByAddress:()=>{
@@ -64,16 +67,27 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
                  if (sample.clickRange === 'missing') return null;
                  return {protection:sample.clickRange || 'r-x'};
              },
-             mainModule:{base:ptr(0x400000),size:sample.size,path}}};
+             mainModule:{base:ptr(sample.base ?? 0x400000),size:sample.size,path}}};
 load(sample.init);
-vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8')
-    + (sample.pointer ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_title_pointer.js'),'utf8') : '')
-    + (sample.retainedNatural ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_freeplay_probe.js'),'utf8') : ''), scope);
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const probe = () => fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_freeplay_probe.js'),'utf8');
+vm.runInNewContext((sample.pairedInstall && !sample.missingProbe ? probe() + '\n' : '') + source
+    + (sample.pointer && !sample.missingPointer ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_title_pointer.js'),'utf8') : '')
+    + (sample.retainedNatural ? '\n' + probe() : ''), scope);
+if (sample.missingSelectorKey) vm.runInNewContext('hySrSelectorKeyWitness = undefined', scope);
 const executable = sample.wrongPath ? 'C:\\Other\\SR.exe' : '\\\\?\\'+path;
-out.ready = sample.pointer ? scope.rpc.exports.install(executable, sample.retainedNatural ? 'SR01' : null,
-    false, sample.retainedNatural === true, sample.passive === true, true)
-    : sample.passive ? scope.rpc.exports.install(executable, sample.navigation ?? null, false, false, true)
-    : scope.rpc.exports.install(executable);
+try {
+    out.ready = sample.pairedInstall ? scope.rpc.exports.install(executable, sample.navTag ?? 'SR01',
+        sample.useSpace ?? false, true)
+        : sample.pointer ? scope.rpc.exports.install(executable, sample.retainedNatural ? 'SR01' : null,
+            false, sample.retainedNatural === true, sample.passive === true, true)
+        : sample.passive ? scope.rpc.exports.install(executable, sample.navigation ?? null, false, false, true)
+        : scope.rpc.exports.install(executable);
+} catch (err) {
+    if (!sample.installDiagnostic) throw err;
+    out.ready = false;
+}
+if (sample.installDiagnostic) out.installStatus = scope.rpc.exports.installStatus();
 if (sample.pointer) out.returns = [];
 function invoke(request) {
     load(request.rows || []);
@@ -170,6 +184,19 @@ class HyUIPumpWireTests(unittest.TestCase):
         self.assertEqual(pump.decode_message({"type": "send", "payload": PAYLOAD}, None, 47),
                          dict(event=pump.RAW_EVENT, t_us=47, fields=PAYLOAD["fields"]))
 
+    def test_install_failure_admits_only_fixed_native_stages(self):
+        api = Mock()
+        for stage in pump.INSTALL_STAGES:
+            api.install_status.return_value = stage
+            self.assertIn(pump.install_failure(api), pump.INSTALL_REFUSALS)
+            self.assertEqual(pump.install_failure(api), "site_ui_" + stage + "_unavailable")
+        for wrong in ("ready", "not_installed", "private path or bytes", True, None, []):
+            api.install_status.return_value = wrong
+            self.assertEqual(pump.install_failure(api), "site_ui_unavailable")
+        api.install_status.side_effect = RuntimeError("private sentinel")
+        self.assertEqual(pump.install_failure(api), "site_ui_unavailable")
+
+
     def test_only_positive_typed_payload_and_no_raw_fields(self):
         for fields in (dict(PAYLOAD["fields"], start_ready=1), dict(PAYLOAD["fields"], start_ready=False),
                        dict(PAYLOAD["fields"], surface="story"), dict(PAYLOAD["fields"], owner=OWNER)):
@@ -193,6 +220,36 @@ class HyUIPumpHookTests(unittest.TestCase):
                          dict(rows=[(PUMP, [0xCC])]), dict(rows=[(WRAPPER - 5, [0xCC])])):
             with self.subTest(settings=settings):
                 self.assertEqual(run(call(), **settings), dict(ready=False, sites=[], messages=[], progress="no_pump"))
+
+
+    def test_actual_paired_source_install_distinguishes_refused_guard_and_attach(self):
+        good = run(installDiagnostic=True, pairedInstall=True)
+        self.assertEqual((good["ready"], good["sites"], good["installStatus"]), (True,[PUMP],"ready"))
+        # Compare the exact retained six-argument source configuration too.
+        retained = run(installDiagnostic=True, pointer=True, retainedNatural=True)
+        self.assertEqual((retained["ready"], retained["sites"], retained["installStatus"]), (True,[PUMP],"ready"))
+        for expected, settings, attempted in (
+                ("module_scope", dict(arch="x64"), []),
+                ("module_scope", dict(platform="linux"), []),
+                ("module_scope", dict(size=0), []),
+                ("module_scope", dict(base=0x500000), []),
+                ("path_scope", dict(wrongPath=True), []),
+                ("pump_site", dict(rows=[(PUMP,[0xCC])]), []),
+                ("wrapper_site", dict(rows=[(WRAPPER-5,[0xCC])]), []),
+                ("free_play_probe", dict(missingProbe=True), []),
+                ("navigation_scope", dict(navTag="bad"), []),
+                ("mode_scope", dict(navTag="SR02"), []),
+                ("mode_scope", dict(useSpace=True), []),
+                ("selector_key_probe", dict(useSpace=True, missingSelectorKey=True), []),
+                ("pump_attach", dict(pumpAttachThrows=True), [PUMP]),
+                ("flush", dict(pumpFlushThrows=True), [PUMP])):
+            with self.subTest(expected=expected, settings=settings):
+                row = run(installDiagnostic=True, pairedInstall=True, **settings)
+                self.assertEqual(row, dict(ready=False, sites=attempted, messages=[],
+                                           progress="no_pump", installStatus=expected))
+        pointer_missing = run(installDiagnostic=True, pointer=True, missingPointer=True)
+        self.assertEqual((pointer_missing["ready"],pointer_missing["sites"],pointer_missing["installStatus"]),
+                         (False,[],"title_pointer_probe"))
 
     def test_common_pump_other_contexts_and_bad_owner_never_admit(self):
         for bad in (call(caller=WRAPPER - 3), call(edx=ROOT), call(ebx=ROOT), call(eax=ROOT),
