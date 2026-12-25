@@ -421,10 +421,10 @@ class _StepCore extends RefCounted:
 
 
 class _RefusingRenderer extends UrgalSiglusGodotRenderer:
-	var calls := 0
+	var detail_requests: Array[bool] = []
 
-	func execute_draw_plan(_plan: Variant, _target_fb: Variant = null) -> Dictionary:
-		calls += 1
+	func execute_draw_plan(_plan: Variant, _target_fb: Variant = null, detailed: bool = true) -> Dictionary:
+		detail_requests.append(detailed)
 		return {"ok": false, "error": "Renderer cannot present this command"}
 
 
@@ -442,7 +442,7 @@ func _test_ir_step_has_no_fallback() -> void:
 		engine.tick(0.016)
 		assert(engine.last_step_flags < 0 and not engine.last_error.is_empty() and mock.cpu_reads == 0,
 			"Missing, invalid or refused IR must not be reported as a successful CPU fallback")
-	assert(refusing.calls == 1, "Valid JSON integers should get as far as the renderer")
+	assert(refusing.detail_requests == [false], "Valid JSON must reach normal rendering once, without generating inspector descriptors")
 	mock.flags = UrgalSiglusEngine.FRAME_DIRTY
 	engine.tick(0.016)
 	assert(engine.last_step_flags == mock.flags and engine.last_error.is_empty() and mock.cpu_reads == 1,

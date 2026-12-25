@@ -677,6 +677,10 @@ func initialize() -> Dictionary:
 
 	var dummy_bytes: PackedByteArray = PackedByteArray([0, 0, 0, 0])
 	_dummy_rid = _rd.storage_buffer_create(4, dummy_bytes)
+	if not _dummy_rid.is_valid():
+		_init_error = "Failed to create the Siglus default storage buffer"
+		dispose()
+		return {"ok": false, "error": _init_error}
 	return {"ok": true, "device_name": _device_name}
 
 
@@ -717,7 +721,10 @@ func _ensure_tex_rid(key: String, textures: Dictionary) -> RID:
 	var id := int(entry["id"])
 	if not _tex_rids.has(id):
 		var bytes: PackedByteArray = entry["rgba8"]
-		_tex_rids[id] = _rd.storage_buffer_create(bytes.size(), bytes)
+		var rid := _rd.storage_buffer_create(bytes.size(), bytes)
+		if not rid.is_valid():
+			return RID()
+		_tex_rids[id] = rid
 	return _tex_rids[id]
 
 
@@ -742,6 +749,52 @@ func free_rt_buffer(rt_rid: RID) -> void:
 		_rd.free_rid(rt_rid)
 
 
+## Storage bindings stay in shader order. A RID is borrowed; a byte array is
+## one dispatch-owned upload. Submit and synchronize before releasing uploads
+## and their uniform set, including when setup fails partway through.
+func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, bindings: Array) -> Dictionary:
+	if fb_w <= 0 or fb_h <= 0 or not shader.is_valid() or not pipeline.is_valid():
+		return {"ok": false, "error": "Invalid compute grid or pipeline"}
+	for binding: Variant in bindings:
+		if binding is RID:
+			if not binding.is_valid():
+				return {"ok": false, "error": "Missing compute storage buffer"}
+		elif not binding is PackedByteArray or binding.is_empty():
+			return {"ok": false, "error": "Missing compute upload"}
+
+	var uploads: Array[RID] = []
+	var uniforms: Array[RDUniform] = []
+	var result := {"ok": true}
+	for i in bindings.size():
+		var rid: RID
+		if bindings[i] is RID:
+			rid = bindings[i]
+		else:
+			var bytes: PackedByteArray = bindings[i]
+			rid = _rd.storage_buffer_create(bytes.size(), bytes)
+			if not rid.is_valid():
+				result = {"ok": false, "error": "Compute storage upload failed"}
+				break
+			uploads.append(rid)
+		uniforms.append(_make_storage_uniform(i, rid))
+	if result.ok:
+		var uniform_set := _rd.uniform_set_create(uniforms, shader, 0)
+		if not uniform_set.is_valid():
+			result = {"ok": false, "error": "Compute uniform set creation failed"}
+		else:
+			var list := _rd.compute_list_begin()
+			_rd.compute_list_bind_compute_pipeline(list, pipeline)
+			_rd.compute_list_bind_uniform_set(list, uniform_set, 0)
+			_rd.compute_list_dispatch(list, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
+			_rd.compute_list_end()
+			_rd.submit()
+			_rd.sync()
+			_rd.free_rid(uniform_set)
+	for rid: RID in uploads:
+		_rd.free_rid(rid)
+	return result
+
+
 func dispatch_sprite_2d(
 	target_rid: RID,
 	fb_w: int,
@@ -753,27 +806,9 @@ func dispatch_sprite_2d(
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
-	var tex_rid: RID = _ensure_tex_rid(tex_key, textures)
-	var mask_rid: RID = _ensure_tex_rid(mask_key, textures)
-	var p_bytes: PackedByteArray = params_f32.to_byte_array()
-	var p_rid: RID = _rd.storage_buffer_create(p_bytes.size(), p_bytes)
-	var uniforms: Array[RDUniform] = [
-		_make_storage_uniform(0, target_rid),
-		_make_storage_uniform(1, tex_rid),
-		_make_storage_uniform(2, mask_rid),
-		_make_storage_uniform(3, p_rid),
-	]
-	var uset: RID = _rd.uniform_set_create(uniforms, _sprite_shader, 0)
-	var cl: int = _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(cl, _sprite_pipeline)
-	_rd.compute_list_bind_uniform_set(cl, uset, 0)
-	_rd.compute_list_dispatch(cl, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
-	_rd.compute_list_end()
-	_rd.submit()
-	_rd.sync()
-	_rd.free_rid(uset)
-	_rd.free_rid(p_rid)
-	return {"ok": true}
+	return _dispatch_compute(_sprite_shader, _sprite_pipeline, fb_w, fb_h, [
+		target_rid, _ensure_tex_rid(tex_key, textures), _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
+	])
 
 
 func dispatch_wipe_composite(
@@ -789,28 +824,9 @@ func dispatch_wipe_composite(
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
-	var mask_rid: RID = _ensure_tex_rid(mask_key, textures)
-	var p_bytes: PackedByteArray = params_f32.to_byte_array()
-	var p_rid: RID = _rd.storage_buffer_create(p_bytes.size(), p_bytes)
-	var uniforms: Array[RDUniform] = [
-		_make_storage_uniform(0, target_rid),
-		_make_storage_uniform(1, under_rid),
-		_make_storage_uniform(2, curr_rid),
-		_make_storage_uniform(3, next_rid),
-		_make_storage_uniform(4, mask_rid),
-		_make_storage_uniform(5, p_rid),
-	]
-	var uset: RID = _rd.uniform_set_create(uniforms, _wipe_shader, 0)
-	var cl: int = _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(cl, _wipe_pipeline)
-	_rd.compute_list_bind_uniform_set(cl, uset, 0)
-	_rd.compute_list_dispatch(cl, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
-	_rd.compute_list_end()
-	_rd.submit()
-	_rd.sync()
-	_rd.free_rid(uset)
-	_rd.free_rid(p_rid)
-	return {"ok": true}
+	return _dispatch_compute(_wipe_shader, _wipe_pipeline, fb_w, fb_h, [
+		target_rid, under_rid, curr_rid, next_rid, _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
+	])
 
 
 func dispatch_mesh_3d(
@@ -824,31 +840,11 @@ func dispatch_mesh_3d(
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
-	var tex_rid: RID = _ensure_tex_rid(tex_key, textures)
-	var v_bytes: PackedByteArray = verts_f32.to_byte_array()
-	if v_bytes.is_empty():
+	if verts_f32.is_empty():
 		return {"ok": true}
-	var v_rid: RID = _rd.storage_buffer_create(v_bytes.size(), v_bytes)
-	var p_bytes: PackedByteArray = params_f32.to_byte_array()
-	var p_rid: RID = _rd.storage_buffer_create(p_bytes.size(), p_bytes)
-	var uniforms: Array[RDUniform] = [
-		_make_storage_uniform(0, target_rid),
-		_make_storage_uniform(1, tex_rid),
-		_make_storage_uniform(2, v_rid),
-		_make_storage_uniform(3, p_rid),
-	]
-	var uset: RID = _rd.uniform_set_create(uniforms, _mesh3d_shader, 0)
-	var cl: int = _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(cl, _mesh3d_pipeline)
-	_rd.compute_list_bind_uniform_set(cl, uset, 0)
-	_rd.compute_list_dispatch(cl, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
-	_rd.compute_list_end()
-	_rd.submit()
-	_rd.sync()
-	_rd.free_rid(uset)
-	_rd.free_rid(v_rid)
-	_rd.free_rid(p_rid)
-	return {"ok": true}
+	return _dispatch_compute(_mesh3d_shader, _mesh3d_pipeline, fb_w, fb_h, [
+		target_rid, _ensure_tex_rid(tex_key, textures), verts_f32.to_byte_array(), params_f32.to_byte_array(),
+	])
 
 
 func invalidate_texture(id: int) -> void:
@@ -878,33 +874,12 @@ func dispatch_emote_sprite(
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
-	var tex_rid: RID = _ensure_tex_rid(tex_key, textures)
-	var st_rid: RID = stencil_rid if stencil_rid.is_valid() else _dummy_rid
-	var v_bytes: PackedByteArray = verts_f32.to_byte_array()
-	if v_bytes.is_empty():
+	if verts_f32.is_empty():
 		return {"ok": true}
-	var v_rid: RID = _rd.storage_buffer_create(v_bytes.size(), v_bytes)
-	var p_bytes: PackedByteArray = params_f32.to_byte_array()
-	var p_rid: RID = _rd.storage_buffer_create(p_bytes.size(), p_bytes)
-	var uniforms: Array[RDUniform] = [
-		_make_storage_uniform(0, target_rid),
-		_make_storage_uniform(1, tex_rid),
-		_make_storage_uniform(2, v_rid),
-		_make_storage_uniform(3, p_rid),
-		_make_storage_uniform(4, st_rid),
-	]
-	var uset: RID = _rd.uniform_set_create(uniforms, _emote_shader, 0)
-	var cl: int = _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(cl, _emote_pipeline)
-	_rd.compute_list_bind_uniform_set(cl, uset, 0)
-	_rd.compute_list_dispatch(cl, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
-	_rd.compute_list_end()
-	_rd.submit()
-	_rd.sync()
-	_rd.free_rid(uset)
-	_rd.free_rid(v_rid)
-	_rd.free_rid(p_rid)
-	return {"ok": true}
+	var stencil := stencil_rid if stencil_rid.is_valid() else _dummy_rid
+	return _dispatch_compute(_emote_shader, _emote_pipeline, fb_w, fb_h, [
+		target_rid, _ensure_tex_rid(tex_key, textures), verts_f32.to_byte_array(), params_f32.to_byte_array(), stencil,
+	])
 
 
 func dispose() -> void:
@@ -923,14 +898,15 @@ func dispose() -> void:
 	_mesh3d_shader = RID()
 	_emote_pipeline = RID()
 	_emote_shader = RID()
+	# Local RenderingDevices are created and used on the scene thread;
+	# their destructor must run here, not on the global rendering thread.
 	var rd_to_free := _rd
 	_rd = null
-	RenderingServer.call_on_render_thread(rd_to_free.free)
+	rd_to_free.free()
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and _rd != null:
 		# Normal owners dispose explicitly. A failed headless init must not
 		# call another instance method while this script is being destroyed.
-		var rd_to_free := _rd
-		RenderingServer.call_on_render_thread(rd_to_free.free)
+		_rd.free()

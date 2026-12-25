@@ -460,7 +460,7 @@ func _rasterize_wipe_composite(
 	return {"ok": true}
 
 
-func execute_draw_plan(plan: Variant, target_fb: Variant = null) -> Dictionary:
+func execute_draw_plan(plan: Variant, target_fb: Variant = null, _detailed: bool = true) -> Dictionary:
 	_last_execution_backend = ""
 	_last_capture = {}
 	var rd_res: Dictionary = build_rd_pass_descriptors(plan)
