@@ -153,12 +153,14 @@ func _init() -> void:
 	map_enabled.resize(16) # 404EF5: all raw bytes initially zero.
 
 
-func load_script(data: PackedByteArray) -> bool:
+# Parse a script image without creating or resetting any execution state.
+# This is the same image contract used by named calls and slot preflight.
+static func parse_script_image(data: PackedByteArray) -> Dictionary:
 	const HEADER_BYTES := 52
 	const FUNCTION_HEADER_BYTES := 12
 	if data.size() < HEADER_BYTES or data.size() > MAX_SCRIPT_BYTES \
 			or data.decode_u32(0) != 0x31305253: # SR01
-		return false
+		return {}
 	var code_off := data.decode_u32(28)
 	var code_size := data.decode_u32(32)
 	var func_cnt := data.decode_u32(36)
@@ -168,25 +170,25 @@ func load_script(data: PackedByteArray) -> bool:
 	@warning_ignore("integer_division")
 	if code_off < HEADER_BYTES or code_size > data.size() - code_off \
 			or func_cnt < 1 or func_cnt > MAX_FUNCTIONS or func_cnt > code_size / FUNCTION_HEADER_BYTES:
-		return false
+		return {}
 	if str_cnt > MAX_STRINGS or str_cnt > (str_size >> 1):
-		return false
+		return {}
 	if str_size > 0 and (str_off < HEADER_BYTES or str_size > data.size() - str_off \
 			or (str_off < code_off + code_size and code_off < str_off + str_size)):
-		return false
+		return {}
 
 	var next_functions: Array[Dictionary] = []
 	var function_pos := code_off
 	var code_end := code_off + code_size
 	for _i in func_cnt:
 		if function_pos > code_end - FUNCTION_HEADER_BYTES:
-			return false
+			return {}
 		var ftotal := data.decode_u32(function_pos)
 		var fnlen := data.decode_u16(function_pos + 4)
 		var fcodelen := data.decode_u32(function_pos + 8)
 		if ftotal < FUNCTION_HEADER_BYTES or ftotal > code_end - function_pos \
 				or fnlen > ftotal - FUNCTION_HEADER_BYTES or fcodelen > ftotal - FUNCTION_HEADER_BYTES - fnlen:
-			return false
+			return {}
 		var body_pos := function_pos + FUNCTION_HEADER_BYTES + fnlen
 		var raw_name := data.slice(function_pos + FUNCTION_HEADER_BYTES, body_pos)
 		var nul := raw_name.find(0)
@@ -201,19 +203,19 @@ func load_script(data: PackedByteArray) -> bool:
 		})
 		function_pos += ftotal
 	if next_functions[0].code_len < 2:
-		return false
+		return {}
 
-	# A malformed table must not replace any portion of a live script.
+	# Validate both tables completely before publishing a parsed image.
 	var next_strings := PackedStringArray([""])
 	var next_units := PackedInt32Array([0])
 	var pos := str_off
 	var str_end := str_off + str_size
 	for _i in str_cnt:
 		if pos > str_end - 2:
-			return false
+			return {}
 		var slen := data.decode_u16(pos)
 		if slen < 2 or slen > str_end - pos:
-			return false
+			return {}
 		var raw_s := data.slice(pos + 2, pos + slen)
 		var nul := raw_s.find(0)
 		if nul >= 0:
@@ -222,13 +224,17 @@ func load_script(data: PackedByteArray) -> bool:
 		next_units.append(HyScriptCalendar.text_units(raw_s))
 		pos += slen
 
-	script_id = data.decode_u32(8)
-	script_checksum = data.decode_u32(12)
-	authored_image_sha = HySaveFormat.slot_digest(data)
-	code = data.slice(code_off, code_end)
-	strings = next_strings
-	_authored_text_units = next_units
-	functions = next_functions
+	return {"id": data.decode_u32(8), "checksum": data.decode_u32(12),
+		"code": data.slice(code_off, code_end), "strings": next_strings,
+		"text_units": next_units, "functions": next_functions,
+		"authored_image_sha": HySaveFormat.slot_digest(data)}
+
+
+func load_script(data: PackedByteArray) -> bool:
+	var image := parse_script_image(data)
+	if image.is_empty():
+		return false
+	_use_image(image)
 	reset_execution(0)
 	return true
 
@@ -371,7 +377,8 @@ func _call_named(return_pc: int) -> bool:
 	var target := String(str_vars.get(index & 0x7fffffff, "")) if (index & 0x80000000) else _get_str(index)
 	var separator := target.find("::")
 	var name := target.substr(separator + 2) if separator >= 0 else target
-	var image := _image()
+	var caller := _image()
+	var image := caller
 	if separator > 0:
 		var prefix := target.left(separator).to_lower()
 		if prefix.length() != 7 or not prefix.begins_with("scr"):
@@ -383,10 +390,9 @@ func _call_named(return_pc: int) -> bool:
 		if sid != script_id:
 			if script_source == null or not script_source.exists("Script/" + prefix):
 				return false
-			var other := SR01ScriptVM.new()
-			if not other.load_script(script_source.read_bytes("Script/" + prefix)) or other.script_id != sid:
+			image = parse_script_image(script_source.read_bytes("Script/" + prefix))
+			if image.is_empty() or image.id != sid:
 				return false
-			image = other._image()
 	# 00424edc: use the named function's first opcode, not script entry zero.
 	var entry := -1
 	for fn in image.functions:
@@ -397,7 +403,7 @@ func _call_named(return_pc: int) -> bool:
 		return false
 	call_frames.append(PackedInt32Array([script_id, script_checksum, return_pc, stack_base, stack.size(), ret_reg]))
 	call_stack.append(return_pc)
-	_named_callers[call_frames.size()] = _image()
+	_named_callers[call_frames.size()] = caller
 	ret_reg = 0
 	_pop()
 	_use_image(image)

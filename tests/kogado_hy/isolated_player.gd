@@ -30,6 +30,53 @@ static func attach(root: Window, player: KogadoHyMainPlayer) -> bool:
 	return true
 
 
+## Legacy smoke clients and the generated regression use the actual framebuffer
+## path; do not add production-only helpers for asset probes or alternate painters.
+static func smoke_authored_render(renderer: HySurfaceRenderer, extra: HyExtraUiRenderer,
+		profile: HyTitleProfile) -> bool:
+	for asset in ["SR/TitleBack", "SR/TitleStart", "EvBG/srbg010", "SR/MesBack", "SR/MesFrame", "SR/MusicScreen"]:
+		if renderer.load_surface(asset) == null:
+			return false
+	var effect := profile.stage_transition(26)
+	if effect.paint != HyStageTransition.Paint.RULE or effect.mask_path != "SR/FadeMask14_Windmill" \
+			or renderer.stage_effect_for_presentation(effect) != effect:
+		return false
+	renderer.set_transition_progress(1.0)
+	var stage := {"bg_entry": "srbg010", "mes_visible": true, "message": "", "waiting_click": true}
+	if not renderer.render_title_screen("start") or not renderer.render_avg_frame(stage) \
+			or not extra.render_music_sel(0, false, false, false):
+		return false
+	stage.mes_visible = false
+	renderer.snapshot_stage_for_effect({"bg_id": -2, "mes_visible": false}, effect)
+	if not renderer.is_transition_active() or not renderer.render_avg_frame(stage):
+		return false
+	renderer.set_transition_progress(0.5)
+	if not renderer.render_avg_frame(stage):
+		return false
+	renderer.set_transition_progress(1.0)
+	return not renderer.is_transition_active() and renderer.render_avg_frame(stage)
+
+
+static func smoke_stage_rain(renderer: HySurfaceRenderer, bg_entry: String) -> bool:
+	var art := renderer.load_surface("EvBG/" + bg_entry)
+	if art == null:
+		return false
+	renderer.set_transition_progress(1.0)
+	var stage := {"bg_entry": bg_entry, "mes_visible": false}
+	if not renderer.render_avg_frame(stage) or renderer._last_bg_surface != art:
+		return false
+	# Exercise the VM's actual intensity-to-tier and RainOn opcodes. The
+	# compositor consumes tier 2, not the raw intensity as a particle count.
+	var weather := SR01ScriptVM.new()
+	weather.code = PackedByteArray([1, 0, 100, 0, 0, 0, 0x91, 0, 0x6a, 0])
+	if weather.run_steps(3, false, false) != 3 or not weather.rain_active or weather.rain_level != 2 \
+			or HyRainEffect.get_drop_count(weather.rain_level) != 38:
+		return false
+	stage.rain_active = weather.rain_active
+	stage.rain_level = weather.rain_level
+	return renderer.render_avg_frame(stage)
+
+
 ## Deliver each 30 Hz MenuWin phase separately, not an elapsed-time batch.
 static func deliver_menu_phases(player: KogadoHyMainPlayer, count: int = 13) -> void:
 	for _phase in range(count):

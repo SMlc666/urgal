@@ -47,6 +47,7 @@ func _run() -> void:
 		p.vfs.mount_provider("SR", Pak.new())
 		_exercise(p, false)
 		_clamped_scroll_paints(p)
+		_title_backdrop_scope(p)
 		p.free()
 	var real := OS.get_environment("URGAL_SR_DIR")
 	if not real.is_empty():
@@ -340,6 +341,36 @@ func _clamped_scroll_paints(p: Player) -> void:
 					"clamped wheel neither redraws nor disarms the held scrollbar")
 				_window_mouse(thumb, MOUSE_BUTTON_LEFT, false)
 	fb.perf_sample = false
+
+
+# The shared picker must not confuse a Title Load capture with Save or
+# AVG-origin Load. Use ordinary rendering on generated translucent art.
+func _title_backdrop_scope(p: Player) -> void:
+	var renderer := p.surface_renderer
+	var title := Color8(14, 38, 76)
+	var overlay := Color8(200, 130, 90, 128)
+	renderer._surface_cache["SR/TitleBack"] = UrgalSurface.new(640, 480, title)
+	renderer._surface_cache["SR/SaveLoadScreen"] = UrgalSurface.new(640, 480, overlay)
+	renderer.set_title_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title())
+	p.app_state = p.AppState.TITLE
+	p.open_load_menu()
+	check(p._load_backdrop != null, "Title Load owns a captured released backdrop")
+	if p._load_backdrop != null:
+		var blended := p._load_backdrop.image.get_pixel(0, 0)
+		check(blended != title and blended != overlay and p.framebuffer.surface.image.get_pixel(0, 0) == blended,
+			"Title Load really paints its composited underlay")
+	p.close_system_screen()
+	check(p._load_backdrop == null, "closing Title Load retires its backdrop")
+	p.open_save_menu(p.AppState.TITLE)
+	check(p._load_backdrop == null, "Save never inherits a Title Load backdrop")
+	p.close_system_screen()
+	p.app_state = p.AppState.AVG
+	p.engine.vm = SR01ScriptVM.new()
+	p.engine.vm.waiting_click = true
+	p.open_load_menu(p.AppState.AVG)
+	check(p._load_backdrop == null and p.framebuffer.surface.image.get_pixel(0, 0) == overlay,
+		"AVG Load paints its own ordinary overlay, never the prior Title composition")
+	p.close_system_screen()
 
 
 func _slot_safety(p: Player) -> void:

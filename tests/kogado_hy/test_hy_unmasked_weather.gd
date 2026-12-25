@@ -137,7 +137,75 @@ func _pure() -> void:
 
 
 
+# The formerly standalone stage/asset probes must pass through the actual
+# framebuffer, authored component trees and native selector path instead.
+func _renderer_smoke() -> void:
+	var p := _player({"srbg010": _bmp(BG)})
+	var sr := p.surface_renderer
+	if ClassDB.class_exists("UrgalHyCodec"):
+		sr.blend_codec = ClassDB.instantiate("UrgalHyCodec")
+	var art := Source.new()
+	var title := Color8(24, 43, 74)
+	var music := Color8(77, 109, 140)
+	var button := UrgalSurface.new(46, 66, Color.RED)
+	button.image.fill_rect(Rect2i(0, 22, 46, 22), Color.GREEN)
+	var frame := UrgalSurface.new(545, 120, Color.TRANSPARENT)
+	frame.image.fill_rect(Rect2i(0, 0, 545, 2), Color.YELLOW)
+	var mask := UrgalSurface.new(640, 480, Color.BLACK)
+	mask.image.fill_rect(Rect2i(320, 0, 320, 480), Color.WHITE)
+	art.entries = {"TitleBack": UrgalSurface.new(640, 480, title).image.save_png_to_buffer(),
+		"TitleStart": button.image.save_png_to_buffer(),
+		"MesBack": UrgalSurface.new(540, 120, Color.BLUE).image.save_png_to_buffer(),
+		"MesFrame": frame.image.save_png_to_buffer(),
+		"MusicScreen": UrgalSurface.new(640, 480, music).image.save_png_to_buffer(),
+		"FadeMask14_Windmill": mask.image.save_png_to_buffer()}
+	p.vfs.mount_provider("SR", art)
+	sr.set_title_form(preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title())
+	p.extra_ui_renderer.bind_forms(preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form)
+	var samples := []
+	var digests := PackedStringArray()
+	var points := [Vector2i(10, 10), Vector2i(31, 37), Vector2i(51, 322),
+		Vector2i(100, 100), Vector2i(500, 100), Vector2i(100, 20), Vector2i(101, 20),
+		Vector2i(200, 20), Vector2i(201, 20)]
+	p.framebuffer.canvas_submitted.connect(func(_seq: int, _us: int, image: Image):
+		var row := []
+		for point in points:
+			row.append(image.get_pixelv(point))
+		samples.append(row)
+		digests.append(HySaveFormat.slot_digest(image.get_data()).hex_encode()))
+	var smoke := preload("res://tests/kogado_hy/isolated_player.gd")
+	need(smoke.smoke_authored_render(sr, p.extra_ui_renderer, p.engine.profile)
+		and samples.size() == 6, "real authored Title, AVG, MusicSel and Windmill submit six frames")
+	if samples.size() == 6:
+		need(samples[0][0] == title and samples[0][1] == Color.GREEN
+			and samples[1][0] == BG and samples[1][2] == Color.YELLOW and samples[2][0] == music,
+			"actual authored title focus, AVG frame and MusicSel background")
+		need(samples[3][3] == Color.BLACK and samples[3][4] == Color.BLACK
+			and samples[4][3] == Color.BLACK and samples[4][4] == BG
+			and samples[5][3] == BG and samples[5][4] == BG, "native rule source/half-mask/destination frames")
+	sr.rain_effect.x.fill(-1)
+	sr.rain_effect.y.fill(0)
+	for pair in [[37, 100], [38, 101], [101, 200], [102, 201]]:
+		sr.rain_effect.x[pair[0]] = pair[1]
+	need(smoke.smoke_stage_rain(sr, "srbg010") and samples.size() == 8,
+		"decoded generated BMP and generated intensity/RainOn submit two real stage frames")
+	if samples.size() == 8:
+		var lifted := Color8(251, 77, 102)
+		need(digests[6] == digests[5] and digests[7] != digests[6]
+			and samples[7][5] == lifted and samples[7][6] == BG
+			and samples[7][7] == lifted and samples[7][8] == BG, "rain intensity 100 includes 37 but excludes 38 in each layer")
+		print("HY_STAGE_SMOKE_FRAMES ", ",".join(digests))
+	art.entries.erase("FadeMask14_Windmill")
+	sr._surface_cache.erase("SR/FadeMask14_Windmill")
+	need(not smoke.smoke_authored_render(sr, p.extra_ui_renderer, p.engine.profile)
+		and samples.size() == 8, "missing native rule mask refuses, never claims fallback success")
+	need(not smoke.smoke_stage_rain(sr, "absent") and samples.size() == 8,
+		"absent background refuses instead of accepting a black dummy frame")
+	p.free()
+
+
 func _run() -> void:
+	_renderer_smoke()
 	_pure()
 	var bmp := _bmp(BG)
 	var pane := UrgalSurface.new(640, 480, Color8(33, 71, 85, 0))

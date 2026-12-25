@@ -453,6 +453,97 @@ func _next_dispatch_barriers(p: ProbePlayer) -> void:
 				"new timer sees its full budget despite a large successor tick")
 
 
+func _scene_frame_hash(p: ProbePlayer) -> String:
+	var digest := HashingContext.new()
+	digest.start(HashingContext.HASH_SHA256)
+	digest.update(p.framebuffer.surface.image.get_data())
+	return digest.finish().hex_encode()
+
+
+# A fresh ordinary scene and a restored numbered checkpoint share a host,
+# but not its prior actor/transition/weather or manual presentation state.
+func _scene_replacement() -> void:
+	if not ClassDB.class_exists("UrgalHyCodec"):
+		print("SKIP native-codec scene replacement")
+		return
+	var fixture := preload("res://tests/kogado_hy/test_hy_script_calendar.gd").new()
+	var a := PackedByteArray()
+	for command in [[902, 0x72], [2, 0x76], [260, 0x5c]]:
+		a.append_array(fixture._ins(command[1], command[0]))
+	_push(a, 101)
+	a.append_array(fixture._ins(0x5f, 1))
+	for command in [[0, 0x61], [5, 0x6c], [10, 0x45], [1, 0x40]]:
+		a.append_array(fixture._ins(command[1], command[0]))
+	a.append_array(PackedByteArray([0x49, 0, 0x0f, 0]))
+	var b := fixture._ins(0x72, 1800)
+	b.append_array(fixture._ins(0x5c, 20))
+	_push(b, 102)
+	b.append_array(fixture._ins(0x5f, 1))
+	b.append_array(fixture._ins(0x61, 0))
+	b.append_array(PackedByteArray([0x49, 0, 0x0f, 0]))
+	var image_a := fixture._script(a, "generated scene".to_ascii_buffer())
+	var image_b := fixture._script(b, PackedByteArray())
+	image_b.encode_u32(8, 2)
+	fixture.free()
+	var p := ProbePlayer.new()
+	p.engine.vm = SR01ScriptVM.new()
+	if not preload("res://tests/kogado_hy/isolated_player.gd").attach(root, p):
+		check(false, "isolated scene replacement player")
+		p.free()
+		return
+	p.set_process(false)
+	p.engine.codec = ClassDB.instantiate("UrgalHyCodec")
+	p.engine.profile = SrTitleProfile.new()
+	p._connect_vm_signals()
+	var source := Fixture.new()
+	source.entries = {"scr0001": image_a, "scr0002": image_b,
+		"AvgPlace05": UrgalSurface.new(100, 32, Color.RED).image.save_png_to_buffer()}
+	p.vfs.mount_provider("Script", source)
+	p.vfs.mount_provider("SR", source)
+	var sr := p.surface_renderer
+	var room := UrgalSurface.new(640, 480, Color8(31, 49, 87))
+	room.image.set_pixel(16, 172, Color8(31, 49, 87, 128))
+	sr._surface_cache["EvBG/srbg267"] = room
+	sr._surface_cache["EvBG/srbg021"] = UrgalSurface.new(640, 480, Color.BLUE)
+	sr._surface_cache["EvCG/srchr101"] = UrgalSurface.new(2, 2, BODY_OLD)
+	sr._surface_cache["EvCG/srchr102"] = UrgalSurface.new(2, 2, BODY_NEW)
+	check(p.start_new_game("scr0001") and p.engine.vm.revealing_text, "ordinary first scene reaches its generated text")
+	p._process(8.0 / 30.0)
+	var visible := p.avg_visible_chars
+	var saved_stage := p._last_committed_stage_state.duplicate(true)
+	var first_actor := sr.stage_actors._slots[1]
+	check(visible > 0.0 and visible < p.engine.vm.message_buffer.length() and p.avg_place_tick == 8
+		and first_actor.actor_id == 101 and sr._window_weather_asset == 267 and sr._window_weather_mask != null,
+		"actual partial text, place clock, committed actor and masked weather before save")
+	var hashes := PackedStringArray([_scene_frame_hash(p)])
+	p.avg_selected_choice = 2
+	if p.save_slot(0) != OK:
+		check(false, "real native checkpoint for scene replacement")
+		p.free()
+		return
+	check(p.start_new_game("scr0002") and p.engine.vm.waiting_click and p.avg_visible_chars == 0.0
+		and p.avg_selected_choice == 0 and p.avg_place_tick == -1 and sr._window_weather_asset == -1
+		and sr.stage_actors._slots[1].actor_id == 102 and sr.stage_actors._slots[1] != first_actor
+		and _pixel(p, CENTER) == BODY_NEW, "fresh scene retires prior stage, weather, place and reveal")
+	hashes.append(_scene_frame_hash(p))
+	var other_actor := sr.stage_actors._slots[1]
+	for skip in [false, true]:
+		p.avg_skip_mode = skip
+		p.avg_auto_mode = not skip
+		check(p.load_slot(0) and p.engine.vm.revealing_text and p.avg_visible_chars == visible
+			and p.avg_selected_choice == 2 and p.avg_place_tick == 8 and not p.avg_auto_mode and not p.avg_skip_mode
+			and p._last_committed_stage_state == saved_stage and sr._window_weather_asset == 267
+			and sr.stage_actors._slots[1].actor_id == 101 and sr.stage_actors._slots[1] != other_actor
+			and not sr.is_transition_active() and not sr.stage_actors.motion_active() and _pixel(p, CENTER) == BODY_OLD,
+			"restored scene owns the saved stage and reveal, never an earlier active owner")
+		other_actor = sr.stage_actors._slots[1]
+		hashes.append(_scene_frame_hash(p))
+	check(hashes[2] == hashes[3], "repeated restore publishes the same full generated CPU frame")
+	print("SCENE_REPLACEMENT_RGBA ", hashes)
+	p.free()
+	print("Native scene replacement: ordinary Start, real Save/Load and retained CPU actor/weather output")
+
+
 func _initialize() -> void:
 	call_deferred("_run")
 
@@ -485,6 +576,7 @@ func _run() -> void:
 	_bank_order(p)
 	_next_dispatch_barriers(p)
 	_codec_fallback()
+	_scene_replacement()
 	p.free()
 	print("AVG actor-only Stage: %d failures" % failures)
 	quit(1 if failures else 0)

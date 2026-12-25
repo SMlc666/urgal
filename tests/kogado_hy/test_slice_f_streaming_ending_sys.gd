@@ -1,5 +1,7 @@
 extends SceneTree
 
+const ExtraForms := preload("res://tests/kogado_hy/fixture_extra_forms.gd")
+
 ## Release-Readiness Polish Suite (Full-Track Audio + Opening/Ending + SRSys.sav):
 ## 1. Full-Track Audio Decode & LRU Cache (BGM/Track01.bgm > 60s, Song/SR01/song.adp > 100s)
 ## 2. Opening Splash (SROP.mpg detection + original SR/Cap_Logo pure-pixel fade + skip)
@@ -146,7 +148,7 @@ func _run() -> void:
 	assert(player.extra_ui_renderer.get_album_cg_variants(38) == [535, 534, 536, 537, 538, 587], "Slot 38 must have 6 variants")
 	player.open_album_menu()
 	assert(player.app_state == KogadoHyMainPlayer.AppState.ALBUM_MENU, "Album menu open failed")
-	var first_thumb := Vector2i(HyOriginalLayout.ALBUM_THUMB_X0 + 10, HyOriginalLayout.ALBUM_THUMB_Y0 + 10)
+	var first_thumb := Vector2i(ExtraForms.ALBUM_THUMB_X0 + 10, ExtraForms.ALBUM_THUMB_Y0 + 10)
 	assert(player.handle_logical_click(first_thumb).is_empty(), "Unrelated bit 5 cannot open slot 0")
 	player.system_data.unlock_cg(0)
 	assert(player.handle_logical_click(first_thumb) == "album_view_0", "Once unlocked, slot 0 opens")

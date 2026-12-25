@@ -208,6 +208,13 @@ func _initialize() -> void:
 		"mismatched script is visible but cannot be selected")
 	src.script_bytes = make_script()
 	p.refresh_save_slots_meta()
+	# A completed list scan must not lend its script image to commit.
+	src.script_bytes.encode_u32(12, 42)
+	src.reads = 0
+	check(not p.load_slot(0) and src.reads == 1 and p.engine.vm == live
+		and mixer._async_generation == before_audio, "commit rereads a script replaced after listing without mutating the live owner")
+	src.script_bytes = make_script()
+	p.refresh_save_slots_meta()
 	p.app_state = p.AppState.LOAD_MENU
 	p.save_selected_slot = 3
 	p.saves.write_bytes_atomic("SR03.sav", blob)

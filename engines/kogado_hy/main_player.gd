@@ -44,6 +44,7 @@ var _cold_title_entry := false
 var _cold_wait_entry_pc := -1
 var _cold_wait_audio_events: Variant = null
 var _title_return := preload("res://engines/kogado_hy/hy_title_return.gd").new()
+const Checkpoint := preload("res://engines/kogado_hy/profiles/sr_checkpoint.gd")
 const ManualMes := preload("res://engines/kogado_hy/hy_manual_mes_visibility.gd")
 var _manual_mes := ManualMes.new()
 var _slot_picker_mes: ManualMes
@@ -671,21 +672,38 @@ func _reset_scene_presentation(script_file: String) -> void:
 	avg_current_script = script_file
 	_place_tick_fraction = 0.0
 	avg_place_tick = -1
+	_reset_avg_presentation(0, 0.0)
+
+
+# Both an entered scene and an admitted checkpoint retire the previous
+# presentation owner. Only a restored VM already has a committed stage.
+func _reset_avg_presentation(selected: int, visible_chars: float, restored_vm: SR01ScriptVM = null) -> void:
 	_manual_mes.clear()
 	avg_mes_visible = true
 	avg_menu_open = false
 	avg_auto_mode = false
 	avg_skip_mode = false
-	avg_selected_choice = 0
-	avg_visible_chars = 0.0
+	avg_selected_choice = selected
+	avg_visible_chars = visible_chars
 	avg_rain_time = 0.0
 	avg_transition_elapsed = avg_transition_duration
 	surface_renderer.set_transition_progress(1.0)
 	surface_renderer.reset_scene_presentation()
 	surface_renderer.stage_actors.reset()
-	_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
-	surface_renderer.set_window_weather_stage(_last_committed_stage_state)
+	if restored_vm == null:
+		_last_committed_stage_state = {"bg_id": -2, "chars": [-1, -1, -1]}
+		surface_renderer.set_window_weather_stage(_last_committed_stage_state)
+	else:
+		_commit_full_stage(restored_vm.active_bg, restored_vm.active_chars,
+			HySurfaceRenderer.stage_variant(restored_vm.active_bg, restored_vm.time_hour, restored_vm.place_id))
 	avg_dirty = true
+
+
+func _commit_full_stage(bg: int, chars: Array, variant: Dictionary, move_mode: int = 0) -> void:
+	surface_renderer.commit_stage_actors(chars, move_mode)
+	_last_committed_stage_state = {"bg_id": bg, "chars": chars.duplicate()}
+	_last_committed_stage_state.merge(variant)
+	surface_renderer.set_window_weather_stage(variant)
 
 
 func _can_prepare_cold_wait_prefix() -> bool:
@@ -726,7 +744,43 @@ func _promote_prepared_cold_wait_prefix() -> void:
 	_render_current_state()
 
 
-func _enter_slot_picker(target: AppState, from_state: AppState) -> void:
+func open_save_menu(from_state: int = AppState.AVG) -> void:
+	_open_slot_picker(AppState.SAVE_MENU, from_state)
+
+
+func open_load_menu(from_state: int = AppState.TITLE) -> void:
+	_open_slot_picker(AppState.LOAD_MENU, from_state)
+
+
+func _open_slot_picker(target: AppState, from_state: int) -> void:
+	var saving := target == AppState.SAVE_MENU
+	var asset := "SR/SaveSaveScreen" if saving else "SR/SaveLoadScreen"
+	if not system_ui_renderer.save_layout.uses_authored_form or surface_renderer.load_surface(asset) == null:
+		missing_ui("TSaveMenu")
+		return
+	if from_state == AppState.MAP_SELECT:
+		if app_state != AppState.MAP_SELECT:
+			return
+		if saving:
+			if engine.vm == null or not _can_checkpoint_map(engine.vm):
+				return
+			_map_save_dialog_owner_id = engine.vm.get_instance_id()
+		elif avg_menu_open or not _owns_map_menu_wait(engine.vm):
+			return
+	elif saving:
+		_map_save_dialog_owner_id = 0
+	sys_return_state = from_state
+	avg_menu_open = false
+	refresh_save_slots_meta()
+	if from_state == AppState.MAP_SELECT:
+		_begin_map_slot_picker()
+	elif not saving and (from_state == AppState.TITLE or not system_ui_renderer.save_layout.can_target(
+			false, save_slots_meta, save_scroll_top, save_selected_slot)):
+		# Title Load never inherits a selected row. AVG Load may retain an
+		# already loadable visible slot; Save can still arm a blank row.
+		save_selected_slot = -1
+	_forms.cancel_save_pointer()
+
 	# 435DB6/435DC4 -> 437DEC: Save/Load (+A2) are a layer over the
 	# settled manual hide (+91), not a new scene. Move only that one
 	# owner into this picker, separate from live AVG input and drop rules.
@@ -737,48 +791,8 @@ func _enter_slot_picker(target: AppState, from_state: AppState) -> void:
 		avg_mes_visible = true
 	app_state = target
 	_slot_picker_mes = suspended
-
-
-func open_save_menu(from_state: int = AppState.AVG) -> void:
-	if not system_ui_renderer.save_layout.uses_authored_form or surface_renderer.load_surface("SR/SaveSaveScreen") == null:
-		missing_ui("TSaveMenu")
-		return
-	if from_state == AppState.MAP_SELECT:
-		if app_state != AppState.MAP_SELECT or engine.vm == null or not _can_checkpoint_map(engine.vm):
-			return
-		_map_save_dialog_owner_id = engine.vm.get_instance_id()
-	else:
-		_map_save_dialog_owner_id = 0
-	sys_return_state = from_state
-	avg_menu_open = false
-	refresh_save_slots_meta()
-	if from_state == AppState.MAP_SELECT:
-		_begin_map_slot_picker()
-	_forms.cancel_save_pointer()
-	_enter_slot_picker(AppState.SAVE_MENU, from_state)
-	_render_current_state()
-
-
-func open_load_menu(from_state: int = AppState.TITLE) -> void:
-	if not system_ui_renderer.save_layout.uses_authored_form or surface_renderer.load_surface("SR/SaveLoadScreen") == null:
-		missing_ui("TSaveMenu")
-		return
-	if from_state == AppState.MAP_SELECT and (app_state != AppState.MAP_SELECT
-			or avg_menu_open or not _owns_map_menu_wait(engine.vm)):
-		return
-	sys_return_state = from_state
-	avg_menu_open = false
-	refresh_save_slots_meta()
-	if from_state == AppState.MAP_SELECT:
-		_begin_map_slot_picker()
-	elif from_state == AppState.TITLE:
-		# SR Title Load opens unarmed, including after closing a selected row.
-		save_selected_slot = -1
-	elif not system_ui_renderer.save_layout.can_target(false, save_slots_meta, save_scroll_top, save_selected_slot):
-		save_selected_slot = -1
-	_forms.cancel_save_pointer()
-	_enter_slot_picker(AppState.LOAD_MENU, from_state)
-	_load_backdrop = system_ui_renderer.title_load_backdrop() if from_state == AppState.TITLE else null
+	if not saving:
+		_load_backdrop = system_ui_renderer.title_load_backdrop() if from_state == AppState.TITLE else null
 	_render_current_state()
 
 
@@ -1036,15 +1050,16 @@ func _listed_slot_exists(slot: int) -> bool:
 	return slot >= 0 and slot < save_slots_meta.size() and bool(save_slots_meta[slot].get("loadable", false))
 
 
+func _checkpoint_reader() -> Checkpoint:
+	return Checkpoint.new(vfs, engine.codec, saves, _map_pin_available)
+
+
 func refresh_save_slots_meta() -> void:
 	save_slots_meta.clear()
-	# One read/parse per distinct script per scan, never share live execution
-	# state or retain an image across a remount, profile change or actual Load.
-	var images := {}
-	var checked := {}
+	var scan := _checkpoint_reader()
 	for i in range(HyOriginalLayout.SAVE_TOTAL_SLOTS):
 		var meta := {}
-		_prepare_slot(i, meta, images, checked)
+		scan.prepare(i, meta)
 		save_slots_meta.append(meta)
 
 
@@ -1937,10 +1952,7 @@ func _on_vm_stage(cmd: String, args: Array) -> void:
 		# 436C4C commits the full stage first on unprotected skip.
 		# Do not treat pre-commit records as actors in that new bank.
 		var move_mode := int(args[3]) if args.size() > 3 and not skip else 0
-		surface_renderer.commit_stage_actors(next_chars, move_mode)
-		_last_committed_stage_state = {"bg_id": next_bg, "chars": next_chars.duplicate()}
-		_last_committed_stage_state.merge(variant)
-		surface_renderer.set_window_weather_stage(variant)
+		_commit_full_stage(next_bg, next_chars, variant, move_mode)
 		var cold_entry_pc := _cold_wait_entry_pc
 		_cold_wait_entry_pc = -1 # Only the first Stage commit can own this proof.
 		if cold_entry_pc >= 0 and config_state.effect_mode == 0 and not _skip_requested() \
@@ -2089,15 +2101,6 @@ func _on_vm_bgm_unlocked(track_id: int) -> void:
 		system_data.save_to_sandbox(engine.codec, saves)
 
 
-# Godot-specific presentation state must never be written to unknown SR10 offsets.
-# Bind it to the exact compressed slot; a replaced original save ignores stale data.
-const RESUME_FIELDS := [
-	"waiting_click", "waiting_choice", "active_choices", "wait_timer_ms",
-	"novel_mode", "speaker", "message_buffer", "pending_voice_id", "dialogue_log",
-	"str_vars", "place_id", "map_enabled", "bgm_volume_pct", "rain_level",
-]
-
-
 func _map_pin_available() -> bool:
 	var pin := surface_renderer.load_surface("SR/MapPoint")
 	var size := HyOriginalLayout.MAP_POINT_SIZE
@@ -2116,10 +2119,11 @@ func _can_checkpoint_map(vm: SR01ScriptVM) -> bool:
 	if not vm.call_frames.is_empty() or vm.stack_base < 0 or vm.stack_base > vm.stack.size():
 		return false
 	var name := "Script/scr%04d" % vm.script_id
-	var image := SR01ScriptVM.new()
-	return vm.script_id > 0 and vfs.exists(name) and image.load_script(vfs.read_bytes(name)) \
-		and image.script_id == vm.script_id and image.script_checksum == vm.script_checksum and image.code == vm.code \
-		and _valid_resume_pc(image, vm.pc) and _valid_resume_pc(image, vm.pc - 2) \
+	if vm.script_id <= 0 or not vfs.exists(name):
+		return false
+	var image := SR01ScriptVM.parse_script_image(vfs.read_bytes(name))
+	return not image.is_empty() and image.id == vm.script_id and image.checksum == vm.script_checksum and image.code == vm.code \
+		and Checkpoint.valid_resume_pc(image, vm.pc) and Checkpoint.valid_resume_pc(image, vm.pc - 2) \
 		and image.code.decode_u16(vm.pc - 2) == 0x80 and _map_pin_available()
 
 
@@ -2129,77 +2133,16 @@ func save_slot(slot_idx: int) -> Error:
 		return ERR_UNAVAILABLE
 	if slot_idx < 0 or slot_idx >= HyOriginalLayout.SAVE_TOTAL_SLOTS or (vm.waiting_map and not _can_checkpoint_map(vm)):
 		return ERR_UNAVAILABLE
-	# Only cells reachable by a later named return participate in the slot.
-	var dormant := PackedInt32Array()
-	var high_water := vm.stack.size()
-	for depth in vm._named_callers:
-		var frame := vm.call_frames[depth - 1]
-		high_water = maxi(high_water, frame[4])
-	for i in range(vm.stack.size(), high_water):
-		if not vm._popped_cells.has(i):
-			return ERR_INVALID_DATA
-		dormant.append(vm._popped_cells[i])
-	var flags_dict := {}
-	var numeric_flags := {}
-	for fi in range(vm.flags.size()):
-		if vm.flags[fi] != 0:
-			flags_dict[fi] = vm.flags[fi]
-			if vm.flags[fi] != 1:
-				numeric_flags[fi] = vm.flags[fi]
-	var extra := {
-		"script_checksum": vm.script_checksum, "scene_alias": vm.current_scene_alias,
-		"bg_id": vm.active_bg, "chars": vm.active_chars,
-		"pending_bg": vm.pending_bg, "pending_chars": vm.pending_chars,
-		"char_shift": vm._char_shift_mode, "rain_active": vm.rain_active,
-		"screen_fx1": vm.screen_fx1, "screen_fx2": vm.screen_fx2,
-		"ret_reg": vm.ret_reg, "stack": vm.stack, "stack_base": vm.stack_base,
-		"frames": vm.call_frames, "dormant": dormant, "vars": vm.vars,
-		"line_idx": vm.dialogue_offset + vm.dialogue_log.size(),
-		"message_visible": vm.message_visible, "novel_mode": vm.novel_mode,
-		"place_id": vm.place_id, "place_label_id": vm.place_label_id, "dispatch_override": vm.dispatch_override,
-		"calendar_remainder_ms": vm.calendar_remainder_ms, "calendar_limit": vm.calendar_limit,
-	}
+	var map_view := {}
 	if vm.waiting_map:
-		extra.map_enabled = vm.map_enabled
-	for key in HySaveFormat.CHANNEL_FIELDS:
-		extra[key] = vm.get(key)
-	for key in HySaveFormat.CHANNEL_PAIRS:
-		extra[key] = vm.get(key)
-	var packed := HySaveFormat.build_slot(engine.codec, vm.date_month, vm.date_day, vm.time_hour, vm.time_minute, vm.rain_intensity, vm.script_id, vm.pc, flags_dict, extra)
-	if packed.is_empty():
-		return ERR_INVALID_DATA
-	var fname := "SR%02d.sav" % slot_idx
-	var state := {
-		"version": 1, "digest": HySaveFormat.slot_digest(packed), "selected": avg_selected_choice,
-		"visible": avg_visible_chars, "numeric_flags": numeric_flags,
-		"visibility_yield": vm.visibility_yield, "place_tick": avg_place_tick,
-		"revealing_text": vm.revealing_text,
-		"extra_vars": vm.vars.slice(64),
-		"unset_bg": vm.active_bg == -1, "unset_pending_bg": vm.pending_bg == -1,
-	}
-	for key in RESUME_FIELDS:
-		state[key] = vm.get(key)
-	if not vm.native_history.is_empty():
-		state.native_history = vm.native_history
-	if not vm.session_history.is_empty():
-		state.session_history = vm.session_history
-	if vm.dialogue_offset:
-		state.dialogue_offset = vm.dialogue_offset
-	if vm.waiting_map:
-		state.version = 2
-		state.kind = HySaveFormat.ResumeKind.MAP
-		state.hover = map_hovered_place
-		state.preview_tag = _map_preview.tag
-		state.preview_x = _map_preview.x
-		state.preview_visible = _map_preview.visible
-		state.tick = _map_tick_accum
-		if not _valid_map_companion(state, vm):
-			return ERR_INVALID_DATA
-	# Publish once, even when only presentation changed. Loading a legacy
-	# pair is read-only; migrate it only when the user saves over that slot.
-	var checkpoint := HySaveFormat.pack_checkpoint(packed, var_to_bytes(state))
+		map_view = {"hover": map_hovered_place, "preview_tag": _map_preview.tag,
+			"preview_x": _map_preview.x, "preview_visible": _map_preview.visible, "tick": _map_tick_accum}
+	var checkpoint := Checkpoint.capture(vm, engine.codec, avg_selected_choice, avg_visible_chars, avg_place_tick, map_view)
 	if checkpoint.is_empty():
 		return ERR_INVALID_DATA
+	# Publish once, even when only presentation changed. Loading a legacy
+	# pair is read-only; migrate it only when the user saves over that slot.
+	var fname := Checkpoint.slot_name(slot_idx)
 	var previous := saves.read_bytes(fname, HySaveFormat.MAX_NATIVE_SLOT_SIZE) if saves.has_file(fname) else PackedByteArray()
 	var err := saves.write_bytes_atomic(fname, checkpoint)
 	if err == OK:
@@ -2211,303 +2154,9 @@ func save_slot(slot_idx: int) -> Error:
 	return err
 
 
+# Retain the existing private companion-name query, but not a second format rule.
 static func _companion_name(fname: String, raw: PackedByteArray) -> String:
-	return fname + "." + HySaveFormat.slot_digest(raw).hex_encode() + ".urgal"
-
-
-static func _valid_resume_pc(vm: SR01ScriptVM, target: int) -> bool:
-	for fn in vm.functions:
-		var pos := int(fn.entry_pc)
-		var end := mini(pos + int(fn.code_len), vm.code.size())
-		if target < pos or target >= end:
-			continue
-		while pos + 2 <= end:
-			var width := 6 if vm.code.decode_u16(pos) in SR01ScriptVM.IMM32_OPCODES else 2
-			if pos + width > end:
-				return false
-			if pos == target:
-				return true
-			pos += width
-	return false
-
-
-# V2 augments a native map. Never persist a pointer-down across restart.
-static func _valid_map_companion(data: Dictionary, vm: SR01ScriptVM) -> bool:
-	if not vm.call_frames.is_empty() or not data.get("kind") is int or data.kind != HySaveFormat.ResumeKind.MAP \
-			or data.map_enabled != vm.map_enabled or data.place_id != vm.place_id or data.novel_mode != vm.novel_mode:
-		return false
-	if not data.get("version") is int or not data.get("place_tick") is int or not is_finite(data.visible) \
-			or data.bgm_volume_pct != vm.bgm_volume_pct:
-		return false
-	for key in ["unset_bg", "unset_pending_bg", "visibility_yield", "revealing_text"]:
-		if not data.get(key) is bool:
-			return false
-	if (data.unset_bg and vm.active_bg not in [-1, -3]) or (data.unset_pending_bg and vm.pending_bg not in [-1, -3]):
-		return false
-	for k in data.str_vars:
-		if not k is int or not data.str_vars[k] is String:
-			return false
-	for k in data.numeric_flags:
-		if vm.flags[k] == 0 or data.numeric_flags[k] == 0:
-			return false
-	if data.waiting_click or data.waiting_choice or not data.active_choices.is_empty() or data.wait_timer_ms != 0 \
-			or data.revealing_text or data.visibility_yield:
-		return false
-	if not data.get("preview_visible") is bool or not data.get("preview_x") is int \
-			or not data.get("tick") is float or not is_finite(data.tick) or data.tick < -0.000001 or data.tick >= 1.0:
-		return false
-	for tag in [data.get("hover"), data.get("preview_tag")]:
-		if not tag is int or tag < -1 or tag >= SR01ScriptVM.MAP_TAG_COUNT:
-			return false
-		if tag >= 0 and not (vm.effective_map_mask() & (1 << tag)):
-			return false
-	if data.preview_visible and data.preview_tag < 0:
-		return false
-	return data.preview_x >= -HyOriginalLayout.MAP_TN_SIZE.x and data.preview_x <= 640
-
-
-static func _decode_resume_state(encoded: PackedByteArray, raw: PackedByteArray, vm: SR01ScriptVM, version: int) -> Dictionary:
-	if encoded.is_empty() or encoded.size() > HySaveFormat.MAX_STATE_SIZE:
-		return {}
-	var data: Variant = bytes_to_var(encoded)
-	if not data is Dictionary or not data.get("digest") is PackedByteArray \
-			or not data.get("version") is int or data.version != version or data.digest != HySaveFormat.slot_digest(raw):
-		return {}
-	for key in RESUME_FIELDS:
-		if typeof(data.get(key)) != typeof(vm.get(key)):
-			return {}
-	if not data.get("numeric_flags") is Dictionary or not data.get("extra_vars") is PackedInt32Array:
-		return {}
-	if data.extra_vars.size() != vm.vars.size() - 64 or data.map_enabled.size() != vm.map_enabled.size():
-		return {}
-	if not data.get("selected") is int or not data.get("visible") is float or not is_finite(data.visible):
-		return {}
-	for k in data.numeric_flags:
-		if not k is int or k < 0 or k >= vm.flags.size() or not data.numeric_flags[k] is int:
-			return {}
-	if data.has("native_history"):
-		if not data.native_history is PackedStringArray or data.native_history.size() > HySaveFormat.HISTORY_ROWS:
-			return {}
-		# A single-byte CP932 character can expand to three UTF-8 bytes.
-		for row in data.native_history:
-			if row.length() > HySaveFormat.ROW_BYTES - 1 or row.to_utf8_buffer().size() > 3 * (HySaveFormat.ROW_BYTES - 1):
-				return {}
-	if data.has("session_history") and (not data.session_history is PackedStringArray \
-			or data.session_history.size() > HySaveFormat.HISTORY_ROWS):
-		return {}
-	if data.has("dialogue_offset") and (not data.dialogue_offset is int \
-			or data.dialogue_offset < 0 or data.dialogue_offset > 0x7fffffff - data.dialogue_log.size()):
-		return {}
-	for line in data.dialogue_log:
-		if not line is Dictionary:
-			return {}
-	for enabled in data.map_enabled:
-		if not enabled is bool:
-			return {}
-	return data
-
-
-func _slot_script(sid: int, images: Dictionary) -> SR01ScriptVM:
-	if sid <= 0 or sid > 9999:
-		return null
-	if not images.has(sid):
-		var path := "Script/scr%04d" % sid
-		var script := SR01ScriptVM.new()
-		images[sid] = script if vfs.exists(path) and script.load_script(vfs.read_bytes(path)) and script.script_id == sid else null
-	return images[sid]
-
-
-func _stage_callers(vm: SR01ScriptVM, parsed: Dictionary, images: Dictionary) -> bool:
-	# 00424498 checks every script header, not just the innermost image.
-	# Walk outward: CALL_REL cannot have changed the current image.
-	var child_id := vm.script_id
-	for i in range(parsed.frames.size() - 1, -1, -1):
-		var frame: PackedInt32Array = parsed.frames[i]
-		var sid := frame[0]
-		var caller := _slot_script(sid, images)
-		if caller == null:
-			return false
-		var ret := frame[2]
-		if (frame[1] & 0xffffffff) != caller.script_checksum or not _valid_resume_pc(caller, ret):
-			return false
-		# Check instruction boundaries too: a CALL_REL immediate can end in 07 00.
-		if ret >= 2 and caller.code.decode_u16(ret - 2) == 7 and _valid_resume_pc(caller, ret - 2):
-			if frame[4] <= frame[3]:
-				return false
-			vm._named_callers[i + 1] = caller._image()
-		elif child_id != sid or ret < 6 or caller.code.decode_u16(ret - 6) != 6 or not _valid_resume_pc(caller, ret - 6):
-			return false
-		child_id = sid
-	for frame: PackedInt32Array in parsed.frames:
-		vm.call_frames.append(frame)
-		vm.call_stack.append(frame[2])
-	if vm.has_named_call():
-		for i in range(parsed.dormant.size()):
-			vm._popped_cells[parsed.stack.size() + i] = parsed.dormant[i]
-	return true
-
-
-# The picker and commit path use the exact same preflight. The list retains
-# only UI metadata, never 100 VMs, dialogue histories or private save payloads.
-func _prepare_slot(slot_idx: int, meta: Dictionary, images: Dictionary, checked: Dictionary) -> Dictionary:
-	meta.merge({"exists": false, "loadable": false, "reason": ""}, true)
-	var fname := "SR%02d.sav" % slot_idx
-	if not saves.has_file(fname):
-		return {}
-	meta.reason = "Bad file"
-	var raw := saves.read_bytes(fname, HySaveFormat.MAX_CHECKPOINT_SIZE)
-	meta.fingerprint = HySaveFormat.slot_digest(raw).hex_encode() if not raw.is_empty() else ""
-	var encoded := PackedByteArray()
-	var bare := false
-	var native := raw.slice(0, 4) == HySaveFormat.SAVE_MAGIC.to_ascii_buffer()
-	if native:
-		var companion: String = fname + "." + meta.fingerprint + ".urgal"
-		bare = not saves.has_file(companion)
-		if not bare:
-			encoded = saves.read_bytes(companion, HySaveFormat.MAX_STATE_SIZE)
-			meta.fingerprint += ":"
-			if not encoded.is_empty():
-				meta.fingerprint += HySaveFormat.slot_digest(encoded).hex_encode()
-	# Duplicate copies may have different legacy companions. Reuse only a
-	# byte-identical decision within this scan. Commit always has a fresh cache.
-	if checked.has(meta.fingerprint):
-		meta.merge(checked[meta.fingerprint], true)
-		return {}
-	checked[meta.fingerprint] = meta
-	if not native:
-		var checkpoint := HySaveFormat.unpack_checkpoint(raw)
-		if checkpoint.is_empty():
-			return {}
-		raw = checkpoint.native_slot
-		encoded = checkpoint.state
-	var parsed := HySaveFormat.parse_slot(engine.codec, raw, bare)
-	if not bool(parsed.get("ok", false)):
-		return {}
-	meta.exists = true
-	for key in ["month", "day", "hour", "minute", "script_id", "pc", "resume_kind"]:
-		meta[key] = parsed[key]
-	meta.reason = "Bad state"
-	if parsed.halted:
-		return {}
-	# 435684: selection and map waits each owe the caller one answer.
-	var native_choice: bool = parsed.resume_kind == HySaveFormat.ResumeKind.CHOICE
-	var native_map: bool = parsed.resume_kind == HySaveFormat.ResumeKind.MAP
-	if native_choice or native_map:
-		if not parsed.pending_result or parsed.stack.size() >= HySaveFormat.STACK_LIMIT:
-			return {}
-	elif parsed.resume_kind != HySaveFormat.ResumeKind.CLICK:
-		meta.reason = "Type %d N/A" % parsed.resume_kind
-		return {}
-	elif parsed.pending_result:
-		return {}
-	var sid := int(parsed.script_id)
-	meta.reason = "Script N/A"
-	var source := _slot_script(sid, images)
-	if source == null or source.script_checksum != parsed.script_checksum:
-		return {}
-	# Isolate execution: no start_new_game, signals, input, audio or VM steps.
-	var vm := SR01ScriptVM.new()
-	vm._use_image(source._image())
-	vm.reset_execution()
-	meta.reason = "Bad state"
-	vm.script_source = vfs
-	if not _valid_resume_pc(vm, parsed.pc):
-		return {}
-	if native_choice or native_map:
-		var site := int(parsed.pc) - 2
-		var expected := 0x80 if native_map else 0x78
-		if not _valid_resume_pc(vm, site) or vm.code.decode_u16(site) != expected:
-			return {}
-	if not _stage_callers(vm, parsed, images):
-		return {}
-	vm.pc = parsed.pc
-	vm.message_visible = parsed.message_visible
-	vm.place_id = parsed.place_id
-	vm.place_label_id = parsed.place_label_id
-	vm.dispatch_override = parsed.dispatch_override
-	vm.novel_mode = parsed.novel_mode
-	for key in parsed.channels:
-		vm.set(key, parsed.channels[key])
-	vm.stack.assign(parsed.stack)
-	vm.stack_base = parsed.stack_base
-	vm.ret_reg = parsed.ret_reg
-	vm.current_scene_alias = parsed.scene_alias
-	vm.date_month = parsed.month
-	vm.date_day = parsed.day
-	vm.time_hour = parsed.hour
-	vm.time_minute = parsed.minute
-	vm.calendar_remainder_ms = parsed.calendar_remainder_ms
-	vm.calendar_limit = parsed.calendar_limit
-	vm.rain_intensity = parsed.rain
-	vm.rain_level = clampi(int(vm.rain_intensity / 50), 0, 4)
-	vm.rain_active = parsed.rain_active
-	vm.screen_fx1 = parsed.screen_fx1
-	vm.screen_fx2 = parsed.screen_fx2
-	vm.active_bg = HySaveFormat.runtime_background(parsed.bg_id)
-	vm.pending_bg = HySaveFormat.runtime_background(parsed.pending_bg)
-	vm.active_chars.assign(parsed.chars)
-	vm.pending_chars.assign(parsed.pending_chars)
-	vm._char_shift_mode = parsed.char_shift
-	for k in parsed.nonzero_flags:
-		vm.flags[k] = 1
-	for i in range(64):
-		vm.vars[i] = parsed.vars[i]
-	var state := {} if bare else _decode_resume_state(encoded, raw, vm, 2 if native_map else 1)
-	if bare:
-		vm.message_buffer = parsed.native_text.message
-		vm.native_history = parsed.native_text.history
-	elif state.is_empty():
-		# Never downgrade invalid embedded or legacy resume data to a bare click.
-		return {}
-	elif state.has("native_history"):
-		vm.native_history = state.native_history
-	# Native stack words suffice for RET, but not Urgal's pending click/wait.
-	# Do not treat foreign or incomplete named checkpoints as resumable.
-	if vm.has_named_call() and state.is_empty():
-		return {}
-	if native_choice and not state.is_empty():
-		return {}
-	if native_map:
-		# Avoid replacing a live session with an unusable mouse-only panel.
-		if not _map_pin_available():
-			meta.reason = "No map"
-			return {}
-		vm.map_enabled.assign(parsed.map_enabled)
-		vm.waiting_map = true
-		# Only a bare SR10 is a foreign save. Require coherent MAP state otherwise.
-		if not bare and not _valid_map_companion(state, vm):
-			return {}
-	elif native_choice:
-		# 432F5C(1) resets selection to zero, without replaying the opcode.
-		vm.waiting_choice = true
-		vm.active_choices = parsed.choices
-	elif state.is_empty():
-		vm.waiting_click = true # native kind 1 enters AVG dispatcher state 3
-	if not state.is_empty():
-		vm.visibility_yield = state.get("visibility_yield", false) == true
-		vm.revealing_text = state.get("revealing_text", false) == true
-		if state.get("unset_bg", false) == true:
-			vm.active_bg = -1
-		if state.get("unset_pending_bg", false) == true:
-			vm.pending_bg = -1
-		for key in RESUME_FIELDS:
-			if key == "dialogue_log":
-				vm.dialogue_log.assign(state[key])
-			elif key == "map_enabled":
-				vm.map_enabled.assign(state[key])
-			else:
-				vm.set(key, state[key])
-		vm.session_history = state.get("session_history", PackedStringArray())
-		vm.dialogue_offset = state.get("dialogue_offset", 0)
-		vm.trim_backlog() # migrate earlier checkpoints with unbounded combined history
-		for k in state.numeric_flags:
-			vm.flags[k] = state.numeric_flags[k]
-		for i in range(state.extra_vars.size()):
-			vm.vars[64 + i] = state.extra_vars[i]
-
-	meta.loadable = true
-	meta.reason = ""
-	return {"vm": vm, "state": state}
+	return Checkpoint.companion_name(fname, raw)
 
 
 func load_slot(slot_idx: int) -> bool:
@@ -2515,7 +2164,7 @@ func load_slot(slot_idx: int) -> bool:
 		return false
 	# Re-read only the target at commit, including any bound legacy state.
 	var meta := {}
-	var prepared := _prepare_slot(slot_idx, meta, {}, {})
+	var prepared := _checkpoint_reader().prepare(slot_idx, meta)
 	if app_state == AppState.LOAD_MENU and slot_idx < save_slots_meta.size():
 		var previous := save_slots_meta[slot_idx]
 		save_slots_meta[slot_idx] = meta
@@ -2544,23 +2193,7 @@ func load_slot(slot_idx: int) -> bool:
 	_place_tick_fraction = 0.0
 	avg_place_tick = tick if tick is int and tick >= 0 and tick < HySurfaceRenderer.PLACE_HIDE_TICK and config_state.place_show != 0 else -1
 	app_state = AppState.AVG
-	_manual_mes.clear()
-	avg_mes_visible = true
-	avg_menu_open = false
-	avg_auto_mode = false
-	avg_skip_mode = false
-	avg_selected_choice = int(state.get("selected", 0))
-	avg_visible_chars = float(state.get("visible", vm.message_buffer.length()))
-	avg_rain_time = 0.0
-	avg_transition_elapsed = avg_transition_duration
-	surface_renderer.set_transition_progress(1.0)
-	surface_renderer.reset_scene_presentation()
-	surface_renderer.stage_actors.reset()
-	surface_renderer.commit_stage_actors(vm.active_chars)
-	_last_committed_stage_state = {"bg_id": vm.active_bg, "chars": vm.active_chars.duplicate()}
-	_last_committed_stage_state.merge(HySurfaceRenderer.stage_variant(vm.active_bg, vm.time_hour, vm.place_id))
-	surface_renderer.set_window_weather_stage(_last_committed_stage_state)
-	avg_dirty = true
+	_reset_avg_presentation(int(state.get("selected", 0)), float(state.get("visible", vm.message_buffer.length())), vm)
 	if vm.waiting_map:
 		# 435684: present state 11 directly; never re-run MAP or commit
 		# its temporary background over the caller's active/pending layers.

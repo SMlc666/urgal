@@ -263,6 +263,8 @@ func _test_picker_round_trips(p: KogadoHyMainPlayer, btn: Vector2i, outside: Vec
 		_fully_hide(p, btn) # Continue replacement checks on the red baseline, too.
 	if _open_hidden_picker(p, "load", p.AppState.LOAD_MENU):
 		var layout := p.system_ui_renderer.save_layout
+		check(p.save_selected_slot == 0 and p.save_slots_meta[0].loadable and layout.tree.visible("MenuLight")
+			and p._load_backdrop == null, "same-scene Load retains the selected valid row without a title backdrop")
 		var row_at := layout.tree.rect("SaveData1").get_center()
 		viewport_click(p, row_at)
 		check(p.save_selected_slot == 0, "real first-row click selects bound checkpoint")

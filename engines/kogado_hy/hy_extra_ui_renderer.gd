@@ -43,13 +43,6 @@ var _album_hover_button := ""
 var _album_hover_ticks := 0.0
 var _authored := {}
 var _music_authored := false
-var _music_rects: Dictionary: # Legacy geometry probe, not a second source of truth.
-	get:
-		var out := {}
-		if _music_authored:
-			for id in _music.order:
-				out[id] = _music.rect(id)
-		return out
 
 
 func bind_forms(get_form: Callable) -> void:

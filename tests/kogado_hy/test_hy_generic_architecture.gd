@@ -133,10 +133,28 @@ func _init() -> void:
 
 	var loaded_pc := vm.pc
 	var loaded_code := vm.code.duplicate()
+	var loaded_image := vm._image()
+	var loaded_stack := vm.stack.duplicate()
+	var candidate_bytes := _build_synthetic_sr01(PackedByteArray([0x0F, 0]))
+	candidate_bytes.encode_u32(8, 1000)
+	candidate_bytes.encode_u32(12, 0xf51a3421)
+	var candidate := SR01ScriptVM.parse_script_image(candidate_bytes)
+	_assert(candidate.id == 1000 and candidate.checksum == 0xf51a3421
+		and candidate.authored_image_sha == HySaveFormat.slot_digest(candidate_bytes)
+		and candidate.functions.size() == 1 and candidate.code.decode_u16(candidate.functions[0].entry_pc) == 0x0F
+		and candidate.strings == PackedStringArray([""]) and candidate.text_units == PackedInt32Array([0]),
+		"Pure parsed script image preserves the authored fields without executing")
+	_assert(vm._image() == loaded_image and vm.pc == loaded_pc and vm.stack == loaded_stack and vm.halted,
+		"Parsing another image leaves the live halted VM and operand stack untouched")
+	var restored := SR01ScriptVM.new()
+	_assert(restored.load_script(candidate_bytes) and restored._image() == candidate
+		and restored.pc == candidate.functions[0].entry_pc and not restored.halted and restored.stack.is_empty(),
+		"Execution binds exactly the same parsed image and resets only the receiver")
 	for row in [[36, 65537], [52, 0], [60, 0xffffff], [48, 1]]:
 		var invalid := _build_synthetic_sr01(PackedByteArray([0x0F, 0]))
 		invalid.encode_u32(row[0], row[1])
-		_assert(not vm.load_script(invalid) and vm.pc == loaded_pc and vm.code == loaded_code,
+		_assert(SR01ScriptVM.parse_script_image(invalid).is_empty() and not vm.load_script(invalid)
+			and vm.pc == loaded_pc and vm.code == loaded_code and vm._image() == loaded_image and vm.stack == loaded_stack,
 			"Bad function or string metadata keeps the previous script intact: %s" % str(row))
 	var runaway := SR01ScriptVM.new()
 	var recursive := _build_synthetic_sr01(PackedByteArray([0x06, 0, 0, 0, 0, 0, 0x0F, 0]))

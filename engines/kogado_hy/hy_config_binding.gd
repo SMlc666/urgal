@@ -35,21 +35,19 @@ func set_form(form: Dictionary) -> void:
 	# 4465DB..446602: 58B6F0 supplies only the offset, sprite is 92x20.
 	var preview := Vector2i(164, 320)
 	_place("MesBoxSample", Rect2i(preview, Vector2i(92, 20)))
-	for b in HyOriginalLayout.CFG_BUTTONS:
-		var spec: Array = BUTTONS[b.id]
-		var pos := Vector2i(spec[1], spec[2])
-		var tile := Rect2i(b.col * 69, b.half * 112, 69, 28)
-		_bind(callbacks.get(spec[0] + "Click", ""), b.id, Rect2i(pos, tile.size), tile,
-			{"type": "button", "id": b.id, "group": b.group, "val": b.val})
-	for slider in HyOriginalLayout.CFG_SLIDERS:
-		_bind_track(slider, callbacks)
+	for id: String in BUTTONS:
+		var spec: Dictionary = BUTTONS[id]
+		var tile := Rect2i(Vector2i(spec.cell) * Vector2i(69, 112), Vector2i(69, 28))
+		_bind(callbacks.get(spec.stem + "Click", ""), id, Rect2i(spec.pos, tile.size), tile,
+			{"type": "button", "id": id, "group": spec.group, "val": spec.val})
+	for id: String in TRACKS:
+		_bind_track(id, callbacks)
 
 
-func _bind_track(slider: Dictionary, callbacks: Dictionary) -> void:
-	var sid: String = slider.id
-	var spec: Array = TRACKS[sid]
-	var prefix: String = spec[0]
-	var pos := Vector2i(spec[1], spec[2])
+func _bind_track(sid: String, callbacks: Dictionary) -> void:
+	var spec: Dictionary = TRACKS[sid]
+	var prefix: String = spec.stem
+	var pos: Vector2i = spec.pos
 	var track := Rect2i(pos, Vector2i(117, 15))
 	var name: String = callbacks.get(prefix + "SliderMouseDown", "")
 	if tree.event_name(name, "OnMouseMove") == prefix + "SliderMouseMove":
@@ -58,7 +56,7 @@ func _bind_track(slider: Dictionary, callbacks: Dictionary) -> void:
 		# entry 16 (58B524 / 58B6DC), not a state strip; 44754C / 447614
 		# position that surface by value, even while the track is captured.
 		tree.set_state(name, {"blocks": 1, "frame": 0})
-		_tracks[sid] = slider
+		_tracks[sid] = spec.max
 	for right in [false, true]:
 		var arrow := callbacks.get(prefix + ("BtnRClick" if right else "BtnLClick"), "") as String
 		var step := 1 if sid.ends_with("_vol") or sid in ["mes_alpha", "text_speed"] else 5
@@ -144,13 +142,13 @@ func value_at(sid: String, x: int) -> int:
 	var track := rect(sid)
 	if not track.has_area() or not _tracks.has(sid) or not tree.interactive(_ids[sid]):
 		return -1
-	var slider: Dictionary = _tracks[sid]
+	var maximum: int = _tracks[sid]
 	var local := x - track.position.x
 	# 44740C / 447438: cursor relative to the center of a 9px knob.
 	var travel := maxi(1, track.size.x - 9)
-	var projected := maxi(slider.min, int(clampi(local - 4, 0, travel) * int(slider.max) / travel))
+	var projected := int(clampi(local - 4, 0, travel) * maximum / travel)
 	# 447AC8/447AFE store 100 - the track projection for SpeedSlider.
-	return int(slider.max) - projected if sid == "text_speed" else projected
+	return maximum - projected if sid == "text_speed" else projected
 
 
 func paint(dst: UrgalSurface, load_surface: Callable, cfg: HyConfigState, hover: String) -> void:
@@ -161,12 +159,12 @@ func paint(dst: UrgalSurface, load_surface: Callable, cfg: HyConfigState, hover:
 		if command.type == "button" and command.group != "action":
 			state.selected = cfg.get_group_value(command.group) == int(command.val)
 		elif command.type == "slider_set":
-			var slider: Dictionary = _tracks[key]
+			var maximum: int = _tracks[key]
 			var value := cfg.get_slider_value(key)
 			if key == "text_speed":
-				value = int(slider.max) - value
+				value = maximum - value
 			var width := rect(key).size.x
-			var offset := int(value * maxi(0, width - 9) / int(slider.max))
+			var offset := int(value * maxi(0, width - 9) / maximum)
 			state.offset = Vector2i(offset, 0)
 		tree.set_state(name, state)
 	for key: String in _readouts:

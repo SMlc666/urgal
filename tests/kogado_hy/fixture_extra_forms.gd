@@ -1,20 +1,69 @@
 extends RefCounted
 ## Explicit generated form data used only by tests.
 const L := preload("res://engines/kogado_hy/profiles/sr_original_layout.gd")
+
+# Existing SR DFM coordinates used to author the generated test forms.
+# --- TSongSelectMenu (0x2062E4): 17-Song Free Play Selector ---
+const SSEL_TITLE_RECT := Rect2i(140, 44, 360, 148)
+const SSEL_INFO_RECT := Rect2i(193, 218, 254, 187)
+const SSEL_BTN_BACK_RECT := Rect2i(83, 384, 100, 27)
+const SSEL_BTN_NEXT_RECT := Rect2i(456, 384, 100, 27)
+const SSEL_BTN_PLAY_RECT := Rect2i(271, 432, 100, 27)
+const SSEL_BTN_EXIT_RECT := Rect2i(564, 450, 60, 14)
+
+# --- TAlbumMenu (0x1F15B0): 2-Page 5x4 Event CG Gallery ---
+# 4528E4 hides PageBtn3 (+0xB8); 452D28 selects only PageBtn1 and PageBtn2.
+const ALBUM_PAGE_RECTS: Array = [
+	Rect2i(241, 48, 69, 14),
+	Rect2i(325, 48, 69, 14),
+]
+const ALBUM_THUMB_X0 := 39
+const ALBUM_THUMB_Y0 := 73
+const ALBUM_THUMB_STEP_X := 114
+const ALBUM_THUMB_STEP_Y := 88
+const ALBUM_THUMB_W := 106
+const ALBUM_THUMB_H := 80
+const ALBUM_COLS := 5
+const ALBUM_EXIT_RECT := Rect2i(469, 434, 60, 14)
+const ALBUM_GOOD_NUM_POS := Vector2i(315, 433)
+const ALBUM_GOOD_MAX_POS := Vector2i(331, 433)
+const ALBUM_BAD_NUM_POS := Vector2i(315, 453)
+const ALBUM_BAD_MAX_POS := Vector2i(331, 453)
+
+# --- TMusicSelMenu (0x1FD3A0): 19-row BGM Jukebox ---
+const MSEL_NAMES_POS := Vector2i(47, 79)
+const MSEL_COL0_X := 47
+const MSEL_COL1_X := 331
+const MSEL_ROW_Y0 := 79
+const MSEL_ROW_STEP_Y := 28
+const MSEL_ITEM_W := 280
+const MSEL_ITEM_H := 21
+const MSEL_BTN_BACK_RECT := Rect2i(407, 349, 21, 21)
+const MSEL_BTN_PLAY_RECT := Rect2i(434, 349, 21, 21)
+const MSEL_BTN_STOP_RECT := Rect2i(461, 349, 21, 21)
+const MSEL_BTN_NEXT_RECT := Rect2i(488, 349, 21, 21)
+const MSEL_BTN_ONEREP_RECT := Rect2i(539, 354, 16, 16)
+const MSEL_BTN_ALLREP_RECT := Rect2i(560, 354, 16, 16)
+const MSEL_BTN_EXIT_RECT := Rect2i(494, 411, 60, 14)
+const MSEL_TRACK10_POS := Vector2i(457, 381)
+const MSEL_TRACK1_POS := Vector2i(465, 381)
+const MSEL_MIN_POS := Vector2i(512, 381)
+const MSEL_SEC_POS := Vector2i(547, 381)
+
 const MUSIC := {
-	"BtnEnd": ["exit", L.MSEL_BTN_EXIT_RECT, "MusicBtnExit"],
-	"BtnIxBack": ["prev", L.MSEL_BTN_BACK_RECT, "MusicBtnBack"],
-	"BtnIxPlay": ["play", L.MSEL_BTN_PLAY_RECT, "MusicBtnPlay"],
-	"BtnStop": ["stop", L.MSEL_BTN_STOP_RECT, "MusicBtnStop"],
-	"BtnIxFwd": ["next", L.MSEL_BTN_NEXT_RECT, "MusicBtnNext"],
-	"BtnRepeat": ["repeat_one", L.MSEL_BTN_ONEREP_RECT, "MusicBtnOneRep"],
-	"BtnLoop": ["repeat_all", L.MSEL_BTN_ALLREP_RECT, "MusicBtnAllRep"],
+	"BtnEnd": ["exit", MSEL_BTN_EXIT_RECT, "MusicBtnExit"],
+	"BtnIxBack": ["prev", MSEL_BTN_BACK_RECT, "MusicBtnBack"],
+	"BtnIxPlay": ["play", MSEL_BTN_PLAY_RECT, "MusicBtnPlay"],
+	"BtnStop": ["stop", MSEL_BTN_STOP_RECT, "MusicBtnStop"],
+	"BtnIxFwd": ["next", MSEL_BTN_NEXT_RECT, "MusicBtnNext"],
+	"BtnRepeat": ["repeat_one", MSEL_BTN_ONEREP_RECT, "MusicBtnOneRep"],
+	"BtnLoop": ["repeat_all", MSEL_BTN_ALLREP_RECT, "MusicBtnAllRep"],
 }
 const SONG := {
-	"BtnBack": ["back", L.SSEL_BTN_BACK_RECT, "SSelBtnBack"],
-	"BtnNext": ["next", L.SSEL_BTN_NEXT_RECT, "SSelBtnNext"],
-	"BtnPlay": ["play", L.SSEL_BTN_PLAY_RECT, "SSelBtnPlay"],
-	"BtnExit": ["exit", L.SSEL_BTN_EXIT_RECT, "SSelBtnExit"],
+	"BtnBack": ["back", SSEL_BTN_BACK_RECT, "SSelBtnBack"],
+	"BtnNext": ["next", SSEL_BTN_NEXT_RECT, "SSelBtnNext"],
+	"BtnPlay": ["play", SSEL_BTN_PLAY_RECT, "SSelBtnPlay"],
+	"BtnExit": ["exit", SSEL_BTN_EXIT_RECT, "SSelBtnExit"],
 }
 
 
@@ -35,18 +84,18 @@ static func _button(id: String, rect: Rect2i, asset: String, focus := 1, selecte
 static func music() -> Dictionary:
 	var root := _node("MusicSelPanel", Rect2i(0, 0, 640, 480), "MusicScreen")
 	var children: Array = root.children
-	children.append(_node("LightPanel", Rect2i(0, 0, L.MSEL_ITEM_W, L.MSEL_ITEM_H), "MusicSelect"))
-	children.append(_node("NamesPanel", Rect2i(L.MSEL_NAMES_POS, Vector2i(544, 323)), "MusicSongName"))
+	children.append(_node("LightPanel", Rect2i(0, 0, MSEL_ITEM_W, MSEL_ITEM_H), "MusicSelect"))
+	children.append(_node("NamesPanel", Rect2i(MSEL_NAMES_POS, Vector2i(544, 323)), "MusicSongName"))
 	for i in L.MSEL_TOTAL_TRACKS:
-		var x := L.MSEL_COL0_X if i < 12 else L.MSEL_COL1_X
-		var y := L.MSEL_ROW_Y0 + (i % 12) * L.MSEL_ROW_STEP_Y
-		children.append(_node("BtnSelBgm%d" % i, Rect2i(x, y, L.MSEL_ITEM_W, L.MSEL_ITEM_H),
+		var x := MSEL_COL0_X if i < 12 else MSEL_COL1_X
+		var y := MSEL_ROW_Y0 + (i % 12) * MSEL_ROW_STEP_Y
+		children.append(_node("BtnSelBgm%d" % i, Rect2i(x, y, MSEL_ITEM_W, MSEL_ITEM_H),
 			"", {"OnClick": "BtnSelBgm0Click"}, "THyRGBBtn"))
 	for id: String in MUSIC:
 		var spec: Array = MUSIC[id]
 		children.append(_button(id, spec[1], spec[2], 1, int(id != "BtnEnd")))
-	var numbers := {"NumTrack10": L.MSEL_TRACK10_POS, "NumTrack1": L.MSEL_TRACK1_POS,
-		"NumMin": L.MSEL_MIN_POS, "NumSec": L.MSEL_SEC_POS}
+	var numbers := {"NumTrack10": MSEL_TRACK10_POS, "NumTrack1": MSEL_TRACK1_POS,
+		"NumMin": MSEL_MIN_POS, "NumSec": MSEL_SEC_POS}
 	for id: String in numbers:
 		children.append(_node(id, Rect2i(numbers[id], Vector2i(16, 14)), "",
 			{"Column": 1 if id.begins_with("NumTrack") else 2}, "THyRGBNum"))
@@ -55,29 +104,29 @@ static func music() -> Dictionary:
 
 static func song() -> Dictionary:
 	var root := _node("SongSelPanel", Rect2i(0, 0, 640, 480), "SSelBG")
-	root.children.append(_node("PanelSongTitle", L.SSEL_TITLE_RECT))
-	root.children.append(_node("PanelSongInfo", L.SSEL_INFO_RECT))
+	root.children.append(_node("PanelSongTitle", SSEL_TITLE_RECT))
+	root.children.append(_node("PanelSongInfo", SSEL_INFO_RECT))
 	for id: String in SONG:
 		var spec: Array = SONG[id]
 		root.children.append(_button(id, spec[1], spec[2], 1 if id == "BtnExit" else 3))
-	root.children.append(_node("PanelSongFrame", L.SSEL_TITLE_RECT, "SSelFrame"))
+	root.children.append(_node("PanelSongFrame", SSEL_TITLE_RECT, "SSelFrame"))
 	return root
 
 
 static func album() -> Dictionary:
 	var root := _node("AlbumPanel", Rect2i(0, 0, 640, 480))
-	for p in L.ALBUM_PAGE_RECTS.size():
-		root.children.append(_button("PageBtn%d" % (p + 1), L.ALBUM_PAGE_RECTS[p], "AlbumP%d" % (p + 1), 7, 1, 0))
+	for p in ALBUM_PAGE_RECTS.size():
+		root.children.append(_button("PageBtn%d" % (p + 1), ALBUM_PAGE_RECTS[p], "AlbumP%d" % (p + 1), 7, 1, 0))
 	for i in L.ALBUM_PER_PAGE:
-		var x := L.ALBUM_THUMB_X0 + i % L.ALBUM_COLS * L.ALBUM_THUMB_STEP_X
-		var y := L.ALBUM_THUMB_Y0 + int(i / L.ALBUM_COLS) * L.ALBUM_THUMB_STEP_Y
-		root.children.append(_node("ThumbNail%02d" % (i + 1), Rect2i(x, y, L.ALBUM_THUMB_W, L.ALBUM_THUMB_H),
+		var x := ALBUM_THUMB_X0 + i % ALBUM_COLS * ALBUM_THUMB_STEP_X
+		var y := ALBUM_THUMB_Y0 + int(i / ALBUM_COLS) * ALBUM_THUMB_STEP_Y
+		root.children.append(_node("ThumbNail%02d" % (i + 1), Rect2i(x, y, ALBUM_THUMB_W, ALBUM_THUMB_H),
 			"", {"Tag": i, "OnMouseDown": "ThumbNailMouseDown", "OnMouseEnter": "ThumbNailMouseEnter"}))
-	root.children.append(_button("ExitBtn", L.ALBUM_EXIT_RECT, "AlbumBtnExit"))
-	root.children.append(_node("LightPanel", Rect2i(0, 0, L.ALBUM_THUMB_W, L.ALBUM_THUMB_H),
+	root.children.append(_button("ExitBtn", ALBUM_EXIT_RECT, "AlbumBtnExit"))
+	root.children.append(_node("LightPanel", Rect2i(0, 0, ALBUM_THUMB_W, ALBUM_THUMB_H),
 		"AlbumHikari", {"NumBlock": 3, "MouseControl": false}))
-	for spec in [["GoodEndNum", L.ALBUM_GOOD_NUM_POS, 0], ["GoodEndMax", L.ALBUM_GOOD_MAX_POS, 6],
-			["BadEndNum", L.ALBUM_BAD_NUM_POS, 0], ["BadEndMax", L.ALBUM_BAD_MAX_POS, 3]]:
+	for spec in [["GoodEndNum", ALBUM_GOOD_NUM_POS, 0], ["GoodEndMax", ALBUM_GOOD_MAX_POS, 6],
+			["BadEndNum", ALBUM_BAD_NUM_POS, 0], ["BadEndMax", ALBUM_BAD_MAX_POS, 3]]:
 		root.children.append(_node(spec[0], Rect2i(spec[1], Vector2i(8, 10)), "AlbumNum",
 			{"Column": 1, "Number": spec[2]}, "THyRGBNum"))
 	root.children.append(_node("PicturePanel", Rect2i(0, 0, 640, 480), "",

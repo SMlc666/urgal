@@ -6,15 +6,90 @@ const Title = preload("res://engines/kogado_hy/profiles/sr_title_panels.gd")
 const Config = preload("res://engines/kogado_hy/hy_config_binding.gd")
 const Menu = preload("res://engines/kogado_hy/hy_menu_win.gd")
 
+# Existing SR DFM coordinates used to author the generated test forms.
+# --- TTitleMenu (640x480) ---
+const TITLE_BG := "SR/TitleBack"
+const TITLE_BUTTONS: Array[Dictionary] = [
+	{"id": "start",      "tag": 0, "res": "SR/TitleStart",    "x": 30, "y": 36,  "blocks": 3, "pat_focus": 1, "pat_down": 1},
+	{"id": "load",       "tag": 1, "res": "SR/TitleLoad",     "x": 30, "y": 61,  "blocks": 3, "pat_focus": 1, "pat_down": 1},
+	{"id": "album",      "tag": 2, "res": "SR/TitleAlbum",    "x": 30, "y": 111, "blocks": 3, "pat_focus": 1, "pat_down": 1},
+	{"id": "music",      "tag": 3, "res": "SR/TitleMusic",    "x": 30, "y": 136, "blocks": 3, "pat_focus": 1, "pat_down": 1},
+	{"id": "free_play",  "tag": 4, "res": "SR/TitleFree",     "x": 30, "y": 186, "blocks": 3, "pat_focus": 1, "pat_down": 1},
+	{"id": "ranking",    "tag": 5, "res": "SR/TitleRanking",  "x": 30, "y": 236, "blocks": 3, "pat_focus": 1, "pat_down": 1},
+	{"id": "net_rank",   "tag": 6, "res": "SR/TitleInternet", "x": 30, "y": 261, "blocks": 3, "pat_focus": 1, "pat_down": 1},
+	{"id": "config",     "tag": 7, "res": "SR/TitleOption",   "x": 30, "y": 311, "blocks": 3, "pat_focus": 1, "pat_down": 1},
+	{"id": "exit",       "tag": 8, "res": "SR/TitleQuit",     "x": 30, "y": 361, "blocks": 3, "pat_focus": 1, "pat_down": 1},
+]
+
+# SideWin (Da Capo / Al Fine selection modal)
+const SIDE_FRAME_POS := Vector2i(225, 185)
+const SIDE_FRAME_RES := "SR/TitleSidewind"
+const SIDE_BUTTONS: Array[Dictionary] = [
+	{"id": "dacapo", "res": "SR/TitleDacapo", "x": 270, "y": 216, "blocks": 3},
+	{"id": "alfine", "res": "SR/TitleAlfine", "x": 277, "y": 250, "blocks": 3},
+]
+
+# ExitWin confirmation modal
+const EXIT_FRAME_POS := Vector2i(216, 186)
+const EXIT_FRAME_RES := "SR/ExitFrame"
+const EXIT_BUTTONS: Array[Dictionary] = [
+	{"id": "yes", "res": "SR/ExitYes", "x": 294, "y": 244, "blocks": 3},
+	{"id": "no",  "res": "SR/ExitNo",  "x": 352, "y": 244, "blocks": 3},
+]
+
+# --- TMusicUnit @ 0x1FE608 (640x480 Original Rhythm Stage) ---
+const MUSIC_BG_POS := Vector2i(0, 0)             # 640x300
+const MUSIC_FRAME_LEFT_POS := Vector2i(0, 0)     # 32x303
+const MUSIC_FRAME_RIGHT_POS := Vector2i(608, 0)  # 32x303
+const MUSIC_FRAME_TOP_POS := Vector2i(32, 0)     # 576x72
+const MUSIC_FRAME_BOTTOM_POS := Vector2i(0, 288) # 640x12
+const MUSIC_WORD_RECT := Rect2i(32, 262, 576, 26)
+const MUSIC_SCORE_FRAME_POS := Vector2i(0, 300)  # 154x180
+const MUSIC_SHEET_POS := Vector2i(154, 300)      # 486x180
+const MUSIC_GCLEF_POS := Vector2i(140, 270)      # 96x240 backing, centered 64x160 at rest
+const MUSIC_HITLAMP_POS := Vector2i(239, 300)    # 25x27 -> judgment X = 251
+
+# Score00..Score08 (right-to-left, 12x20 digits from SongScore.png 12x200)
+const MUSIC_SCORE_DIGIT_XS: PackedInt32Array = [123, 110, 97, 84, 71, 58, 45, 32, 19]
+const MUSIC_SCORE_Y := 360
+
+# PopBig00..04 (10-gauge units each, 19x22 from SongPopLarge.png 19x440, NumBlock=20)
+const MUSIC_POP_BIG_XS: PackedInt32Array = [24, 46, 68, 90, 112]
+const MUSIC_POP_BIG_Y := 408
+
+# PopSmall00..09 (1-gauge unit each, 8x11 from SongPopSmall.png 8x220, NumBlock=20)
+const MUSIC_POP_SMALL_XS: PackedInt32Array = [24, 35, 46, 57, 68, 79, 90, 101, 112, 123]
+const MUSIC_POP_SMALL_Y := 442
+
+# --- TSubWinUnit.NovelWin Backlog (0x20DC1C) ---
+const BACKLOG_TEXT_RECT := Rect2i(60, 48, 520, 380)
+const BACKLOG_UP_RECT := Rect2i(584, 48, 20, 20)
+const BACKLOG_BAR_RECT := Rect2i(584, 68, 20, 340)
+const BACKLOG_DOWN_RECT := Rect2i(584, 408, 20, 20)
+const BACKLOG_POS_W := 18
+const BACKLOG_POS_H := 18
+
+# --- TSaveMenu (0x2021D0): 10 Visible Slots + Scroll + Save/Load/Close ---
+const SAVE_LIST_X := 168
+const SAVE_LIST_Y0 := 102
+const SAVE_ROW_W := 282
+const SAVE_ROW_H := 22
+const SAVE_UP_RECT := Rect2i(456, 103, 16, 16)
+const SAVE_SCROLL_BACK_RECT := Rect2i(456, 119, 16, 181)
+const SAVE_SCROLL_BAR_H := 90
+const SAVE_DOWN_RECT := Rect2i(456, 300, 16, 16)
+const SAVE_ACTION_BTN_RECT := Rect2i(318, 333, 60, 14) # SaveSaveBtn / SaveLoadBtn
+const SAVE_CLOSE_BTN_RECT := Rect2i(388, 333, 60, 14)  # SaveCloseBtn
+
 
 static func backlog() -> Dictionary:
 	var nodes := [
 		{"class": "THyRGBPanel", "name": "NovelWin", "props": {"SizeX": 640, "SizeY": 480, "OnMouseDown": "NovelWinMouseDown"}},
 		{"class": "THyRGBBtn", "name": "BacklogPos", "props": {"Parent": "BacklogBar", "MouseControl": false,
-			"OffsetX": 1, "SizeX": HyOriginalLayout.BACKLOG_POS_W, "SizeY": HyOriginalLayout.BACKLOG_POS_H, "Text": "BacklogPos.png"}},
+			"OffsetX": 1, "SizeX": BACKLOG_POS_W, "SizeY": BACKLOG_POS_H, "Text": "BacklogPos.png"}},
 	]
-	for spec in [["NovelText", HyOriginalLayout.BACKLOG_TEXT_RECT], ["BacklogBar", HyOriginalLayout.BACKLOG_BAR_RECT],
-			["BacklogUp", HyOriginalLayout.BACKLOG_UP_RECT], ["BacklogDown", HyOriginalLayout.BACKLOG_DOWN_RECT]]:
+	for spec in [["NovelText", BACKLOG_TEXT_RECT], ["BacklogBar", BACKLOG_BAR_RECT],
+			["BacklogUp", BACKLOG_UP_RECT], ["BacklogDown", BACKLOG_DOWN_RECT]]:
 		var id: String = spec[0]
 		var bounds: Rect2i = spec[1]
 		var props := {"Parent": "NovelWin", "OffsetX": bounds.position.x, "OffsetY": bounds.position.y,
@@ -36,12 +111,12 @@ static func config() -> Dictionary:
 	var children := [{"class": "THyRGBPanel", "name": "ConfigPanel",
 		"props": {"SizeX": 640, "SizeY": 480, "Text": "CfgBack.png"}}]
 	for key: String in Config.BUTTONS:
-		var stem: String = Config.BUTTONS[key][0]
+		var stem: String = Config.BUTTONS[key].stem
 		var action := key.ends_with("_default") or key == "cfg_exit"
 		children.append(_stub(stem, "THyRGBBtn", {"OnClick": stem + "Click", "PatFocus": 1,
 			"PatDisable": 1, "PatSelected": int(not action), "PatDown": int(action)}))
 	for key: String in Config.TRACKS:
-		var prefix: String = Config.TRACKS[key][0]
+		var prefix: String = Config.TRACKS[key].stem
 		children.append(_stub(prefix + "Slider", "THyRGBPanel", {"OnMouseDown": prefix + "SliderMouseDown",
 			"OnMouseMove": prefix + "SliderMouseMove"}))
 		for suffix in ["BtnL", "BtnR"]:
@@ -71,26 +146,26 @@ static func subwin() -> Dictionary:
 static func musicu() -> Dictionary:
 	var nodes := [
 		_panel("MusicPanel", Vector2i.ZERO, Vector2i(640, 480), ""),
-		_panel("BGPanel", HyOriginalLayout.MUSIC_BG_POS, Vector2i(640, 300), "MusicPanel", 1, "BGPanelDraw"),
-		_panel("SheetP", HyOriginalLayout.MUSIC_SHEET_POS, Vector2i(486, 180), "MusicPanel", 1, "SheetPDraw"),
-		_panel("ScoreFrameP", HyOriginalLayout.MUSIC_SCORE_FRAME_POS, Vector2i(154, 180)),
-		_panel("FrameBottom", HyOriginalLayout.MUSIC_FRAME_BOTTOM_POS, Vector2i(640, 12)),
-		_panel("HitLamp", HyOriginalLayout.MUSIC_HITLAMP_POS, Vector2i(25, 27)),
-		_panel("GClef", HyOriginalLayout.MUSIC_GCLEF_POS, Vector2i(96, 240)),
-		_panel("FrameLeft", HyOriginalLayout.MUSIC_FRAME_LEFT_POS, Vector2i(32, 303)),
-		_panel("FrameRight", HyOriginalLayout.MUSIC_FRAME_RIGHT_POS, Vector2i(32, 303)),
-		_panel("FrameTop", HyOriginalLayout.MUSIC_FRAME_TOP_POS, Vector2i(576, 72)),
-		_panel("WordP", HyOriginalLayout.MUSIC_WORD_RECT.position, HyOriginalLayout.MUSIC_WORD_RECT.size, "MusicPanel", 1, "WordPDraw"),
+		_panel("BGPanel", MUSIC_BG_POS, Vector2i(640, 300), "MusicPanel", 1, "BGPanelDraw"),
+		_panel("SheetP", MUSIC_SHEET_POS, Vector2i(486, 180), "MusicPanel", 1, "SheetPDraw"),
+		_panel("ScoreFrameP", MUSIC_SCORE_FRAME_POS, Vector2i(154, 180)),
+		_panel("FrameBottom", MUSIC_FRAME_BOTTOM_POS, Vector2i(640, 12)),
+		_panel("HitLamp", MUSIC_HITLAMP_POS, Vector2i(25, 27)),
+		_panel("GClef", MUSIC_GCLEF_POS, Vector2i(96, 240)),
+		_panel("FrameLeft", MUSIC_FRAME_LEFT_POS, Vector2i(32, 303)),
+		_panel("FrameRight", MUSIC_FRAME_RIGHT_POS, Vector2i(32, 303)),
+		_panel("FrameTop", MUSIC_FRAME_TOP_POS, Vector2i(576, 72)),
+		_panel("WordP", MUSIC_WORD_RECT.position, MUSIC_WORD_RECT.size, "MusicPanel", 1, "WordPDraw"),
 	]
-	_add_row(nodes, "Score", HyOriginalLayout.MUSIC_SCORE_DIGIT_XS, HyOriginalLayout.MUSIC_SCORE_Y, Vector2i(12, 20), 10)
-	_add_row(nodes, "PopBig", HyOriginalLayout.MUSIC_POP_BIG_XS, HyOriginalLayout.MUSIC_POP_BIG_Y, Vector2i(19, 22), 20)
-	_add_row(nodes, "PopSmall", HyOriginalLayout.MUSIC_POP_SMALL_XS, HyOriginalLayout.MUSIC_POP_SMALL_Y, Vector2i(8, 11), 20)
+	_add_row(nodes, "Score", MUSIC_SCORE_DIGIT_XS, MUSIC_SCORE_Y, Vector2i(12, 20), 10)
+	_add_row(nodes, "PopBig", MUSIC_POP_BIG_XS, MUSIC_POP_BIG_Y, Vector2i(19, 22), 20)
+	_add_row(nodes, "PopSmall", MUSIC_POP_SMALL_XS, MUSIC_POP_SMALL_Y, Vector2i(8, 11), 20)
 	return {"class": "TMusicUnit", "children": nodes}
 
 
 static func _add_row(nodes: Array, prefix: String, xs: PackedInt32Array, y: int, size: Vector2i, blocks: int) -> void:
 	for i in range(xs.size()):
-		var local := Vector2i(xs[i], y) - HyOriginalLayout.MUSIC_SCORE_FRAME_POS
+		var local := Vector2i(xs[i], y) - MUSIC_SCORE_FRAME_POS
 		nodes.append(_panel(prefix + "%02d" % i, local, size, "ScoreFrameP", blocks))
 
 
@@ -112,19 +187,19 @@ static func map_exit() -> Dictionary:
 
 static func _title_nodes(phase: String) -> Array:
 	var spec: Array = Title.PHASES[phase]
-	var entries := HyOriginalLayout.TITLE_BUTTONS
+	var entries := TITLE_BUTTONS
 	var origin := Vector2i.ZERO
-	var asset := HyOriginalLayout.TITLE_BG
+	var asset := TITLE_BG
 	var size := Vector2i(HyOriginalLayout.SCREEN_W, HyOriginalLayout.SCREEN_H)
 	if phase == "side":
-		entries = HyOriginalLayout.SIDE_BUTTONS
-		origin = HyOriginalLayout.SIDE_FRAME_POS
-		asset = HyOriginalLayout.SIDE_FRAME_RES
+		entries = SIDE_BUTTONS
+		origin = SIDE_FRAME_POS
+		asset = SIDE_FRAME_RES
 		size = Vector2i(188, 108)
 	elif phase != "":
-		entries = HyOriginalLayout.EXIT_BUTTONS
-		origin = HyOriginalLayout.EXIT_FRAME_POS
-		asset = HyOriginalLayout.EXIT_FRAME_RES
+		entries = EXIT_BUTTONS
+		origin = EXIT_FRAME_POS
+		asset = EXIT_FRAME_RES
 		size = Vector2i(208, 108)
 	var children := [
 		{"class": "THyRGBPanel", "name": spec[0]},
@@ -148,21 +223,21 @@ static func save() -> Dictionary:
 		_save_node("MenuLight", "THyRGBPanel", Rect2i(0, 0, 282, 20), "SaveMenuWin", {"MouseControl": false, "Text": "SaveSelect.png"})]
 	for i in range(HyOriginalLayout.SAVE_VISIBLE_ROWS):
 		var row := "SaveData%d" % (i + 1)
-		nodes.append(_save_node(row, "THyRGBPanel", Rect2i(HyOriginalLayout.SAVE_LIST_X,
-			HyOriginalLayout.SAVE_LIST_Y0 + HyOriginalLayout.SAVE_ROW_H * i, HyOriginalLayout.SAVE_ROW_W,
-			HyOriginalLayout.SAVE_ROW_H), "SaveMenuWin", {"Tag": i, "OnMouseDown": "SaveDataMouseDown"}))
+		nodes.append(_save_node(row, "THyRGBPanel", Rect2i(SAVE_LIST_X,
+			SAVE_LIST_Y0 + SAVE_ROW_H * i, SAVE_ROW_W,
+			SAVE_ROW_H), "SaveMenuWin", {"Tag": i, "OnMouseDown": "SaveDataMouseDown"}))
 		nodes.append(_save_node("SaveInfo%d" % (i + 1), "THyRGBText", Rect2i(0, 1, 150, 20), row, {"MouseControl": false}))
 		nodes.append(_save_node("FileInfo%d" % (i + 1), "THyRGBText", Rect2i(154, 5, 128, 16), row, {"MouseControl": false}))
-	for spec in [["SaveButton", HyOriginalLayout.SAVE_ACTION_BTN_RECT, "SaveSaveBtn"],
-			["LoadButton", HyOriginalLayout.SAVE_ACTION_BTN_RECT, "SaveLoadBtn"],
-			["CloseButton", HyOriginalLayout.SAVE_CLOSE_BTN_RECT, "SaveCloseBtn"],
-			["UpButton", HyOriginalLayout.SAVE_UP_RECT, "SaveScrollUp"],
-			["DownButton", HyOriginalLayout.SAVE_DOWN_RECT, "SaveScrollDown"]]:
+	for spec in [["SaveButton", SAVE_ACTION_BTN_RECT, "SaveSaveBtn"],
+			["LoadButton", SAVE_ACTION_BTN_RECT, "SaveLoadBtn"],
+			["CloseButton", SAVE_CLOSE_BTN_RECT, "SaveCloseBtn"],
+			["UpButton", SAVE_UP_RECT, "SaveScrollUp"],
+			["DownButton", SAVE_DOWN_RECT, "SaveScrollDown"]]:
 		nodes.append(_save_node(spec[0], "THyRGBBtn", spec[1], "SaveMenuWin", {"OnClick": spec[0] + "Click",
 			"NumBlock": 4, "PatDown": 1, "PatFocus": 1, "PatDisable": 1, "Text": spec[2] + ".png"}))
-	nodes.append(_save_node("ScrollBack", "THyRGBPanel", HyOriginalLayout.SAVE_SCROLL_BACK_RECT, "SaveMenuWin",
+	nodes.append(_save_node("ScrollBack", "THyRGBPanel", SAVE_SCROLL_BACK_RECT, "SaveMenuWin",
 		{"OnMouseDown": "ScrollBackMouseDown", "OnMouseMove": "ScrollBackMouseMove"}))
-	nodes.append(_save_node("ScrollBar", "THyRGBBtn", Rect2i(0, 0, 16, HyOriginalLayout.SAVE_SCROLL_BAR_H), "ScrollBack",
+	nodes.append(_save_node("ScrollBar", "THyRGBBtn", Rect2i(0, 0, 16, SAVE_SCROLL_BAR_H), "ScrollBack",
 		{"OnMouseDown": "ScrollBarMouseDown", "OnMouseMove": "ScrollBarMouseMove",
 		"PatFocus": 1, "NumBlock": 2, "Text": "SaveScrollBar.png"}))
 	return {"class": "TSaveMenu", "children": nodes}
@@ -191,9 +266,9 @@ class SaveArt extends RefCounted:
 			return rail.image.save_png_to_buffer()
 		var size := Vector2i(60, 14)
 		if path == "SaveScrollUp":
-			size = HyOriginalLayout.SAVE_UP_RECT.size
+			size = SAVE_UP_RECT.size
 		elif path == "SaveScrollDown":
-			size = HyOriginalLayout.SAVE_DOWN_RECT.size
+			size = SAVE_DOWN_RECT.size
 		var strip := UrgalSurface.new(size.x, size.y * 4, Color.BLUE)
 		strip.image.fill_rect(Rect2i(Vector2i(0, size.y), size), Color.WHITE)
 		strip.image.fill_rect(Rect2i(Vector2i(0, size.y * 2), size), Color.LIME)

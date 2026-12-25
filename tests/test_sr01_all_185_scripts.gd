@@ -93,10 +93,14 @@ func _initialize() -> void:
 	var renderer := HySurfaceRenderer.new()
 	renderer.configure(vfs, fb)
 
-	assert(renderer.composite_original_title(), "Failed to composite original SR/TitleBack + TitleStart")
-	assert(renderer.composite_original_adv_frame("srbg010", true), "Failed to composite EvBG/srbg010 + SR/MesBack + SR/MesFrame")
-	assert(renderer.composite_original_music_screen(), "Failed to composite original SR/MusicScreen")
-	assert(renderer.apply_rule_wipe("srbg010", "FadeMask14_Windmill", 128), "Failed FadeMask14_Windmill rule wipe")
+	renderer.blend_codec = eng.codec
+	renderer.set_title_form(eng.get_dfm_form("TTitleMenu"))
+	renderer.set_subwin_form(eng.get_dfm_form("TSubWinUnit"))
+	var extra := HyExtraUiRenderer.new()
+	extra.configure(renderer)
+	extra.bind_forms(eng.get_dfm_form)
+	assert(preload("res://tests/kogado_hy/isolated_player.gd").smoke_authored_render(renderer, extra, eng.profile),
+		"Authored Title, AVG, MusicSel and native Windmill composition failed")
 	assert(fb.surface.get_width() == 640 and fb.surface.get_height() == 480, "Framebuffer size mismatch")
 	print("[PASS] Original SR.pak UI compositing (TitleBack, MesBack, MesFrame, MusicScreen, FadeMask14_Windmill) -> 640x480 OK")
 

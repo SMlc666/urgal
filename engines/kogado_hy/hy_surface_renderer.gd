@@ -147,14 +147,6 @@ func blit_sprite_block(surf: UrgalSurface, block_idx: int, num_blocks: int, dst_
 	framebuffer.surface.blit_alpha(surf, src_rect, dst_pos, alpha_255)
 
 
-func get_sprite_block_rect(res_path: String, x: int, y: int, num_blocks: int) -> Rect2i:
-	var surf := load_surface(res_path)
-	if surf == null or not surf.is_valid():
-		return Rect2i(x, y, 0, 0)
-	var fh := int(surf.get_height() / maxi(1, num_blocks))
-	return Rect2i(x, y, surf.get_width(), fh)
-
-
 # =============================================================================
 # 1. TTitleMenu (Exact SR.exe 0x20FD7C Layout + SideWin + ExitWin + Hit-Testing)
 # =============================================================================
@@ -994,10 +986,6 @@ func hit_test_avg(logical_pos: Vector2i, state: Dictionary, press: bool = false)
 	return _avg_panels().hit(logical_pos, state, press)
 
 
-func _draw_mes_btn(btn: Dictionary, frame: int, anim_tick: int = 0) -> void:
-	_avg_panels().draw_button(framebuffer.surface, btn.id, frame, anim_tick)
-
-
 static func place_path(label_id: int) -> String:
 	# 00433720: AvgPlace%02d.png. HyPack exposes the extensionless stem.
 	return "SR/AvgPlace%02d" % label_id
@@ -1057,43 +1045,3 @@ func _resolve_char_surface(char_id: int) -> UrgalSurface:
 		if s != null:
 			return s
 	return null
-
-
-# =============================================================================
-# 4. Convenience & Rule-Wipe Helpers (Backward-Compatible with Smoke Tests)
-# =============================================================================
-
-func composite_original_title() -> bool:
-	return render_title_screen("start", "", "")
-
-
-func composite_original_adv_frame(bg_entry: String, show_mes_box: bool = true) -> bool:
-	return render_avg_frame({
-		"bg_entry": bg_entry,
-		"mes_visible": show_mes_box,
-		"message": "",
-		"waiting_click": show_mes_box,
-	})
-
-
-func composite_original_music_screen() -> bool:
-	if framebuffer == null or framebuffer.surface == null:
-		return false
-	var mscreen := load_surface("SR/MusicScreen")
-	if mscreen == null:
-		return false
-	framebuffer.surface.blit_rect(mscreen, Rect2i(0, 0, mini(WIDTH, mscreen.get_width()), mini(HEIGHT, mscreen.get_height())), Vector2i.ZERO)
-	framebuffer.present()
-	return true
-
-
-func apply_rule_wipe(target_bg_entry: String, mask_entry: String, progress_0_255: int) -> bool:
-	if framebuffer == null or framebuffer.surface == null:
-		return false
-	var dst_bg := load_surface("EvBG/" + target_bg_entry)
-	var mask := load_surface("SR/" + mask_entry)
-	if dst_bg == null or mask == null:
-		return false
-	framebuffer.surface.blit_mask_wipe(dst_bg, mask, progress_0_255)
-	framebuffer.present()
-	return true

@@ -1,4 +1,6 @@
 extends SceneTree
+
+const ExtraForms := preload("res://tests/kogado_hy/fixture_extra_forms.gd")
 ## TMusicSelMenu authored geometry, selection and transport checks.
 
 class Mixer extends HyAudioManager:
@@ -203,10 +205,10 @@ func _run() -> void:
 	p._ensure_initialized()
 	p.extra_ui_renderer.bind_forms(preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form)
 	p.open_music_mode()
-	var play := HyOriginalLayout.MSEL_BTN_PLAY_RECT.get_center()
-	var stop := HyOriginalLayout.MSEL_BTN_STOP_RECT.get_center()
-	var prev := HyOriginalLayout.MSEL_BTN_BACK_RECT.get_center()
-	var next := HyOriginalLayout.MSEL_BTN_NEXT_RECT.get_center()
+	var play := ExtraForms.MSEL_BTN_PLAY_RECT.get_center()
+	var stop := ExtraForms.MSEL_BTN_STOP_RECT.get_center()
+	var prev := ExtraForms.MSEL_BTN_BACK_RECT.get_center()
+	var next := ExtraForms.MSEL_BTN_NEXT_RECT.get_center()
 	p.handle_logical_click(prev)
 	check(p.music_sel_track == 18 and not p.music_sel_playing and mixer.starts.is_empty(), "previous wraps silently")
 	p.handle_logical_click(next)
@@ -234,8 +236,8 @@ func _run() -> void:
 	p.handle_logical_click(next)
 	check(not p.music_sel_playing and mixer.starts == expected, "normal completion leaves subsequent selection silent")
 	check(p.handle_logical_click(Vector2i(350, 283)).is_empty(), "no twentieth row")
-	var one := HyOriginalLayout.MSEL_BTN_ONEREP_RECT.get_center()
-	var all_rows := HyOriginalLayout.MSEL_BTN_ALLREP_RECT.get_center()
+	var one := ExtraForms.MSEL_BTN_ONEREP_RECT.get_center()
+	var all_rows := ExtraForms.MSEL_BTN_ALLREP_RECT.get_center()
 	p.handle_logical_click(prev)
 	p.handle_logical_click(prev)
 	mixer.starts.clear()
@@ -354,7 +356,8 @@ func _real(dir: String) -> void:
 		print("Music EOF ", mode, ": ", a.last_bgm_path.get_file(), " playing=", a.bgm_player.playing)
 	_real_repeat_pixels(p)
 	var r := p.extra_ui_renderer
-	check(not r._music_rects.is_empty(), "original embedded form is bound during game boot")
+	check(r.uses_authored_form("TMusicSelMenu") and r.component_rect("TMusicSelMenu", "MusicSelPanel").has_area(),
+		"original embedded form is bound during game boot")
 	check(r._music_action_rect("exit") == Rect2i(494, 411, 60, 14), "original 60x14 autosized return control")
 	check(r.hit_test_music_sel(Vector2i(554, 424)).type == "none", "outside original return control")
 	check(r.hit_test_music_sel(Vector2i(589, 438)).type == "none", "design-only extents are inert")
