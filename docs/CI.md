@@ -186,7 +186,7 @@ exercise SAF, or claim Siglus is playable on mobile.
 
 - `native/cores/siglus/build_android.sh`: asset-free ARM64 Siglus NDK cross-build for the separately labeled APK packaging audit; validates the release ABI symbol and aligned ELF. No Android runtime validation.
 
-- `tools/runtime_compare/run_siglus_inner_direct.py`: owner-only explicit private-source direct inner execution in a gated Windows Job; scalar process/window/exit observation; fixed categories only from its own bounded visible standard dialog labels, no raw text, input or frame/audio capture.
+- `tools/runtime_compare/run_siglus_inner_direct.py`: owner-only explicit private-source direct inner execution in a gated Windows Job; scalar process/window/exit observation; bounded owned dialog categories and passive visible-client optical evidence; no raw text, pixels, input or audio. Repeated non-flat client samples do not identify game title, exact renderer handoff or compare to the port.
 - `tools/private_release_assets.py`: owner/main-only private Release transport, bounded exact ciphertext and raw ZIP verification, and private atomic staging; no artifact/cache upload.
 - `tools/private_release_assets_requirements.txt`: reviewed binary-wheel hashes for the private verification workflow's stock 7z decoder and its dependencies on Ubuntu/Windows x86_64.
 - `tools/test_private_release_assets.py`: generated AES/header-encrypted fixture, mocked GitHub transport, redirect credential, integrity and cleanup controls; no network or proprietary assets.
