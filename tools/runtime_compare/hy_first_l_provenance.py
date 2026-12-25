@@ -12,9 +12,12 @@ _U32 = 0xffffffff
 _HALF = 0x80000000
 _MAX_WINDOW_MS = 2_000
 _MAX_POLLS = 256
+OBSERVED_EDGE_TICK_REFUSALS = frozenset({
+    "edge_tick_before_empty", "edge_tick_beyond_span", "edge_tick_half_wrap",
+})
 BUFFERED_GREAT_REFUSALS = frozenset({
     "buffer_unverified", "consumed_copy_unverified", "edge_order_unverified",
-    "edge_tick_unverified", "release_unobserved",
+    "edge_tick_unverified", "release_unobserved", *OBSERVED_EDGE_TICK_REFUSALS,
 })
 
 
@@ -81,6 +84,19 @@ def plausible_observed_tick(later, earlier):
     return _u32(later) and _u32(earlier) and _delta(later, earlier) <= 64
 
 
+def _observed_edge_tick_refusal(later, earlier):
+    # Same 0..64 ms sanity gate. Half-wrap has no ordering; a large modular
+    # backward delta is not an assertion of stale input or clock skew.
+    delta = _delta(later, earlier)
+    if delta == _HALF:
+        return "edge_tick_half_wrap"
+    if delta > _HALF:
+        return "edge_tick_before_empty"
+    if delta > 64:
+        return "edge_tick_beyond_span"
+    return None
+
+
 def _l_edge(edge):
     return (type(edge) is Edge and type(edge.scan) is int and edge.scan == 0x26
             and type(edge.down) is bool and _u32(edge.tick) and _u32(edge.sequence))
@@ -112,6 +128,8 @@ def buffered_great_refusal(polls: tuple[Poll, ...], commit: NativeCommit) -> str
     evidence = _poll_evidence(None, polls, commit, observed=True)
     if evidence.delivery == "buffered_observed":
         return None if evidence.release_observed else "release_unobserved"
+    if evidence.delivery in OBSERVED_EDGE_TICK_REFUSALS:
+        return evidence.delivery
     return {"commit_unverified": "consumed_copy_unverified",
             "edge_order_unverified": "edge_order_unverified",
             "stale_or_ambiguous": "edge_tick_unverified"}.get(evidence.delivery, "buffer_unverified")
@@ -149,6 +167,7 @@ def _poll_evidence(attempt, polls, commit, *, observed):
         return refusal("pre_poll_unverified")
     seen = []
     last = None
+    tick_refusal = None
     for poll in polls:
         if last is not None:
             # Native re-polls within the same Perform if count was nonzero.
@@ -170,7 +189,9 @@ def _poll_evidence(attempt, polls, commit, *, observed):
                 return refusal("foreign_or_extra_edge")
             if observed:
                 if not plausible_observed_tick(edge.tick, pre.tick):
-                    return refusal("stale_or_ambiguous")
+                    # Diagnose timing only after all independent structural
+                    # checks, including immutable consumed copy and release.
+                    tick_refusal = tick_refusal or _observed_edge_tick_refusal(edge.tick, pre.tick)
             else:
                 if not 0 < _delta(edge.tick, attempt.lower_tick) < width:
                     return refusal("stale_or_ambiguous")
@@ -196,5 +217,7 @@ def _poll_evidence(attempt, polls, commit, *, observed):
         ref = commit.consumed
         linked = (type(ref) is tuple and len(ref) == 3 and _u32(ref[0]) and _u32(ref[1])
                       and _l_edge(ref[2]) and ref == (ordinal, slot, edge))
+    if observed and linked and len(seen) == 2 and tick_refusal is not None:
+        return refusal(tick_refusal)
     delivery = ("buffered_observed" if linked else "commit_unverified") if observed else "delivered"
     return Proof(delivery, judgment, linked and not observed, score, len(seen) == 2)

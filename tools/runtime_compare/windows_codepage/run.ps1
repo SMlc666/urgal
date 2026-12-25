@@ -26,8 +26,10 @@ try {
         $probe = Join-Path $build 'Release/first_l_buffered_fixture.exe'
         $line = @(& $probe)
         $code = $LASTEXITCODE
-        if ($line.Count -ne 1 -or $line[0] -cnotmatch '^result=(both_observed|not_interactive|clock_unavailable|owner_unavailable|device_unavailable|baseline_unverified|pre_submit_refused|submit_zero|submit_partial|submission_unverified|ownership_or_message_refused|poll_refused|buffer_order_refused|directinput_pair_only|win32_pair_only|receipt_unobserved) old_clock=(within|refused|unobserved) di_vs_precise=(earlier|equal|later|unobserved) di_vs_winmm=(earlier|equal|later|unobserved) di_win32_time=(equal|different|unobserved)$' -or
-            ($code -eq 0) -ne $line[0].StartsWith('result=both_observed ')) {
+        if ($line.Count -ne 1 -or $line[0] -cnotmatch '^result=(both_observed|not_interactive|clock_unavailable|owner_unavailable|device_unavailable|baseline_unverified|pre_submit_refused|submit_zero|submit_partial|submission_unverified|ownership_or_message_refused|poll_refused|buffer_order_refused|directinput_pair_only|win32_pair_only|receipt_unobserved) old_clock=(within|refused|unobserved) di_vs_precise=(earlier|equal|later|unobserved) di_vs_winmm=(earlier|equal|later|unobserved) di_win32_time=(equal|different|unobserved) empty_winmm_span=(within|before_empty|beyond_span|half_wrap|unobserved) empty_tickcount_span=(within|before_empty|beyond_span|half_wrap|unobserved)$' -or
+            ($code -eq 0) -ne $line[0].StartsWith('result=both_observed ') -or
+            ($code -eq 0 -and $line[0] -cmatch ' empty_(winmm|tickcount)_span=unobserved(?: |$)') -or
+            ($code -ne 0 -and $line[0] -cnotmatch ' empty_winmm_span=unobserved empty_tickcount_span=unobserved$')) {
             throw 'Unexpected generated buffered-input receipt'
         }
         Write-Output ('HY_WINDOWS_FIRST_L_BUFFERED ' + $line[0] + ' ORIGINAL_PAIR=NOT_RUN')

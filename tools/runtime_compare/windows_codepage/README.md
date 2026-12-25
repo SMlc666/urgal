@@ -115,7 +115,14 @@ The fixture's Win32 messages carry a local marker; DirectInput does not
 carry it. Require the marked window pair and independently the expected
 ordered buffered pair with a closing empty poll. Only then classify the
 old WinMM/precise preflight bracket and receipt clock relations,
-without logging times, IDs, event records or the marker. An equal time
+without logging times, IDs, event records or the marker. The same fixture
+now also samples WinMM and GetTickCount immediately after the clean empty
+poll. Both timestamp spans report the first edge outside the existing
+0..64 ms sanity window (before-empty, beyond-span, or ambiguous half-wrap),
+or within, only after the full independently closed two-channel proof.
+Thus a coarse-clock discrepancy can be distinguished from the original
+observer's timestamp refusal without adjusting acceptance or executing
+a game. An equal time
 is not an identity join. This host receipt is not stock gameplay proof,
 nor authority to loosen the production gate. No-input, partial, wrong
 owner, duplicate/foreign events or a single verified channel cannot

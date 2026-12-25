@@ -431,7 +431,7 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
     except _StageError as error:
         outcome = _failed_stage(error)
     finally:
-        before = {side: proc.returncode for side, proc in procs.items()} if evidence is not None else {}
+        before = {side: proc.returncode for side, proc in procs.items()}
         problems = _cleanup_processes(job, procs, outputs)
         if evidence is not None:
             for side, proc in procs.items():
@@ -452,6 +452,11 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                 admission = dict(original.key_admission)
                 if not observed or not original.eof or original.phase != "first_l_receipt_unverified":
                     admission.pop("receipt_stage", None)
+                    admission.pop("base_score_envelope", None)
+                elif before.get("original") != 2 or procs["original"].returncode != 2:
+                    # A killed or crashing worker cannot close a base score
+                    # envelope, even if it already wrote a diagnostic phase.
+                    admission.pop("base_score_envelope", None)
                 outcome[0]["original_key_admission"] = admission
                 if observed and original.key_admission["host"] == "delivered_fresh":
                     outcome[0]["trial"] = "first_l_observation"

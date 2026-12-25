@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import replace
 
-from hy_first_l_provenance import Attempt, Edge, NativeCommit, Poll, certify
+from hy_first_l_provenance import (Attempt, Edge, NativeCommit, Poll, buffered_great_refusal, certify)
 
 
 class FirstLProof(unittest.TestCase):
@@ -87,3 +87,40 @@ class FirstLProof(unittest.TestCase):
             result = certify(fence, self.polls, self.hit)
             self.assertEqual((result.delivery, result.judgment, result.attributed_hit),
                              ("attempt_unqualified","buffered_hit",False))
+
+
+    def test_observed_tick_sanity_is_separate_from_complete_buffer_structure(self):
+        # Keep every non-timing record identical; only event timestamps vary.
+        def trial(pre_tick, first, second):
+            d, u = replace(self.down, tick=first), replace(self.up, tick=second)
+            polls = (replace(self.pre, tick=pre_tick),
+                     replace(self.p0, tick=(pre_tick+1)&0xffffffff, edges=(d,)),
+                     replace(self.p1, tick=(pre_tick+2)&0xffffffff, edges=(u,)),
+                     replace(self.p2, tick=(pre_tick+3)&0xffffffff))
+            return polls, replace(self.hit, consumed=(0, 0, d))
+
+        for pre, first, second, reason in (
+            (1008, 1008, 1072, None), (1008, 1072, 1072, None),
+            (0xfffffffe, 0xffffffff, 0, None),
+            (1008, 1007, 1008, "edge_tick_before_empty"),
+            (0, 0xffffffff, 0, "edge_tick_before_empty"),
+            (1008, 1073, 1074, "edge_tick_beyond_span"),
+            (0xfffffffe, 63, 64, "edge_tick_beyond_span"),
+            (1008, 1008+0x80000000, 1009+0x80000000, "edge_tick_half_wrap"),
+        ):
+            with self.subTest(reason=reason, pre=pre, first=first, second=second):
+                polls, commit = trial(pre, first, second)
+                self.assertEqual(buffered_great_refusal(polls, commit), reason)
+                if reason is None:
+                    continue
+                # Timing cannot disguise a missing or contaminated event,
+                # an unrelated immutable down copy, or an unclosed drain.
+                self.assertEqual(buffered_great_refusal(polls, replace(commit, consumed=(1, 0, polls[1].edges[0]))),
+                                 "consumed_copy_unverified")
+                self.assertEqual(buffered_great_refusal(polls[:-1], commit), "buffer_unverified")
+                self.assertEqual(buffered_great_refusal((polls[0], polls[1], replace(polls[2], edges=())), commit),
+                                 "release_unobserved")
+                extra = replace(polls[2], edges=(*polls[2].edges, polls[1].edges[0]))
+                self.assertEqual(buffered_great_refusal((*polls[:2], extra, polls[-1]), commit), "buffer_unverified")
+                bad_order = replace(polls[2], edges=(replace(polls[2].edges[0], sequence=polls[1].edges[0].sequence),))
+                self.assertEqual(buffered_great_refusal((*polls[:2], bad_order, polls[-1]), commit), "edge_order_unverified")

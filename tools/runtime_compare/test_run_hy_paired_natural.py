@@ -74,12 +74,12 @@ if case.startswith('admission:'):
     if 'late_record' in tokens:
         print('HY_PAIR_CHILD=closed', flush=True)
     for value in tokens:
-        if value not in ('dispatch_refused', 'receipt_unverified'):
+        if value not in ('dispatch_refused', 'receipt_unverified', 'exit_one'):
             print('HY_PAIR_CHILD=keyed_admission:' + value, flush=True)
     print('HY_PAIR_CHILD=' + ('first_l_dispatch_refused' if 'dispatch_refused' in tokens else
                              'first_l_receipt_unverified' if 'receipt_unverified' in tokens else
                              'first_l_opportunity_unavailable'), flush=True)
-    sys.exit(2)
+    sys.exit(1 if 'exit_one' in tokens else 2)
 if case.startswith('selector:'):
     chunks = case.split(';')
     reason = chunks[0].removeprefix('selector:')
@@ -502,6 +502,33 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 self.assertNotIn("original_motion_issues", result)
                 self.assertNotIn("scores", result)
                 self.assertNotIn("test-only-private-text", repr(result))
+
+    def test_clock_only_refusal_retains_base_envelope_never_a_hit(self):
+        core = "admission:delivered_fresh:unobserved:unobserved:submitted:returned_full:"
+        for stage in ("judgment_join_edge_tick_before_empty", "judgment_join_edge_tick_beyond_span",
+                      "judgment_join_edge_tick_half_wrap", "judgment_join_edge_tick_unverified",
+                      "judgment_join_consumed_copy_unverified"):
+            for enabled in (True, False):
+                result, code = self.pair(core + stage + ";receipt_unverified", "great:bounce",
+                                         keyed=True, observational=enabled)
+                self.assertEqual((result["status"], code), ("not_run", 2))
+                got = result.get("original_key_admission", {}).get("base_score_envelope")
+                expected = enabled and stage in ("judgment_join_edge_tick_before_empty",
+                                                 "judgment_join_edge_tick_beyond_span",
+                                                 "judgment_join_edge_tick_half_wrap")
+                self.assertEqual(got, {"status":"join_unverified","tier":3,"score_before":0,"score_after":35}
+                                 if expected else None)
+                for key in ("scores", "key_receipts", "keyed_motion_observation", "original_motion_issues"):
+                    self.assertNotIn(key, result)
+        # A wrong host scope, missing terminal, or injected suffix can never
+        # generate the fixed base score.
+        for wire in (core.replace("delivered_fresh", "no_callback") + "judgment_join_edge_tick_before_empty;receipt_unverified",
+                     core + "judgment_join_edge_tick_before_empty",
+                     core + "judgment_join_edge_tick_before_empty:attacker;receipt_unverified",
+                     core + "judgment_join_edge_tick_before_empty;receipt_unverified;exit_one"):
+            result, code = self.pair(wire, "great:bounce", keyed=True, observational=True)
+            self.assertEqual((result["status"], code), ("not_run", 2))
+            self.assertNotIn("base_score_envelope", result.get("original_key_admission", {}))
 
     def test_original_observation_retains_only_validated_scalar_trace_and_fixed_issues(self):
         def check(kind, expected, enabled=True):
