@@ -136,22 +136,7 @@ func upsert_game(
 	if uri.is_empty():
 		return {}
 	var stamp := now_unix if now_unix >= 0 else int(Time.get_unix_time_from_system())
-	var entry: Dictionary = games.get(uri, {
-		"uri": uri,
-		"title": title,
-		"engine_id": engine_id,
-		"game_id": game_id,
-		"play_seconds": 0,
-		"last_played_unix": 0,
-		"added_unix": stamp,
-		"disabled_patches": PackedStringArray(),
-		"patch_order": PackedStringArray(),
-		"extra_patch_dirs": PackedStringArray(),
-		"cover_path": "",
-		"cover_source": "",
-		"filter_preset": FilterCatalog.PRESET_PASSTHROUGH,
-		"filter_chain": [],
-	})
+	var entry := _game_for_write(uri, stamp)
 	if not title.is_empty():
 		entry["title"] = title
 	if not engine_id.is_empty():
@@ -176,16 +161,23 @@ func upsert_game(
 		entry["filter_preset"] = FilterCatalog.PRESET_PASSTHROUGH
 	if not entry.has("filter_chain"):
 		entry["filter_chain"] = []
-	games[uri] = entry
-	save_store()
-	return entry
+	return entry if _commit_game(uri, entry) else {}
 
 
 func record_play_session(uri: String, elapsed_seconds: int, now_unix := -1) -> Dictionary:
 	if uri.is_empty():
 		return {}
 	var stamp := now_unix if now_unix >= 0 else int(Time.get_unix_time_from_system())
-	var entry: Dictionary = games.get(uri, {
+	var entry := _game_for_write(uri, stamp)
+	entry["play_seconds"] = maxi(0, int(entry.get("play_seconds", 0))) + maxi(0, elapsed_seconds)
+	entry["last_played_unix"] = stamp
+	return entry if _commit_game(uri, entry) else {}
+
+
+func _game_for_write(uri: String, stamp: int) -> Dictionary:
+	if games.has(uri):
+		return (games[uri] as Dictionary).duplicate(true)
+	return {
 		"uri": uri,
 		"title": "",
 		"engine_id": "",
@@ -200,31 +192,31 @@ func record_play_session(uri: String, elapsed_seconds: int, now_unix := -1) -> D
 		"cover_source": "",
 		"filter_preset": FilterCatalog.PRESET_PASSTHROUGH,
 		"filter_chain": [],
-	})
-	entry["play_seconds"] = maxi(0, int(entry.get("play_seconds", 0))) + maxi(0, elapsed_seconds)
-	entry["last_played_unix"] = stamp
-	games[uri] = entry
-	save_store()
-	return entry
+	}
+
+
+# Mutators publish a complete row or none at all. Restoring the previous map
+# also preserves insertion order when a failed delete would reorder equal rows.
+func _commit_game(uri: String, entry: Variant) -> bool:
+	var previous := games
+	games = games.duplicate()
+	if entry == null:
+		games.erase(uri)
+	else:
+		games[uri] = entry
+	if save_store():
+		return true
+	games = previous
+	return false
 
 
 func remove_game(uri: String) -> bool:
-	if not games.has(uri):
-		return false
-	var previous: Dictionary = games[uri]
-	games.erase(uri)
-	if not save_store():
-		games[uri] = previous
-		return false
-	return true
+	return games.has(uri) and _commit_game(uri, null)
 
 
 func restore_game(entry: Dictionary) -> bool:
 	var uri := String(entry.get("uri", ""))
-	if uri.is_empty():
-		return false
-	games[uri] = entry.duplicate(true)
-	return save_store()
+	return not uri.is_empty() and _commit_game(uri, entry.duplicate(true))
 
 
 func get_game(uri: String) -> Dictionary:
@@ -234,16 +226,10 @@ func get_game(uri: String) -> Dictionary:
 func set_game_cover(uri: String, cover_path: String, cover_source := "") -> bool:
 	if not games.has(uri):
 		return false
-	var entry: Dictionary = games[uri]
-	var prev_path := String(entry.get("cover_path", ""))
-	var prev_source := String(entry.get("cover_source", ""))
+	var entry := _game_for_write(uri, 0)
 	entry["cover_path"] = cover_path
 	entry["cover_source"] = cover_source if (not cover_path.is_empty() or cover_source == "cleared") else ""
-	if not save_store():
-		entry["cover_path"] = prev_path
-		entry["cover_source"] = prev_source
-		return false
-	return true
+	return _commit_game(uri, entry)
 
 
 func clear_game_cover(uri: String) -> bool:
@@ -305,7 +291,7 @@ func get_patch_options(uri: String, read_root := Callable()) -> Dictionary:
 func set_patch_enabled(uri: String, patch_id: String, enabled: bool) -> bool:
 	if not games.has(uri) or patch_id.is_empty():
 		return false
-	var entry: Dictionary = games[uri]
+	var entry := _game_for_write(uri, 0)
 	var prev := _to_packed_strings(entry.get("disabled_patches", PackedStringArray()))
 	var next := PackedStringArray()
 	for pid: String in prev:
@@ -314,16 +300,13 @@ func set_patch_enabled(uri: String, patch_id: String, enabled: bool) -> bool:
 	if not enabled:
 		next.append(patch_id)
 	entry["disabled_patches"] = next
-	if not save_store():
-		entry["disabled_patches"] = prev
-		return false
-	return true
+	return _commit_game(uri, entry)
 
 
 func move_patch_priority(uri: String, patch_id: String, delta: int, known_ids: PackedStringArray) -> bool:
 	if not games.has(uri) or patch_id.is_empty() or delta == 0:
 		return false
-	var entry: Dictionary = games[uri]
+	var entry := _game_for_write(uri, 0)
 	var prev := _to_packed_strings(entry.get("patch_order", PackedStringArray()))
 	var order := PackedStringArray()
 	for pid: String in prev:
@@ -342,32 +325,26 @@ func move_patch_priority(uri: String, patch_id: String, delta: int, known_ids: P
 	order[target] = order[idx]
 	order[idx] = swapped
 	entry["patch_order"] = order
-	if not save_store():
-		entry["patch_order"] = prev
-		return false
-	return true
+	return _commit_game(uri, entry)
 
 
 func add_extra_patch_dir(uri: String, dir_uri: String) -> bool:
 	if not games.has(uri) or dir_uri.is_empty():
 		return false
-	var entry: Dictionary = games[uri]
+	var entry := _game_for_write(uri, 0)
 	var prev := _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray()))
 	if prev.has(dir_uri):
 		return true
 	var next := prev.duplicate()
 	next.append(dir_uri)
 	entry["extra_patch_dirs"] = next
-	if not save_store():
-		entry["extra_patch_dirs"] = prev
-		return false
-	return true
+	return _commit_game(uri, entry)
 
 
 func remove_extra_patch_dir(uri: String, dir_uri: String) -> bool:
 	if not games.has(uri) or dir_uri.is_empty():
 		return false
-	var entry: Dictionary = games[uri]
+	var entry := _game_for_write(uri, 0)
 	var prev := _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray()))
 	if not prev.has(dir_uri):
 		return false
@@ -376,20 +353,15 @@ func remove_extra_patch_dir(uri: String, dir_uri: String) -> bool:
 		if item != dir_uri:
 			next.append(item)
 	entry["extra_patch_dirs"] = next
-	if not save_store():
-		entry["extra_patch_dirs"] = prev
-		return false
-	return true
+	return _commit_game(uri, entry)
 
 
-func is_patch_dir_referenced_elsewhere(exclude_uri: String, dir_uri: String) -> bool:
-	for k: String in games.keys():
-		if k == exclude_uri:
-			continue
-		if k == dir_uri:
-			return true
-		var extras := _to_packed_strings(games[k].get("extra_patch_dirs", PackedStringArray()))
-		if extras.has(dir_uri):
+## Check all remaining roles after removing an entry or its patch directory.
+func is_tree_referenced(dir_uri: String) -> bool:
+	if games.has(dir_uri):
+		return true
+	for entry: Dictionary in games.values():
+		if _to_packed_strings(entry.get("extra_patch_dirs", PackedStringArray())).has(dir_uri):
 			return true
 	return false
 
@@ -430,18 +402,10 @@ func set_game_filter_preset(uri: String, preset_id: String) -> bool:
 func set_game_filter_chain(uri: String, chain: Array, preset_id := FilterCatalog.PRESET_CUSTOM) -> bool:
 	if not games.has(uri):
 		return false
-	var entry: Dictionary = games[uri]
-	var prev_preset := String(entry.get("filter_preset", FilterCatalog.PRESET_PASSTHROUGH))
-	var prev_chain: Variant = entry.get("filter_chain", [])
-	var prev_chain_copy: Array = (prev_chain as Array).duplicate(true) if prev_chain is Array else []
-	var normalized := FilterCatalog.normalize_chain(chain)
+	var entry := _game_for_write(uri, 0)
 	entry["filter_preset"] = preset_id if not preset_id.is_empty() else FilterCatalog.PRESET_CUSTOM
-	entry["filter_chain"] = normalized
-	if not save_store():
-		entry["filter_preset"] = prev_preset
-		entry["filter_chain"] = prev_chain_copy
-		return false
-	return true
+	entry["filter_chain"] = FilterCatalog.normalize_chain(chain)
+	return _commit_game(uri, entry)
 
 
 static func _decode_filter_chain(raw_json: String) -> Array[Dictionary]:

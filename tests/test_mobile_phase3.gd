@@ -32,11 +32,16 @@ class FakeGrants extends RefCounted:
 		return granted.duplicate()
 
 	func release_tree(uri: String) -> bool:
+		return release_game_tree(uri, false, PackedStringArray(granted.keys()))
+
+
+	func release_game_tree(uri: String, retain_permission: bool, fallback: PackedStringArray) -> bool:
 		if fail_release:
 			return false
-		granted.erase(uri)
+		if not retain_permission:
+			granted.erase(uri)
 		if selected == uri:
-			selected = String(granted.keys()[0]) if not granted.is_empty() else ""
+			selected = fallback[0] if not fallback.is_empty() else ""
 		return true
 
 
@@ -138,6 +143,8 @@ func _run() -> void:
 	_test_online_search_builders_and_parsers()
 	_test_store_persistence_and_rollback(tmp_base)
 	await _test_ui_integration_and_regressions(tmp_base)
+	await _test_shelf_reuse(tmp_base)
+	await _test_cover_row_ownership(tmp_base)
 
 	if _failures == 0:
 		print("PASS mobile_phase3: %d checks" % _checks)
@@ -430,4 +437,144 @@ func _test_ui_integration_and_regressions(tmp_base: String) -> void:
 	_check(lib.store.steamgriddb_api_key.is_empty(), "settings panel should clear steamgriddb_api_key")
 
 	lib.queue_free()
+	await process_frame
+
+func _test_shelf_reuse(tmp_base: String) -> void:
+	var lib := Library.new()
+	lib.store = Store.new(tmp_base.path_join("retained_shelf.cfg"), "")
+	var grants := FakeGrants.new()
+	lib.grants = grants
+	root.add_child(lib)
+	var uris := PackedStringArray()
+	for i in range(16):
+		var uri := "content://synthetic/tree/storage%%3Ashelf%d" % i
+		uris.append(uri)
+		lib.store.upsert_game(uri, "Shelf %02d" % i, "generated", i + 1)
+		grants.granted[uri] = true
+		var cover := tmp_base.path_join("shelf-%02d.webp" % i)
+		var img := Image.create(256, 384, false, Image.FORMAT_RGBA8)
+		img.fill(Color.from_hsv(float(i) / 16.0, 0.4, 0.8))
+		_check(img.save_webp(cover) == OK and lib.store.set_game_cover(uri, cover, "generated"),
+			"Create real WebP cover and persisted shelf entry %d" % i)
+	lib._rebuild_shelf()
+	await process_frame
+	var first_cards := lib._shelf_list.get_children()
+	var first_textures := []
+	for card: Node in first_cards:
+		first_textures.append((card.find_child("CoverThumb", true, false) as TextureRect).texture)
+	var elapsed: Array[int] = []
+	var missing_identity := 0
+	var rebuilt_textures := 0
+	var duplicate_boxes := 0
+	for _i in range(8):
+		var started := Time.get_ticks_usec()
+		lib.refresh_grants()
+		elapsed.append(Time.get_ticks_usec() - started)
+		duplicate_boxes += maxi(0, lib._shelf_list.get_child_count() - 16)
+		await process_frame
+		for row in range(16):
+			var card := lib._shelf_list.get_child(row)
+			if not is_instance_valid(first_cards[row]) or card != first_cards[row]:
+				missing_identity += 1
+			if (card.find_child("CoverThumb", true, false) as TextureRect).texture != first_textures[row]:
+				rebuilt_textures += 1
+	elapsed.sort()
+	print("SHELF_REUSE cards_recreated=", missing_identity, " textures_recreated=", rebuilt_textures,
+		" duplicate_rows=", duplicate_boxes, " median_us=", elapsed[elapsed.size() / 2])
+	_check(missing_identity == 0 and rebuilt_textures == 0 and duplicate_boxes == 0,
+		"Eight unchanged shelf resumes reuse all 16 cards and WebP textures, with no duplicate rows")
+	grants.granted.erase(uris[-1])
+	var unaffected := lib._shelf_list.get_child(1).get_instance_id()
+	lib.refresh_grants()
+	_check(lib._shelf_list.get_child_count() == 16 and lib._shelf_list.get_child(1).get_instance_id() == unaffected
+		and String((lib._shelf_list.get_child(0).find_children("*", "Button", true, false)[0] as Button).text) == "重新授权",
+		"A revoked grant immediately replaces only its own card and disables Continue")
+	var path := String(lib.store.get_game(uris[-2]).cover_path)
+	_check(DirAccess.remove_absolute(path) == OK, "Create a missing cached WebP")
+	lib.refresh_grants()
+	_check(lib._shelf_list.get_child(1).find_child("CoverThumb", true, false) == null,
+		"A removed cached cover never appears as a retained thumbnail")
+	lib.store.record_play_session(uris[1], 50, 10000)
+	var prior := lib._shelf_list.get_child(2).get_instance_id()
+	lib.refresh_grants()
+	_check(lib._shelf_list.get_child_count() == 16
+		and String((lib._shelf_list.get_child(0).find_children("*", "Label", true, false)[0] as Label).text) == "Shelf 01"
+		and lib._shelf_list.get_child(3).get_instance_id() == prior,
+		"Moving the most-recently played row preserves the unaffected card identities and correct ordering")
+	lib.queue_free()
+	await process_frame
+
+
+func _test_cover_row_ownership(tmp_base: String) -> void:
+	var panel := ManagePanel.new()
+	panel.store = Store.new(tmp_base.path_join("cover-rows.cfg"), "")
+	panel.cover_cache_dir = tmp_base.path_join("cover-rows")
+	var a := tmp_base.path_join("offline-game-a")
+	var b := tmp_base.path_join("offline-game-b")
+	for uri: String in [a, b]:
+		panel.store.upsert_game(uri, uri.get_file(), "generated", 1, false, "game")
+	root.add_child(panel)
+	var server := TCPServer.new()
+	if server.listen(0, "127.0.0.1") != OK:
+		_check(false, "Generated local cover server must listen")
+		panel.queue_free()
+		return
+	var item := {"source": CoverSearch.SOURCE_VNDB, "source_label": "VNDB", "title": "Generated cover",
+		"subtitle": "", "thumb_url": "", "image_url": "http://127.0.0.1:%d/cover.png" % server.get_local_port(), "nsfw": false}
+	var items: Array[Dictionary] = [item]
+	panel.open_game(a)
+	panel.render_search_candidates(items)
+	var old_a := panel._cover_results_list.get_child(0).find_children("*", "Button", true, false)[0] as Button
+	panel.open_game(b)
+	old_a.pressed.emit() # A scheduled old tap can run in the frame its row was retired.
+	_check(not panel.has_active_http() and String(panel.store.get_game(b).cover_path).is_empty(),
+		"A retired result row from A cannot start a cover request for B")
+	panel.open_game(b)
+	await process_frame
+	var peer: StreamPeerTCP
+	for _i in 5:
+		if server.is_connection_available():
+			peer = server.take_connection()
+			peer.disconnect_from_host()
+		await create_timer(0.01).timeout
+	panel.render_search_candidates(items)
+	var old_b := panel._cover_results_list.get_child(0).find_children("*", "Button", true, false)[0] as Button
+	panel.render_search_candidates(items)
+	old_b.pressed.emit()
+	_check(not panel.has_active_http() and panel._cover_results_list.get_child_count() == 1,
+		"Rebuilding the same panel also retires its old buttons immediately")
+	panel.open_game(b)
+	await process_frame
+	for _i in 5:
+		if server.is_connection_available():
+			peer = server.take_connection()
+			peer.disconnect_from_host()
+		await create_timer(0.01).timeout
+	panel.render_search_candidates(items)
+	var live := panel._cover_results_list.get_child(0).find_children("*", "Button", true, false)[0] as Button
+	live.pressed.emit()
+	var png := _make_image_png(40, 64)
+	var response := ("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % png.size()).to_ascii_buffer()
+	response.append_array(png)
+	peer = null
+	var wrote := false
+	for _i in range(120):
+		if server.is_connection_available():
+			peer = server.take_connection()
+		if peer != null and not wrote:
+			peer.poll()
+			if peer.get_available_bytes() > 0:
+				peer.get_data(peer.get_available_bytes())
+				wrote = peer.put_data(response) == OK
+		if not panel.has_active_http():
+			break
+		await create_timer(0.01).timeout
+	_check(wrote and String(panel.store.get_game(a).cover_path).is_empty()
+		and String(panel.store.get_game(b).cover_source) == CoverSearch.SOURCE_VNDB
+		and FileAccess.file_exists(String(panel.store.get_game(b).cover_path)),
+		"The live row uses real HTTPRequest, decodes the PNG and commits only B's local cover")
+	if peer != null:
+		peer.disconnect_from_host()
+	server.stop()
+	panel.queue_free()
 	await process_frame

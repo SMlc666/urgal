@@ -80,7 +80,10 @@ func store_tree(uri: String, make_active := true) -> bool:
 	var trees := remembered_trees()
 	if not trees.has(uri):
 		trees.append(uri)
-	var active := uri if make_active else selected_root()
+	return _save_tree_state(uri if make_active else selected_root(), trees)
+
+
+func _save_tree_state(active: String, trees: PackedStringArray) -> bool:
 	var metadata := ConfigFile.new()
 	if not active.is_empty():
 		metadata.set_value("game", "tree", active)
@@ -158,25 +161,37 @@ func remember_auxiliary_tree(uri: String) -> String:
 
 
 func release_tree(uri: String) -> bool:
+	return _remove_tree_role(uri, false)
+
+
+## The shelf supplies only remaining playable games, never auxiliary patch trees.
+## A directory can lose its game role while other entries keep using its grant.
+func release_game_tree(uri: String, retain_permission: bool, fallback_games: PackedStringArray) -> bool:
+	return _remove_tree_role(uri, retain_permission, fallback_games)
+
+
+func _remove_tree_role(uri: String, retain_permission: bool, fallback_games: Variant = null) -> bool:
 	if not ResourcePath.is_tree(uri):
 		return false
-	var trees := remembered_trees()
-	var kept := PackedStringArray()
-	for item: String in trees:
-		if item != uri:
-			kept.append(item)
+	var kept := remembered_trees()
+	if not retain_permission:
+		var at := kept.find(uri)
+		if at >= 0:
+			kept.remove_at(at)
 	var next_active := selected_root()
 	if next_active == uri:
-		next_active = kept[0] if not kept.is_empty() else ""
-	var metadata := ConfigFile.new()
-	if not next_active.is_empty():
-		metadata.set_value("game", "tree", next_active)
-	metadata.set_value("game", "trees", kept)
-	if not _save_config(metadata):
+		next_active = ""
+		var eligible: PackedStringArray = kept if fallback_games == null else fallback_games
+		for item: String in eligible:
+			if item != uri and kept.has(item):
+				next_active = item
+				break
+	if not _save_tree_state(next_active, kept):
 		return false
-	var resolver: Variant = _resolver()
-	if resolver != null and _already_persisted(resolver, uri):
-		var doc: Variant = _java_uri(uri)
-		if doc != null:
-			resolver.releasePersistableUriPermission(doc, READ_GRANT)
+	if not retain_permission:
+		var resolver: Variant = _resolver()
+		if resolver != null and _already_persisted(resolver, uri):
+			var doc: Variant = _java_uri(uri)
+			if doc != null:
+				resolver.releasePersistableUriPermission(doc, READ_GRANT)
 	return true
