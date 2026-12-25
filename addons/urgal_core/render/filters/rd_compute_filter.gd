@@ -65,13 +65,11 @@ class _RenderState:
 			dispose_on_render_thread()
 			return
 
-		var final_target_name := "__FINAL_OUT__"
+		var final_target_name := ""
 		for p_idx in pass_specs.size():
 			var spec: Dictionary = pass_specs[p_idx]
 			var is_last: bool = bool(spec["is_last"])
 			var pass_size: Vector2i = spec["out_size"]
-			var saves: PackedStringArray = spec["saves"]
-			var bindings: PackedStringArray = spec["bindings"]
 			var is_mrt: bool = bool(spec["is_mrt"])
 
 			var shader_src := RDShaderSource.new()
@@ -97,30 +95,14 @@ class _RenderState:
 				dispose_on_render_thread()
 				return
 
-			var out_keys := PackedStringArray()
-			for j in saves.size():
-				var sname := saves[j]
-				var pool_key := sname
-				if is_last and j == 0:
-					pool_key = "__FINAL_OUT__"
-				elif pool_key == "MAIN" or bindings.has(pool_key):
-					pool_key = "%s__p%d_%d" % [pool_key, p_idx, j]
+			var out_keys: PackedStringArray = spec["out_keys"]
+			for pool_key in out_keys:
 				if not _alloc_texture(pool_key, pass_size, not is_last):
 					rd.free_rid(pipe_rid)
 					rd.free_rid(shader_rid)
 					dispose_on_render_thread()
 					return
-				out_keys.append(pool_key)
-
-			var in_keys := PackedStringArray()
-			for b: String in bindings:
-				var active_key := _resolve_pool_key(b)
-				if active_key != "MAIN" and not tex_pool.has(active_key):
-					active_key = "MAIN"
-				in_keys.append(active_key)
-
-			for j in saves.size():
-				tex_pool["__alias__" + saves[j]] = out_keys[j]
+			var in_keys: PackedStringArray = spec["in_keys"]
 			if is_last:
 				final_target_name = out_keys[0]
 
@@ -144,7 +126,6 @@ class _RenderState:
 				"is_mrt": is_mrt,
 			})
 
-		tex_pool["__FINAL_KEY__"] = final_target_name
 		var final_entry: Dictionary = tex_pool[final_target_name]
 		if out_tex_ref != null and not cancelled:
 			call_deferred("_bind_out_tex_on_main_thread", out_tex_ref, final_entry["rid"])
@@ -155,6 +136,9 @@ class _RenderState:
 			tex.texture_rd_rid = rid
 
 	func _alloc_texture(key: String, sz: Vector2i, is_hdr: bool) -> bool:
+		if tex_pool.has(key):
+			runtime_error = "Duplicate physical RD texture '%s'" % key
+			return false
 		var fmt := RDTextureFormat.new()
 		fmt.width = sz.x
 		fmt.height = sz.y
@@ -169,12 +153,6 @@ class _RenderState:
 			return false
 		tex_pool[key] = {"rid": rid, "size": sz, "is_hdr": is_hdr}
 		return true
-
-	func _resolve_pool_key(logical_name: String) -> String:
-		var alias_key := "__alias__" + logical_name
-		if tex_pool.has(alias_key):
-			return String(tex_pool[alias_key])
-		return logical_name
 
 	func _build_pass_ubo(out_sz: Vector2i, in_keys: PackedStringArray) -> PackedByteArray:
 		var floats := PackedFloat32Array()
@@ -316,6 +294,27 @@ var is_gpu_resident := false
 var output_texture: Texture2DRD = null
 
 
+static func _plan_texture_bindings(specs: Array) -> Array[Dictionary]:
+	# Every SAVE creates a physical texture, even when a logical name repeats.
+	# Resolve this pass's BINDs before publishing its new aliases. Physical
+	# names are internal and cannot collide with shader names.
+	var aliases := {}
+	var schedule: Array[Dictionary] = []
+	for p_idx in specs.size():
+		var spec: Dictionary = specs[p_idx]
+		var in_keys := PackedStringArray()
+		for b: String in spec["bindings"]:
+			in_keys.append(String(aliases.get(b, "MAIN")))
+		var out_keys := PackedStringArray()
+		var saves: PackedStringArray = spec["saves"]
+		for j in saves.size():
+			var key := "__physical_p%d_out%d" % [p_idx, j]
+			out_keys.append(key)
+			aliases[saves[j]] = key
+		schedule.append({"in_keys": in_keys, "out_keys": out_keys})
+	return schedule
+
+
 static func plan_file(shader_path: String, p_input_size: Vector2i, p_scale := 1.0) -> Dictionary:
 	var parsed := Parser.parse_file(shader_path)
 	if not bool(parsed.get("ok", false)):
@@ -447,6 +446,11 @@ func compile_passes(passes_desc: Array, p_input_size: Vector2i, p_scale := 1.0) 
 			"is_mrt": is_mrt,
 		})
 
+	var texture_schedule := _plan_texture_bindings(pass_specs)
+	for p_idx in pass_specs.size():
+		pass_specs[p_idx]["in_keys"] = texture_schedule[p_idx]["in_keys"]
+		pass_specs[p_idx]["out_keys"] = texture_schedule[p_idx]["out_keys"]
+
 	pass_count = pass_specs.size()
 	output_size = plan["output_size"]
 	estimated_vram_bytes = int(plan["vram_bytes"])
@@ -502,6 +506,14 @@ static func execute_file_offline(shader_path: String, src_image: Image, p_scale 
 	if not bool(plan.get("ok", false)):
 		return plan
 
+	var transpiled: Array[Dictionary] = []
+	for p_idx in passes_desc.size():
+		var tr := ComputeTranspiler.transpile_pass(passes_desc[p_idx], p_idx == passes_desc.size() - 1)
+		if not bool(tr.get("ok", false)):
+			return {"ok": false, "error": String(tr.get("error", "Transpile failed"))}
+		transpiled.append(tr)
+	var texture_schedule := _plan_texture_bindings(transpiled)
+
 	var local_rd := RenderingServer.create_local_rendering_device()
 	if local_rd == null:
 		return {"ok": false, "error": "create_local_rendering_device returned null"}
@@ -532,15 +544,8 @@ static func execute_file_offline(shader_path: String, src_image: Image, p_scale 
 	var dispatches: Array[Dictionary] = []
 
 	for p_idx in passes_desc.size():
-		var pdesc: Dictionary = passes_desc[p_idx]
 		var is_last := (p_idx == passes_desc.size() - 1)
-		var tr := ComputeTranspiler.transpile_pass(pdesc, is_last)
-		if not bool(tr.get("ok", false)):
-			for r: RID in cleanup_rids:
-				if r.is_valid():
-					local_rd.free_rid(r)
-			RenderingServer.call_on_render_thread(local_rd.free)
-			return {"ok": false, "error": String(tr.get("error", "Transpile failed"))}
+		var tr: Dictionary = transpiled[p_idx]
 
 		var pass_sz: Vector2i = planned_sizes[p_idx]
 		var ssrc := RDShaderSource.new()
@@ -560,11 +565,8 @@ static func execute_file_offline(shader_path: String, src_image: Image, p_scale 
 		cleanup_rids.append(sh_rid)
 		cleanup_rids.append(pipe_rid)
 
-		var saves: PackedStringArray = tr["saves"]
-		var bindings: PackedStringArray = tr["bindings"]
-		var out_keys := PackedStringArray()
-		for j in saves.size():
-			var key := "__FINAL__" if (is_last and j == 0) else "%s__p%d_%d" % [saves[j], p_idx, j]
+		var out_keys: PackedStringArray = texture_schedule[p_idx]["out_keys"]
+		for key in out_keys:
 			var tf := RDTextureFormat.new()
 			tf.width = pass_sz.x
 			tf.height = pass_sz.y
@@ -574,17 +576,7 @@ static func execute_file_offline(shader_path: String, src_image: Image, p_scale 
 			var trid := local_rd.texture_create(tf, RDTextureView.new())
 			cleanup_rids.append(trid)
 			pool[key] = {"rid": trid, "size": pass_sz}
-			out_keys.append(key)
-
-		var in_keys := PackedStringArray()
-		for b: String in bindings:
-			var ak := String(pool.get("__alias__" + b, b))
-			if not pool.has(ak):
-				ak = "MAIN"
-			in_keys.append(ak)
-
-		for j in saves.size():
-			pool["__alias__" + saves[j]] = out_keys[j]
+		var in_keys: PackedStringArray = texture_schedule[p_idx]["in_keys"]
 		if is_last:
 			final_rid = pool[out_keys[0]]["rid"]
 			out_sz = pass_sz
