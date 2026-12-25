@@ -7,6 +7,7 @@
 #include <mmsystem.h>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 
 static_assert(sizeof(void*) == 4 && sizeof(DIDEVICEOBJECTDATA) == 16, "legacy x86 buffer ABI");
 
@@ -47,6 +48,22 @@ static_assert(pair_span(1072, 1073, 1008) == EmptySpan::Beyond);
 static_assert(pair_span(0xffffffffu, 0, 0xfffffffeu) == EmptySpan::Within);
 static_assert(pair_span(63, 64, 0xfffffffeu) == EmptySpan::Beyond);
 static_assert(pair_span(0x80000000u, 0x80000001u, 0) == EmptySpan::Half);
+
+// Experimental phase selection only, not an input/score acceptance window.
+// Sample early in a coarse tick while WinMM is already observably ahead.
+constexpr bool selected_phase(std::uint32_t coarse_before, std::uint32_t winmm,
+                              std::uint32_t coarse_after) {
+    const auto lead = winmm - coarse_before;
+    return coarse_before == coarse_after && lead >= 2u && lead <= 6u;
+}
+constexpr bool same_coarse_bucket(std::uint32_t empty, std::uint32_t before, std::uint32_t after) {
+    return empty == before && before == after;
+}
+static_assert(selected_phase(1000, 1002, 1000) && selected_phase(1000, 1006, 1000));
+static_assert(!selected_phase(1000, 1001, 1000) && !selected_phase(1000, 1007, 1000));
+static_assert(!selected_phase(1000, 999, 1000) && !selected_phase(1000, 1002, 1001));
+static_assert(selected_phase(0xfffffffeu, 0u, 0xfffffffeu));
+static_assert(same_coarse_bucket(42, 42, 42) && !same_coarse_bucket(42, 42, 43));
 
 constexpr bool old_bracket(std::uint64_t lo, std::uint32_t coarse, std::uint64_t hi) {
     return hi >= lo && hi - lo <= 10000 &&
@@ -142,6 +159,23 @@ LONGLONG qpc() {
     return QueryPerformanceCounter(&value) ? value.QuadPart : 0;
 }
 
+struct TimerPeriod {
+    bool active = false;
+    TimerPeriod() = default;
+    TimerPeriod(const TimerPeriod&) = delete;
+    TimerPeriod& operator=(const TimerPeriod&) = delete;
+    bool request() {
+        active = timeBeginPeriod(1) == TIMERR_NOERROR;
+        return active;
+    }
+    bool restore() {
+        if (!active) return true;
+        active = false; // Pair this request exactly once, including refusal paths.
+        return timeEndPeriod(1) == TIMERR_NOERROR;
+    }
+    ~TimerPeriod() { restore(); }
+};
+
 struct OwnedFixture {
     HWND window = nullptr;
     HMODULE input = nullptr, realtime = nullptr;
@@ -168,7 +202,9 @@ int report(const char* result, bool proved = false, bool bracket = false,
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool highres = argc == 2 && std::strcmp(argv[1], "--highres-phase") == 0;
+    if (argc != 1 && !highres) return report("argument_refused");
     if (!interactive()) return report("not_interactive");
     LARGE_INTEGER frequency{};
     if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart < 1000) return report("clock_unavailable");
@@ -211,16 +247,49 @@ int main() {
         ? reinterpret_cast<Precise>(GetProcAddress(fixture.realtime, "QueryInterruptTimePrecise")) : nullptr;
     if (!precise) return report("clock_unavailable");
 
+    TimerPeriod timer;
+    if (highres && !timer.request()) return report("timer_resolution_unavailable");
+    const auto phase_unavailable = [&]() {
+        return report(timer.restore() ? "phase_unavailable" : "timer_restore_unverified");
+    };
+
     DIDEVICEOBJECTDATA events[32]{}, edges[2]{};
-    DWORD count = 32;
-    if (device->GetDeviceData(sizeof(events[0]), events, &count, 0) != DI_OK || count)
+    DWORD count = 32, empty_winmm = 0, empty_coarse = 0, empty_coarse_before = 0;
+    LONGLONG predecessor = 0;
+    const auto empty_poll = [&]() {
+        count = 32;
+        if (device->GetDeviceData(sizeof(events[0]), events, &count, 0) != DI_OK || count)
+            return false;
+        // Clock samples immediately after this actual empty poll, as in
+        // the production observer. The default mode keeps its original order.
+        predecessor = qpc();
+        if (highres) empty_coarse_before = GetTickCount();
+        empty_winmm = timeGetTime();
+        empty_coarse = GetTickCount();
+        return true;
+    };
+    if (highres) {
+        // No injected input while seeking the clock phase. Requalify the
+        // owner and empty device immediately in the selected coarse bucket.
+        bool qualified = false;
+        const auto started = qpc();
+        for (auto now = started; started > 0 && now >= started && now - started <= limit; now = qpc()) {
+            pump_owned(window);
+            if (!owned(window, true) || witness.unexpected) return report("owner_unavailable");
+            const DWORD coarse = GetTickCount(), winmm = timeGetTime(), coarse_after = GetTickCount();
+            if (selected_phase(coarse, winmm, coarse_after)) {
+                if (!empty_poll()) return report("baseline_unverified");
+                if (coarse == empty_coarse && selected_phase(empty_coarse_before, empty_winmm, empty_coarse)) {
+                    qualified = true;
+                    break;
+                }
+            }
+            Sleep(1);
+        }
+        if (!qualified) return phase_unavailable();
+    } else if (!empty_poll()) {
         return report("baseline_unverified");
-    // Clock samples immediately after the qualifying empty poll. The
-    // production observer's pre-empty sanity check uses WinMM; also sample
-    // GetTickCount for an independent coarse system-clock comparison.
-    const auto predecessor = qpc();
-    const DWORD empty_winmm = timeGetTime();
-    const DWORD empty_coarse = GetTickCount();
+    }
     witness.marker = (ULONG_PTR(predecessor) ^ ULONG_PTR(window)) | 1u;
     INPUT keys[2]{};
     for (unsigned i = 0; i < 2; ++i) {
@@ -238,11 +307,14 @@ int main() {
     if (!lo || hi < lo) return report("clock_unavailable");
     if (before < predecessor || before - predecessor > frequency.QuadPart / 125 ||
         GetForegroundWindow() != window) return report("pre_submit_refused"); // 8 ms
+    const DWORD submit_coarse = highres ? GetTickCount() : 0;
+    if (highres && submit_coarse != empty_coarse) return phase_unavailable();
     const UINT inserted = SendInput(2, keys, sizeof(INPUT));
     if (inserted == 1) SendInput(1, &keys[1], sizeof(INPUT)); // existing own-down release only
     if (inserted != 2) return report(inserted == 0 ? "submit_zero" :
                                       inserted == 1 ? "submit_partial" : "submission_unverified");
     const auto after = qpc();
+    const DWORD returned_coarse = highres ? GetTickCount() : 0;
     if (after < before || after - before > frequency.QuadPart / 125) return report("submission_unverified");
 
     unsigned seen = 0;
@@ -268,6 +340,14 @@ int main() {
         if (closed && witness.count == 2) {
             if (!owned(window, false)) return report("ownership_or_message_refused");
             const auto observed = edges[0].dwTimeStamp;
+            if (highres) {
+                if (!timer.restore()) return report("timer_restore_unverified");
+                // These are measured relations only, and emitted only after
+                // the fresh marked window and ordered DI pair both close.
+                std::printf("phase=highres_requested coarse_bucket=%s di_empty_coarse=%s\n",
+                    same_coarse_bucket(empty_coarse, submit_coarse, returned_coarse) ? "stable" : "changed",
+                    observed == empty_coarse && edges[1].dwTimeStamp == empty_coarse ? "both_equal" : "not_both_equal");
+            }
             return report("both_observed", true, old_bracket(lo, legacy, hi),
                 relation(observed, DWORD(hi / 10000)), relation(observed, legacy),
                 observed == witness.time[0] && edges[1].dwTimeStamp == witness.time[1] ? "equal" : "different",

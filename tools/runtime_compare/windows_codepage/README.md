@@ -108,8 +108,9 @@ asset-free x86 executable; the ordinary ABI/code-page canary stays
 no-input. The fixture calls system DirectInput's legacy 16-byte foreground
 keyboard ABI on its own window. It fails closed if it cannot establish an
 interactive desktop, own focus, an empty device buffer, or a complete
-owned poll/receipt. It does not change focus, timer resolution, event
-timestamps or any game state. It requests one ordinary L scan-code pair.
+owned poll/receipt. It does not change focus, event timestamps or any game
+state. The default process keeps the system's timer settings and requests
+one ordinary L scan-code pair.
 
 The fixture's Win32 messages carry a local marker; DirectInput does not
 carry it. Require the marked window pair and independently the expected
@@ -127,6 +128,24 @@ is not an identity join. This host receipt is not stock gameplay proof,
 nor authority to loosen the production gate. No-input, partial, wrong
 owner, duplicate/foreign events or a single verified channel cannot
 produce the two-channel receipt.
+
+The same opt-in test now launches one separate generated process with
+`--highres-phase`. It requests a 1ms WinMM period and pairs the timer
+request with restoration, seeks (without input, up to 500ms) an early
+coarse-tick bucket where WinMM has advanced by 2–6ms, then confirms a
+fresh empty buffered poll in that same phase and sends at most one marked
+L pair under the same ownership and 8ms QPC submission bounds. No input
+if the period/phase is unavailable; no retry after sending. Only after
+both independently ordered channels and the closing empty poll does
+`HY_WINDOWS_FIRST_L_PHASE` report whether the coarse bucket stayed stable
+through submission and both DI ticks equal the predecessor coarse tick,
+alongside the unchanged WinMM and GetTickCount span categories. Matching
+DI and marked Win32 pair timestamps in a stable coarse bucket, with both
+DI ticks equal to the empty coarse tick yet before the WinMM predecessor,
+would falsify that WinMM lower bound **in this generated fixture**.
+A changed bucket, unavailable phase, or lack of a negative example does
+not prove the original timing assumption. No production acceptance
+window is changed.
 
 ## Creator-thread dispatch canary
 
