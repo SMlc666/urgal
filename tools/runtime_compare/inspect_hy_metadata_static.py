@@ -164,7 +164,7 @@ def _title_methods(pe):
 
 def _dfm_identity(pe):
     # Verify the exact public resource-file landmark using the PE RCDATA
-    # tree. Only the root class is parsed; no duplicate full DFM loader.
+    # tree, then return only that checked resource for a narrow projection.
     rva, span = struct.unpack_from("<II", pe.data, 0x218 + 112)
     _need(0 < span <= 0x200000, "dfm_resource_unverified")
     root = _BASE + rva
@@ -192,7 +192,7 @@ def _dfm_identity(pe):
                 matches.append(pe.read(_BASE + data_rva, size))
     _need(len(matches) == 1, "dfm_resource_unverified")
     data = matches[0]
-    # The fixture's root starts immediately after TPF0. Other filer
+    # The pinned form's root starts immediately after TPF0. Other filer
     # variants are unverified, not guessed as a full membership match.
     name = b"TTitleMenu"
     _need(data[:4] == b"TPF0" and data[4:5] == bytes([len(name)])
@@ -200,15 +200,158 @@ def _dfm_identity(pe):
     i = 5 + len(name)
     _need(i < len(data) and 1 <= data[i] <= 64 and i + 1 + data[i] <= len(data)
           and _ID.fullmatch(data[i + 1:i + 1 + data[i]]), "dfm_identity_unverified")
+    return data
+
+
+class _DfmProjection:
+    # Bounded structural cursor, following HyDfmLoader's existing TPF0
+    # grammar. Decode only component names/classes and the two identifier
+    # references needed for published callbacks; no visual tree.
+    _props = re.compile(rb"[A-Za-z_][A-Za-z_0-9]{0,63}(?:\.[A-Za-z_][A-Za-z_0-9]{0,63}){0,3}\Z")
+    _widths = {2: 1, 3: 2, 4: 4, 5: 10, 15: 4, 16: 8, 17: 8, 19: 8}
+
+    def __init__(self, data):
+        self.data, self.pos, self.values, self.nodes = data, 4, 0, {}
+
+    def take(self, n):
+        _need(0 <= n <= len(self.data) - self.pos, "dfm_projection_unverified")
+        old, self.pos = self.pos, self.pos + n
+        return self.data[old:self.pos]
+
+    def peek(self):
+        _need(self.pos < len(self.data), "dfm_projection_unverified")
+        return self.data[self.pos]
+
+    def byte(self):
+        return self.take(1)[0]
+
+    def short(self):
+        return self.take(self.byte())
+
+    def identifier(self, pattern=_ID):
+        raw = self.short()
+        _need(pattern.fullmatch(raw), "dfm_projection_unverified")
+        return raw.decode("ascii").lower()
+
+    def reference(self):
+        # Delphi TReader.ReadIdent uses vaIdent, not arbitrary vaString.
+        tag = self.byte()
+        _need(tag in (7, 13), "dfm_reference_unverified")
+        return self.identifier() if tag == 7 else None
+
+    def bounded_value(self, depth):
+        self.values += 1
+        _need(depth <= 24 and self.values <= 8192, "dfm_projection_unverified")
+
+    def value(self, depth):
+        self.bounded_value(depth)
+        tag = self.byte()
+        if tag in self._widths:
+            self.take(self._widths[tag])
+        elif tag in (0, 8, 9, 13):
+            return
+        elif tag in (6, 7):
+            self.short()
+        elif tag in (10, 12, 18):
+            size = struct.unpack("<I", self.take(4))[0]
+            self.take(size * (2 if tag == 18 else 1))
+        elif tag in (1, 11, 14):
+            while self.peek():
+                if tag == 1:
+                    self.value(depth + 1)
+                else:
+                    self.bounded_value(depth + 1)
+                    if tag == 11:
+                        self.short()
+                    else:
+                        if self.peek() in (2, 3, 4):
+                            self.value(depth + 1)
+                        _need(self.byte() == 1, "dfm_projection_unverified")
+                        self.properties(depth + 1, project=False)
+            self.byte()
+        else:
+            # Unknown filer variants must not be scanned for a name.
+            raise _Refused("dfm_projection_unverified")
+
+    def properties(self, depth, *, project):
+        _need(depth <= 24, "dfm_projection_unverified")
+        names, refs = set(), {}
+        while self.peek():
+            name = self.identifier(self._props)
+            _need(name not in names and len(names) < 256, "dfm_projection_unverified")
+            names.add(name)
+            if project and name in ("parent", "onclick"):
+                refs[name] = self.reference()
+            else:
+                self.value(depth + 1)
+        self.byte()
+        return refs
+
+    def component(self, depth):
+        _need(depth <= 24 and len(self.nodes) < 128, "dfm_projection_unverified")
+        # Inherited/inline/position-prefix forms need validated ancestor
+        # semantics; ordinary streams have no filer flags prefix.
+        kind, name = self.identifier(), self.identifier()
+        _need(name not in self.nodes, "dfm_projection_unverified")
+        refs = self.properties(0, project=True)
+        self.nodes[name] = (kind, refs.get("parent"), refs.get("onclick"))
+        while self.peek():
+            self.component(depth + 1)
+        self.byte()
+        return name
+
+    def project(self):
+        _need(self.data[:4] == b"TPF0", "dfm_projection_unverified")
+        root = self.component(0)
+        _need(self.pos == len(self.data), "dfm_projection_unverified")
+        return root, self.nodes
+
+
+def _title_button_bindings(data, fields, methods):
+    # Local authored direct root button declarations, never live actions.
+    root, nodes = _DfmProjection(data).project()
+    outer, inner = nodes.get("titlemenupanel"), nodes.get("titlemenu")
+    _need(nodes[root][0] == "ttitlemenu" and outer and inner
+          and outer[0] == inner[0] == "thyrgbpanel" and inner[1] == "titlemenupanel"
+          and outer[1] in (None, root), "dfm_parent_unverified")
+    # Explicit Parent identifiers must resolve without cycles. The lexical
+    # streaming containment alone is not a runtime Parent reference.
+    for name in nodes:
+        seen, parent = {name}, nodes[name][1]
+        while parent is not None:
+            _need(parent in nodes and parent not in seen, "dfm_parent_unverified")
+            seen.add(parent)
+            parent = nodes[parent][1]
+    known, used, bound = set(methods) & _ROOT_NAMES, set(), {}
+    for name, (kind, parent, callback) in nodes.items():
+        if callback in known:
+            _need(parent == "titlemenu" and kind == "thyrgbbtn", "dfm_root_scope_unverified")
+        if parent != "titlemenu":
+            continue
+        if kind != "thyrgbbtn":
+            _need(callback is None, "dfm_root_scope_unverified")
+            continue
+        _need(name in fields and fields[name][1] == _BUTTON, "dfm_field_unverified")
+        _need(callback in methods and callback not in used, "dfm_method_unverified")
+        used.add(callback)
+        bound[name] = (fields[name][0], methods[callback])
+    _need(known <= used, "dfm_root_scope_unverified")
+    return bound, len(used - known)
 
 
 def _title(pe):
     name, instance_size = pe.vmt(_TITLE)
     _need(name == "ttitlemenu" and instance_size >= 0xB0, "vmt_unverified")
     fields, methods = _title_fields(pe, instance_size), _title_methods(pe)
-    _dfm_identity(pe)
-    return {"field_count": len(fields), "method_count": len(methods),
-            "root_method_names": len(set(methods) & _ROOT_NAMES), "dfm_binding": "unverified"}
+    data = _dfm_identity(pe)
+    title = {"field_count": len(fields), "method_count": len(methods),
+             "root_method_names": len(set(methods) & _ROOT_NAMES)}
+    try:
+        _, extras = _title_button_bindings(data, fields, methods)
+        title.update(dfm_binding="static_bound", dfm_extra_root_controls=extras)
+    except _Refused as exc:
+        title.update(dfm_binding="unverified", dfm_binding_reason=str(exc))
+    return title
 
 
 def inspect_metadata(image):
