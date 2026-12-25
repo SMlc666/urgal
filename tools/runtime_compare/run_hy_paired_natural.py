@@ -16,7 +16,8 @@ from threading import Event, Thread
 from time import monotonic, monotonic_ns, sleep
 import zipfile
 
-from compare_hy_first_l_frames import TraceError, analyze, compare, validate, _obj
+from compare_hy_first_l_frames import (TraceError, analyze, compare, summarize_keyed_observation,
+                                       validate, _obj)
 from hy_paired_evidence import PairEvidence, TRACE_PREFIX
 from native.hy_sr_canvas import KEYED_OPTICS_WITNESSES
 from native.hy_sr_freeplay_navigation import (
@@ -337,7 +338,8 @@ def _retain_original_observation(out, evidence):
 
 def _closed_godot_observation(out, released):
     """A peer's actual typed trace and complete receipt-window boundaries."""
-    if (not out.done.is_set() or not out.eof or out.fault or released is None or len(out.events) != 3
+    if (not out.done.is_set() or not out.eof or out.fault or out.phase != "capture_closed"
+            or released is None or len(out.events) != 3
             or not out.events[0] <= released <= out.events[1] < out.events[2]):
         raise TraceError("window_markers_unverified")
     return out.great_trace("godot")
@@ -474,6 +476,14 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                     evidence.trace(side, out.packet())
                 except (TraceError, ValueError, RecursionError):
                     pass  # Keep valid peers independently; never archive rejected records.
+        if (not problems and outcome[0].get("godot_observation") == {"status": "observed_trace_only"}
+                and evidence.traces.keys() == {"original", "godot"}):
+            try:
+                optics = summarize_keyed_observation(evidence.traces["original"], evidence.traces["godot"])
+            except (ValueError, RecursionError):
+                pass  # No summary without two valid, independently closed sources.
+            else:
+                outcome[0]["keyed_motion_observation"] = {"status": "observed_trace_only", **optics}
     if outcome[1] == 2 and "scores" not in outcome[0]:
         phases = {side: out.phase for side, out in outputs.items() if out.phase is not None}
         if phases:
