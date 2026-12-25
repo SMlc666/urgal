@@ -116,12 +116,73 @@ def _read_only_image(path):
         raise
 
 
+class _FileBasicInfo(C.Structure):
+    _fields_ = [("created", C.c_int64), ("accessed", C.c_int64),
+                ("written", C.c_int64), ("changed", C.c_int64),
+                ("attributes", C.c_uint32)]
+
+
+class _FileStandardInfo(C.Structure):
+    _fields_ = [("allocated", C.c_int64), ("size", C.c_int64),
+                ("links", C.c_uint32), ("delete_pending", C.c_ubyte),
+                ("directory", C.c_ubyte)]
+
+
+class _FileIdInfo(C.Structure):
+    _fields_ = [("volume", C.c_uint64), ("file_id", C.c_ubyte * 16)]
+
+
+def _windows_handle_stamp(handle, *, api=None):
+    # Use one native metadata domain for both independently opened handles.
+    # CPython 3.12 path stat rewrites ctime to birthtime, but fstat
+    # can report the actual ChangeTime of exactly the same file.
+    try:
+        k = C.WinDLL("kernel32", use_last_error=True) if api is None else api
+        k.GetFileType.argtypes, k.GetFileType.restype = [W.HANDLE], W.DWORD
+        query = k.GetFileInformationByHandleEx
+        query.argtypes, query.restype = [W.HANDLE, C.c_int, C.c_void_p, W.DWORD], W.BOOL
+        basic, standard, identity = _FileBasicInfo(), _FileStandardInfo(), _FileIdInfo()
+        if k.GetFileType(W.HANDLE(handle)) != 1:  # FILE_TYPE_DISK
+            raise Refused("installed_image_unverified")
+        # FileBasicInfo, FileStandardInfo, FileIdInfo (128-bit ID on ReFS too).
+        for kind, info in ((0, basic), (1, standard), (18, identity)):
+            if not query(W.HANDLE(handle), kind, C.byref(info), C.sizeof(info)):
+                raise Refused("installed_image_unverified")
+        file_id = bytes(identity.file_id)
+        if (not identity.volume or not any(file_id) or standard.links != 1
+                or standard.directory or standard.delete_pending
+                or basic.attributes & (0x10 | 0x40 | 0x400)
+                or not 0 < standard.size <= _MAX_IMAGE):
+            raise Refused("installed_image_unverified")
+        # LastAccessTime is deliberately excluded; reads are permitted under
+        # the lease. LastWriteTime and native ChangeTime are still compared.
+        return (identity.volume, file_id, standard.size, basic.created,
+                basic.written, basic.changed, basic.attributes)
+    except Refused:
+        raise
+    except (OSError, AttributeError, TypeError, ValueError, OverflowError):
+        raise Refused("installed_image_unverified") from None
+
+
+def _windows_stream_stamp(stream):
+    import msvcrt
+    return _windows_handle_stamp(msvcrt.get_osfhandle(stream.fileno()))
+
+
 def _fingerprint(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _image_identity(path, stream):
     _physical(path)
+    if os.name == "nt":
+        # Keep the original deny-write/delete lease and reopen the exact
+        # physical path with the same no-reparse, read-only sharing mode.
+        with _read_only_image(path) as named:
+            before = _windows_stream_stamp(stream)
+            if _windows_stream_stamp(named) != before:
+                raise Refused("installed_image_unverified")
+            return before
     opened, current = os.fstat(stream.fileno()), path.lstat()
     if (not stat.S_ISREG(opened.st_mode) or not stat.S_ISREG(current.st_mode)
             or getattr(current, "st_file_attributes", 0) & 0x400

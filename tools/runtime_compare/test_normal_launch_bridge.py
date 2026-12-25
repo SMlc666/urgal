@@ -11,8 +11,10 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+import stat
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch, call
 import zipfile
 
 from native import normal_launch_bridge as bridge
@@ -235,11 +237,111 @@ class NormalStartBridge(unittest.TestCase):
                              "owned_job_unverified")
         self.assertFalse(self.parent_pid.exists())
 
+    def test_windows_path_and_fd_ctime_domains_do_not_define_image_identity(self):
+        path, held, named = Mock(), Mock(), Mock()
+        # CPython path stat rewrites ChangeTime to birth time; fd stat does
+        # not. The selected native handle identity is the same on both.
+        stat_fields = {"st_mode": stat.S_IFREG, "st_dev": 1, "st_ino": 2,
+                       "st_size": 100, "st_mtime_ns": 50, "st_nlink": 1}
+        path.lstat.return_value = SimpleNamespace(**stat_fields, st_ctime_ns=10)
+        fd_stat = SimpleNamespace(**stat_fields, st_ctime_ns=20)
+        identity = (123, b"n" * 16, 100, 10, 50, 20, 0x80)
+        lease = MagicMock()
+        lease.__enter__.return_value = named
+        with patch.object(bridge.os, "name", "nt"), patch.object(bridge, "_physical"), patch.object(
+                bridge.os, "fstat", return_value=fd_stat), patch.object(
+                bridge, "_read_only_image", return_value=lease) as reopen, patch.object(
+                bridge, "_windows_stream_stamp", return_value=identity, create=True) as stamp:
+            self.assertEqual(bridge._image_identity(path, held), identity)
+            reopen.assert_called_once_with(path)
+            self.assertEqual(stamp.call_args_list, [call(held), call(named)])
+            lease.__exit__.assert_called_once()
+
+    def test_native_handle_stamp_requires_identity_and_unchanged_regular_file_metadata(self):
+        api = Mock()
+        api.GetFileType.return_value = 1
+        state = {"volume": 123, "file_id": b"n" * 16, "size": 100, "created": 10,
+                 "written": 50, "changed": 20, "accessed": 90, "attributes": 0x80,
+                 "links": 1, "directory": 0, "delete_pending": 0, "query_failure": -1}
+        def query(_handle, kind, out, size):
+            row = out._obj
+            self.assertEqual(size, {0: 40, 1: 24, 18: 24}[kind])
+            if kind == state["query_failure"]:
+                return False
+            if kind == 0:
+                for key in ("created", "written", "changed", "accessed", "attributes"):
+                    setattr(row, key, state[key])
+            elif kind == 1:
+                for key in ("size", "links", "directory", "delete_pending"):
+                    setattr(row, key, state[key])
+            elif kind == 18:
+                row.volume = state["volume"]
+                row.file_id[:] = state["file_id"]
+            return True
+        api.GetFileInformationByHandleEx.side_effect = query
+        expected = (123, b"n" * 16, 100, 10, 50, 20, 0x80)
+        self.assertEqual(bridge._windows_handle_stamp(44, api=api), expected)
+        state["accessed"] += 1
+        self.assertEqual(bridge._windows_handle_stamp(44, api=api), expected)
+        for key, val in (("volume", 124), ("file_id", b"x" * 16), ("size", 101),
+                         ("created", 11), ("written", 51), ("changed", 21), ("attributes", 0x81)):
+            old, state[key] = state[key], val
+            self.assertNotEqual(bridge._windows_handle_stamp(44, api=api), expected)
+            state[key] = old
+        for key, val in (("volume", 0), ("file_id", bytes(16)), ("size", 0),
+                         ("size", bridge._MAX_IMAGE + 1), ("links", 2), ("delete_pending", 1),
+                         ("directory", 1), ("attributes", 0x400), ("attributes", 0x10),
+                         ("query_failure", 18), ("query_failure", 1), ("query_failure", 0)):
+            old, state[key] = state[key], val
+            with self.assertRaisesRegex(bridge.Refused, "^installed_image_unverified$"):
+                bridge._windows_handle_stamp(44, api=api)
+            state[key] = old
+        api.GetFileType.return_value = 2
+        with self.assertRaisesRegex(bridge.Refused, "^installed_image_unverified$"):
+            bridge._windows_handle_stamp(44, api=api)
+
+    def test_native_reopened_path_identity_mismatch_refuses_even_when_stats_look_equal(self):
+        path, held, named = Mock(), Mock(), Mock()
+        a = (123, b"a" * 16, 100, 10, 50, 20, 0x80)
+        b = (123, b"b" * 16, 100, 10, 50, 20, 0x80)
+        lease = MagicMock()
+        lease.__enter__.return_value = named
+        with patch.object(bridge.os, "name", "nt"), patch.object(bridge, "_physical"), patch.object(
+                bridge, "_read_only_image", return_value=lease), patch.object(
+                bridge, "_windows_stream_stamp", side_effect=(a, b)) as stamp:
+            with self.assertRaisesRegex(bridge.Refused, "^installed_image_unverified$"):
+                bridge._image_identity(path, held)
+            self.assertEqual(stamp.call_args_list, [call(held), call(named)])
+            lease.__exit__.assert_called_once()
+
+    def test_actual_same_file_and_byte_identical_different_file_are_not_interchangeable(self):
+        clone = self.root / "SameBytes.exe"
+        shutil.copy2(self.inst_entry, clone)
+        self.assertEqual(_pin(clone), self.pins[0])
+        with bridge._read_only_image(self.inst_entry) as held:
+            same = bridge._image_identity(self.inst_entry, held)
+            with self.assertRaisesRegex(bridge.Refused, "^installed_image_unverified$"):
+                bridge._image_identity(clone, held)
+            self.assertEqual(bridge._image_identity(self.inst_entry, held), same)
+
+    def test_actual_same_size_changed_image_cannot_use_old_sha_even_with_restored_mtime(self):
+        before = self.inst_entry.stat()
+        with self.inst_entry.open("r+b") as stream:
+            original = stream.read(1)
+            stream.seek(0)
+            stream.write(bytes([original[0] ^ 1]))
+        os.utime(self.inst_entry, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(self.inst_entry.stat().st_size, before.st_size)
+        self._refuse("installed_image_unverified")
+
     def test_plain_image_race_detected_or_denied_by_windows_lease(self):
         with bridge._installed_images(self.root, self.pair, self.pins, SIZE):
             if os.name == "nt":
                 with self.assertRaises(OSError):
                     self.inst_entry.rename(self.root / "replacement.exe")
+                with self.assertRaises(OSError):
+                    with self.inst_entry.open("r+b"):
+                        pass
         if os.name != "nt":
             with self.assertRaisesRegex(bridge.Refused, "^installed_image_unverified$"):
                 with bridge._installed_images(self.root, self.pair, self.pins, SIZE):

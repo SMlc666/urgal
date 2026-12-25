@@ -136,7 +136,10 @@ must correspond to the exact private metadata paths rather than an inferred
 extraction or automatic remapping. The trusted caller must supply an already
 contained, non-breakaway Windows Job and retire that whole Job before
 accepting any worker observation. The bridge checks current Job membership,
-holds read-only image leases while sampling, and calls only the normal
+holds read-only image leases while sampling (Windows compares the native
+volume/file ID and change/write metadata of the retained and independently
+reopened handles, not incompatible path/descriptor stat timestamps), and
+calls only the normal
 entry executable with no flags or input and no inherited private
 verification secrets. It neither extracts an archive nor changes or
 supplies any configuration, license state, or entitlement. The owner must
