@@ -108,3 +108,36 @@ natural canary. Output is the existing scalar comparison, not screenshots
 or raw timings. A scored flat observation still needs the existing 175 ms
 qualification, an unverified bounce/lookalike is never parity, and receipt
 window overlap does not align independent clocks.
+
+
+### Generic local note layout receipt
+
+The existing Hy scrolling-note painter can optionally attach its actual
+live chart-row references, clipped stem and alphabet draw rectangles,
+nominal glyph position, and sheet/scroll bounds to the same completed CPU
+submission. The receipt carries the exact framebuffer, chart and sequence;
+offscreen composition cannot emit it. The retained observer joins that
+submission's already borrowed CPU image and timestamp. It does not use
+the placement Y as optical displacement: it independently matches the
+actual glyph pixels in the bounded search region. Another drawn row's
+overlap, a missing/ambiguous row identity, a partly clipped glyph or
+geometrically out-of-view live row remain unverified optics. Unmatched
+pixels in the bounds of a later visible clef are only
+`clef_overlap_unverified`, not proof of occlusion or disappearance.
+No note identities, placements or pixels leave the owned process; only
+the existing bounded scalar trace and reason counts do.
+
+The original-side analogue is not yet admitted. The documented Perform
+update writes four scalars per native draw-list slot; the chart ordinal
+exists at the actual record-write boundary, not in the finished list
+record. A snapshot of `unit+C00h` at the existing update return alone
+cannot distinguish filtered rows, equal projected notes, or the
+synchronous paint that may occur before the slot has been written.
+The next native adapter must independently verify the record-write
+landmark and live ordinal, bind each completed slot to its chart/list
+generation (and bounded count), and prove that the actual staff paint
+consumed that identity before the existing final-canvas handoff. A
+synchronous/partial or unjoined generation stays unknown. Then the
+same kind of localized optical witness can use the actual final pixels
+without inferring Y or visibility from the draw list. No new native
+hook or original-game observation is introduced by the port receipt.

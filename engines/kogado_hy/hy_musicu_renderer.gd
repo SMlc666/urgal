@@ -3,6 +3,10 @@ extends RefCounted
 
 ## Opt-in rendering receipt for an owned CPU submission, not GPU or audio output.
 signal musicu_cpu_submitted(fb: UrgalFramebuffer, chart: HyMusicuController, sequence: int)
+## Optional local row occurrence/geometry for the same actual CPU submission.
+## Geometry is not visibility: later panels can paint over either note pass.
+signal musicu_note_layout_submitted(fb: UrgalFramebuffer, chart: HyMusicuController,
+		sequence: int, layout: Dictionary)
 
 ## DFM panels own placement, visibility and composition. The controller still
 ## owns gameplay; its live values only select frames and custom draw content.
@@ -26,6 +30,7 @@ var _clef_bytes := PackedByteArray()
 var _clef_keyed: UrgalSurface
 var _clef_cache: Dictionary = {}
 var _clef_phase := 2
+var _active_note_layout: Variant = null
 
 var surface_renderer: HySurfaceRenderer = null
 var song_bg_surface: UrgalSurface = null
@@ -161,6 +166,12 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bo
 		return false
 	var fb := surface_renderer.framebuffer
 	var dst := fb.surface
+	# Only the opted-in observer gets layout rows; normal rendering has no
+	# receipt allocations and an offscreen snapshot cannot submit one.
+	var layout: Variant = {"sheet_count": 0, "rows": [], "later_clef": Rect2i()} \
+		if publish and musicu_note_layout_submitted.has_connections() else null
+	var previous_layout: Variant = _active_note_layout
+	_active_note_layout = layout
 
 	_clef_phase = mc.clef_phase
 	_update_panels(mc, anim_tick)
@@ -174,6 +185,10 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bo
 		if not tree.visible(id) or not tree.rect(id).has_area():
 			continue
 		tree.paint_node(id, dst, _asset)
+		if layout != null and id == "GClef" and layout.sheet_count > 0:
+			# A later visible component's bounds are only possible overlap,
+			# not an opaque pixel mask or proof of note occlusion.
+			layout.later_clef = tree.rect(id)
 		# OnDraw names select known content only; never call arbitrary methods.
 		match tree.event_name(id, "OnDraw"):
 			"BGPanelDraw":
@@ -191,10 +206,13 @@ func render_musicu_frame(mc: HyMusicuController, anim_tick: int = 0, publish: bo
 						_lyric_raster.draw(dst, mc.active_lyric, tree.rect(id), surface_renderer.font)
 					else:
 						_lyric_raster.draw_normal(dst, mc.active_lyric, tree.rect(id), surface_renderer.font)
+	_active_note_layout = previous_layout
 	if publish:
-		var before := fb.perf_submit_sequence if musicu_cpu_submitted.has_connections() else -1
+		var before := fb.perf_submit_sequence if musicu_cpu_submitted.has_connections() or layout != null else -1
 		fb.present()
 		if before >= 0 and fb.perf_submit_sequence == before + 1:
+			if layout != null:
+				musicu_note_layout_submitted.emit(fb, mc, fb.perf_submit_sequence, layout)
 			musicu_cpu_submitted.emit(fb, mc, fb.perf_submit_sequence)
 	return true
 
@@ -220,6 +238,9 @@ func _update_panels(mc: HyMusicuController, anim_tick: int) -> void:
 
 
 func _render_scrolling_notes(mc: HyMusicuController, sheet: Rect2i) -> void:
+	var layout: Variant = _active_note_layout
+	if layout != null:
+		layout.sheet_count += 1
 	var note_surf := surface_renderer.load_surface("SR/SongNote")
 	var alpha_surf := surface_renderer.load_surface("SR/SongAlphabet")
 	if note_surf == null or not note_surf.is_valid() or note_surf.image.get_size() != NOTE_SIZE * Vector2i(5, 2):
@@ -238,6 +259,11 @@ func _render_scrolling_notes(mc: HyMusicuController, sheet: Rect2i) -> void:
 	var dst := surface_renderer.framebuffer.surface.image
 	var letters: Array[Vector4i] = []
 	var clock_x := int(mc.current_pcm_pos / PCM_PER_PIXEL)
+	if layout != null:
+		layout.clip = clip
+		layout.source_chart = mc
+		layout.scroll_x = sheet.position.x + NOTE_ORIGIN_X
+		layout.clock_x = clock_x
 	var vis := mc.get_visible_notes((486 - NOTE_ORIGIN_X) * PCM_PER_PIXEL, (NOTE_ORIGIN_X + 18) * PCM_PER_PIXEL)
 	for n in vis:
 		var tile := HyOriginalLayout.get_qwerty_tile(String(n["key"]))
@@ -254,8 +280,16 @@ func _render_scrolling_notes(mc: HyMusicuController, sheet: Rect2i) -> void:
 			pattern = 4 if pattern < 5 else 9
 		var src := Vector2i(pattern % 5, int(pattern / 5)) * NOTE_SIZE
 		_blend_clipped(dst, _notes, src, pos, NOTE_SIZE, clip)
+		var stem_pos := pos
 		if pattern < 5:
 			pos.y += NOTE_SIZE.y - LETTER_SIZE.y
+		if layout != null:
+			var baseline := sheet.position + Vector2i(x, HyOriginalLayout.MUSIC_NOTE_Y[tile.x]
+				+ (NOTE_SIZE.y - LETTER_SIZE.y if pattern < 5 else 0))
+			layout.rows.append({"row": n, "stem": Rect2i(stem_pos, NOTE_SIZE).intersection(clip),
+				"letter": Rect2i(pos, LETTER_SIZE).intersection(clip) if has_letters else Rect2i(),
+				"letter_full": Rect2i(pos, LETTER_SIZE) if has_letters else Rect2i(),
+				"nominal_letter": Rect2i(baseline, LETTER_SIZE)})
 		letters.append(Vector4i(tile.x, tile.y, pos.x, pos.y))
 		if letters.size() == 256: # 4416BC: native draw-list capacity
 			break

@@ -239,7 +239,8 @@ _HY_NATURAL_WINDOW_REFUSALS = frozenset({
 })
 
 
-_HY_PORT_OPTICS_UNMATCHED = frozenset({"outside_aperture", "other_row_overlap", "target_unverified", "crop_unmatched"})
+_HY_PORT_OPTICS_UNMATCHED = frozenset({"outside_aperture", "partially_clipped", "other_row_overlap",
+                                      "target_unverified", "clef_overlap_unverified", "crop_unmatched"})
 
 
 def _hy_natural_window(value, prior, action, state, enabled, media):
