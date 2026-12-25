@@ -56,7 +56,7 @@ class RetainedNatural:
 
     The existing profile, selector gate, rhythm hook and canvas collector
     remain the sources. Only the process owner supplies this continuation.
-    The host gets a real closed Perform return before driving the other side.
+    The host joins the real Perform return independently of the other side.
     """
     def __init__(self, config, canvas):
         self.config, self.canvas = config, canvas
@@ -79,7 +79,7 @@ class RetainedNatural:
         # The exact same source/profile and in-memory references as the
         # existing no-key natural lane, before the disposable child starts.
         return cls(_profile(game), canvas_wire.CanvasCollector(
-            load_optics(game, reader), defer_optics=True))
+            load_optics(game, reader), defer_optics=True, optics_diagnostics=True))
 
     def install(self, session, exe):
         if self.native is not None:
@@ -325,7 +325,8 @@ class RetainedNatural:
                   if packet is not None and type(self.canvas_open_ns) is type(self.canvas_end_ns) is int
                   and self.armed_ns < self.canvas_open_ns < self.canvas_end_ns else None)
         return {"receipt": self.verdict, "trace": packet, "host_window": window,
-                "canvas_summary": self.canvas.summary()}
+                "canvas_summary": self.canvas.summary(),
+                "optics": self.canvas.optics_diagnostic() if packet is not None else None}
 
 
 def _title_wgc_status(status):

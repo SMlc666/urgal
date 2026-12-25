@@ -145,6 +145,9 @@ fn run_siglus(
         let translated =
             translate_siglus_render_frame(&render_frame, &vm.ctx.images, lw, lh, frame_index)
                 .map_err(anyhow::Error::msg)?;
+        if translated.cpu_frame_omits_emote {
+            bail!("Frame {frame_index}: E-mote composition is not supported by this CPU oracle");
+        }
         tex_exporter.export_lease(&translated.referenced_images)?;
         final_w = translated.logical_width;
         final_h = translated.logical_height;

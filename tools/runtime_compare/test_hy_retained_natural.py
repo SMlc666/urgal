@@ -48,6 +48,19 @@ class NaturalWireTests(unittest.TestCase):
         self.assertEqual(_validate({"status": "not_run", "reason": "fixture"}),
                          {"status": "not_run", "reason": "fixture"})
 
+    def test_optics_counts_are_optional_and_must_describe_this_trace(self):
+        good = {"status": "observed", "receipt": _receipt(), "trace": _packet(),
+                "optics": {"schema": 1, "post_total": 1, "last_pre": "matched_zero",
+                           "post": {"other_row_overlap": 1}}}
+        self.assertEqual(_validate(good), good)
+        for bad in ({"trace": None}, {"optics": {**good["optics"], "post_total": 2}},
+                    {"optics": {**good["optics"], "last_pre": "outside_aperture"}},
+                    {"optics": {**good["optics"], "post": {"matched_zero": 1}}},
+                    {"optics": {**good["optics"], "post": {"absence": 1}}},
+                    {"optics": {**good["optics"], "post": {"left_of_aperture": 1}}}):
+            with self.subTest(bad=bad), self.assertRaises(Refused):
+                _validate({**good, **bad})
+
     def test_trace_is_godot_natural_final_canvas_only(self):
         good = {"status": "observed", "receipt": _receipt(), "trace": _packet()}
         self.assertEqual(_validate(good), good)

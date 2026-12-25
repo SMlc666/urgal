@@ -14,13 +14,14 @@ import sys
 from capture_hy_inline import (TITLE_TIMEOUT, WAIT_TIMEOUT, NativeLaunchRefused, owned_hy_child,
                                verified_runtime)
 from capture_hy_rhythm_natural import RetainedNatural
-from compare_hy_first_l_frames import (TraceError, analyze as analyze_canvas, compare as compare_canvas,
-                                       validate as validate_canvas)
+from compare_hy_first_l_frames import (TraceError, analyze as analyze_canvas, bounded_natural_optics,
+                                       compare as compare_canvas, validate as validate_canvas)
 from compare_hy_rhythm_receipts import _trace as receipt_trace, compare_receipts
 from compare import (
     EXPLORE_REASONS, Refused, _discovery_view, _header, _read_action_trace, _state_key, explore,
     load_profile, accepted_action,
 )
+from native.hy_sr_canvas import NATURAL_OPTICS_UNMATCHED
 from native.hy_sr_dispatch import FINGERPRINT
 from native.hy_sr_rhythm import INSTALL_REFUSALS
 from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWaiter, TitleOfferChanged,
@@ -29,8 +30,8 @@ from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWait
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import observe_owned_window
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
-from adapters.hy_port import (HY_POINTER_ADAPTER, HY_STATES, _HY_NATURAL_WINDOW_REFUSALS,
-                              _HY_POINTER_EVENTS, start_hy_authored_pointer_port)
+from adapters.hy_port import (HY_POINTER_ADAPTER, HY_STATES, _HY_PORT_OPTICS_UNMATCHED,
+                              _HY_NATURAL_WINDOW_REFUSALS, _HY_POINTER_EVENTS, start_hy_authored_pointer_port)
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 REFUSALS = frozenset({
@@ -452,7 +453,7 @@ _CANVAS_COLLECTOR_STATES = frozenset({"incomplete", "complete", "canvas_wire", "
 _CANVAS_COUNTS = ("handoffs", "fresh_crops", "identified_frames")
 
 
-def _capture_validity(packet, side, expected_score, summary=None):
+def _capture_validity(packet, side, expected_score, summary=None, *, optics=None):
     """One closed side's capture evidence, not a paired visual verdict."""
     unknown = {"status": "unknown", "reason": "trace_unavailable"}
     collector = {}
@@ -503,8 +504,15 @@ def _capture_validity(packet, side, expected_score, summary=None):
         "judgment_to_last_post_us": after[-1][0] - judged if after else None,
         "judgment_to_window_end_us": ending - judged, "max_gap_us": checked["max_gap_us"],
     }
-    return {"status": "validated_trace", "frames": frames, "identified_frames": identified,
-            "motion": checked["motion"], "issues": checked["issues"], "coverage": coverage, **collector}
+    validity = {"status": "validated_trace", "frames": frames, "identified_frames": identified,
+                "motion": checked["motion"], "issues": checked["issues"], "coverage": coverage, **collector}
+    unmatched = NATURAL_OPTICS_UNMATCHED if side == "original" else _HY_PORT_OPTICS_UNMATCHED
+    diagnostic = bounded_natural_optics(optics, before, after, unmatched)
+    if diagnostic is not None:
+        crop_missing = diagnostic["post"].get("no_crop", 0) + (diagnostic["last_pre"] == "no_crop")
+        if side != "original" or crop_missing <= summary["handoffs"] - summary["fresh_crops"]:
+            validity["optics"] = diagnostic
+    return validity
 
 
 def _host_receipt_timing(left, right):
@@ -551,7 +559,8 @@ def _seal_natural_observation(result, natural, port):
         result["original"]["natural_judgment"] = source["receipt"]
         receipt = source["receipt"]
         validity["original"] = _capture_validity(source.get("trace"), "original",
-            receipt["score_after"] - receipt["score_before"], source.get("canvas_summary"))
+            receipt["score_after"] - receipt["score_before"], source.get("canvas_summary"),
+            optics=source.get("optics"))
     if not right_accepted:
         return result
     try:
@@ -565,7 +574,7 @@ def _seal_natural_observation(result, natural, port):
                 result["port"]["natural_window"] = {"status": "not_run", "reason": right["reason"]}
                 validity["godot"] = {"status": "unknown", "reason": right["reason"]}
             return result
-        if right.keys() != {"status", "receipt", "trace"}:
+        if right.keys() not in ({"status", "receipt", "trace"}, {"status", "receipt", "trace", "optics"}):
             return result
         receipt = right["receipt"]
         right_bytes = BytesIO(("HY_RHYTHM_PORT=" + json.dumps(receipt) + "\n").encode("ascii"))
@@ -575,7 +584,7 @@ def _seal_natural_observation(result, natural, port):
         right_bytes.seek(0)
         result["port"]["natural_judgment"] = receipt
         validity["godot"] = _capture_validity(right["trace"], "godot",
-            receipt["score_after"] - receipt["score_before"])
+            receipt["score_after"] - receipt["score_before"], optics=right.get("optics"))
         if source is None:
             return result
         left_bytes = BytesIO(("HY_RHYTHM_NATURAL=" + json.dumps(source["receipt"]) + "\n").encode("ascii"))
