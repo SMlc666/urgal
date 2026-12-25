@@ -214,12 +214,12 @@ class _DfmProjection:
         self.data, self.pos, self.values, self.nodes = data, 4, 0, {}
 
     def take(self, n):
-        _need(0 <= n <= len(self.data) - self.pos, "dfm_projection_unverified")
+        _need(0 <= n <= len(self.data) - self.pos, "dfm_projection_truncated_unverified")
         old, self.pos = self.pos, self.pos + n
         return self.data[old:self.pos]
 
     def peek(self):
-        _need(self.pos < len(self.data), "dfm_projection_unverified")
+        _need(self.pos < len(self.data), "dfm_projection_truncated_unverified")
         return self.data[self.pos]
 
     def byte(self):
@@ -230,7 +230,7 @@ class _DfmProjection:
 
     def identifier(self, pattern=_ID):
         raw = self.short()
-        _need(pattern.fullmatch(raw), "dfm_projection_unverified")
+        _need(pattern.fullmatch(raw), "dfm_projection_identifier_unverified")
         return raw.decode("ascii").lower()
 
     def reference(self):
@@ -241,7 +241,7 @@ class _DfmProjection:
 
     def bounded_value(self, depth):
         self.values += 1
-        _need(depth <= 24 and self.values <= 8192, "dfm_projection_unverified")
+        _need(depth <= 24 and self.values <= 8192, "dfm_projection_bounds_unverified")
 
     def value(self, depth):
         self.bounded_value(depth)
@@ -266,19 +266,20 @@ class _DfmProjection:
                     else:
                         if self.peek() in (2, 3, 4):
                             self.value(depth + 1)
-                        _need(self.byte() == 1, "dfm_projection_unverified")
+                        _need(self.byte() == 1, "dfm_projection_collection_item_unverified")
                         self.properties(depth + 1, project=False)
             self.byte()
         else:
             # Unknown filer variants must not be scanned for a name.
-            raise _Refused("dfm_projection_unverified")
+            raise _Refused("dfm_projection_value_tag_unverified")
 
     def properties(self, depth, *, project):
-        _need(depth <= 24, "dfm_projection_unverified")
+        _need(depth <= 24, "dfm_projection_bounds_unverified")
         names, refs = set(), {}
         while self.peek():
             name = self.identifier(self._props)
-            _need(name not in names and len(names) < 256, "dfm_projection_unverified")
+            _need(name not in names, "dfm_projection_duplicate_property_unverified")
+            _need(len(names) < 256, "dfm_projection_bounds_unverified")
             names.add(name)
             if project and name in ("parent", "onclick"):
                 refs[name] = self.reference()
@@ -288,11 +289,13 @@ class _DfmProjection:
         return refs
 
     def component(self, depth):
-        _need(depth <= 24 and len(self.nodes) < 128, "dfm_projection_unverified")
+        _need(depth <= 24 and len(self.nodes) < 128, "dfm_projection_bounds_unverified")
         # Inherited/inline/position-prefix forms need validated ancestor
-        # semantics; ordinary streams have no filer flags prefix.
+        # semantics; ordinary streams have no filer flags prefix. A byte in
+        # this range cannot be a supported class identifier length anyway.
+        _need(self.peek() & 0xf0 != 0xf0, "dfm_projection_component_prefix_unverified")
         kind, name = self.identifier(), self.identifier()
-        _need(name not in self.nodes, "dfm_projection_unverified")
+        _need(name not in self.nodes, "dfm_projection_duplicate_component_unverified")
         refs = self.properties(0, project=True)
         self.nodes[name] = (kind, refs.get("parent"), refs.get("onclick"))
         while self.peek():
@@ -301,9 +304,9 @@ class _DfmProjection:
         return name
 
     def project(self):
-        _need(self.data[:4] == b"TPF0", "dfm_projection_unverified")
+        _need(self.data[:4] == b"TPF0", "dfm_projection_header_unverified")
         root = self.component(0)
-        _need(self.pos == len(self.data), "dfm_projection_unverified")
+        _need(self.pos == len(self.data), "dfm_projection_trailing_unverified")
         return root, self.nodes
 
 

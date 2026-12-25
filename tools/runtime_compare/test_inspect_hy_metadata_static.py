@@ -302,11 +302,14 @@ class MetadataTests(unittest.TestCase):
     def test_unverified_binding_preserves_independent_tables_and_calls(self):
         for mode, reason in (
             ("wrong_type", "dfm_reference_unverified"),
-            ("duplicate_property", "dfm_projection_unverified"),
-            ("duplicate_component", "dfm_projection_unverified"),
-            ("unknown_value", "dfm_projection_unverified"),
-            ("trailing", "dfm_projection_unverified"),
-            ("prefix", "dfm_projection_unverified"),
+            ("duplicate_property", "dfm_projection_duplicate_property_unverified"),
+            ("duplicate_component", "dfm_projection_duplicate_component_unverified"),
+            ("unknown_value", "dfm_projection_value_tag_unverified"),
+            ("malformed_identifier", "dfm_projection_identifier_unverified"),
+            ("bad_collection", "dfm_projection_collection_item_unverified"),
+            ("truncated", "dfm_projection_truncated_unverified"),
+            ("trailing", "dfm_projection_trailing_unverified"),
+            ("prefix", "dfm_projection_component_prefix_unverified"),
             ("parent_cycle", "dfm_parent_unverified"),
             ("unresolved_parent", "dfm_parent_unverified"),
             ("missing_parent", "dfm_root_scope_unverified"),
@@ -331,6 +334,12 @@ class MetadataTests(unittest.TestCase):
                     raw = raw.replace(alias, alias+alias, 1)
                 case "unknown_value":
                     raw = raw.replace(click, click+short("Other")+b"\xff", 1)
+                case "malformed_identifier":
+                    raw = raw.replace(click, click+short("Other!")+b"\x08", 1)
+                case "bad_collection":
+                    raw = raw.replace(click, click+short("Other")+b"\x0e\x06\0", 1)
+                case "truncated":
+                    raw = raw[:-1]
                 case "trailing":
                     raw += b"\0"
                 case "prefix":
@@ -371,12 +380,16 @@ class MetadataTests(unittest.TestCase):
         # Actual bounds do not depend on a name search or recursion error.
         deep = b"TPF0"+component("TTitleMenu", "Fixture",
                          (("Data", b"\x01"*32 + b"\0"*32),))
-        with self.assertRaises(meta._Refused):
+        with self.assertRaisesRegex(meta._Refused, "^dfm_projection_bounds_unverified$"):
             meta._DfmProjection(deep).project()
         long_set = b"TPF0"+component("TTitleMenu", "Fixture",
                              (("Data", b"\x0b"+short("X")*8200+b"\0"),))
-        with self.assertRaises(meta._Refused):
+        with self.assertRaisesRegex(meta._Refused, "^dfm_projection_bounds_unverified$"):
             meta._DfmProjection(long_set).project()
+        with self.assertRaisesRegex(meta._Refused, "^dfm_projection_header_unverified$"):
+            meta._DfmProjection(b"BAD!" + raw[4:]).project()
+        with self.assertRaisesRegex(meta._Refused, "^dfm_projection_truncated_unverified$"):
+            meta._DfmProjection(raw[:-1]).project()
 
     def test_list_shape_is_not_row_or_unit_proof(self):
         for clear in (b"\xc7\x83" + struct.pack("<II", 0x1C00, 1),
@@ -424,7 +437,12 @@ class MetadataTests(unittest.TestCase):
         bound = inspect(bound_fixture(extra=True)[0])
         self.assertTrue(admitted(0, bound))
         self.assertFalse(admitted(0, {**bound, "title": {**bound["title"], "dfm_extra_root_controls": 128}}))
-        self.assertFalse(admitted(0, {**result, "title": {**result["title"], "dfm_binding_reason": "raw/path"}}))
+        for reason in ("truncated", "identifier", "component_prefix", "duplicate_property", "duplicate_component",
+                       "value_tag", "collection_item", "bounds", "trailing", "header"):
+            self.assertTrue(admitted(0, {**result, "title": {**result["title"],
+                "dfm_binding_reason": "dfm_projection_" + reason + "_unverified"}}), reason)
+        for bad in ("raw/path", "dfm_projection_unverified", "dfm_projection_private_unverified"):
+            self.assertFalse(admitted(0, {**result, "title": {**result["title"], "dfm_binding_reason": bad}}))
         self.assertFalse(admitted(0, {**bound, "title": {**bound["title"], "dfm_binding": "live"}}))
         image = fixture()[0]
         write(image, meta._TITLE-0x4C, "<I", 0)
