@@ -740,7 +740,7 @@ class HostTests(unittest.TestCase):
             ("buffer_unverified", skip_frame),
             ("buffer_unverified", lambda r: r["polls"][1][4][1].__setitem__(1,True)),
             ("edge_order_unverified", lambda r: r["polls"][1][4][1].__setitem__(3,70)),
-            ("edge_tick_unverified", lambda r: r["polls"][1][4][0].__setitem__(2,999)),
+            ("edge_tick_before_empty", lambda r: r["polls"][1][4][0].__setitem__(2,999)),
             ("consumed_copy_unverified", lambda r: r["consumed"].__setitem__(2,1)),
             ("refused", lambda r: r["polls"][1][4][0].__setitem__(0,0x27)),
             ("refused", lambda r: r.pop("clock")),
@@ -751,6 +751,14 @@ class HostTests(unittest.TestCase):
                 corrupted = deepcopy(receipt)
                 mutate(corrupted)
                 drive(native=corrupted, expected=None, join_stage="judgment_join_" + reason)
+        for stamp, reason in ((1065, "edge_tick_beyond_span"), (1000+0x80000000, "edge_tick_half_wrap")):
+            bad = deepcopy(receipt)
+            bad["polls"][1][4][0][2] = stamp
+            bad["polls"][1][4][1][2] = stamp
+            drive(native=bad, expected=None, join_stage="judgment_join_" + reason)
+            wrong_copy = deepcopy(bad)
+            wrong_copy["consumed"][3] = list(down)
+            drive(native=wrong_copy, expected=None, join_stage="judgment_join_consumed_copy_unverified")
         drive(late_focus=True, expected=None)
 
         # Sample the existing host path without waiting for real inbox timeouts.

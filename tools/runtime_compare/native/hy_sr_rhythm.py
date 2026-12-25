@@ -2,7 +2,8 @@
 from pathlib import Path
 
 from hy_first_l_provenance import (
-    BUFFERED_GREAT_REFUSALS, Attempt, Edge, NativeCommit, Poll, buffered_great_refusal, certify)
+    BUFFERED_GREAT_REFUSALS, OBSERVED_EDGE_TICK_REFUSALS, Attempt, Edge, NativeCommit, Poll,
+    buffered_great_refusal, certify)
 from .windows_game_input import FIRST_L_SUBMISSIONS, FirstLDispatch, FirstLObservedDispatch
 from .hy_rhythm_receipt import Judgment, Result, Row, Score, Tier, Trigger, reduce_note
 
@@ -207,6 +208,12 @@ def keyed_admission(phase):
                 ("delivered_fresh", "unobserved", "unobserved", "submitted", "returned_full")):
             return None
         admission["receipt_stage"] = values[5]
+        if values[5].removeprefix("judgment_join_") in OBSERVED_EDGE_TICK_REFUSALS:
+            # Only the typed base GREAT envelope with independently closed,
+            # ordered native buffer/copy structure reached this timing-only
+            # refusal. This is not a hit receipt or a comparison score.
+            admission["base_score_envelope"] = {"status": "join_unverified", "tier": 3,
+                                                "score_before": 0, "score_after": 35}
     return admission
 
 

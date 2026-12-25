@@ -21,6 +21,33 @@ constexpr Relative relation(std::uint32_t value, std::uint32_t reference) {
     return !delta ? Relative::Equal : delta < 0x80000000u ? Relative::Later
         : delta > 0x80000000u ? Relative::Earlier : Relative::Unknown;
 }
+enum class EmptySpan { Within, Before, Beyond, Half, Unobserved };
+constexpr EmptySpan empty_span(std::uint32_t value, std::uint32_t empty) {
+    const auto delta = value - empty;
+    return delta <= 64u ? EmptySpan::Within
+        : delta == 0x80000000u ? EmptySpan::Half
+        : delta > 0x80000000u ? EmptySpan::Before : EmptySpan::Beyond;
+}
+constexpr EmptySpan pair_span(std::uint32_t down, std::uint32_t up, std::uint32_t empty) {
+    auto first = empty_span(down, empty);
+    return first == EmptySpan::Within ? empty_span(up, empty) : first;
+}
+const char* category(EmptySpan value) {
+    switch (value) {
+    case EmptySpan::Within: return "within";
+    case EmptySpan::Before: return "before_empty";
+    case EmptySpan::Beyond: return "beyond_span";
+    case EmptySpan::Half: return "half_wrap";
+    default: return "unobserved";
+    }
+}
+static_assert(pair_span(1008, 1072, 1008) == EmptySpan::Within);
+static_assert(pair_span(1007, 1008, 1008) == EmptySpan::Before);
+static_assert(pair_span(1072, 1073, 1008) == EmptySpan::Beyond);
+static_assert(pair_span(0xffffffffu, 0, 0xfffffffeu) == EmptySpan::Within);
+static_assert(pair_span(63, 64, 0xfffffffeu) == EmptySpan::Beyond);
+static_assert(pair_span(0x80000000u, 0x80000001u, 0) == EmptySpan::Half);
+
 constexpr bool old_bracket(std::uint64_t lo, std::uint32_t coarse, std::uint64_t hi) {
     return hi >= lo && hi - lo <= 10000 &&
         (coarse == std::uint32_t(lo / 10000) || coarse == std::uint32_t(hi / 10000));
@@ -131,10 +158,12 @@ struct OwnedFixture {
 
 int report(const char* result, bool proved = false, bool bracket = false,
            Relative precise = Relative::Unknown, Relative legacy = Relative::Unknown,
-           const char* message_ticks = "unobserved") {
-    std::printf("result=%s old_clock=%s di_vs_precise=%s di_vs_winmm=%s di_win32_time=%s\n",
+           const char* message_ticks = "unobserved", EmptySpan empty_winmm = EmptySpan::Unobserved,
+           EmptySpan empty_coarse = EmptySpan::Unobserved) {
+    std::printf("result=%s old_clock=%s di_vs_precise=%s di_vs_winmm=%s di_win32_time=%s"
+                " empty_winmm_span=%s empty_tickcount_span=%s\n",
         result, proved ? (bracket ? "within" : "refused") : "unobserved",
-        category(precise), category(legacy), message_ticks);
+        category(precise), category(legacy), message_ticks, category(empty_winmm), category(empty_coarse));
     return proved ? 0 : 2;
 }
 } // namespace
@@ -186,7 +215,12 @@ int main() {
     DWORD count = 32;
     if (device->GetDeviceData(sizeof(events[0]), events, &count, 0) != DI_OK || count)
         return report("baseline_unverified");
+    // Clock samples immediately after the qualifying empty poll. The
+    // production observer's pre-empty sanity check uses WinMM; also sample
+    // GetTickCount for an independent coarse system-clock comparison.
     const auto predecessor = qpc();
+    const DWORD empty_winmm = timeGetTime();
+    const DWORD empty_coarse = GetTickCount();
     witness.marker = (ULONG_PTR(predecessor) ^ ULONG_PTR(window)) | 1u;
     INPUT keys[2]{};
     for (unsigned i = 0; i < 2; ++i) {
@@ -236,7 +270,9 @@ int main() {
             const auto observed = edges[0].dwTimeStamp;
             return report("both_observed", true, old_bracket(lo, legacy, hi),
                 relation(observed, DWORD(hi / 10000)), relation(observed, legacy),
-                observed == witness.time[0] && edges[1].dwTimeStamp == witness.time[1] ? "equal" : "different");
+                observed == witness.time[0] && edges[1].dwTimeStamp == witness.time[1] ? "equal" : "different",
+                pair_span(observed, edges[1].dwTimeStamp, empty_winmm),
+                pair_span(observed, edges[1].dwTimeStamp, empty_coarse));
         }
         Sleep(1);
     }
