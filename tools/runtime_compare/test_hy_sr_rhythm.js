@@ -124,7 +124,8 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
     word(SLICE-4,scan); byte(SLICE,0x80);
 
     const start = (ret=0x4221d7, mode=1, tid=11) => enter(START,ret,{edx:mode},tid);
-    const frame = (ret=0x43e9c8, tid=11) => enter(FRAME,ret,{eax:UNIT,esp:EBP+4},tid);
+    const frame = (ret=0x43e9c8, tid=11, ticks) => enter(FRAME,ret,
+        {eax:UNIT,esp:EBP+4,...(ticks === undefined ? {} : {edx:ticks})},tid);
     function prerun() { start(); frame()(); assert.equal(v.rpc.exports.progress(),'perform_verified'); }
     function key(tier, options = {}) {
         word(EBP-0x30,clock-[0,8000,3000,100][tier]);
@@ -159,9 +160,9 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         exit();
     }
     function playedL({count=2, close=true, result=0, tier=3, lostFocus=false, wrongWorker=false,
-                      corruptRecord=false, edgeTick=1007}={}) {
+                      corruptRecord=false, edgeTick=1007, ticks, postState=5}={}) {
         qpc += 13000;
-        const endFrame = frame();
+        const endFrame = frame(undefined,undefined,ticks);
         word(EBP-0x30, clock + 600);
         word(UNIT+0x1c8c+lane*4,tier);
         const fillEdge = (index, keyDown, tick, seq) => {
@@ -187,6 +188,7 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         qpc += 10;
         if (close) poll();
         word(UNIT+0xbf0,clock+600);
+        word(CHART+0x18,postState);
         endFrame();
     }
     function observeWindow() {
@@ -546,6 +548,21 @@ test('only the system realtime API-set binding enables a keyed candidate', () =>
         assert.deepEqual(f.results,[keyedTerminal('first_l_observer_clock_unavailable','unobserved')]);
         assert.deepEqual(f.judgments,[]);
     }
+});
+
+test('same verified Perform row reports delivered tick bucket and actual post-state only in observation mode', () => {
+    for (const [ticks,postState,want] of [[0,5,[0,5]], [1,4,[1,4]], [2,3,[2,3]], [3,2,[3,2]],
+            [4,1,[4,1]], [9,1,[4,1]], [2,5,[2,5]], [2,0,undefined], [2,6,undefined],
+            [0xffffffff,1,undefined], [undefined,4,undefined]]) {
+        const f=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true,observed:true});
+        f.start(); f.observeFrame(f.clock-1600,3); f.observeFrame(f.clock-600,3);
+        f.playedL({ticks,postState});
+        assert.deepEqual(f.results.at(-1).fields.keyed_receipt.hit_phase,want);
+    }
+    const strict=setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true});
+    strict.start(); strict.observeFrame(strict.clock-1600,3); strict.observeFrame(strict.clock-600,3);
+    strict.playedL({ticks:2,postState:3});
+    assert.equal(strict.results.at(-1).fields.keyed_receipt.hit_phase,undefined);
 });
 
 test('explicit observation uses the separate real-API clock shape without creating a strict source receipt', () => {

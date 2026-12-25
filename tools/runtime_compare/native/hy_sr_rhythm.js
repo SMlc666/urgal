@@ -414,6 +414,10 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             invariant(storage(chart, 28 * count));
             const frame = {unit, chart, ebp: esp - 4, row: rowAt(chart, target.index), key: null,
                 award: null, previous: u32(unit + 0xbf0)};
+            if (observed && this.context.edx) {
+                const ticks = reg(this.context, 'edx');
+                if (integer(ticks, 0, MAX_CURSOR)) frame.tickBucket = Math.min(ticks, 4);
+            }
             invariant(sameFrame(frame) && integer(frame.previous, 0, MAX_CURSOR));
             if (session.first) {
                 frame.initial = true;
@@ -489,7 +493,14 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     && sameKeyboard(frame.unit, keyed));
                 fields.keyed_receipt = {worker:session.thread, window:keyed.window,
                     polls:keyed.polls, consumed:a.edge, input_us:a.inputUs, judgment_us:a.timeUs};
-                if (observed) fields.keyed_receipt.clock = coarseUptime ? 'winmm_coarse' : 'winmm';
+                if (observed) {
+                    fields.keyed_receipt.clock = coarseUptime ? 'winmm_coarse' : 'winmm';
+                    // Same verified exact row and same Perform return. A state
+                    // read is not proof of row placement or an actual paint.
+                    const state = rowState(frame.row);
+                    if (integer(frame.tickBucket, 0, 4) && integer(state, 1, 5))
+                        fields.keyed_receipt.hit_phase = [frame.tickBucket, state];
+                }
             } else if (firstLOpportunity) {
                 fields.opportunity = opportunity || (coarse ? 'cadence_noncomparable' : 'missing');
             }

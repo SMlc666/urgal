@@ -698,6 +698,8 @@ class HostTests(unittest.TestCase):
             if retained:
                 self.assertEqual(retained[0], canvas.packet())
             self.assertEqual((award,failure,pressed),(None,"first_l_receipt_unverified",[TITLE,SELECTOR,"L"]))
+            phase = host.rhythm.keyed_hit_phase({"payload":{"fields":{"keyed_receipt":native}}}) if expected == "bounce_observed" else None
+            self.assertEqual([s for s in stages if s.startswith(host.rhythm.HIT_PHASE_PREFIX)], [phase] if phase else [])
             label = "unobserved:unobserved" if expected is None else "offered:unattributed_great_" + expected
             crumb = "keyed_admission:delivered_fresh:" + label + ":submitted:returned_full"
             if expected is None:
@@ -714,6 +716,9 @@ class HostTests(unittest.TestCase):
         drive(frame_dy=[0,16,8,0,0,0,0], expected="bounce_observed")
         drive(frame_dy=[0,0,0,0,0,0,0], expected="flat_observed")
         drive(canvas_judgment_delta=8, expected="canvas_unverified")
+        # Optional timing cannot change the strict host-attribution refusal.
+        for phase in ([2,3], [True,3], [5,3], [2,0], [2,3,4], "foreign"):
+            drive(native={**receipt, "hit_phase":phase}, frame_dy=[0,16,8,0,0,0,0], expected="bounce_observed")
         coarse_receipt = deepcopy(receipt)
         coarse_receipt["clock"] = "winmm_coarse"
         for row_value in coarse_receipt["polls"]:

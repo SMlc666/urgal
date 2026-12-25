@@ -756,6 +756,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                                 else:
                                     if retain_observed_trace is not None:
                                         retain_observed_trace(packet)
+                                    if motion == "observed_excursion_return" and (phase := rhythm.keyed_hit_phase(message)):
+                                        progress(phase)
                             keyed_source, keyed_native = "offered", rhythm.KEYED_OBSERVED[motion]
                             receipt_stage = clock_relation
                             observer_failure = "first_l_receipt_unverified"

@@ -87,6 +87,17 @@ samples or media are returned. Differences between return and first-change
 bounds constrain excursion duration separately from an onset phase shift.
 These bounds add no strict request receipt or parity claim.
 
+The retained paired observation may also report `hit_phase_observation`:
+original delivered logical tick bucket (0–3 or 4_plus) and actual same-row
+post-Perform draw state (1–5), read only at the already verified Frame
+callback; original `row_paint` remains unverified. Godot may report elapsed
+visual-tick credit in microseconds (0–33333) only from the actual same-row
++35 commit whose first retained CPU submission has matching, unambiguous
+row layout and visible 16-pixel displacement without an intervening tick.
+These diagnostics remain optional, scoped to independently closed bounce
+observations. They do not equate tick clocks or prove a native row-to-paint
+join, and they change neither judgments nor animation.
+
 When first change and return do not resolve a difference, equal ordered
 displacement changes still need a timing check at the interior phases.
 Two qualified traces can traverse the same steps but hold an intermediate

@@ -131,6 +131,8 @@ if case.startswith('great:peer_open_'):
         sys.exit(2)
     if case == 'great:peer_open_timeout':
         sleep(40)
+if case.endswith(';phase_early'):
+    print('HY_PAIR_CHILD=hit_phase:' + side + (':2:3' if side == 'original' else ':12500:0'), flush=True)
 if case != 'observation:bounce;held_stdout_missing_close': out('closed')
 (p / (side + '.closed')).touch()
 if case == 'missing': sys.exit(0)
@@ -181,6 +183,11 @@ if observation:
     if kind == 'wrong_terminal_frame':
         rows[-1]['t_us'] += 1
     motion = 'bounce_observed' if kind in ('wrong_grade', 'bounce') else 'motion_unverified'
+    if optics_marker in ('phase_good', 'phase_duplicate', 'phase_wrong', 'phase_overflow'):
+        phase = ('hit_phase:godot:12500:0' if optics_marker == 'phase_wrong'
+                 else 'hit_phase:original:5:3' if optics_marker == 'phase_overflow' else 'hit_phase:original:2:3')
+        print('HY_PAIR_CHILD=' + phase, flush=True)
+        if optics_marker == 'phase_duplicate': print('HY_PAIR_CHILD=' + phase, flush=True)
     if kind != 'missing_admission':
         dispatch = ':first_l_pair_unverified:returned_zero' if kind == 'bad_dispatch' else ':submitted:returned_full'
         suffix = ':coarse_bucket_unattributed' if coarse else ''
@@ -231,6 +238,11 @@ if keyed_case and kind not in ('missing_receipt', 'early_receipt', 'delayed_no_r
     print('HY_PAIR_FIRST_L_RECEIPT=' + label, flush=True)
     if kind == 'duplicate_receipt':
         print('HY_PAIR_FIRST_L_RECEIPT=' + label, flush=True)
+if keyed_case and optics_marker in ('phase_good', 'phase_duplicate', 'phase_wrong', 'phase_overflow'):
+    phase = ('hit_phase:original:2:3' if optics_marker == 'phase_wrong'
+             else 'hit_phase:godot:33334:0' if optics_marker == 'phase_overflow' else 'hit_phase:godot:12500:0')
+    print('HY_PAIR_CHILD=' + phase, flush=True)
+    if optics_marker == 'phase_duplicate': print('HY_PAIR_CHILD=' + phase, flush=True)
 if keyed_case and kind == 'peer_open_conflicting_terminal':
     print('HY_RHYTHM_PORT_KEY=key_unobserved', flush=True)
 if keyed_case: hold_stdout(optics_marker, 'HY_COMPOSITE_TRACE=duplicate')
@@ -853,6 +865,31 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 self.assertEqual(result["keyed_motion_observation"], expected)
                 for prohibited in ("scores", "key_receipts", "note_dy", "records", "t_us"):
                     self.assertNotIn(prohibited, json.dumps(result))
+
+    def test_scoped_hit_phase_is_optional_only_after_independent_bounce_traces(self):
+        original = {"delivered_ticks": 2, "post_perform_draw_state": 3, "row_paint": "unverified"}
+        godot = {"visual_credit_us": 12500, "first_submit_ticks_after_hit": 0, "row_paint": "verified"}
+        unknown = {"status": "unobserved"}
+        for left, right, expected in (
+                ("phase_good", "phase_good", {"original": original, "godot": godot}),
+                ("phase_duplicate", "phase_good", {"original": unknown, "godot": godot}),
+                ("phase_good", "phase_duplicate", {"original": original, "godot": unknown}),
+                ("phase_wrong", "phase_wrong", None), ("phase_overflow", "phase_overflow", None),
+                ("phase_early", "phase_good", {"original": unknown, "godot": godot}),
+                ("phase_good", "phase_early", {"original": original, "godot": unknown})):
+            with self.subTest(left=left,right=right):
+                result, code = self.pair("observation:bounce;" + left, "great:peer_open_valid;" + right,
+                                          keyed=True, observational=True, inspect_evidence=lambda _root: None)
+                self.assertEqual((result["status"],code),("not_run",2))
+                self.assertEqual(result.get("hit_phase_observation"), expected)
+                self.assertNotIn("key_receipts",result)
+                self.assertNotIn("scores",result)
+        for peer in ("flat", "packet_hang", "packet_refuse"):
+            result,code=self.pair("observation:bounce;phase_good", "great:peer_open_" + peer + ";phase_good",
+                                  keyed=True,observational=True,timeout=4 if os.name=="nt" else 1.2,
+                                  inspect_evidence=lambda _root: None)
+            self.assertNotIn("hit_phase_observation",result)
+            self.assertEqual((result["status"],code),("not_run",2))
 
     def test_keyed_motion_summary_is_absent_if_owned_cleanup_is_unverified(self):
         def fail_verification(job, procs, outputs):
