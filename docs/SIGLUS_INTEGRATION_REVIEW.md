@@ -68,3 +68,25 @@ patch on top of its exact base. Keep Cargo's output and generated saves outside
 the audited tree. The default library uses `--no-default-features --lib`;
 `test-fixtures` or `wgpu-oracle` belongs only to independent fixture/oracle
 builds. The build targets must not overwrite the production artifact.
+
+### Mobile selector boundary (#521)
+
+The ordinary mobile library recognizes known Siglus-family file layouts using
+the existing adapter detector, but deliberately refuses all of them rather
+than presenting an unverified game as playable. A weak Gameexe.dat-only
+hint does not hide a valid mobile engine in the same directory; a Scene.pck
+layout or another recognized family layout counts toward
+mixed-engine ambiguity. The validation response distinguishes recognized but
+not device-qualified layouts and unsupported UK2 from unknown directories.
+This is directory recognition only, not archive or native boot validation.
+The existing direct SAF probe has a narrow standard-marker fallback; case
+variants and other family layouts on a real document provider are not proven.
+
+The generated Godot mobile launcher test uses an actual picker callback and
+synthetic tree-to-directory mappings, rejects these previews without storing
+grants or library rows, and preserves the previous playable choice. It also
+checks the actual selected engine label, independently of stale shelf metadata.
+The native SAF gate and ordinary APK product gate remain disabled. The separate
+owner-dispatched generated SAF debug package still requires actual handset
+directory selection, read/seek, grants and revocation, save isolation and
+runtime acceptance before mobile playback is offered.
