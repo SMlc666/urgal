@@ -1871,11 +1871,37 @@ jobs:
                          'displacement': {'aligned_difference_observed', 'aligned_samples_no_difference_observed',
                                           'sampling_unaligned', 'inconclusive'},
                          'first_change': timing, 'return': timing}
+              def bounded_timing(value, result):
+                  if (type(value) is not dict or value.keys() != {'anchor', *TRACE_SIDES}
+                          or value['anchor'] != 'judgment' or godot_status != 'verified'
+                          or any(result[side + '_motion'] != 'observed_excursion_return' for side in TRACE_SIDES)):
+                      return False
+                  for side in TRACE_SIDES:
+                      row = value[side]
+                      if type(row) is not dict or row.keys() != {'first_change', 'return'}:
+                          return False
+                      for label, pair in row.items():
+                          if (type(pair) is not list or len(pair) != 2 or any(type(v) is not int for v in pair)
+                                  or not (-50000 if label == 'first_change' else 0) <= pair[0] < pair[1] <= 1000000
+                                  or pair[1] < 0 or pair[1] - pair[0] > 50000):
+                              return False
+                      if row['first_change'][1] > row['return'][0]:
+                          return False
+                  for label in ('first_change', 'return'):
+                      first, second = (value[side][label] for side in TRACE_SIDES)
+                      relation = ('observation_brackets_overlap' if first[1] > second[0] and second[1] > first[0]
+                                  else 'below_reporting_resolution' if abs(first[1] - second[1]) <= 1000
+                                  else 'godot_earlier' if second[1] <= first[0] else 'godot_later')
+                      if result[label] != relation:
+                          return False
+                  return True
               try:
                   result = observe(parse(entries['original.json']),
-                                   parse(entries['godot.json']) if godot_status == 'verified' else None)
-                  require(type(result) is dict and result.keys() == choices.keys()
-                          and all(type(result[k]) is str and result[k] in allowed for k, allowed in choices.items()),
+                                   parse(entries['godot.json']) if godot_status == 'verified' else None,
+                                   include_timing_bounds=True)
+                  require(type(result) is dict and result.keys() in (choices.keys(), choices.keys() | {'timing_bounds_us'})
+                          and all(type(result[k]) is str and result[k] in allowed for k, allowed in choices.items())
+                          and ('timing_bounds_us' not in result or bounded_timing(result['timing_bounds_us'], result)),
                           'motion_unverified')
               except (Refusal, ValueError, TypeError, KeyError, RecursionError):
                   return {'status': 'motion_unverified'}

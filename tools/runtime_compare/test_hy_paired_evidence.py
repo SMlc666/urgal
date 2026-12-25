@@ -655,7 +655,10 @@ class SealedReaderTests(unittest.TestCase):
             "status": "observed_trace_only", "original_motion": "observed_excursion_return",
             "godot_motion": "observed_excursion_return",
             "displacement": "aligned_samples_no_difference_observed",
-            "first_change": "observation_brackets_overlap", "return": "observation_brackets_overlap"})
+            "first_change": "observation_brackets_overlap", "return": "observation_brackets_overlap",
+            "timing_bounds_us": {"anchor": "judgment",
+                "original": {"first_change": [0, 18_000], "return": [58_000, 78_000]},
+                "godot": {"first_change": [0, 18_000], "return": [58_000, 78_000]}}})
         self.assertNotIn("strict", repr(pair))
         self.assertNotIn("attribution", repr(pair))
         self.assertNotIn("key_receipt", repr(pair))
@@ -670,6 +673,8 @@ class SealedReaderTests(unittest.TestCase):
         observed = summary(original, lag)["keyed_motion_observation"]
         self.assertEqual((observed["displacement"], observed["first_change"], observed["return"]),
                          ("sampling_unaligned", "godot_later", "godot_later"))
+        self.assertEqual(observed["timing_bounds_us"]["godot"],
+                         {"first_change": [25_000, 43_000], "return": [83_000, 103_000]})
         early = summary(packet("original", visual_delay=25_000), port)["keyed_motion_observation"]
         self.assertEqual((early["first_change"], early["return"]), ("godot_earlier", "godot_earlier"))
         phase = packet("godot", phase=2_001)
@@ -682,6 +687,7 @@ class SealedReaderTests(unittest.TestCase):
                 limited = summary(original, packet("godot", **opts))["keyed_motion_observation"]
                 self.assertEqual(set(limited[k] for k in ("godot_motion", "displacement", "first_change", "return")),
                                  {"inconclusive"})
+                self.assertNotIn("timing_bounds_us", limited)
         for bad_port, state in ((None, "absent"), (packet("godot", score=0), "invalid"),
                                 (packet("godot", wrong_profile=True), "invalid")):
             with self.subTest(state=state):
@@ -690,12 +696,28 @@ class SealedReaderTests(unittest.TestCase):
                 obs = bad["keyed_motion_observation"]
                 self.assertEqual((obs["godot_motion"], obs["original_motion"], obs["displacement"]),
                                  ("unavailable", "observed_excursion_return", "inconclusive"))
+                self.assertNotIn("timing_bounds_us", obs)
         unavailable = summary(original, port, observer=None)
         self.assertEqual(unavailable["keyed_motion_observation"], {"status": "comparator_unavailable"})
         self.assertEqual(unavailable["original"], pair["original"])
         self.assertEqual(unavailable["godot"], pair["godot"])
-        poisoned = summary(original, port, observer=lambda *_: {"original_motion": "fixture secret field"})
+        poisoned = summary(original, port, observer=lambda *_, **__: {"original_motion": "fixture secret field"})
         self.assertEqual(poisoned["keyed_motion_observation"], {"status": "motion_unverified"})
+        for change in ("bool", "overflow", "unordered", "wide", "wrong_anchor", "wrong_motion", "contradiction", "extra"):
+            with self.subTest(change=change):
+                forged = summarize_keyed_observation(original, port, include_timing_bounds=True)
+                bounds = forged["timing_bounds_us"]
+                row = bounds["godot"]
+                if change == "bool": row["first_change"][0] = False
+                if change == "overflow": row["return"] = [999_999, 1_000_001]
+                if change == "unordered": row["return"] = [100, 1]
+                if change == "wide": row["return"] = [1, 60_000]
+                if change == "wrong_anchor": bounds["anchor"] = "absolute"
+                if change == "wrong_motion": forged["godot_motion"] = "observed_flat"
+                if change == "contradiction": forged["return"] = "godot_later"
+                if change == "extra": row["raw_time"] = 93141
+                bad = summary(original, port, observer=lambda *_, **__: forged)
+                self.assertEqual(bad["keyed_motion_observation"], {"status": "motion_unverified"})
 
     def test_keyed_observer_staging_is_anonymous_and_bound_to_current_workflow(self):
         job = WORKFLOW.split("\n  read_sealed_hy_logs:\n", 1)[1]

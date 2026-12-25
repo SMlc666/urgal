@@ -33,11 +33,12 @@ def trace(*args, **kwargs):
     return compare.validate(*build(*args, **kwargs))
 
 
-def phase_fixture(source, middle_us, *, shift=0, ticks=range(0, 225_001, 10_000)):
+def phase_fixture(source, middle_us, *, shift=0, ticks=range(0, 225_001, 10_000),
+                  start_us=50_000, end_us=110_000):
     header, rows = build(source, shift=shift)
     rows = [r for r in rows if r["kind"] == "anchor" and r["name"] != "window_end"]
     rows.extend(dict(kind="frame", seq=i, t_us=shift + t,
-                     note_dy=0 if t < 50_000 or t >= 110_000 else 13 if t < middle_us else 7)
+                     note_dy=0 if t < start_us or t >= end_us else 13 if t < middle_us else 7)
                 for i, t in enumerate(ticks))
     rows.append(dict(kind="anchor", name="window_end", action_id="first_l", t_us=rows[-1]["t_us"]))
     return header, sorted(rows, key=lambda r: r["t_us"])
@@ -102,6 +103,70 @@ class FrameComparatorTests(unittest.TestCase):
         self.assertEqual(summary["displacement"], "aligned_difference_observed")
         self.assertEqual(summary["first_change"], "observation_brackets_overlap")
         self.assertEqual(summary["return"], "observation_brackets_overlap")
+
+    def test_optional_relative_brackets_separate_phase_and_excursion_duration(self):
+        def packet(side, middle, **options):
+            header, rows = phase_fixture(side, middle, **options)
+            return {**header, "records": rows}
+        original = packet("original", 70_000, shift=433_000)
+        base = {"first_change": [0, 10_000], "return": [60_000, 70_000]}
+        for port, right, first_relation in (
+            (packet("godot", 100_000, shift=9_000_000, start_us=80_000, end_us=140_000),
+             {"first_change": [30_000, 40_000], "return": [90_000, 100_000]}, "godot_later"),
+            (packet("godot", 70_000, shift=9_000_000, end_us=140_000),
+             {"first_change": [0, 10_000], "return": [90_000, 100_000]}, "observation_brackets_overlap"),
+        ):
+            with self.subTest(first_relation=first_relation):
+                summary = compare.summarize_keyed_observation(original, port, include_timing_bounds=True)
+                self.assertEqual((summary["first_change"], summary["return"]), (first_relation, "godot_later"))
+                self.assertEqual(summary.pop("timing_bounds_us"),
+                                 {"anchor": "judgment", "original": base, "godot": right})
+                self.assertEqual(summary, compare.summarize_keyed_observation(original, port))
+                self.assertNotIn("9000000", repr(summary))
+                self.assertNotIn("433000", repr(summary))
+                def excursion(row):
+                    lo, hi = row["first_change"]
+                    return row["return"][0] - hi, row["return"][1] - lo
+                if first_relation == "godot_later":
+                    self.assertEqual(excursion(base), excursion(right))  # entire trajectory delayed, same duration
+                else:
+                    self.assertLess(excursion(base)[1], excursion(right)[0])  # actually longer recovery
+
+    def test_optional_relative_brackets_refuse_incomplete_unordered_wrong_or_overflow(self):
+        h, r = phase_fixture("original", 70_000)
+        original = {**h, "records": r}
+        h, r = phase_fixture("godot", 70_000)
+        valid = {**h, "records": r}
+        for label in ("gap", "missing", "sequence", "flat", "overflow", "nonterminal"):
+            with self.subTest(label=label):
+                rows = [dict(row) for row in r]
+                if label == "gap": rows.insert(0, {"kind": "gap", "t_us": 0})
+                if label == "missing": next(row for row in rows if row.get("seq") == 7).pop("note_dy")
+                if label == "sequence": rows = [row for row in rows if row.get("seq") != 7]
+                if label == "flat":
+                    for row in rows:
+                        if row["kind"] == "frame": row["note_dy"] = 0
+                if label == "overflow":
+                    h, rows = phase_fixture("godot", 70_000, end_us=1_100_000,
+                                             ticks=range(0, 1_200_001, 10_000))
+                if label == "nonterminal": rows = [row for row in rows if row.get("seq") is None or row["t_us"] < 80_000]
+                port = {**h, "records": rows}
+                obs = compare.summarize_keyed_observation(original, port, include_timing_bounds=True)
+                self.assertNotIn("timing_bounds_us", obs)
+        for broken in ({**valid, "source": "original"}, {**valid, "records": list(reversed(r))},
+                       {**valid, "records": [{**row, "score_delta": 0} if row.get("name") == "judgment" else row for row in r]}):
+            with self.assertRaises(compare.TraceError):
+                compare.summarize_keyed_observation(original, broken, include_timing_bounds=True)
+        self.assertNotIn("timing_bounds_us", compare.summarize_keyed_observation(original, None, include_timing_bounds=True))
+
+    def test_relative_first_change_bracket_preserves_sample_before_judgment(self):
+        left, lrows = phase_fixture("original", 70_000, start_us=40_000)
+        right, rrows = phase_fixture("godot", 70_000, start_us=40_000, shift=9_000_000)
+        observation = compare.summarize_keyed_observation({**left, "records":lrows},
+                                                         {**right, "records":rrows}, include_timing_bounds=True)
+        timing = observation["timing_bounds_us"]
+        self.assertEqual(timing["original"]["first_change"], [-10_000,0])
+        self.assertEqual(timing["godot"]["first_change"], [-10_000,0])
 
     def test_disjoint_interior_brackets_need_no_equal_elapsed_sample(self):
         ah, ar = phase_fixture("original", 70_000)
