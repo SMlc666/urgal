@@ -504,6 +504,20 @@ jobs:
             done
             echo "[OK] $SIZE: all 12 analytical projected clip frames byte-exact in Godot"
           done
+          # Exact analytical alpha membership in both stencil phases.
+          # No sampler-dependent tolerance or expected-failure allowance.
+          ALPHA_REF="$TMP_DIR/stencil_alpha_reference"
+          ALPHA_OUT="$TMP_DIR/stencil_alpha_godot"
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$ORACLE_BIN" --out "$ALPHA_REF" --stencil-alpha-controls
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+            -- --backend rd_vulkan "$ALPHA_REF" "$ALPHA_OUT"
+          for INDEX in {0..17}; do
+            cmp "$ALPHA_REF/frame_${INDEX}_fb.rgba" "$ALPHA_OUT/frame_${INDEX}_fb.rgba"
+          done
+          echo "[OK] 18 analytical stencil alpha frames byte-exact in Godot"
           FIXTURE_GEN="$CARGO_TARGET_DIR/release/siglus_fixture_gen"
           UPSTREAM_ORACLE="$CARGO_TARGET_DIR/release/siglus_upstream_oracle"
           for ENG in reallive avg32; do

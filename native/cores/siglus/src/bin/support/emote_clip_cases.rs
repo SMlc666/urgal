@@ -5,9 +5,10 @@
 //! Generated exact pixel-center clip controls for the existing WGPU oracle.
 //! Judge geometry against the same actual unclipped draw, then intersect it
 //! with the analytical native model rectangle. Stencil controls use opaque
-//! full-target geometry, so their expected coverage is independent of either
+//! full-target geometry and analytic alpha, so their coverage is independent of either
 //! renderer. No tolerance, game resources, or alternate rasterizer.
 use anyhow::{Result, ensure};
+use eluna::EmoteStaticSprite;
 use siglus_scene_vm::{
     emote::{EmoteDecodedTexture, EmoteRenderPacket, plan_emote_draws},
     image_manager::{ImageHandle, ImageManager},
@@ -33,6 +34,7 @@ enum Expected {
         outer: Rect,
         color: Rect,
     },
+    Solid(bool),
 }
 
 pub(super) struct ClipVerifier {
@@ -49,7 +51,10 @@ impl ClipVerifier {
         let mut colored = 0usize;
         let mut changed = 0usize;
         let (pixels, trailing) = actual.as_chunks::<4>();
-        ensure!(trailing.is_empty(), "{name}: incomplete RGBA pixel");
+        ensure!(
+            trailing.is_empty() && pixels.len() == self.width as usize * self.height as usize,
+            "{name}: incomplete RGBA frame"
+        );
         for (i, rgba) in pixels.iter().enumerate() {
             let pixel = rgba.as_slice();
             let x = (i % self.width as usize) as f64 + 1.0 - f64::from(self.width) * 0.5
@@ -84,6 +89,13 @@ impl ClipVerifier {
                     changed += usize::from(want != sample);
                     want
                 }
+                Expected::Solid(visible) => {
+                    if *visible {
+                        &INK
+                    } else {
+                        &BLACK
+                    }
+                }
                 Expected::Stencil {
                     inner,
                     outer,
@@ -98,7 +110,7 @@ impl ClipVerifier {
             };
             ensure!(
                 pixel == want,
-                "{name}: exact clip pixel {i} differs: {pixel:?} != {want:?}"
+                "{name}: exact E-mote frame {index} pixel {i} differs: {pixel:?} != {want:?}"
             );
             colored += usize::from(want == INK);
         }
@@ -127,6 +139,10 @@ impl ClipVerifier {
                     );
                 }
             }
+            Expected::Solid(visible) => ensure!(
+                colored == if *visible { actual.len() / 4 } else { 0 },
+                "{name}: invalid constant stencil coverage"
+            ),
             Expected::Stencil { .. } => ensure!(
                 (colored == 0) == matches!(*name, "empty_inner" | "empty_destination"),
                 "{name}: generated stencil control is vacuous"
@@ -134,7 +150,7 @@ impl ClipVerifier {
         }
         self.coverage.push(colored);
         println!(
-            "[OK] exact clip control {name}: {colored} colored pixels, zero incorrect RGBA pixels"
+            "[OK] exact E-mote control {name}, frame {index}: {colored} colored pixels, zero incorrect RGBA pixels"
         );
         Ok(())
     }
@@ -177,6 +193,83 @@ fn frame(black: &ImageHandle, mut packet: EmoteRenderPacket, id: u64, version: u
             },
         ),
     ])
+}
+
+fn stencil_templates(packet: &EmoteRenderPacket) -> Result<[EmoteStaticSprite; 3]> {
+    let inner = packet
+        .scene
+        .sprites
+        .iter()
+        .find(|s| s.draw_frame_info.stencil_phase == 1)
+        .ok_or_else(|| anyhow::anyhow!("missing inner stencil"))?
+        .clone();
+    let outer = packet
+        .scene
+        .sprites
+        .iter()
+        .find(|s| s.draw_frame_info.stencil_phase == 2)
+        .ok_or_else(|| anyhow::anyhow!("missing outer stencil"))?
+        .clone();
+    let color = packet
+        .scene
+        .sprites
+        .iter()
+        .find(|s| {
+            s.draw_frame_info.stencil_parent_native_key.as_ref()
+                == Some(&outer.draw_frame_info.native_draw_key)
+                && s.draw_frame_info.stencil_phase == 0
+        })
+        .ok_or_else(|| anyhow::anyhow!("missing stenciled color"))?
+        .clone();
+    ensure!(
+        inner.texture_resource_index == outer.texture_resource_index
+            && inner.texture_resource_index != color.texture_resource_index
+    );
+    Ok([inner, outer, color])
+}
+
+// Both clipping and alpha controls use the same complete target geometry.
+fn full_target_sprite(sp: &mut EmoteStaticSprite, packet: &EmoteRenderPacket) {
+    sp.visible = true;
+    sp.center_x = packet.rep_x + 0.5;
+    sp.center_y = -packet.rep_y + 0.5;
+    sp.width = packet.width as f32;
+    sp.height = packet.height as f32;
+    sp.scale_x = 1.;
+    sp.scale_y = 1.;
+    sp.rotation_degrees = 0.;
+    sp.world_transform = [1., 0., 0., 1., 0., 0.];
+    sp.opacity = 1.;
+    sp.corner_colors = [u32::MAX; 4];
+    sp.blend_mode = 0;
+    sp.texture_width = 1;
+    sp.texture_height = 1;
+    sp.feedback_history = false;
+    sp.draw_frame_info.clip_rect = None;
+    sp.draw_frame_info.stencil_wipe_enabled = false;
+}
+
+fn set_stencil_scene(
+    packet: &mut EmoteRenderPacket,
+    sprites: Vec<EmoteStaticSprite>,
+) -> Result<()> {
+    let scene = Arc::make_mut(&mut packet.scene);
+    scene.draw_frame_info = sprites.iter().map(|s| s.draw_frame_info.clone()).collect();
+    scene.layer_states.retain(|s| {
+        sprites
+            .iter()
+            .any(|sp| sp.draw_frame_info.native_draw_key == s.draw_frame_info.native_draw_key)
+    });
+    for state in &mut scene.layer_states {
+        state.draw_frame_info = sprites
+            .iter()
+            .find(|s| s.draw_frame_info.native_draw_key == state.draw_frame_info.native_draw_key)
+            .ok_or_else(|| anyhow::anyhow!("generated stencil state"))?
+            .draw_frame_info
+            .clone();
+    }
+    scene.sprites = sprites;
+    Ok(())
 }
 
 pub(super) fn build(w: u32, h: u32) -> Result<(ImageManager, Vec<RenderFrame>, ClipVerifier)> {
@@ -294,35 +387,7 @@ pub(super) fn build(w: u32, h: u32) -> Result<(ImageManager, Vec<RenderFrame>, C
 
     // Full target geometry makes the exact expected stencil membership
     // (phase 1 increments, phase 2 decrements) independent of sampling.
-    let inner = base
-        .scene
-        .sprites
-        .iter()
-        .find(|s| s.draw_frame_info.stencil_phase == 1)
-        .ok_or_else(|| anyhow::anyhow!("missing inner stencil"))?
-        .clone();
-    let outer = base
-        .scene
-        .sprites
-        .iter()
-        .find(|s| s.draw_frame_info.stencil_phase == 2)
-        .ok_or_else(|| anyhow::anyhow!("missing outer stencil"))?
-        .clone();
-    let color = base
-        .scene
-        .sprites
-        .iter()
-        .find(|s| {
-            s.draw_frame_info.stencil_parent_native_key.as_ref()
-                == Some(&outer.draw_frame_info.native_draw_key)
-                && s.draw_frame_info.stencil_phase == 0
-        })
-        .ok_or_else(|| anyhow::anyhow!("missing stenciled color"))?
-        .clone();
-    ensure!(
-        inner.texture_resource_index == outer.texture_resource_index
-            && inner.texture_resource_index != color.texture_resource_index
-    );
+    let [inner, outer, color] = stencil_templates(&base)?;
     base.textures = Arc::new(HashMap::from([
         (inner.texture_resource_index, texture([255; 4])),
         (color.texture_resource_index, texture(INK)),
@@ -352,42 +417,10 @@ pub(super) fn build(w: u32, h: u32) -> Result<(ImageManager, Vec<RenderFrame>, C
         let mut packet = base.clone();
         let mut sprites = vec![inner.clone(), outer.clone(), color.clone()];
         for (sp, clip) in sprites.iter_mut().zip([ii, oo, cc]) {
-            sp.visible = true;
-            sp.center_x = REP_X + 0.5;
-            sp.center_y = -REP_Y + 0.5;
-            sp.width = w as f32;
-            sp.height = h as f32;
-            sp.scale_x = 1.;
-            sp.scale_y = 1.;
-            sp.rotation_degrees = 0.;
-            sp.world_transform = [1., 0., 0., 1., 0., 0.];
-            sp.opacity = 1.;
-            sp.corner_colors = [u32::MAX; 4];
-            sp.blend_mode = 0;
-            sp.texture_width = 1;
-            sp.texture_height = 1;
-            sp.feedback_history = false;
+            full_target_sprite(sp, &packet);
             sp.draw_frame_info.clip_rect = Some(clip);
-            sp.draw_frame_info.stencil_wipe_enabled = false;
         }
-        let scene = Arc::make_mut(&mut packet.scene);
-        scene.draw_frame_info = sprites.iter().map(|s| s.draw_frame_info.clone()).collect();
-        scene.layer_states.retain(|s| {
-            sprites
-                .iter()
-                .any(|sp| sp.draw_frame_info.native_draw_key == s.draw_frame_info.native_draw_key)
-        });
-        for state in &mut scene.layer_states {
-            state.draw_frame_info = sprites
-                .iter()
-                .find(|s| {
-                    s.draw_frame_info.native_draw_key == state.draw_frame_info.native_draw_key
-                })
-                .ok_or_else(|| anyhow::anyhow!("generated stencil state"))?
-                .draw_frame_info
-                .clone();
-        }
-        scene.sprites = sprites;
+        set_stencil_scene(&mut packet, sprites)?;
         let draws = plan_emote_draws(&packet);
         ensure!(
             draws.len() == 1
@@ -410,6 +443,149 @@ pub(super) fn build(w: u32, h: u32) -> Result<(ImageManager, Vec<RenderFrame>, C
         frames.push(frame(&black, packet, 900, 100 + frames.len() as u64));
     }
     ensure!(frames.len() == 12 && checks.len() == 12);
+    Ok((
+        images,
+        frames,
+        ClipVerifier {
+            width: w,
+            height: h,
+            checks,
+            unclipped: HashMap::new(),
+            coverage: Vec::new(),
+        },
+    ))
+}
+
+/// Exact whole-frame stencil membership, independent of GPU sampler precision.
+/// The 2x2 source alpha is [0,1;0,0]; its analytic bilinear alpha equals
+/// clamp(tx)*[1-clamp(ty)], modulated by opacity and optional stencil wipe.
+/// Both inner increment and outer decrement use the same measured boundary.
+pub(super) fn build_stencil_alpha(
+    w: u32,
+    h: u32,
+) -> Result<(ImageManager, Vec<RenderFrame>, ClipVerifier)> {
+    let mut images = ImageManager::new(std::env::temp_dir());
+    let black = images.solid_rgba((0, 0, 0, 255));
+    let (source, _) = build_emote_feature_matrix_packets(w, h)?;
+    let mut base = source.as_ref().clone();
+    base.rep_x = 0.;
+    base.rep_y = 0.;
+    let [inner, outer, color] = stencil_templates(&base)?;
+    base.textures = Arc::new(HashMap::from([
+        (1, texture(INK)),
+        (
+            2,
+            EmoteDecodedTexture {
+                width: 2,
+                height: 2,
+                rgba: Arc::new(vec![
+                    255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 0, 255, 255, 255, 0,
+                ]),
+            },
+        ),
+        (3, texture([255; 4])),
+    ]));
+    let mut frames = Vec::new();
+    let mut checks = Vec::new();
+    // Last field is independently predicted membership, not a captured baseline.
+    for (name, tx, ty, opacity, wipe, member) in [
+        ("original_corner", 1. / 66., 163. / 198., 1., None, false),
+        ("dyadic_below", 1. / 64., 13. / 16., 1., None, false),
+        ("dyadic_above", 1. / 64., 3. / 4., 1., None, true),
+        ("opacity_075", 1. / 64., 13. / 16., 0.75, None, false),
+        ("opacity_080", 1. / 64., 13. / 16., 0.8, None, false),
+        ("clamped_left", -0.25, 0., 1., None, false),
+        ("clamped_right", 1.25, 0., 1., None, true),
+        (
+            "wipe_reject",
+            1. / 64.,
+            13. / 16.,
+            1.,
+            Some((0.8, 0.0005)),
+            false,
+        ),
+        (
+            "wipe_admit",
+            1. / 64.,
+            13. / 16.,
+            1.,
+            Some((1., 0.0002)),
+            true,
+        ),
+    ] {
+        let u: f32 = (0.5 + tx) / 2.;
+        let v: f32 = (0.5 + ty) / 2.;
+        // Evaluate the actual f32 UV values independently in f64.
+        let mut alpha = (f64::from(u) * 2. - 0.5).clamp(0., 1.)
+            * (1. - (f64::from(v) * 2. - 0.5).clamp(0., 1.))
+            * f64::from(opacity);
+        if let Some((scale, bias)) = wipe {
+            alpha = (alpha * f64::from(scale) + f64::from(bias)).clamp(0., 1.);
+        }
+        ensure!(
+            member == (alpha > f64::from(0.003_f32)),
+            "{name}: invalid alpha fixture"
+        );
+        for is_outer in [false, true] {
+            let mut packet = base.clone();
+            let mut mask = if is_outer {
+                outer.clone()
+            } else {
+                inner.clone()
+            };
+            let mut solid_inner = inner.clone();
+            let mut ink = color.clone();
+            for sp in [&mut mask, &mut solid_inner, &mut ink] {
+                full_target_sprite(sp, &packet);
+            }
+            mask.texture_resource_index = 2;
+            mask.texture_width = 2;
+            mask.texture_height = 2;
+            mask.uv_left = u;
+            mask.uv_right = u;
+            mask.uv_top = v;
+            mask.uv_bottom = v;
+            mask.opacity = opacity;
+            if let Some((scale, bias)) = wipe {
+                mask.draw_frame_info.stencil_wipe_enabled = true;
+                mask.draw_frame_info.stencil_wipe_reverse = false;
+                mask.draw_frame_info.stencil_wipe_scale = scale;
+                mask.draw_frame_info.stencil_wipe_bias = bias;
+            }
+            solid_inner.texture_resource_index = 3;
+            ink.texture_resource_index = 1;
+            if !is_outer {
+                ink.draw_frame_info.stencil_parent_native_key =
+                    Some(mask.draw_frame_info.native_draw_key.clone());
+            }
+            let sprites = if is_outer {
+                vec![solid_inner, mask, ink]
+            } else {
+                vec![mask, ink]
+            };
+            set_stencil_scene(&mut packet, sprites)?;
+            let draws = plan_emote_draws(&packet);
+            let phases: &[u32] = if is_outer { &[1, 2] } else { &[1] };
+            let references = if is_outer { (1, 2) } else { (0, 1) };
+            ensure!(
+                draws.len() == 1
+                    && (
+                        draws[0].stencil_initial_reference,
+                        draws[0].stencil_final_reference
+                    ) == references
+                    && draws[0]
+                        .stencil_groups
+                        .iter()
+                        .map(|g| g.phase)
+                        .eq(phases.iter().copied())
+                    && draws[0].stencil_groups.iter().all(|g| g.sources.len() == 1),
+                "{name}: invalid generated stencil source"
+            );
+            checks.push((name, Expected::Solid(member != is_outer)));
+            frames.push(frame(&black, packet, 999, 100 + frames.len() as u64));
+        }
+    }
+    ensure!(frames.len() == 18 && checks.len() == 18);
     Ok((
         images,
         frames,
