@@ -340,12 +340,62 @@ static bool bounded_codecs() {
     return decode_adp1(adp.data(), adp.size()).pcm == std::vector<int16_t>{96, 96, 256, 256};
 }
 
+static bool ms_adpcm_shared_predictor() {
+    // Independent two-channel seed/nibble calculation. Left uses predictor
+    // zero, right predictor two, with different signs and adaptive deltas.
+    const std::vector<uint8_t> block{0, 2, 16, 0, 32, 0, 100, 0, 56, 255,
+                                    24, 252, 232, 3, 0x78, 0x1f};
+    const std::vector<uint8_t> expected{24, 252, 232, 3, 100, 0, 56, 255,
+                                       212, 0, 0, 255, 250, 0, 160, 255};
+    for (size_t n = 0; n <= block.size(); ++n) {
+        const size_t output = n < 14 ? 0 : 8 + (n - 14) * 4;
+        if (decode_ms_adpcm(block.data(), n, 16, 2) !=
+            std::vector<uint8_t>(expected.begin(), expected.begin() + output)) return false;
+    }
+    auto pair = block;
+    pair.insert(pair.end(), block.begin(), block.end());
+    for (size_t n = block.size(); n <= pair.size(); ++n) {
+        auto want = expected;
+        const size_t tail = n - block.size();
+        const size_t tail_output = tail < 14 ? 0 : 8 + (tail - 14) * 4;
+        want.insert(want.end(), expected.begin(), expected.begin() + tail_output);
+        if (decode_ms_adpcm(pair.data(), n, 16, 2) != want) return false;
+    }
+    for (const int channels : {-1, 0, 3, 32767})
+        if (!decode_ms_adpcm(block.data(), block.size(), 16, channels).empty()) return false;
+    for (const int align : {-1, 0, 13, 65536})
+        if (!decode_ms_adpcm(block.data(), block.size(), align, 2).empty()) return false;
+    if (!decode_ms_adpcm(nullptr, 16, 16, 2).empty() ||
+        !decode_ms_adpcm(block.data(), ms_adpcm_max_input + 1, 16, 2).empty()) return false;
+    // One channel's growing delta alone must refuse the whole interleaved result.
+    auto runaway = block;
+    runaway[2] = runaway[4] = 255;
+    runaway[3] = runaway[5] = 127;
+    for (const uint8_t byte : {0x80, 0x08}) {
+        runaway.resize(14);
+        runaway.resize(64, byte);
+        if (!decode_ms_adpcm(runaway.data(), runaway.size(), 64, 2).empty()) return false;
+    }
+    // Existing mono ABI and the new dispatch agree on every prefix.
+    const std::vector<uint8_t> mono{0, 0, 32, 255, 127, 0, 128, 0x78, 0x8f, 0x01};
+    const auto legacy = decode_ms_adpcm_mono(mono.data(), mono.size(), 10);
+    if (legacy.empty()) return false;
+    for (size_t n = 0; n <= mono.size(); ++n)
+        if (decode_ms_adpcm(mono.data(), n, 10, 1) != decode_ms_adpcm_mono(mono.data(), n, 10)) return false;
+    return true;
+}
+
 int main(int argc, char** argv) {
     if (!bounded_codecs()) {
         std::cerr << "[FAIL] Hy range stream, Cocotte, or ADP1 frame bounds\n";
         return 1;
     }
     std::cout << "[PASS] 65 Hy range frames, strict end markers, Cocotte bounds, and ADP1 padding\n";
+    if (!ms_adpcm_shared_predictor()) {
+        std::cerr << "[FAIL] MS ADPCM mono/stereo predictors, interleaving or block bounds\n";
+        return 1;
+    }
+    std::cout << "[PASS] MS ADPCM shared predictors, signed seeds, tails and overflow refusal\n";
     if (!dense_rain_rgba()) {
         std::cerr << "[FAIL] dense rain RGBA clipping, overlap or descriptor bounds\n";
         return 1;

@@ -101,6 +101,7 @@ func _run() -> void:
 	audio._process(1.0)
 	check(is_equal_approx(audio.bgm_player.volume_linear, 0.408), "non-VM playback retains its linear gain")
 	await _env_fades(player, vm)
+	await _event_lookup()
 	player.free()
 	await _fade_slots()
 	await _title_bgm()
@@ -162,7 +163,10 @@ func _worker_and_clock() -> void:
 		if file == null:
 			check(false, "prepare native ADP1")
 			return
-		file.store_buffer(adp)
+		var raw := adp.duplicate()
+		if path == next:
+			raw[16] = 0x17 # A distinct nonmusical decoder input for the retired request.
+		file.store_buffer(raw)
 		file.close()
 	var mixer := HyAudioManager.new()
 	root.add_child(mixer)
@@ -186,6 +190,31 @@ func _worker_and_clock() -> void:
 	check(observed and completed == ["latest"] and mixer.last_bgm_path == latest and mixer.bgm_player.playing
 		and mixer.bgm_player.stream.data.size() == 88200 and main_codec.calls == 0,
 		"only latest result starts playback through its own native codec; no calls on main codec")
+	# Real worker completion vs synchronous replacement of the same
+	# generated ADP1. The sync path must retire a queued predecessor,
+	# but publish the exact same PCM, loop and ordinary gain.
+	var worker_stream := mixer.bgm_player.stream as AudioStreamWAV
+	var worker_player := mixer.bgm_player
+	var worker_gain := worker_player.volume_linear
+	var pending := HeldDecode.new()
+	worker.submit(pending.run, func(_result): completed.append("held"))
+	check(await _await_condition(pending.entered.try_wait), "replacement predecessor reaches active worker")
+	mixer._queue_bgm_file(next, true, "retire", func(_wav): completed.append("retired"), false)
+	var pending_generation := mixer._async_generation
+	mixer.codec = ClassDB.instantiate("UrgalHyCodec")
+	var synchronous := mixer.play_bgm_file(latest, true)
+	check(synchronous != null and worker_stream != null and synchronous.data == worker_stream.data
+		and synchronous.loop_mode == worker_stream.loop_mode and synchronous.loop_end == worker_stream.loop_end
+		and synchronous.mix_rate == worker_stream.mix_rate and synchronous.format == worker_stream.format
+		and synchronous.stereo == worker_stream.stereo and mixer.bgm_player == worker_player
+		and mixer.bgm_player.stream == synchronous and is_equal_approx(mixer.bgm_player.volume_linear, worker_gain)
+		and mixer.last_bgm_path == latest and mixer._async_generation == pending_generation + 1,
+		"sync replacement installs the same decoded PCM/loop and retires pending worker generation")
+	pending.release.post()
+	check(await _await_condition(func(): return worker._task < 0) and completed == ["latest"]
+		and mixer.bgm_player.stream == synchronous, "drained predecessor may not overwrite synchronous playback")
+	if synchronous != null:
+		print("HY_AUDIO_OWNER_PCM ", synchronous.data.size(), " ", HySaveFormat.slot_digest(synchronous.data).hex_encode())
 	var clock := UrgalSampleAudioClock.new()
 	clock.attach_player(mixer.bgm_player)
 	clock.start()
@@ -365,6 +394,51 @@ class EnvSource extends RefCounted:
 		adp.encode_u32(4, 44100)
 		adp.resize(16 + 22050)
 		return adp
+
+
+class OrderedEffectSource extends EnvSource:
+	var reads: Array[String] = []
+	func has_entry(path: String) -> bool:
+		return path in ["012", "0012", "013", "0013", "0014", "015", "0015"]
+	func read_entry(path: String) -> PackedByteArray:
+		reads.append(path)
+		if path == "013":
+			return PackedByteArray()
+		if path == "015":
+			return "not-a-wave-fixture".to_ascii_buffer()
+		return super.read_entry(path)
+
+
+func _event_lookup() -> void:
+	var mixer := HyAudioManager.new()
+	root.add_child(mixer)
+	var src := OrderedEffectSource.new()
+	var vfs := UrgalVFS.new()
+	vfs.mount_provider("EvSE", src)
+	mixer.configure(ClassDB.instantiate("UrgalHyCodec"), vfs)
+	var se := mixer.play_se_id(12, false, Vector2i(9, -4))
+	var env := mixer.play_env_id(12, true, Vector2i(-2, 5))
+	check(se != null and env != null and se.data == env.data and src.reads == ["012", "012"]
+		and mixer.se_player != mixer.env_player and mixer.se_player.stream == se and mixer.env_player.stream == env
+		and se.loop_mode == AudioStreamWAV.LOOP_DISABLED and env.loop_mode == AudioStreamWAV.LOOP_FORWARD
+		and mixer.se_placement.raw == Vector2i(9, -4) and mixer.env_placement.raw == Vector2i(-2, 5),
+		"SE and ENV share source order but publish independent real playback/placement")
+	check(mixer.play_se_id(13) == null and mixer.se_player.stream == se
+		and mixer.play_env_id(13) == null and mixer.env_player.stream == null
+		and src.reads == ["012", "012", "013", "013"], "empty first existing entry cannot fall through; SE/ENV retirement remains distinct")
+	check(mixer.play_se_id(14) != null and mixer.play_env_id(14) != null
+		and src.reads == ["012", "012", "013", "013", "0014", "0014"],
+		"only absent primary selects the next authored source")
+	var retained := mixer.se_player.stream
+	check(mixer.play_se_id(15) == null and mixer.se_player.stream == retained
+		and mixer.play_env_id(15) == null and mixer.env_player.stream == null
+		and src.reads == ["012", "012", "013", "013", "0014", "0014", "015", "015"],
+		"malformed nonempty primary also blocks fallback; distinct retirement remains intact")
+	if se != null:
+		print("HY_EVENT_OWNER_PCM ", se.data.size(), " ", HySaveFormat.slot_digest(se.data).hex_encode())
+	mixer.stop_all()
+	mixer.queue_free()
+	await create_timer(0.1).timeout
 
 
 func _env_fades(p: KogadoHyMainPlayer, vm: SR01ScriptVM) -> void:

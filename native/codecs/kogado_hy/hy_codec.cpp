@@ -591,11 +591,21 @@ std::vector<uint8_t> range_decode(const uint8_t* src, size_t n, size_t expected_
     }
 }
 
-// Fast equivalent of HyAudioManager's mono WAVE_FORMAT_ADPCM loop.
-// Only the seven standard predictors are accepted by the caller. Keep the
-// signed initial delta and arithmetic shift of the existing software path.
-std::vector<uint8_t> decode_ms_adpcm_mono(const uint8_t* data, size_t len, int64_t block_align) {
-    if (!data || len < 7 || block_align < 7 || block_align > 65535 || len > SIZE_MAX / 4) return {};
+// Both WAVE_FORMAT_ADPCM layouts share the same predictor recurrence. Only
+// the standard seven coefficient pairs are accepted by the host fast path.
+namespace {
+struct MsAdpcmPredictor {
+    const int* coef;
+    int64_t delta;
+    int last;
+    int prior;
+};
+
+template<size_t Channels>
+std::vector<uint8_t> decode_ms_adpcm_channels(const uint8_t* data, size_t len, int64_t block_align) {
+    constexpr size_t header = Channels * 7;
+    if (!data || len < header || block_align < static_cast<int64_t>(header) ||
+        block_align > 65535 || len > SIZE_MAX / 4) return {};
     constexpr int coefficients[][2] = {
         {256, 0}, {512, -256}, {0, 0}, {192, 64}, {240, 0}, {460, -208}, {392, -232}
     };
@@ -608,30 +618,52 @@ std::vector<uint8_t> decode_ms_adpcm_mono(const uint8_t* data, size_t len, int64
         pcm.push_back(static_cast<uint8_t>(sample));
         pcm.push_back(static_cast<uint8_t>(static_cast<uint16_t>(sample) >> 8));
     };
-    for (size_t pos = 0; len - pos >= 7;) {
+    const auto decode_nibble = [&](MsAdpcmPredictor& state, int nibble) {
+        // An invalid growing delta must not overflow signed arithmetic.
+        if (state.delta > INT64_MAX / 768) return false;
+        const int prediction = (state.last * state.coef[0] + state.prior * state.coef[1]) >> 8;
+        const int64_t sample = prediction + (nibble < 8 ? nibble : nibble - 16) * state.delta;
+        state.prior = state.last;
+        state.last = static_cast<int>(std::clamp<int64_t>(sample, -32768, 32767));
+        emit(state.last);
+        state.delta = std::max<int64_t>(16, (adapt[nibble] * state.delta) >> 8);
+        return true;
+    };
+    for (size_t pos = 0; len - pos >= header;) {
         const size_t end = pos + std::min(len - pos, static_cast<size_t>(block_align));
-        const auto& coef = coefficients[std::min<int>(data[pos], 6)];
-        int64_t delta = static_cast<int16_t>(read_u16_le(data + pos + 1));
-        int last = static_cast<int16_t>(read_u16_le(data + pos + 3));
-        int prior = static_cast<int16_t>(read_u16_le(data + pos + 5));
-        emit(prior);
-        emit(last);
-        for (pos += 7; pos < end; ++pos) {
-            for (int shift : {4, 0}) {
-                const int nibble = (data[pos] >> shift) & 15;
-                // An invalid growing delta must not overflow signed arithmetic.
-                // Empty output asks the host to use its compatibility decoder.
-                if (delta > INT64_MAX / 768) return {};
-                const int prediction = (last * coef[0] + prior * coef[1]) >> 8;
-                const int64_t sample = prediction + (nibble < 8 ? nibble : nibble - 16) * delta;
-                prior = last;
-                last = static_cast<int>(std::clamp<int64_t>(sample, -32768, 32767));
-                emit(last);
-                delta = std::max<int64_t>(16, (adapt[nibble] * delta) >> 8);
-            }
+        MsAdpcmPredictor state[Channels];
+        for (size_t c = 0; c < Channels; ++c) {
+            state[c] = {
+                coefficients[std::min<int>(data[pos + c], 6)],
+                static_cast<int16_t>(read_u16_le(data + pos + Channels + c * 2)),
+                static_cast<int16_t>(read_u16_le(data + pos + Channels * 3 + c * 2)),
+                static_cast<int16_t>(read_u16_le(data + pos + Channels * 5 + c * 2))
+            };
+        }
+        // The block's older seed frame precedes its newer seed frame.
+        for (const auto& channel : state) emit(channel.prior);
+        for (const auto& channel : state) emit(channel.last);
+        for (pos += header; pos < end; ++pos) {
+            const uint8_t byte = data[pos];
+            // Mono uses both nibbles on one predictor; stereo interleaves L/R.
+            if (!decode_nibble(state[0], byte >> 4) ||
+                !decode_nibble(state[Channels - 1], byte & 15)) return {};
         }
     }
     return pcm;
+}
+} // namespace
+
+std::vector<uint8_t> decode_ms_adpcm_mono(const uint8_t* data, size_t len, int64_t block_align) {
+    // Retain the legacy native entry point and its input domain.
+    return decode_ms_adpcm_channels<1>(data, len, block_align);
+}
+
+std::vector<uint8_t> decode_ms_adpcm(const uint8_t* data, size_t len, int64_t block_align, int64_t channels) {
+    if (len > ms_adpcm_max_input) return {}; // Same compressed-size budget as HyAudioManager.
+    if (channels == 1) return decode_ms_adpcm_channels<1>(data, len, block_align);
+    if (channels == 2) return decode_ms_adpcm_channels<2>(data, len, block_align);
+    return {};
 }
 
 Adp1Result decode_adp1(const uint8_t* data, size_t len) {

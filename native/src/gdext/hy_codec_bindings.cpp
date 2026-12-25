@@ -215,6 +215,12 @@ void call_range_decode(void*, GDExtensionClassInstancePtr, const GDExtensionCons
     set_return_bytes(r_ret, out);
 }
 
+void call_decode_ms_adpcm(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
+    if (argc < 3) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
+    const auto data = variant_to_bytes(args[0], urgal::hy::ms_adpcm_max_input);
+    set_return_bytes(r_ret, urgal::hy::decode_ms_adpcm(data.data(), data.size(), variant_to_int64(args[1]), variant_to_int64(args[2])));
+}
+
 void call_decode_ms_adpcm_mono(void*, GDExtensionClassInstancePtr, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* err) {
     if (argc < 2) { err->error = GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS; return; }
     const auto data = variant_to_bytes(args[0]);
@@ -331,6 +337,9 @@ void register_hy_codec_bindings() {
             {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}});
         register_method(cls, "range_decode", call_range_decode, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"expected_size", GDEXTENSION_VARIANT_TYPE_INT}});
+        register_method(cls, "decode_ms_adpcm", call_decode_ms_adpcm, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
+            {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"block_align", GDEXTENSION_VARIANT_TYPE_INT},
+             {"channels", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "decode_ms_adpcm_mono", call_decode_ms_adpcm_mono, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
             {{"data", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"block_align", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "decode_adp1_pcm", call_decode_adp1_pcm, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY,
