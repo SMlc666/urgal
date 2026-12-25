@@ -96,6 +96,8 @@ class Runtime {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)]
   static extern IntPtr CreateWindowEx(uint ex, string cls, string title, uint style, int x, int y, int w, int h,
                                       IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  static extern int MessageBox(IntPtr hwnd, string text, string title, uint type);
   [DllImport("user32.dll")]
   static extern bool PeekMessage(out MSG msg, IntPtr hwnd, uint a, uint b, uint remove);
   [DllImport("user32.dll")]
@@ -104,6 +106,11 @@ class Runtime {
   static extern IntPtr DispatchMessage(ref MSG msg);
   static int Main(string[] args) {
     if (args.Length != 0 || Environment.GetEnvironmentVariable("URGAL_GENERATED_SECRET") != null) return 7;
+    if (File.Exists("dialog.flag")) {
+      File.WriteAllText("inner.pid", Process.GetCurrentProcess().Id.ToString());
+      MessageBox(IntPtr.Zero, File.ReadAllText("dialog.flag"), "Generated prompt", 0);
+      return 0;
+    }
     bool visible = !File.Exists("no-client.flag");
     if (visible && CreateWindowEx(0, "STATIC", "", 0x90000000, 0, 0, 320, 200,
                                   IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == IntPtr.Zero) return 9;
@@ -510,17 +517,39 @@ class NormalStartBridge(unittest.TestCase):
     def test_actual_direct_inner_job_without_outer_start(self):
         from run_siglus_inner_direct import run_direct
         result = run_direct(self.inst_runtime, self.pins[1], seconds=3)
-        self.assertEqual(result, "process_created identity=verified window=visible state=running_at_cutoff exit_code=none")
+        self.assertEqual(result, "process_created identity=verified window=visible state=running_at_cutoff exit_code=none dialog_reason=not_observed")
         self.assertFalse(self.parent_pid.exists())
         self.assertTrue(self.inner_pid.exists())
         self.inst_runtime.unlink()
 
+    @unittest.skipUnless(os.name == "nt", "Windows generated owned dialog")
+    def test_actual_direct_inner_dialog_reads_labels_not_raw_text(self):
+        from run_siglus_inner_direct import run_direct
+        for message, reason in (
+            ("Gameexe.dat が見つかりません。GeneratedPrivateCanary", "data_file_missing"),
+            ("需要授权。GeneratedPrivateCanary", "authorization"),
+            ("GeneratedPrivateCanary", "unclassified"),
+        ):
+            with self.subTest(reason=reason):
+                (self.inst_runtime.parent / "dialog.flag").write_text(message, encoding="utf-8")
+                result = run_direct(self.inst_runtime, self.pins[1], seconds=3)
+                self.assertEqual(result, "process_created identity=verified window=dialog "
+                                "state=running_at_cutoff exit_code=none dialog_reason=" + reason)
+                self.assertNotIn("GeneratedPrivateCanary", result)
+                self.assertFalse(self.parent_pid.exists())
+                self.assertTrue(self.inner_pid.exists())
+        self.inst_runtime.unlink()
+
     def test_direct_inner_receipt_refuses_unverified_window_and_non_scalar(self):
         from run_siglus_inner_direct import _valid_result
-        self.assertTrue(_valid_result("process_created identity=verified window=dialog state=exited exit_code=1"))
-        for bad in ("process_created identity=unobserved window=visible state=exited exit_code=0",
-                    "process_created identity=verified window=visible state=running_at_cutoff exit_code=0",
-                    "process_created identity=verified window=visible state=exited exit_code=none",
+        self.assertTrue(_valid_result("process_created identity=verified window=dialog state=exited "
+                                      "exit_code=1 dialog_reason=authorization"))
+        for bad in ("process_created identity=unobserved window=visible state=exited exit_code=0 dialog_reason=not_observed",
+                    "process_created identity=verified window=visible state=running_at_cutoff exit_code=0 dialog_reason=not_observed",
+                    "process_created identity=verified window=visible state=exited exit_code=none dialog_reason=not_observed",
+                    "process_created identity=verified window=hidden state=exited exit_code=1 dialog_reason=authorization",
+                    "process_created identity=verified window=dialog state=exited exit_code=1 dialog_reason=private_token",
+                    "process_created identity=verified window=dialog state=exited exit_code=1",
                     "C:/private/path"):
             self.assertFalse(_valid_result(bad))
 
