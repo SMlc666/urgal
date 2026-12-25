@@ -13,6 +13,7 @@ MAX_RECORDS = 4096
 MAX_GAP_US = 50_000
 FLAT_FOLLOWUP_US = 175_000
 TIMING_REPORTING_FLOOR_US = 1_000
+MAX_OBSERVATION_BOUND_US = 1_000_000  # output cap only; never changes motion qualification
 _INTERIOR_TIMING = "intermediate_displacement_phase"
 ANCHORS = ("input_received", "judgment", "window_end")
 
@@ -316,8 +317,8 @@ def compare(a, b):
             "resolved_timing_differences": timing_resolved, "visual_limits": visual_limits}
 
 
-def summarize_keyed_observation(original_packet, godot_packet):
-    """Fixed observation labels only; never grant request attribution or parity."""
+def summarize_keyed_observation(original_packet, godot_packet, *, include_timing_bounds=False):
+    """Fixed observation labels and optional relative brackets; never grant attribution or parity."""
     def admitted(packet, side):
         if type(packet) is not dict or "records" not in packet:
             raise TraceError("trace_packet_unverified")
@@ -360,16 +361,29 @@ def summarize_keyed_observation(original_packet, godot_packet):
         offset = row["input_to_judgment_us"]
         return bracket["after"] - offset, bracket["at_or_before"] - offset
 
+    bounds = {side: {} for side in SOURCES}
     for label, key in (("first_change", "first_visual_bracket_us"), ("return", "return_bracket_us")):
         first, second = judgment_bracket(a, key), judgment_bracket(b, key)
         if first is None or second is None:
             continue
+        if include_timing_bounds:
+            for side, (lower, upper) in zip(SOURCES, (first, second)):
+                # Private absolute clocks, note offsets and frames never leave.
+                # These (after, at_or_before] bounds are producer-relative
+                # observed intervals, not an interpolated animation timestamp.
+                if ((-MAX_GAP_US if label == "first_change" else 0) <= lower < upper <= MAX_OBSERVATION_BOUND_US
+                        and upper >= 0 and upper - lower <= MAX_GAP_US):
+                    bounds[side][label] = [lower, upper]
         if first[1] > second[0] and second[1] > first[0]:
             observations[label] = "observation_brackets_overlap"
         elif abs(first[1] - second[1]) <= TIMING_REPORTING_FLOOR_US:
             observations[label] = "below_reporting_resolution"
         else:
             observations[label] = "godot_earlier" if second[1] <= first[0] else "godot_later"
+    if (include_timing_bounds and all(row["motion"] == "observed_excursion_return" for row in (a, b))
+            and all(row.keys() == {"first_change", "return"} and row["first_change"][1] <= row["return"][0]
+                    for row in bounds.values())):
+        observations["timing_bounds_us"] = {"anchor": "judgment", **bounds}
     return observations
 
 

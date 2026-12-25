@@ -76,6 +76,16 @@ on the same semantic anchor and the sampled difference clears the 1 ms
 reporting floor, also used for native input→judgment. A one-microsecond shift
 in observation time is not by itself a visual timing regression.
 Brackets show sampling uncertainty, not exact display submit time.
+The owner-only sealed keyed reader additionally reports `timing_bounds_us`
+when both sealed, validated gap-free +35 traces have verified excursion and
+return. Independent closure is established by the producing run's observation
+contract, not retroactively by reading its packet. `anchor: judgment` names
+the local origin; each side's
+`first_change` and `return` are `[after, at_or_before]` bounds in microseconds,
+limited to the one-second diagnostic range. No absolute timestamps, note
+samples or media are returned. Differences between return and first-change
+bounds constrain excursion duration separately from an onset phase shift.
+These bounds add no strict request receipt or parity claim.
 
 When first change and return do not resolve a difference, equal ordered
 displacement changes still need a timing check at the interior phases.
