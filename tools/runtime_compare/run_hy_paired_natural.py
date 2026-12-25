@@ -23,7 +23,7 @@ from native.hy_sr_canvas import KEYED_OPTICS_WITNESSES
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
 from native.hy_sr_ui_pump import INSTALL_REFUSALS as UI_INSTALL_REFUSALS
-from native.hy_sr_rhythm import (INSTALL_REFUSALS, KEYED_ADMISSION_PREFIX, KEYED_OBSERVED,
+from native.hy_sr_rhythm import (COARSE_OBSERVATION, INSTALL_REFUSALS, KEYED_ADMISSION_PREFIX, KEYED_OBSERVED,
                                  OPPORTUNITY_STATES, keyed_admission)
 from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 
@@ -457,12 +457,35 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                     # A killed or crashing worker cannot close a base score
                     # envelope, even if it already wrote a diagnostic phase.
                     admission.pop("base_score_envelope", None)
+                coarse_advisory = admission.get("clock_relation") == COARSE_OBSERVATION
+                coarse_closed = None
+                if coarse_advisory:
+                    if (not original.eof or original.phase != "first_l_receipt_unverified"
+                            or before.get("original") != 2 or procs["original"].returncode != 2):
+                        admission.pop("clock_relation", None)
+                        admission.pop("host_attributed", None)
+                        admission.update(source="unobserved", native="unobserved")
+                    else:
+                        try:
+                            coarse_closed = _closed_original_observation(original)
+                        except (TraceError, ValueError, RecursionError):
+                            pass
+                        if coarse_closed is None and admission["native"] in (
+                                KEYED_OBSERVED["observed_flat"], KEYED_OBSERVED["observed_excursion_return"]):
+                            # Native hit does not by itself qualify motion.
+                            admission["native"] = KEYED_OBSERVED["inconclusive"]
                 outcome[0]["original_key_admission"] = admission
                 if observed and original.key_admission["host"] == "delivered_fresh":
                     outcome[0]["trial"] = "first_l_observation"
                     if evidence is not None and before.get("original") == procs["original"].returncode == 2:
                         try:
-                            issues = _retain_original_observation(original, evidence)
+                            if coarse_advisory:
+                                issues = None
+                                if coarse_closed is not None:
+                                    packet, issues = coarse_closed
+                                    evidence.trace("original", packet)
+                            else:
+                                issues = _retain_original_observation(original, evidence)
                         except (TraceError, ValueError, RecursionError):
                             issues = None
                         if issues is not None:

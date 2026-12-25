@@ -37,6 +37,7 @@ class Poll:
     tick: int
     hresult: int
     edges: tuple[Edge, ...]
+    coarse_tick: int | None = None  # stable native GetTickCount around this WinMM sample
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,31 @@ def buffered_great_refusal(polls: tuple[Poll, ...], commit: NativeCommit) -> str
 def buffered_great_observed(polls: tuple[Poll, ...], commit: NativeCommit) -> bool:
     """Same native row consumed a real L and gained 35; no request identity."""
     return buffered_great_refusal(polls, commit) is None
+
+
+
+def coarse_bucket_great_observed(polls, commit, submitted_tick, returned_tick):
+    # Advisory only: the ordinary structural check already requires the
+    # exact clean/ordered buffer, consumed down copy and closed release.
+    # A genuine generated Win32 marked pair can precede the WinMM sample
+    # while sharing the measured coarse system-clock bucket. This is not
+    # a unique sender identifier or a relaxed strict acceptance fence.
+    if buffered_great_refusal(polls, commit) != "edge_tick_before_empty":
+        return False
+    pre = polls[0]
+    coarse = pre.coarse_tick
+    if (not all(map(_u32, (coarse, submitted_tick, returned_tick)))
+            or submitted_tick != coarse or returned_tick != coarse
+            or not 0 < _delta(pre.tick, coarse) <= 64):
+        return False
+    previous = coarse
+    for poll in polls:
+        if (not plausible_observed_tick(poll.coarse_tick, coarse)
+                or _delta(poll.coarse_tick, previous) >= _HALF
+                or any(edge.tick != coarse for edge in poll.edges)):
+            return False
+        previous = poll.coarse_tick
+    return True
 
 
 def _poll_evidence(attempt, polls, commit, *, observed):

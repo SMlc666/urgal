@@ -1,7 +1,8 @@
 import unittest
 from dataclasses import replace
 
-from hy_first_l_provenance import (Attempt, Edge, NativeCommit, Poll, buffered_great_refusal, certify)
+from hy_first_l_provenance import (Attempt, Edge, NativeCommit, Poll, buffered_great_refusal,
+                                   coarse_bucket_great_observed, certify)
 
 
 class FirstLProof(unittest.TestCase):
@@ -15,6 +16,41 @@ class FirstLProof(unittest.TestCase):
         self.polls = (self.pre, self.p0, self.p1, self.p2)
         self.hit = NativeCommit(9, 22, "buffered_edge", 3, 0, 35, 5, (0, 0, self.down))
         self.timeout = NativeCommit(9, 22, "timeout", 0, 0, 0, 1)
+
+    def test_coarse_bucket_exact_native_advisory_never_attribution(self):
+        d, u = replace(self.down, tick=1004), replace(self.up, tick=1004)
+        polls = (replace(self.pre, coarse_tick=1004),
+                 replace(self.p0, edges=(d,), coarse_tick=1016),
+                 replace(self.p1, edges=(u,), coarse_tick=1016),
+                 replace(self.p2, coarse_tick=1016))
+        hit = replace(self.hit, consumed=(0, 0, d))
+        check = coarse_bucket_great_observed
+        self.assertEqual(buffered_great_refusal(polls, hit), "edge_tick_before_empty")
+        self.assertTrue(check(polls, hit, 1004, 1004))
+        self.assertFalse(certify(replace(self.attempt, lower_tick=1004), polls, hit).attributed_hit)
+        for before, after in ((None,1004),(1004,None),(1003,1004),(1004,1005),(True,1004)):
+            self.assertFalse(check(polls,hit,before,after))
+        for bad in (
+            (replace(polls[0], coarse_tick=None),*polls[1:]),
+            (replace(polls[0], coarse_tick=1008),*polls[1:]),
+            (*polls[:2],replace(polls[2],coarse_tick=1003),polls[3]),
+            (*polls[:2],replace(polls[2],coarse_tick=1004+65),polls[3]),
+            (*polls[:2],replace(polls[2],coarse_tick=1004+0x80000000),polls[3]),
+            (*polls[:2],replace(polls[2],coarse_tick=None),polls[3]),
+            (*polls[:2],replace(polls[2],edges=(replace(u,tick=1005),)),polls[3]),
+            (*polls[:2],replace(polls[2],edges=(u,d)),polls[3]),
+            (*polls[:2],replace(polls[2],edges=(replace(u,sequence=d.sequence),)),polls[3]),
+            (*polls[:2],replace(polls[2],edges=(replace(u,scan=0x27),)),polls[3]),
+            (replace(polls[0],edges=(d,)),*polls[1:]),
+            polls[:-1],
+        ):
+            self.assertFalse(check(bad,hit,1004,1004))
+        self.assertFalse(check(polls,replace(hit,consumed=(1,0,d)),1004,1004))
+        # An edge in the same WinMM bucket uses the existing observation,
+        # not an invented coarse-clock exception or attributed receipt.
+        eq = replace(d,tick=1008)
+        duplicate = (*polls[:1],replace(polls[1],edges=(eq,)),*polls[2:])
+        self.assertFalse(check(duplicate,replace(hit,consumed=(0,0,eq)),1004,1004))
 
     def test_same_frame_reused_slot_requires_exact_poll_and_edge(self):
         hit = certify(self.attempt, self.polls, self.hit)

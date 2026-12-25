@@ -136,6 +136,8 @@ observation = case.startswith('observation:')
 keyed_case = observation or case.startswith('great:')
 if keyed_case:
     kind, _, optics_marker = case.split(':', 1)[1].partition(';')
+    coarse = observation and kind.startswith('coarse_')
+    if coarse: kind = kind.removeprefix('coarse_')
     rows = [frame(0, 0), anchor('input_received', 15000), anchor('judgment', 20000, score_delta=35)]
     rows += [frame(i, i * 30000) for i in range(1, 8)]
     rows += [anchor('window_end', 215000)]
@@ -164,7 +166,8 @@ if observation:
     motion = 'bounce_observed' if kind in ('wrong_grade', 'bounce') else 'motion_unverified'
     if kind != 'missing_admission':
         dispatch = ':first_l_pair_unverified:returned_zero' if kind == 'bad_dispatch' else ':submitted:returned_full'
-        print('HY_PAIR_CHILD=keyed_admission:delivered_fresh:offered:unattributed_great_' + motion + dispatch, flush=True)
+        suffix = ':coarse_bucket_unattributed' if coarse else ''
+        print('HY_PAIR_CHILD=keyed_admission:delivered_fresh:offered:unattributed_great_' + motion + dispatch + suffix, flush=True)
     print('HY_PAIR_CHILD=closed', flush=True)
     payload = json.dumps({'schema':1,'profile':'hy_sr01_first_l','source':side,'surface':'final_game_canvas',
                           'clock':'monotonic_us','records':rows})
@@ -189,7 +192,7 @@ if observation:
                              'first_l_receipt_unverified'), flush=True)
     if kind in ('note_missing', 'bounce', 'wrong_grade', 'wrong_score', 'bad_dispatch'):
         (p / 'original.observation_done').touch()
-    sys.exit(2)
+    sys.exit(1 if kind == 'exit_one' else 2)
 if keyed_case and kind.startswith('delayed_'):
     wait('original.observation_done')
     sleep(.30)  # Longer than the immediate failure cleanup allowance.
@@ -502,6 +505,43 @@ class ConcurrentNaturalTests(unittest.TestCase):
                 self.assertNotIn("original_motion_issues", result)
                 self.assertNotIn("scores", result)
                 self.assertNotIn("test-only-private-text", repr(result))
+
+    def test_coarse_observation_requires_closed_owned_child_and_actual_motion_packet(self):
+        for enabled in (True, False):
+            retained = []
+            def check(root):
+                retained.append((root/"traces"/"original.json").exists())
+            result, code = self.pair("observation:coarse_bounce","great:bounce",keyed=True,
+                                     observational=enabled,inspect_evidence=check)
+            self.assertEqual((result["status"],code),("not_run",2))
+            self.assertEqual(retained,[enabled])
+            admission=result.get("original_key_admission",{})
+            self.assertEqual(admission.get("clock_relation"),"coarse_bucket_unattributed" if enabled else None)
+            self.assertIs(admission.get("host_attributed"),False if enabled else None)
+            self.assertEqual(result.get("original_motion_issues"),[] if enabled else None)
+            self.assertNotIn("scores",result)
+            self.assertNotIn("key_receipts",result)
+        # A wrong/absent packet cannot certify motion; an abnormal worker
+        # or wrong terminal cannot retain the coarse native observation.
+        for kind in ("wrong_source","wrong_score","wrong_phase","exit_one","bad_dispatch"):
+            result,code=self.pair("observation:coarse_"+kind,"great:bounce",keyed=True,observational=True)
+            self.assertEqual((result["status"],code),("not_run",2))
+            admission=result.get("original_key_admission",{})
+            self.assertNotIn("original_motion_issues",result)
+            self.assertNotIn("scores",result)
+            self.assertNotIn("key_receipts",result)
+            self.assertNotIn(admission.get("native"),("unattributed_great_bounce_observed",
+                                                       "unattributed_great_flat_observed"))
+            if kind in ("wrong_phase","exit_one","bad_dispatch"):
+                self.assertNotIn("clock_relation",admission)
+        wire="admission:delivered_fresh:offered:unattributed_great_bounce_observed:submitted:returned_full:coarse_bucket_unattributed;receipt_unverified"
+        result,code=self.pair(wire,"great:bounce",keyed=True,observational=True)
+        self.assertEqual((result["status"],code),("not_run",2))
+        self.assertEqual(result["original_key_admission"]["native"],"unattributed_great_motion_unverified")
+        self.assertIs(result["original_key_admission"]["host_attributed"],False)
+        self.assertNotIn("original_motion_issues",result)
+        self.assertNotIn("scores",result)
+        self.assertNotIn("key_receipts",result)
 
     def test_clock_only_refusal_retains_base_envelope_never_a_hit(self):
         core = "admission:delivered_fresh:unobserved:unobserved:submitted:returned_full:"

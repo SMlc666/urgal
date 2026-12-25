@@ -55,6 +55,21 @@ Natural score 0 can be recorded even with a shorter visual window, without
 asserting that the animation was flat. A no-input score receipt by itself
 does not prove that a missing key event was not dropped by its producer.
 
+For the owner-only keyed **observation**, the generated Windows x86
+marked-pair phase control
+motivates a separate clock relation: a fresh buffered pair can precede
+the WinMM empty-poll reading while both edges share a measured coarse
+GetTickCount bucket. The new advisory requires the existing independently
+verified clean poll sequence, exact consumed down copy, release and closing
+drain, plus stable original coarse samples and the full host submission's
+before/after coarse readings equal to the empty bucket. Both DI edge times
+must equal that exact bucket; the consuming poll must follow the host return
+within the unchanged QPC and native scope checks. This does not identify a
+specific sender: a different event could share that bucket. Report
+`coarse_bucket_unattributed` with `host_attributed=false` only from a
+closed original worker, and qualify motion solely from the actual validated
+same-layer trace. The strict key receipt and timing gates are unchanged.
+
 Raw observed timestamp deltas are always preserved. Visual timing differences
 are resolved only when the last/first-observed change brackets are disjoint
 on the same semantic anchor and the sampled difference clears the 1 ms

@@ -727,8 +727,8 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                 try:
                     if first_l_keyed:
                         if first_l_keyed_observation:
-                            times = rhythm.decode_keyed_observation(message, data, target=row, offer=offer,
-                                                                    dispatch=dispatch)
+                            times, clock_relation = rhythm.decode_keyed_observation(
+                                message, data, target=row, offer=offer, dispatch=dispatch)
                             joined = True
                         else:
                             award, times = rhythm.decode_keyed(message, data, target=row, offer=offer, dispatch=dispatch)
@@ -757,6 +757,7 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                                     if retain_observed_trace is not None:
                                         retain_observed_trace(packet)
                             keyed_source, keyed_native = "offered", rhythm.KEYED_OBSERVED[motion]
+                            receipt_stage = clock_relation
                             observer_failure = "first_l_receipt_unverified"
                             return False  # No award or strict key receipt, even for real motion.
                         if not paired_canvas:
@@ -831,6 +832,11 @@ def observe(device, cwd, exe, config, exited_error, *, progress, now=monotonic,
                     # evidence of delivery or of a verified host join.
                     if receipt_stage == "terminal_not_read" and progress_state == "complete":
                         receipt_stage = "producer_complete_not_read"
+                    parts += (receipt_stage,)
+                if (receipt_stage == rhythm.COARSE_OBSERVATION
+                        and host_offer == "delivered_fresh" and keyed_source == "offered"
+                        and keyed_native in rhythm.KEYED_OBSERVED.values()
+                        and (reason, phase) == ("submitted", "returned_full")):
                     parts += (receipt_stage,)
                 progress(rhythm.KEYED_ADMISSION_PREFIX + ":".join(parts))
             return None, outcome

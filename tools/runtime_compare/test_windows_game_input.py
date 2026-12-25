@@ -471,12 +471,12 @@ class FirstLOwnedPairTests(unittest.TestCase):
                                     for i in range(n)))
             return self.accepted if n == 2 else 1
 
-    def bound(self, f, read=None, clock=lambda:104000, tick=None, submission=None, observational=False):
+    def bound(self, f, read=None, clock=lambda:104000, tick=None, submission=None, observational=False, coarse_clock=None):
         if tick is None and not observational:
             tick = lambda:1704
         return action.owned_first_l_once(33, expected_window=8, before_press=read or (lambda: self.sample),
                                          qpc_us=clock, event_tick=tick, size=(800, 600), api=f,
-                                         submission=submission, observational=observational)
+                                         submission=submission, observational=observational, coarse_clock=coarse_clock)
 
     def test_dispatch_one_fixed_scan_pair_is_not_buffered_delivery(self):
         from hy_first_l_provenance import Attempt, Edge, NativeCommit, Poll, certify
@@ -565,6 +565,22 @@ class FirstLOwnedPairTests(unittest.TestCase):
         self.assertEqual((len(f.flags),sub.state),(1,"returned_full"))
         with self.assertRaisesRegex(TypeError, "^first_l_clock_unavailable$"):
             self.bound(f, tick=lambda:1700, observational=True)
+
+    def test_observational_dispatch_coarse_samples_bracket_the_actual_full_return(self):
+        for a,b in ((1696,1696),(1696,1712),(True,1696),(None,1696)):
+            f, order = self.Keyboard(), []
+            actual = f.SendInput
+            times, coarse = iter((103900,104000,104125)),iter((a,b))
+            f.SendInput = lambda *args: (order.append("send"),actual(*args))[1]
+            once = self.bound(f, clock=lambda:(order.append("qpc"),next(times))[1],
+                             observational=True, coarse_clock=lambda:(order.append("coarse"),next(coarse))[1])
+            got = once()
+            self.assertEqual(got,action.FirstLObservedDispatch(104000,104125,
+                a if type(a) is int else None,b))
+            self.assertEqual(order,["qpc","coarse","qpc","send","qpc","coarse"])
+            self.assertEqual(once(),"first_l_attempt_used")
+        with self.assertRaisesRegex(TypeError,"^first_l_clock_unavailable$"):
+            self.bound(self.Keyboard(),coarse_clock=lambda:1696)
 
     def test_observational_mode_still_refuses_stale_focus_and_unbounded_clock(self):
         for qpc, expected, os_count in (

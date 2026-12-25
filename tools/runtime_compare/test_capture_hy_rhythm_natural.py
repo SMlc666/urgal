@@ -677,7 +677,7 @@ class HostTests(unittest.TestCase):
         row = host.Row(1,0,869395,6)
 
         def drive(*, native=receipt, cue=offer, action=dispatch, expected="motion_unverified",
-                  frame_dy=None, join_stage="judgment_join_refused", **opts):
+                  frame_dy=None, join_stage="judgment_join_refused", clock_relation=None, **opts):
             canvas = host.canvas_wire.CanvasCollector()
             retained = []
             if frame_dy is not None:
@@ -702,6 +702,11 @@ class HostTests(unittest.TestCase):
             crumb = "keyed_admission:delivered_fresh:" + label + ":submitted:returned_full"
             if expected is None:
                 crumb += ":" + ("post_join_scope_refused" if opts.get("late_focus") else join_stage)
+            elif clock_relation is not None:
+                crumb += ":" + clock_relation
+                admission = host.rhythm.keyed_admission(crumb)
+                self.assertEqual(admission["clock_relation"], clock_relation)
+                self.assertIs(admission["host_attributed"], False)
             self.assertEqual([s for s in stages if s.startswith(host.rhythm.KEYED_ADMISSION_PREFIX)], [crumb])
             self.assertNotIn("returned_full:buffered_edge", repr(stages))
 
@@ -709,6 +714,41 @@ class HostTests(unittest.TestCase):
         drive(frame_dy=[0,16,8,0,0,0,0], expected="bounce_observed")
         drive(frame_dy=[0,0,0,0,0,0,0], expected="flat_observed")
         drive(canvas_judgment_delta=8, expected="canvas_unverified")
+        coarse_receipt = deepcopy(receipt)
+        coarse_receipt["clock"] = "winmm_coarse"
+        for row_value in coarse_receipt["polls"]:
+            row_value.append(996)
+        coarse_receipt["polls"][1][4][0][2] = coarse_receipt["consumed"][3][2] = 996
+        coarse_receipt["polls"][1][4][1][2] = 996
+        coarse_offer = {**offer,"coarse_tick":996,"clock":"winmm_coarse"}
+        coarse_action = host.FirstLObservedDispatch(1003250,1003500,996,996)
+        drive(native=coarse_receipt,cue=coarse_offer,action=coarse_action,
+              frame_dy=[0,16,8,0,0,0,0],expected="bounce_observed",
+              clock_relation="coarse_bucket_unattributed")
+        # Coarse equality can refine only native observation, never the
+        # strict key receipt, and a false source cannot borrow that sample.
+        coarse_message={"type":"send","payload":{"schema":1,"event":"hy.rhythm.judgment",
+            "fields":{**greatest,"keyed_receipt":coarse_receipt}}}
+        with self.assertRaises(host.rhythm.RhythmUnavailable):
+            host.rhythm.decode_keyed(coarse_message,None,target=row,offer=coarse_offer,dispatch=coarse_action)
+        for before,after in ((None,996),(996,None),(995,996),(996,997)):
+            drive(native=coarse_receipt,cue=coarse_offer,
+                  action=host.FirstLObservedDispatch(1003250,1003500,before,after),
+                  expected=None,join_stage="judgment_join_edge_tick_before_empty")
+        for reason, mutate in (
+            ("edge_tick_before_empty",lambda r:r["polls"][1].__setitem__(5,None)),
+            ("edge_tick_before_empty",lambda r:r["polls"][1].__setitem__(3,1003300)),
+            ("qpc_unverified",lambda r:r["polls"][1].__setitem__(3,1003200)),
+            ("edge_tick_before_empty",lambda r:r["polls"][1][4][1].__setitem__(2,997)),
+            ("buffer_unverified",lambda r:r["polls"][1][4][1].__setitem__(1,True)),
+            ("edge_order_unverified",lambda r:r["polls"][1][4][1].__setitem__(3,70)),
+            ("consumed_copy_unverified",lambda r:r["consumed"].__setitem__(2,1)),
+            ("refused",lambda r:r.__setitem__("worker",17)),
+            ("refused",lambda r:r["polls"][1][4][0].__setitem__(0,0x27)),
+        ):
+            corrupted=deepcopy(coarse_receipt); mutate(corrupted)
+            drive(native=corrupted,cue=coarse_offer,action=coarse_action,expected=None,
+                  join_stage="judgment_join_"+reason)
         # Same-ms DI can be observed without ever becoming an attributable key.
         same_ms = deepcopy(receipt)
         same_ms["polls"][1][4][0][2] = same_ms["consumed"][3][2] = 1000
