@@ -820,7 +820,7 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         RenderSprite::with_sorter(None, None, 1, 1, ruby_sp),
     ];
 
-    let frames = vec![
+    let mut frames = vec![
         RenderFrame::ordinary(f0_sprites),
         RenderFrame::ordinary(f1_sprites),
         RenderFrame::ordinary(f2_sprites),
@@ -852,6 +852,135 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         RenderFrame::ordinary(f16_sprites),
         RenderFrame::ordinary(f17_sprites),
     ];
+
+    // Frames 18–22: raw alpha_blend=false still requires compositing for
+    // uniform alpha, transparency and a resolved mask. The opaque and
+    // texture-alpha-only controls retain the raw replacement pipeline.
+    let alpha_bg = images.solid_rgba((51, 85, 153, 255));
+    let solid = images.solid_rgba((153, 34, 0, 255));
+    let translucent = images.solid_rgba((153, 34, 0, 85));
+    let alpha_mask = images.solid_rgba((255, 255, 255, 85));
+    handles.extend([
+        alpha_bg.clone(),
+        solid.clone(),
+        translucent.clone(),
+        alpha_mask.clone(),
+    ]);
+    for (alpha, tr, mask, image) in [
+        (255, 255, None, solid.clone()),
+        (85, 255, None, solid.clone()),
+        (255, 85, None, solid.clone()),
+        (255, 255, Some(alpha_mask), solid),
+        (255, 255, None, translucent),
+    ] {
+        let bg = Sprite {
+            visible: true,
+            fit: SpriteFit::FullScreen,
+            image_id: Some(alpha_bg.clone()),
+            ..Sprite::default()
+        };
+        let fg = Sprite {
+            visible: true,
+            fit: SpriteFit::FullScreen,
+            image_id: Some(image),
+            alpha_blend: false,
+            alpha,
+            tr,
+            mask_image_id: mask,
+            ..Sprite::default()
+        };
+        frames.push(RenderFrame::ordinary(vec![
+            RenderSprite::with_sorter(None, None, 0, 0, bg),
+            RenderSprite::with_sorter(None, None, 1, 1, fg),
+        ]));
+    }
+
+    // Frames 23–24: partially covered wipe partitions retain opaque black
+    // outside their sprites. Crossfade must not write transparent holes;
+    // masked wipe must not accidentally reveal the white under-scene.
+    let under_image = images.solid_rgba((255, 255, 255, 255));
+    let current_image = images.solid_rgba((102, 204, 0, 255));
+    let next_image = images.solid_rgba((0, 102, 204, 255));
+    let mask = images.insert_image(make_horizontal_gradient_mask(WIDTH, HEIGHT));
+    handles.extend([
+        under_image.clone(),
+        current_image.clone(),
+        next_image.clone(),
+        mask.clone(),
+    ]);
+    for kind in [0, 900] {
+        let under = Sprite {
+            visible: true,
+            fit: SpriteFit::FullScreen,
+            image_id: Some(under_image.clone()),
+            ..Sprite::default()
+        };
+        let current = make_rect_sprite(current_image.clone(), 4, 4, 32, 24, SpriteBlend::Normal);
+        let next = make_rect_sprite(next_image.clone(), 20, 10, 36, 30, SpriteBlend::Normal);
+        frames.push(RenderFrame {
+            sprites: vec![],
+            wipe: Some(WipeRenderPlan {
+                under: vec![RenderSprite::new(None, None, under)],
+                current: vec![RenderSprite::new(None, None, current)],
+                next: vec![RenderSprite::new(None, None, next)],
+                over: vec![],
+                wipe_type: kind,
+                progress: 0.5,
+                option: vec![0],
+                mask_image_id: (kind == 900).then(|| mask.clone()),
+                random_seed: 0,
+            }),
+        });
+    }
+
+    // Frames 25–30: masked Mul's neutral premix precedes mask sampling,
+    // luminance alpha override and final source-factor clamping. Include
+    // zero-mask-alpha discard and unmasked negative controls.
+    let mul_bg = images.solid_rgba((51, 85, 153, 255));
+    let mul_src = images.solid_rgba((153, 34, 0, 255));
+    let mul_black = images.solid_rgba((0, 0, 0, 255));
+    let mul_bright = images.solid_rgba((255, 34, 0, 255));
+    let mask_partial = images.solid_rgba((85, 255, 170, 85));
+    let mask_zero_a = images.solid_rgba((85, 255, 170, 0));
+    handles.extend([
+        mul_bg.clone(),
+        mul_src.clone(),
+        mul_black.clone(),
+        mul_bright.clone(),
+        mask_partial.clone(),
+        mask_zero_a.clone(),
+    ]);
+    for (image, mask, mode, test, add_r) in [
+        (mul_src.clone(), Some(mask_partial.clone()), 2, false, 0),
+        (mul_black, Some(mask_zero_a.clone()), 1, true, 0),
+        (mul_src.clone(), Some(mask_zero_a.clone()), 2, false, 0),
+        (mul_src.clone(), Some(mask_zero_a), 2, true, 0),
+        (mul_bright, Some(mask_partial), 2, false, 255),
+        (mul_src, None, 0, false, 0),
+    ] {
+        let bg = Sprite {
+            visible: true,
+            fit: SpriteFit::FullScreen,
+            image_id: Some(mul_bg.clone()),
+            ..Sprite::default()
+        };
+        let fg = Sprite {
+            visible: true,
+            fit: SpriteFit::FullScreen,
+            image_id: Some(image),
+            blend: SpriteBlend::Mul,
+            alpha: 85,
+            mask_image_id: mask,
+            mask_mode: mode,
+            alpha_test: test,
+            color_add_r: add_r,
+            ..Sprite::default()
+        };
+        frames.push(RenderFrame::ordinary(vec![
+            RenderSprite::with_sorter(None, None, 0, 0, bg),
+            RenderSprite::with_sorter(None, None, 1, 1, fg),
+        ]));
+    }
 
     (images, handles, frames)
 }

@@ -201,7 +201,7 @@ void main() {
 	if (color_rate > 0.0) {
 		c_xf = mix(c_xf, tint, color_rate);
 	}
-	c_xf = clamp(c_xf + c_add, vec3(0.0), vec3(1.0));
+	c_xf += c_add;
 
 	int mask_mode = int(p[7].x);
 	bool alpha_test = (p[7].y > 0.5);
@@ -209,6 +209,12 @@ void main() {
 	bool alpha_blend = (p[7].w > 0.5);
 	int blend_code = int(p[8].x);
 
+	// Upstream masked Mul premixes with neutral white using the original
+	// source alpha, BEFORE the mask and luminance override. The hardware
+	// then multiplies destination RGB by the resulting source factor.
+	// Preserve the established unmasked and other blend paths.
+	bool masked_mul = has_mask && blend_code == 3;
+	c_xf = masked_mul ? mix(vec3(1.0), c_xf, sa) : clamp(c_xf, vec3(0.0), vec3(1.0));
 	float final_gray = dot(c_xf, vec3(0.2989, 0.5886, 0.1145));
 	if (has_mask) {
 		int mw = max(1, int(p[8].y));
@@ -239,7 +245,7 @@ void main() {
 	} else if (blend_code == 2) { // Sub
 		out_rgb = max(vec3(0.0), dc.rgb - c_xf * sa);
 	} else if (blend_code == 3) { // Mul
-		out_rgb = dc.rgb * (1.0 - sa) + (dc.rgb * c_xf) * sa;
+		out_rgb = masked_mul ? dc.rgb * clamp(c_xf, vec3(0.0), vec3(1.0)) : dc.rgb * (1.0 - sa) + (dc.rgb * c_xf) * sa;
 	} else if (blend_code == 4) { // Screen
 		vec3 scr = vec3(1.0) - (vec3(1.0) - dc.rgb) * (vec3(1.0) - c_xf);
 		out_rgb = dc.rgb * (1.0 - sa) + scr * sa;
