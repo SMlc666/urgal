@@ -76,6 +76,9 @@ func _run_all() -> void:
 	_test_production_shaders()
 	_test_siglus_dual_backend()
 	_test_mrt_parser_and_compute_transpiler()
+	preload("res://tests/fixture_rd_texture_versions.gd").verify_plan(_check)
+	if RenderBackend.supports_compute():
+		await preload("res://tests/fixture_rd_texture_versions.gd").verify_gpu(self, _check, _read_rd_texture_rgba8_safe)
 	await _test_filter_chain_dual_backend()
 
 	await process_frame
