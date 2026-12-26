@@ -14,12 +14,13 @@ import zipfile
 from adapters import entis_yosuga_native as native
 from compare import (
     Refused, _discovery_view, _header, _mismatch, _state_key, compare, load_profile, read_trace,
-    accepted_action, scene_state,
+    accepted_action, scene_state, explore,
 )
 from owned_explorer_pipe import walk_owned_actions
 from stage_entis_original import stage
 from adapters.entis_port import (ENTIS_AUTHORED_ADAPTER, ENTIS_INPUT_ADAPTER, ENTIS_PORT_REFUSALS,
-    ENTIS_SUCCESSOR_CATALOG_STATES, _ENTIS_INPUT_EVENTS, start_entis_authored_input_port,
+    ENTIS_SUCCESSOR_CATALOG_STATES, _ENTIS_INPUT_EVENTS, ENTIS_NAMED_MODAL_ADAPTER,
+    _ENTIS_NAMED_MODAL_EVENTS, start_entis_authored_input_port,
     start_entis_authored_title_port,
 )
 from title_channel import TitlePortFailure
@@ -39,6 +40,7 @@ ROUTE_PROFILES = {
 
 
 RIGHT_TITLE_ROUTE = "port_title"
+NATIVE_CONTROL_ROUTE = "original_led"
 _PORT_TITLE_FAILURES = {
     "port_validate": "port_launch_unverified",
     "port_temp": "port_launch_unverified",
@@ -136,6 +138,32 @@ _FIRST_DIALOGUE_RUN_SCOPE = {
     "GITHUB_WORKFLOW_REF": "SMlc666/urgal/.github/workflows/native-runtime-profile.yml@refs/heads/main",
     "GAME_PROFILE": "entis-yosuga-first-dialogue", "ENTIS_CONFIG_SOURCE": "cache",
 }
+
+
+_NATIVE_CONTROL_SCOPE = {
+    **_FIRST_DIALOGUE_RUN_SCOPE,
+    "GAME_PROFILE": "entis-yosuga-original-led", "ENTIS_CONFIG_SOURCE": "private-release",
+    "HY_RHYTHM_SOURCE": "third", "PRIVATE_RELEASE_READY": "true",
+    "URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED": "entis",
+}
+_NATIVE_CONTROL_OFF = (
+    "ENTIS_COMPARE_CONTINUE", "ENTIS_COMPARE_NEW_GAME", "ENTIS_TITLE_ACCESSIBILITY",
+    "ENTIS_TITLE_WINDOW_ENTRY", "ENTIS_TITLE_WINDOW_LOCATOR", "ENTIS_PORT_CONTINUOUS",
+    "ENTIS_MEASURE_BGM", "ENTIS_RETURN_FROM_CONFIG", "HY_PORT_CONTINUOUS",
+    "HY_PORT_RHYTHM_ENTRY", "HY_TITLE_RELEASE_STATIC", "HY_OBSERVE_FIRST_KEY_WINDOW",
+    "HY_OBSERVE_TITLE_WGC", "HY_OBSERVE_FINAL_CANVAS", "HY_PAIRED_FIRST_L_GREAT",
+    "HY_PAIRED_FIRST_L_OBSERVATION", "HY_OBSERVE_FIRST_L_OPPORTUNITY",
+    "OWNED_ACCEPTANCE_TIMING", "OWNED_EXTENDED_CONTINUATION",
+)
+
+
+def _native_controls_allowed(env, platform):
+    return (platform == "nt" and all(env.get(k) == v for k, v in _NATIVE_CONTROL_SCOPE.items())
+            and all(env.get(k) == "false" for k in _NATIVE_CONTROL_OFF)
+            and all(not env.get(k) for k in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID",
+                    "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID",
+                    "SR_OPENING_EVIDENCE_PASSPHRASE", "URGAL_PRIVATE_ASSETS_TOKEN",
+                    "URGAL_PRIVATE_ASSETS_PASSWORD")))
 
 
 def _isolated_dialogue_port_allowed(original, outcome, env):
@@ -339,10 +367,37 @@ def _port_input_only(game, godot, run, tree, *, acceptance_timing=False, extende
     return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run", "right": right}, 3
 
 
+def _native_control_explore(game, godot, run, tree, *, max_edges=3):
+    # This profile has no prescribed action route. Shared explore() chooses
+    # only the independent original's currently eligible semantic bindings.
+    from native.windows_entis_controls import IDENTITY, start_entis_original_controls
+
+    failure = _import_owned_port(godot, run)
+    if failure is not None:
+        return failure
+    profile = load_profile(io.BytesIO(json.dumps({
+        "schema": 1, "id": "entis_yosuga_original_led",
+        "left": IDENTITY,
+        "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+        "events": _ENTIS_NAMED_MODAL_EVENTS, "route": [{"expect": "scene.ready"}],
+    }).encode("ascii")))
+    catalog_samples = []
+    result = explore(profile,
+                     lambda: start_entis_original_controls(profile, game, report_catalog=catalog_samples.extend),
+                     lambda: start_entis_authored_input_port(godot, profile, game,
+                                                              port_tree=tree, named_modal=True),
+                     max_edges=max_edges, max_depth=1, prepare_right_first=True,
+                     report_extra_actions=True)
+    result["left_catalog"] = {"catalog_complete": False, "samples": catalog_samples[:9]}
+    return result, {"pass": 0, "diff": 1, "not_run": 3}[result["status"]]
+
+
 def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_original_trace=None,
                   port_continuous=False, acceptance_timing=False, extended_continuation=False):
     right_title = route == RIGHT_TITLE_ROUTE
-    if ((route not in ROUTE_PROFILES and not right_title) or (right_title and prior_original_trace is not None)
+    native_controls = route == NATIVE_CONTROL_ROUTE
+    if ((route not in ROUTE_PROFILES and not right_title and not native_controls) or (right_title and prior_original_trace is not None)
+            or (native_controls and prior_original_trace is not None)
             or (port_continuous and not right_title) or (acceptance_timing and not port_continuous)
             or type(extended_continuation) is not bool
             or (extended_continuation and (not port_continuous or acceptance_timing))):
@@ -352,7 +407,9 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
         return {"status": "not_run", "first": {"kind": "unexpected_port_codec"}}, 2
     if needs_codec and os.name == "nt" and windows_codec is None:
         return {"status": "not_run", "first": {"kind": "entis_codec_unavailable"}}, 2
-    if not port_continuous:
+    if native_controls and not _native_controls_allowed(os.environ, os.name):
+        return _not_run("native_control_scope_unverified")
+    if not port_continuous and not native_controls:
         return _compare_staged(game, godot, run, route=route, windows_codec=windows_codec,
                                prior_original_trace=prior_original_trace)
     # The input filter has no separate loose-file pin. Stage it from the
@@ -366,7 +423,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
             except (OSError, ValueError, zipfile.BadZipFile):
                 return _not_run("port_stage_unverified")
             result = _compare_staged(staged_game, godot, run, route=route, windows_codec=windows_codec,
-                                     prior_original_trace=None, port_continuous=True, acceptance_timing=acceptance_timing,
+                                     prior_original_trace=None, port_continuous=port_continuous, acceptance_timing=acceptance_timing,
                                      extended_continuation=extended_continuation)
     except OSError:
         return _not_run("port_cleanup_unverified")
@@ -376,6 +433,7 @@ def compare_owned(game, godot, run, *, route="title", windows_codec=None, prior_
 def _compare_staged(game, godot, run, *, route, windows_codec, prior_original_trace, port_continuous=False,
                     acceptance_timing=False, extended_continuation=False):
     right_title = route == RIGHT_TITLE_ROUTE
+    native_controls = route == NATIVE_CONTROL_ROUTE
     # Preserve historical timeout behavior for other profiles. First
     # dialogue and right-only Title label timeouts at their own subprocess
     # boundary without surfacing TimeoutExpired argv, output, or stderr.
@@ -388,7 +446,7 @@ def _compare_staged(game, godot, run, *, route, windows_codec, prior_original_tr
             return error
 
     needs_codec = route != "title"
-    if not right_title:
+    if not right_title and not native_controls:
         profile_path = HERE / "profiles" / ROUTE_PROFILES[route]
         with profile_path.open("rb") as f:
             profile = load_profile(f)
@@ -401,7 +459,7 @@ def _compare_staged(game, godot, run, *, route, windows_codec, prior_original_tr
         clean = command(["git", "diff", "--quiet", "HEAD", "--"], 10)
         if clean.returncode:
             return _not_run(phase_failure)
-        if not right_title:
+        if not right_title and not native_controls:
             profile["right"]["fingerprint"] = tree
         phase_failure = "unsupported_game_build"
         for relative, expected in (("yosuga.exe", native.EXE_SHA256),
@@ -422,6 +480,8 @@ def _compare_staged(game, godot, run, *, route, windows_codec, prior_original_tr
         return {"status": "not_run", "first": {"kind": "port_prepare_timeout"}}, 2
     if prepared.returncode:
         return {"status": "not_run", "first": {"kind": "port_prepare_failed"}}, 2
+    if native_controls:
+        return _native_control_explore(game, godot, run, tree)
     if right_title:
         if port_continuous:
             return _port_input_only(game, godot, run, tree, acceptance_timing=acceptance_timing,
@@ -542,7 +602,7 @@ def main():
     cli.add_argument("game", type=Path)
     cli.add_argument("godot", type=Path)
     cli.add_argument("run", type=Path)
-    cli.add_argument("--route", choices=(*ROUTE_PROFILES, RIGHT_TITLE_ROUTE), default="title")
+    cli.add_argument("--route", choices=(*ROUTE_PROFILES, RIGHT_TITLE_ROUTE, NATIVE_CONTROL_ROUTE), default="title")
     cli.add_argument("--port-continuous", action="store_true",
                      help="opt-in owned port_title probe; supply the pinned source ZIP instead of a staged game")
     cli.add_argument("--owned-acceptance-timing", action="store_true",
@@ -559,7 +619,7 @@ def main():
     failure = "port_inputs_unavailable" if a.route == RIGHT_TITLE_ROUTE else "capture_unavailable"
     try:
         # Preserve the source archive's own symlink check in the pinned stager.
-        game = a.game.absolute() if a.port_continuous else a.game.resolve(strict=True)
+        game = a.game.absolute() if a.port_continuous or a.route == NATIVE_CONTROL_ROUTE else a.game.resolve(strict=True)
         resolved = game, a.godot.resolve(strict=True), a.run.resolve(strict=True)
         failure = "capture_unavailable"
         summary, rc = compare_owned(*resolved, route=a.route, windows_codec=a.windows_codec,

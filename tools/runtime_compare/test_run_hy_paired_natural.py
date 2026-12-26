@@ -1843,13 +1843,53 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertIn("$portRows.Count -eq 1", branch)
         self.assertIn("$portExit -eq 3", branch)
         self.assertNotIn("Write-Output", branch)  # Nothing is emitted until the outer private cleanup.
-        for forbidden in ("capture_entis_inline", "pip", "curl.exe", "upload-artifact", "GITHUB_OUTPUT"):
+        for forbidden in ("capture_entis_inline", "pip", "curl.exe", "upload-artifact", "GITHUB_OUTPUT",
+                          "Install-NativeInlineProvider"):
             self.assertNotIn(forbidden, branch)
         self.assertIn("'ENTIS_PORT_TITLE={\"comparison\":\"not_run\",\"original\":\"not_run\"", branch)
         self.assertIn("exit 2", branch)
-        self.assertLess(after_stage.index("--route port_title"), after_stage.index("windows_inline_requirements.txt"))
+        original_install = "            if (!$hyPortSmoke) {\n              Install-NativeInlineProvider"
+        self.assertLess(after_stage.index("--route port_title"), after_stage.index(original_install))
+        self.assertIn("exit 0", branch)  # The port-only positive receipt returns before the original provider.
+        provider = WORKFLOW.split("          function Install-NativeInlineProvider {", 1)[1].split(
+            "          $run = Join-Path", 1)[0]
+        pinned = "-r tools/runtime_compare/native/windows_inline_requirements.txt"
+        self.assertIn("--isolated install --disable-pip-version-check --no-deps --only-binary=:all: "
+                      "--require-hashes --index-url https://pypi.org/simple " + pinned, provider)
+        self.assertEqual(WORKFLOW.count(pinned), 1)
+        self.assertIn("NATIVE_PROFILE=INLINE_PROVIDER_UNAVAILABLE", provider)
+        self.assertIn("exit 2", provider)
         self.assertLess(WORKFLOW.index("ENTIS_PORT_TITLE=PRIVATE_CLEANUP_UNVERIFIED"),
                         WORKFLOW.index("Write-Output $entisPortReceipt"))
+
+    def test_entis_original_led_admits_only_private_source_and_installs_provider_on_its_own_branch(self):
+        config = {"profile": "entis-yosuga-original-led", "entis_config_source": "private-release",
+                  "hy_rhythm_source": "third"}
+        self.assertTrue(self.gate("capture", settings=config, relay="skipped", entis_cache="skipped"))
+        bool_flags = re.findall(r"(?m)^      (\w+):\n        description:[^\n]+\n"
+                                r"        type: boolean\n        default: false$", WORKFLOW)
+        conflicts = [{flag: True} for flag in bool_flags]
+        conflicts += [{"entis_config_source": source} for source in ("drive", "cache", "warm-cache", "warm-draft")]
+        conflicts += [{"hy_rhythm_source": source} for source in ("primary", "alternate", "cache", "private-release")]
+        conflicts += [{"hy_sealed_logs_run_id": 1}]
+        for bad in conflicts:
+            self.assertFalse(self.gate("capture", settings={**config, **bad}), bad)
+        for auth in ({"event_name": "pull_request"}, {"event_name": "pull_request_target"},
+                     {"actor": "other"}, {"triggering_actor": "other"}, {"repository": "fork/urgal"},
+                     {"ref": "refs/heads/other"}):
+            self.assertFalse(self.gate("capture", settings=config, auth=auth), auth)
+        for job in ("hy_cache_relay", "entis_cache_seed", "read_sealed_hy_logs"):
+            self.assertFalse(self.gate(job, settings=config), job)
+        launch = WORKFLOW.split("- name: Run the selected owned game profile", 1)[1]
+        branch = launch.split("            if ($entisOriginalLed) {", 1)[1].split(
+            "            if ($entisPortContinuous) {", 1)[0]
+        command = 'compare_entis_owned.py "$zip" "$godot" "$run" --route original_led --windows-codec "$codec"'
+        self.assertIn(command, branch)
+        self.assertLess(branch.index("Install-NativeInlineProvider"), branch.index(command))
+        self.assertIn("$env:URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED = 'entis'", branch)
+        self.assertIn("exit $LASTEXITCODE", branch)
+        self.assertNotIn("curl.exe", branch)
+        self.assertLess(launch.index(command), launch.index('tools/runtime_compare/$stage'))
 
     def test_hy_port_continuous_is_only_owned_port_smoke_exact_cache(self):
         config = {"profile": "hy-sr-port-authored-smoke", "hy_rhythm_source": "cache",

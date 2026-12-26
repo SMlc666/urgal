@@ -1,0 +1,196 @@
+# Entis native control discovery: pinned compiled ABI
+
+This is the native **Entis-specific** input/command profile for the Yosuga
+PE32 executable (1,445,944 bytes, SHA-256
+`dcfda53443f02fead45a1bee1ae6998e75c2f499cc046f76548dc85614bf4aaf`).
+The exact connected archive was authenticated and only the executable
+staged by the existing static-only path. A decoded x86 instruction walk
+and file-backed method/vtable tables established the relations below.
+No game was launched, no script or media was inspected, and no live
+control census or comparison was performed. Use **module-relative RVAs**;
+object-field offsets are separate. The compiled owner and lock relations
+resolve the earlier static uncertainty in [the native anchor notes](ENTIS_NATIVE_ANCHOR.md#native-input-owner-next-read-only-qualification);
+they do not replace the runtime identity checks.
+
+## A real Window owns the dispatch tree and the command queue
+
+| Compiled site (RVA) | Relation |
+| --- | --- |
+| `0x466e4–0x46728` | Script Window object W has primary vtable `0x12ae60`, script-facing native Sprite facet W+0x118 (vtable `0x12ad50`), and queue reference W+0x55c. |
+| `0x46f60–0x46fb3` | Factory creates a 0x1c4-byte native queue/window object Q with primary vtable `0x12ac08` and secondary facet Q+0x16c (vtable `0x12abbc`). |
+| `0x46aec`, `0x469db–0x469e3`, `0x46b88–0x46b90` | W stores Q at +0x55c; Q+0x1b8 points back to W; primary virtual +0x3c attaches W+0x118 to Q with priority zero. |
+| `0x46c7c–0x46c90` | Teardown releases Q and clears W+0x55c. Pointer identity alone cannot survive this lifetime. |
+| `0x485c3–0x485d5`, `0x48600–0x48615` | Accepted native Window.GetCommand branches load Q from W+0x55c and call the real queue helper `0x5bcc0`. |
+| secondary vtable `0x12abbc+0x1c`, `0x462f4` | The compiled window-message method at `0x46240` calls the common native handler `0x5b050`. |
+| `0x5b0a5–0x5b0b4` | Common handler derives Q as secondary facet (EBX) minus 0x16c in ESI, and loads the supplied window wrapper's HWND at +4. |
+| `0x5b0d2`, `0x5b0d8` | Calls Q primary virtual +0xf4 then enters the locked message path. At post-call site ESI is Q, EBX is its secondary facet, EBP is the Win32 message. |
+
+Q is not a guessed UIA window or a handle inferred from a title.
+Its actual mouse dispatch and its queue both operate on this same
+native receiver. Confirm the reciprocal W↔Q identity, vtables and
+owned HWND in the running process before reading a control tree.
+
+### Lock and lifetime
+
+Q+0x180 stores the mutex created at `0x5ad8c–0x5ad9d`. Its primary
+vtable slots +0xf4/+0xf8 are `0x5c040` and `0x5c0c0`.
+The two actual WaitForSingleObject returns inside the lock are
+`0x5c077` and `0x5c0a5`. Require an observed `WAIT_OBJECT_0`
+(0) for this exact mutex, Q, thread and enclosing lock invocation:
+the native wrapper maps non-timeout failures to zero as well, so a
+zero wrapper return is **not** proof. The separate paint/timer event
+wait at `0x5b08a` is not this mutex. The queue peek/pop path
+`0x5bdf0` similarly takes this lock at `0x5be29` and enters locked
+work at `0x5be2f`, but can return on event timeout before taking the
+lock. Never walk a tree at arbitrary GetCommand entry or after unlock.
+
+Start with the message-side post-lock seam, a bounded read-only
+snapshot that expires on owner/tree mutation or a fresh observation.
+No arbitrary native method invocation, mutation, command injection,
+or global UI lock guess is needed. Runtime hook capability remains
+unqualified until the lock return and owner relationship are observed
+in the actual build.
+
+## Live Sprite offers and real input
+
+The script Sprite method-name array at `0x14dd48`, descriptor
+`0x1298d8`, initializer `0x836cb–0x83b52` and dispatch
+`0x86770–0x867b3` resolve to an eight-byte
+{callback, this adjustment} table at `0x157bd8`. This is an independent
+compiled check of control operations, not a fixed game route:
+
+| Method | Callback RVA |
+| --- | --- |
+| IsVisible / GetRectangle | `0x8a050` / `0x8a220` |
+| AddSprite / DetachSprite / DetachAllSprite | `0x8bf10` / `0x8c0d0` / `0x8c200` |
+| GetSpriteID / SetSpriteID | `0x8d4c0` / `0x8d5d0` |
+| Enable / IsEnabled | `0x8d720` / `0x8da60` |
+| IsHitSprite / GetSpriteAtPoint | `0x8ea50` / `0x8ed90` |
+| SendCommand | `0x90a80` |
+
+The underlying native child accessors `0xb6180` / `0xb6190` read
+Sprite+0xdc (count), Sprite+0xd8 (array of pointers to eight-byte
+records), each record +0 (priority), +4 (child). Add at `0xb62b0`
+updates the child+8 parent pointer and child+4 priority;
+detach at `0xb6320` clears both the link and parent. The separate
+named index at Sprite+0x154/+0x158 is **not** the ordered live
+tree. Sprite ID descriptor +0x12c is returned by `0x5cbd0`.
+SetSpriteID's underlying setter `0x586c0` establishes data
++0x130, length +0x134, capacity +0x138. Only bounded validated
+technical control IDs are needed; no arbitrary script strings.
+
+For the first admitted classes, native Q and W facets have the
+above vtables. EButtonSprite constructor `0xc6532` sets
+`0x12daa8`; its +4 class getter is `0xc6390`.
+EScrollBarSprite has `0x12dbc8` and class getter `0xc7ea0`;
+it is a distinct control family, not an ordinary clickable button.
+On these known facets virtual +0x10 = `0xb4310`, which checks
+the visibility byte +0xc and opacity-related value +0x48 < 256;
+virtual +0x60 = `0x58780`, which reads enabled byte +0x140.
+The native picker also converts raw child pointers to the required
+ESprite interface through `0x5cea0`. Do not treat every raw child
+or unknown vtable as the qualified facet above. Unknown types,
+unverified casts, bad bounds, ambiguous IDs, or inconsistent
+parent links leave the relevant offer/catalog unknown.
+
+Actual normal input routes through Q (not an authored script call):
+WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP call primary virtual
++0x74/+0x84/+0x88 at `0x5b1c7`, `0x5b273`,
+`0x5b282` respectively. Their functions are `0x58890`,
+`0x58ab0`, `0x58b50`. They use captured/hover target fields
++0x14c/+0x148 or call native picker virtual +0xe8 = `0x59650`.
+The picker walks the actual ordered children and calls virtual
+visibility +0x10, enabled +0x60 when requested, hit +0x70.
+EButtonSprite hit +0x70 = `0xc6920` uses the inverse
+transform, real bounds and alpha-mask check; a rectangle center
+or a visible/enabled flag **alone** does not establish a hit.
+Record the actual recursively selected enabled leaf and require
+the intended leaf on normal down/up, with capture state and owner
+generation respected. Do not use static screen coordinates or call
+SendCommand to bypass real dispatch.
+
+## Acceptance is real consumption, not a button callback
+
+Ordinary eligible EButtonSprite release virtual +0x88
+(`0xc6c00`) checks enabled and button state +0x238; its ordinary
+branch `0xc6c87–0xc6ca4` sends the native leaf, notification 0
+and parameter 0 through +0xa4. Other styles have other branches.
+Base +0xa4 = `0x58ed0` forwards through actual parent;
+Q overrides +0xa4 = `0x5b580`, can forward upstream depending
+on its +0x198 state, or builds leaf ID and ancestor-qualified ID
+(`0x5b673–0x5b683`) and queues a WndSpriteCmd under its lock
+(`0x5b6c1–0x5b729`). Confirm actual queue/owner:
+forwarded, filtered, held or canceled input is not acceptance.
+
+WndSpriteCmd vtable is `0x12af20`. It contains two embedded
+wide-string descriptors at +4 and +0x14 (data pointers +8/+0x18,
+lengths +0xc/+0x1c, capacities +0x10/+0x20), notification +0x24,
+parameter +0x28. The real queue helper `0x5bcc0` copies a successful
+record to the caller; its underlying `0x5bdf0` only pops on the
+consume flag (branch `0x5beb1`, removal call `0x5bebb`).
+Accepted caller `0x4861b–0x4865e` then copies into the native
+script fields named strID, strFullID, nNotification, nParameter.
+Observe success, consuming=true, matching actual leaf/full ID,
+notification/parameter and the resumed typed interpreter state.
+A queue peek, timeout, callback or unrelated poll cannot certify.
+Do not force checkbox or scrollbar notifications into ordinary
+button acceptance; qualify their actual separate routing first.
+
+## Use the common original-led explorer without a common engine ABI
+
+The independent Entis profile can implement the existing generic
+`compare.explore` contract without changing the shared explorer:
+1. Start an owned fingerprint-qualified original. Expose adapter header
+   only after native owner/context qualification.
+2. At the verified locked seam collect bounded live known-class candidates
+   and fresh native context/offer generation, mapping qualified native
+   IDs to this profile's semantics only. Observe the current typed
+   Window/VM state and candidate enabled actions; keep
+   `catalog_complete: false` until actual coverage is established.
+3. Lease each action to its current owner/tree generation. Use a normal
+   owned input action; qualify the true hit and release leaf, matched
+   consuming queue receipt and typed copyback; otherwise no accepted
+   action. Establish the next fresh settled interpreter/Window view,
+   using the existing script-context/frame relationship, not a fixed
+   title continuation. The port independently supplies its own action
+   and corresponding states.
+4. Use the generic explorer's closed trace and fresh observation to
+   compare actions; unknown semantics remain incomplete, not equal
+   and not terminal. Do not share the Hy or Siglus layout or profile.
+
+This resolves a compiled source chain from native registration and
+control tree to input, queue and script receipt. A live original-led
+catalog, runtime action discovery/acceptance and paired comparison
+remain **not run**.
+
+## First original-led implementation
+
+The owned Windows `compare_entis_owned.py --route original_led` lane
+accepts the authenticated Entis ZIP (not a loose game directory). It
+reuses the existing private-Release owner/main workflow, exact archive
+staging, Frida-owned suspended process, Win32 normal pointer helper,
+codec preparation and independent named-modal Godot session. The
+shared `compare.explore` selects the original's current offers, not a
+scenario list; the first bounded run explores title and up to two
+observed ordinary button edges. There is no fixed title click point.
+The original profile knows two existing technical IDs (`ID_CONFIG`
+and `ID_CONTINUE`), with live tree-derived candidate geometry and a
+true native hit/down/up gate. Full command ID is matched between the
+actual producer and consumer internally; neither the string nor memory
+addresses/geometry/handles appear in comparison output. The next
+existing typed title/modal poll is classified independently of the
+action, after the native callback and copyback close. A failure or
+unknown state cannot produce a completed action trace.
+
+The current right named-modal session does not qualify source-driven
+Start/Story advance, so these are deliberately not guessed. Partial
+catalog observations from the closed original session separate
+unmapped eligible buttons, unverified subtrees, and other visible
+enabled structural leaves (not asserted to be controls). These
+counts are not fake actions or a complete census. In generated
+tests, the actual production hook callbacks drive the shared
+adapter's acceptance gates and a separate common-explorer test
+selects only the left offer. The tests use generated memory and
+normal-wire fixtures; they do not establish the x86 inline
+relocation, real game tree geometry, runtime receipt, rendering or
+original/port parity. Those require the actual admitted Windows run.

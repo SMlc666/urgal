@@ -1,0 +1,262 @@
+"""Asset-free tests of the native Entis adapter and common explorer integration."""
+from contextlib import contextmanager
+from copy import deepcopy
+from pathlib import Path
+import shutil
+import subprocess
+from threading import Event
+import unittest
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
+import sys
+
+from compare import Refused, _stream, accepted_action
+from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _entis_named_modal_state
+from compare_entis_owned import (_native_control_explore, _native_controls_allowed,
+                                 _NATIVE_CONTROL_SCOPE, _NATIVE_CONTROL_OFF)
+from native.windows_entis_controls import NativeControls, IDENTITY, _snapshot, start_entis_original_controls
+
+HERE = Path(__file__).resolve().parent
+TITLE = {"scene": "title", "modal_depth": 0, "modal_kind": "none"}
+CONFIG = {"scene": "front_modal", "modal_depth": 1, "modal_kind": "config"}
+
+
+class RPC:
+    def __init__(self, *, deny=None):
+        self.gen, self.state, self.phase, self.deny = 1, TITLE, "idle", deny
+        self.enabled = ["config"]
+        self.requests = []
+
+    def controlssnapshot(self):
+        return {"generation": self.gen, "hwnd": 7, "state": deepcopy(self.state),
+                "offers": [{"name": name, "x": 137, "y": 249} for name in self.enabled],
+                "coverage": {"unmapped_buttons": 3, "unverified_subtrees": 1, "other_leaves": 2}}
+
+    def controlsbegin(self, gen, name, hwnd):
+        self.requests.append((gen, name, hwnd))
+        self.phase = "moving"
+        return self.deny != "begin"
+
+    def controlsresult(self, gen):
+        if self.deny == "receipt" and self.phase == "accepted":
+            return "refused"
+        return self.phase
+
+    def controlspermit(self, gen, phase):
+        return self.deny != phase and self.phase == phase
+
+
+def native(rpc, *, foreground=7, owns=True):
+    t = [0.]
+
+    def tap(pid, *, before_press, before_release, **kwargs):
+        assert pid == 12 and kwargs == {"size": (800, 600), "point": (137, 249),
+                                      "expected_window": 7, "recheck": True,
+                                      "uncoalesced_move": True}
+        rpc.phase = "hover"
+        if not before_press():
+            return "no-hover"
+        rpc.phase = "held"
+        if not before_release():
+            return "no-down"
+        rpc.phase = "accepted"
+        rpc.gen += 1
+        rpc.state, rpc.enabled = CONFIG, []
+        return None
+
+    def pause(dt):
+        t[0] += dt
+
+    return NativeControls(12, rpc, Event(),
+                          foreground=foreground if callable(foreground) else lambda _: foreground,
+                          owns=lambda pid, hwnd: owns and pid == 12 and hwnd == 7,
+                          tap=tap, clock=lambda: t[0], pause=pause)
+
+
+class EntisNativeControlsTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node required for generated Gum fixture")
+    def test_production_hooks_and_negative_controls(self):
+        subprocess.run([shutil.which("node"), str(HERE / "test_entis_native_controls.js")],
+                       check=True, timeout=15, capture_output=True)
+
+    def test_private_original_led_scope_refuses_wrong_source_or_mixed_flags(self):
+        good = {**_NATIVE_CONTROL_SCOPE, **dict.fromkeys(_NATIVE_CONTROL_OFF, "false")}
+        self.assertTrue(_native_controls_allowed(good, "nt"))
+        self.assertFalse(_native_controls_allowed(good, "posix"))
+        for key in _NATIVE_CONTROL_SCOPE:
+            with self.subTest(key=key):
+                self.assertFalse(_native_controls_allowed(good | {key: "unverified"}, "nt"))
+        for key in _NATIVE_CONTROL_OFF:
+            with self.subTest(key=key):
+                self.assertFalse(_native_controls_allowed(good | {key: "true"}, "nt"))
+        for key in ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID",
+                    "HY_ALTERNATE_DRIVE_ID", "SR_OPENING_EVIDENCE_PASSPHRASE",
+                    "URGAL_PRIVATE_ASSETS_TOKEN", "URGAL_PRIVATE_ASSETS_PASSWORD"):
+            with self.subTest(key=key):
+                self.assertFalse(_native_controls_allowed(good | {key: "fixture"}, "nt"))
+
+    def test_snapshot_schema_never_exports_pid_hwnd_or_coordinates(self):
+        rpc = RPC()
+        session = native(rpc)
+        self.assertEqual(session.observe(),
+                         {"state": _entis_named_modal_state(TITLE), "enabled": ["config"],
+                          "terminal": False, "catalog_complete": False})
+        for updates in ({"generation": True}, {"hwnd": 0}, {"offers": [
+                {"name": "config", "x": 0, "y": 249}]}, {"offers": [
+                {"name": "foreign", "x": 137, "y": 249}]},
+                {"offers": [{"name": "config", "x": 137, "y": 249}] * 2},
+                {"state": CONFIG}, {"extra": 1}):
+            with self.subTest(updates=updates):
+                with self.assertRaises(Refused):
+                    _snapshot(rpc.controlssnapshot() | updates)
+        with self.assertRaises(Refused):
+            native(rpc, owns=False).observe()
+        background = native(rpc, foreground=8)
+        self.assertEqual(background.observe()["enabled"], ["config"])
+        with self.assertRaises(Refused):
+            with background.actions["config"]():
+                self.fail("background observation must not authorize input")
+        self.assertEqual(rpc.requests, [])
+
+    def test_old_callback_cannot_click_new_generation(self):
+        rpc = RPC()
+        session = native(rpc)
+        session.observe()
+        action = session.actions["config"]
+        rpc.gen += 1
+        with self.assertRaises(Refused):
+            with action():
+                self.fail("stale acceptance")
+        self.assertEqual(rpc.requests, [])
+
+    def test_no_trace_for_failed_hover_down_or_consumption(self):
+        for phase in ("begin", "hover", "held", "receipt"):
+            with self.subTest(phase=phase):
+                rpc = RPC(deny=phase)
+                session = native(rpc)
+                session.observe()
+                with self.assertRaises(Refused):
+                    with session.actions["config"]():
+                        self.fail("rejected native action produced a trace")
+
+    def test_hung_rpc_retires_session_without_another_call(self):
+        from time import monotonic
+        entered, release = Event(), Event()
+        class Hung:
+            calls = 0
+            def controlssnapshot(self):
+                self.calls += 1
+                entered.set()
+                release.wait(2)
+                return None
+        rpc = Hung()
+        session = native(rpc)
+        started = monotonic()
+        try:
+            with self.assertRaises(Refused):
+                session._rpc("controlssnapshot", seconds=.03)
+            self.assertTrue(entered.is_set())
+            self.assertLess(monotonic()-started, .5)
+            with self.assertRaises(Refused):
+                session._rpc("controlssnapshot")
+            self.assertEqual(rpc.calls, 1)
+        finally:
+            release.set()
+            self.assertTrue(session.waiter.reap_after_close())
+
+    def test_initialize_waits_for_owned_foreground_without_forcing(self):
+        states = iter([8, 8, 7, 99])
+        session = native(RPC(), foreground=lambda _: next(states))
+        session.initialize()
+        self.assertEqual(session.observe()["enabled"], ["config"])
+        with self.assertRaises(Refused):
+            with session.actions["config"]():
+                self.fail("no input without foreground after initial readiness")
+
+    def test_cleanup_does_not_kill_already_terminated_pid(self):
+        class Gone(Exception):
+            pass
+        for reason, should_kill in (("process-terminated", False), ("application-requested", True)):
+            with self.subTest(reason=reason):
+                device, attached, script = Mock(), Mock(), Mock()
+                device.spawn.return_value = 123
+                device.attach.return_value = attached
+                attached.create_script.return_value = script
+                attached.is_detached = False
+                script.exports_sync.controlsinstall.return_value = True
+                frida = SimpleNamespace(__version__="17.25.2", get_local_device=lambda: device,
+                                        ProcessNotFoundError=Gone)
+                original = Mock(catalog={})
+                with patch.dict(sys.modules, {"frida": frida}), \
+                     patch("native.windows_entis_controls.os", SimpleNamespace(name="nt")), \
+                     patch("native.windows_entis_controls._verify", return_value=(HERE, HERE/"fixture.exe")), \
+                     patch("native.windows_entis_controls.NativeControls", return_value=original):
+                    with start_entis_original_controls({"left": IDENTITY}, HERE):
+                        detached = attached.on.call_args.args[1]
+                        detached(reason)
+                        attached.is_detached = True
+                if should_kill:
+                    device.kill.assert_called_once_with(123)
+                else:
+                    device.kill.assert_not_called()
+                attached.detach.assert_not_called()
+
+    def test_common_explorer_chooses_original_offer_and_closes_real_adapter(self):
+        starts = []
+        focus = [7]
+        @contextmanager
+        def left(profile, _game, *, report_catalog):
+            self.assertEqual(profile["left"], IDENTITY)
+            rpc = RPC()
+            focus[0] = 7
+            session = native(rpc, foreground=lambda _: focus[0])
+            starts.append(rpc)
+            yield session
+            report_catalog(list(session.catalog.values()))
+
+        @contextmanager
+        def right(_godot, profile, _game, *, port_tree, named_modal):
+            self.assertTrue(named_modal)
+            self.assertEqual(profile["right"], {"adapter": ENTIS_NAMED_MODAL_ADAPTER,
+                                                "fingerprint": port_tree})
+            class Port:
+                header = {"schema": 1, **profile["right"], "status": "ready"}
+                state = TITLE
+                def observe(self):
+                    return {"state": _entis_named_modal_state(self.state),
+                            "enabled": ["config", "continue"] if self.state == TITLE else ["cancel_request"],
+                            "terminal": False, "catalog_complete": False}
+
+                @contextmanager
+                def act(self):
+                    self.state = CONFIG
+                    # The right child now gets foreground; original read-only
+                    # observations must still corroborate its own HWND/tree.
+                    focus[0] = 99
+                    yield _stream(self.header, accepted_action("config"),
+                                  _entis_named_modal_state(self.state), {"end": True})
+
+                @contextmanager
+                def forbidden(self):
+                    raise AssertionError("port-only offer must never be selected")
+                    yield
+
+            port = Port()
+            port.actions = {"config": port.act, "continue": port.forbidden,
+                            "cancel_request": port.forbidden}
+            yield port
+
+        with patch("compare_entis_owned._import_owned_port", return_value=None), \
+             patch("native.windows_entis_controls.start_entis_original_controls", left), \
+             patch("compare_entis_owned.start_entis_authored_input_port", right):
+            result, code = _native_control_explore(None, None, None, "1" * 40)
+        self.assertEqual(code, 3)  # partial, not a false parity verdict
+        self.assertEqual(result["left_catalog"]["samples"][0], {"scene": "title", "known_offers": 1,
+                         "unmapped_buttons": 3, "unverified_subtrees": 1, "other_leaves": 2})
+        action = next(r for r in result["results"] if r["path"] == ("config",))
+        self.assertEqual(action["action_window_status"], "pass")
+        self.assertTrue(any(rpc.requests == [(1, "config", 7)] for rpc in starts))
+
+
+if __name__ == "__main__":
+    unittest.main()

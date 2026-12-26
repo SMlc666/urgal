@@ -164,6 +164,21 @@ With ordinary `cache` selection, a missing exact cache still refuses before
 launch; with explicit private Release selection neither game cache nor Drive
 download is used.
 
+For the independent Entis native control profile, choose
+`profile=entis-yosuga-original-led`, `entis_config_source=private-release`
+and `hy_rhythm_source=third`; leave every unrelated observation/route
+flag off. The exact private ZIP and existing Windows codec preparation
+feed an owned original plus independent Godot session. The common
+explorer selects only currently discovered native semantic offers.
+The Entis profile verifies the actual native Sprite tree, normal
+pointer hit/command production and consumption, and fresh successor;
+it initially maps only the independently known Config and Continue
+buttons. Unknown eligible buttons, unqualified subtrees and other
+structural leaves are counted, not guessed or treated as absence.
+A closed action window is not a complete catalog or game parity;
+an incomplete result remains `not_run`. See
+[Entis compiled control ABI](../tools/runtime_compare/ENTIS_NATIVE_CONTROL_ABI.md).
+
 These immutable bundle identities are separate from the existing Siglus bundle:
 
 | Family | Private Release tag | Ordered ciphertext names | Independently pinned manifest Actions secret |
@@ -392,6 +407,10 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/runtime_compare/inspect_entis_title_static.py`: owner-dispatched exact-cache Entis static instruction locator. Opens only the pinned staged executable, starts no game, and emits only bounded status and build-relative review locations.
 - `tools/runtime_compare/test_inspect_entis_title_static.py`: generated PE32 and exact-stage regression controls for the offline Entis locator.
 - `tools/runtime_compare/native/windows_yosuga_accessibility.py`: passive bounded UI Automation property census of the launch-owned Windows Title, with no input or captured content.
+- `tools/runtime_compare/native/entis_yosuga_controls.js`: independent exact-build Entis native control-tree, lock, hit, produced/consumed command and fresh typed successor profile for the existing owner/main private Release original-led comparison; no UIA, fixed coordinate or whole-catalog claim.
+- `tools/runtime_compare/native/windows_entis_controls.py`: owned original Entis session adapter for the shared explorer, using the existing bounded synchronous RPC worker and ordinary pointer transport; exact HWND ownership, foreground input grant, source-qualified action leases and closed cleanup.
+- `tools/runtime_compare/test_entis_native_controls.js`: asset-free production-inline hook fixture for Entis native tree, real-hit, lock, command and successor acceptance guards; executed through the Python Runtime CI test.
+- `tools/runtime_compare/test_entis_native_controls.py`: asset-free shared-explorer, exact private route, background observation, bounded RPC and ownership/cleanup regressions; runs the generated production-inline JS fixture, never a stock game.
 - `tools/runtime_compare/drivers/hy_song_clef_pin.gd`: native bounded in-memory reference fingerprint for the owner-dispatched exact-cache Hy port smoke. Only the validated SHA-256 of the one clef BMP can reach the public log; no gameplay, audio, captures or original asset bytes are emitted by this driver.
 
 New files under `tools/` other than documentation and editor UIDs need a
