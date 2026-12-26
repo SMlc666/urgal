@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$Scratch)
+param([Parameter(Mandatory=$true)][string]$Scratch, [switch]$CheckSiglus)
 
 $ErrorActionPreference = 'Stop'
 $workspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
@@ -107,6 +107,35 @@ try {
     Run-Suite 'res://tests/kogado_hy/test_hy_srsys_flags.gd' '[PASS] SRSys: 64 independent bit roundtrips, native/wide intervals, failed replace'
     Run-Suite 'res://tests/test_hy_portable_save.gd' 'PASS hy_portable_save: cold resume and uniform native slot truncation rejection'
     Write-Output 'WINDOWS_HY_SAVES=PASS LOCKED_DESTINATION=PRESERVED REAL_REPLACEMENT=PASSED ORIGINAL_DATA=NOT_RUN'
+
+    if ($CheckSiglus) {
+        # Reuse the already imported project and compiled native host. The
+        # generated fixture builder is separate from the production Rust DLL.
+        $production = Join-Path $Scratch 'siglus-production-target'
+        $fixtures = Join-Path $Scratch 'siglus-fixtures-target'
+        & cargo build --locked --release --no-default-features --lib --manifest-path native/cores/siglus/Cargo.toml --target-dir $production
+        Require-Success 'Build production Windows Siglus core'
+        $core = Join-Path $production 'release/urgal_siglus_core.dll'
+        Copy-Item -LiteralPath $core -Destination $bin
+        & cargo build --locked --release --features test-fixtures --bin siglus_fixture_gen --manifest-path native/cores/siglus/Cargo.toml --target-dir $fixtures
+        Require-Success 'Build separate generated Siglus fixture tool'
+        $game = Join-Path $Scratch 'siglus-generated-game'
+        & (Join-Path $fixtures 'release/siglus_fixture_gen.exe') --engine siglus_explore_silent --out $game
+        Require-Success 'Create silent authored rectangle/wait fixture'
+        # Use the actual GUI executable, not the console wrapper which has
+        # a different PID. Only the generated fixture is passed to it.
+        $env:URGAL_WINDOWS_SIGLUS_GODOT = Join-Path $godotRoot 'Godot_v4.7-stable_win64.exe'
+        $env:URGAL_WINDOWS_SIGLUS_FIXTURE = $game
+        $env:URGAL_WINDOWS_SIGLUS_WORKSPACE = $workspace
+        $PSNativeCommandUseErrorActionPreference = $false
+        $receipt = & py -3.12 -B -m unittest discover -s tools/runtime_compare -p test_windows_client_pixels.py 2>&1
+        $code = $LASTEXITCODE
+        $receipt | ForEach-Object { Write-Output ([string]$_) }
+        if ($code -ne 0) { throw "Ordinary graphical Windows Siglus launch exited with code $code" }
+        if (-not ($receipt | Where-Object { $_.ToString() -cmatch '^WINDOWS_SIGLUS_NORMAL=PASS CORE_EXPORT=VERIFIED LAUNCHER=RUNNING VIEWPORT_RECT=VISIBLE OPTICAL_RECT=(VISIBLE|NOT_OBSERVED) ORIGINAL_DATA=NOT_RUN$' })) {
+            throw 'Ordinary graphical Windows Siglus launch did not emit its required receipt.'
+        }
+    }
 } finally {
     Pop-Location
     Remove-Item -LiteralPath $Scratch -Force -Recurse

@@ -91,6 +91,21 @@ class CiRoutes(unittest.TestCase):
                 self.assertEqual(self.selected("platform", "pull_request", paths=[path]), {"windows_save"})
         self.assertEqual(self.selected("platform", "workflow_dispatch", manual="windows_save"), {"windows_save"})
 
+    def test_normal_windows_siglus_launch_reuses_the_native_contract_only_when_selected(self):
+        for path in ("native/cores/siglus/Cargo.lock", "third_party/siglus_rs",
+                     "engines/siglus/siglus_engine.gd", "core/launcher/urgal_launcher.gd",
+                     "tools/runtime_compare/test_windows_client_pixels.py",
+                     "tests/siglus/normal_launch_viewport_witness.gd"):
+            with self.subTest(path=path):
+                self.assertIn("windows_siglus", self.selected("platform", "pull_request", paths=[path]))
+                self.assertNotIn("windows_siglus", self.selected("platform", "push", paths=[path]))
+        self.assertEqual(self.selected("platform", "workflow_dispatch", manual="windows_siglus"),
+                         {"windows_siglus"})
+        self.assertNotIn("windows_siglus", self.selected("platform", "pull_request",
+                                                        paths=["tests/test_hy_portable_save.gd"]))
+        self.assertEqual(self.selected("platform", "workflow_dispatch", manual="windows_save"),
+                         {"windows_save"})
+
     def test_a_general_doc_does_not_trigger_platform_probes(self):
         for group in self.rules:
             self.assertEqual(self.selected(group, "pull_request", paths=["docs/GENERAL.md"]), set())
