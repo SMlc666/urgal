@@ -578,10 +578,14 @@ while True:
                         if mode=="right_timeout":
                             # Local generated-only deadline control, not a production setting.
                             port._action_window=replace(port._action_window,receive_seconds=.1)
-                        original_play=port.actions["play"]
+                        original_act=port.act
 
                         @contextmanager
-                        def joined(*,on_submitted=None):
+                        def joined(name, *,on_submitted=None):
+                            if name != "play":
+                                with original_act(name,on_submitted=on_submitted) as rows:
+                                    yield rows
+                                return
                             self.assertEqual(port.history,["free_play"])
                             self.assertIsNone(original_children[0].poll())
                             self.assertIsNone(right_children[0].poll())
@@ -625,7 +629,7 @@ while True:
                                 elif mode in ("right_refused","right_timeout"):
                                     feed_natural()
                             try:
-                                with original_play(on_submitted=after_write) as rows:
+                                with original_act(name,on_submitted=after_write) as rows:
                                     if mode not in ("same","cleanup","parallel","wrong_worker","left_timeout"):
                                         feed_natural()
                                     if worker is not None:
@@ -634,7 +638,7 @@ while True:
                                     yield rows
                             finally:
                                 if worker is not None: worker.join(timeout=2)
-                        port.actions["play"]=joined
+                        port.act=joined
                         yield port
 
                 def source_clock():
@@ -1578,3 +1582,190 @@ class HyExplorerBootstrapTests(unittest.TestCase):
                 else:
                     self.assertEqual(result["comparison"], {"status": "not_run", "results": [deliberate]})
                 self.assertNotIn("/private", json.dumps(result))
+
+
+class GeneratedControlRPC:
+    """Independent generated typed-control source; not a stock runtime."""
+    def __init__(self, offers, *, fault=None):
+        self.offers = offers
+        self.state = ("title", "none")
+        self.generation = 1
+        self.armed = None
+        self.clicked = None
+        self.fault = fault
+        self.clicks = []
+
+    def request_control_view(self, generation):
+        if generation is not None and generation != self.generation:
+            return False
+        if generation is None:
+            self.armed = self.clicked = None
+        return True
+
+    def control_view(self):
+        if self.state not in self.offers:
+            return {"status": "unknown"}
+        return {"generation": self.generation, "catalog_complete": False,
+                "candidates": sorted(self.offers[self.state]),
+                "state": dict(zip(("scene", "selection"), self.state))}
+
+    def watch_control_click(self, generation, identity):
+        if generation != self.generation or identity not in self.offers[self.state]:
+            return False
+        self.armed = (generation, identity)
+        return True
+
+    def control_point(self, generation):
+        # Runtime-provided candidate point deliberately differs per generation.
+        return {"generation": generation, "point": [81 + generation, 44 + generation], "window": 99}
+
+    def control_hit(self, generation):
+        return self.fault != "hit" and self.armed is not None and self.armed[0] == generation
+
+    def control_click_result(self):
+        return self.clicked
+
+    def tap(self, pid, *, size, point, expected_window, recheck, uncoalesced_move, before_press, before_release):
+        assert pid == 91 and size == (640, 480) and point == (81 + self.generation, 44 + self.generation)
+        assert expected_window == 99 and recheck and uncoalesced_move
+        if not before_press() or not before_release():
+            return "native_input_refused"
+        generation, name = self.armed
+        self.clicks.append(name)
+        self.clicked = {"id": name if self.fault != "sender" else "ttitlemenu.btnstart", "generation": generation,
+                        "status": "native_click_observed", "host_attributed": False, "successor": "unobserved"}
+        if self.fault == "receipt_generation":
+            self.clicked["generation"] += 1
+        self.state = self.offers[self.state][name] if self.fault != "unknown_successor" else ("unknown", "none")
+        if self.fault != "stale_successor":
+            self.generation += 1
+        return None
+
+    def live(self):
+        return SimpleNamespace(pid=91, ui=SimpleNamespace(exports_sync=self), inbox=Queue(),
+                               overflow=Event(), detached=Event())
+
+
+class HyLiveControlAdmissionTests(unittest.TestCase):
+    offers = {("title", "none"): {"ttitlemenu.btnalbum": ("album", "page_1"),
+                                "ttitlemenu.btnfreeplay": ("song_select", "SR01"),
+                                "ttitlemenu.newbutton": ("title", "none")},
+              ("album", "page_1"): {"talbummenu.pagebtn2": ("album", "page_2")},
+              ("album", "page_2"): {"talbummenu.exitbtn": ("title", "none")},
+              ("song_select", "SR01"): {"tsongselectmenu.btnexit": ("title", "none")}}
+
+    def setUp(self):
+        self.profile = adapter.title_profile("1" * 40, control_catalog=True)
+
+    @contextmanager
+    def session(self, rpc, diagnostic=None):
+        with patch.object(adapter, "foreground_owned_client", return_value=99), \
+                patch.object(adapter, "tap_owned_client", side_effect=rpc.tap), \
+                patch.object(adapter, "sleep", return_value=None):
+            waiter = adapter.ClosedOfferWaiter()
+            try:
+                yield adapter.OriginalControlCatalog(rpc.live(), self.profile, waiter, diagnostic=diagnostic)
+            finally:
+                self.assertTrue(waiter.reap_after_close())
+
+    def test_fresh_click_and_successor_only_and_unknown_count(self):
+        rpc, diagnostic = GeneratedControlRPC(self.offers), {}
+        with self.session(rpc, diagnostic) as left:
+            self.assertEqual(left.observe()["enabled"], ["album", "free_play", "unmapped_control_2"])
+            self.assertNotIn("unmapped_control_2", left.actions)
+            stale = left.actions["album"]
+            with left.actions["album"]():
+                self.assertEqual(left.observe()["state"]["fields"], {"scene": "album", "selection": "page_1"})
+            with left.actions["album_page_two"]():
+                self.assertEqual(left.observe()["state"]["fields"], {"scene": "album", "selection": "page_2"})
+            with left.actions["album_exit"]():
+                self.assertEqual(left.observe()["state"]["fields"], {"scene": "title", "selection": "none"})
+            with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), stale():
+                self.fail("retired generation sent input")
+        self.assertEqual(rpc.clicks, ["ttitlemenu.btnalbum", "talbummenu.pagebtn2", "talbummenu.exitbtn"])
+        self.assertEqual(diagnostic, {"catalog_max_candidates": 3, "catalog_max_unmapped": 1,
+                                      "native_click_observed": 3, "fresh_successor_observed": 3})
+
+    def test_wide_native_config_catalog_remains_partial_and_unknown_not_dispatched(self):
+        state = ("config", "none")
+        refs = {"tconfigmenu.bgmvbtnl": state, "tconfigmenu.bgmvbtnr": state,
+                "tconfigmenu.btnexit": state,
+                **{f"tconfigmenu.generated{i}": state for i in range(42)}}
+        rpc = GeneratedControlRPC({state: refs})
+        rpc.state = state
+        @contextmanager
+        def left():
+            with self.session(rpc) as session:
+                self.assertEqual(len(session.observe()["enabled"]), 45)
+                yield session
+        @contextmanager
+        def right():
+            yield SimpleNamespace(header={"schema": 1, **self.profile["right"], "status": "ready"},
+                actions={}, observe=lambda: {
+                    "state": {"event": "scene.ready", "t_us": 0,
+                              "fields": {"scene": "config", "selection": "none"}},
+                    "enabled": [], "terminal": False, "catalog_complete": False})
+        report = explore(self.profile, left, right, max_edges=0, max_depth=1, report_extra_actions=True)
+        self.assertEqual(report["status"], "not_run", report)
+        self.assertIn({"at": (), "kind": "unsupported_action", "count": 42}, report["frontier"])
+        self.assertEqual(rpc.clicks, [])
+
+    def test_exit_and_external_ranking_are_discovered_not_automatically_activated(self):
+        offers = {k: dict(v) for k, v in self.offers.items()}
+        offers[("title", "none")].update({"ttitlemenu.btnnetranking": ("title", "none"),
+                                          "ttitlemenu.btnexit": ("title", "none")})
+        rpc = GeneratedControlRPC(offers)
+        with self.session(rpc) as left:
+            self.assertIn("internet_ranking", left.observe()["enabled"])
+            self.assertIn("quit_game", left.observe()["enabled"])
+            self.assertNotIn("internet_ranking", left.actions)
+            self.assertNotIn("quit_game", left.actions)
+        self.assertEqual(rpc.clicks, [])
+
+    def test_wrong_receipt_hit_or_unprojected_successor_never_accept(self):
+        for fault in ("hit", "sender", "receipt_generation", "unknown_successor", "stale_successor"):
+            with self.subTest(fault=fault):
+                rpc, diagnostic = GeneratedControlRPC(self.offers, fault=fault), {}
+                with self.session(rpc, diagnostic) as left:
+                    with self.assertRaises(Refused), left.actions["album"]():
+                        self.fail("unverified window yielded acceptance")
+                self.assertEqual(diagnostic.get("fresh_successor_observed", 0), 0)
+                if fault == "hit":
+                    self.assertEqual(rpc.clicks, [])
+                if fault in ("hit", "sender", "receipt_generation"):
+                    self.assertEqual(diagnostic.get("native_click_observed", 0), 0)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_shared_explorer_drives_actual_generated_right_from_native_contract(self):
+        from test_compare import _stage_hy_fixture
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        # This test is host-native wire fixture + actual production Godot,
+        # never a claim about a stock original process. No routes are fed to
+        # explore; its own discovered current offers choose both siblings.
+        offers = {k: dict(v) for k, v in self.offers.items()}
+        offers[("song_select", "SR01")] = {"tsongselectmenu.btnexit": ("title", "none")}
+        live, native = [], []
+        @contextmanager
+        def left():
+            rpc = GeneratedControlRPC(offers)
+            native.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self, rhythm="ready", album="open") as (project, game):
+            @contextmanager
+            def right():
+                with hy_port.start_hy_authored_pointer_port(self.godot, self.profile, game,
+                        port_tree=self.profile["right"]["fingerprint"], project=project,
+                        diagnostic=True, album_entry=True, rhythm_entry=True) as port:
+                    live.append(port)
+                    yield port
+            report = explore(self.profile, left, right, max_depth=2, max_edges=4,
+                             prepare_right_first=True, continuous=True, report_extra_actions=True)
+        expected = {("album",), ("album", "album_page_two"), ("free_play",), ("free_play", "exit")}
+        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"},
+                         expected, report)
+        self.assertEqual(report["status"], "not_run", report)
+        self.assertTrue(any(row.get("kind") == "unsupported_action" for row in report["frontier"]), report)
+        for port in live:
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode, 0)

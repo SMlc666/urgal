@@ -25,9 +25,10 @@ func _run() -> void:
 	var dialogue_timing := mode == "--hy-pointer-dialogue-diagnostic-v1"
 	var rhythm_window := mode == "--hy-pointer-rhythm-window-diagnostic-v1"
 	var natural_window := mode == "--hy-pointer-rhythm-natural-diagnostic-v1"
-	var rhythm := rhythm_window or natural_window or mode == "--hy-pointer-rhythm-diagnostic-v1"
+	var catalog := mode == "--hy-pointer-catalog-diagnostic-v1"
+	var rhythm := catalog or rhythm_window or natural_window or mode == "--hy-pointer-rhythm-diagnostic-v1"
 	var local_choice := mode == "--hy-pointer-local-choice-diagnostic-v1"
-	var album := mode == "--hy-pointer-album-diagnostic-v1"
+	var album := catalog or mode == "--hy-pointer-album-diagnostic-v1"
 	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing or rhythm or local_choice or album
 	var options := args.slice(3)
 	var extended := dialogue_timing and options == PackedStringArray([
@@ -56,8 +57,8 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS,
 		rhythm := false, local_choice := false, rhythm_window := false, album := false,
 		natural_window := false) -> Dictionary:
-	if album and (not continuous or diagnostic.is_empty() or timing or dialogue_timing or rhythm or local_choice \
-			or action_limit != OwnedWire.CONTINUATION_ACTIONS):
+	if album and (not continuous or diagnostic.is_empty() or timing or dialogue_timing or local_choice \
+			or rhythm_window or natural_window or action_limit != OwnedWire.CONTINUATION_ACTIONS):
 		return {}
 	if ((rhythm_window or natural_window) and (not continuous or not rhythm or diagnostic.is_empty()
 			or timing or dialogue_timing or local_choice or action_limit != OwnedWire.CONTINUATION_ACTIONS

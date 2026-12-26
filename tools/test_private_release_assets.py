@@ -372,6 +372,18 @@ class NativeProfileReleaseTests(unittest.TestCase):
             self.assertEqual(v.native_profile_main(platform="posix"), 2)
             constructor.assert_not_called()
 
+    def test_private_control_catalog_reuses_exact_hy_bundle_only(self):
+        env = self.env("/unused", "a" * 64)
+        env["GAME_PROFILE"] = "hy-sr-title-explore"
+        self.assertIs(v._native_profile_bundle(env, "nt"), v.HY_BUNDLE)
+        for field, value in (("GAME_PROFILE", "hy-sr-title-census"),
+                             ("GAME_PROFILE", "hy-sr-port-authored-smoke"),
+                             ("HY_RHYTHM_SOURCE", "cache"),
+                             ("ENTIS_CONFIG_SOURCE", "private-release"),
+                             ("GITHUB_REF", "refs/heads/other")):
+            with self.subTest(field=field, value=value), self.assertRaises(v.Refused):
+                v._native_profile_bundle({**env, field: value}, "nt")
+
     def test_private_profile_missing_manifest_and_part_failure_never_publish_zip(self):
         original = v.HY_BUNDLE
         plain, chunks, manifest = _fixture(bundle=original)

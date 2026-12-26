@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from canvas_phase_window import phase_action_rows, phase_events
-from compare import Refused, explore, load_profile, _stream, accepted_action
+from compare import Refused, explore, load_profile, _stream, accepted_action, read_trace
 from generated_explorer_pipe import (GENERATED_GODOT, HY_RETURN_PHASE_WINDOW, _GeneratedHyReturnPort,
                                      _audio_rows, _check, _visual_rows, generated_port)
 from hy_choice_generated import _ready as _choice_ready, choice_profile, replay_choice_recording, start_choice_port
@@ -297,6 +297,33 @@ def _choice_reference(profile, false_hole=False):
 
 
 class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
+    def test_unoffered_callback_cannot_dispatch_in_a_later_native_offer(self):
+        profile = load_profile(_stream({
+            "schema": 1, "id": "hy_generated_offer_lease",
+            "left": {"adapter": "hy_generated_reference", "fingerprint": "fixture-left"},
+            "right": {"adapter": "hy_generated_owned", "fingerprint": "fixture-right"},
+            "events": {"scene.ready": {"fields": {'scene': 'str', 'selection': 'str'}},
+                       "action.accepted": {"fields": {"name": "str"}}},
+            "route": [{"expect": "scene.ready"}],
+        }))
+        with generated_port("hy", _parse_state, profile, 0, []) as port:
+            self.assertNotIn("next", port.observe()["enabled"])
+            retired = port.actions["next"]
+            delayed = retired()  # Even a context created before the offer must not acquire the later lease.
+            with port.actions["free_play"]() as stream:
+                self.assertEqual(read_trace(profile, "right", stream)[0], accepted_action("free_play"))
+            current = port.observe()
+            self.assertIn("next", current["enabled"])
+            for revoked in (retired(), delayed):
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), revoked:
+                    self.fail("retired callback reached the current offered native control")
+                self.assertEqual(port.history, ["free_play"])
+                self.assertEqual(port.observe(), current)
+            with port.actions["next"]() as stream:
+                self.assertEqual(read_trace(profile, "right", stream)[0], accepted_action("next"))
+        self.assertEqual(port.history, ["free_play", "next"])
+        self.assertTrue(port._closed and port.proc.returncode == 0)
+
     def test_discovers_multiple_consecutive_real_actions_in_each_layout(self):
         for layout, expected in ((0, {"back", "exit", "next"}), (1, {"next"})):
             with self.subTest(layout=layout):

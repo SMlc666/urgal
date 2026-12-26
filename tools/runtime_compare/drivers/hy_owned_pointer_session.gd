@@ -50,8 +50,10 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	_story_enabled = story_enabled and not acceptance_timing
 	_story_timing = story_timing and _story_enabled
 	_rhythm_enabled = rhythm_enabled
-	_album_enabled = album_enabled and not _acceptance_timing and not _story_timing and not _rhythm_enabled \
-		and not choice_scope.is_valid()
+	# Ordinary Album and Play offers can share a session. An active rhythm
+	# measurement remains a separate, deliberately scoped experiment.
+	_album_enabled = album_enabled and not _acceptance_timing and not _story_timing and not choice_scope.is_valid() \
+		and not (_rhythm_enabled and (capture_rhythm.is_valid() or natural_return))
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
 		_capture_rhythm = capture_rhythm

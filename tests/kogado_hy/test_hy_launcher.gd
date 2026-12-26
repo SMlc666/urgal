@@ -39,7 +39,7 @@ func _initialize() -> void:
 		call_deferred("_run_owned_rhythm_return", args.slice(1))
 	elif not args.is_empty() and args[0] == "--generated-hy-owned-choice-v1":
 		call_deferred("_run_owned_choice_channel", args.slice(1))
-	elif args.size() in [2, 3] and args[0] == "--stage-generated-hy-title-fixture":
+	elif not args.is_empty() and args[0] == "--stage-generated-hy-title-fixture":
 		call_deferred("_stage_title_fixture", args.slice(1))
 	else:
 		call_deferred("_run")
@@ -480,7 +480,10 @@ static func _generated_rhythm_adp(samples: int) -> PackedByteArray:
 
 # One-way setup for testing the real child entry on the same generated assets.
 func _stage_title_fixture(args: PackedStringArray) -> void:
-	if args.size() > 2 or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled"]):
+	if args.is_empty() or args.size() > 3 \
+			or (args.size() == 3 and (args[1] not in ["--generated-rhythm-ready", "--generated-rhythm-disabled"]
+				or args[2] not in ["--generated-album-open", "--generated-album-disabled"])) \
+			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -490,9 +493,9 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 		quit(2)
 		return
 	var game := folder.path_join("game")
-	var rhythm := args[1].trim_prefix("--generated-rhythm-") if args.size() == 2 and args[1].begins_with("--generated-rhythm-") else ""
+	var rhythm := args[1].trim_prefix("--generated-rhythm-") if args.size() >= 2 and args[1].begins_with("--generated-rhythm-") else ""
 	var local_choices := args.size() == 2 and args[1] == "--generated-story-choices"
-	var album := args[1].trim_prefix("--generated-album-") if args.size() == 2 and args[1].begins_with("--generated-album-") else ""
+	var album := args[-1].trim_prefix("--generated-album-") if args.size() >= 2 and args[-1].begins_with("--generated-album-") else ""
 	_make_title_offer_fixture(game, true, not local_choices, 0, false, true, rhythm, album)
 	if local_choices:
 		_write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture.local_image())

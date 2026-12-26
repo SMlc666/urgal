@@ -1,0 +1,306 @@
+'use strict';
+
+// Pinned Hy adapter. No game method invocation or input. See HY_UI_PUMP_WIRE.md.
+function hySrControlCatalog() {
+    const PANEL = 0x5c9d20, BUTTON = 0x5c9e94;
+    const types = new Set([PANEL, BUTTON, 0x5ca008, 0x5ca484]);
+    const code = (p, n = 1) => p >= 0x401000 && p + n <= 0x57c400;
+    const image = (p, n) => code(p, n) || (p >= 0x57d000 && p + n <= 0x5dcc00);
+    const read16 = p => u8(p) | (u8(p + 1) << 8);
+    let wanted = null, snapshot = null, observation = 0, watched = null, result = null, pump = null;
+    const fail = () => { throw new Error('control_catalog_unverified'); };
+    const yes = p => flag(p) === 1;
+    function flag(p) {
+        const value = u8(p);
+        if (value !== 0 && value !== 1) fail();
+        return value;
+    }
+    function name(p) {
+        if (!image(p, 1)) fail();
+        const n = u8(p);
+        if (!n || n > 48 || !image(p + 1, n)) fail();
+        let text = '';
+        for (let i = 1; i <= n; i++) text += String.fromCharCode(u8(p + i));
+        if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(text)) fail();
+        return [text.toLowerCase(), n + 1];
+    }
+    function vmt(p) {
+        if (!image(p - 0x4c, 0x50) || u32(p - 0x4c) !== p) fail();
+        const size = u32(p - 0x28);
+        if (size < 0x24 || size > 0x10000) fail();
+        return size;
+    }
+    function membership(p) {
+        const begin = u32(p + 0x34), end = u32(p + 0x38), span = end - begin;
+        if (span < 0 || span > 256 || span % 4 || ((begin !== 0 || span) && !data(begin, span || 4))) fail();
+        return [begin, end];
+    }
+    function bindings(sender, cache) {
+        const callback = u32(sender + 0xb0), receiver = u32(sender + 0xb4);
+        if (!code(callback) || !data(receiver, 4)) return null;
+        const ownerVmt = u32(receiver);
+        // Published metadata is immutable on the pinned build. Decode only
+        // the live receiver type, once per bounded sample, never a screen list.
+        if (!cache.has(ownerVmt)) {
+            if (cache.size >= 16) fail();
+            let size, form, fields, methods;
+            try {
+                size = vmt(ownerVmt);
+                [form] = name(u32(ownerVmt - 0x2c));
+                const fieldTable = u32(ownerVmt - 0x38), methodTable = u32(ownerVmt - 0x34);
+                if (!image(fieldTable, 6) || !image(methodTable, 2)) fail();
+                const count = read16(fieldTable), cls = u32(fieldTable + 2), methodCount = read16(methodTable);
+                if (count > 128 || methodCount > 128 || !image(cls, 2)) fail();
+                const classCount = read16(cls);
+                if (!classCount || classCount > 32 || !image(cls, 2 + 4 * classCount)) fail();
+                const pointers = Array.from({length:classCount}, (_, i) => {
+                    const ref = u32(cls + 2 + 4 * i);
+                    if (!image(ref, 4)) fail();
+                    const type = u32(ref);
+                    vmt(type);
+                    return type;
+                });
+                fields = new Map();
+                const fieldOffsets = new Set(), fieldNames = new Set();
+                for (let p = fieldTable + 6, i = 0; i < count; i++) {
+                    if (!image(p, 7)) fail();
+                    const offset = u32(p), typeIndex = read16(p + 4), [field, n] = name(p + 6);
+                    if (offset < 4 || offset % 4 || offset > size - 4 || typeIndex >= pointers.length
+                        || fieldOffsets.has(offset) || fieldNames.has(field)) fail();
+                    fieldOffsets.add(offset); fieldNames.add(field);
+                    if (pointers[typeIndex] === BUTTON) fields.set(offset, field);
+                    p += 6 + n;
+                }
+                methods = new Set();
+                for (let p = methodTable + 2, i = 0; i < methodCount; i++) {
+                    if (!image(p, 7)) fail();
+                    const span = read16(p), target = u32(p + 2), [, n] = name(p + 6);
+                    if (span < 6 + n || span > 512 || !image(p, span) || !code(target) || methods.has(target)) fail();
+                    methods.add(target);
+                    p += span;
+                }
+            } catch (_) {
+                cache.set(ownerVmt, null);
+                return null;
+            }
+            cache.set(ownerVmt, {size, form, fields, methods});
+        }
+        const cls = cache.get(ownerVmt);
+        if (!cls || !cls.methods.has(callback) || !data(receiver, cls.size)) return null;
+        const matches = [...cls.fields].filter(([offset]) => u32(receiver + offset) === sender);
+        if (matches.length !== 1) return null;
+        const [[offset, field]] = matches, id = `${cls.form}.${field}`;
+        if (id.length > 64) return null;
+        return {id, identity: [sender, ownerVmt, receiver, offset, callback, u32(sender + 0xc)]};
+    }
+    function scope(owner, hyp, thread) {
+        return typed(owner, OWNER_TYPE, 0x3c) && typed(hyp, 0x58369c, 0x508)
+            && boundGlobal(OWNER_SLOT, OWNER_GLOBAL) === owner && boundGlobal(HYP_SLOT, HYP_GLOBAL) === hyp
+            && thread > 0 && u32(owner + 8) === thread && !yes(owner + 0xc);
+    }
+    function read(owner, hyp, thread) {
+        if (!scope(owner, hyp, thread) || yes(owner + 0x34) || ![2, 4].includes(u8(hyp + 0x2d8))
+            || u32(hyp + 0x388) !== 0) return null;
+        const window = u32(hyp + 0x14c), root = u32(hyp + 0x4d8);
+        if (!window || !typed(root, PANEL_TYPE, 0x78)) return null;
+        const cache = new Map(), seen = new Set(), candidates = new Map(), duplicates = new Set();
+        const witness = [owner, hyp, thread, window, u8(hyp + 0x2d8)];
+        function walk(p, parent, depth, originX, originY, clip, path) {
+            if (depth > 12 || seen.size >= 192 || seen.has(p) || !data(p, 0x78)) fail();
+            seen.add(p);
+            const type = u32(p), enabled = yes(p + 0x24), visible = yes(p + 0x25);
+            if (!types.has(type) || u32(p + 0x2c) !== parent) fail();
+            witness.push(p, type, enabled, visible);
+            if (!enabled || !visible) return;
+            if (u32(p + 0x54)) fail();
+            const mouse = yes(p + 0x27), mouseTrans = yes(p + 0x28);
+            const [x, y, w, h] = [0x68, 0x6c, 0x70, 0x74].map(offset => u32(p + offset) | 0);
+            if ([x, y, w, h].some(v => Math.abs(v) > 4096) || w < 0 || h < 0
+                || (!depth && (x || y || w !== 640 || h !== 480))) fail();
+            const [ox, oy] = [originX + x, originY + y];
+            const [l, t, r, b] = [Math.max(clip[0], ox), Math.max(clip[1], oy),
+                Math.min(clip[2], ox + w), Math.min(clip[3], oy + h)];
+            witness.push(mouse, mouseTrans, x, y, w, h);
+            if (l >= r || t >= b) return;
+            const chain = [...path, p];
+            if (type === BUTTON && mouse && yes(p + 0x148)) {
+                const binding = bindings(p, cache);
+                if (binding) {
+                    const {id, identity} = binding;
+                    if (candidates.has(id)) { candidates.delete(id); duplicates.add(id); }
+                    if (!duplicates.has(id)) candidates.set(id, {identity, chain,
+                        point: [Math.floor((l + r) / 2), Math.floor((t + b) / 2)]});
+                    witness.push(id, ...identity);
+                }
+            }
+            const [begin, end] = membership(p);
+            witness.push(begin, end);
+            for (let i = end - 4; i >= begin; i -= 4) walk(u32(i), p, depth + 1, ox, oy, [l,t,r,b], chain);
+        }
+        walk(root, 0, 0, 0, 0, [0, 0, 640, 480], []);
+        if (!seen.size || candidates.size > 96) return null;
+        const view = {owner, hyp, thread, window, root, vector:membership(root), witness, candidates};
+        if (typeof hySrSemanticState === 'function') {
+            const state = hySrSemanticState(view);
+            if (state === null || typeof state?.scene !== 'string' || typeof state.selection !== 'string'
+                || !Array.isArray(state.ids) || !state.ids.length || state.ids.length > candidates.size
+                || new Set(state.ids).size !== state.ids.length || !state.ids.every(id => candidates.has(id))) return null;
+            const ids = [...state.ids].sort();
+            witness.push(state.scene, state.selection, ...ids);
+            view.state = {scene:state.scene, selection:state.selection};
+            view.candidates = new Map(ids.map(id => [id, candidates.get(id)]));
+        }
+        return view;
+    }
+    function fresh(view, thread) {
+        const current = read(view.owner, view.hyp, thread);
+        return current && sameFields(current.witness, view.witness) ? current : null;
+    }
+    function bindingCurrent(expected, ctx, sender) {
+        if (u32(ctx.hyp + 0x14c) !== ctx.window || expected.identity[0] !== sender
+            || !typed(sender, BUTTON, 0x170) || !yes(sender + 0x148)) return false;
+        // The arm's closed samples already established the published slot
+        // and method. Recheck the live binding, not the whole static RTTI
+        // table, on each hovered or release pump.
+        const [, formVmt, receiver, offset, callback, tag] = expected.identity;
+        if (!typed(receiver, formVmt, offset + 4) || u32(receiver + offset) !== sender
+            || u32(sender + 0xb0) !== callback || u32(sender + 0xb4) !== receiver
+            || u32(sender + 0xc) !== tag) return false;
+        const chain = expected.chain;
+        if (u32(ctx.hyp + 0x4d8) !== chain[0]) return false;
+        return chain.every((node, i) => {
+            if (!data(node, 0x78) || !types.has(u32(node)) || !active(node)
+                || u32(node + 0x2c) !== (chain[i - 1] || 0)) return false;
+            if (i === chain.length - 1) return yes(node + 0x27);
+            const [begin, end] = membership(node);
+            let found = 0;
+            for (let slot = begin; slot < end; slot += 4) if (u32(slot) === chain[i + 1]) found++;
+            return found === 1;
+        });
+    }
+    function hit(w) {
+        const {view, target} = w;
+        if (!bindingCurrent(target, view, target.identity[0])) return false;
+        const chain = target.chain;
+        if (chain.some(p => u32(p + 0x54) !== 0)) return null;  // A real hold is neither an idle hit nor a miss.
+        const shift = (u32(view.hyp + 0x328) | 0) >= 4 ? 15 : 0;
+        const x = (u32(view.hyp + 0x32c) | 0) + shift, y = (u32(view.hyp + 0x330) | 0) + shift;
+        return x === target.point[0] && y === target.point[1]
+            && chain.slice(0,-1).every((p, i) => u32(p + 0x58) === chain[i+1]);
+    }
+    return {
+        install() {
+            // Only the common TMethod bridge is hooked. Its exact button
+            // wrapper never changes ESP, so the outer return is inspectable.
+            if (!matches(0x4d4b20, [0x53,0x66,0x83,0xb8,0xb2,0,0,0,0,0x74,0x10])
+                || !matches(0x4dc0b4, [0x8a,0x90,0x48,0x01,0,0,0x84,0xd2,0x74,0x05,0xe8,0x5d,0x8a,0xff,0xff])
+                || ![0x4d88d0,0x4d8d6f].every(p => matches(p,[0xff,0x52,0x30]))) return false;
+            return !!Interceptor.attach(ptr(0x4d4b20), {
+                onEnter() {
+                    const p = pump, w = p?.watch;
+                    if (!w?.armed || !w.hit || p.bad || this.threadId !== w.view.thread) return;
+                    try {
+                        if (this.returnAddress.toUInt32() !== 0x4dc0c3) return;
+                        const esp = this.context.esp.toUInt32();
+                        if (!data(esp, 8) || ![0x4d88d3,0x4d8d72].includes(u32(esp + 4))) return;
+                        if (p.hit || watched !== w || Date.now() > w.deadline
+                            || !bindingCurrent(w.target, w.view, this.context.eax.toUInt32())) { p.bad = true; return; }
+                        this.proof = p;
+                        p.hit = true;
+                    } catch (_) { p.bad = true; }
+                },
+                onLeave() {
+                    const p = this.proof;
+                    if (p && p === pump && !p.bad && this.threadId === p.watch.view.thread) p.returned = true;
+                }
+            });
+        },
+        enter(owner, hyp, thread) {
+            if (pump) { pump.bad = true; return null; }
+            if (!wanted && !watched && !snapshot) return null;
+            try {
+                if (!scope(owner, hyp, thread)) { this.invalidate(); return null; }
+                if (snapshot) {
+                    const {root, window, vector} = snapshot;
+                    if (snapshot.owner !== owner || snapshot.hyp !== hyp || snapshot.thread !== thread
+                        || u32(hyp + 0x14c) !== window || u32(hyp + 0x4d8) !== root
+                        || !sameFields(membership(root), vector) || yes(owner + 0x34)) snapshot = null;
+                }
+                if (!wanted && !watched) return null;
+                if (watched && (Date.now() > watched.deadline || owner !== watched.view.owner
+                    || hyp !== watched.view.hyp || thread !== watched.view.thread)) watched = null;
+                const view = wanted ? read(owner, hyp, thread) : null;
+                if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness))) wanted = null;
+                if (watched && !watched.armed && !fresh(watched.view, thread)) watched = null;
+                return pump = {view, request:wanted, watch:watched, beforeHit:watched?.armed ? hit(watched) : null,
+                    hit:false, returned:false, bad:false};
+            } catch (_) { this.invalidate(); return null; }
+        },
+        invalidate() {
+            if (pump) pump.bad = true;
+            snapshot = null;
+            if (wanted?.prior) wanted = null;
+        },
+        leave(p, thread) {
+            if (!p || p !== pump) return;
+            pump = null;
+            try {
+                if (p.bad) { this.invalidate(); if (p.watch === watched) watched = null; return; }
+                if (wanted && p.request === wanted && p.view) {
+                    const prior = wanted.prior;
+                    if (prior) wanted = null;
+                    if ((prior || observation < 0xfffffffe) && p.view.thread === thread && fresh(p.view, thread)) {
+                        snapshot = {...p.view, generation: prior ? prior.generation : ++observation};
+                        wanted = null;
+                    }
+                }
+                if (p.watch && p.watch === watched && !watched.armed) {
+                    if (thread === watched.view.thread && fresh(watched.view, thread)) watched.armed = true;
+                    else watched = null;
+                    return;
+                }
+                if (p.watch && p.watch === watched && thread !== watched.view.thread) { watched = null; return; }
+                if (p.watch && p.watch === watched && !p.hit) {
+                    const afterHit = hit(watched);
+                    if (afterHit === false) watched.hit = false;
+                    if (p.beforeHit === false && afterHit === true) watched.hit = true;
+                }
+                if (p.hit && p.watch === watched) {
+                    watched = null;
+                    if (p.returned && thread === p.watch.view.thread && Date.now() <= p.watch.deadline
+                        && scope(p.watch.view.owner, p.watch.view.hyp, thread))
+                        result = {id: p.watch.id, generation: p.watch.view.generation,
+                            status: 'native_click_observed', host_attributed: false, successor: 'unobserved'};
+                }
+            } catch (_) { if (p.watch === watched) watched = null; }
+        },
+        request(expected = null) {
+            if (pump || watched || wanted || (expected !== null && snapshot?.generation !== expected)) return false;
+            wanted = {prior:expected === null ? null : snapshot};
+            snapshot = null; result = null;
+            return true;
+        },
+        view() {
+            return snapshot && {generation:snapshot.generation, candidates:[...snapshot.candidates.keys()].sort(),
+                catalog_complete:false, ...(snapshot.state ? {state:snapshot.state} : {})};
+        },
+        watch(generation, id) {
+            if (pump || watched || !snapshot || snapshot.generation !== generation || !snapshot.candidates.has(id)) return false;
+            const view = snapshot, target = view.candidates.get(id);
+            snapshot = null;
+            watched = {view, target, id, armed:false, hit:false, deadline:Date.now() + 4000};
+            return true;
+        },
+        point(generation) {
+            const w = watched;
+            // Owned transport only, not enough to authorize a click. The
+            // normal host must independently recheck HWND and native hover.
+            return !pump && w?.armed && w.view.generation === generation && Date.now() <= w.deadline
+                ? {generation, point:w.target.point, window:w.view.window} : null;
+        },
+        confirmedHit(generation) {
+            return !pump && watched !== null && watched.view.generation === generation && watched.hit && Date.now() <= watched.deadline;
+        },
+        result: () => result
+    };
+}

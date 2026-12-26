@@ -403,8 +403,18 @@ Page 1/2 and Exit from the ordinary DFM and current submitted canvas. Its
 independent generated reference revisits Title after the real Noise endpoint,
 replays through six accepted action windows without a fixed route, and keeps
 the overall catalog incomplete. Modal previews, selected/disabled controls
-and stale composition projections do not become executable offers. This is an
-owned Godot test only, not an original Album comparison.
+and stale composition projections do not become executable offers.
+
+Trusted code can enable both existing capabilities on the same untimed Hy
+pointer session (`diagnostic=True, album_entry=True, rhythm_entry=True`).
+The same Hy profile and wire carry only the current scene's evidenced
+offers; no new profile or scripted route is needed. The mixed catalog
+cannot use acceptance timing, dialogue timing or either dedicated rhythm
+window. Generated tests use one authored title layout with Album and Free
+Play, follow independently offered Album/page and Free Play/Play siblings
+through the shared explorer, and verify a clean close for each owned
+session. Disabled, selected and other-scene controls remain nonexecutable.
+These are owned Godot tests, not original-game coverage or full parity.
 
 The original runs are separate. [Hy #423](https://github.com/SMlc666/urgal/actions/runs/50945236507/job/157271105281)
 observed an input-ready song selector, but did not attribute the callback
@@ -1049,3 +1059,7 @@ The bounded original observer belongs to the fixed engine/build adapter;
 the selection and comparison belong to the independently authored game
 profile. An entirely new signal family, such as audio commands, may still
 require one additional shared observer on that engine.
+
+### Native Hy control exploration
+
+The existing `hy-sr-title-explore` Windows owner/main dispatch now uses the same shared `explore` interface for live Hy native controls and the retained Godot Album/selector/session catalog. The new live catalog is selected by the exact verified Hy private Release source; the prior exact-cache invocation retains its legacy reference-reader diagnostic. No Drive fallback; other title/census and measurement profiles retain their existing source restrictions. The initial dispatch uses an eight-edge, depth-three shared explorer budget (any remaining routes are reported as frontier), not a fixed route. The Hy-specific projector recognizes only currently attached typed front forms and independent state fields. Candidate IDs derive from the live native tree and published field bindings, not fixed coordinates or a chosen menu route. Each callback lease is current-generation only, requires fresh native hit and observed ordinary release/click, and closes on a fresh independently projected successor. Unknown semantic mappings among resolved live field IDs remain counted and unsupported; live buttons with unresolved or ambiguous native bindings are not individually enumerated yet, so the catalog remains incomplete. Quit and external ranking are never automatically activated. An unknown successor is not a pass. The shared explorer compares semantic action and state only in this lane. Physical host attribution, media/timing and complete catalog parity remain unverified.

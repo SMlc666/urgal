@@ -513,10 +513,40 @@ class ConcurrentNaturalTests(unittest.TestCase):
             self.assertEqual((result["status"], code), ("not_run", 2))
             observed = result.get("original_key_admission")
             self.assertEqual(observed and observed["native"],
-                             "unattributed_great_bounce_observed" if enabled else None)
+                             "unobserved" if enabled else None)  # Phase-only crumb is not a closed receipt.
             self.assertEqual(result.get("trial"), "first_l_observation" if enabled else None)
             self.assertNotIn("key_receipts", result)
             self.assertNotIn("scores", result)
+
+    def test_ordinary_and_coarse_motion_need_the_same_closed_trace(self):
+        for clock in ("", "coarse_"):
+            for kind, expected, retained in (
+                    ("bounce", "unattributed_great_bounce_observed", True),
+                    ("wrong_grade", "unattributed_great_motion_unverified", False),
+                    ("wrong_phase", "unobserved", False),
+                    ("exit_one", "unobserved", False)):
+                with self.subTest(clock=clock, kind=kind):
+                    def evidence(root):
+                        self.assertEqual((root / "traces" / "original.json").is_file(), retained)
+                    result, code = self.pair("observation:" + clock + kind, "great:bounce", keyed=True,
+                                             observational=True, inspect_evidence=evidence)
+                    self.assertEqual((result["status"], code), ("not_run", 2))
+                    admission = result["original_key_admission"]
+                    self.assertEqual(admission["native"], expected)
+                    self.assertEqual(admission.get("clock_relation"),
+                                     "coarse_bucket_unattributed" if clock and expected != "unobserved" else None)
+                    self.assertEqual(result.get("original_motion_issues"), [] if retained else None)
+                    self.assertNotIn("scores", result)
+                    self.assertNotIn("key_receipts", result)
+        for suffix, expected in ((";receipt_unverified", "unattributed_great_motion_unverified"),
+                                 (";receipt_unverified;exit_one", "unobserved")):
+            wire = "admission:delivered_fresh:offered:unattributed_great_bounce_observed:submitted:returned_full" + suffix
+            result, code = self.pair(wire, "great:bounce", keyed=True, observational=True)
+            self.assertEqual((result["status"], code), ("not_run", 2))
+            self.assertEqual(result["original_key_admission"]["native"], expected)
+            self.assertNotIn("original_motion_issues", result)
+            self.assertNotIn("scores", result)
+            self.assertNotIn("key_receipts", result)
 
     def test_observation_receipt_stage_requires_scoped_failure_and_never_proves_a_receipt(self):
         core = "admission:delivered_fresh:unobserved:unobserved:submitted:returned_full:"
@@ -1364,7 +1394,8 @@ class ProtectedPairedRouteTests(unittest.TestCase):
               "hy_paired_first_l_observation": True}
         entis = {"profile": "entis-yosuga-first-dialogue", "hy_rhythm_source": "third",
                  "entis_config_source": "private-release"}
-        for selected in (hy, {**hy, "profile": "hy-sr-rhythm-natural",
+        catalog = {"profile": "hy-sr-title-explore", "hy_rhythm_source": "private-release"}
+        for selected in (catalog, hy, {**hy, "profile": "hy-sr-rhythm-natural",
                               "hy_paired_first_l_great": False, "hy_paired_first_l_observation": False},
                          entis, {**entis, "profile": "entis-yosuga-config"}):
             with self.subTest(selected=selected):
@@ -1410,7 +1441,7 @@ class ProtectedPairedRouteTests(unittest.TestCase):
                     "SR_OPENING_DRIVE_FILE_ID","SR_OPENING_ALTERNATE_DRIVE_FILE_ID","SR_OPENING_EVIDENCE_PASSPHRASE")}
         secrets.update(URGAL_PRIVATE_ASSETS_HY_MANIFEST_SHA256="hy-manifest",
                        URGAL_PRIVATE_ASSETS_ENTIS_MANIFEST_SHA256="entis-manifest")
-        for selected, pin in ((hy,"hy-manifest"),(entis,"entis-manifest")):
+        for selected, pin in ((hy,"hy-manifest"),(catalog,"hy-manifest"),(entis,"entis-manifest")):
             inputs = {**INPUTS, **selected}
             for name in names:
                 # The passphrase occurs in earlier cache-only steps. Check
@@ -2669,13 +2700,31 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
             expr = WORKFLOW.split("          " + name + ": ${{ ", 1)[1].split(" }}", 1)[0]
             self.assertEqual(gh(expr, inputs=config, secrets={}), "")
         run = 'hy_title_explore.py "$game" "$godot" "$run" "$codec"'
-        self.assertEqual(WORKFLOW.count(run), 1)
+        self.assertEqual(WORKFLOW.count(run), 2)
         specific = WORKFLOW.split("              if ($hyTitleExplore) {", 1)[1]
-        self.assertIn(run + ' --natural-reference-reader "$references"', specific)
-        self.assertIn("$references = Join-Path $build 'Release/urgal_hy_first_l_refs.dll'", specific)
-        self.assertIn("if ($hyPairedNatural -or $hyTitleExplore) {", WORKFLOW)
-        self.assertIn("exit $titleExploreExit", specific)
-        self.assertIn("no parity verdict.", specific)
+        branch = specific.split("              if ($hyPortContinuous)", 1)[0]
+        live, legacy = branch.split("                }\n                $references =", 1)
+        self.assertIn("if ($privateHy) {", live)
+        self.assertIn(run + " --control-catalog\n", live)
+        self.assertNotIn("--natural-reference-reader", live)
+        self.assertNotIn("urgal_hy_first_l_refs", live)
+        self.assertIn("exit $LASTEXITCODE", live)
+        self.assertIn(run + ' --natural-reference-reader "$references"', legacy)
+        self.assertNotIn("--control-catalog", legacy)
+        self.assertIn("Join-Path $build 'Release/urgal_hy_first_l_refs.dll'", legacy)
+        self.assertIn("if ($hyPairedNatural -or ($hyTitleExplore -and !$privateHy)) {", WORKFLOW)
+        self.assertIn("exit $titleExploreExit", legacy)
+        self.assertIn("no parity verdict.", legacy)
+        # Only the new live control catalog can use the exact private Release;
+        # old census and unrelated title measurement/cache lanes remain closed.
+        private = {**config, "hy_rhythm_source": "private-release"}
+        self.assertTrue(self.gate("capture", settings=private, relay="skipped", entis_cache="skipped"))
+        self.assertFalse(self.gate("hy_cache_relay", settings=private))
+        self.assertFalse(self.gate("capture", settings={**private, "profile": "hy-sr-title-census"}, relay="skipped"))
+        for flag, value in INPUTS.items():
+            if value is False:
+                self.assertFalse(self.gate("capture", settings={**private, flag: True}), flag)
+
 
     def test_pair_cannot_fallback_or_get_drive_secret(self):
         steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},

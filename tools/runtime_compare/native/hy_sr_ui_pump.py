@@ -15,7 +15,7 @@ PROGRESS = frozenset({
 INSTALL_STAGES = frozenset({
     "module_scope", "path_scope", "pump_site", "wrapper_site", "navigation_scope",
     "free_play_probe", "mode_scope", "selector_key_probe", "title_pointer_probe",
-    "pump_attach", "flush",
+    "pump_attach", "flush", "control_catalog_site",
 })
 INSTALL_REFUSALS = frozenset({"site_ui_unavailable",
     *("site_ui_" + stage + "_unavailable" for stage in INSTALL_STAGES)})

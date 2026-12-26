@@ -15,7 +15,8 @@ from time import monotonic
 from typing import Callable
 from uuid import uuid4
 
-from compare import Refused, _discovery_view, _header, _json, _read_action_trace, _state_key, _stream, accepted_action
+from compare import (Refused, _discovery_view, _header, _json, _read_action_trace, _state_key, _stream,
+                     accepted_action, leased_action)
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -189,7 +190,8 @@ class OwnedPort:
         self._deadline = (monotonic() + _EXTENDED_WALL_SECONDS
                           if action_limit == EXTENDED_OWNED_CONTINUATION_ACTIONS else None)
         self.closed_refusals = closed_refusals
-        self.actions = {name: partial(self.act, name) for name in codes}
+        self._default_actions = {name: partial(self.act, name) for name in codes}
+        self.actions = dict(self._default_actions)
         self.history = []
         self.records = Queue()
         self.broken = False
@@ -277,6 +279,14 @@ class OwnedPort:
             sample = (self._acceptance_validator(value, self.state, action, state, enabled, media)
                       if self._acceptance_validator is not None else _acceptance_sample(value))
         self.state, self.enabled = state, tuple(enabled)
+        # The same semantic action may become enabled again at a later
+        # generation. Preserve trusted narrowed/custom registries; refresh
+        # only the currently registered ordinary code-bound handlers.
+        step = len(self.history)
+        for name, previous in self._default_actions.items():
+            if self.actions.get(name) is previous:
+                current = partial(self._current_offer, name, step, name in self.enabled)
+                self.actions[name] = self._default_actions[name] = partial(leased_action, current, self.act, name)
         try:
             self.window_rows = self._window(state, row, action, media)
         except _IncompleteMedia:
@@ -312,18 +322,19 @@ class OwnedPort:
     def _window(self, state, row, action, media):
         return (state,)
 
+    def _current_offer(self, name, step, offered):
+        return offered and len(self.history) == step and name in self.enabled
+
     def _bind_local_choices(self, choices, choosing):
         _check(all((name in choices) == choosing for name in self.enabled))
         site, step = self.state["fields"]["site"], len(self.history)
         for name in choices:
-            self.actions[name] = partial(self._leased_choice, name, site, step)
+            current = partial(self._current_choice, name, site, step, name in self.enabled)
+            self.actions[name] = partial(leased_action, current, self.act, name)
 
-    @contextmanager
-    def _leased_choice(self, name, site, step):
-        # A callback from a prior occurrence cannot dispatch this slot.
-        _check(site != "none" and len(self.history) == step and self.state["fields"]["site"] == site)
-        with self.act(name) as window:
-            yield window
+    def _current_choice(self, name, site, step, offered):
+        return (site != "none" and self.state["fields"]["site"] == site
+                and self._current_offer(name, step, offered))
 
     def _parked(self, *, closing=False):
         _check((not self.broken or closing and self._close_only)

@@ -333,3 +333,84 @@ installation use the same explicit navigation call. The separate
 one-argument VM install is unchanged. Generated controls exercise
 the trailing null behavior and malformed explicit modes; a real
 Windows rerun is still required to establish original runtime progress.
+
+## Shared control catalog and native release witness
+
+Static review used only the 2,248,704-byte PE32 with SHA-256
+`2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f`.
+Addresses below are VAs for this build (RVA = VA − `0x400000`). No original
+process or asset recording was needed for this review.
+
+- `4D4E4C` binds a visual parent at `+2c` and registers the child via
+  `4D929C`. The live vector is `[parent+34,parent+38)`, not the DFM lexical
+  hierarchy. The common pump's Hypatia root is `+4d8`. `4D7B6C` scans
+  children from the end; `4D7F30` gates enabled routing/visibility and
+  half-open geometry. The published fields include `Visible +25`,
+  `MouseControl +27`, `MouseTrans +28`, and `Parent +2c`. `4D7E9C` applies
+  transparency. `4D839D` writes the actual next hit child at `+58`.
+  The distinct button `Enabled +148` property is proved by its published
+  setter `4DBED0`; it is not the base routing gate `+24`.
+- The exact PE has 19 embedded DFM forms. Joining ordinary DFM OnClick
+  declarations to typed receiver field slots and published executable
+  methods found 123 named button bindings across 12 forms, including 13
+  title/modal, 45 Config, 4 Album, 4 Song Select and 14 SubWin controls.
+  These are **declarations**, not current offers. Both the title form and
+  an inner panel are named `TitleMenu` in actual compiled metadata;
+  lexical name alone does not resolve a runtime parent. Runtime identity is
+  the live Sender, typed receiver, published field slot pointing to Sender,
+  actual method pair, and current parent membership. Delphi VMT `−4c`
+  is self, `−2c` class-name string, `−28` instance size, `−38` field-table
+  pointer and `−34` published-method table. The observed field class refs
+  are indirect; method records are size-prefixed executable addresses and
+  names. Map uses the **same** callback (`42FEBC`) for 10 different controls
+  and MenuWin the same `433DF4` for 9. Both read Sender's `Tag +c` and put
+  it in form state; callback address cannot identify an action.
+- The UI worker's release branch calls `4D8800` at `416DAA`. That release
+  routine saves and clears pressed state, checks routing and bounds, then
+  calls VMT slot `+30` in either its held (`4D88D0`) or alternate
+  (`4D8D6F`) release leg with EAX = Sender. Button VMT `5C9E94` binds
+  this slot to `4DC0B4`; after its `+148` check, it calls the common bridge
+  `4D4B20` without changing ESP. At the bridge EAX is still Sender and
+  `[ESP+4]` is the release leg's return (`4D88D3` or `4D8D72`), after
+  the immediate wrapper return `4DC0C3`. The bridge calls Sender's
+  method `+b0`, with EAX = receiver `+b4` and EDX = Sender. The exact
+  outer return discriminates this pointer dispatch from calling Click
+  from another context. This implementation covers buttons only; the
+  base panels also have other published mouse/keyboard handlers.
+- `41EEC0 → 41F204` places the event on the supervisor (`+30`) and sets
+  its `+34` latch. `41F0E0` clears `+34` before entering the common pump
+  and checks it on return. The integer is not a global scene ID: title
+  Start and Album Exit both post 0, whereas BGM volume arrows do not post
+  a scene event at all. A successor must be a fresh closed stable view;
+  an in-place option needs an independently verified value. For example,
+  actual Album attaches its `+50` panel (`4230E5 → 41BB98`) and its three
+  page callbacks feed `452D28`, which stores the zero-based page at
+  `+6c8`. Selector Back/Next write index `+7c` modulo the current list
+  count, and `TStringList.Get` (`51C334`) reads the string of an eight-byte
+  row at `[list+0c] + index*8`, bounded by count `+10`.
+
+The optional `owned_hy_child(..., ui_only=True, control_catalog=True)`
+loads this producer in the existing authenticated pump, under the exact
+module/owned thread and fixed instruction anchors. Default drivers and
+workflow dispatches are unchanged. It uses one common click bridge, not
+an attachment at each game's published method. A view is requested and
+sealed across entry/return of one owned idle pump. Reobservation of an
+existing generation requires the entire same witness in another closed
+pump; a changed scope or witness retires that generation. The watch consumes
+its generation and only yields a **private pointer candidate** after a
+new same-binding closed pump. A clipped center is not a hit: an
+independently observed change to the native hit route and matching
+client cursor, closed in a subsequent pump, are required. No method is
+called or input submitted by this producer. Only the requested distinct
+Sender/receiver/field/method on the ordinary release stack with closed
+bridge and pump yields `native_click_observed`.
+
+These are partial typed pointer candidates and a passive native callback
+receipt (`host_attributed=false`, `successor=unobserved`), not input
+authorization, exact sender attribution, a complete action catalog, or
+parity. The port must independently bind its own semantic action and
+settlement; a native hit or stale generation cannot be converted into a
+shared explorer acceptance. Generated controls exercise two unrelated
+form types, a shared handler, hidden/disabled/replaced controls, an
+occluded or transparent center, stale tags, wrong stacks or workers,
+and duplicate/unclosed callbacks. No stock run is added by these tests.

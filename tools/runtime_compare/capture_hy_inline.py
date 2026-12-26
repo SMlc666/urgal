@@ -49,10 +49,21 @@ class NativeLaunchRefused(RuntimeError):
 
 @contextmanager
 def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
-                   pointer_title=False, title_census=False, adapted=False, voiced=False, natural=None):
+                   pointer_title=False, title_census=False, adapted=False, voiced=False, natural=None,
+                   control_catalog=False):
     """Reuse the same verified launch and cleanup in both Hy adapters."""
     if natural is not None and (not ui_only or not pointer_title or title_census or adapted or voiced):
         raise NativeLaunchRefused("inline_site_unavailable")
+    if type(control_catalog) is not bool:
+        raise NativeLaunchRefused("inline_site_unavailable")
+    if control_catalog:
+        if not (ui_only and not (pointer_title or title_census or adapted or voiced or natural is not None)):
+            raise NativeLaunchRefused("inline_site_unavailable")
+        try:
+            if verified_game(cwd) != (cwd, exe):
+                raise ValueError("unsupported_native_build")
+        except (ValueError, OSError):
+            raise NativeLaunchRefused("unsupported_native_build") from None
     start = monotonic_ns()
     inbox, overflow, detached, exited = Queue(maxsize=256), Event(), Event(), Event()
     progress("spawn")
@@ -82,6 +93,9 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
         for provider, name in providers:
             progress("load_" + name)
             source = provider.SCRIPT.read_text(encoding="utf-8")
+            if control_catalog:
+                for script_name in ("hy_sr_control_catalog.js", "hy_sr_semantic_profile.js"):
+                    source += "\n" + ui.SCRIPT.with_name(script_name).read_text(encoding="utf-8")
             if pointer_title:
                 source += "\n" + ui.SCRIPT.with_name("hy_sr_title_pointer.js").read_text(encoding="utf-8")
                 if natural is not None:
@@ -90,7 +104,9 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
             script.on("message", lambda m, d, p=provider: received(p, m, d))
             script.load()
             progress("install_" + name)
-            if provider is ui:
+            if control_catalog:
+                installed = script.exports_sync.install_controls(str(exe))
+            elif provider is ui:
                 # Frida appends the binary payload to RPC arguments. Fill
                 # the optional chart and every UI mode flag explicitly.
                 installed = script.exports_sync.install(str(exe), "SR01" if natural is not None else None,

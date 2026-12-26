@@ -2275,17 +2275,35 @@ def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None, alb
     project = ROOT.parent.parent
     with tempfile.TemporaryDirectory(prefix="urgal-hy-authored-fixture-") as workspace:
         folder = Path(workspace).resolve(strict=True)
+        modes = (["--generated-authored-read"] if authored_read else [f"--generated-story-{story}"] if story
+                 else ([f"--generated-rhythm-{rhythm}"] if rhythm else [])
+                 + ([f"--generated-album-{album}"] if album else []))
         prep = subprocess.run(
             [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
-             "res://" + _HY_CHANNEL.script, "--", "--stage-generated-hy-title-fixture", folder.as_posix()]
-            + (["--generated-authored-read"] if authored_read else [f"--generated-story-{story}"] if story
-               else [f"--generated-rhythm-{rhythm}"] if rhythm else [f"--generated-album-{album}"] if album else []),
+             "res://" + _HY_CHANNEL.script, "--", "--stage-generated-hy-title-fixture", folder.as_posix(), *modes],
             cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
         self.assertTrue(len(prep.stdout) <= 8192 and prep.returncode == 0
                         and prep.stdout.splitlines().count(b"HY_GENERATED_TITLE_FIXTURE=READY") == 1
                         and b"SCRIPT ERROR:" not in prep.stdout and b"Parse Error:" not in prep.stdout,
                         "Generated game directory was not staged")
         yield project, folder / "game"
+
+
+class HyPointerCatalogContractTests(unittest.TestCase):
+    def test_mixed_catalog_cannot_start_timing_or_rhythm_measurement_lanes(self):
+        from adapters import hy_port
+
+        profile = {"events": hy_port._HY_POINTER_EVENTS}
+        for incompatible in ({"diagnostic": False}, {"acceptance_timing": True}, {"dialogue_timing": True},
+                             {"dialogue_timing": True, "extended_continuation": True},
+                             {"rhythm_window": True}, {"natural_window": True}):
+            with self.subTest(incompatible=incompatible), \
+                    patch.object(hy_port, "_prepared_authored_port", return_value=(None, None, None, {})), \
+                    patch.object(hy_port, "start_owned_port") as launch:
+                options = {"diagnostic": True, "album_entry": True, "rhythm_entry": True, **incompatible}
+                with self.assertRaisesRegex(Refused, "^explore_state$"):
+                    start_hy_authored_pointer_port(None, profile, None, port_tree="c" * 40, **options)
+                launch.assert_not_called()
 
 
 @unittest.skipUnless(_CHANNEL_GODOT, "opt-in generated Godot channel")
@@ -2450,6 +2468,89 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                 self.assertEqual(port.history, ["album"])
                 with port.actions["album_exit"]():
                     self.assertEqual(port.observe()["state"]["fields"], {"scene": "title", "selection": "none"})
+            self.assertEqual(port.proc.returncode, 0)
+
+    def test_owned_catalog_discovers_album_and_rhythm_from_one_title(self):
+        from adapters.hy_port import _HY_POINTER_EVENTS
+
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": _HY_POINTER_EVENTS}
+        # Independently specified generated offers, not a script route or a
+        # catalog copied from the live port. The walker chooses both siblings.
+        offers = {("title", "none"): {"album": ("album", "page_1"), "free_play": ("song_select", "SR01")},
+                  ("album", "page_1"): {"album_page_two": ("album", "page_2")},
+                  ("song_select", "SR01"): {"play": ("rhythm_ready", "SR01")}}
+
+        class Reference:
+            header = _channel_header(profile, "left")
+            ready = ("title", "none")
+
+            def __init__(self):
+                self.actions = {name: partial(self.act, name) for group in offers.values() for name in group}
+
+            def observe(self):
+                scene, selection = self.ready
+                return {"state": {"event": "scene.ready", "t_us": 0, "fields": {"scene": scene, "selection": selection}},
+                        "enabled": list(offers.get(self.ready, {})), "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def act(self, name):
+                self.ready = offers[self.ready][name]
+                yield stream(self.header, _accepted_action(name), self.observe()["state"], {"end": True})
+
+        @contextmanager
+        def left():
+            yield Reference()
+
+        live = []
+        with _stage_hy_fixture(self, rhythm="ready", album="open") as (project, game):
+            @contextmanager
+            def right():
+                with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree, project=project,
+                                                     diagnostic=True, album_entry=True, rhythm_entry=True) as port:
+                    live.append(port)
+                    self.assertEqual(port.observe()["enabled"], ["album", "free_play", "start"])
+                    yield port
+
+            report = explore(profile, left, right, max_depth=2, max_edges=4,
+                             continuous=True, report_extra_actions=True)
+        expected = {("album",), ("album", "album_page_two"), ("free_play",), ("free_play", "play")}
+        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"},
+                         expected, report)
+        self.assertEqual({tuple(port.history) for port in live if port.history}, expected, report)
+        self.assertEqual(report["status"], "not_run", report)  # A partial catalog never establishes parity.
+        for port in live:
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode, 0)
+
+    def test_owned_mixed_catalog_requires_current_enabled_controls(self):
+        from adapters.hy_port import _HY_POINTER_EVENTS
+
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": _HY_POINTER_EVENTS}
+        with _stage_hy_fixture(self, rhythm="disabled", album="disabled") as (project, game):
+            with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree, project=project,
+                                                 diagnostic=True, album_entry=True, rhythm_entry=True) as port:
+                def refuse(*names):
+                    history = port.history.copy()
+                    for name in names:
+                        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions[name]():
+                            self.fail(f"Dispatch outside the current enabled catalog: {name}")
+                    self.assertEqual(port.history, history)
+
+                refuse("album_page_two", "play")
+                with port.actions["album"]():
+                    self.assertEqual(port.observe()["enabled"], ["album_exit"])
+                refuse("album_page_one", "album_page_two", "free_play", "play")
+                with port.actions["album_exit"]():
+                    self.assertEqual(port.observe()["enabled"], ["album", "free_play", "start"])
+                with port.actions["free_play"]():
+                    self.assertEqual(port.observe()["enabled"], ["back", "exit", "next"])
+                refuse("album", "album_exit", "play")
+                self.assertEqual(port.history, ["album", "album_exit", "free_play"])
+            port.verify_retained_close()
             self.assertEqual(port.proc.returncode, 0)
 
     def test_owned_local_choices_discover_unknown_sites_and_revisit_only_current_slots(self):
