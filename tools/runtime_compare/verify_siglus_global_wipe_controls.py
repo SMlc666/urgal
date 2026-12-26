@@ -31,7 +31,7 @@ def mix32(a: float, b: float, p: float) -> float:
 
 
 def wipe_command(ir: dict) -> dict:
-    commands = [c for p in ir["passes"] for c in p["commands"] if c["kind"] == "wipe_composite"]
+    commands = [c for p in ir["passes"] for c in p["commands"] if c["kind"] in ("wipe_composite", "page_wipe")]
     if len(commands) != 1:
         raise ValueError("generated frame has no unique whole-scene WIPE")
     return commands[0]
@@ -187,6 +187,50 @@ def moving_rect_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tup
     return bytes(output), edges
 
 
+def page_midpoint_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> bytes:
+    # At the midpoint of a full 300 turn, the two planes are edge-on. For
+    # 301 the moving halves are edge-on and the two stationary halves occupy
+    # the canvas with the original half-pixel shift. This is an independent
+    # pixel-space check, not another implementation of the perspective planner.
+    for p in ir["passes"]:
+        if p["name"] not in ("wipe_current", "wipe_next", "wipe_composite") and p["commands"]:
+            raise ValueError("page midpoint fixture has unexpected other draws")
+    if u["wipe_type"] == 300:
+        return b"\0\0\0\xff" * (w * h)
+    curr = rect_scene(ir, True, textures, w, h)
+    nxt = rect_scene(ir, False, textures, w, h)
+    out = bytearray()
+    for y in range(h):
+        for x in range(w):
+            if x + 0.5 >= w - 0.5 or y + 0.5 >= h - 0.5:
+                out.extend(b"\0\0\0\xff")
+                continue
+            left = x + 0.5 < w / 2 - 0.5
+            scene = curr if left != bool(u["option"][0]) else nxt
+            src = [scene[sy * w + sx] for sy in (y, min(y + 1, h - 1))
+                   for sx in (x, min(x + 1, w - 1))]
+            out.extend(round(sum(p[k] for p in src) / 4) for k in range(4))
+    return bytes(out)
+
+
+def verify_page_geometry(cmd: dict, kind: int) -> None:
+    if (cmd["kind"] != "page_wipe" or not cmd["blend_state"]["culling"]
+            or not cmd["depth_state"]["depth_test"] or not cmd["depth_state"]["depth_write"]):
+        raise ValueError("native page command lacks actual culling/depth semantics")
+    draws = cmd["uniforms"].get("page_draws")
+    if not isinstance(draws, list) or len(draws) != (2 if kind == 300 else 4):
+        raise ValueError("native page draws missing or incomplete")
+    for draw in draws:
+        verts = draw["vertices"]
+        if type(draw["use_current"]) is not bool or len(verts) != 6:
+            raise ValueError("native page draw source or quad count invalid")
+        for v in verts:
+            if len(v) != 6 or not all(math.isfinite(x) for x in v) or v[3] <= 0:
+                raise ValueError("invalid native page homogeneous vertex")
+        if verts[1] != verts[3] or verts[2] != verts[5]:
+            raise ValueError("native page quad's shared vertices diverge")
+
+
 def verify(ref: Path, cand: Path) -> None:
     rm, ri, rf = _load_sequence(ref)
     cm, ci, cf = _load_sequence(cand)
@@ -201,6 +245,7 @@ def verify(ref: Path, cand: Path) -> None:
     generated_masks = defaultdict(set)
     checked_gray = set()
     generated_frames = 0
+    page_frames = page_exact = page_analytic = page_temporal = 0
     analytic = rect_analytic = masks = mask_exact = strict = exact = 0
     for i, (r, c, rp, cp) in enumerate(zip(ri, ci, rf, cf, strict=True)):
         if not diff_draw_plans(r, c).ok:
@@ -226,6 +271,18 @@ def verify(ref: Path, cand: Path) -> None:
             if result.max_abs_diff != 0:
                 raise ValueError(f"frame {i}: generated mask render is not byte-exact")
             generated_frames += 1
+        if kind in (300, 301):
+            verify_page_geometry(command, kind)
+            page_frames += 1
+            page_exact += result.max_abs_diff == 0
+            if f32(u["progress"]) == 0.5 and u["option"][2] == 0:
+                expected = page_midpoint_pixels(r, u, textures, w, h)
+                for actual in (rp, cp):
+                    if not diff_rgba8_buffers(expected, actual, w, h, mode="2d_exact", max_lsb=1).ok:
+                        raise ValueError(f"frame {i}: independent page midpoint failed")
+                    if kind == 300 and expected != actual:
+                        raise ValueError(f"frame {i}: edge-on page altered under scene")
+                page_analytic += 1
         if kind in (230, 231):
             expected, cell = mosaic_pixels(r, u, textures, w, h)
             if expected != cp:
@@ -261,9 +318,10 @@ def verify(ref: Path, cand: Path) -> None:
                                 "max_abs_diff": result.max_abs_diff})
 
     failed_temporal = []
-    if (len(sequences) != 107 or analytic != 30 or rect_analytic != 50 or masks != 25
+    if (len(sequences) != 117 or analytic != 30 or rect_analytic != 50 or masks != 25
             or generated_frames != 300 or len(generated_masks) != 60
-            or len({kind for kind, _, _ in generated_masks}) != 59):
+            or len({kind for kind, _, _ in generated_masks}) != 59
+            or page_frames != 50 or page_analytic != 6):
         raise ValueError("incomplete generated WIPE cases")
     if any(len(keys) != 1 for keys in generated_masks.values()):
         raise ValueError("generated mask changed during one wipe's progress")
@@ -280,6 +338,10 @@ def verify(ref: Path, cand: Path) -> None:
         # claim. Retain and publish the unchanged strict temporal result even if
         # a 0→1 LSB rounding peak fails that gate.
         drift = check_feedback_drift([d for _, _, d in series])
+        if kind in (300, 301):
+            if not drift.ok:
+                raise ValueError(f"page temporal control failed (type {kind})")
+            page_temporal += 1
         if not drift.ok:
             if (kind, options, seed) in generated_masks:
                 raise ValueError(f"generated mask temporal control failed (type {kind})")
@@ -292,6 +354,9 @@ def verify(ref: Path, cand: Path) -> None:
                       "external_mask_frames": masks, "external_mask_exact_frames": mask_exact,
                       "generated_mask_exact_frames": generated_frames,
                       "generated_mask_strict_temporal_sequences": len(generated_masks),
+                      "page_strict_frames": page_frames, "page_exact_frames": page_exact,
+                      "page_midpoint_independent_frames": page_analytic,
+                      "page_strict_temporal_sequences": page_temporal,
                       "reference_mosaic_boundary_failures": known_edges,
                       "reference_rectangle_boundary_failures": rectangle_edges,
                       "stage3_strict_qualified": not failed_temporal,

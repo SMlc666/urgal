@@ -16,10 +16,10 @@ use std::fmt::Write as _;
 use crate::render_texture::FrameTextures;
 use crate::render_texture::ImageHashMemo;
 pub use crate::render_texture::{FrameTexture, hash_rgba_image};
-use siglus_scene_vm::GeneratedWipeMaskCache;
 use siglus_scene_vm::emote::{
     EmoteRenderPacket, EmoteTexture, EmoteVertex, emote_target_clip, plan_emote_draws,
 };
+use siglus_scene_vm::{GeneratedWipeMaskCache, build_page_wipe_draws};
 use std::sync::Arc;
 
 use siglus_scene_vm::assets::RgbaImage;
@@ -545,8 +545,11 @@ fn append_wipe_composite_command(
     let w = ctx.logical_width;
     let h = ctx.logical_height;
     let fi = ctx.frame_index;
-    json.push_str(
-        "{\"blend_state\":{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"Normal\",\"blend_code\":0,\"culling\":false},\"depth_state\":{\"depth_test\":false,\"depth_write\":false},\"kind\":\"wipe_composite\",\"pass_name\":",
+    let page = matches!(wipe.wipe_type, 300 | 301);
+    let kind = if page { "page_wipe" } else { "wipe_composite" };
+    let _ = write!(
+        json,
+        "{{\"blend_state\":{{\"alpha_blend\":true,\"alpha_test\":false,\"blend\":\"Normal\",\"blend_code\":0,\"culling\":{page}}},\"depth_state\":{{\"depth_test\":{page},\"depth_write\":{page}}},\"kind\":\"{kind}\",\"pass_name\":"
     );
     push_json_escaped(json, pass_name);
     json.push_str(",\"render_target\":");
@@ -566,6 +569,40 @@ fn append_wipe_composite_command(
     // progress. Preserve its shortest round-trip JSON value instead of
     // snapping it to six decimals as for ordinary transform diagnostics.
     let _ = write!(json, "{:?}", wipe.progress);
+    if page {
+        json.push_str(",\"page_draws\":[");
+        for (di, draw) in build_page_wipe_draws(wipe, w as f32, h as f32)
+            .iter()
+            .enumerate()
+        {
+            if di != 0 {
+                json.push(',');
+            }
+            let _ = write!(
+                json,
+                "{{\"use_current\":{},\"vertices\":[",
+                draw.use_current
+            );
+            for (vi, v) in draw.vertices.iter().enumerate() {
+                if vi != 0 {
+                    json.push(',');
+                }
+                json.push('[');
+                for (i, val) in v.clip_position.iter().chain(v.uv.iter()).enumerate() {
+                    if !val.is_finite() {
+                        return Err("non-finite native page vertex".into());
+                    }
+                    if i != 0 {
+                        json.push(',');
+                    }
+                    let _ = write!(json, "{val:?}");
+                }
+                json.push(']');
+            }
+            json.push_str("]}");
+        }
+        json.push(']');
+    }
     let _ = write!(
         json,
         ",\"random_seed\":{},\"wipe_type\":{}}}}}",

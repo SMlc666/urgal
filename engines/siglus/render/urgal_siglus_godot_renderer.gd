@@ -1088,6 +1088,69 @@ func _finish_targets(frame: TargetFrame, accepted: bool) -> void:
 			_bind(_textures, "__emote_feedback_" + target, entry if entry.get("feedback_ready", true) else {})
 
 
+static func _page_clip_distance(v: Array, plane: int) -> float:
+	match plane:
+		0: return float(v[3]) + float(v[0]) # left
+		1: return float(v[3]) - float(v[0]) # right
+		2: return float(v[3]) + float(v[1]) # bottom
+		3: return float(v[3]) - float(v[1]) # top
+		4: return float(v[2]) # near, Vulkan clip z
+		_: return float(v[3]) - float(v[2]) # far
+
+
+## Clip an actual planner triangle in homogeneous coordinates before the
+## raster coverage quantization, just like the upstream fixed-function path.
+static func _clip_page_polygon(poly: Array) -> Array:
+	for plane in 6:
+		if poly.is_empty(): return poly
+		var clipped: Array = []
+		var a: Array = poly.back()
+		var da := _page_clip_distance(a, plane)
+		for b: Array in poly:
+			var db := _page_clip_distance(b, plane)
+			# An on-plane endpoint is already emitted by its own iteration.
+			if (da >= 0.0) != (db >= 0.0) and da != 0.0 and db != 0.0:
+				var t := da / (da - db)
+				var cut: Array = []
+				for k in 6: cut.append(lerpf(float(a[k]), float(b[k]), t))
+				clipped.append(cut)
+			if db >= 0.0: clipped.append(b)
+			a = b
+			da = db
+		poly = clipped
+	return poly
+
+
+static func _pack_page_wipe_geometry(raw: Variant, wipe_type: int) -> Dictionary:
+	if not raw is Array or raw.size() != (2 if wipe_type == 300 else 4):
+		return _fail("Invalid native page wipe draw count")
+	var packed := PackedFloat32Array()
+	for draw: Variant in raw:
+		if not draw is Dictionary or not draw.get("use_current", null) is bool:
+			return _fail("Invalid native page wipe draw")
+		var vertices: Variant = draw.get("vertices", null)
+		if not vertices is Array or vertices.size() != 6:
+			return _fail("Invalid native page wipe vertex count")
+		for vertex: Variant in vertices:
+			if not vertex is Array or vertex.size() != 6:
+				return _fail("Invalid native page wipe vertex")
+			for value: Variant in vertex:
+				if not (value is int or value is float) or not is_finite(float(value)) or absf(float(value)) > 3.402823466e38:
+					return _fail("Non-finite native page wipe vertex")
+			if PackedFloat32Array([float(vertex[3])])[0] <= 0.0:
+				return _fail("Invalid native page wipe clip w")
+		for tri in 2:
+			var poly := _clip_page_polygon(vertices.slice(tri * 3, tri * 3 + 3))
+			# A triangle clipped against six planes has at most nine vertices.
+			if poly.size() > 9: return _fail("Invalid clipped page polygon")
+			for i in range(1, poly.size() - 1):
+				for v: Array in [poly[0], poly[i], poly[i + 1]]:
+					for value: Variant in v: packed.append(float(value))
+					packed.append(1.0 if draw.use_current else 0.0)
+					packed.append(0.0)
+	return {"ok": true, "vertices": packed}
+
+
 func _execute_draw_plan_rd_vulkan(
 	lw: int,
 	lh: int,
@@ -1100,6 +1163,7 @@ func _execute_draw_plan_rd_vulkan(
 	var executed_passes: PackedStringArray = PackedStringArray()
 	var retained_targets := PackedStringArray()
 	var err_out: String = ""
+	var page_geometry_approximate := false
 	var frame := TargetFrame.new(rd_res.rd_passes, _textures, _emote_targets)
 
 	for pi in range(passes.size()):
@@ -1222,6 +1286,19 @@ func _execute_draw_plan_rd_vulkan(
 				for i in 15:
 					w_params.append(float(opt[i]) if i < opt.size() else 0.0)
 				w_params.append(float(uniforms.get("random_seed", 0)))
+				if wt == 300 or wt == 301:
+					if uniforms.has("page_draws"):
+						var page := _pack_page_wipe_geometry(uniforms.page_draws, wt)
+						if not page.ok:
+							err_out = String(page.error)
+							break
+						w_params[7] = float(page.vertices.size() / 24)
+						w_params.append_array(page.vertices)
+					else:
+						# Keep historical authored DrawPlan compatibility, but do
+						# not qualify the old straight split as native page geometry.
+						page_geometry_approximate = true
+						w_params[7] = -1.0
 				var wd_res: Dictionary = _rd_backend.dispatch_wipe_composite(
 					target_rid, rt_rids[under_key], rt_rids[curr_key], rt_rids[next_key],
 					lw, lh, mask_key, frame.sources, w_params
@@ -1307,8 +1384,9 @@ func _execute_draw_plan_rd_vulkan(
 		"byte_len": final_rgba.size(),
 		"rgba8": final_rgba,
 	}
-	if not detailed: return {"ok": true}
-	return {
+	if not detailed:
+		return {"ok": true, "page_geometry_approximate": true} if page_geometry_approximate else {"ok": true}
+	var response := {
 		"ok": true,
 		"width": lw,
 		"height": lh,
@@ -1320,6 +1398,8 @@ func _execute_draw_plan_rd_vulkan(
 		"execution_backend": "rd_vulkan",
 		"rd_device_name": get_rd_device_name(),
 	}
+	if page_geometry_approximate: response["page_geometry_approximate"] = true
+	return response
 
 
 ## Direct/diagnostic callers retain full descriptors, capture, and digest by default.

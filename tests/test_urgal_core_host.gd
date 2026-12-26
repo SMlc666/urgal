@@ -562,6 +562,7 @@ func _test_renderer_2d_blends_clip_wipe_and_fail_closed() -> void:
 	}
 	var pw300_res: Dictionary = r.execute_draw_plan(UrgalRenderIR.normalize_draw_plan(pw300_frame)["plan"])
 	assert(bool(pw300_res.get("ok", false)), "page_wipe_300 failed")
+	assert(bool(pw300_res.get("page_geometry_approximate", false)), "legacy page without shared geometry must not qualify as native rendering")
 	var pw_rgba: PackedByteArray = pw300_res["rgba8"]
 	assert(int(pw_rgba[2]) == 255 and int(pw_rgba[(0 * 8 + 7) * 4]) == 255, "page_wipe_300 horizontal split mismatch")
 

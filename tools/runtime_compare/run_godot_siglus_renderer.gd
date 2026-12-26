@@ -261,6 +261,10 @@ func _run() -> void:
 			renderer.dispose_rd()
 			_fail_and_quit("frame %d execute_draw_plan failed: %s" % [i, String(exec_res.get("error", ""))])
 			return
+		if bool(exec_res.get("page_geometry_approximate", false)):
+			renderer.dispose_rd()
+			_fail_and_quit("frame %d page wipe lacks actual native planner geometry" % i)
+			return
 		if backend_mode == "rd_vulkan" and String(exec_res.get("execution_backend", "")) != "rd_vulkan":
 			renderer.dispose_rd()
 			_fail_and_quit("frame %d expected rd_vulkan execution, got '%s'" % [i, String(exec_res.get("execution_backend", ""))])
