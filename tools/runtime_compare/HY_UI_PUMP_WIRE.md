@@ -417,6 +417,26 @@ called or input submitted by this producer. Only the requested distinct
 Sender/receiver/field/method on the ordinary release stack with closed
 bridge and pump yields `native_click_observed`.
 
+The **existing** `controlPoint(generation)` returns null while the current
+arm is pending, the unchanged point/window grant on a closed valid arm,
+or just `{generation, refused}` if the native gate **retired that exact
+watch before delivering its point**. Finite refusal enums are
+`arm_entry_view`, `arm_entry_candidate`, `arm_entry_changed`,
+`arm_close_view`, `arm_close_candidate`, `arm_close_changed`,
+`arm_point_moved`, `scope_lost`, `pump_unclosed`,
+`armed_binding_lost`, `watch_expired`, `arm_close_read_error`.
+They describe the gate that actually failed, not why the game changed
+or a general root-cause diagnosis. An entry read exception that the
+existing pending arm can recover from, an outstanding unclosed pump,
+and an expired host-side waiting deadline without a native terminal
+proof are **not** promoted to one of these reasons. A consumed generation
+cannot regain a point, newer requests clear the old refusal, and a
+delivered point is not retargeted. No additional hook, raw pointer or
+source-data output; no alteration of the selected binding, point-stability,
+hover closure or ordinary callback receipt. The previous raw stock run
+reported four point timeouts, but could not distinguish actual native
+retirement from pending; only a later actual run can identify its gate.
+
 These are partial typed pointer candidates and a passive native callback
 receipt (`host_attributed=false`, `successor=unobserved`), not input
 authorization, exact sender attribution, a complete action catalog, or
@@ -426,6 +446,45 @@ shared explorer acceptance. Generated controls exercise two unrelated
 form types, a shared handler, hidden/disabled/replaced controls, an
 occluded or transparent center, stale tags, wrong stacks or workers,
 and duplicate/unclosed callbacks. No stock run is added by these tests.
+
+### Local title-origin Load/Close
+
+The same pinned SR executable (SHA-256
+`2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f`)
+has a published `TSaveMenu` receiver (VMT `58AC94`, size `10F8`,
+global `5DC760 -> 58A8A8`). Title's supervisor constructs it and
+sets its completion TMethod at `41FE59–41FE72`: code `4438A0`, data
+the current global `TTitleMenu`. It calls `443D2C` with EDX=1 at
+`420097`, storing DWORD mode at receiver `+F4` (`443D4C`).
+Mode zero instead prepares Save; the distinct mode-one branch controls
+the Load button, and `443E54` initializes selected slot `+10F4` to
+-1. `4200AF` attaches the actual receiver's published root `+50`.
+A front typed view of that root with mode 1, title-origin completion
+and selected -1 is `load/none`, not a guessed save/load display
+label or a route inferred from clicking title's Load button.
+
+The published RTTI field `CloseButton` is at `+E4`; its actual
+method is `4447F4`. It requests the ordinary local UI effect, writes
+-1 to selection at `444842`, then calls the bound completion
+`+F8/+FC` at `44485C`. The title completion checks that selection
+and posts cancellation (-1) at `4438BC–4438BF`; the supervisor
+detaches the Load root at `4200EB` and takes the return-to-title
+branch at `420113–420117`, rather than the slot-loading branch.
+These are executable-only static instructions and published field
+metadata, not save contents or resource files.
+
+The existing catalog/ordinary input path admits only the actual
+`tsavemenu.closebutton` in this verified mode. It independently
+rechecks the exact mutable completion, mode and no-selection state
+at selected binding/hit/callback entry, as well as the common
+owner/Sender/ancestry/closed-pump proof. No saved slot, load/save
+operation, scroll or unknown button is dispatched. The independent
+port must still report its own live Load and Close binding and a
+fresh title successor. Generated negative controls cover wrong
+owner, mode, completion data/code, selected slot, callback/field,
+disabled and stale entry; the generated shared explorer drives
+the actual port through Load and Close without selecting a slot.
+No commercial-original runtime or file persistence is proven here.
 
 ### Ordinary story continuation in the same owner
 

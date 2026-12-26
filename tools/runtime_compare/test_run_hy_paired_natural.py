@@ -2745,7 +2745,8 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         branch = specific.split("              if ($hyPortContinuous)", 1)[0]
         live, legacy = branch.split("                }\n                $references =", 1)
         self.assertIn("if ($privateHy) {", live)
-        self.assertIn(run + " --control-identities\n", live)
+        self.assertIn(run + " --control-identities --dismiss-startup-opening\n", live)
+        self.assertEqual(WORKFLOW.count("--dismiss-startup-opening"), 1)
         self.assertNotIn("--control-catalog", live)
         self.assertNotIn("--natural-reference-reader", live)
         self.assertNotIn("urgal_hy_first_l_refs", live)
@@ -2753,6 +2754,7 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertIn(run + ' --natural-reference-reader "$references"', legacy)
         self.assertNotIn("--control-catalog", legacy)
         self.assertNotIn("--control-identities", legacy)
+        self.assertNotIn("--dismiss-startup-opening", legacy)
         self.assertIn("Join-Path $build 'Release/urgal_hy_first_l_refs.dll'", legacy)
         self.assertIn("if ($hyPairedNatural -or ($hyTitleExplore -and !$privateHy)) {", WORKFLOW)
         self.assertIn("exit $titleExploreExit", legacy)
