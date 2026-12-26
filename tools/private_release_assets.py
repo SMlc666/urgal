@@ -542,8 +542,11 @@ def main():
                         shutil.rmtree(workspace)
                     except OSError:
                         raise Refused("NORMAL_INNER_CLEANUP_UNVERIFIED") from None
-            print(f"SIGLUS_INNER_DIRECT={receipt} parts={count} duration_ms={round((monotonic() - started) * 1000)} frame=not_observed comparison=not_run")
-            return 0 if receipt.startswith("process_created ") else 2
+            created = receipt.startswith("process_created ")
+            if not created:
+                receipt += " frame=not_observed"
+            print(f"SIGLUS_INNER_DIRECT={receipt} parts={count} duration_ms={round((monotonic() - started) * 1000)} comparison=not_run")
+            return 0 if created else 2
         count = prepare(Release(token), manifest_pin, password, workspace, siglus_preflight=siglus)
         receipt = ("SIGLUS_NORMAL_PREFLIGHT=ENTRY_METADATA_CANDIDATE startup=not_run comparison=not_run"
                    if siglus else "PRIVATE_ASSET=VERIFIED")

@@ -104,6 +104,29 @@ class Runtime {
   static extern bool TranslateMessage(ref MSG msg);
   [DllImport("user32.dll")]
   static extern IntPtr DispatchMessage(ref MSG msg);
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct RECT {
+    public int left, top, right, bottom;
+    public RECT(int l, int t, int r, int b) { left=l; top=t; right=r; bottom=b; }
+  }
+  [DllImport("user32.dll")]
+  static extern IntPtr GetDC(IntPtr hwnd);
+  [DllImport("user32.dll")]
+  static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+  [DllImport("user32.dll")]
+  static extern int FillRect(IntPtr dc, ref RECT rect, IntPtr brush);
+  [DllImport("gdi32.dll")]
+  static extern IntPtr GetStockObject(int id);
+
+  static void DrawOwnedClient(IntPtr window, bool contrast) {
+    IntPtr dc = GetDC(window);
+    if (dc == IntPtr.Zero) return;
+    RECT left = new RECT(0, 0, 160, 200), right = new RECT(160, 0, 320, 200);
+    FillRect(dc, ref left, GetStockObject(4)); // black
+    FillRect(dc, ref right, GetStockObject(contrast ? 0 : 4));
+    ReleaseDC(window, dc);
+  }
   static int Main(string[] args) {
     if (args.Length != 0 || Environment.GetEnvironmentVariable("URGAL_GENERATED_SECRET") != null) return 7;
     if (File.Exists("dialog.flag")) {
@@ -112,14 +135,20 @@ class Runtime {
       return 0;
     }
     bool visible = !File.Exists("no-client.flag");
-    if (visible && CreateWindowEx(0, "STATIC", "", 0x90000000, 0, 0, 320, 200,
-                                  IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == IntPtr.Zero) return 9;
+    bool optics = File.Exists("optics.flag"), contrast = !File.Exists("flat.flag");
+    IntPtr window = visible ? CreateWindowEx(optics ? 8u : 0u, "STATIC", "", 0x90000000,
+                             44, 44, 320, 200, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) : IntPtr.Zero;
+    if (visible && window == IntPtr.Zero) return 9;
+    if (optics && File.Exists("occluded.flag") &&
+        CreateWindowEx(8, "BUTTON", "", 0x90000000, 186, 127, 40, 40,
+                       IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == IntPtr.Zero) return 10;
     File.WriteAllText("inner.pid", Process.GetCurrentProcess().Id.ToString());
     for (;;) {
       MSG m;
       while (visible && PeekMessage(out m, IntPtr.Zero, 0, 0, 1)) {
         TranslateMessage(ref m); DispatchMessage(ref m);
       }
+      if (optics && window != IntPtr.Zero) DrawOwnedClient(window, contrast);
       Thread.Sleep(10);
     }
   }
@@ -517,7 +546,7 @@ class NormalStartBridge(unittest.TestCase):
     def test_actual_direct_inner_job_without_outer_start(self):
         from run_siglus_inner_direct import run_direct
         result = run_direct(self.inst_runtime, self.pins[1], seconds=3)
-        self.assertEqual(result, "process_created identity=verified window=visible state=running_at_cutoff exit_code=none dialog_reason=not_observed")
+        self.assertEqual(result, "process_created identity=verified window=visible state=running_at_cutoff exit_code=none dialog_reason=not_observed frame=not_observed")
         self.assertFalse(self.parent_pid.exists())
         self.assertTrue(self.inner_pid.exists())
         self.inst_runtime.unlink()
@@ -534,22 +563,49 @@ class NormalStartBridge(unittest.TestCase):
                 (self.inst_runtime.parent / "dialog.flag").write_text(message, encoding="utf-8")
                 result = run_direct(self.inst_runtime, self.pins[1], seconds=3)
                 self.assertEqual(result, "process_created identity=verified window=dialog "
-                                "state=running_at_cutoff exit_code=none dialog_reason=" + reason)
+                                "state=running_at_cutoff exit_code=none dialog_reason=" + reason + " frame=not_observed")
                 self.assertNotIn("GeneratedPrivateCanary", result)
                 self.assertFalse(self.parent_pid.exists())
                 self.assertTrue(self.inner_pid.exists())
         self.inst_runtime.unlink()
 
+    @unittest.skipUnless(os.name == "nt", "Windows desktop client optical sample")
+    def test_actual_direct_inner_read_owned_optics_and_refuse_blank_or_occluded(self):
+        from run_siglus_inner_direct import run_direct
+        data = self.inst_runtime.parent
+        (data / "optics.flag").touch()
+        for flag, frame in ((None, "visible_client_pixels"), ("flat.flag", "not_observed"),
+                            ("occluded.flag", "not_observed")):
+            with self.subTest(flag=flag):
+                if flag is not None:
+                    (data / flag).touch()
+                try:
+                    result = run_direct(self.inst_runtime, self.pins[1], seconds=3)
+                    self.assertEqual(result, "process_created identity=verified window=visible "
+                                     "state=running_at_cutoff exit_code=none dialog_reason=not_observed frame=" + frame)
+                    self.assertFalse(self.parent_pid.exists())
+                    self.assertTrue(self.inner_pid.exists())
+                finally:
+                    if flag is not None:
+                        (data / flag).unlink()
+        self.inst_runtime.unlink()
+
     def test_direct_inner_receipt_refuses_unverified_window_and_non_scalar(self):
         from run_siglus_inner_direct import _valid_result
-        self.assertTrue(_valid_result("process_created identity=verified window=dialog state=exited "
-                                      "exit_code=1 dialog_reason=authorization"))
-        for bad in ("process_created identity=unobserved window=visible state=exited exit_code=0 dialog_reason=not_observed",
-                    "process_created identity=verified window=visible state=running_at_cutoff exit_code=0 dialog_reason=not_observed",
-                    "process_created identity=verified window=visible state=exited exit_code=none dialog_reason=not_observed",
-                    "process_created identity=verified window=hidden state=exited exit_code=1 dialog_reason=authorization",
-                    "process_created identity=verified window=dialog state=exited exit_code=1 dialog_reason=private_token",
-                    "process_created identity=verified window=dialog state=exited exit_code=1",
+        prefix = "process_created identity=verified window="
+        self.assertTrue(_valid_result(prefix + "dialog state=exited exit_code=1 "
+                                      "dialog_reason=authorization frame=not_observed"))
+        self.assertTrue(_valid_result(prefix + "visible state=running_at_cutoff exit_code=none "
+                                      "dialog_reason=not_observed frame=visible_client_pixels"))
+        for bad in ("process_created identity=unobserved window=visible state=exited exit_code=0 "
+                    "dialog_reason=not_observed frame=visible_client_pixels",
+                    prefix + "visible state=running_at_cutoff exit_code=0 dialog_reason=not_observed frame=not_observed",
+                    prefix + "visible state=exited exit_code=none dialog_reason=not_observed frame=not_observed",
+                    prefix + "hidden state=exited exit_code=1 dialog_reason=authorization frame=not_observed",
+                    prefix + "dialog state=exited exit_code=1 dialog_reason=private_token frame=not_observed",
+                    prefix + "dialog state=exited exit_code=1 dialog_reason=authorization frame=visible_client_pixels",
+                    prefix + "visible state=exited exit_code=0 dialog_reason=not_observed frame=untyped",
+                    prefix + "dialog state=exited exit_code=1",
                     "C:/private/path"):
             self.assertFalse(_valid_result(bad))
 

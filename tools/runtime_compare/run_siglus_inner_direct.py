@@ -1,6 +1,6 @@
 """Owner-authorized direct inner start from the existing authenticated staging.
 
-No launcher replacement, synthetic configuration, input, frame/audio capture
+No launcher replacement, synthetic configuration, input, raw media output
 or license handling. Only the normal unmodified executable and data cwd.
 """
 import ctypes as C
@@ -18,11 +18,13 @@ from native.normal_launch_bridge import (
 )
 from native.siglus_normal_launch import WindowsMetadata, _image
 from native.windows_game_input import DIALOG_REASONS, observe_owned_window, observe_owned_dialog_reason
+from native.windows_client_pixels import UNOBSERVED, VISIBLE_PIXELS, observe_owned_client_pixels
 from run_hy_paired_natural import _Job
 
 _RESULT = re.compile(
     r"process_created identity=(verified|unobserved) window=(visible|dialog|hidden|absent|unobserved) "
-    r"state=(exited|running_at_cutoff) exit_code=(none|[0-9]{1,10}) dialog_reason=([a-z_]+)"
+    r"state=(exited|running_at_cutoff) exit_code=(none|[0-9]{1,10}) "
+    r"dialog_reason=([a-z_]+) frame=(not_observed|visible_client_pixels)"
 )
 _REFUSALS = {"NORMAL_INNER_JOB_UNVERIFIED", "NORMAL_INNER_IMAGE_UNVERIFIED",
              "NORMAL_INNER_WORKER_UNAVAILABLE", "NORMAL_INNER_DIRECT_CLEANUP_UNVERIFIED",
@@ -38,6 +40,7 @@ def _sample(process, target, seconds):
     source = WindowsMetadata()
     qualified, window = None, "unobserved"
     reason, attempts, next_read = "not_observed", 0, 0
+    frame, previous_sample, next_sample = UNOBSERVED, None, 0
     deadline = monotonic() + seconds
     categories = {"dialog": "dialog", "hidden": "hidden", "absent": "absent",
                   "foreground_expected": "visible", "background_expected": "visible",
@@ -66,14 +69,25 @@ def _sample(process, target, seconds):
                         if source.identity(process.pid) == qualified and candidate in DIALOG_REASONS:
                             reason = candidate
                         next_read = monotonic() + .5
+                    if frame == UNOBSERVED and monotonic() >= next_sample:
+                        sample = None
+                        if value == "visible":
+                            sample = observe_owned_client_pixels(
+                                process.pid, lambda: process.poll() is None
+                                and source.identity(process.pid) == qualified)
+                        if sample is not None and sample == previous_sample:
+                            frame = VISIBLE_PIXELS
+                        previous_sample, next_sample = sample, monotonic() + .5
+            else:
+                previous_sample = None
         except (OSError, ValueError, TypeError):
-            pass  # process observation unavailable is not a window claim
+            previous_sample = None  # Do not bridge an unverified process epoch.
         if monotonic() >= deadline:
             state, exit_code = "running_at_cutoff", "none"
             break
         sleep(min(.1, max(0, deadline - monotonic())))
     return (f"process_created identity={'verified' if qualified is not None else 'unobserved'} "
-            f"window={window} state={state} exit_code={exit_code} dialog_reason={reason}")
+            f"window={window} state={state} exit_code={exit_code} dialog_reason={reason} frame={frame}")
 
 
 def _worker(target, pin, job, seconds):
@@ -119,9 +133,10 @@ def _valid_result(value):
     match = _RESULT.fullmatch(value)
     if match is None:
         return False
-    identity, window, state, code, reason = match.groups()
+    identity, window, state, code, reason, frame = match.groups()
     return (reason in DIALOG_REASONS
             and (reason == "not_observed" or identity == "verified" and window in ("dialog", "visible"))
+            and (frame == UNOBSERVED or identity == "verified" and window == "visible")
             and (identity == "verified" or window == "unobserved")
             and ((state == "exited" and code != "none" and int(code) <= 0xffffffff)
                  or (state == "running_at_cutoff" and code == "none")))
