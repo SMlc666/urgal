@@ -16,6 +16,7 @@ function fixture(opts={}) {
     const mem=new Map(), hooks=new Map();
     const bytes=(a,b)=>Buffer.from(b).forEach((v,i)=>mem.set(a+i,v));
     const word=(a,n)=>bytes(a,asWord(n));
+    const float=(a,n)=>{const b=Buffer.alloc(4);b.writeFloatLE(n);bytes(a,b);};
     const zero=(a,n)=>bytes(a,Buffer.alloc(n));
     function pointer(a) {
         const read=n=>Buffer.from(Array.from({length:n},(_,i)=>{
@@ -23,7 +24,7 @@ function fixture(opts={}) {
             return mem.get(a+i);
         }));
         return {toUInt32:()=>a>>>0,toInt32:()=>a|0,readU32:()=>read(4).readUInt32LE(),
-            readByteArray:read};
+            readFloat:()=>read(4).readFloatLE(),readByteArray:read};
     }
     function wide(a,text,data) {
         const encoded=Buffer.from(text,'utf16le');
@@ -43,25 +44,43 @@ function fixture(opts={}) {
     vt(0x12daa8,{112:0xc6920,132:0xc6b70,136:0xc6c00});
     word(B+0x12abbc+0x1c,B+0x46240);
     for (const node of [Q,W,PANEL,A,C]) zero(node,0x600);
-    function sprite(n,v,parent,children,{visible=1,enabled=1,x=0,y=0}={}) {
+    function sprite(n,v,parent,children,{visible=1,enabled=1,x=0,y=0,ox=0,oy=0,
+                                          matrix=[1,0,0,1]}={}) {
         word(n,B+v);word(n+8,parent);word(n+0xc,visible);word(n+0x140,enabled);
-        word(n+0x20,x);word(n+0x24,y);word(n+0xdc,children.length);
+        word(n+0x20,x);word(n+0x24,y);word(n+0x28,ox);word(n+0x2c,oy);
+        matrix.forEach((v,i)=>float(n+0xa0+i*4,v));
+        word(n+0xdc,children.length);
         const array=n+0x300;word(n+0xd8,array);
         children.forEach((child,i)=>{
             const entry=n+0x340+i*8;word(array+i*4,entry);word(entry,i);word(entry+4,child);
         });
     }
-    sprite(Q,0x12ac08,0,[S]);
+    sprite(Q,0x12ac08,0,[S],opts.root);
     word(Q+0x16c,B+0x12abbc);word(Q+0x1b8,W);word(Q+0x180,MUTEX);
     word(W,B+0x12ae60);word(W+0x55c,Q);
-    sprite(S,0x12ad50,Q,[PANEL]);
-    sprite(PANEL,opts.unknown?0x130000:0x12ad50,S,[A,C],{x:110,y:120});
+    sprite(S,0x12ad50,Q,[PANEL],opts.window);
+    sprite(PANEL,opts.unknown?0x130000:0x12ad50,S,[A,C],{x:110,y:120,...opts.panel});
     if(opts.unknown) word(B+0x130000+0x10,0); // unknown facet, fail closed
-    sprite(A,0x12daa8,PANEL,[],{enabled:opts.disabled?0:1,visible:opts.hidden?0:1});
-    sprite(C,0x12daa8,PANEL,[]);
+    sprite(A,0x12daa8,PANEL,[],{x:20,y:40,enabled:opts.disabled?0:1,visible:opts.hidden?0:1,...opts.button});
+    sprite(C,0x12daa8,PANEL,[],{x:20,y:80});
     [[A,aliases.config,20,40,80,60],[C,opts.duplicate?aliases.config:aliases.continue,20,80,80,100]]
         .forEach(([n,id,l,t,r,b])=>{
-            wide(n+0x12c,id,n+0x200);word(n+0x54,l);word(n+0x58,t);word(n+0x5c,r);word(n+0x60,b);
+            wide(n+0x12c,id,n+0x500);
+            // A cached rectangle may be unrelated to the chosen hit mask.
+            word(n+0x54,l+(opts.badCachedRect?300:0));word(n+0x58,t);
+            word(n+0x5c,r+(opts.badCachedRect?300:0));word(n+0x60,b);
+            const address=n+0x800;
+            word(n+0x20c,address);
+            const size=n===A&&opts.imageSize?opts.imageSize:[r-l,b-t];
+            word(address+0x18,size[0]);word(address+0x1c,size[1]);
+            if (n===A&&opts.maskSize){
+                word(n+0x228,address+0x100);
+                word(address+0x118,opts.maskSize[0]);word(address+0x11c,opts.maskSize[1]);
+            }
+            if (n===A&&opts.noImage){word(n+0x20c,0);word(n+0x228,0);}
+            if (n===A&&opts.fallback){
+                word(n+0x20c,0);word(n+0x228,0);word(n+0x14,address);word(n+0x22c,3);
+            }
         });
     word(WRAP+4,HWND);word(SP,MUTEX);
     const SCRIPT=0x141000, FRAMES=0x142000, VALUES=0x143000, TITLE=0x144000,
@@ -125,7 +144,7 @@ function fixture(opts={}) {
     const site=(rva,regs={},thread=1)=>hooks.get(rva).call(invocation(regs,0,thread));
     function poll(idle=true) {
         const c=enter(0x484a0,{},[],0,2);
-        const p=enter(0x5bcc0,{ecx:Q,edi:CTX},[OUT,0,opts.peek?0:1],
+        const p=enter(0x5bcc0,{ecx:Q,edi:CTX},[OUT,0,opts.peek?0:(opts.consumeWord??1)],
             B+(opts.wrongCaller?0x48ff0:0x48615),2);
         if(!idle&&!opts.noPop) site(0x5bebb,{ebx:Q},2);
         if(!idle) word(Q+0x1a8,0);
@@ -133,7 +152,8 @@ function fixture(opts={}) {
         if(!idle&&!opts.noCopy) site(0x48663,{edi:CTX},2);
         leave(0x484a0,c);
     }
-    function msg(kind,x=160,y=170,body=()=>{}) {
+    const [px,py]=opts.point??[160,170];
+    function msg(kind,x=px,y=py,body=()=>{}) {
         const m=enter(0x5b050,{ecx:Q+0x16c},[WRAP,kind,0,(y<<16)|x]);
         const lock=enter(0x5c040,{ecx:Q},[],B+0x5b0d8);
         site(0x5c071,{esi:Q,esp:SP});site(0x5c077,{esi:Q,eax:opts.wait??0});
@@ -144,18 +164,18 @@ function fixture(opts={}) {
     function hit(success=true) {
         const h=enter(0xc6920,{ecx:A});leave(0xc6920,h,success?1:0);
     }
-    function move(x=160,y=170) {
+    function move(x=px,y=py) {
         msg(0x200,x,y,()=>{
             hit(!opts.noHit);const h=enter(0xc6a30,{ecx:A});leave(0xc6a30,h);
         });
     }
     function down() {
-        msg(0x201,160,170,()=>{
+        msg(0x201,px,py,()=>{
             hit();const h=enter(0xc6b70,{ecx:opts.wrongDown?C:A});leave(0xc6b70,h);
         });
     }
     function up() {
-        msg(0x202,160,170,()=>{
+        msg(0x202,px,py,()=>{
             const h=enter(0xc6c00,{ecx:A});
             word(Q+0x1a8,1);site(0x5b718,{esi:REC,edi:Q});leave(0xc6c00,h);
         });
@@ -205,6 +225,54 @@ function fixture(opts={}) {
     assert.deepEqual(settled.offers,[]);
     assert.equal(f.rpc.controlsbegin(ready.generation,'config',ready.hwnd),false);
 }
+{
+    // Independent hand-derived full affine chain: A image center (30,10)
+    // -> A (60,44) -> rotated PANEL (73,175) -> W facet (78,185)
+    // -> scaled Q (129,205). This is not a hard-coded game point.
+    const opts={button:{ox:10,oy:2,matrix:[2,0,0,.5]},
+                panel:{ox:5,oy:7,matrix:[0,1,-1,0]},
+                window:{x:5,y:10},root:{x:12,y:20,matrix:[1.5,0,0,1]},
+                badCachedRect:true,point:[129,205]};
+    assert.deepEqual(fixture(opts).ready().offers,[
+        {name:'config',x:129,y:205},{name:'continue',x:60,y:195}]);
+    assert.equal(fixture(opts).accept(),'accepted');
+}
+{
+    // Hit mask dimensions take priority over the ordinary image and the
+    // irrelevant cached rectangle. The native fallback uses its own image.
+    const opts={maskSize:[20,10],badCachedRect:true,point:[140,165]};
+    assert.deepEqual(fixture(opts).ready().offers[0],{name:'config',x:140,y:165});
+    assert.equal(fixture(opts).accept(),'accepted');
+    assert.deepEqual(fixture({fallback:true}).ready().offers[0],{name:'config',x:160,y:170});
+}
+{
+    // Native FISTP under the ordinary nearest/even mode: 31 * .5 = 15.5
+    // rounds to 16; inverse recovers an interior pixel (32 of 62).
+    const opts={button:{matrix:[.5,0,0,1]},imageSize:[62,20],point:[146,170]};
+    assert.deepEqual(fixture(opts).ready().offers[0],{name:'config',x:146,y:170});
+    assert.equal(fixture(opts).accept(),'accepted');
+    const shear={button:{matrix:[1,.25,.5,1]},point:[165,178]};
+    assert.deepEqual(fixture(shear).ready().offers[0],{name:'config',x:165,y:178});
+    assert.equal(fixture(shear).accept(),'accepted');
+    const tieEven={button:{matrix:[.5,0,0,1]},imageSize:[58,20],point:[144,170]};
+    // 29 * .5 = 14.5 rounds down to even 14, unlike Math.round.
+    assert.deepEqual(fixture(tieEven).ready().offers[0],{name:'config',x:144,y:170});
+}
+for(const opt of [
+    {button:{matrix:[1,0,2,0]}}, {button:{matrix:[Infinity,0,0,1]}},
+    {button:{matrix:[NaN,0,0,1]}}, {button:{x:900}}, {noImage:true},
+    {imageSize:[0,20]}, {imageSize:[0xffffffff,20]},
+    // Interior geometric center quantizes to an out-of-image integer.
+    {button:{matrix:[.1,0,0,1],ox:5},imageSize:[1,20]},
+]){
+    const view=fixture(opt).ready();
+    assert.deepEqual(view.offers.map(o=>o.name),['continue']);
+    assert.equal(view.coverage.unmapped_buttons,1);
+}
+for(const consumeWord of [0xdeadbe01,0xdeadbe80,0xff000001])
+    assert.equal(fixture({consumeWord}).accept(),'accepted');
+for(const consumeWord of [0xdeadbe00,0xff000000])
+    assert.notEqual(fixture({consumeWord}).accept(),'accepted');
 for(const opt of [{disabled:true},{hidden:true}])
     assert.deepEqual(fixture(opt).ready().offers.map(o=>o.name),['continue']);
 for(const opt of [{duplicate:true},{unknown:true}])

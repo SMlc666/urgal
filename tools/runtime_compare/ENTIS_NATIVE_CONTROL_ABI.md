@@ -124,12 +124,27 @@ WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP call primary virtual
 +0x14c/+0x148 or call native picker virtual +0xe8 = `0x59650`.
 The picker walks the actual ordered children and calls virtual
 visibility +0x10, enabled +0x60 when requested, hit +0x70.
-EButtonSprite hit +0x70 = `0xc6920` uses the inverse
-transform, real bounds and alpha-mask check; a rectangle center
-or a visible/enabled flag **alone** does not establish a hit.
-Record the actual recursively selected enabled leaf and require
-the intended leaf on normal down/up, with capture state and owner
-generation respected. Do not use static screen coordinates or call
+EButtonSprite hit +0x70 = `0xc6920` chooses its hit mask from
++0x228 or ordinary image from +0x20c, with local dimensions
+at the selected image +0x18/+0x1c; the alternate +0x14 image
+applies only to the source-proven fallback styles 3/4 or +0x230
+bit 0. It tests true local bounds and alpha, not the cached
+render rectangle. The actual normal mouse path at `0x588b9`,
+`0x58ad8`, and `0x58b78`, as well as the EButton hit at
+`0xc6952`, uses the common inverse point transform `0xb46b0`.
+That x86 routine subtracts translation +0x20/+0x24, inverts
+the four f32 coefficients +0xa0/+0xa4/+0xa8/+0xac, rounds with
+the x87 integer conversion at `0x108280`, and adds the origin
++0x28/+0x2c. Consequently a local point maps to its parent as
+tx + a(x-ox) + c(y-oy), ty + b(x-ox) + d(y-oy). Use the
+native hit extent center and the full leaf-to-root transform
+chain to nominate an integer candidate, checking the inverse
+chain and rejecting singular, nonfinite, out-of-bounds, or
+non-interior results. The candidate is not a hit receipt:
+no image pixels are read and the actual native alpha test and
+normal callback must still confirm the intended enabled leaf.
+A real down/up, matching consume and fresh owner generation
+remain mandatory. Do not use static screen coordinates or call
 SendCommand to bypass real dispatch.
 
 ## Acceptance is real consumption, not a button callback
@@ -153,11 +168,33 @@ record to the caller; its underlying `0x5bdf0` only pops on the
 consume flag (branch `0x5beb1`, removal call `0x5bebb`).
 Accepted caller `0x4861b–0x4865e` then copies into the native
 script fields named strID, strFullID, nNotification, nParameter.
-Observe success, consuming=true, matching actual leaf/full ID,
+The caller at `0x485c9` and `0x48606` writes only DL with
+SETNE, then pushes all of EDX; the queue helper checks only the
+low byte at `0x5bead–0x5beb3`. The full u32 value is not a
+boolean; require the native low byte to be nonzero. Observe
+success, actual consuming branch, matching actual leaf/full ID,
 notification/parameter and the resumed typed interpreter state.
 A queue peek, timeout, callback or unrelated poll cannot certify.
 Do not force checkbox or scrollbar notifications into ordinary
 button acceptance; qualify their actual separate routing first.
+
+The actual owner/main run [#653](https://github.com/SMlc666/urgal/actions/runs/51959802025)
+reached the native title catalog in three independently launched
+original sessions: two mapped and two unmapped buttons, three
+other leaves, zero unverified subtrees. The common explorer chose
+both original candidates, but each timed out awaiting an action
+receipt; neither edge was accepted. Re-admitting the exact
+executable for static-only inspection revealed the two native
+ABI mismatches described above: translation-only cached-rectangle
+coordinates and a full-word consume boolean. The corrected
+profile uses native hit-space geometry and the low-byte flag.
+Generated controls cover skew/rotation/scale/origin, nested
+transforms, mask dimensions, rounding, stale bounds, degenerate
+or nonfinite transforms, and dirty upper consume bits including
+a zero low-byte negative. The existing host wait timeout now
+identifies snapshot/hover/held/accepted separately. No specific
+old timeout cause or real action success is asserted until the
+corrected original-led rerun.
 
 ## Use the common original-led explorer without a common engine ABI
 
