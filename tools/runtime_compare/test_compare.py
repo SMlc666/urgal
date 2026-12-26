@@ -1225,6 +1225,72 @@ class ExplorationTests(unittest.TestCase):
                     self.assertFalse(any(name in ("finish", "leave") for _, _, name in self.calls))
                 self.assertEqual(self.closed, ["right", "left"] * 5)
 
+    def test_only_independently_aligned_typed_group_differences_survive_unaligned_payload(self):
+        self.p["events"]["config.value"] = {"fields": {"phase": "str", "name": "str", "value": "str"}}
+        self.p["events"]["audio.start"] = {"fields": {"phase": "str", "channel": "str", "source": "str"}}
+        self.graph["screen"]["finish"] = "attic"
+        keys = {"config.value": ("phase", "name"), "audio.start": ("phase", "channel")}
+        optional = {"audio.start": ("source",), "config.value": ("value",)}
+
+        @contextmanager
+        def factory(side):
+            with self.factory(side)() as session:
+                original = session.actions["show_film"]
+
+                @contextmanager
+                def measure():
+                    with original() as receipt:
+                        rows = read_trace(self.p, side, receipt)
+                        right = side == "right"
+                        config = [{"phase": "before", "name": "bgm_volume", "value": "5"},
+                                  {"phase": "after", "name": "bgm_volume", "value": "7" if right else "5"}]
+                        audio = {"phase": "after", "channel": "other" if right else "bgm",
+                                 "source": "unverified" if right else "track15"}
+                        if case == "inverse":
+                            audio = {"phase": "after", "channel": "bgm", "source": "track15"}
+                            config[1]["name"] = "other" if right else "bgm_volume"
+                            config[1]["value"] = "unverified" if right else "5"
+                        if case == "duplicate":
+                            config[1]["phase"] = "before"
+                        if case == "unverified_identity":
+                            config[1]["name"] = "unverified"
+                        if case in ("unverified_value", "missing") and right:
+                            config[1]["value"] = "unverified"
+                        observations = [self.event("audio.start", 950, **audio),
+                                        *(self.event("config.value", 950, **row) for row in config)]
+                        if case == "reordered" and right:
+                            observations.reverse()
+                        if case == "missing" and right:
+                            observations.pop(0)
+                        yield stream(session.header, *rows[:-1], *observations, rows[-1], {"end": True})
+
+                session.actions["show_film"] = measure
+                yield session
+
+        expected = (("known_config", "diff", "wrong_payload"),
+                    ("inverse", "not_run", "explore_media_coverage"),
+                    ("duplicate", "not_run", "explore_media_coverage"),
+                    ("unverified_identity", "not_run", "explore_media_coverage"),
+                    ("unverified_value", "not_run", "explore_media_coverage"),
+                    ("reordered", "diff", "wrong_order"), ("missing", "diff", "missing_event"))
+        for case, status, kind in expected:
+            with self.subTest(case=case):
+                self.calls.clear()
+                report = explore(self.p, partial(factory, "left"), partial(factory, "right"),
+                                 continuous=True, report_event_counts=True,
+                                 aligned_payload_keys=keys, unverified_payload_fields=optional)
+                edge = next(row for row in report["results"] if row["path"] == ("enter_shop", "show_film"))
+                self.assertEqual((report["status"], edge["status"], edge["first"]["kind"]), (status, status, kind), report)
+                self.assertEqual(edge["payload_coverage"], {"status": "not_run", "reason": "unaligned_occurrences"})
+                if case == "known_config":
+                    self.assertEqual(edge["first"], {"kind": "wrong_payload", "step": 6,
+                                                    "event": "config.value", "fields": ["value"]}, report)
+                self.assertNotIn("aligned_payload_diffs", edge)
+                self.assertNotIn("timing_diffs", edge)
+                self.assertEqual(report["results"][-1], {
+                    "path": ("enter_shop", "show_film", "finish"), "status": "pass", "first": None})
+                self.assertEqual(self.calls.count(("left", "shelf", "enter_shop")), 1)
+
     def test_unaligned_optional_fields_still_report_proven_type_order_and_count(self):
         for fault, kind in (("omit_audio", "missing_event"), ("reorder_effects", "wrong_order")):
             with self.subTest(fault=fault):
@@ -4069,6 +4135,14 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
 
 
     def test_actual_generated_hy_and_entis_continue_past_unaligned_optional_fields(self):
+        self._walk_generated_optional_fields("unaligned_only")
+
+    def test_actual_generated_hy_and_entis_preserve_independent_known_payload(self):
+        for test_case in ("known_config", "inverse"):
+            with self.subTest(test_case=test_case):
+                self._walk_generated_optional_fields(test_case)
+
+    def _walk_generated_optional_fields(self, test_case):
         from generated_explorer_pipe import generated_port
         from hy_choice_generated import choice_profile, _ready as hy_ready
         import test_entis_generated_explorer as entis
@@ -4086,15 +4160,26 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
                     "left": {"adapter": "independent_generated_source", "fingerprint": fixture + "-source"},
                     "right": {"adapter": "actual_generated_child", "fingerprint": fixture + "-fixture"},
                     "events": {event: {"fields": fields}, "action.accepted": {"fields": {"name": "str"}},
-                               "fixture.measurement": {"fields": {"identity": "str", "sample": "str"}}},
+                               "fixture.measurement": {"fields": {"identity": "str", "sample": "str"}},
+                               "fixture.config_value": {"fields": {"phase": "str", "name": "str", "value": "str"}}},
                     "route": [{"expect": event}],
                 }))
                 sessions, children = {"left": [], "right": []}, {"left": [], "right": []}
 
-                def marker(side, stamp):
-                    return {"event": "fixture.measurement", "t_us": stamp,
-                            "fields": {"identity": side + "-scope",
-                                       "sample": "unverified" if side == "right" else "known"}}
+                def markers(side, stamp):
+                    # These are authored test scalars, deliberately independent
+                    # of the actual UI receipts; not real audio/Config samples.
+                    right = side == "right"
+                    media = {"identity": side + "-scope", "sample": "unverified" if right else "known"}
+                    if test_case == "inverse":
+                        media = {"identity": "same-scope", "sample": "known"}
+                    yield {"event": "fixture.measurement", "t_us": stamp, "fields": media}
+                    if test_case != "unaligned_only":
+                        values = {"phase": "after", "name": "volume", "value": "5"}
+                        if right:
+                            values.update(name="other" if test_case == "inverse" else "volume",
+                                          value="unverified" if test_case == "inverse" else "7")
+                        yield {"event": "fixture.config_value", "t_us": stamp, "fields": values}
 
                 @contextmanager
                 def real(side, layout):
@@ -4107,7 +4192,7 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
                         def observed(state, row, action, media):
                             rows = window(state, row, action, media)
                             if action == first:
-                                return (*rows[:-1], marker(side, rows[-1]["t_us"]), rows[-1])
+                                return (*rows[:-1], *markers(side, rows[-1]["t_us"]), rows[-1])
                             return rows
 
                         port._window = observed
@@ -4122,7 +4207,7 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
                     def observed():
                         with original() as receipt:
                             rows = read_trace(profile, "left", receipt)
-                            yield stream(source.header, *rows[:-1], marker("left", rows[-1]["t_us"]),
+                            yield stream(source.header, *rows[:-1], *markers("left", rows[-1]["t_us"]),
                                          rows[-1], {"end": True})
 
                     source.actions[first] = observed
@@ -4132,12 +4217,18 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
                 report = explore(profile, left, partial(real, "right", 0),
                                  max_edges=2, max_depth=2, continuous=True, report_extra_actions=True,
                                  prune_unpaired_actions=True,
-                                 aligned_payload_keys={"fixture.measurement": ("identity",)},
-                                 unverified_payload_fields={"fixture.measurement": ("sample",)})
-                self.assertEqual(report["status"], "not_run", report)
+                                 aligned_payload_keys={"fixture.measurement": ("identity",),
+                                                       "fixture.config_value": ("phase", "name")},
+                                 unverified_payload_fields={"fixture.measurement": ("sample",),
+                                                            "fixture.config_value": ("value",)})
+                self.assertEqual(report["status"], "diff" if test_case == "known_config" else "not_run", report)
                 rows = {row["path"]: row for row in report["results"]}
                 prefix = rows[(first,)]
-                self.assertEqual(prefix["first"], {"kind": "explore_media_coverage"}, report)
+                if test_case == "known_config":
+                    self.assertEqual(prefix["first"], {"kind": "wrong_payload", "step": 2,
+                                                      "event": "fixture.config_value", "fields": ["value"]}, report)
+                else:
+                    self.assertEqual(prefix["first"], {"kind": "explore_media_coverage"}, report)
                 self.assertEqual(prefix["payload_coverage"], {
                     "status": "not_run", "reason": "unaligned_occurrences"})
                 self.assertNotIn("aligned_payload_diffs", prefix)

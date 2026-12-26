@@ -457,6 +457,31 @@ def _aligned_payload_positions(traces, keys, excluded):
     return tuple(changes)
 
 
+def _independent_payload_positions(traces, keys, excluded):
+    # Caller has already established identical full event-type order and
+    # closed matching semantic boundaries. Only explicitly keyed event types
+    # may have independent identity when another type remains unaligned.
+    groups = {}
+    for i, (a, b) in enumerate(zip(traces["left"][1:-1], traces["right"][1:-1]), 1):
+        if a["event"] in keys:
+            groups.setdefault(a["event"], []).append((i, a, b))
+    changes = []
+    for name, group in groups.items():
+        identities = [tuple(row["fields"][field] for field in keys[name])
+                      for _, row, _ in group]
+        peer = [tuple(row["fields"][field] for field in keys[name])
+                for _, _, row in group]
+        if (identities != peer or len(set(identities)) != len(identities)
+                or any("unverified" in identity for identity in identities)):
+            continue
+        for i, a, b in group:
+            wrong = tuple(sorted(k for k in a["fields"] if (i, k) not in excluded
+                                 and a["fields"][k] != b["fields"][k]))
+            if wrong:
+                changes.append((i, name, wrong))
+    return tuple(sorted(changes))
+
+
 def _payload_coverage(traces, declarations):
     if declarations is None:
         return ()
@@ -556,18 +581,25 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
             return "diff", {"kind": "state_mismatch"}, None
         if not _same_settlement(reached):
             return "not_run", {"kind": "explore_media_coverage"}, None
+        excluded = {(i, field) for i, _, left, right in coverage for field in (*left, *right)}
         if _aligned_payload_pairs(traces, aligned_payload_keys) is None:
             # Both streams still attest actual event presence and order.
-            # Compare that structure, never guess field/time correspondence.
+            # Compare that structure first; only explicitly keyed, wholly
+            # matched groups can prove an independent payload difference.
             structure_only, coverage = True, None
-        else:
-            excluded = {(i, field) for i, _, left, right in coverage for field in (*left, *right)}
 
     # Use observed reference event order, not a handwritten route. Never
     # substitute peer values for unavailable fields in the retained evidence.
     dynamic = {**profile, "route": [{"expect": row["event"]} for row in traces["left"]]}
     result = _compare_traces(dynamic, _result(dynamic), traces, excluded, structure_only=structure_only)
     status, first = result["status"], result["first"]
+    if structure_only and status == "pass":
+        # No cross-group or timing correspondence. Unknown groups remain
+        # unaligned even if another independently keyed group proves a diff.
+        independent = _independent_payload_positions(traces, aligned_payload_keys, excluded)
+        if independent:
+            i, name, wrong = independent[0]
+            status, first = "diff", {"kind": "wrong_payload", "step": i, "event": name, "fields": list(wrong)}
     if (structure_only or coverage) and status == "pass":
         # Optional occurrence identity may remain unaligned even when the
         # accepted action and independently observed semantic successor
@@ -654,7 +686,12 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     events with separately declared payload identity keys. On fully closed,
     aligned windows those fields are not_run; independent known differences
     survive. A different declared event order/count can still differ, without
-    aligning those fields. Unaligned optional observations alone do not
+    aligning those fields. When complete event-type order still agrees,
+    an explicitly keyed type whose own identities are unique and match
+    in order can prove a known payload difference even if another type
+    is unaligned. No cross-type or timing inference, additional aligned
+    payload list, or equivalence claim is made in that case.
+    Unaligned optional observations alone do not
     block the semantic successor if both accepted/settled boundaries agree,
     fresh views recheck and teardown seals the action; the unavailable
     observation remains not_run and its actual typed evidence is replayed.
