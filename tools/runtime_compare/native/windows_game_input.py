@@ -529,6 +529,19 @@ def press_owned_selector_space(pid, *, expected_window, before_press, size=(640,
     return _owned_keyboard_pair(pid, expected_window, before_press, size, api)
 
 
+def press_owned_siglus_enter(pid, *, expected_window, before_press, size, tags, api=None):
+    """One ordinary Enter pair for a current native-owned Siglus wait.
+
+    Distinct local dwExtraInfo values bind the real WndProc messages to
+    these exact host insertions. They are never input credentials or logs.
+    The native gate must attest the same GUI thread, not a worker thread.
+    """
+    if (type(tags) is not tuple or len(tags) != 2 or tags[0] == tags[1]
+            or any(type(v) is not int or not 0 < v < 2**32 for v in tags)):
+        return "siglus_enter_tag_refused"
+    return _owned_keyboard_pair(pid, expected_window, before_press, size, api, enter_tags=tags)
+
+
 def _keyboard_user(*, first_l):
     u = _user()
     u.GetGUIThreadInfo.argtypes = [DWORD, C.POINTER(_GuiThreadInfo)]
@@ -544,9 +557,12 @@ def _keyboard_user(*, first_l):
 
 
 def _owned_keyboard_pair(pid, expected_window, before_press, size, api,
-                         qpc_us=None, event_tick=None, submission=None, observational=False, coarse_clock=None):
+                         qpc_us=None, event_tick=None, submission=None, observational=False, coarse_clock=None,
+                         *, enter_tags=None):
     first_l = qpc_us is not None
-    prefix, held_key = ("first_l", 0x4c) if first_l else ("selector_key", 0x20)
+    siglus_enter = enter_tags is not None
+    prefix, held_key = (("first_l", 0x4c) if first_l else
+                        ("siglus_enter", 0x0d) if siglus_enter else ("selector_key", 0x20))
     u = api if api is not None else _keyboard_user(first_l=first_l)
 
     def ready(*, check_keys=True):
@@ -590,15 +606,20 @@ def _owned_keyboard_pair(pid, expected_window, before_press, size, api,
             or any(type(v) is not int or not 0 < v < 2**32 for v in provenance)
             or provenance[0] != expected_window):
         return prefix + "_native_refused"
-    if provenance[1] == thread:
+    if siglus_enter:
+        if provenance[1] != thread:
+            return prefix + "_native_refused"
+    elif provenance[1] == thread:
         return prefix + "_worker_is_gui"
     if ready() != thread or u.GetForegroundWindow() != expected_window:
         return prefix + "_focus_refused"
     # Physical L scan key (not text or an application-specific message),
     # versus the unchanged normal selector Space virtual-key pair.
-    vk, scan, down_flag = (0, 0x26, 0x0008) if first_l else (0x20, 0, 0)
-    down, up = (_KeyboardInput(1, _InputPayload(key=_Key(vk=vk, scan=scan, flags=down_flag | flags)))
-                for flags in (0, 2))
+    vk, scan, down_flag = (0, 0x26, 0x0008) if first_l else (held_key, 0, 0)
+    tags = enter_tags if siglus_enter else (0, 0)
+    down, up = (_KeyboardInput(1, _InputPayload(key=_Key(vk=vk, scan=scan,
+                      flags=down_flag | flags, extra=tag)))
+                for flags, tag in zip((0, 2), tags))
     pair = (_KeyboardInput * 2)(down, up)
     length = C.sizeof(_KeyboardInput)
     if length != C.sizeof(_Input):
@@ -650,7 +671,8 @@ def _owned_keyboard_pair(pid, expected_window, before_press, size, api,
         return FirstLObservedDispatch(now, end, coarse_before, coarse_after)
     if count == 1:  # Cleanup of our down only; no second down and never a pass.
         u.SendInput(1, C.cast(C.byref(up), C.POINTER(_Input)), length)
-    if count != 2 or u.GetForegroundWindow() != expected_window:
+    if (count != 2 or u.GetForegroundWindow() != expected_window
+            or siglus_enter and ready(check_keys=False) != thread):
         return prefix + "_pair_unverified"
     if first_l:
         end = qpc_us()

@@ -26,6 +26,11 @@ SIGLUS_NATIVE_EVENTS = {
     "action.accepted": {"fields": {"name": "str"}},
     "frame.submitted": {"fields": {"layer": "str", "phase": "str"}},
 }
+# In a true original-led run the original adapter may only admit native
+# input semantics, not the same rendered pixel layer. Keep right-side frame
+# proof mandatory locally; the shared trace then contains semantics only.
+SIGLUS_SEMANTIC_EVENTS = {name: SIGLUS_NATIVE_EVENTS[name] for name in
+                          ("scene.ready", "action.accepted")}
 _REFUSALS = {
     "offer": frozenset({"port_boot", "port_offer", "port_game_close"}),
     "action": frozenset({"port_dispatch", "port_settlement", "port_game_close"}),
@@ -92,16 +97,27 @@ class SiglusAuthoredPort(OwnedPort):
         return frame, {**state, "t_us": packet["settled_us"]}
 
 
-def start_siglus_authored_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None):
+class SiglusSemanticPort(SiglusAuthoredPort):
+    def _window(self, state, row, action, media):
+        # Validate and retain the same actual CPU submission receipt. A
+        # missing/invalid frame still refuses this action. Merely project
+        # that engine-local observation out of a non-comparable trace.
+        return super()._window(state, row, action, media)[-1:]
+
+
+def start_siglus_authored_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None, timeout=30):
     """Run the ordinary launcher for an independently admitted game directory.
 
     Only a resolved actual native hard-wait or selection scope is admitted;
     readiness does not imply title identification or general game coverage.
     Caller verifies the independently admitted production build and resource policy.
     """
-    _check(profile.get("events") == SIGLUS_NATIVE_EVENTS)
+    events = profile.get("events")
+    _check(events == SIGLUS_NATIVE_EVENTS or events == SIGLUS_SEMANTIC_EVENTS)
+    _check(type(timeout) is int and 30 <= timeout <= 90)
+    session = SiglusSemanticPort if events == SIGLUS_SEMANTIC_EVENTS else SiglusAuthoredPort
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            SIGLUS_AUTHORED_ADAPTER)
     return start_owned_port(godot, project, SCRIPT, FLAG, (f"--game-dir={game.as_posix()}",), header, PREFIX,
-                            {}, _state, session_factory=partial(SiglusAuthoredPort, closed_refusals=_REFUSALS),
-                            action_limit=OWNED_CONTINUATION_ACTIONS, timeout=30, progress=progress, verify_saves=_verify_saves)
+                            {}, _state, session_factory=partial(session, closed_refusals=_REFUSALS, settlement_incomplete_close=True),
+                            action_limit=OWNED_CONTINUATION_ACTIONS, timeout=timeout, progress=progress, verify_saves=_verify_saves)

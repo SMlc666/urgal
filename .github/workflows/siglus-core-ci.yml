@@ -37,6 +37,8 @@ on:
       - "tools/runtime_compare/siglus_generated_frontier.py"
       - "tools/runtime_compare/test_siglus_generated_frontier.py"
       - "tools/runtime_compare/test_siglus_selbtn_frontier.py"
+      - "tools/runtime_compare/run_siglus_paired_owned.py"
+      - "tools/runtime_compare/test_siglus_paired_owned.py"
       - "tests/fixture_audio_retirement.gd"
       - "core/launcher/urgal_launcher.gd"
       - "scenes/urgal_main.tscn"
@@ -97,6 +99,8 @@ on:
       - "tools/runtime_compare/siglus_generated_frontier.py"
       - "tools/runtime_compare/test_siglus_generated_frontier.py"
       - "tools/runtime_compare/test_siglus_selbtn_frontier.py"
+      - "tools/runtime_compare/run_siglus_paired_owned.py"
+      - "tools/runtime_compare/test_siglus_paired_owned.py"
       - "tests/fixture_audio_retirement.gd"
       - "core/launcher/urgal_launcher.gd"
       - "scenes/urgal_main.tscn"
@@ -778,6 +782,7 @@ jobs:
             test_siglus_selbtn_frontier.ContinuousOwnedSelection
           timeout --kill-after=10s 90s python3 -B -m unittest -v \
             test_siglus_selbtn_frontier.AuthoredOwnedSelection
+          timeout --kill-after=10s 120s python3 -B -m unittest -v test_siglus_paired_owned
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
           "$URGAL_SIGLUS_EXPLORE_FIXTURE_GEN" --engine siglus_observe_inputs --out "$TMP_DIR/native-waits"

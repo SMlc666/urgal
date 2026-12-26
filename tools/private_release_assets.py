@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import unicodedata
 import warnings
@@ -34,6 +35,7 @@ MANIFEST_ENV = "URGAL_PRIVATE_ASSETS_MANIFEST_SHA256"
 SIGLUS_PREFLIGHT_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_NORMAL_PREFLIGHT"
 SIGLUS_INNER_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_INNER_RUN"
 SIGLUS_PORT_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_PORT_RUN"
+SIGLUS_PAIR_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_PAIRED_RUN"
 NORMAL_DIRECTORY_LIMIT = 8 << 20
 NORMAL_ENTRY_LIMIT = 32768
 LIMIT_PART = 600 << 20
@@ -566,6 +568,31 @@ def _run_port(target, workspace):
         sys.path.remove(runtime)
 
 
+def _run_pair(target, pin, workspace):
+    source = Path(__file__).resolve().parent
+    scratch = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+    godot = scratch / 'urgal-siglus-port-build/godot/Godot_v4.7-stable_win64_console.exe'
+    project = source.parent
+    try:
+        commit, tree = subprocess.check_output(
+            ['git', '-C', str(project), 'show', '-s', '--format=%H%n%T', 'HEAD'],
+            stderr=subprocess.DEVNULL, timeout=10).decode('ascii').splitlines()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise Refused('SIGLUS_PAIR_IMAGE_UNVERIFIED') from None
+    _require(commit == os.environ.get('GITHUB_SHA') and re.fullmatch(r'[0-9a-f]{40}', commit)
+             and re.fullmatch(r'[0-9a-f]{40}', tree), 'SIGLUS_PAIR_IMAGE_UNVERIFIED')
+    runtime = str(source / 'runtime_compare')
+    sys.path.insert(0, runtime)
+    try:
+        from run_siglus_inner_direct import run_pair
+        from run_siglus_paired_owned import pair_observed, valid_pair_result
+        receipt = run_pair(target, pin, godot, project, workspace, tree)
+        _require(valid_pair_result(receipt), 'SIGLUS_PAIR_WORKER_UNAVAILABLE')
+        return receipt, pair_observed(receipt)
+    finally:
+        sys.path.remove(runtime)
+
+
 def _trusted_main(env):
     owner = env.get("GITHUB_REPOSITORY_OWNER")
     _require(env.get("GITHUB_REPOSITORY") == "SMlc666/urgal"
@@ -584,16 +611,18 @@ def main():
     preflight = os.environ.pop(SIGLUS_PREFLIGHT_ENV, "")
     direct = os.environ.pop(SIGLUS_INNER_ENV, "")
     port_mode = os.environ.pop(SIGLUS_PORT_ENV, "")
+    pair_mode = os.environ.pop(SIGLUS_PAIR_ENV, "")
     siglus = preflight == "true"
     inner = direct == "true"
     port = port_mode == "true"
-    launch = inner or port
-    label = "SIGLUS_PORT_NORMAL=" if port else "SIGLUS_INNER_DIRECT="
+    pair = pair_mode == "true"
+    launch = inner or port or pair
+    label = "SIGLUS_PAIRED=" if pair else "SIGLUS_PORT_NORMAL=" if port else "SIGLUS_INNER_DIRECT="
     try:
         _trusted_main(os.environ)
         _require(preflight in ("", "false", "true"), "NORMAL_PREFLIGHT_MODE")
-        _require(direct in ("", "false", "true") and port_mode in ("", "false", "true")
-                 and sum((siglus, inner, port)) <= 1, "NORMAL_INNER_MODE")
+        _require(all(option in ("", "false", "true") for option in (direct, port_mode, pair_mode))
+                 and sum((siglus, inner, port, pair)) <= 1, "NORMAL_INNER_MODE")
         _require(not launch or os.name == "nt", "NORMAL_INNER_REQUIRES_WINDOWS")
         scratch = Path(os.environ["RUNNER_TEMP"])
         _require(scratch.is_absolute() and scratch.is_dir() and not scratch.is_symlink(), "PRIVATE_WORKSPACE")
@@ -603,13 +632,19 @@ def main():
             try:
                 count, target, pin = prepare(Release(token), manifest_pin, password, workspace, siglus_inner=True)
                 prepared = True
-                receipt = _run_port(target, workspace) if port else _run_direct(target, pin)
+                if pair:
+                    receipt, observed = _run_pair(target, pin, workspace)
+                else:
+                    receipt = _run_port(target, workspace) if port else _run_direct(target, pin)
             finally:
                 if prepared:
                     try:
                         shutil.rmtree(workspace)
                     except OSError:
                         raise Refused("NORMAL_INNER_CLEANUP_UNVERIFIED") from None
+            if pair:
+                print(f"{label}{receipt} parts={count} duration_ms={round((monotonic() - started) * 1000)}")
+                return 0 if observed else 2
             created = receipt.startswith("process_created ")
             if not created:
                 receipt += " frame=not_observed"

@@ -11,7 +11,8 @@ import unittest
 
 from compare import Refused, _discovery_view, _event, explore, load_profile, _stream
 from adapters.siglus_port import (
-    SIGLUS_AUTHORED_ADAPTER, SIGLUS_NATIVE_EVENTS, SiglusAuthoredPort, _state, _verify_saves, start_siglus_authored_port,
+    SIGLUS_AUTHORED_ADAPTER, SIGLUS_NATIVE_EVENTS, SIGLUS_SEMANTIC_EVENTS, SiglusAuthoredPort,
+    SiglusSemanticPort, _state, _verify_saves, start_siglus_authored_port,
 )
 from owned_explorer_pipe import OwnedPortFailure
 from siglus_generated_frontier import (
@@ -101,6 +102,19 @@ class SelectionPacket(unittest.TestCase):
         for bad in ({}, {"scene": "title"}, {"scene": "hard_decide", "wait_sequence": 1}):
             with self.assertRaises(Refused):
                 _state(bad)
+
+    def test_semantic_only_projection_still_requires_local_frame_receipt(self):
+        port = SiglusSemanticPort.__new__(SiglusSemanticPort)
+        state = _state({"scene": "message_key_wait"})
+        port._window(state, {}, None, set())
+        receipt = {"frame_us": 3, "settled_us": 5, "native_steps": 1, "width": 320, "height": 240}
+        self.assertEqual(port._window(state, {"post_action": receipt}, "advance_key", set()),
+                         ({**state, "t_us": 5},))
+        self.assertEqual(port.frame_evidence, [receipt])
+        for bad in ({**receipt, "native_steps": 0}, {**receipt, "frame_us": 10},
+                    {**receipt, "width": 0}, {}):
+            with self.assertRaises(Refused):
+                port._window(state, {"post_action": bad}, "advance_key", set())
 
     def test_authored_save_scope_metadata_only(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -376,7 +390,7 @@ class AuthoredOwnedSelection(unittest.TestCase):
         self.ports = []
 
     @contextmanager
-    def start(self, mode):
+    def start(self, mode, *, profile=None):
         with tempfile.TemporaryDirectory() as directory:
             game = Path(directory) / "game"
             if mode == "message_key":
@@ -392,7 +406,8 @@ class AuthoredOwnedSelection(unittest.TestCase):
                 return {path.relative_to(game).as_posix(): sha256(path.read_bytes()).hexdigest()
                         for path in game.rglob("*") if path.is_file()}
             before = fixture_contents()
-            with start_siglus_authored_port(self.godot, self.profile, game, port_tree="c" * 40) as port:
+            with start_siglus_authored_port(self.godot, profile or self.profile, game,
+                                            port_tree="c" * 40) as port:
                 self.ports.append(port)
                 yield port
             self.assertEqual(fixture_contents(), before, "ordinary launcher changed its game data")
@@ -478,6 +493,27 @@ class AuthoredOwnedSelection(unittest.TestCase):
             self.assertGreater(port.frame_evidence[0]["native_steps"], 1)
             self.assertTrue(all((row["width"], row["height"]) == (800, 600)
                                 for row in port.frame_evidence))
+
+    def test_semantic_only_pair_retains_fresh_native_frames_without_claiming_visual_parity(self):
+        identity = {"adapter": SIGLUS_AUTHORED_ADAPTER, "fingerprint": "c" * 40}
+        profile = load_profile(_stream({
+            "schema": 1, "id": "siglus_semantic_generated_fixture",
+            "left": identity, "right": identity, "events": SIGLUS_SEMANTIC_EVENTS,
+            "route": [{"expect": "scene.ready"}],
+        }))
+        start = partial(self.start, "message_key", profile=profile)
+        report = explore(profile, start, start, max_edges=2, max_depth=2,
+                         continuous=True, report_extra_actions=True)
+        paths = {tuple(entry["path"]): entry for entry in report["results"]}
+        self.assertEqual(report["status"], "not_run")
+        self.assertEqual(paths[("advance_key",)]["action_window_status"], "pass")
+        self.assertEqual(paths[("advance_key", "advance_key")]["action_window_status"], "pass")
+        self.assertEqual(len(self.ports), 2)
+        self.assertNotEqual(self.ports[0].proc.pid, self.ports[1].proc.pid)
+        for port in self.ports:
+            self.assertEqual(len(port.frame_evidence), 2)
+            self.assertEqual([row["event"] for row in port.window_rows], ["scene.ready"])
+            self.assertTrue(port._closed and port.proc.returncode == 0)
 
     def test_message_occurrence_not_the_next_same_name_or_hard_wait(self):
         with self.start("message_key") as port:

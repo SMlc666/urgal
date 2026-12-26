@@ -548,6 +548,51 @@ class SelectorSpaceTests(unittest.TestCase):
         self.assertEqual(f.flags,[((1,0x20,0),(1,0x20,2)), ((1,0x20,2),)])
 
 
+class SiglusEnterTests(unittest.TestCase):
+    class Keyboard(SelectorSpaceTests.Keyboard):
+        def SendInput(self,n,input_ptr,size):
+            count=super().SendInput(n,input_ptr,size)
+            key_array=C.cast(input_ptr,C.POINTER(action._KeyboardInput))
+            self.flags[-1]=tuple((*row,key_array[i].payload.key.extra)
+                                 for i,row in enumerate(self.flags[-1]))
+            return count
+
+    def execute(self,f,gate=lambda:(8,23),tags=(1234,5678)):
+        return action.press_owned_siglus_enter(33,expected_window=8,before_press=gate,
+                                                size=(800,600),tags=tags,api=f)
+
+    def test_enter_two_distinct_tags_one_normal_send_input_pair(self):
+        f=self.Keyboard()
+        self.assertIsNone(self.execute(f))
+        self.assertEqual((f.moves,f.flags),([], [((1,0x0d,0,1234),(1,0x0d,2,5678))]))
+
+    def test_wrong_tags_native_thread_and_focus_refuse_before_send(self):
+        for tags in ((0,2),(2,2),(True,2),(2,2**32),[1,2]):
+            f=self.Keyboard()
+            self.assertEqual(self.execute(f,tags=tags),"siglus_enter_tag_refused")
+            self.assertEqual(f.flags,[])
+        for gate in (lambda:None,lambda:(9,23),lambda:(8,17)):
+            f=self.Keyboard()
+            self.assertEqual(self.execute(f,gate),"siglus_enter_native_refused")
+            self.assertEqual(f.flags,[])
+        for defect,value in (("held",0x0d),("flags_state",4),("focus",9),("capture",8),
+                             ("active",9),("hidden",True),("menu",8)):
+            f=self.Keyboard();setattr(f,defect,value)
+            self.assertEqual(self.execute(f),"siglus_enter_focus_refused")
+            self.assertEqual(f.flags,[])
+
+    def test_partial_or_focus_change_after_send_never_passes(self):
+        f=self.Keyboard();f.accepted=1
+        self.assertEqual(self.execute(f),"siglus_enter_pair_unverified")
+        self.assertEqual(f.flags,[((1,0x0d,0,1234),(1,0x0d,2,5678)),((1,0x0d,2,5678),)])
+        f=self.Keyboard();send=f.SendInput
+        def change(*args):
+            count=send(*args);f.focus=9;return count
+        f.SendInput=change
+        self.assertEqual(self.execute(f),"siglus_enter_pair_unverified")
+        self.assertEqual(len(f.flags),1)
+
+
 class FirstLOwnedPairTests(unittest.TestCase):
     sample = action.FirstLWindow(8, 17, 100000, 868600, 869300, 1700)
 

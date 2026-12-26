@@ -218,6 +218,13 @@ admitted by this port adapter. Generated live tests run two independent
 ordinary launchers on the same shared explorer, including non-fixed geometry,
 a real timed wait, repeated raw-slot leases and missing-action refusal.
 
+If an independently observed original profile admits only input semantics,
+the same authored adapter supports the exact semantic-only event projection.
+The real native consumption, fresh frame and cleanup checks remain required;
+the local frame evidence is retained but not compared against non-comparable
+original pixels. Visual/audio coverage remains unverified, and an incomplete
+catalog never becomes a complete comparison.
+
 ### Generated Siglus port frontier
 
 The [Siglus fixture](SIGLUS_GENERATED_FRONTIER.md) uses its own scoped action
@@ -1165,3 +1172,22 @@ require one additional shared observer on that engine.
 ### Native Hy control exploration
 
 The existing `hy-sr-title-explore` Windows owner/main dispatch now uses the same shared `explore` interface for live Hy native controls and the retained Godot Album/selector/session catalog. The live catalog selects canonical raw control identities by default for the exact verified Hy private Release source; the prior exact-cache invocation retains its legacy reference-reader diagnostic. No Drive fallback; other title/census and measurement profiles retain their existing source restrictions. The initial dispatch uses an eight-edge, depth-three shared explorer budget (any remaining routes are reported as frontier), not a fixed route. The Hy-specific projector recognizes only currently attached typed front forms and independent state fields. Candidate IDs derive from the live native tree and published field bindings, not fixed coordinates or a chosen menu route. Each callback lease is current-generation only, requires fresh native hit and observed ordinary release/click, and closes on a fresh independently projected successor. Unpaired resolved field IDs remain explicitly unsupported on the frontier, while live buttons with unresolved or ambiguous native bindings are not individually enumerated yet; the catalog remains incomplete. Quit and external ranking are never automatically activated. An unknown successor is not a pass. The shared explorer compares semantic action and state only in this lane. Physical host attribution, media/timing and complete catalog parity remain unverified.
+
+### Actual Siglus paired semantic run
+
+The existing owner/main-only **Verify private encrypted Release bundle** workflow
+accepts explicit `siglus_paired_run` (mutually exclusive with direct-original,
+port-only and metadata-only modes). It reuses the normal production Windows build
+and the verified private installation. The existing owned Windows Job gates one
+paired worker before either player starts. The two real players receive separate
+writable local copies of the same authenticated baseline, including on replay;
+never share a mutable install or saves. `compare.explore` chooses each action from
+the fresh original catalog; the normal authored right adapter independently
+consumes the matching native action and submits a fresh CPU frame. Semantic-only
+projection does not align unrelated render layers or audio. Reports contain only
+finite initial scope/categories, bounded native-only last-closed-session observations,
+existing factory progress categories (even if native admission fails) and action-window counts, with
+`visual=not_run audio=not_run`; incomplete catalogs remain `semantic=not_run`.
+`closed` counts only sealed comparable windows, not an unsupported or ambiguous
+action. Copies and both processes are retired before results are admitted; no
+private member bytes, configuration contents, audio or images are exported.

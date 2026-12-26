@@ -626,11 +626,13 @@ class PortReceiptTests(unittest.TestCase):
         inner = workflow.split("  siglus_inner:", 1)[1]
         for gate in ("github.ref == 'refs/heads/main'", "github.actor == github.repository_owner",
                      "github.triggering_actor == github.repository_owner", "inputs.confirm",
-                     "(inputs.siglus_inner_run != inputs.siglus_port_run)"):
+                     "(inputs.siglus_inner_run && !inputs.siglus_port_run && !inputs.siglus_paired_run)",
+                     "(!inputs.siglus_inner_run && inputs.siglus_port_run && !inputs.siglus_paired_run)",
+                     "(!inputs.siglus_inner_run && !inputs.siglus_port_run && inputs.siglus_paired_run)"):
             self.assertIn(gate, inner)
         prepare = inner.split("- name: Prepare the normal Godot launcher", 1)[1].split(
-            "- name: Run the selected normal Windows executable once", 1)[0]
-        self.assertIn("if: ${{ inputs.siglus_port_run }}", prepare)
+            "- name: Run the selected normal Windows executable or owned pair", 1)[0]
+        self.assertIn("if: ${{ inputs.siglus_port_run || inputs.siglus_paired_run }}", prepare)
         self.assertIn("-PrepareNormalSiglus", prepare)
         self.assertNotIn("-PrepareStrictSiglus", prepare)
         self.assertNotIn("secrets.", prepare)
@@ -642,6 +644,10 @@ class PortReceiptTests(unittest.TestCase):
         self.assertIn("Build-SiglusCore -Strict\n", helper)
         self.assertIn("WINDOWS_SIGLUS_PRODUCT_PORT=PASS", helper)
         self.assertIn("WINDOWS_SIGLUS_CONFIGURED_PORT=PASS", helper)
+        self.assertIn("Build-SiglusCore -Strict:$PrepareStrictSiglus\n        Clear-PreparationBuilds", helper)
+        self.assertIn("WINDOWS_SIGLUS_BUILD_INTERMEDIATES=REMOVED CORE_EXPORT=VERIFIED", helper)
+        self.assertIn("windows_inline_requirements.txt", prepare)
+        self.assertIn("URGAL_PRIVATE_ASSETS_SIGLUS_PAIRED_RUN: ${{ inputs.siglus_paired_run }}", inner)
 
     def test_only_owned_normal_startup_markers_and_finite_refusals_leave_log(self):
         from run_siglus_inner_direct import _port_status, _valid_result

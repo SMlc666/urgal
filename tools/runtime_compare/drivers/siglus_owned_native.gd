@@ -242,7 +242,7 @@ func _run() -> void:
 			ready = initial.offer
 			step = await WIRE.serve(self, args[1], PREFIX, {}, _project, Callable(), Callable(),
 				PackedStringArray(), WIRE.CONTINUATION_ACTIONS, diagnostic, false, Callable(), _post,
-				false, Callable(), true)
+				false, Callable(), true, true)
 		if is_instance_valid(fb) and fb.canvas_submitted.is_connected(_submitted):
 			fb.canvas_submitted.disconnect(_submitted)
 	launcher.stop_game()

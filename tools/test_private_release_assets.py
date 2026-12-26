@@ -653,6 +653,52 @@ class SiglusNormalPreflightTests(unittest.TestCase):
                 self.assertNotIn(v.SIGLUS_PORT_ENV, os.environ)
         self.assertFalse(self.workspace.exists())
 
+    def test_pair_mode_exclusive_owner_bound_and_not_implicitly_selected(self):
+        env = {v.TOKEN_ENV: FIXTURE_TOKEN, v.PASSWORD_ENV: FIXTURE_PASSWORD, v.MANIFEST_ENV: "f" * 64,
+               v.SIGLUS_PAIR_ENV: "true", "GITHUB_REPOSITORY": "SMlc666/urgal", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_REF": v.WORKFLOW_REF,
+               "GITHUB_REPOSITORY_OWNER": "SMlc666", "GITHUB_ACTOR": "SMlc666",
+               "GITHUB_TRIGGERING_ACTOR": "SMlc666", "RUNNER_TEMP": self.temp.name}
+        for changes, reason in (({v.SIGLUS_INNER_ENV: "true"}, "NORMAL_INNER_MODE"),
+                                ({v.SIGLUS_PORT_ENV: "true"}, "NORMAL_INNER_MODE"),
+                                ({v.SIGLUS_PREFLIGHT_ENV: "true"}, "NORMAL_INNER_MODE"),
+                                ({"GITHUB_ACTOR": "foreign"}, "TRUSTED_MAIN_REQUIRED")):
+            with patch.dict(os.environ, {**env, **changes}, clear=True), patch.object(v, "Release") as provider, redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(v.main(), 2)
+                self.assertEqual(log.getvalue(), f"SIGLUS_PAIRED={reason} frame=not_observed comparison=not_run\n")
+                provider.assert_not_called()
+                self.assertNotIn(v.SIGLUS_PAIR_ENV, os.environ)
+        self.assertFalse(self.workspace.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows-only ordinary paired selection")
+    def test_pair_mode_one_authenticated_baseline_then_cleanup(self):
+        _, chunks, doc = _fixture(inner=_normal_zip())
+        provider = Provider(doc, chunks, self.workspace)
+        env = {v.TOKEN_ENV: FIXTURE_TOKEN, v.PASSWORD_ENV: FIXTURE_PASSWORD,
+               v.MANIFEST_ENV: _pin(provider.manifest), v.SIGLUS_PAIR_ENV: "true",
+               "GITHUB_REPOSITORY": "SMlc666/urgal", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_REF": v.WORKFLOW_REF,
+               "GITHUB_REPOSITORY_OWNER": "SMlc666", "GITHUB_ACTOR": "SMlc666",
+               "GITHUB_TRIGGERING_ACTOR": "SMlc666", "RUNNER_TEMP": self.temp.name}
+        client = v.Release(FIXTURE_TOKEN, connection=provider.connect)
+        receipt = ('semantic=not_run left=hard_decide right=hard_decide edges=1 closed=1 '
+                   'matched=1 differing=0 frontier=0 first=action_catalog_incomplete native_report=not_observed original_phase=not_started port_phase=not_started visual=not_run audio=not_run')
+        def run(target, pin, workspace):
+            self.assertEqual(workspace, self.workspace.resolve())
+            self.assertTrue(target.is_file())
+            self.assertEqual(pin, _pin(target.read_bytes()))
+            self.assertFalse((workspace / "payload.zip").exists())
+            self.assertFalse({v.TOKEN_ENV, v.PASSWORD_ENV, v.MANIFEST_ENV} & set(os.environ))
+            return receipt, True
+        with patch.dict(os.environ, env, clear=True), patch.object(v, "Release", return_value=client), patch.object(v, "_run_pair", side_effect=run) as pair, patch.object(v, "_run_port") as port, patch.object(v, "_run_direct") as direct, redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(v.main(), 0)
+            pair.assert_called_once()
+            port.assert_not_called()
+            direct.assert_not_called()
+        self.assertFalse(self.workspace.exists())
+        self.assertIn("SIGLUS_PAIRED=" + receipt, log.getvalue())
+        self.assertNotIn(FIXTURE_PASSWORD, log.getvalue())
+
     @unittest.skipUnless(os.name == "nt", "Windows-only normal port selection")
     def test_port_mode_uses_verified_data_once_and_removes_private_files(self):
         _, chunks, doc = _fixture(inner=_normal_zip())

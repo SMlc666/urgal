@@ -1,0 +1,497 @@
+"""Generated original adapter/transport controls, no installed game or title data."""
+from contextlib import contextmanager
+from copy import deepcopy
+from functools import partial
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from compare import Refused, _stream, accepted_action, explore, load_profile, scene_state
+from native import windows_siglus_spss as original
+from native.hy_sr_title_pointer import TitleOfferHostDeadline
+
+
+HWND, THREAD, PID = 8, 11, 33
+TAGS, SIZE = (1234, 5678), (640, 480)
+GATE = {"hwnd": HWND, "thread": THREAD}
+
+
+def receipt(scope="hard_decide", generation=1, attempt=1, *, attribution="host_tagged_window_pair"):
+    r = {"scene": scope, "generation": generation, "source": "enter", "attribution": attribution}
+    if attribution == "host_tagged_window_pair":
+        r["attempt"] = attempt
+    return r
+
+
+def sample(scope="hard_decide", generation=1, visit=1, *, ready=None, gate=True,
+           consume=None, selector=None, frame=None):
+    if scope == "unobserved":
+        generation = visit = 0
+    if ready is None:
+        ready = scope in ("hard_decide", "message_key_wait")
+    return {"view": {"schema": 1, "scope": scope, "generation": generation,
+                     "native_receipt": consume, "native_enter_ready": ready,
+                     "native_selection": selector, "native_frame": frame},
+            "visit": visit, "enter_gate": dict(GATE) if gate and ready else None}
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def pause(self, _):
+        self.now += .1
+
+
+class GeneratedNative:
+    """Independent bounded RPC fixture with explicit host-arm/consume mutations."""
+    def __init__(self, initial=None, *, successor="message_key_wait"):
+        self.queue = []
+        self.row = initial or sample()
+        self.successor = successor
+        self.arm_calls = []
+        self.host_calls = []
+        self.visits = self.row["visit"]
+        self.dispatched = False
+        self.arm_response = {"attempt": 1, **GATE}
+        self.after = None
+
+    def live_sample(self):
+        if self.queue:
+            self.row = self.queue.pop(0)
+        else:
+            v = self.row["view"]
+            if v["scope"] != "unobserved":
+                self.row = deepcopy(self.row)
+                self.row["visit"] += 1
+        return deepcopy(self.row)
+
+    def arm_enter(self, *args):
+        self.arm_calls.append(args)
+        return deepcopy(self.arm_response)
+
+    def press(self, pid, *, expected_window, before_press, size, tags):
+        assert (pid, expected_window, size, tags) == (PID, HWND, SIZE, TAGS)
+        self.host_calls.append(before_press())
+        if self.host_calls[-1] != (HWND, THREAD):
+            return "siglus_enter_native_refused"
+        self.dispatched = True
+        gen = self.row["view"]["generation"]
+        old = self.row["view"]["scope"]
+        payload = receipt(old, gen, self.arm_response["attempt"])
+        pending = sample("unobserved", consume=payload)
+        new = sample(self.successor, gen + 1, self.row["visit"] + 1, consume=payload)
+        self.queue = [pending, new] if self.after is None else deepcopy(self.after)
+        return None
+
+    def session(self, *, foreground=(HWND, SIZE, THREAD), press=None, waiter=None):
+        clock = Clock()
+        return original.SiglusOriginal(PID, self, lambda: True, Event(),
+                                       client=lambda _: foreground, tags=lambda: TAGS,
+                                       press=self.press if press is None else press, waiter=waiter,
+                                       clock=clock, pause=clock.pause)
+
+
+class SourceWireTests(unittest.TestCase):
+    def test_exact_native_shapes_and_bounded_incomplete_selection(self):
+        for scope in ("hard_decide", "message_key_wait"):
+            row = sample(scope)
+            v, visit, gate = original._snapshot(row)
+            self.assertEqual((v["scope"], visit, gate), (scope, 1, GATE))
+        selector = {"generation": 2, "candidate_mask": 5, "hit_checked_mask": 5,
+                    "actual_hit_slot": 2, "unmapped_slot_count": 1, "catalog_complete": False,
+                    "candidates": [{"slot": 0, "rect": [1, 2, 3, 4], "hit_mode": "rect"},
+                                   {"slot": 2, "rect": None, "hit_mode": "unavailable"}]}
+        frame = {"sequence": 1, "layer": "gpu_backbuffer_composite", "scope": "scaled_final_composite",
+                 "presentation": "unobserved"}
+        v, visit, gate = original._snapshot(sample("native_selbtn", 2, 9, consume=receipt(),
+                                                    selector=selector, frame=frame))
+        self.assertEqual((v["native_frame"], v["native_selection"], visit, gate), (frame, selector, 9, None))
+        original._snapshot(sample("unobserved", consume=receipt()))
+        original._snapshot(sample(gate=False))
+        original._snapshot(sample("message_key_wait", 2, consume=receipt(attribution="native_stock_only")))
+
+    def test_unknown_fields_types_or_unproved_receipts_refuse_closed_wire(self):
+        changes = (
+            lambda p: p.update(visit=True),
+            lambda p: p.update(unknown="opaque"),
+            lambda p: p.update(enter_gate={"hwnd": HWND, "thread": THREAD, "tag": TAGS[0]}),
+            lambda p: p["view"].update(scope="title"),
+            lambda p: p["view"].update(generation=0),
+            lambda p: p["view"].update(native_enter_ready=False),
+            lambda p: p["view"].update(schema=True),
+            lambda p: p["view"].update(native_receipt=receipt(generation=1)),
+            lambda p: p["view"].update(native_receipt=receipt(generation=3)),
+            lambda p: p["view"].update(native_frame={"sequence": 7, "layer": "cpu"}),
+        )
+        for change in changes:
+            row = sample()
+            change(row)
+            with self.subTest(change=change), self.assertRaisesRegex(Refused, "^explore_view$"):
+                original._snapshot(row)
+        for r in (
+            {**receipt(), "attempt": True},
+            {**receipt(attribution="native_window_pair"), "attempt": 7},
+            {**receipt(), "source": "primary_pointer"},
+            {**receipt(), "attempt": 0},
+        ):
+            with self.subTest(receipt=r), self.assertRaises(Refused):
+                original._snapshot(sample("message_key_wait", 2, consume=r))
+
+    def test_false_complete_duplicate_foreign_unsafe_selector_refused(self):
+        selector = {"generation": 8, "candidate_mask": 1, "hit_checked_mask": 0,
+                    "actual_hit_slot": None, "unmapped_slot_count": 2, "catalog_complete": False,
+                    "candidates": [{"slot": 0, "rect": [1, 2, 3, 4], "hit_mode": "rect"}]}
+        changes = (
+            lambda s: s.update(catalog_complete=True),
+            lambda s: s.update(generation=9),
+            lambda s: s.update(candidate_mask=2),
+            lambda s: s.update(hit_checked_mask=2),
+            lambda s: s.update(actual_hit_slot=0),
+            lambda s: s.update(unmapped_slot_count=257),
+            lambda s: s["candidates"].append(deepcopy(s["candidates"][0])),
+            lambda s: s["candidates"][0].update(rect=[1, 2, 8193, 4]),
+        )
+        for change in changes:
+            row = deepcopy(selector)
+            change(row)
+            with self.subTest(change=change), self.assertRaises(Refused):
+                original._snapshot(sample("native_selbtn", 8, 5, selector=row))
+
+
+class OwnedWaitTests(unittest.TestCase):
+    def test_only_independent_scheduler_visits_and_actual_host_tagged_successor(self):
+        src = GeneratedNative()
+        src.queue = [sample(visit=10), sample(visit=10), sample(visit=11)]
+        owner = src.session()
+        owner.initialize(seconds=1)
+        view = owner.observe()
+        self.assertEqual(view, {"state": scene_state("hard_decide"), "enabled": ["advance_key"],
+                               "terminal": False, "catalog_complete": False})
+        stale = owner.actions["advance_key"]
+        with stale() as stream:
+            rows = [json.loads(line) for line in stream]
+        self.assertEqual(rows, [owner.header, accepted_action("advance_key"),
+                                scene_state("message_key_wait"), {"end": True}])
+        self.assertEqual(src.arm_calls, [(1, HWND, *TAGS)])
+        self.assertEqual(src.host_calls, [(HWND, THREAD)])
+        self.assertEqual(owner.expected, ("message_key_wait", 2))
+        self.assertEqual(owner.summary["host_actions"], 1)
+        self.assertTrue(owner.summary["scope_settled"])
+        self.assertEqual(owner.observe()["state"], scene_state("message_key_wait"))
+        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), stale():
+            self.fail("stale callback sent input")
+        self.assertEqual(len(src.host_calls), 1)
+        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+            owner.verify_retained_close()
+
+    def test_duplicate_visits_never_become_fresh_scope_or_successor(self):
+        src = GeneratedNative()
+        src.queue = [sample(visit=8)] * 50
+        owner = src.session()
+        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+            owner.initialize(seconds=.5)
+        self.assertFalse(owner.summary["scope_settled"])
+        self.assertEqual(src.host_calls, [])
+
+        src = GeneratedNative()
+        owner = src.session()
+        owner.initialize()
+        owner.observe()
+        src.after = [sample("message_key_wait", 2, 11, consume=receipt())] * 250
+        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), owner.actions["advance_key"]():
+            self.fail("duplicate native scheduler receipt settled")
+        self.assertTrue(owner.broken)
+        self.assertEqual(owner.summary["host_actions"], 0)
+
+    def test_native_stock_or_foreign_receipt_never_counts_as_host_input(self):
+        for r in (None, receipt(attribution="native_stock_only"), receipt(attribution="native_window_pair"),
+                  receipt(attempt=2), receipt(scope="message_key_wait"), receipt(generation=2)):
+            src = GeneratedNative()
+            owner = src.session()
+            owner.initialize()
+            owner.observe()
+            src.after = [sample("native_selbtn", 3, 12, consume=r)]
+            with self.subTest(receipt=r), self.assertRaisesRegex(Refused, "^explore_action_receipt$"), owner.actions["advance_key"]():
+                self.fail("unattributed native receipt accepted")
+            self.assertEqual(owner.summary["host_actions"], 0)
+            self.assertEqual(len(src.arm_calls), 1)
+            self.assertTrue(owner.broken)
+
+    def test_no_fresh_successor_or_second_spontaneous_generation(self):
+        for rows in ([sample("unobserved", consume=receipt())] * 250,
+                     [sample("message_key_wait", 2, 12, consume=receipt()),
+                      sample("native_selbtn", 3, 13, consume=receipt())]):
+            src = GeneratedNative()
+            owner = src.session()
+            owner.initialize()
+            owner.observe()
+            src.after = rows
+            with self.assertRaises(Refused), owner.actions["advance_key"]():
+                self.fail("unsettled successor accepted")
+            self.assertEqual(owner.summary["host_actions"], 0)
+
+    def test_absent_focus_tag_api_disabled_or_partial_selector_does_not_offer(self):
+        selector = {"generation": 1, "candidate_mask": 1, "hit_checked_mask": 1,
+                    "actual_hit_slot": 0, "unmapped_slot_count": 0, "catalog_complete": False,
+                    "candidates": [{"slot": 0, "rect": [0, 0, 20, 20], "hit_mode": "rect"}]}
+        for initial, foreground in (
+            (sample(), None), (sample(), (HWND + 1, SIZE, THREAD)),
+            (sample(), (HWND, SIZE, THREAD + 1)),
+            (sample(gate=False), (HWND, SIZE, THREAD)),
+            (sample(ready=False), (HWND, SIZE, THREAD)),
+            (sample("native_selbtn", selector=selector), (HWND, SIZE, THREAD)),
+        ):
+            src = GeneratedNative(initial)
+            owner = src.session(foreground=foreground)
+            owner.initialize()
+            view = owner.observe()
+            self.assertEqual(view["enabled"], [])
+            self.assertFalse(view["catalog_complete"])
+            self.assertFalse(view["terminal"])
+            self.assertEqual((src.arm_calls, src.host_calls), ([], []))
+            if initial["view"]["scope"] == "native_selbtn":
+                self.assertEqual(owner.summary["candidate_count"], 1)
+                self.assertTrue(owner.summary["hover_observed"])
+                self.assertEqual(view["state"], scene_state("native_selbtn"))
+
+    def test_partial_os_result_foreign_arm_and_stale_scope_stop_without_retry(self):
+        for arm in (None, {"attempt": 1, "hwnd": HWND, "thread": THREAD + 1}):
+            src = GeneratedNative()
+            src.arm_response = arm
+            owner = src.session()
+            owner.initialize()
+            owner.observe()
+            with self.assertRaises(Refused), owner.actions["advance_key"]():
+                self.fail("foreign arm accepted")
+            self.assertFalse(src.dispatched)
+            self.assertTrue(owner.broken)
+        src = GeneratedNative()
+        owner = src.session(press=lambda *args, **kw:
+                            (kw["before_press"](), "siglus_enter_send_partial")[1])
+        owner.initialize()
+        owner.observe()
+        with self.assertRaises(Refused), owner.actions["advance_key"]():
+            self.fail("partially inserted OS pair credited")
+        self.assertEqual(len(src.arm_calls), 1)
+        self.assertEqual(owner.summary["host_actions"], 0)
+        src = GeneratedNative()
+        owner = src.session()
+        owner.initialize()
+        owner.observe()
+        src.queue = [sample("message_key_wait", 2, 6)]
+        with self.assertRaisesRegex(Refused, "^explore_view$"), owner.actions["advance_key"]():
+            self.fail("spontaneous wait progression credited")
+        self.assertEqual(src.arm_calls, [])
+
+    def test_rpc_deadline_and_script_failure_stop_before_any_host_call(self):
+        class Deadline:
+            def request_call(self, *a, **kw):
+                raise TitleOfferHostDeadline("irrelevant private error")
+        src = GeneratedNative()
+        owner = src.session(waiter=Deadline())
+        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+            owner.initialize()
+        self.assertTrue(owner.broken)
+        owner = src.session()
+        owner.failed.set()
+        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+            owner.initialize()
+        self.assertEqual(src.arm_calls, [])
+
+    def test_shared_original_led_explorer_uses_real_adapter_and_only_semantic_windows(self):
+        right_id = {"adapter": "generated_siglus_peer", "fingerprint": "authored"}
+        profile = load_profile(io.BytesIO(json.dumps({"schema": 1, "id": "siglus_generated_test",
+            "left": original.SIGLUS_ORIGINAL_IDENTITY, "right": right_id,
+            "events": original.SIGLUS_ORIGINAL_EVENTS, "route": [{"expect": "scene.ready"}]}).encode()))
+        source = GeneratedNative(successor="native_selbtn")
+        class Peer:
+            header = {"schema": 1, "status": "ready", **right_id}
+            def __init__(self):
+                self.state, self.closed = "hard_decide", False
+                self.actions = {"advance_key": partial(self.advance)}
+            def observe(self):
+                return {"state": scene_state(self.state), "enabled": sorted(self.actions),
+                        "terminal": False, "catalog_complete": False}
+            @contextmanager
+            def advance(self):
+                self.state, self.actions = "native_selbtn", {}
+                yield _stream(self.header, accepted_action("advance_key"), scene_state(self.state),
+                              {"end": True})
+            def verify_retained_close(self):
+                return self.closed
+        @contextmanager
+        def left():
+            owned = source.session()
+            owned.initialize()
+            try:
+                yield owned
+            finally:
+                owned.closed = True
+        @contextmanager
+        def right():
+            peer = Peer()
+            try:
+                yield peer
+            finally:
+                peer.closed = True
+        result = explore(profile, left, right, max_edges=1, max_depth=1, continuous=True,
+                         report_extra_actions=True, prepare_right_first=True, prune_unpaired_actions=True)
+        self.assertTrue(any(row["path"] == ("advance_key",) and row.get("action_window_status") == "pass"
+                            for row in result["results"]), result)
+        self.assertEqual(result["status"], "not_run", result)  # incomplete selectable frontier
+        self.assertEqual(source.arm_calls, [(1, HWND, *TAGS)])
+        self.assertNotIn('"attempt"', json.dumps(result))
+        self.assertNotIn('"hwnd"', json.dumps(result))
+
+
+class FactoryOwnershipTests(unittest.TestCase):
+    """Generated image/launch identities; tests exercise the production cleanup."""
+    def test_exact_pin_normal_cwd_parent_job_and_cleanup(self):
+        self._factory(qualify=True, install=True)
+        self._factory(qualify=False, install=True)
+        self._factory(qualify=True, install=False)
+
+    def test_unknown_native_scope_and_unverified_exit_report_distinct_boundaries(self):
+        self._factory(qualify=True, install=True, scope_ready=False)
+        self._factory(qualify=True, install=True, exit_verified=False)
+
+    def _factory(self, *, qualify, install, scope_ready=True, exit_verified=True):
+        profile = {"left": original.SIGLUS_ORIGINAL_IDENTITY, "events": original.SIGLUS_ORIGINAL_EVENTS}
+        with TemporaryDirectory() as directory:
+            target = Path(directory).resolve() / "StartData" / "GameData" / "data" / "SiglusEngine.exe"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"authored generated process identity")
+            pin = hashlib.sha256(target.read_bytes()).hexdigest()
+            p = SimpleNamespace(pid=PID, exited=False)
+            p.poll = lambda: 0 if p.exited else None
+            actions = []
+            def kill():
+                p.exited = True
+                actions.append("kill")
+            def wait(timeout):
+                self.assertEqual(timeout, 5)
+                self.assertTrue(p.exited)
+                actions.append("wait")
+            p.kill, p.wait = kill, wait
+            identity = SimpleNamespace(pid=PID, image=original._image(target))
+            source = SimpleNamespace(identity=lambda pid: identity if pid == PID else None,
+                                     parents=lambda: {PID: os.getpid()})
+            @contextmanager
+            def retain(who, job):
+                self.assertIs(who, identity)
+                self.assertEqual(job, 777)
+                actions.append("retain")
+                if not qualify:
+                    raise OSError("owned_process_identity_unverified")
+                def exact_exit(milliseconds):
+                    self.assertEqual(milliseconds, 5000)
+                    self.assertTrue(p.exited)
+                    actions.append("exact_exit")
+                    if not exit_verified:
+                        raise OSError("owned_process_exit_unverified")
+                try:
+                    yield SimpleNamespace(wait_exit=exact_exit)
+                finally:
+                    actions.append("close_handle")
+            source.retain_job_member = retain
+            rpc = GeneratedNative(sample() if scope_ready else sample("unobserved"))
+            def setup(path, sha):
+                self.assertEqual((path, sha), (str(target), pin))
+                return install
+            rpc.install = setup
+            callbacks = {}
+            script = SimpleNamespace(exports_sync=rpc, on=lambda k, cb: callbacks.update({k: cb}),
+                                     load=lambda: actions.append("load"))
+            sess = SimpleNamespace(is_detached=False,
+                                   on=lambda k, cb: callbacks.update({k: cb}),
+                                   create_script=lambda _: script)
+            def detach():
+                sess.is_detached = True
+                actions.append("detach")
+            sess.detach = detach
+            def attach(pid):
+                self.assertEqual(pid, PID)
+                actions.append("attach")
+                return sess
+            frida = SimpleNamespace(__version__=original.FRIDA_VERSION,
+                                    get_local_device=lambda: SimpleNamespace(attach=attach))
+            homes, reports = [], []
+            def popen(argv, *, cwd, env, **kw):
+                self.assertEqual((argv,cwd), ([str(target)],target.parent))
+                self.assertEqual(kw, {k: original.subprocess.DEVNULL for k in
+                                      ("stdin","stdout","stderr")} | {"close_fds": True})
+                self.assertNotIn("PRIVATE_TEST_SECRET", env)
+                self.assertEqual(env["HOME"], str(Path(env["USERPROFILE"]).parent / "HOME"))
+                self.assertTrue(Path(env["LOCALAPPDATA"]).is_dir())
+                homes.append(Path(env["HOME"]).parent)
+                actions.append("popen")
+                return p
+            initialize = original.SiglusOriginal.initialize
+            with (patch.object(original, "EXE_SHA256", pin),
+                  patch.object(original, "EXE_BYTES", target.stat().st_size),
+                  patch.object(original, "_already_owned_job", lambda j: j == 777),
+                  patch.object(original, "WindowsMetadata", lambda: source),
+                  patch.object(original.subprocess, "Popen", popen),
+                  patch.object(original.SiglusOriginal, "initialize",
+                               lambda owner: initialize(owner, seconds=.2)),
+                  patch.dict(sys.modules, {"frida": frida}),
+                  patch.dict(os.environ, {"PRIVATE_TEST_SECRET": "not_a_value"})):
+                if qualify and install and scope_ready and exit_verified:
+                    with original.start_siglus_original(profile, target, pin, job=777,
+                                                        report_native=reports.append) as owner:
+                        self.assertEqual(owner.expected, ("hard_decide", 1))
+                        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                            owner.verify_retained_close()
+                    self.assertTrue(owner.verify_retained_close())
+                    self.assertEqual(len(reports), 1)
+                    self.assertTrue(reports[0]["scope_settled"])
+                elif qualify and install and scope_ready:
+                    with self.assertRaisesRegex(Refused, "^adapter_unavailable$"), original.start_siglus_original(
+                            profile, target, pin, job=777, report_native=reports.append) as owner:
+                        with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                            owner.verify_retained_close()
+                    with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
+                        owner.verify_retained_close()
+                    self.assertEqual(reports, [])
+                else:
+                    with self.assertRaisesRegex(Refused, "^adapter_unavailable$"), original.start_siglus_original(
+                            profile, target, pin, job=777, report_native=reports.append):
+                        self.fail("non-admitted launch returned an owner")
+                    if qualify and install:
+                        self.assertEqual(len(reports), 1)
+                        self.assertEqual(reports[0]["scope"], "unobserved")
+                        self.assertFalse(reports[0]["scope_settled"])
+                        self.assertEqual(reports[0]["host_actions"], 0)
+                    else:
+                        self.assertEqual(reports, [])
+            self.assertTrue(p.exited)
+            self.assertTrue(homes and all(not home.exists() for home in homes))
+            self.assertEqual(actions.count("kill"), 1)
+            if qualify:
+                self.assertEqual(actions, ["popen", "retain", "attach", "load", "kill", "wait",
+                                           "exact_exit", "close_handle"]
+                                           + ([] if exit_verified else ["wait"]) + ["detach"])
+            else:
+                self.assertEqual(actions, ["popen", "retain", "kill", "wait"])
+
+    def test_refuses_fingerprint_or_non_owned_job_before_launch(self):
+        with patch.object(original, "_already_owned_job", lambda _: False):
+            with self.assertRaisesRegex(Refused, "^adapter_unavailable$"), original.start_siglus_original(
+                    {"left": original.SIGLUS_ORIGINAL_IDENTITY, "events": original.SIGLUS_ORIGINAL_EVENTS},
+                    Path("/not-an-image"), original.EXE_SHA256, job=9):
+                self.fail("non-owned job")
+        with self.assertRaisesRegex(Refused, "^unsupported_fingerprint$"), original.start_siglus_original(
+                {"left": {}, "events": {}}, Path("/not-an-image"), original.EXE_SHA256, job=9):
+            self.fail("wrong profile")
