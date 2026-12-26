@@ -19,7 +19,7 @@ they do not replace the runtime identity checks.
 | `0x466e4–0x46728` | Script Window object W has primary vtable `0x12ae60`, script-facing native Sprite facet W+0x118 (vtable `0x12ad50`), and queue reference W+0x55c. |
 | `0x46f60–0x46fb3` | Factory creates a 0x1c4-byte native queue/window object Q with primary vtable `0x12ac08` and secondary facet Q+0x16c (vtable `0x12abbc`). |
 | `0x46aec`, `0x469db–0x469e3`, `0x46b88–0x46b90` | W stores Q at +0x55c; Q+0x1b8 points back to W; primary virtual +0x3c attaches W+0x118 to Q with priority zero. |
-| `0x46c7c–0x46c90` | Teardown releases Q and clears W+0x55c. Pointer identity alone cannot survive this lifetime. |
+| `0x46c10`, `0x46c6e–0x46c90` | Complete Window teardown enters with ECX=W; W primary vtable +0xb4 points to `0x46c10`, and the destructor directly calls that entry at `0x467b8`. The routine saves W in ESI, reads Q from W+0x55c, releases Q, then clears the owner reference. Pointer identity alone cannot survive this lifetime. |
 | `0x485c3–0x485d5`, `0x48600–0x48615` | Accepted native Window.GetCommand branches load Q from W+0x55c and call the real queue helper `0x5bcc0`. |
 | secondary vtable `0x12abbc+0x1c`, `0x462f4` | The compiled window-message method at `0x46240` calls the common native handler `0x5b050`. |
 | `0x5b0a5–0x5b0b4` | Common handler derives Q as secondary facet (EBX) minus 0x16c in ESI, and loads the supplied window wrapper's HWND at +4. |
@@ -51,6 +51,25 @@ or global UI lock guess is needed. Runtime hook capability remains
 unqualified until the lock return and owner relationship are observed
 in the actual build.
 
+The actual owner/main run [#650](https://github.com/SMlc666/urgal/actions/runs/51955124933)
+authenticated the private asset and loaded the original process's
+Frida script, but refused the previous midpoint hook at `0x46c7c`
+before resuming the original. That is the two-byte indirect virtual
+call that releases Q, directly before the conditional branch's join
+at `0x46c7e`, not the Window routine entry. The exact executable
+was re-admitted and disassembled statically. The same independently
+qualified lifetime is now observed at `0x46c10`, with its six-byte
+straight-line prologue and W primary virtual slot +0xb4 validated
+before attaching. ECX is W at entry, unlike the Q receiver of the
+former midpoint call. Retire that W's cached poll, pending idle
+callback, and offer generation; an unconsumed command lease cannot
+survive owner retirement. A genuinely closed consumption may still
+establish a fresh successor, but numeric address reuse does not
+restore old eligibility without a fresh typed poll. Generated
+fixtures reject the old midpoint attachment and verify these
+lifetime distinctions. No claim of successful original startup
+or live comparison follows until the corrected hook actually runs.
+
 ## Live Sprite offers and real input
 
 The script Sprite method-name array at `0x14dd48`, descriptor
@@ -76,7 +95,11 @@ detach at `0xb6320` clears both the link and parent. The separate
 named index at Sprite+0x154/+0x158 is **not** the ordered live
 tree. Sprite ID descriptor +0x12c is returned by `0x5cbd0`.
 SetSpriteID's underlying setter `0x586c0` establishes data
-+0x130, length +0x134, capacity +0x138. Only bounded validated
++0x130, length +0x134, capacity +0x138; the enable setter
+`0x58740` writes +0x140. A fresh static instruction walk
+confirmed that these two setters and both child mutation functions
+above are complete x86 entries with ordinary relocatable prologues
+and ECX as the actual subject/parent facet. Only bounded validated
 technical control IDs are needed; no arbitrary script strings.
 
 For the first admitted classes, native Q and W facets have the
