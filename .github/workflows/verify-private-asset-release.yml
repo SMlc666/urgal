@@ -11,6 +11,10 @@ on:
         description: "Run actual verified Siglus inner executable directly in its data directory, without input or flags"
         type: boolean
         default: false
+      siglus_port_run:
+        description: "Run the normal configured-only Urgal Siglus launcher once on the same authenticated data directory"
+        type: boolean
+        default: false
       siglus_normal_preflight:
         description: "Inspect only bounded ZIP path metadata for a unique Siglus normal-entry candidate (no execution)"
         type: boolean
@@ -30,7 +34,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      inputs.confirm && !inputs.siglus_inner_run
+      inputs.confirm && !inputs.siglus_inner_run && !inputs.siglus_port_run
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -71,7 +75,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      inputs.confirm && inputs.siglus_inner_run && !inputs.siglus_normal_preflight
+      inputs.confirm && (inputs.siglus_inner_run != inputs.siglus_port_run) && !inputs.siglus_normal_preflight
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -93,16 +97,29 @@ jobs:
       # Reuse the existing signed, hash-pinned endpoint and stock DirectSound
       # acceptance before any private source or secrets are provided.
       - name: Provision and preflight the Windows render endpoint
+        if: ${{ inputs.siglus_inner_run }}
         timeout-minutes: 8
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
-      - name: Run the exact authenticated original inner executable once
+      - name: Materialize the reviewed Siglus public source only
+        if: ${{ inputs.siglus_port_run }}
+        shell: bash
+        run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/checkout_siglus_ci_source.sh
+      - name: Install stable Rust for the configured-only core
+        if: ${{ inputs.siglus_port_run }}
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Prepare the normal Godot launcher and configured-only production core
+        if: ${{ inputs.siglus_port_run }}
+        shell: pwsh
+        run: ./tools/runtime_compare/windows_save_contract.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'urgal-siglus-port-build') -PrepareStrictSiglus
+      - name: Run the selected normal Windows executable once
         shell: pwsh
         env:
           URGAL_PRIVATE_ASSETS_TOKEN: ${{ secrets.PRIVATE_ASSETS_TOKEN }}
           URGAL_PRIVATE_ASSETS_PASSWORD: ${{ secrets.URGAL_PRIVATE_ASSETS_PASSWORD }}
           URGAL_PRIVATE_ASSETS_MANIFEST_SHA256: ${{ secrets.URGAL_PRIVATE_ASSETS_MANIFEST_SHA256 }}
           URGAL_PRIVATE_ASSETS_SIGLUS_INNER_RUN: ${{ inputs.siglus_inner_run }}
+          URGAL_PRIVATE_ASSETS_SIGLUS_PORT_RUN: ${{ inputs.siglus_port_run }}
         run: |
           $venv = Join-Path $env:RUNNER_TEMP 'urgal-private-assets-venv'
           & "$venv/Scripts/python.exe" -I tools/private_release_assets.py
@@ -112,7 +129,7 @@ jobs:
         shell: pwsh
         run: |
           try {
-            foreach ($leaf in @('urgal-private-assets-verified-v1', 'urgal-private-assets-venv')) {
+            foreach ($leaf in @('urgal-private-assets-verified-v1', 'urgal-private-assets-venv', 'urgal-siglus-port-build')) {
               $path = Join-Path $env:RUNNER_TEMP $leaf
               if (Test-Path -LiteralPath $path) { Remove-Item -Recurse -Force -LiteralPath $path -ErrorAction Stop }
             }

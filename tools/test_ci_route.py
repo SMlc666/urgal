@@ -95,6 +95,9 @@ class CiRoutes(unittest.TestCase):
         for path in ("native/cores/siglus/Cargo.lock", "third_party/siglus_rs",
                      "engines/siglus/siglus_engine.gd", "core/launcher/urgal_launcher.gd",
                      "tools/runtime_compare/test_windows_client_pixels.py",
+                     "tools/runtime_compare/run_siglus_inner_direct.py",
+                     "tools/private_release_assets.py",
+                     ".github/workflows/verify-private-asset-release.yml",
                      "tests/siglus/normal_launch_viewport_witness.gd"):
             with self.subTest(path=path):
                 self.assertIn("windows_siglus", self.selected("platform", "pull_request", paths=[path]))

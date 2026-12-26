@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify one owner-approved private Release; never execute or open the inner ZIP's members."""
+"""Verify one owner-approved private Release; only explicit Windows launch modes stage it."""
 from contextlib import contextmanager
 from hashlib import sha256
 from http.client import HTTPException, HTTPSConnection
@@ -31,6 +31,7 @@ PASSWORD_ENV = "URGAL_PRIVATE_ASSETS_PASSWORD"
 MANIFEST_ENV = "URGAL_PRIVATE_ASSETS_MANIFEST_SHA256"
 SIGLUS_PREFLIGHT_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_NORMAL_PREFLIGHT"
 SIGLUS_INNER_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_INNER_RUN"
+SIGLUS_PORT_ENV = "URGAL_PRIVATE_ASSETS_SIGLUS_PORT_RUN"
 NORMAL_DIRECTORY_LIMIT = 8 << 20
 NORMAL_ENTRY_LIMIT = 32768
 LIMIT_PART = 600 << 20
@@ -507,6 +508,19 @@ def _run_direct(target, pin):
         sys.path.remove(source)
 
 
+def _run_port(target, workspace):
+    source = Path(__file__).resolve().parent
+    scratch = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    godot = scratch / "urgal-siglus-port-build/godot/Godot_v4.7-stable_win64.exe"
+    runtime = str(source / "runtime_compare")
+    sys.path.insert(0, runtime)
+    try:
+        from run_siglus_inner_direct import run_port
+        return run_port(godot, source.parent, target.parent, workspace / "port-session")
+    finally:
+        sys.path.remove(runtime)
+
+
 def main():
     started = monotonic()
     token = os.environ.pop(TOKEN_ENV, "")
@@ -514,8 +528,12 @@ def main():
     manifest_pin = os.environ.pop(MANIFEST_ENV, "")
     preflight = os.environ.pop(SIGLUS_PREFLIGHT_ENV, "")
     direct = os.environ.pop(SIGLUS_INNER_ENV, "")
+    port_mode = os.environ.pop(SIGLUS_PORT_ENV, "")
     siglus = preflight == "true"
     inner = direct == "true"
+    port = port_mode == "true"
+    launch = inner or port
+    label = "SIGLUS_PORT_NORMAL=" if port else "SIGLUS_INNER_DIRECT="
     try:
         owner = os.environ.get("GITHUB_REPOSITORY_OWNER")
         _require(os.environ.get("GITHUB_REPOSITORY") == "SMlc666/urgal"
@@ -525,17 +543,18 @@ def main():
                  and owner == "SMlc666" and os.environ.get("GITHUB_ACTOR") == owner
                  and os.environ.get("GITHUB_TRIGGERING_ACTOR") == owner, "TRUSTED_MAIN_REQUIRED")
         _require(preflight in ("", "false", "true"), "NORMAL_PREFLIGHT_MODE")
-        _require(direct in ("", "false", "true") and not (siglus and inner), "NORMAL_INNER_MODE")
-        _require(not inner or os.name == "nt", "NORMAL_INNER_REQUIRES_WINDOWS")
+        _require(direct in ("", "false", "true") and port_mode in ("", "false", "true")
+                 and sum((siglus, inner, port)) <= 1, "NORMAL_INNER_MODE")
+        _require(not launch or os.name == "nt", "NORMAL_INNER_REQUIRES_WINDOWS")
         scratch = Path(os.environ["RUNNER_TEMP"])
         _require(scratch.is_absolute() and scratch.is_dir() and not scratch.is_symlink(), "PRIVATE_WORKSPACE")
-        workspace = (scratch.resolve(strict=True) if inner else scratch) / WORKSPACE
-        if inner:
+        workspace = (scratch.resolve(strict=True) if launch else scratch) / WORKSPACE
+        if launch:
             prepared = False
             try:
                 count, target, pin = prepare(Release(token), manifest_pin, password, workspace, siglus_inner=True)
                 prepared = True
-                receipt = _run_direct(target, pin)
+                receipt = _run_port(target, workspace) if port else _run_direct(target, pin)
             finally:
                 if prepared:
                     try:
@@ -545,7 +564,11 @@ def main():
             created = receipt.startswith("process_created ")
             if not created:
                 receipt += " frame=not_observed"
-            print(f"SIGLUS_INNER_DIRECT={receipt} parts={count} duration_ms={round((monotonic() - started) * 1000)} comparison=not_run")
+            print(f"{label}{receipt} parts={count} duration_ms={round((monotonic() - started) * 1000)} comparison=not_run")
+            if port:
+                return 0 if (receipt.startswith("process_created identity=verified window=visible ")
+                             and " state=running_at_cutoff exit_code=none " in receipt
+                             and receipt.endswith(" launch=running")) else 2
             return 0 if created else 2
         count = prepare(Release(token), manifest_pin, password, workspace, siglus_preflight=siglus)
         receipt = ("SIGLUS_NORMAL_PREFLIGHT=ENTRY_METADATA_CANDIDATE startup=not_run comparison=not_run"
@@ -553,12 +576,12 @@ def main():
         print(f"{receipt} parts={count} duration_ms={round((monotonic() - started) * 1000)}")
         return 0
     except Refused as error:
-        print("SIGLUS_INNER_DIRECT=" + str(error) + " frame=not_observed comparison=not_run"
-              if inner else "SIGLUS_NORMAL_PREFLIGHT=" + str(error) + " startup=not_run comparison=not_run"
+        print(label + str(error) + " frame=not_observed comparison=not_run"
+              if launch else "SIGLUS_NORMAL_PREFLIGHT=" + str(error) + " startup=not_run comparison=not_run"
               if siglus else "PRIVATE_ASSET=" + str(error))
     except Exception:
-        print("SIGLUS_INNER_DIRECT=UNAVAILABLE frame=not_observed comparison=not_run"
-              if inner else "SIGLUS_NORMAL_PREFLIGHT=UNAVAILABLE startup=not_run comparison=not_run"
+        print(label + "UNAVAILABLE frame=not_observed comparison=not_run"
+              if launch else "SIGLUS_NORMAL_PREFLIGHT=UNAVAILABLE startup=not_run comparison=not_run"
               if siglus else "PRIVATE_ASSET=UNAVAILABLE")
     return 2
 

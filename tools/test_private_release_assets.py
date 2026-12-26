@@ -440,6 +440,51 @@ class SiglusNormalPreflightTests(unittest.TestCase):
                 provider.assert_not_called()
         self.assertFalse(self.workspace.exists())
 
+    def test_port_mode_exclusive_and_owner_bound(self):
+        env = {v.TOKEN_ENV: FIXTURE_TOKEN, v.PASSWORD_ENV: FIXTURE_PASSWORD, v.MANIFEST_ENV: "f" * 64,
+               v.SIGLUS_PORT_ENV: "true",
+               "GITHUB_REPOSITORY": "SMlc666/urgal", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_REF": v.WORKFLOW_REF,
+               "GITHUB_REPOSITORY_OWNER": "SMlc666", "GITHUB_ACTOR": "SMlc666",
+               "GITHUB_TRIGGERING_ACTOR": "SMlc666", "RUNNER_TEMP": self.temp.name}
+        for changes, reason in (
+            ({v.SIGLUS_INNER_ENV: "true"}, "NORMAL_INNER_MODE"),
+            ({v.SIGLUS_PREFLIGHT_ENV: "true"}, "NORMAL_INNER_MODE"),
+            ({"GITHUB_ACTOR": "foreign"}, "TRUSTED_MAIN_REQUIRED"),
+        ):
+            with patch.dict(os.environ, {**env, **changes}, clear=True), patch.object(v, "Release") as provider, redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(v.main(), 2)
+                self.assertEqual(log.getvalue(), f"SIGLUS_PORT_NORMAL={reason} frame=not_observed comparison=not_run\n")
+                provider.assert_not_called()
+                self.assertNotIn(v.SIGLUS_PORT_ENV, os.environ)
+        self.assertFalse(self.workspace.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows-only normal port selection")
+    def test_port_mode_uses_verified_data_once_and_removes_private_files(self):
+        _, chunks, doc = _fixture(inner=_normal_zip())
+        provider = Provider(doc, chunks, self.workspace)
+        env = {v.TOKEN_ENV: FIXTURE_TOKEN, v.PASSWORD_ENV: FIXTURE_PASSWORD,
+               v.MANIFEST_ENV: _pin(provider.manifest), v.SIGLUS_PORT_ENV: "true",
+               "GITHUB_REPOSITORY": "SMlc666/urgal", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_REF": v.WORKFLOW_REF,
+               "GITHUB_REPOSITORY_OWNER": "SMlc666", "GITHUB_ACTOR": "SMlc666",
+               "GITHUB_TRIGGERING_ACTOR": "SMlc666", "RUNNER_TEMP": self.temp.name}
+        client = v.Release(FIXTURE_TOKEN, connection=provider.connect)
+        def run(target, workspace):
+            self.assertEqual(workspace, self.workspace.resolve())
+            self.assertEqual(target, workspace.joinpath("install", *_NORMAL[1].split("/")))
+            self.assertTrue(target.is_file())
+            self.assertFalse((workspace / "payload.zip").exists())
+            self.assertFalse({v.TOKEN_ENV, v.PASSWORD_ENV, v.MANIFEST_ENV} & set(os.environ))
+            return "process_created identity=verified window=visible state=running_at_cutoff exit_code=none dialog_reason=not_observed frame=not_observed launch=configuration_required"
+        with patch.dict(os.environ, env, clear=True), patch.object(v, "Release", return_value=client), patch.object(v, "_run_port", side_effect=run) as port, patch.object(v, "_run_direct") as direct, redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(v.main(), 2)
+            port.assert_called_once()
+            direct.assert_not_called()
+        self.assertFalse(self.workspace.exists())
+        self.assertIn("launch=configuration_required", log.getvalue())
+        self.assertNotIn(FIXTURE_PASSWORD, log.getvalue())
+
     def test_opt_in_reuses_real_encrypted_fixture_transport_only(self):
         plain = _normal_zip()
         code, output, calls = self._run(plain)
