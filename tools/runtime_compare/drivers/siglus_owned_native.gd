@@ -72,8 +72,8 @@ static func _offer(row: Dictionary) -> Dictionary:
 	var choices := {}
 	var scene := ""
 	var generation := 0
-	if hard.scope == 1 and selection.scope == 0:
-		scene = "hard_decide"
+	if hard.scope in [1, 2] and selection.scope == 0:
+		scene = "hard_decide" if hard.scope == 1 else "message_key_wait"
 		generation = hard.wait_sequence
 		for action: String in BITS:
 			if hard.offers & int(BITS[action]):
@@ -144,7 +144,7 @@ func _gesture(action: String, position: Variant, pressed: bool) -> bool:
 static func _held(row: Dictionary, old: Dictionary, action: String) -> bool:
 	if row.is_empty() or not _no_receipt(row):
 		return false
-	if old.scene == "hard_decide":
+	if old.scene in ["hard_decide", "message_key_wait"]:
 		return _offer(row) == old
 	return row.hard.scope == 0 and row.selection.scope == 2 \
 		and row.selection.wait_sequence == old.generation \
@@ -154,7 +154,7 @@ static func _held(row: Dictionary, old: Dictionary, action: String) -> bool:
 static func _consumed(row: Dictionary, old: Dictionary, action: String) -> bool:
 	if row.is_empty():
 		return false
-	if old.scene == "hard_decide":
+	if old.scene in ["hard_decide", "message_key_wait"]:
 		return row.hard.consumed == BITS[action] and row.hard.consumed_wait_sequence == old.generation \
 			and row.selection.delivered_sequence == 0 and row.selection.consumed_sequence == 0
 	var slot := int(old.choices[action][0])
@@ -201,7 +201,7 @@ func submit(lease: int, action: String) -> Dictionary:
 
 
 static func _project(state: Dictionary) -> Dictionary:
-	return state if state.get("scene") in ["hard_decide", "native_selbtn"] else {}
+	return state if state.get("scene") in ["hard_decide", "message_key_wait", "native_selbtn"] else {}
 
 
 static func _post(receipt: Dictionary, _view: Dictionary) -> Dictionary:

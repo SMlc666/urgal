@@ -17,11 +17,12 @@ static func read_input(core: Object, frame: int) -> Dictionary:
 				or value < 0 or value > 9007199254740991 or float(int(value)) != float(value):
 			return {}
 		raw[key] = int(value)
-	if raw.schema != 1 or raw.frame != frame or raw.scope not in [0, 1] or raw.offers > 3 or raw.consumed not in [0, 1, 2] \
+	if raw.schema != 1 or raw.frame != frame or raw.scope not in [0, 1, 2] or raw.offers > 3 or raw.consumed not in [0, 1, 2] \
 			or ((raw.consumed == 0) != (raw.consumed_wait_sequence == 0)):
 		return {}
 	if (raw.scope == 0 and (raw.wait_sequence != 0 or raw.offers != 0)) \
-			or (raw.scope == 1 and raw.wait_sequence == 0):
+			or (raw.scope != 0 and raw.wait_sequence == 0) \
+			or (raw.scope == 2 and (raw.offers & 2) != 0):
 		return {}
 	return raw
 

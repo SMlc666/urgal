@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-use siglus_scene_vm::runtime::{CommandContext, DecideAction, DecidedWait, globals, input::VmKey};
+use siglus_scene_vm::runtime::{
+    CommandContext, DecideAction, DecideScope, DecidedWait, globals, input::VmKey,
+};
 
 #[test]
 fn real_modal_dismissal_neither_consumes_nor_rekeys_the_underlying_wait() {
@@ -35,6 +37,53 @@ fn real_modal_dismissal_neither_consumes_nor_rekeys_the_underlying_wait() {
         }),
     );
     assert_eq!(ctx.observe_decide_wait(), None);
+}
+
+#[test]
+fn actual_message_reveal_to_enter_wait_never_attests_held_or_auto_action() {
+    fn start(ctx: &mut CommandContext) {
+        ctx.ui.append_message("Generated ordinary message");
+        ctx.ui.begin_wait_message();
+        ctx.wait.wait_message_reveal_then_key();
+    }
+    fn reveal(ctx: &mut CommandContext) {
+        ctx.ui.reveal_message_now();
+        let _ = ctx.wait_poll();
+        assert!(ctx.wait.message_key_waiting());
+    }
+
+    let mut ctx = CommandContext::new(std::env::temp_dir());
+    start(&mut ctx);
+    assert_eq!(ctx.observe_decide_wait(), None);
+    ctx.on_key_down_observed(VmKey::Enter, false);
+    reveal(&mut ctx);
+    assert_eq!(ctx.on_key_up_observed(VmKey::Enter), None);
+    ctx.input.next_frame();
+
+    start(&mut ctx);
+    reveal(&mut ctx);
+    let first = ctx.observe_decide_wait().expect("normal message-key wait");
+    assert_eq!(first.scope, DecideScope::MessageKey);
+    assert!(first.enter && !first.primary_pointer);
+    assert_eq!(ctx.on_key_up_observed(VmKey::Enter), None);
+    ctx.globals.script.auto_mode_flag = true;
+    assert_eq!(ctx.observe_decide_wait(), None);
+    ctx.globals.script.auto_mode_flag = false;
+    ctx.on_key_down_observed(VmKey::Enter, false);
+    assert_eq!(
+        ctx.on_key_up_observed(VmKey::Enter),
+        Some(DecidedWait {
+            generation: first.generation,
+            action: DecideAction::Enter
+        }),
+    );
+    assert!(!ctx.wait.message_key_waiting());
+    assert_eq!(ctx.observe_decide_wait(), None);
+
+    ctx.wait_for_keylist_decide(true);
+    let hard = ctx.observe_decide_wait().expect("next ordinary hard wait");
+    assert_eq!(hard.scope, DecideScope::Hard);
+    assert!(hard.generation > first.generation);
 }
 
 #[cfg(feature = "test-fixtures")]

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Authored normal two-page MWND/KEYLIST hard-wait fixture. No music or game assets.
-Usage: generate_next.py OUTPUT_ROOT FONT_TTF.
+Usage: generate_next.py OUTPUT_ROOT FONT_TTF [--message-key].
 """
 import pathlib
 import shutil
@@ -66,6 +66,9 @@ def pack_scene(code, names):
 
 
 
+if len(sys.argv) not in (3, 4) or len(sys.argv) == 4 and sys.argv[3] != "--message-key":
+    raise SystemExit("Usage: siglus_mwnd_next_fixture.py OUTPUT_ROOT FONT_TTF [--message-key]")
+message_key = len(sys.argv) == 4
 root = pathlib.Path(sys.argv[1]).resolve()
 root.mkdir(parents=True, exist_ok=True)
 font = root / "font"
@@ -86,15 +89,24 @@ code += command([64, 87], 0, [(20, 0)])
 code += command([64, 25], 0, [(10, 32)])
 code += command([59], 0, [])
 code += command([84], 0, [])
+if message_key:
+    code += command([64, 21], 0, [])  # Actual SCRIPT.SET_MSG_ASYNC_MODE_ON.
 code += command([12], 0, [(20, 1)]) + word(0)
-code += command([21], 0, [])
-code += command([24, 1], 0, [])
+if message_key:
+    code += command([14], 0, [])  # Native R: reveal, message-key wait, then clear.
+else:
+    code += command([21], 0, [])
+    code += command([24, 1], 0, [])
 code += b"\x01" + word(20)
 code += command([11], 0, [])
 code += command([84], 0, [])
 code += command([12], 0, [(20, 2)]) + word(1)
-code += command([21], 0, [])
-code += command([24, 1], 0, [])
+if message_key:
+    code += command([115], 0, [])  # Native PAGE, independent message-key occurrence.
+    code += command([24, 1], 0, [])  # The following independent hard wait.
+else:
+    code += command([21], 0, [])
+    code += command([24, 1], 0, [])
 code += b"\x16"
 (root / "Scene.pck").write_bytes(pack_scene(code, names))
 (root / "Gameexe.ini").write_bytes(b'#SCREEN_SIZE=800,600\r\n#START_SCENE="start",0\r\n#MWND.CNT=1\r\n#MWND.DEFAULT_MWND_NO=0\r\n')

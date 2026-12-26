@@ -37,7 +37,9 @@ use siglus_scene_vm::resource::{
 };
 use siglus_scene_vm::runtime::CommandContext;
 use siglus_scene_vm::runtime::input::{VmKey, VmMouseButton};
-use siglus_scene_vm::runtime::{DecideAction, DecidedWait, PointerReceipt, SelectedChoice};
+use siglus_scene_vm::runtime::{
+    DecideAction, DecideScope, DecidedWait, PointerReceipt, SelectedChoice,
+};
 use siglus_scene_vm::scene_stream::SceneStream;
 use siglus_scene_vm::vm::{SceneVm, VmConfig};
 
@@ -1049,7 +1051,8 @@ impl EngineHost {
     pub(crate) fn observe_input(&self) -> Result<crate::abi::UrgalInputObservationV1, i32> {
         use crate::abi::{
             URGAL_INPUT_OFFER_ENTER, URGAL_INPUT_OFFER_PRIMARY_POINTER,
-            URGAL_INPUT_SCOPE_HARD_DECIDE, URGAL_INPUT_SCOPE_UNOBSERVED, UrgalInputObservationV1,
+            URGAL_INPUT_SCOPE_HARD_DECIDE, URGAL_INPUT_SCOPE_MESSAGE_KEY,
+            URGAL_INPUT_SCOPE_UNOBSERVED, UrgalInputObservationV1,
         };
         let ActiveRuntime::Siglus(rt) = &self.runtime else {
             return Err(URGAL_CORE_ERR_UNSUPPORTED);
@@ -1073,7 +1076,10 @@ impl EngineHost {
             consumed_wait_sequence: 0,
         };
         if let Some(wait) = wait {
-            result.scope = URGAL_INPUT_SCOPE_HARD_DECIDE;
+            result.scope = match wait.scope {
+                DecideScope::Hard => URGAL_INPUT_SCOPE_HARD_DECIDE,
+                DecideScope::MessageKey => URGAL_INPUT_SCOPE_MESSAGE_KEY,
+            };
             result.wait_sequence = wait.generation;
             if wait.enter {
                 result.offers |= URGAL_INPUT_OFFER_ENTER;

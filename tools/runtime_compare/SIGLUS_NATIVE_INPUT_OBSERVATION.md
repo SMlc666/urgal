@@ -1,20 +1,26 @@
-# Native Siglus hard-wait observations
+# Native Siglus decide-wait observations
 
 This is a production port observation interface, not a reference adapter,
-game automation, or a complete Siglus action catalog. It covers only
-native `KEYLIST.WAIT` and `KEYLIST.WAIT_FORCE` when the current runtime
-can safely expose that blocker. Modal/edit/selection/skip or otherwise
-unsupported scopes do not expose those offers. A primary-click offer
+game automation, or a complete Siglus action catalog. It covers native
+`KEYLIST.WAIT` and `KEYLIST.WAIT_FORCE` (scope 1), and the distinct
+`MESSAGE_KEY_WAIT` (scope 2) only after the real `MESSAGE_WAIT` reveal
+procedure pops. The ordinary R/PP/PAGE blocker is not interpreted as a
+KEYLIST hard wait or available during reveal, auto-advance or skip.
+Modal/edit/selection/skip or otherwise unsupported scopes do not expose
+those offers. The message scope currently admits Enter only; ordinary
+MWND pointer controls are not guessed. A primary-click offer
 requires a separately bounded, control-free viewport context. No pixels,
 scene labels, paths, script values, raw key codes, key histories, or
 screenshots are returned.
-The existing generated #51 wire/adapter is unchanged; this is a reader
-for a later capability-gated, original-led adapter.
+The existing owned explorer consumes these scoped offers and native receipt
+events through the ordinary Siglus adapter, independently from any
+original-side profile.
 
 ## Boundaries
 
-- The wait sequence is captured when that hard wait is created, not when
-  an unrelated modal joins it. The monotonically issued sequence is
+- The wait sequence is captured when a hard wait is created or the actual
+  message reveal promotes to the key-wait procedure, not when an unrelated
+  modal joins it. The monotonically issued sequence is
   local to the current VM instance, is not serialized, does not rewind
   on restore, and stops issuing IDs at exhaustion.
 - A receipt requires an ordinary fresh down and matching up in the same
@@ -27,6 +33,10 @@ for a later capability-gated, original-led adapter.
 - Enter and primary-pointer receipts originate at the ordinary release's
   actual hard-wait consumption branch, after stock down/up validation and
   after modal, editbox, skip, movie and button handlers have had priority.
+  A message receipt additionally requires the exact previously offered
+  generation to have genuinely left MESSAGE_KEY_WAIT at the existing
+  message advance branch. An action that merely finishes reveal,
+  an automatic release or an older generation cannot produce that receipt.
 - The port exposes only the last successful step; a queued-but-unstepped
   input makes the previous observation unavailable. A step without a new
   consumed release carries no old receipt. Each observational call leaves
@@ -40,7 +50,7 @@ size rules and exported entry point. The optional first tail is usable
 only after base size, tail version and callback validation. The C ABI
 and `UrgalCoreHost.observe_input_json()` expose only bounded numeric
 signals. The empty string represents unavailable capability/evidence,
-and scope zero represents no admitted hard wait, **not** termination.
+and scope zero represents no admitted wait, **not** termination. Scope 2 adds no fields to the existing ABI and supplies no pointer offer.
 
 ## Generated controls
 
@@ -74,5 +84,11 @@ ordinary repeat after a fresh down still qualifies, while repeat-only,
 stale down from the previous wait, duplicate down, raw/mapped pointer
 outside the viewport, non-finite input, and resize do not yield receipts
 even when the existing gameplay release advances.
-This is generated, production-runtime evidence only. No original or
+The ordinary owned comparator additionally runs independently generated
+async PRINT→R→PAGE→KEYLIST waits at authored 800×600 geometry. Two
+normal launcher processes independently discover two repeated message-key
+offers, preserve the distinct last hard wait, and reject a stale callback
+for the same action name. Native tests cover release-only, a held input
+across reveal promotion, auto-advance and restored occurrence rejection.
+These are generated, production-runtime evidence only. No original or
 matched cross-engine behavior was measured.
