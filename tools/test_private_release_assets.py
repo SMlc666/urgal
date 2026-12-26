@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import stat
 import struct
+import subprocess
 import zlib
 from tempfile import TemporaryDirectory
 import unittest
@@ -962,6 +963,150 @@ class PrivateTransitTests(unittest.TestCase):
         self.assertEqual({p.name for p in self.root.iterdir()}, {"generated.zip"})
         self.assertEqual(self.source.read_bytes(), self.plain)
 
+    def drive_environment(self, file_id):
+        return {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "SMlc666/urgal",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_WORKFLOW_REF": v.WORKFLOW_REF, "GITHUB_REPOSITORY_OWNER": "SMlc666",
+                "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
+                "RUNNER_TEMP": str(self.root), seed.FAMILY_ENV: "hy", seed.SOURCE_ENV: "gdown",
+                seed.DRIVE_ID_ENV: file_id, seed.WRITE_ENV: FIXTURE_TOKEN,
+                v.PASSWORD_ENV: FIXTURE_PASSWORD}
+
+    @unittest.skipUnless(os.name == "posix", "gdown seed entry point is Ubuntu-only")
+    def test_owner_main_gdown_uses_no_transit_and_verifies_encrypted_release(self):
+        synthetic_id = "generated_drive_ID_for_unit_test"
+        env = self.drive_environment(synthetic_id)
+        publish = seed.seed_drive
+
+        def fake_gdown(argv, **options):
+            self.assertIn(("GET", f"/repos/{v.REPOSITORY}"), self.provider.events)
+            self.assertFalse(self.provider.releases)
+            self.assertEqual(argv[1:4], ["-I", "-c", seed._GDOWN_CHILD])
+            self.assertEqual(argv[-1], str(len(self.plain)))
+            self.assertEqual(options["input"], synthetic_id)
+            self.assertEqual(set(options["env"]), {"HOME", "TMPDIR", "PATH", "LANG"})
+            self.assertFalse({seed.WRITE_ENV, seed.DRIVE_ID_ENV, v.PASSWORD_ENV} & os.environ.keys())
+            self.assertNotIn(synthetic_id, " ".join(argv))
+            self.assertEqual(options["stdout"], subprocess.DEVNULL)
+            self.assertEqual(options["stderr"], subprocess.DEVNULL)
+            self.assertLess(options["timeout"], 15 * 60)
+            Path(argv[-2]).write_bytes(self.plain)
+
+        with patch.dict(os.environ, env, clear=True), patch.object(seed, "seed_drive",
+                side_effect=lambda *args: publish(*args, connection=self.provider.connect)), \
+                patch.object(seed.subprocess, "run", side_effect=fake_gdown) as download, \
+                redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(seed.main(), 0)
+        download.assert_called_once()
+        self.assertRegex(log.getvalue(), r"^PRIVATE_BUNDLE_SEED=PUBLISHED parts=\d+ source=gdown\n$")
+        final, = self.provider.releases.values()
+        self.assertFalse(final["draft"])
+        self.assertEqual(final["tag_name"], self.bundle.tag)
+        self.assertFalse(any(method == "DELETE" for method, _ in self.provider.events))
+        manifest = next(a for a in final["assets"] if a["name"] == "manifest.json")
+        dest = self.root / "published-check"
+        self.assert_clean_local()
+        v.prepare(v.Release(FIXTURE_TOKEN, bundle=self.bundle, connection=self.provider.connect),
+                  _pin(self.provider.data[manifest["id"]]), FIXTURE_PASSWORD, dest)
+        self.assertEqual((dest / "payload.zip").read_bytes(), self.plain)
+
+    def test_drive_refuses_bad_id_partial_source_same_size_wrong_pin_or_failed_download(self):
+        synthetic_id = "generated_drive_ID_for_unit_test"
+        different_zip = bytearray(self.plain)
+        different_zip[35] ^= 1
+        for file_id, body, reason in (
+                ("https://example.org/file", self.plain, "DRIVE_ID_UNVERIFIED"),
+                (synthetic_id, self.plain[:-1], "PLAINTEXT_PIN_UNVERIFIED"),
+                (synthetic_id, different_zip, "PLAINTEXT_PIN_UNVERIFIED"),
+                (synthetic_id, None, "DRIVE_SOURCE_UNAVAILABLE")):
+            with self.subTest(reason=reason):
+                self.provider = SeedProvider()
+
+                def fake_gdown(argv, **options):
+                    if body is None:
+                        raise subprocess.TimeoutExpired(argv + [synthetic_id], options["timeout"])
+                    Path(argv[-2]).write_bytes(body)
+
+                with patch.object(seed.subprocess, "run", side_effect=fake_gdown), \
+                        self.assertRaisesRegex(v.Refused, "^" + reason + "$") as refused:
+                    seed.seed_drive(self.bundle, self.root, file_id, FIXTURE_PASSWORD,
+                                    FIXTURE_TOKEN, connection=self.provider.connect)
+                self.assertNotIn(synthetic_id, str(refused.exception))
+                self.assertFalse(self.provider.releases)
+                self.assertFalse(any(method == "POST" for method, _ in self.provider.events))
+                self.assert_clean_local()
+
+    def test_drive_does_not_fetch_if_destination_is_public_or_already_present(self):
+        for already in (False, True):
+            with self.subTest(already=already):
+                self.provider = SeedProvider()
+                if already:
+                    seed.Publisher(FIXTURE_TOKEN, self.bundle,
+                                   connection=self.provider.connect).create(transit=False)
+                else:
+                    self.provider.private = False
+                with patch.object(seed, "_download_drive") as download, self.assertRaisesRegex(
+                        v.Refused, "^" + ("DRAFT_ALREADY_PRESENT" if already
+                                         else "PRIVATE_REPOSITORY_REQUIRED") + "$"):
+                    seed.seed_drive(self.bundle, self.root, "generated_drive_ID_for_unit_test",
+                                    FIXTURE_PASSWORD, FIXTURE_TOKEN, connection=self.provider.connect)
+                download.assert_not_called()
+                self.assert_clean_local()
+
+    @unittest.skipUnless(os.name == "posix", "gdown seed entry point is Ubuntu-only")
+    def test_drive_main_refuses_mixed_sources_and_untrusted_actor(self):
+        env = self.drive_environment("generated_drive_ID_for_unit_test")
+        for overrides, reason in (
+                ({"GITHUB_TRIGGERING_ACTOR": "other"}, "TRUSTED_MAIN_REQUIRED"),
+                ({seed.TRANSIT_KEY_ENV: "generated-unused"}, "SEED_SOURCE_CONFLICT"),
+                ({seed.SOURCE_ENV: "transit"}, "SEED_SOURCE_CONFLICT"),
+                ({seed.SOURCE_ENV: ""}, "SEED_SOURCE_UNVERIFIED")):
+            with self.subTest(reason=reason), patch.dict(os.environ, env | overrides, clear=True), \
+                    patch.object(seed, "seed_drive") as gdown, patch.object(seed, "rewrap") as transit, \
+                    redirect_stdout(io.StringIO()) as log:
+                self.assertEqual(seed.main(), 2)
+                gdown.assert_not_called()
+                transit.assert_not_called()
+                self.assertEqual(log.getvalue(), "PRIVATE_BUNDLE_SEED=" + reason + "\n")
+
+    @unittest.skipUnless(os.name == "posix", "gdown child uses a POSIX file-size limit")
+    def test_real_drive_child_isolates_generated_provider_and_caps_file(self):
+        generated_provider = """
+from pathlib import Path
+import sys, types
+gdown_stub = types.ModuleType("gdown")
+def generate(*, id, output, quiet, use_cookies):
+    assert id == "generated_drive_ID_for_unit_test"
+    assert quiet is True and use_cookies is False
+    print("generated private output", file=sys.stderr)
+    Path(output).write_bytes(b"t" * 64)
+    return output
+gdown_stub.download = generate
+sys.modules["gdown"] = gdown_stub
+"""
+        good = self.root / "good.zip"
+        bad = self.root / "oversize.zip"
+        with patch.object(seed, "_GDOWN_CHILD", generated_provider + seed._GDOWN_CHILD):
+            seed._download_drive("generated_drive_ID_for_unit_test", good, 64)
+            self.assertEqual(good.read_bytes(), b"t" * 64)
+            self.assertEqual(stat.S_IMODE(good.stat().st_mode), 0o600)
+            with self.assertRaisesRegex(v.Refused, "^DRIVE_SOURCE_UNAVAILABLE$"):
+                seed._download_drive("generated_drive_ID_for_unit_test", bad, 32)
+        self.assertLessEqual(bad.stat().st_size, 32)
+
+    def test_drive_corrupt_remote_retains_only_unpublished_draft(self):
+        self.provider.corrupt_final = True
+        with patch.object(seed, "_download_drive",
+                          side_effect=lambda _id, target, _size: target.write_bytes(self.plain)), \
+                self.assertRaises(v.Refused):
+            seed.seed_drive(self.bundle, self.root, "generated_drive_ID_for_unit_test",
+                            FIXTURE_PASSWORD, FIXTURE_TOKEN, connection=self.provider.connect)
+        final, = self.provider.releases.values()
+        self.assertTrue(final["draft"])
+        self.assertEqual(final["tag_name"], self.bundle.tag)
+        self.assertFalse(any(method in ("PATCH", "DELETE") for method, _ in self.provider.events))
+        self.assert_clean_local()
+
     def test_real_private_transit_rewrap_remote_roundtrip_and_cleanup(self):
         rid, pin = self.stage()
         self.assertTrue(self.provider.releases[rid]["draft"])
@@ -1071,11 +1216,24 @@ class PrivateTransitTests(unittest.TestCase):
         self.assertIn("inputs.confirm && !inputs.siglus_inner_run && !inputs.siglus_port_run", workflow)
         self.assertIn("!inputs.siglus_normal_preflight", workflow)
         self.assertIn("inputs.confirm && inputs.seed_bundle == 'none'", workflow)
-        step = workflow.split("- name: Verify private transit and rewrap into final private draft", 1)[1].split("- name: Remove the job", 1)[0]
+        self.assertIn("default: transit\n", workflow)
+        self.assertIn("((inputs.seed_bundle == 'none' && inputs.seed_source == 'transit')", workflow)
+        self.assertIn("inputs.seed_bundle == 'none' && inputs.seed_source == 'transit' &&", workflow)
+        self.assertIn("(inputs.seed_source == 'transit' || inputs.seed_source == 'gdown') && !inputs.siglus_normal_preflight", workflow)
+        install = workflow.split("- name: Install pinned gdown wheels without credentials", 1)[1].split(
+            "- name: Seed and verify one encrypted private Release", 1)[0]
+        self.assertIn("if: inputs.seed_source == 'gdown'", install)
+        self.assertIn("--require-hashes -r tools/private_release_gdown_requirements.txt", install)
+        self.assertNotIn("secrets.", install)
+        step = workflow.split("- name: Seed and verify one encrypted private Release", 1)[1].split(
+            "- name: Remove the job", 1)[0]
         self.assertIn("if: inputs.seed_bundle == 'hy' || inputs.seed_bundle == 'entis'", step)
         self.assertNotIn("secrets.PRIVATE_ASSETS_TOKEN", step)
         self.assertIn("secrets.PRIVATE_ASSETS_WRITE_TOKEN", step)
         self.assertEqual(workflow.count("secrets.PRIVATE_ASSETS_WRITE_TOKEN"), 1)
+        self.assertEqual(workflow.count("secrets.URGAL_PRIVATE_ASSETS_DRIVE_FILE_ID"), 1)
+        self.assertIn("inputs.seed_source == 'gdown' && secrets.URGAL_PRIVATE_ASSETS_DRIVE_FILE_ID || ''", step)
+        self.assertIn("inputs.seed_source == 'transit' && secrets.URGAL_PRIVATE_ASSETS_TRANSIT_PASSWORD || ''", step)
         self.assertNotIn("upload-artifact@", workflow)
         self.assertIn('"${RUNNER_TEMP:?}/urgal-private-seed-v1"', workflow)
 
