@@ -282,7 +282,7 @@ layout(set = 0, binding = 1, std430) readonly buffer UnderBuf { uint under_px[];
 layout(set = 0, binding = 2, std430) readonly buffer CurrBuf { uint curr_px[]; };
 layout(set = 0, binding = 3, std430) readonly buffer NextBuf { uint next_px[]; };
 layout(set = 0, binding = 4) uniform sampler2D mask_texture;
-layout(set = 0, binding = 5, std430) readonly buffer ParamsBuf { vec4 p[6]; };
+layout(set = 0, binding = 5, std430) readonly buffer ParamsBuf { vec4 p[]; };
 
 """ + _GLSL_COMMON + """
 
@@ -315,6 +315,61 @@ vec4 sample_scene(bool current, vec2 uv, bool zero_outside) {
 	vec4 c01 = scene_px(current, hi.y * dims.x + lo.x);
 	vec4 c11 = scene_px(current, hi.y * dims.x + hi.x);
 	return mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
+}
+
+float page_cross(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
+
+// Raster APIs quantize projected coverage at subpixel precision before edge
+// ownership. Keep that separate from the unquantized varying/depth solve.
+vec2 page_raster_point(vec4 clip) {
+	vec2 pixel = (clip.xy / clip.w * vec2(0.5, -0.5) + 0.5) * p[0].xy;
+	return roundEven(pixel * 256.0) / 256.0;
+}
+
+bool page_raster_edge(float e, vec2 a, vec2 b) {
+	if (e != 0.0) return e > 0.0;
+	vec2 d = b - a;
+	return d.y > 0.0 || (d.y == 0.0 && d.x < 0.0);
+}
+
+bool page_raster_covers(vec4 c0, vec4 c1, vec4 c2, vec2 pixel) {
+	vec2 s0 = page_raster_point(c0), s1 = page_raster_point(c1), s2 = page_raster_point(c2);
+	if (-page_cross(s1 - s0, s2 - s0) <= 0.0) return false;
+	return page_raster_edge(-page_cross(s1 - pixel, s2 - pixel), s1, s2)
+		&& page_raster_edge(-page_cross(s2 - pixel, s0 - pixel), s2, s0)
+		&& page_raster_edge(-page_cross(s0 - pixel, s1 - pixel), s0, s1);
+}
+
+vec4 render_page_wipe(vec2 pixel, vec4 under_c) {
+	vec2 uv = pixel / p[0].xy;
+	vec2 ndc = vec2(2.0 * uv.x - 1.0, 1.0 - 2.0 * uv.y);
+	float depth = 1.0;
+	vec4 color = under_c;
+	// Actual shared planner vertices, two vec4 per vertex. Solve edges in
+	// homogeneous coordinates rather than dividing near-plane vertices by
+	// their tiny w. This gives perspective-correct UV, depth and clipping.
+	for (int t = 0; t < int(p[1].w); t++) {
+		int b = 6 + t * 6;
+		vec4 c0 = p[b], c1 = p[b + 2], c2 = p[b + 4];
+		vec3 q0 = vec3(c0.xy, c0.w), q1 = vec3(c1.xy, c1.w), q2 = vec3(c2.xy, c2.w);
+		if (dot(q0, cross(q1, q2)) <= 0.0) continue; // upstream CCW + Back culling
+		vec2 a0 = c0.xy - ndc * c0.w;
+		vec2 a1 = c1.xy - ndc * c1.w;
+		vec2 a2 = c2.xy - ndc * c2.w;
+		vec3 e = vec3(page_cross(a1, a2), page_cross(a2, a0), page_cross(a0, a1));
+		if (!page_raster_covers(c0, c1, c2, pixel)) continue;
+		float sum_e = e.x + e.y + e.z;
+		float w = dot(e, vec3(c0.w, c1.w, c2.w));
+		if (sum_e <= 0.0 || w <= 0.0) continue;
+		float z = dot(e, vec3(c0.z, c1.z, c2.z)) / w;
+		if (z < 0.0 || z > depth) continue; // near/far clip, LessEqual depth
+		vec2 page_uv = (e.x * p[b + 1].xy + e.y * p[b + 3].xy + e.z * p[b + 5].xy) / sum_e;
+		vec4 tex = sample_scene(p[b + 1].z != 0.0, page_uv, false);
+		if (tex.a <= 0.0) continue;
+		color = alpha_over_rgba(color, tex);
+		depth = z;
+	}
+	return color;
 }
 
 vec2 wipe_raster_offset(vec2 uv, bool vertical, float fraction, float wave, float power, float progress) {
@@ -655,7 +710,10 @@ void main() {
 	vec4 next_c = unpack_rgba8(next_px[idx]);
 
 	vec4 out_c;
-	if (wipe_type == 300) {
+	if ((wipe_type == 300 || wipe_type == 301) && p[1].w >= 0.0) {
+		out_c = render_page_wipe(vec2(px, py) + 0.5, under_c);
+	} else if (wipe_type == 300) {
+		// Historical no-geometry input only: explicitly unqualified by strict comparison.
 		float norm_x = float(px) / float(max(1, fb_w));
 		out_c = (norm_x < progress) ? next_c : curr_c;
 	} else if (wipe_type == 301) {
@@ -1309,7 +1367,14 @@ func dispatch_wipe_composite(
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
-	if params_f32.size() != 24:
+	if params_f32.size() < 24:
+		return {"ok": false, "error": "Invalid global wipe parameter length"}
+	var page_triangles := int(params_f32[7])
+	var wipe_type := int(params_f32[2])
+	var is_page := wipe_type == 300 or wipe_type == 301
+	if (not is_page and page_triangles != 0) or (is_page and (page_triangles < -1 or page_triangles > (28 if wipe_type == 300 else 56))):
+		return {"ok": false, "error": "Invalid page wipe geometry count"}
+	if params_f32.size() != 24 + maxi(page_triangles, 0) * 24:
 		return {"ok": false, "error": "Invalid global wipe parameter length"}
 	if not _ensure_mask_sampler():
 		return {"ok": false, "error": "Wipe mask sampler initialization failed"}

@@ -473,6 +473,7 @@ func execute_draw_plan(plan: Variant, target_fb: Variant = null, _detailed: bool
 
 	var targets: Dictionary = {}
 	var executed_passes: PackedStringArray = PackedStringArray()
+	var page_geometry_approximate := false
 
 	for pi in range(passes.size()):
 		var p_dict: Dictionary = passes[pi]
@@ -508,6 +509,10 @@ func execute_draw_plan(plan: Variant, target_fb: Variant = null, _detailed: bool
 				if not bool(r_res.get("ok", false)):
 					return r_res
 			elif ckind == "wipe_composite" or ckind == "page_wipe":
+				if pass_kind == "page_wipe_300" or pass_kind == "page_wipe_301" or int(c_dict.uniforms.get("wipe_type", 0)) in [300, 301]:
+					if c_dict.uniforms.has("page_draws"):
+						return _fail("Software reference does not implement actual native page geometry")
+					page_geometry_approximate = true
 				var w_res: Dictionary = _rasterize_wipe_composite(rt_buf, lw, lh, targets, c_dict, pass_kind)
 				if not bool(w_res.get("ok", false)):
 					return w_res
@@ -541,6 +546,7 @@ func execute_draw_plan(plan: Variant, target_fb: Variant = null, _detailed: bool
 
 	return {
 		"ok": true,
+		"page_geometry_approximate": page_geometry_approximate,
 		"width": lw,
 		"height": lh,
 		"rgba8": final_rgba,

@@ -178,6 +178,27 @@ func _test_siglus_dual_backend() -> void:
 	var decision := eng.resolve_render_mode(true, -1, false)
 	preload("res://tests/siglus/compute_dispatch_contract.gd").run(_check, eng.renderer._rd_backend if real_has_rd else null)
 	if real_has_rd:
+		# A historical authored page DrawPlan intentionally remains playable;
+		# its straight split is explicitly not native perspective evidence.
+		eng.renderer.register_solid_texture("legacy_page_a", 1, 1, Color.RED)
+		eng.renderer.register_solid_texture("legacy_page_b", 1, 1, Color.BLUE)
+		var old_page := UrgalRenderIR.normalize_draw_plan({
+			"schema_version": 1, "logical_width": 8, "logical_height": 8,
+			"wipe": {"wipe_type": 300, "progress": 0.5,
+				"current": [{"visible": true, "image_key": "legacy_page_a", "fit": "FullScreen"}],
+				"next": [{"visible": true, "image_key": "legacy_page_b", "fit": "FullScreen"}]},
+		})
+		_check(old_page.ok, "Legacy page normalizes without invented native geometry")
+		if old_page.ok:
+			var old_res: Dictionary = eng.renderer.execute_draw_plan(old_page.plan)
+			_check(old_res.ok and old_res.get("page_geometry_approximate", false), "Legacy GPU split remains explicit approximation")
+			if old_res.ok:
+				var pixels: PackedByteArray = old_res.rgba8
+				_check(pixels[2] == 255 and pixels[7 * 4] == 255, "Legacy marked split stays playable")
+			old_page.plan.passes[3].commands[0].uniforms.page_draws = []
+			var invalid: Dictionary = eng.renderer.execute_draw_plan(old_page.plan)
+			_check(not invalid.ok and "page wipe draw count" in String(invalid.get("error", "")), "Malformed supplied native page geometry cannot fall back to split")
+		eng.renderer.clear_textures()
 		_check(
 			int(decision.get("mode", -1)) == SiglusEngine.RENDER_MODE_RENDER_IR,
 			"Siglus selects RENDER_MODE_RENDER_IR on Vulkan RD when texture bridge is ready"
