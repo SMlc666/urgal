@@ -3,9 +3,11 @@ extends RefCounted
 ## Only the owned wire's semantic projection can leave the child process.
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const FormInput := preload("res://engines/kogado_hy/hy_form_input.gd")
+const HyTree := preload("res://engines/kogado_hy/hy_component_tree.gd")
 const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
 const StartWitness := preload("res://tools/runtime_compare/drivers/hy_start_phase_witness.gd")
 const DialogueWitness := preload("res://tools/runtime_compare/drivers/hy_dialogue_witness.gd")
+const ActionEvents := preload("res://tools/runtime_compare/drivers/hy_action_events.gd")
 const SONG_ACTIONS := ["back", "next", "exit"]
 const CHOICE_ACTIONS := ["choose_0", "choose_1", "choose_2", "choose_3"]
 const SETTLE_MS := 5000
@@ -36,12 +38,14 @@ var _rhythm_paint: Array = []
 var _capture_rhythm := Callable()
 var _natural_return := false
 var _album_enabled: bool
+var _system_enabled: bool
+var _action_events: bool
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
 		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
 		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable(),
-		album_enabled := false, natural_return := false) -> void:
+		album_enabled := false, natural_return := false, action_events := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -54,6 +58,8 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	# measurement remains a separate, deliberately scoped experiment.
 	_album_enabled = album_enabled and not _acceptance_timing and not _story_timing and not choice_scope.is_valid() \
 		and not (_rhythm_enabled and (capture_rhythm.is_valid() or natural_return))
+	_system_enabled = _album_enabled and _rhythm_enabled
+	_action_events = action_events and _system_enabled
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
 		_capture_rhythm = capture_rhythm
@@ -265,13 +271,15 @@ func observe() -> Dictionary:
 		return {} # Unknown/unavailable, never a terminal game state.
 	var live := {}
 	if state.scene == "title":
-		live = TitleDriver.observe_title_actions(_host, _album_enabled)
+		live = TitleDriver.observe_title_actions(_host, _album_enabled, _system_enabled)
 		if not live.is_empty():
 			live["scope"] = &"title"
 	elif state.scene == "song_select":
 		live = _song_offer()
 	elif state.scene == "album":
 		live = _album_offer()
+	elif state.scene in ["config", "load"]:
+		live = _system_offer(StringName(state.scene))
 	elif state.scene == "story_wait" and _story_enabled:
 		live = _story_offer()
 	elif state.scene == "choice_wait":
@@ -315,6 +323,10 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	_rhythm_paint.clear()
 	var start_witness: StartWitness
 	var dialogue_witness: DialogueWitness
+	var event_window: ActionEvents
+	if _action_events:
+		event_window = ActionEvents.new()
+		event_window.attach(_player, _same_session)
 	if _story_timing and offer.scope == &"story":
 		dialogue_witness = DialogueWitness.new()
 		dialogue_witness.attach(_player, _vm, _same_session)
@@ -330,6 +342,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			var first_match: bool = receiver.is_empty() and scope == offer.scope and received == action
 			var accepted_at := Time.get_ticks_usec() if _acceptance_timing and first_match else -1
 			receiver.append([scope, received, _fb.perf_submit_sequence, accepted_at])
+			if event_window != null and first_match:
+				event_window.accepted()
 			if start_witness != null and first_match:
 				start_witness.released(accepted_at)
 			if canvas != null and first_match:
@@ -351,6 +365,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var on_story := func(epoch: int) -> void:
 		if _same_session() and story.down and epoch == offer.owner[1]:
 			receiver.append([&"story", "advance", _fb.perf_submit_sequence, -1])
+			if event_window != null:
+				event_window.accepted()
 			if dialogue_witness != null:
 				dialogue_witness.consumed()
 		else:
@@ -358,6 +374,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var on_choice := func(epoch: int, slot: int) -> void:
 		if _same_session() and story.down and epoch == offer.owner[1].epoch and CHOICE_ACTIONS.find(action) == slot:
 			receiver.append([&"choice", action, _fb.perf_submit_sequence, -1])
+			if event_window != null:
+				event_window.accepted()
 		else:
 			receiver.append([&"unknown", "", -1, -1])
 	var on_text := func(_speaker: String, text: String) -> void:
@@ -376,9 +394,11 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		_vm.dialogue_emitted.connect(on_text)
 	var accepted := false
 	if offer.scope == &"title":
-		accepted = TitleDriver.submit_title_action(_host, offer, action, _album_enabled).get("accepted") == action
+		accepted = TitleDriver.submit_title_action(_host, offer, action, _album_enabled, _system_enabled).get("accepted") == action
 	elif offer.scope == &"album":
 		accepted = _submit_album(offer, action)
+	elif offer.scope in [&"config", &"load"]:
+		accepted = _submit_system(offer, action)
 	elif offer.scope == &"story":
 		accepted = _submit_avg(offer, action, story, receiver, dialogue_witness)
 		_vm.click_wait_consumed.disconnect(on_story)
@@ -418,6 +438,11 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 						or (offer.scope == &"album" and state != _album_successor(action)):
 					await tree.process_frame
 					continue
+				if (_system_enabled and offer.scope == &"title" and action in ["config", "load"] and state.get("scene") != action) \
+						or (offer.scope in [&"config", &"load"] and state.get("scene") != (
+							"title" if action in ["config_exit", "load_exit"] else "config")):
+					await tree.process_frame
+					continue
 				if playing and state.get("scene") != "rhythm_ready":
 					await tree.process_frame
 					continue
@@ -435,6 +460,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 						continue
 				if not state.is_empty():
 					result = {"kind": "action", "accepted": action, "state": state}
+					if event_window != null:
+						result["action_events"] = event_window.finish(cpu.seq)
 					if _acceptance_timing and receiver[0][3] >= 0:
 						# Only the separately verified release and settled CPU owner bound the span.
 						var ready_us := Time.get_ticks_usec()
@@ -477,6 +504,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		title_return.terminal_title_submitted.disconnect(observe_title_tail)
 	if canvas != null:
 		canvas.cancel()
+	if event_window != null:
+		event_window.detach()
 	_busy = false
 	return result
 
@@ -572,7 +601,110 @@ static func _album_successor(action: String) -> Dictionary:
 	return {"scene": "title"} if action == "album_exit" else _album_state(HyExtraUiRenderer.ALBUM_PAGES.find(action))
 
 
+func _system_tree(scope: StringName) -> HyTree:
+	var ui := _player.system_ui_renderer
+	return ui.config_layout.tree if scope == &"config" else ui.save_layout.tree
+
+
+func _system_owner(scope: StringName) -> Array:
+	if not _system_enabled or not _same_session() or not _forms.owns_system_pointer(scope):
+		return []
+	var ui := _player.system_ui_renderer
+	var tree := _system_tree(scope)
+	if scope == &"config":
+		return [Engine.get_process_frames(), tree.get_instance_id(), _player.config_state.bgm_vol] \
+			if ui.has_submitted_config_projection(_fb, _player.config_state) else []
+	return [Engine.get_process_frames(), tree.get_instance_id(), _player.save_scroll_top, _player.save_selected_slot] \
+		if ui.has_submitted_load_projection(_fb, _player.save_scroll_top, _player.save_selected_slot) else []
+
+
+func _system_hit(scope: StringName, logical: Vector2i) -> Dictionary:
+	var ui := _player.system_ui_renderer
+	return ui.hit_test_config(logical) if scope == &"config" else ui.hit_test_save_load(logical, _player.save_scroll_top, false)
+
+
+# Reuse the same component-tree input projection used by ordinary Album/Song.
+# Load rows/actions and non-BGM settings deliberately remain unobserved.
+func _system_offer(scope: StringName) -> Dictionary:
+	var owner := _system_owner(scope)
+	if owner.is_empty():
+		return {}
+	var tree := _system_tree(scope)
+	if not tree.capture.is_empty():
+		return {}
+	var ui := _player.system_ui_renderer
+	var bindings := {}
+	for id: String in tree.order:
+		var hit: Dictionary = ui.config_layout._command(id, 0) if scope == &"config" \
+			else ui.save_layout._command(id, _player.save_scroll_top)
+		var action := FormInput.system_release_action(scope, hit)
+		if action == "bgm_lower" and owner[2] <= 0 or action == "bgm_raise" and owner[2] >= 100:
+			continue
+		if not action.is_empty():
+			bindings[id] = action
+	var targets := _player.extra_ui_renderer._form_release_targets(tree, _fb, bindings)
+	for action: String in targets.keys():
+		var logical: Vector2i = targets[action][0]
+		var id: String = tree.hit_test(logical)
+		var state: Dictionary = tree.node(id).state
+		var src := _player.surface_renderer.load_surface(state.asset)
+		var tile := HyTree.sprite_tile(src, state)
+		var index: int = tree.frame(id)
+		if FormInput.system_release_action(scope, _system_hit(scope, logical)) != action \
+				or not tile.has_area() or index < 0 or index >= state.blocks:
+			targets.erase(action)
+			continue
+		tile.position.y += index * tile.size.y
+		tile.size = tile.size.min(tree.rect(id).size)
+		if not src.image.get_region(tile).get_used_rect().has_area():
+			targets.erase(action)
+	return {"scope": scope, "owner": owner, "projection": _fb.submitted_input_projection, "targets": targets}
+
+
+func _submit_system(offer: Dictionary, action: String) -> bool:
+	var scope: StringName = offer.scope
+	var live := _system_offer(scope)
+	if live != offer:
+		return false
+	var logical: Vector2i = live.targets[action][0]
+	var point: Vector2 = live.targets[action][1]
+	var motion := InputEventMouseMotion.new()
+	motion.position = point
+	_viewport.push_input(motion, true)
+	var hovered := _system_offer(scope)
+	if hovered.get("owner") != live.owner or hovered.get("targets") != live.targets \
+			or _viewport.gui_get_hovered_control() != _fb or _fb.screen_to_logical(point) != logical:
+		return false
+	var tree := _system_tree(scope)
+	var results: Array[Array] = []
+	var on_dispatch := func(received_scope: StringName, received: String, result: String) -> void:
+		results.append([received_scope, received, result])
+	_forms.system_pointer_dispatched.connect(on_dispatch)
+	TitleDriver._title_button(_viewport, point, true)
+	var owned: bool = (_system_owner(scope) == live.owner and tree == _system_tree(scope) \
+		and _viewport.gui_get_hovered_control() == _fb and _fb.screen_to_logical(point) == logical \
+		and not tree.capture.is_empty() and tree.capture == tree.hit_test(logical) and results.is_empty() \
+		and FormInput.system_release_action(scope, _system_hit(scope, logical)) == action)
+	if owned:
+		TitleDriver._title_button(_viewport, point, false)
+	elif _same_session() and _forms.owns_system_pointer(scope):
+		TitleDriver._title_button(_viewport, point, false, true)
+	_forms.system_pointer_dispatched.disconnect(on_dispatch)
+	var expected := "save_close" if action == "load_exit" else ("cfg_exit" if action == "config_exit" else "cfg_slider_bgm_vol")
+	if not owned or results != [[scope, action, expected]]:
+		return false
+	if action in ["bgm_lower", "bgm_raise"]:
+		var wanted := clampi(int(live.owner[2]) + (1 if action == "bgm_raise" else -1), 0, 100)
+		# The actual application must consume the slider value. This is a
+		# logical gain target receipt, not an audio sample/parity claim.
+		return _player.config_state.bgm_vol == wanted and _player.audio_mgr._bgm_master == wanted
+	return true
+
+
 func _settled_state() -> Dictionary:
+	for scope: StringName in [&"config", &"load"]:
+		if not _system_owner(scope).is_empty() and _system_tree(scope).capture.is_empty():
+			return {"scene": String(scope)}
 	var album := _album_owner()
 	if not album.is_empty() and not _player.extra_ui_renderer.album_has_capture():
 		return _album_state(album[3])

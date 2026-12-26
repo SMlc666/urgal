@@ -276,6 +276,8 @@ class OriginalControlCatalog:
 def start_hy_original_control(game, profile, progress, diagnostic=None):
     if profile.get("left") != CONTROL_LEFT:
         raise Refused("unsupported_fingerprint")
+    if profile.get("events") != _HY_POINTER_EVENTS:
+        raise Refused("adapter_unavailable")  # Native media projection is not yet admitted.
     waiter = ClosedOfferWaiter()
     try:
         device, cwd, exe, already_exited = verified_runtime(game, progress=progress)
@@ -425,6 +427,8 @@ class OriginalTitle:
 def start_hy_original_title(game, profile, diagnostics, progress, *, semantic_followup=None, natural=None):
     if profile.get("left") != LEFT:
         raise Refused("unsupported_fingerprint")
+    if profile.get("events") != _HY_POINTER_EVENTS:
+        raise Refused("adapter_unavailable")  # Native media projection is not yet admitted.
     diagnostics["owned_close_completed"] = False
     phase, stopping = "original_verify", False
     offers = ClosedOfferWaiter()
