@@ -623,7 +623,7 @@ class PortReceiptTests(unittest.TestCase):
     def test_only_owned_normal_startup_markers_and_finite_refusals_leave_log(self):
         from run_siglus_inner_direct import _port_status, _valid_result
         with TemporaryDirectory() as work:
-            log = Path(work) / "log"
+            log = Path(work).resolve(strict=True) / "log"
             self.assertEqual(_port_status(log), "not_observed")
             prefix = b"ERROR: Could not start siglus: create_instance: core create failed with status -2: urgal_siglus_core: Siglus open failed: "
             running = b"[Urgal] Running [siglus] generated_canary"
@@ -640,6 +640,17 @@ class PortReceiptTests(unittest.TestCase):
                 with self.subTest(status=status):
                     log.write_bytes(raw + b"\n")
                     self.assertEqual(_port_status(log), status)
+            # A valid marker cannot turn an aliased/redirected path into an
+            # admitted log. The real worker always creates a physical root.
+            log.write_bytes(running + b"\n")
+            self.assertEqual(_port_status(log), "running")
+            sub = log.parent / "sub"
+            sub.mkdir()
+            self.assertEqual(_port_status(sub / ".." / "log"), "not_observed")
+            if os.name != "nt":
+                alias = log.parent / "alias"
+                alias.symlink_to(log)
+                self.assertEqual(_port_status(alias), "not_observed")
         base = "process_created identity=verified window=visible state=running_at_cutoff exit_code=none dialog_reason=not_observed frame="
         self.assertTrue(_valid_result(base + "visible_client_pixels launch=running", True))
         self.assertTrue(_valid_result(base + "not_observed launch=configuration_required", True))

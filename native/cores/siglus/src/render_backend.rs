@@ -537,7 +537,13 @@ fn append_wipe_composite_command(
     );
     push_json_i32_slice(json, &wipe.option);
     json.push_str(",\"progress\":");
-    push_json_f32(json, wipe.progress)?;
+    if !wipe.progress.is_finite() {
+        return Err("non-finite wipe progress in Render IR".to_string());
+    }
+    // Discrete wipe cells and thresholds depend on the original f32
+    // progress. Preserve its shortest round-trip JSON value instead of
+    // snapping it to six decimals as for ordinary transform diagnostics.
+    let _ = write!(json, "{:?}", wipe.progress);
     let _ = write!(
         json,
         ",\"random_seed\":{},\"wipe_type\":{}}}}}",
@@ -1307,6 +1313,39 @@ mod tests {
             },
             false,
         );
+    }
+
+    #[test]
+    fn wipe_progress_preserves_exact_native_f32() {
+        let images = ImageManager::new(std::env::temp_dir());
+        for progress in [0.0_f32, 1.0 / 6.0, 1.0 / 3.0, 0.5, 5.0 / 6.0, 1.0] {
+            let frame = RenderFrame {
+                sprites: Vec::new(),
+                wipe: Some(WipeRenderPlan {
+                    under: vec![],
+                    current: vec![],
+                    next: vec![],
+                    over: vec![],
+                    wipe_type: 231,
+                    option: vec![8, 0],
+                    progress,
+                    mask_image_id: None,
+                    random_seed: 0,
+                }),
+            };
+            let out = translate_siglus_render_frame(&frame, &images, 64, 48, 1).unwrap();
+            let json = std::str::from_utf8(&out.ir_json).unwrap();
+            let value: f32 = json
+                .split_once("\"progress\":")
+                .unwrap()
+                .1
+                .split_once(',')
+                .unwrap()
+                .0
+                .parse()
+                .unwrap();
+            assert_eq!(value.to_bits(), progress.to_bits());
+        }
     }
 
     #[test]

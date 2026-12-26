@@ -1206,10 +1206,8 @@ func _execute_draw_plan_rd_vulkan(
 					mask_w = maxi(1, int(me["width"]))
 					mask_h = maxi(1, int(me["height"]))
 					has_mask = 1.0
-				var opt0: int = 0
 				var opt_var: Variant = uniforms.get("option", [])
-				if typeof(opt_var) == TYPE_ARRAY and (opt_var as Array).size() > 0:
-					opt0 = int((opt_var as Array)[0])
+				var opt: Array = opt_var if typeof(opt_var) == TYPE_ARRAY else []
 				var wt: int = int(uniforms.get("wipe_type", 0))
 				if pass_kind == "page_wipe_300":
 					wt = 300
@@ -1217,9 +1215,13 @@ func _execute_draw_plan_rd_vulkan(
 					wt = 301
 				var w_params := PackedFloat32Array([
 					float(lw), float(lh), float(wt), clampf(float(uniforms.get("progress", 0.0)), 0.0, 1.0),
-					has_mask, float(mask_w), float(mask_h), float(opt0),
-					0.0, 0.0, 0.0, 0.0,
+					has_mask, float(mask_w), float(mask_h), 0.0,
 				])
+				# Upstream wipe_uniform fills sixteen slots and reserves slot
+				# fifteen for the stable random center seed of types 242/243.
+				for i in 15:
+					w_params.append(float(opt[i]) if i < opt.size() else 0.0)
+				w_params.append(float(uniforms.get("random_seed", 0)))
 				var wd_res: Dictionary = _rd_backend.dispatch_wipe_composite(
 					target_rid, rt_rids[under_key], rt_rids[curr_key], rt_rids[next_key],
 					lw, lh, mask_key, frame.sources, w_params
