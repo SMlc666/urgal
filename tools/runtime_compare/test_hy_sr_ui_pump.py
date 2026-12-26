@@ -2375,6 +2375,88 @@ class HyControlCatalogTests(unittest.TestCase):
         got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'), projection=True)
         self.assertEqual(got['returns'],[True,None])
 
+    def animated_title(self):
+        decor = 0x74f000
+        init = census_memory() + _ctl_rtti(TITLE,0x58a4e4,'TTitleMenu',
+                ((0x58,'BtnStart'),(0x68,'BtnFreePlay')),SHARED_HANDLER) + [
+            (MENU+0x28,[0]),(MENU+0x58,u32(0)),(RANK+0x28,[0]),
+            (RANK+0x34,u32(0)),(RANK+0x38,u32(0)),
+            (START+0xb0,u32(SHARED_HANDLER)),(FREE+0xb0,u32(SHARED_HANDLER)),
+            (MENU+0x38,u32(MENU_MEMBERS+16)),(MENU_MEMBERS+12,u32(decor)),
+        ] + component(decor,0x5c9d20,MENU,(180,20,32,48),children=(0,)) + [
+            (decor+0x27,[0]),(decor+0x28,[0]),
+        ]
+        return decor,init
+
+    def test_animated_unrelated_sibling_preserves_semantic_catalog_and_selected_arm(self):
+        decor,init=self.animated_title()
+        view=dict(generation=1,candidates=['ttitlemenu.btnfreeplay','ttitlemenu.btnstart'],
+                  catalog_complete=False,state={'scene':'title','selection':'none'})
+        hit=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),(MENU+0x58,u32(START)),
+             (HYP+0x32c,u32(70)),(HYP+0x330,u32(51)))
+        r=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),
+            _ctl_rpc('controlView'),_ctl_rpc('requestControlView',1),
+            _ctl_pump((decor+0x68,u32(181)),between=((decor+0x25,[0]),)),
+            _ctl_rpc('controlView'),_ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),
+            # An irrelevant moving decoration and another offered control
+            # may animate. The selected binding and hit point are unchanged.
+            _ctl_pump((decor+0x25,[1]),(decor+0x68,u32(185)),(FREE+0x6c,u32(119)),
+                between=((decor+0x6c,u32(25)),(FREE+0x6c,u32(120)))),
+            _ctl_rpc('controlPoint',1),_ctl_pump(between=hit),_ctl_rpc('controlHit',1),
+            _ctl_pump(clicks=(_ctl_click(START),)),_ctl_rpc('controlClickResult'),
+            rows=init,projection=True)['returns']
+        self.assertEqual(r,[True,view,True,view,True,{'generation':1,'point':[70,51],'window':444},
+            True,{'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
+                  'host_attributed':False,'successor':'unobserved'}])
+
+    def test_animated_other_control_does_not_revoke_selected_arm(self):
+        decor,init=self.animated_title()
+        r=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),
+            _ctl_pump((decor+0x68,u32(185)),(FREE+0x6c,u32(119)),
+                between=((decor+0x25,[0]),(FREE+0x6c,u32(120)))),
+            _ctl_rpc('controlPoint',1),rows=init,projection=True)['returns']
+        self.assertEqual(r[-2:],[True,{'generation':1,'point':[70,51],'window':444}])
+
+    def test_fresh_view_updates_pointer_but_moving_armed_target_retires_old_center(self):
+        _decor,init=self.animated_title()
+        r=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_rpc('requestControlView',1),_ctl_pump(between=((START+0x68,u32(19)),)),
+            _ctl_rpc('controlView'),_ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),
+            _ctl_pump(),_ctl_rpc('controlPoint',1),
+            _ctl_pump(between=((START+0x68,u32(20)),)),_ctl_rpc('controlPoint',1),
+            _ctl_pump(between=((START+0x68,u32(19)),(ROOT+0x58,u32(PANEL)),
+                (PANEL+0x58,u32(MENU)),(MENU+0x58,u32(START)),
+                (HYP+0x32c,u32(74)),(HYP+0x330,u32(51)))),
+            _ctl_rpc('controlHit',1),_ctl_pump(clicks=(_ctl_click(START),)),
+            _ctl_rpc('controlClickResult'),rows=init,projection=True)['returns']
+        self.assertEqual(r[1],r[3])
+        self.assertEqual(r[5:],[
+            {'generation':1,'point':[74,51],'window':444},None,False,None])
+
+    def test_selected_movement_changed_identity_or_wrong_native_hit_refuses(self):
+        decor,init=self.animated_title()
+        pre=(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+             _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'))
+        for changed in (((START+0x68,u32(16)),), ((START+0xc,u32(23)),),
+                        ((FREE+0x25,[0]),), ((TITLE+0xa4,[0]),)):
+            with self.subTest(changed=changed):
+                got=self.run_controls(*pre,_ctl_pump(between=changed),_ctl_rpc('controlPoint',1),
+                    _ctl_rpc('controlClickResult'),rows=init,projection=True)['returns']
+                self.assertEqual(got[-2:],[None,None])
+        wrong_hit=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),(MENU+0x58,u32(decor)),
+                   (HYP+0x32c,u32(70)),(HYP+0x330,u32(51)))
+        r=self.run_controls(*pre,_ctl_pump(),_ctl_pump(between=wrong_hit),_ctl_rpc('controlHit',1),
+            _ctl_pump(clicks=(_ctl_click(START),)),_ctl_rpc('controlClickResult'),
+            rows=init,projection=True)['returns']
+        self.assertEqual(r[-2:],[False,None])
+        actual_hit=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),(MENU+0x58,u32(START)),
+                    (HYP+0x32c,u32(70)),(HYP+0x330,u32(51)),(FREE+0x25,[0]))
+        r=self.run_controls(*pre,_ctl_pump(),_ctl_pump(between=actual_hit),_ctl_rpc('controlHit',1),
+            _ctl_pump(clicks=(_ctl_click(START),)),_ctl_rpc('controlClickResult'),
+            rows=init,projection=True)['returns']
+        self.assertEqual(r[-2:],[False,None])
+
     def test_python_loader_only_arms_opt_in_owned_verified_child(self):
         from pathlib import Path
         cwd = Path('/fixture')
