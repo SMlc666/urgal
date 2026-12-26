@@ -554,12 +554,119 @@ static func _generated_software_only() -> bool:
 		and AudioServer.get_driver_name() == "Dummy" and DisplayServer.get_name() == "headless"
 
 
+static func _submission_wave(active: bool, loop: bool) -> AudioStreamWAV:
+	# Arbitrary generated alternating test signal, no game media.
+	var wav := AudioStreamWAV.new()
+	var rate := roundi(AudioServer.get_mix_rate())
+	var frames := rate >> 1
+	var pcm := PackedByteArray()
+	pcm.resize(frames * 2)
+	for i in frames:
+		pcm.encode_s16(i * 2, (11000 if (i >> 3) % 2 == 0 else -11000) if active else 0)
+	wav.data = pcm
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD if loop else AudioStreamWAV.LOOP_DISABLED
+	wav.loop_begin = 0
+	wav.loop_end = frames
+	return wav
+
+
+func _check_submission_spans() -> void:
+	const FRAMES := 3072 # The actual adjacent-note key-only scope.
+	var bus := &"GeneratedDelayedSubmission"
+	AudioServer.add_bus()
+	AudioServer.set_bus_name(AudioServer.bus_count - 1, bus)
+	var silent := AudioStreamPlayer.new()
+	var tone := AudioStreamPlayer.new()
+	root.add_child(silent)
+	root.add_child(tone)
+	silent.bus = bus
+	tone.bus = bus
+	silent.stream = _submission_wave(false, true)
+	# Keep the isolated test bus mixing silence while the accepted receiver
+	# has not yet submitted the cue. This deterministically creates the
+	# previously ambiguous prefix, not an elapsed-time threshold.
+	silent.play()
+	# Run true quiet before the nonzero cue, so a prior nonzero
+	# playback's software tail cannot contaminate the quiet control.
+	for active in [false, true]:
+		var prior := MIXER.new()
+		var anchored := MIXER.new()
+		var ready := prior.attach(bus, 0.25) and anchored.attach(bus, 0.25) \
+			and prior.mark_receiver() and anchored.mark_receiver()
+		_check(ready, "fresh mixer capture for both delayed-submission controls")
+		if ready:
+			var deadline := Time.get_ticks_msec() + 600
+			while Time.get_ticks_msec() < deadline and (prior._capture.get_frames_available() < FRAMES \
+					or anchored._capture.get_frames_available() < FRAMES):
+				await process_frame
+			var prefix := mini(prior._capture.get_frames_available(), anchored._capture.get_frames_available())
+			_check(prefix >= FRAMES and prior._capture.get_discarded_frames() == prior._discarded \
+				and anchored._capture.get_discarded_frames() == anchored._discarded, "loss-free pre-submission quiet prefix")
+			if prefix >= FRAMES:
+				var stream := _submission_wave(active, false)
+				tone.stream = stream
+				tone.play()
+				var started := tone.playing and tone.stream == stream
+				var marked := started and anchored.mark_playback_submission()
+				_check(marked and not anchored.mark_playback_submission(), "actual new playback, unique submission receipt")
+				if marked:
+					var fixed_prefix := await prior.read(self, FRAMES)
+					var joined := await anchored.read_after_submission(self, FRAMES)
+					var early: Vector2 = fixed_prefix.get("peak", Vector2(-1, -1))
+					var complete: Vector2 = joined.get("peak", Vector2(-1, -1))
+					_check(fixed_prefix.get("status") == "observed" and maxf(early.x, early.y) <= QUIET,
+						"old fixed receiver prefix must be quiet: active=%s status=%s peak=%s" % [active, fixed_prefix.get("status"), early])
+					_check(joined.get("status") == "observed" and joined.get("post_submission_frames") == FRAMES \
+						and joined.get("frames", 0) > FRAMES and (maxf(complete.x, complete.y) > ACTIVE if active \
+						else maxf(complete.x, complete.y) <= QUIET),
+						"joined delayed cue/quiet mismatch: active=%s status=%s peak=%s frames=%s" % [
+							active, joined.get("status"), complete, joined.get("frames")])
+		prior.close()
+		anchored.close()
+		tone.stop()
+		tone.stream = null
+		# The same test bus must be quiet again before the next receiver.
+		await create_timer(0.05).timeout
+	var missing := MIXER.new()
+	_check(missing.attach(bus, 0.25) and missing.mark_receiver(), "missing submission control receiver")
+	var unknown := await missing.read_after_submission(self, FRAMES)
+	_check(unknown.get("status") == "incomplete" and unknown.get("reason") == "submission_unverified" \
+		and not unknown.has("peak"), "no submission receipt must not assert quiet")
+	missing.close()
+	var gap := MIXER.new()
+	var gap_ready := gap.attach(bus, 0.025) and gap.mark_receiver()
+	_check(gap_ready, "discarded submission control receiver")
+	if gap_ready:
+		var deadline := Time.get_ticks_msec() + 600
+		while gap._capture.get_discarded_frames() == gap._discarded and Time.get_ticks_msec() < deadline:
+			await process_frame
+		_check(gap._capture.get_discarded_frames() > gap._discarded and not gap.mark_playback_submission(),
+			"discarded receiver frames cannot authorize later playback")
+		var loss := await gap.read_after_submission(self, 128)
+		_check(loss.get("status") == "incomplete" and not loss.has("peak"), "unqualified delayed span is unknown")
+	gap.close()
+	silent.stop()
+	tone.stop()
+	silent.stream = null
+	tone.stream = null
+	silent.queue_free()
+	tone.queue_free()
+	await create_timer(0.12).timeout
+	AudioServer.remove_bus(AudioServer.get_bus_index(bus))
+	if failures == 0:
+		print("HY_OWNED_SUBMISSION_PCM=PASS delayed_present=1 quiet=1 missing=1 discarded=1")
+
+
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var project_episode := args.size() == 2 and args[0] == "--generated-menu-cue-report"
 	if (not args.is_empty() and not project_episode) or not _generated_software_only():
 		quit(2)
 		return
+	if not project_episode:
+		await _check_submission_spans()
 	var work := DirAccess.create_temp("urgal-owned-action-pcm")
 	if work == null:
 		quit(2)
