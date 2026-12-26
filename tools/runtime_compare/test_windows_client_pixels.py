@@ -1,6 +1,11 @@
+import ctypes
+import os
+from pathlib import Path
+import subprocess
+import time
 import unittest
 
-from native.windows_client_pixels import observe_owned_client_pixels
+from native.windows_client_pixels import _api, observe_owned_client_pixels
 
 
 class Client:
@@ -139,3 +144,68 @@ class OwnedClientPixels(unittest.TestCase):
         self.assertIsNone(f.sample())
         self.assertEqual(f.reads, [(70, 40)])
         self.assertEqual(f.dc, self.closed)
+
+
+@unittest.skipUnless(os.name == "nt" and os.environ.get("URGAL_WINDOWS_SIGLUS_FIXTURE"),
+                     "ordinary Windows Siglus product fixture is not staged")
+class NormalWindowsSiglus(unittest.TestCase):
+    def test_normal_launcher_draws_generated_wait_rectangle(self):
+        # The normal app, production DLL and source-generated silent data
+        # are staged by the existing Windows Godot native contract.
+        root = Path(os.environ["URGAL_WINDOWS_SIGLUS_WORKSPACE"]).resolve(strict=True)
+        godot = Path(os.environ["URGAL_WINDOWS_SIGLUS_GODOT"]).resolve(strict=True)
+        game = Path(os.environ["URGAL_WINDOWS_SIGLUS_FIXTURE"]).resolve(strict=True)
+        self.assertEqual({p.name for p in game.iterdir()}, {"Scene.pck", "Gameexe.dat"})
+        core = ctypes.CDLL(str(root / "native/bin/windows/urgal_siglus_core.dll"))
+        self.assertTrue(hasattr(core, "urgal_core_get_api"))
+        log = game.parent / "siglus-generated-launch.log"
+        self.assertFalse(log.exists())
+        user, gdi, dwm = _api()
+
+        class GeneratedColorCue:
+            hits = 0
+
+            def GetPixel(self, dc, x, y):
+                color = gdi.GetPixel(dc, x, y)
+                # The existing fixture paints RGB(224,32,64), not the
+                # launcher background. Allow display color conversion.
+                r, g, b = color & 255, color >> 8 & 255, color >> 16 & 255
+                self.hits += (r >= 160 and r - g >= 80 and r - b >= 80)
+                return color
+
+        cue = GeneratedColorCue()
+        process = subprocess.Popen(
+            [str(godot), "--path", str(root), "--audio-driver", "Dummy",
+             "--resolution", "640x480", "--position", "30,30",
+             "--max-fps", "60", "--quit-after", "360", "--log-file", str(log),
+             "--", "--game-dir=" + str(game)],
+            cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+        )
+        previous, consecutive, qualified = None, 0, False
+        deadline = time.monotonic() + 60
+        try:
+            while process.poll() is None and time.monotonic() < deadline:
+                cue.hits = 0
+                current = observe_owned_client_pixels(
+                    process.pid, lambda: process.poll() is None, api=(user, cue, dwm))
+                # Each exposed point is read twice (client and desktop).
+                if current is not None and cue.hits >= 4:
+                    consecutive = consecutive + 1 if current == previous else 1
+                    previous = current
+                    qualified |= consecutive >= 2
+                else:
+                    previous, consecutive = None, 0
+                time.sleep(.5)
+            self.assertIsNotNone(process.poll(), "normal generated launch timed out")
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+        receipt = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+        self.assertEqual(process.returncode, 0, receipt[-4000:])
+        self.assertIn("[Urgal] Running [siglus]", receipt)
+        self.assertNotIn("SCRIPT ERROR:", receipt)
+        self.assertTrue(qualified, "The expected generated rectangle was never visible in the owned Godot client")
+        self.assertFalse((game / "key.toml").exists(), "Unexpected new key configuration in generated fixture")
+        print("WINDOWS_SIGLUS_NORMAL=PASS CORE_EXPORT=VERIFIED LAUNCHER=RUNNING GENERATED_RECT=VISIBLE ORIGINAL_DATA=NOT_RUN")

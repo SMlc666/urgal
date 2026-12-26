@@ -381,6 +381,46 @@
         ]
       },
       "workflow_dispatch": true
+    },
+    "windows_siglus": {
+      "pull_request": {
+        "paths": [
+          ".github/workflows/platform-probes.yml",
+          ".gitmodules",
+          "third_party/siglus_rs",
+          "native/cores/siglus/**",
+          "native/CMakeLists.txt",
+          "native/include/urgal_core_api.h",
+          "native/include/urgal_core_loader.hpp",
+          "native/include/urgal_vfs_api.h",
+          "native/include/urgal_local_*.hpp",
+          "native/src/urgal_core_loader.cpp",
+          "native/src/urgal_gdext.cpp",
+          "native/src/gdext/core_host*.cpp",
+          "native/src/gdext/core_host*.hpp",
+          "engines/siglus/**",
+          "engines/builtin_launcher.gd",
+          "core/launcher/urgal_launcher.gd",
+          "scenes/urgal_main.tscn",
+          "project.godot",
+          "urgal.gdextension",
+          "addons/urgal_core/render/**",
+          "addons/urgal_core/vfs/**",
+          "addons/urgal_core/audio/**",
+          "addons/urgal_core/input/**",
+          "tools/prepare_entis_player.py",
+          "tools/checkout_siglus_ci_source.sh",
+          "tools/asset_free_ci_guard.sh",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/test_ci_route.py",
+          "tools/runtime_compare/windows_save_contract.ps1",
+          "tools/runtime_compare/native/windows_client_pixels.py",
+          "tools/runtime_compare/native/windows_game_input.py",
+          "tools/runtime_compare/test_windows_client_pixels.py"
+        ]
+      },
+      "workflow_dispatch": true
     }
   }
 }
