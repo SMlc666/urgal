@@ -22,6 +22,8 @@
 use std::cell::RefCell;
 #[path = "support/emote_clip_cases.rs"]
 mod emote_clip_cases;
+#[path = "support/global_wipe_cases.rs"]
+mod global_wipe_cases;
 #[path = "support/texture_export.rs"]
 mod texture_export;
 use std::env;
@@ -1140,12 +1142,15 @@ enum OracleSuite {
     Standard,
     ClipControls(u32, u32),
     StencilAlphaControls,
+    GlobalWipeControls(u32, u32),
 }
 
 impl OracleSuite {
     fn dimensions(self) -> (u32, u32) {
         match self {
-            Self::ClipControls(width, height) => (width, height),
+            Self::ClipControls(width, height) | Self::GlobalWipeControls(width, height) => {
+                (width, height)
+            }
             Self::Standard | Self::StencilAlphaControls => (WIDTH, HEIGHT),
         }
     }
@@ -1187,6 +1192,11 @@ impl OracleApp {
             OracleSuite::ClipControls(..) => {
                 let (images, frames, verifier) = emote_clip_cases::build(width, height)?;
                 (images, Vec::new(), frames, Some(verifier))
+            }
+            OracleSuite::GlobalWipeControls(..) => {
+                let (images, frames) =
+                    global_wipe_cases::build(&self.out_dir.join("generated_game"), width, height)?;
+                (images, Vec::new(), frames, None)
             }
             OracleSuite::Standard => {
                 let (images, handles, frames) = build_test_suite();
@@ -1295,6 +1305,17 @@ fn parse_args() -> Result<(PathBuf, OracleSuite)> {
                     Some("1280x720") => OracleSuite::ClipControls(1280, 720),
                     Some("1920x1080") => OracleSuite::ClipControls(1920, 1080),
                     _ => bail!("--clip-controls requires 1280x720 or 1920x1080"),
+                });
+            }
+            "--global-wipe-controls" => {
+                if suite.is_some() {
+                    bail!("only one diagnostic suite can be selected");
+                }
+                i += 1;
+                suite = Some(match args.get(i).map(String::as_str) {
+                    Some("64x48") => OracleSuite::GlobalWipeControls(64, 48),
+                    Some("65x49") => OracleSuite::GlobalWipeControls(65, 49),
+                    _ => bail!("--global-wipe-controls requires 64x48 or 65x49"),
                 });
             }
             "--stencil-alpha-controls" => {

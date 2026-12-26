@@ -282,7 +282,7 @@ layout(set = 0, binding = 1, std430) readonly buffer UnderBuf { uint under_px[];
 layout(set = 0, binding = 2, std430) readonly buffer CurrBuf { uint curr_px[]; };
 layout(set = 0, binding = 3, std430) readonly buffer NextBuf { uint next_px[]; };
 layout(set = 0, binding = 4, std430) readonly buffer MaskBuf { uint mask_px[]; };
-layout(set = 0, binding = 5, std430) readonly buffer ParamsBuf { vec4 p[3]; };
+layout(set = 0, binding = 5, std430) readonly buffer ParamsBuf { vec4 p[6]; };
 
 """ + _GLSL_COMMON + """
 
@@ -304,6 +304,168 @@ vec4 sample_mask(int mw, int mh, float u, float v) {
 	return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
 }
 
+// The same 16 option slots and stable wipe seed used by upstream wipe.wgsl.
+// Scene textures are already composed RGBA8 storage targets, so sample
+// those directly instead of allocating a second set of sampled images.
+float wipe_option(int i) { return p[2 + i / 4][i % 4]; }
+
+vec4 scene_px(bool current, int idx) {
+	return unpack_rgba8(current ? curr_px[idx] : next_px[idx]);
+}
+
+vec4 sample_scene(bool current, vec2 uv, bool zero_outside) {
+	if (zero_outside && (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))))
+		return vec4(0.0);
+	ivec2 dims = ivec2(p[0].xy);
+	vec2 f = clamp(uv, vec2(0.0), vec2(1.0)) * vec2(dims) - 0.5;
+	ivec2 base = ivec2(floor(f));
+	vec2 t = fract(f);
+	ivec2 lo = clamp(base, ivec2(0), dims - 1);
+	ivec2 hi = clamp(base + 1, ivec2(0), dims - 1);
+	vec4 c00 = scene_px(current, lo.y * dims.x + lo.x);
+	vec4 c10 = scene_px(current, lo.y * dims.x + hi.x);
+	vec4 c01 = scene_px(current, hi.y * dims.x + lo.x);
+	vec4 c11 = scene_px(current, hi.y * dims.x + hi.x);
+	return mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
+}
+
+vec2 wipe_raster_offset(vec2 uv, bool vertical, float fraction, float wave, float power, float progress) {
+	float axis = vertical ? uv.y : uv.x;
+	float phase = axis * max(fraction, 1.0) * 6.28318530718 + progress * wave * 6.28318530718;
+	float amp = sin(phase) * power;
+	return vertical ? vec2(0.0, amp) : vec2(amp, 0.0);
+}
+
+// Compare an integer cell edge with a half-integer pixel center. Most
+// products compare directly; only an equal rounded product can hide a true
+// f32-size boundary on either side. Resolve that tie with the exact mantissa
+// product (two u32 halves, no shaderInt64 or arbitrary sampling epsilon).
+bool mosaic_edge_le(float bin, float cell, float pixel) {
+	float edge = bin * cell;
+	if (edge != pixel || bin <= 0.0) return edge <= pixel;
+	uint raw = floatBitsToUint(cell);
+	// cell >= 1 has biased exponent >= 127, so any nonnegative
+	// mantissa alignment shift is at most 22 (inside the u32 range).
+	int shift = 149 - int((raw >> 23u) & 255u);
+	if (shift < 0) return edge <= pixel;
+	uint hi, lo;
+	umulExtended(uint(bin), (raw & 0x7fffffu) | 0x800000u, hi, lo);
+	uint twice_pixel = uint(pixel * 2.0);
+	uint rhs_hi = shift == 0 ? 0u : twice_pixel >> (32 - shift);
+	uint rhs_lo = twice_pixel << shift;
+	return hi < rhs_hi || (hi == rhs_hi && lo <= rhs_lo);
+}
+
+float mosaic_bin(float pixel, float cell) {
+	float bin = floor(pixel / cell);
+	if (!mosaic_edge_le(bin, cell, pixel)) bin -= 1.0;
+	if (mosaic_edge_le(bin + 1.0, cell, pixel)) bin += 1.0;
+	return bin;
+}
+
+vec4 wipe_mosaic(bool current, float size) {
+	vec2 dims = p[0].xy;
+	float cell = max(1.0, size);
+	// Pixel centers are half-integers; do not divide by dimensions then
+	// multiply back before flooring at a mosaic cell edge.
+	vec2 pix = vec2(gl_GlobalInvocationID.xy) + 0.5;
+	vec2 bin = vec2(mosaic_bin(pix.x, cell), mosaic_bin(pix.y, cell));
+	vec2 px = bin * cell + 0.5 * cell;
+	return sample_scene(current, px / dims, false);
+}
+
+vec4 wipe_explosion(bool current, vec2 uv, vec2 center, float power) {
+	vec4 sum = vec4(0.0);
+	vec2 delta = (center - uv) * power / 16.0;
+	for (int i = 0; i < 16; ++i)
+		sum += sample_scene(current, uv + delta * float(i), false);
+	return sum / 16.0;
+}
+
+float wipe_triangular(int kind, bool reverse, float progress) {
+	float value;
+	if (kind == 0) value = 1.0 - progress;
+	else if (kind == 10) value = progress;
+	else {
+		float threshold = clamp(float(kind) / 10.0, 0.000001, 0.999999);
+		value = progress < threshold ? progress / threshold : (1.0 - progress) / (1.0 - threshold);
+	}
+	return clamp(reverse ? 1.0 - value : value, 0.0, 1.0);
+}
+
+vec4 affected_wipe_effect(int kind, float progress, vec2 uv, vec4 curr, vec4 next) {
+	// Upstream WipeRenderPlan's audited mask/raster endpoint direction differs
+	// from its legacy mosaic/explosion families. Preserve its real renderer
+	// result rather than guessing commercial-original timing.
+	bool old_to_new = kind == 50 || kind == 220 || kind == 221;
+	if (progress <= 0.0) return old_to_new ? next : curr;
+	if (progress >= 1.0) return old_to_new ? curr : next;
+	if (kind == 50) {
+		float brightness = dot(vec3(0.299, 0.587, 0.114), curr.rgb);
+		bool hide = int(wipe_option(1)) != 0 ? brightness < 1.0 - progress : brightness > progress;
+		if (hide) curr.a *= max(mask_fade_val(int(wipe_option(0))) * progress, 0.0);
+		return alpha_over_rgba(next, curr);
+	}
+	if (kind == 220 || kind == 221) {
+		bool vertical = int(wipe_option(0)) == 0;
+		float dim = vertical ? p[0].y : p[0].x;
+		float fraction = dim / max(wipe_option(1), 1.0);
+		float power = wipe_option(3) / max(dim, 1.0);
+		if (kind == 220) {
+			vec2 offset = wipe_raster_offset(uv, vertical, fraction, wipe_option(2), power, progress);
+			vec4 old_scene = sample_scene(false, uv - offset * progress, true);
+			vec4 new_scene = sample_scene(true, uv + offset * (1.0 - progress), true);
+			return mix(old_scene, new_scene, progress);
+		}
+		bool reverse = int(wipe_option(4)) != 0;
+		float t = reverse ? 1.0 - progress : progress;
+		vec2 offset = wipe_raster_offset(uv, vertical, fraction, wipe_option(2), power, t);
+		vec4 warped = sample_scene(!reverse, uv + offset * (1.0 - t), true);
+		warped.a *= t;
+		return alpha_over_rgba(reverse ? curr : next, warped);
+	}
+	if (kind == 230) {
+		bool first = progress < 0.5;
+		float local = first ? progress * 2.0 : (progress - 0.5) * 2.0;
+		precise float phase = first ? local : 1.0 - local;
+		precise float size = (1.0 - phase) + max(wipe_option(0), 1.0) * phase;
+		return wipe_mosaic(first, size);
+	}
+	if (kind == 231) {
+		bool use_next = int(wipe_option(1)) != 0;
+		float limit = max(wipe_option(0), 1.0);
+		// Match upstream WGSL mix's two products/add, without algebraic
+		// reassociation perturbing the discrete cell size.
+		precise float size = limit * (1.0 - progress) + progress;
+		vec4 src = wipe_mosaic(!use_next, size);
+		src.a *= use_next ? progress : 1.0 - progress;
+		return src;
+	}
+	// 240..243: retain the underlying stage; sample the other scene with
+	// upstream's 16-tap radial blur and independent triangular alpha/power.
+	bool base_is_current = (kind == 241 && int(wipe_option(7)) == 0)
+		|| (kind == 243 && int(wipe_option(5)) == 0);
+	vec4 base = base_is_current ? curr : next;
+	vec4 processed = base_is_current ? next : curr;
+	bool explicit_center = kind <= 241;
+	int alpha_type = int(wipe_option(explicit_center ? 2 : 0));
+	bool alpha_reverse = int(wipe_option(explicit_center ? 3 : 1)) != 0;
+	int power_type = int(wipe_option(explicit_center ? 4 : 2));
+	bool power_reverse = int(wipe_option(explicit_center ? 5 : 3)) != 0;
+	float power = wipe_triangular(power_type, power_reverse, progress);
+	float coefficient = max(wipe_option(explicit_center ? 6 : 4), 0.0);
+	vec2 center;
+	if (explicit_center) {
+		center = vec2(wipe_option(0), wipe_option(1)) / max(p[0].xy, vec2(1.0));
+	} else {
+		float seed = wipe_option(15);
+		center = fract(vec2(sin(seed * 12.9898), sin(seed * 78.233)) * 43758.5453);
+	}
+	vec4 blurred = wipe_explosion(!base_is_current, uv, center, power * coefficient);
+	float visible_alpha = 1.0 - wipe_triangular(alpha_type, alpha_reverse, progress);
+	return alpha_over_rgba(base, vec4(blurred.rgb, processed.a * visible_alpha));
+}
+
 void main() {
 	int fb_w = int(p[0].x);
 	int fb_h = int(p[0].y);
@@ -316,7 +478,7 @@ void main() {
 	bool has_mask = (p[1].x > 0.5);
 	int mw = int(p[1].y);
 	int mh = int(p[1].z);
-	int opt0 = int(p[1].w);
+	int opt0 = int(wipe_option(0));
 
 	int idx = py * fb_w + px;
 	vec4 under_c = unpack_rgba8(under_px[idx]);
@@ -333,6 +495,10 @@ void main() {
 	} else if (wipe_type == 0 || wipe_type == 1 || wipe_type == 2) {
 		float t = (wipe_type == 1) ? 1.0 : ((wipe_type == 2) ? 0.0 : progress);
 		out_c = mix(next_c, curr_c, t);
+	} else if (wipe_type == 50 || wipe_type == 220 || wipe_type == 221
+			|| wipe_type == 230 || wipe_type == 231 || (wipe_type >= 240 && wipe_type <= 243)) {
+		vec2 uv = (vec2(px, py) + 0.5) / vec2(fb_w, fb_h);
+		out_c = alpha_over_rgba(under_c, affected_wipe_effect(wipe_type, progress, uv, curr_c, next_c));
 	} else if (has_mask && (wipe_type == 900 || (wipe_type >= 5 && wipe_type < 200))) {
 		float uv_x = (float(px) + 0.5) / float(fb_w);
 		float uv_y = (float(py) + 0.5) / float(fb_h);
@@ -909,6 +1075,8 @@ func dispatch_wipe_composite(
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
+	if params_f32.size() != 24:
+		return {"ok": false, "error": "Invalid global wipe parameter length"}
 	return _dispatch_compute(_wipe_shader, _wipe_pipeline, fb_w, fb_h, [
 		target_rid, under_rid, curr_rid, next_rid, _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
 	])
