@@ -21,6 +21,20 @@ const MAX_NATIVE_SLOT_SIZE := 4 + MAX_RANGE_BYTES
 const MAX_READ_SCRIPTS := 65536
 const MAX_READ_INTERVALS := 262144
 const SYS_STRUCT_SIZE := 0x3470
+# Native local ranking callbacks: Normal=0, Hard=1, Easy=2 (4504FD,
+# 450579, 4505F1). The engine/config API is Easy, Normal, Hard.
+const NATIVE_RANK_BANK := [2, 0, 1]
+const RANK_RECORD_SIZE := 16
+const RANK_METADATA_SIZE := 12
+
+
+static func default_rank_metadata() -> PackedByteArray:
+	# 403CE5..403D23: zero auxiliary fields and four ASCII spaces.
+	return PackedByteArray([0, 0, 0, 0, 0, 0, 0, 0, 32, 32, 32, 32])
+
+
+static func _rank_record_offset(slot: int, rank: int) -> int:
+	return 0x418 + NATIVE_RANK_BANK[rank] * 0x1000 + slot * RANK_RECORD_SIZE
 const SNAPSHOT_SIZE := 0xE888
 const SLOT_RAW_SIZE := 0x1D110
 const STACK_LIMIT := 256
@@ -37,7 +51,8 @@ static func build_srsys(
 	sys_global_flags: Dictionary,
 	read_intervals: Dictionary = {},
 	unlocked_bgm: Array[int] = [1],
-	high_scores: Dictionary = {}
+	high_scores: Dictionary = {},
+	rank_metadata: Dictionary = {}
 ) -> PackedByteArray:
 	var sys_buf := PackedByteArray()
 	sys_buf.resize(SYS_STRUCT_SIZE)
@@ -62,9 +77,19 @@ static func build_srsys(
 		var ascii := code_str.to_ascii_buffer()
 		for ci in range(mini(4, ascii.size())):
 			sys_buf[0x18 + slot * 4 + ci] = ascii[ci]
-		var arr: Array = high_scores[sk]
-		for r in range(mini(3, arr.size())):
-			sys_buf.encode_u32(0x418 + r * 0x1000 + slot * 16, maxi(0, int(arr[r])))
+		var scores: Array = high_scores[sk]
+		var metadata: Array = rank_metadata.get(sk, [])
+		for r in range(3):
+			var at := _rank_record_offset(slot, r)
+			var value := int(scores[r]) if r < scores.size() else 0
+			# Preserve raw native words, including nonpositive signed records;
+			# eligibility is distinct from wire representation.
+			sys_buf.encode_u32(at, clampi(value, 0, 0xffffffff))
+			var tail: PackedByteArray = metadata[r] if r < metadata.size() else default_rank_metadata()
+			if tail.size() != RANK_METADATA_SIZE:
+				return PackedByteArray()
+			for i in range(RANK_METADATA_SIZE):
+				sys_buf[at + 4 + i] = tail[i]
 		slot += 1
 	# Exact SR.exe 0x004270b0: sys_buf[0x3458 + track_id] = 1 for track_id in 1..20
 	for tid in unlocked_bgm:
@@ -116,6 +141,7 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 		if (raw[8 + (i >> 3)] & (1 << (i & 7))) != 0:
 			cg_ids.append(i)
 	var high_scores: Dictionary = {}
+	var rank_metadata: Dictionary = {}
 	for slot in range(256):
 		if raw[0x18 + slot * 4] == 0:
 			break
@@ -125,12 +151,14 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 			code_bytes = code_bytes.slice(0, nul)
 		var code_str := code_bytes.get_string_from_ascii()
 		if not code_str.is_empty():
-			var scores := [
-				raw.decode_u32(0x418 + 0 * 0x1000 + slot * 16),
-				raw.decode_u32(0x418 + 1 * 0x1000 + slot * 16),
-				raw.decode_u32(0x418 + 2 * 0x1000 + slot * 16),
-			]
+			var scores: Array = []
+			var metadata: Array = []
+			for r in range(3):
+				var at := _rank_record_offset(slot, r)
+				scores.append(raw.decode_u32(at))
+				metadata.append(raw.slice(at + 4, at + RANK_RECORD_SIZE))
 			high_scores[code_str] = scores
+			rank_metadata[code_str] = metadata
 	var unlocked_bgm: Array[int] = []
 	for tid in range(1, 21):
 		if 0x3458 + tid < raw.size() and raw[0x3458 + tid] != 0:
@@ -143,6 +171,7 @@ static func parse_srsys(codec: Object, blob: PackedByteArray) -> Dictionary:
 		"cg_ids": cg_ids,
 		"unlocked_bgm": unlocked_bgm,
 		"high_scores": high_scores,
+		"rank_metadata": rank_metadata,
 		"read_intervals": rt.intervals,
 	}
 

@@ -52,6 +52,11 @@ func title_return_rule() -> String:
 	return ""
 
 
+# Local Ranking may have a distinct supervisor entry wipe.
+func ranking_entry_rule() -> String:
+	return ""
+
+
 # Only authored Title Free Play entry may opt in, not restore/retry callers.
 func free_play_entry_rule() -> String:
 	return ""

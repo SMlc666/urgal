@@ -14,7 +14,9 @@ var unlocked_cgs: Array[int] = []
 var sys_global_flags: Dictionary = {} # bit_index (0..63) -> bool
 # 403B51..403B6B: a fresh system has only SR01. A loaded file owns all 20 bytes.
 var unlocked_bgm: Array[int] = [1]
-var high_scores: Dictionary = {} # song_code -> [easy, normal, hard]
+var high_scores: Dictionary = {} # song_code -> [easy, normal, hard], raw u32
+# Per-rank 8 opaque native bytes and 4 initials bytes, same API ordering.
+var rank_metadata: Dictionary = {}
 # Untagged native-shaped intervals are preserved, not used as authored IDs.
 var read_intervals: Dictionary = {} # script_id (int) -> Array of [start_line, end_line]
 var authored_reads := preload("res://engines/kogado_hy/hy_authored_read_ledger.gd").new()
@@ -26,6 +28,7 @@ func reset() -> void:
 	sys_global_flags.clear()
 	unlocked_bgm.assign([1])
 	high_scores.clear()
+	rank_metadata.clear()
 	read_intervals.clear()
 	authored_reads.load_from(null)
 	dirty = false
@@ -56,6 +59,7 @@ func load_from_sandbox(codec: Object, saves: UrgalSaveSandbox) -> bool:
 	var hs: Dictionary = parsed.get("high_scores", {})
 	for k in hs.keys():
 		high_scores[String(k)] = hs[k]
+	rank_metadata = parsed.rank_metadata
 	var rt: Dictionary = parsed.get("read_intervals", {})
 	for k in rt.keys():
 		read_intervals[int(k)] = rt[k]
@@ -66,7 +70,7 @@ func load_from_sandbox(codec: Object, saves: UrgalSaveSandbox) -> bool:
 func save_to_sandbox(codec: Object, saves: UrgalSaveSandbox) -> Error:
 	if codec == null or saves == null:
 		return ERR_INVALID_PARAMETER
-	var packed := HySaveFormat.build_srsys(codec, unlocked_cgs, sys_global_flags, read_intervals, unlocked_bgm, high_scores)
+	var packed := HySaveFormat.build_srsys(codec, unlocked_cgs, sys_global_flags, read_intervals, unlocked_bgm, high_scores, rank_metadata)
 	if packed.is_empty():
 		return ERR_INVALID_DATA
 	var err := saves.write_bytes_atomic(SRSYS_FILENAME, packed)
@@ -176,12 +180,12 @@ func is_bgm_unlocked(track_id: int) -> bool:
 
 
 func record_song_score(song_code: String, rank: int, score_val: int) -> bool:
-	if song_code.is_empty() or rank < 0 or rank > 2 or score_val <= 0:
+	if song_code.is_empty() or rank < 0 or rank > 2 or score_val <= 0 or score_val > 0x7fffffff:
 		return false
 	var arr: Array = high_scores.get(song_code, [0, 0, 0])
 	while arr.size() < 3:
 		arr.append(0)
-	if score_val > int(arr[rank]):
+	if score_val > get_song_high_score(song_code, rank):
 		arr[rank] = score_val
 		high_scores[song_code] = arr
 		dirty = true
@@ -194,5 +198,16 @@ func get_song_high_score(song_code: String, rank: int) -> int:
 		return 0
 	var arr: Array = high_scores.get(song_code, [])
 	if rank < arr.size():
-		return int(arr[rank])
+		var raw := int(arr[rank])
+		# 404494 / 44F28A: the native record must be positive signed i32.
+		return raw if raw > 0 and raw <= 0x7fffffff else 0
 	return 0
+
+
+func get_song_ranking_initials(song_code: String, rank: int) -> PackedByteArray:
+	var records: Array = rank_metadata.get(song_code, [])
+	if rank >= 0 and rank < records.size():
+		var record: PackedByteArray = records[rank]
+		if record.size() == HySaveFormat.RANK_METADATA_SIZE:
+			return record.slice(8, 12)
+	return HySaveFormat.default_rank_metadata().slice(8, 12)

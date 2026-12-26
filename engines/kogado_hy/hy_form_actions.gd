@@ -368,8 +368,8 @@ func activate_song_select(action: String) -> String:
 	return ""
 
 
-## All root-title activations dispatch through the same action path. Ranking
-## routes are not implemented in the port, and do not acquire side effects here.
+## Local Ranking is an ordinary title route. Internet Ranking remains
+## deliberately unimplemented; it must not borrow the local cue or action.
 func _activate_title_action(action: String) -> String:
 	ui_sound("title_activate", action)
 	match action:
@@ -389,6 +389,8 @@ func _activate_title_action(action: String) -> String:
 		"album":
 			player.open_album_menu()
 			return "open_album" if player.app_state == AppState.ALBUM_MENU else "album_unavailable"
+		"ranking":
+			return "open_ranking" if player.open_ranking_menu() else "ranking_unavailable"
 		"music":
 			player.open_music_mode()
 			return "open_music" if player.app_state == AppState.MUSIC_MODE else "music_unavailable"
@@ -406,6 +408,17 @@ func _activate_title_action(action: String) -> String:
 			player.surface_renderer.render_title_screen(player.title_hovered, "", player.title_modal)
 			return "open_exit"
 	return action
+
+
+func activate_ranking(action: String) -> String:
+	if player.app_state != AppState.RANKING_MENU or not player.extra_ui_renderer.ranking.activate(action):
+		return ""
+	ui_sound("ranking_activate", action)
+	if action == "exit":
+		player.submit_title_return()
+	else:
+		player._render_current_state()
+	return "ranking_" + action
 
 
 func _menu_win_runtime_disabled() -> int:

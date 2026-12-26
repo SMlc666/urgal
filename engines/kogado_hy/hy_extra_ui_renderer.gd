@@ -28,6 +28,7 @@ const ALBUM_PAGES := ["album_page_one", "album_page_two"]
 var _music := HyTree.new()
 var _album := HyTree.new(true)
 var _album_projection := []
+var ranking := preload("res://engines/kogado_hy/hy_ranking_menu.gd").new()
 var album_wave := preload("res://engines/kogado_hy/hy_album_wave.gd").new()
 var _town := HyTree.new()
 var _song := HyTree.new(true)
@@ -52,6 +53,7 @@ func bind_forms(get_form: Callable) -> void:
 	_song_title_cache.clear()
 	_song_info_cache.clear()
 	set_music_form(get_form.call("TMusicSelMenu") if get_form.is_valid() else {})
+	ranking.bind(get_form.call("TSongRankingMenu") if get_form.is_valid() else {})
 	_bind(_song, "TSongSelectMenu", "SongSelPanel", get_form)
 	_song_actions = _actions(_song, SONG_ACTIONS)
 	_bind(_album, "TAlbumMenu", "AlbumPanel", get_form)
@@ -116,6 +118,8 @@ func _tags(tree: HyTree, event: String, callback: String, count: int) -> Diction
 
 
 func uses_authored_form(form_class: String) -> bool:
+	if form_class == "TSongRankingMenu":
+		return ranking.authored
 	return _music_authored if form_class == "TMusicSelMenu" else _authored.get(form_class, false)
 
 
@@ -125,6 +129,7 @@ func component_rect(form_class: String, id: String) -> Rect2i:
 		"TSongSelectMenu": return _song.rect(id)
 		"TAlbumMenu": return _album.rect(id)
 		"TMapUnit": return _town.rect(id)
+		"TSongRankingMenu": return ranking.tree.rect(id)
 	return Rect2i()
 
 
@@ -141,6 +146,7 @@ func _backdrop(dst: UrgalSurface, color: Color) -> void:
 
 func configure(p_sr: HySurfaceRenderer) -> void:
 	surface_renderer = p_sr
+	ranking.renderer = p_sr
 
 
 # ==============================================================================
