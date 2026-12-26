@@ -31,6 +31,49 @@ class CanvasWireTests(unittest.TestCase):
         self.assertNotIn("rgb565le", json.dumps(result))
         self.assertNotIn("note_dy", json.dumps(result))
 
+    def test_optional_perform_tail_uses_the_existing_packet_and_does_not_change_optical_validation(self):
+        from compare_hy_first_l_frames import validate, summarize_keyed_observation
+
+        def packet(entries, enabled=True, bad_crop=False):
+            c = CanvasCollector(observe_perform_tail=enabled)
+            c.accept(message("frame", 10, "rgb565le", seq=0), b"\0" * ROI_PIXELS * 2)
+            c.accept(anchor("input_received", 100), None)
+            c.accept(anchor("judgment", 110, score_delta=35), None)
+            for i, entry in enumerate(entries, 1):
+                extra = {} if entry is None else {"perform_tail": entry}
+                t = (120, 150, 200110)[i-1]
+                layout = None if i == 2 and bad_crop else "rgb565le"
+                c.accept(message("frame", t, layout, seq=i, **extra),
+                         b"\0" * ROI_PIXELS * 2 if layout else None)
+            c.accept(anchor("window_end", 200110), None)
+            return c.packet()
+
+        good = [[[0,0,0,5]], [[1,7,5,1]], []]
+        base = packet([None,None,None])
+        result = packet(good)
+        header = {k:v for k,v in base.items() if k != "records"}
+        self.assertEqual(validate(header,result["records"]),validate(header,base["records"]))
+        summary = summarize_keyed_observation(result,None)
+        self.assertEqual(summary.pop("original_perform_tail"), {
+            "status":"observed_completed_performs","row_paint":"unverified",
+            "frames":[[1,good[0]],[2,good[1]]]})
+        self.assertEqual(summary,summarize_keyed_observation(base,None))
+        for bad in [
+            [[[0,0,0,5]],None,[]], [[[0,0,0,5]],[[2,7,5,1]],[]],
+            [[[0,0,0,5]],[[1,7,4,1]],[]], [[[0,0,0,5]],[[1,True,5,1]],[]],
+            [[[0,0,0,5]],[[1,7,5,0]],[]], [[[0,0,0,5]],[],[]],
+            [[[0,0,0,5]],[[1,0x80000000,5,1]],[]],
+            [[],[[0,1,0,5],[1,1,5,4]],[]], [[[0,0,0,5]],[[1,7,5,1]],None],
+        ]:
+            self.assertEqual(packet(bad),base)
+        self.assertEqual(packet(good,bad_crop=True),base)
+        self.assertIsNone(packet(good,enabled=False))
+        # A forged sealed packet is not accepted as a continuous witness.
+        result["records"][4]["perform_tail"][0][0] = 2
+        from compare_hy_first_l_frames import TraceError
+        with self.assertRaisesRegex(TraceError,"perform_tail_unverified"):
+            validate(header,result["records"])
+
     def test_bad_shape_gap_stale_or_unattributed_score_fails_closed(self):
         branches = [(message("frame", 11, seq=2), None),
                     (message("frame", 9, seq=1), None),

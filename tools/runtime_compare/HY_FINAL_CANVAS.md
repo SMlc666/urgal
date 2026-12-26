@@ -144,11 +144,13 @@ closed markers and +35 receipt/trace are independent. The primary
 peer trace or a fixed refusal, never strict input acceptance or parity.
 A peer that has merely produced a packet and is then killed is not closed.
 If both traces were independently closed and owned cleanup succeeded,
-`keyed_motion_observation` reports only the existing fixed motion and
-bracket labels. These are comparisons around each side's own judgment,
-not evidence of shared input attribution or synchronized physical timing.
-A missing optical sample remains inconclusive; no raw packet or absolute
-clock is printed. The primary result is still `not_run` (exit 2).
+`keyed_motion_observation` reports the existing fixed motion and
+bracket labels, and optionally the original's bounded completed-Perform
+tick and row-state observations described in HY_FIRST_L_FRAME_TRACE.md.
+These are observations around each side's own judgment, not evidence of
+shared input attribution, corresponding row paint or synchronized physical
+timing. A missing optical sample remains inconclusive; no raw packet or
+absolute clock is printed. The primary result is still `not_run` (exit 2).
 
 For failed pairs, HY_PAIRED_PHASE reports fixed coordinator milestones
 only after the relevant checks. The terminal HY_PAIRED_NATURAL record

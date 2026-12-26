@@ -102,11 +102,18 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
             throw new Error('unmodeled native API');
         };
     }
-    const judgments = [];
+    const judgments = [], frames = [];
+    let handoffCallback, canvasActive = true;
     if (captureCanvas) {
-        v.hySrCanvasTrace = () => ({now:() => qpc, active:() => true, judgment:(...args) => judgments.push(args)});
-        v.hySrCanvas = () => () => []; // Generated context: no native drawing or input.
+        v.hySrCanvasTrace = () => ({now:() => qpc, active:() => canvasActive, judgment:(...args) => judgments.push(args),
+            frame:record => frames.push(JSON.parse(JSON.stringify(record)))});
+        v.hySrCanvas = (_now, _enabled, queue) => {
+            handoffCallback = queue;
+            return () => []; // Generated context: no native drawing or input.
+        };
     }
+    const handoff = (crop = true, tid = 11) =>
+        handoffCallback({kind:'frame',seq:frames.length,t_us:++qpc}, crop ? {} : null, tid);
     vm.runInNewContext(source,v);
     // The exact Frida RPC dispatcher appends no-binary requests' null
     // data after the host's declared arguments, not JS undefined.
@@ -213,7 +220,8 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
         endFrame();
     }
     return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
-        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,playedL,judgments,
+        UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,playedL,judgments,frames,handoff,
+        closeCanvas: () => { canvasActive = false; },
         installStatus:v.rpc.exports.installStatus,
         setForeground: next => { hwnd = next; }};
 }
@@ -563,6 +571,85 @@ test('same verified Perform row reports delivered tick bucket and actual post-st
     strict.start(); strict.observeFrame(strict.clock-1600,3); strict.observeFrame(strict.clock-600,3);
     strict.playedL({ticks:2,postState:3});
     assert.equal(strict.results.at(-1).fields.keyed_receipt.hit_phase,undefined);
+});
+
+function observedTail(hit = {}, observed = true) {
+    const f = setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true,observed});
+    f.endStart = f.start();
+    f.observeFrame(f.clock-1600,3);
+    f.observeFrame(f.clock-600,3);
+    f.playedL({ticks:0,postState:5,...hit});
+    return f;
+}
+
+test('only completed native follow-up Performs are carried by the existing observed canvas; terminal is not reopened', () => {
+    const f = observedTail();
+    const result = JSON.stringify(f.results);
+    const judgment = JSON.stringify(f.judgments);
+    f.handoff();
+    f.handoff(); // A handoff with no new Perform is not a new tick.
+    const one = f.frame(undefined,undefined,1);
+    f.word(f.CHART+0x18,4);
+    one();
+    const two = f.frame(undefined,undefined,9);
+    f.word(f.CHART+0x18,1);
+    two();
+    f.handoff();
+    const three = f.frame(undefined,undefined,0);
+    three();
+    f.handoff();
+    assert.deepEqual(f.frames.map(x => x.perform_tail), [
+        [[0,0,0,5]], [], [[1,1,5,4],[2,9,4,1]], [[3,0,1,1]]
+    ]);
+    // Reads of the unmodeled registers in these callbacks would throw if the
+    // existing judgment/input observers had been reopened.
+    for (const address of [0x44183c,0x4410e8,0x440e8b]) f.enter(address,0,{})();
+    f.closeCanvas();
+    f.frame(undefined,undefined,2)();
+    f.endStart();
+    assert.equal(JSON.stringify(f.results),result);
+    assert.equal(JSON.stringify(f.judgments),judgment);
+    assert.equal(f.progress(),'complete');
+});
+
+test('observed follow-up refuses unknown identity, lifetime, unfinished or unbounded visits without changing the optical frame', () => {
+    for (const corrupt of [
+        f => f.frame(undefined,13,1)(),
+        f => f.frame(0x43e9c9,11,1)(),
+        f => f.enter(0x441200,0x43e9c8,{eax:f.UNIT+4,esp:f.EBP+4,edx:1})(),
+        f => { f.word(f.UNIT+0xbe0,f.CHART+28); f.frame(undefined,undefined,1)(); },
+        f => { f.word(f.UNIT+0xbe4,251); f.frame(undefined,undefined,1)(); },
+        f => { f.word(f.UNIT+0x229,0); f.frame(undefined,undefined,1)(); },
+        f => { f.word(f.CHART,f.clock+1); f.frame(undefined,undefined,1)(); },
+        f => { f.byte(f.UNIT+0x224,1); f.frame(undefined,undefined,1)(); },
+        f => { f.word(f.CHART+0x18,4); f.frame(undefined,undefined,1)(); },
+        f => f.frame(),
+        f => f.frame(undefined,undefined,0xffffffff)(),
+        f => { const done=f.frame(undefined,undefined,1); f.word(f.CHART+0x18,0); done(); },
+        f => { const done=f.frame(undefined,undefined,1); f.frame(undefined,undefined,1)(); done(); },
+        f => { f.frame(undefined,undefined,1); f.handoff(); },
+        f => f.handoff(false),
+        f => f.handoff(true,13),
+        f => f.endStart(),
+        f => { for(let n=0;n<64;n++) f.frame(undefined,undefined,0)(); },
+    ]) {
+        const f = observedTail();
+        f.handoff();
+        const result = JSON.stringify(f.results);
+        corrupt(f);
+        f.handoff();
+        assert.equal(f.frames.at(-1).perform_tail,undefined);
+        assert.deepEqual(Object.keys(f.frames.at(-1)).sort(),['kind','seq','t_us']);
+        assert.equal(JSON.stringify(f.results),result);
+        assert.equal(f.judgments.length,1);
+    }
+    for (const live of [observedTail({ticks:undefined}),observedTail({postState:0}),observedTail({},false)]) {
+        live.handoff();
+        live.frame(undefined,undefined,1)();
+        live.handoff();
+        assert(live.frames.every(row => !('perform_tail' in row)));
+        assert.equal(live.judgments.length,1);
+    }
 });
 
 test('explicit observation uses the separate real-API clock shape without creating a strict source receipt', () => {
