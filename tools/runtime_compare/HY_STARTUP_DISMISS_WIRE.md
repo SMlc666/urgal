@@ -97,9 +97,33 @@ The source candidate exposes `--control-identities --dismiss-startup-opening`
 only as an explicit optional CLI combination in the existing profile.
 It uses the ordinary native pointer transport and a single finite
 startup lease; an unavailable offer supplies no input and waits for
-the usual title. A pre-existing dismissal or unverified submitted
-gesture is refused. The diagnostic counts a dismissal only after
-the actual native stop receipt and independently fresh normal title.
+the usual title. A pre-existing dismissal, outstanding RPC, malformed
+grant or callback, lost owner or incomplete physical input pair is
+refused. A bounded unsuccessful hover without a down, or an already
+completed ordinary host down/up with no observed native stop receipt,
+may fall back to the **natural** title wait only when the same owned
+foreground window and session remain live, no further physical input
+is outstanding, and no RPC is still pending. No second click or native
+stop is performed. The diagnostic preserves the finite operation
+outcome (offer, hover, host pair, callback and fallback) independently;
+it counts a dismissal only after the actual native stop receipt and
+independently fresh normal title. Fallback also requires an independent
+fresh normal title and does not prove skip, callback authenticity,
+opening movie presentation or audio. The first raw original run
+#672 refused before a catalog was observed; the exact failed startup
+operation was not distinguishable in that version.
+
+The existing authenticated right-port abort close is used by both raw
+and legacy Hy factories. If the prepared port is parked and the
+original peer refuses, normal non-action close/EOF is requested instead
+of killing a Windows console wrapper and assuming the actual child
+exited. A generated POSIX wrapper launching a real Godot 4.7 child
+reproduces the old direct raw abort leaving its actual child alive and
+verifies ordinary close exits both processes, retaining the original
+refusal. The deliberate generated leak is immediately cleaned up by
+its exact process identity. This does not yet establish Windows DLL
+cleanup or actual original opening success; those require a new
+owned original run.
 Generated native and host tests exercise the closed callback, wrong
 owner/mode/stack, wrong and stale binding, changed geometry, absent
 or unclosed callback, malformed/absent offer, prior receipt and

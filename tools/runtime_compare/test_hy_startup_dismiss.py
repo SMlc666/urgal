@@ -208,6 +208,66 @@ class HyStartupDismissHostTests(unittest.TestCase):
                 adapter._dismiss_startup_opening(live,waiter)
         api.opening_skip_result.assert_called_once_with(1)
 
+    def test_unobserved_safe_pair_falls_back_once_and_never_credits_dismissal(self):
+        for missing in ("hover", "callback", "pointer"):
+            with self.subTest(missing=missing):
+                live,api,waiter=self.live();waiter.thread=None
+                api.opening_skip_result.side_effect=None
+                api.opening_skip_result.return_value=None
+                if missing=="hover":
+                    api.opening_skip_hit.return_value=False
+                diagnostic={}
+                clock=iter(i*.05 for i in range(1000))
+                def tap(_pid,**kw):
+                    a=kw["attempt"]
+                    if missing=="hover":
+                        self.assertFalse(kw["before_press"]())
+                        a.boundary="native_hover_gate"
+                        return "native_input_unexpected_prior_event"
+                    if missing=="pointer":
+                        a.boundary="client_geometry"
+                        return "native_input_geometry_refused"
+                    self.assertTrue(kw["before_press"]())
+                    a.down="queued"; self.assertTrue(kw["before_release"]()); a.up="queued"
+                with patch.object(adapter,"monotonic",side_effect=lambda:next(clock)), \
+                     patch.object(adapter,"sleep"),patch.object(adapter,"foreground_owned_client",return_value=44), \
+                     patch.object(adapter,"tap_owned_client",side_effect=tap) as pointer:
+                    self.assertFalse(adapter._dismiss_startup_opening(live,waiter,diagnostic=diagnostic))
+                    pointer.assert_called_once()
+                counts=diagnostic["opening_skip_outcomes"]
+                self.assertEqual(counts["offer_observed"],1)
+                self.assertEqual(counts["natural_fallback"],1)
+                self.assertNotIn("callback_observed",counts)
+                self.assertIn({"hover":"hover_unobserved","callback":"callback_unobserved",
+                               "pointer":"pointer_client_geometry"}[missing],counts)
+
+    def test_fallback_refuses_pending_rpc_lost_owner_or_incomplete_up(self):
+        for defect in ("pending", "owner", "up", "prior", "malformed"):
+            with self.subTest(defect=defect):
+                live,api,waiter=self.live();waiter.thread=None
+                api.opening_skip_result.side_effect=None;api.opening_skip_result.return_value=None
+                if defect=="prior":api.opening_skip_result.return_value={"generation":1,"status":"dismissed"}
+                if defect=="malformed":api.opening_skip_result.side_effect=[None,{"generation":1,"status":"invented"}]
+                diagnostic={}
+                clock=iter(i*.05 for i in range(1000))
+                def tap(_pid,**kw):
+                    a=kw["attempt"]
+                    allowed=kw["before_press"]()
+                    if defect=="prior":
+                        self.assertFalse(allowed);return "native_input_unexpected_prior_event"
+                    self.assertTrue(allowed)
+                    a.down="queued";a.up="submission_refused" if defect=="up" else "queued"
+                    if defect=="pending":waiter.thread=object()
+                    if defect=="owner":live.detached.set()
+                    if defect!="malformed":return "native_input_release_unverified"
+                with patch.object(adapter,"monotonic",side_effect=lambda:next(clock)), \
+                     patch.object(adapter,"sleep"),patch.object(adapter,"foreground_owned_client",return_value=44), \
+                     patch.object(adapter,"tap_owned_client",side_effect=tap) as pointer:
+                    with self.assertRaises(Refused):
+                        adapter._dismiss_startup_opening(live,waiter,diagnostic=diagnostic)
+                    pointer.assert_called_once()
+                self.assertNotIn("natural_fallback",diagnostic["opening_skip_outcomes"])
+
     def test_verified_skip_must_reach_fresh_title(self):
         profile=adapter.title_profile("1"*40,control_identity=True)
         live,api,waiter=self.live()
@@ -215,17 +275,18 @@ class HyStartupDismissHostTests(unittest.TestCase):
         def child(*args,**kwargs):
             self.assertIs(kwargs["opening_skip"],True)
             yield live
-        for scene in ("title","config"):
+        for dismissed,scene in ((True,"title"),(True,"config"),(False,"title"),(False,"config")):
             diagnostic={}
             session=Mock()
             session.observe.return_value={"state":{"fields":{"scene":scene,"selection":"none"}}}
             with patch.object(adapter,"verified_runtime",return_value=(0,0,0,0)), \
                  patch.object(adapter,"owned_hy_child",side_effect=child), \
-                 patch.object(adapter,"_dismiss_startup_opening",return_value=True), \
+                 patch.object(adapter,"_dismiss_startup_opening",return_value=dismissed), \
                  patch.object(adapter,"OriginalControlCatalog",return_value=session):
                 if scene=="title":
                     with adapter.start_hy_original_control("generated",profile,lambda _:None,diagnostic,control_identity=True,opening_skip=True):
-                        self.assertEqual(diagnostic["opening_dismissed_title_observed"],1)
+                        self.assertEqual(diagnostic["opening_dismissed_title_observed" if dismissed else
+                                                    "opening_dismissal_unobserved"],1)
                 else:
                     with self.assertRaises(Refused),adapter.start_hy_original_control("generated",profile,lambda _:None,diagnostic,control_identity=True,opening_skip=True):
                         self.fail("opening stop was misreported as title")

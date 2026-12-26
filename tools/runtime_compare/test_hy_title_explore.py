@@ -1753,6 +1753,84 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 adapter._control_offer(dict(generation=1,candidates=ids,catalog_complete=False,state=state))
 
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT") and os.name == "posix",
+                         "real generated Godot and POSIX console-wrapper control required")
+    def test_raw_prepared_peer_refusal_closes_real_wrapped_godot(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        import signal
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True)
+
+        def live_pid(pid):
+            try:
+                # Only the generated child created by this test is inspected.
+                return Path(f"/proc/{pid}/stat").read_text().split(") ",1)[1][0]!="Z"
+            except FileNotFoundError:
+                return False
+
+        with _stage_hy_fixture(self,system="identity_open") as (project,game), tempfile.TemporaryDirectory() as t:
+            folder=Path(t)
+            source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+            for corrected in (False,True):
+                with self.subTest(corrected=corrected):
+                    pidfile=folder/f"child-{corrected}"
+                    wrapper=folder/f"wrapper-{corrected}"
+                    wrapper.write_text("#!/usr/bin/env python3\nimport subprocess,sys,pathlib\n"
+                        f"p=subprocess.Popen([{str(self.godot)!r},*sys.argv[1:]])\n"
+                        f"pathlib.Path({str(pidfile)!r}).write_text(str(p.pid))\n"
+                        "sys.exit(p.wait())\n")
+                    wrapper.chmod(0o700)
+                    sessions=[]; diagnostic={}; progress=[]
+                    @contextmanager
+                    def raw(progress=lambda _:None):
+                        with hy_port.start_hy_authored_control_identity_port(wrapper,self.profile,game,
+                            port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=source,project=project,
+                            progress=progress) as port:
+                            sessions.append(port)
+                            yield port
+                    @contextmanager
+                    def refused_left():
+                        self.assertEqual(len(sessions),1) # Right was really parked first.
+                        self.assertEqual(sessions[0].observe()["state"]["fields"],{"scene":"title","selection":"none"})
+                        raise Refused("explore_action_receipt")
+                        yield
+                    factory=partial(adapter._guarded_port,raw,diagnostic,progress.append) if corrected else raw
+                    child=None
+                    try:
+                        # A wrapper-only kill leaves its real child holding the
+                        # ordinary pipe while it waits for X just like a Windows
+                        # console launcher. Bound the known old cleanup failure.
+                        with patch.object(owned_explorer_pipe,"TIMEOUT",.5):
+                            report=explore(self.profile,refused_left,factory,max_edges=1,max_depth=1,
+                                           prepare_right_first=True,continuous=True)
+                        child=int(pidfile.read_text())
+                        self.assertNotEqual(child,sessions[0].proc.pid)
+                        self.assertEqual(sessions[0]._closed,corrected)
+                        self.assertEqual(live_pid(child),not corrected)
+                        if corrected:
+                            self.assertEqual(report["results"],[{"path":(),"status":"not_run",
+                                "first":{"kind":"explore_action_receipt"}}])
+                            self.assertIn("port_abort_closed",progress)
+                            self.assertNotIn("port_abort_close_failure",diagnostic)
+                            self.assertEqual(sessions[0].proc.poll(),0)
+                        else:
+                            self.assertNotEqual(report.get("status"),"pass")
+                    finally:
+                        # Never leave the deliberately reproduced generated leak
+                        # alive. No other process is enumerated or signaled.
+                        if child is None and pidfile.exists():
+                            child=int(pidfile.read_text())
+                        if child is not None and live_pid(child):
+                            os.kill(child,signal.SIGTERM)
+                        if sessions:
+                            proc=sessions[0].proc
+                            if proc.poll() is None:proc.kill()
+                            proc.wait(timeout=2)
+                            sessions[0].receiver.join(timeout=3)
+                            if not proc.stdin.closed:proc.stdin.close()
+                            if not proc.stdout.closed:proc.stdout.close()
+
     @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
     def test_raw_shared_explorer_native_contract_all_local_config_controls(self):
         from hashlib import sha256
