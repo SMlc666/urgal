@@ -40,12 +40,14 @@ var _natural_return := false
 var _album_enabled: bool
 var _system_enabled: bool
 var _action_events: bool
+var _identity_source_sha := ""
+var _identity_sources := {}
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
 		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
 		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable(),
-		album_enabled := false, natural_return := false, action_events := false) -> void:
+		album_enabled := false, natural_return := false, action_events := false, identity_source_sha := "") -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -60,6 +62,7 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 		and not (_rhythm_enabled and (capture_rhythm.is_valid() or natural_return))
 	_system_enabled = _album_enabled and _rhythm_enabled
 	_action_events = action_events and _system_enabled
+	_identity_source_sha = identity_source_sha if _system_enabled else ""
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
 		_capture_rhythm = capture_rhythm
@@ -269,21 +272,7 @@ func observe() -> Dictionary:
 	var state := _settled_state()
 	if state.is_empty():
 		return {} # Unknown/unavailable, never a terminal game state.
-	var live := {}
-	if state.scene == "title":
-		live = TitleDriver.observe_title_actions(_host, _album_enabled, _system_enabled)
-		if not live.is_empty():
-			live["scope"] = &"title"
-	elif state.scene == "song_select":
-		live = _song_offer()
-	elif state.scene == "album":
-		live = _album_offer()
-	elif state.scene in ["config", "load"]:
-		live = _system_offer(StringName(state.scene))
-	elif state.scene == "story_wait" and _story_enabled:
-		live = _story_offer()
-	elif state.scene == "choice_wait":
-		live = _choice_offer()
+	var live := _live_offer(state)
 	var actions := PackedStringArray()
 	if not live.is_empty() and not live.targets.is_empty():
 		actions = PackedStringArray(live.targets.keys())
@@ -291,6 +280,69 @@ func observe() -> Dictionary:
 		_pending = live
 		_ticket = RefCounted.new()
 	return {"ticket": _ticket, "state": state, "candidates": actions, "catalog_complete": false}
+
+
+func _live_offer(state: Dictionary) -> Dictionary:
+	if state.is_empty():
+		return {}
+	var live := {}
+	if state.scene == "title":
+		live = TitleDriver.observe_title_actions(_host, _album_enabled, _system_enabled, not _identity_source_sha.is_empty())
+		if not live.is_empty():
+			live["scope"] = &"title"
+	elif state.scene == "song_select":
+		live = _song_offer()
+	elif state.scene == "album":
+		live = _album_offer()
+	elif state.scene in ["config", "load", "ranking"]:
+		return _system_offer(StringName(state.scene), not _identity_source_sha.is_empty())
+	elif state.scene == "story_wait" and _story_enabled:
+		# An actual manual VM wait is not a DFM button. Its ordinary
+		# input offer keeps the semantic name in both profiles.
+		return _story_offer()
+	elif state.scene == "choice_wait" and _identity_source_sha.is_empty():
+		live = _choice_offer()
+	return _identity_projection(live) if not _identity_source_sha.is_empty() else live
+
+
+func _identity_tree_admitted(tree: HyTree) -> bool:
+	# Engine boot records the unique actual DFM source. No executable bytes,
+	# path, callback address, or guessed alias is an action identity.
+	var source := _engine.dfm_identity_source(tree.form_class)
+	if source.is_empty():
+		return false
+	if not _identity_sources.has(source):
+		var duplicates := {}
+		var provenance := {}
+		var forms := HyDfmLoader.scan_executable(source, duplicates, provenance)
+		_identity_sources[source] = {"forms": forms, "duplicates": duplicates,
+			"sha256": provenance.get("sha256", "")}
+	var receipt: Dictionary = _identity_sources[source]
+	return receipt.sha256 == _identity_source_sha and not receipt.duplicates.has(tree.form_class.to_lower()) \
+		and receipt.forms.has(tree.form_class) and receipt.forms[tree.form_class] == _engine.get_dfm_form(tree.form_class)
+
+
+func _identity_projection(live: Dictionary) -> Dictionary:
+	if live.is_empty():
+		return {}
+	var tree: HyTree
+	match live.scope:
+		&"title": tree = _player.surface_renderer._title_layer("").tree
+		&"album": tree = _player.extra_ui_renderer._album
+		&"song_select": tree = _player.extra_ui_renderer._song
+		_: return {}
+	if not _identity_tree_admitted(tree):
+		return {}
+	var targets := {}
+	var semantics := {}
+	for name: String in live.targets.keys():
+		var logical: Vector2i = live.targets[name][0]
+		var identity := tree.field_identity(tree.hit_test(logical))
+		if identity.is_empty() or targets.has(identity):
+			continue
+		targets[identity] = live.targets[name]
+		semantics[identity] = name
+	return {"scope": live.scope, "targets": targets, "semantics": semantics, "ordinary": live}
 
 
 # Spend one ticket for one actual input attempt. Do not retry or retarget.
@@ -302,17 +354,27 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	_ticket = null
 	if not _same_session() or not offer.targets.has(action):
 		return {}
+	var accepted_name := action
+	var identity := "" if _identity_source_sha.is_empty() or offer.scope == &"story" else action
+	var identity_system: bool = not identity.is_empty() and offer.scope in [&"config", &"load", &"ranking"]
+	if not _identity_source_sha.is_empty() and _live_offer(_settled_state()) != offer:
+		return {}
+	if not identity.is_empty():
+		if not identity_system:
+			action = offer.semantics[identity]
+			offer = offer.ordinary
 	_busy = true
 	var tree := _host.get_tree()
 	var receiver: Array[Array] = []
 	var story := {"down": false, "text": false}
 	var prior_click := _vm.click_wait_epoch
 	var cpu := {"seq": -1, "scene": -1, "pc": -1, "wipe": false, "title_tail": -1}
-	var album_exit: bool = offer.scope == &"album" and action == "album_exit"
-	var title_return := _player._title_return if album_exit else null
+	var ranking_exit: bool = identity_system and offer.scope == &"ranking" and offer.commands[action].action == "exit"
+	var return_to_title: bool = (offer.scope == &"album" and action == "album_exit") or ranking_exit
+	var title_return := _player._title_return if return_to_title else null
 	var observe_title_tail := func(seq: int) -> void:
 		if _same_session() and _player.app_state == _player.AppState.TITLE_RETURN and cpu.seq == seq \
-				and receiver.size() == 1 and receiver[0].slice(0, 2) == [&"album", "album_exit"] \
+				and receiver.size() == 1 and receiver[0].slice(0, 2) == [offer.scope, action] \
 				and seq > receiver[0][2]:
 			cpu.title_tail = seq
 	var canvas: CanvasWindow
@@ -383,7 +445,10 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			story.text = true
 			if dialogue_witness != null:
 				dialogue_witness.emitted(text)
-	_forms.pointer_release_received.connect(on_release)
+	if identity_system:
+		_forms.system_field_release_received.connect(on_release)
+	else:
+		_forms.pointer_release_received.connect(on_release)
 	_fb.canvas_submitted.connect(on_submit)
 	if musicu != null:
 		musicu.musicu_cpu_submitted.connect(on_musicu)
@@ -394,11 +459,11 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		_vm.dialogue_emitted.connect(on_text)
 	var accepted := false
 	if offer.scope == &"title":
-		accepted = TitleDriver.submit_title_action(_host, offer, action, _album_enabled, _system_enabled).get("accepted") == action
+		accepted = TitleDriver.submit_title_action(_host, offer, action, _album_enabled, _system_enabled, identity).get("accepted") == action
 	elif offer.scope == &"album":
-		accepted = _submit_album(offer, action)
-	elif offer.scope in [&"config", &"load"]:
-		accepted = _submit_system(offer, action)
+		accepted = _submit_album(offer, action, identity)
+	elif offer.scope in [&"config", &"load", &"ranking"]:
+		accepted = _submit_system(offer, action, identity_system)
 	elif offer.scope == &"story":
 		accepted = _submit_avg(offer, action, story, receiver, dialogue_witness)
 		_vm.click_wait_consumed.disconnect(on_story)
@@ -407,12 +472,19 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		accepted = _submit_avg(offer, action, story, receiver)
 		_vm.choice_wait_consumed.disconnect(on_choice)
 	else:
-		accepted = _submit_song(offer, action)
-	_forms.pointer_release_received.disconnect(on_release)
+		accepted = _submit_song(offer, action, identity)
+	if identity_system:
+		_forms.system_field_release_received.disconnect(on_release)
+	else:
+		_forms.pointer_release_received.disconnect(on_release)
 	var result := {}
-	var supervisor_return := album_exit and _same_session() and _player.app_state == _player.AppState.TITLE_RETURN
+	var supervisor_return := return_to_title and _same_session() and _player.app_state == _player.AppState.TITLE_RETURN
+	var system_exit: bool = _identity_config_exit(offer.commands.get(action, {})) if identity_system \
+		else action in ["config_exit", "load_exit"]
+	var ranking_successor := _ranking_successor(offer.owner, offer.commands[action].action) \
+		if identity_system and offer.scope == &"ranking" else {}
 	if accepted and receiver.size() == 1 and receiver[0].slice(0, 2) == [offer.scope, action]:
-		result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+		result = {"kind": "incomplete", "accepted": accepted_name, "reason": "successor_unobserved"}
 		var deadline := Time.get_ticks_msec() + _settle_ms
 		var saw_wipe := false
 		var wipe_tail := -1
@@ -440,7 +512,11 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 					continue
 				if (_system_enabled and offer.scope == &"title" and action in ["config", "load"] and state.get("scene") != action) \
 						or (offer.scope in [&"config", &"load"] and state.get("scene") != (
-							"title" if action in ["config_exit", "load_exit"] else "config")):
+							"title" if system_exit else "config")):
+					await tree.process_frame
+					continue
+				if (offer.scope == &"title" and action == "ranking" and state.get("scene") != "ranking") \
+						or (offer.scope == &"ranking" and state != ranking_successor):
 					await tree.process_frame
 					continue
 				if playing and state.get("scene") != "rhythm_ready":
@@ -459,7 +535,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 						await tree.process_frame
 						continue
 				if not state.is_empty():
-					result = {"kind": "action", "accepted": action, "state": state}
+					result = {"kind": "action", "accepted": accepted_name, "state": state}
 					if event_window != null:
 						result["action_events"] = event_window.finish(cpu.seq)
 					if _acceptance_timing and receiver[0][3] >= 0:
@@ -482,12 +558,12 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		var emission: Variant = await one_shot.call(self)
 		var evidence: Dictionary = emission if typeof(emission) == TYPE_DICTIONARY else {"status": "not_run", "reason": "invalid_window"}
 		if _settled_state() != result.state:
-			result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+			result = {"kind": "incomplete", "accepted": accepted_name, "reason": "successor_unobserved"}
 		result["rhythm_window"] = evidence
 	if playing and result.get("kind") == "action" and _natural_return:
 		var returned := await _observe_natural_return(tree, result.state, _capture_rhythm)
 		if returned.is_empty():
-			result = {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+			result = {"kind": "incomplete", "accepted": accepted_name, "reason": "successor_unobserved"}
 		else:
 			result.merge(returned, true)
 	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
@@ -601,7 +677,26 @@ static func _album_successor(action: String) -> Dictionary:
 	return {"scene": "title"} if action == "album_exit" else _album_state(HyExtraUiRenderer.ALBUM_PAGES.find(action))
 
 
+static func _ranking_state(rank: int, page: int, count: int) -> Dictionary:
+	return {"scene": "ranking", "selection": "rank_%d_page_%d_of_%d" % [rank, page, count]}
+
+
+static func _ranking_successor(owner: Array, action: String) -> Dictionary:
+	var rank: int = owner[2]
+	var page: int = owner[3]
+	match action:
+		"exit": return {"scene": "title"}
+		"back": page -= 1
+		"next": page += 1
+		_:
+			rank = ["easy", "normal", "hard"].find(action)
+			page = 0
+	return _ranking_state(rank, page, owner[4])
+
+
 func _system_tree(scope: StringName) -> HyTree:
+	if scope == &"ranking":
+		return _player.extra_ui_renderer.ranking.tree
 	var ui := _player.system_ui_renderer
 	return ui.config_layout.tree if scope == &"config" else ui.save_layout.tree
 
@@ -611,37 +706,110 @@ func _system_owner(scope: StringName) -> Array:
 		return []
 	var ui := _player.system_ui_renderer
 	var tree := _system_tree(scope)
+	if scope == &"ranking":
+		var ranking := _player.extra_ui_renderer.ranking
+		return [Engine.get_process_frames(), tree.get_instance_id(), ranking.rank, ranking.page, ranking.page_count] \
+			if not _identity_source_sha.is_empty() and ranking.has_submitted_projection(_fb, _player.system_data) else []
 	if scope == &"config":
-		return [Engine.get_process_frames(), tree.get_instance_id(), _player.config_state.bgm_vol] \
-			if ui.has_submitted_config_projection(_fb, _player.config_state) else []
+		if not ui.has_submitted_config_projection(_fb, _player.config_state):
+			return []
+		var owner := [Engine.get_process_frames(), tree.get_instance_id(), _player.config_state.bgm_vol]
+		if not _identity_source_sha.is_empty():
+			owner.append(_player.config_state.to_dict())
+		return owner
 	return [Engine.get_process_frames(), tree.get_instance_id(), _player.save_scroll_top, _player.save_selected_slot] \
 		if ui.has_submitted_load_projection(_fb, _player.save_scroll_top, _player.save_selected_slot) else []
 
 
+func _system_command(scope: StringName, id: String) -> Dictionary:
+	var ui := _player.system_ui_renderer
+	if scope == &"ranking":
+		var ranking := _player.extra_ui_renderer.ranking
+		var action: String = ranking.ACTIONS.get(id, "")
+		return {"type": "ranking", "action": action} if ranking.can_activate(action) else {}
+	return ui.config_layout._command(id, 0) if scope == &"config" else ui.save_layout._command(id, _player.save_scroll_top)
+
+
 func _system_hit(scope: StringName, logical: Vector2i) -> Dictionary:
+	if scope == &"ranking":
+		return _system_command(scope, _system_tree(scope).hit_test(logical))
 	var ui := _player.system_ui_renderer
 	return ui.hit_test_config(logical) if scope == &"config" else ui.hit_test_save_load(logical, _player.save_scroll_top, false)
 
 
-# Reuse the same component-tree input projection used by ordinary Album/Song.
-# Load rows/actions and non-BGM settings deliberately remain unobserved.
-func _system_offer(scope: StringName) -> Dictionary:
+# Local command families, not a second table of concrete control names.
+# Display actions request a host fullscreen/window change; those and Load
+# saved slots are outside the admitted owned input scope.
+static func _identity_system_command(scope: StringName, hit: Dictionary) -> bool:
+	if scope == &"load":
+		return hit.get("type") == "close"
+	if scope == &"ranking":
+		return hit.get("type") == "ranking"
+	if scope != &"config":
+		return false
+	if hit.get("type") == "slider_step":
+		return not String(hit.get("id", "")).is_empty() and int(hit.get("delta", 0)) != 0
+	if hit.get("type") != "button" or not hit.has("val") or hit.get("group") == "disp":
+		return false
+	if hit.get("group") == "action":
+		return hit.val in ["sys_default", "adv_default", "music_default", "exit"]
+	return not String(hit.get("group", "")).is_empty()
+
+
+static func _identity_config_exit(hit: Dictionary) -> bool:
+	return hit.get("type") == "close" or (hit.get("type") == "button" and hit.get("group") == "action" and hit.get("val") == "exit")
+
+
+# Derive the expected local command result and config value snapshot from
+# the existing product model. This is local behavior, not native parity.
+static func _identity_config_expected(hit: Dictionary, current: HyConfigState) -> Dictionary:
+	var cfg := HyConfigState.new()
+	cfg.from_dict(current.to_dict())
+	var result := ""
+	if hit.get("type") == "close":
+		result = "save_close"
+	elif hit.get("type") == "slider_step":
+		if hit.id == "auto_delay":
+			cfg.step_auto_delay(hit.delta)
+		else:
+			cfg.set_slider_value(hit.id, cfg.get_slider_value(hit.id) + int(hit.delta))
+		result = "cfg_slider_" + String(hit.id)
+	elif hit.get("type") == "button":
+		if hit.group == "action":
+			match hit.val:
+				"sys_default": cfg.reset_system_defaults()
+				"adv_default": cfg.reset_adv_defaults()
+				"music_default": cfg.reset_music_defaults()
+				"exit": pass
+			result = "cfg_" + String(hit.val)
+		else:
+			cfg.set_group_value(hit.group, int(hit.val))
+			result = "cfg_" + String(hit.id)
+	return {"result": result, "settings": cfg.to_dict(), "bgm": cfg.bgm_vol}
+
+
+# Reuse the same component-tree input projection used by Album/Song.
+# The legacy semantic subset and raw authored identities share the picker.
+func _system_offer(scope: StringName, identities := false) -> Dictionary:
 	var owner := _system_owner(scope)
 	if owner.is_empty():
 		return {}
 	var tree := _system_tree(scope)
-	if not tree.capture.is_empty():
+	if not tree.capture.is_empty() or identities and not _identity_tree_admitted(tree):
 		return {}
-	var ui := _player.system_ui_renderer
 	var bindings := {}
+	var commands := {}
 	for id: String in tree.order:
-		var hit: Dictionary = ui.config_layout._command(id, 0) if scope == &"config" \
-			else ui.save_layout._command(id, _player.save_scroll_top)
+		var hit := _system_command(scope, id)
 		var action := FormInput.system_release_action(scope, hit)
-		if action == "bgm_lower" and owner[2] <= 0 or action == "bgm_raise" and owner[2] >= 100:
+		if identities:
+			action = tree.field_identity(id) if _identity_system_command(scope, hit) else ""
+		elif action == "bgm_lower" and owner[2] <= 0 or action == "bgm_raise" and owner[2] >= 100:
 			continue
 		if not action.is_empty():
 			bindings[id] = action
+			if identities:
+				commands[action] = hit
 	var targets := _player.extra_ui_renderer._form_release_targets(tree, _fb, bindings)
 	for action: String in targets.keys():
 		var logical: Vector2i = targets[action][0]
@@ -650,20 +818,25 @@ func _system_offer(scope: StringName) -> Dictionary:
 		var src := _player.surface_renderer.load_surface(state.asset)
 		var tile := HyTree.sprite_tile(src, state)
 		var index: int = tree.frame(id)
-		if FormInput.system_release_action(scope, _system_hit(scope, logical)) != action \
-				or not tile.has_area() or index < 0 or index >= state.blocks:
+		var hit := _system_hit(scope, logical)
+		var matched: bool = tree.field_identity(id) == action and hit == commands.get(action) if identities \
+			else FormInput.system_release_action(scope, hit) == action
+		if not matched or not tile.has_area() or index < 0 or index >= state.blocks:
 			targets.erase(action)
 			continue
 		tile.position.y += index * tile.size.y
 		tile.size = tile.size.min(tree.rect(id).size)
 		if not src.image.get_region(tile).get_used_rect().has_area():
 			targets.erase(action)
-	return {"scope": scope, "owner": owner, "projection": _fb.submitted_input_projection, "targets": targets}
+	var offer := {"scope": scope, "owner": owner, "projection": _fb.submitted_input_projection, "targets": targets}
+	if identities:
+		offer["commands"] = commands
+	return offer
 
 
-func _submit_system(offer: Dictionary, action: String) -> bool:
+func _submit_system(offer: Dictionary, action: String, identities := false) -> bool:
 	var scope: StringName = offer.scope
-	var live := _system_offer(scope)
+	var live := _system_offer(scope, identities)
 	if live != offer:
 		return false
 	var logical: Vector2i = live.targets[action][0]
@@ -671,25 +844,37 @@ func _submit_system(offer: Dictionary, action: String) -> bool:
 	var motion := InputEventMouseMotion.new()
 	motion.position = point
 	_viewport.push_input(motion, true)
-	var hovered := _system_offer(scope)
+	var hovered := _system_offer(scope, identities)
 	if hovered.get("owner") != live.owner or hovered.get("targets") != live.targets \
+			or (identities and hovered.get("commands") != live.commands) \
 			or _viewport.gui_get_hovered_control() != _fb or _fb.screen_to_logical(point) != logical:
 		return false
 	var tree := _system_tree(scope)
 	var results: Array[Array] = []
 	var on_dispatch := func(received_scope: StringName, received: String, result: String) -> void:
 		results.append([received_scope, received, result])
-	_forms.system_pointer_dispatched.connect(on_dispatch)
+	var expected_identity := _identity_config_expected(live.commands[action], _player.config_state) \
+		if identities and scope != &"ranking" else {}
+	var receipt_signal: Signal = _forms.system_field_dispatched if identities else _forms.system_pointer_dispatched
+	receipt_signal.connect(on_dispatch)
 	TitleDriver._title_button(_viewport, point, true)
+	var hit := _system_hit(scope, logical)
+	var matched: bool = tree.field_identity(tree.capture) == action and hit == live.commands[action] if identities \
+		else FormInput.system_release_action(scope, hit) == action
 	var owned: bool = (_system_owner(scope) == live.owner and tree == _system_tree(scope) \
 		and _viewport.gui_get_hovered_control() == _fb and _fb.screen_to_logical(point) == logical \
-		and not tree.capture.is_empty() and tree.capture == tree.hit_test(logical) and results.is_empty() \
-		and FormInput.system_release_action(scope, _system_hit(scope, logical)) == action)
+		and not tree.capture.is_empty() and tree.capture == tree.hit_test(logical) and results.is_empty() and matched)
 	if owned:
 		TitleDriver._title_button(_viewport, point, false)
 	elif _same_session() and _forms.owns_system_pointer(scope):
 		TitleDriver._title_button(_viewport, point, false, true)
-	_forms.system_pointer_dispatched.disconnect(on_dispatch)
+	receipt_signal.disconnect(on_dispatch)
+	if identities:
+		if scope == &"ranking":
+			return owned and results == [[scope, action, "ranking_" + String(live.commands[action].action)]]
+		return owned and results == [[scope, action, expected_identity.result]] \
+			and _player.config_state.to_dict() == expected_identity.settings \
+			and _player.audio_mgr._bgm_master == expected_identity.bgm
 	var expected := "save_close" if action == "load_exit" else ("cfg_exit" if action == "config_exit" else "cfg_slider_bgm_vol")
 	if not owned or results != [[scope, action, expected]]:
 		return false
@@ -702,6 +887,9 @@ func _submit_system(offer: Dictionary, action: String) -> bool:
 
 
 func _settled_state() -> Dictionary:
+	var ranking := _system_owner(&"ranking")
+	if not ranking.is_empty() and _system_tree(&"ranking").capture.is_empty():
+		return _ranking_state(ranking[2], ranking[3], ranking[4])
 	for scope: StringName in [&"config", &"load"]:
 		if not _system_owner(scope).is_empty() and _system_tree(scope).capture.is_empty():
 			return {"scene": String(scope)}
@@ -729,7 +917,7 @@ func _settled_state() -> Dictionary:
 	return {}
 
 
-func _submit_album(offer: Dictionary, action: String) -> bool:
+func _submit_album(offer: Dictionary, action: String, identity := "") -> bool:
 	var live := _album_offer()
 	if live != offer:
 		return false
@@ -751,7 +939,8 @@ func _submit_album(offer: Dictionary, action: String) -> bool:
 	var owned: bool = (_album_owner() == live.owner and _fb.screen_to_logical(point) == logical
 		and _viewport.gui_get_hovered_control() == _fb and results.is_empty()
 		and ui.album_release_action(ui.captured_album(page), page) == action
-		and ui.album_release_action(ui.hit_test_album(logical, page), page) == action)
+		and ui.album_release_action(ui.hit_test_album(logical, page), page) == action
+		and (identity.is_empty() or ui._album.field_identity(ui._album.capture) == identity))
 	if owned:
 		TitleDriver._title_button(_viewport, point, false)
 	elif _same_session() and _forms.owns_album_pointer():
@@ -761,7 +950,7 @@ func _submit_album(offer: Dictionary, action: String) -> bool:
 	return owned and results == [[action, result]]
 
 
-func _submit_song(offer: Dictionary, action: String) -> bool:
+func _submit_song(offer: Dictionary, action: String, identity := "") -> bool:
 	var live := _song_offer()
 	if live.is_empty() or live != offer:
 		return false
@@ -785,7 +974,8 @@ func _submit_song(offer: Dictionary, action: String) -> bool:
 	var owned: bool = (_song_owner() == live.owner and _fb.screen_to_logical(point) == logical
 		and viewport.gui_get_hovered_control() == _fb
 		and ui.has_submitted_song_projection(_fb, _player.selected_song_code())
-		and ui.captured_song_select() == action and ui.hit_test_song_select(logical) == action and results.is_empty())
+		and ui.captured_song_select() == action and ui.hit_test_song_select(logical) == action and results.is_empty()
+		and (identity.is_empty() or ui._song.field_identity(ui._song.capture) == identity))
 	if owned:
 		TitleDriver._title_button(viewport, point, false)
 	elif _same_session() and _forms.owns_song_pointer():

@@ -10,6 +10,7 @@ var codec: Object = null
 var profile: HyTitleProfile = null
 var scene_table: HySceneTable = HySceneTable.new()
 var dfm_forms: Dictionary = {}
+var _dfm_identity_sources: Dictionary = {}
 var _dfm_rects_cache: Dictionary = {}
 var vm: SR01ScriptVM = null
 var musicu: HyMusicuController = null
@@ -283,6 +284,7 @@ func boot(p_game_dir: String) -> Error:
 
 	# Generic TPF0 DFM form discovery from any *.exe in game_dir (never hardcodes SR.exe)
 	dfm_forms.clear()
+	_dfm_identity_sources.clear()
 	_dfm_rects_cache.clear()
 	var exe_da := DirAccess.open(game_dir) if not UrgalResourcePath.is_saf(game_dir) else null
 	if UrgalResourcePath.is_tree(game_dir) and profile is SrTitleProfile:
@@ -296,8 +298,14 @@ func boot(p_game_dir: String) -> Error:
 			if fn.is_empty():
 				break
 			if not exe_da.current_is_dir() and fn.to_lower().ends_with(".exe"):
-				var found_forms := HyDfmLoader.scan_executable(game_dir + "/" + fn)
-				for fk in found_forms.keys():
+				var source := game_dir + "/" + fn
+				var duplicates := {}
+				var found_forms := HyDfmLoader.scan_executable(source, duplicates)
+				for fk: String in found_forms.keys():
+					var key := fk.to_lower()
+					# Keep ordinary product loading behavior, but a shadowed
+					# form cannot attest a raw published field identity.
+					_dfm_identity_sources[key] = "" if _dfm_identity_sources.has(key) or duplicates.has(key) else source
 					dfm_forms[fk] = found_forms[fk]
 		exe_da.list_dir_end()
 
@@ -416,6 +424,14 @@ func tick(delta_sec: float) -> void:
 		return
 	if audio_clock != null:
 		audio_clock.advance_manual(delta_sec)
+
+
+# For the opt-in owned authored identity lane only. The source path
+# remains child-local; the trusted caller pins its independently known SHA.
+func dfm_identity_source(form_class: String) -> String:
+	if not dfm_forms.has(form_class):
+		return ""
+	return _dfm_identity_sources.get(form_class.to_lower(), "")
 
 
 func get_dfm_form(form_class: String) -> Dictionary:

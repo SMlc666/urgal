@@ -187,6 +187,35 @@ class _GeneratedExplorerCase(unittest.TestCase):
                 mode="visual_timing" if paced else "visual", admit_media=admit_media)
         return report, sessions
 
+@unittest.skipUnless(GENERATED_GODOT, "requires the imported project and Godot")
+class EntisGeneratedUnpairedPruningTests(unittest.TestCase):
+    def test_independent_modal_catalog_prunes_unimplemented_reference_command(self):
+        profile=load_profile(_stream({"schema":1,"id":"entis_generated_pruned_modal",
+            "left":{"adapter":"entis_generated_modal_model","fingerprint":"pruning-model"},
+            "right":{"adapter":"entis_generated_modal_child","fingerprint":"pruning-fixture"},
+            "events":{"window.ready":{"fields":{"page":"str"}},
+                      "action.accepted":{"fields":{"name":"str"}}},"route":[{"expect":"window.ready"}]}))
+        class Source(_Reference):
+            def observe(self):
+                view=super().observe()
+                if self.page=="title": view["enabled"].append("fixture_reference_only")
+                return view
+        @contextmanager
+        def left():
+            model=Source(profile,0,False)
+            model.actions["fixture_reference_only"]=lambda:self.fail("unpaired input sent")
+            yield model
+        sessions=[]
+        result=explore(profile,left,partial(generated_port,"entis",_parse_state,profile,0,sessions),
+            continuous=True,report_extra_actions=True,prune_unpaired_actions=True,max_depth=2,max_edges=2)
+        self.assertEqual(len(sessions),1,result)
+        self.assertEqual(sessions[0][1],["config","cancel_request"])
+        edges={r["path"]:r for r in result["results"]}
+        self.assertEqual(edges[("config","cancel_request")].get("action_window_status"),"pass",result)
+        self.assertIn({"path":("fixture_reference_only",),"kind":"unsupported_action","side":"right"},result["frontier"])
+        self.assertEqual(result["status"],"not_run")
+
+
 class EntisGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
     def test_unoffered_callback_cannot_dispatch_in_a_later_native_offer(self):
         profile = load_profile(_stream({

@@ -260,6 +260,27 @@ class _GeneratedExplorerCase(unittest.TestCase):
         self.assertNotIn("event_count_diffs", edge)
 
 
+@unittest.skipUnless(GENERATED_GODOT, "requires the imported project and Godot")
+class HyGeneratedUnpairedPruningTests(unittest.TestCase):
+    def test_real_selector_without_peer_play_handler_retains_only_supported_next(self):
+        profile=load_profile(_stream({"schema":1,"id":"hy_generated_pruned_selector",
+            "left":{"adapter":"hy_selector_generated_model","fingerprint":"pruning-model"},
+            "right":{"adapter":"hy_selector_generated_child","fingerprint":"pruning-fixture"},
+            "events":{"scene.ready":{"fields":{"scene":"str","selection":"str"}},
+                      "action.accepted":{"fields":{"name":"str"}}},"route":[{"expect":"scene.ready"}]}))
+        sessions=[]
+        result=explore(profile,partial(_reference,profile,1,False),
+            partial(generated_port,"hy",_parse_state,profile,1,sessions),
+            continuous=True,report_extra_actions=True,prune_unpaired_actions=True,max_depth=2,max_edges=2)
+        self.assertEqual(len(sessions),1,result)
+        self.assertEqual(sessions[0][1],["free_play","next"])
+        edges={r["path"]:r for r in result["results"]}
+        self.assertEqual(edges[("free_play","next")]["action_window_status"],"pass",result)
+        self.assertIn({"path":("free_play","play"),"kind":"unsupported_action","side":"right"},result["frontier"])
+        self.assertNotIn(("free_play","play"),edges)
+        self.assertEqual(result["status"],"not_run")
+
+
 class _ChoiceReference:
     """Authored reference behavior, independent of port IDs, code, captions and coordinates."""
     _edges = {

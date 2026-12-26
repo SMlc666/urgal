@@ -160,7 +160,7 @@ static func parse_tpf0_bytes(buf: PackedByteArray, offset: int = 0) -> Dictionar
 	return obj
 
 
-static func scan_executable(exe_path: String) -> Dictionary:
+static func scan_executable(exe_path: String, duplicate_classes: Dictionary = {}, provenance: Variant = null) -> Dictionary:
 	## Scans any Win32 executable (or raw binary) for embedded TPF0 DFM form resources.
 	## Returns Dictionary: form_class_name -> parsed component tree.
 	var forms: Dictionary = {}
@@ -171,8 +171,16 @@ static func scan_executable(exe_path: String) -> Dictionary:
 		return forms
 	var buf := f.get_buffer(f.get_length())
 	f.close()
+	# The identity explorer may ask for a digest of the exact same
+	# byte buffer we parse. Ordinary player startup does no extra hash.
+	if provenance is Dictionary:
+		var hash := HashingContext.new()
+		if hash.start(HashingContext.HASH_SHA256) != OK or hash.update(buf) != OK:
+			return forms
+		provenance["sha256"] = hash.finish().hex_encode()
 
 	var sz := buf.size()
+	var seen := {}
 	var i := 0
 	while i + 8 <= sz:
 		if buf[i] == 0x54 and buf[i + 1] == 0x50 and buf[i + 2] == 0x46 and buf[i + 3] == 0x30:
@@ -180,6 +188,10 @@ static func scan_executable(exe_path: String) -> Dictionary:
 			if not parsed.is_empty():
 				var cls := String(parsed.get("class", ""))
 				if not cls.is_empty():
+					var folded := cls.to_lower()
+					if seen.has(folded):
+						duplicate_classes[folded] = true
+					seen[folded] = true
 					forms[cls] = parsed
 				var consumed := int(parsed.get("stream_size", 4))
 				i += maxi(4, consumed)

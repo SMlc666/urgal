@@ -8,6 +8,8 @@ var capture := ""
 var order: Array[String] = []
 var _nodes := {}
 var _prefix := ""
+var form_class := ""
+var _field_counts: Dictionary = {}
 var _track_input_layout := false
 var input_layout_revision := 0
 const INPUT_STATE := ["visible", "enabled", "mouse", "OnClick", "OnMouseDown", "hit"]
@@ -23,10 +25,15 @@ func build(form: Dictionary, root_name: String = "", asset_prefix: String = "") 
 	order.clear()
 	_nodes.clear()
 	_prefix = asset_prefix
+	form_class = String(form.get("class", ""))
+	_field_counts.clear()
 	if not _collect(form, "") or (not root_name.is_empty() and not _nodes.has(root_name)):
 		_nodes.clear()
 		return false
 	var children := {}
+	for raw: String in _nodes:
+		var folded := raw.to_lower()
+		_field_counts[folded] = int(_field_counts.get(folded, 0)) + 1
 	for id: String in _nodes:
 		var parent: String = _nodes[id].parent
 		if not children.has(parent):
@@ -88,6 +95,29 @@ func _visit(id: String, children: Dictionary) -> void:
 		order.append(id)
 	for child in children.get(id, []):
 		_visit(child, children)
+
+
+# Delphi's published field names are case-insensitive. This is the raw
+# authored component name, not its resource name or a guessed OnClick stem.
+func field_identity(id: String) -> String:
+	if not _nodes.has(id) or _nodes[id]["class"] != "THyRGBBtn" \
+			or _field_counts.get(id.to_lower(), 0) != 1 or not valid_identifier(form_class) or not valid_identifier(id):
+		return ""
+	var identity := form_class.to_lower() + "." + id.to_lower()
+	return identity if identity.length() <= 64 else ""
+
+
+static func valid_identifier(value: String) -> bool:
+	if value.is_empty() or value.length() > 48:
+		return false
+	var bytes := value.to_utf8_buffer()
+	if bytes.size() != value.length():
+		return false
+	for i in bytes.size():
+		var c: int = bytes[i]
+		if not (c >= 65 and c <= 90 or c >= 97 and c <= 122 or i > 0 and (c >= 48 and c <= 57 or c == 95)):
+			return false
+	return true
 
 
 func node(id: String) -> Dictionary:

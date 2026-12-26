@@ -234,8 +234,10 @@ class ExplorationTests(unittest.TestCase):
                                 for name in edges if (side, "handler_" + name) not in t.faults}
 
             def ready_place(self):
-                return ("elsewhere" if self.place == "workshop" and
-                        (side, "settled_elsewhere") in t.faults else self.place)
+                return ("elsewhere" if self.place == "workshop" and (
+                        (side, "settled_elsewhere") in t.faults or
+                        (side, "replayed_settled_elsewhere") in t.faults and
+                        t.calls.count((side, "shelf", "enter_shop")) > 1) else self.place)
 
             def observe(self):
                 if (side, "view_error") in t.faults:
@@ -775,10 +777,96 @@ class ExplorationTests(unittest.TestCase):
                 r = self.run_explorer(report_event_counts=True)
                 self.assertEqual(r["status"], "diff")
                 self.assertEqual(r["results"][-2]["first"]["event"], "visual.begin")
+                expected = ({"kind": "trace_missing_end", "side": "right", "replay_at": ("enter_shop",)}
+                            if fault == "replayed_truncated" else {"kind": "replay_changed"})
                 self.assertEqual(r["results"][-1], {"path": ("enter_shop", "show_film"), "status": "not_run",
-                                                    "first": {"kind": "replay_changed"}})
+                                                    "first": expected})
                 self.assertIn({"at": ("enter_shop", "show_film"), "kind": "blocked_branch"}, r["frontier"])
                 self.assertFalse(any(action == "show_film" for _, _, action in self.calls))
+
+    def test_replay_prefix_retains_actual_adapter_reason_and_side(self):
+        for side in ("left", "right"):
+            for error, kind in ((Refused("explore_view"), "explore_view"),
+                                (Refused("explore_action_receipt"), "explore_action_receipt"),
+                                (Refused("explore_media_coverage"), "explore_media_coverage"),
+                                (OSError("private fixture failure"), "adapter_error")):
+                with self.subTest(side=side, kind=kind):
+                    self.calls.clear()
+                    self.closed.clear()
+                    source=self.factory(side)
+                    @contextmanager
+                    def scoped():
+                        replay=(side,"shelf","enter_shop") in self.calls
+                        with source() as session:
+                            if replay:
+                                def refuse(): raise error
+                                session.actions["enter_shop"]=refuse
+                            yield session
+                    factories={"left":self.factory("left"),"right":self.factory("right"),side:scoped}
+                    report=explore(self.p,factories["left"],factories["right"],report_extra_actions=True)
+                    edge=report["results"][-1]
+                    self.assertEqual(edge,{"path":("enter_shop","show_film"),"status":"not_run",
+                        "first":{"kind":kind,"side":side,"replay_at":("enter_shop",)}},report)
+                    # The public JSON report retains the actual prefix and
+                    # side without revealing arbitrary exception text.
+                    wire=json.loads(json.dumps(report))
+                    self.assertEqual(wire["results"][-1]["first"]["replay_at"],["enter_shop"])
+                    self.assertNotIn("private fixture failure",json.dumps(wire))
+                    self.assertFalse(any(name=="show_film" for _,_,name in self.calls))
+                    self.assertEqual(len(self.closed),8)
+
+    def test_replay_root_refusal_keeps_side_instead_of_claiming_a_changed_view(self):
+        for side in ("left", "right"):
+            for at in (1,2):
+                with self.subTest(side=side,read=at):
+                    self.calls.clear()
+                    source=self.factory(side)
+                    @contextmanager
+                    def scoped():
+                        replay=(side,"shelf","enter_shop") in self.calls
+                        with source() as session:
+                            old=session.observe
+                            reads=0
+                            def observe():
+                                nonlocal reads
+                                reads += 1
+                                if replay and reads==at: raise Refused("explore_view")
+                                return old()
+                            session.observe=observe
+                            yield session
+                    factories={"left":self.factory("left"),"right":self.factory("right"),side:scoped}
+                    report=explore(self.p,factories["left"],factories["right"],report_extra_actions=True)
+                    self.assertEqual(report["results"][-1],{"path":("enter_shop","show_film"),"status":"not_run",
+                        "first":{"kind":"explore_view","side":side,"replay_at":()}},report)
+                    self.assertFalse(any(name=="show_film" for _,_,name in self.calls))
+
+    def test_observed_replay_prefix_difference_without_successor_remains_typed(self):
+        self.faults={("right","replayed_settled_elsewhere")}
+        report=self.run_explorer(report_extra_actions=True)
+        edge=report["results"][-1]
+        self.assertEqual(edge["path"],("enter_shop","show_film"))
+        self.assertEqual(edge["status"],"diff",report)
+        self.assertEqual(edge["first"]["kind"],"wrong_payload",report)
+        self.assertEqual(edge["first"]["event"],"scene.ready")
+        self.assertEqual(edge["first"]["replay_at"],("enter_shop",))
+        self.assertIn({"at":edge["path"],"kind":"blocked_branch"},report["frontier"])
+        self.assertFalse(any(name=="show_film" for _,_,name in self.calls))
+
+    def test_owned_teardown_refusal_does_not_publish_provisional_replay_evidence(self):
+        source=self.factory("right")
+        @contextmanager
+        def scoped():
+            replay=("right","shelf","enter_shop") in self.calls
+            with source() as session:
+                if replay:
+                    def refuse(): raise Refused("explore_view")
+                    session.actions["enter_shop"]=refuse
+                yield session
+                if replay: raise Refused("explore_action_receipt")
+        report=explore(self.p,self.factory("left"),scoped,report_extra_actions=True)
+        self.assertEqual(report["results"][-1],{"path":("enter_shop","show_film"),"status":"not_run",
+            "first":{"kind":"explore_action_receipt"}},report)
+        self.assertFalse(any(name=="show_film" for _,_,name in self.calls))
 
     def test_replay_rejects_later_timing_drift_even_when_first_diff_is_unchanged(self):
         self.p["events"]["visual.end"]["max_delta_us"] = 200
@@ -1131,7 +1219,9 @@ class ExplorationTests(unittest.TestCase):
                 self.calls.clear()
                 self.faults = {("right", fault)}
                 result = self.run_explorer(continuous=True)
-                self.assertEqual([r["first"] for r in result["results"][2:]], [{"kind": "replay_changed"}] * 2)
+                expected = ({"kind": "trace_missing_end", "side": "right", "replay_at": ("enter_shop",)}
+                            if fault == "replayed_truncated" else {"kind": "replay_changed"})
+                self.assertEqual([r["first"] for r in result["results"][2:]], [expected] * 2)
                 self.assertFalse(any(action != "enter_shop" for _, _, action in self.calls))
 
     def test_continuous_late_close_failure_discards_unsealed_prefix_without_retry(self):
@@ -1297,7 +1387,8 @@ class ExplorationTests(unittest.TestCase):
 
         r = explore(self.p, drifting_source, self.factory("right"))
         self.assertEqual(r["status"], "not_run")
-        self.assertEqual(r["results"][-1]["first"], {"kind": "replay_changed"})
+        self.assertEqual(r["results"][-1]["first"], {"kind": "explore_settlement", "side": "left",
+                                                      "replay_at": ("enter_shop",)})
         self.assertFalse(any(call[-1] == "show_film" for call in self.calls))
 
     def test_unverified_readiness_and_empty_nonterminal_are_not_pass(self):
@@ -2291,6 +2382,27 @@ def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None, alb
 
 
 class HyPointerCatalogContractTests(unittest.TestCase):
+    def test_raw_identity_map_only_canonical_current_ordinals(self):
+        from adapters.hy_port import HyControlIdentityPort
+        port = object.__new__(HyControlIdentityPort)
+        state = {"fields": {"scene": "config"}}
+        self.assertEqual(port._admit_codes(state, ["tconfigmenu.bgmvbtnl", "tconfigmenu.voicevbtnr"]),
+                         {"tconfigmenu.bgmvbtnl": b"@00", "tconfigmenu.voicevbtnr": b"@01"})
+        for names in (["tconfigmenu.voicevbtnr", "tconfigmenu.bgmvbtnl"],
+                      ["tconfigmenu.bgmvbtnl"] * 2, ["ttitlemenu.btnconfig"],
+                      ["tconfigmenu.BGMVBtnL"], ["tconfigmenu.bgmvbtnl.extra"], ["tconfigmenu." + "a" * 64],
+                      ["tconfigmenu.x%02d" % i for i in range(97)], ["cfg_slider_bgm_vol"]):
+            with self.subTest(names=names), self.assertRaises(Refused):
+                port._admit_codes(state, names)
+        story = {"fields": {"scene":"story_wait","selection":"none"}}
+        self.assertEqual(port._admit_codes(story, []), {})
+        self.assertEqual(port._admit_codes(story, ["advance"]), {"advance":b"@00"})
+        for names in (["tsubwinunit.meswinmousedown"],["advance","advance"],["ttitlemenu.btnstart","advance"]):
+            with self.assertRaises(Refused):
+                port._admit_codes(story,names)
+        with self.assertRaises(Refused):
+            port._admit_codes(state,["advance"])
+
     def test_system_save_scope_only_adds_two_standard_files(self):
         from adapters.hy_port import _verify_hy_pointer_saves
         with tempfile.TemporaryDirectory() as folder:
@@ -2878,6 +2990,266 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                 self.assertEqual(port.history, ["config", "bgm_lower", "bgm_raise", "config_exit", "load", "load_exit"])
             port.verify_retained_close()
             self.assertEqual(port.proc.returncode, 0)
+
+    def _start_raw_identity_fixture(self, project, game, *, source_sha=None):
+        from hashlib import sha256
+        from adapters.hy_port import _HY_POINTER_EVENTS, HY_CONTROL_IDENTITY_ADAPTER, start_hy_authored_control_identity_port
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_CONTROL_IDENTITY_ADAPTER, "fingerprint": tree},
+                   "events": _HY_POINTER_EVENTS}
+        source_sha = source_sha if source_sha is not None else sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest()
+        launch = partial(start_hy_authored_control_identity_port, self.godot, profile, game, port_tree=tree,
+                         dfm_source_sha=source_sha, project=project)
+        return profile, launch
+
+    def test_raw_identity_catalog_all_local_config_buttons(self):
+        # Independent expected generated DFM fields, not dispatch opcodes.
+        fields = """advbtnnormalset animeoff animeon askipbtnl askipbtnr autoadvoff autoadvon
+        autofreeoff autofreeon bgmvbtnl bgmvbtnr btnexit effectnormal effectsimple fps30btn
+        fpsfullbtn fpsnosyncbtn keyvbtnl keyvbtnr mainvbtnl mainvbtnr mesboxbtnl mesboxbtnr
+        musicbtnnormalset placeoff placeon rankeasy rankhard ranknormal rearvbtnl rearvbtnr
+        sevbtnl sevbtnr speedbtnl speedbtnr sysbtnnormalset timingsound timingtimer voicevbtnl
+        voicevbtnr wordhiquality wordnormal wordoff""".split()
+        expected = sorted("tconfigmenu." + field for field in fields)
+        self.assertEqual(len(expected), 43) # 45 authored buttons less two host display changes.
+        local = [name for name in expected if name != "tconfigmenu.btnexit"]
+        visited = set()
+        with _stage_hy_fixture(self, system="identity_open") as (project, game):
+            profile, launch = self._start_raw_identity_fixture(project, game)
+            for i in range(0, len(local), 6):
+                with launch() as port:
+                    self.assertEqual(port.observe()["enabled"], ["ttitlemenu.btnconfig", "ttitlemenu.btnfreeplay",
+                                                                 "ttitlemenu.btnload", "ttitlemenu.btnstart"])
+                    with port.actions["ttitlemenu.btnconfig"]():
+                        self.assertEqual(port.observe()["enabled"], expected)
+                        self.assertFalse(port.observe()["catalog_complete"])
+                        self.assertNotIn("tconfigmenu.dispfullbtn", port.actions)
+                        self.assertNotIn("tconfigmenu.dispwindowbtn", port.actions)
+                        self.assertNotIn("tconfigmenu.bgmvslider", port.actions)
+                    for name in local[i:i + 6]:
+                        with port.actions[name]() as win:
+                            rows = read_trace(profile, "right", win)
+                        self.assertEqual(rows, [_accepted_action(name), port.observe()["state"]])
+                        self.assertEqual(rows[-1]["fields"], {"scene": "config", "selection": "none"})
+                        visited.add(name)
+                    with port.actions["tconfigmenu.btnexit"]():
+                        self.assertEqual(port.observe()["state"]["fields"], {"scene": "title", "selection": "none"})
+                        visited.add("tconfigmenu.btnexit")
+                port.verify_retained_close()
+                self.assertEqual(port.proc.returncode, 0)
+            self.assertEqual(visited, set(expected))
+            with launch() as port:
+                with port.actions["ttitlemenu.btnload"]():
+                    self.assertEqual(port.observe()["enabled"], ["tsavemenu.closebutton"])
+                    self.assertNotIn("tsavemenu.loadbutton", port.actions)
+                with port.actions["tsavemenu.closebutton"]():
+                    self.assertEqual(port.observe()["state"]["fields"], {"scene": "title", "selection": "none"})
+            port.verify_retained_close()
+
+    def test_raw_identity_across_real_album_selector_and_nonbutton_wait(self):
+        with _stage_hy_fixture(self, system="identity_full") as (project, game):
+            profile, launch = self._start_raw_identity_fixture(project, game)
+            with launch() as port:
+                self.assertEqual(port.observe()["enabled"], ["ttitlemenu.btnalbum", "ttitlemenu.btnconfig",
+                    "ttitlemenu.btnfreeplay", "ttitlemenu.btnload", "ttitlemenu.btnstart"])
+                for action, scene, selection in (
+                        ("ttitlemenu.btnalbum", "album", "page_1"),
+                        ("talbummenu.pagebtn2", "album", "page_2"),
+                        ("talbummenu.exitbtn", "title", "none"),
+                        ("ttitlemenu.btnfreeplay", "song_select", "SR01"),
+                        # The pristine generated system has only SR01
+                        # unlocked. Both genuine wrap clicks keep that item.
+                        ("tsongselectmenu.btnnext", "song_select", "SR01"),
+                        ("tsongselectmenu.btnback", "song_select", "SR01"),
+                        ("tsongselectmenu.btnplay", "rhythm_ready", "SR01")):
+                    self.assertIn(action, port.observe()["enabled"])
+                    with port.actions[action]() as window:
+                        rows = read_trace(profile, "right", window)
+                    self.assertEqual(rows, [_accepted_action(action), port.observe()["state"]])
+                    self.assertEqual(rows[-1]["fields"], {"scene": scene, "selection": selection})
+                    self.assertFalse(port.observe()["catalog_complete"])
+                self.assertEqual(port.observe()["enabled"], [])
+            port.verify_retained_close()
+            with launch() as port:
+                with port.actions["ttitlemenu.btnstart"]():
+                    self.assertEqual(port.observe()["state"]["fields"], {"scene": "story_wait", "selection": "none"})
+                    # This generated stop has no presented message. A
+                    # broad story_wait label alone cannot offer advance.
+                    self.assertEqual(port.observe()["enabled"], [])
+                    self.assertNotIn("advance",port.actions)
+            port.verify_retained_close()
+
+    def test_raw_story_requires_current_manual_wait_and_fresh_ordinary_advance(self):
+        with _stage_hy_fixture(self,system="identity_story") as (project,game):
+            profile, launch = self._start_raw_identity_fixture(project,game)
+            with launch() as port:
+                self.assertNotIn("advance",port.actions)  # A non-WAIT cannot offer it.
+                with port.actions["ttitlemenu.btnstart"]():
+                    self.assertEqual(port.observe()["enabled"],["advance"])
+                old=port.actions["advance"]
+                with old() as window:
+                    rows=read_trace(profile,"right",window)
+                self.assertEqual(rows,[_accepted_action("advance"),port.observe()["state"]])
+                self.assertEqual(rows[-1]["fields"],{"scene":"story_wait","selection":"none"})
+                self.assertEqual(port.observe()["enabled"],["advance"])
+                prior=port.history.copy()
+                with self.assertRaises(Refused), old():
+                    self.fail("stale manual WAIT retargeted new occurrence")
+                self.assertEqual(port.history,prior)
+                with port.actions["advance"]() as window:
+                    rows=read_trace(profile,"right",window)
+                self.assertEqual(rows,[_accepted_action("advance"),port.observe()["state"]])
+                self.assertEqual(port.history,["ttitlemenu.btnstart","advance","advance"])
+                self.assertFalse(port.observe()["catalog_complete"])
+            port.verify_retained_close()
+
+    def test_raw_identity_refuses_alias_guess_disabled_hidden_unknown_or_bad_art(self):
+        for variant in ("identity_alias", "identity_disabled", "identity_collision", "identity_obscured", "identity_badart"):
+            with self.subTest(variant=variant), _stage_hy_fixture(self, system=variant) as (project, game):
+                _, launch = self._start_raw_identity_fixture(project, game)
+                with launch() as port:
+                    if variant == "identity_disabled":
+                        self.assertNotIn("ttitlemenu.btnload", port.actions)
+                    with port.actions["ttitlemenu.btnconfig"]():
+                        enabled = port.observe()["enabled"]
+                        self.assertNotIn("tconfigmenu.bgmvbtnl", enabled)
+                        self.assertNotIn("tconfigmenu.unknownoverlay", enabled)
+                        self.assertFalse(port.observe()["catalog_complete"])
+                        if variant == "identity_alias":
+                            # A changed DFM raw component name is a new identity,
+                            # even if its callback and resource stayed the same.
+                            self.assertIn("tconfigmenu.renamedgaincontrol", port.actions)
+                        elif variant == "identity_disabled":
+                            self.assertNotIn("tconfigmenu.voicevbtnr", enabled)
+                        elif variant == "identity_badart":
+                            self.assertEqual(enabled, [])
+                    if variant == "identity_alias":
+                        with port.actions["tconfigmenu.renamedgaincontrol"]():
+                            self.assertEqual(port.observe()["state"]["fields"], {"scene": "config", "selection": "none"})
+                    if variant != "identity_badart":
+                        with port.actions["tconfigmenu.btnexit"]():
+                            pass
+                port.verify_retained_close()
+                self.assertEqual(port.proc.returncode, 0)
+
+    def test_raw_identity_requires_pinned_unique_loaded_executable_form(self):
+        with _stage_hy_fixture(self, system="identity_open") as (project, game):
+            _, wrong = self._start_raw_identity_fixture(project, game, source_sha="0" * 64)
+            with wrong() as port:
+                self.assertEqual(port.observe()["enabled"], [])
+                self.assertEqual(port.actions, {})
+                self.assertFalse(port.observe()["catalog_complete"])
+            port.verify_retained_close()
+            from hashlib import sha256
+            authored = (game / "FixtureRuntime.exe").read_bytes()
+            # Duplicate form classes across two authored sources, then
+            # duplicate streams inside a single source. Neither picks a winner.
+            (game / "FixtureDuplicate.exe").write_bytes(authored)
+            _, duplicate_source = self._start_raw_identity_fixture(project, game)
+            with duplicate_source() as port:
+                self.assertEqual(port.observe()["enabled"], [])
+            port.verify_retained_close()
+            (game / "FixtureDuplicate.exe").unlink()
+            (game / "FixtureRuntime.exe").write_bytes(authored + authored)
+            _, duplicate_stream = self._start_raw_identity_fixture(project, game,
+                                                                   source_sha=sha256(authored + authored).hexdigest())
+            with duplicate_stream() as port:
+                self.assertEqual(port.observe()["enabled"], [])
+            port.verify_retained_close()
+
+    def test_raw_identity_stale_lease_and_invalid_ordinal_refuse(self):
+        from owned_explorer_pipe import OwnedPortFailure
+        with _stage_hy_fixture(self, system="identity_open") as (project, game):
+            _, launch = self._start_raw_identity_fixture(project, game)
+            with launch() as port:
+                config = "ttitlemenu.btnconfig"
+                lower = "tconfigmenu.bgmvbtnl"
+                close = "tconfigmenu.btnexit"
+                with port.actions[config]():
+                    old = port.actions[lower]
+                with port.actions[close]():
+                    pass
+                with port.actions[config]():
+                    self.assertIn(lower, port.actions)
+                prior = port.history.copy()
+                with self.assertRaises(Refused), old():
+                    self.fail("stale field lease retargeted a later view")
+                self.assertEqual(port.history, prior)
+                with port.actions[lower]():
+                    pass
+            port.verify_retained_close()
+            for invalid in (b"@99", b"@a1"):
+                with self.subTest(invalid=invalid), launch() as port:
+                    name = "ttitlemenu.btnconfig"
+                    port.codes[name] = invalid # Forge only a generated child request.
+                    with self.assertRaisesRegex(OwnedPortFailure, "^port_dispatch$"), port.actions[name]():
+                        self.fail("invalid ordinal dispatched an ordinary gesture")
+                self.assertEqual(port.proc.returncode, 2)
+                with self.assertRaises(OwnedPortFailure):
+                    port.verify_retained_close()
+            with launch() as port:
+                with port.actions["ttitlemenu.btnconfig"]():
+                    pass
+                # A request carrying a former step cannot resolve a current
+                # ordinal even if that ordinal would be valid in this view.
+                prior = f"{port.nonce}:0:@00".encode("ascii")
+                port.broken = True
+                self.assertEqual(port.proc.stdin.write(prior), len(prior))
+                port.proc.stdin.flush()
+                row = json.loads(port._next())
+                self.assertEqual(row, {"nonce": port.nonce, "step": 2, "kind": "refused", "phase": "port_dispatch"})
+                self.assertIsNone(port._next())
+                self.assertEqual(port.proc.wait(timeout=10), 2)
+            with self.assertRaises(Refused):
+                port.verify_retained_close()
+
+    def test_raw_identity_independent_catalog_walks_without_alias_guess(self):
+        # No port coordinates, opcodes, or callback names enter this reference.
+        offers = {"title": {"ttitlemenu.btnconfig": "config", "ttitlemenu.btnload": "load"},
+                  "config": {"tconfigmenu.bgmvbtnl": "config", "tconfigmenu.rankhard": "config",
+                             "tconfigmenu.btnexit": "title"},
+                  "load": {"tsavemenu.closebutton": "title"}}
+        for variant in ("identity_open", "identity_alias"):
+            with self.subTest(variant=variant), _stage_hy_fixture(self, system=variant) as (project, game):
+                profile, launch = self._start_raw_identity_fixture(project, game)
+                submitted = []
+                class Reference:
+                    header = _channel_header(profile, "left")
+                    ready = "title"
+
+                    def __init__(self):
+                        self.actions = {name: partial(self.act, name) for group in offers.values() for name in group}
+
+                    def observe(self):
+                        return {"state": {"event": "scene.ready", "t_us": 0, "fields": {
+                            "scene": self.ready, "selection": "none"}}, "enabled": list(offers[self.ready]),
+                            "terminal": False, "catalog_complete": False}
+
+                    @contextmanager
+                    def act(self, name):
+                        submitted.append(name)
+                        self.ready = offers[self.ready][name]
+                        yield stream(self.header, _accepted_action(name), self.observe()["state"], {"end": True})
+
+                @contextmanager
+                def left():
+                    yield Reference()
+
+                report = explore(profile, left, launch, max_depth=2, max_edges=6, continuous=True,
+                                 report_extra_actions=True)
+                passing = {edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"}
+                config, load = "ttitlemenu.btnconfig", "ttitlemenu.btnload"
+                expected = {(config,), (load,), (config, "tconfigmenu.rankhard"),
+                            (config, "tconfigmenu.btnexit"), (load, "tsavemenu.closebutton")}
+                if variant == "identity_open":
+                    expected.add((config, "tconfigmenu.bgmvbtnl"))
+                else:
+                    self.assertNotIn("tconfigmenu.bgmvbtnl", submitted)
+                    self.assertTrue(any(edge["path"] == (config, "tconfigmenu.bgmvbtnl") and
+                        edge.get("first") == {"kind": "unsupported_action", "side": "right"}
+                        for edge in report["results"]), report)
+                self.assertEqual(passing, expected, report)
+                self.assertEqual(report["status"], "not_run", report)
 
     def test_owned_system_catalog_updates_current_bgm_boundary(self):
         from adapters.hy_port import _HY_POINTER_EVENTS
@@ -3483,6 +3855,46 @@ class AuthoredTitleFactoryTests(unittest.TestCase):
                       {"scene": "front_modal", "modal_depth": 1, "local_instance": 3}):
             with self.assertRaisesRegex(Refused, "^explore_settlement$"):
                 _entis_input_state(state)
+
+
+@unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "requires real generated Godot sessions")
+class ReplayTypedLiveGeneratedTests(unittest.TestCase):
+    def test_real_hy_and_entis_replay_preserves_blocked_prefix_and_closes_actual_children(self):
+        from generated_explorer_pipe import generated_port
+        import test_hy_generated_explorer as hy
+        import test_entis_generated_explorer as entis
+        for fixture, source, layout, first, child, fields, side in (
+                ("hy",hy,1,"free_play","next",{"scene":"str","selection":"str"},"left"),
+                ("entis",entis,0,"config","cancel_request",{"page":"str"},"right")):
+            with self.subTest(fixture=fixture):
+                event="scene.ready" if fixture=="hy" else "window.ready"
+                p=load_profile(stream({"schema":1,"id":fixture+"_typed_replay_refusal",
+                    "left":{"adapter":"independent_generated_model","fingerprint":fixture+"-model"},
+                    "right":{"adapter":"actual_generated_child","fingerprint":fixture+"-fixture"},
+                    "events":{event:{"fields":fields},"action.accepted":{"fields":{"name":"str"}}},
+                    "route":[{"expect":event}]}))
+                sources, children, sessions = [], [], []
+                def refuse(): raise Refused("explore_media_coverage")
+                @contextmanager
+                def left():
+                    model=source._Reference(p,layout,False,False,None if fixture=="entis" else False)
+                    sources.append(model)
+                    if side=="left" and len(sources)==3: model.actions[first]=refuse
+                    yield model
+                @contextmanager
+                def right():
+                    with generated_port(fixture,source._parse_state,p,layout,sessions) as port:
+                        children.append(port)
+                        if side=="right" and len(children)==3: port.actions[first]=refuse
+                        yield port
+                report=explore(p,left,right,report_extra_actions=True,prune_unpaired_actions=True,
+                               max_edges=2,max_depth=2)
+                self.assertEqual(len(children),3,report)
+                self.assertEqual([port.history for port in children],[[],[first],[]])
+                self.assertEqual(report["results"][-1],{"path":(first,child),"status":"not_run",
+                    "first":{"kind":"explore_media_coverage","side":side,"replay_at":(first,)}},report)
+                self.assertEqual(report["results"][1]["action_window_status"],"pass")
+                for port in children: port.verify_retained_close()
 
 
 if __name__ == "__main__":

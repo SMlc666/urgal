@@ -369,13 +369,17 @@ function hySrControlCatalog() {
                 const view = wanted ? read(owner, hyp, thread) : null;
                 if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness))) wanted = null;
                 if (wanted?.successor && (!view || !sameFields(view.witness,wanted.successor.witness))) abandonStory();
-                if (watched && !watched.armed && !freshWatch(watched, thread)) {
+                // No pointer has been delivered yet. Observe the same
+                // semantic lease afresh at arm entry rather than reusing
+                // the preceding view's potentially obsolete center.
+                const armView=watched && !watched.armed ? fresh(watched.view,thread) : null;
+                if (watched && !watched.armed && !armView) {
                     if (watched.target.story) abandonStory(); else watched=null;
                 }
                 if (watched?.armed && !watched.target.story
                     && !bindingCurrent(watched.target,watched.view,watched.target.identity[0])) watched=null;
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
-                return pump = {ctx,view, request:wanted, watch:watched, beforeHit:watched?.armed ? hit(watched) : null,
+                return pump = {ctx,view, request:wanted, watch:watched, armView, beforeHit:watched?.armed ? hit(watched) : null,
                     advancing,storyEntry,hit:false, returned:false, bad:false};
             } catch (_) { this.invalidate(); return null; }
         },
@@ -403,8 +407,17 @@ function hySrControlCatalog() {
                     } else if (successor) abandonStory();
                 }
                 if (p.watch && p.watch === watched && !watched.armed) {
-                    if (thread === watched.view.thread && freshWatch(watched, thread)) watched.armed = true;
-                    else if (watched.target.story) abandonStory(); else watched=null;
+                    const closed=p.armView && thread===watched.view.thread ? fresh(p.armView,thread) : null;
+                    const first=p.armView?.candidates.get(watched.id), selected=closed?.candidates.get(watched.id);
+                    if (first && selected && sameFields(first.point,selected.point)) {
+                        // Same generation, same semantic catalog, actual new
+                        // center sealed in this pump. The stale center never
+                        // reaches the host; any subsequent motion still
+                        // retires this now-armed pointer.
+                        watched.view={...closed,generation:watched.view.generation};
+                        watched.target=selected;
+                        watched.armed=true;
+                    } else if (watched.target.story) abandonStory(); else watched=null;
                     return;
                 }
                 if (p.watch && p.watch === watched && thread !== watched.view.thread) {
@@ -423,7 +436,11 @@ function hySrControlCatalog() {
                         watched=null; return;
                     }
                     if (afterHit === false) watched.hit = false;
-                    if (p.beforeHit === false && afterHit === true) watched.hit = true;
+                    // A matching idle route can already be present when
+                    // the watch arms. Require another closed idle pump, not
+                    // an artificial hover transition; a held input (null)
+                    // cannot supply this fresh hit.
+                    if (p.beforeHit !== null && afterHit === true) watched.hit = true;
                 }
                 if (p.hit && p.watch === watched) {
                     const closed=p.returned && thread===p.watch.view.thread && Date.now()<=p.watch.deadline

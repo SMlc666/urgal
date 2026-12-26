@@ -23,7 +23,7 @@ from compare import (
     load_profile, accepted_action, leased_action, _stream,
 )
 from native.hy_sr_canvas import NATURAL_OPTICS_UNMATCHED
-from native.hy_sr_dispatch import FINGERPRINT
+from native.hy_sr_dispatch import EXE_SHA256, FINGERPRINT
 from native.hy_sr_rhythm import INSTALL_REFUSALS
 from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWaiter, TitleOfferChanged,
                                         TitleOfferHostDeadline, read_title_arm_audit, read_title_offer_audit,
@@ -31,11 +31,13 @@ from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWait
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import foreground_owned_client, observe_owned_window, tap_owned_client
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
-from adapters.hy_port import (HY_POINTER_ADAPTER, HY_STATES, _HY_PORT_OPTICS_UNMATCHED,
-                              _HY_NATURAL_WINDOW_REFUSALS, _HY_POINTER_EVENTS, start_hy_authored_pointer_port)
+from adapters.hy_port import (HY_CONTROL_IDENTITY_ADAPTER, HY_POINTER_ADAPTER, HY_STATES,
+                              _HY_PORT_OPTICS_UNMATCHED, _HY_NATURAL_WINDOW_REFUSALS, _HY_POINTER_EVENTS, _ranking_selection,
+                              start_hy_authored_control_identity_port, start_hy_authored_pointer_port)
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 CONTROL_LEFT = {"adapter": "hy_original_control_catalog", "fingerprint": FINGERPRINT}
+CONTROL_IDENTITY_LEFT = {"adapter": "hy_original_control_identity", "fingerprint": FINGERPRINT}
 REFUSALS = frozenset({
     "inline_title_offer_changed", "inline_title_offer_unavailable", "inline_title_offer_host_deadline",
     "inline_title_action_unsupported",
@@ -73,11 +75,13 @@ def _failure(phase, error=None, reason=None):
     return {"phase": phase, "reason": reason, "exception": kind}
 
 
-def title_profile(tree, *, control_catalog=False):
+def title_profile(tree, *, control_catalog=False, control_identity=False):
     if type(tree) is not str or re.fullmatch(r"[0-9a-f]{40}", tree) is None:
         raise Refused("unsupported_fingerprint")
-    raw = {"schema": 1, "id": "hy_live_control_exploration" if control_catalog else "hy_authored_title_native_observation_retained",
-           "left": CONTROL_LEFT if control_catalog else LEFT, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+    raw = {"schema": 1, "id": ("hy_live_control_identity_exploration" if control_identity else
+                              "hy_live_control_exploration" if control_catalog else "hy_authored_title_native_observation_retained"),
+           "left": CONTROL_IDENTITY_LEFT if control_identity else CONTROL_LEFT if control_catalog else LEFT,
+           "right": {"adapter": HY_CONTROL_IDENTITY_ADAPTER if control_identity else HY_POINTER_ADAPTER, "fingerprint": tree},
            "events": _HY_POINTER_EVENTS,
            "route": [{"expect": "scene.ready"}]}  # Required v1 shape; explore never drives this.
     return load_profile(BytesIO(json.dumps(raw).encode("ascii")))
@@ -105,8 +109,27 @@ _CONTROL_NAMES = {
 }
 _STORY_IDS = frozenset(("tsubwinunit.meswinmousedown", "tsubwinunit.novelwinmousedown"))
 _CONTROL_FORMS = {"title": "ttitlemenu.", "song_select": "tsongselectmenu.",
-                  "album": "talbummenu.", "config": "tconfigmenu.", "story_wait": "tsubwinunit."}
+                  "album": "talbummenu.", "config": "tconfigmenu.", "story_wait": "tsubwinunit.",
+                  "ranking": "tsongrankingmenu."}
 _CONTROL_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\Z")
+# The raw native view already proves a published ordinary button, its
+# exact typed front form and a live callback binding. A separate safety
+# boundary excludes external ranking, quit and host display changes even
+# if the other side could offer them. A separately witnessed manual story
+# WAIT exposes the semantic non-component action, never its handler name. Unknown
+# local fields are kept by raw ID; the shared explorer must independently
+# find the same live callable on both sides BEFORE either input is sent.
+_RAW_LOCAL_FORMS = frozenset(("title", "song_select", "album", "config", "ranking"))
+_RAW_DENIED = frozenset(("ttitlemenu.btnexit", "ttitlemenu.btnnetranking",
+                         "tconfigmenu.dispfullbtn", "tconfigmenu.dispwindowbtn"))
+
+
+def _raw_local_control(view, identity):
+    scene = view["state"]["scene"]
+    if scene == "story_wait":
+        return identity in _STORY_IDS  # _control_offer has already bound a singleton manual WAIT.
+    return (scene in _RAW_LOCAL_FORMS and identity.startswith(_CONTROL_FORMS[scene])
+            and identity not in _RAW_DENIED)
 
 
 def _control_offer(value):
@@ -125,7 +148,8 @@ def _control_offer(value):
             or (scene == "story_wait" and (len(value["candidates"]) != 1
                                            or value["candidates"][0] not in _STORY_IDS))
             or (scene == "song_select" and not re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection))
-            or (scene == "album" and selection not in ("page_1", "page_2"))):
+            or (scene == "album" and selection not in ("page_1", "page_2"))
+            or (scene == "ranking" and not _ranking_selection(selection))):
         raise Refused("explore_view")
     return value
 
@@ -136,6 +160,10 @@ class OriginalControlCatalog:
         self.live, self.api, self.waiter = live, live.ui.exports_sync, waiter
         self.diagnostic = diagnostic if diagnostic is not None else {}
         self.header = {"schema": 1, **profile["left"], "status": "ready"}
+        self.raw_identity = profile["left"] == CONTROL_IDENTITY_LEFT
+        if self.raw_identity and (profile.get("events") != _HY_POINTER_EVENTS
+                                  or profile.get("right", {}).get("adapter") != HY_CONTROL_IDENTITY_ADAPTER):
+            raise Refused("adapter_unavailable")
         self.spent = True
         self._bind(self._read_offer(None, timeout))
 
@@ -190,16 +218,26 @@ class OriginalControlCatalog:
         self.names = {}
         generation = view["generation"]
         for n, identity in enumerate(view["candidates"]):
-            name = _CONTROL_NAMES.get(identity, f"unmapped_control_{n}")
+            if self.raw_identity:
+                name = "advance" if view["state"]["scene"] == "story_wait" and identity in _STORY_IDS else identity
+            else:
+                name = _CONTROL_NAMES.get(identity, f"unmapped_control_{n}")
             if name in self.names:
                 raise Refused("explore_enabled")
             self.names[name] = identity
         self.diagnostic["catalog_max_candidates"] = max(self.diagnostic.get("catalog_max_candidates", 0), len(self.names))
-        self.diagnostic["catalog_max_unmapped"] = max(self.diagnostic.get("catalog_max_unmapped", 0),
-                sum(identity not in _CONTROL_NAMES for identity in self.names.values()))
+        if self.raw_identity:
+            # Raw identity is not permission to bypass the paired explorer.
+            # No alias, name-based action script or guessed callback address.
+            allowed = {name for name, identity in self.names.items() if _raw_local_control(view, identity)}
+            unmapped = len(self.names) - len(allowed)
+        else:
+            allowed = {name for name, identity in self.names.items()
+                       if identity in _CONTROL_NAMES and name not in ("quit_game", "internet_ranking")}
+            unmapped = sum(identity not in _CONTROL_NAMES for identity in self.names.values())
+        self.diagnostic["catalog_max_unmapped"] = max(self.diagnostic.get("catalog_max_unmapped", 0), unmapped)
         self.actions = {name: partial(leased_action, partial(self._current, generation), self._action, name)
-                        for name, identity in self.names.items()
-                        if identity in _CONTROL_NAMES and name not in ("quit_game", "internet_ranking")}
+                        for name in allowed}
 
     def _current(self, generation):
         return not self.spent and self._alive() and self.bound["generation"] == generation
@@ -273,9 +311,11 @@ class OriginalControlCatalog:
 
 
 @contextmanager
-def start_hy_original_control(game, profile, progress, diagnostic=None):
-    if profile.get("left") != CONTROL_LEFT:
+def start_hy_original_control(game, profile, progress, diagnostic=None, *, control_identity=False):
+    if profile.get("left") != (CONTROL_IDENTITY_LEFT if control_identity else CONTROL_LEFT):
         raise Refused("unsupported_fingerprint")
+    if control_identity and profile.get("right", {}).get("adapter") != HY_CONTROL_IDENTITY_ADAPTER:
+        raise Refused("adapter_unavailable")
     if profile.get("events") != _HY_POINTER_EVENTS:
         raise Refused("adapter_unavailable")  # Native media projection is not yet admitted.
     waiter = ClosedOfferWaiter()
@@ -893,7 +933,7 @@ def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         pair.clear()
 
 
-def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, control_catalog=False):
+def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, control_catalog=False, control_identity=False):
     installed = root / "native/bin/windows/urgal_native.dll"
     diagnostic = {"title_candidates": [], "unsupported_in_scope": [], "action": None,
                   "owned_close_completed": False}
@@ -921,9 +961,10 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
         if code or invoke(["git", "diff", "--quiet", "HEAD", "--"], root, run, env, timeout=10)[0]:
             raise Refused("unsupported_fingerprint")
         tree = receipt.strip().decode("ascii", errors="replace")
+        control_catalog = control_catalog or control_identity
         if control_catalog and natural_reference is not None:
             raise Refused("scope_unverified")
-        profile = title_profile(tree, control_catalog=control_catalog)
+        profile = title_profile(tree, control_catalog=control_catalog, control_identity=control_identity)
         natural = None
         if natural_reference is not None:
             phase = "bootstrap_natural"
@@ -954,19 +995,24 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
         if control_catalog:
             # Both factories publish independently observed action catalogs to
             # the same explorer. No chosen title action or scripted route.
-            diagnostic = {"admission": "live_control_catalog", "catalog_complete": False,
-                          "scope": "semantic_state_only", "physical_host_attribution": "not_run",
-                          "media_comparison": "not_run", "catalog_max_candidates": 0,
-                          "catalog_max_unmapped": 0, "native_click_observed": 0,
-                          "fresh_successor_observed": 0}
-            report = explore(profile, partial(start_hy_original_control, game, profile, progress, diagnostic),
+            diagnostic = {"admission": "live_control_identity" if control_identity else "live_control_catalog",
+                          "catalog_complete": False, "scope": "semantic_state_only",
+                          "physical_host_attribution": "not_run", "media_comparison": "not_run",
+                          "catalog_max_candidates": 0, "catalog_max_unmapped": 0,
+                          "native_click_observed": 0, "fresh_successor_observed": 0}
+            left_factory = partial(start_hy_original_control, game, profile, progress, diagnostic,
+                                   **({"control_identity": True} if control_identity else {}))
+            right_factory = (partial(start_hy_authored_control_identity_port, godot, profile, game,
+                                     port_tree=tree, dfm_source_sha=EXE_SHA256, project=root, progress=progress)
+                             if control_identity else
                              partial(start_hy_authored_pointer_port, godot, profile, game,
                                      port_tree=tree, project=root, progress=progress, diagnostic=True,
-                                     album_entry=True, rhythm_entry=True),
+                                     album_entry=True, rhythm_entry=True))
+            report = explore(profile, left_factory, right_factory,
                              # Initial 55-minute dispatch budget; the shared
                              # explorer still chooses actions and reports its frontier.
-                             max_edges=8, max_depth=3,
-                             prepare_right_first=True, continuous=True, report_extra_actions=True)
+                             max_edges=8, max_depth=3, prepare_right_first=True, continuous=True,
+                             report_extra_actions=True, prune_unpaired_actions=True)
             code = {"pass": 0, "diff": 1}.get(report["status"], 2)
         else:
             pair = {}
@@ -1023,10 +1069,11 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--natural-reference-reader", type=Path)
     modes.add_argument("--control-catalog", action="store_true")
+    modes.add_argument("--control-identities", action="store_true")
     args = parser.parse_args()
     result, code = outcome(*(getattr(args, name) for name in ("game", "godot", "run", "codec")),
                            natural_reference=args.natural_reference_reader,
-                           control_catalog=args.control_catalog)
+                           control_catalog=args.control_catalog, control_identity=args.control_identities)
     print(json.dumps(result, separators=(",", ":")), flush=True)
     # The dedicated Windows CLI owns and has closed its capture sessions;
     # Frida native provider shutdown is not a game cleanup witness.

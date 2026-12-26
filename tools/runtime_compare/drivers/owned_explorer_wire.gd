@@ -2,6 +2,7 @@ extends RefCounted
 ## Bounded transport for an already owned player, independent of its engine.
 ## Neither owner identities, positions, nor bookmarks cross this wire.
 const CONTINUATION_ACTIONS := 8
+const MAX_DYNAMIC_CANDIDATES := 96
 const EXTENDED_CONTINUATION_ACTIONS := 16
 const EXTENDED_CONTINUATION_FLAG := "--owned-extended-continuation"
 const ACCEPTANCE_TIMING_FLAG := "--owned-acceptance-timing"
@@ -27,6 +28,30 @@ static func read_code(reader: Callable, request_prefix: String) -> String:
 			return ""
 	var opcode: PackedByteArray = reader.call(1)
 	return opcode.get_string_from_ascii() if opcode.size() == 1 else ""
+
+
+# The ordinal is scoped to the current canonical sorted offer, not a
+# stable opcode or a callback supplied by the parent.
+static func read_dynamic_index(reader: Callable, count: int) -> int:
+	var tens: PackedByteArray = reader.call(1)
+	var ones: PackedByteArray = reader.call(1)
+	if tens.size() != 1 or ones.size() != 1 or tens[0] < 48 or tens[0] > 57 or ones[0] < 48 or ones[0] > 57:
+		return -1
+	var index := (int(tens[0]) - 48) * 10 + int(ones[0]) - 48
+	return index if index < count and count <= MAX_DYNAMIC_CANDIDATES else -1
+
+
+static func valid_dynamic_name(name: String) -> bool:
+	if name.is_empty() or name.length() > 64:
+		return false
+	var bytes := name.to_utf8_buffer()
+	if bytes.size() != name.length():
+		return false
+	for i in bytes.size():
+		var c: int = bytes[i]
+		if not (c >= 97 and c <= 122 or i > 0 and (c >= 48 and c <= 57 or c in [45, 46, 95])):
+			return false
+	return true
 
 
 static func read_single_request(reader: Callable, nonce: String, codes: Dictionary) -> String:
@@ -76,7 +101,8 @@ static func mark_failure(diagnostic: Dictionary, step: int, phase: String) -> vo
 static func serve(session: Variant, nonce: String, prefix: String, codes: Dictionary, map_state: Callable,
 		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray(),
 		action_limit := 2, diagnostic := {}, acceptance_timing := false, project_timing := Callable(),
-		project_post_action := Callable(), audio_level_bands := false, prepare_action := Callable()) -> int:
+		project_post_action := Callable(), audio_level_bands := false, prepare_action := Callable(),
+		dynamic_catalog := false) -> int:
 	if not is_nonce(nonce) or action_limit < 1 \
 			or (action_limit > CONTINUATION_ACTIONS and action_limit != EXTENDED_CONTINUATION_ACTIONS):
 		return -1
@@ -89,9 +115,18 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 		var ready: Dictionary = map_state.call(view.state)
 		if ready.is_empty():
 			return -1
-		for name: String in view.candidates:
-			if name not in codes.values():
+		if dynamic_catalog:
+			if not codes.is_empty() or view.candidates.size() > MAX_DYNAMIC_CANDIDATES:
 				return -1
+			var previous := ""
+			for name: String in view.candidates:
+				if not valid_dynamic_name(name) or (not previous.is_empty() and previous >= name):
+					return -1
+				previous = name
+		else:
+			for name: String in view.candidates:
+				if name not in codes.values():
+					return -1
 		var row := {"nonce": nonce, "step": step, "kind": "offer" if step == 0 else "action",
 			"state": ready, "enabled": Array(view.candidates)}
 		if step > 0:
@@ -123,15 +158,27 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 		if code == "X":
 			mark_failure(diagnostic, step, "port_close")
 			return step if OS.read_buffer_from_stdin(1).is_empty() else -1
-		if step >= action_limit or not codes.has(code) or not view.candidates.has(codes[code]):
+		if step >= action_limit:
+			return -1
+		var action := ""
+		if dynamic_catalog:
+			if code != "@":
+				return -1
+			var index := read_dynamic_index(OS.read_buffer_from_stdin, view.candidates.size())
+			if index < 0:
+				return -1
+			action = view.candidates[index]
+		elif codes.has(code):
+			action = codes[code]
+		if action.is_empty() or not view.candidates.has(action):
 			return -1
 		# Optional trusted-local lifecycle binding for this exact offered
 		# action; no request/recording can add a callback or choose an opcode.
-		if prepare_action.is_valid() and not prepare_action.call(nonce, step + 1, codes[code]):
+		if prepare_action.is_valid() and not prepare_action.call(nonce, step + 1, action):
 			return -1
-		receipt = await session.submit(view.ticket, codes[code])
-		if receipt.get("kind") != "action" or receipt.get("accepted") != codes[code]:
-			if receipt.get("kind") == "incomplete" and receipt.get("accepted") == codes[code] \
+		receipt = await session.submit(view.ticket, action)
+		if receipt.get("kind") != "action" or receipt.get("accepted") != action:
+			if receipt.get("kind") == "incomplete" and receipt.get("accepted") == action \
 					and receipt.get("reason") == "successor_unobserved":
 				mark_failure(diagnostic, step + 1, "port_settlement")
 			return -1

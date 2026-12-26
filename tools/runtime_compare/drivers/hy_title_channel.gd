@@ -35,6 +35,10 @@ func _run() -> void:
 	var action_events := catalog and options == PackedStringArray(["--owned-action-events"])
 	if action_events:
 		options.clear()
+	var identity_source_sha := ""
+	if catalog and options.size() == 2 and options[0] == "--owned-control-identities" and _valid_sha256(options[1]):
+		identity_source_sha = options[1]
+		options.clear()
 	var extended := dialogue_timing and options == PackedStringArray([
 		OwnedWire.EXTENDED_CONTINUATION_FLAG, OwnedWire.ACCEPTANCE_TIMING_FLAG])
 	var timing := continuous and (extended or options == PackedStringArray([OwnedWire.ACCEPTANCE_TIMING_FLAG]))
@@ -46,7 +50,7 @@ func _run() -> void:
 	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm or local_choice or album else {}
 	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing,
 		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS,
-		rhythm, local_choice, rhythm_window, album, natural_window, action_events)
+		rhythm, local_choice, rhythm_window, album, natural_window, action_events, identity_source_sha)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -57,10 +61,22 @@ func _run() -> void:
 		finish(self, args[1], result)
 
 
+static func _valid_sha256(value: String) -> bool:
+	if value.length() != 64:
+		return false
+	for byte: int in value.to_utf8_buffer():
+		if not (byte >= 48 and byte <= 57 or byte >= 97 and byte <= 102):
+			return false
+	return true
+
+
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
 		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS,
 		rhythm := false, local_choice := false, rhythm_window := false, album := false,
-		natural_window := false, action_events := false) -> Dictionary:
+		natural_window := false, action_events := false, identity_source_sha := "") -> Dictionary:
+	if not identity_source_sha.is_empty() and (not _valid_sha256(identity_source_sha) or not album or not rhythm
+			or natural_window or rhythm_window or action_events or timing or dialogue_timing or local_choice):
+		return {}
 	if action_events and (not album or not rhythm or natural_window or rhythm_window):
 		return {}
 	if album and (not continuous or diagnostic.is_empty() or timing or dialogue_timing or local_choice \
@@ -122,23 +138,27 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var natural: NaturalWindow = NaturalWindow.new(game) if natural_window else null
 					var capture_rhythm := window.capture if window != null else (natural.capture if natural != null else Callable())
 					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story,
-						dialogue_timing, rhythm, choice_scope, capture_rhythm, album, false, action_events)
-					var codes := POINTER_ACTIONS.merged({"A": "advance"}) if story else POINTER_ACTIONS
-					if rhythm:
-						codes = codes.merged({"P": "play"})
-					if album:
-						codes = codes.merged(ALBUM_CODES)
-					if rhythm and album:
-						codes = codes.merged(SYSTEM_CODES)
-					if local_choice:
-						for slot in OwnedPointerSession.CHOICE_ACTIONS.size():
-							codes[str(slot)] = OwnedPointerSession.CHOICE_ACTIONS[slot]
-					var state_map := _local_choice_state if local_choice else _pointer_state.bind(rhythm, album)
+						dialogue_timing, rhythm, choice_scope, capture_rhythm, album, false, action_events, identity_source_sha)
+					var codes := {}
+					# Legacy profiles retain their fixed wire; raw identity mode
+					# uses only the current independently discovered offer.
+					if identity_source_sha.is_empty():
+						codes = POINTER_ACTIONS.merged({"A": "advance"}) if story else POINTER_ACTIONS
+						if rhythm:
+							codes = codes.merged({"P": "play"})
+						if album:
+							codes = codes.merged(ALBUM_CODES)
+						if rhythm and album:
+							codes = codes.merged(SYSTEM_CODES)
+						if local_choice:
+							for slot in OwnedPointerSession.CHOICE_ACTIONS.size():
+								codes[str(slot)] = OwnedPointerSession.CHOICE_ACTIONS[slot]
+					var state_map := _local_choice_state if local_choice else _pointer_state.bind(rhythm, album, not identity_source_sha.is_empty())
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, codes,
 						state_map, Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
 						_project_start_timing if stage_timing else (_project_dialogue_timing if dialogue_timing else Callable()),
 						_project_rhythm_window if rhythm_window else (_project_natural_window if natural_window else (_project_action_events if action_events else Callable())),
-						false, natural.bind_wire if natural != null else Callable())
+						false, natural.bind_wire if natural != null else Callable(), not identity_source_sha.is_empty())
 					session.detach_story()
 					result = {"step": step} if step >= 0 else {}
 					break
@@ -209,7 +229,19 @@ static func _project_action_events(receipt: Dictionary, _view: Dictionary) -> Di
 	return receipt.get("action_events", {"status": "incomplete"})
 
 
-static func _pointer_state(state: Dictionary, rhythm := false, album := false) -> Dictionary:
+static func _pointer_state(state: Dictionary, rhythm := false, album := false, identities := false) -> Dictionary:
+	if identities and state.get("scene") == "ranking" and state.size() == 2:
+		var selection: String = state.get("selection", "")
+		var parts := selection.split("_")
+		if parts.size() == 6:
+			var rank := parts[1].to_int()
+			var page := parts[3].to_int()
+			var count := parts[5].to_int()
+			if rank >= 0 and rank <= 2 and count >= 0 and count <= 26 and page >= 0 \
+					and (page == 0 if count == 0 else page < count) \
+					and selection == "rank_%d_page_%d_of_%d" % [rank, page, count]:
+				return {"scene": "ranking", "selection": selection}
+		return {}
 	if rhythm and album and state.get("scene") in ["config", "load"] and state.size() == 1:
 		return {"scene": state.scene}
 	if album and state.get("scene") == "album" and state.get("selection") in ["page_1", "page_2"]:
