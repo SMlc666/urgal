@@ -613,8 +613,13 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     can retain the same pair. This measures one contiguous execution, not
     reproducibility across launches. If a fresh pair is needed, replay still
     checks every prefix. The entire retained segment is provisional until
-    both contexts exit successfully; in this mode, contexts must refuse any
-    unclean teardown even after a refused action. No profile field opts in.
+    both contexts exit successfully. Trusted sessions whose ordinary close
+    can return after reaping a broken process may supply verify_retained_close()
+    to verify teardown before publishing new retained action checkpoints. If
+    that proof fails, the unsealed segment is blocked at entry; a separately
+    observed terminal action verdict without a checkpoint survives, without
+    certifying its prefix or discovering descendants. Ordinary context teardown
+    failures still discard the segment. No profile field opts in.
 
     A trusted caller can opt into `report_event_counts` for additional
     `event_count_diffs` on a fully closed, same-settlement differing edge.
@@ -723,6 +728,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         start_path = path
         right_preparation_pending = prepare_right_first
         outcomes = []
+        retained_terminal = None
         completed = False
         try:
             with ExitStack() as children:
@@ -753,8 +759,30 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                             profile, sessions, views, action, observe=observe, event_counts=event_counts,
                             report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys,
                             unverified_payload_fields=unverified_payload_fields)
+                        if checkpoint is None and status in ("not_run", "diff"):
+                            # A current, independently observed action verdict,
+                            # not a provisional checkpoint or stale successor.
+                            retained_terminal = (path, None, status, reason, None, ((), 0))
                 completed = True
             _require(completed, "explore_action_receipt")
+            # A fresh single outcome may only report a terminal refusal after
+            # replaying an already sealed prefix; that is not a new checkpoint.
+            # Check the actual retained evidence after both contexts have exited.
+            if continuous and any(path and checkpoint is not None
+                                  for path, _, _, _, checkpoint, _ in outcomes):
+                try:
+                    for side in SIDES:
+                        verify_close = getattr(sessions[side], "verify_retained_close", None)
+                        if verify_close is not None:
+                            verify_close()
+                except (Refused, OSError) as err:
+                    # Reap succeeded but the cooperative close proof did not.
+                    # Keep the bounded terminal refusal/diff, never any new
+                    # checkpoint, payload sidecar, pass, or successor catalog.
+                    blocked = [(start_path, None, "not_run", {"kind": _explore_error(err)}, None, ((), 0))]
+                    if retained_terminal is not None:
+                        blocked.append(retained_terminal)
+                    return blocked
             return outcomes
         except (Refused, OSError) as err:
             reason = {"kind": _explore_error(err)}

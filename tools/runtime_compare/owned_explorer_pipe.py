@@ -194,6 +194,7 @@ class OwnedPort:
         self.records = Queue()
         self.broken = False
         self._close_only = False
+        self._action_refusal_phase = None
         self._acceptance_timings = [] if acceptance_timing else None
         self._acceptance_validator = acceptance_validator
         self._closed = False
@@ -241,6 +242,8 @@ class OwnedPort:
             phase = row["phase"]
             _check(type(phase) is str and phase in self.closed_refusals.get(kind, ()))
             _check(self._next() is None and _exit_code(self.proc, self._remaining()) == 2)
+            if kind == "action":
+                self._action_refusal_phase = phase
             raise OwnedPortFailure(phase)
         _check(set(row) == fields | keys and row["kind"] == kind)
         return row
@@ -360,6 +363,14 @@ class OwnedPort:
             self._reply_deadline = None
         self.broken = False
         yield _stream(self.header, accepted_action(name), *self.window_rows, {"end": True})
+
+    def verify_retained_close(self):
+        # Called only before publishing new retained action checkpoints, after
+        # owned teardown. Reaping a broken child does not seal its windows.
+        if not self._closed:
+            if self._action_refusal_phase is not None:
+                raise OwnedPortFailure(self._action_refusal_phase)
+            raise Refused("explore_action_receipt")
 
     def close(self, *, progress=lambda _: None):
         if self.broken and not self._close_only:
