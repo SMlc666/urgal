@@ -1102,6 +1102,36 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         ])));
     }
 
+    // Frames 47–52: Screen premultiplies RGB by the original alpha,
+    // then applies the resolved mask. The fixed Screen equation consumes
+    // that RGB even if the mask alpha is zero (unless alpha test discards).
+    let screen_src = images.solid_rgba((225, 225, 0, 255));
+    let screen_partial_mask = images.solid_rgba((85, 255, 170, 85));
+    let screen_zero_alpha = images.solid_rgba((85, 255, 170, 0));
+    handles.extend([
+        screen_src.clone(),
+        screen_partial_mask.clone(),
+        screen_zero_alpha.clone(),
+    ]);
+    for (mask, mode, test) in [
+        (Some(screen_partial_mask), 2, false),
+        (Some(screen_zero_alpha.clone()), 2, false),
+        (Some(screen_zero_alpha.clone()), 2, true),
+        (Some(screen_zero_alpha.clone()), 1, true),
+        (None, 0, false),
+        (Some(screen_zero_alpha), 1, false),
+    ] {
+        let fg = Sprite {
+            blend: SpriteBlend::Screen,
+            alpha: 85,
+            mask_image_id: mask,
+            mask_mode: mode,
+            alpha_test: test,
+            ..bg(&screen_src)
+        };
+        frames.push(RenderFrame::ordinary(list(vec![bg(&ov_bg), fg])));
+    }
+
     (images, handles, frames)
 }
 
