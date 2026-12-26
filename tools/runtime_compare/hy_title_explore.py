@@ -29,7 +29,7 @@ from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWait
                                         TitleOfferHostDeadline, read_title_arm_audit, read_title_offer_audit,
                                         run_title_action, wait_closed_title_offer, wait_closed_title_selector)
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
-from native.windows_game_input import foreground_owned_client, observe_owned_window, tap_owned_client
+from native.windows_game_input import PointerAttempt, foreground_owned_client, observe_owned_window, tap_owned_client
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
 from adapters.hy_port import (HY_CONTROL_IDENTITY_ADAPTER, HY_POINTER_ADAPTER, HY_STATES,
                               _HY_PORT_OPTICS_UNMATCHED, _HY_NATURAL_WINDOW_REFUSALS, _HY_POINTER_EVENTS, _ranking_selection,
@@ -330,9 +330,13 @@ class OriginalControlCatalog:
         yield _stream(self.header, accepted_action(name), reached, {"end": True})
 
 
-def _dismiss_startup_opening(live, waiter, *, offer_seconds=15):
-    """One ordinary left pointer pair, only from the actual startup movie."""
+def _dismiss_startup_opening(live, waiter, *, offer_seconds=15, diagnostic=None):
+    """At most one ordinary left pointer pair; optional acceleration only."""
     api = live.ui.exports_sync
+    counts = diagnostic.setdefault("opening_skip_outcomes", {}) if diagnostic is not None else {}
+
+    def note(label):
+        counts[label] = min(65535, counts.get(label, 0) + 1)
 
     def alive():
         return not (live.overflow.is_set() or live.detached.is_set() or not live.inbox.empty())
@@ -342,50 +346,100 @@ def _dismiss_startup_opening(live, waiter, *, offer_seconds=15):
         while alive() and monotonic() < deadline:
             try:
                 value = waiter.request_call(getattr(api, method), *args, seconds=deadline-monotonic())
-            except Exception:
+            except TitleOfferHostDeadline:
+                note(method + "_rpc_deadline")
                 # An uncancellable RPC cannot be followed by another.
+                raise Refused("explore_action_receipt") from None
+            except Exception:
+                note(method + "_rpc_refused")
                 raise Refused("explore_action_receipt") from None
             if boolean:
                 if value is True:
                     return True
                 if value is not False:
+                    note(method + "_invalid")
                     raise Refused("explore_action_receipt")
             elif value is not None:
                 return value
             sleep(min(.02, max(0., deadline-monotonic())))
         if not alive():
+            note(method + "_scope_lost")
             raise Refused("explore_action_receipt")
         return None
 
     grant = await_rpc("opening_skip_offer", seconds=offer_seconds)
     if grant is None:
-        return False  # No authorized input, ordinary title wait remains.
+        note("offer_unobserved")
+        return False
     if (type(grant) is not dict or grant.keys() != {"generation", "point", "window"}
             or type(grant["generation"]) is not int or grant["generation"] != 1
             or type(grant["window"]) is not int or not 0 < grant["window"] < 2**32
             or type(grant["point"]) is not list or len(grant["point"]) != 2
-            or any(type(n) is not int or not 0 < n < limit-1 for n,limit in zip(grant["point"],(640,480)))
-            or foreground_owned_client(live.pid) != grant["window"]):
+            or any(type(n) is not int or not 0 < n < limit-1 for n,limit in zip(grant["point"],(640,480)))):
+        note("offer_invalid")
         raise Refused("explore_action_receipt")
+    if foreground_owned_client(live.pid) != grant["window"]:
+        note("offer_foreground_lost")
+        raise Refused("explore_action_receipt")
+    note("offer_observed")
+    hit_failure = None
+    attempt = PointerAttempt()
 
     def hit():
+        nonlocal hit_failure
         try:
             if await_rpc("opening_skip_hit", 1, seconds=1.5, boolean=True) is not True:
+                hit_failure = "hover_unobserved"
                 return False
+            note("hover_observed")
             # A pre-existing dismissal cannot be credited to this host gesture.
-            return waiter.request_call(api.opening_skip_result,1,seconds=.25) is None and alive()
+            if waiter.request_call(api.opening_skip_result,1,seconds=.25) is not None:
+                hit_failure = "prior_result"
+                return False
+            if not alive():
+                hit_failure = "hover_scope_lost"
+                return False
+            return True
         except Exception:
-            # No down and no follow-up RPC after a refused/pending gate.
+            hit_failure = "hover_rpc_refused"
             return False
 
-    if tap_owned_client(live.pid, size=(640,480), point=tuple(grant["point"]),
-                        expected_window=grant["window"], recheck=True, uncoalesced_move=True,
-                        before_press=hit, before_release=lambda: alive() and foreground_owned_client(live.pid)==grant["window"]):
+    def before_release():
+        sleep(.035)  # Existing normal Hy click duration; no native method invocation.
+        return alive() and foreground_owned_client(live.pid)==grant["window"]
+
+    def safe_fallback():
+        # A positive ordinary pointer insertion is not native consumption.
+        # Fall back only if there is no unfinished host RPC or physical pair
+        # and the same live foreground owner remains. Never retry dismissal.
+        safe_input = (attempt.down == "not_attempted" and attempt.up == "not_attempted"
+                      or (attempt.down, attempt.up) == ("queued", "queued"))
+        return (safe_input and waiter.thread is None and alive()
+                and foreground_owned_client(live.pid)==grant["window"])
+
+    error = tap_owned_client(live.pid, size=(640,480), point=tuple(grant["point"]),
+                             expected_window=grant["window"], recheck=True, uncoalesced_move=True,
+                             before_press=hit, before_release=before_release, attempt=attempt)
+    if error:
+        # Only finite code-defined PointerAttempt fields; never raw exceptions.
+        note(hit_failure or "pointer_" + attempt.boundary)
+        if hit_failure in (None, "hover_unobserved") and safe_fallback():
+            note("natural_fallback")
+            return False
         raise Refused("explore_action_receipt")
+    note("host_pair_returned")
     result = await_rpc("opening_skip_result", 1, seconds=3)
+    if result is None:
+        note("callback_unobserved")
+        if safe_fallback():
+            note("natural_fallback")
+            return False
+        raise Refused("explore_action_receipt")
     if (type(result) is not dict or result.keys() != {"generation","status"}
             or type(result["generation"]) is not int or result["generation"] != 1 or result["status"] != "dismissed"):
+        note("callback_invalid")
         raise Refused("explore_action_receipt")
+    note("callback_observed")
     return True
 
 
@@ -400,25 +454,41 @@ def start_hy_original_control(game, profile, progress, diagnostic=None, *, contr
     if profile.get("events") != _HY_POINTER_EVENTS:
         raise Refused("adapter_unavailable")  # Native media projection is not yet admitted.
     waiter = ClosedOfferWaiter()
+    body_error = None
     try:
         device, cwd, exe, already_exited = verified_runtime(game, progress=progress)
         with owned_hy_child(device, cwd, exe, already_exited, progress=progress,
                             ui_only=True, control_catalog=True, **({"opening_skip": True} if opening_skip else {})) as live:
-            dismissed = _dismiss_startup_opening(live, waiter) if opening_skip else False
-            session = OriginalControlCatalog(live, profile, waiter, diagnostic=diagnostic)
-            if dismissed and session.observe()["state"]["fields"] != {"scene": "title", "selection": "none"}:
-                raise Refused("explore_settlement")
-            if opening_skip and diagnostic is not None:
-                key = "opening_dismissed_title_observed" if dismissed else "opening_dismissal_unobserved"
-                diagnostic[key] = diagnostic.get(key, 0) + 1
-            yield session
+            try:
+                dismissed = _dismiss_startup_opening(live, waiter, diagnostic=diagnostic) if opening_skip else False
+                session = OriginalControlCatalog(live, profile, waiter, diagnostic=diagnostic)
+                if opening_skip and session.observe()["state"]["fields"] != {"scene": "title", "selection": "none"}:
+                    raise Refused("explore_settlement")
+                if opening_skip and diagnostic is not None:
+                    key = "opening_dismissed_title_observed" if dismissed else "opening_dismissal_unobserved"
+                    diagnostic[key] = diagnostic.get(key, 0) + 1
+                yield session
+            except Exception as exc:
+                body_error = exc
+                raise
     except Exception as exc:
+        if body_error is not None:
+            if exc is not body_error and diagnostic is not None:
+                diagnostic["original_cleanup_failure"] = _failure("original_cleanup", exc)
+            if isinstance(body_error, Refused):
+                raise body_error from None
+            if diagnostic is not None:
+                diagnostic["original_failure"] = _failure("original_control", body_error)
+            raise Refused("adapter_unavailable") from None
         if isinstance(exc, Refused):
             raise
         raise Refused("adapter_unavailable") from None
     finally:
         if not waiter.reap_after_close():
-            raise Refused("explore_action_receipt")
+            if diagnostic is not None:
+                diagnostic["original_cleanup_failure"] = _failure("original_rpc_cleanup", reason="explore_action_receipt")
+            if body_error is None:
+                raise Refused("explore_action_receipt")
 
 
 class OriginalTitle:
@@ -962,14 +1032,10 @@ def _retained_followup(profile, diagnostics, pair, progress, original, action, *
 
 
 @contextmanager
-def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, progress, pair, natural=None):
+def _guarded_port(factory, diagnostics, progress):
+    """Preserve an owned normal close even when the prepared peer refuses."""
     phase = "port_validate"
     body_error = None
-    advisory = None
-    rhythm_observation = None
-    diagnostics.pop("rhythm_observation", None)
-    diagnostics.pop("semantic_observation", None)
-    pair.clear()
 
     def advance(step):
         nonlocal phase
@@ -977,39 +1043,30 @@ def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         progress(step)
 
     try:
-        options = {"diagnostic": True, "rhythm_entry": True, "natural_window": True} if natural is not None else {}
-        with start_hy_authored_pointer_port(godot, profile, game, port_tree=port_tree,
-                                            project=project, progress=advance, **options) as port:
-            pair["port"] = port
+        with factory(progress=advance) as port:
             try:
                 yield port
-                # The strict explorer refused the left action and the actual
-                # left owner has closed. Only this retained pair's callback counts.
-                if diagnostics.get("owned_close_completed") is True and not diagnostics.get("original_cleanup_failure"):
-                    advisory = pair.get("advisory")
-                    rhythm_observation = pair.get("rhythm")
             except Exception as exc:
                 body_error = exc
-                # The child is parked at the authenticated offer. Request its
-                # existing normal non-action shutdown even on left refusal.
-                # Normal wrapper exit waits for its Godot child to exit too.
+                # The authenticated parked child (including the Windows
+                # console wrapper's actual Godot child) must get its normal
+                # non-action shutdown, even when the other factory refuses.
                 advance("port_abort_close")
                 try:
+                    # Already broken or unparked sessions cannot send X.
+                    # OwnedPort.close() checks that existing gate itself.
                     port.close()
                 except Exception as close_error:
                     diagnostics["port_abort_close_failure"] = _failure(phase, close_error)
                 else:
-                    progress("port_abort_closed")
+                    if port._closed is True:
+                        progress("port_abort_closed")
+                    else:
+                        diagnostics["port_abort_close_failure"] = _failure(phase, reason="explore_action_receipt")
                 raise
-        if advisory is not None and port._closed is True:
-            diagnostics["semantic_observation"] = advisory  # right owner closed as well
-            if rhythm_observation is not None and natural is not None:
-                diagnostics["rhythm_observation"] = _seal_natural_observation(rhythm_observation, natural, port)
     except Exception as exc:
         if body_error is not None:
             if exc is not body_error:
-                # A forced process/temporary-directory cleanup may also fail.
-                # Record it without overwriting the actual compare refusal.
                 diagnostics["port_failure"] = _failure(phase, exc)
                 raise body_error from None
             raise
@@ -1017,6 +1074,29 @@ def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         if isinstance(exc, Refused):
             raise
         raise Refused("adapter_unavailable") from exc
+
+
+@contextmanager
+def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, progress, pair, natural=None):
+    advisory = None
+    rhythm_observation = None
+    diagnostics.pop("rhythm_observation", None)
+    diagnostics.pop("semantic_observation", None)
+    pair.clear()
+    try:
+        options = {"diagnostic": True, "rhythm_entry": True, "natural_window": True} if natural is not None else {}
+        factory = partial(start_hy_authored_pointer_port, godot, profile, game,
+                          port_tree=port_tree, project=project, **options)
+        with _guarded_port(factory, diagnostics, progress) as port:
+            pair["port"] = port
+            yield port
+            if diagnostics.get("owned_close_completed") is True and not diagnostics.get("original_cleanup_failure"):
+                advisory = pair.get("advisory")
+                rhythm_observation = pair.get("rhythm")
+        if advisory is not None and port._closed is True:
+            diagnostics["semantic_observation"] = advisory
+            if rhythm_observation is not None and natural is not None:
+                diagnostics["rhythm_observation"] = _seal_natural_observation(rhythm_observation, natural, port)
     finally:
         pair.clear()
 
@@ -1095,12 +1175,12 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
                                    **({"control_identity": True} if control_identity else {}),
                                    **({"opening_skip": True} if opening_skip else {}))
             right_factory = (partial(start_hy_authored_control_identity_port, godot, profile, game,
-                                     port_tree=tree, dfm_source_sha=EXE_SHA256, project=root, progress=progress)
+                                     port_tree=tree, dfm_source_sha=EXE_SHA256, project=root)
                              if control_identity else
                              partial(start_hy_authored_pointer_port, godot, profile, game,
-                                     port_tree=tree, project=root, progress=progress, diagnostic=True,
+                                     port_tree=tree, project=root, diagnostic=True,
                                      album_entry=True, rhythm_entry=True))
-            report = explore(profile, left_factory, right_factory,
+            report = explore(profile, left_factory, partial(_guarded_port, right_factory, diagnostic, progress),
                              # Initial 55-minute dispatch budget; the shared
                              # explorer still chooses actions and reports its frontier.
                              max_edges=8, max_depth=3, prepare_right_first=True, continuous=True,
@@ -1129,7 +1209,9 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
 
     # Preserve the explorer's report and native evidence even if a later
     # owned cleanup refuses. The process exit still fails closed.
-    if failure or cleanup_failure:
+    if (failure or cleanup_failure or diagnostic.get("original_cleanup_failure")
+            or diagnostic.get("port_abort_close_failure")
+            or (diagnostic.get("port_failure") or {}).get("phase") in PORT_CLEANUP_PHASES):
         code = 2
     result = {"comparison": report, "native": diagnostic}
     if failure:
