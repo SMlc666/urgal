@@ -178,28 +178,27 @@ class Release:
         _require(response.read(1) == b"", stage)
         self._in_budget()
 
-    def assets(self):
-        # The additional native bundles always require the fixed repository
-        # to remain private. Check before requesting their Release metadata.
-        # Preserve the already deployed Siglus transport's existing contract.
-        if self.bundle != SIGLUS_BUNDLE:
-            with self._get(API, f"/repos/{REPOSITORY}", "application/vnd.github+json") as response:
-                _require(response.status == 200 and response.getheader("Content-Encoding") in (None, "identity"),
-                         "PRIVATE_REPOSITORY_UNAVAILABLE")
-                raw = response.read(META_LIMIT + 1)
-            _require(type(raw) is bytes and 0 < len(raw) <= META_LIMIT, "PRIVATE_REPOSITORY_METADATA")
-            doc = _json(raw)
-            _require(type(doc) is dict and doc.get("full_name") == REPOSITORY
-                     and doc.get("private") is True and doc.get("visibility") == "private", "PRIVATE_REPOSITORY_REQUIRED")
-        with self._get(API, f"{BASE}/tags/{self.bundle.tag}", "application/vnd.github+json") as response:
+    def _private_repository(self):
+        with self._get(API, f"/repos/{REPOSITORY}", "application/vnd.github+json") as response:
+            _require(response.status == 200 and response.getheader("Content-Encoding") in (None, "identity"),
+                     "PRIVATE_REPOSITORY_UNAVAILABLE")
+            raw = response.read(META_LIMIT + 1)
+        _require(type(raw) is bytes and 0 < len(raw) <= META_LIMIT, "PRIVATE_REPOSITORY_METADATA")
+        doc = _json(raw)
+        _require(type(doc) is dict and doc.get("full_name") == REPOSITORY
+                 and doc.get("private") is True and doc.get("visibility") == "private", "PRIVATE_REPOSITORY_REQUIRED")
+
+    def _release_doc(self, target):
+        with self._get(API, target, "application/vnd.github+json") as response:
             _require(response.status == 200 and response.getheader("Content-Encoding") in (None, "identity"),
                      "RELEASE_UNAVAILABLE")
             raw = response.read(META_LIMIT + 1)
         _require(type(raw) is bytes and 0 < len(raw) <= META_LIMIT, "RELEASE_METADATA")
-        doc = _json(raw)
-        _require(type(doc) is dict and doc.get("tag_name") == self.bundle.tag and doc.get("draft") is False
-                 and type(doc.get("assets")) is list and 1 < len(doc["assets"]) <= MAX_PARTS + 1,
-                 "RELEASE_IDENTITY")
+        return _json(raw)
+
+    def _asset_rows(self, doc):
+        _require(type(doc) is dict and type(doc.get("assets")) is list
+                 and 1 < len(doc["assets"]) <= MAX_PARTS + 1, "RELEASE_IDENTITY")
         rows = {}
         ids = set()
         for row in doc["assets"]:
@@ -211,6 +210,15 @@ class Release:
             rows[name] = row
             ids.add(aid)
         return rows
+
+    def assets(self):
+        # Preserve the published reader and existing Siglus behavior.
+        if self.bundle != SIGLUS_BUNDLE:
+            self._private_repository()
+        doc = self._release_doc(f"{BASE}/tags/{self.bundle.tag}")
+        _require(type(doc) is dict and doc.get("tag_name") == self.bundle.tag
+                 and doc.get("draft") is False, "RELEASE_IDENTITY")
+        return self._asset_rows(doc)
 
     def fetch(self, row, size, pin, write, stage):
         _require(row["size"] == size and row.get("digest") in (None, "sha256:" + pin), stage)
@@ -558,6 +566,16 @@ def _run_port(target, workspace):
         sys.path.remove(runtime)
 
 
+def _trusted_main(env):
+    owner = env.get("GITHUB_REPOSITORY_OWNER")
+    _require(env.get("GITHUB_REPOSITORY") == "SMlc666/urgal"
+             and env.get("GITHUB_REF") == "refs/heads/main"
+             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+             and env.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
+             and owner == "SMlc666" and env.get("GITHUB_ACTOR") == owner
+             and env.get("GITHUB_TRIGGERING_ACTOR") == owner, "TRUSTED_MAIN_REQUIRED")
+
+
 def main():
     started = monotonic()
     token = os.environ.pop(TOKEN_ENV, "")
@@ -572,13 +590,7 @@ def main():
     launch = inner or port
     label = "SIGLUS_PORT_NORMAL=" if port else "SIGLUS_INNER_DIRECT="
     try:
-        owner = os.environ.get("GITHUB_REPOSITORY_OWNER")
-        _require(os.environ.get("GITHUB_REPOSITORY") == "SMlc666/urgal"
-                 and os.environ.get("GITHUB_REF") == "refs/heads/main"
-                 and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-                 and os.environ.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
-                 and owner == "SMlc666" and os.environ.get("GITHUB_ACTOR") == owner
-                 and os.environ.get("GITHUB_TRIGGERING_ACTOR") == owner, "TRUSTED_MAIN_REQUIRED")
+        _trusted_main(os.environ)
         _require(preflight in ("", "false", "true"), "NORMAL_PREFLIGHT_MODE")
         _require(direct in ("", "false", "true") and port_mode in ("", "false", "true")
                  and sum((siglus, inner, port)) <= 1, "NORMAL_INNER_MODE")
