@@ -194,3 +194,8 @@ selects only the left offer. The tests use generated memory and
 normal-wire fixtures; they do not establish the x86 inline
 relocation, real game tree geometry, runtime receipt, rendering or
 original/port parity. Those require the actual admitted Windows run.
+The existing owned installer and session return only bounded fixed
+`left_lifecycle` stage enums when native startup or a hook is refused;
+actual original frame/catalog/action acceptance remains independently
+qualified. The failure stage does not disclose paths, exception strings,
+addresses, guest memory, or script/media output.
