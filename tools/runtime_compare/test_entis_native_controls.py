@@ -24,8 +24,9 @@ CONFIG = {"scene": "front_modal", "modal_depth": 1, "modal_kind": "config"}
 
 
 class RPC:
-    def __init__(self, *, deny=None):
+    def __init__(self, *, deny=None, accepted_progress="released"):
         self.gen, self.state, self.phase, self.deny = 1, TITLE, "idle", deny
+        self.accepted_progress = accepted_progress
         self.enabled = ["config"]
         self.requests = []
 
@@ -65,7 +66,7 @@ def native(rpc, *, foreground=7, owns=True, progress=lambda _: None):
         if not before_release():
             return "no-down"
         if rpc.deny == "accepted_timeout":
-            rpc.phase = "released"
+            rpc.phase = rpc.accepted_progress
         else:
             rpc.phase = "accepted"
             rpc.gen += 1
@@ -161,6 +162,22 @@ class EntisNativeControlsTests(unittest.TestCase):
                     with session.actions["config"]():
                         self.fail("timeout is never an accepted action trace")
                 self.assertEqual(phases, ["native_wait_"+gate+"_timeout"])
+
+    def test_accepted_wait_uses_only_existing_finite_native_receipt_progress(self):
+        for value, expected in (
+            ("release_allowed", "release_entry"), ("release_open", "release_close"),
+            ("release_closed", "command_produce"), ("produced", "command_consume"),
+            ("consumed", "successor"), ("PRIVATE PROVIDER VALUE", "accepted"),
+            ({"private": "value"}, "accepted"),
+        ):
+            with self.subTest(expected=expected):
+                phases=[]
+                session=native(RPC(deny="accepted_timeout", accepted_progress=value), progress=phases.append)
+                session.observe()
+                with self.assertRaises(Refused):
+                    with session.actions["config"]():
+                        self.fail("progress cannot substitute for acceptance")
+                self.assertEqual(phases, ["native_wait_"+expected+"_timeout"])
 
     def test_hung_rpc_retires_session_without_another_call(self):
         from time import monotonic
