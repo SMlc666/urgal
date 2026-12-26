@@ -1,7 +1,10 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$Scratch, [switch]$CheckSiglus)
+param([Parameter(Mandatory=$true)][string]$Scratch, [switch]$CheckSiglus,
+    [switch]$PrepareStrictSiglus)
 
 $ErrorActionPreference = 'Stop'
+if ($CheckSiglus -and $PrepareStrictSiglus) { throw 'Choose one Windows Siglus mode.' }
+$prepared = $false
 $workspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $Scratch = [System.IO.Path]::GetFullPath($Scratch)
 if ($Scratch -eq $workspace -or $Scratch.StartsWith("$workspace\", [StringComparison]::OrdinalIgnoreCase) -or
@@ -52,11 +55,38 @@ try {
     $build = Join-Path $Scratch 'native'
     & cmake -S native -B $build -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF -DBUILD_TESTING=ON
     Require-Success 'Configure Windows native bridge'
-    & cmake --build $build --config Release --target urgal_native test_entis_codec --parallel 4
+    $targets = @('urgal_native')
+    if (-not $PrepareStrictSiglus) { $targets += 'test_entis_codec' }
+    & cmake --build $build --config Release --target @targets --parallel 4
     Require-Success 'Build Windows native bridge'
 
     $env:TEMP = $Scratch
     $env:TMP = $Scratch
+    $bin = Join-Path $workspace 'native/bin/windows'
+    New-Item -ItemType Directory -Path $bin -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $build 'Release/urgal_native.dll') -Destination $bin
+
+    function Build-SiglusCore([switch]$Strict) {
+        $production = Join-Path $Scratch 'siglus-production-target'
+        $flags = @()
+        if ($Strict) { $flags = @('--features', 'configured-only-resources') }
+        & cargo build --locked --release --no-default-features --lib --manifest-path native/cores/siglus/Cargo.toml --target-dir $production @flags
+        Require-Success 'Build production Windows Siglus core'
+        $core = Join-Path $production 'release/urgal_siglus_core.dll'
+        Copy-Item -LiteralPath $core -Destination $bin
+        & py -3.12 -B -c 'import ctypes, sys; assert hasattr(ctypes.CDLL(sys.argv[1]), "urgal_core_get_api")' (Join-Path $bin 'urgal_siglus_core.dll')
+        Require-Success 'Check production core export'
+    }
+
+    if ($PrepareStrictSiglus) {
+        # The same reviewed normal product build, before private inputs are
+        # supplied. Only this explicit opt-in excludes automatic recovery.
+        Build-SiglusCore -Strict
+        $prepared = $true
+        Write-Output 'WINDOWS_SIGLUS_CONFIGURED_CORE=PASS EXPORT=VERIFIED ORIGINAL_DATA=NOT_RUN'
+        return
+    }
+
     $entisTest = Join-Path $build 'Release/test_entis_codec.exe'
     $readerReceipt = & $entisTest 2>&1
     Require-Success 'Read and seek on a split-width Windows fixture'
@@ -66,10 +96,6 @@ try {
     })) {
         throw 'The Windows volume did not produce the required sparse Reader receipt.'
     }
-    $bin = Join-Path $workspace 'native/bin/windows'
-    New-Item -ItemType Directory -Path $bin -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $build 'Release/urgal_native.dll') -Destination $bin
-
     function Run-Suite([string]$Script, [string]$PassPrefix, [string[]]$Tail=@()) {
         # Always print the child receipt, even when its exit code is nonzero.
         $PSNativeCommandUseErrorActionPreference = $false
@@ -111,12 +137,8 @@ try {
     if ($CheckSiglus) {
         # Reuse the already imported project and compiled native host. The
         # generated fixture builder is separate from the production Rust DLL.
-        $production = Join-Path $Scratch 'siglus-production-target'
         $fixtures = Join-Path $Scratch 'siglus-fixtures-target'
-        & cargo build --locked --release --no-default-features --lib --manifest-path native/cores/siglus/Cargo.toml --target-dir $production
-        Require-Success 'Build production Windows Siglus core'
-        $core = Join-Path $production 'release/urgal_siglus_core.dll'
-        Copy-Item -LiteralPath $core -Destination $bin
+        Build-SiglusCore
         & cargo build --locked --release --features test-fixtures --bin siglus_fixture_gen --manifest-path native/cores/siglus/Cargo.toml --target-dir $fixtures
         Require-Success 'Build separate generated Siglus fixture tool'
         $game = Join-Path $Scratch 'siglus-generated-game'
@@ -135,8 +157,21 @@ try {
         if (-not ($receipt | Where-Object { $_.ToString() -cmatch '^WINDOWS_SIGLUS_NORMAL=PASS CORE_EXPORT=VERIFIED LAUNCHER=RUNNING VIEWPORT_RECT=VISIBLE OPTICAL_RECT=(VISIBLE|NOT_OBSERVED) ORIGINAL_DATA=NOT_RUN$' })) {
             throw 'Ordinary graphical Windows Siglus launch did not emit its required receipt.'
         }
+        # Exercise the exact same configured-only DLL and ordinary port
+        # worker used by the private opt-in, with authored silent fixtures.
+        Build-SiglusCore -Strict
+        $env:URGAL_WINDOWS_SIGLUS_STRICT = 'true'
+        Push-Location -LiteralPath (Join-Path $workspace 'tools/runtime_compare')
+        try {
+            $receipt = & py -3.12 -B -m unittest test_windows_client_pixels.NormalWindowsSiglus.test_strict_port_on_generated_data 2>&1
+            $code = $LASTEXITCODE
+            $receipt | ForEach-Object { Write-Output ([string]$_) }
+            if ($code -ne 0 -or -not ($receipt | Where-Object { $_.ToString() -ceq 'WINDOWS_SIGLUS_CONFIGURED_PORT=PASS NORMAL=RUNNING MALFORMED=REFUSED ORIGINAL_DATA=NOT_RUN' })) {
+                throw 'Configured-only Windows port did not prove ordinary startup and refusal.'
+            }
+        } finally { Pop-Location }
     }
 } finally {
     Pop-Location
-    Remove-Item -LiteralPath $Scratch -Force -Recurse
+    if (-not $prepared) { Remove-Item -LiteralPath $Scratch -Force -Recurse }
 }

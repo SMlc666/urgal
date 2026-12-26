@@ -619,6 +619,35 @@ class NormalStartBridge(unittest.TestCase):
         self._actual("outer", OUTER_ONLY)
 
 
+class PortReceiptTests(unittest.TestCase):
+    def test_only_owned_normal_startup_markers_and_finite_refusals_leave_log(self):
+        from run_siglus_inner_direct import _port_status, _valid_result
+        with TemporaryDirectory() as work:
+            log = Path(work) / "log"
+            self.assertEqual(_port_status(log), "not_observed")
+            prefix = b"ERROR: Could not start siglus: create_instance: core create failed with status -2: urgal_siglus_core: Siglus open failed: "
+            running = b"[Urgal] Running [siglus] generated_canary"
+            for raw, status in (
+                (b"prefix " + running, "not_observed"),
+                (running, "running"),
+                (prefix + b"Gameexe.dat requires explicit resource configuration", "configuration_required"),
+                (prefix + b"Scene.pck requires valid explicit resource configuration", "configuration_required"),
+                (prefix + b"invalid or unreadable explicit resource configuration", "configuration_invalid"),
+                (prefix + b"gameexe header decode failed", "resource_decode_failed"),
+                (prefix + b"unclassified generated canary", "startup_refused"),
+                (running + b"\n" + prefix + b"private canary", "conflicting"),
+            ):
+                with self.subTest(status=status):
+                    log.write_bytes(raw + b"\n")
+                    self.assertEqual(_port_status(log), status)
+        base = "process_created identity=verified window=visible state=running_at_cutoff exit_code=none dialog_reason=not_observed frame="
+        self.assertTrue(_valid_result(base + "visible_client_pixels launch=running", True))
+        self.assertTrue(_valid_result(base + "not_observed launch=configuration_required", True))
+        self.assertFalse(_valid_result(base + "visible_client_pixels launch=startup_refused", True))
+        self.assertFalse(_valid_result(base + "not_observed launch=private_canary", True))
+        self.assertFalse(_valid_result(base + "not_observed launch=running"))
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 6 and sys.argv[1] == "--generated-worker":
         # This generated test worker waits for the existing parent's Job

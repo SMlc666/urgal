@@ -1,7 +1,9 @@
 import ctypes
 import os
 from pathlib import Path
+import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 import unittest
 
@@ -225,3 +227,25 @@ class NormalWindowsSiglus(unittest.TestCase):
         self.assertFalse((game / "key.toml").exists(), "Unexpected new key configuration in generated fixture")
         optical = "VISIBLE" if qualified else "NOT_OBSERVED"
         print(f"WINDOWS_SIGLUS_NORMAL=PASS CORE_EXPORT=VERIFIED LAUNCHER=RUNNING VIEWPORT_RECT=VISIBLE OPTICAL_RECT={optical} ORIGINAL_DATA=NOT_RUN")
+
+    @unittest.skipUnless(os.environ.get("URGAL_WINDOWS_SIGLUS_STRICT") == "true",
+                         "configured-only production core is not staged")
+    def test_strict_port_on_generated_data(self):
+        from run_siglus_inner_direct import run_port
+        root = Path(os.environ["URGAL_WINDOWS_SIGLUS_WORKSPACE"]).resolve(strict=True)
+        godot = Path(os.environ["URGAL_WINDOWS_SIGLUS_GODOT"]).resolve(strict=True)
+        game = Path(os.environ["URGAL_WINDOWS_SIGLUS_FIXTURE"]).resolve(strict=True)
+        self.assertEqual({p.name for p in game.iterdir()}, {"Scene.pck", "Gameexe.dat"})
+        with TemporaryDirectory(dir=game.parent) as scratch:
+            session = Path(scratch).resolve(strict=True)
+            running = run_port(godot, root, game, session / "valid-session", seconds=15)
+            self.assertRegex(running, r"^process_created identity=verified window=visible state=running_at_cutoff exit_code=none dialog_reason=not_observed frame=(?:not_observed|visible_client_pixels) launch=running$")
+            malformed = session / "malformed"
+            shutil.copytree(game, malformed)
+            # Same invalid dummy length as the generated native ABI test.
+            (malformed / "key.toml").write_text("key = [0]\n", encoding="utf-8")
+            refused = run_port(godot, root, malformed, session / "invalid-session", seconds=15)
+            self.assertRegex(refused, r"^process_created identity=verified window=visible state=running_at_cutoff exit_code=none dialog_reason=not_observed frame=not_observed launch=configuration_invalid$")
+        self.assertFalse((game / "key.toml").exists())
+        self.assertFalse((root / "override.cfg").exists())
+        print("WINDOWS_SIGLUS_CONFIGURED_PORT=PASS NORMAL=RUNNING MALFORMED=REFUSED ORIGINAL_DATA=NOT_RUN")
