@@ -176,13 +176,13 @@ class OwnedClosedRefusalTests(unittest.TestCase):
     def test_late_verified_refusal_keeps_its_phase_without_sealing_prior_windows(self):
         valid = {"kind": "refused", "nonce": _NONCE, "step": 2, "phase": "port_settlement"}
         port = self.port(valid, step=2)
-        port.broken, port._close_only, port._issued_window = True, False, True
+        port.broken, port._close_only = True, False
         port._closed = False
         with self.assertRaisesRegex(OwnedPortFailure, "^port_settlement$"):
             port._reply("action", set())
         port.close()  # Direct close still does not try another command.
         with self.assertRaisesRegex(OwnedPortFailure, "^port_settlement$"):
-            port._verify_managed_close()
+            port.verify_retained_close()
         self.assertFalse(port._closed)
 
     @staticmethod

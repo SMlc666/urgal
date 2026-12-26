@@ -422,9 +422,15 @@ class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
                 self.assertEqual(right._closed, not refuse)
                 self.assertEqual(report["status"], "not_run", report)
                 if refuse:
-                    self.assertEqual(report["results"], [{"path": (), "status": "not_run",
-                                           "first": {"kind": "explore_action_receipt"}}], report)
-                    self.assertEqual(report["frontier"], [{"at": (), "kind": "blocked_branch"}])
+                    self.assertEqual(report["results"], [
+                        {"path": (), "status": "not_run", "first": {"kind": "explore_action_receipt"}},
+                        {"path": ("start", "advance"), "status": "not_run",
+                         "first": {"kind": "explore_settlement", "side": "right"}},
+                    ], report)
+                    self.assertEqual(report["frontier"], [
+                        {"at": (), "kind": "blocked_branch"},
+                        {"at": ("start", "advance"), "kind": "blocked_branch"},
+                    ], report)
                 else:
                     self.assertTrue(left._closed)
                     self.assertEqual([row["action_window_status"] for row in report["results"][1:]],
