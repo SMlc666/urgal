@@ -74,6 +74,60 @@ class CanvasWireTests(unittest.TestCase):
         with self.assertRaisesRegex(TraceError,"perform_tail_unverified"):
             validate(header,result["records"])
 
+    def test_sparse_row_paint_requires_same_completed_perform_and_independent_optics(self):
+        from compare_hy_first_l_frames import validate, summarize_keyed_observation, TraceError
+        # Distinct values represent generated independent pixel matches; no
+        # record geometry is passed to the matcher.
+        class Optics:
+            def displacement(self, _layout, data, _cursor):
+                return {0: 0, 1: 16, 2: 12, 3: 0}.get(data[0])
+
+        def packet(paints, *, deferred=False, values=(0,1,2,3), no_optics=False, tail=None):
+            c = CanvasCollector(None if no_optics else Optics(), defer_optics=deferred, observe_perform_tail=True)
+            def frame(seq, t, entries=None, paint=None):
+                extra = {} if entries is None else {"perform_tail": entries}
+                if paint is not None:
+                    extra["row_paint"] = paint
+                m = message("frame", t, "rgb565le", seq=seq, **extra)
+                m["payload"]["pcm_cursor"] = 4410 + seq*441
+                c.accept(m, bytes([values[seq],0]) * ROI_PIXELS)
+            frame(0,10)
+            c.accept(anchor("input_received",100),None)
+            c.accept(anchor("judgment",110,score_delta=35),None)
+            entries = [[[0,1,0,4]],[[1,3,4,1]],[]] if tail is None else tail
+            for i,t in enumerate((120,150,200110),1):
+                frame(i,t,entries[i-1],paints[i-1])
+            c.accept(anchor("window_end",200110),None)
+            result=c.packet()
+            self.assertEqual(result,c.packet(), "deferred witness remains immutable on repeated packet read")
+            return result
+
+        # First hit list was drawn at state5, then its single delivered tick
+        # decremented the row to4; next list draws state4 before decrementing.
+        for deferred in [False,True]:
+            base=packet([None,None,None],deferred=deferred)
+            positive=packet([[0,5],[1,4],[1,1]],deferred=deferred)
+            head={k:v for k,v in base.items() if k!="records"}
+            self.assertEqual(validate(head,positive["records"]),validate(head,base["records"]))
+            self.assertEqual([r["row_paint"] for r in positive["records"] if "row_paint" in r],[[0,5],[1,4]])
+            summary=summarize_keyed_observation(positive,None)
+            self.assertEqual(summary["original_perform_tail"]["row_paint"],"verified_frames")
+            self.assertEqual(summary["original_perform_tail"]["paint_frames"],
+                             [[1,0,5,10,0],[2,1,4,40,1]])
+            self.assertEqual({k:v for k,v in summary.items() if k!="original_perform_tail"},
+                {k:v for k,v in summarize_keyed_observation(base,None).items() if k!="original_perform_tail"})
+            for bad in [[[0,4],[0,5],[1,1]], [[0,True],{},None], [[1,4],[2,4],[1,1]]]:
+                self.assertEqual(packet(bad,deferred=deferred),base)
+            unmatched=packet([[0,5],[1,4],None],deferred=deferred,values=(0,2,1,3))
+            self.assertNotIn("row_paint",json.dumps(unmatched))
+        self.assertNotIn("row_paint",json.dumps(packet([[0,5],[1,4],None],no_optics=True)))
+        gap=packet([[0,5],[1,4],None],tail=[[[0,1,0,4]],[[2,3,4,1]],[]])
+        self.assertNotIn("row_paint",json.dumps(gap));self.assertNotIn("perform_tail",json.dumps(gap))
+        forged=packet([[0,5],[1,4],None])
+        next(r for r in forged["records"] if r.get("row_paint")==[1,4])["row_paint"]=[0,5]
+        with self.assertRaisesRegex(TraceError,"perform_tail_unverified"):
+            validate({k:v for k,v in forged.items() if k!="records"},forged["records"])
+
     def test_bad_shape_gap_stale_or_unattributed_score_fails_closed(self):
         branches = [(message("frame", 11, seq=2), None),
                     (message("frame", 9, seq=1), None),
@@ -344,12 +398,16 @@ class CanvasWireTests(unittest.TestCase):
             LETTER, STEM, _CLEF_MARKS, _clef_canvas, StagedClefCompositorTests, models, sample)
 
         def collect(*, enabled=True, pin=True, score=35, scope=(20000,25000),
-                    excursion=True, corrupt=False, other_x_witness=False):
+                    excursion=True, corrupt=False, other_x_witness=False, row_witness=False):
             optics = models()
             staged = StagedClefCompositorTests.model()
             if pin:
                 optics.clef_composite = staged
-            c = CanvasCollector(optics,defer_optics=True,keyed_optics_diagnostics=enabled)
+            c = CanvasCollector(optics,defer_optics=True,keyed_optics_diagnostics=enabled,
+                                observe_perform_tail=row_witness)
+            direct = []
+            tails = [None,[[0,0,0,5]],[[1,1,5,4],[2,0,4,4]],[[3,1,4,3],[4,0,3,3]],
+                     [[5,1,3,2],[6,0,2,2]],[[7,1,2,1],[8,0,1,1]],[[9,0,1,1]],[[10,0,1,1]]]
             for i,(t,x,dy,phase) in enumerate(((0,242,0,2),(30000,240,16,6),
                     (60000,238,12,6),(90000,237,8,6),(120000,235,4,6),
                     (150000,229,0,6),(180000,226,0,6),(210000,223,0,2))):
@@ -360,7 +418,13 @@ class CanvasWireTests(unittest.TestCase):
                     dy = 0
                 changed = {(233,350):(8,9,12)} if corrupt and i == 5 else None
                 crop = _clef_canvas("bgr24",[(x,dy,LETTER,STEM)],phase,_CLEF_MARKS,changes=changed)
-                row = message("frame",t,"bgr24",seq=i)
+                extra = {}
+                if row_witness and i:
+                    tail = tails[i]
+                    extra = {"perform_tail": tail, "row_paint": [tail[-1][0],1+dy//4]}
+                    if optics.displacement("bgr24",crop,sample(x)) == dy:
+                        direct.append(i)
+                row = message("frame",t,"bgr24",seq=i,**extra)
                 row["payload"]["pcm_cursor"] = sample(x)
                 c.accept(row,crop)
             c.accept(anchor("window_end",210000),None)
@@ -373,10 +437,20 @@ class CanvasWireTests(unittest.TestCase):
             for private in ("pcm_cursor","matched_overwrite","clef_composite","optical-witness","bgr24"):
                 self.assertNotIn(private,text)
             trial = analyze(validate({k:v for k,v in pack.items() if k != "records"},pack["records"]))
+            if row_witness:
+                painted = [r["seq"] for r in pack["records"] if "row_paint" in r]
+                recovered = [r["seq"] for r in pack["records"] if r["kind"]=="frame"
+                             and r["seq"]!=0 and "note_dy" in r and r["seq"] not in direct]
+                self.assertEqual(painted,direct)
+                self.assertEqual(len(recovered),2)
+                self.assertTrue(set(recovered).isdisjoint(painted))
             return trial,probe.call_count
 
         positive, calls = collect()
         self.assertEqual((positive["motion"],calls),("observed_excursion_return",2))
+        attributed, calls = collect(row_witness=True)
+        self.assertEqual(attributed,positive)
+        self.assertEqual(calls,2)
         for kwargs in (
                 {"enabled":False}, {"pin":False}, {"scope":None}, {"scope":(20000,25001)},
                 {"score":8}, {"excursion":False}, {"corrupt":True}, {"other_x_witness":True},

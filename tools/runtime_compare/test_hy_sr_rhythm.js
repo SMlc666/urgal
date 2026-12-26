@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_rhythm.js'), 'utf8');
 
-function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, observed = false, clockFailure = '', retained = false, rpcArgs = null, coarseReads = null} = {}) {
+function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportunity = false, keyed = false, observed = false, clockFailure = '', retained = false, rpcArgs = null, coarseReads = null, rowWitness=false} = {}) {
     const mem = new Map(), hooks = new Map(), results = [];
     const byte = (p, v) => { mem.set(p, v & 255); };
     const read = p => {
@@ -102,18 +102,24 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
             throw new Error('unmodeled native API');
         };
     }
-    const judgments = [], frames = [];
-    let handoffCallback, canvasActive = true;
+    const judgments = [], frames = [], witnessFrames = [];
+    let handoffCallback, canvasActive = true, witnessFactory = 0, witnessAttached = false;
+    if(rowWitness) v.hySrRowPaint = (scopeFor,sameLive) => {
+        witnessFactory++;
+        return {begin(){},finish(s,after){
+            if(s && sameLive(s)) witnessFrames.push([s.ordinal,s.ticks,s.before,after,s.ebp,s.index,s.thread]);
+        }};
+    };
     if (captureCanvas) {
         v.hySrCanvasTrace = () => ({now:() => qpc, active:() => canvasActive, judgment:(...args) => judgments.push(args),
             frame:record => frames.push(JSON.parse(JSON.stringify(record)))});
-        v.hySrCanvas = (_now, _enabled, queue) => {
-            handoffCallback = queue;
+        v.hySrCanvas = (_now, _enabled, queue, _stage, witness) => {
+            handoffCallback = queue; witnessAttached=!!witness;
             return () => []; // Generated context: no native drawing or input.
         };
     }
-    const handoff = (crop = true, tid = 11) =>
-        handoffCallback({kind:'frame',seq:frames.length,t_us:++qpc}, crop ? {} : null, tid);
+    const handoff = (crop = true, tid = 11, paint) =>
+        handoffCallback({kind:'frame',seq:frames.length,t_us:++qpc,...(paint ? {row_paint:paint} : {})}, crop ? {} : null, tid);
     vm.runInNewContext(source,v);
     // The exact Frida RPC dispatcher appends no-binary requests' null
     // data after the host's declared arguments, not JS undefined.
@@ -221,6 +227,7 @@ function setup(overrides = {}, alter = () => {}, {captureCanvas = false, opportu
     }
     return {start,frame,enter,key,miss,results,word,byte,prerun,installed,progress:v.rpc.exports.progress,
         UNIT, EBP, CHART, SLICE,lane,clock,observeFrame,observeWindow,finishWindow,playedL,judgments,frames,handoff,
+        witnessFrames,witnessFactory,witnessAttached,
         closeCanvas: () => { canvasActive = false; },
         installStatus:v.rpc.exports.installStatus,
         setForeground: next => { hwnd = next; }};
@@ -573,8 +580,8 @@ test('same verified Perform row reports delivered tick bucket and actual post-st
     assert.equal(strict.results.at(-1).fields.keyed_receipt.hit_phase,undefined);
 });
 
-function observedTail(hit = {}, observed = true) {
-    const f = setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true,observed});
+function observedTail(hit = {}, observed = true, rowWitness=false) {
+    const f = setup({},undefined,{captureCanvas:true,opportunity:true,keyed:true,observed,rowWitness});
     f.endStart = f.start();
     f.observeFrame(f.clock-1600,3);
     f.observeFrame(f.clock-600,3);
@@ -610,6 +617,24 @@ test('only completed native follow-up Performs are carried by the existing obser
     assert.equal(JSON.stringify(f.results),result);
     assert.equal(JSON.stringify(f.judgments),judgment);
     assert.equal(f.progress(),'complete');
+});
+
+test('existing rhythm admission forwards only the latest completed same-handoff row candidate',()=>{
+    const f=observedTail({},true,true);
+    assert.equal(f.witnessFactory,1);assert(f.witnessAttached);
+    f.handoff(true,11,[0,5]);
+    f.handoff(true,11,[0,5]); // No completed new Perform, no replay.
+    const one=f.frame(undefined,undefined,1);f.word(f.CHART+0x18,4);one();
+    const two=f.frame(undefined,undefined,1);f.word(f.CHART+0x18,3);two();
+    f.handoff(true,11,[1,5]); // Earlier sealed list in same multi-update handoff.
+    const three=f.frame(undefined,undefined,1);f.word(f.CHART+0x18,2);three();
+    f.handoff(true,11,[3,3]);
+    assert.deepEqual(f.frames.map(r=>r.row_paint),[[0,5],undefined,undefined,[3,3]]);
+    assert.deepEqual(f.witnessFrames,[[0,0,5,5,f.EBP,0,11],[1,1,5,4,f.EBP,0,11],
+        [2,1,4,3,f.EBP,0,11],[3,1,3,2,f.EBP,0,11]]);
+    const ordinary=observedTail({},false,true);
+    assert.equal(ordinary.witnessFactory,0);assert(!ordinary.witnessAttached);
+    ordinary.handoff(true,11,[0,5]);assert.equal(ordinary.frames[0].row_paint,undefined);
 });
 
 test('observed follow-up refuses unknown identity, lifetime, unfinished or unbounded visits without changing the optical frame', () => {

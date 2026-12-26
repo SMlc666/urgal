@@ -118,6 +118,43 @@ The terminal input, score, poll and judgment observers stay closed. This
 records delivered ticks and actual row-state reads, **not** proof of tick
 consumption, corresponding row paint, animation rate or parity.
 
+The same observed-only original packet may additionally carry a sparse
+`row_paint: [perform_ordinal, pre_decrement_draw_state]` on a frame.
+This candidate is emitted only after an exact native count-clear,
+completed row/slot list, both full target stem and letter blits into the
+same owned scratch, and complete successful dirty-copy coverage of
+that target in the existing handoff. See HY_RHYTHM_WIRE.md for ABI
+and refusal details. It must name the last completed Perform in this
+handoff, with the expected pre-decrement state (5 on the hit, then the
+previous native row-state), verified state transition, and a matching
+independent full-glyph/stem optical displacement. The host strips
+unmatched or malformed candidates rather than removing the independent
+optics or otherwise valid Perform tail. A forged sealed candidate is
+refused. A successful candidate is not an assertion that every frame
+was qualified, or that both input edges were the same physical event.
+
+The existing `original_perform_tail` keeps `row_paint: unverified`
+when no candidates qualify; otherwise it reports `verified_frames`
+and sparse `paint_frames` rows
+`[handoff_seq, perform_ordinal, draw_state, judgment_relative_us,
+cumulative_delivered_ticks_before_perform]`. No raw geometry, absolute
+time, pointers or pixels are exported. This is a same-original-process
+paint attribution, not proof of cross-engine timing or actual physical
+presentation. In particular, the first *observed* baseline-composed
+frame need not be the first physical baseline. Existing motion and
+strict comparison status are untouched. A complete actual stock witness
+and corresponding Godot paint intervals remain required to close #688. The earlier actual run 51937995332 observed
+34 completed native Performs with state 5→4→3→2→1: positive EDX=1
+at ordinals 1, 6, 12 and 17 decrement the row; three later positive
+deliveries (22, 28, 33) clamp at 1. The two actual optical return
+brackets overlap in that run, unlike the prior observed later Godot
+return. No native row paint had been linked then. Godot's 20 Hz
+`musicu_anim_tick` updates the lamp counter only; production CPU
+submission is outside that branch. The actual generated strict
+trajectory still submits all five 16/12/8/4/0 poses through the
+normal player at one logical tick per delivery. No animation-rate
+correction is justified by these independent samples.
+
 When first change and return do not resolve a difference, equal ordered
 displacement changes still need a timing check at the interior phases.
 Two qualified traces can traverse the same steps but hold an intermediate

@@ -65,19 +65,36 @@ def perform_tail_entries(value):
                     for entry in value))
 
 
+def row_paint_entry(value):
+    return (type(value) is list and len(value) == 2
+            and _integer(value[0], 0, MAX_TAIL_PERFORMS - 1) and _integer(value[1], 1, 5))
+
+
+def qualified_row_paint(row, *, optical=True):
+    """A fresh native row/slot paint, already attributed by the native adapter."""
+    paint, entries = row.get("row_paint"), row.get("perform_tail")
+    if not row_paint_entry(paint) or not perform_tail_entries(entries) or not entries:
+        return False
+    index, ticks, before, after = entries[-1]
+    state = 5 if index == 0 else before
+    return (paint == [index, state] and after == max(1, state - ticks)
+            and (not optical or _integer(row.get("note_dy"), 0, 16)
+                 and row["note_dy"] == 4 * (state - 1)))
+
+
 def perform_tail_observation(records):
-    """Optional post-judgment continuity; no inference of a corresponding paint."""
+    """Optional post-judgment continuity and sparse independently qualified paints."""
     anchors = [row for row in records if row["kind"] == "anchor"]
     if ([row["name"] for row in anchors] != list(ANCHORS) or anchors[1]["score_delta"] != 35
             or any(row["kind"] == "gap" for row in records)):
         return None
     judgment = anchors[1]["t_us"]
-    frames, ordinal, state, post = [], 0, 0, False
+    frames, paints, ordinal, state, post, delivered = [], [], 0, 0, False, 0
     for row in records:
         if row["kind"] != "frame":
             continue
         if row["t_us"] < judgment:
-            if "perform_tail" in row:
+            if "perform_tail" in row or "row_paint" in row:
                 return None
             continue
         entries = row.get("perform_tail")
@@ -88,12 +105,24 @@ def perform_tail_observation(records):
             if index != ordinal or before != state or ordinal >= MAX_TAIL_PERFORMS:
                 return None
             ordinal, state = ordinal + 1, after
+            delivered += ticks
+        if "row_paint" in row:
+            if not qualified_row_paint(row) or not _integer(row["t_us"] - judgment, 0, 1_000_000):
+                return None
+            index, paint_state = row["row_paint"]
+            # Cumulative observed delivery strictly before this list's
+            # draw state. Source decrements after constructing the slot.
+            paints.append([row["seq"], index, paint_state, row["t_us"] - judgment,
+                           delivered - entries[-1][1]])
         if entries:
             frames.append([row["seq"], entries])
     if ordinal < 2:
         return None  # At least one completed follow-up, not just the existing hit marker.
-    return {"status": "observed_completed_performs", "row_paint": "unverified",
-            "frames": frames}
+    result = {"status": "observed_completed_performs", "row_paint": "unverified",
+              "frames": frames}
+    if paints:
+        result.update(row_paint="verified_frames", paint_frames=paints)
+    return result
 
 
 def validate(header, records):
@@ -117,7 +146,7 @@ def validate(header, records):
             base = {"t_us", "seq", "kind"}
             seq = row.get("seq")
             dy = row.get("note_dy")
-            keys = row.keys() - {"perform_tail"} if header["source"] == "original" else row.keys()
+            keys = row.keys() - {"perform_tail", "row_paint"} if header["source"] == "original" else row.keys()
             if (keys not in (base, base | {"note_dy"}) or not _integer(seq) or
                     ("note_dy" in row and not _integer(dy, -480, 480))):
                 raise TraceError("frame_unverified")
@@ -144,7 +173,7 @@ def validate(header, records):
             gaps.add("producer_reported_gap")
         else:
             raise TraceError("record_unverified")
-    if any("perform_tail" in row for row in records) and (gaps or perform_tail_observation(records) is None):
+    if any("perform_tail" in row or "row_paint" in row for row in records) and (gaps or perform_tail_observation(records) is None):
         raise TraceError("perform_tail_unverified")
     return header["source"], frames, anchors, score, sorted(gaps)
 
