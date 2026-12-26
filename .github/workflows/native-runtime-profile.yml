@@ -204,7 +204,7 @@ jobs:
           raise SystemExit(not unittest.TextTestRunner(verbosity=0, warnings="default").run(unittest.TestSuite(rest)).wasSuccessful())
           '@ | py -3.12 -B -
           exit $LASTEXITCODE
-      - run: node --test tools/runtime_compare/test_hy_sr_freeplay_probe.cjs tools/runtime_compare/test_hy_sr_rhythm.js tools/runtime_compare/test_hy_sr_canvas.js
+      - run: node --test tools/runtime_compare/test_hy_sr_freeplay_probe.cjs tools/runtime_compare/test_hy_sr_rhythm.js tools/runtime_compare/test_hy_sr_canvas.js tools/runtime_compare/test_siglus_spss_wait.js
       - name: Measure Japanese code-page compatibility in Win32
         shell: pwsh
         run: ./tools/runtime_compare/windows_codepage/run.ps1

@@ -180,10 +180,13 @@ class OwnedActionWindow:
 class OwnedPort:
     """Own one parked Godot player, with a bounded reply and close protocol."""
     MAX_RECORD_BYTES = 2048
+    _settlement_incomplete_close = False  # A raw/uninitialized test record is never opted in.
 
     def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2,
                  closed_refusals=None, acceptance_timing=False, acceptance_validator=None, catalog_reason_validator=None,
-                 action_window=None):
+                 action_window=None, settlement_incomplete_close=False):
+        _check(type(settlement_incomplete_close) is bool)
+        self._settlement_incomplete_close = settlement_incomplete_close
         self.proc, self.header, self.nonce = proc, header, nonce
         self.prefix, self.codes, self.map_state = prefix, codes, map_state
         self.timeout, self.action_limit = timeout, action_limit
@@ -247,6 +250,9 @@ class OwnedPort:
             if kind == "action":
                 self._action_refusal_phase = phase
             raise OwnedPortFailure(phase)
+        if kind == "action" and row.get("kind") == "incomplete" and self._settlement_incomplete_close:
+            _check(set(row) == keys | {"accepted", "reason"} and row["reason"] == "successor_unobserved")
+            return row
         _check(set(row) == fields | keys and row["kind"] == kind)
         return row
 
@@ -264,6 +270,11 @@ class OwnedPort:
         fields |= media
         row = self._reply("offer" if action is None else "action", fields)
         _check(action is None or row["accepted"] == action)
+        if row["kind"] == "incomplete":
+            # Only the known consumed-but-unobserved settlement response is
+            # closeable. It may not yield a trace or a successor offer.
+            self._close_only = True
+            raise Refused("explore_settlement")
         state, enabled = self.map_state(row["state"]), row["enabled"]
         admitted_codes = self._admit_codes(state, enabled)
         if post:

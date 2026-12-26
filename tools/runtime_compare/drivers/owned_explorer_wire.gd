@@ -102,7 +102,7 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 		map_visual := Callable(), map_audio := Callable(), media_actions := PackedStringArray(),
 		action_limit := 2, diagnostic := {}, acceptance_timing := false, project_timing := Callable(),
 		project_post_action := Callable(), audio_level_bands := false, prepare_action := Callable(),
-		dynamic_catalog := false) -> int:
+		dynamic_catalog := false, settlement_incomplete_close := false) -> int:
 	if not is_nonce(nonce) or action_limit < 1 \
 			or (action_limit > CONTINUATION_ACTIONS and action_limit != EXTENDED_CONTINUATION_ACTIONS):
 		return -1
@@ -181,6 +181,15 @@ static func serve(session: Variant, nonce: String, prefix: String, codes: Dictio
 			if receipt.get("kind") == "incomplete" and receipt.get("accepted") == action \
 					and receipt.get("reason") == "successor_unobserved":
 				mark_failure(diagnostic, step + 1, "port_settlement")
+				# A trusted opted-in adapter proved real consumption but cannot
+				# attest a successor. Never emit a successful action/state row or
+				# authorize another gesture; only the exact normal X may close.
+				if settlement_incomplete_close and receipt.size() == 3:
+					print(prefix + JSON.stringify({"nonce": nonce, "step": step + 1,
+						"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}))
+					mark_failure(diagnostic, step + 1, "port_close")
+					var close_code := read_code(OS.read_buffer_from_stdin, "%s:%d:" % [nonce, step + 1])
+					return step + 1 if close_code == "X" and OS.read_buffer_from_stdin(1).is_empty() else -1
 			return -1
 	return -1
 

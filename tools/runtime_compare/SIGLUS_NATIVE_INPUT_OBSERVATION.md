@@ -92,3 +92,323 @@ for the same action name. Native tests cover release-only, a held input
 across reveal promotion, auto-advance and restored occurrence rejection.
 These are generated, production-runtime evidence only. No original or
 matched cross-engine behavior was measured.
+
+## Independent original SPSS profile (source-grounded, not yet live)
+
+The original and port are different implementations. The passive
+`native/siglus_spss_wait.js` reader is specifically for the admitted
+`StartData/GameData/data/SiglusEngine.exe`, PE32 i386, 9,033,216 bytes,
+SHA-256 `0d67787ca9abbadbdd8133a2e991e8d7f68d52d0311faa2ac2454cb4ceda8208`,
+image base `0x00400000`, image size `0x04c11000`. The caller must check
+the installation image's digest before admission; the reader additionally
+checks the supplied digest/path, loaded module identity and all 121 exact
+instruction/data spans. Absolute operands are not generalized to another
+image or relocation. No guessed address is shared with Hy, Entis, another
+Siglus build, or the Rust port.
+
+The exact-build source anchors below were checked against the ordinary
+executable's code and closed enum/mapping data, not inferred from screen
+contents:
+
+| Location (VA) | Native role |
+| --- | --- |
+| `64eed0`, `64fc6c`, `64fccf` | Owner constructor; input at owner+369c0; current proc at owner+67470 through globals aecaac/aeca94. Reinitialization retires evidence even for pointer reuse. |
+| `689ef0`, `689fa0`, `68a050` | By-value proc push, shared copy, pop. Type dword, flags at +140/+141/+142, prior-proc vector at +158/+15c/+160 with 158-byte stride. The prior record is saved before replacement and popped after restoration. |
+| `55414b` → return `554168` | KEYLIST op 0/1 creates type 19 (WAIT/WAIT_FORCE); op 1 sets +141. Other input command creations of type 19 are not admitted. |
+| Returns `55575d,663ede,664f61,66515b` | Native type 26 creation. The message reveal pushes type 25 above it; the reader never calls reveal a key wait. |
+| `63992f` → `63a470` | Actual main scheduler call, same owner/thread. Type 19 branches through `63aa70`; type 26 through `63ac59`. |
+| `63aa9f` → `64e820`, return `63aaa4` | Native hard-wait DECIDE aggregate EDX=400, stack 2,2. Mapping at a91c00 is mouse1/Enter/X/controller. Separate controller fallback at return 63aac3 is not admitted. |
+| `685f06` → `6860e0`, return `685f0b`; `686191` → `64e820`, return `686196` | Live type 26 message receiver, then keyboard aggregate 40a (Enter/X), stack 2,2. |
+| `64e238` → `6c9590`, return `64e23d` | Actual stock consumer; exact mouse row input+10 or Enter row input+138+13*60. Requires active stock +c=2, bounded +4/+8, native AL=1 and all three cleared on return. |
+| `63af8a`, `685fa0` | Actual ordinary pop callsites. A skip/automatic pop or stock-only success does not qualify without the observed matching source and depth−1 restoration. |
+
+A generation is issued only for the actual observed creation/push and
+matching copy, on the original proc stack. Unknown pre-attached waits,
+malformed/unbounded vector, unrelated restore, unsupported aliases,
+wrong owner, wrong thread, missing pop, or stale observations are not
+manufactured into a scope or receipt. A message wait can be observed
+under reveal only after reveal actually returns to that same generation
+and the live native message helper reports a blocked keyboard poll.
+
+The independent native sample has this closed, bounded shape:
+`{schema:1, scope, generation, native_receipt, native_enter_ready, native_selection, native_frame}`.
+Scope is `unobserved` (generation zero), `hard_decide`, or
+`message_key_wait`, or `native_selbtn` (below). A native receipt is
+`{scene,generation,source,attribution}`, source
+`enter` or, for hard wait only, `primary_pointer`. Attribution
+`native_stock_only` means only the native accepted stock/normal pop
+was observed. `native_window_pair` is stronger and described below.
+Neither attributes a fresh host down/up, identifies title/selection,
+or constitutes a shared-explorer action result. Retention is bounded to 1000 ms;
+the generation must be joined to independent future host-action proof.
+No raw input histories, message/script data, coordinates or guest calls
+are needed by this reader.
+
+
+### Actual native Enter admission and ordinary message-pair receipt
+
+A blocked DECIDE poll is not sufficient to offer Enter. The native
+wrapper `64e820` sets its lower-helper gate BL=1 only when system+cc,
+owner modeA+168 and modeB+2 are zero (global pointers aeca44,
+aecaa0=owner+815a0, aec9f0=owner+67420). The actual lower call
+`64e952` → `64e080` (return 64e957) receives that gate in DL, the
+owned input receiver, and a temporary native vector of key IDs plus
+the two stock arguments 2,2. The reader verifies the actual vector
+[1,13,88,204h] for hard wait or [13,88] for message key wait. Its
+ordinary keyboard path tests the per-key disable byte at
+`64e321`: current proc+38e+VK, enabled only when zero. The actual
+ordinary native disable/set and enable/clear stores are 56462d/564651.
+Other modes can bypass that byte; they are not admitted here.
+No aggregate alone implies that Enter is enabled.
+
+The main window receiver has the exact vtable a7bb4c installed at
+64ff16 (owner constructor 64f009), global aeca70=owner+1a8; its
+HWND is +4. The normal owner update actually obtains
+GetActiveWindow at 638958, compares its return with that HWND and
+stores system+c8; GetFocus at 638970 stores system+c9 for that
+same HWND at 638987. Both latest flags must be one, the ordinary
+key mode must be active, Enter enabled, and both raw/effective
+stock rows idle for `native_enter_ready=true`. This is a bounded
+native admission observation only; a future host must independently
+verify ownership/foreground of the same window before an action.
+A native focus-loss message invalidates even otherwise stale ready
+flags until a new source-qualified poll occurs.
+
+The actual window method `6bc3c0` forwards ordinary messages at
+6bc41a→6ca6d0; only the currently witnessed main receiver,
+thread, wait generation, VK13, genuine WM_KEYDOWN (previous-state
+bit clear) and WM_KEYUP (previous-state/transition bits set) are
+admitted. The ordinary TranslateMessage WM_CHAR 13 is not another
+physical edge: the exact native dispatch table at 6ca81c bypasses
+that message. Native down at 6ca723→6c98e0→6c9320 sets held/down
+and pair state 1 in the staging keyboard bank input+c280+VK*60.
+Up at 6ca70b→6c9980→6c9380 clears held, sets up and advances pair
+1→2 when still staged. When the down was already transferred,
+the stage reset left pair 0, so an up-only stage can be valid but
+only after a witnessed matching down in the effective bank.
+
+The normal poll 638abb→6ca250 calls 6c9b80 at 6ca6ac
+(return 6ca6b1) with the actual input object. The effective keyboard
+bank input+138+VK*60 is updated at 6ca0c0…6ca139; the staging
+edge reset at 6ca238→6c9aa0 clears raw down/up/pair flags without
+inventing a release. Both same-transfer and split-transfer ordinary
+down/up are observed; a held stock may persist across an intervening
+blocked scheduler poll. The actual matching effective pair state 2
+must survive to the low-level Enter consumer and the exact wait's
+ordinary pop. Only then is attribution `native_window_pair`.
+Stock without that full source chain is still at most
+`native_stock_only`. Focus/owner/disable changes, unrelated input,
+repeat-only, wrong caller/thread, nested proc, stale transfer,
+incomplete or foreign native event, and absent pop cannot upgrade it.
+X, controller, mouse and host-injected/fresh-input attribution are
+not generalized from this narrow Enter chain.
+
+### Independent normal GPU submission witness
+
+Do not use a visible window or `WM_PAINT` Present as a native game
+render-frame substitute. The normal loop call `656e53` → `61fc70`
+has an owned render receiver, window global aeca70 = engine+1a8,
+and system global aeca44 = engine+66f28. The fixed device slot 4e35ca0
+is the receiver of `647138` → `714670`; its actual D3D9 CreateDevice
+virtual calls are `714a38/714a6d`, with the returned device stored by
+`714ad6`.
+
+This initial witness covers **only the normal scaled-final composite**:
+the system +199 flag and exact native branch at `6203c2` select the
+scaled-final path. `61fcdd` → `713480` obtains a backbuffer using
+D3D9 device vtable+48 at `7135c9`; the successful hidden-output return
+at `71364a` provides the actual surface. The exact call at `6203ef`
+→ `713690` sets render target 0 to that same surface stored at
+window+1b68, requiring AL=1. The next `620675` → `6228b0`
+→ `7141a0` (return 6228f6, renderer window+90) must have a nonempty
+native queue (+1a48/+1a4c). The empty queue path skips GPU submission.
+BeginScene at 7142da takes the successful path at 7142e4, then the
+renderer invokes its ordinary draw callback. At `714326`, immediately
+after EndScene at 714320, the reader sees its actual successful HRESULT
+EAX=0, verifies the saved renderer at EBP−4c and draw result byte at
+EBP−45. Only successful native draw, composite, and outer main-loop
+render returns close a receipt. The other normal direct/intermediate
+targets and redraw/presentation paths remain unobserved.
+
+`native_frame` is independently null or
+`{sequence,layer:"gpu_backbuffer_composite",scope:"scaled_final_composite",presentation:"unobserved"}`.
+It is a GPU composition-completion observation, not CPU output, GPU
+readback, original pixels, actual display/Present, or audio. There is
+no inferred equivalence to Godot CPU frames. A native semantic scope
+can be unavailable while a genuine frame is present and vice versa.
+Owner/device replacement, mismatched target, failed or skipped draw,
+wrong source, and expiry cannot manufacture or revive a frame witness.
+
+Reproduction is an asset-free native callback/memory harness through
+the actual reader source:
+`node --test tools/runtime_compare/test_siglus_spss_wait.js`. It
+independently authors the source pins and x86 stack/memory transitions,
+including physical stock clearing, reveal→key wait, actual backbuffer
+acquisition→submission, source/owner/thread/device mismatches and
+native failure returns. This is not an actual Frida/Windows original
+run. The passive profile does not attach by default. The owned
+adapter below can be explicitly invoked on the same exact executable;
+its stock action and scope are not yet exercised. Independent
+choice-control action acceptance, audio, direct-target GPU frame
+completion and any same-layer pixel comparison remain unimplemented.
+
+### Native selector registration/hover (generated, live unverified)
+
+The separately known original type 14 (SEL) push is at 6645f7
+(return 6645fc); its scheduler branch 63b35f just blocks, so it cannot
+be substituted for the SEL_BTN sync handler or named as a title.
+The actual type 15 SEL_BTN ordinary start at 552abe→6648e0 uses the
+selector at `[aeca50]+a4` dereferenced to the active stage, then
++dc8; 5c2fa0 starts it and 664998 pushes type 15 (return 66499d).
+The active selector vector +a4/+a8 has 588h-byte entries. At
+5c30c6, type +2a8 equal to 1 is the selectable item; the native
+focus navigation rectangle is built from selector +134/+138 and
+item +2b8/+2bc offsets plus +2c0/+2c4 width/height, but this
+rectangle alone does not establish every actual hit.
+
+The native registration cycle at 63c920 clears the current button
+vector ([aec9d4]+2c/+30). The real selector registration method
+616ff0, selected by caller 63ca56 or 63cac8, guards modal/processing
+state and the live selector at receiver+4cc: +1d8 active, +1ac open,
++1c4 decide animation, +204 capture, and proc+37f. At 617130 it
+enumerates **only item type 1** and appends the address of item+2c8
+(native button ID object) to the real button vector. The global
+button state aec9d4 is owner+67d24 (64fdb3). The normal button
+manager 638fae→691c40 allocates missing native IDs and uses the
+registered pointers, not a guessed control coordinate. Hit function
+6919c0 receives that same ID object and the native logical point:
+the actual half-open hit rectangle is +4/+8/+c/+10; optional clip
++14…+20 enabled by +38, rotation +2c, and optional mask +3c
+are **distinct** native hit conditions. The current manager's hit
+call at 691e5d checks its actual Boolean result and active window,
+then the native priority +30/+34, before selecting the button ID.
+Actual ordinary decision sets global +2a at 691f5f. No raw mask
+or image content is required to identify a future native candidate,
+but a candidate rectangle is not a verified hit or host action.
+
+The ordinary stage consumer 6173c2→5c2a40 scans the same native active
+selector's vector, matches the native decision flag +2a and actual
+button ID to item+2c8, writes its original numeric index to
+selector+1d0 at 5c2bb1, pushes that exact integer via 5c2bc6→68ba80,
+and clears processing flag +1db at 5c2be0. Native sync helper
+6869f0 observes selector +1d4 sync type 0/1/2 against +1d9/+1da/+1db
+(stage+fa1/fa2/fa3); only an inactive matching sync flag takes the
+actual COPY/pop at 686a3d and depth decrement at 686a5e. Delivery,
+wait pop and VM continuation consumption are separate evidence.
+
+The source reader now exposes an optional **incomplete native candidate
+catalog**, not an action offer or accepted selector result. It must see
+the ordinary global selector start (552abe, same receiver, actual type15
+push and blocked native sync), the next real 63c920 registration reset
+(return 638f88), the owning actual selector registration at 616ff0
+and the real main-loop button manager return. Every ON native item
+must appear once by its exact ID-object pointer in the freshly built
+registry; disabled/read entries must not appear. Missing, duplicate,
+malformed or changed membership cannot authorize a catalog. All
+registered IDs must be independently assigned/unique before reading
+the result of a native hit scan.
+
+The local sample `native_selection` is null or contains the selector
+generation, `candidate_mask` of raw slots 0…15, `unmapped_slot_count`
+for any additional original ON slots, `hit_checked_mask` and
+`actual_hit_slot` (null or the independently selected raw slot).
+Each bounded candidate gives its raw slot, native rectangle clipped
+to the actual native logical viewport (or null), and hit mode
+`rect`, `native_complex` or `unavailable`. A rectangle is **only a
+candidate**. Mask/rotation/clip/priority are retained as opaque
+numeric hit-object state; no mask bytes are read. Native hit Boolean
+and final chosen ID must both be observed through the actual fresh
+scan (691e5d, not the retained-capture call 691dc8); the original
+logical point must match the actual native point, all registered
+objects must have been scanned and the final button state must be
+ordinary hover, not held or decided. Moving the native point,
+changing hit-object geometry, mask identity, priority, owner,
+registry or focus invalidates the retained observation. Native slot
+numbers are never compressed across OFF/READ holes or slots outside
+the current wire vocabulary. The catalog is always incomplete.
+
+No selection action/receipt is manufactured. A later live source
+profile must verify actual owned pointer admission, hover, ordinary
+down/up, native decision delivery and matching continuation/successor
+before enabling the shared explorer; masked/rotated/overlapping
+or otherwise unverified points cannot be considered accepted.
+Neither native type identifies the actual game's title without
+independent ordinary native/script-context evidence; protected
+script or media contents are not needed or read in this source work.
+
+
+### Owned ordinary Enter semantic adapter (generated controls; stock unverified)
+
+The independent original factory in `native/windows_siglus_spss.py`
+requires the exact admitted original build, a caller-owned non-breakaway
+Windows Job containing the current worker, and the ordinary installed
+path `StartData/GameData/data/SiglusEngine.exe`. The same held read-only
+image identity and SHA-256 are checked before and after launch. It uses
+normal Popen in the executable's real data directory, no suspended
+startup, added game arguments, forced input, startup modification or
+unrelated PID attachment. Its child environment has isolated user/temp
+directories and excludes ambient secret variables. Only the newly
+created process with matching creation/image identity, current worker
+parent, and independently witnessed Job membership is attached. After
+termination the exact retained process handle must signal, any pending
+RPC must retire and the temporary environment must be removed.
+
+The source's optional local `live_sample` has the bounded
+`{view,visit,enter_gate}` shape. Each visit is issued by the closed
+actual owner scheduler, not by the host reading the same sample twice.
+The host-local gate is null unless the passive reader independently
+observed the ordinary Enter route, current native window/GUI thread,
+and the documented message-extra-information API. The gate's native
+window and thread must match the ordinary Windows foreground client;
+in particular, a foreground dialog or another window from the same
+PID is not equivalent. Neither the gate, HWND, local generation,
+selector geometry nor visit is a portable trace field.
+
+For an admitted fresh action the original host arms the exact scope
+generation once, with two distinct local 32-bit values. It does not
+alter guest input memory or invoke a guest key/advance function. The
+ordinary existing Windows keyboard transport sends exactly one
+`SendInput` Enter down/up pair, setting the documented
+[KEYBDINPUT.dwExtraInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-keybdinput)
+on each item. Actual native WndProc entry obtains that message's
+[GetMessageExtraInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessageextrainfo)
+before the corresponding native raw staging update. In addition to
+the previously described raw-to-effective transfer and ordinary
+stock-consumer/pop proof, both values must match the same armed
+native window/thread/current wait in order, and the native consume
+must occur within the bounded alive lease. Repeats, wrong/missing
+tags, focus loss, interrupted transfer, stale generation and unrelated
+keys cannot receive this native attribution. The host independently
+requires the original SendInput call to report both insertions and
+the foreground route to remain qualified: even if cleanup of a
+partially inserted down later produces both tagged native messages,
+the host refuses the action and never credits it as accepted. Tags
+are neither logged nor transmitted as shared events. Native
+`native_stock_only` and `native_window_pair` remain independent
+non-host observations; only `host_tagged_window_pair` carries the
+local one-shot `attempt` identifying an armed successful route.
+These are ordinary Windows host input identifiers, not credentials.
+
+An initial scope and the post-action successor each require two
+distinct closed visits of the same proven native scope/generation.
+The host only issues `action.accepted(name="advance_key")` for a
+matched native receipt after full OS submission and that separate
+successor evidence. If the executable reached an unknown pre-attach
+wait, failed any source/ownership/data qualification, produced an
+untagged consume, or cannot evidence a fresh successor, the common
+explorer must retain a refusal/unobserved frontier. A selector offers
+no actions until its own pointer/decision/continuation proof exists;
+its native candidate count and unmapped count remain explicit.
+No native type or visible client is labeled a game title.
+
+The shared semantic schema is only `scene.ready(scene: str)` and
+`action.accepted(name: str)`; local identifiers never compare across
+different programs. Neither a GPU composition receipt nor the
+ordinary port's CPU/GPU frame lease makes them the same rendering
+layer. This path therefore does not claim visual, audio, timing,
+script-content, title or full action-catalog parity. The exact native
+callback tests and ordinary keyboard transport tests are asset-free
+generated controls; the owned adapter tests model the native RPC and
+process lifecycle independently. A real normal paired Windows run
+must still observe the original scope/action/cleanup before any stock
+semantic coverage is accepted.

@@ -25,6 +25,10 @@ on:
         description: "Run ordinary Urgal Siglus launcher once on the same authenticated data directory"
         type: boolean
         default: false
+      siglus_paired_run:
+        description: "Run the normal original and ordinary Urgal Siglus together; compare discovered native semantic actions"
+        type: boolean
+        default: false
       siglus_normal_preflight:
         description: "Inspect only bounded ZIP path metadata for a unique Siglus normal-entry candidate (no execution)"
         type: boolean
@@ -44,7 +48,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      inputs.confirm && !inputs.siglus_inner_run && !inputs.siglus_port_run &&
+      inputs.confirm && !inputs.siglus_inner_run && !inputs.siglus_port_run && !inputs.siglus_paired_run &&
       ((inputs.seed_bundle == 'none' && inputs.seed_source == 'transit') ||
        ((inputs.seed_bundle == 'hy' || inputs.seed_bundle == 'entis') &&
         (inputs.seed_source == 'transit' || inputs.seed_source == 'gdown') && !inputs.siglus_normal_preflight))
@@ -114,7 +118,9 @@ jobs:
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
       inputs.confirm && inputs.seed_bundle == 'none' && inputs.seed_source == 'transit' &&
-      (inputs.siglus_inner_run != inputs.siglus_port_run) && !inputs.siglus_normal_preflight
+      ((inputs.siglus_inner_run && !inputs.siglus_port_run && !inputs.siglus_paired_run) ||
+       (!inputs.siglus_inner_run && inputs.siglus_port_run && !inputs.siglus_paired_run) ||
+       (!inputs.siglus_inner_run && !inputs.siglus_port_run && inputs.siglus_paired_run)) && !inputs.siglus_normal_preflight
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -136,25 +142,32 @@ jobs:
       # Reuse the existing signed, hash-pinned endpoint and stock DirectSound
       # acceptance before any private source or secrets are provided.
       - name: Provision and preflight the Windows render endpoint
-        if: ${{ inputs.siglus_inner_run }}
+        if: ${{ inputs.siglus_inner_run || inputs.siglus_paired_run }}
         timeout-minutes: 8
         shell: pwsh
         run: ./tools/runtime_compare/windows_render/run.ps1
       - name: Materialize the reviewed Siglus public source only
-        if: ${{ inputs.siglus_port_run }}
+        if: ${{ inputs.siglus_port_run || inputs.siglus_paired_run }}
         shell: bash
         run: RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" bash tools/checkout_siglus_ci_source.sh
       - name: Install stable Rust for the ordinary production core
-        if: ${{ inputs.siglus_port_run }}
+        if: ${{ inputs.siglus_port_run || inputs.siglus_paired_run }}
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Prepare the normal Godot launcher and ordinary production core
-        if: ${{ inputs.siglus_port_run }}
+        if: ${{ inputs.siglus_port_run || inputs.siglus_paired_run }}
         shell: pwsh
         # Existing owner/main/confirm/port opt-in already authorizes this
         # ordinary launcher path. Build the same product core as normal CI;
         # the generated configured-only acceptance lane remains separate.
         run: ./tools/runtime_compare/windows_save_contract.ps1 -Scratch (Join-Path $env:RUNNER_TEMP 'urgal-siglus-port-build') -PrepareNormalSiglus
-      - name: Run the selected normal Windows executable once
+      - name: Install the pinned native original hook for the paired run
+        if: ${{ inputs.siglus_paired_run }}
+        shell: pwsh
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP 'urgal-private-assets-venv'
+          & "$venv/Scripts/python.exe" -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
+          exit $LASTEXITCODE
+      - name: Run the selected normal Windows executable or owned pair
         shell: pwsh
         env:
           URGAL_PRIVATE_ASSETS_TOKEN: ${{ secrets.PRIVATE_ASSETS_TOKEN }}
@@ -162,6 +175,7 @@ jobs:
           URGAL_PRIVATE_ASSETS_MANIFEST_SHA256: ${{ secrets.URGAL_PRIVATE_ASSETS_MANIFEST_SHA256 }}
           URGAL_PRIVATE_ASSETS_SIGLUS_INNER_RUN: ${{ inputs.siglus_inner_run }}
           URGAL_PRIVATE_ASSETS_SIGLUS_PORT_RUN: ${{ inputs.siglus_port_run }}
+          URGAL_PRIVATE_ASSETS_SIGLUS_PAIRED_RUN: ${{ inputs.siglus_paired_run }}
         run: |
           $venv = Join-Path $env:RUNNER_TEMP 'urgal-private-assets-venv'
           & "$venv/Scripts/python.exe" -I tools/private_release_assets.py

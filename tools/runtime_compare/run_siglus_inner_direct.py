@@ -29,6 +29,7 @@ _REFUSALS = {"NORMAL_INNER_JOB_UNVERIFIED", "NORMAL_INNER_IMAGE_UNVERIFIED",
              "NORMAL_INNER_WORKER_UNAVAILABLE", "NORMAL_INNER_DIRECT_CLEANUP_UNVERIFIED",
              "NORMAL_INNER_OBSERVATION_UNVERIFIED", "NORMAL_INNER_LAUNCH_REFUSED"}
 _MAX_SECONDS = 75
+_PAIR_MAX_SECONDS = 600
 _PORT_STATES = {"running", "not_observed", "startup_refused", "configuration_required",
                 "configuration_invalid", "resource_decode_failed", "conflicting"}
 _MAX_LOG_BYTES = 128 * 1024
@@ -228,11 +229,17 @@ def _drained(job):
     return False
 
 
-def _run_worker(job, target, pin, seconds, port=None):
-    result, worker = "NORMAL_INNER_WORKER_UNAVAILABLE", None
+def _run_worker(job, target, pin, seconds, port=None, *, pair=None):
+    if pair is not None:
+        from run_siglus_paired_owned import valid_pair_result
+    unavailable = "SIGLUS_PAIR_WORKER_UNAVAILABLE" if pair is not None else "NORMAL_INNER_WORKER_UNAVAILABLE"
+    cleanup = "SIGLUS_PAIR_CLEANUP_UNVERIFIED" if pair is not None else "NORMAL_INNER_DIRECT_CLEANUP_UNVERIFIED"
+    result, worker = unavailable, None
     try:
         argv = [sys.executable, "-B", "-E", "-s", str(Path(__file__).resolve()),
-                "--worker", str(target), pin, str(job.handle), str(seconds)]
+                "--paired-worker" if pair is not None else "--worker", str(target), pin, str(job.handle), str(seconds)]
+        if pair is not None:
+            argv.extend(map(str, pair))
         if port is not None:
             argv.extend(map(str, port))
         worker = subprocess.Popen(argv, cwd=Path(__file__).resolve().parent, env=_environment(),
@@ -240,9 +247,9 @@ def _run_worker(job, target, pin, seconds, port=None):
                                   stderr=subprocess.DEVNULL, **job.options())
         if job.add(worker.pid):
             stdout, _ = worker.communicate(b"go\n", timeout=seconds + 15)
-            if worker.returncode == 0 and len(stdout) <= 256:
+            if worker.returncode == 0 and len(stdout) <= (512 if pair is not None else 256):
                 candidate = stdout.decode("ascii").strip()
-                if _valid_result(candidate, port is not None):
+                if (valid_pair_result(candidate) if pair is not None else _valid_result(candidate, port is not None)):
                     result = candidate
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
@@ -250,7 +257,7 @@ def _run_worker(job, target, pin, seconds, port=None):
         # Terminate the caller's own Job once, then reap worker. Job
         # accounting is checked after this Popen scope relinquishes handles.
         if not job.api.TerminateJobObject(job.handle, 2):
-            result = "NORMAL_INNER_DIRECT_CLEANUP_UNVERIFIED"
+            result = cleanup
         if worker is not None:
             try:
                 if worker.poll() is None:
@@ -259,7 +266,7 @@ def _run_worker(job, target, pin, seconds, port=None):
                 worker.stdin.close()
                 worker.stdout.close()
             except (OSError, subprocess.SubprocessError):
-                result = "NORMAL_INNER_DIRECT_CLEANUP_UNVERIFIED"
+                result = cleanup
     return result
 
 
@@ -291,18 +298,41 @@ def run_port(godot, project, game, session, *, seconds=_MAX_SECONDS):
                       port=(project, game, session))
 
 
+def run_pair(target, pin, godot, project, scratch, tree):
+    """Reuse the same already-assigned owned Job for the actual paired player."""
+    if os.name != "nt" or not isinstance(target, Path) or not re.fullmatch(r"[0-9a-f]{64}", pin):
+        return "SIGLUS_PAIR_IMAGE_UNVERIFIED"
+    try:
+        job = _Job()
+    except OSError:
+        return "SIGLUS_PAIR_JOB_UNVERIFIED"
+    try:
+        result = _run_worker(job, target, pin, _PAIR_MAX_SECONDS, pair=(godot, project, scratch, tree))
+        if not _drained(job):
+            result = "SIGLUS_PAIR_CLEANUP_UNVERIFIED"
+    finally:
+        closed = job.api.CloseHandle(job.handle)
+    return result if closed else "SIGLUS_PAIR_CLEANUP_UNVERIFIED"
+
+
 if __name__ == "__main__":
     # This worker cannot launch before membership in the parent's explicit
     # Job and the gate sent after assignment. No standalone stock CLI.
-    if len(sys.argv) not in (6, 9) or sys.argv[1] != "--worker" or sys.stdin.buffer.readline() != b"go\n":
+    pair_mode = len(sys.argv) == 10 and sys.argv[1] == "--paired-worker"
+    if not (pair_mode or len(sys.argv) in (6, 9) and sys.argv[1] == "--worker") or sys.stdin.buffer.readline() != b"go\n":
         raise SystemExit(2)
     try:
         target, pin, job, seconds = sys.argv[2:6]
         port = tuple(map(Path, sys.argv[6:])) if len(sys.argv) == 9 else None
         seconds = int(seconds)
-        if not 1 <= seconds <= _MAX_SECONDS or not re.fullmatch(r"[0-9a-f]{64}", pin):
+        if not 1 <= seconds <= (_PAIR_MAX_SECONDS if pair_mode else _MAX_SECONDS) or not re.fullmatch(r"[0-9a-f]{64}", pin):
             raise ValueError()
-        result = _worker(Path(target), pin, int(job), seconds, port)
-        print(result if _valid_result(result, port is not None) else "NORMAL_INNER_WORKER_UNAVAILABLE", flush=True)
+        if pair_mode:
+            from run_siglus_paired_owned import run_pair_worker, valid_pair_result
+            result = run_pair_worker(Path(target), pin, int(job), tuple(sys.argv[6:]))
+            print(result if valid_pair_result(result) else "SIGLUS_PAIR_WORKER_UNAVAILABLE", flush=True)
+        else:
+            result = _worker(Path(target), pin, int(job), seconds, port)
+            print(result if _valid_result(result, port is not None) else "NORMAL_INNER_WORKER_UNAVAILABLE", flush=True)
     except Exception:
-        print("NORMAL_INNER_WORKER_UNAVAILABLE", flush=True)
+        print("SIGLUS_PAIR_WORKER_UNAVAILABLE" if pair_mode else "NORMAL_INNER_WORKER_UNAVAILABLE", flush=True)
