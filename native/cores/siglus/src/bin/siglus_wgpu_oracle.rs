@@ -1134,6 +1134,60 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         frames.push(RenderFrame::ordinary(list(vec![bg(&ov_bg), fg])));
     }
 
+    // Reuse the authored perspective-tilted mesh from frame 11. The
+    // normalized quadrant pattern and geometry stay unchanged while the
+    // source texture crosses the minification boundary.
+    for dim in [8, 32] {
+        let mut control = frames[11].clone();
+        control.sprites[1].sprite.image_id =
+            Some(images.insert_image(make_quadrant_atlas(dim, dim)));
+        frames.push(control);
+    }
+    // Same mesh, RGBA gradients across quadrant boundaries: exercise mip
+    // alpha as well as RGB in the existing replacement-alpha material.
+    let mut alpha_atlas = make_quadrant_atlas(32, 32);
+    for (i, pixel) in alpha_atlas
+        .rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        pixel[3] = match (i % 32 < 16, i / 32 < 16) {
+            (true, true) => 48,
+            (false, true) => 128,
+            (true, false) => 192,
+            (false, false) => 255,
+        };
+    }
+    let mut alpha = frames[11].clone();
+    alpha.sprites[1].sprite.image_id = Some(images.insert_image(alpha_atlas));
+    frames.push(alpha);
+
+    let mut untextured = frames[11].clone();
+    untextured.sprites[1].sprite.image_id = None;
+    frames.push(untextured);
+
+    // Sample both axes outside [0,1] on the same geometry, using the
+    // existing mesh clamp sampler rather than a separate UV path.
+    let wide_uv_obj = quad_3d_obj
+        .replace("vt 0.0 1.0", "vt -0.25 1.25")
+        .replace("vt 1.0 1.0", "vt 1.25 1.25")
+        .replace("vt 1.0 0.0", "vt 1.25 -0.25")
+        .replace("vt 0.0 0.0", "vt -0.25 -0.25");
+    fs::write(mesh_x_dir.join("quad_3d_wide_uv.obj"), wide_uv_obj)
+        .expect("write generated clamped mesh UV control");
+    let mut uv = frames[11].clone();
+    uv.sprites[1].sprite.mesh_file_name = Some("quad_3d_wide_uv.obj".into());
+    frames.push(uv);
+
+    // Shift the same camera across the left viewport boundary. No change to
+    // near-plane behavior, source texture, or depth ordering.
+    let mut clipped = frames[11].clone();
+    clipped.sprites[1].sprite.camera_eye[0] = 60.0;
+    clipped.sprites[1].sprite.camera_target[0] = 60.0;
+    frames.push(clipped);
+
     (images, handles, frames)
 }
 

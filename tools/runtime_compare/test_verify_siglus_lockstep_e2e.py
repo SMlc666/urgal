@@ -133,6 +133,19 @@ class VerifySiglusLockstepE2ETests(unittest.TestCase):
             self.assertGreaterEqual(neg["stage2_max_abs_diff"], 3)
             self.assertTrue(neg["stage3_mid_spike_caught"])
 
+    def test_generated_mesh_requirement_cannot_pass_with_missing_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_sequence(root / "ref", 16, 12, 4)
+            _write_sequence(root / "cand", 16, 12, 4)
+            report = e2e.verify_lockstep_sequences(
+                root / "ref", root / "cand", require_generated_mesh=True,
+            )
+            self.assertTrue(report["stage2_ok"])
+            self.assertFalse(report["ok"])
+            self.assertFalse(report["generated_mesh_controls"]["ok"])
+            self.assertIn("32x32", report["generated_mesh_controls"]["missing_controls"])
+
     def test_stage1_ir_divergence_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

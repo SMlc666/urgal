@@ -818,8 +818,10 @@ static func _pack_mesh_3d_rd_params(
 	var tex_key: String = ""
 	var tex_w: int = 1
 	var tex_h: int = 1
-	if tex0_var != null and typeof(tex0_var) == TYPE_STRING and textures.has(String(tex0_var)):
+	if tex0_var != null and typeof(tex0_var) == TYPE_STRING and not String(tex0_var).is_empty():
 		tex_key = String(tex0_var)
+		if not textures.has(tex_key):
+			return _fail("Mesh diffuse texture is not registered: %s" % tex_key)
 		var te: Dictionary = textures[tex_key]
 		tex_w = maxi(1, int(te["width"]))
 		tex_h = maxi(1, int(te["height"]))

@@ -748,29 +748,11 @@ const _GLSL_MESH_3D := """#version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
-layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
+layout(set = 0, binding = 1) uniform sampler2D mesh_texture;
 layout(set = 0, binding = 2, std430) readonly buffer VertsBuf { float vdata[]; };
 layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[10]; };
 
 """ + _GLSL_COMMON + """
-
-vec4 sample_tex(int tw, int th, float u, float v) {
-	float fx = clamp(u, 0.0, 1.0) * float(tw) - 0.5;
-	float fy = clamp(v, 0.0, 1.0) * float(th) - 0.5;
-	int x0 = int(floor(fx));
-	int y0 = int(floor(fy));
-	float tx = fx - float(x0);
-	float ty = fy - float(y0);
-	int cx0 = clamp(x0, 0, tw - 1);
-	int cy0 = clamp(y0, 0, th - 1);
-	int cx1 = clamp(x0 + 1, 0, tw - 1);
-	int cy1 = clamp(y0 + 1, 0, th - 1);
-	vec4 c00 = unpack_rgba8(tex_px[cy0 * tw + cx0]);
-	vec4 c10 = unpack_rgba8(tex_px[cy0 * tw + cx1]);
-	vec4 c01 = unpack_rgba8(tex_px[cy1 * tw + cx0]);
-	vec4 c11 = unpack_rgba8(tex_px[cy1 * tw + cx1]);
-	return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
-}
 
 vec4 project_world(vec3 world, vec3 cam_eye, vec3 cam_right, vec3 cam_up, vec3 cam_fwd, vec2 tan_hv) {
 	vec3 rel = world - cam_eye;
@@ -789,6 +771,18 @@ float edge_fn(vec2 a, vec2 b, vec2 c) {
 	return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
 }
 
+// Reconstruct the perspective varyings at the helper lanes of the same
+// primitive's 2x2 fragment quad. Coverage/depth still use the real pixel.
+vec2 mesh_uv_at(vec2 pixel, vec2 s0, vec2 s1, vec2 s2, float area,
+		vec3 inv_w, vec2 uv0, vec2 uv1, vec2 uv2, vec2 fallback) {
+	vec3 l = vec3(edge_fn(s1, s2, pixel), edge_fn(s2, s0, pixel), edge_fn(s0, s1, pixel)) / area;
+	vec3 q = l * inv_w;
+	float weight = q.x + q.y + q.z;
+	if (weight == 0.0 || isnan(weight) || isinf(weight)) return fallback;
+	vec2 uv = (q.x * uv0 + q.y * uv1 + q.z * uv2) / weight;
+	return any(isnan(uv)) || any(isinf(uv)) ? fallback : uv;
+}
+
 void main() {
 	int fb_w = int(p[0].x);
 	int fb_h = int(p[0].y);
@@ -796,8 +790,6 @@ void main() {
 	int py = int(gl_GlobalInvocationID.y);
 	if (px >= fb_w || py >= fb_h) return;
 
-	int tex_w = int(p[0].z);
-	int tex_h = int(p[0].w);
 	int tri_count = int(p[1].x);
 	bool light_enabled = (p[1].y > 0.5);
 	float alpha_mul = p[1].z;
@@ -860,7 +852,15 @@ void main() {
 		vec2 uv2 = vec2(vdata[b2 + 3], vdata[b2 + 4]);
 		vec2 uv = (l0 * uv0 * inv_w0 + l1 * uv1 * inv_w1 + l2 * uv2 * inv_w2) / interp_inv_w;
 
-		vec4 tex_c = sample_tex(tex_w, tex_h, uv.x, uv.y);
+		// GPU fragment textureSample uses perspective derivatives and the
+		// complete texture mip chain. Sample the same source in compute;
+		// extrapolate helper lanes even outside this triangle's coverage.
+		vec2 quad = vec2((gl_GlobalInvocationID.xy / 2u) * 2u) + 0.5;
+		vec3 iw = vec3(inv_w0, inv_w1, inv_w2);
+		vec2 base = mesh_uv_at(quad, s0, s1, s2, area, iw, uv0, uv1, uv2, uv);
+		vec2 dx = mesh_uv_at(quad + vec2(1.0, 0.0), s0, s1, s2, area, iw, uv0, uv1, uv2, uv) - base;
+		vec2 dy = mesh_uv_at(quad + vec2(0.0, 1.0), s0, s1, s2, area, iw, uv0, uv1, uv2, uv) - base;
+		vec4 tex_c = textureGrad(mesh_texture, uv, dx, dy);
 		vec3 rgb = tex_c.rgb;
 		if (light_enabled) {
 			vec3 n0 = vec3(vdata[b0 + 5], vdata[b0 + 6], vdata[b0 + 7]);
@@ -1076,9 +1076,9 @@ var _emote_shader: RID = RID()
 var _emote_pipeline: RID = RID()
 
 var _tex_rids: Dictionary[int, RID] = {} # backing entry id -> storage buffer
-var _mask_tex_rids: Dictionary[int, RID] = {} # same backing entry id -> optional sampled mask
-var _mask_sampler: RID = RID()
-var _mask_dummy: RID = RID()
+var _sampled_tex_rids: Dictionary[int, RID] = {} # same backing entry id -> optional mipmapped sampled image
+var _sampled_sampler: RID = RID()
+var _sampled_dummy: RID = RID()
 
 var _dummy_rid: RID = RID()
 
@@ -1161,7 +1161,7 @@ func _compile_compute(glsl_code: String, label: String) -> Dictionary:
 
 
 func clear_textures() -> void:
-	for cache: Dictionary in [_tex_rids, _mask_tex_rids]:
+	for cache: Dictionary in [_tex_rids, _sampled_tex_rids]:
 		if _rd != null:
 			for rid: RID in cache.values():
 				if rid.is_valid():
@@ -1169,7 +1169,7 @@ func clear_textures() -> void:
 		cache.clear()
 
 
-func _create_mask_texture(width: int, height: int, bytes: PackedByteArray) -> RID:
+func _create_sampled_texture(width: int, height: int, bytes: PackedByteArray) -> RID:
 	if width <= 0 or height <= 0 or bytes.size() != width * height * 4:
 		return RID()
 	var image := Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, bytes)
@@ -1186,8 +1186,8 @@ func _create_mask_texture(width: int, height: int, bytes: PackedByteArray) -> RI
 	return _rd.texture_create(format, RDTextureView.new(), [image.get_data()])
 
 
-func _ensure_mask_sampler() -> bool:
-	if _mask_sampler.is_valid() and _mask_dummy.is_valid():
+func _ensure_sampled_sampler() -> bool:
+	if _sampled_sampler.is_valid() and _sampled_dummy.is_valid():
 		return true
 	var state := RDSamplerState.new()
 	state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
@@ -1198,28 +1198,42 @@ func _ensure_mask_sampler() -> bool:
 	state.repeat_w = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
 	state.max_lod = 32.0
 	var sampler := _rd.sampler_create(state)
-	var dummy := _create_mask_texture(1, 1, PackedByteArray([255, 255, 255, 255]))
+	var dummy := _create_sampled_texture(1, 1, PackedByteArray([255, 255, 255, 255]))
 	if not sampler.is_valid() or not dummy.is_valid():
 		for rid: RID in [sampler, dummy]:
 			if rid.is_valid():
 				_rd.free_rid(rid)
 		return false
-	_mask_sampler = sampler
-	_mask_dummy = dummy
+	_sampled_sampler = sampler
+	_sampled_dummy = dummy
 	return true
 
 
-func _ensure_mask_rid(key: String, textures: Dictionary) -> RID:
+func _ensure_sampled_rid(key: String, textures: Dictionary) -> RID:
 	if key.is_empty() or not textures.has(key):
-		return _mask_dummy
+		return _sampled_dummy
 	var entry: Dictionary = textures[key]
 	var id := int(entry["id"])
-	if not _mask_tex_rids.has(id):
-		var rid := _create_mask_texture(int(entry["width"]), int(entry["height"]), entry["rgba8"])
+	if not _sampled_tex_rids.has(id):
+		var rid := _create_sampled_texture(int(entry["width"]), int(entry["height"]), entry["rgba8"])
 		if not rid.is_valid():
 			return RID()
-		_mask_tex_rids[id] = rid
-	return _mask_tex_rids[id]
+		_sampled_tex_rids[id] = rid
+	return _sampled_tex_rids[id]
+
+
+func _sampled_uniform(binding: int, key: String, textures: Dictionary) -> RDUniform:
+	if not _ensure_sampled_sampler():
+		return null
+	var texture := _ensure_sampled_rid(key, textures)
+	if not texture.is_valid():
+		return null
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding = binding
+	uniform.add_id(_sampled_sampler)
+	uniform.add_id(texture)
+	return uniform
 
 
 func _ensure_tex_rid(key: String, textures: Dictionary) -> RID:
@@ -1291,7 +1305,7 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 			var ids: Array[RID] = binding.get_ids()
 			if binding.binding != i or binding.uniform_type != RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE \
 					or ids.size() != 2 or not ids[0].is_valid() or not ids[1].is_valid():
-				return {"ok": false, "error": "Invalid sampled mask binding"}
+				return {"ok": false, "error": "Invalid sampled texture binding"}
 		elif not binding is PackedByteArray or binding.is_empty():
 			return {"ok": false, "error": "Missing compute upload"}
 
@@ -1376,16 +1390,9 @@ func dispatch_wipe_composite(
 		return {"ok": false, "error": "Invalid page wipe geometry count"}
 	if params_f32.size() != 24 + maxi(page_triangles, 0) * 24:
 		return {"ok": false, "error": "Invalid global wipe parameter length"}
-	if not _ensure_mask_sampler():
-		return {"ok": false, "error": "Wipe mask sampler initialization failed"}
-	var texture := _ensure_mask_rid(mask_key, textures)
-	if not texture.is_valid():
-		return {"ok": false, "error": "Wipe mask texture creation failed"}
-	var uniform := RDUniform.new()
-	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
-	uniform.binding = 4
-	uniform.add_id(_mask_sampler)
-	uniform.add_id(texture)
+	var uniform := _sampled_uniform(4, mask_key, textures)
+	if uniform == null:
+		return {"ok": false, "error": "Wipe mask sampled texture creation failed"}
 	return _dispatch_compute(_wipe_shader, _wipe_pipeline, fb_w, fb_h, [
 		target_rid, under_rid, curr_rid, next_rid, uniform, params_f32.to_byte_array(),
 	])
@@ -1404,13 +1411,18 @@ func dispatch_mesh_3d(
 		return {"ok": false, "error": "RD backend not initialized"}
 	if verts_f32.is_empty():
 		return {"ok": true}
+	if not tex_key.is_empty() and not textures.has(tex_key):
+		return {"ok": false, "error": "Mesh diffuse texture is not registered"}
+	var uniform := _sampled_uniform(1, tex_key, textures)
+	if uniform == null:
+		return {"ok": false, "error": "Mesh sampled texture creation failed"}
 	return _dispatch_compute(_mesh3d_shader, _mesh3d_pipeline, fb_w, fb_h, [
-		target_rid, _ensure_tex_rid(tex_key, textures), verts_f32.to_byte_array(), params_f32.to_byte_array(),
+		target_rid, uniform, verts_f32.to_byte_array(), params_f32.to_byte_array(),
 	])
 
 
 func invalidate_texture(id: int) -> void:
-	for cache: Dictionary in [_tex_rids, _mask_tex_rids]:
+	for cache: Dictionary in [_tex_rids, _sampled_tex_rids]:
 		if cache.has(id):
 			free_rt_buffer(cache[id])
 			cache.erase(id)
@@ -1456,11 +1468,11 @@ func dispose() -> void:
 	if _rd == null:
 		return
 	clear_textures()
-	for rid in [_mask_dummy, _mask_sampler, _dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
+	for rid in [_sampled_dummy, _sampled_sampler, _dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
 		if rid.is_valid():
 			_rd.free_rid(rid)
-	_mask_dummy = RID()
-	_mask_sampler = RID()
+	_sampled_dummy = RID()
+	_sampled_sampler = RID()
 	_dummy_rid = RID()
 	_sprite_pipeline = RID()
 	_sprite_shader = RID()
