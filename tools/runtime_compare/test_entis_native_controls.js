@@ -95,11 +95,20 @@ function fixture(opts={}) {
     record(OUT,opts.wrongFull?'OTHER/ID_CONFIG':'ROOT/ID_CONFIG');
     const scope={ptr:pointer,rpc:{},Date:{now:()=>now},
         Process:{platform:'windows',arch:'ia32',mainModule:{base:pointer(B),size:0x1d0000,path:'C:/fixture/yosuga.exe'}},
-        Interceptor:{attach(p,h){const a=p.toUInt32()-B;hooks.set(a,h);return{detach:()=>hooks.delete(a)};},flush(){}}};
+        Interceptor:{attach(p,h){const a=p.toUInt32()-B;
+            if (opts.attachFailure===a) throw Error('generated private exception text');
+            hooks.set(a,h);return{detach:()=>hooks.delete(a)};},flush(){}}};
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'native','entis_yosuga_title.js'),'utf8')+'\n'+
         fs.readFileSync(path.join(__dirname,'native','entis_yosuga_controls.js'),'utf8'),scope);
     const rpc=scope.rpc.exports;
-    assert.equal(rpc.controlsinstall('c:/fixture/yosuga.exe'),true);
+    if (opts.badVtable) word(B+0x12ac08+0xf4,0);
+    const installResult=rpc.controlsinstall(opts.badPath?'c:/different.exe':'c:/fixture/yosuga.exe');
+    if (opts.expectedRefusal) {
+        assert.equal(installResult,'refused:'+opts.expectedRefusal);
+        assert.equal(hooks.size,0);
+        return {installResult};
+    }
+    assert.equal(installResult,'ready');
     const invocation=(regs={},caller=0,thread=1)=>({threadId:thread,returnAddress:pointer(caller),
         context:Object.fromEntries(Object.entries(regs).map(([k,v])=>[k,pointer(v)]))});
     function enter(rva,regs={},args=[],caller=0,thread=1) {
@@ -208,4 +217,12 @@ for(const opt of [{peek:true},{noPop:true},{noCopy:true},{wrongFull:true},{notif
     const f=fixture(), s=f.ready();f.advance(1001);
     assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),false);
 }
+for (const opts of [
+    {badPath:true,expectedRefusal:'module'},
+    {badVtable:true,expectedRefusal:'mutex_vtable'},
+    {attachFailure:0x5b050,expectedRefusal:'message'},
+    {attachFailure:0x5c077,expectedRefusal:'wait_return'},
+    {attachFailure:0x48663,expectedRefusal:'copyback'},
+    {attachFailure:0xb6320,expectedRefusal:'tree_detach'},
+]) assert.equal(fixture(opts).installResult,'refused:'+opts.expectedRefusal);
 console.log('Entis native control live-tree/receipt generated checks passed');
