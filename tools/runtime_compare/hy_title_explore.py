@@ -101,9 +101,11 @@ _CONTROL_NAMES = {
     "talbummenu.pagebtn3": "album_page_three", "talbummenu.exitbtn": "album_exit",
     "tconfigmenu.bgmvbtnl": "bgm_lower", "tconfigmenu.bgmvbtnr": "bgm_raise",
     "tconfigmenu.btnexit": "config_exit",
+    "tsubwinunit.meswinmousedown": "advance", "tsubwinunit.novelwinmousedown": "advance",
 }
+_STORY_IDS = frozenset(("tsubwinunit.meswinmousedown", "tsubwinunit.novelwinmousedown"))
 _CONTROL_FORMS = {"title": "ttitlemenu.", "song_select": "tsongselectmenu.",
-                  "album": "talbummenu.", "config": "tconfigmenu."}
+                  "album": "talbummenu.", "config": "tconfigmenu.", "story_wait": "tsubwinunit."}
 _CONTROL_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\Z")
 
 
@@ -119,7 +121,9 @@ def _control_offer(value):
     scene, selection = value["state"]["scene"], value["state"]["selection"]
     if (type(scene) is not str or scene not in _CONTROL_FORMS or type(selection) is not str
             or any(not i.startswith(_CONTROL_FORMS[scene]) for i in value["candidates"])
-            or (scene in ("title", "config") and selection != "none")
+            or (scene in ("title", "config", "story_wait") and selection != "none")
+            or (scene == "story_wait" and (len(value["candidates"]) != 1
+                                           or value["candidates"][0] not in _STORY_IDS))
             or (scene == "song_select" and not re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection))
             or (scene == "album" and selection not in ("page_1", "page_2"))):
         raise Refused("explore_view")
@@ -228,13 +232,18 @@ class OriginalControlCatalog:
                             expected_window=grant["window"], recheck=True, uncoalesced_move=True,
                             before_press=before_press, before_release=before_release):
             raise Refused("explore_action_receipt")
-        got = self._wait_rpc("control_click_result", timeout=4)
+        # Story acceptance additionally requires a genuinely new native
+        # dispatcher barrier and closed pump, not the mouse callback alone.
+        story = identity in _STORY_IDS
+        status = "native_advance_observed" if story else "native_click_observed"
+        successor = "observed" if story else "unobserved"
+        got = self._wait_rpc("control_click_result", timeout=WAIT_TIMEOUT if story else 4)
         if (type(got) is not dict or got.keys() != {"id", "generation", "status", "host_attributed", "successor"}
                 or type(got["generation"]) is not int or got["generation"] != generation
-                or got["id"] != identity or got["status"] != "native_click_observed"
-                or got["host_attributed"] is not False or got["successor"] != "unobserved"):
+                or got["id"] != identity or got["status"] != status
+                or got["host_attributed"] is not False or got["successor"] != successor):
             raise Refused("explore_action_receipt")
-        self.diagnostic["native_click_observed"] = self.diagnostic.get("native_click_observed", 0) + 1
+        self.diagnostic[status] = self.diagnostic.get(status, 0) + 1
         # A closed callback proves semantic consumption, not the causal
         # physical edge, timing, pixels, or destination. The latter comes
         # only from a newly closed, independently projected native view.

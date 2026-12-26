@@ -8,6 +8,97 @@ function hySrControlCatalog() {
     const image = (p, n) => code(p, n) || (p >= 0x57d000 && p + n <= 0x5dcc00);
     const read16 = p => u8(p) | (u8(p + 1) << 8);
     let wanted = null, snapshot = null, observation = 0, watched = null, result = null, pump = null;
+    let story = null, advancing = null, nextStory = null, storyRevoked = false;
+    const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
+    function abandonStory() {
+        if (advancing || nextStory || watched?.target.story) { storyRevoked = true; result = null; }
+        advancing = nextStory = null;
+        if (watched?.target.story) watched = null;
+        if (snapshot?.story) snapshot = null;
+        if (wanted?.prior?.story || wanted?.successor) wanted = null;
+        if (pump?.watch?.target.story || pump?.advancing) pump.bad = true;
+    }
+    function storyView(s) {
+        const root=u32(s.hyp+0x4d8), id=s.novel ? 'tsubwinunit.novelwinmousedown' : 'tsubwinunit.meswinmousedown';
+        const target={story:s, chain:[root,u32(s.avg+0x50),s.panel], point:s.point};
+        return {owner:s.owner,hyp:s.hyp,thread:s.thread,window:s.window,root,vector:membership(root),
+            witness:[...s.witness,'story_wait','none',id], candidates:new Map([[id,target]]),
+            state:{scene:'story_wait',selection:'none'}, story:s};
+    }
+    // The private dispatcher path has one occurrence lease; it cannot
+    // skip an unclosed or competing dispatch to find a convenient successor.
+    const dispatchHooks = {
+        interested: () => !!story && !!(advancing || nextStory || watched?.target.story || snapshot?.story
+                                         || wanted?.prior?.story || wanted?.successor),
+        fault: () => { abandonStory(); story=null; },
+        enter(o) {
+            const a=advancing, p=pump;
+            if (!a || !p || p.bad || a.inDispatch || a.barrier || Date.now()>a.deadline
+                || o.thread!==a.watch.view.thread || o.receiver!==a.release.entry.sample.vm
+                || o.avg!==a.release.entry.sample.avg) { abandonStory(); return; }
+            if (!a.first) {
+                a.first=story.firstDispatch(a.release,{...p.ctx,receiver:o.receiver,caller:o.caller},o.ordinal);
+                if (!a.first) { abandonStory(); return; }
+            }
+            a.inDispatch=o.ordinal;
+        },
+        returned(o) {
+            const a=advancing;
+            if (!a || a.inDispatch!==o.ordinal || o.thread!==a.watch.view.thread || !pump || pump.bad) {
+                abandonStory(); return;
+            }
+            a.inDispatch=null;
+            if (!o.barrier) return;
+            const f=o.barrier.fields;
+            if (f.after_halted || f.after_pending || f.after_kind>1) { abandonStory(); return; }
+            if (f.after_kind===1) {
+                if (f.avg_mode!==3 || !f.yielded) { abandonStory(); return; }
+                a.barrier={...o.barrier,first:a.first,ordinal:o.ordinal};
+            }
+        }
+    };
+    function installStory(expectedPath) {
+        if (typeof hySrStoryWaitProfile!=='function' || typeof hySrDispatchProvider!=='function') return true;
+        story=hySrStoryWaitProfile({u8,u32});
+        // A different/unavailable story anchor must never invent an offer.
+        if (story.codeMatches()!==true) { story=null; return true; }
+        if (!hySrDispatchProvider(dispatchHooks).install(expectedPath)) return false;
+        return !!Interceptor.attach(ptr(0x436acc), {
+            onEnter() {
+                if (!story) return;
+                const p=pump, w=p?.watch;
+                if (advancing || nextStory) { abandonStory(); return; }
+                if (!w?.target.story) {
+                    if (watched?.target.story || snapshot?.story || wanted?.prior?.story) abandonStory();
+                    return;
+                }
+                if (!w.armed || !w.hit || p.bad || p.hit || watched!==w || this.threadId!==p.ctx.thread
+                    || Date.now()>w.deadline) { abandonStory(); return; }
+                try {
+                    const entry=story.releaseEntry(w.target.story,{...p.ctx,receiver:this.context.eax.toUInt32(),
+                        caller:this.returnAddress.toUInt32(),esp:this.context.esp.toUInt32()});
+                    if (!entry) { abandonStory(); return; }
+                    this.advanceEntry={p,entry};
+                    p.hit=true;
+                } catch (_) { abandonStory(); }
+            },
+            onLeave() {
+                const proof=this.advanceEntry;
+                if (!proof) return;
+                const {p,entry}=proof;
+                if (!story || p!==pump || p.bad || this.threadId!==p.ctx.thread || !watched || watched!==p.watch) {
+                    abandonStory(); return;
+                }
+                const release=story.releaseExit(entry,p.ctx);
+                if (!release) { abandonStory(); return; }
+                p.returned=true;
+                // The first VM dispatch may occur in THIS pump, before the
+                // host has released the physical mouse. Track now, publish later.
+                advancing={watch:watched,release,first:null,inDispatch:null,barrier:null,closed:false,
+                    deadline:Date.now()+100000};
+            }
+        });
+    }
     const fail = () => { throw new Error('control_catalog_unverified'); };
     const yes = p => flag(p) === 1;
     function flag(p) {
@@ -103,6 +194,8 @@ function hySrControlCatalog() {
             || u32(hyp + 0x388) !== 0) return null;
         const window = u32(hyp + 0x14c), root = u32(hyp + 0x4d8);
         if (!window || !typed(root, PANEL_TYPE, 0x78)) return null;
+        const storyWait=story?.readWait(context(owner,hyp,thread));
+        if (storyWait) return storyView(storyWait);
         const cache = new Map(), seen = new Set(), candidates = new Map(), duplicates = new Set();
         const witness = [owner, hyp, thread, window, u8(hyp + 0x2d8)];
         function walk(p, parent, depth, originX, originY, clip, path) {
@@ -180,27 +273,35 @@ function hySrControlCatalog() {
     }
     function hit(w) {
         const {view, target} = w;
-        if (!bindingCurrent(target, view, target.identity[0])) return false;
         const chain = target.chain;
-        if (chain.some(p => u32(p + 0x54) !== 0)) return null;  // A real hold is neither an idle hit nor a miss.
+        if (target.story) {
+            if (chain.some(p=>u32(p+0x54)!==0)) return null;
+            const seen=story?.readWait(context(view.owner,view.hyp,view.thread));
+            if (!seen || !sameFields(seen.witness,target.story.witness) || u32(seen.panel+0x58)!==0) return false;
+        } else {
+            if (!bindingCurrent(target, view, target.identity[0])) return false;
+            if (chain.some(p => u32(p + 0x54) !== 0)) return null;  // A real hold is neither an idle hit nor a miss.
+        }
         const shift = (u32(view.hyp + 0x328) | 0) >= 4 ? 15 : 0;
         const x = (u32(view.hyp + 0x32c) | 0) + shift, y = (u32(view.hyp + 0x330) | 0) + shift;
         return x === target.point[0] && y === target.point[1]
             && chain.slice(0,-1).every((p, i) => u32(p + 0x58) === chain[i+1]);
     }
     return {
-        install() {
-            // Only the common TMethod bridge is hooked. Its exact button
+        install(expectedPath) {
+            // Only the common TMethod bridge is hooked for buttons. Its exact wrapper
             // wrapper never changes ESP, so the outer return is inspectable.
             if (!matches(0x4d4b20, [0x53,0x66,0x83,0xb8,0xb2,0,0,0,0,0x74,0x10])
                 || !matches(0x4dc0b4, [0x8a,0x90,0x48,0x01,0,0,0x84,0xd2,0x74,0x05,0xe8,0x5d,0x8a,0xff,0xff])
                 || ![0x4d88d0,0x4d8d6f].every(p => matches(p,[0xff,0x52,0x30]))) return false;
+            if (!installStory(expectedPath)) return false;
             return !!Interceptor.attach(ptr(0x4d4b20), {
                 onEnter() {
                     const p = pump, w = p?.watch;
                     if (!w?.armed || !w.hit || p.bad || this.threadId !== w.view.thread) return;
                     try {
                         if (this.returnAddress.toUInt32() !== 0x4dc0c3) return;
+                        if (w.target.story) { abandonStory(); return; }
                         const esp = this.context.esp.toUInt32();
                         if (!data(esp, 8) || ![0x4d88d3,0x4d8d72].includes(u32(esp + 4))) return;
                         if (p.hit || watched !== w || Date.now() > w.deadline
@@ -217,27 +318,41 @@ function hySrControlCatalog() {
         },
         enter(owner, hyp, thread) {
             if (pump) { pump.bad = true; return null; }
-            if (!wanted && !watched && !snapshot) return null;
+            if (!wanted && !watched && !snapshot && !advancing && !nextStory) return null;
             try {
                 if (!scope(owner, hyp, thread)) { this.invalidate(); return null; }
+                const ctx=context(owner,hyp,thread);
+                if (advancing && (Date.now()>advancing.deadline || advancing.watch.view.owner!==owner
+                    || advancing.watch.view.hyp!==hyp || advancing.watch.view.thread!==thread)) abandonStory();
+                if (nextStory) {
+                    const now=read(owner,hyp,thread);
+                    if (!now?.story || !sameFields(nextStory.witness,now.witness)) abandonStory();
+                }
                 if (snapshot) {
                     const {root, window, vector} = snapshot;
                     if (snapshot.owner !== owner || snapshot.hyp !== hyp || snapshot.thread !== thread
                         || u32(hyp + 0x14c) !== window || u32(hyp + 0x4d8) !== root
                         || !sameFields(membership(root), vector) || yes(owner + 0x34)) snapshot = null;
                 }
-                if (!wanted && !watched) return null;
+                if (!wanted && !watched && !advancing) return null;
                 if (watched && (Date.now() > watched.deadline || owner !== watched.view.owner
-                    || hyp !== watched.view.hyp || thread !== watched.view.thread)) watched = null;
+                    || hyp !== watched.view.hyp || thread !== watched.view.thread)) {
+                    if (watched.target.story) abandonStory(); else watched=null;
+                }
                 const view = wanted ? read(owner, hyp, thread) : null;
                 if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness))) wanted = null;
-                if (watched && !watched.armed && !fresh(watched.view, thread)) watched = null;
-                return pump = {view, request:wanted, watch:watched, beforeHit:watched?.armed ? hit(watched) : null,
-                    hit:false, returned:false, bad:false};
+                if (wanted?.successor && (!view || !sameFields(view.witness,wanted.successor.witness))) abandonStory();
+                if (watched && !watched.armed && !fresh(watched.view, thread)) {
+                    if (watched.target.story) abandonStory(); else watched=null;
+                }
+                const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
+                return pump = {ctx,view, request:wanted, watch:watched, beforeHit:watched?.armed ? hit(watched) : null,
+                    advancing,storyEntry,hit:false, returned:false, bad:false};
             } catch (_) { this.invalidate(); return null; }
         },
         invalidate() {
             if (pump) pump.bad = true;
+            abandonStory();
             snapshot = null;
             if (wanted?.prior) wanted = null;
         },
@@ -247,36 +362,59 @@ function hySrControlCatalog() {
             try {
                 if (p.bad) { this.invalidate(); if (p.watch === watched) watched = null; return; }
                 if (wanted && p.request === wanted && p.view) {
-                    const prior = wanted.prior;
-                    if (prior) wanted = null;
+                    const prior = wanted.prior, successor=wanted.successor;
+                    if (prior || successor) wanted=null;
                     if ((prior || observation < 0xfffffffe) && p.view.thread === thread && fresh(p.view, thread)) {
                         snapshot = {...p.view, generation: prior ? prior.generation : ++observation};
                         wanted = null;
-                    }
+                        if (successor) nextStory=null;
+                    } else if (successor) abandonStory();
                 }
                 if (p.watch && p.watch === watched && !watched.armed) {
                     if (thread === watched.view.thread && fresh(watched.view, thread)) watched.armed = true;
-                    else watched = null;
+                    else if (watched.target.story) abandonStory(); else watched=null;
                     return;
                 }
-                if (p.watch && p.watch === watched && thread !== watched.view.thread) { watched = null; return; }
+                if (p.watch && p.watch === watched && thread !== watched.view.thread) {
+                    if (watched.target.story) abandonStory(); else watched=null;
+                    return;
+                }
                 if (p.watch && p.watch === watched && !p.hit) {
                     const afterHit = hit(watched);
                     if (afterHit === false) watched.hit = false;
                     if (p.beforeHit === false && afterHit === true) watched.hit = true;
                 }
                 if (p.hit && p.watch === watched) {
-                    watched = null;
-                    if (p.returned && thread === p.watch.view.thread && Date.now() <= p.watch.deadline
-                        && scope(p.watch.view.owner, p.watch.view.hyp, thread))
-                        result = {id: p.watch.id, generation: p.watch.view.generation,
-                            status: 'native_click_observed', host_attributed: false, successor: 'unobserved'};
+                    const closed=p.returned && thread===p.watch.view.thread && Date.now()<=p.watch.deadline
+                        && scope(p.watch.view.owner,p.watch.view.hyp,thread);
+                    if (p.watch.target.story) {
+                        if (closed && advancing?.watch===watched) { advancing.closed=true; watched=null; }
+                        else abandonStory();
+                    } else {
+                        watched=null;
+                        if (closed) result={id:p.watch.id,generation:p.watch.view.generation,
+                            status:'native_click_observed',host_attributed:false,successor:'unobserved'};
+                    }
                 }
-            } catch (_) { if (p.watch === watched) watched = null; }
+                if (p.storyEntry && advancing && p.advancing===advancing) {
+                    const a=advancing;
+                    const successor=thread===p.ctx.thread && !a.inDispatch && Date.now()<=a.deadline
+                        && story?.successor(a.first,a.barrier,p.storyEntry,p.ctx);
+                    if (!successor) { abandonStory(); return; }
+                    const settled=read(p.ctx.owner,p.ctx.hyp,thread);
+                    if (!settled?.story || !sameFields(settled.story.witness,p.storyEntry.witness)) { abandonStory(); return; }
+                    result={id:a.watch.id,generation:a.watch.view.generation,status:'native_advance_observed',
+                        host_attributed:false,successor:'observed'};
+                    nextStory=settled;
+                    advancing=null;
+                }
+            } catch (_) { if (p.watch?.target.story || p.advancing || p.request?.successor) abandonStory();
+                else if (p.watch===watched) watched=null; }
         },
         request(expected = null) {
-            if (pump || watched || wanted || (expected !== null && snapshot?.generation !== expected)) return false;
-            wanted = {prior:expected === null ? null : snapshot};
+            if (pump || watched || wanted || advancing || storyRevoked
+                || (expected !== null && snapshot?.generation !== expected)) return false;
+            wanted = {prior:expected === null ? null : snapshot, successor:expected===null ? nextStory : null};
             snapshot = null; result = null;
             return true;
         },
