@@ -55,6 +55,7 @@ jobs:
           CI_LANE: ${{ inputs.package }}
         run: |
           python3 -B -m unittest discover -s tools -p test_ci_route.py
+          python3 -B -m unittest discover -s tools -p test_stage_android_font.py
           python3 -B -m unittest discover -s tools/android_saf_probe -p test_stage_export.py
           python3 -B tools/ci_route.py android
 
