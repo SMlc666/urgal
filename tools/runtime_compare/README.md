@@ -415,6 +415,37 @@ Play, follow independently offered Album/page and Free Play/Play siblings
 through the shared explorer, and verify a clean close for each owned
 session. Disabled, selected and other-scene controls remain nonexecutable.
 These are owned Godot tests, not original-game coverage or full parity.
+The same mixed session also discovers authored Title Config/Load, their
+local close controls, and currently enabled BGM step arrows. Config is
+settled only after its ordinary CPU submission (the wipe terminal when
+present); a BGM receipt requires the actual changed, applied gain target.
+Load does not activate any saved slot, and all configuration writes stay
+inside the one disposable save sandbox. Other settings, save actions,
+Ranking and unknown owners remain incomplete. Generated tests follow
+an independent catalog and refuse disabled controls, with and without
+the optional event extension.
+
+An opt-in event extension on that same mixed Hy catalog (`action_events=True`)
+uses the existing owned action window and shared explorer. It records only
+qualified local BGM/System-SE playback submissions, the current BGM slot
+before/after the gesture, the final actual CPU RGBA8 submission digest, page,
+stage, title-entry/return and performance-wait states seen at submission and three distinct submitted frames
+while a transition is active, plus actual AVG projection counts for new text.
+Pre-consume hover cues retain order and phase (zero time), not invented elapsed
+timing; post-consume observations are relative to the verified receiver. Text
+counts do not prove visible glyph ink. Transition flags and changed pixels do
+not prove a specific effect operator or completion. BGM slot is not its fading
+peer or audible device output. Digests must compare the same CPU layer and
+format, not WGC/GPU/presented frames. The event schema and observation option
+are trusted code-bound and must be selected only with an independently admitted
+matching reference projection. Ordinary semantic profiles remain unchanged and
+do not compare unobserved media. A missing/unqualified reference or exceeded
+event budget cannot produce a comparable empty window. Generated dual-session
+tests verify actual omitted/extra cues and a missing BGM slot with the same
+semantic successors; a long text capture refuses instead of claiming absence.
+No original-side event projection or idle animation coverage has been admitted
+by this test. The owned wire parks the player, so passive rain, blinking and
+post-settlement motion require a separately qualified live observation period.
 
 The original runs are separate. [Hy #423](https://github.com/SMlc666/urgal/actions/runs/50945236507/job/157271105281)
 observed an input-ready song selector, but did not attribute the callback

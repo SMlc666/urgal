@@ -13,6 +13,7 @@ const ACTIONS := {"S": "start", "F": "free_play"}
 const POINTER_PREFIX := "HY_POINTER_CHANNEL_V1 "
 const POINTER_ACTIONS := {"S": "start", "F": "free_play", "B": "back", "N": "next", "E": "exit"}
 const ALBUM_CODES := {"G": "album", "1": "album_page_one", "2": "album_page_two", "Q": "album_exit"}
+const SYSTEM_CODES := {"C": "config", "L": "load", "U": "bgm_raise", "D": "bgm_lower", "V": "config_exit", "Z": "load_exit"}
 
 
 func _initialize() -> void:
@@ -31,6 +32,9 @@ func _run() -> void:
 	var album := catalog or mode == "--hy-pointer-album-diagnostic-v1"
 	var continuous := mode in ["--hy-pointer-channel-v1", "--hy-pointer-diagnostic-v1"] or dialogue_timing or rhythm or local_choice or album
 	var options := args.slice(3)
+	var action_events := catalog and options == PackedStringArray(["--owned-action-events"])
+	if action_events:
+		options.clear()
 	var extended := dialogue_timing and options == PackedStringArray([
 		OwnedWire.EXTENDED_CONTINUATION_FLAG, OwnedWire.ACCEPTANCE_TIMING_FLAG])
 	var timing := continuous and (extended or options == PackedStringArray([OwnedWire.ACCEPTANCE_TIMING_FLAG]))
@@ -42,7 +46,7 @@ func _run() -> void:
 	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm or local_choice or album else {}
 	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing,
 		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS,
-		rhythm, local_choice, rhythm_window, album, natural_window)
+		rhythm, local_choice, rhythm_window, album, natural_window, action_events)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -56,7 +60,9 @@ func _run() -> void:
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
 		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS,
 		rhythm := false, local_choice := false, rhythm_window := false, album := false,
-		natural_window := false) -> Dictionary:
+		natural_window := false, action_events := false) -> Dictionary:
+	if action_events and (not album or not rhythm or natural_window or rhythm_window):
+		return {}
 	if album and (not continuous or diagnostic.is_empty() or timing or dialogue_timing or local_choice \
 			or rhythm_window or natural_window or action_limit != OwnedWire.CONTINUATION_ACTIONS):
 		return {}
@@ -116,12 +122,14 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var natural: NaturalWindow = NaturalWindow.new(game) if natural_window else null
 					var capture_rhythm := window.capture if window != null else (natural.capture if natural != null else Callable())
 					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story,
-						dialogue_timing, rhythm, choice_scope, capture_rhythm, album)
+						dialogue_timing, rhythm, choice_scope, capture_rhythm, album, false, action_events)
 					var codes := POINTER_ACTIONS.merged({"A": "advance"}) if story else POINTER_ACTIONS
 					if rhythm:
 						codes = codes.merged({"P": "play"})
 					if album:
 						codes = codes.merged(ALBUM_CODES)
+					if rhythm and album:
+						codes = codes.merged(SYSTEM_CODES)
 					if local_choice:
 						for slot in OwnedPointerSession.CHOICE_ACTIONS.size():
 							codes[str(slot)] = OwnedPointerSession.CHOICE_ACTIONS[slot]
@@ -129,7 +137,7 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, codes,
 						state_map, Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
 						_project_start_timing if stage_timing else (_project_dialogue_timing if dialogue_timing else Callable()),
-						_project_rhythm_window if rhythm_window else (_project_natural_window if natural_window else Callable()),
+						_project_rhythm_window if rhythm_window else (_project_natural_window if natural_window else (_project_action_events if action_events else Callable())),
 						false, natural.bind_wire if natural != null else Callable())
 					session.detach_story()
 					result = {"step": step} if step >= 0 else {}
@@ -197,7 +205,13 @@ static func _project_natural_window(receipt: Dictionary, view: Dictionary) -> Va
 	return canonical if not canonical.is_empty() else null
 
 
+static func _project_action_events(receipt: Dictionary, _view: Dictionary) -> Dictionary:
+	return receipt.get("action_events", {"status": "incomplete"})
+
+
 static func _pointer_state(state: Dictionary, rhythm := false, album := false) -> Dictionary:
+	if rhythm and album and state.get("scene") in ["config", "load"] and state.size() == 1:
+		return {"scene": state.scene}
 	if album and state.get("scene") == "album" and state.get("selection") in ["page_1", "page_2"]:
 		return {"scene": "album", "selection": state.selection}
 	if state.get("scene") in ["title", "story_wait"]:
