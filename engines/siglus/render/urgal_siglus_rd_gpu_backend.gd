@@ -699,9 +699,6 @@ void main() {
 
 	int wipe_type = int(p[0].z);
 	float progress = clamp(p[0].w, 0.0, 1.0);
-	bool has_mask = (p[1].x > 0.5);
-	int mw = int(p[1].y);
-	int mh = int(p[1].z);
 	int opt0 = int(wipe_option(0));
 
 	int idx = py * fb_w + px;
@@ -727,14 +724,26 @@ void main() {
 			|| wipe_type == 200 || (wipe_type >= 210 && wipe_type <= 215) || wipe_type == 901) {
 		vec2 uv = (vec2(px, py) + 0.5) / vec2(fb_w, fb_h);
 		out_c = alpha_over_rgba(under_c, affected_wipe_effect(wipe_type, progress, uv, curr_c, next_c));
-	} else if (has_mask && (wipe_type == 900 || (wipe_type >= 5 && wipe_type < 200))) {
-		float uv_x = (float(px) + 0.5) / float(fb_w);
-		float uv_y = (float(py) + 0.5) / float(fb_h);
-		vec4 mc = sample_mask(vec2(uv_x, uv_y), vec2(1.0 / fb_w, 0.0), vec2(0.0, 1.0 / fb_h));
-		float mask_luma = dot(mc.rgb, vec3(0.299, 0.587, 0.114)) * mc.a;
-		float fade = mask_fade_val(opt0);
-		float reveal = mask_reveal_val(progress, 1.0 - mask_luma, fade);
-		vec4 affected = mix(next_c, curr_c, reveal);
+	} else if (wipe_type == 900 || (wipe_type >= 5 && wipe_type < 200)) {
+		// Upstream chooses the mask family by type, even when its mask
+		// generator/file returns no image. The existing sampled white
+		// default then supplies luminance one (not a reversed crossfade).
+		// This preserves the reference fallback, not an unknown original
+		// effect. The real VM emits progress zero before advancing the mask.
+		vec4 affected;
+		if (progress <= 0.0) {
+			affected = next_c;
+		} else if (progress >= 1.0) {
+			affected = curr_c;
+		} else {
+			float uv_x = (float(px) + 0.5) / float(fb_w);
+			float uv_y = (float(py) + 0.5) / float(fb_h);
+			vec4 mc = sample_mask(vec2(uv_x, uv_y), vec2(1.0 / fb_w, 0.0), vec2(0.0, 1.0 / fb_h));
+			float mask_luma = dot(mc.rgb, vec3(0.299, 0.587, 0.114)) * mc.a;
+			float fade = mask_fade_val(opt0);
+			float reveal = mask_reveal_val(progress, 1.0 - mask_luma, fade);
+			affected = mix(next_c, curr_c, reveal);
+		}
 		out_c = alpha_over_rgba(under_c, affected);
 	} else {
 		vec4 fb_mix = mix(curr_c, next_c, progress);
@@ -1390,6 +1399,8 @@ func dispatch_wipe_composite(
 		return {"ok": false, "error": "Invalid page wipe geometry count"}
 	if params_f32.size() != 24 + maxi(page_triangles, 0) * 24:
 		return {"ok": false, "error": "Invalid global wipe parameter length"}
+	if not mask_key.is_empty() and not textures.has(mask_key):
+		return {"ok": false, "error": "Declared wipe mask texture is not registered"}
 	var uniform := _sampled_uniform(4, mask_key, textures)
 	if uniform == null:
 		return {"ok": false, "error": "Wipe mask sampled texture creation failed"}

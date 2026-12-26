@@ -65,6 +65,42 @@ def rect_scene(ir: dict, current: bool, textures: dict, w: int, h: int) -> list[
     return scene
 
 
+
+# These are explicit synthetic controls, not an engine effect allowlist. An
+# absent lease in any previously supported mask case must still fail closed.
+FALLBACK_CASES = {(6, (0,)), (6, (1,)), (199, (2,)), (900, (2,)),
+                  (901, (0, 16000, 0, 0, 0)), (3, ())}
+MASK_ENDPOINT_CONTROL = (5, (0, 2, 7))
+
+
+def fallback_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> bytes:
+    """Independent white-mask or generic mix expectation from actual authored rects."""
+    for render_pass in ir["passes"]:
+        if render_pass["name"] not in ("wipe_current", "wipe_next", "wipe_composite") and render_pass["commands"]:
+            raise ValueError("fallback analytic fixture has additional draws")
+    p = Fraction.from_float(f32(u["progress"]))
+    kind = u["wipe_type"]
+    if kind in (6, 199, 900):
+        # White mask has luminance one; reveal threshold is zero. The
+        # renderer explicitly returns NEXT at progress zero, FRONT at one.
+        fade = {0: Fraction(0), 1: Fraction(1, 2), 2: Fraction(3, 4)}[u["option"][0]]
+        if p == 0:
+            current = Fraction(0)
+        elif not fade:
+            current = Fraction(1)
+        else:
+            current = min(Fraction(1), p / fade)
+    elif kind == 901:
+        current = Fraction(int(p == 1))  # white rotating mask keeps NEXT until completion
+    elif kind == 3:
+        current = 1 - p  # generic fallback outside the mask family has the opposite direction
+    else:
+        raise ValueError("unexpected fallback control type")
+    curr, nxt = rect_scene(ir, True, textures, w, h), rect_scene(ir, False, textures, w, h)
+    return bytes(round(a * current + b * (1 - current))
+                 for c, n in zip(curr, nxt, strict=True) for a, b in zip(c, n, strict=True))
+
+
 def mosaic_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tuple[bytes, float]:
     for p in ir["passes"]:
         if p["name"] not in ("wipe_current", "wipe_next", "wipe_composite") and p["commands"]:
@@ -245,6 +281,9 @@ def verify(ref: Path, cand: Path) -> None:
     generated_masks = defaultdict(set)
     checked_gray = set()
     generated_frames = 0
+    fallback_frames = 0
+    fallback_identities = set()
+    endpoint_records = 0
     page_frames = page_exact = page_analytic = page_temporal = 0
     analytic = rect_analytic = masks = mask_exact = strict = exact = 0
     for i, (r, c, rp, cp) in enumerate(zip(ri, ci, rf, cf, strict=True)):
@@ -256,9 +295,23 @@ def verify(ref: Path, cand: Path) -> None:
         result = diff_rgba8_buffers(rp, cp, w, h, mode="2d_exact", max_lsb=1)
         strict += result.ok
         exact += result.max_abs_diff == 0
-        identity = (kind, tuple(u["option"]), u["random_seed"])
+        case = (kind, tuple(u["option"]))
+        identity = (*case, u["random_seed"])
         sequences[identity].append((i, u["progress"], result))
-        if 5 <= kind < 200 and kind != 50:
+        if case in FALLBACK_CASES:
+            if command["texture_keys"]["mask"] is not None:
+                raise ValueError(f"frame {i}: authored raw fallback unexpectedly has a mask lease")
+            desired = fallback_pixels(r, u, textures, w, h)
+            if not all(diff_rgba8_buffers(desired, actual, w, h, mode="2d_exact", max_lsb=1).ok
+                       for actual in (rp, cp)):
+                raise ValueError(f"frame {i}: independent fallback arithmetic failed")
+            if f32(u["progress"]) == 0 and (desired != rp or desired != cp):
+                raise ValueError(f"frame {i}: exact initial fallback scene was not retained")
+            if result.max_abs_diff != 0:
+                raise ValueError(f"frame {i}: reference fallback render is not byte-exact")
+            fallback_identities.add(identity)
+            fallback_frames += 1
+        elif 5 <= kind < 200 and kind != 50:
             key = command["texture_keys"]["mask"]
             pixels = textures.get(key)
             if pixels is None or len(pixels) != w * h * 4:
@@ -271,6 +324,11 @@ def verify(ref: Path, cand: Path) -> None:
             if result.max_abs_diff != 0:
                 raise ValueError(f"frame {i}: generated mask render is not byte-exact")
             generated_frames += 1
+            if case == MASK_ENDPOINT_CONTROL and f32(u["progress"]) == 0:
+                desired = b"".join(rect_scene(r, False, textures, w, h))
+                if rp != desired or cp != desired:
+                    raise ValueError(f"frame {i}: known mask endpoint did not retain exact scene")
+                endpoint_records += 1
         if kind in (300, 301):
             verify_page_geometry(command, kind)
             page_frames += 1
@@ -293,7 +351,7 @@ def verify(ref: Path, cand: Path) -> None:
             if not diff_rgba8_buffers(expected, cp, w, h, mode="2d_exact", max_lsb=1).ok:
                 raise ValueError(f"frame {i}: independent pixel-center rectangle candidate failed")
             rect_analytic += 1
-        if kind in (900, 901):
+        if kind in (900, 901) and case not in FALLBACK_CASES:
             masks += 1
             mask_exact += result.max_abs_diff == 0
         if not result.ok:
@@ -318,10 +376,12 @@ def verify(ref: Path, cand: Path) -> None:
                                 "max_abs_diff": result.max_abs_diff})
 
     failed_temporal = []
-    if (len(sequences) != 117 or analytic != 30 or rect_analytic != 50 or masks != 25
-            or generated_frames != 300 or len(generated_masks) != 60
+    if (len(sequences) != 124 or analytic != 30 or rect_analytic != 50 or masks != 25
+            or generated_frames != 306 or len(generated_masks) != 61
             or len({kind for kind, _, _ in generated_masks}) != 59
-            or page_frames != 50 or page_analytic != 6):
+            or page_frames != 50 or page_analytic != 6 or endpoint_records != 1
+            or fallback_frames != 36 or len(fallback_identities) != 6
+            or {(kind, opts) for kind, opts, _ in fallback_identities} != FALLBACK_CASES):
         raise ValueError("incomplete generated WIPE cases")
     if any(len(keys) != 1 for keys in generated_masks.values()):
         raise ValueError("generated mask changed during one wipe's progress")
@@ -330,9 +390,11 @@ def verify(ref: Path, cand: Path) -> None:
             or repeated[0][1] == repeated[1][1] or repeated[0][2] == repeated[1][2]):
         raise ValueError("fresh random wipe did not regenerate from its actual VM seed")
     for (kind, options, seed), series in sequences.items():
-        if [f32(p) for _, p, _ in series] != [f32(i / 6) for i in range(1, 6)]:
+        endpoint_control = (kind, options) in FALLBACK_CASES or (kind, options) == MASK_ENDPOINT_CONTROL
+        steps = range(6) if endpoint_control else range(1, 6)
+        if [f32(p) for _, p, _ in series] != [f32(i / 6) for i in steps]:
             raise ValueError(f"missing/reordered actual VM progress for type {kind} {options}")
-        if [i for i, _, _ in series] != list(range(series[0][0], series[0][0] + 5)):
+        if [i for i, _, _ in series] != list(range(series[0][0], series[0][0] + len(steps))):
             raise ValueError("noncontiguous wipe input")
         # These are fresh non-feedback scene composites, not a feedback history
         # claim. Retain and publish the unchanged strict temporal result even if
@@ -343,8 +405,8 @@ def verify(ref: Path, cand: Path) -> None:
                 raise ValueError(f"page temporal control failed (type {kind})")
             page_temporal += 1
         if not drift.ok:
-            if (kind, options, seed) in generated_masks:
-                raise ValueError(f"generated mask temporal control failed (type {kind})")
+            if (kind, options, seed) in generated_masks or (kind, options, seed) in fallback_identities:
+                raise ValueError(f"generated mask or fallback temporal control failed (type {kind})")
             failed_temporal.append({"type": kind, "options": options, **drift.to_dict()})
     print(json.dumps({"width": w, "height": h, "stage1_frames": len(ri),
                       "stage2_strict_frames": strict, "stage2_exact_frames": exact,
@@ -354,6 +416,10 @@ def verify(ref: Path, cand: Path) -> None:
                       "external_mask_frames": masks, "external_mask_exact_frames": mask_exact,
                       "generated_mask_exact_frames": generated_frames,
                       "generated_mask_strict_temporal_sequences": len(generated_masks),
+                      "known_mask_endpoint_exact_frames": endpoint_records,
+                      "reference_fallback_exact_frames": fallback_frames,
+                      "reference_fallback_strict_temporal_sequences": len(fallback_identities),
+                      "fallback_commercial_effect_semantics": "unverified",
                       "page_strict_frames": page_frames, "page_exact_frames": page_exact,
                       "page_midpoint_independent_frames": page_analytic,
                       "page_strict_temporal_sequences": page_temporal,

@@ -75,6 +75,10 @@ static func _sampled_texture_cache(check: Callable, backend: Variant) -> void:
 		var next: RID = backend.create_rt_buffer(blank)
 		var params := PackedFloat32Array([size.x, size.y, 901, 0.5, 1, 3, 5, 0,
 			1, 16000, 1, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+		check.call(not backend.dispatch_wipe_composite(
+			target, under, curr, next, size.x, size.y, "missing", textures, params).ok
+			and backend.readback_rt_buffer(target) == blank,
+			"Missing declared wipe mask refuses instead of using the genuine-null fallback")
 		var result: Dictionary = backend.dispatch_wipe_composite(
 			target, under, curr, next, size.x, size.y, "mask", textures, params)
 		check.call(result.ok and backend._sampled_tex_rids.has(id)
