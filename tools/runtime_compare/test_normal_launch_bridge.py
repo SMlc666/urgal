@@ -620,6 +620,29 @@ class NormalStartBridge(unittest.TestCase):
 
 
 class PortReceiptTests(unittest.TestCase):
+    def test_private_ordinary_port_prepares_normal_product_not_strict_contract(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/verify-private-asset-release.yml").read_text(encoding="utf-8")
+        inner = workflow.split("  siglus_inner:", 1)[1]
+        for gate in ("github.ref == 'refs/heads/main'", "github.actor == github.repository_owner",
+                     "github.triggering_actor == github.repository_owner", "inputs.confirm",
+                     "(inputs.siglus_inner_run != inputs.siglus_port_run)"):
+            self.assertIn(gate, inner)
+        prepare = inner.split("- name: Prepare the normal Godot launcher", 1)[1].split(
+            "- name: Run the selected normal Windows executable once", 1)[0]
+        self.assertIn("if: ${{ inputs.siglus_port_run }}", prepare)
+        self.assertIn("-PrepareNormalSiglus", prepare)
+        self.assertNotIn("-PrepareStrictSiglus", prepare)
+        self.assertNotIn("secrets.", prepare)
+        self.assertNotIn("upload-artifact@", inner)
+        self.assertIn("Remove-Item -Recurse -Force", inner)
+        helper = (root / "tools/runtime_compare/windows_save_contract.ps1").read_text(encoding="utf-8")
+        self.assertIn("cargo build --locked --release --no-default-features --lib", helper)
+        self.assertIn("Build-SiglusCore -Strict:$PrepareStrictSiglus", helper)
+        self.assertIn("Build-SiglusCore -Strict\n", helper)
+        self.assertIn("WINDOWS_SIGLUS_PRODUCT_PORT=PASS", helper)
+        self.assertIn("WINDOWS_SIGLUS_CONFIGURED_PORT=PASS", helper)
+
     def test_only_owned_normal_startup_markers_and_finite_refusals_leave_log(self):
         from run_siglus_inner_direct import _port_status, _valid_result
         with TemporaryDirectory() as work:
@@ -629,6 +652,7 @@ class PortReceiptTests(unittest.TestCase):
             running = b"[Urgal] Running [siglus] generated_canary"
             for raw, status in (
                 (b"prefix " + running, "not_observed"),
+                (b"generated-resource-config-canary\n" + running, "running"),
                 (running, "running"),
                 (prefix + b"Gameexe.dat requires explicit resource configuration", "configuration_required"),
                 (prefix + b"Scene.pck requires valid explicit resource configuration", "configuration_required"),

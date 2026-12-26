@@ -30,6 +30,9 @@ on:
       - "tools/runtime_compare/drivers/owned_canvas_window.gd"
       - "tools/runtime_compare/drivers/owned_mixer_window.gd"
       - "tools/runtime_compare/drivers/siglus_generated_frontier.gd"
+      - "tools/runtime_compare/drivers/siglus_native_observation.gd"
+      - "tools/runtime_compare/drivers/siglus_owned_native.gd"
+      - "tools/runtime_compare/adapters/siglus_port.py"
       - "tools/runtime_compare/profiles/siglus_generated_frontier.json"
       - "tools/runtime_compare/siglus_generated_frontier.py"
       - "tools/runtime_compare/test_siglus_generated_frontier.py"
@@ -87,6 +90,9 @@ on:
       - "tools/runtime_compare/drivers/owned_canvas_window.gd"
       - "tools/runtime_compare/drivers/owned_mixer_window.gd"
       - "tools/runtime_compare/drivers/siglus_generated_frontier.gd"
+      - "tools/runtime_compare/drivers/siglus_native_observation.gd"
+      - "tools/runtime_compare/drivers/siglus_owned_native.gd"
+      - "tools/runtime_compare/adapters/siglus_port.py"
       - "tools/runtime_compare/profiles/siglus_generated_frontier.json"
       - "tools/runtime_compare/siglus_generated_frontier.py"
       - "tools/runtime_compare/test_siglus_generated_frontier.py"
@@ -753,7 +759,8 @@ jobs:
           import unittest
           import test_siglus_selbtn_frontier as suite
           loader = unittest.TestLoader()
-          groups = (suite.SelectionPacket, suite.OwnedNativeSelection, suite.ContinuousOwnedSelection)
+          groups = (suite.SelectionPacket, suite.OwnedNativeSelection, suite.ContinuousOwnedSelection,
+                    suite.AuthoredOwnedSelection)
           def ids(tests):
               for test in tests:
                   if isinstance(test, unittest.TestSuite):
@@ -769,6 +776,8 @@ jobs:
             test_siglus_selbtn_frontier.SelectionPacket test_siglus_selbtn_frontier.OwnedNativeSelection
           timeout --kill-after=10s 90s python3 -B -m unittest -v \
             test_siglus_selbtn_frontier.ContinuousOwnedSelection
+          timeout --kill-after=10s 90s python3 -B -m unittest -v \
+            test_siglus_selbtn_frontier.AuthoredOwnedSelection
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
           "$URGAL_SIGLUS_EXPLORE_FIXTURE_GEN" --engine siglus_observe_inputs --out "$TMP_DIR/native-waits"

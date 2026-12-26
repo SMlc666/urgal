@@ -197,6 +197,25 @@ The two per-side optics summaries distinguish capture geometry from a pixel
 match. Unmatched, possibly occluded, clipped, and overlapping samples do not
 establish absence or count toward the existing 175 ms identified-flat gate.
 
+### Ordinary Siglus port scope
+
+`adapters.siglus_port.start_siglus_authored_port` runs the ordinary launcher
+on an independently admitted compatible game directory. For real resources
+the trusted caller verifies the independently selected production resource
+policy and any legitimately supplied required configuration. The adapter
+does not select a decoder policy and never obtains or invents resource
+configuration. The existing owned wire discovers native
+hard-decide and SELBTN actions, including actual sparse slot IDs. Native input
+consumption and a fresh stable CPU submission (with authored resolution and
+normal process timing) are independently observed in a fresh ordinary installation
+save sandbox; local wait generations and
+pointer coordinates are not shared state identities. Unobserved successors
+and incomplete catalogs never imply equality. No original Siglus executable,
+title identification, physical audio, pixel/GPU parity or full coverage is
+admitted by this port adapter. Generated live tests run two independent
+ordinary launchers on the same shared explorer, including non-fixed geometry,
+a real timed wait, repeated raw-slot leases and missing-action refusal.
+
 ### Generated Siglus port frontier
 
 The [Siglus fixture](SIGLUS_GENERATED_FRONTIER.md) uses its own scoped action
