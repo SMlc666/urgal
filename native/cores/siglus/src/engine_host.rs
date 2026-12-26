@@ -183,20 +183,25 @@ struct SiglusBootConfig {
     start_z: i32,
 }
 
-fn try_load_gameexe(project_dir: &Path) -> Option<GameexeConfig> {
-    let path = find_initial_gameexe_path(project_dir).ok()?;
-    let raw = read_file_bytes(&path).ok()?;
+fn load_gameexe(project_dir: &Path) -> Result<GameexeConfig> {
+    let path = find_initial_gameexe_path(project_dir)?;
+    let raw = read_file_bytes(&path)?;
     if path
         .extension()
         .and_then(|s| s.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
     {
-        let text = String::from_utf8(raw).ok()?;
-        return Some(GameexeConfig::from_text(&text));
+        let text = String::from_utf8(raw)?;
+        return Ok(GameexeConfig::from_text(&text));
     }
-    let opt = load_gameexe_decode_options(project_dir).ok()?;
-    let (text, _report) = decode_gameexe_dat_bytes(&raw, &opt).ok()?;
-    Some(GameexeConfig::from_text(&text))
+    let opt = load_gameexe_decode_options(project_dir)?;
+    let (text, _report) = decode_gameexe_dat_bytes(&raw, &opt)?;
+    Ok(GameexeConfig::from_text(&text))
+}
+
+#[cfg(not(feature = "configured-only-resources"))]
+fn try_load_gameexe(project_dir: &Path) -> Option<GameexeConfig> {
+    load_gameexe(project_dir).ok()
 }
 
 fn gameexe_screen_size(cfg: &GameexeConfig) -> Option<(u32, u32)> {
@@ -222,6 +227,7 @@ fn gameexe_scene_entry(cfg: &GameexeConfig, key: &str) -> Option<(String, i32)> 
     Some((scene, z))
 }
 
+#[cfg(not(feature = "configured-only-resources"))]
 fn resolve_initial_size(project_dir: &Path, fallback: (u32, u32)) -> (u32, u32) {
     try_load_gameexe(project_dir)
         .as_ref()
@@ -229,10 +235,8 @@ fn resolve_initial_size(project_dir: &Path, fallback: (u32, u32)) -> (u32, u32) 
         .unwrap_or(fallback)
 }
 
-fn resolve_boot_config(project_dir: &Path) -> SiglusBootConfig {
-    let cfg = try_load_gameexe(project_dir);
+fn boot_config_from(cfg: Option<&GameexeConfig>) -> SiglusBootConfig {
     let (start_scene, start_z) = cfg
-        .as_ref()
         .and_then(|c| gameexe_scene_entry(c, "START_SCENE"))
         .unwrap_or_else(|| ("_start".to_string(), 0));
     SiglusBootConfig {
@@ -252,8 +256,21 @@ impl SiglusRuntime {
         fallback_size: (u32, u32),
         sample_rate: u32,
     ) -> Result<(Self, (u32, u32))> {
-        let initial_size = resolve_initial_size(project_dir, fallback_size);
-        let boot = resolve_boot_config(project_dir);
+        #[cfg(not(feature = "configured-only-resources"))]
+        let (initial_size, boot) = (
+            resolve_initial_size(project_dir, fallback_size),
+            boot_config_from(try_load_gameexe(project_dir).as_ref()),
+        );
+
+        #[cfg(feature = "configured-only-resources")]
+        let (initial_size, boot) = {
+            let cfg =
+                load_gameexe(project_dir).context("open explicitly configured Gameexe data")?;
+            (
+                gameexe_screen_size(&cfg).unwrap_or(fallback_size),
+                boot_config_from(Some(&cfg)),
+            )
+        };
 
         let pck_path = find_scene_pck_path(project_dir)
             .with_context(|| format!("locate Scene.pck under {}", project_dir.display()))?;

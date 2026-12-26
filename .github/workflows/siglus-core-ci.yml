@@ -184,6 +184,17 @@ jobs:
       - name: Run Rust unit tests (including exact UK2 UNSUPPORTED and authored upstream PCM)
         run: cargo test --locked --manifest-path native/cores/siglus/Cargo.toml --features test-fixtures
 
+      - name: Verify opt-in configured-only generated normal loader
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          cargo test --locked --manifest-path native/cores/siglus/Cargo.toml \
+            --features test-fixtures,configured-only-resources --lib \
+            tests::configured_only_normal_loader_accepts_generated_explicit_data_and_refuses_missing \
+            -- --exact | tee "$log"
+          grep -Fx 'test tests::configured_only_normal_loader_accepts_generated_explicit_data_and_refuses_missing ... ok' "$log"
+
       - name: Build feature-free production library and separately build generated fixtures
         run: |
           cargo build --locked --release --manifest-path native/cores/siglus/Cargo.toml --no-default-features --lib --target-dir "$URGAL_PRODUCTION_TARGET"

@@ -20,6 +20,17 @@ require unit-test compilation or the opt-in test-fixtures feature. Build
 siglus_fixture_gen with that feature and siglus_wgpu_oracle with wgpu-oracle
 in a separate Cargo target directory from the production library.
 
+An explicitly selected `configured-only-resources` build uses only the normal
+supplied Scene/Gameexe and E-mote resource configuration, as read through the
+existing game provider. It accepts ordinary unkeyed or plaintext supported
+data, rejects declared keyed data without valid supplied configuration, and
+does not try automatic resource recovery or environment overrides. The default
+build is unchanged. This mode does not make a protected title compatible;
+a legitimate compatible installation and any necessary explicitly supplied
+configuration are still required.
+
+    cargo test --locked --manifest-path native/cores/siglus/Cargo.toml --features configured-only-resources --lib
+
 ## Host boundary
 
 - VM input, stepping and leases are owner-thread operations. The audio pull has
