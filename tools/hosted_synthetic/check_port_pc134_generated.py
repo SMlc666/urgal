@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import subprocess
@@ -165,6 +166,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(im.crop((520,240,540,260)).tobytes(),PAUSE.crop((520,240,540,260)).tobytes())
         self.assertNotEqual(im.tobytes(),PAUSE.tobytes())
 
+    def test_failure_output_preserves_fixed_reason_and_masks_private_text(self):
+        self.assertEqual(failure_reason(Unobserved("natural_pc134_projection")), "natural_pc134_projection")
+        self.assertEqual(failure_reason(Unobserved("natural_pc134_visual")), "natural_pc134_visual")
+        self.assertEqual(failure_reason(ValueError("fixture_pc134_file")), "fixture_pc134_file")
+        for value in ("private/example/path", "natural_pc134_projection\nprivate", "fixture_" + "a"*71):
+            self.assertEqual(failure_reason(ValueError(value)), "fixture_pc134_setup")
+
     def test_result_must_match_expected_fixed_reason_and_exact_scope(self):
         window=object()
         proof=pc134._FirstPause(window,object())
@@ -181,6 +189,12 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(Unobserved,"fixture_pc134_false_credit"):
             verdict("pass",lambda:proof,object())
         self.assertIn("prelude=MODELED authored=NOT_RUN",OUTPUT)
+
+
+def failure_reason(exc):
+    code = str(exc)
+    return (code if re.fullmatch(r"(?:fixture|natural_pc134|natural_port_start|record|tail)_[a-z0-9_]{2,70}", code)
+            else "fixture_pc134_setup")
 
 
 def main():
@@ -203,8 +217,5 @@ if __name__=="__main__":
     try:
         main()
     except (OSError,ValueError,RuntimeError,TypeError,subprocess.SubprocessError) as exc:
-        code=str(exc)
-        print("GENERATED_PORT_PC134_X11=NOT_RUN reason="+
-              (code if re.fullmatch(r"(?:fixture|natural_pc134|natural_port_start|record|tail)_[a-z0-9_]{2,70}",code)
-               else "fixture_pc134_setup"),file=sys.stderr)
+        print("GENERATED_PORT_PC134_X11=NOT_RUN reason="+failure_reason(exc),file=sys.stderr)
         raise SystemExit(1) from None

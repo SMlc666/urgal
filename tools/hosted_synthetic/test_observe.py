@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -303,6 +304,64 @@ class Win32RoleOrderTests(unittest.TestCase):
                     self.assertEqual(events, ["enter"] + (["joined"] if failed_role == 2 else []) + ["cleaned"])
                     self.assertFalse(result.exists())
                     self.assertEqual([c.args for c in alarm.call_args_list], [(86,), (0,)])
+
+
+class FixtureBindingTests(unittest.TestCase):
+    def test_exit_snapshot_does_not_reap_the_owned_child_or_expose_receipt_bytes(self):
+        for receipt, ready in ((b"unrelated generated detail", 0),
+                               (b"FIXTURE_READY", 0), (b"FIXTURE_READY\nextra", 1)):
+            with self.subTest(ready=ready), tempfile.TemporaryFile() as witness:
+                child = subprocess.Popen([sys.executable, "-c", f"import os; os.write(1, {receipt!r}); os._exit(2)"],
+                                         stdout=witness, start_new_session=True)
+                try:
+                    deadline = time.monotonic() + 3
+                    while obs.leader_running(child) and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertEqual(obs.fixture_binding_failure(child, witness.fileno()),
+                                     f"child=exited status=2 ready={ready}")
+                    self.assertIsNone(child.returncode)
+                    self.assertFalse(obs.leader_running(child))
+                    self.assertEqual(os.getpgid(child.pid), child.pid)
+                finally:
+                    obs.terminate(child)
+                self.assertEqual(child.returncode, 2)
+                with self.assertRaises(ChildProcessError):
+                    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+    def test_unbound_live_child_stays_owned_until_normal_cleanup(self):
+        with tempfile.TemporaryFile() as witness:
+            child = subprocess.Popen([sys.executable, "-c", "import os,time; os.write(1,b'FIXTURE_READY\\n'); time.sleep(60)"],
+                                     stdout=witness, start_new_session=True)
+            try:
+                deadline = time.monotonic() + 3
+                while os.pread(witness.fileno(), 14, 0) != b"FIXTURE_READY\n" and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertEqual(obs.fixture_binding_failure(child, witness.fileno()),
+                                 "child=running status=none ready=1")
+                self.assertEqual(obs.fixture_binding_failure(child, -1),
+                                 "child=running status=none ready=unknown")
+                self.assertTrue(obs.leader_running(child))
+            finally:
+                obs.terminate(child)
+            self.assertEqual(child.returncode, -signal.SIGTERM)
+            with self.assertRaises(ChildProcessError):
+                os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+    def test_signal_exit_is_not_reported_as_normal_exit(self):
+        with tempfile.TemporaryFile() as witness:
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                     stdout=witness, start_new_session=True)
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+                deadline = time.monotonic() + 3
+                while obs.leader_running(child) and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertEqual(obs.fixture_binding_failure(child, witness.fileno()),
+                                 f"child=killed status={signal.SIGTERM.value} ready=0")
+                self.assertIsNone(child.returncode)
+            finally:
+                obs.terminate(child)
+            self.assertEqual(child.returncode, -signal.SIGTERM)
 
 
 class GroupShutdownTests(unittest.TestCase):
