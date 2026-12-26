@@ -1030,6 +1030,59 @@ class ExplorationTests(unittest.TestCase):
             self.assertEqual((edge["status"], edge["first"]), ("not_run", {"kind": "explore_media_coverage"}))
             self.assertEqual(edge["payload_coverage"]["entries"][0]["left"], ["mode"] if both else [])
 
+    def test_independent_catalog_diff_survives_unverified_closed_window(self):
+        self.payload_fixture()
+        self.graph["screen"].update(finish="attic", port_only_exit="attic")
+        self.catalogs = {(side, place): True for side in ("left", "right") for place in self.graph}
+        for rows in self.extra_payloads.values():
+            for row in rows:
+                row["mode"] = "known"
+        self.extra_payloads["right"][0]["mode"] = "unverified"
+        source = self.factory("left")
+
+        @contextmanager
+        def left():
+            with source() as session:
+                observe = session.observe
+
+                def without_port_only():
+                    view = observe()
+                    if session.place == "screen":
+                        view["enabled"].remove("port_only_exit")
+                    return view
+
+                session.observe = without_port_only
+                yield session
+
+        first = {"kind": "extra_enabled_actions", "side": "right", "actions": ["port_only_exit"]}
+        target = ("enter_shop", "show_film")
+        options = {"continuous": True, "report_extra_actions": True,
+                   "aligned_payload_keys": {"effect.detail": ("identity",)},
+                   "unverified_payload_fields": {"effect.detail": ("mode",)}}
+
+        for complete in (True, False):
+            with self.subTest(complete=complete):
+                self.catalogs["right", "screen"] = complete
+                self.calls.clear()
+                self.closed.clear()
+                report = explore(self.p, left, self.factory("right"), **options)
+                edge = next(row for row in report["results"] if row["path"] == target)
+                self.assertEqual(report["status"], "diff" if complete else "not_run", report)
+                self.assertEqual(edge["status"], "diff" if complete else "not_run", report)
+                self.assertEqual(edge["first"], first if complete else {"kind": "explore_media_coverage"})
+                self.assertEqual(edge["action_window_status"], "not_run")
+                self.assertEqual(edge["payload_coverage"]["status"], "partial")
+                self.assertEqual(edge["extra_action_check"]["status"], "diff" if complete else "not_run")
+                if complete:
+                    self.assertEqual(edge["extra_action_check"]["first"], first)
+                self.assertEqual(report["results"][-1], {
+                    "path": (*target, "finish"), "status": "pass", "first": None})
+                self.assertFalse(any(name == "port_only_exit" for _, _, name in self.calls))
+                # Last branch retained all three closed gestures with no replay.
+                self.assertEqual(self.calls.count(("left", "shelf", "enter_shop")), 1)
+                self.assertEqual(self.closed, ["right", "left"] * 3)
+                self.assertEqual(report["frontier"], [])
+
     def test_coverage_does_not_align_wrong_ordinals_truncated_or_reordered_rows(self):
         for broken in ("identity", "duplicate", "reorder", "truncated", "unsettled"):
             with self.subTest(broken=broken):

@@ -893,9 +893,12 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             catalog_status, catalog_reason = checkpoint[2]
             if catalog_status != "pass":
                 result["extra_action_check"] = {"status": catalog_status, "first": catalog_reason}
-                if path and catalog_status == "not_run":
+                # These verdicts concern independently closed evidence.
+                # An unavailable optional payload does not negate a proven
+                # catalog difference, nor may a matching catalog certify it.
+                if path and (catalog_status == "not_run" or status == "not_run"):
                     result["action_window_status"] = status
-                if status == "pass":
+                if status == "pass" or (status == "not_run" and catalog_status == "diff"):
                     result.update(status=catalog_status, first=catalog_reason)
         results.append(result)
         if checkpoint is None:
