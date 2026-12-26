@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
+configured-only-resources = ["siglus_scene_vm/configured-only-resources"]
 # The fork tests included below must use the clock already enabled on the
 # native dependency. This alias only selects the test's virtual-clock path.
 test-fixtures = ["virtual-clock"]

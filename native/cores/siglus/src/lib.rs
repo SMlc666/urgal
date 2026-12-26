@@ -1052,6 +1052,178 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "configured-only-resources")]
+    #[test]
+    fn configured_only_normal_loader_accepts_generated_explicit_data_and_refuses_missing() {
+        use crate::fixture::{Code, gameexe_with_size, literals, scene_chunk, scene_pack};
+        use siglus_assets::angou::xor_cycle_in_place;
+        use siglus_scene_vm::runtime::forms::codes;
+
+        // Test-only artificial material; no outside files, real titles or EXE.
+        let dummy = [0x5a; 16];
+        let wrong = [0xa5; 16];
+        let config = |material: [u8; 16]| {
+            format!(
+                "key = [{}]\n",
+                material
+                    .iter()
+                    .map(u8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+            .into_bytes()
+        };
+        let plain =
+            b"#SCREEN_SIZE=160,120\r\n#START_SCENE=\"start\",0\r\n#MENU_SCENE=\"start\",0\r\n"
+                .to_vec();
+        let native = gameexe_with_size(160, 120, "start");
+        let mut declared = native.clone();
+        declared[4..8].copy_from_slice(&1_i32.to_le_bytes());
+        xor_cycle_in_place(&mut declared[8..], &dummy);
+
+        let mut code = Code::default();
+        code.line(1)
+            .command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[]);
+        let scene = scene_chunk(&code.eof(), &[]);
+        let ordinary_pack = scene_pack(&[("start", scene.clone())]);
+        let mut compressed = literals(&scene);
+        xor_cycle_in_place(&mut compressed, &dummy);
+        xor_cycle_in_place(&mut compressed, &siglus_assets::keys::SCENE_KEY);
+        let mut declared_pack = scene_pack(&[("start", compressed)]);
+        declared_pack[21 * 4..22 * 4].copy_from_slice(&1_i32.to_le_bytes());
+        declared_pack[22 * 4..23 * 4].copy_from_slice(&132_i32.to_le_bytes());
+
+        for (name, game, scene, cfg, ok) in [
+            ("plain", &plain, &ordinary_pack, None, true),
+            ("unkeyed", &native, &ordinary_pack, None, true),
+            (
+                "explicit",
+                &declared,
+                &declared_pack,
+                Some(config(dummy)),
+                true,
+            ),
+            ("missing-game", &declared, &ordinary_pack, None, false),
+            ("missing-scene", &native, &declared_pack, None, false),
+            (
+                "wrong-game",
+                &declared,
+                &ordinary_pack,
+                Some(config(wrong)),
+                false,
+            ),
+            (
+                "wrong-scene",
+                &native,
+                &declared_pack,
+                Some(config(wrong)),
+                false,
+            ),
+            (
+                "malformed",
+                &native,
+                &ordinary_pack,
+                Some(b"key = [0]\n".to_vec()),
+                false,
+            ),
+        ] {
+            let mut store = MockVfsStore::default();
+            store.files.insert("Gameexe.dat".into(), game.clone());
+            store.files.insert("Scene.pck".into(), scene.clone());
+            if let Some(bytes) = &cfg {
+                store.files.insert("key.toml".into(), bytes.clone());
+            }
+            let table = make_mock_vfs(&mut store);
+            let virtual_root =
+                CString::new(format!("content://example.test/tree/configured-{name}")).unwrap();
+            let mut desc = make_create_desc(virtual_root.as_ptr());
+            desc.vfs = &table;
+            let messages = std::sync::Mutex::new(Vec::<String>::new());
+            unsafe extern "C" fn generated_log(
+                ctx: *mut c_void,
+                _level: u32,
+                message: *const c_char,
+                len: usize,
+            ) {
+                // SAFETY: The fixture's log sink and message live for the callback.
+                let bytes = unsafe { core::slice::from_raw_parts(message.cast::<u8>(), len) };
+                let messages = unsafe { &*ctx.cast::<std::sync::Mutex<Vec<String>>>() };
+                if let Ok(mut messages) = messages.lock() {
+                    messages.push(String::from_utf8_lossy(bytes).into_owned());
+                }
+            }
+            let callbacks = crate::abi::UrgalHostCallbacksV1 {
+                struct_size: size_of::<crate::abi::UrgalHostCallbacksV1>() as u32,
+                reserved: 0,
+                user_data: (&messages as *const std::sync::Mutex<Vec<String>>)
+                    .cast_mut()
+                    .cast(),
+                log: Some(generated_log),
+                set_window_title: None,
+                request_quit: None,
+                monotonic_time_us: None,
+            };
+            desc.host_callbacks = &callbacks;
+            let api = super::core_api_v1();
+            // SAFETY: All input buffers and callbacks outlive the instance.
+            unsafe {
+                let mut inst = core::ptr::null_mut();
+                let result = (api.create.unwrap())(&desc, &mut inst);
+                assert_eq!(
+                    result == URGAL_CORE_OK,
+                    ok,
+                    "configured-only {name}: {result}"
+                );
+                if ok {
+                    assert!(!inst.is_null());
+                    let mut step = UrgalStepResultV1 {
+                        struct_size: size_of::<UrgalStepResultV1>() as u32,
+                        ..Default::default()
+                    };
+                    assert_eq!(
+                        (api.step.unwrap())(inst, 16_000, &mut step),
+                        URGAL_CORE_OK,
+                        "{name}"
+                    );
+                    (api.destroy.unwrap())(inst);
+                } else {
+                    assert_eq!(result, crate::abi::URGAL_CORE_ERR_IO);
+                    assert!(
+                        inst.is_null(),
+                        "refused fixture must not return an instance"
+                    );
+                }
+            }
+            if !ok {
+                let expected = match name {
+                    "missing-game" => "Gameexe.dat requires explicit resource configuration",
+                    "missing-scene" => "Scene.pck requires valid explicit resource configuration",
+                    "wrong-game" => "gameexe header decode failed",
+                    "wrong-scene" => "scene_pck: lzss unpack",
+                    "malformed" => "invalid or unreadable explicit resource configuration",
+                    _ => unreachable!(),
+                };
+                let messages = messages.lock().unwrap();
+                assert!(
+                    messages.iter().any(|m| m.contains(expected)),
+                    "{name}: {messages:?}"
+                );
+            }
+            assert_eq!(
+                store.files.get("key.toml"),
+                cfg.as_ref(),
+                "{name}: no generated configuration"
+            );
+            assert!(
+                store
+                    .read_paths
+                    .iter()
+                    .all(|path| !path.to_ascii_lowercase().ends_with(".exe"))
+            );
+            assert_eq!(store.open_handles, 0);
+        }
+    }
+
     #[test]
     fn supported_engines_boot_and_step_from_vfs_without_native_game_files() {
         fn collect(root: &std::path::Path, dir: &std::path::Path, store: &mut MockVfsStore) {
