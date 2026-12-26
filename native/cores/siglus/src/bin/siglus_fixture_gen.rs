@@ -103,6 +103,15 @@ fn run() -> Result<(), String> {
             )
             .map_err(|err| format!("failed to write continuous selection fixture: {err}"))?
         }
+        "siglus_selbtn_authored" | "siglus_selbtn_authored_single" => {
+            urgal_siglus_core::fixture::write_siglus_selbtn_authored_fixture(
+                &dir,
+                engine == "siglus_selbtn_authored_single",
+                (width, height),
+                120,
+            )
+            .map_err(|err| format!("failed to write authored selection fixture: {err}"))?
+        }
         "siglus_explore_wipe" | "siglus_explore_cut" => {
             let ms = if engine == "siglus_explore_wipe" {
                 96
@@ -127,7 +136,7 @@ fn run() -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]]|siglus_emote[_hit]|siglus_raster|reallive|avg32|uk2)"
+                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]|_authored[_single]]|siglus_emote[_hit]|siglus_raster|reallive|avg32|uk2)"
             ));
         }
     }

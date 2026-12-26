@@ -1,11 +1,18 @@
 """Generated native selector frontier. No stock game or original adapter."""
 from contextlib import contextmanager
 from functools import partial
+from hashlib import sha256
 import os
+import subprocess
+import tempfile
 from pathlib import Path
 import unittest
 
 from compare import Refused, _discovery_view, _event, explore, load_profile, _stream
+from adapters.siglus_port import (
+    SIGLUS_AUTHORED_ADAPTER, SIGLUS_NATIVE_EVENTS, SiglusAuthoredPort, _state, _verify_saves, start_siglus_authored_port,
+)
+from owned_explorer_pipe import OwnedPortFailure
 from siglus_generated_frontier import (
     SELBTN_CODES, SiglusSelbtnPort, _generated_port, _selection_allowed, _selection_state,
     native_frontier_profile, selbtn_frontier_profile, walk_siglus_selbtn_frontier,
@@ -73,6 +80,41 @@ class SelectionPacket(unittest.TestCase):
             _event(profile, old_row, None)
         with self.assertRaisesRegex(Refused, "event_fields"):
             _event(old_profile, _selection_state(fields[3]), None)
+
+    def test_authored_dynamic_catalog_rejects_unbound_slots(self):
+        port = SiglusAuthoredPort.__new__(SiglusAuthoredPort)
+        selector = _state({"scene": "native_selbtn"})
+        hard = _state({"scene": "hard_decide"})
+        self.assertEqual(port._admit_codes(selector, ["select_choice_127", "select_choice_2"]),
+                         {"select_choice_127": b"@00", "select_choice_2": b"@01"})
+        self.assertEqual(port._admit_codes(hard, ["advance_pointer"]), {"advance_pointer": b"@00"})
+        for state, bad in ((selector, ["select_choice_128"]), (selector, ["select_choice_02"]),
+                           (selector, ["advance_key"]), (hard, ["select_choice_1"]),
+                           (selector, ["select_choice_2", "select_choice_1"]),
+                           (selector, ["select_choice_2"] * 2),
+                           (selector, sorted(f"select_choice_{slot}" for slot in range(97)))):
+            with self.subTest(bad=bad), self.assertRaises(Refused):
+                port._admit_codes(state, bad)
+        for bad in ({}, {"scene": "title"}, {"scene": "hard_decide", "wait_sequence": 1}):
+            with self.assertRaises(Refused):
+                _state(bad)
+
+    def test_authored_save_scope_metadata_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(Refused, "owned_save_scope"):
+                _verify_saves(root)
+            install = root / ("siglus_title-" + "0" * 32)
+            install.mkdir()
+            (install / "read.sav").write_bytes(b"generated")
+            _verify_saves(root)
+            (install / "foreign-directory").mkdir()
+            with self.assertRaisesRegex(Refused, "owned_save_scope"):
+                _verify_saves(root)
+            (install / "foreign-directory").rmdir()
+            (root / "unrelated").mkdir()
+            with self.assertRaisesRegex(Refused, "owned_save_scope"):
+                _verify_saves(root)
 
     def test_choice_callback_is_leased_to_native_occurrence(self):
         # Pure protocol/control test: no process or real input is claimed.
@@ -313,6 +355,102 @@ class ContinuousOwnedSelection(unittest.TestCase):
                 self.assertTrue(port._closed, report)
                 self.assertEqual(port.proc.returncode, 0, report)
         self.assertNotEqual(children["left"][0].proc.pid, children["right"][0].proc.pid)
+
+
+@unittest.skipUnless(os.environ.get("URGAL_SIGLUS_EXPLORE_GODOT") and
+                     os.environ.get("URGAL_SIGLUS_EXPLORE_FIXTURE_GEN"),
+                     "requires hosted production fixture lane")
+class AuthoredOwnedSelection(unittest.TestCase):
+    def setUp(self):
+        self.godot = Path(os.environ["URGAL_SIGLUS_EXPLORE_GODOT"])
+        self.generator = Path(os.environ["URGAL_SIGLUS_EXPLORE_FIXTURE_GEN"])
+        identity = {"adapter": SIGLUS_AUTHORED_ADAPTER, "fingerprint": "c" * 40}
+        self.profile = load_profile(_stream({
+            "schema": 1, "id": "siglus_authored_generated_fixture",
+            "left": identity, "right": identity, "events": SIGLUS_NATIVE_EVENTS,
+            "route": [{"expect": "scene.ready"}],
+        }))
+        self.ports = []
+
+    @contextmanager
+    def start(self, mode):
+        with tempfile.TemporaryDirectory() as directory:
+            game = Path(directory) / "game"
+            subprocess.run([self.generator, "--engine", mode, "--width", "320", "--height", "240",
+                            "--out", game], check=True, stdout=subprocess.DEVNULL)
+            def fixture_contents():
+                # Only our generated source fixture, never actual game assets.
+                return {path.relative_to(game).as_posix(): sha256(path.read_bytes()).hexdigest()
+                        for path in game.rglob("*") if path.is_file()}
+            before = fixture_contents()
+            with start_siglus_authored_port(self.godot, self.profile, game, port_tree="c" * 40) as port:
+                self.ports.append(port)
+                yield port
+            self.assertEqual(fixture_contents(), before, "ordinary launcher changed its game data")
+
+    def test_normal_authored_time_and_resolution_in_retained_independent_pair(self):
+        start = partial(self.start, "siglus_selbtn_authored_single")
+        report = explore(self.profile, start, start, max_edges=4, max_depth=4,
+                         continuous=True, report_extra_actions=True)
+        expected = ("select_choice_2", "select_choice_1", "advance_pointer", "select_choice_3")
+        results = {tuple(entry["path"]): entry for entry in report["results"]}
+        self.assertEqual(set(results), {expected[:n] for n in range(5)})
+        self.assertEqual(report["status"], "not_run")  # Not full, not original/port parity.
+        self.assertEqual(results[()]["first"]["kind"], "action_catalog_incomplete")
+        for n in range(1, 5):
+            self.assertEqual(results[expected[:n]]["action_window_status"], "pass")
+        self.assertEqual(len(self.ports), 2)
+        self.assertNotEqual(self.ports[0].proc.pid, self.ports[1].proc.pid)
+        for port in self.ports:
+            self.assertEqual(tuple(port.history), expected)
+            self.assertTrue(port._closed)
+            self.assertEqual(port.proc.returncode, 0)
+            self.assertEqual(len(port.frame_evidence), 4)
+            self.assertTrue(all((row["width"], row["height"]) == (320, 240)
+                                for row in port.frame_evidence))
+            self.assertGreater(port.frame_evidence[0]["native_steps"], 1)
+
+    def test_missing_live_catalog_action_is_not_silently_equal(self):
+        report = explore(self.profile, partial(self.start, "siglus_selbtn_authored"),
+                         partial(self.start, "siglus_selbtn_authored_single"),
+                         max_edges=2, max_depth=1, report_extra_actions=True)
+        results = {tuple(entry["path"]): entry for entry in report["results"]}
+        self.assertEqual(results[("select_choice_0",)]["first"],
+                         {"kind": "unsupported_action", "side": "right"})
+        self.assertEqual(results[("select_choice_2",)]["action_window_status"], "pass")
+        self.assertEqual(report["status"], "not_run")
+        self.assertTrue(all(port._closed and port.proc.returncode == 0 for port in self.ports))
+
+    def test_same_slot_lease_and_real_key_receipt(self):
+        with self.start("siglus_selbtn_authored") as port:
+            self.assertEqual(port.observe()["enabled"], ["select_choice_0", "select_choice_2"])
+            with port.actions["select_choice_0"]():
+                pass
+            self.assertEqual(port.observe()["enabled"], ["select_choice_1", "select_choice_3"])
+            stale = port.actions["select_choice_3"]
+            with stale():
+                pass
+            self.assertIn("advance_key", port.observe()["enabled"])
+            with port.actions["advance_key"]():
+                pass
+            self.assertEqual(port.observe()["enabled"], ["select_choice_0", "select_choice_3"])
+            before = list(port.history)
+            with self.assertRaises(Refused), stale():
+                self.fail("old same-slot occurrence accepted")
+            self.assertEqual(port.history, before)
+            with port.actions["select_choice_3"]():
+                pass
+            self.assertEqual(port.observe()["state"]["fields"], {"scene": "hard_decide"})
+        self.assertTrue(port._closed)
+        self.assertEqual(port.proc.returncode, 0)
+
+    def test_late_delivery_never_becomes_vm_acceptance(self):
+        with self.start("siglus_selbtn_late") as port:
+            with self.assertRaises(OwnedPortFailure), port.actions["select_choice_0"]():
+                self.fail("delayed native result falsely accepted")
+            self.assertEqual(port.frame_evidence, [])
+        self.assertFalse(port._closed)
+        self.assertEqual(port.proc.returncode, 2)
 
 
 if __name__ == "__main__":
