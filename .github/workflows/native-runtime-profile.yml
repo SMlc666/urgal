@@ -12,7 +12,7 @@ on:
         description: Game probe profile (Entis port title, title static, first dialogue, title census, Hy port smoke and paired natural use exact cache)
         type: choice
         required: true
-        options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, entis-yosuga-title-static, entis-yosuga-port-title, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-title-census, hy-sr-title-explore, hy-sr-inspect-sealed-logs]
+        options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, entis-yosuga-original-led, entis-yosuga-title-static, entis-yosuga-port-title, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-title-census, hy-sr-title-explore, hy-sr-inspect-sealed-logs]
       hy_sealed_logs_run_id:
         description: Completed owner-dispatched main run ID (sealed Hy paired evidence reader only)
         type: number
@@ -60,7 +60,7 @@ on:
         type: boolean
         default: false
       entis_config_source:
-        description: Original ZIP source (private-release for ordinary Config/first dialogue; Port Title requires cache)
+        description: Original ZIP source (private-release for ordinary Config/first dialogue; original-led requires private-release; Port Title requires cache)
         type: choice
         options: [drive, cache, warm-cache, warm-draft, private-release]
         default: drive
@@ -403,9 +403,10 @@ jobs:
     needs: [hy_cache_relay, entis_cache_seed]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (inputs.profile != 'entis-yosuga-original-led' || (inputs.entis_config_source == 'private-release' && inputs.hy_rhythm_source == 'third')) &&
       ((inputs.hy_rhythm_source != 'private-release' && inputs.entis_config_source != 'private-release') ||
       ((((inputs.profile == 'hy-sr-paired-natural' || inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-title-explore') && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive') ||
-      ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-first-dialogue') && inputs.entis_config_source == 'private-release' && inputs.hy_rhythm_source == 'third')) &&
+      ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-first-dialogue' || inputs.profile == 'entis-yosuga-original-led') && inputs.entis_config_source == 'private-release' && inputs.hy_rhythm_source == 'third')) &&
       inputs.hy_sealed_logs_run_id == 0 && !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace &&
       !inputs.hy_port_continuous && !inputs.hy_port_rhythm_entry && !inputs.entis_port_continuous && !inputs.owned_acceptance_timing && !inputs.owned_extended_continuation &&
       !inputs.hy_title_release_static && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
@@ -684,7 +685,7 @@ jobs:
             $compat = @('--ja-jp-compatibility')
             Write-Output 'HY_ORIGINAL_EXECUTION=JA_JP_COMPATIBILITY_EXPERIMENT'
           }
-          if ($env:GAME_PROFILE -cin @('entis-yosuga', 'entis-yosuga-config', 'entis-yosuga-first-dialogue', 'entis-yosuga-title-static', 'entis-yosuga-port-title')) {
+          if ($env:GAME_PROFILE -cin @('entis-yosuga', 'entis-yosuga-config', 'entis-yosuga-first-dialogue', 'entis-yosuga-original-led', 'entis-yosuga-title-static', 'entis-yosuga-port-title')) {
             $id = $env:ENTIS_DRIVE_ID
             $size = 2717528042
             $stage = 'stage_entis_original.py'
@@ -699,10 +700,15 @@ jobs:
           $privateHy = $env:HY_RHYTHM_SOURCE -ceq 'private-release'
           $privateEntis = $env:ENTIS_CONFIG_SOURCE -ceq 'private-release'
           $privateRelease = $privateHy -or $privateEntis
+          $entisOriginalLed = $env:GAME_PROFILE -ceq 'entis-yosuga-original-led'
+          if ($entisOriginalLed -and (!$privateEntis -or $privateHy -or $env:HY_RHYTHM_SOURCE -cne 'third')) {
+            Write-Output 'NATIVE_PROFILE=ENTIS_ORIGINAL_LED_PRIVATE_RELEASE_REQUIRED'
+            exit 2
+          }
           Remove-Item Env:URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED -ErrorAction SilentlyContinue
           if ($privateRelease -and ($env:PRIVATE_RELEASE_READY -cne 'true' -or
               !(($privateHy -and !$privateEntis -and ($hyRhythm -or $hyPairedNatural -or $hyTitleExplore) -and $env:ENTIS_CONFIG_SOURCE -ceq 'drive') -or
-                ($privateEntis -and !$privateHy -and $env:GAME_PROFILE -cin @('entis-yosuga-config', 'entis-yosuga-first-dialogue') -and $env:HY_RHYTHM_SOURCE -ceq 'third')) -or
+                ($privateEntis -and !$privateHy -and $env:GAME_PROFILE -cin @('entis-yosuga-config', 'entis-yosuga-first-dialogue', 'entis-yosuga-original-led') -and $env:HY_RHYTHM_SOURCE -ceq 'third')) -or
               ![string]::IsNullOrEmpty($env:HY_DRIVE_ID) -or ![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID) -or
               ![string]::IsNullOrEmpty($env:HY_PRIMARY_DRIVE_ID) -or ![string]::IsNullOrEmpty($env:HY_ALTERNATE_DRIVE_ID))) {
             Write-Output 'NATIVE_PROFILE_PRIVATE_RELEASE=UNVERIFIED'
@@ -889,6 +895,13 @@ jobs:
             Write-Output 'NATIVE_PROFILE=SOURCE_UNAVAILABLE'
             exit 2
           }
+          function Install-NativeInlineProvider {
+            & py -3.12 -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
+            if ($LASTEXITCODE -ne 0) {
+              Write-Output 'NATIVE_PROFILE=INLINE_PROVIDER_UNAVAILABLE'
+              exit 2
+            }
+          }
           $run = Join-Path $env:RUNNER_TEMP ('urgal-native-' + [Guid]::NewGuid())
           New-Item -ItemType Directory -Path $run | Out-Null
           $codecRoot = $null
@@ -896,7 +909,7 @@ jobs:
           $hyPortReceipt = $null
           try {
             $pairedConfig = ($firstDialogue -or $env:GAME_PROFILE -ceq 'entis-yosuga-config') -and !$measureBgm -and !$entisTitleAccessibility -and !$entisTitleStatic -and !$entisWindowMetadata
-            if ($pairedConfig -or $entisPortTitle) {
+            if ($pairedConfig -or $entisPortTitle -or $entisOriginalLed) {
               $codecRoot = Join-Path $env:RUNNER_TEMP 'entis-codec-smoke'
               try {
                 if ($entisPortTitle) {
@@ -961,6 +974,20 @@ jobs:
                 Write-Output 'NATIVE_PROFILE=SOURCE_DOWNLOAD_UNVERIFIED'
                 exit 2
               }
+            }
+            if ($entisOriginalLed) {
+              # This direct ZIP branch runs before the ordinary stager's
+              # inline provider installation; reuse its exact pinned wheel.
+              Install-NativeInlineProvider
+              # The existing private stage verified the exact Entis ZIP. The
+              # original-led harness authenticates it again and owns both
+              # children. No fixed-route staging/launch or Drive fallback.
+              $env:URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED = 'entis'
+              $godot = Join-Path $codecRoot 'godot/Godot_v4.7-stable_win64_console.exe'
+              $codec = Join-Path $codecRoot 'build/Release/yzk_codec.dll'
+              $PSNativeCommandUseErrorActionPreference = $false
+              & py -3.12 -B tools/runtime_compare/compare_entis_owned.py "$zip" "$godot" "$run" --route original_led --windows-codec "$codec" 2>$null
+              exit $LASTEXITCODE
             }
             if ($entisPortContinuous) {
               # Supply the authenticated ZIP once to the port-only stager so
@@ -1116,11 +1143,7 @@ jobs:
               exit 2
             }
             if (!$hyPortSmoke) {
-              & py -3.12 -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --index-url https://pypi.org/simple -r tools/runtime_compare/native/windows_inline_requirements.txt
-              if ($LASTEXITCODE -ne 0) {
-                Write-Output 'NATIVE_PROFILE=INLINE_PROVIDER_UNAVAILABLE'
-                exit 2
-              }
+              Install-NativeInlineProvider
             }
             if ($hyTitleCensus) {
               & py -3.12 -B tools/runtime_compare/capture_hy_inline.py "$game" --title-census

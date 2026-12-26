@@ -164,6 +164,21 @@ With ordinary `cache` selection, a missing exact cache still refuses before
 launch; with explicit private Release selection neither game cache nor Drive
 download is used.
 
+For the independent Entis native control profile, choose
+`profile=entis-yosuga-original-led`, `entis_config_source=private-release`
+and `hy_rhythm_source=third`; leave every unrelated observation/route
+flag off. The exact private ZIP and existing Windows codec preparation
+feed an owned original plus independent Godot session. The common
+explorer selects only currently discovered native semantic offers.
+The Entis profile verifies the actual native Sprite tree, normal
+pointer hit/command production and consumption, and fresh successor;
+it initially maps only the independently known Config and Continue
+buttons. Unknown eligible buttons, unqualified subtrees and other
+structural leaves are counted, not guessed or treated as absence.
+A closed action window is not a complete catalog or game parity;
+an incomplete result remains `not_run`. See
+[Entis compiled control ABI](../tools/runtime_compare/ENTIS_NATIVE_CONTROL_ABI.md).
+
 These immutable bundle identities are separate from the existing Siglus bundle:
 
 | Family | Private Release tag | Ordered ciphertext names | Independently pinned manifest Actions secret |

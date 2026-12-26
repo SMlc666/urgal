@@ -1,0 +1,370 @@
+// Loaded beside entis_yosuga_title.js, reusing its pinned native VM poll decoder.
+// Only this profile owns the compiled Entis ESprite layout. No route coordinates,
+// invoking guest methods, command injection, or raw memory in public receipts.
+'use strict';
+(() => {
+    const QVT = BASE + 0x12ac08, WVT = BASE + 0x12ae60;
+    const BUTTON = BASE + 0x12daa8, MSGVT = BASE + 0x12abbc;
+    const ALIASES = new Map(TITLE_COMMANDS.map(([name, size, hex]) => [hex.slice(0, size*4), name]));
+    const MAX_NODES = 384, MAX_DEPTH = 16, FRESH_MS = 1000;
+    const byte = a => new Uint8Array(ptr(a).readByteArray(1))[0];
+    const i32 = a => u32(a) | 0;
+    const reg = (invocation, name) => invocation.context[name].toUInt32();
+    const tid = invocation => invocation.threadId;
+    const native = (address, rva) => address === BASE + rva;
+    const hex = data => Array.from(data, b => b.toString(16).padStart(2, '0')).join('');
+    const validTime = row => row && Date.now() - row.time >= 0 && Date.now() - row.time <= FRESH_MS;
+
+    function qOwner(q) {
+        if (!bounded(q, 0x1c4) || u32(q) !== QVT || u32(q + 0x16c) !== MSGVT)
+            throw Error();
+        const w = u32(q + 0x1b8);
+        if (!bounded(w, 0x560) || u32(w) !== WVT || u32(w + 0x55c) !== q)
+            throw Error();
+        return w;
+    }
+    function descriptor(address, required = false) {
+        // Read only the bounded Sprite command identifier or typed queue ID.
+        const count = u32(address + 8), cap = u32(address + 12), data = u32(address + 4);
+        if (count > 128 || count > cap || (required && !count) ||
+            (count && !bounded(data, count * 2))) throw Error();
+        return count ? hex(new Uint8Array(ptr(data).readByteArray(count * 2))) : '';
+    }
+    function command(address) {
+        if (!bounded(address, 0x2c) || !native(u32(address), 0x12af20)) throw Error();
+        const leaf = descriptor(address + 4, true), full = descriptor(address + 0x14, true);
+        return {alias: ALIASES.get(leaf) ?? null,
+                signature: [leaf, full, u32(address + 0x24), u32(address + 0x28)].join(':')};
+    }
+    function typedState(ctx, q) {
+        let scene = null, key;
+        if (windowPoll(ctx, {continuation: TITLE_POLL})) {
+            scene = {scene:'title', modal_depth:0, modal_kind:'none'};
+            key = titleOwner(ctx, q);
+        } else {
+            // Use the existing independently decoded VM caller frames, not a
+            // predicted result based on the action dispatched.
+            const modalKey = titleOwner(ctx, q, true);
+            const modal = titleNextPoll(ctx, q, {ctx, key: modalKey});
+            scene = {scene:'front_modal', modal_depth:1, modal_kind:modal.scene};
+            key = modalKey + ':' + modal.owner;
+        }
+        return {q, w:qOwner(q), ctx, key, state:scene};
+    }
+    function baseSprite(node) {
+        const vt = u32(node);
+        // Even a derived/unknown container is traversable only when these
+        // exact inherited functions prove the base facet and child ABI.
+        return bounded(node, 0x150) && vt >= BASE && vt < BASE + 0x1d0000 &&
+            native(u32(vt + 0x10), 0xb4310) && native(u32(vt + 0x60), 0x58780) &&
+            native(u32(vt + 0xe8), 0x59650);
+    }
+    function tree(q, state) {
+        const seen = new Set(), found = new Map();
+        const coverage = {unmapped_buttons:0, unverified_subtrees:0, other_leaves:0};
+        function visit(node, parent, dx, dy, depth, ancestors) {
+            if (depth > MAX_DEPTH || seen.size >= MAX_NODES || seen.has(node))
+                throw Error();
+            seen.add(node);
+            if (!baseSprite(node)) { ++coverage.unverified_subtrees; return; }
+            if (parent && u32(node + 8) !== parent) throw Error();
+            if (!byte(node + 0x140) || parent && (!byte(node + 0x0c) || u32(node + 0x48) >= 256)) return;
+            const chain = [...ancestors, node];
+            const button = u32(node) === BUTTON;
+            if (button) {
+                const units=u32(node+0x134);
+                // Unknown ID lengths do not need a memory read. All values
+                // remain internal, and an unmapped button is not a route.
+                const alias = state.scene==='title' && [9,11].includes(units)
+                    ? ALIASES.get(descriptor(node+0x12c)) : null;
+                if (alias) {
+                    // Cached native rectangle is only a *candidate*. Parent
+                    // translations are observed; actual alpha hit decides
+                    // whether the host may send a press.
+                    const l = i32(node+0x54), t = i32(node+0x58),
+                          r = i32(node+0x5c), b = i32(node+0x60);
+                    const x = dx + Math.floor((l+r)/2), y = dy + Math.floor((t+b)/2);
+                    const candidate = l < r && t < b && Number.isSafeInteger(x) &&
+                        Number.isSafeInteger(y) && x > 0 && x < 799 && y > 0 && y < 599
+                        ? {name:alias, node, chain, x, y} : null;
+                    if (found.has(alias)) {
+                        if (found.get(alias)) ++coverage.unmapped_buttons;
+                        found.set(alias,null);
+                        ++coverage.unmapped_buttons;
+                    } else {
+                        found.set(alias,candidate);
+                        if (!candidate) ++coverage.unmapped_buttons;
+                    }
+                } else ++coverage.unmapped_buttons;
+            }
+            const count = u32(node+0xdc), array = u32(node+0xd8);
+            if (count > MAX_NODES || count && !bounded(array, count*4)) throw Error();
+            if (!count && !button) ++coverage.other_leaves;
+            const ox = dx + i32(node+0x20), oy = dy + i32(node+0x24);
+            for (let i=0; i<count; ++i) {
+                const entry = u32(array+i*4);
+                if (!bounded(entry, 8)) throw Error();
+                const child = u32(entry+4);
+                if (!bounded(child, 4)) throw Error();
+                visit(child,node,ox,oy,depth+1,chain);
+            }
+        }
+        visit(q,0,0,0,0,[]);
+        return {offers:[...found.values()].filter(Boolean).sort((a,b)=>a.name.localeCompare(b.name)),coverage};
+    }
+
+    let installed = [], lastPoll = null, snapshot = null, generation = 0, attempt = null, retired = false;
+    const messages = new Map(), callbacks = new Map(), polls = new Map(), waits = new Map();
+    const attach = (rva, handler) => installed.push(Interceptor.attach(ptr(BASE+rva), handler));
+    function invalidate() { snapshot = null; ++generation; }
+    function refuse() { invalidate(); if (attempt) attempt.failed = true; }
+    function current() {
+        return !retired && validTime(lastPoll) && validTime(snapshot) &&
+            snapshot.key === lastPoll.key && snapshot.q === lastPoll.q &&
+            snapshot.w === lastPoll.w && snapshot.ctx === lastPoll.ctx ? snapshot : null;
+    }
+    function bindings(offers) {
+        return JSON.stringify(offers.map(o => [o.name,o.node,o.chain,o.x,o.y]));
+    }
+    function lockedSnapshot(message) {
+        if (!validTime(lastPoll) || lastPoll.q !== message.q || lastPoll.w !== qOwner(message.q)) return;
+        const {offers,coverage} = tree(message.q,lastPoll.state);
+        const signature = bindings(offers) + JSON.stringify(coverage);
+        if (!snapshot || snapshot.key !== lastPoll.key || snapshot.q !== message.q ||
+            snapshot.hwnd !== message.hwnd || snapshot.signature !== signature) ++generation;
+        snapshot = {...lastPoll, hwnd:message.hwnd, offers, coverage, signature, generation,
+                    empty:u32(message.q+0x1a8) === 0, time:Date.now()};
+        if (attempt && !attempt.produced && attempt.generation !== generation) refuse();
+    }
+    function active(invocation, msg) {
+        const m = messages.get(tid(invocation));
+        return m?.locked && m.msg === msg && attempt && !attempt.failed && !attempt.completed &&
+            m.q === attempt.q && m.hwnd === attempt.hwnd && m.x===attempt.x && m.y===attempt.y ? m : null;
+    }
+
+    function install(path) {
+        const mod = Process.mainModule;
+        const norm = value => value.replace(/^\\\\\?\\/, '').toLowerCase();
+        if (installed.length || Process.platform !== 'windows' || Process.arch !== 'ia32' ||
+            mod.base.toUInt32() !== BASE || norm(mod.path) !== norm(path) ||
+            mod.size <= 0x12daa8+0xe8 || !SITES.every(([a,h])=>matches(a,h))) return false;
+        try {
+            if (!native(u32(MSGVT + 0x1c), 0x46240) || !native(u32(QVT+0xf4), 0x5c040) ||
+                !native(u32(QVT+0xe8), 0x59650) || !native(u32(BUTTON+0x70), 0xc6920) ||
+                !native(u32(BUTTON+0x84), 0xc6b70) || !native(u32(BUTTON+0x88), 0xc6c00))
+                return false;
+            attach(0x5b050, {
+                onEnter(args) {
+                    try {
+                        const q = reg(this,'ecx') - 0x16c;
+                        qOwner(q);
+                        const packed=args[3].toUInt32();
+                        const m = {q, hwnd:u32(args[0].toUInt32()+4), msg:args[1].toUInt32(),
+                            x:packed<<16>>16, y:packed>>16, locked:false, hit:false, previous:messages.get(tid(this))};
+                        this.message = m; messages.set(tid(this),m);
+                    } catch (_) { this.message = null; }
+                },
+                onLeave() {
+                    if (this.message && messages.get(tid(this)) === this.message) {
+                        if (this.message.previous) messages.set(tid(this),this.message.previous);
+                        else messages.delete(tid(this));
+                    }
+                }
+            });
+            // The lock wrapper's return code is insufficient. Capture the
+            // actual checked mutex argument and WAIT_OBJECT_0 at the two
+            // native Win32 wait sites within this matching invocation.
+            attach(0x5c040, {
+                onEnter() {
+                    const m = messages.get(tid(this));
+                    if (m && this.returnAddress.toUInt32() === BASE+0x5b0d8 && reg(this,'ecx') === m.q) {
+                        this.lock = {m, mutex:u32(m.q+0x180), called:false, ok:false};
+                        waits.set(tid(this),this.lock);
+                    }
+                },
+                onLeave() {
+                    if (this.lock && waits.get(tid(this)) === this.lock) {
+                        this.lock.m.waited = this.lock.called && this.lock.ok;
+                        waits.delete(tid(this));
+                    }
+                }
+            });
+            for (const [before,after] of [[0x5c071,0x5c077],[0x5c09f,0x5c0a5]]) {
+                attach(before,function () {
+                    const w=waits.get(tid(this));
+                    if (w) w.called = !!w.mutex && u32(reg(this,'esp')) === w.mutex &&
+                        reg(this,'esi') === w.m.q;
+                });
+                attach(after,function () {
+                    const w=waits.get(tid(this));
+                    if (w) w.ok = w.called && reg(this,'eax') === 0 &&
+                        u32(w.m.q+0x180) === w.mutex && reg(this,'esi') === w.m.q;
+                });
+            }
+            attach(0x5b0d8,function () {
+                const m=messages.get(tid(this));
+                if (!m || !m.waited || reg(this,'esi') !== m.q || reg(this,'ebx') !== m.q+0x16c ||
+                    reg(this,'ebp') !== m.msg) return;
+                try {
+                    m.locked=true;
+                    lockedSnapshot(m);
+                    if (attempt && !attempt.failed && !attempt.completed &&
+                        [0x200,0x201,0x202].includes(m.msg)) {
+                        const s=current();
+                        if (!s || s.generation!==attempt.generation || m.q!==attempt.q ||
+                            m.hwnd!==attempt.hwnd || !s.empty) refuse();
+                    }
+                } catch (_) { refuse(); }
+            });
+            attach(0xc6920,{
+                onEnter() {
+                    const m=messages.get(tid(this));
+                    if (m?.locked && attempt && m.q===attempt.q && m.hwnd===attempt.hwnd &&
+                        reg(this,'ecx')===attempt.node) this.hitMessage=m;
+                },
+                onLeave(result) {
+                    if (this.hitMessage && (result.toUInt32() & 255) !== 0)
+                        this.hitMessage.hit=true;
+                }
+            });
+            for (const [rva,msg,phase,next,needHit] of [
+                [0xc6a30,0x200,'moving','hover',true],
+                [0xc6b70,0x201,'press_allowed','held',true],
+                [0xc6c00,0x202,'release_allowed','released',false]]) {
+                attach(rva,{
+                    onEnter() {
+                        const m=active(this,msg);
+                        if (!m) return;
+                        if (reg(this,'ecx')!==attempt.node) { if (msg!==0x200) refuse(); return; }
+                        if (msg===0x200 && ['hover','press_allowed'].includes(attempt.phase) && m.hit) return;
+                        if (attempt.phase!==phase || needHit&&!m.hit) { refuse(); return; }
+                        this.controlAttempt=attempt;
+                        attempt.phase=next;
+                    },
+                    onLeave() {
+                        if (msg===0x202 && this.controlAttempt===attempt) attempt.releaseClosed=true;
+                    }
+                });
+            }
+            // At the real append continuation ESI is the producer record and
+            // EDI is Q. Its complete (including full ID) typed signature
+            // stays in the process and must match the consumed result.
+            attach(0x5b718,function () {
+                const m=active(this,0x202);
+                if (!m || reg(this,'edi')!==attempt.q) return;
+                try {
+                    const row=command(reg(this,'esi'));
+                    if (attempt.phase!=='released' || attempt.produced || row.alias!==attempt.name ||
+                        !row.signature.endsWith(':0:0') || u32(attempt.q+0x1a8)!==1) throw Error();
+                    attempt.produced=row.signature;
+                } catch (_) { refuse(); }
+            });
+            // Scope native output and copyback to one actual Window.GetCommand
+            // invocation, including its true consuming queue removal.
+            attach(0x484a0,{
+                onEnter() {
+                    this.callback={previous:callbacks.get(tid(this))};
+                    callbacks.set(tid(this),this.callback);
+                },
+                onLeave() {
+                    const c=this.callback;
+                    if (!c || callbacks.get(tid(this))!==c) { refuse(); return; }
+                    if (c.previous) callbacks.set(tid(this),c.previous); else callbacks.delete(tid(this));
+                    if (c.receipt && c.receipt===attempt && c.copyback && !attempt.failed) {
+                        attempt.consumed=true;
+                        invalidate(); lastPoll=null;
+                    } else if (c.receipt) refuse();
+                    if (c.idle && !c.receipt) {
+                        const {q,w,ctx,key}=c.idle;
+                        if (lastPoll && (q!==lastPoll.q || w!==lastPoll.w || ctx!==lastPoll.ctx ||
+                            key!==lastPoll.key)) invalidate();
+                        lastPoll={...c.idle,time:Date.now()};
+                    }
+                }
+            });
+            attach(0x5bcc0,{
+                onEnter(args) {
+                    const c=callbacks.get(tid(this));
+                    if (!c || ![BASE+0x485d5,BASE+0x48615].includes(this.returnAddress.toUInt32())) return;
+                    try {
+                        this.poll={c, q:reg(this,'ecx'), ctx:reg(this,'edi'),
+                            output:args[0].toUInt32(), consume:args[2].toUInt32()===1, popped:false};
+                        this.poll.state=typedState(this.poll.ctx,this.poll.q);
+                        polls.set(tid(this),this.poll);
+                    } catch (_) {
+                        if (lastPoll?.ctx===reg(this,'edi')) { lastPoll=null; invalidate(); }
+                        this.poll=null;
+                    }
+                },
+                onLeave(result) {
+                    const p=this.poll;
+                    if (!p || polls.get(tid(this))!==p) return;
+                    polls.delete(tid(this));
+                    try {
+                        if (typedState(p.ctx,p.q).key!==p.state.key) throw Error();
+                        if (result.toInt32()===4 && !p.popped) { p.c.idle=p.state; return; }
+                        if (result.toInt32()!==0 || !attempt || attempt.failed ||
+                            attempt.q!==p.q || attempt.ctx!==p.ctx || !p.consume || !p.popped ||
+                            !attempt.produced || command(p.output).signature!==attempt.produced)
+                            throw Error();
+                        if (attempt.consumed || p.c.receipt) throw Error();
+                        p.c.receipt=attempt;
+                    } catch (_) { refuse(); lastPoll=null; }
+                }
+            });
+            attach(0x5bebb,function () {
+                const p=polls.get(tid(this));
+                if (p && reg(this,'ebx')===p.q) p.popped=true;
+            });
+            attach(0x48663,function () {
+                const c=callbacks.get(tid(this));
+                if (c?.receipt && c.receipt===attempt && reg(this,'edi')===attempt.ctx)
+                    c.copyback=true;
+            });
+            // Native owner teardown or any relevant attached subtree mutation
+            // invalidates leases even if a pointer is subsequently recycled.
+            for (const rva of [0x46c7c,0xb62b0,0xb6320,0x586c0,0x58740])
+                attach(rva,function () {
+                    const subject=reg(this,'ecx'), s=snapshot;
+                    if (s && (subject===s.q || subject===s.w ||
+                        s.offers.some(o=>o.chain.includes(subject)))) {
+                        if (attempt && !attempt.produced) refuse(); else invalidate();
+                    }
+                });
+            Interceptor.flush();
+            return true;
+        } catch (_) {
+            for (const hook of installed) hook.detach();
+            installed=[]; retired=true; return false;
+        }
+    }
+    Object.assign(rpc.exports,{
+        controlsinstall: install,
+        controlssnapshot() {
+            const s=current();
+            if (!s || !s.empty || attempt && !attempt.failed && !attempt.completed) return null;
+            return {generation:s.generation, hwnd:s.hwnd, state:s.state, coverage:s.coverage,
+                offers:s.offers.map(({name,x,y})=>({name,x,y}))};
+        },
+        controlsbegin(gen,name,hwnd) {
+            const s=current(), o=s?.offers.find(o=>o.name===name);
+            if (!s || !s.empty || !o || gen!==s.generation || hwnd!==s.hwnd ||
+                attempt && !attempt.completed) return false;
+            attempt={...o,q:s.q,ctx:s.ctx,hwnd,generation:gen,phase:'moving',
+                failed:false,completed:false,consumed:false,produced:null,releaseClosed:false};
+            return true;
+        },
+        controlspermit(gen,phase) {
+            if (!attempt || attempt.failed || attempt.generation!==gen || current()?.generation!==gen ||
+                attempt.phase!==phase || !['hover','held'].includes(phase)) return false;
+            attempt.phase=phase==='hover'?'press_allowed':'release_allowed'; return true;
+        },
+        controlsresult(gen) {
+            if (!attempt || attempt.generation!==gen || attempt.failed) return 'refused';
+            const s=current();
+            if (!attempt.completed && attempt.consumed && attempt.releaseClosed && s && s.empty &&
+                s.ctx===attempt.ctx && s.generation!==gen) attempt.completed=true;
+            return attempt.completed?'accepted':attempt.phase;
+        }
+    });
+})();

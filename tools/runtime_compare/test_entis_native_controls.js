@@ -1,0 +1,211 @@
+// Asset-free Gum fixture exercising the production inline profile, not a
+// simulated original run. Native addresses/objects below are generated.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const B=0x400000, Q=0x100000, W=0x110000, S=W+0x118, PANEL=0x120000,
+    A=0x130000, C=0x131000, CTX=0x140000, IMG=0x2000000, SP=0x160000,
+    WRAP=0x170000, HWND=101, MUTEX=42, REC=0x180000, OUT=0x181000;
+const aliases = {config:'ID_CONFIG',continue:'ID_CONTINUE'};
+const asWord = n => {const b=Buffer.alloc(4); b.writeUInt32LE(n>>>0); return b;};
+function fixture(opts={}) {
+    let now=0;
+    const mem=new Map(), hooks=new Map();
+    const bytes=(a,b)=>Buffer.from(b).forEach((v,i)=>mem.set(a+i,v));
+    const word=(a,n)=>bytes(a,asWord(n));
+    const zero=(a,n)=>bytes(a,Buffer.alloc(n));
+    function pointer(a) {
+        const read=n=>Buffer.from(Array.from({length:n},(_,i)=>{
+            if (!mem.has(a+i)) throw Error('unmapped fixture byte at '+(a+i).toString(16));
+            return mem.get(a+i);
+        }));
+        return {toUInt32:()=>a>>>0,toInt32:()=>a|0,readU32:()=>read(4).readUInt32LE(),
+            readByteArray:read};
+    }
+    function wide(a,text,data) {
+        const encoded=Buffer.from(text,'utf16le');
+        word(a,0x529518);word(a+4,data);word(a+8,text.length);word(a+12,text.length+1);
+        bytes(data,encoded);
+    }
+    function vt(rva, extra={}) {
+        for (const [slot,fn] of Object.entries({16:0xb4310,96:0x58780,232:0x59650,...extra}))
+            word(B+rva+Number(slot),B+fn);
+    }
+    bytes(B+0x5bcc0,Buffer.from('518b4424108b54240c','hex'));
+    bytes(B+0x1aa50,Buffer.from('8b456485c0760f','hex'));
+    vt(0x12ac08,{244:0x5c040});
+    vt(0x12ad50);
+    vt(0x12daa8,{112:0xc6920,132:0xc6b70,136:0xc6c00});
+    word(B+0x12abbc+0x1c,B+0x46240);
+    for (const node of [Q,W,PANEL,A,C]) zero(node,0x600);
+    function sprite(n,v,parent,children,{visible=1,enabled=1,x=0,y=0}={}) {
+        word(n,B+v);word(n+8,parent);word(n+0xc,visible);word(n+0x140,enabled);
+        word(n+0x20,x);word(n+0x24,y);word(n+0xdc,children.length);
+        const array=n+0x300;word(n+0xd8,array);
+        children.forEach((child,i)=>{
+            const entry=n+0x340+i*8;word(array+i*4,entry);word(entry,i);word(entry+4,child);
+        });
+    }
+    sprite(Q,0x12ac08,0,[S]);
+    word(Q+0x16c,B+0x12abbc);word(Q+0x1b8,W);word(Q+0x180,MUTEX);
+    word(W,B+0x12ae60);word(W+0x55c,Q);
+    sprite(S,0x12ad50,Q,[PANEL]);
+    sprite(PANEL,opts.unknown?0x130000:0x12ad50,S,[A,C],{x:110,y:120});
+    if(opts.unknown) word(B+0x130000+0x10,0); // unknown facet, fail closed
+    sprite(A,0x12daa8,PANEL,[],{enabled:opts.disabled?0:1,visible:opts.hidden?0:1});
+    sprite(C,0x12daa8,PANEL,[]);
+    [[A,aliases.config,20,40,80,60],[C,opts.duplicate?aliases.config:aliases.continue,20,80,80,100]]
+        .forEach(([n,id,l,t,r,b])=>{
+            wide(n+0x12c,id,n+0x200);word(n+0x54,l);word(n+0x58,t);word(n+0x5c,r);word(n+0x60,b);
+        });
+    word(WRAP+4,HWND);word(SP,MUTEX);
+    const SCRIPT=0x141000, FRAMES=0x142000, VALUES=0x143000, TITLE=0x144000,
+          MODAL=0x145000, FRAME=0x146000, SAVED1=0x147000, SAVED2=0x148000, SAVED3=0x149000;
+    [CTX,SCRIPT,FRAMES,VALUES,TITLE,MODAL,FRAME,SAVED1,SAVED2,SAVED3].forEach(a=>zero(a,0x100));
+    word(CTX,0x52a1c8);word(CTX+0x0c,SCRIPT);word(CTX+0xbc,0x8b40);
+    word(CTX+0x30,VALUES);word(CTX+0x34,9);word(CTX+0x60,FRAMES);
+    word(SCRIPT+4,IMG);word(SCRIPT+8,0xc6eb1a);
+    const get='47006500740043006f006d006d0061006e006400';
+    bytes(IMG+0x8b22,Buffer.from('0802040000000a000000'+get,'hex'));
+    for(const end of [0x2702f,0x37622])
+        bytes(IMG+end-30,Buffer.from('0805020000000a000000'+get,'hex'));
+    for(const [i,save,continuation] of [[2,SAVED1,0x25196],[5,SAVED2,0x2702f],[7,SAVED3,0x37622]]) {
+        word(VALUES+i*4,save);word(save,0x529da0);word(save+4,4);word(save+0x1c,continuation);
+    }
+    [TITLE,MODAL,FRAME].forEach(a=>word(a,0x52cc54));
+    word(TITLE+0x3c,3);wide(TITLE+0x2c,'Title',0x14a000);
+    word(MODAL+0x3c,6);wide(MODAL+0x2c,'ConfigWindow::run',0x14a100);
+    function scene(modal=false) {
+        word(CTX+0x64,modal?5:4);
+        word(FRAMES+8,TITLE);word(FRAMES+12,modal?MODAL:FRAME);
+        if(modal) word(FRAMES+16,FRAME);
+        word(FRAME+0x3c,modal?8:6);
+    }
+    scene();
+    function record(addr,full='ROOT/ID_CONFIG',notification=0) {
+        zero(addr,0x2c);word(addr,B+0x12af20);
+        wide(addr+4,aliases.config,addr+0x80);
+        wide(addr+0x14,full,addr+0x100);
+        word(addr+0x24,notification);word(addr+0x28,0);
+    }
+    record(REC,'ROOT/ID_CONFIG',opts.notification??0);
+    record(OUT,opts.wrongFull?'OTHER/ID_CONFIG':'ROOT/ID_CONFIG');
+    const scope={ptr:pointer,rpc:{},Date:{now:()=>now},
+        Process:{platform:'windows',arch:'ia32',mainModule:{base:pointer(B),size:0x1d0000,path:'C:/fixture/yosuga.exe'}},
+        Interceptor:{attach(p,h){const a=p.toUInt32()-B;hooks.set(a,h);return{detach:()=>hooks.delete(a)};},flush(){}}};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'native','entis_yosuga_title.js'),'utf8')+'\n'+
+        fs.readFileSync(path.join(__dirname,'native','entis_yosuga_controls.js'),'utf8'),scope);
+    const rpc=scope.rpc.exports;
+    assert.equal(rpc.controlsinstall('c:/fixture/yosuga.exe'),true);
+    const invocation=(regs={},caller=0,thread=1)=>({threadId:thread,returnAddress:pointer(caller),
+        context:Object.fromEntries(Object.entries(regs).map(([k,v])=>[k,pointer(v)]))});
+    function enter(rva,regs={},args=[],caller=0,thread=1) {
+        const inv=invocation(regs,caller,thread);
+        hooks.get(rva).onEnter.call(inv,args.map(pointer));return inv;
+    }
+    const leave=(rva,inv,value=0)=>hooks.get(rva).onLeave.call(inv,pointer(value));
+    const site=(rva,regs={},thread=1)=>hooks.get(rva).call(invocation(regs,0,thread));
+    function poll(idle=true) {
+        const c=enter(0x484a0,{},[],0,2);
+        const p=enter(0x5bcc0,{ecx:Q,edi:CTX},[OUT,0,opts.peek?0:1],
+            B+(opts.wrongCaller?0x48ff0:0x48615),2);
+        if(!idle&&!opts.noPop) site(0x5bebb,{ebx:Q},2);
+        if(!idle) word(Q+0x1a8,0);
+        leave(0x5bcc0,p,idle?4:0);
+        if(!idle&&!opts.noCopy) site(0x48663,{edi:CTX},2);
+        leave(0x484a0,c);
+    }
+    function msg(kind,x=160,y=170,body=()=>{}) {
+        const m=enter(0x5b050,{ecx:Q+0x16c},[WRAP,kind,0,(y<<16)|x]);
+        const lock=enter(0x5c040,{ecx:Q},[],B+0x5b0d8);
+        site(0x5c071,{esi:Q,esp:SP});site(0x5c077,{esi:Q,eax:opts.wait??0});
+        leave(0x5c040,lock);
+        site(0x5b0d8,{esi:Q,ebx:Q+0x16c,ebp:kind});
+        body();leave(0x5b050,m);
+    }
+    function hit(success=true) {
+        const h=enter(0xc6920,{ecx:A});leave(0xc6920,h,success?1:0);
+    }
+    function move(x=160,y=170) {
+        msg(0x200,x,y,()=>{
+            hit(!opts.noHit);const h=enter(0xc6a30,{ecx:A});leave(0xc6a30,h);
+        });
+    }
+    function down() {
+        msg(0x201,160,170,()=>{
+            hit();const h=enter(0xc6b70,{ecx:opts.wrongDown?C:A});leave(0xc6b70,h);
+        });
+    }
+    function up() {
+        msg(0x202,160,170,()=>{
+            const h=enter(0xc6c00,{ecx:A});
+            word(Q+0x1a8,1);site(0x5b718,{esi:REC,edi:Q});leave(0xc6c00,h);
+        });
+    }
+    const snap=()=>JSON.parse(JSON.stringify(rpc.controlssnapshot()));
+    function ready() {poll();msg(0xf);return snap();}
+    function accept() {
+        const before=ready();
+        assert.ok(before);
+        assert.equal(rpc.controlsbegin(before.generation,'config',before.hwnd),true);
+        move(); assert.equal(rpc.controlspermit(before.generation,'hover'),true);
+        down(); assert.equal(rpc.controlspermit(before.generation,'held'),true);
+        up(); poll(false); scene(true); poll(); msg(0xf);
+        return rpc.controlsresult(before.generation);
+    }
+    return {rpc,word,ready,move,down,up,accept,snap,msg,poll,scene,
+        advance:ms=>{now+=ms;}, mutate:()=>site(0xb6320,{ecx:PANEL})};
+}
+{
+    const f=fixture(), ready=f.ready();
+    assert.deepEqual(ready.offers,[{name:'config',x:160,y:170},{name:'continue',x:160,y:210}]);
+    assert.deepEqual(ready.state,{scene:'title',modal_depth:0,modal_kind:'none'});
+    assert.deepEqual(ready.coverage,{unmapped_buttons:0,unverified_subtrees:0,other_leaves:0});
+    assert.equal(f.rpc.controlsbegin(ready.generation,'config',ready.hwnd),true);
+    f.move();assert.equal(f.rpc.controlspermit(ready.generation,'hover'),true);
+    f.down();assert.equal(f.rpc.controlspermit(ready.generation,'held'),true);
+    f.up();f.poll(false);f.scene(true);f.poll();f.msg(0xf);
+    assert.equal(f.rpc.controlsresult(ready.generation),'accepted');
+    const settled=f.snap();
+    assert.deepEqual(settled.state,{scene:'front_modal',modal_depth:1,modal_kind:'config'});
+    assert.deepEqual(settled.offers,[]);
+    assert.equal(f.rpc.controlsbegin(ready.generation,'config',ready.hwnd),false);
+}
+for(const opt of [{disabled:true},{hidden:true}])
+    assert.deepEqual(fixture(opt).ready().offers.map(o=>o.name),['continue']);
+for(const opt of [{duplicate:true},{unknown:true}])
+    assert.deepEqual(fixture(opt).ready()?.offers,[]);
+assert.equal(fixture({duplicate:true}).ready().coverage.unmapped_buttons,2);
+assert.equal(fixture({unknown:true}).ready().coverage.unverified_subtrees,1);
+for(const opt of [{wait:0xffffffff},{wait:0x80},{wrongCaller:true}])
+    assert.equal(fixture(opt).ready(),null);
+for(const opt of [{peek:true},{noPop:true},{noCopy:true},{wrongFull:true},{notification:1}])
+    assert.notEqual(fixture(opt).accept(),'accepted',JSON.stringify(opt));
+{
+    const f=fixture({noHit:true}), s=f.ready();
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),true);
+    f.move();assert.equal(f.rpc.controlspermit(s.generation,'hover'),false);
+}
+{
+    const f=fixture(), s=f.ready();
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),true);
+    f.move(161,170);assert.equal(f.rpc.controlspermit(s.generation,'hover'),false);
+}
+{
+    const f=fixture({wrongDown:true}), s=f.ready();
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),true);
+    f.move();assert.equal(f.rpc.controlspermit(s.generation,'hover'),true);
+    f.down();assert.equal(f.rpc.controlspermit(s.generation,'held'),false);
+}
+{
+    const f=fixture(), s=f.ready();f.mutate();
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),false);
+}
+{
+    const f=fixture(), s=f.ready();f.advance(1001);
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),false);
+}
+console.log('Entis native control live-tree/receipt generated checks passed');

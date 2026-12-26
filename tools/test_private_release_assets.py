@@ -384,6 +384,39 @@ class NativeProfileReleaseTests(unittest.TestCase):
             with self.subTest(field=field, value=value), self.assertRaises(v.Refused):
                 v._native_profile_bundle({**env, field: value}, "nt")
 
+    def test_entis_original_led_reuses_only_exact_private_entis_bundle(self):
+        env = self.env("/unused", "a" * 64, hy=False)
+        env["GAME_PROFILE"] = "entis-yosuga-original-led"
+        self.assertIs(v._native_profile_bundle(env, "nt"), v.ENTIS_BUNDLE)
+        for field, value in (("HY_RHYTHM_SOURCE", "private-release"),
+                             ("HY_RHYTHM_SOURCE", "cache"),
+                             ("ENTIS_CONFIG_SOURCE", "drive"),
+                             ("ENTIS_CONFIG_SOURCE", "cache"),
+                             ("GITHUB_REF", "refs/heads/other"),
+                             ("GITHUB_ACTOR", "other"),
+                             ("GITHUB_TRIGGERING_ACTOR", "other"),
+                             ("GITHUB_EVENT_NAME", "pull_request")):
+            with self.subTest(field=field, value=value), self.assertRaises(v.Refused):
+                v._native_profile_bundle({**env, field: value}, "nt")
+
+    def test_original_led_workflow_installs_pinned_provider_before_direct_zip_route(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/native-runtime-profile.yml").read_text()
+        branch = workflow.split("            if ($entisOriginalLed) {", 1)[1].split(
+            "            if ($entisPortContinuous) {", 1)[0]
+        pin = "-r tools/runtime_compare/native/windows_inline_requirements.txt"
+        route = '--route original_led --windows-codec "$codec"'
+        provider = workflow.split("          function Install-NativeInlineProvider {", 1)[1].split(
+            "          $run = Join-Path", 1)[0]
+        self.assertIn("--require-hashes", provider)
+        self.assertIn(pin, provider)
+        self.assertEqual(workflow.count(pin), 1)
+        self.assertLess(branch.index("Install-NativeInlineProvider"), branch.index(route))
+        self.assertIn('compare_entis_owned.py "$zip" "$godot" "$run"', branch)
+        self.assertIn("URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED = 'entis'", branch)
+        self.assertIn("exit $LASTEXITCODE", branch)
+        self.assertNotIn("curl.exe", branch)
+        self.assertIn("(inputs.profile != 'entis-yosuga-original-led' || (inputs.entis_config_source == 'private-release' && inputs.hy_rhythm_source == 'third'))", workflow)
+
     def test_private_profile_missing_manifest_and_part_failure_never_publish_zip(self):
         original = v.HY_BUNDLE
         plain, chunks, manifest = _fixture(bundle=original)
