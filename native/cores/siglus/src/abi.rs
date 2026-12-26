@@ -243,7 +243,7 @@ pub const URGAL_STEP_FLAG_FRAME_DIRTY: u32 = 1 << 0;
 pub const URGAL_STEP_FLAG_IR_DIRTY: u32 = 1 << 1;
 pub const URGAL_STEP_FLAG_AUDIO_ACTIVE: u32 = 1 << 2;
 pub const URGAL_STEP_FLAG_QUIT_REQUESTED: u32 = 1 << 3;
-/// A CPU framebuffer was produced, but this frame calls for E-mote composition.
+/// The available CPU frame omits at least one visible E-mote draw.
 pub const URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE: u32 = 1 << 4;
 
 #[repr(C)]

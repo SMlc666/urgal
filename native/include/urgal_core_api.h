@@ -115,7 +115,7 @@ typedef enum UrgalKeyEventKind {
 #define URGAL_STEP_FLAG_IR_DIRTY       (1u << 1)
 #define URGAL_STEP_FLAG_AUDIO_ACTIVE   (1u << 2)
 #define URGAL_STEP_FLAG_QUIT_REQUESTED (1u << 3)
-/* The available CPU framebuffer lacks E-mote; it is not full visual evidence. */
+/* The CPU framebuffer omitted at least one visible E-mote draw; it is not full visual evidence. */
 #define URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE (1u << 4)
 
 typedef struct UrgalCoreInstance UrgalCoreInstance;

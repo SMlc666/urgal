@@ -11,6 +11,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod abi;
+mod cpu_emote;
 pub mod engine_host;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
@@ -1695,74 +1696,177 @@ mod tests {
     }
 
     #[test]
-    fn emote_vm_reports_cpu_omission_only_in_framebuffer_modes() {
+    fn emote_vm_renders_supported_cpu_frames_and_marks_hit_readback_omitted() {
         use crate::abi::{
             URGAL_RENDER_MODE_CPU_FRAMEBUFFER, URGAL_RENDER_MODE_RENDER_IR,
             URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE,
         };
-        let dir = TempDir::new("siglus-emote-frame-status");
-        crate::fixture::write_siglus_emote_fixture(&dir.0).unwrap();
-        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
-        for (mode, render_flags) in [
-            (
-                URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
-                URGAL_STEP_FLAG_FRAME_DIRTY,
-            ),
-            (URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_IR_DIRTY),
-            (
-                URGAL_RENDER_MODE_HYBRID,
-                URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY,
-            ),
-        ] {
-            let mut desc = make_create_desc(root.as_ptr());
-            desc.render_mode = mode;
-            // SAFETY: root remains live while the generated VM is driven on this thread.
-            let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
-            let mut saw_draw = false;
-            let mut saw_free = false;
-            for frame in 1..=8 {
-                let step = host.step(16_000).unwrap();
-                assert_eq!(step.frame_index, frame);
-                assert_eq!(
-                    step.flags & (URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY),
-                    render_flags
-                );
-                let ir = host.render_ir_lease(step.frame_index);
-                // SAFETY: the lease owns these command bytes until the end of the iteration.
-                let commands = unsafe {
-                    core::slice::from_raw_parts(ir.view.command_bytes, ir.view.command_byte_len)
-                };
-                let has_emote = std::str::from_utf8(commands)
-                    .unwrap()
-                    .contains("emote_sprite");
-                // The host-scoped clock keeps the VM's wait isolated.
-                // Test actual commands in both phases; exact time isolation
-                // is also covered through the C ABI in native_clock_isolation.
-                if has_emote {
-                    assert!(!saw_free, "the freed object must not return");
-                    saw_draw = true;
-                } else if saw_draw {
-                    saw_free = true;
+        for unsupported in [false, true] {
+            let dir = TempDir::new("siglus-emote-frame-status");
+            if unsupported {
+                crate::fixture::write_siglus_emote_hit_fixture(&dir.0).unwrap();
+            } else {
+                crate::fixture::write_siglus_emote_fixture(&dir.0).unwrap();
+            }
+            let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+            for (mode, render_flags) in [
+                (
+                    URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
+                    URGAL_STEP_FLAG_FRAME_DIRTY,
+                ),
+                (URGAL_RENDER_MODE_RENDER_IR, URGAL_STEP_FLAG_IR_DIRTY),
+                (
+                    URGAL_RENDER_MODE_HYBRID,
+                    URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY,
+                ),
+            ] {
+                let mut desc = make_create_desc(root.as_ptr());
+                desc.render_mode = mode;
+                // SAFETY: root remains live while the generated VM is driven on this thread.
+                let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+                let mut saw_draw = false;
+                let mut saw_free = false;
+                for frame in 1..=8 {
+                    let step = host.step(16_000).unwrap();
+                    assert_eq!(step.frame_index, frame);
+                    assert_eq!(
+                        step.flags & (URGAL_STEP_FLAG_FRAME_DIRTY | URGAL_STEP_FLAG_IR_DIRTY),
+                        render_flags
+                    );
+                    let ir = host.render_ir_lease(step.frame_index);
+                    // SAFETY: the lease owns these command bytes until the end of the iteration.
+                    let commands = unsafe {
+                        core::slice::from_raw_parts(ir.view.command_bytes, ir.view.command_byte_len)
+                    };
+                    let has_emote = std::str::from_utf8(commands)
+                        .unwrap()
+                        .contains("emote_sprite");
+                    // The host-scoped clock keeps the VM's wait isolated.
+                    // Test actual commands in both phases; exact time isolation
+                    // is also covered through the C ABI in native_clock_isolation.
+                    if has_emote {
+                        assert!(!saw_free, "the freed object must not return");
+                        saw_draw = true;
+                    } else if saw_draw {
+                        saw_free = true;
+                    }
+                    assert_eq!(ir.textures.len(), if has_emote { 2 } else { 0 });
+                    let fb = host.framebuffer_lease(step.frame_index);
+                    assert_eq!(
+                        (fb.view.width, fb.view.height, fb.view.byte_len),
+                        (64, 48, 64 * 48 * 4)
+                    );
+                    // SAFETY: the lease owns these RGBA bytes.
+                    let rgba =
+                        unsafe { core::slice::from_raw_parts(fb.view.pixels, fb.view.byte_len) };
+                    let reports_cpu = (render_flags & URGAL_STEP_FLAG_FRAME_DIRTY) != 0;
+                    let ink = rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .filter(|&&p| p != [0, 0, 0, 255])
+                        .count();
+                    assert_eq!(
+                        ink,
+                        if has_emote && reports_cpu && !unsupported {
+                            256
+                        } else {
+                            0
+                        },
+                        "mode {mode}, frame {frame}, hit_readback={unsupported}"
+                    );
+                    assert_eq!(
+                        step.flags & URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE != 0,
+                        has_emote && reports_cpu && unsupported,
+                        "mode {mode}, frame {frame}, hit_readback={unsupported}"
+                    );
                 }
-                assert_eq!(ir.textures.len(), if has_emote { 2 } else { 0 });
-                let fb = host.framebuffer_lease(step.frame_index);
-                assert_eq!(
-                    (fb.view.width, fb.view.height, fb.view.byte_len),
-                    (64, 48, 64 * 48 * 4)
-                );
-                // SAFETY: the lease owns these RGBA bytes.
-                let rgba = unsafe { core::slice::from_raw_parts(fb.view.pixels, fb.view.byte_len) };
-                assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
-                assert_eq!(
-                    step.flags & URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE != 0,
-                    has_emote && (render_flags & URGAL_STEP_FLAG_FRAME_DIRTY) != 0,
-                    "mode {mode}, frame {frame}"
+                assert!(
+                    saw_draw && saw_free,
+                    "CREATE and FREE must both reach a frame"
                 );
             }
-            assert!(
-                saw_draw && saw_free,
-                "CREATE and FREE must both reach a frame"
+        }
+    }
+
+    #[test]
+    fn authored_emote_pixels_stay_owned_by_the_native_framebuffer_lease_after_free() {
+        let dir = TempDir::new("siglus-emote-c-abi-lease");
+        crate::fixture::write_siglus_emote_fixture(&dir.0).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let mut desc = make_create_desc(root.as_ptr());
+        desc.render_mode = crate::abi::URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        let api = crate::core_api_v1();
+        // SAFETY: descriptors are initialized, all pointers stay on the
+        // owner thread, and framebuffer bytes are read only during leases.
+        unsafe {
+            let mut inst = core::ptr::null_mut();
+            assert_eq!((api.create.unwrap())(&desc, &mut inst), URGAL_CORE_OK);
+            let mut step = UrgalStepResultV1 {
+                struct_size: size_of::<UrgalStepResultV1>() as u32,
+                ..Default::default()
+            };
+            let mut lease = UrgalFramebufferViewV1 {
+                struct_size: size_of::<UrgalFramebufferViewV1>() as u32,
+                width: 0,
+                height: 0,
+                stride_bytes: 0,
+                pixel_format: 0,
+                reserved: 0,
+                generation: 0,
+                pixels: core::ptr::null(),
+                byte_len: 0,
+            };
+            assert_eq!((api.step.unwrap())(inst, 16_000, &mut step), URGAL_CORE_OK);
+            assert_eq!(
+                step.flags & crate::abi::URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE,
+                0
             );
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(inst, &mut lease),
+                URGAL_CORE_OK
+            );
+            assert_eq!(
+                (lease.width, lease.height, lease.stride_bytes),
+                (64, 48, 256)
+            );
+            let drawn = core::slice::from_raw_parts(lease.pixels, lease.byte_len).to_vec();
+            assert_eq!(
+                drawn
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|&&p| p != [0, 0, 0, 255])
+                    .count(),
+                256
+            );
+            for _ in 0..7 {
+                assert_eq!((api.step.unwrap())(inst, 16_000, &mut step), URGAL_CORE_OK);
+                assert_eq!(
+                    core::slice::from_raw_parts(lease.pixels, lease.byte_len),
+                    drawn
+                );
+            }
+            let mut next = lease;
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(inst, &mut next),
+                URGAL_CORE_ERR_INVALID_ARG
+            );
+            (api.release_framebuffer.unwrap())(inst, &lease);
+            assert_eq!(
+                (api.acquire_framebuffer.unwrap())(inst, &mut next),
+                URGAL_CORE_OK
+            );
+            assert_ne!(lease.generation, next.generation);
+            assert!(
+                core::slice::from_raw_parts(next.pixels, next.byte_len)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|&p| p == [0, 0, 0, 255])
+            );
+            (api.release_framebuffer.unwrap())(inst, &next);
+            (api.destroy.unwrap())(inst);
         }
     }
 

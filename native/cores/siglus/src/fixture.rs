@@ -884,6 +884,15 @@ pub fn write_siglus_raster_fixture(dir: &Path) -> io::Result<()> {
 
 /// Ordinary VM create -> draw -> free using the generated plain E-mote PSB.
 pub fn write_siglus_emote_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_emote_fixture_variant(dir, false)
+}
+
+/// The same authored scene requesting stateful E-mote alpha hit readback.
+pub fn write_siglus_emote_hit_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_emote_fixture_variant(dir, true)
+}
+
+fn write_siglus_emote_fixture_variant(dir: &Path, hit_test: bool) -> io::Result<()> {
     use codes::*;
     let data = dir.join("dat");
     fs::create_dir_all(&data)?;
@@ -914,6 +923,18 @@ pub fn write_siglus_emote_fixture(dir: &Path) -> io::Result<()> {
             (FM_INT, 24),
         ],
     );
+    if hit_test {
+        code.command(
+            &[
+                ELM_GLOBAL_FRONT,
+                ELM_STAGE_OBJECT,
+                ELM_ARRAY,
+                0,
+                ELM_OBJECT_SET_BUTTON_ALPHA_TEST,
+            ],
+            &[1],
+        );
+    }
     code.command(&[ELM_GLOBAL_TIMEWAIT], &[48]);
     code.command(
         &[

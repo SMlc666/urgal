@@ -69,12 +69,37 @@ Every 2D sprite fragment MUST execute these stages in exact order:
 
 ## 3. E-mote Compositor (`render/emote.rs`, `render_plan/emote.rs`, `render/shaders/emote.wgsl`)
 
-The native CPU fallback does not composite E-mote targets. A submitted
-visible E-mote draw sets `URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE` whenever a
-CPU frame is reported. Playback still receives its best-effort framebuffer,
-but CPU capture does not qualify it as visual evidence. A hidden packet can
-still update the GPU target without marking the CPU frame. This flag does not
-certify other CPU features; the Render IR and Vulkan path are unchanged.
+The native software framebuffer can draw a stateless, resource-backed E-mote
+target used by an ordinary 2D normal-alpha outer sprite. The CPU and IR consume
+the same native draw plan. The CPU executes pixel-center triangle coverage,
+clamped linear texture sampling, the shared target clip, internal alpha wipe
+and discard, stencil phases, and the six native blends; it composites the
+result in painter order using the upstream outer quad geometry. No Vulkan
+device or texture readback is used to make that framebuffer.
+
+This is not a full CPU renderer. Feedback textures, alpha hit readback,
+E-mote during global wipes, unsupported outer effects (including source clips,
+masks/tonecurves and camera/3D), and excessively large raster work still retain
+the best-effort fallback. If any required visible E-mote draw is not executed,
+a produced CPU frame sets `URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE`; capture
+still refuses that frame as visual evidence. Hidden packets do not by
+themselves set the flag. An ordinary image is not evidence for an omitted
+E-mote draw. Neither a clear flag nor the generated tests certify other CPU
+features, a particular GPU's color rounding, or commercial game equality.
+Render-IR-only mode does not run the new CPU rasterizer.
+
+The authored generate/launch test checks that the two independent CPU VM
+runs match all eight 64×48 frames byte for byte through the real launcher,
+produce 256 changing E-mote pixels on the first three ticks, and clear them
+on FREE. It compares these frames against the existing Godot Vulkan backend
+with exact ink coverage and the unchanged lockstep gates, including the
+existing E-mote color tolerance of up to three unit steps (LSB) in the
+interior. It does not claim byte-equal color across renderers. A separate
+authored alpha hit-readback control must still refuse CPU capture. The CPU integration
+test also runs 42 exact clip/stencil frames from the shared analytical oracle
+(12 each at 720p and 1080p, 18 alpha threshold cases at 64×48). Separate tests
+cover rotated outer placement, all six blends, raw RGB doubling, frame budget
+refusal, and framebuffer ownership across FREE.
 
 Each E-mote object renders into an offscreen `Rgba8Unorm` target with a `Depth24PlusStencil8` attachment and a persistent `feedback` texture before being drawn as a normal outer Siglus sprite.
 

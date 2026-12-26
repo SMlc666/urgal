@@ -816,7 +816,14 @@ impl EngineHost {
                 let lh = rt.vm.ctx.screen_h.max(1);
                 let out = rt
                     .render_cache
-                    .translate(&render_frame, &rt.vm.ctx.images, lw, lh, frame_index)
+                    .translate_with_cpu_emote(
+                        &render_frame,
+                        &rt.vm.ctx.images,
+                        lw,
+                        lh,
+                        frame_index,
+                        self.render_mode != URGAL_RENDER_MODE_RENDER_IR,
+                    )
                     .map_err(|err| {
                         self.set_error(&err);
                         URGAL_CORE_ERR_INTERNAL
