@@ -9,6 +9,7 @@ signal title_pointer_dispatched(action: String, accepted: bool)
 ## Ordinary Song Select release dispatch, separate from both hit and paint.
 signal song_pointer_dispatched(action: String, result: String)
 signal album_pointer_dispatched(action: String, result: String)
+signal system_pointer_dispatched(scope: StringName, action: String, result: String)
 
 const AppState = KogadoHyMainPlayer.AppState
 const OpeningStop = KogadoHyMainPlayer.OpeningStop
@@ -260,6 +261,27 @@ func owns_album_pointer() -> bool:
 	return player.app_state == AppState.ALBUM_MENU and player.album_viewing_cg < 0 and _owns_extra_pointer()
 
 
+func owns_system_pointer(scope: StringName) -> bool:
+	return player.sys_return_state == AppState.TITLE and _owns_extra_pointer() and (
+		(scope == &"config" and player.app_state == AppState.CONFIG_MENU)
+		or (scope == &"load" and player.app_state == AppState.LOAD_MENU))
+
+
+static func system_release_action(scope: StringName, hit: Dictionary) -> String:
+	if scope == &"load" and hit.get("type") == "close":
+		return "load_exit"
+	if scope == &"config":
+		if hit.get("type") == "button" and hit.get("id") == "cfg_exit" \
+				and hit.get("group") == "action" and hit.get("val") == "exit":
+			return "config_exit"
+		if hit.get("type") == "slider_step" and hit.get("id") == "bgm_vol":
+			if hit.get("delta") == -1:
+				return "bgm_lower"
+			if hit.get("delta") == 1:
+				return "bgm_raise"
+	return ""
+
+
 func observe_pointer_actions() -> Dictionary:
 	# An unsupported owner is not an empty catalog.
 	return player.extra_ui_renderer.observe_song_release_candidates(player.framebuffer, player.selected_song_code()) \
@@ -468,6 +490,10 @@ func _dispatch_title_pointer(action: String) -> void:
 			title_pointer_dispatched.emit(action, result == "open_song_select")
 		"album":
 			title_pointer_dispatched.emit(action, result == "open_album")
+		"config":
+			title_pointer_dispatched.emit(action, result == "open_config")
+		"load":
+			title_pointer_dispatched.emit(action, result == "open_load")
 
 
 func _keycode_to_musicu_char(ke: InputEventKey) -> String:
@@ -609,7 +635,12 @@ func _save_pointer_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	player.save_hovered_id = String(player.system_ui_renderer.hit_test_save_load(pos, player.save_scroll_top, save_mode).type)
 	player._render_current_state()
 	if not captured.is_empty() and captured == commands.slot_target(released):
-		commands.slot_picker(released)
+		var semantic := system_release_action(&"load", released) if owns_system_pointer(&"load") else ""
+		if not semantic.is_empty():
+			pointer_release_received.emit(&"load", semantic)
+		var result := commands.slot_picker(released)
+		if not semantic.is_empty():
+			system_pointer_dispatched.emit(&"load", semantic, result)
 
 
 func _update_save_scroll_drag(pos: Vector2i) -> void:
@@ -674,7 +705,12 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 			# Original Return repaints the released button before the star
 			# wipe freezes Config as its source. Publish only that source.
 			player._render_current_state()
-		commands.config(released)
+		var semantic := system_release_action(&"config", released) if owns_system_pointer(&"config") else ""
+		if not semantic.is_empty():
+			pointer_release_received.emit(&"config", semantic)
+		var result := commands.config(released)
+		if not semantic.is_empty():
+			system_pointer_dispatched.emit(&"config", semantic, result)
 
 
 static func _config_hover(hit: Dictionary) -> String:

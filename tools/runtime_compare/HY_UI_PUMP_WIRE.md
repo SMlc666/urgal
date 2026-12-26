@@ -395,10 +395,17 @@ module/owned thread and fixed instruction anchors. Default drivers and
 workflow dispatches are unchanged. It uses one common click bridge, not
 an attachment at each game's published method. A view is requested and
 sealed across entry/return of one owned idle pump. Reobservation of an
-existing generation requires the entire same witness in another closed
-pump; a changed scope or witness retires that generation. The watch consumes
-its generation and only yields a **private pointer candidate** after a
-new same-binding closed pump. A clipped center is not a hit: an
+existing menu generation requires the same typed scene, selection, owner,
+root, offered identities and their typed ancestor chains in another closed
+pump. Every complete walk still validates visibility, bounds, membership
+and routing; an unrelated changing ornament or another moving button does
+not retire this semantic lease. Candidate points are taken from the latest
+closed view. The watch consumes its generation and only yields a **private
+pointer candidate** after a new same-binding closed pump with the exact
+selected point. A later observed selected-center change retires that
+armed pointer even if its center subsequently returns; a new view, not
+an old hit, is needed. The story/VM witness below remains unchanged. A clipped
+center is not a hit: an
 independently observed change to the native hit route and matching
 client cursor, closed in a subsequent pump, are required. No method is
 called or input submitted by this producer. Only the requested distinct
@@ -444,3 +451,14 @@ same-PC loop, reveal/auto and stale/unclosed dispatches; the same production
 Python explorer then follows a typed generated original wire into a real
 asset-free Godot port and its independently emitted story wait. Neither test
 is a commercial-original runtime run.
+
+The first stock title-catalog run observed eight buttons but attempted
+Album, Free Play and Start all stopped before a native callback. This does
+not determine which pre-action RPC failed. Separate generated typed-title
+controls reproduce two flaws of the older full-tree-equality gate: a
+non-clickable changing decoration retires an unchanged semantic view;
+another moving control or decoration revokes an otherwise identical
+selected pointer candidate. The scoped lease accepts those cases while
+selected motion, binding changes, missing controls and wrong native
+hit paths still refuse. A further stock run must establish whether
+this defect explains the actual observed failure.

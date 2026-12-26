@@ -281,7 +281,7 @@ func _button(fb: UrgalFramebuffer, pos: Vector2, down: bool) -> void:
 
 static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed := false,
 		selector_variant := -1, visual_control := false, enable_start := false, rhythm := "", album := "",
-		return_visual := -1, extra_art := {}) -> void:
+		return_visual := -1, extra_art := {}, system_menus := "") -> void:
 	_make_fixture(game, false, true)
 	var form := preload("res://tests/kogado_hy/fixture_runtime_forms.gd").title()
 	for node: Dictionary in form.children:
@@ -299,6 +299,11 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			node.name = "OwnedGalleryEntry"
 			node.props.OffsetX = 252 if album == "open" else 541
 			node.props.OffsetY = 33 if album == "open" else 369
+		if not system_menus.is_empty():
+			if node.name == "TitleOption":
+				node.props.merge({"OffsetX": 209, "OffsetY": 105}, true)
+			elif node.name == "TitleLoad":
+				node.props.merge({"OffsetX": 453, "OffsetY": 361, "Enabled": system_menus != "disabled"}, true)
 	var song_form := preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form("TSongSelectMenu")
 	if selector_variant >= 0:
 		for node: Dictionary in song_form.children[0].children:
@@ -351,6 +356,15 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 				musicu.children.append(preload("res://tests/kogado_hy/fixture_runtime_forms.gd")._panel(
 					"Curtain%02d" % i, Vector2i(0, i * 16), Vector2i(640, 16), "MusicPanel", 3))
 		stream.store_buffer(TitleFixture.serialize(musicu))
+	if not system_menus.is_empty():
+		var runtime := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+		var config := runtime.config()
+		for node: Dictionary in config.children:
+			if node.name == "BGMVBtnL":
+				node.props.merge({"OffsetX": 338, "OffsetY": 95, "Enabled": system_menus != "disabled"}, true)
+		stream.store_buffer(TitleFixture.serialize(config))
+		var save := runtime.save()
+		stream.store_buffer(TitleFixture.serialize(save))
 	stream.close()
 	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
 	var art := {
@@ -414,6 +428,19 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			art["SongFrameRight"] = UrgalSurface.new(430, 155, Color.DARK_ORCHID).image.save_png_to_buffer()
 	if rhythm == "return_curtain":
 		art["SongCurtain"] = UrgalSurface.new(640, 48, Color.MIDNIGHT_BLUE).image.save_png_to_buffer()
+	if not system_menus.is_empty():
+		var runtime := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
+		var save_art := runtime.SaveArt.new()
+		for key: String in ["SaveLoadScreen", "SaveSaveBtn", "SaveLoadBtn", "SaveCloseBtn", "SaveScrollUp", "SaveScrollDown", "SaveSelect", "SaveScrollBar"]:
+			art[key] = save_art.read_entry(key)
+		art.merge({"TitleLoad": button, "TitleOption": button,
+			"CfgBack": UrgalSurface.new(640, 480, Color.BEIGE).image.save_png_to_buffer(),
+			"CfgParts": UrgalSurface.new(552, 224, Color.TEAL).image.save_png_to_buffer(),
+			"CfgMesBox": UrgalSurface.new(92, 20, Color.ORANGE).image.save_png_to_buffer()})
+		var star := UrgalSurface.new(640, 480, Color.GRAY)
+		star.fill_rect(Rect2i(0, 0, 220, 480), Color.BLACK)
+		star.fill_rect(Rect2i(440, 0, 200, 480), Color.WHITE)
+		art["FadeMask11_Star"] = star.image.save_png_to_buffer()
 	art.merge(extra_art, true)
 	_write_pack_entries(game.path_join("SR.pak"), art)
 	var song := game.path_join("Song/SR01")
@@ -483,7 +510,7 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	if args.is_empty() or args.size() > 3 \
 			or (args.size() == 3 and (args[1] not in ["--generated-rhythm-ready", "--generated-rhythm-disabled"]
 				or args[2] not in ["--generated-album-open", "--generated-album-disabled"])) \
-			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled"]):
+			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -496,17 +523,20 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	var rhythm := args[1].trim_prefix("--generated-rhythm-") if args.size() >= 2 and args[1].begins_with("--generated-rhythm-") else ""
 	var local_choices := args.size() == 2 and args[1] == "--generated-story-choices"
 	var album := args[-1].trim_prefix("--generated-album-") if args.size() >= 2 and args[-1].begins_with("--generated-album-") else ""
-	_make_title_offer_fixture(game, true, not local_choices, 0, false, true, rhythm, album)
+	var system_menus := args[1].trim_prefix("--generated-system-") if args.size() == 2 and args[1].begins_with("--generated-system-") else ""
+	_make_title_offer_fixture(game, true, not local_choices, 0, false, true, rhythm, album, -1, {}, system_menus)
 	if local_choices:
 		_write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture.local_image())
 		_append_authored_choice_form(game)
 		var ini := FileAccess.open(game.path_join("SR.ini"), FileAccess.WRITE)
 		ini.store_string("[SR]\nUserTextSpeed=0\n")
 		ini.close()
-	elif args.size() == 2 and rhythm.is_empty() and album.is_empty():
+	elif args.size() == 2 and rhythm.is_empty() and album.is_empty() and system_menus.is_empty():
 		var text := "Read."
 		var prefix := PackedByteArray()
-		if args[1] == "--generated-story-repeat":
+		if args[1] == "--generated-story-event_budget":
+			text = "x".repeat(180)
+		elif args[1] == "--generated-story-repeat":
 			# CLEAR; PUSH 1; TEXT; WAIT; relative jump to CLEAR.
 			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
 			prefix.encode_s32(14, -12)

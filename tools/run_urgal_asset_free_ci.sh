@@ -103,6 +103,7 @@ trap 'stop_generated_children 130' INT
 trap 'stop_generated_children 143' TERM
 run_generated_lane hy \
     test_compare.HyGeneratedPortChannelTests \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_shared_explorer_drives_actual_generated_right_from_native_contract \
     test_hy_generated_explorer.HyGeneratedAudioPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualExplorerTests \
@@ -122,6 +123,7 @@ run_generated_lane entis_rhythm \
     test_hy_retained_natural.NaturalGeneratedPortTests \
     test_hy_title_explore.HyOriginalExplorerTests.test_partial_native_root_does_not_dispatch_or_label_new_live_port_album \
     test_compare.HyGeneratedStoryContinuationTests \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_story_successor_explored_without_authored_route_on_actual_generated_port \
     test_hy_generated_explorer.HyGeneratedOwnedExplorerTests &
 entis_rhythm_pid=$!
 wait -n "$hy_pid" "$entis_rhythm_pid" || stop_generated_children "$?"

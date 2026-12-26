@@ -826,7 +826,8 @@ func open_config_menu(from_state: int = AppState.TITLE) -> void:
 	if from_title and surface_renderer.paint_title_base(title_hovered):
 		var mask := surface_renderer.load_surface(HyOriginalLayout.get_fade_mask_path(11))
 		if _page_wipe.begin(framebuffer, mask,
-				system_ui_renderer.render_config.bind(config_state, cfg_hovered_id, false)):
+				system_ui_renderer.render_config.bind(config_state, cfg_hovered_id, false), true):
+			_page_wipe.bind_terminal_input_projection(framebuffer, system_ui_renderer.config_input_projection())
 			framebuffer.present() # released title, never the completed destination
 			return
 	_render_current_state()

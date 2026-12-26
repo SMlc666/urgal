@@ -142,30 +142,46 @@ class OriginalControlCatalog:
     def _alive(self):
         return not (self.live.overflow.is_set() or self.live.detached.is_set() or not self.live.inbox.empty())
 
-    def _wait_rpc(self, method, *args, timeout, boolean=False):
+    def _control_refused(self, operation, failure, reason="explore_view"):
+        # All labels come from code-defined host operations, never target
+        # data, exception strings or pointer/receiver values. Keep the same
+        # shared explorer refusal semantics and report only bounded counts.
+        counts = self.diagnostic.setdefault("control_refusals", {})
+        key = operation + "_" + failure
+        counts[key] = min(65535, counts.get(key, 0) + 1)
+        raise Refused(reason)
+
+    def _wait_rpc(self, method, *args, timeout, boolean=False, operation=None):
+        operation = method if operation is None else operation
         deadline = monotonic() + timeout
         while self._alive() and monotonic() < deadline:
             try:
                 value = self.waiter.request_call(getattr(self.api, method), *args, seconds=deadline - monotonic())
             except Exception:
                 # Never follow a timed-out synchronous native RPC with another.
-                raise Refused("explore_action_receipt") from None
+                self._control_refused(operation, "rpc_refused", "explore_action_receipt")
             if boolean:
                 if value is True:
                     return value
                 if value is not False:
-                    raise Refused("explore_view")
+                    self._control_refused(operation, "invalid")
             elif value is not None:
                 return value
             sleep(min(.02, max(0., deadline - monotonic())))
-        raise Refused("explore_view")
+        self._control_refused(operation, "timeout" if self._alive() else "scope_lost")
 
-    def _read_offer(self, expected, timeout):
+    def _read_offer(self, expected, timeout, *, successor=False):
+        phase = "refresh" if expected is not None else "successor" if successor else "initial"
         deadline = monotonic() + timeout
-        self._wait_rpc("request_control_view", expected, timeout=timeout, boolean=True)
-        view = _control_offer(self._wait_rpc("control_view", timeout=max(0., deadline-monotonic())))
+        self._wait_rpc("request_control_view", expected, timeout=timeout, boolean=True,
+                       operation=phase + "_request")
+        raw = self._wait_rpc("control_view", timeout=max(0., deadline-monotonic()), operation=phase + "_view")
+        try:
+            view = _control_offer(raw)
+        except Refused:
+            self._control_refused(phase + "_view", "invalid")
         if expected is not None and view["generation"] != expected:
-            raise Refused("explore_view")
+            self._control_refused(phase + "_view", "changed")
         return view
 
     def _bind(self, view):
@@ -190,9 +206,9 @@ class OriginalControlCatalog:
 
     def observe(self):
         if not self._current(self.bound["generation"]):
-            raise Refused("explore_view")
+            self._control_refused("refresh_lease", "invalid" if self._alive() else "scope_lost")
         if self._read_offer(self.bound["generation"], 1.5) != self.bound:
-            raise Refused("explore_view")
+            self._control_refused("refresh_view", "changed")
         state = {"event": "scene.ready", "t_us": 0, "fields": dict(self.bound["state"])}
         return {"state": state, "enabled": sorted(self.names), "terminal": False, "catalog_complete": False}
 
@@ -247,7 +263,7 @@ class OriginalControlCatalog:
         # A closed callback proves semantic consumption, not the causal
         # physical edge, timing, pixels, or destination. The latter comes
         # only from a newly closed, independently projected native view.
-        view = self._read_offer(None, WAIT_TIMEOUT)
+        view = self._read_offer(None, WAIT_TIMEOUT, successor=True)
         if view["generation"] <= generation:
             raise Refused("explore_settlement")
         self._bind(view)
@@ -260,6 +276,8 @@ class OriginalControlCatalog:
 def start_hy_original_control(game, profile, progress, diagnostic=None):
     if profile.get("left") != CONTROL_LEFT:
         raise Refused("unsupported_fingerprint")
+    if profile.get("events") != _HY_POINTER_EVENTS:
+        raise Refused("adapter_unavailable")  # Native media projection is not yet admitted.
     waiter = ClosedOfferWaiter()
     try:
         device, cwd, exe, already_exited = verified_runtime(game, progress=progress)
@@ -409,6 +427,8 @@ class OriginalTitle:
 def start_hy_original_title(game, profile, diagnostics, progress, *, semantic_followup=None, natural=None):
     if profile.get("left") != LEFT:
         raise Refused("unsupported_fingerprint")
+    if profile.get("events") != _HY_POINTER_EVENTS:
+        raise Refused("adapter_unavailable")  # Native media projection is not yet admitted.
     diagnostics["owned_close_completed"] = False
     phase, stopping = "original_verify", False
     offers = ClosedOfferWaiter()

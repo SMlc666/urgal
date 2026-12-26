@@ -189,6 +189,14 @@ function hySrControlCatalog() {
             && boundGlobal(OWNER_SLOT, OWNER_GLOBAL) === owner && boundGlobal(HYP_SLOT, HYP_GLOBAL) === hyp
             && thread > 0 && u32(owner + 8) === thread && !yes(owner + 0xc);
     }
+    function clipped(node, ox, oy, clip, root) {
+        const [x,y,w,h]=[0x68,0x6c,0x70,0x74].map(off=>u32(node+off)|0);
+        if ([x,y,w,h].some(v=>Math.abs(v)>4096) || w<0 || h<0
+            || (root && (x || y || w!==640 || h!==480))) fail();
+        ox+=x; oy+=y;
+        return [ox,oy,Math.max(clip[0],ox),Math.max(clip[1],oy),
+            Math.min(clip[2],ox+w),Math.min(clip[3],oy+h)];
+    }
     function read(owner, hyp, thread) {
         if (!scope(owner, hyp, thread) || yes(owner + 0x34) || ![2, 4].includes(u8(hyp + 0x2d8))
             || u32(hyp + 0x388) !== 0) return null;
@@ -197,23 +205,18 @@ function hySrControlCatalog() {
         const storyWait=story?.readWait(context(owner,hyp,thread));
         if (storyWait) return storyView(storyWait);
         const cache = new Map(), seen = new Set(), candidates = new Map(), duplicates = new Set();
-        const witness = [owner, hyp, thread, window, u8(hyp + 0x2d8)];
+        const vector = membership(root);
+        const witness = [owner, hyp, thread, window, u8(hyp + 0x2d8), root, ...vector];
         function walk(p, parent, depth, originX, originY, clip, path) {
             if (depth > 12 || seen.size >= 192 || seen.has(p) || !data(p, 0x78)) fail();
             seen.add(p);
             const type = u32(p), enabled = yes(p + 0x24), visible = yes(p + 0x25);
             if (!types.has(type) || u32(p + 0x2c) !== parent) fail();
-            witness.push(p, type, enabled, visible);
             if (!enabled || !visible) return;
             if (u32(p + 0x54)) fail();
-            const mouse = yes(p + 0x27), mouseTrans = yes(p + 0x28);
-            const [x, y, w, h] = [0x68, 0x6c, 0x70, 0x74].map(offset => u32(p + offset) | 0);
-            if ([x, y, w, h].some(v => Math.abs(v) > 4096) || w < 0 || h < 0
-                || (!depth && (x || y || w !== 640 || h !== 480))) fail();
-            const [ox, oy] = [originX + x, originY + y];
-            const [l, t, r, b] = [Math.max(clip[0], ox), Math.max(clip[1], oy),
-                Math.min(clip[2], ox + w), Math.min(clip[3], oy + h)];
-            witness.push(mouse, mouseTrans, x, y, w, h);
+            const mouse = yes(p + 0x27);
+            flag(p + 0x28);  // Still validate actual routing metadata.
+            const [ox,oy,l,t,r,b] = clipped(p,originX,originY,clip,!depth);
             if (l >= r || t >= b) return;
             const chain = [...path, p];
             if (type === BUTTON && mouse && yes(p + 0x148)) {
@@ -221,33 +224,48 @@ function hySrControlCatalog() {
                 if (binding) {
                     const {id, identity} = binding;
                     if (candidates.has(id)) { candidates.delete(id); duplicates.add(id); }
-                    if (!duplicates.has(id)) candidates.set(id, {identity, chain,
+                    if (!duplicates.has(id)) candidates.set(id, {identity, chain, chainTypes:chain.map(u32),
                         point: [Math.floor((l + r) / 2), Math.floor((t + b) / 2)]});
-                    witness.push(id, ...identity);
                 }
             }
             const [begin, end] = membership(p);
-            witness.push(begin, end);
             for (let i = end - 4; i >= begin; i -= 4) walk(u32(i), p, depth + 1, ox, oy, [l,t,r,b], chain);
         }
         walk(root, 0, 0, 0, 0, [0, 0, 640, 480], []);
         if (!seen.size || candidates.size > 96) return null;
-        const view = {owner, hyp, thread, window, root, vector:membership(root), witness, candidates};
+        // Keep the root vector identity stable during this traversal.
+        if (!sameFields(vector,membership(root))) return null;
+        const view = {owner, hyp, thread, window, root, vector, witness, candidates};
         if (typeof hySrSemanticState === 'function') {
             const state = hySrSemanticState(view);
             if (state === null || typeof state?.scene !== 'string' || typeof state.selection !== 'string'
                 || !Array.isArray(state.ids) || !state.ids.length || state.ids.length > candidates.size
                 || new Set(state.ids).size !== state.ids.length || !state.ids.every(id => candidates.has(id))) return null;
             const ids = [...state.ids].sort();
-            witness.push(state.scene, state.selection, ...ids);
+            witness.push(state.scene, state.selection);
             view.state = {scene:state.scene, selection:state.selection};
             view.candidates = new Map(ids.map(id => [id, candidates.get(id)]));
+        }
+        // The lease witnesses the independently projected action catalog, not
+        // decoration geometry. A blinking ornament or another button's
+        // animation must not retire an otherwise identical semantic offer.
+        // Every full walk still validates the live tree and clips candidates.
+        for (const [id,target] of [...view.candidates].sort(([a],[b])=>a<b?-1:a>b?1:0)) {
+            witness.push(id,...target.identity,target.chain.length);
+            for (let i=0; i<target.chain.length; i++) witness.push(target.chain[i],target.chainTypes[i]);
         }
         return view;
     }
     function fresh(view, thread) {
         const current = read(view.owner, view.hyp, thread);
         return current && sameFields(current.witness, view.witness) ? current : null;
+    }
+    function freshWatch(w,thread) {
+        const current=fresh(w.view,thread), selected=current?.candidates.get(w.id);
+        // Only the selected pointer must keep its exact clipped point;
+        // other controls can move. Story still requires its full private
+        // VM/marker witness via fresh(), not this menu projection.
+        return !!selected && sameFields(selected.point,w.target.point);
     }
     function bindingCurrent(expected, ctx, sender) {
         if (u32(ctx.hyp + 0x14c) !== ctx.window || expected.identity[0] !== sender
@@ -261,15 +279,24 @@ function hySrControlCatalog() {
             || u32(sender + 0xc) !== tag) return false;
         const chain = expected.chain;
         if (u32(ctx.hyp + 0x4d8) !== chain[0]) return false;
-        return chain.every((node, i) => {
-            if (!data(node, 0x78) || !types.has(u32(node)) || !active(node)
+        let ox=0,oy=0,l=0,t=0,r=640,b=480;
+        for (let i=0; i<chain.length; i++) {
+            const node=chain[i];
+            if (!data(node, 0x78) || u32(node)!==expected.chainTypes[i] || !active(node)
                 || u32(node + 0x2c) !== (chain[i - 1] || 0)) return false;
-            if (i === chain.length - 1) return yes(node + 0x27);
-            const [begin, end] = membership(node);
-            let found = 0;
-            for (let slot = begin; slot < end; slot += 4) if (u32(slot) === chain[i + 1]) found++;
-            return found === 1;
-        });
+            [ox,oy,l,t,r,b]=clipped(node,ox,oy,[l,t,r,b],!i);
+            if (l>=r || t>=b) return false;
+            if (i===chain.length-1) {
+                if (!yes(node+0x27)) return false;
+            } else {
+                const [begin,end]=membership(node);
+                let found=0;
+                for (let slot=begin; slot<end; slot+=4) if (u32(slot)===chain[i+1]) found++;
+                if (found!==1) return false;
+            }
+        }
+        // A previously armed candidate must not inherit a new center.
+        return sameFields(expected.point,[Math.floor((l+r)/2),Math.floor((t+b)/2)]);
     }
     function hit(w) {
         const {view, target} = w;
@@ -342,9 +369,11 @@ function hySrControlCatalog() {
                 const view = wanted ? read(owner, hyp, thread) : null;
                 if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness))) wanted = null;
                 if (wanted?.successor && (!view || !sameFields(view.witness,wanted.successor.witness))) abandonStory();
-                if (watched && !watched.armed && !fresh(watched.view, thread)) {
+                if (watched && !watched.armed && !freshWatch(watched, thread)) {
                     if (watched.target.story) abandonStory(); else watched=null;
                 }
+                if (watched?.armed && !watched.target.story
+                    && !bindingCurrent(watched.target,watched.view,watched.target.identity[0])) watched=null;
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
                 return pump = {ctx,view, request:wanted, watch:watched, beforeHit:watched?.armed ? hit(watched) : null,
                     advancing,storyEntry,hit:false, returned:false, bad:false};
@@ -364,14 +393,17 @@ function hySrControlCatalog() {
                 if (wanted && p.request === wanted && p.view) {
                     const prior = wanted.prior, successor=wanted.successor;
                     if (prior || successor) wanted=null;
-                    if ((prior || observation < 0xfffffffe) && p.view.thread === thread && fresh(p.view, thread)) {
-                        snapshot = {...p.view, generation: prior ? prior.generation : ++observation};
+                    const closed = (prior || observation < 0xfffffffe) && p.view.thread === thread
+                        ? fresh(p.view, thread) : null;
+                    if (closed) {
+                        // Candidate points come from the latest closed view.
+                        snapshot = {...closed, generation: prior ? prior.generation : ++observation};
                         wanted = null;
                         if (successor) nextStory=null;
                     } else if (successor) abandonStory();
                 }
                 if (p.watch && p.watch === watched && !watched.armed) {
-                    if (thread === watched.view.thread && fresh(watched.view, thread)) watched.armed = true;
+                    if (thread === watched.view.thread && freshWatch(watched, thread)) watched.armed = true;
                     else if (watched.target.story) abandonStory(); else watched=null;
                     return;
                 }
@@ -380,7 +412,16 @@ function hySrControlCatalog() {
                     return;
                 }
                 if (p.watch && p.watch === watched && !p.hit) {
+                    if (!watched.target.story
+                        && !bindingCurrent(watched.target,watched.view,watched.target.identity[0])) {
+                        watched=null; return;
+                    }
                     const afterHit = hit(watched);
+                    if (!watched.target.story && afterHit===true && !freshWatch(watched,thread)) {
+                        // The idle hover must still be admitted by the same
+                        // typed control catalog before the ordinary gesture.
+                        watched=null; return;
+                    }
                     if (afterHit === false) watched.hit = false;
                     if (p.beforeHit === false && afterHit === true) watched.hit = true;
                 }

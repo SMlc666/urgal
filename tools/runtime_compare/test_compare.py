@@ -2271,11 +2271,12 @@ def _hy_generated_profile():
 
 
 @contextmanager
-def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None, album=None):
+def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None, album=None, system=None):
     project = ROOT.parent.parent
     with tempfile.TemporaryDirectory(prefix="urgal-hy-authored-fixture-") as workspace:
         folder = Path(workspace).resolve(strict=True)
         modes = (["--generated-authored-read"] if authored_read else [f"--generated-story-{story}"] if story
+                 else [f"--generated-system-{system}"] if system
                  else ([f"--generated-rhythm-{rhythm}"] if rhythm else [])
                  + ([f"--generated-album-{album}"] if album else []))
         prep = subprocess.run(
@@ -2290,6 +2291,21 @@ def _stage_hy_fixture(self, *, authored_read=False, story=None, rhythm=None, alb
 
 
 class HyPointerCatalogContractTests(unittest.TestCase):
+    def test_system_save_scope_only_adds_two_standard_files(self):
+        from adapters.hy_port import _verify_hy_pointer_saves
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            install = root / ("symphonic_rain-" + "a" * 32)
+            install.mkdir()
+            for name in ("SRConfig.json", "SR.ini"):
+                (install / name).write_bytes(b"generated-only")
+            with self.assertRaisesRegex(Refused, "^owned_save_scope$"):
+                _verify_hy_pointer_saves(root)
+            _verify_hy_pointer_saves(root, system_menus=True)
+            (install / "unexpected.sav").write_bytes(b"generated-only")
+            with self.assertRaisesRegex(Refused, "^owned_save_scope$"):
+                _verify_hy_pointer_saves(root, system_menus=True)
+
     def test_mixed_catalog_cannot_start_timing_or_rhythm_measurement_lanes(self):
         from adapters import hy_port
 
@@ -2305,6 +2321,45 @@ class HyPointerCatalogContractTests(unittest.TestCase):
                     start_hy_authored_pointer_port(None, profile, None, port_tree="c" * 40, **options)
                 launch.assert_not_called()
 
+    def test_action_events_require_explicit_matching_scope_and_closed_packet(self):
+        from adapters import hy_port
+        import hy_title_explore as original
+
+        for control in (False, True):
+            extended = {**original.title_profile("c" * 40, control_catalog=control), "events": hy_port._HY_ACTION_EVENTS}
+            with patch.object(original, "verified_runtime") as verify, patch.object(original, "owned_hy_child") as launch:
+                with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+                    factory = (original.start_hy_original_control("generated", extended, lambda _: None) if control
+                               else original.start_hy_original_title("generated", extended, {}, lambda _: None))
+                    with factory:
+                        self.fail("No matching native media projection was admitted")
+                verify.assert_not_called()
+                launch.assert_not_called()
+
+        with patch.object(hy_port, "_prepared_authored_port", return_value=(None, None, None, {})), \
+                patch.object(hy_port, "start_owned_port") as launch:
+            for events, enabled in ((hy_port._HY_POINTER_EVENTS, True), (hy_port._HY_ACTION_EVENTS, False)):
+                with self.assertRaisesRegex(Refused, "^explore_state$"):
+                    start_hy_authored_pointer_port(None, {"events": events}, None, port_tree="c" * 40,
+                        diagnostic=True, album_entry=True, rhythm_entry=True, action_events=enabled)
+            launch.assert_not_called()
+        state = hy_port._hy_pointer_state({"scene": "title"})
+        packet = {"status": "observed", "settled_us": 30, "events": [
+            {"event": "hy.audio.bgm_slot", "t_us": 0, "fields": {"phase": "before", "source": "none"}},
+            {"event": "hy.frame.cpu", "t_us": 20, "fields": {"width": 640, "height": 480, "sha256": "a" * 64}},
+            {"event": "hy.audio.bgm_slot", "t_us": 30, "fields": {"phase": "after", "source": "none"}},
+        ]}
+        self.assertEqual(hy_port._hy_action_event_rows(state, packet)[-1], {**state, "t_us": 30})
+        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+            hy_port._hy_action_event_rows(state, {"status": "incomplete"})
+        for event, fields, stamp in (("hy.transition.motion", {"kind": "page"}, 10),
+                ("hy.audio.started", {"phase": "before", "channel": "ui_se", "source": "sysserain03"}, 10),
+                ("hy.audio.started", {"phase": "after", "channel": "ui_se", "source": "arbitrary/path"}, 10),
+                ("hy.frame.cpu", {"width": 640, "height": 480, "sha256": "a" * 64}, 10)):
+            with self.subTest(event=event, fields=fields), self.assertRaises(Refused):
+                hy_port._hy_action_event_rows(state, {**packet, "events": [packet["events"][0],
+                    {"event": event, "fields": fields, "t_us": stamp}, *packet["events"][1:]]})
+
 
 @unittest.skipUnless(_CHANNEL_GODOT, "opt-in generated Godot channel")
 class HyGeneratedPortChannelTests(unittest.TestCase):
@@ -2312,6 +2367,158 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
         self.profile = _hy_generated_profile()
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
         self.accepted = []
+
+    @staticmethod
+    def _generated_action_cues(game, *, activation=True):
+        import struct
+        import wave
+
+        # Nonmusical generated fixture: distinct files using an arbitrary
+        # alternating PCM test signal. Nothing is extracted from a game.
+        paths = [game / "BGM/Track14.bgm", game / "SR/SysSERain02.adp"]
+        if activation:
+            paths.append(game / "SR/SysSERain03.adp")
+        for path in paths:
+            path.parent.mkdir(exist_ok=True)
+            with wave.open(str(path), "wb") as out:
+                out.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                out.writeframes(struct.pack("<800h", *[1200 if i % 2 else -1200 for i in range(800)]))
+
+    def test_action_events_find_missing_cue_in_actual_discovered_siblings(self):
+        from adapters.hy_port import _HY_ACTION_EVENTS
+
+        left_id = {"adapter": HY_POINTER_ADAPTER, "fingerprint": "a" * 40}
+        right_id = {"adapter": HY_POINTER_ADAPTER, "fingerprint": "b" * 40}
+        profile = {**self.profile, "left": left_id, "right": right_id, "events": _HY_ACTION_EVENTS}
+        reference_profile = {**profile, "right": left_id}
+        opts = {"diagnostic": True, "album_entry": True, "rhythm_entry": True, "action_events": True}
+        with _stage_hy_fixture(self, album="open", rhythm="ready") as (project, left_game), \
+                _stage_hy_fixture(self, album="open", rhythm="ready") as (_, right_game):
+            self._generated_action_cues(left_game)
+            self._generated_action_cues(right_game, activation=False)
+
+            left = partial(start_hy_authored_pointer_port, self.godot, reference_profile, left_game,
+                           project=project, port_tree=left_id["fingerprint"], **opts)
+            right = partial(start_hy_authored_pointer_port, self.godot, profile, right_game,
+                            project=project, port_tree=right_id["fingerprint"], **opts)
+            report = explore(profile, left, right, max_depth=1, max_edges=2,
+                             continuous=True, report_extra_actions=True, report_event_counts=True)
+            self.assertEqual(report["status"], "diff", report)
+            discovered = [edge for edge in report["results"] if edge["path"]]
+            self.assertEqual([edge["path"] for edge in discovered], [("album",), ("free_play",)], report)
+            for edge in discovered:
+                self.assertEqual(edge["first"]["event"], "hy.audio.started", edge)
+                self.assertEqual(edge["first"]["kind"], "missing_event", edge)
+                self.assertIn({"event": "hy.audio.started", "left": 2, "right": 1},
+                              edge["event_count_diffs"]["entries"], edge)
+
+            # Restore the single generated cue, not a renderer or an
+            # acceptance/replay value. The same live walker should match.
+            self._generated_action_cues(right_game)
+            same = explore(profile, left, right, max_depth=1, max_edges=2,
+                           continuous=True, report_extra_actions=True)
+            self.assertEqual({edge["path"] for edge in same["results"] if edge.get("action_window_status") == "pass"},
+                             {("album",), ("free_play",)}, same)
+            self.assertEqual(same["status"], "not_run", same)  # The offered catalogs are partial.
+
+            (left_game / "SR/SysSERain03.adp").unlink()  # Generated left fixture only.
+            extra = explore(profile, left, right, max_depth=1, max_edges=1,
+                            continuous=True, report_extra_actions=True, report_event_counts=True)
+            self.assertEqual(extra["status"], "diff", extra)
+            self.assertIn({"event": "hy.audio.started", "left": 1, "right": 2},
+                          extra["results"][1]["event_count_diffs"]["entries"], extra)
+            self._generated_action_cues(left_game)
+            (right_game / "BGM/Track14.bgm").unlink()
+            no_bgm = explore(profile, left, right, max_depth=1, max_edges=1,
+                             continuous=True, report_extra_actions=True)
+            self.assertEqual(no_bgm["results"][1]["first"], {"kind": "wrong_payload", "step": 1,
+                             "event": "hy.audio.bgm_slot", "fields": ["source"]}, no_bgm)
+
+    def test_action_events_observe_projected_reveal_and_refuse_budget_exhaustion(self):
+        from adapters.hy_port import _HY_ACTION_EVENTS
+
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": _HY_ACTION_EVENTS}
+        opts = {"diagnostic": True, "album_entry": True, "rhythm_entry": True, "action_events": True}
+        with _stage_hy_fixture(self, story="repeat") as (project, game):
+            self._generated_action_cues(game)
+            with start_hy_authored_pointer_port(self.godot, profile, game,
+                                                 project=project, port_tree=tree, **opts) as port:
+                for action in ("start", "advance"):
+                    with port.actions[action]() as stream_rows:
+                        rows = read_trace(profile, "right", stream_rows)
+                    self.assertEqual(rows[0], _accepted_action(action))
+                    self.assertEqual(rows[-1]["fields"], {"scene": "story_wait", "selection": "none"})
+                    frame, = [row for row in rows if row["event"] == "hy.frame.cpu"]
+                    self.assertEqual(len(frame["fields"]["sha256"]), 64)
+                    text = [row for row in rows if row["event"] == "hy.text.projected"]
+                    self.assertGreater(len(text), 1)
+                    self.assertEqual(text[-1]["fields"], {"occurrence": 1, "visible": 5, "total": 5})
+                    self.assertGreater(text[-1]["t_us"], text[0]["t_us"])
+            port.verify_retained_close()
+
+        # Actual long text consumes the observation budget before the normal
+        # runtime settles. Compare against an independently staged short line.
+        left_id = {"adapter": HY_POINTER_ADAPTER, "fingerprint": "a" * 40}
+        profile["left"] = left_id
+        reference_profile = {**profile, "right": left_id}
+        with _stage_hy_fixture(self, story="repeat") as (project, left_game), \
+                _stage_hy_fixture(self, story="event_budget") as (_, game):
+            left = partial(start_hy_authored_pointer_port, self.godot, reference_profile, left_game,
+                           project=project, port_tree=left_id["fingerprint"], **opts)
+            live = []
+
+            @contextmanager
+            def right():
+                with start_hy_authored_pointer_port(self.godot, profile, game,
+                                                     project=project, port_tree=tree, **opts) as port:
+                    live.append(port)
+                    yield port
+
+            incomplete = explore(profile, left, right, max_depth=1, max_edges=2,
+                                 continuous=True, report_extra_actions=True)
+            self.assertEqual(incomplete["status"], "not_run", incomplete)
+            self.assertEqual(incomplete["results"][-1], {"path": ("start",), "status": "not_run",
+                             "first": {"kind": "adapter_unavailable", "side": "right"}}, incomplete)
+            for port in live:
+                port.verify_retained_close()
+
+    def test_action_events_detect_changed_cpu_canvas_and_real_intermediate_submissions(self):
+        from adapters.hy_port import _HY_ACTION_EVENTS
+
+        left_id = {"adapter": HY_POINTER_ADAPTER, "fingerprint": "a" * 40}
+        right_id = {"adapter": HY_POINTER_ADAPTER, "fingerprint": "b" * 40}
+        profile = {**self.profile, "left": left_id, "right": right_id, "events": _HY_ACTION_EVENTS}
+        reference_profile = {**profile, "right": left_id}
+        opts = {"diagnostic": True, "album_entry": True, "rhythm_entry": True, "action_events": True}
+        with _stage_hy_fixture(self, album="open", rhythm="ready") as (project, left_game), \
+                _stage_hy_fixture(self, album="disabled", rhythm="ready") as (_, right_game):
+            left = partial(start_hy_authored_pointer_port, self.godot, reference_profile, left_game,
+                           project=project, port_tree=left_id["fingerprint"], **opts)
+            right = partial(start_hy_authored_pointer_port, self.godot, profile, right_game,
+                            project=project, port_tree=right_id["fingerprint"], **opts)
+            # Different generated, authored gallery paint, with the same
+            # independently accepted semantic destination. No raw media export.
+            result = explore(profile, left, right, max_depth=1, max_edges=1,
+                             continuous=True, report_extra_actions=True)
+            self.assertEqual(result["results"][1]["first"], {"kind": "wrong_payload", "step": 2,
+                             "event": "hy.frame.cpu", "fields": ["sha256"]}, result)
+            with left() as port:
+                with port.actions["album"]():
+                    pass
+                with port.actions["album_exit"]() as stream_rows:
+                    rows = read_trace(profile, "left", stream_rows)
+                self.assertIn({"kind": "title_return"},
+                    [row["fields"] for row in rows if row["event"] == "hy.transition.motion"], rows)
+                self.assertEqual(rows[-1]["fields"], {"scene": "title", "selection": "none"})
+                with port.actions["free_play"]():
+                    pass
+                with port.actions["play"]() as stream_rows:
+                    rows = read_trace(profile, "left", stream_rows)
+                self.assertIn({"channel": "bgm", "phase": "after", "source": "song_sr01"},
+                    [row["fields"] for row in rows if row["event"] == "hy.audio.started"], rows)
+            port.verify_retained_close()
 
     def run_pair(self, omitted, mode):
         @contextmanager
@@ -2550,6 +2757,168 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
                     self.assertEqual(port.observe()["enabled"], ["back", "exit", "next"])
                 refuse("album", "album_exit", "play")
                 self.assertEqual(port.history, ["album", "album_exit", "free_play"])
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode, 0)
+
+    def test_owned_system_catalog_real_config_and_load(self):
+        from adapters.hy_port import _HY_POINTER_EVENTS, _hy_pointer_state
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": _HY_POINTER_EVENTS}
+        for scene in ("config", "load"):
+            with self.assertRaisesRegex(Refused, "^explore_settlement$"):
+                _hy_pointer_state({"scene": scene}, album_entry=True)
+            with self.assertRaisesRegex(Refused, "^explore_settlement$"):
+                _hy_pointer_state({"scene": scene, "selection": "made_up"}, album_entry=True, rhythm_entry=True)
+        with _stage_hy_fixture(self, system="open") as (project, game):
+            launch = partial(start_hy_authored_pointer_port, self.godot, profile, game,
+                             port_tree=tree, project=project, diagnostic=True)
+            with launch(album_entry=True) as narrow:
+                self.assertNotIn("config", narrow.actions)
+                self.assertNotIn("load", narrow.observe()["enabled"])
+            with launch(album_entry=True, rhythm_entry=True) as port:
+                self.assertEqual(port.observe()["enabled"], ["config", "free_play", "load", "start"])
+                def pick(name, scene, enabled):
+                    with port.actions[name]() as window:
+                        rows = read_trace(profile, "right", window)
+                    view = port.observe()
+                    self.assertEqual(rows, [_accepted_action(name), view["state"]])
+                    self.assertEqual(view["state"]["fields"], {"scene": scene, "selection": "none"})
+                    self.assertEqual(view["enabled"], enabled)
+                    self.assertFalse(view["catalog_complete"])
+                    self.assertFalse(view["terminal"])
+                pick("config", "config", ["bgm_lower", "bgm_raise", "config_exit"])
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions["load_exit"]():
+                    self.fail("foreign close")
+                pick("bgm_lower", "config", ["bgm_lower", "bgm_raise", "config_exit"])
+                pick("bgm_raise", "config", ["bgm_lower", "bgm_raise", "config_exit"])
+                pick("config_exit", "title", ["config", "free_play", "load", "start"])
+                pick("load", "load", ["load_exit"])
+                pick("load_exit", "title", ["config", "free_play", "load", "start"])
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode, 0)
+
+    def test_owned_system_catalog_original_led_explorer(self):
+        from adapters.hy_port import _HY_POINTER_EVENTS
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": _HY_POINTER_EVENTS}
+        # Independent synthetic reference offers, intentionally including a
+        # still-unsupported Ranking action. No right-side routes copied.
+        offers = {"title": {"config": "config", "load": "load", "ranking": "ranking"},
+                  "config": {"bgm_lower": "config", "bgm_raise": "config", "config_exit": "title"},
+                  "load": {"load_exit": "title"}}
+
+        class Reference:
+            header = _channel_header(profile, "left")
+            ready = "title"
+
+            def __init__(self):
+                self.actions = {name: partial(self.act, name) for group in offers.values() for name in group}
+
+            def observe(self):
+                return {"state": {"event": "scene.ready", "t_us": 0, "fields": {
+                    "scene": self.ready, "selection": "none"}}, "enabled": list(offers.get(self.ready, {})),
+                    "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def act(self, name):
+                self.ready = offers[self.ready][name]
+                yield stream(self.header, _accepted_action(name), self.observe()["state"], {"end": True})
+
+        @contextmanager
+        def left():
+            yield Reference()
+
+        live = []
+        with _stage_hy_fixture(self, system="open") as (project, game):
+            @contextmanager
+            def right():
+                with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree, project=project,
+                                                     diagnostic=True, album_entry=True, rhythm_entry=True) as port:
+                    live.append(port)
+                    yield port
+            report = explore(profile, left, right, max_depth=2, max_edges=7, continuous=True,
+                             report_extra_actions=True)
+        expected = {("config",), ("load",), ("config", "bgm_lower"), ("config", "bgm_raise"),
+                    ("config", "config_exit"), ("load", "load_exit")}
+        actual = {edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"}
+        self.assertEqual(actual, expected, report)
+        self.assertEqual(report["status"], "not_run", report)
+        self.assertTrue(any(edge["path"] == ("ranking",) and edge.get("first") ==
+                            {"kind": "unsupported_action", "side": "right"} for edge in report["results"]), report)
+        self.assertTrue(all("ranking" not in port.history for port in live))
+        for port in live:
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode, 0)
+
+    def test_owned_system_catalog_with_optional_media_same_process(self):
+        from adapters.hy_port import _HY_ACTION_EVENTS
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": _HY_ACTION_EVENTS}
+        with _stage_hy_fixture(self, system="open") as (project, game):
+            self._generated_action_cues(game)
+            with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree, project=project,
+                                                 diagnostic=True, album_entry=True, rhythm_entry=True,
+                                                 action_events=True) as port:
+                for action, scene in (("config", "config"), ("bgm_lower", "config"), ("bgm_raise", "config"),
+                                      ("config_exit", "title"), ("load", "load"), ("load_exit", "title")):
+                    self.assertIn(action, port.observe()["enabled"])
+                    with port.actions[action]() as window:
+                        rows = read_trace(profile, "right", window)
+                    self.assertEqual(rows[-1]["fields"], {"scene": scene, "selection": "none"})
+                    self.assertEqual(sum(row["event"] == "hy.frame.cpu" for row in rows), 1)
+                    self.assertEqual([row["fields"]["phase"] for row in rows if row["event"] == "hy.audio.bgm_slot"],
+                                     ["before", "after"])
+                    if action in ("config", "config_exit"):
+                        self.assertIn({"kind": "page"}, [row["fields"] for row in rows
+                                      if row["event"] == "hy.transition.motion"])
+                    self.assertFalse(port.observe()["catalog_complete"])
+                self.assertEqual(port.history, ["config", "bgm_lower", "bgm_raise", "config_exit", "load", "load_exit"])
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode, 0)
+
+    def test_owned_system_catalog_updates_current_bgm_boundary(self):
+        from adapters.hy_port import _HY_POINTER_EVENTS
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": _HY_POINTER_EVENTS}
+        with _stage_hy_fixture(self, system="open") as (project, game):
+            (game / "SR.ini").write_text("[SR]\nVolumeBGM=100\n", encoding="ascii")
+            with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree, project=project,
+                                                 diagnostic=True, album_entry=True, rhythm_entry=True) as port:
+                with port.actions["config"]():
+                    self.assertEqual(port.observe()["enabled"], ["bgm_lower", "config_exit"])
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions["bgm_raise"]():
+                    self.fail("clamped arrow is not a demonstrated change")
+                with port.actions["bgm_lower"]():
+                    self.assertEqual(port.observe()["enabled"], ["bgm_lower", "bgm_raise", "config_exit"])
+                with port.actions["bgm_raise"]():
+                    self.assertEqual(port.observe()["enabled"], ["bgm_lower", "config_exit"])
+                with port.actions["config_exit"]():
+                    self.assertEqual(port.observe()["enabled"], ["config", "free_play", "load", "start"])
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode, 0)
+
+    def test_owned_system_catalog_refuses_disabled_controls(self):
+        from adapters.hy_port import _HY_POINTER_EVENTS
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+                   "events": _HY_POINTER_EVENTS}
+        with _stage_hy_fixture(self, system="disabled") as (project, game):
+            with start_hy_authored_pointer_port(self.godot, profile, game, port_tree=tree, project=project,
+                                                 diagnostic=True, album_entry=True, rhythm_entry=True) as port:
+                self.assertEqual(port.observe()["enabled"], ["config", "free_play", "start"])
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions["load"]():
+                    self.fail("disabled load")
+                with port.actions["config"]():
+                    self.assertEqual(port.observe()["enabled"], ["bgm_raise", "config_exit"])
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), port.actions["bgm_lower"]():
+                    self.fail("disabled BGM arrow")
+                with port.actions["config_exit"]():
+                    self.assertEqual(port.observe()["enabled"], ["config", "free_play", "start"])
+                self.assertEqual(port.history, ["config", "config_exit"])
             port.verify_retained_close()
             self.assertEqual(port.proc.returncode, 0)
 

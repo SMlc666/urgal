@@ -8,6 +8,7 @@ extends RefCounted
 ##   4. TSubWinUnit.NovelWin Backlog (BacklogBar/Up/Down/Pos + HyBitmapFont dialogue log)
 ## ZERO Godot Control widgets inside the game viewport.
 
+const ComponentTree := preload("res://engines/kogado_hy/hy_component_tree.gd")
 const MenuWin := preload("res://engines/kogado_hy/hy_menu_win.gd")
 var menu_win := MenuWin.new()
 const BacklogBinding := preload("res://engines/kogado_hy/hy_backlog_binding.gd")
@@ -19,6 +20,8 @@ var config_layout := ConfigBinding.new()
 var surface_renderer: HySurfaceRenderer = null
 var _map_menu_dim_overlay: UrgalSurface = null
 var _backlog_dim_overlay: UrgalSurface = null
+var _load_projection: Array = []
+var _config_projection: Array = []
 
 
 func configure(p_sr: HySurfaceRenderer) -> void:
@@ -59,6 +62,7 @@ func hit_test_menu_win(logical_pos: Vector2i) -> String:
 # ==============================================================================
 
 func set_save_form(form: Dictionary) -> void:
+	_load_projection.clear()
 	if surface_renderer != null:
 		save_layout.set_form(form, surface_renderer.load_surface)
 
@@ -76,6 +80,7 @@ func title_load_backdrop() -> UrgalSurface:
 
 
 func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_top: int, selected_slot: int, hovered_id: String = "", pressed_id: String = "", backdrop: UrgalSurface = null) -> bool:
+	_load_projection.clear()
 	if surface_renderer == null or surface_renderer.framebuffer == null or not save_layout.uses_authored_form:
 		return false
 	var dst := surface_renderer.framebuffer.surface
@@ -86,7 +91,12 @@ func render_save_load(is_save_mode: bool, slots_meta: Array[Dictionary], scroll_
 	dst.blit_rect(bg, Rect2i(0, 0, mini(640, bg.get_width()), mini(480, bg.get_height())), Vector2i.ZERO)
 
 	save_layout.paint(dst, surface_renderer.font, is_save_mode, slots_meta, scroll_top, selected_slot, hovered_id, pressed_id)
-	surface_renderer.framebuffer.present()
+	var fb := surface_renderer.framebuffer
+	if not is_save_mode and backdrop != null:
+		_load_projection = [fb.new_input_projection(), fb.get_instance_id(), save_layout.tree.get_instance_id(), scroll_top, selected_slot]
+		fb.present_input_projection(_load_projection[0])
+	else:
+		fb.present()
 	return true
 
 
@@ -99,18 +109,45 @@ func hit_test_save_load(logical_pos: Vector2i, scroll_top: int, is_save_mode: bo
 # ==============================================================================
 
 func set_config_form(form: Dictionary) -> void:
+	_config_projection.clear()
 	config_layout.set_form(form)
 
 
 func render_config(cfg: HyConfigState, hovered_id: String = "", publish: bool = true) -> bool:
+	_config_projection.clear()
 	if surface_renderer == null or surface_renderer.framebuffer == null or cfg == null or not config_layout.uses_authored_form:
 		return false
 	var dst := surface_renderer.framebuffer.surface
 	dst.fill_rect(Rect2i(0, 0, 640, 480), Color(0.95, 0.95, 0.96, 1.0))
 	config_layout.paint(dst, surface_renderer.load_surface, cfg, hovered_id)
+	var fb := surface_renderer.framebuffer
+	_config_projection = [fb.new_input_projection(), fb.get_instance_id(), config_layout.tree.get_instance_id(), cfg.to_dict()]
 	if publish:
-		surface_renderer.framebuffer.present()
+		fb.present_input_projection(_config_projection[0])
 	return true
+
+
+# Exactly the ordinary CPU submission, including the final Config wipe frame.
+func config_input_projection() -> int:
+	return int(_config_projection[0]) if not _config_projection.is_empty() else 0
+
+
+func has_submitted_config_projection(fb: UrgalFramebuffer, cfg: HyConfigState) -> bool:
+	if (surface_renderer == null or fb != surface_renderer.framebuffer or not fb.is_visible_in_tree()
+			or not config_layout.uses_authored_form or fb.submitted_input_projection <= 0
+			or _config_projection != [fb.submitted_input_projection, fb.get_instance_id(),
+				config_layout.tree.get_instance_id(), cfg.to_dict()]):
+		return false
+	var tree := config_layout.tree
+	var root := tree.node("ConfigPanel")
+	return not root.is_empty() and tree.visible("ConfigPanel") and ComponentTree.sprite_tile(
+		surface_renderer.load_surface(root.state.asset), root.state).has_area()
+
+
+func has_submitted_load_projection(fb: UrgalFramebuffer, top: int, selected: int) -> bool:
+	return surface_renderer != null and fb == surface_renderer.framebuffer and fb.is_visible_in_tree() \
+		and save_layout.uses_authored_form and fb.submitted_input_projection > 0 and _load_projection == [
+			fb.submitted_input_projection, fb.get_instance_id(), save_layout.tree.get_instance_id(), top, selected]
 
 
 func hit_test_config(logical_pos: Vector2i) -> Dictionary:

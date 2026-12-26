@@ -27,6 +27,9 @@ class SourcePlacement:
 
 
 signal placement_changed
+# Playback submission, not a decode request, waveform or mixer/output receipt.
+# Source is local to the engine; the owned profile projects a bounded ID.
+signal playback_submitted(channel: String, source: String)
 
 var voice_placement := SourcePlacement.new()
 var se_placement := SourcePlacement.new()
@@ -601,6 +604,8 @@ func _install_bgm(path: String, wav: AudioStreamWAV, vm_owned: bool) -> void:
 	last_bgm_path = path
 	_begin_bgm_gain(vm_owned)
 	_play_stream(bgm_player, wav)
+	if playback_submitted.has_connections() and bgm_player.playing and bgm_player.stream == wav:
+		playback_submitted.emit("bgm", path)
 
 
 static func _play_stream(player: AudioStreamPlayer, wav: AudioStreamWAV) -> void:
@@ -735,6 +740,8 @@ func play_ui_se(path: String, master: int) -> AudioStreamWAV:
 	set_ui_se_gain(master)
 	if ui_se_player.is_inside_tree():
 		ui_se_player.play()
+		if playback_submitted.has_connections() and ui_se_player.playing and ui_se_player.stream == wav:
+			playback_submitted.emit("ui_se", path)
 	return wav
 
 

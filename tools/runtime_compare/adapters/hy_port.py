@@ -9,7 +9,7 @@ import time
 from compare import Refused, _json
 from owned_explorer_pipe import (
     PROJECT, EXTENDED_OWNED_CONTINUATION_ACTIONS, OWNED_CONTINUATION_ACTIONS,
-    OwnedActionWindow, OwnedPort, _BAD, _acceptance_sample, _check, _prepared_authored_port,
+    OwnedActionWindow, OwnedPort, _BAD, _IncompleteMedia, _acceptance_sample, _check, _prepared_authored_port,
     _read_bounded_records, _save_scope_entry, start_owned_port,
 )
 from title_channel import TitleChannel, _start_authored_title_port
@@ -27,9 +27,19 @@ HY_LOCAL_CHOICE_EVENTS = {
 }
 _HY_POINTER_CODES = {**HY_CODES, "back": b"B", "next": b"N", "exit": b"E"}
 _HY_ALBUM_CODES = {"album": b"G", "album_page_one": b"1", "album_page_two": b"2", "album_exit": b"Q"}
+_HY_SYSTEM_CODES = {"config": b"C", "load": b"L", "bgm_raise": b"U", "bgm_lower": b"D",
+                    "config_exit": b"V", "load_exit": b"Z"}
 _HY_POINTER_EVENTS = {
     "scene.ready": {"fields": {"scene": "str", "selection": "str"}},
     "action.accepted": {"fields": {"name": "str"}},
+}
+_HY_ACTION_EVENTS = {**_HY_POINTER_EVENTS,
+    "hy.audio.bgm_slot": {"fields": {"phase": "str", "source": "str"}},
+    "hy.audio.started": {"fields": {"channel": "str", "source": "str", "phase": "str"}},
+    "hy.frame.cpu": {"fields": {"width": "int", "height": "int", "sha256": "str"}},
+    "hy.transition.cpu": {"fields": {"kind": "str", "active": "bool"}},
+    "hy.transition.motion": {"fields": {"kind": "str"}},
+    "hy.text.projected": {"fields": {"occurrence": "int", "visible": "int", "total": "int"}},
 }
 HY_POINTER_REFUSALS = {
     "offer": frozenset({"port_boot", "port_offer", "port_game_close"}),
@@ -64,6 +74,8 @@ def _hy_pointer_state(state, *, rhythm_entry=False, album_entry=False):
           and state.keys() == {"scene", "selection"}
           and type(state["selection"]) is str and re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", state["selection"])):
         selection = state["selection"]
+    elif album_entry and rhythm_entry and scene in ("config", "load") and state.keys() == {"scene"}:
+        selection = "none"
     elif album_entry and scene == "album" and state.keys() == {"scene", "selection"} and state["selection"] in (
             "page_1", "page_2"):
         selection = state["selection"]
@@ -87,7 +99,7 @@ def _hy_local_choice_state(state):
     return {"event": "hy.local_ready", "t_us": 0, "fields": {**fields, "site": site}}
 
 
-def _verify_hy_pointer_saves(root):
+def _verify_hy_pointer_saves(root, *, system_menus=False):
     # One fresh installation owns this limited window. Ordinary read or
     # system progress may be written; neither game content nor bytes from
     # the temporary save files are read or included in the result.
@@ -98,9 +110,10 @@ def _verify_hy_pointer_saves(root):
             raise Refused("owned_save_scope")
     directory = Path(only.path)
     _save_scope_entry(directory, stat.S_ISDIR)
+    allowed = _HY_POINTER_SAVE_NAMES | ({"SRConfig.json", "SR.ini"} if system_menus else set())
     with os.scandir(directory) as files:
         for entry in files:
-            if (entry.name not in _HY_POINTER_SAVE_NAMES
+            if (entry.name not in allowed
                     or _save_scope_entry(Path(entry.path), stat.S_ISREG).st_nlink != 1):
                 raise Refused("owned_save_scope")
 
@@ -333,15 +346,78 @@ class NaturalPort(OwnedPort):
         _check(self._action_window_sealed and self._action_window_value is not None)
         return tuple(self._natural_host_window) if self._action_window_value.get("trace") is not None else None
 
+def _hy_action_event_rows(state, packet):
+    if packet == {"status": "incomplete"}:
+        raise _IncompleteMedia("adapter_unavailable")
+    _check(type(packet) is dict and packet.keys() == {"status", "events", "settled_us"}
+           and packet["status"] == "observed" and type(packet["events"]) is list
+           and 3 <= len(packet["events"]) <= 96 and type(packet["settled_us"]) is int
+           and 0 < packet["settled_us"] <= 60_000_000)
+    rows, end = packet["events"], packet["settled_us"]
+    prior, frame_count, slots, last_text, transitions, motion = 0, 0, [], None, {}, set()
+    for row in rows:
+        _check(type(row) is dict and row.keys() == {"event", "fields", "t_us"} and type(row["event"]) is str
+               and row["event"] in _HY_ACTION_EVENTS.keys() - _HY_POINTER_EVENTS.keys()
+               and type(row["t_us"]) is int and prior <= row["t_us"] <= end
+               and type(row["fields"]) is dict)
+        name, fields, prior = row["event"], row["fields"], row["t_us"]
+        schema = _HY_ACTION_EVENTS[name]["fields"]
+        types = {"int": int, "str": str, "bool": bool}
+        _check(fields.keys() == schema.keys() and all(type(fields[k]) is types[v] for k, v in schema.items()))
+        if name.startswith("hy.audio."):
+            bgm_id = bool(re.fullmatch(r"track(?:[0-9]{2}|1[0-9]{2}|2[0-4][0-9]|25[0-5])|song_sr(?:0[1-9]|1[0-9]|20)", fields["source"]))
+            _check(fields["phase"] in ("before", "after") and (fields["phase"] != "before" or prior == 0))
+            if name == "hy.audio.bgm_slot":
+                _check(bgm_id or fields["source"] == "none")
+                slots.append(fields["phase"])
+            else:
+                _check((fields["channel"] == "bgm" and bgm_id) or (fields["channel"] == "ui_se"
+                       and re.fullmatch(r"sysse[a-z0-9_]{1,19}", fields["source"])))
+        elif name == "hy.frame.cpu":
+            _check((fields["width"], fields["height"]) == (640, 480)
+                   and re.fullmatch(r"[0-9a-f]{64}", fields["sha256"]))
+            frame_count += 1
+        elif name == "hy.transition.cpu":
+            kind = fields["kind"]
+            _check(kind in ("page", "stage", "title_entry", "title_return", "performance_wait")
+                   and transitions.get(kind, False) is not fields["active"])
+            transitions[kind] = fields["active"]
+            motion.discard(kind)
+        elif name == "hy.transition.motion":
+            kind = fields["kind"]
+            _check(transitions.get(kind) is True and kind not in motion)
+            motion.add(kind)
+        else:
+            occurrence, visible, total = fields["occurrence"], fields["visible"], fields["total"]
+            _check(1 <= occurrence <= 96 and 0 <= visible <= total <= 65536 and total > 0)
+            _check((last_text is None and occurrence == 1) or (last_text is not None and (
+                (occurrence == last_text[0] and total == last_text[2] and visible > last_text[1])
+                or (occurrence == last_text[0] + 1 and last_text[1] == last_text[2]))))
+            last_text = occurrence, visible, total
+    _check(slots == ["before", "after"] and rows[0]["event"] == rows[-1]["event"] == "hy.audio.bgm_slot"
+           and frame_count == 1 and (last_text is None or last_text[1] == last_text[2]))
+    return (*rows, {**state, "t_us": end})
+
+
+class HyActionEventPort(OwnedPort):
+    MAX_RECORD_BYTES = 32 * 1024
+
+    def _media_fields(self, action):
+        return {"post_action"} if action is not None else set()
+
+    def _window(self, state, row, action, media):
+        return _hy_action_event_rows(state, row["post_action"]) if action is not None else (state,)
+
+
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,
                                    progress=lambda _: None, diagnostic=False, acceptance_timing=False, dialogue_timing=False,
                                    extended_continuation=False, rhythm_entry=False, rhythm_window=False,
-                                   album_entry=False, natural_window=False):
+                                   album_entry=False, natural_window=False, action_events=False):
     """Opt-in multi-action right factory, with a scoped and incomplete Hy catalog."""
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            HY_POINTER_ADAPTER)
     # Do not interpret unsampled media as absent or semantic zeroes as timing.
-    if profile.get("events") != _HY_POINTER_EVENTS:
+    if type(action_events) is not bool or profile.get("events") != (_HY_ACTION_EVENTS if action_events else _HY_POINTER_EVENTS):
         raise Refused("explore_state")
     if (type(dialogue_timing) is not bool or dialogue_timing and (not diagnostic or acceptance_timing)
             or type(extended_continuation) is not bool or extended_continuation and not dialogue_timing
@@ -349,6 +425,7 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
             or (rhythm_entry or album_entry) and (not diagnostic or acceptance_timing or dialogue_timing)
             or type(rhythm_window) is not bool or rhythm_window and not rhythm_entry
             or type(natural_window) is not bool or natural_window and (not rhythm_entry or rhythm_window)
+            or action_events and not (album_entry and rhythm_entry)
             or album_entry and (rhythm_window or natural_window)):
         raise Refused("explore_state")
     state_validator = partial(_hy_pointer_state, rhythm_entry=rhythm_entry, album_entry=album_entry)
@@ -360,7 +437,7 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
             "--hy-pointer-dialogue-diagnostic-v1" if dialogue_timing else
             "--hy-pointer-diagnostic-v1" if diagnostic else "--hy-pointer-channel-v1")
     validator = _hy_dialogue_timing if dialogue_timing else _hy_owned_timing if acceptance_timing else None
-    port_class = NaturalPort if natural_window else OwnedPort
+    port_class = NaturalPort if natural_window else HyActionEventPort if action_events else OwnedPort
     options = {"session_factory": partial(port_class, closed_refusals=HY_POINTER_REFUSALS,
                                           **({"acceptance_validator": validator} if validator else {}))} if diagnostic else {}
     codes = {**_HY_POINTER_CODES, "advance": b"A"} if diagnostic and not acceptance_timing else _HY_POINTER_CODES
@@ -368,15 +445,20 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
         codes = {**codes, "play": b"P"}
     if album_entry:
         codes = {**codes, **_HY_ALBUM_CODES}
+    if album_entry and rhythm_entry:
+        codes = {**codes, **_HY_SYSTEM_CODES}
     if rhythm_window:
         options["action_window"] = OwnedActionWindow("play", _HY_PLAY_WINDOW_RECEIVE_SECONDS, _hy_rhythm_window)
     if natural_window:
         options["action_window"] = OwnedActionWindow("play", _HY_PLAY_WINDOW_RECEIVE_SECONDS, _hy_natural_window)
-    return start_owned_port(godot, project, _HY_AUTHORED.script, flag, (str(game),),
+    args = (str(game), "--owned-action-events") if action_events else (str(game),)
+    return start_owned_port(godot, project, _HY_AUTHORED.script, flag, args,
                             header, b"HY_POINTER_CHANNEL_V1 ", codes, state_validator,
                             timeout=65, action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
                                                       else OWNED_CONTINUATION_ACTIONS), progress=progress,
-                            verify_saves=_verify_hy_pointer_saves, acceptance_timing=acceptance_timing or dialogue_timing, **options)
+                            verify_saves=(partial(_verify_hy_pointer_saves, system_menus=True) if album_entry and rhythm_entry
+                                          else _verify_hy_pointer_saves),
+                            acceptance_timing=acceptance_timing or dialogue_timing, **options)
 
 
 def start_hy_local_choice_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None):

@@ -1724,6 +1724,24 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             self.assertNotIn("quit_game", left.actions)
         self.assertEqual(rpc.clicks, [])
 
+    def test_pre_click_timeout_counts_identify_only_the_failed_operation(self):
+        for operation, method, refused in (("refresh_request", "request_control_view", False),
+                                            ("refresh_view", "control_view", None),
+                                            ("watch_control_click", "watch_control_click", False),
+                                            ("control_point", "control_point", None)):
+            with self.subTest(operation=operation):
+                rpc, diagnostic = GeneratedControlRPC(self.offers), {}
+                with self.session(rpc, diagnostic) as left:
+                    # Initial live discovery works, then exactly one current
+                    # operation becomes unavailable. Same comparison status
+                    # as before; importantly no pointer submission.
+                    with patch.object(rpc, method, return_value=refused):
+                        with self.assertRaisesRegex(Refused, "^explore_view$"), left.actions["album"]():
+                            self.fail("unverified operation accepted")
+                self.assertEqual(diagnostic["control_refusals"], {operation + "_timeout": 1})
+                self.assertEqual(rpc.clicks, [])
+                self.assertNotIn("native_click_observed", diagnostic)
+
     def test_wrong_receipt_hit_or_unprojected_successor_never_accept(self):
         for fault in ("hit", "sender", "receipt_generation", "unknown_successor", "stale_successor"):
             with self.subTest(fault=fault):
