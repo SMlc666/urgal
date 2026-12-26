@@ -16,6 +16,7 @@ import zipfile
 import py7zr
 
 import private_release_assets as v
+import pack_private_assets as packer
 
 FIXTURE_TOKEN = "github_pat_" + "FAKEUNITTEST" * 3
 FIXTURE_PASSWORD = "owned-unit-test-value"
@@ -662,3 +663,157 @@ class SiglusNormalPreflightTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("TRUSTED_MAIN_REQUIRED" if actor == "other" else "NORMAL_PREFLIGHT_MODE", output)
             self.assertEqual(calls, [])
+
+
+class OfflinePackerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.plain, _, _ = _fixture()
+        self.source = self.root / "generated-local.zip"
+        self.source.write_bytes(self.plain)
+        self.output = self.root / "sealed"
+        self.bundle = v.HY_BUNDLE._replace(plain_size=len(self.plain), plain_sha256=_pin(self.plain))
+
+    def _pack(self, *, ask=lambda: FIXTURE_PASSWORD):
+        with patch.object(v, "HY_BUNDLE", self.bundle), patch.object(packer, "PART_BYTES", 128):
+            return packer.pack(self.bundle, self.source, self.output, ask=ask)
+
+    def test_real_split_aes_roundtrip_uses_existing_verifier_for_both_namespaces(self):
+        # Tiny different volume widths deliberately bisect encrypted headers,
+        # ciphertext blocks and 7z reads. The verifier concatenates the bytes.
+        for attr in ("HY_BUNDLE", "ENTIS_BUNDLE"):
+            for width in (33, 53, 64, 127, 128, 129):
+                with self.subTest(family=attr, width=width):
+                    bundle = getattr(v, attr)._replace(plain_size=len(self.plain), plain_sha256=_pin(self.plain))
+                    output = self.root / f"{attr}-{width}"
+                    workspace = self.root / f"{attr}-{width}-verified"
+                    verify = packer._verify_roundtrip
+
+                    def only_ciphertext(base, plain, password):
+                        paths = set(base.parent.iterdir())
+                        self.assertTrue(all(p.name.startswith(base.name + ".") for p in paths))
+                        verify(base, plain, password)
+                        self.assertEqual(paths, set(base.parent.iterdir()))
+
+                    with (patch.object(v, attr, bundle),
+                          patch.object(packer, "PART_BYTES", width),
+                          patch.object(packer, "_verify_roundtrip", side_effect=only_ciphertext)):
+                        count, pin = packer.pack(bundle, self.source, output, ask=lambda: FIXTURE_PASSWORD)
+                        manifest = (output / "manifest.json").read_bytes()
+                        self.assertEqual(_pin(manifest), pin)
+                        encrypted, plain = v._parse_manifest(manifest, bundle)
+                        chunks = {p["name"]: (output / p["name"]).read_bytes() for p in encrypted["parts"]}
+                        self.assertEqual(set(p.name for p in output.iterdir()), {"manifest.json", *chunks})
+                        self.assertEqual(len(chunks), count)
+                        self.assertGreater(count, 1)
+                        self.assertTrue(all(len(data) <= width for data in chunks.values()))
+                        self.assertEqual(plain["sha256"], _pin(self.plain))
+                        provider = Provider(json.loads(manifest), chunks, workspace, manifest=manifest, bundle=bundle)
+                        self.assertEqual(provider.prepare(pin=pin), count)
+                        self.assertEqual((workspace / "payload.zip").read_bytes(), self.plain)
+        self.assertEqual(self.source.read_bytes(), self.plain)
+        self.assertFalse(list(self.root.glob(".urgal-pack-*")))
+
+    def test_wrong_source_disk_and_existing_output_refused_before_password(self):
+        def unexpected():
+            raise AssertionError("password requested before admission")
+        self.source.write_bytes(self.plain + b"x")
+        with self.assertRaisesRegex(v.Refused, "^PLAINTEXT_PIN_UNVERIFIED$"):
+            self._pack(ask=unexpected)
+        changed = bytearray(self.plain)
+        changed[40] ^= 1
+        self.source.write_bytes(changed)
+        self.assertTrue(zipfile.is_zipfile(self.source))
+        with self.assertRaisesRegex(v.Refused, "^PLAINTEXT_PIN_UNVERIFIED$"):
+            self._pack(ask=unexpected)
+        self.source.write_bytes(self.plain)
+        with patch.object(packer.shutil, "disk_usage", return_value=type("Disk", (), {"free": 1})()):
+            with self.assertRaisesRegex(v.Refused, "^PRIVATE_WORKSPACE_SPACE$"):
+                self._pack(ask=unexpected)
+        self.output.mkdir()
+        marker = self.output / "existing.txt"
+        marker.write_text("fixture")
+        with self.assertRaisesRegex(v.Refused, "^OUTPUT_UNAVAILABLE$"):
+            self._pack(ask=unexpected)
+        self.assertEqual(marker.read_text(), "fixture")
+        self.assertFalse(list(self.root.glob(".urgal-pack-*")))
+
+    def test_actual_wrong_password_and_failed_publish_leave_no_output(self):
+        verify = packer._verify_roundtrip
+        with patch.object(packer, "_verify_roundtrip",
+                          side_effect=lambda base, plain, password: verify(base, plain, "wrong-generated-password")):
+            with self.assertRaisesRegex(v.Refused, "^ARCHIVE_UNVERIFIED$"):
+                self._pack()
+        self.assertFalse(self.output.exists())
+        self.assertFalse(list(self.root.glob(".urgal-pack-*")))
+        with patch.object(v, "_private_file", side_effect=OSError("fixture publish failure")):
+            with self.assertRaises(OSError):
+                self._pack()
+        self.assertFalse(self.output.exists())
+        self.assertFalse(list(self.root.glob(".urgal-pack-*")))
+
+    def test_password_terminal_refusal_and_mismatch(self):
+        def would_echo(*_):
+            packer.warnings.warn("generated echo fallback", packer.getpass.GetPassWarning)
+            raise AssertionError("echo fallback must be refused before input")
+        with patch.object(packer.getpass, "getpass", side_effect=would_echo) as prompt:
+            with self.assertRaisesRegex(v.Refused, "^PASSWORD_TERMINAL_REQUIRED$"):
+                packer._password()
+            prompt.assert_called_once()
+        for values in ((FIXTURE_PASSWORD, "different-generated-password"), ("", ""), ("x\0y", "x\0y")):
+            with patch.object(packer.getpass, "getpass", side_effect=values):
+                with self.assertRaisesRegex(v.Refused, "^PASSWORD_UNAVAILABLE$"):
+                    packer._password()
+        with patch.object(packer.getpass, "getpass", side_effect=[FIXTURE_PASSWORD] * 2):
+            self.assertEqual(packer._password(), FIXTURE_PASSWORD)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX generated terminal control")
+    def test_actual_terminal_does_not_echo_generated_password(self):
+        import pty
+        import select
+        import subprocess
+        import sys
+        from time import monotonic
+        master, slave = pty.openpty()
+        code = ("import os,sys;sys.path.insert(0,os.getcwd());"
+                "import pack_private_assets as p;p._password();print('TERMINAL_VERIFIED')")
+        child = subprocess.Popen([sys.executable, "-I", "-c", code],
+                                 cwd=Path(__file__).parent, stdin=slave, stdout=slave, stderr=slave,
+                                 start_new_session=True)
+        os.close(slave)
+        received = bytearray()
+
+        def wait_for(marker):
+            until = monotonic() + 5
+            while marker not in received:
+                ready, _, _ = select.select([master], [], [], max(0, until - monotonic()))
+                self.assertTrue(ready and monotonic() < until, "generated terminal prompt missing")
+                received.extend(os.read(master, 1024))
+
+        try:
+            wait_for(b"Existing private asset password:")
+            os.write(master, FIXTURE_PASSWORD.encode() + bytes([10]))
+            wait_for(b"Repeat existing password:")
+            os.write(master, FIXTURE_PASSWORD.encode() + bytes([10]))
+            wait_for(b"TERMINAL_VERIFIED")
+            self.assertEqual(child.wait(timeout=5), 0)
+            self.assertNotIn(FIXTURE_PASSWORD.encode(), received)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            os.close(master)
+
+    def test_cli_prints_only_manifest_identity_and_not_password_or_paths(self):
+        with patch.object(v, "HY_BUNDLE", self.bundle), patch.object(packer, "PART_BYTES", 128), \
+                patch.object(packer.getpass, "getpass", side_effect=[FIXTURE_PASSWORD] * 2) as prompt, \
+                redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(packer.main(["hy", str(self.source), str(self.output)]), 0)
+        self.assertEqual(prompt.call_count, 2)
+        manifest = (self.output / "manifest.json").read_bytes()
+        self.assertRegex(log.getvalue(), r"^PRIVATE_BUNDLE=VERIFIED tag=bundle-hy-sr-v1 parts=\d+ manifest_sha256=" +
+                         _pin(manifest) + "\n$")
+        self.assertNotIn(FIXTURE_PASSWORD, log.getvalue())
+        self.assertNotIn(str(self.source), log.getvalue())
