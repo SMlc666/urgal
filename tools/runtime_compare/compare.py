@@ -482,7 +482,7 @@ def _window_proof(profile, first, traces, aligned_payload_keys, excluded_payload
     # while replaying a previously differing prefix. Do not align after a
     # payload/count/order disagreement, and never require exact wall times.
     timing = ()
-    if ordered[0] == ordered[1]:
+    if coverage is not None and ordered[0] == ordered[1]:
         timing = tuple((i, a["event"], "right" if delta > 0 else "left")
                        for i, (a, b) in enumerate(zip(traces["left"], traces["right"]))
                        if (limit := profile["events"][a["event"]].get("max_delta_us")) is not None
@@ -568,13 +568,15 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
     dynamic = {**profile, "route": [{"expect": row["event"]} for row in traces["left"]]}
     result = _compare_traces(dynamic, _result(dynamic), traces, excluded, structure_only=structure_only)
     status, first = result["status"], result["first"]
-    if structure_only and status == "pass":
-        return "not_run", {"kind": "explore_media_coverage"}, None
-    if coverage and status == "pass":
+    if (structure_only or coverage) and status == "pass":
+        # Optional occurrence identity may remain unaligned even when the
+        # accepted action and independently observed semantic successor
+        # agree. Keep the unavailable observation explicit, but do not
+        # discard that successor if its fresh view and cleanup also close.
         status, first = "not_run", {"kind": "explore_media_coverage"}
     if not _same_settlement(reached, compare_terminal=not report_extra_actions):
         return "diff", first or {"kind": "state_mismatch"}, None
-    if status == "diff" or coverage or report_extra_actions:
+    if status == "diff" or structure_only or coverage or report_extra_actions:
         # The left may have moved while the right was settling. Keep any
         # already observed window diff, but don't use a stale successor.
         changed = _recheck_views(observe, sessions, reached)
@@ -652,7 +654,11 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     events with separately declared payload identity keys. On fully closed,
     aligned windows those fields are not_run; independent known differences
     survive. A different declared event order/count can still differ, without
-    aligning those fields. This never aligns clocks or replays a manufactured value.
+    aligning those fields. Unaligned optional observations alone do not
+    block the semantic successor if both accepted/settled boundaries agree,
+    fresh views recheck and teardown seals the action; the unavailable
+    observation remains not_run and its actual typed evidence is replayed.
+    This never aligns clocks or replays a manufactured value.
 
     With `report_extra_actions`, `catalog_complete: True` attests the whole
     enabled catalog and the meaning of `terminal` for the compared flow,

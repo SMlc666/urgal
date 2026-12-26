@@ -1104,8 +1104,126 @@ class ExplorationTests(unittest.TestCase):
                                            unverified_payload_fields={"effect.detail": ("mode",)})
                 edge = report["results"][-1]
                 self.assertEqual(edge["status"], "not_run")
-                self.assertNotIn("payload_coverage", edge)
+                if broken in ("identity", "duplicate", "reorder"):
+                    self.assertEqual(edge["payload_coverage"], {
+                        "status": "not_run", "reason": "unaligned_occurrences"})
+                else:
+                    self.assertNotIn("payload_coverage", edge)
                 self.assertNotIn("aligned_payload_diffs", edge)
+
+    def test_unaligned_optional_window_can_only_continue_from_fresh_closed_settlement(self):
+        self.graph["screen"]["finish"] = "attic"
+        self.catalogs = {(side, place): True for side in ("left", "right") for place in self.graph}
+        self.payload_fixture()
+        self.extra_payloads["right"][0]["mode"] = "unverified"
+        self.extra_payloads["right"][1]["identity"] = "different-sampling-scope"
+        source = self.factory("left")
+        target = ("enter_shop", "show_film")
+
+        @contextmanager
+        def left():
+            with source() as session:
+                observe = session.observe
+
+                def recheck():
+                    view = observe()
+                    if (fault == "stale" and session.place == "screen"
+                            and ("right", "workshop", "show_film") in self.calls):
+                        view["state"]["fields"]["place"] = "different"
+                    return view
+
+                session.observe = recheck
+                yield session
+
+        cases = ((None, None), ("stale", "action_view_changed"),
+                 ("truncated_show_film", "trace_missing_end"),
+                 ("wrong_end_show_film", "explore_settlement"),
+                 ("receipt_show_film", "explore_action_receipt"))
+        for fault, reason in cases:
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.closed.clear()
+                self.faults = {("right", fault)} if fault and fault != "stale" else set()
+                report = explore(self.p, left, self.factory("right"),
+                                 continuous=True, report_extra_actions=True,
+                                 aligned_payload_keys={"effect.detail": ("identity",)},
+                                 unverified_payload_fields={"effect.detail": ("mode",)})
+                rows = {row["path"]: row for row in report["results"]}
+                edge = rows[target]
+                self.assertEqual(report["status"], "not_run", report)
+                self.assertEqual(edge["status"], "not_run", report)
+                if reason is None:
+                    self.assertEqual(edge["first"], {"kind": "explore_media_coverage"}, report)
+                    self.assertEqual(edge["payload_coverage"], {
+                        "status": "not_run", "reason": "unaligned_occurrences"})
+                    self.assertEqual(rows[(*target, "finish")]["status"], "pass")
+                    self.assertFalse(report["frontier"], report)
+                    self.assertEqual(self.calls.count(("left", "shelf", "enter_shop")), 1)
+                else:
+                    self.assertEqual(edge["first"], {"kind": reason, "side": "left" if fault == "stale" else "right"})
+                    self.assertNotIn("payload_coverage", edge)
+                    self.assertNotIn((*target, "finish"), rows)
+                    self.assertIn({"at": target, "kind": "blocked_branch"}, report["frontier"])
+                    self.assertFalse(any(name == "finish" for _, _, name in self.calls))
+                self.assertNotIn("aligned_payload_diffs", edge)
+                self.assertNotIn("timing_diffs", edge)
+                self.assertEqual(self.closed, ["right", "left"] * 3)
+
+    def test_unaligned_optional_checkpoint_replays_exact_evidence_and_requires_cleanup(self):
+        self.graph["screen"].update(finish="attic", leave="attic")
+        self.payload_fixture()
+        self.extra_payloads["right"][0]["mode"] = "unverified"
+        self.extra_payloads["right"][1]["identity"] = "other-scope"
+        source = self.factory("right")
+        prefix = ("enter_shop", "show_film")
+
+        @contextmanager
+        def right():
+            with source() as session:
+                original = session.actions["show_film"]
+
+                @contextmanager
+                def replayed():
+                    with original() as receipt:
+                        rows = read_trace(self.p, "right", receipt)
+                        if fault == "drift" and self.calls.count(("right", "workshop", "show_film")) > 1:
+                            occurrence = next(row for row in rows if row["event"] == "effect.detail")
+                            occurrence["fields"]["identity"] = "different-replay-scope"
+                        yield stream(session.header, *rows, {"end": True})
+
+                def close_ack():
+                    if fault == "close" and session.place == "screen":
+                        raise Refused("explore_action_receipt")
+
+                session.actions["show_film"] = replayed
+                session.verify_retained_close = close_ack
+                yield session
+
+        for fault in (None, "drift", "close"):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                self.closed.clear()
+                report = explore(self.p, self.factory("left"), right, continuous=True,
+                                 aligned_payload_keys={"effect.detail": ("identity",)},
+                                 unverified_payload_fields={"effect.detail": ("mode",)})
+                rows = {row["path"]: row for row in report["results"]}
+                self.assertEqual(report["status"], "not_run", report)
+                if fault == "close":
+                    self.assertEqual(rows[("enter_shop",)]["first"], {"kind": "explore_action_receipt"}, report)
+                    self.assertNotIn(prefix, rows)
+                    self.assertFalse(any(name in ("finish", "leave") for _, _, name in self.calls))
+                    continue
+                self.assertEqual(rows[prefix]["payload_coverage"], {
+                    "status": "not_run", "reason": "unaligned_occurrences"})
+                for name in ("finish", "leave"):
+                    edge = rows[(*prefix, name)]
+                    if fault == "drift":
+                        self.assertEqual(edge["first"], {"kind": "replay_changed"}, report)
+                    else:
+                        self.assertEqual(edge["status"], "pass", report)
+                if fault == "drift":
+                    self.assertFalse(any(name in ("finish", "leave") for _, _, name in self.calls))
+                self.assertEqual(self.closed, ["right", "left"] * 5)
 
     def test_unaligned_optional_fields_still_report_proven_type_order_and_count(self):
         for fault, kind in (("omit_audio", "missing_event"), ("reorder_effects", "wrong_order")):
@@ -3948,6 +4066,91 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
                     "first":{"kind":"explore_media_coverage","side":side,"replay_at":(first,)}},report)
                 self.assertEqual(report["results"][1]["action_window_status"],"pass")
                 for port in children: port.verify_retained_close()
+
+
+    def test_actual_generated_hy_and_entis_continue_past_unaligned_optional_fields(self):
+        from generated_explorer_pipe import generated_port
+        from hy_choice_generated import choice_profile, _ready as hy_ready
+        import test_entis_generated_explorer as entis
+
+        # Hy uses two actual independent generated VM layouts; Entis uses
+        # its independently authored modal model and real CSX/Godot child.
+        # Only the test-only scalar observation is synthetic. No production
+        # catalog, receipt, successor state, or lease is replaced.
+        for fixture, event, first, follow, fields in (
+                ("hy_choice", "scene.ready", "start", "advance", choice_profile()["events"]["scene.ready"]["fields"]),
+                ("entis", "window.ready", "config", "cancel_request", {"page": "str"})):
+            with self.subTest(fixture=fixture):
+                profile = load_profile(stream({
+                    "schema": 1, "id": fixture + "_unaligned_optional",
+                    "left": {"adapter": "independent_generated_source", "fingerprint": fixture + "-source"},
+                    "right": {"adapter": "actual_generated_child", "fingerprint": fixture + "-fixture"},
+                    "events": {event: {"fields": fields}, "action.accepted": {"fields": {"name": "str"}},
+                               "fixture.measurement": {"fields": {"identity": "str", "sample": "str"}}},
+                    "route": [{"expect": event}],
+                }))
+                sessions, children = {"left": [], "right": []}, {"left": [], "right": []}
+
+                def marker(side, stamp):
+                    return {"event": "fixture.measurement", "t_us": stamp,
+                            "fields": {"identity": side + "-scope",
+                                       "sample": "unverified" if side == "right" else "known"}}
+
+                @contextmanager
+                def real(side, layout):
+                    map_state = hy_ready if fixture == "hy_choice" else entis._parse_state
+                    with generated_port(fixture, map_state, profile, layout,
+                                        sessions[side], side=side) as port:
+                        children[side].append(port)
+                        window = port._window
+
+                        def observed(state, row, action, media):
+                            rows = window(state, row, action, media)
+                            if action == first:
+                                return (*rows[:-1], marker(side, rows[-1]["t_us"]), rows[-1])
+                            return rows
+
+                        port._window = observed
+                        yield port
+
+                @contextmanager
+                def model():
+                    source = entis._Reference(profile, 0, False)
+                    original = source.actions[first]
+
+                    @contextmanager
+                    def observed():
+                        with original() as receipt:
+                            rows = read_trace(profile, "left", receipt)
+                            yield stream(source.header, *rows[:-1], marker("left", rows[-1]["t_us"]),
+                                         rows[-1], {"end": True})
+
+                    source.actions[first] = observed
+                    yield source
+
+                left = partial(real, "left", 3) if fixture == "hy_choice" else model
+                report = explore(profile, left, partial(real, "right", 0),
+                                 max_edges=2, max_depth=2, continuous=True, report_extra_actions=True,
+                                 prune_unpaired_actions=True,
+                                 aligned_payload_keys={"fixture.measurement": ("identity",)},
+                                 unverified_payload_fields={"fixture.measurement": ("sample",)})
+                self.assertEqual(report["status"], "not_run", report)
+                rows = {row["path"]: row for row in report["results"]}
+                prefix = rows[(first,)]
+                self.assertEqual(prefix["first"], {"kind": "explore_media_coverage"}, report)
+                self.assertEqual(prefix["payload_coverage"], {
+                    "status": "not_run", "reason": "unaligned_occurrences"})
+                self.assertNotIn("aligned_payload_diffs", prefix)
+                self.assertEqual(rows[(first, follow)]["action_window_status"], "pass", report)
+                self.assertTrue(children["right"], report)
+                for side in ("left", "right"):
+                    if fixture == "entis" and side == "left":
+                        continue
+                    self.assertEqual(len(children[side]), 1, (side, report))
+                    child, = children[side]
+                    self.assertEqual(child.history, [first, follow], (side, report))
+                    child.verify_retained_close()
+                    self.assertTrue(child._closed and child.proc.returncode == 0)
 
 
 if __name__ == "__main__":
