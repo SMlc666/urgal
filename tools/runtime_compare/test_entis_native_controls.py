@@ -167,7 +167,12 @@ class EntisNativeControlsTests(unittest.TestCase):
         for value, expected in (
             ("release_allowed", "release_entry"), ("release_open", "release_close"),
             ("release_closed", "command_produce"), ("produced", "command_consume"),
-            ("consumed", "successor"), ("PRIVATE PROVIDER VALUE", "accepted"),
+            ("consumed", "successor"),
+            ("successor_owner_retired", "successor_owner_retired"),
+            ("successor_title_poll", "successor_title_poll"),
+            ("successor_poll_only", "successor_locked_view"),
+            ("successor_queue_busy", "successor_queue_busy"),
+            ("PRIVATE PROVIDER VALUE", "accepted"),
             ({"private": "value"}, "accepted"),
         ):
             with self.subTest(expected=expected):
