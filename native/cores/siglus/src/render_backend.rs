@@ -14,8 +14,9 @@
 use std::fmt::Write as _;
 
 use crate::render_texture::FrameTextures;
-pub(crate) use crate::render_texture::ImageHashMemo;
+use crate::render_texture::ImageHashMemo;
 pub use crate::render_texture::{FrameTexture, hash_rgba_image};
+use siglus_scene_vm::GeneratedWipeMaskCache;
 use siglus_scene_vm::emote::{
     EmoteRenderPacket, EmoteTexture, EmoteVertex, emote_target_clip, plan_emote_draws,
 };
@@ -27,6 +28,20 @@ use siglus_scene_vm::layer::{
     ClipRect, RenderFrame, RenderSprite, Sprite, SpriteBlend, SpriteFit, SpriteSizeMode,
     WipeRenderPlan,
 };
+
+pub(crate) const MAX_VIEWPORT_DIM: u32 = 8192;
+
+pub(crate) fn validate_logical_dimensions(width: u32, height: u32) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err("logical dimensions must be positive".to_string());
+    }
+    if width > MAX_VIEWPORT_DIM || height > MAX_VIEWPORT_DIM {
+        return Err(format!(
+            "logical dimensions exceed the {MAX_VIEWPORT_DIM} viewport limit"
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RenderPassKind {
@@ -512,11 +527,19 @@ fn append_siglus_sprite_command(
 fn append_wipe_composite_command(
     json: &mut String,
     wipe: &WipeRenderPlan,
+    generated_mask: Option<&Arc<RgbaImage>>,
     ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
-    let mask_hash = ctx
-        .sprite(wipe.mask_image_id.as_ref())
-        .map(|(_, hash)| format!("{hash:016x}"));
+    let mask_key = if let Some((_, hash)) = ctx.sprite(wipe.mask_image_id.as_ref()) {
+        Some(format!("img_{hash:016x}"))
+    } else if let Some(mask) = generated_mask {
+        Some(
+            ctx.textures
+                .generated_mask(mask, ctx.image_hashes.as_deref_mut())?,
+        )
+    } else {
+        None
+    };
     let pass_name = RenderPassKind::WipeComposite.pass_name();
     let target = RenderPassKind::WipeComposite.render_target();
     let w = ctx.logical_width;
@@ -528,7 +551,6 @@ fn append_wipe_composite_command(
     push_json_escaped(json, pass_name);
     json.push_str(",\"render_target\":");
     push_json_escaped(json, target);
-    let mask_key = mask_hash.as_deref().map(|mh| format!("img_{mh}"));
     json.push_str(",\"scissor_rect\":null,\"texture_keys\":{\"current\":\"rt_current\",\"mask\":");
     push_json_opt_str(json, mask_key.as_deref());
     let _ = write!(
@@ -984,18 +1006,57 @@ pub fn translate_siglus_render_frame(
     )
 }
 
-pub(crate) fn translate_siglus_render_frame_with_memo(
+/// Owner-scoped translation cache: ordinary texture hashes remain weak,
+/// and only the current generated wipe's immutable pixels are retained.
+#[derive(Default)]
+pub struct RenderFrameCache {
+    image_hashes: ImageHashMemo,
+    wipe_mask: GeneratedWipeMaskCache,
+}
+
+impl RenderFrameCache {
+    pub fn translate(
+        &mut self,
+        frame: &RenderFrame,
+        images: &ImageManager,
+        logical_width: u32,
+        logical_height: u32,
+        frame_index: u64,
+    ) -> Result<TranslatedRenderOutput, String> {
+        translate_siglus_render_frame_with_memo(
+            frame,
+            images,
+            logical_width,
+            logical_height,
+            frame_index,
+            Some(self),
+        )
+    }
+}
+
+fn translate_siglus_render_frame_with_memo(
     frame: &RenderFrame,
     images: &ImageManager,
     logical_width: u32,
     logical_height: u32,
     frame_index: u64,
-    image_hashes: Option<&mut ImageHashMemo>,
+    memo: Option<&mut RenderFrameCache>,
 ) -> Result<TranslatedRenderOutput, String> {
-    if logical_width == 0 || logical_height == 0 {
-        return Err("logical dimensions must be positive".to_string());
-    }
+    validate_logical_dimensions(logical_width, logical_height)?;
 
+    let (generated_mask, image_hashes) = if let Some(memo) = memo {
+        let mask = memo
+            .wipe_mask
+            .resolve(frame.wipe.as_ref(), logical_width, logical_height);
+        (mask, Some(&mut memo.image_hashes))
+    } else {
+        let mask = GeneratedWipeMaskCache::default().resolve(
+            frame.wipe.as_ref(),
+            logical_width,
+            logical_height,
+        );
+        (mask, None)
+    };
     let mut ctx = TranslateCtx {
         images,
         logical_width,
@@ -1058,7 +1119,7 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
         )?;
         json.push(',');
         json.push_str("{\"clear_color\":[0.0,0.0,0.0,1.0],\"commands\":[");
-        append_wipe_composite_command(&mut json, wipe, &mut ctx)?;
+        append_wipe_composite_command(&mut json, wipe, generated_mask.as_ref(), &mut ctx)?;
         total_cmds = total_cmds.saturating_add(1);
         json.push_str("],\"name\":\"wipe_composite\",\"render_target\":\"swapchain\"}");
         if !wipe.over.is_empty() {
@@ -1524,7 +1585,7 @@ mod tests {
                 random_seed: 4,
             }),
         };
-        let mut memo = ImageHashMemo::default();
+        let mut memo = RenderFrameCache::default();
         let held =
             translate_siglus_render_frame_with_memo(&frame, &images, 8, 4, 1, Some(&mut memo))
                 .unwrap();
@@ -1532,7 +1593,7 @@ mod tests {
         assert_eq!(held.ir_json, baseline.ir_json);
         assert_eq!(held.framebuffer_rgba, baseline.framebuffer_rgba);
         assert_eq!(held.referenced_images.len(), 1);
-        assert_eq!(memo.len(), 1); // same allocation as sprite and both masks
+        assert_eq!(memo.image_hashes.len(), 1); // same allocation as sprite and both masks
         assert!(Arc::ptr_eq(
             &held.referenced_images[0].1.owner,
             &baseline.referenced_images[0].1.owner
@@ -1575,7 +1636,7 @@ mod tests {
             &actual.referenced_images[0].1.owner,
             &held.referenced_images[0].1.owner
         ));
-        assert_eq!(memo.len(), 2);
+        assert_eq!(memo.image_hashes.len(), 2);
         drop(held);
         assert!(old_owner.upgrade().is_none()); // memo must never extend pixel lifetime
 
@@ -1584,10 +1645,116 @@ mod tests {
         assert_eq!(foreign.key(), old_key);
         let foreign = other.get(&foreign).unwrap();
         assert_eq!(
-            memo.hash(&foreign),
+            memo.image_hashes.hash(&foreign),
             hash_rgba_image(foreign.width, foreign.height, &foreign.rgba)
         );
-        assert_ne!(memo.hash(&foreign), new_hash);
+        assert_ne!(memo.image_hashes.hash(&foreign), new_hash);
+    }
+
+    #[test]
+    fn generated_wipe_mask_lease_reuses_progress_and_releases_inactive_pixels() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let mut frame = RenderFrame {
+            sprites: Vec::new(),
+            wipe: Some(WipeRenderPlan {
+                under: Vec::new(),
+                current: Vec::new(),
+                next: Vec::new(),
+                over: Vec::new(),
+                wipe_type: 40,
+                option: vec![0, 5, 7],
+                progress: 0.1,
+                mask_image_id: None,
+                random_seed: 12345,
+            }),
+        };
+        let mut cache = RenderFrameCache::default();
+        // Reject before either generated grayscale/RGBA or framebuffer allocation.
+        for (w, h) in [(0, 48), (MAX_VIEWPORT_DIM + 1, 48), (64, u32::MAX)] {
+            assert!(cache.translate(&frame, &images, w, h, 0).is_err());
+        }
+        let first = cache.translate(&frame, &images, 64, 48, 1).unwrap();
+        assert_eq!(first.referenced_images.len(), 1);
+        let (id, mask) = &first.referenced_images[0];
+        let weak_first = Arc::downgrade(&mask.owner);
+        let first_key = mask.key();
+        assert_eq!((*id, mask.width, mask.height), (u32::MAX, 64, 48));
+        assert!(
+            std::str::from_utf8(&first.ir_json)
+                .unwrap()
+                .contains(&format!(r#""mask":"{first_key}""#))
+        );
+        frame.wipe.as_mut().unwrap().progress = 0.7;
+        let next = cache.translate(&frame, &images, 64, 48, 2).unwrap();
+        assert!(Arc::ptr_eq(&mask.owner, &next.referenced_images[0].1.owner));
+        assert_eq!(next.referenced_images[0].1.key(), first_key);
+        // Another ordinary sprite with the same pixels binds the same physical
+        // content key and never gets shadowed by a lease-local material id.
+        let image = images.insert_image(RgbaImage {
+            width: mask.width,
+            height: mask.height,
+            center_x: 3,
+            center_y: 4,
+            rgba: mask.rgba().to_vec(),
+        });
+        frame.wipe.as_mut().unwrap().under.push(RenderSprite::new(
+            None,
+            None,
+            Sprite {
+                visible: true,
+                image_id: Some(image.clone()),
+                ..Sprite::default()
+            },
+        ));
+        let dedup = cache.translate(&frame, &images, 64, 48, 3).unwrap();
+        assert_eq!(dedup.referenced_images.len(), 1);
+        assert_eq!(dedup.referenced_images[0].0, image.key().0 + 1);
+        assert_eq!(dedup.referenced_images[0].1.key(), first_key);
+        frame.wipe.as_mut().unwrap().under.clear();
+        drop(dedup);
+        // New seed must regenerate, not just recycle the same kind/options.
+        frame.wipe.as_mut().unwrap().random_seed = 54321;
+        let reseeded = cache.translate(&frame, &images, 64, 48, 4).unwrap();
+        assert_ne!(reseeded.referenced_images[0].1.key(), first_key);
+        assert!(weak_first.upgrade().is_some()); // old frames own their pixels
+        drop(first);
+        drop(next);
+        assert!(weak_first.upgrade().is_none()); // neither cache nor hash memo pins old pixels
+        let weak_reseeded = Arc::downgrade(&reseeded.referenced_images[0].1.owner);
+        let resized = cache.translate(&frame, &images, 65, 49, 5).unwrap();
+        assert_eq!(
+            (
+                resized.referenced_images[0].1.width,
+                resized.referenced_images[0].1.height
+            ),
+            (65, 49)
+        );
+        assert!(!Arc::ptr_eq(
+            &resized.referenced_images[0].1.owner,
+            &reseeded.referenced_images[0].1.owner
+        ));
+        drop(reseeded);
+        assert!(weak_reseeded.upgrade().is_none());
+        let weak_resized = Arc::downgrade(&resized.referenced_images[0].1.owner);
+        // External masks take precedence and retire the inactive generated cache.
+        frame.wipe.as_mut().unwrap().wipe_type = 900;
+        frame.wipe.as_mut().unwrap().mask_image_id = Some(image.clone());
+        let external = cache.translate(&frame, &images, 65, 49, 6).unwrap();
+        assert_eq!(external.referenced_images.len(), 1);
+        assert_eq!(external.referenced_images[0].0, image.key().0 + 1);
+        assert_eq!(external.referenced_images[0].1.key(), first_key);
+        drop(resized);
+        assert!(weak_resized.upgrade().is_none());
+        let wipe = frame.wipe.as_mut().unwrap();
+        wipe.wipe_type = 40;
+        wipe.mask_image_id = None;
+        let held = cache.translate(&frame, &images, 64, 48, 7).unwrap();
+        let weak_held = Arc::downgrade(&held.referenced_images[0].1.owner);
+        frame.wipe = None;
+        let ordinary = cache.translate(&frame, &images, 64, 48, 8).unwrap();
+        assert!(ordinary.referenced_images.is_empty());
+        drop(held);
+        assert!(weak_held.upgrade().is_none());
     }
 
     #[test]
@@ -1814,7 +1981,7 @@ mod emote_material_lease_tests {
     fn emote_color_and_stencil_are_leased_once_and_feedback_is_not_a_phantom_source() {
         let images = ImageManager::new(std::env::temp_dir());
         let (a, b) = crate::synthetic_psb::build_emote_feature_matrix_packets(64, 48).unwrap();
-        let mut memo = ImageHashMemo::default();
+        let mut memo = RenderFrameCache::default();
         for (i, packet) in [a, b].into_iter().enumerate() {
             let out = translate_siglus_render_frame_with_memo(
                 &frame(packet.clone()),
