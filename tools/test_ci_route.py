@@ -109,6 +109,46 @@ class CiRoutes(unittest.TestCase):
         self.assertEqual(self.selected("platform", "workflow_dispatch", manual="windows_save"),
                          {"windows_save"})
 
+    def test_private_bundle_generated_controls_are_routed_without_private_execution(self):
+        rule = self.rules["platform"]["private_bundle"]
+        expected_paths = (
+            ".github/workflows/native-runtime-profile.yml",
+            ".github/workflows/platform-probes.yml",
+            ".github/workflows/verify-private-asset-release.yml",
+            "tools/ci_route.py",
+            "tools/ci_route_policy.json",
+            "tools/pack_private_assets.py",
+            "tools/private_release_assets.py",
+            "tools/private_release_assets_requirements.txt",
+            "tools/runtime_compare/stage_entis_original.py",
+            "tools/runtime_compare/stage_hy_original.py",
+            "tools/test_ci_route.py",
+            "tools/test_private_release_assets.py",
+        )
+        self.assertEqual(set(rule), {"pull_request"})
+        self.assertEqual(set(rule["pull_request"]["paths"]), set(expected_paths))
+        for path in expected_paths:
+            with self.subTest(path=path):
+                self.assertIn("private_bundle", self.selected("platform", "pull_request", paths=[path]))
+                self.assertNotIn("private_bundle", self.selected("platform", "pull_request",
+                                                branch="experiment", paths=[path]))
+                self.assertNotIn("private_bundle", self.selected("platform", "push", paths=[path]))
+        self.assertEqual(self.selected("platform", "pull_request", paths=["tools/pack_private_assets.py"]),
+                         {"private_bundle"})
+        self.assertIn("private_bundle", self.selected("platform", "pull_request", paths=None))
+        for path in ("docs/GENERAL.md", "native/cores/siglus/Cargo.lock", "tools/unrelated.py"):
+            self.assertNotIn("private_bundle", self.selected("platform", "pull_request", paths=[path]))
+        self.assertEqual(self.selected("platform", "workflow_dispatch", manual="private_bundle"), set())
+        workflow = (POLICY.parents[1] / ".github/workflows/platform-probes.yml").read_text()
+        route = workflow.split("\n  route:\n", 1)[1].split("\n  hy-native:\n", 1)[0]
+        step = route.split("- name: Verify generated private Release packer and transport\n", 1)[1]
+        self.assertIn("if: steps.select.outputs.private_bundle == 'true'", step)
+        self.assertIn("--only-binary=:all: --require-hashes -r tools/private_release_assets_requirements.txt", step)
+        self.assertIn("-I -B -m unittest discover", step)
+        self.assertIn("-s tools -p test_private_release_assets.py", step)
+        self.assertNotIn("secrets.", step)
+        self.assertNotIn("private_release_assets.py native-profile", step)
+
     def test_a_general_doc_does_not_trigger_platform_probes(self):
         for group in self.rules:
             self.assertEqual(self.selected(group, "pull_request", paths=["docs/GENERAL.md"]), set())
