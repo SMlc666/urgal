@@ -124,7 +124,7 @@
         0x5b0d8:'post_lock', 0xc6920:'hit',
         0xc6a30:'hover', 0xc6b70:'down', 0xc6c00:'up',
         0x5b718:'produce', 0x484a0:'callback', 0x5bcc0:'poll',
-        0x5bebb:'pop', 0x48663:'copyback', 0x46c7c:'owner_retire',
+        0x5bebb:'pop', 0x48663:'copyback', 0x46c10:'owner_retire',
         0xb62b0:'tree_attach', 0xb6320:'tree_detach',
         0x586c0:'id_change', 0x58740:'enable_change'
     };
@@ -135,6 +135,20 @@
     };
     function invalidate() { snapshot = null; ++generation; }
     function refuse() { invalidate(); if (attempt) attempt.failed = true; }
+    function retireWindow(w) {
+        // The complete Window teardown enters with ECX=W, before releasing
+        // Q or clearing W+0x55c. Never retain a poll or a lease across that
+        // lifetime, even if an allocator subsequently recycles both pointers.
+        const observed = snapshot?.w === w || lastPoll?.w === w;
+        if (lastPoll?.w === w) lastPoll = null;
+        for (const [thread,p] of polls)
+            if (p.state?.w === w) polls.delete(thread);
+        for (const callback of callbacks.values())
+            for (let c=callback; c; c=c.previous)
+                if (c.idle?.w === w) c.idle = null;
+        if (attempt?.w === w && !attempt.completed && !attempt.consumed) refuse();
+        else if (observed) invalidate();
+    }
     function current() {
         return !retired && validTime(lastPoll) && validTime(snapshot) &&
             snapshot.key === lastPoll.key && snapshot.q === lastPoll.q &&
@@ -346,9 +360,17 @@
                 if (c?.receipt && c.receipt===attempt && reg(this,'edi')===attempt.ctx)
                     c.copyback=true;
             });
-            // Native owner teardown or any relevant attached subtree mutation
-            // invalidates leases even if a pointer is subsequently recycled.
-            for (const rva of [0x46c7c,0xb62b0,0xb6320,0x586c0,0x58740])
+            // Real Window teardown entry (vtable +0xb4), not the two-byte
+            // indirect CALL at 0x46c7c that Frida could not relocate in run
+            // #650. The prologue has six ordinary position-independent bytes
+            // and ECX is the complete W, before its Q is released.
+            installStage='owner_retire';
+            if (!native(u32(WVT+0xb4),0x46c10) ||
+                !matches(BASE+0x46c10,'53568bf133db')) throw Error();
+            attach(0x46c10,function () { retireWindow(reg(this,'ecx')); });
+            // These four native Sprite function entries receive the parent
+            // or the subject Sprite in ECX before a relevant tree mutation.
+            for (const rva of [0xb62b0,0xb6320,0x586c0,0x58740])
                 attach(rva,function () {
                     const subject=reg(this,'ecx'), s=snapshot;
                     if (s && (subject===s.q || subject===s.w ||
@@ -379,7 +401,7 @@
             const s=current(), o=s?.offers.find(o=>o.name===name);
             if (!s || !s.empty || !o || gen!==s.generation || hwnd!==s.hwnd ||
                 attempt && !attempt.completed) return false;
-            attempt={...o,q:s.q,ctx:s.ctx,hwnd,generation:gen,phase:'moving',
+            attempt={...o,q:s.q,w:s.w,ctx:s.ctx,hwnd,generation:gen,phase:'moving',
                 failed:false,completed:false,consumed:false,produced:null,releaseClosed:false};
             return true;
         },

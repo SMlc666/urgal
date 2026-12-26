@@ -36,6 +36,8 @@ function fixture(opts={}) {
     }
     bytes(B+0x5bcc0,Buffer.from('518b4424108b54240c','hex'));
     bytes(B+0x1aa50,Buffer.from('8b456485c0760f','hex'));
+    bytes(B+0x46c10,Buffer.from('53568bf133db','hex'));
+    word(B+0x12ae60+0xb4,B+0x46c10);
     vt(0x12ac08,{244:0x5c040});
     vt(0x12ad50);
     vt(0x12daa8,{112:0xc6920,132:0xc6b70,136:0xc6c00});
@@ -96,12 +98,16 @@ function fixture(opts={}) {
     const scope={ptr:pointer,rpc:{},Date:{now:()=>now},
         Process:{platform:'windows',arch:'ia32',mainModule:{base:pointer(B),size:0x1d0000,path:'C:/fixture/yosuga.exe'}},
         Interceptor:{attach(p,h){const a=p.toUInt32()-B;
-            if (opts.attachFailure===a) throw Error('generated private exception text');
+            // The exact hosted #650 installer refused the old midpoint.
+            // Do not let the synthetic Gum fixture silently accept it.
+            if (a===0x46c7c || opts.attachFailure===a) throw Error('generated private exception text');
             hooks.set(a,h);return{detach:()=>hooks.delete(a)};},flush(){}}};
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'native','entis_yosuga_title.js'),'utf8')+'\n'+
         fs.readFileSync(path.join(__dirname,'native','entis_yosuga_controls.js'),'utf8'),scope);
     const rpc=scope.rpc.exports;
     if (opts.badVtable) word(B+0x12ac08+0xf4,0);
+    if (opts.badRetireVtable) word(B+0x12ae60+0xb4,0);
+    if (opts.badRetireEntry) bytes(B+0x46c10,[0xcc]);
     const installResult=rpc.controlsinstall(opts.badPath?'c:/different.exe':'c:/fixture/yosuga.exe');
     if (opts.expectedRefusal) {
         assert.equal(installResult,'refused:'+opts.expectedRefusal);
@@ -166,7 +172,23 @@ function fixture(opts={}) {
         return rpc.controlsresult(before.generation);
     }
     return {rpc,word,ready,move,down,up,accept,snap,msg,poll,scene,
-        advance:ms=>{now+=ms;}, mutate:()=>site(0xb6320,{ecx:PANEL})};
+        advance:ms=>{now+=ms;}, mutate:()=>site(0xb6320,{ecx:PANEL}),
+        retire:(w=W)=>site(0x46c10,{ecx:w,esi:Q}),
+        // Retire while an idle typed poll is open, before its callback can
+        // publish an obsolete owner. The caller's thread is still live.
+        retireDuringPoll:()=>{
+            const c=enter(0x484a0,{},[],0,2);
+            const p=enter(0x5bcc0,{ecx:Q,edi:CTX},[OUT,0,1],B+0x48615,2);
+            site(0x46c10,{ecx:W});
+            leave(0x5bcc0,p,4);leave(0x484a0,c);
+        },
+        retireDuringCallback:()=>{
+            const c=enter(0x484a0,{},[],0,2);
+            const p=enter(0x5bcc0,{ecx:Q,edi:CTX},[OUT,0,1],B+0x48615,2);
+            leave(0x5bcc0,p,4);
+            site(0x46c10,{ecx:W});
+            leave(0x484a0,c);
+        }};
 }
 {
     const f=fixture(), ready=f.ready();
@@ -217,9 +239,55 @@ for(const opt of [{peek:true},{noPop:true},{noCopy:true},{wrongFull:true},{notif
     const f=fixture(), s=f.ready();f.advance(1001);
     assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),false);
 }
+{
+    const f=fixture(), s=f.ready();
+    // Unrelated Window retirement cannot expire a live original offer.
+    f.retire(W+0x1000);
+    assert.equal(f.snap().generation,s.generation);
+    f.retire();
+    assert.equal(f.snap(),null);
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),false);
+    // Q/W can retain their old numeric addresses after retiring. A locked
+    // message alone cannot resurrect the old typed poll; only a fresh poll
+    // re-establishes a new generation.
+    f.msg(0xf);assert.equal(f.snap(),null);
+    const fresh=f.ready();assert.ok(fresh);
+    assert.notEqual(fresh.generation,s.generation);
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),false);
+    assert.equal(f.rpc.controlsbegin(fresh.generation,'config',fresh.hwnd),true);
+}
+{
+    const f=fixture(),s=f.ready();
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),true);
+    f.move();assert.equal(f.rpc.controlspermit(s.generation,'hover'),true);
+    f.retire();
+    assert.equal(f.rpc.controlspermit(s.generation,'held'),false);
+    assert.equal(f.rpc.controlsresult(s.generation),'refused');
+}
+for (const consumed of [false,true]) {
+    const f=fixture(),s=f.ready();
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),true);
+    f.move();assert.equal(f.rpc.controlspermit(s.generation,'hover'),true);
+    f.down();assert.equal(f.rpc.controlspermit(s.generation,'held'),true);
+    f.up();
+    if (consumed) f.poll(false);
+    f.retire();
+    f.scene(true);f.poll();f.msg(0xf);
+    // A producer receipt alone cannot survive retirement, but a successful
+    // native pop and callback copyback may settle in a fresh owner view.
+    assert.equal(f.rpc.controlsresult(s.generation),consumed?'accepted':'refused');
+}
+for (const when of ['retireDuringPoll','retireDuringCallback']) {
+    const f=fixture();f.ready();f[when]();f.msg(0xf);
+    assert.equal(f.snap(),null,when);
+    assert.ok(f.ready());
+}
 for (const opts of [
     {badPath:true,expectedRefusal:'module'},
     {badVtable:true,expectedRefusal:'mutex_vtable'},
+    {badRetireVtable:true,expectedRefusal:'owner_retire'},
+    {badRetireEntry:true,expectedRefusal:'owner_retire'},
+    {attachFailure:0x46c10,expectedRefusal:'owner_retire'},
     {attachFailure:0x5b050,expectedRefusal:'message'},
     {attachFailure:0x5c077,expectedRefusal:'wait_return'},
     {attachFailure:0x48663,expectedRefusal:'copyback'},
