@@ -53,3 +53,50 @@ static func run(check: Callable, real_backend: Variant) -> void:
 			"Refreshing the next group copies new pixels into the same owned allocation")
 		real_backend.free_rt_buffer(copied.rid)
 	real_backend.free_rt_buffer(target)
+	_wipe_mask_cache(check, real_backend)
+
+
+
+static func _wipe_mask_cache(check: Callable, backend: Variant) -> void:
+	var id := 702901
+	var bytes := PackedByteArray()
+	for i in 15:
+		bytes.append_array(PackedByteArray([i * 16, i * 16, i * 16, 255]))
+	var textures := {"mask": {"id": id, "width": 3, "height": 5, "rgba8": bytes}}
+	var cached := RID()
+	var initial_storage: int = backend._tex_rids.size()
+	for size: Vector2i in [Vector2i(2, 2), Vector2i(3, 2)]:
+		var blank := PackedByteArray()
+		for i in size.x * size.y:
+			blank.append_array(PackedByteArray([32, 64, 96, 255]))
+		var target: RID = backend.create_rt_buffer(blank)
+		var under: RID = backend.create_rt_buffer(blank)
+		var curr: RID = backend.create_rt_buffer(blank)
+		var next: RID = backend.create_rt_buffer(blank)
+		var params := PackedFloat32Array([size.x, size.y, 901, 0.5, 1, 3, 5, 0,
+			1, 16000, 1, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+		var result: Dictionary = backend.dispatch_wipe_composite(
+			target, under, curr, next, size.x, size.y, "mask", textures, params)
+		check.call(result.ok and backend._mask_tex_rids.has(id)
+			and backend._tex_rids.size() == initial_storage,
+			"Global external mask uses only its sampled texture, not a duplicate storage buffer")
+		if backend._mask_tex_rids.has(id):
+			var rid: RID = backend._mask_tex_rids[id]
+			check.call(backend._rd.texture_is_valid(rid)
+				and backend._rd.texture_get_format(rid).mipmaps == 3,
+				"Odd 3x5 mask has all native mip levels")
+			check.call(not cached.is_valid() or cached == rid,
+				"Framebuffer resize reuses the sampled mask allocation")
+			cached = rid
+		for buffer: RID in [target, under, curr, next]:
+			backend.free_rt_buffer(buffer)
+	backend.invalidate_texture(id)
+	check.call(cached.is_valid() and not backend._rd.texture_is_valid(cached)
+		and not backend._mask_tex_rids.has(id),
+		"Backing-entry invalidation releases its sampled mask RID")
+	var replacement: RID = backend._ensure_mask_rid("mask", textures)
+	check.call(replacement.is_valid() and replacement != cached
+		and backend._rd.texture_is_valid(replacement), "Invalidated external mask can be uploaded again")
+	backend.clear_textures()
+	check.call(backend._mask_tex_rids.is_empty() and not backend._rd.texture_is_valid(replacement),
+		"Texture cache clear releases sampled mask RIDs as well as storage RIDs")

@@ -4,12 +4,15 @@
 The discrete mosaic has an independent pixel-center model: the reference's
 raster-interpolated UV can fall on either side of a rounded cell boundary.
 Report its original strict failure, and admit only an independently exact
-candidate whose reference differences are at those boundaries.
+candidate whose reference differences are at those boundaries. Moving and
+scaled rectangles also have independent exact rational pixel-center coverage
+and a strict max-1-LSB bilinear control.
 """
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -100,6 +103,90 @@ def mosaic_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tuple[by
     return bytes(output), cell
 
 
+def over(dst: list[float] | bytes, src: list[float]) -> list[float]:
+    oa, da = src[3] / 255, dst[3] / 255
+    alpha = oa + da * (1 - oa)
+    if not alpha:
+        return [0.0] * 4
+    return [(src[k] * oa + dst[k] * da * (1 - oa)) / alpha for k in range(3)] + [alpha * 255]
+
+
+def rect_pixel(scene: list[bytes], x: Fraction, y: Fraction, rect: tuple, alpha: Fraction,
+               w: int, h: int) -> list[float]:
+    l, t, rw, rh = rect
+    if not (l <= x <= l + rw and t <= y <= t + rh):
+        return [0.0] * 4
+    sx = float(max(0, min(w, (x - l) * w / rw))) - 0.5
+    sy = float(max(0, min(h, (y - t) * h / rh))) - 0.5
+    ix, iy = math.floor(sx), math.floor(sy)
+    fx, fy = sx - ix, sy - iy
+
+    def get(px, py):
+        return scene[min(h - 1, max(0, py)) * w + min(w - 1, max(0, px))]
+
+    a, b, c, d = get(ix, iy), get(ix + 1, iy), get(ix, iy + 1), get(ix + 1, iy + 1)
+    pixel = [(1 - fy) * ((1 - fx) * a[k] + fx * b[k])
+             + fy * ((1 - fx) * c[k] + fx * d[k]) for k in range(4)]
+    pixel[3] *= float(alpha)
+    return pixel
+
+
+def move_rect(direction: int, mode: int, p: Fraction, incoming: bool, w: int, h: int) -> tuple:
+    if mode == 0:
+        return 0, 0, w, h
+    if mode == 1:
+        t = 1 - p if incoming else p
+        sign = -1 if direction % 2 == 0 else 1
+        if not incoming:
+            sign = -sign
+        return (0, sign * t * h, w, h) if direction <= 1 else (sign * t * w, 0, w, h)
+    scale = p if incoming else 1 - p
+    if direction <= 1:
+        return 0, (1 - scale) * h if direction == 1 else 0, w, scale * h
+    return (1 - scale) * w if direction == 3 else 0, 0, scale * w, h
+
+
+def scale_rect(mode: int, scale: Fraction, opt: list, w: int, h: int) -> tuple:
+    # Independent exact pixel-space geometry, no normalized UV round trip.
+    ax, ay = {
+        1: (0, 0), 2: (w, 0), 3: (0, h), 4: (w, h),
+        7: (0, 0), 8: (0, h), 9: (0, 0), 10: (w, 0),
+        11: (opt[2], opt[3]) if len(opt) > 3 else (0, 0),
+    }.get(mode, (Fraction(w, 2), Fraction(h, 2)))
+    sx = 1 if mode in (5, 7, 8) else scale
+    sy = 1 if mode in (6, 9, 10) else scale
+    return ax * (1 - sx), ay * (1 - sy), w * sx, h * sy
+
+
+def moving_rect_pixels(ir: dict, u: dict, textures: dict, w: int, h: int) -> tuple[bytes, tuple]:
+    kind = u["wipe_type"]
+    p = Fraction.from_float(f32(u["progress"]))
+    opt = u["option"]
+    curr, nxt = rect_scene(ir, True, textures, w, h), rect_scene(ir, False, textures, w, h)
+    if kind == 200:
+        cr = move_rect(opt[0], opt[1], p, False, w, h)
+        nr = move_rect(opt[0], opt[2], p, True, w, h)
+        edges = (cr, nr)
+    else:
+        incoming = kind == 210
+        amount = p if incoming else 1 - p
+        mr = scale_rect(opt[0], amount, opt, w, h)
+        edges = (mr,)
+        base = nxt if incoming else curr
+    output = bytearray()
+    for yi in range(h):
+        y = Fraction(2 * yi + 1, 2)
+        for xi in range(w):
+            x = Fraction(2 * xi + 1, 2)
+            if kind == 200:
+                c, n = rect_pixel(curr, x, y, cr, Fraction(1), w, h), rect_pixel(nxt, x, y, nr, Fraction(1), w, h)
+                v = over(c, n) if opt[1] == 0 else over(n, c)
+            else:
+                v = over(base[yi * w + xi], rect_pixel(base, x, y, mr, amount if opt[1] == 1 else Fraction(1), w, h))
+            output.extend(round(c) for c in over([0, 0, 0, 255], v))
+    return bytes(output), edges
+
+
 def verify(ref: Path, cand: Path) -> None:
     rm, ri, rf = _load_sequence(ref)
     cm, ci, cf = _load_sequence(cand)
@@ -110,8 +197,8 @@ def verify(ref: Path, cand: Path) -> None:
     textures = {t["key"]: (ref / t["file"]).read_bytes()
                 for t in json.loads((ref / "textures_manifest.json").read_text())["textures"]}
     sequences = defaultdict(list)
-    known_edges = []
-    analytic = strict = exact = 0
+    known_edges, rectangle_edges = [], []
+    analytic = rect_analytic = masks = mask_exact = strict = exact = 0
     for i, (r, c, rp, cp) in enumerate(zip(ri, ci, rf, cf, strict=True)):
         if not diff_draw_plans(r, c).ok:
             raise ValueError(f"frame {i}: Stage 1 mismatch")
@@ -126,24 +213,37 @@ def verify(ref: Path, cand: Path) -> None:
             if expected != cp:
                 raise ValueError(f"frame {i}: mathematically exact mosaic candidate failed")
             analytic += 1
+        if kind in (200, 210, 211):
+            expected, edges = moving_rect_pixels(r, u, textures, w, h)
+            if not diff_rgba8_buffers(expected, cp, w, h, mode="2d_exact", max_lsb=1).ok:
+                raise ValueError(f"frame {i}: independent pixel-center rectangle candidate failed")
+            rect_analytic += 1
+        if kind in (900, 901):
+            masks += 1
+            mask_exact += result.max_abs_diff == 0
         if not result.ok:
-            if kind != 231:
+            if kind not in (231, 200, 210, 211):
                 raise ValueError(f"frame {i}: strict Stage 2 failed (type {kind}): {result.to_dict()}")
             mismatches = 0
             for off in range(0, len(rp), 4):
                 if max(abs(a - b) for a, b in zip(rp[off:off + 4], cp[off:off + 4])) <= 1:
                     continue
                 x, y = (off // 4) % w + 0.5, (off // 4) // w + 0.5
-                # A rounded f32 boundary, not an epsilon or hardcoded row.
-                if f32(round(x / cell) * cell) != x and f32(round(y / cell) * cell) != y:
+                # An exact discrete f32 cell or rectangle boundary, not an
+                # epsilon or hardcoded row. Both independent models must pass.
+                if kind == 231:
+                    on_edge = f32(round(x / cell) * cell) == x or f32(round(y / cell) * cell) == y
+                else:
+                    on_edge = any(x in (l, l + rw) or y in (t, t + rh) for l,t,rw,rh in edges)
+                if not on_edge:
                     raise ValueError(f"frame {i}: unclassified reference mismatch at {x}, {y}")
                 mismatches += 1
-            known_edges.append({"frame": i, "type": kind, "progress": u["progress"],
+            (known_edges if kind == 231 else rectangle_edges).append({"frame": i, "type": kind, "progress": u["progress"],
                                 "options": u["option"], "pixels_gt1": mismatches,
                                 "max_abs_diff": result.max_abs_diff})
 
     failed_temporal = []
-    if len(sequences) != 21 or analytic != 30:
+    if len(sequences) != 47 or analytic != 30 or rect_analytic != 50 or masks != 25:
         raise ValueError("incomplete generated WIPE cases")
     for (kind, options, seed), series in sequences.items():
         if [f32(p) for _, p, _ in series] != [f32(i / 6) for i in range(1, 6)]:
@@ -158,12 +258,15 @@ def verify(ref: Path, cand: Path) -> None:
             failed_temporal.append({"type": kind, "options": options, **drift.to_dict()})
     print(json.dumps({"width": w, "height": h, "stage1_frames": len(ri),
                       "stage2_strict_frames": strict, "stage2_exact_frames": exact,
-                      "strict_reference_qualified": not known_edges,
+                      "strict_reference_qualified": not known_edges and not rectangle_edges,
                       "independent_mosaic_exact_frames": analytic,
+                      "independent_rectangle_strict_frames": rect_analytic,
+                      "external_mask_frames": masks, "external_mask_exact_frames": mask_exact,
                       "reference_mosaic_boundary_failures": known_edges,
+                      "reference_rectangle_boundary_failures": rectangle_edges,
                       "stage3_strict_qualified": not failed_temporal,
                       "stage3_strict_failures": failed_temporal}, indent=2))
-    print("[OK] actual VM progress, strict non-boundary frames and exact independent mosaic controls")
+    print("[OK] actual VM progress, strict non-boundary frames, exact independent mosaic and strict rectangle controls")
 
 
 if __name__ == "__main__":
