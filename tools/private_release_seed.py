@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import sleep
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +28,8 @@ SOURCE_ENV = "URGAL_PRIVATE_ASSETS_SEED_SOURCE"
 DRIVE_ID_ENV = "URGAL_PRIVATE_ASSETS_DRIVE_FILE_ID"
 DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{20,120}\Z")
 DRIVE_TIMEOUT = 14 * 60
+UPLOAD_BACKOFF = (1, 3, 5)  # Three attempts total, including the first request.
+MAX_UPLOAD_RETRY_AFTER = 30
 WORKSPACE = "urgal-private-seed-v1"
 UPLOADS = "uploads.github.com"
 
@@ -48,6 +51,11 @@ def _snapshot(rows):
     return tuple(sorted((name, row["id"], row["size"], row.get("digest")) for name, row in rows.items()))
 
 
+class _TransientUpload(Exception):
+    def __init__(self, category, delay=0):
+        self.category, self.delay = category, delay
+
+
 class Draft(v.Release):
     """The published reader stays draft=False; only this exact known draft is admitted."""
     def __init__(self, token, bundle, release_id, *, transit, connection=HTTPSConnection):
@@ -57,13 +65,16 @@ class Draft(v.Release):
         self.tag = _tag(bundle, transit)
         self.snapshot = None
 
-    def assets(self):
+    def _draft_doc(self):
         self._private_repository()
         doc = self._release_doc(f"{v.BASE}/{self.release_id}")
         v._require(type(doc) is dict and doc.get("id") == self.release_id
                    and doc.get("tag_name") == self.tag and doc.get("draft") is True
                    and doc.get("published_at") is None, "DRAFT_IDENTITY")
-        rows = self._asset_rows(doc)
+        return doc
+
+    def assets(self):
+        rows = self._asset_rows(self._draft_doc())
         self.snapshot = _snapshot(rows)
         return rows
 
@@ -125,7 +136,7 @@ class Publisher(v.Release):
         self.created[draft.release_id] = draft
         return draft
 
-    def _upload(self, draft, path, row):
+    def _upload_once(self, draft, path, row):
         self._private_repository()
         self._in_budget()
         name, size, pin = (row[key] for key in ("name", "size", "sha256"))
@@ -156,6 +167,12 @@ class Publisher(v.Release):
                     conn.request("POST", f"{v.BASE}/{draft.release_id}/assets?name={quote(name, safe='')}",
                                  body=Reader(), headers=headers)
                     with conn.getresponse() as response:
+                        if response.status == 429 or 500 <= response.status <= 599:
+                            retry = response.getheader("Retry-After")
+                            delay = (int(retry) if type(retry) is str and retry.isascii()
+                                     and retry.isdecimal() and len(retry) <= 2 else
+                                     MAX_UPLOAD_RETRY_AFTER + 1 if retry is not None else 0)
+                            raise _TransientUpload("UPLOAD_HTTP_TRANSIENT", delay)
                         v._require(response.status == 201 and response.getheader("Content-Encoding") in
                                    (None, "identity"), "UPLOAD_UNVERIFIED")
                         raw = response.read(v.META_LIMIT + 1)
@@ -164,11 +181,77 @@ class Publisher(v.Release):
             v._require(sent == size and digest.hexdigest() == pin and len(raw) <= v.META_LIMIT,
                        "UPLOAD_UNVERIFIED")
             doc = v._json(raw)
+        except TimeoutError:
+            raise _TransientUpload("UPLOAD_TIMEOUT") from None
+        except (ConnectionResetError, BrokenPipeError):
+            raise _TransientUpload("UPLOAD_RESET") from None
         except (OSError, HTTPException):
-            raise v.Refused("UPLOAD_UNAVAILABLE") from None
+            raise _TransientUpload("UPLOAD_TRANSPORT_UNAVAILABLE") from None
         v._require(type(doc) is dict and doc.get("name") == name and doc.get("size") == size
                    and v._size(doc.get("id"), 10**16) and doc.get("state") == "uploaded"
                    and doc.get("digest") in (None, "sha256:" + pin), "UPLOAD_UNVERIFIED")
+        return doc
+
+    def _recover_upload(self, draft, target, accepted):
+        # Unlike the complete Release verifier, this list may have zero or one
+        # asset. Only our exact created draft and already accepted IDs plus this
+        # single current target are admitted. Never overwrite or delete here.
+        self._owned(draft)
+        try:
+            doc = draft._draft_doc()
+        except v.Refused:
+            raise v.Refused("UPLOAD_RECOVERY_UNVERIFIED") from None
+        assets = doc.get("assets")
+        name = target["name"]
+        v._require(type(assets) is list and len(assets) <= len(accepted) + 1, "UPLOAD_CONFLICT")
+        rows, ids = {}, set()
+        for row in assets:
+            v._require(type(row) is dict, "UPLOAD_CONFLICT")
+            key, aid = row.get("name"), row.get("id")
+            v._require(type(key) is str and (key in accepted or key == name) and key not in rows
+                       and v._size(aid, 10**16) and aid not in ids
+                       and row.get("url") == f"https://{v.API}{v.BASE}/assets/{aid}", "UPLOAD_CONFLICT")
+            rows[key] = row
+            ids.add(aid)
+        v._require(set(accepted) <= rows.keys(), "UPLOAD_CONFLICT")
+        for key, prior in accepted.items():
+            observed = rows[key]
+            v._require(observed.get("id") == prior["id"] and observed.get("state") == "uploaded"
+                       and v._size(observed.get("size"), v.LIMIT_PART) and observed["size"] == prior["size"]
+                       and observed.get("digest") == prior["digest"], "UPLOAD_CONFLICT")
+        current = rows.get(name)
+        if current is None:
+            return None
+        if current.get("state") == "starter":
+            # An incomplete asset might still be changing server-side. Do not
+            # delete it or issue a same-name retry; preserve for owner review.
+            raise v.Refused("UPLOAD_PARTIAL")
+        v._require(current.get("state") == "uploaded" and v._size(current.get("size"), v.LIMIT_PART)
+                   and current["size"] == target["size"]
+                   and current.get("digest") == "sha256:" + target["sha256"], "UPLOAD_CONFLICT")
+        return current
+
+    def _upload(self, draft, path, row, accepted):
+        self._owned(draft)
+        for attempt, backoff in enumerate(UPLOAD_BACKOFF):
+            try:
+                return self._upload_once(draft, path, row)
+            except _TransientUpload as error:
+                # Follow a bounded Retry-After. If it is too long or malformed,
+                # stop without launching another request.
+                if error.delay > MAX_UPLOAD_RETRY_AFTER:
+                    raise v.Refused(error.category) from None
+                self._in_budget()
+                sleep(max(backoff, error.delay))
+                self._in_budget()
+                recovered = self._recover_upload(draft, row, accepted)
+                if recovered is not None:
+                    print("PRIVATE_BUNDLE_UPLOAD_RECOVERY=" + error.category + " action=receipt_recovered", flush=True)
+                    return recovered
+                if attempt + 1 == len(UPLOAD_BACKOFF):
+                    raise v.Refused(error.category) from None
+                print("PRIVATE_BUNDLE_UPLOAD_RECOVERY=" + error.category + " action=retry", flush=True)
+        raise AssertionError("upload_retry_loop")
 
     def upload(self, draft, packed, pin):
         self._owned(draft)
@@ -178,8 +261,11 @@ class Publisher(v.Release):
         encrypted, _ = v._parse_manifest(raw, self.bundle)
         rows = [*encrypted["parts"], {"name": "manifest.json", "size": len(raw), "sha256": pin}]
         v._require({p.name for p in packed.iterdir()} == {row["name"] for row in rows}, "RELEASE_ASSETS")
+        accepted = {}
         for row in rows:
-            self._upload(draft, packed / row["name"], row)
+            receipt = self._upload(draft, packed / row["name"], row, accepted)
+            accepted[row["name"]] = {"id": receipt["id"], "size": row["size"],
+                                     "digest": "sha256:" + row["sha256"]}
         remote = draft.assets()
         v._require(set(remote) == {row["name"] for row in rows}
                    and all(remote[row["name"]]["size"] == row["size"]
