@@ -559,10 +559,10 @@ fn write_selbtn_command(c: &mut Code, kinds: [i32; 4], read_flag: i32) {
     c.word(0).word(codes::FM_INT).word(read_flag);
 }
 
-fn write_selbtn_config(dir: &Path, late: bool) -> io::Result<()> {
+fn write_selbtn_config(dir: &Path, late: bool, (width, height): (u32, u32)) -> io::Result<()> {
     let close = if late { "1,500" } else { "0,0" };
     let config = format!(
-        "#SCREEN_SIZE=160,120\r\n#START_SCENE=\"start\",0\r\n#MENU_SCENE=\"start\",0\r\n#SELBTN.CNT=1\r\n#SELBTN.0.BASE_POS=12,12\r\n#SELBTN.0.REP_POS=0,30\r\n#SELBTN.0.OPEN_ANIME=0,0\r\n#SELBTN.0.DECIDE_ANIME=0,0\r\n#SELBTN.0.CLOSE_ANIME={close}\r\n"
+        "#SCREEN_SIZE={width},{height}\r\n#START_SCENE=\"start\",0\r\n#MENU_SCENE=\"start\",0\r\n#SELBTN.CNT=1\r\n#SELBTN.0.BASE_POS=12,12\r\n#SELBTN.0.REP_POS=0,30\r\n#SELBTN.0.OPEN_ANIME=0,0\r\n#SELBTN.0.DECIDE_ANIME=0,0\r\n#SELBTN.0.CLOSE_ANIME={close}\r\n"
     );
     fs::write(dir.join("Gameexe.dat"), gameexe_from_text(&config))
 }
@@ -610,7 +610,7 @@ pub fn write_siglus_selbtn_fixture(dir: &Path, late: bool, wrong_index: bool) ->
     put(&mut body, 7, labels);
     put(&mut body, 8, 3);
     fs::write(dir.join("Scene.pck"), scene_pack(&[("start", body)]))?;
-    write_selbtn_config(dir, late)
+    write_selbtn_config(dir, late, (160, 120))
 }
 
 // Author a script branch that accepts either genuine original slot and
@@ -638,6 +638,17 @@ fn require_selbtn_result(c: &mut Code, labels: &mut Vec<i32>, slots: [i32; 2]) {
 /// The authored program verifies each returned integer, independently of
 /// whichever live action the owned explorer chooses.
 pub fn write_siglus_selbtn_continuous_fixture(dir: &Path, single: bool) -> io::Result<()> {
+    write_siglus_selbtn_authored_fixture(dir, single, (160, 120), 0)
+}
+
+/// Same real native script at an authored resolution and with a normal
+/// timed operation between two selector scopes. No simulated input or frame.
+pub fn write_siglus_selbtn_authored_fixture(
+    dir: &Path,
+    single: bool,
+    size: (u32, u32),
+    delay_ms: i32,
+) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut c = Code::default();
     let mut labels = vec![0i32];
@@ -653,6 +664,9 @@ pub fn write_siglus_selbtn_continuous_fixture(dir: &Path, single: bool) -> io::R
     c.line(42);
     write_selbtn_command(&mut c, if single { [0, 2, 1, 2] } else { [1, 0, 1, 2] }, 0);
     require_selbtn_result(&mut c, &mut labels, if single { [2, 2] } else { [0, 2] });
+    if delay_ms > 0 {
+        c.command(&[codes::ELM_GLOBAL_TIMEWAIT], &[delay_ms]);
+    }
     c.line(43);
     write_selbtn_command(&mut c, if single { [2, 1, 0, 2] } else { [0, 1, 2, 1] }, 1);
     require_selbtn_result(&mut c, &mut labels, if single { [1, 1] } else { [1, 3] });
@@ -675,7 +689,7 @@ pub fn write_siglus_selbtn_continuous_fixture(dir: &Path, single: bool) -> io::R
     put(&mut body, 31, flag_base);
     put(&mut body, 32, 3);
     fs::write(dir.join("Scene.pck"), scene_pack(&[("start", body)]))?;
-    write_selbtn_config(dir, false)
+    write_selbtn_config(dir, false, size)
 }
 
 // ---------------------------------------------------------------------------

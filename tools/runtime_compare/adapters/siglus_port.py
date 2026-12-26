@@ -1,0 +1,105 @@
+"""Ordinary owned Siglus native-wait/selection adapter, no fixture or original.
+
+The trusted caller stages a lawful compatible installation and verifies the
+source/build, including the independently selected resource policy. This
+adapter does not choose a decoder policy, supply resource configuration, or
+attempt to obtain it. Native wait generations and pointer
+rectangles are local receipt evidence, never compared as portable identities.
+"""
+from functools import partial
+import os
+from pathlib import Path
+import re
+import stat
+
+from compare import Refused
+from owned_explorer_pipe import (
+    PROJECT, OWNED_CONTINUATION_ACTIONS, OwnedPort, _check, _prepared_authored_port, _save_scope_entry, start_owned_port,
+)
+
+SIGLUS_AUTHORED_ADAPTER = "siglus_authored_native_owned"
+SCRIPT = "tools/runtime_compare/drivers/siglus_owned_native.gd"
+FLAG = "--siglus-native-owned-v1"
+PREFIX = b"SIGLUS_NATIVE_OWNED_V1 "
+SIGLUS_NATIVE_EVENTS = {
+    "scene.ready": {"fields": {"scene": "str"}},
+    "action.accepted": {"fields": {"name": "str"}},
+    "frame.submitted": {"fields": {"layer": "str", "phase": "str"}},
+}
+_REFUSALS = {
+    "offer": frozenset({"port_boot", "port_offer", "port_game_close"}),
+    "action": frozenset({"port_dispatch", "port_settlement", "port_game_close"}),
+    "closed": frozenset({"port_close", "port_game_close"}),
+}
+
+
+def _state(value):
+    _check(type(value) is dict and value.keys() == {"scene"} and value["scene"] in ("hard_decide", "native_selbtn"))
+    return {"event": "scene.ready", "t_us": 0, "fields": value}
+
+
+def _verify_saves(root):
+    # Ordinary launcher installation sandbox, isolated from the input data.
+    # Verify ownership metadata only; no save contents enter the trace.
+    with os.scandir(root) as installations:
+        entry = next(installations, None)
+        if (entry is None or re.fullmatch(r"siglus_title-[0-9a-f]{32}", entry.name) is None
+                or next(installations, None) is not None):
+            raise Refused("owned_save_scope")
+    directory = Path(entry.path)
+    _save_scope_entry(directory, stat.S_ISDIR)
+    with os.scandir(directory) as files:
+        for entry in files:
+            if _save_scope_entry(Path(entry.path), stat.S_ISREG).st_nlink != 1:
+                raise Refused("owned_save_scope")
+
+
+class SiglusAuthoredPort(OwnedPort):
+    MAX_RECORD_BYTES = 8192
+
+    def _admit_codes(self, state, enabled):
+        _check(type(enabled) is list and len(enabled) <= 96 and all(type(name) is str for name in enabled)
+               and enabled == sorted(set(enabled)))
+        if state["fields"]["scene"] == "hard_decide":
+            _check(set(enabled) <= {"advance_key", "advance_pointer"})
+        else:
+            _check(all(re.fullmatch(r"select_choice_(?:0|[1-9][0-9]{0,2})", name) is not None
+                       and int(name.rsplit("_", 1)[1]) < 128 for name in enabled))
+        # Same shared dynamic owned wire, current offer ordinal only. Never
+        # send a compressed selector result or use a global fixed slot list.
+        return {name: f"@{index:02d}".encode("ascii") for index, name in enumerate(enabled)}
+
+    def _media_fields(self, action):
+        return {"post_action"} if action is not None else set()
+
+    def _window(self, state, row, action, media):
+        if action is None:
+            self.frame_evidence = []
+            return (state,)
+        packet = row["post_action"]
+        _check(type(packet) is dict and packet.keys() == {"frame_us", "settled_us", "native_steps", "width", "height"}
+               and all(type(value) is int for value in packet.values())
+               and 0 <= packet["frame_us"] <= packet["settled_us"] <= 30_000_000
+               and 1 <= packet["native_steps"] <= 2**53-1
+               and all(1 <= packet[dimension] <= 16384 for dimension in ("width", "height")))
+        self.frame_evidence.append(dict(packet))
+        # A real CPU submission, not exact visible/GPU pixels, not audio
+        # coverage or time parity. The shared profile has no timing threshold.
+        frame = {"event": "frame.submitted", "t_us": packet["frame_us"],
+                 "fields": {"layer": "cpu_canvas_submit", "phase": "fresh_successor"}}
+        return frame, {**state, "t_us": packet["settled_us"]}
+
+
+def start_siglus_authored_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None):
+    """Run the ordinary launcher for an independently admitted game directory.
+
+    Only a resolved actual native hard-wait or selection scope is admitted;
+    readiness does not imply title identification or general game coverage.
+    Caller verifies the independently admitted production build and resource policy.
+    """
+    _check(profile.get("events") == SIGLUS_NATIVE_EVENTS)
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           SIGLUS_AUTHORED_ADAPTER)
+    return start_owned_port(godot, project, SCRIPT, FLAG, (f"--game-dir={game.as_posix()}",), header, PREFIX,
+                            {}, _state, session_factory=partial(SiglusAuthoredPort, closed_refusals=_REFUSALS),
+                            action_limit=OWNED_CONTINUATION_ACTIONS, timeout=30, progress=progress, verify_saves=_verify_saves)

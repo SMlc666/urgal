@@ -3,6 +3,7 @@ extends SceneTree
 ## renderer oracle, and do not infer acceptance from C ABI enqueue success.
 
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
+const NativeObservation := preload("res://tools/runtime_compare/drivers/siglus_native_observation.gd")
 const WIRE := preload("res://tools/runtime_compare/drivers/owned_explorer_wire.gd")
 const MIXER := preload("res://tools/runtime_compare/drivers/owned_mixer_window.gd")
 const CANVAS := preload("res://tools/runtime_compare/drivers/owned_canvas_window.gd")
@@ -99,23 +100,8 @@ func _tick_state() -> String:
 
 # Read the native record only on its exact independently submitted frame.
 func _native_tick(image: Image, frame: int) -> String:
-	var encoded := String(engine.core_host.call("observe_input_json"))
-	if encoded.is_empty():
-		return ""
-	var raw: Variant = JSON.parse_string(encoded)
-	if not raw is Dictionary or raw.size() != 7:
-		return ""
-	for key in ["schema", "frame", "scope", "offers", "consumed", "wait_sequence", "consumed_wait_sequence"]:
-		var value: Variant = raw.get(key)
-		if (typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT) or not is_finite(float(value)) \
-				or value < 0 or value > 9007199254740991 or float(int(value)) != float(value):
-			return ""
-		raw[key] = int(value)
-	if raw.schema != 1 or raw.frame != frame or raw.scope not in [0, 1] or raw.offers > 3 or raw.consumed not in [0, 1, 2] \
-			or ((raw.consumed == 0) != (raw.consumed_wait_sequence == 0)):
-		return ""
-	if (raw.scope == 0 and (raw.wait_sequence != 0 or raw.offers != 0)) \
-			or (raw.scope == 1 and raw.wait_sequence == 0):
+	var raw := NativeObservation.read_input(engine.core_host, frame)
+	if raw.is_empty():
 		return ""
 	var hard_release := not _native_expected.is_empty()
 	if _native_expected.is_empty():
@@ -188,42 +174,7 @@ func _native_tick(image: Image, frame: int) -> String:
 
 
 func _read_selection(frame: int, size: Vector2i) -> Dictionary:
-	if not engine.core_host.has_method("observe_selbtn_json"):
-		return {}
-	var encoded := String(engine.core_host.call("observe_selbtn_json"))
-	if encoded.is_empty():
-		return {}
-	var raw: Variant = JSON.parse_string(encoded)
-	if not raw is Dictionary or raw.size() != 10 or not raw.get("choices") is Array:
-		return {}
-	for key in ["schema", "frame", "scope", "wait_sequence", "held_slot", "delivered_sequence", "delivered_slot", "consumed_sequence", "consumed_slot"]:
-		var value: Variant = raw.get(key)
-		if typeof(value) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(float(value)) \
-				or value < 0 or value > 9007199254740991 or float(int(value)) != float(value):
-			return {}
-		raw[key] = int(value)
-	if raw.schema != 1 or raw.frame != frame or raw.scope not in [0, 1, 2] \
-			or (raw.scope == 0) != (raw.wait_sequence == 0) or raw.choices.size() > 128 \
-			or (raw.scope != 1 and not raw.choices.is_empty()) \
-			or (raw.scope == 2 and raw.held_slot >= 128) or (raw.scope != 2 and raw.held_slot != 0) \
-			or (raw.delivered_sequence == 0 and raw.delivered_slot != 0) or raw.delivered_slot >= 128 \
-			or (raw.consumed_sequence == 0 and raw.consumed_slot != 0) \
-			or (raw.consumed_sequence != 0 and (raw.consumed_sequence != raw.delivered_sequence or raw.consumed_slot != raw.delivered_slot)):
-		return {}
-	var previous := -1
-	for choice: Variant in raw.choices:
-		if not choice is Array or choice.size() != 5:
-			return {}
-		for i in range(5):
-			if typeof(choice[i]) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(float(choice[i])) \
-					or choice[i] < 0 or choice[i] > 16384 or float(int(choice[i])) != float(choice[i]):
-				return {}
-			choice[i] = int(choice[i])
-		if choice[0] <= previous or choice[0] >= 128 or choice[1] >= choice[3] or choice[2] >= choice[4] \
-				or choice[3] > size.x or choice[4] > size.y:
-			return {}
-		previous = choice[0]
-	return raw
+	return NativeObservation.read_selection(engine.core_host, frame, size)
 
 
 func _codes() -> Dictionary:
@@ -240,18 +191,8 @@ func _selection_gesture(action: String, pressed: bool) -> bool:
 		if not _selbtn_held.is_empty() or not _selbtn_offer.get("rows", {}).has(slot):
 			return false
 		var row: Array = _selbtn_offer.rows[slot]
-		var rect := fb.get_global_rect()
-		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
-			return false
-		# Invert the actual aspect-preserving TextureRect mapping, not a
-		# stretch across letterboxed bars. Check the normal mapping back to
-		# the intended interior game pixel before sending any input.
-		var center := Vector2i(floori((row[1] + row[3]) * 0.5), floori((row[2] + row[4]) * 0.5))
-		var logical := Vector2(fb.logical_size)
-		var scale_factor := minf(rect.size.x / logical.x, rect.size.y / logical.y)
-		var offset := rect.position + (rect.size - logical * scale_factor) * 0.5
-		var position := offset + (Vector2(center) + Vector2(0.5, 0.5)) * scale_factor
-		if fb.screen_to_logical(position) != center:
+		var position: Variant = NativeObservation.choice_position(fb, row)
+		if position == null:
 			return false
 		_selbtn_held = {"sequence": _selbtn_offer.sequence, "slot": slot, "position": position}
 	elif _selbtn_held.is_empty() or _selbtn_held.slot != slot:

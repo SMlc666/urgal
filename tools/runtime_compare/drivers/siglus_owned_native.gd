@@ -1,0 +1,256 @@
+extends SceneTree
+## Normal owned Siglus launcher: native wait/catalog, owned input, fresh CPU
+## submission. Ordinary process deltas, authored resolution, no fixture colors
+## or assumed mixer cue. Unobserved waits/media never become terminal/equal.
+const LAUNCHER := preload("res://scenes/urgal_main.tscn")
+const WIRE := preload("res://tools/runtime_compare/drivers/owned_explorer_wire.gd")
+const NativeObservation := preload("res://tools/runtime_compare/drivers/siglus_native_observation.gd")
+const RETIREMENT := preload("res://tests/fixture_audio_retirement.gd")
+const PREFIX := "SIGLUS_NATIVE_OWNED_V1 "
+const FLAG := "--siglus-native-owned-v1"
+const WAIT_MS := 15_000
+const BITS := {"advance_key": 1, "advance_pointer": 2}
+var launcher: UrgalLauncher
+var engine: UrgalSiglusEngine
+var fb: UrgalFramebuffer
+var sample := {}
+var ready := {}
+var ticket := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _owned() -> bool:
+	return is_instance_valid(launcher) and is_instance_valid(engine) and launcher.active_engine == engine \
+		and is_instance_valid(fb) and engine.framebuffer == fb and engine.core_host != null \
+		and bool(engine.core_host.call("is_instance_active")) and engine.last_step_flags >= 0
+
+
+# Observe the last real CPU texture submission of each native step. The
+# initial/resized allocation can also submit within the step; it is never
+# published as the settled frame before the ordinary process tick completes.
+func _submitted(sequence: int, stamp: int, image: Image) -> void:
+	sample = {}
+	if not _owned() or engine.resolved_render_mode != engine.RENDER_MODE_CPU_FRAMEBUFFER \
+			or (engine.last_step_flags & engine.FRAME_DIRTY) == 0 \
+			or (engine.last_step_flags & engine.CPU_FRAME_OMITS_EMOTE) != 0 \
+			or image == null or image.get_size() != fb.logical_size or image.get_format() != Image.FORMAT_RGBA8:
+		return
+	var frame := int(engine.core_host.call("get_frame_index"))
+	var hard := NativeObservation.read_input(engine.core_host, frame)
+	var selection := NativeObservation.read_selection(engine.core_host, frame, image.get_size())
+	if not hard.is_empty() and not selection.is_empty():
+		sample = {"frame": frame, "sequence": sequence, "stamp": stamp, "size": image.get_size(),
+			"hard": hard, "selection": selection}
+
+
+func _current() -> bool:
+	return _owned() and not sample.is_empty() and sample.sequence == fb.perf_submit_sequence \
+		and sample.frame == int(engine.core_host.call("get_frame_index"))
+
+
+func _next_frame(prior: int, deadline: int, contiguous: bool) -> Dictionary:
+	while _owned() and Time.get_ticks_msec() < deadline:
+		if _current() and sample.frame > prior:
+			return sample if not contiguous or sample.frame == prior + 1 else {}
+		await process_frame # launcher._process runs naturally; never drive a synthetic tick.
+	return {}
+
+
+static func _no_receipt(row: Dictionary) -> bool:
+	return row.hard.consumed == 0 and row.selection.delivered_sequence == 0 and row.selection.consumed_sequence == 0
+
+
+static func _offer(row: Dictionary) -> Dictionary:
+	if row.is_empty():
+		return {}
+	var hard: Dictionary = row.hard
+	var selection: Dictionary = row.selection
+	var actions := PackedStringArray()
+	var choices := {}
+	var scene := ""
+	var generation := 0
+	if hard.scope == 1 and selection.scope == 0:
+		scene = "hard_decide"
+		generation = hard.wait_sequence
+		for action: String in BITS:
+			if hard.offers & int(BITS[action]):
+				actions.append(action)
+	elif hard.scope == 0 and selection.scope == 1:
+		scene = "native_selbtn"
+		generation = selection.wait_sequence
+		for choice: Array in selection.choices:
+			var action := "select_choice_%d" % int(choice[0])
+			choices[action] = choice
+			actions.append(action)
+	if scene.is_empty() or actions.size() > WIRE.MAX_DYNAMIC_CANDIDATES:
+		return {} # Never invent a destination or compress the actual result slots.
+	actions.sort()
+	return {"scene": scene, "generation": generation, "actions": actions, "choices": choices}
+
+
+static func _new_occurrence(offer: Dictionary, old: Dictionary) -> bool:
+	# Native generation counters are local to distinct domains, not portable
+	# semantic labels. Only the in-process receipt uses them.
+	return not offer.is_empty() and (old.is_empty() or offer.scene != old.scene \
+		or offer.generation > old.generation)
+
+
+func _settle(first: Dictionary, old: Dictionary, deadline: int, consumed: bool) -> Dictionary:
+	var row := first
+	var prior_offer := {}
+	var first_row := true
+	while not row.is_empty():
+		if not (first_row and consumed) and not _no_receipt(row):
+			return {}
+		var offer := _offer(row)
+		if _new_occurrence(offer, old):
+			if offer == prior_offer:
+				return {"offer": offer, "sample": row}
+			prior_offer = offer
+		else:
+			prior_offer = {}
+		first_row = false
+		row = await _next_frame(row.frame, deadline, true)
+	return {}
+
+
+func observe() -> Dictionary:
+	if not _current() or ready.is_empty() or not _no_receipt(sample) or _offer(sample) != ready:
+		return {}
+	return {"state": {"scene": ready.scene}, "ticket": ticket, "candidates": ready.actions,
+		"catalog_complete": false}
+
+
+func _gesture(action: String, position: Variant, pressed: bool) -> bool:
+	if not _owned():
+		return false
+	if action == "advance_key":
+		var key := InputEventKey.new()
+		key.keycode = KEY_ENTER
+		key.pressed = pressed
+		return engine.host_input(key)
+	if not position is Vector2:
+		return false
+	var click := InputEventMouseButton.new()
+	click.position = position
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = pressed
+	return engine.host_input(click)
+
+
+static func _held(row: Dictionary, old: Dictionary, action: String) -> bool:
+	if row.is_empty() or not _no_receipt(row):
+		return false
+	if old.scene == "hard_decide":
+		return _offer(row) == old
+	return row.hard.scope == 0 and row.selection.scope == 2 \
+		and row.selection.wait_sequence == old.generation \
+		and row.selection.held_slot == int(old.choices[action][0])
+
+
+static func _consumed(row: Dictionary, old: Dictionary, action: String) -> bool:
+	if row.is_empty():
+		return false
+	if old.scene == "hard_decide":
+		return row.hard.consumed == BITS[action] and row.hard.consumed_wait_sequence == old.generation \
+			and row.selection.delivered_sequence == 0 and row.selection.consumed_sequence == 0
+	var slot := int(old.choices[action][0])
+	return row.hard.consumed == 0 and row.selection.delivered_sequence == old.generation \
+		and row.selection.consumed_sequence == old.generation and row.selection.delivered_slot == slot \
+		and row.selection.consumed_slot == slot
+
+
+func submit(lease: int, action: String) -> Dictionary:
+	var view := observe()
+	if view.is_empty() or lease != ticket or action not in view.candidates:
+		return {}
+	var old := ready
+	var position: Variant = null
+	if old.scene == "native_selbtn":
+		position = NativeObservation.choice_position(fb, old.choices[action])
+	elif action == "advance_pointer":
+		# The native ABI admits this only inside its control-free pointer scope.
+		position = fb.get_global_rect().get_center()
+		if fb.screen_to_logical(position).x < 0:
+			return {}
+	if action != "advance_key" and position == null:
+		return {}
+	var deadline := Time.get_ticks_msec() + WAIT_MS
+	var before: int = sample.frame
+	if not _gesture(action, position, true):
+		return {}
+	var held := await _next_frame(before, deadline, true)
+	if not _held(held, old, action) or not _gesture(action, position, false):
+		return {} # Do not release into a different owner or retry a stale action.
+	var receipt := await _next_frame(held.frame, deadline, true)
+	if not _consumed(receipt, old, action):
+		return {} # Delivery without the actual VM return is not acceptance.
+	var reached := await _settle(receipt, old, deadline, true)
+	if reached.is_empty():
+		return {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+	ready = reached.offer
+	ticket += 1
+	var final: Dictionary = reached.sample
+	return {"kind": "action", "accepted": action, "state": {"scene": ready.scene},
+		"post_action": {"frame_us": int(final.stamp) - int(receipt.stamp),
+			"settled_us": Time.get_ticks_usec() - int(receipt.stamp), "native_steps": int(final.frame) - int(receipt.frame),
+			"width": final.size.x, "height": final.size.y}}
+
+
+static func _project(state: Dictionary) -> Dictionary:
+	return state if state.get("scene") in ["hard_decide", "native_selbtn"] else {}
+
+
+static func _post(receipt: Dictionary, _view: Dictionary) -> Dictionary:
+	return receipt.get("post_action", {})
+
+
+func _run() -> void:
+	var args := OS.get_cmdline_user_args()
+	if args.size() != 3 or args[0] != FLAG or not WIRE.is_nonce(args[1]) or not args[2].begins_with("--game-dir="):
+		quit(2)
+		return
+	var diagnostic := {"step": 0, "phase": "port_boot"}
+	var saves := OS.get_environment("URGAL_OWNED_EXPLORER_SAVE_DIR").rstrip("/")
+	if saves.is_empty() or not saves.is_absolute_path() or not DirAccess.dir_exists_absolute(saves) \
+			or not DirAccess.get_directories_at(saves).is_empty() or not DirAccess.get_files_at(saves).is_empty():
+		quit(2)
+		return
+	launcher = LAUNCHER.instantiate() as UrgalLauncher
+	launcher.save_root = saves # Existing ordinary installation sandbox; caller owns the empty root.
+	root.add_child(launcher) # Existing --game-dir ordinary entry, with normal process callbacks.
+	engine = launcher.active_engine as UrgalSiglusEngine
+	var step := -1
+	var retirement := RETIREMENT.new()
+	var playback_bound := false
+	if engine != null and engine.detected_family == "siglus" and engine.framebuffer != null \
+			and engine.active_patches.is_empty() and engine.get_runtime_status().core_name == "urgal_siglus_core" \
+			and engine.save_sandbox != null and engine.save_sandbox.root_dir == saves:
+		fb = engine.framebuffer
+		playback_bound = retirement.watch(engine._audio_player)
+		fb.canvas_submitted.connect(_submitted)
+		WIRE.mark_failure(diagnostic, 0, "port_offer")
+		var deadline := Time.get_ticks_msec() + WAIT_MS
+		# Natural title/story startup may render many frames before an admitted
+		# native wait. Walk those frames without ever dispatching an input.
+		var first := await _next_frame(-1, deadline, false)
+		var initial := await _settle(first, {}, deadline, false)
+		if not initial.is_empty():
+			ready = initial.offer
+			step = await WIRE.serve(self, args[1], PREFIX, {}, _project, Callable(), Callable(),
+				PackedStringArray(), WIRE.CONTINUATION_ACTIONS, diagnostic, false, Callable(), _post,
+				false, Callable(), true)
+		if is_instance_valid(fb) and fb.canvas_submitted.is_connected(_submitted):
+			fb.canvas_submitted.disconnect(_submitted)
+	launcher.stop_game()
+	var clean: bool = playback_bound and launcher.active_engine == null and await retirement.wait_for_all(self)
+	if step < 0 or not clean:
+		if not clean and diagnostic.phase != "port_boot":
+			WIRE.mark_failure(diagnostic, diagnostic.step, "port_game_close")
+		print(PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1], "step": diagnostic.step, "phase": diagnostic.phase}))
+		quit(2)
+	else:
+		WIRE.finish(self, PREFIX, args[1], step, true)

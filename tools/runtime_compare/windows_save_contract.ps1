@@ -1,9 +1,11 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$Scratch, [switch]$CheckSiglus,
-    [switch]$PrepareStrictSiglus)
+    [switch]$PrepareStrictSiglus, [switch]$PrepareNormalSiglus)
 
 $ErrorActionPreference = 'Stop'
-if ($CheckSiglus -and $PrepareStrictSiglus) { throw 'Choose one Windows Siglus mode.' }
+if (($CheckSiglus -and ($PrepareStrictSiglus -or $PrepareNormalSiglus)) -or
+    ($PrepareStrictSiglus -and $PrepareNormalSiglus)) { throw 'Choose one Windows Siglus mode.' }
+$prepareSiglus = $PrepareStrictSiglus -or $PrepareNormalSiglus
 $prepared = $false
 $workspace = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $Scratch = [System.IO.Path]::GetFullPath($Scratch)
@@ -56,7 +58,7 @@ try {
     & cmake -S native -B $build -A x64 -DURGAL_CODEC_USE_HIGHWAY=OFF -DBUILD_TESTING=ON
     Require-Success 'Configure Windows native bridge'
     $targets = @('urgal_native')
-    if (-not $PrepareStrictSiglus) { $targets += 'test_entis_codec' }
+    if (-not $prepareSiglus) { $targets += 'test_entis_codec' }
     & cmake --build $build --config Release --target @targets --parallel 4
     Require-Success 'Build Windows native bridge'
 
@@ -78,12 +80,17 @@ try {
         Require-Success 'Check production core export'
     }
 
-    if ($PrepareStrictSiglus) {
-        # The same reviewed normal product build, before private inputs are
-        # supplied. Only this explicit opt-in excludes automatic recovery.
-        Build-SiglusCore -Strict
+    if ($prepareSiglus) {
+        # Reuse the same product build helper before private inputs exist.
+        # The ordinary mode is exactly the default production build; configured-
+        # only remains a separate explicit mode. Neither branch runs game data.
+        Build-SiglusCore -Strict:$PrepareStrictSiglus
         $prepared = $true
-        Write-Output 'WINDOWS_SIGLUS_CONFIGURED_CORE=PASS EXPORT=VERIFIED ORIGINAL_DATA=NOT_RUN'
+        if ($PrepareStrictSiglus) {
+            Write-Output 'WINDOWS_SIGLUS_CONFIGURED_CORE=PASS EXPORT=VERIFIED ORIGINAL_DATA=NOT_RUN'
+        } else {
+            Write-Output 'WINDOWS_SIGLUS_PRODUCT_CORE=PASS EXPORT=VERIFIED ORIGINAL_DATA=NOT_RUN'
+        }
         return
     }
 
@@ -151,6 +158,7 @@ try {
         $env:URGAL_WINDOWS_SIGLUS_GODOT = Join-Path $godotRoot 'Godot_v4.7-stable_win64.exe'
         $env:URGAL_WINDOWS_SIGLUS_FIXTURE = $game
         $env:URGAL_WINDOWS_SIGLUS_WORKSPACE = $workspace
+        $env:URGAL_WINDOWS_SIGLUS_PRODUCT = 'true'
         $PSNativeCommandUseErrorActionPreference = $false
         $receipt = & py -3.12 -B -m unittest discover -s tools/runtime_compare -p test_windows_client_pixels.py 2>&1
         $code = $LASTEXITCODE
@@ -159,8 +167,12 @@ try {
         if (-not ($receipt | Where-Object { $_.ToString() -cmatch '^WINDOWS_SIGLUS_NORMAL=PASS CORE_EXPORT=VERIFIED LAUNCHER=RUNNING VIEWPORT_RECT=VISIBLE OPTICAL_RECT=(VISIBLE|NOT_OBSERVED) ORIGINAL_DATA=NOT_RUN$' })) {
             throw 'Ordinary graphical Windows Siglus launch did not emit its required receipt.'
         }
-        # Exercise the exact same configured-only DLL and ordinary port
-        # worker used by the private opt-in, with authored silent fixtures.
+        if (-not ($receipt | Where-Object { $_.ToString() -ceq 'WINDOWS_SIGLUS_PRODUCT_PORT=PASS NORMAL=RUNNING FIXTURE_UNCHANGED=PASS ORIGINAL_DATA=NOT_RUN' })) {
+            throw 'Ordinary production Windows port worker did not prove generated startup.'
+        }
+        Remove-Item Env:URGAL_WINDOWS_SIGLUS_PRODUCT
+        # Independently keep the configured-only resource contract on the
+        # same ordinary worker with authored silent fixtures.
         Build-SiglusCore -Strict
         $env:URGAL_WINDOWS_SIGLUS_STRICT = 'true'
         Push-Location -LiteralPath (Join-Path $workspace 'tools/runtime_compare')
