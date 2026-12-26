@@ -134,3 +134,32 @@ legacy/cache title lane and other profiles keep normal startup. No
 additional workflow or dispatch input is introduced. No original
 process was run in this investigation; an actual skip is still
 required for dynamic acceptance.
+
+## Queued mouse input, independent of the hidden movie cursor
+
+The exact same original startup path deliberately hides the software
+cursor: `4214D6` sets EDX=-1 and `4214DB` calls `419668`.
+The movie loop processes the real input queue at `421590` and calls
+its alternate presentation routine via `42159D -> 41B480`; an
+ordinary cursor-rendered position is not guaranteed here. Hypatia
++32C/+330 are cursor-draw origins (see shared
+[ordinary queue contract](HY_UI_PUMP_WIRE.md)), not the mouse-event
+payload. The previously required rendered cursor coordinate therefore
+does not establish opening-panel hit validity. In #680 all seven real
+startup offers were observed but all seven hover checks timed out;
+the unchanged natural fallback reached fresh Title in every visit.
+
+The startup-only lease now receives the same ordinary type-zero
+queued root move as the generic menu path: `416D68 -> 4D82E4`, exact
+return `416D6D`, actual root/thread/client coordinates and boolean
+return, current front MoviePanel/owner binding at both exact move
+entry and return, actual +58 selection, and the
+closed startup queue. A bounded wait resolves at that queue closure,
+not an arbitrary inter-pump polling gap. The current bound MoviePanel
+mouse-down receiver, actual ordinary callback/playing 1->0,
+mandatory physical up and independent fresh Title remain unchanged.
+Wrong coordinates, withheld/unconsumed move, stale geometry or an
+expired/unclosed wait do not authorize a click. No cursor-field write,
+alternate game route, video skip by memory mutation or content
+inspection. These conditions are source and generated-fixture
+verified; the actual #680 hover failures are not yet proven fixed.

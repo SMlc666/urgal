@@ -9,6 +9,7 @@ function hySrControlCatalog() {
     const read16 = p => u8(p) | (u8(p + 1) << 8);
     let wanted = null, snapshot = null, observation = 0, watched = null, result = null, pump = null;
     let pointRefusal = null;
+    const pointWait=hySrClosedWait(null),hitWait=hySrClosedWait(false);
     let story = null, advancing = null, nextStory = null, storyRevoked = false;
     const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
     function abandonStory() {
@@ -22,8 +23,12 @@ function hySrControlCatalog() {
     function retireWatch(reason) {
         // A refused, never-delivered grant is different from a pending
         // pump. Retain only the existing watch's finite terminal outcome.
-        if (watched && !watched.pointDelivered)
-            pointRefusal={generation:watched.view.generation,refused:reason};
+        if (watched) {
+            const generation=watched.view.generation;
+            if (!watched.pointDelivered) pointRefusal={generation,refused:reason};
+            pointWait.finish(generation,pointRefusal?.generation===generation?pointRefusal:null);
+            hitWait.finish(generation,false);
+        }
         if (watched?.target.story) abandonStory(); else watched=null;
     }
     function storyView(s) {
@@ -319,21 +324,39 @@ function hySrControlCatalog() {
         // A previously armed candidate must not inherit a new center.
         return sameFields(expected.point,[Math.floor((l+r)/2),Math.floor((t+b)/2)]);
     }
-    function hit(w) {
+    function route(w,closed=true,selected=true) {
         const {view, target} = w;
         const chain = target.chain;
+        if (!scope(view.owner,view.hyp,view.thread) || u32(view.hyp+0x14c)!==view.window
+            || u32(view.hyp+0x4d8)!==chain[0]) return false;
         if (target.story) {
             if (chain.some(p=>u32(p+0x54)!==0)) return null;
-            const seen=story?.readWait(context(view.owner,view.hyp,view.thread));
-            if (!seen || !sameFields(seen.witness,target.story.witness) || u32(seen.panel+0x58)!==0) return false;
+            const ctx=context(view.owner,view.hyp,view.thread);
+            const seen=closed ? story?.readWait(ctx) : story?.readMoveWait(ctx);
+            if (!seen || !sameFields(seen.witness,target.story.witness)) return false;
+            if (selected && u32(seen.panel+0x58)!==0) return false;
         } else {
             if (!bindingCurrent(target, view, target.identity[0])) return false;
             if (chain.some(p => u32(p + 0x54) !== 0)) return null;  // A real hold is neither an idle hit nor a miss.
         }
-        const shift = (u32(view.hyp + 0x328) | 0) >= 4 ? 15 : 0;
-        const x = (u32(view.hyp + 0x32c) | 0) + shift, y = (u32(view.hyp + 0x330) | 0) + shift;
-        return x === target.point[0] && y === target.point[1]
-            && chain.slice(0,-1).every((p, i) => u32(p + 0x58) === chain[i+1]);
+        return !selected || chain.slice(0,-1).every((p, i) => u32(p + 0x58) === chain[i+1]);
+    }
+    function pointNow(generation) {
+        const w=watched;
+        if (pointRefusal?.generation===generation) return pointRefusal;
+        if (pump || !w?.armed || w.view.generation!==generation || Date.now()>w.deadline) return null;
+        w.pointDelivered=true;
+        return {generation,point:w.target.point,window:w.view.window};
+    }
+    function hitNow(generation) {
+        return !pump && watched!==null && watched.view.generation===generation && watched.hit && Date.now()<=watched.deadline;
+    }
+    function finishPoint(w,thread) {
+        if (!w || !pointWait.has(w.view.generation)) return;
+        // A previously armed but not yet returned grant must still have
+        // the exact current selected binding/point in this closed pump.
+        if (!freshWatch(w,thread)) { retireWatch('armed_binding_lost'); return; }
+        pointWait.finish(w.view.generation,()=>pointNow(w.view.generation));
     }
     return {
         install(expectedPath) {
@@ -400,12 +423,13 @@ function hySrControlCatalog() {
                     && !bindingCurrent(watched.target,watched.view,watched.target.identity[0]))
                     retireWatch('armed_binding_lost');
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
-                return pump = {ctx,view, request:wanted, watch:watched, armView, beforeHit:watched?.armed ? hit(watched) : null,
+                return pump = {ctx,view, request:wanted, watch:watched, armView, move:null,moveSeen:false,
                     advancing,storyEntry,hit:false, returned:false, bad:false};
             } catch (_) { this.invalidate(); return null; }
         },
         invalidate() {
             if (pump) pump.bad = true;
+            if (watched?.armed) retireWatch(pump?'pump_unclosed':'scope_lost');
             abandonStory();
             snapshot = null;
             if (wanted?.prior) wanted = null;
@@ -443,6 +467,7 @@ function hySrControlCatalog() {
                         watched.view={...closed,generation:watched.view.generation};
                         watched.target=selected;
                         watched.armed=true;
+                        finishPoint(watched,thread);
                     } else retireWatch(ending.refused ?? 'arm_point_moved');
                     return;
                 }
@@ -455,18 +480,19 @@ function hySrControlCatalog() {
                         && !bindingCurrent(watched.target,watched.view,watched.target.identity[0])) {
                         retireWatch('armed_binding_lost'); return;
                     }
-                    const afterHit = hit(watched);
-                    if (!watched.target.story && afterHit===true && !freshWatch(watched,thread)) {
-                        // The idle hover must still be admitted by the same
-                        // typed control catalog before the ordinary gesture.
+                    if (p.move) { retireWatch('pump_unclosed'); return; }
+                    const afterRoute = route(watched);
+                    if (afterRoute===true && !freshWatch(watched,thread)) {
                         retireWatch('armed_binding_lost'); return;
                     }
-                    if (afterHit === false) watched.hit = false;
-                    // A matching idle route can already be present when
-                    // the watch arms. Require another closed idle pump, not
-                    // an artificial hover transition; a held input (null)
-                    // cannot supply this fresh hit.
-                    if (p.beforeHit !== null && afterHit === true) watched.hit = true;
+                    if (afterRoute!==true) watched.hit=false;
+                    // Only an ordinary queued root move in this generation,
+                    // closed in this pump, may establish a fresh idle hit.
+                    // Earlier closed moves survive an empty queue only while
+                    // the typed route/point remains the same.
+                    else if (p.moveSeen) watched.hit=true;
+                    finishPoint(watched,thread);
+                    if (watched && hitNow(watched.view.generation)) hitWait.finish(watched.view.generation,true);
                 }
                 if (p.hit && p.watch === watched) {
                     const closed=p.returned && thread===p.watch.view.thread && Date.now()<=p.watch.deadline
@@ -516,17 +542,42 @@ function hySrControlCatalog() {
             watched = {view, target, id, armed:false, hit:false, pointDelivered:false, deadline:Date.now() + 4000};
             return true;
         },
-        point(generation) {
-            const w = watched;
-            // Owned transport only, not enough to authorize a click. The
-            // normal host must independently recheck HWND and native hover.
-            if (pointRefusal?.generation === generation) return pointRefusal;
-            if (pump || !w?.armed || w.view.generation !== generation || Date.now() > w.deadline) return null;
-            w.pointDelivered=true;
-            return {generation, point:w.target.point, window:w.view.window};
+        moveEnter(event) {
+            const p=pump,w=p?.watch;
+            if (!w?.armed || !w.pointDelivered || w!==watched || p.bad) return null;
+            w.hit=false;p.moveSeen=false;
+            if (p.move) {p.bad=true;return null;}
+            try {
+                if (!event || event.thread!==w.view.thread || event.root!==w.view.root
+                    || !sameFields(event.point,w.target.point) || Date.now()>w.deadline
+                    // A legitimate move starts before this route is
+                    // selected. It must nevertheless start on the exact
+                    // current typed binding, not an ABA-restored one.
+                    || route(w,false,false)!==true) return null;
+                return p.move={p,w};
+            } catch (_) { p.bad=true; return null; }
         },
-        confirmedHit(generation) {
-            return !pump && watched !== null && watched.view.generation === generation && watched.hit && Date.now() <= watched.deadline;
+        moveLeave(proof,thread,consumed) {
+            const p=proof?.p,w=proof?.w;
+            if (!p || p!==pump || p.move!==proof) return;
+            p.move=null;
+            try {
+                if (!p.bad && w===watched && thread===w.view.thread && consumed
+                    && route(w,false)===true) p.moveSeen=true;
+                // The queue may still contain the remaining ordinary
+                // events here. Full catalog/VM idle qualification belongs
+                // to the subsequent pump closure, not this handler.
+            } catch (_) { p.bad=true; }
+        },
+        point(generation,waitMs=null) {
+            const immediate=pointNow(generation);
+            if (immediate!==null || waitMs===null || watched?.view.generation!==generation) return immediate;
+            return pointWait.wait(generation,waitMs);
+        },
+        confirmedHit(generation,waitMs=null) {
+            const immediate=hitNow(generation);
+            if (immediate || waitMs===null || watched?.view.generation!==generation || !watched.pointDelivered) return immediate;
+            return hitWait.wait(generation,waitMs);
         },
         result: () => result
     };

@@ -46,14 +46,14 @@ function hySrStoryWaitProfile(m) {
         }
         if (!seen.has(child) || (front && child !== activeFront)) fail();
     }
-    function read(ctx, down=false) {
+    function read(ctx, down=false, inMove=false) {
         const s = scope(ctx);
         if (!s) return null;
         const {avg,vm,sub,hyp} = s, site = cursor();
         if (u8(avg+0x55) !== 3 || u8(SNAP) !== 1 || !running() || u8(vm+0x64) !== 1
             || site[0] > 0x7fffffff || site[2] >= u32(vm+0x44) || u32(vm+0x20) > 0x7fffffff
             || [0x81,0x82,0x83,0x84].some(off => u8(avg+off) !== 0) || u8(0x5e13d9) !== 0
-            || (!down && u32(hyp+0x388) !== 0)) return null;
+            || (!down && !inMove && u32(hyp+0x388) !== 0)) return null;
         const novel = flag(0x5e13d4) === 1;
         const root=u32(hyp+0x4d8), avgPanel=u32(avg+0x50), panel=u32(sub+(novel?0xa8:0x78));
         const text=u32(sub+(novel?0xac:0x58)), marker=u32(sub+(novel?0xfc:0x5c));
@@ -140,6 +140,10 @@ function hySrStoryWaitProfile(m) {
         return {action:'advance',state:{scene:'story_wait',selection:'none'},native_advance_observed:true,
             host_attributed:false,dialogue_emitted:'unverified'};
     }
-    return {codeMatches:guard(codeMatches), readWait:guard(read), sealWait:guard(sealWait), releaseEntry:guard(releaseEntry), releaseExit:guard(releaseExit),
+    return {codeMatches:guard(codeMatches), readWait:guard(read),
+        // Only the exact native queued root move calls this private
+        // projection. Permit its in-flight queue, not capture or WAIT
+        // changes. The enclosing closed pump still uses readWait.
+        readMoveWait:guard(ctx=>read(ctx,false,true)), sealWait:guard(sealWait), releaseEntry:guard(releaseEntry), releaseExit:guard(releaseExit),
         firstDispatch:guard(firstDispatch), successor:guard(successor)};
 }

@@ -26,6 +26,56 @@ const reached = n => { stage = Math.max(stage, n); };
 const u8 = address => ptr(address).readU8();
 const u32 = address => ptr(address).readU32();
 
+// Same bounded Promise-at-native-close mechanism as the legacy title
+// wait. A host RPC need not land in the few instructions between pumps.
+function hySrClosedWait(timeoutValue) {
+    let pending=null;
+    function finish(generation,value) {
+        if (!pending || pending.generation!==generation) return false;
+        const request=pending;pending=null;clearTimeout(request.timer);
+        const elapsed=Date.now()-request.started;
+        request.resolve(elapsed>=0 && elapsed<request.ms ? (typeof value==='function'?value():value) : timeoutValue);
+        return true;
+    }
+    return {
+        has:generation=>pending?.generation===generation,
+        wait(generation,ms) {
+            if (pending || !Number.isInteger(ms) || ms<1 || ms>1500) return timeoutValue;
+            return new Promise(resolve=>{
+                const request={generation,ms,started:Date.now(),resolve,timer:null};
+                pending=request;request.timer=setTimeout(()=>finish(generation,timeoutValue),ms);
+            });
+        },
+        finish
+    };
+}
+
+// FormMouseMove 416F9C -> queue 416A44 -> normal drain 416D68.
+// EAX is the actual root, ECX client X, stack+4 client Y. Ignore the
+// recursive child dispatch (different return), and the drawn cursor fields.
+function installControlMove() {
+    if (!matches(0x4d82e4,[0x55,0x8b,0xec,0x83,0xc4,0xf0,0x53,0x56,0x57])
+        || !matches(0x416d55,[0x8b,0x55,0xb8,0x52,0x8b,0x4d,0xd8,0x8b,0x81,0xd8,0x04,0,0,
+                            0x8b,0x4d,0xb4,0x8a,0x55,0xbc,0xe8,0x77,0x15,0x0c,0])) return false;
+    return !!Interceptor.attach(ptr(0x4d82e4),{
+        onEnter() {
+            if (this.returnAddress.toUInt32()!==0x416d6d) return;
+            const sp=this.context.esp.toUInt32();let event=null;
+            try {
+                if (data(sp,8)) event={root:this.context.eax.toUInt32(),thread:this.threadId,
+                    point:[this.context.ecx.toUInt32()|0,u32(sp+4)|0]};
+            } catch (_) { /* an unavailable queue argument cannot establish a hit */ }
+            this.controlMove=controlCatalog?.moveEnter(event);
+            this.openingMove=openingSkip?.moveEnter(event);
+        },
+        onLeave(value) {
+            const consumed=(value.toUInt32()&255)===1;
+            controlCatalog?.moveLeave(this.controlMove,this.threadId,consumed);
+            openingSkip?.moveLeave(this.openingMove,this.threadId,consumed);
+        }
+    });
+}
+
 function data(address, size) {
     return (address & 3) === 0 && address >= 0x10000
         && address <= 0x80000000 - size
@@ -339,8 +389,8 @@ rpc.exports = {
     requestControlView(expected = null) { return controlCatalog?.request(expected) === true; },
     controlView() { return controlCatalog?.view() ?? null; },
     watchControlClick(generation, id) { return controlCatalog?.watch(generation, id) === true; },
-    controlPoint(generation) { return controlCatalog?.point(generation) ?? null; },
-    controlHit(generation) { return controlCatalog?.confirmedHit(generation) === true; },
+    controlPoint(generation,waitMs=null) { return controlCatalog?.point(generation,waitMs) ?? null; },
+    controlHit(generation,waitMs=null) { return controlCatalog?.confirmedHit(generation,waitMs) ?? false; },
     controlClickResult() { return controlCatalog?.result() ?? null; },
     installControls(expectedPath) {
         if (listener !== null || controlCatalog !== null || typeof hySrControlCatalog !== 'function') return false;
@@ -356,7 +406,7 @@ rpc.exports = {
         return true;
     },
     openingSkipOffer() { return openingSkip?.offer() ?? null; },
-    openingSkipHit(generation) { return openingSkip?.hit(generation) === true; },
+    openingSkipHit(generation,waitMs=null) { return openingSkip?.hit(generation,waitMs) ?? false; },
     openingSkipResult(generation) { return openingSkip?.result(generation) ?? null; },
     installStatus: () => installStage,
     install(expectedPath, navTag, useSpace = false, pairedNatural = false, passiveTitle = false, pointerTitle = false) {
@@ -395,7 +445,8 @@ rpc.exports = {
             || (pointerTitle && passiveTitle)) return false;
         if (controlCatalog) {
             installStage = 'control_catalog_site';
-            if (pointerTitle || passiveTitle || chartTag !== null || !controlCatalog.install(expectedPath)) return false;
+            if (pointerTitle || passiveTitle || chartTag !== null || !controlCatalog.install(expectedPath)
+                || !installControlMove()) return false;
         }
         installStage = 'title_pointer_probe';
         if (pointerTitle && typeof hySrTitlePointer !== 'function') return false;
