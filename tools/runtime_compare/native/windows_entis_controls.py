@@ -28,6 +28,13 @@ _INSTALL_FAILURES = frozenset({
     "pop", "copyback", "owner_retire", "tree_attach", "tree_detach", "id_change", "enable_change",
     "unexpected_site", "flush", "cleanup",
 })
+_ACCEPTED_TIMEOUT_PHASE = {
+    "release_allowed": "native_wait_release_entry_timeout",
+    "release_open": "native_wait_release_close_timeout",
+    "release_closed": "native_wait_command_produce_timeout",
+    "produced": "native_wait_command_consume_timeout",
+    "consumed": "native_wait_successor_timeout",
+}
 NATIVE_CONTROL_PHASES = frozenset({
     "native_verify_begin", "native_verified", "native_provider_begin", "native_provider_ready",
     "native_spawn_begin", "native_spawned", "native_attach_begin", "native_attached",
@@ -40,7 +47,7 @@ NATIVE_CONTROL_PHASES = frozenset({
     "native_wait_held_timeout", "native_wait_accepted_timeout", "native_view_invalid",
     "native_cleanup_begin", "native_cleanup_done",
     "native_cleanup_no_child", "native_cleanup_unavailable",
-}) | frozenset("native_install_" + stage for stage in _INSTALL_FAILURES)
+}) | frozenset("native_install_" + stage for stage in _INSTALL_FAILURES) | frozenset(_ACCEPTED_TIMEOUT_PHASE.values())
 
 
 def _owned_hwnd(pid, window):
@@ -112,6 +119,7 @@ class NativeControls:
 
     def _wait(self, name, args, wait, accept, timeout_phase):
         until = self.clock() + wait
+        value = None
         while self.clock() < until:
             left = until - self.clock()
             _require(left > 0)
@@ -122,7 +130,9 @@ class NativeControls:
             if accept(value):
                 return value
             self.pause(.02)
-        self.progress(timeout_phase)
+        # Only the existing finite progress return can specialize an
+        # accepted timeout. Never export an arbitrary provider value.
+        self.progress(timeout_phase(value) if callable(timeout_phase) else timeout_phase)
         raise Refused("explore_action_receipt")
 
     def _view(self, wait):
@@ -185,7 +195,8 @@ class NativeControls:
                                before_release=lambda: self._permit(gen, "held"))
             _require(refused is None)
             self._wait("controlsresult", (gen,), 45, lambda v: v == "accepted",
-                       "native_wait_accepted_timeout")
+                       lambda v: _ACCEPTED_TIMEOUT_PHASE.get(v, "native_wait_accepted_timeout")
+                       if type(v) is str else "native_wait_accepted_timeout")
             after, _, state, _, _ = self._view(3)
             _require(after != gen)
         except BaseException:

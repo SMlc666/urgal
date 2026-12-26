@@ -333,7 +333,7 @@
             });
             for (const [rva,msg,phase,next,needHit] of [
                 [0xc6a30,0x200,'moving','hover',true],
-                [0xc6b70,0x201,'press_allowed','held',true],
+                [0xc6b70,0x201,'press_allowed','down_entered',true],
                 [0xc6c00,0x202,'release_allowed','released',false]]) {
                 attach(rva,{
                     onEnter() {
@@ -342,11 +342,41 @@
                         if (reg(this,'ecx')!==attempt.node) { if (msg!==0x200) refuse(); return; }
                         if (msg===0x200 && ['hover','press_allowed'].includes(attempt.phase) && m.hit) return;
                         if (attempt.phase!==phase || needHit&&!m.hit) { refuse(); return; }
+                        // An ordinary native release checks the committed
+                        // enabled button state +0x238==6 before sending its
+                        // command. A stale or interrupted hold is not a click.
+                        if (msg===0x202) {
+                            try {
+                                if (!byte(attempt.node+0x140) || u32(attempt.node+0x238)!==6 ||
+                                    qOwner(attempt.q)!==attempt.w) throw Error();
+                            } catch (_) { refuse(); return; }
+                        }
                         this.controlAttempt=attempt;
+                        this.controlMessage=m;
+                        this.controlNode=reg(this,'ecx');
                         attempt.phase=next;
                     },
-                    onLeave() {
-                        if (msg===0x202 && this.controlAttempt===attempt) attempt.releaseClosed=true;
+                    onLeave(result) {
+                        const a=this.controlAttempt;
+                        if (!a || a!==attempt || a.failed || msg===0x200) return;
+                        try {
+                            // c6b70 does not enter state six until its call
+                            // to c76e0 commits the actual state at c779b.
+                            // RPC polling can occur during the native call:
+                            // expose held only on its successful same-owner
+                            // return, inside the still-locked mouse message.
+                            if (active(this,msg)!==this.controlMessage ||
+                                this.controlNode!==a.node || !(result.toUInt32()&255)) throw Error();
+                            if (msg===0x201) {
+                                if (a.phase!=='down_entered' || !byte(a.node+0x140) ||
+                                    u32(a.node+0x238)!==6 || qOwner(a.q)!==a.w ||
+                                    current()?.generation!==a.generation) throw Error();
+                                a.phase='held';
+                            } else {
+                                if (a.phase!=='released') throw Error();
+                                a.releaseClosed=true;
+                            }
+                        } catch (_) { refuse(); }
                     }
                 });
             }
@@ -483,7 +513,14 @@
             const s=current();
             if (!attempt.completed && attempt.consumed && attempt.releaseClosed && s && s.empty &&
                 s.ctx===attempt.ctx && s.generation!==gen) attempt.completed=true;
-            return attempt.completed?'accepted':attempt.phase;
+            if (attempt.completed) return 'accepted';
+            // Existing receipt progression, not separate observations.
+            // Remain in a closed vocabulary even when the 45s wait expires.
+            if (attempt.phase!=='released') return attempt.phase;
+            if (!attempt.releaseClosed) return 'release_open';
+            if (!attempt.produced) return 'release_closed';
+            if (!attempt.consumed) return 'produced';
+            return 'consumed';
         }
     });
 })();

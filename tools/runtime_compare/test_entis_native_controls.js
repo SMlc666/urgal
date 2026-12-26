@@ -169,15 +169,30 @@ function fixture(opts={}) {
             hit(!opts.noHit);const h=enter(0xc6a30,{ecx:A});leave(0xc6a30,h);
         });
     }
-    function down() {
+    function down(onEntry=()=>{},beforeReturn=()=>{}) {
         msg(0x201,px,py,()=>{
-            hit();const h=enter(0xc6b70,{ecx:opts.wrongDown?C:A});leave(0xc6b70,h);
+            const subject=opts.wrongDown?C:A;
+            hit();const h=enter(0xc6b70,{ecx:subject});
+            onEntry();
+            if (!opts.noHeldCommit) word(subject+0x238,6);
+            beforeReturn();
+            if (opts.wrongDownOwner) word(W+0x55c,0);
+            if (opts.disabledDownReturn) word(subject+0x140,0);
+            leave(0xc6b70,h,opts.downReturn??1);
         });
     }
-    function up() {
+    function up(onEntry=()=>{}) {
+        if (opts.noUp) return;
         msg(0x202,px,py,()=>{
             const h=enter(0xc6c00,{ecx:A});
-            word(Q+0x1a8,1);site(0x5b718,{esi:REC,edi:Q});leave(0xc6c00,h);
+            onEntry();
+            // Real ordinary release restores the prior state before
+            // queueing the command; callbacks are tested with that sequence.
+            word(A+0x238,1);
+            if (!opts.noProduce) {
+                word(Q+0x1a8,1);site(0x5b718,{esi:REC,edi:Q});
+            }
+            if (!opts.noReleaseClose) leave(0xc6c00,h,opts.upReturn??1);
         });
     }
     const snap=()=>JSON.parse(JSON.stringify(rpc.controlssnapshot()));
@@ -217,8 +232,21 @@ function fixture(opts={}) {
     assert.deepEqual(ready.coverage,{unmapped_buttons:0,unverified_subtrees:0,other_leaves:0});
     assert.equal(f.rpc.controlsbegin(ready.generation,'config',ready.hwnd),true);
     f.move();assert.equal(f.rpc.controlspermit(ready.generation,'hover'),true);
-    f.down();assert.equal(f.rpc.controlspermit(ready.generation,'held'),true);
-    f.up();f.poll(false);f.scene(true);f.poll();f.msg(0xf);
+    f.down(()=>{
+        assert.equal(f.rpc.controlsresult(ready.generation),'down_entered');
+        assert.equal(f.rpc.controlspermit(ready.generation,'held'),false);
+    },()=>{
+        // Even seeing state six during the native call is not a closed hold.
+        assert.equal(f.rpc.controlspermit(ready.generation,'held'),false);
+    });
+    assert.equal(f.rpc.controlsresult(ready.generation),'held');
+    assert.equal(f.rpc.controlspermit(ready.generation,'held'),true);
+    assert.equal(f.rpc.controlsresult(ready.generation),'release_allowed');
+    f.up(()=>assert.equal(f.rpc.controlsresult(ready.generation),'release_open'));
+    assert.equal(f.rpc.controlsresult(ready.generation),'produced');
+    f.poll(false);
+    assert.equal(f.rpc.controlsresult(ready.generation),'consumed');
+    f.scene(true);f.poll();f.msg(0xf);
     assert.equal(f.rpc.controlsresult(ready.generation),'accepted');
     const settled=f.snap();
     assert.deepEqual(settled.state,{scene:'front_modal',modal_depth:1,modal_kind:'config'});
@@ -281,6 +309,41 @@ assert.equal(fixture({duplicate:true}).ready().coverage.unmapped_buttons,2);
 assert.equal(fixture({unknown:true}).ready().coverage.unverified_subtrees,1);
 for(const opt of [{wait:0xffffffff},{wait:0x80},{wrongCaller:true}])
     assert.equal(fixture(opt).ready(),null);
+for (const opt of [
+    {noHeldCommit:true},{downReturn:0},{wrongDown:true},{wrongDownOwner:true},
+    {disabledDownReturn:true}
+]) {
+    const f=fixture(opt),s=f.ready();
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),true);
+    f.move();assert.equal(f.rpc.controlspermit(s.generation,'hover'),true);
+    f.down();
+    assert.equal(f.rpc.controlsresult(s.generation),'refused');
+    // A state write after the corresponding callback closed cannot
+    // retroactively turn its refusal into held or allow the release.
+    f.word(A+0x238,6);f.word(A+0x140,1);f.word(W+0x55c,Q);
+    assert.equal(f.rpc.controlspermit(s.generation,'held'),false);
+}
+for (const [opt,expected] of [
+    [{noUp:true},'release_allowed'],[{noReleaseClose:true},'release_open'],
+    [{noProduce:true},'release_closed'],[{upReturn:0},'refused']
+]) {
+    const f=fixture(opt),s=f.ready();
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),true);
+    f.move();assert.equal(f.rpc.controlspermit(s.generation,'hover'),true);
+    f.down();assert.equal(f.rpc.controlspermit(s.generation,'held'),true);
+    f.up();
+    assert.equal(f.rpc.controlsresult(s.generation),expected);
+}
+{
+    const f=fixture(),s=f.ready();
+    assert.equal(f.rpc.controlsbegin(s.generation,'config',s.hwnd),true);
+    f.move();assert.equal(f.rpc.controlspermit(s.generation,'hover'),true);
+    f.down();assert.equal(f.rpc.controlspermit(s.generation,'held'),true);
+    // A host may have submitted cleanup UP after the original hold was
+    // cancelled. The native release must still observe state six.
+    f.word(A+0x238,1);f.up();
+    assert.equal(f.rpc.controlsresult(s.generation),'refused');
+}
 for(const opt of [{peek:true},{noPop:true},{noCopy:true},{wrongFull:true},{notification:1}])
     assert.notEqual(fixture(opt).accept(),'accepted',JSON.stringify(opt));
 {

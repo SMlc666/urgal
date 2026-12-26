@@ -149,10 +149,21 @@ SendCommand to bypass real dispatch.
 
 ## Acceptance is real consumption, not a button callback
 
-Ordinary eligible EButtonSprite release virtual +0x88
-(`0xc6c00`) checks enabled and button state +0x238; its ordinary
-branch `0xc6c87–0xc6ca4` sends the native leaf, notification 0
-and parameter 0 through +0xa4. Other styles have other branches.
+Ordinary EButtonSprite down virtual +0x84 (`0xc6b70`)
+checks enabled and calls the actual state setter `0xc76e0` with
+state six. That setter does not write +0x238 until `0xc779b`.
+The Frida host can query progress during the native call;
+its entry is not a committed held state. Require the same
+owned, still-locked native message and enabled receiver on the
+callback's successful low-byte return, and actual state six.
+The ordinary eligible release virtual +0x88 (`0xc6c00`)
+also checks enabled and state +0x238 == 6 before its ordinary
+branch `0xc6c87–0xc6ca4` restores prior state and sends the
+native leaf, notification 0 and parameter 0 through +0xa4.
+A release after a canceled hold cannot certify. Require an
+actual successful same-message release callback return in
+addition to the already-required queue and copyback receipt.
+Other styles have other branches.
 Base +0xa4 = `0x58ed0` forwards through actual parent;
 Q overrides +0xa4 = `0x5b580`, can forward upstream depending
 on its +0x198 state, or builds leaf ID and ancestor-qualified ID
@@ -195,6 +206,27 @@ a zero low-byte negative. The existing host wait timeout now
 identifies snapshot/hover/held/accepted separately. No specific
 old timeout cause or real action success is asserted until the
 corrected original-led rerun.
+
+The next actual owner/main [#657](https://github.com/SMlc666/urgal/actions/runs/51964932844)
+again observed the same live native title catalog in all three
+owned original launches. Both explored actions passed the
+existing hover/held gates and ordinary host pointer submission,
+then timed out only in the 45-second accepted wait. Neither
+command closure nor a successor was proved. The preceding
+static instruction walk establishes a concrete gap in the
+previous held gate: it published held at callback entry, before
+the real state-six commit and return. The corrected gate now
+requires the actual native return/state described above. The
+existing receipt result also distinguishes release not entered,
+release still open, release closed without a producer, producer
+without a consuming copyback, and consumed without a fresh
+successor. These are finite states of the same callback/queue
+chain, not independent probes. Generated negative controls
+cover entry-only, late state writes, disabled/wrong owner and
+wrong receiver, interrupted hold, missing release/producer/
+consume and invalid return. Only the existing fully closed
+sequence can yield an accepted trace. The reason for the old
+actual accepted timeout is not asserted until a corrected run.
 
 ## Use the common original-led explorer without a common engine ABI
 
