@@ -52,22 +52,43 @@ const scope = {
                mainModule: { base: ptr(0x400000), size: 0x1d0000, path }},
     Interceptor: {
         attach(site, listener) {
-            const address = site.toUInt32();
+            const address = typeof site === "string" ? site : site.toUInt32();
             output.installs.push(address);
-            if (input.failSecond && output.installs.length === 2) throw new Error();
+            if ((input.failSecond && output.installs.length === 2) || input.failInstall === output.installs.length)
+                throw new Error();
             hooks.set(address, listener);
-            return {detach: () => { output.detached.push(address); hooks.delete(address); }};
+            return {detach: () => {
+                if (!hooks.has(address)) throw new Error('duplicate detach');
+                output.detached.push(address);
+                hooks.delete(address);
+                if (input.failDetach === address) throw new Error('fixture detach failure');
+            }};
         },
         flush() {}
     }
 };
-let activeInvocation;
+let activeInvocation, currentThread = 456, now = 0, user32, moduleObserver;
+scope.Date = {now: () => now};
 if (input.nativeEntry) {
     let sample = -1;
     output.winCalls = [];
     output.lastErrors = [];
+    const module = (name, base, path) => ({name, base: ptr(base), path, getExportByName: fn => name + ':' + fn});
+    user32 = input.nativeEntry.lateUser32 ? null : module('user32.dll', 0x74000000, 'C:/Windows/System32/user32.dll');
     Object.assign(scope.Process, {
-        id: 123, getCurrentThreadId: () => 456, getModuleByName: lib => ({getExportByName: name => lib + ':' + name}),
+        id: 123, getCurrentThreadId: () => currentThread, getModuleByName: lib => {
+            if (lib === 'user32.dll') { if (!user32) throw Error('not loaded'); return user32; }
+            return module(lib, 0x75000000, 'C:/Windows/System32/' + lib);
+        },
+        attachModuleObserver(callback) {
+            output.moduleObservers = (output.moduleObservers ?? 0) + 1;
+            moduleObserver = {callback, module, detach() {
+                output.moduleObserverDetached = (output.moduleObserverDetached ?? 0) + 1;
+                moduleObserver = null;
+                if (input.nativeEntry.failModuleDetach) throw new Error('fixture module detach failure');
+            }};
+            return moduleObserver;
+        }
     });
     scope.Memory = {alloc(size) {
         const words = new Uint32Array(size / 4);
@@ -125,8 +146,56 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), scope);
 output.ready = scope.rpc.exports.install(input.wrongPath ? 'C:\\Other\\yosuga.exe' : path,
                                          input.rules, input.diagnostic);
 if (output.ready) {
-    let deferred = null;
+    let deferred = null, deferredCallback = null;
     for (const step of input.steps) {
+        currentThread = step.thread ?? 456;
+        if (step.advanceMs !== undefined) { now += step.advanceMs; continue; }
+        if (step.unloadUser32) { user32 = null; continue; }
+        if (step.loadModule) {
+            const m = step.loadModule;
+            // An observed foreign/incorrect module must not replace the actual named module.
+            const incoming = moduleObserver?.module(m.name ?? 'user32.dll', m.base ?? 0x74000000,
+                                                   m.path ?? 'C:/Windows/System32/user32.dll');
+            if (m.real) user32 = incoming ?? {...user32, base: ptr(m.base ?? 0x74100000)};
+            if (incoming) moduleObserver?.callback.onAdded(incoming);
+            continue;
+        }
+        if (step.register) {
+            const r = step.register, extended = r.extended ?? true, offset = extended ? 4 : 0;
+            const words = Buffer.alloc(extended ? 48 : 40);
+            if (extended) words.writeUInt32LE(r.size ?? 48);
+            words.writeUInt32LE(r.proc ?? 0x420000, offset + 4);
+            words.writeUInt32LE(r.instance ?? 0x400000, offset + 16);
+            load([[0x90000, [...words]]]);
+            const hook = hooks.get('user32.dll:RegisterClass' + (extended ? 'Ex' : '') + (r.ansi ? 'A' : 'W'));
+            if (!hook) continue;
+            const invocation = {lastError: 171};
+            hook.onEnter.call(invocation, [ptr(0x90000)]);
+            if (r.changed) load([]);
+            leave(hook, invocation, r.atom ?? 274);
+            continue;
+        }
+        if (step.unregister) {
+            leave(hooks.get('user32.dll:UnregisterClass' + (step.ansi ? 'A' : 'W')), {lastError: 171}, step.result ?? 1);
+            continue;
+        }
+        if (step.callback) {
+            const a = step.callback, listener = hooks.get(a.address ?? 0x420000);
+            if (!listener) continue;
+            const invocation = {lastError: 171};
+            activeInvocation = invocation;
+            listener.onEnter.call(invocation, [ptr(a.window ?? 91), ptr(a.message ?? 0x113), ptr(0), ptr(a.param ?? 0)]);
+            output.lastErrors.push(invocation.lastError);
+            activeInvocation = null;
+            if (a.defer) deferredCallback = {listener, invocation};
+            else leave(listener, invocation, 0);
+            continue;
+        }
+        if (step.closeCallback) {
+            leave(deferredCallback.listener, deferredCallback.invocation, 0);
+            deferredCallback = null;
+            continue;
+        }
         if (step.phase !== undefined) {
             (output.phases ??= []).push(scope.rpc.exports.accessibilityphase(step.phase, step.expectedWindow));
             continue;
@@ -857,9 +926,12 @@ class YosugaInlineTests(unittest.TestCase):
         other = [[at, list(struct.pack("<I", 0x37622)) if at == vm.saved + 0x1C else data]
                  for at, data in poll["mem"]]
 
-        def run(*steps, sightings=(), mode="title_window_entry", after_mapping=None):
+        def run(*steps, sightings=(), mode="title_window_entry", after_mapping=None, fail_second=False, late_user32=False,
+                fail_install=None, fail_detach=None, fail_module_detach=False):
             data = dict(siteBytes=site, arch="ia32", rules=rules[:1], diagnostic=mode, steps=steps,
-                        nativeEntry={"samples": sightings, "afterMapping": after_mapping})
+                        nativeEntry={"samples": sightings, "afterMapping": after_mapping, "lateUser32": late_user32,
+                                     "failModuleDetach": fail_module_detach},
+                        failSecond=fail_second, failInstall=fail_install, failDetach=fail_detach)
             if mode is None:
                 data.pop("diagnostic")
             proc = subprocess.run(["node", "-e", _GUM_FIXTURE, str(inline.SCRIPT)], input=json.dumps(data),
@@ -893,6 +965,8 @@ class YosugaInlineTests(unittest.TestCase):
                 if sightings and sightings[0].get("class") == 1:
                     self.assertNotIn("VirtualQuery", result["winCalls"])
         off = {"creator": 457}
+        registration_hooks = ["user32.dll:" + name + suffix for suffix in ("A", "W")
+                              for name in ("RegisterClass", "RegisterClassEx", "UnregisterClass")]
         for sightings, result_entry, read_count in (
                 ((off, off), "installed_instance_candidate", 2),
                 ((dict(off, ansi=True),) * 2, "installed_instance_candidate", 2),
@@ -911,12 +985,118 @@ class YosugaInlineTests(unittest.TestCase):
                 ((off, dict(off, protect=0x104)), "no_installed_game_entry_candidate", 2)):
             with self.subTest(locator=result_entry, sightings=sightings):
                 result = run(poll, armed, poll, poll, armed, sightings=sightings, mode="title_window_locator")
-                self.assertEqual(result["messages"], [ready, {"marker": closed, "entry": result_entry}])
+                outcome = {"marker": closed, "entry": result_entry}
+                if result_entry == "installed_instance_candidate":
+                    outcome["execution"] = "unverified"
+                self.assertEqual(result["messages"], [ready, outcome])
                 self.assertEqual(result["requests"], [True, False])
-                self.assertEqual(result["installs"], [0x45BCC0])
+                self.assertEqual(result["installs"], [0x45BCC0] + registration_hooks)
+                self.assertEqual(result["detached"], registration_hooks)
                 self.assertEqual(sum(x.startswith("GetWindowLong") for x in result["winCalls"]), read_count)
                 self.assertLessEqual(result["winCalls"].count("VirtualQuery"), 1)
                 self.assertTrue(all(x == 171 for x in result["lastErrors"]))
+        # Generated exact JS control: normal successful registration supplies
+        # the actual function pointer, not a numeric GetWindowLong candidate.
+        # The simulated return and next fresh closed Title poll earn execution.
+        qualified = {"marker": closed, "entry": "installed_instance_candidate", "execution": "executed"}
+        rejected = dict(qualified, execution="unverified")
+        register = {"thread": 457, "register": {}}
+        timer = {"thread": 457, "callback": {}}
+        pending_timer = {"thread": 457, "callback": {"defer": True}}
+        callback_close = {"thread": 457, "closeCallback": True}
+        deadline = {"advanceMs": 3001}
+
+        def witness(*events, sightings=(off,) * 12, registration=(register,)):
+            return run(*registration, poll, armed, poll, *events, mode="title_window_locator", sightings=sightings)
+
+        for ansi in (False, True):
+            for extended in (False, True):
+                with self.subTest(ansi=ansi, extended=extended):
+                    win = dict(off, ansi=ansi)
+                    result = witness(timer, poll, sightings=(win,) * 12,
+                                     registration=({"thread": 457, "register": {"ansi": ansi, "extended": extended}},))
+                    self.assertEqual(result["messages"], [ready, qualified], result)
+                    self.assertIn(0x420000, result["installs"])
+                    self.assertEqual(result["detached"], [0x420000] + registration_hooks)
+                    self.assertTrue(all(x == 171 for x in result["lastErrors"]))
+        self.assertEqual(witness({"thread": 457, "callback": {"message": 0x0f}}, poll)["messages"], [ready, qualified])
+        self.assertEqual(witness(pending_timer, callback_close, poll)["messages"], [ready, qualified])
+        # A poll which was already open when the callback returned cannot seal it.
+        self.assertEqual(witness(pending_timer, pending, callback_close, close)["messages"], [ready])
+        self.assertEqual(witness(pending_timer, pending, callback_close, close, poll)["messages"], [ready, qualified])
+        for registration in (
+            (), (dict(register, thread=458),), (dict(register, register={"atom": 273}),),
+            (dict(register, register={"atom": 0}),), (dict(register, register={"proc": 0x430000}),),
+            (dict(register, register={"instance": 0x500000}),), (dict(register, register={"size": 40}),),
+            (dict(register, register={"changed": True}),), (register, {"unregister": True}),
+            (register, {"thread": 457, "register": {"proc": 0x430000}}),
+        ):
+            with self.subTest(registration=registration):
+                result = witness(timer, poll, registration=registration)
+                self.assertEqual(result["messages"], [ready, rejected])
+                self.assertNotIn(0x420000, result["installs"])
+        for changed in (dict(off, **{"class": 0x430000}), dict(off, current=0x430000), dict(off, ansi=True)):
+            with self.subTest(metadata=changed):
+                result = witness(timer, poll, sightings=(changed,) * 12)
+                self.assertEqual(result["messages"], [ready, rejected])
+                self.assertNotIn(0x420000, result["installs"])
+        for events in (
+            (deadline, poll), (dict(timer, thread=456), deadline, poll),
+            ({"thread": 457, "callback": {"window": 92}}, deadline, poll),
+            ({"thread": 457, "callback": {"param": 1}}, deadline, poll),
+            ({"thread": 457, "callback": {"message": 0x0010}}, deadline, poll),
+            (pending_timer, deadline, poll), (pending_timer, timer, callback_close, poll),
+            (timer, {"thread": 457, "callback": {"message": 0x82}}, poll),
+            (timer, {"unregister": True}, poll),
+        ):
+            with self.subTest(events=events):
+                self.assertEqual(witness(*events)["messages"], [ready, rejected])
+        self.assertEqual(witness(timer, poll, sightings=(off,) * 6 + (dict(off, window=90),) * 2)["messages"],
+                         [ready, rejected])
+        self.assertEqual(witness(timer, dict(poll, retval=0))["messages"],
+                         [ready, "title_window_entry_command_retired"])
+        self.assertEqual(run(register, timer, poll, armed, poll, deadline, poll,
+                             mode="title_window_locator", sightings=(off,) * 12)["messages"], [ready, rejected])
+        self.assertEqual(run(poll, armed, poll, mode="title_window_locator", sightings=(off,) * 2,
+                             fail_second=True)["messages"], [ready, rejected])
+        # A partial registration install and metadata retirement share one
+        # idempotent close; never detach a failed/uninstalled hook twice.
+        partial = run(poll, armed, poll, mode="title_window_locator", sightings=(off,) * 2, fail_install=4)
+        self.assertEqual(partial["messages"], [ready, rejected])
+        self.assertEqual(partial["detached"], registration_hooks[:2])
+        # Even a failed callback or registration detach attempts all other
+        # retirements, and cannot issue an executed receipt.
+        for failed in (0x420000, registration_hooks[0]):
+            result = run(register, poll, armed, poll, timer, poll, mode="title_window_locator",
+                         sightings=(off,) * 12, fail_detach=failed)
+            self.assertEqual(result["messages"], [ready, "title_window_entry_context_retired"])
+            self.assertEqual(result["detached"], [0x420000] + registration_hooks)
+        result = run({"loadModule": {"name": "other.dll"}}, {"loadModule": {"base": 0x74100000}},
+                     register, {"loadModule": {"real": True}}, register, poll, armed, poll, timer, poll,
+                     mode="title_window_locator", sightings=(off,) * 12, late_user32=True)
+        self.assertEqual(result["messages"], [ready, qualified], result)
+        self.assertEqual(result["moduleObservers"], 1)
+        self.assertEqual(result["moduleObserverDetached"], 1)
+        self.assertEqual(sum(i == 0x420000 for i in result["installs"]), 1)
+        self.assertEqual(result["detached"], [0x420000] + registration_hooks)
+        failed_observer = run({"loadModule": {"real": True}}, register, poll, armed, poll, timer, poll,
+                              mode="title_window_locator", sightings=(off,) * 12,
+                              late_user32=True, fail_module_detach=True)
+        self.assertEqual(failed_observer["messages"], [ready, "title_window_entry_context_retired"])
+        self.assertEqual(failed_observer["moduleObserverDetached"], 1)
+        self.assertEqual(failed_observer["detached"], registration_hooks)
+        self.assertNotIn(0x420000, failed_observer["installs"])
+        self.assertNotIn("moduleObservers", witness(timer, poll))
+        # An unrelated module never installs RegisterClass; missing USER32
+        # retires the one pending observer without an attempted load.
+        result = run({"loadModule": {"name": "other.dll"}}, poll, armed, poll,
+                     mode="title_window_locator", sightings=(off,) * 2, late_user32=True)
+        self.assertEqual(result["messages"], [ready, {"marker": closed, "entry": "window_metadata_unavailable"}])
+        self.assertEqual(result["installs"], [0x45BCC0])
+        self.assertEqual(result["moduleObserverDetached"], 1)
+        self.assertEqual(witness(timer, {"unloadUser32": True}, poll)["messages"], [ready, rejected])
+        self.assertEqual(witness(timer, {"loadModule": {"real": True, "base": 0x74100000}}, poll)["messages"],
+                         [ready, rejected])
         result = run(poll, armed, dict(poll, retval=0), poll, mode="title_window_locator")
         self.assertEqual(result["messages"], [ready, "title_window_entry_command_retired"])
         self.assertEqual(result["winCalls"], [])
@@ -963,7 +1143,7 @@ class YosugaInlineTests(unittest.TestCase):
         unsupported = {"status": "unavailable", "reason": "no_supported_pair"}
         env = {"ENTIS_TITLE_WINDOW_ENTRY": "true", "URGAL_ENTIS_TITLE_WINDOW_ENTRY": "1",
                "ENTIS_TITLE_WINDOW_LOCATOR": "true", "GAME_PROFILE": "entis-yosuga-title-static"}
-        located = dict(result, entry="installed_instance_candidate")
+        located = dict(result, entry="installed_instance_candidate", execution="unverified")
         for flags, observation, expected, entry, uia, locator in (
                 ([], (None, "inline_title_timeout"), 2, False, False, False),
                 (["--title-accessibility"], (unsupported, None), 2, False, True, False),
@@ -1018,9 +1198,14 @@ class YosugaInlineTests(unittest.TestCase):
                 ("arm_refused", marker + "command_retired", (None, prefix + "command_retired")),
                 ("valid", None, (None, prefix + "close_unavailable")),
                 ("focus_lost", candidate, (None, "inline_title_accessibility_focus_unavailable")))
-        located = dict(candidate, entry="installed_instance_candidate")
+        located = dict(candidate, entry="installed_instance_candidate", execution="unverified")
         locator_cases = (
-            ("valid", located, (dict(summary, entry="installed_instance_candidate"), None)),
+            ("valid", located, (dict(summary, entry="installed_instance_candidate", execution="unverified"), None)),
+            ("valid", dict(located, execution="executed"),
+             (dict(summary, entry="installed_instance_candidate", execution="executed"), None)),
+            ("valid", dict(located, execution="unknown"), (None, prefix + "marker_invalid")),
+            ("valid", {k: v for k, v in located.items() if k != "execution"}, (None, prefix + "marker_invalid")),
+            ("valid", dict(located, execution=["executed"]), (None, prefix + "marker_invalid")),
             ("valid", candidate, (None, prefix + "marker_invalid")),
             ("valid", dict(candidate, entry="class_only"), (None, prefix + "marker_invalid")),
             ("valid", dict(located, hwnd=91), (None, prefix + "marker_invalid")),

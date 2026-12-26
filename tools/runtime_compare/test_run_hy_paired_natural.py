@@ -422,6 +422,12 @@ class ConcurrentNaturalTests(unittest.TestCase):
                "GITHUB_WORKFLOW_REF":repo + "/.github/workflows/native-runtime-profile.yml@refs/heads/main",
                "GAME_PROFILE":"hy-sr-paired-natural", "HY_RHYTHM_SOURCE":"cache"}
         self.assertTrue(_opportunity_scope(env))
+        private = {**env, "HY_RHYTHM_SOURCE": "private-release"}
+        self.assertFalse(_opportunity_scope(private))
+        self.assertFalse(_opportunity_scope({**private, "URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED": "entis"}))
+        self.assertTrue(_opportunity_scope({**private, "URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED": "hy"}))
+        self.assertFalse(_opportunity_scope({**private, "URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED": "hy",
+                                             "GITHUB_TRIGGERING_ACTOR": "foreign"}))
         for key in env:
             self.assertFalse(_opportunity_scope({**env, key:"foreign"}))
         for key in ("HY_OBSERVE_FIRST_KEY_WINDOW","HY_OBSERVE_TITLE_WGC","HY_OBSERVE_FINAL_CANVAS"):
@@ -1353,6 +1359,118 @@ class ProtectedPairedRouteTests(unittest.TestCase):
         self.assertFalse(self.gate("capture", relay="skipped"))
         self.assertFalse(self.gate("capture", cancelled=True))
 
+    def test_private_release_explicit_normal_profiles_never_use_cache_or_drive(self):
+        hy = {"hy_rhythm_source": "private-release", "hy_paired_first_l_great": True,
+              "hy_paired_first_l_observation": True}
+        entis = {"profile": "entis-yosuga-first-dialogue", "hy_rhythm_source": "third",
+                 "entis_config_source": "private-release"}
+        for selected in (hy, {**hy, "profile": "hy-sr-rhythm-natural",
+                              "hy_paired_first_l_great": False, "hy_paired_first_l_observation": False},
+                         entis, {**entis, "profile": "entis-yosuga-config"}):
+            with self.subTest(selected=selected):
+                self.assertTrue(self.gate("capture", settings=selected, relay="skipped", entis_cache="skipped"))
+                for job in ("hy_cache_relay", "entis_cache_seed", "read_sealed_hy_logs"):
+                    self.assertFalse(self.gate(job, settings=selected))
+                for auth in ({"event_name":"pull_request"}, {"actor":"someone"}, {"triggering_actor":"someone"},
+                             {"repository":"fork/urgal"}, {"ref":"refs/heads/branch"}):
+                    self.assertFalse(self.gate("capture", settings=selected, auth=auth))
+                for bad in ({"hy_rhythm_source":"private-release","entis_config_source":"private-release"},
+                            {"hy_observe_first_key_window":True}, {"entis_title_window_entry":True},
+                            {"entis_title_accessibility":True}, {"hy_port_continuous":True},
+                            {"entis_port_continuous":True}, {"entis_compare_continue":True},
+                            {"hy_title_release_static":True}, {"hy_sealed_logs_run_id":42}):
+                    self.assertFalse(self.gate("capture",settings={**selected,**bad}),bad)
+        for profile in ("hy-sr-title-census","hy-sr-title-explore","hy-sr-port-authored-smoke","hy-sr",
+                        "entis-yosuga-title-static","entis-yosuga-port-title","hy-sr-inspect-sealed-logs"):
+            for base in (hy,entis):
+                self.assertFalse(self.gate("capture",settings={**base,"profile":profile}))
+        self.assertFalse(self.gate("capture", relay="failure"))  # no new fallback for cache source
+        locator = {**entis, "profile": "entis-yosuga-config", "entis_title_window_locator": True}
+        self.assertTrue(self.gate("capture", settings=locator, relay="skipped", entis_cache="skipped"))
+        self.assertFalse(self.gate("entis_cache_seed",settings=locator))
+        for bad in ({"entis_title_window_entry": True},{"entis_title_accessibility": True},
+                    {"entis_compare_new_game": True},{"entis_port_continuous": True},
+                    {"hy_observe_first_key_window": True},{"hy_paired_first_l_great": True},
+                    {"profile":"entis-yosuga-first-dialogue"},{"profile":"hy-sr-paired-natural"}):
+            self.assertFalse(self.gate("capture",settings={**locator,**bad}))
+        self.assertFalse(self.gate("capture",settings={**hy,"entis_title_window_locator":True}))
+        self.assertFalse(self.gate("capture",settings=locator,auth={"actor":"other"}))
+
+        def condition(name):
+            step = WORKFLOW.split(f"- name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+            expr, = re.findall(r"(?m)^        if: (.+)$", step)
+            return expr
+
+        def env(name):
+            return WORKFLOW.split(f"          {name}: " + "$" + "{{ ",1)[1].split(" }}",1)[0]
+
+        names = ("ENTIS_DRIVE_ID", "HY_DRIVE_ID", "HY_PRIMARY_DRIVE_ID", "HY_ALTERNATE_DRIVE_ID",
+                 "SR_OPENING_EVIDENCE_PASSPHRASE")
+        secrets = {name:"unused" for name in ("ENTIS_YOSUGA_TEST_FILE_ID","SR_OPENING_THIRD_DRIVE_FILE_ID",
+                    "SR_OPENING_DRIVE_FILE_ID","SR_OPENING_ALTERNATE_DRIVE_FILE_ID","SR_OPENING_EVIDENCE_PASSPHRASE")}
+        secrets.update(URGAL_PRIVATE_ASSETS_HY_MANIFEST_SHA256="hy-manifest",
+                       URGAL_PRIVATE_ASSETS_ENTIS_MANIFEST_SHA256="entis-manifest")
+        for selected, pin in ((hy,"hy-manifest"),(entis,"entis-manifest")):
+            inputs = {**INPUTS, **selected}
+            for name in names:
+                # The passphrase occurs in earlier cache-only steps. Check
+                # the actual launch-step environment, never the seal step.
+                if name == "SR_OPENING_EVIDENCE_PASSPHRASE":
+                    text = WORKFLOW.split("- name: Run the selected owned game profile",1)[1]
+                    expr = text.split("          "+name+": "+"$"+"{{ ",1)[1].split(" }}",1)[0]
+                else:
+                    expr = env(name)
+                self.assertEqual(gh(expr,inputs=inputs,secrets=secrets),"",name)
+            self.assertEqual(gh(env("URGAL_PRIVATE_ASSETS_MANIFEST_SHA256"),inputs=inputs,secrets=secrets),pin)
+            for name in ("Restore the exact portable ciphertext","Restore the exact portable Entis ciphertext",
+                         "Refuse a missing or non-exact cache before running the game",
+                         "Refuse a missing or non-exact Entis cache before running the game"):
+                self.assertFalse(gh(condition(name), inputs=inputs),name)
+            self.assertTrue(gh(condition("Stage the selected private Release exact ZIP"),inputs=inputs))
+        self.assertFalse(gh(condition("Stage the selected private Release exact ZIP"),inputs=INPUTS))
+        self.assertEqual(gh(env("URGAL_PRIVATE_ASSETS_MANIFEST_SHA256"), inputs={**INPUTS,**hy},
+                            secrets={**secrets,"URGAL_PRIVATE_ASSETS_HY_MANIFEST_SHA256":""}),"")
+        prep = WORKFLOW.split("- name: Stage the selected private Release exact ZIP",1)[1].split(
+            "- name: Provision and preflight the Windows render endpoint",1)[0]
+        self.assertIn("secrets.PRIVATE_ASSETS_TOKEN",prep)
+        self.assertIn("secrets.URGAL_PRIVATE_ASSETS_PASSWORD",prep)
+        self.assertIn("private_release_assets.py native-profile",prep)
+        launch = WORKFLOW.split("- name: Run the selected owned game profile",1)[1].split(
+            "- name: Remove the staged private Release ZIP and decoder",1)[0]
+        for private_secret in ("PRIVATE_ASSETS_TOKEN","URGAL_PRIVATE_ASSETS_PASSWORD","URGAL_PRIVATE_ASSETS_MANIFEST_SHA256"):
+            self.assertNotIn(private_secret,launch)
+        self.assertIn("steps.private_payload.outcome == 'success'",launch)
+        self.assertIn("$env:PRIVATE_RELEASE_READY -cne 'true'",launch)
+        separate = launch.split("            if ($privateRelease) {\n              # The separate trusted stage",1)[1].split(
+            "            } elseif ($entisFromCache)",1)[0]
+        self.assertIn('Move-Item -LiteralPath $payload -Destination $zip',separate)
+        self.assertNotIn("curl.exe",separate)
+        self.assertLess(launch.index('tools/runtime_compare/$stage'),launch.index(
+            "$env:URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED = if ($privateHy)"))
+        cleanup = WORKFLOW.split("- name: Remove the staged private Release ZIP and decoder",1)[1].split(
+            "- name: Seal paired diagnostic categories after capture",1)[0]
+        self.assertIn("always()",cleanup)
+        self.assertIn("urgal-private-assets-verified-v1",cleanup)
+        self.assertIn("PRIVATE_PROFILE_CLEANUP_UNVERIFIED",cleanup)
+        locator_guard = launch.split("$privateLocator =",1)[1].split("if ($entisPortTitle",1)[0]
+        for required in ("$entisTitleWindowLocator -and !$entisTitleWindowEntry",
+                         "$env:PRIVATE_RELEASE_READY -ceq 'true'",
+                         "$env:ENTIS_TITLE_WINDOW_ENTRY_CACHE_EXACT -cne 'true') -and !$privateLocator"):
+            self.assertIn(required, locator_guard)
+        locator_branch = launch.split("            if ($entisWindowMetadata) {",1)[1].split(
+            "            if ($entisTitleAccessibility)",1)[0]
+        self.assertIn("$env:URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED -cne 'entis'",locator_branch)
+        self.assertIn("capture_entis_inline.py",locator_branch)
+        self.assertIn("Remove-Item -LiteralPath $run -Recurse -Force", launch)
+        seal = WORKFLOW.split("- name: Seal paired diagnostic categories after capture",1)[1].split(
+            "  read_sealed_hy_logs:",1)[0]
+        self.assertIn("secrets.SR_OPENING_EVIDENCE_PASSPHRASE",seal)
+        self.assertIn("hy_paired_evidence.py",seal)
+        self.assertIn("/logs.zip.gpg",seal)
+        self.assertIn("/traces.zip.gpg",seal)
+        self.assertNotIn("payload.zip",seal)
+        self.assertNotIn("upload-artifact",launch)
+
     def test_dispatch_canary_is_default_off_and_reuses_only_the_cache_pair(self):
         option = WORKFLOW.split("      hy_observe_first_l_opportunity:", 1)[1].split("      entis_config_source:", 1)[0]
         self.assertEqual(option.splitlines()[-2:], ["        type: boolean", "        default: false"])
@@ -1548,9 +1666,17 @@ class ProtectedPairedRouteTests(unittest.TestCase):
             for old, new in re.findall(r"\.Replace\('([^']*)', '([^']*)'\)", line):
                 pattern = pattern.replace(old, new)
             return pattern
-        locator_positive = replace_constants(positive, "candidate")
+        locator_positive = replace_constants(positive, "candidate").replace("(?<execution>", "(?P<execution>")
         locator_negative = replace_constants(negative, "unavailable")
-        self.assertIsNotNone(re.fullmatch(locator_positive, literal.replace("same_entry", "installed_instance_candidate")))
+        locator_literal = literal.replace("same_entry", "installed_instance_candidate")
+        self.assertIsNone(re.fullmatch(locator_positive, locator_literal))  # old metadata alone isn't execution
+        for execution in ("executed", "unverified"):
+            self.assertEqual(re.fullmatch(locator_positive, locator_literal[:-1] +
+                                          ',"execution":"' + execution + '"}').group("execution"), execution)
+        for untrusted in (locator_literal[:-1] + ',"execution":"unknown"}',
+                          locator_literal[:-1] + ',"execution":"executed","address":4194304}',
+                          locator_literal[:-1] + ',"execution":"executed","execution":"unverified"}'):
+            self.assertIsNone(re.fullmatch(locator_positive, untrusted))
         for old in ("same_entry", "class_only", "instance_only", "distinct_entries"):
             self.assertIsNone(re.fullmatch(locator_positive, literal.replace("same_entry", old)))
         for reason in ("creator_not_distinct", "no_installed_game_entry_candidate", "window_changed"):

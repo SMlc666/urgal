@@ -405,7 +405,7 @@ function validRules(rules) {
 // This uses only Win32 metadata returned to our own scratch buffers. The
 // known queue receiver is not an HWND, and a returned procedure value can
 // be an opaque A/W token. Do not call or dereference either candidate.
-function titleWindowEntry(module, expected, callbackThread, locator) {
+function titleWindowEntry(module, expected, callbackThread, locator, detailed = false) {
     try {
         const win = Process.getModuleByName('user32.dll'), kernel = Process.getModuleByName('kernel32.dll');
         const api = (lib, name, ret, args) => new NativeFunction(lib.getExportByName(name), ret, args,
@@ -458,13 +458,176 @@ function titleWindowEntry(module, expected, callbackThread, locator) {
         // Locator only: class metadata can corroborate stability but does
         // not qualify the installed instance. An in-image value is a review
         // nominee, not proof of execution, lock, or lifetime.
-        if (locator) return instanceCode ? 'installed_instance_candidate' : 'no_installed_game_entry_candidate';
+        if (locator) return instanceCode ? (detailed ? a : 'installed_instance_candidate') : 'no_installed_game_entry_candidate';
         const classCode = main(registered);
         if (!instanceCode && !classCode) return 'no_game_entry_candidate';
         return !instanceCode ? 'class_only' : !classCode ? 'instance_only' :
             current === registered ? 'same_entry' : 'distinct_entries';
     } catch (_) {
         return 'window_metadata_unavailable';
+    }
+}
+
+// RegisterClass inputs supply the documented actual WNDPROC function pointer,
+// unlike GetWindowLong's possibly opaque return. Keep only bounded scalar
+// tuples from successful registrations on this process's initial run.
+function registeredWindowCallbacks(module) {
+    const records = new Map(), hooks = [], seen = new Set();
+    const base = module.base.toUInt32();
+    let win, moduleObserver = null, installed = false;
+    let generation = 0, usable = true, closeFailed = false;
+    function hook(name, callback) {
+        const site = win.getExportByName(name), key = site.toString();
+        if (seen.has(key)) throw new Error();
+        seen.add(key);
+        hooks.push(Interceptor.attach(site, callback));
+    }
+    function read(address, extended) {
+        if (!bounded(address, extended ? 48 : 40) || (extended && u32(address) !== 48)) throw new Error();
+        const offset = extended ? 4 : 0, proc = u32(address + offset + 4);
+        if (u32(address + offset + 16) !== base || proc < base || proc - base >= module.size)
+            throw new Error();
+        return proc;
+    }
+    function install(found) {
+        installed = true;
+        try {
+            win = found;
+            for (const suffix of ['A', 'W']) {
+                for (const extended of [false, true]) {
+                    hook('RegisterClass' + (extended ? 'Ex' : '') + suffix, {
+                        onEnter(args) {
+                            const error = this.lastError;
+                            try {
+                                this.info = args[0].toUInt32();
+                                this.proc = read(this.info, extended);
+                            } catch (_) { this.proc = null; }
+                            finally { this.lastError = error; }
+                        },
+                        onLeave(result) {
+                            const atom = result.toUInt32() & 0xffff;
+                            if (!atom || !usable) return;
+                            generation++;
+                            if (!records.has(atom) && records.size >= 128) {
+                                usable = false; records.clear(); return;
+                            }
+                            const error = this.lastError;
+                            try {
+                                if (!this.proc || read(this.info, extended) !== this.proc) throw new Error();
+                                const row = [suffix === 'W', this.proc, Process.getCurrentThreadId()];
+                                if (records.has(atom) &&
+                                    (!records.get(atom) || row.some((v, i) => records.get(atom)[i] !== v)))
+                                    records.set(atom, null); // Ambiguous atom, never reuse it.
+                                else records.set(atom, row);
+                            } catch (_) { records.set(atom, null); }
+                            finally { this.lastError = error; }
+                        }
+                    });
+                }
+                // No class names or opaque atoms are read from UnregisterClass.
+                // A successful unregistration retires the whole retained generation.
+                hook('UnregisterClass' + suffix, {onLeave(result) {
+                    if (result.toInt32()) { generation++; records.clear(); }
+                }});
+            }
+            Interceptor.flush();
+        } catch (_) {
+            try { close(); } catch (_) { /* owned child cleanup; later retirement refuses */ }
+        }
+    }
+    function sameModule(a, b) {
+        return a && b && a.base.toUInt32() === b.base.toUInt32() && a.path.toLowerCase() === b.path.toLowerCase();
+    }
+    function loaded() {
+        try { return Process.getModuleByName('user32.dll'); }
+        catch (_) { return null; }
+    }
+    function closeObserver() {
+        const observer = moduleObserver;
+        moduleObserver = null;
+        try { observer?.detach(); } catch (_) { closeFailed = true; usable = false; }
+    }
+    function close() {
+        usable = false;
+        records.clear();
+        closeObserver();
+        // Only this owner detaches these listeners, once each, even after a
+        // partial install or a failed detach. The enclosing child still exits.
+        for (const listener of hooks.splice(0)) {
+            try { listener.detach(); } catch (_) { closeFailed = true; }
+        }
+        if (closeFailed) throw new Error();
+    }
+    listeners.push({detach() { try { close(); } catch (_) { /* owned child cleanup */ } }});
+    const found = loaded();
+    if (found) install(found);
+    else {
+        // A suspended Windows process may not have loaded USER32 yet.
+        // Observe only its natural load, and detach as soon as it is installed.
+        try {
+            const observer = Process.attachModuleObserver({onAdded(added) {
+                if (!usable || installed || added.name.toLowerCase() !== 'user32.dll' || !sameModule(added, loaded())) return;
+                install(added);
+                closeObserver();
+            }});
+            moduleObserver = observer;
+            if (installed) closeObserver(); // onAdded may have run synchronously.
+        } catch (_) { try { close(); } catch (_) { /* owned child cleanup */ } }
+    }
+    return {
+        qualify(sample) {
+            const [atom, wide, current, registered, creator] = sample, row = records.get(atom);
+            return usable && sameModule(win, loaded()) && current === registered && row &&
+                row[0] === wide && row[1] === current && row[2] === creator ? generation : null;
+        },
+        valid(epoch) { return usable && sameModule(win, loaded()) && epoch === generation; },
+        close
+    };
+}
+
+function watchWindowCallback(module, window, pollThread, sample, classes) {
+    const epoch = classes.qualify(sample);
+    if (epoch === null) return null;
+    const witness = {active: false, complete: false, invalid: false, polls: 0, deadline: Date.now() + 3000};
+    const [,, address,, creator] = sample;
+    witness.current = () => {
+        const now = titleWindowEntry(module, window, pollThread, true, true);
+        return classes.valid(epoch) && Array.isArray(now) && now.every((v, i) => v === sample[i]);
+    };
+    try {
+        witness.listener = Interceptor.attach(ptr(address), {
+            onEnter(args) {
+                if (witness.invalid) return;
+                if (witness.active) { witness.invalid = true; return; }
+                if (args[0].toUInt32() !== window || Process.getCurrentThreadId() !== creator) return;
+                const message = args[1].toUInt32();
+                // Retire on recreation/destruction even after the first observed return.
+                if (message === 1 || message === 2 || message === 0x81 || message === 0x82) { witness.invalid = true; return; }
+                if (witness.complete || (message !== 0x0f && (message !== 0x113 || args[3].toUInt32() !== 0))) return;
+                const error = this.lastError;
+                witness.active = true;
+                try {
+                    if (!witness.current() || witness.invalid) {
+                        witness.invalid = true; witness.active = false; return;
+                    }
+                    this.callbackWitness = true;
+                } finally { this.lastError = error; }
+            },
+            onLeave() {
+                if (!this.callbackWitness) return;
+                const error = this.lastError;
+                try {
+                    if (witness.invalid || !witness.active || Process.getCurrentThreadId() !== creator ||
+                        !witness.current()) witness.invalid = true;
+                    else witness.complete = true; // A matching return, not LRESULT semantics.
+                } finally { witness.active = false; this.lastError = error; }
+            }
+        });
+        Interceptor.flush();
+        return witness;
+    } catch (_) {
+        witness.listener?.detach();
+        return null;
     }
 }
 
@@ -495,11 +658,17 @@ rpc.exports = {
         let title = null, titleClosed = false, titlePending = null, titleRetired = false;
         let followingTitleCommand = false;
         let accessibilityPhase = 0, requestedPhase = 0, windowRequest = null;
+        let registeredClasses = null, callbackWitness = null;
 
         function retireTitle(reason) {
             titleRetired = true;
             titlePending = null;
             windowRequest = null;
+            try { callbackWitness?.listener.detach(); }
+            catch (_) { reason = scopeLost; }
+            try { registeredClasses?.close(); }
+            catch (_) { reason = scopeLost; }
+            callbackWitness = null;
             send(reason);
         }
 
@@ -527,6 +696,7 @@ rpc.exports = {
                 const key = titleOwner(ctx, window);
                 if (titlePending || (title && title.key !== key)) throw new Error();
                 const token = {ctx, window, key, phase: requestedPhase, entryRequest: windowRequest,
+                    callbackClosed: callbackWitness?.complete === true,
                     command: watchTitleCommand && titleClosed ? u32(invocation.context.esp.toUInt32() + 4) : null};
                 titlePending = token;
                 invocation.titleReceipt = token;
@@ -541,7 +711,7 @@ rpc.exports = {
 
         function leaveTitlePoll(invocation, result) {
             if (titleRetired || !titlePending || invocation.titleReceipt !== titlePending) return;
-            const {command, ctx, window, key, phase, entryRequest, nextPoll} = titlePending;
+            const {command, ctx, window, key, phase, entryRequest, nextPoll, callbackClosed} = titlePending;
             titlePending = null;
             if (nextPoll) {
                 try {
@@ -565,21 +735,37 @@ rpc.exports = {
                     } else if (!titleClosed) {
                         titleClosed = true;
                         send('title_window_entry_ready');
+                    } else if (callbackWitness) {
+                        const savedError = invocation.lastError;
+                        try {
+                            if (callbackWitness.invalid || callbackClosed ||
+                                ++callbackWitness.polls >= 512 || Date.now() >= callbackWitness.deadline) {
+                                const executed = callbackClosed && callbackWitness.current() && !callbackWitness.invalid;
+                                retireTitle({marker: 'title_window_entry_closed', entry: 'installed_instance_candidate',
+                                    execution: executed ? 'executed' : 'unverified'});
+                            }
+                        } finally { invocation.lastError = savedError; }
                     } else if (entryRequest && entryRequest === windowRequest) {
                         // Only the poll that entered with this one-shot request
                         // can sample. A pre-request close cannot spend it.
-                        titleRetired = true;
                         const savedError = invocation.lastError;
                         let entry;
                         try {
-                            entry = titleWindowEntry(module, entryRequest.expectedWindow, Process.getCurrentThreadId(),
-                                locateWindowEntry);
+                            const thread = Process.getCurrentThreadId();
+                            entry = titleWindowEntry(module, entryRequest.expectedWindow, thread,
+                                locateWindowEntry, locateWindowEntry);
                             if (!windowPoll(ctx, {continuation: TITLE_POLL}) || titleOwner(ctx, window) !== key)
                                 throw new Error();
-                        } finally {
-                            invocation.lastError = savedError;
-                        }
-                        retireTitle({marker: 'title_window_entry_closed', entry});
+                            if (Array.isArray(entry)) {
+                                callbackWitness = registeredClasses && watchWindowCallback(module,
+                                    entryRequest.expectedWindow, thread, entry, registeredClasses);
+                                if (callbackWitness) return;
+                                retireTitle({marker: 'title_window_entry_closed', entry: 'installed_instance_candidate',
+                                    execution: 'unverified'});
+                            } else {
+                                retireTitle({marker: 'title_window_entry_closed', entry});
+                            }
+                        } finally { invocation.lastError = savedError; }
                     }
                     return;
                 }
@@ -741,6 +927,7 @@ rpc.exports = {
             }));
             // The passive Title command witness only needs the queue listener.
             if (watchTitle) {
+                if (locateWindowEntry) registeredClasses = registeredWindowCallbacks(module);
                 Interceptor.flush();
                 if (watchAccessibility) {
                     requestAccessibilityPhase = (phase, expectedWindow) => {

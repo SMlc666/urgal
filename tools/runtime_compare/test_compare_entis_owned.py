@@ -791,6 +791,13 @@ runpy.run_module('capture_entis_inline', run_name='__main__')
             ("right unavailable", {"port": None}, "port_trace_unavailable"),
             ("right import deadline", {"right_failure": "import_timeout"}, "port_import_timeout"),
             ("right execution deadline", {"right_failure": "trace_timeout"}, "port_trace_timeout"),
+            ("verified private source", {"env": {**scoped_env, "ENTIS_CONFIG_SOURCE": "private-release",
+                "URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED": "entis"}}, "logical_wait_observed"),
+            ("private source without marker", {"env": {**scoped_env, "ENTIS_CONFIG_SOURCE": "private-release"}}, None),
+            ("foreign private marker", {"env": {**scoped_env, "ENTIS_CONFIG_SOURCE": "private-release",
+                "URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED": "hy"}}, None),
+            ("foreign actor private marker", {"env": {**scoped_env, "ENTIS_CONFIG_SOURCE": "private-release",
+                "URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED": "entis", "GITHUB_TRIGGERING_ACTOR": "foreign"}}, None),
             *((f"scope {key}", {"env": {**scoped_env, key: "different"}}, None) for key in scoped_env),
         ):
             with self.subTest(case=label):

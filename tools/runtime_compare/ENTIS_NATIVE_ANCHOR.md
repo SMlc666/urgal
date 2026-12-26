@@ -418,7 +418,7 @@ without the original. It does not qualify this stock callback or its thread.
 The separate default-off `--title-window-locator` mode reuses the same
 closed-poll and foreground bracket, not the strict entry mode's thread
 admission. On owner/main, select `entis-yosuga-config`, exact `cache`, and
-**Locate only the owned Entis Title installed instance metadata**; leave the
+**Observe owned Entis Title registered callback if qualified**; leave the
 other options off. Both samples must see the exact owned top-level HWND,
 the same creator thread different from the callback, and identical native
 A/W class and instance metadata. The installed instance value must map to
@@ -431,8 +431,35 @@ Identity, process, same-creator, metadata-change and unsuitable-instance
 refusals are fixed; no raw value leaves the owned process. The original
 `--title-window-entry` still requires the creator thread. Neither mode
 sends input, starts Godot, downloads original data or uploads artifacts.
+[Exact-cache Windows run #50951235776](https://github.com/SMlc666/urgal/actions/runs/50951235776/job/157290966574)
+returned `review_candidate/installed_instance_candidate` with
+`single_poll_lifetime_unverified` on the merged #573 source. This admits
+only stable metadata within that poll, not callback execution or a live
+control. Repeating the locator cannot establish either.
 
-Then the smallest live discriminator is **one natural `WM_PAINT` or
+[GetWindowLongPtr](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowlongptra)
+can supply an opaque value rather than a callable entry. The locator now
+separately retains successful normal RegisterClassA/W and RegisterClassExA/W
+input callbacks from the suspended-child installation. If USER32 is not
+yet loaded, the [module observer](https://frida.re/docs/javascript-api/)
+waits for its natural load and detaches after installation; it does not load
+a DLL. A documented [WNDCLASS](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-wndclassa)
+callback pointer, main-image HINSTANCE, returned atom, native
+encoding and registration thread must agree with both fresh instance and
+class metadata and the HWND's creator. A subclass or ambiguous registration
+does not qualify; successful UnregisterClass retires the retained generation.
+Only the qualified executable entry may receive the existing inline hook.
+One natural WM_PAINT or non-callback WM_TIMER entry and return must retain
+the exact owned HWND, creator and metadata and be closed by a later fresh
+same-Title poll without successful command. Reentrancy, observed creation/
+destruction, owner or metadata loss and the bounded timeout are non-passes.
+The finite additional `execution: executed|unverified` field says only
+whether that standard callback ran and returned; the metadata lifetime
+scope is unchanged. No game message is forced, no procedure invoked by the
+observer and no input or receiver/child/lock evidence is inferred. The
+generated JS controls exercise this contract, not actual stock execution.
+
+Only after this entry is qualified, the smallest live discriminator is **one natural `WM_PAINT` or
 `WM_TIMER` owner sample inside that already-held lock**, between fresh
 same-Title closed polls. Bind that WindowProc receiver and HWND to the
 scoped queue owner and report only whether its typed input root is the

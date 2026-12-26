@@ -26,7 +26,7 @@ def _pin(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _fixture(*, header=True, extra=False, is_zip=True, inner=None):
+def _fixture(*, header=True, extra=False, is_zip=True, inner=None, bundle=v.SIGLUS_BUNDLE):
     zip_out = io.BytesIO()
     with zipfile.ZipFile(zip_out, "w") as z:
         z.writestr("generated-fixture.txt", b"Publicly redistributable test data written by this unit test.")
@@ -38,8 +38,8 @@ def _fixture(*, header=True, extra=False, is_zip=True, inner=None):
             sealed.writestr(b"another generated file", "extra.txt")
     cipher = cipher_out.getvalue()
     width = (len(cipher) + 2) // 3
-    chunks = {f"bundle-01.7z.part{i // width + 1:02d}": cipher[i:i + width] for i in range(0, len(cipher), width)}
-    doc = {"schema": 1, "repository": v.REPOSITORY, "tag": v.TAG,
+    chunks = {f"{bundle.part_prefix}.part{i // width + 1:02d}": cipher[i:i + width] for i in range(0, len(cipher), width)}
+    doc = {"schema": 1, "repository": v.REPOSITORY, "tag": bundle.tag,
            "ciphertext": {"size": len(cipher), "sha256": _pin(cipher),
                           "parts": [{"name": name, "size": len(data), "sha256": _pin(data)}
                                     for name, data in chunks.items()]},
@@ -58,16 +58,19 @@ class Reply(io.BytesIO):
 
 
 class Provider:
-    def __init__(self, doc, chunks, workspace, *, corrupt=None, redirect_host=CDN, manifest=None):
+    def __init__(self, doc, chunks, workspace, *, corrupt=None, redirect_host=CDN, manifest=None,
+                 bundle=v.SIGLUS_BUNDLE):
         self.workspace = workspace
+        self.bundle = bundle
         self.calls = []
         self.redirect_host = redirect_host
         self.corrupt = corrupt or {}
         self.manifest = json.dumps(doc).encode("ascii") if manifest is None else manifest
         self.items = {"manifest.json": self.manifest, **chunks}
         self.ids = {str(i): name for i, name in enumerate(self.items, 1)}
+        self.repo_meta = json.dumps({"full_name": v.REPOSITORY, "private": True, "visibility": "private"}).encode("ascii")
         self.release_meta = json.dumps({
-            "tag_name": v.TAG, "draft": False,
+            "tag_name": bundle.tag, "draft": False,
             "assets": [{"name": name, "id": int(key), "state": "uploaded", "size": len(self.items[name]),
                         "digest": "sha256:" + _pin(self.items[name]),
                         "url": f"https://{v.API}{v.BASE}/assets/{key}"} for key, name in self.ids.items()],
@@ -85,7 +88,9 @@ class Provider:
 
             def getresponse(self):
                 path = self.path
-                if host == v.API and path == f"{v.BASE}/tags/{v.TAG}":
+                if host == v.API and path == f"/repos/{v.REPOSITORY}" and owner.bundle != v.SIGLUS_BUNDLE:
+                    return Reply(200, owner.repo_meta)
+                if host == v.API and path == f"{v.BASE}/tags/{owner.bundle.tag}":
                     return Reply(200, owner.release_meta)
                 if host == v.API and path.startswith(f"{v.BASE}/assets/"):
                     key = path.rsplit("/", 1)[-1]
@@ -106,7 +111,7 @@ class Provider:
         return Connection()
 
     def prepare(self, *, pin=None, password=FIXTURE_PASSWORD):
-        return v.prepare(v.Release(FIXTURE_TOKEN, connection=self.connect),
+        return v.prepare(v.Release(FIXTURE_TOKEN, connection=self.connect, bundle=self.bundle),
                          _pin(self.manifest) if pin is None else pin, password, self.workspace)
 
 
@@ -241,6 +246,147 @@ class PrivateReleaseTests(unittest.TestCase):
             constructor.assert_not_called()
             self.assertEqual(log.getvalue(), "PRIVATE_ASSET=TRUSTED_MAIN_REQUIRED\n")
             self.assertFalse({v.TOKEN_ENV, v.PASSWORD_ENV, v.MANIFEST_ENV} & set(os.environ))
+
+class NativeProfileReleaseTests(unittest.TestCase):
+    def test_known_immutable_source_pins_match_existing_stagers(self):
+        # Parse source constants only: no game data or runtime member access.
+        import ast
+        for bundle, name in ((v.HY_BUNDLE, "stage_hy_original.py"),
+                             (v.ENTIS_BUNDLE, "stage_entis_original.py")):
+            source = Path(__file__).parent / "runtime_compare" / name
+            pins = {stmt.targets[0].id: ast.literal_eval(stmt.value)
+                    for stmt in ast.parse(source.read_text()).body
+                    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id in ("ZIP_SIZE", "ZIP_SHA256")}
+            self.assertEqual((bundle.plain_size, bundle.plain_sha256),
+                             (pins["ZIP_SIZE"], pins["ZIP_SHA256"]))
+            with self.assertRaises(AttributeError):
+                bundle.tag = "foreign"
+        self.assertNotEqual(v.HY_BUNDLE.tag, v.ENTIS_BUNDLE.tag)
+        self.assertNotEqual(v.HY_BUNDLE.part_prefix, v.ENTIS_BUNDLE.part_prefix)
+
+    @staticmethod
+    def env(root, pin, *, hy=True):
+        return {v.TOKEN_ENV: FIXTURE_TOKEN, v.PASSWORD_ENV: FIXTURE_PASSWORD,
+                v.MANIFEST_ENV: pin, "RUNNER_TEMP": str(root),
+                "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "SMlc666/urgal",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_WORKFLOW_REF": v.NATIVE_WORKFLOW_REF, "GITHUB_REPOSITORY_OWNER": "SMlc666",
+                "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
+                "GAME_PROFILE": "hy-sr-paired-natural" if hy else "entis-yosuga-first-dialogue",
+                "HY_RHYTHM_SOURCE": "private-release" if hy else "third",
+                "ENTIS_CONFIG_SOURCE": "drive" if hy else "private-release"}
+
+    def test_generated_hy_entis_stage_use_same_transport_and_never_print_secrets(self):
+        for name in ("HY_BUNDLE", "ENTIS_BUNDLE"):
+            with self.subTest(name=name), TemporaryDirectory() as root:
+                original = getattr(v, name)
+                plain, chunks, manifest = _fixture(bundle=original)
+                bundle = original._replace(plain_size=len(plain), plain_sha256=_pin(plain))
+                workspace = Path(root) / v.WORKSPACE
+                provider = Provider(manifest, chunks, workspace, bundle=bundle)
+                env = self.env(root, _pin(provider.manifest), hy=name == "HY_BUNDLE")
+                with patch.object(v, name, bundle):
+                    real = v.Release(FIXTURE_TOKEN, connection=provider.connect, bundle=bundle)
+                    with patch.dict(os.environ, env, clear=True), patch.object(v, "Release", return_value=real) as create, redirect_stdout(io.StringIO()) as log:
+                        self.assertEqual(v.native_profile_main(platform="nt"), 0)
+                        create.assert_called_once_with(FIXTURE_TOKEN, bundle=bundle)
+                        self.assertFalse({v.TOKEN_ENV, v.PASSWORD_ENV, v.MANIFEST_ENV} & set(os.environ))
+                self.assertEqual((workspace / "payload.zip").read_bytes(), plain)
+                self.assertEqual([p.name for p in workspace.iterdir()], ["payload.zip"])
+                self.assertIn(f"{v.BASE}/tags/{bundle.tag}", [call[2] for call in provider.calls])
+                self.assertRegex(log.getvalue(), r"^PRIVATE_PROFILE_ASSET=VERIFIED parts=3 duration_ms=[0-9]+\n$")
+                for secret in (FIXTURE_TOKEN, FIXTURE_PASSWORD, _pin(provider.manifest), bundle.tag, _pin(plain)):
+                    self.assertNotIn(secret, log.getvalue())
+
+    def test_private_identity_and_plaintext_pin_fail_before_part_download(self):
+        from copy import deepcopy
+        original = v.HY_BUNDLE
+        plain, chunks, manifest = _fixture(bundle=original)
+        bundle = original._replace(plain_size=len(plain), plain_sha256=_pin(plain))
+        for mutate, reason in (
+                (lambda d: d.update(tag=v.ENTIS_BUNDLE.tag), "MANIFEST_IDENTITY"),
+                (lambda d: d.update(repository="someone/fork"), "MANIFEST_IDENTITY"),
+                (lambda d: d["plaintext"].update(size=len(plain)+1), "PLAINTEXT_PIN_UNVERIFIED"),
+                (lambda d: d["plaintext"].update(sha256="0"*64), "PLAINTEXT_PIN_UNVERIFIED"),
+                (lambda d: d["ciphertext"]["parts"][0].update(name="bundle-01.7z.part01"), "MANIFEST_PARTS")):
+            with TemporaryDirectory() as root, patch.object(v, "HY_BUNDLE", bundle):
+                doc = deepcopy(manifest)
+                mutate(doc)
+                workspace = Path(root) / v.WORKSPACE
+                provider = Provider(doc, chunks, workspace, bundle=bundle)
+                with self.assertRaisesRegex(v.Refused, "^" + reason + "$"):
+                    provider.prepare()
+                self.assertEqual(len(provider.calls), 3)
+                self.assertFalse(workspace.exists())
+        with TemporaryDirectory() as root, patch.object(v, "HY_BUNDLE", bundle):
+            workspace = Path(root) / v.WORKSPACE
+            provider = Provider(manifest, chunks, workspace, bundle=bundle)
+            with self.assertRaisesRegex(v.Refused, "^BUNDLE_UNVERIFIED$"):
+                v.prepare(v.Release(FIXTURE_TOKEN, bundle=bundle, connection=provider.connect),
+                          _pin(provider.manifest), FIXTURE_PASSWORD, workspace, siglus_inner=True)
+            self.assertEqual(provider.calls, [])
+            # A wrong Release tag is rejected before manifest or parts.
+            doc = json.loads(provider.release_meta)
+            doc["tag_name"] = v.ENTIS_BUNDLE.tag
+            provider.release_meta = json.dumps(doc).encode()
+            with self.assertRaisesRegex(v.Refused, "^RELEASE_IDENTITY$"):
+                provider.prepare()
+            self.assertEqual(len(provider.calls), 2)
+            self.assertFalse(workspace.exists())
+
+    def test_private_repo_must_still_be_private_before_any_release_request(self):
+        original = v.HY_BUNDLE
+        plain, chunks, manifest = _fixture(bundle=original)
+        bundle = original._replace(plain_size=len(plain), plain_sha256=_pin(plain))
+        for metadata in ({"full_name": v.REPOSITORY, "private": False, "visibility": "public"},
+                         {"full_name": v.REPOSITORY, "private": True, "visibility": "internal"},
+                         {"full_name": "someone/fork", "private": True, "visibility": "private"}):
+            with TemporaryDirectory() as root, patch.object(v, "HY_BUNDLE", bundle):
+                workspace = Path(root) / v.WORKSPACE
+                provider = Provider(manifest, chunks, workspace, bundle=bundle)
+                provider.repo_meta = json.dumps(metadata).encode("ascii")
+                with self.assertRaisesRegex(v.Refused, "^PRIVATE_REPOSITORY_REQUIRED$"):
+                    provider.prepare()
+                self.assertEqual([call[2] for call in provider.calls], [f"/repos/{v.REPOSITORY}"])
+                self.assertFalse(workspace.exists())
+
+    def test_private_profile_scope_refuses_other_refs_owners_profiles_sources(self):
+        env = self.env("/unused", "a"*64)
+        for field, value in (("GITHUB_ACTOR", "other"), ("GITHUB_TRIGGERING_ACTOR", "other"),
+                             ("GITHUB_REPOSITORY_OWNER", "other"), ("GITHUB_REF", "refs/heads/branch"),
+                             ("GITHUB_WORKFLOW_REF", v.WORKFLOW_REF), ("GITHUB_REPOSITORY", "fork/urgal"),
+                             ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_ACTIONS", "false"),
+                             ("GAME_PROFILE", "hy-sr-port-authored-smoke"), ("HY_RHYTHM_SOURCE", "cache"),
+                             ("ENTIS_CONFIG_SOURCE", "private-release")):
+            with self.subTest(field=field), patch.dict(os.environ, {**env, field: value}, clear=True):
+                with patch.object(v, "Release") as constructor, redirect_stdout(io.StringIO()) as log:
+                    self.assertEqual(v.native_profile_main(platform="nt"), 2)
+                constructor.assert_not_called()
+                self.assertFalse({v.TOKEN_ENV, v.PASSWORD_ENV, v.MANIFEST_ENV} & set(os.environ))
+        with patch.dict(os.environ, env, clear=True), patch.object(v, "Release") as constructor, redirect_stdout(io.StringIO()):
+            self.assertEqual(v.native_profile_main(platform="posix"), 2)
+            constructor.assert_not_called()
+
+    def test_private_profile_missing_manifest_and_part_failure_never_publish_zip(self):
+        original = v.HY_BUNDLE
+        plain, chunks, manifest = _fixture(bundle=original)
+        bundle = original._replace(plain_size=len(plain), plain_sha256=_pin(plain))
+        for missing in (True, False):
+            with TemporaryDirectory() as root, patch.object(v, "HY_BUNDLE", bundle):
+                workspace = Path(root) / v.WORKSPACE
+                provider = Provider(manifest, chunks, workspace, bundle=bundle,
+                                    corrupt={list(chunks)[1]: None})
+                env = self.env(root, "" if missing else _pin(provider.manifest))
+                real = v.Release(FIXTURE_TOKEN, bundle=bundle, connection=provider.connect)
+                with patch.dict(os.environ, env, clear=True), patch.object(v, "Release", return_value=real), redirect_stdout(io.StringIO()) as log:
+                    self.assertEqual(v.native_profile_main(platform="nt"), 2)
+                self.assertFalse(workspace.exists())
+                self.assertIn("MANIFEST_PIN_UNAVAILABLE" if missing else "SOURCE_UNAVAILABLE", log.getvalue())
+                if missing:
+                    self.assertEqual(provider.calls, [])
+
 
 # Public generated metadata only; the dummy EXE and data contents are never
 # parsed or executed, nor opened through the ZIP member interface.

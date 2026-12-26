@@ -15,6 +15,7 @@ import unicodedata
 import warnings
 from tempfile import TemporaryDirectory
 from time import monotonic
+from typing import NamedTuple
 from urllib.parse import urlsplit
 import zipfile
 import zlib
@@ -26,6 +27,7 @@ CDN_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.
 BASE = f"/repos/{REPOSITORY}/releases"
 WORKSPACE = "urgal-private-assets-verified-v1"
 WORKFLOW_REF = "SMlc666/urgal/.github/workflows/verify-private-asset-release.yml@refs/heads/main"
+NATIVE_WORKFLOW_REF = "SMlc666/urgal/.github/workflows/native-runtime-profile.yml@refs/heads/main"
 TOKEN_ENV = "URGAL_PRIVATE_ASSETS_TOKEN"
 PASSWORD_ENV = "URGAL_PRIVATE_ASSETS_PASSWORD"
 MANIFEST_ENV = "URGAL_PRIVATE_ASSETS_MANIFEST_SHA256"
@@ -42,6 +44,22 @@ META_LIMIT = 1 << 17
 MANIFEST_LIMIT = 1 << 14
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 TOKEN = re.compile(r"github_pat_[A-Za-z0-9_]{24,400}\Z")
+
+
+class BundleSpec(NamedTuple):
+    tag: str
+    part_prefix: str
+    plain_size: int | None
+    plain_sha256: str | None
+
+
+# Fixed private Release identities, never URLs/tags supplied via dispatch.
+# Keep the already deployed Siglus bundle contract and default unchanged.
+SIGLUS_BUNDLE = BundleSpec(TAG, "bundle-01.7z", None, None)
+HY_BUNDLE = BundleSpec("bundle-hy-sr-v1", "bundle-hy.7z", 2_460_626_478,
+                      "ce1b10491809e2fcf4a27e8cbaf798e0427d3c8344b6e9caf78ff8eceb496dc6")
+ENTIS_BUNDLE = BundleSpec("bundle-entis-yosuga-v1", "bundle-entis.7z", 2_717_528_042,
+                         "4b01f2f3ff708bb15218fb755eb5e4076d90ea5a18ef7aa165aae577905a2f59")
 
 
 class Refused(ValueError):
@@ -78,20 +96,23 @@ def _sha(value):
     return type(value) is str and DIGEST.fullmatch(value) is not None
 
 
-def _parse_manifest(raw):
+def _parse_manifest(raw, bundle=SIGLUS_BUNDLE):
     m = _json(raw)
     _require(type(m) is dict and set(m) == {"schema", "repository", "tag", "ciphertext", "plaintext"}
              and type(m["schema"]) is int and m["schema"] == 1
-             and (m["repository"], m["tag"]) == (REPOSITORY, TAG), "MANIFEST_IDENTITY")
+             and (m["repository"], m["tag"]) == (REPOSITORY, bundle.tag), "MANIFEST_IDENTITY")
     c, p = m["ciphertext"], m["plaintext"]
     _require(type(c) is dict and set(c) == {"size", "sha256", "parts"}
              and type(p) is dict and set(p) == {"name", "size", "sha256"}, "MANIFEST_SHAPE")
     _require(p["name"] == "payload.zip" and _size(p["size"], ZIP_LIMIT) and _sha(p["sha256"])
              and _size(c["size"], MAX_PARTS * LIMIT_PART) and _sha(c["sha256"])
              and type(c["parts"]) is list and 0 < len(c["parts"]) <= MAX_PARTS, "MANIFEST_BOUNDS")
+    if bundle.plain_size is not None:
+        _require((p["size"], p["sha256"]) == (bundle.plain_size, bundle.plain_sha256),
+                 "PLAINTEXT_PIN_UNVERIFIED")
     for i, part in enumerate(c["parts"], 1):
         _require(type(part) is dict and set(part) == {"name", "size", "sha256"}
-                 and part["name"] == f"bundle-01.7z.part{i:02d}"
+                 and part["name"] == f"{bundle.part_prefix}.part{i:02d}"
                  and _size(part["size"], LIMIT_PART) and _sha(part["sha256"]), "MANIFEST_PARTS")
     _require(sum(part["size"] for part in c["parts"]) == c["size"], "MANIFEST_SIZE")
     return c, p
@@ -110,8 +131,10 @@ def _redirect(location):
 
 
 class Release:
-    def __init__(self, token, *, connection=HTTPSConnection):
+    def __init__(self, token, *, connection=HTTPSConnection, bundle=SIGLUS_BUNDLE):
         _require(type(token) is str and TOKEN.fullmatch(token) is not None, "TOKEN_UNAVAILABLE")
+        _require(bundle in (SIGLUS_BUNDLE, HY_BUNDLE, ENTIS_BUNDLE), "BUNDLE_UNVERIFIED")
+        self.bundle = bundle
         self._token = token
         self._connection = connection
         self.deadline = monotonic() + 32 * 60
@@ -156,13 +179,25 @@ class Release:
         self._in_budget()
 
     def assets(self):
-        with self._get(API, f"{BASE}/tags/{TAG}", "application/vnd.github+json") as response:
+        # The additional native bundles always require the fixed repository
+        # to remain private. Check before requesting their Release metadata.
+        # Preserve the already deployed Siglus transport's existing contract.
+        if self.bundle != SIGLUS_BUNDLE:
+            with self._get(API, f"/repos/{REPOSITORY}", "application/vnd.github+json") as response:
+                _require(response.status == 200 and response.getheader("Content-Encoding") in (None, "identity"),
+                         "PRIVATE_REPOSITORY_UNAVAILABLE")
+                raw = response.read(META_LIMIT + 1)
+            _require(type(raw) is bytes and 0 < len(raw) <= META_LIMIT, "PRIVATE_REPOSITORY_METADATA")
+            doc = _json(raw)
+            _require(type(doc) is dict and doc.get("full_name") == REPOSITORY
+                     and doc.get("private") is True and doc.get("visibility") == "private", "PRIVATE_REPOSITORY_REQUIRED")
+        with self._get(API, f"{BASE}/tags/{self.bundle.tag}", "application/vnd.github+json") as response:
             _require(response.status == 200 and response.getheader("Content-Encoding") in (None, "identity"),
                      "RELEASE_UNAVAILABLE")
             raw = response.read(META_LIMIT + 1)
         _require(type(raw) is bytes and 0 < len(raw) <= META_LIMIT, "RELEASE_METADATA")
         doc = _json(raw)
-        _require(type(doc) is dict and doc.get("tag_name") == TAG and doc.get("draft") is False
+        _require(type(doc) is dict and doc.get("tag_name") == self.bundle.tag and doc.get("draft") is False
                  and type(doc.get("assets")) is list and 1 < len(doc["assets"]) <= MAX_PARTS + 1,
                  "RELEASE_IDENTITY")
         rows = {}
@@ -443,6 +478,8 @@ def _decrypt(ciphertext, pending, plain, password, *, siglus_preflight=False):
 
 
 def prepare(release, manifest_pin, password, workspace, *, siglus_preflight=False, siglus_inner=False):
+    _require(not (siglus_preflight or siglus_inner) or release.bundle == SIGLUS_BUNDLE,
+             "BUNDLE_UNVERIFIED")
     _require(_sha(manifest_pin), "MANIFEST_PIN_UNAVAILABLE")
     _require(type(password) is str and 0 < len(password) <= 1024 and "\0" not in password, "PASSWORD_UNAVAILABLE")
     assets = release.assets()
@@ -450,7 +487,7 @@ def prepare(release, manifest_pin, password, workspace, *, siglus_preflight=Fals
     _require(manifest is not None and _size(manifest["size"], MANIFEST_LIMIT), "MANIFEST_UNAVAILABLE")
     raw = bytearray()
     release.fetch(manifest, manifest["size"], manifest_pin, raw.extend, "MANIFEST_UNVERIFIED")
-    encrypted, plain = _parse_manifest(bytes(raw))
+    encrypted, plain = _parse_manifest(bytes(raw), release.bundle)
     parts = encrypted["parts"]
     _require(set(assets) == {"manifest.json", *(p["name"] for p in parts)}, "RELEASE_ASSETS")
     _require(shutil.disk_usage(workspace.parent).free >= encrypted["size"] + plain["size"] + (8 << 20),
@@ -586,5 +623,45 @@ def main():
     return 2
 
 
+def _native_profile_bundle(env, platform):
+    owner = env.get("GITHUB_REPOSITORY_OWNER")
+    _require(platform == "nt" and env.get("GITHUB_ACTIONS") == "true"
+             and env.get("GITHUB_REPOSITORY") == "SMlc666/urgal"
+             and env.get("GITHUB_REF") == "refs/heads/main"
+             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+             and env.get("GITHUB_WORKFLOW_REF") == NATIVE_WORKFLOW_REF
+             and owner == "SMlc666" and env.get("GITHUB_ACTOR") == owner
+             and env.get("GITHUB_TRIGGERING_ACTOR") == owner, "TRUSTED_NATIVE_MAIN_REQUIRED")
+    profile, hy, entis = (env.get(k) for k in ("GAME_PROFILE", "HY_RHYTHM_SOURCE", "ENTIS_CONFIG_SOURCE"))
+    if profile in ("hy-sr-rhythm-natural", "hy-sr-paired-natural") and (hy, entis) == ("private-release", "drive"):
+        return HY_BUNDLE
+    if profile in ("entis-yosuga-config", "entis-yosuga-first-dialogue") and (hy, entis) == ("third", "private-release"):
+        return ENTIS_BUNDLE
+    raise Refused("NATIVE_PROFILE_BUNDLE_UNVERIFIED")
+
+
+def native_profile_main(*, platform=None):
+    """Stage only the exact verified ZIP for the existing owned native workflow."""
+    started = monotonic()
+    token = os.environ.pop(TOKEN_ENV, "")
+    password = os.environ.pop(PASSWORD_ENV, "")
+    manifest_pin = os.environ.pop(MANIFEST_ENV, "")
+    try:
+        bundle = _native_profile_bundle(os.environ, os.name if platform is None else platform)
+        scratch = Path(os.environ["RUNNER_TEMP"])
+        _require(scratch.is_absolute() and scratch.is_dir() and not scratch.is_symlink(), "PRIVATE_WORKSPACE")
+        workspace = scratch.resolve(strict=True) / WORKSPACE
+        count = prepare(Release(token, bundle=bundle), manifest_pin, password, workspace)
+        print(f"PRIVATE_PROFILE_ASSET=VERIFIED parts={count} duration_ms={round((monotonic() - started) * 1000)}")
+        return 0
+    except Refused as error:
+        print("PRIVATE_PROFILE_ASSET=" + str(error))
+    except Exception:
+        print("PRIVATE_PROFILE_ASSET=UNAVAILABLE")
+    return 2
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["native-profile"]:
+        raise SystemExit(native_profile_main())
     raise SystemExit(main())
