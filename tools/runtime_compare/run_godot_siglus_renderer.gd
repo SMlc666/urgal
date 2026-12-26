@@ -13,6 +13,23 @@ const SiglusReferenceRenderer = preload("res://tests/siglus/siglus_reference_ren
 ## `manifest.json` to the target output directory for Stage-1/2/3 comparison
 ## against upstream wgpu.
 
+# Frame-by-frame production texture lease replay for the authored lifecycle
+# controls. The oracle exports only its exact translated lease's content keys.
+class NativeLeaseFrame:
+	extends RefCounted
+	var rows: Array = []
+	var directory := ""
+	var reads := 0
+	func get_render_ir_texture_count() -> int: return rows.size()
+	func get_render_ir_texture_key(i: int) -> String: return String(rows[i].key)
+	func get_render_ir_texture_hash(i: int) -> String: return get_render_ir_texture_key(i).substr(4)
+	func get_render_ir_texture_width(i: int) -> int: return int(rows[i].width)
+	func get_render_ir_texture_height(i: int) -> int: return int(rows[i].height)
+	func get_render_ir_texture_rgba8(i: int) -> PackedByteArray:
+		reads += 1
+		return FileAccess.get_file_as_bytes(directory.path_join(String(rows[i].file)))
+
+
 func _fail_and_quit(msg: String) -> void:
 	printerr("[FAIL] run_godot_siglus_renderer: %s" % msg)
 	quit(2)
@@ -225,6 +242,17 @@ func _run() -> void:
 			_fail_and_quit("unknown backend '%s' (expected rd_vulkan or software)" % backend_mode)
 			return
 
+	var native_frames: Variant = manifest.get("native_texture_frames")
+	if native_frames != null and (backend_mode != "rd_vulkan" or not native_frames is Array or native_frames.size() != frame_count):
+		renderer.dispose_rd()
+		_fail_and_quit("invalid native texture frame manifest")
+		return
+	var descriptors: Dictionary = {}
+	var lease_host := NativeLeaseFrame.new()
+	lease_host.directory = oracle_dir
+	var lease_uploads: Array[int] = []
+	var lease_retirements: Array[int] = []
+	var lease_sampled_masks: Array[int] = []
 	for entry_var in textures:
 		if typeof(entry_var) != TYPE_DICTIONARY:
 			renderer.dispose_rd()
@@ -232,6 +260,13 @@ func _run() -> void:
 			return
 		var entry: Dictionary = entry_var
 		var key: String = String(entry["key"])
+		if native_frames != null:
+			if descriptors.has(key) or not key.begins_with("img_"):
+				renderer.dispose_rd()
+				_fail_and_quit("invalid native texture descriptor key")
+				return
+			descriptors[key] = entry
+			continue
 		var tw: int = int(entry["width"])
 		var th: int = int(entry["height"])
 		var tfile: String = oracle_dir.path_join(String(entry["file"]))
@@ -256,6 +291,53 @@ func _run() -> void:
 			return
 
 		var plan: Dictionary = _coerce_json_ints(raw_ir)
+		if native_frames != null:
+			var previous_ids: Dictionary = {}
+			for key: String in renderer._textures:
+				previous_ids[key] = int(renderer._textures[key].id)
+			lease_host.rows = []
+			var wanted: Dictionary = {}
+			if not native_frames[i] is Array:
+				renderer.dispose_rd()
+				_fail_and_quit("invalid native texture frame %d" % i)
+				return
+			for key: Variant in native_frames[i]:
+				if not key is String or wanted.has(key) or not descriptors.has(key):
+					renderer.dispose_rd()
+					_fail_and_quit("unknown or duplicate native texture frame key")
+					return
+				wanted[key] = true
+				lease_host.rows.append(descriptors[key])
+			var reads_before := lease_host.reads
+			var expected_uploads := 0
+			for key: String in wanted:
+				if not previous_ids.has(key): expected_uploads += 1
+			var synced: Dictionary = renderer.replace_native_texture_frame(lease_host, {})
+			if not synced.get("ok", false) or synced.uploaded != expected_uploads or lease_host.reads - reads_before != expected_uploads or renderer._textures.size() != wanted.size():
+				renderer.dispose_rd()
+				_fail_and_quit("native texture lease replacement failed at frame %d: %s" % [i, str(synced)])
+				return
+			for key: String in wanted:
+				if not renderer._textures.has(key):
+					renderer.dispose_rd()
+					_fail_and_quit("native texture lease missing expected binding")
+					return
+			var retired := 0
+			for key: String in previous_ids:
+				var old_id: int = previous_ids[key]
+				if wanted.has(key):
+					if int(renderer._textures[key].id) != old_id:
+						renderer.dispose_rd()
+						_fail_and_quit("native unchanged texture was replaced")
+						return
+				else:
+					if renderer._textures.has(key) or renderer._rd_backend._tex_rids.has(old_id) or renderer._rd_backend._sampled_tex_rids.has(old_id):
+						renderer.dispose_rd()
+						_fail_and_quit("native retired texture or RID survived frame replacement")
+						return
+					retired += 1
+			lease_uploads.append(expected_uploads)
+			lease_retirements.append(retired)
 		var exec_res: Dictionary = renderer.execute_draw_plan(plan)
 		if not bool(exec_res.get("ok", false)):
 			renderer.dispose_rd()
@@ -270,6 +352,8 @@ func _run() -> void:
 			_fail_and_quit("frame %d expected rd_vulkan execution, got '%s'" % [i, String(exec_res.get("execution_backend", ""))])
 			return
 
+		if native_frames != null:
+			lease_sampled_masks.append(renderer._rd_backend._sampled_tex_rids.size())
 		var rgba: PackedByteArray = exec_res["rgba8"]
 		var out_fb: FileAccess = FileAccess.open(out_dir.path_join("frame_%d_fb.rgba" % i), FileAccess.WRITE)
 		if out_fb == null:
@@ -306,6 +390,10 @@ func _run() -> void:
 		"execution_backend": renderer.get_last_execution_backend(),
 		"rd_device_name": renderer.get_rd_device_name(),
 	}
+	if native_frames != null:
+		out_manifest_dict["native_texture_uploads"] = lease_uploads
+		out_manifest_dict["native_texture_retirements"] = lease_retirements
+		out_manifest_dict["native_sampled_masks"] = lease_sampled_masks
 	var out_mf: FileAccess = FileAccess.open(out_dir.path_join("manifest.json"), FileAccess.WRITE)
 	if out_mf == null:
 		renderer.dispose_rd()

@@ -1197,14 +1197,15 @@ enum OracleSuite {
     ClipControls(u32, u32),
     StencilAlphaControls,
     GlobalWipeControls(u32, u32),
+    GlobalWipeLifecycle(u32, u32),
 }
 
 impl OracleSuite {
     fn dimensions(self) -> (u32, u32) {
         match self {
-            Self::ClipControls(width, height) | Self::GlobalWipeControls(width, height) => {
-                (width, height)
-            }
+            Self::ClipControls(width, height)
+            | Self::GlobalWipeControls(width, height)
+            | Self::GlobalWipeLifecycle(width, height) => (width, height),
             Self::Standard | Self::StencilAlphaControls => (WIDTH, HEIGHT),
         }
     }
@@ -1252,6 +1253,14 @@ impl OracleApp {
                     global_wipe_cases::build(&self.out_dir.join("generated_game"), width, height)?;
                 (images, Vec::new(), frames, None)
             }
+            OracleSuite::GlobalWipeLifecycle(..) => {
+                let (images, frames) = global_wipe_cases::build_lifecycle(
+                    &self.out_dir.join("generated_game"),
+                    width,
+                    height,
+                )?;
+                (images, Vec::new(), frames, None)
+            }
             OracleSuite::Standard => {
                 let (images, handles, frames) = build_test_suite();
                 (images, handles, frames, None)
@@ -1261,12 +1270,22 @@ impl OracleApp {
         let mut tex_exporter = TextureExporter::new(self.out_dir.clone());
         let mut render_cache = RenderFrameCache::default();
         let mut frame_indices = Vec::with_capacity(frames.len());
+        let native_frames = matches!(self.suite, OracleSuite::GlobalWipeLifecycle(..));
+        let mut texture_frames = Vec::new();
         for (idx, frame) in frames.iter().enumerate() {
             let frame_index = (idx as u64) + 1;
             let translated = render_cache
                 .translate(frame, &images, width, height, frame_index)
                 .map_err(anyhow::Error::msg)?;
             tex_exporter.export_lease(&translated.referenced_images)?;
+            if native_frames {
+                let keys = translated
+                    .referenced_images
+                    .iter()
+                    .map(|(_, t)| format!("\"{}\"", t.key()))
+                    .collect::<Vec<_>>();
+                texture_frames.push(format!("[{}]", keys.join(", ")));
+            }
             fs::write(
                 self.out_dir.join(format!("frame_{idx}_ir.json")),
                 &translated.ir_json,
@@ -1310,8 +1329,16 @@ impl OracleApp {
             .collect::<Vec<_>>()
             .join(", ");
         let escaped_adapter = adapter_name.replace('\\', "\\\\").replace('"', "\\\"");
+        let leases = if native_frames {
+            format!(
+                ",\n  \"native_texture_frames\": [{}]",
+                texture_frames.join(", ")
+            )
+        } else {
+            String::new()
+        };
         let manifest = format!(
-            "{{\n  \"adapter_name\": \"{escaped_adapter}\",\n  \"width\": {width},\n  \"height\": {height},\n  \"frame_count\": {},\n  \"frame_indices\": [{indices_str}]\n}}\n",
+            "{{\n  \"adapter_name\": \"{escaped_adapter}\",\n  \"width\": {width},\n  \"height\": {height},\n  \"frame_count\": {},\n  \"frame_indices\": [{indices_str}]{leases}\n}}\n",
             frames.len()
         );
         fs::write(self.out_dir.join("manifest.json"), manifest)?;
@@ -1371,6 +1398,17 @@ fn parse_args() -> Result<(PathBuf, OracleSuite)> {
                     Some("64x48") => OracleSuite::GlobalWipeControls(64, 48),
                     Some("65x49") => OracleSuite::GlobalWipeControls(65, 49),
                     _ => bail!("--global-wipe-controls requires 64x48 or 65x49"),
+                });
+            }
+            "--global-wipe-lifecycle" => {
+                if suite.is_some() {
+                    bail!("only one diagnostic suite can be selected");
+                }
+                i += 1;
+                suite = Some(match args.get(i).map(String::as_str) {
+                    Some("64x48") => OracleSuite::GlobalWipeLifecycle(64, 48),
+                    Some("65x49") => OracleSuite::GlobalWipeLifecycle(65, 49),
+                    _ => bail!("--global-wipe-lifecycle requires 64x48 or 65x49"),
                 });
             }
             "--stencil-alpha-controls" => {

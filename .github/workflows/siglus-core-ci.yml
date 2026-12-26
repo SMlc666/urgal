@@ -545,6 +545,15 @@ jobs:
               --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
               -- --backend rd_vulkan "$REF" "$OUT"
             python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py "$REF" "$OUT"
+            LIFE_REF="$TMP_DIR/global_wipe_lifecycle_reference_$SIZE"
+            LIFE_OUT="$TMP_DIR/global_wipe_lifecycle_godot_$SIZE"
+            timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+              "$ORACLE_BIN" --out "$LIFE_REF" --global-wipe-lifecycle "$SIZE"
+            timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+              "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+              --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+              -- --backend rd_vulkan "$LIFE_REF" "$LIFE_OUT"
+            python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py --lifecycle "$LIFE_REF" "$LIFE_OUT"
           done
           FIXTURE_GEN="$CARGO_TARGET_DIR/release/siglus_fixture_gen"
           UPSTREAM_ORACLE="$CARGO_TARGET_DIR/release/siglus_upstream_oracle"
