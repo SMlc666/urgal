@@ -303,6 +303,7 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/android_saf_probe/stage_fixture.py`: creates a tiny separate ZIP from the pinned public authored Siglus raster generator and a trusted manifest for the separate SAF debug APK; no game-folder input.
 - `tools/android_saf_probe/stage_export.py`: temporary diagnostic scene and package overlay for the disposable owner-only Android CI checkout, with stock restoration.
 - `tools/android_saf_probe/test_stage_export.py`: generated fixture ZIP, exact restore, distinct diagnostic manifest and forbidden permissions regression controls.
+- `tools/test_stage_android_font.py`: Android route tests bounded retry of the pinned public font for transient HTTP or timeout failures, unchanged exact font/license checks and terminal/corrupt-data refusal. Generated offline fixtures only.
 - `tools/android_saf_probe/test_read_provider.gd`: pure opaque-tree and actual local FileAccess contracts, including sparse 64-bit seek and nonseekable negative; no Android acceptance.
 - `tools/android_saf_probe/test_witness.gd`: ordinary generated native C++ host and Siglus core through physical and delegated readers, wrong fixture marker/digest controls; not Android/stock parity.
 

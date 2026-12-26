@@ -11,13 +11,16 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+
+use crate::cpu_emote;
 
 use crate::render_texture::FrameTextures;
 use crate::render_texture::ImageHashMemo;
 pub use crate::render_texture::{FrameTexture, hash_rgba_image};
 use siglus_scene_vm::emote::{
-    EmoteRenderPacket, EmoteTexture, EmoteVertex, emote_target_clip, plan_emote_draws,
+    EmoteDraw, EmoteRenderPacket, EmoteTexture, EmoteVertex, emote_target_clip, plan_emote_draws,
 };
 use siglus_scene_vm::{GeneratedWipeMaskCache, build_page_wipe_draws};
 use std::sync::Arc;
@@ -242,7 +245,6 @@ struct TranslateCtx<'a> {
     frame_index: u64,
     image_hashes: Option<&'a mut ImageHashMemo>,
     textures: FrameTextures,
-    cpu_frame_omits_emote: bool,
 }
 
 impl TranslateCtx<'_> {
@@ -285,10 +287,6 @@ fn append_siglus_sprite_command(
     ctx: &mut TranslateCtx<'_>,
 ) -> Result<(), String> {
     let sp = &item.sprite;
-    // This command is visible, unlike a merely prepared hidden target. The
-    // CPU body below only draws image_id textures. An ordinary image on the
-    // same sprite cannot witness the omitted offscreen E-mote composition.
-    ctx.cpu_frame_omits_emote |= sp.emote_render.is_some();
     let img = ctx.sprite(sp.image_id.as_ref());
     let (img_w, img_h, img_hash_str, tex0_key) = match img.as_ref() {
         Some((im, hash)) => {
@@ -641,30 +639,42 @@ fn push_emote_vertices_json(json: &mut String, verts: &[EmoteVertex]) {
     json.push(']');
 }
 
+struct PlannedEmote<'a> {
+    packet: &'a EmoteRenderPacket,
+    draws: Vec<EmoteDraw>,
+}
+
+fn plan_emote_targets(sprites: &[RenderSprite]) -> Vec<PlannedEmote<'_>> {
+    let mut seen = HashSet::new();
+    sprites
+        .iter()
+        // Hidden targets still participate in the GPU's offscreen lifecycle.
+        .filter_map(|item| item.sprite.emote_render.as_deref())
+        .filter(|emote| seen.insert(emote.render_id))
+        .map(|packet| PlannedEmote {
+            packet,
+            draws: plan_emote_draws(packet),
+        })
+        .collect()
+}
+
 fn append_emote_compose_passes(
     json: &mut String,
-    sprites: &[RenderSprite],
+    plans: &[PlannedEmote<'_>],
     ctx: &mut TranslateCtx<'_>,
     emitted_passes: &mut usize,
     total_cmds: &mut u32,
 ) -> Result<(), String> {
-    let mut seen_ids: Vec<u64> = Vec::new();
-    for item in sprites {
-        // The upstream compositor prepares every submitted packet. Object visibility
-        // affects the main draw, not whether a still-live offscreen target can update.
-        let Some(emote) = &item.sprite.emote_render else {
-            continue;
-        };
-        if seen_ids.contains(&emote.render_id) {
-            continue;
-        }
-        seen_ids.push(emote.render_id);
+    for PlannedEmote {
+        packet: emote,
+        draws,
+    } in plans
+    {
         if *emitted_passes > 0 {
             json.push(',');
         }
         let pass_name = format!("emote_compose_{}", emote.render_id);
         let rt_name = format!("rt_emote_{}", emote.render_id);
-        let draws = plan_emote_draws(emote);
         let _ = write!(json, "{{\"clear_color\":[0.0,0.0,0.0,0.0],\"commands\":[");
         for (di, draw) in draws.iter().enumerate() {
             if di > 0 {
@@ -987,6 +997,32 @@ fn composite_siglus_sprite(
     }
 }
 
+#[derive(Default)]
+struct CpuEmoteFrame<'a> {
+    targets: HashMap<u64, (&'a EmoteRenderPacket, cpu_emote::Target)>,
+    budget: cpu_emote::Budget,
+}
+
+impl<'a> CpuEmoteFrame<'a> {
+    fn prepare(&mut self, plans: &[PlannedEmote<'a>], sprites: &[RenderSprite]) {
+        let visible: HashSet<_> = sprites
+            .iter()
+            .filter_map(|item| {
+                let sprite = &item.sprite;
+                let packet = sprite.emote_render.as_deref()?;
+                (sprite.visible && cpu_emote::supports_sprite(sprite)).then_some(packet.render_id)
+            })
+            .collect();
+        for PlannedEmote { packet, draws } in plans {
+            if visible.contains(&packet.render_id)
+                && let Some(target) = cpu_emote::compose(packet, draws, &mut self.budget)
+            {
+                self.targets.insert(packet.render_id, (packet, target));
+            }
+        }
+    }
+}
+
 fn composite_sprite_slice(
     fb: &mut [u8],
     fb_w: u32,
@@ -994,17 +1030,34 @@ fn composite_sprite_slice(
     sprites: &[RenderSprite],
     images: &ImageManager,
     opacity_scale: u8,
-) {
+    mut emotes: Option<&mut CpuEmoteFrame<'_>>,
+) -> bool {
+    let mut omitted = false;
     for item in sprites {
-        if !item.sprite.visible {
+        let sprite = &item.sprite;
+        if !sprite.visible {
             continue;
         }
-        if let Some(handle) = &item.sprite.image_id
+        if let Some(packet) = sprite.emote_render.as_deref() {
+            if let Some(emotes) = emotes.as_deref_mut()
+                && let Some((prepared, target)) = emotes.targets.get(&packet.render_id)
+                && std::ptr::eq(*prepared, packet)
+                && target
+                    .composite(fb, [fb_w, fb_h], sprite, &mut emotes.budget)
+                    .is_some()
+            {
+                continue;
+            }
+            // Preserve ordinary image fallback, but it is not E-mote evidence.
+            omitted = true;
+        }
+        if let Some(handle) = &sprite.image_id
             && let Some(img) = images.get(handle)
         {
-            composite_siglus_sprite(fb, fb_w, fb_h, &item.sprite, &img, opacity_scale);
+            composite_siglus_sprite(fb, fb_w, fb_h, sprite, &img, opacity_scale);
         }
     }
+    omitted
 }
 
 // ---------------------------------------------------------------------------
@@ -1018,8 +1071,8 @@ pub struct TranslatedRenderOutput {
     pub ir_json: Vec<u8>,
     pub command_count: u32,
     pub framebuffer_rgba: Vec<u8>,
-    /// Visible render plan requires E-mote. CPU output remains best effort;
-    /// this says nothing about equality or completeness of other features.
+    /// At least one visible E-mote draw was not executed by the CPU.
+    /// A clear flag does not establish numerical or general feature parity.
     pub cpu_frame_omits_emote: bool,
     pub referenced_images: Vec<(u32, FrameTexture)>,
 }
@@ -1040,6 +1093,7 @@ pub fn translate_siglus_render_frame(
         logical_height,
         frame_index,
         None,
+        true,
     )
 }
 
@@ -1060,6 +1114,25 @@ impl RenderFrameCache {
         logical_height: u32,
         frame_index: u64,
     ) -> Result<TranslatedRenderOutput, String> {
+        self.translate_with_cpu_emote(
+            frame,
+            images,
+            logical_width,
+            logical_height,
+            frame_index,
+            true,
+        )
+    }
+
+    pub(crate) fn translate_with_cpu_emote(
+        &mut self,
+        frame: &RenderFrame,
+        images: &ImageManager,
+        logical_width: u32,
+        logical_height: u32,
+        frame_index: u64,
+        cpu_emote: bool,
+    ) -> Result<TranslatedRenderOutput, String> {
         translate_siglus_render_frame_with_memo(
             frame,
             images,
@@ -1067,6 +1140,7 @@ impl RenderFrameCache {
             logical_height,
             frame_index,
             Some(self),
+            cpu_emote,
         )
     }
 }
@@ -1078,6 +1152,7 @@ fn translate_siglus_render_frame_with_memo(
     logical_height: u32,
     frame_index: u64,
     memo: Option<&mut RenderFrameCache>,
+    cpu_emote: bool,
 ) -> Result<TranslatedRenderOutput, String> {
     validate_logical_dimensions(logical_width, logical_height)?;
 
@@ -1101,7 +1176,6 @@ fn translate_siglus_render_frame_with_memo(
         frame_index,
         image_hashes,
         textures: FrameTextures::default(),
-        cpu_frame_omits_emote: false,
     };
 
     let mut json = String::with_capacity(512 + frame.submitted_sprite_count() * 384);
@@ -1112,11 +1186,12 @@ fn translate_siglus_render_frame_with_memo(
 
     let mut total_cmds: u32 = 0;
     let mut emitted_passes: usize = 0;
+    let mut emotes = CpuEmoteFrame::default();
     if let Some(wipe) = &frame.wipe {
         for slice in [&wipe.under, &wipe.current, &wipe.next, &wipe.over] {
             append_emote_compose_passes(
                 &mut json,
-                slice,
+                &plan_emote_targets(slice),
                 &mut ctx,
                 &mut emitted_passes,
                 &mut total_cmds,
@@ -1171,13 +1246,18 @@ fn translate_siglus_render_frame_with_memo(
             )?;
         }
     } else {
+        // Serialize and execute the same resource-backed draw plan.
+        let plans = plan_emote_targets(&frame.sprites);
         append_emote_compose_passes(
             &mut json,
-            &frame.sprites,
+            &plans,
             &mut ctx,
             &mut emitted_passes,
             &mut total_cmds,
         )?;
+        if cpu_emote && !plans.is_empty() {
+            emotes.prepare(&plans, &frame.sprites);
+        }
         if emitted_passes > 0 {
             json.push(',');
         }
@@ -1201,10 +1281,10 @@ fn translate_siglus_render_frame_with_memo(
         px[3] = 255;
     }
 
-    if let Some(wipe) = &frame.wipe {
+    let cpu_frame_omits_emote = if let Some(wipe) = &frame.wipe {
         let lw = logical_width;
         let lh = logical_height;
-        composite_sprite_slice(&mut fb, lw, lh, &wipe.under, images, 255);
+        let under = composite_sprite_slice(&mut fb, lw, lh, &wipe.under, images, 255, None);
         let p = wipe.progress.clamp(0.0, 1.0);
         // Matches upstream wipe.wgsl: kind 0 transitions NEXT (old) -> CURRENT (new).
         let (cur_a, next_a) = match wipe.wipe_type {
@@ -1215,14 +1295,23 @@ fn translate_siglus_render_frame_with_memo(
                 (ca, 255u8.saturating_sub(ca))
             }
         };
-        composite_sprite_slice(&mut fb, lw, lh, &wipe.next, images, next_a);
-        composite_sprite_slice(&mut fb, lw, lh, &wipe.current, images, cur_a);
-        composite_sprite_slice(&mut fb, lw, lh, &wipe.over, images, 255);
+        let next = composite_sprite_slice(&mut fb, lw, lh, &wipe.next, images, next_a, None);
+        let current = composite_sprite_slice(&mut fb, lw, lh, &wipe.current, images, cur_a, None);
+        let over = composite_sprite_slice(&mut fb, lw, lh, &wipe.over, images, 255, None);
+        under || next || current || over
     } else {
         let lw = logical_width;
         let lh = logical_height;
-        composite_sprite_slice(&mut fb, lw, lh, &frame.sprites, images, 255);
-    }
+        composite_sprite_slice(
+            &mut fb,
+            lw,
+            lh,
+            &frame.sprites,
+            images,
+            255,
+            Some(&mut emotes),
+        )
+    };
 
     let referenced_images = ctx.textures.into_lease()?;
 
@@ -1232,7 +1321,7 @@ fn translate_siglus_render_frame_with_memo(
         ir_json: json.into_bytes(),
         command_count: total_cmds,
         framebuffer_rgba: fb,
-        cpu_frame_omits_emote: ctx.cpu_frame_omits_emote,
+        cpu_frame_omits_emote,
         referenced_images,
     })
 }
@@ -1623,9 +1712,16 @@ mod tests {
             }),
         };
         let mut memo = RenderFrameCache::default();
-        let held =
-            translate_siglus_render_frame_with_memo(&frame, &images, 8, 4, 1, Some(&mut memo))
-                .unwrap();
+        let held = translate_siglus_render_frame_with_memo(
+            &frame,
+            &images,
+            8,
+            4,
+            1,
+            Some(&mut memo),
+            true,
+        )
+        .unwrap();
         let baseline = translate_siglus_render_frame(&frame, &images, 8, 4, 1).unwrap();
         assert_eq!(held.ir_json, baseline.ir_json);
         assert_eq!(held.framebuffer_rgba, baseline.framebuffer_rgba);
@@ -1643,9 +1739,16 @@ mod tests {
         images
             .replace_image(&image, memo_test_image(195, 6))
             .unwrap();
-        let actual =
-            translate_siglus_render_frame_with_memo(&frame, &images, 8, 4, 2, Some(&mut memo))
-                .unwrap();
+        let actual = translate_siglus_render_frame_with_memo(
+            &frame,
+            &images,
+            8,
+            4,
+            2,
+            Some(&mut memo),
+            true,
+        )
+        .unwrap();
         let baseline = translate_siglus_render_frame(&frame, &images, 8, 4, 2).unwrap();
         let current = images.get(&image).unwrap();
         let now_ir = String::from_utf8_lossy(&actual.ir_json);
@@ -2027,6 +2130,7 @@ mod emote_material_lease_tests {
                 48,
                 i as u64,
                 Some(&mut memo),
+                true,
             )
             .unwrap();
             let ir = std::str::from_utf8(&out.ir_json).unwrap();
@@ -2088,7 +2192,6 @@ mod emote_material_lease_tests {
             frame_index: 1,
             image_hashes: None,
             textures: FrameTextures::default(),
-            cpu_frame_omits_emote: false,
         };
         assert!(
             ctx.emote_binding(&a, EmoteTexture::Resource(u32::MAX))

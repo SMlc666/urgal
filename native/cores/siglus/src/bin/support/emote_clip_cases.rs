@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this file,
 // You can obtain one at http://mozilla.org/MPL/2.0/.
 
-//! Generated exact pixel-center clip controls for the existing WGPU oracle.
+//! Generated exact pixel-center clip/stencil controls across renderers.
 //! Judge geometry against the same actual unclipped draw, then intersect it
 //! with the analytical native model rectangle. Stencil controls use opaque
 //! full-target geometry and analytic alpha, so their coverage is independent of either

@@ -608,13 +608,62 @@ jobs:
                       raise SystemExit(f"Generated RealLive color cue not presented by {role}")
           PYEOF
 
-          # Timed CREATE_EMOTE -> FREE is playable, but CPU pixels do not
-          # represent the visible E-mote draw. This is not a parity witness.
+          # Independent authored CREATE_EMOTE -> FREE: real launcher CPU
+          # output and the Vulkan renderer must preserve the same visible ink.
           "$RELEASE_DIR/siglus_fixture_gen" --out "$TMP_DIR/emote_game" --engine siglus_emote
+          timeout 30 "$RELEASE_DIR/siglus_upstream_oracle" --game-dir "$TMP_DIR/emote_game" \
+            --out "$TMP_DIR/emote_cpu_reference" --frames 8 --dt-ms 16
+          timeout 90 "$GODOT_BIN" --headless --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_urgal_siglus_launcher.gd -- \
+            --game-dir="$TMP_DIR/emote_game" --capture-dir="$TMP_DIR/emote_cpu" \
+            --expect-family=siglus --frames=8
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+            "$TMP_DIR/emote_cpu_reference" "$TMP_DIR/emote_cpu" --expect-launcher
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          export VK_ICD_FILENAMES="$LVP_ICD" VK_DRIVER_FILES="$LVP_ICD" LIBGL_ALWAYS_SOFTWARE=1
+          timeout 90 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_godot_siglus_renderer.gd -- \
+            --backend rd_vulkan "$TMP_DIR/emote_cpu_reference" "$TMP_DIR/emote_gpu"
+          python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
+            "$TMP_DIR/emote_gpu" "$TMP_DIR/emote_cpu" --expect-launcher
+          python3 - "$TMP_DIR" <<'PYEOF'
+          from pathlib import Path
+          import sys
+
+          root = Path(sys.argv[1])
+          ink_rect = {(x, y) for y in range(31, 47) for x in range(48, 64)}
+          visible = []
+          for index in range(8):
+              frame = f"frame_{index}_fb.rgba"
+              cpu = (root / "emote_cpu" / frame).read_bytes()
+              oracle = (root / "emote_cpu_reference" / frame).read_bytes()
+              gpu = (root / "emote_gpu" / frame).read_bytes()
+              if cpu != oracle:
+                  raise SystemExit(f"Launcher and independent CPU VM bytes differ at {index}")
+              for role, rgba in (("CPU", cpu), ("Vulkan", gpu)):
+                  if len(rgba) != 64 * 48 * 4 or set(rgba[3::4]) != {255}:
+                      raise SystemExit(f"Invalid {role} E-mote framebuffer at {index}")
+                  ink = {
+                      (pixel % 64, pixel // 64)
+                      for pixel in range(64 * 48)
+                      if rgba[4 * pixel : 4 * pixel + 3] != b"\0\0\0"
+                  }
+                  if ink != (ink_rect if index < 3 else set()):
+                      raise SystemExit(f"Incorrect {role} E-mote ink/cleanup at {index}")
+              if index < 3:
+                  visible.append(cpu)
+          if len(set(visible)) != 3:
+              raise SystemExit("The authored E-mote pose did not update across all three ticks")
+          print("SIGLUS_CPU_EMOTE=AUTHORED_8_FRAMES_COVERAGE_AND_FREE")
+          PYEOF
+
+          # Stateful hit-readback still does not qualify as CPU visual evidence.
+          "$RELEASE_DIR/siglus_fixture_gen" --out "$TMP_DIR/emote_hit_game" --engine siglus_emote_hit
           launcher_rc=0
           timeout --kill-after=5s 30s "$GODOT_BIN" --headless --audio-driver Dummy --path . \
             --script res://tools/runtime_compare/run_urgal_siglus_launcher.gd -- \
-            --game-dir="$TMP_DIR/emote_game" --capture-dir="$TMP_DIR/emote_candidate" \
+            --game-dir="$TMP_DIR/emote_hit_game" --capture-dir="$TMP_DIR/emote_candidate" \
             --expect-family=siglus --frames=8 >"$TMP_DIR/emote_candidate.log" 2>&1 || launcher_rc=$?
           cat "$TMP_DIR/emote_candidate.log"
           test "$launcher_rc" -eq 2
@@ -623,7 +672,7 @@ jobs:
           test ! -e "$TMP_DIR/emote_candidate/frame_0_fb.rgba"
 
           oracle_rc=0
-          timeout --kill-after=5s 30s "$RELEASE_DIR/siglus_upstream_oracle" --game-dir "$TMP_DIR/emote_game" \
+          timeout --kill-after=5s 30s "$RELEASE_DIR/siglus_upstream_oracle" --game-dir "$TMP_DIR/emote_hit_game" \
             --out "$TMP_DIR/emote_reference" --frames 8 --dt-ms 16 >"$TMP_DIR/emote_reference.log" 2>&1 || oracle_rc=$?
           cat "$TMP_DIR/emote_reference.log"
           test "$oracle_rc" -eq 2
