@@ -832,6 +832,7 @@ class SeedProvider:
         self.corrupt_final = False
         self.fail_publish = False
         self.fail_delete = False
+        self.upload_faults = []
 
     def _id(self):
         self.next_id += 1
@@ -859,6 +860,24 @@ class SeedProvider:
                     assert doc["draft"] and p.private
                     name = target.split("?name=")[1]
                     assert name == "manifest.json" or name.startswith(("bundle-hy.7z.part", "bundle-entis.7z.part"))
+                    fault = p.upload_faults.pop(0) if p.upload_faults else None
+                    if fault in ("timeout", "reset", "transport", "http503", "http429", "http429_long",
+                                 "http403", "draft_changed"):
+                        # Consume an actual prefix of the stream before simulating
+                        # the failed request; the next attempt must reopen at 0.
+                        assert body.read(17)
+                        if fault == "timeout":
+                            raise TimeoutError("private transport detail")
+                        if fault == "reset":
+                            raise ConnectionResetError("private transport detail")
+                        if fault == "transport":
+                            raise seed.HTTPException("private transport detail")
+                        if fault == "draft_changed":
+                            doc["tag_name"] = "generated-unexpected-tag"
+                            raise ConnectionResetError("private transport detail")
+                        if fault.startswith("http429"):
+                            return Reply(429, **{"Retry-After": "60" if fault.endswith("_long") else "2"})
+                        return Reply(503 if fault == "http503" else 403)
                     blocks = []
                     while chunk := body.read(17):
                         blocks.append(chunk)
@@ -867,8 +886,31 @@ class SeedProvider:
                     aid = p._id()
                     row = {"name": name, "id": aid, "size": len(raw), "state": "uploaded",
                            "digest": "sha256:" + _pin(raw), "url": f"https://{v.API}{v.BASE}/assets/{aid}"}
+                    if fault == "starter":
+                        row.update(size=0, state="starter", digest=None)
+                    elif fault == "wrong_digest":
+                        row["digest"] = "sha256:" + "0" * 64
+                    elif fault == "missing_digest":
+                        row["digest"] = None
+                    elif fault == "wrong_size":
+                        row["size"] += 1
+                    elif fault == "wrong_url":
+                        row["url"] = "https://example.invalid/unrelated"
+                    elif fault == "foreign_asset":
+                        row["name"] = "generated-unexpected.bin"
+                    elif fault == "prior_changed":
+                        assert doc["assets"]
+                        doc["assets"][0]["digest"] = "sha256:" + "0" * 64
+                    elif fault == "prior_missing":
+                        assert doc["assets"]
+                        doc["assets"].pop(0)
                     doc["assets"].append(row)
                     p.data[aid] = raw
+                    if fault == "starter":
+                        return Reply(503)
+                    if fault in ("reset_after_commit", "wrong_digest", "missing_digest", "wrong_size",
+                                 "wrong_url", "foreign_asset", "prior_changed", "prior_missing"):
+                        raise ConnectionResetError("private transport detail")
                     return reply(row, 201)
                 if target == f"/repos/{v.REPOSITORY}":
                     return reply({"full_name": "not/your-repo" if p.bad_repo else v.REPOSITORY,
@@ -1106,6 +1148,86 @@ sys.modules["gdown"] = gdown_stub
         self.assertEqual(final["tag_name"], self.bundle.tag)
         self.assertFalse(any(method in ("PATCH", "DELETE") for method, _ in self.provider.events))
         self.assert_clean_local()
+
+    def _seed_with_upload_faults(self, faults):
+        self.provider.upload_faults = list(faults)
+        log = io.StringIO()
+        try:
+            with patch.object(seed, "_download_drive",
+                              side_effect=lambda _id, target, _size: target.write_bytes(self.plain)), \
+                    patch.object(seed, "sleep"), redirect_stdout(log):
+                return seed.seed_drive(self.bundle, self.root, "generated_drive_ID_for_unit_test",
+                                       FIXTURE_PASSWORD, FIXTURE_TOKEN, connection=self.provider.connect)
+        finally:
+            for line in log.getvalue().splitlines():
+                self.assertRegex(line, r"^PRIVATE_BUNDLE_UPLOAD_RECOVERY=UPLOAD_"
+                                 r"(TIMEOUT|RESET|TRANSPORT_UNAVAILABLE|HTTP_TRANSIENT) action=(retry|receipt_recovered)$")
+
+    def _upload_attempts(self):
+        return sum(1 for method, target in self.provider.events
+                   if method == "POST" and "/assets?name=" in target)
+
+    def test_transient_uploads_reopen_stream_and_publish_only_verified_bytes(self):
+        # Initial target has 0 preceding assets; next has exactly 1. Both are
+        # legitimate incomplete draft lists, not complete Release admissions.
+        for faults in (["timeout", "http503"], [None, "reset", "http429"], ["transport", "reset"]):
+            with self.subTest(faults=faults):
+                self.provider = SeedProvider()
+                count = self._seed_with_upload_faults(faults)
+                final, = self.provider.releases.values()
+                self.assertFalse(final["draft"])
+                self.assertEqual(self._upload_attempts(), count + 1 + 2)
+                self.assertFalse(any(method == "DELETE" for method, _ in self.provider.events))
+                self.assert_clean_local()
+
+    def test_lost_upload_response_recovers_exact_digest_without_second_post(self):
+        count = self._seed_with_upload_faults([None, "reset_after_commit"])
+        final, = self.provider.releases.values()
+        self.assertFalse(final["draft"])
+        self.assertEqual(self._upload_attempts(), count + 1)
+        self.assertEqual(len(final["assets"]), count + 1)
+        self.assert_clean_local()
+
+    def test_transient_upload_conflicts_retain_draft_without_retry_or_delete(self):
+        for faults, reason, attempts in (
+                (["starter"], "UPLOAD_PARTIAL", 1),
+                (["wrong_digest"], "UPLOAD_CONFLICT", 1),
+                (["missing_digest"], "UPLOAD_CONFLICT", 1),
+                (["wrong_size"], "UPLOAD_CONFLICT", 1),
+                (["wrong_url"], "UPLOAD_CONFLICT", 1),
+                (["foreign_asset"], "UPLOAD_CONFLICT", 1),
+                (["draft_changed"], "UPLOAD_RECOVERY_UNVERIFIED", 1),
+                ([None, "prior_changed"], "UPLOAD_CONFLICT", 2),
+                ([None, "prior_missing"], "UPLOAD_CONFLICT", 2)):
+            with self.subTest(reason=reason):
+                self.provider = SeedProvider()
+                with self.assertRaisesRegex(v.Refused, "^" + reason + "$") as refused:
+                    self._seed_with_upload_faults(faults)
+                self.assertNotIn("private transport detail", str(refused.exception))
+                final, = self.provider.releases.values()
+                self.assertTrue(final["draft"])
+                self.assertEqual(self._upload_attempts(), attempts)
+                self.assertFalse(any(method in ("DELETE", "PATCH") for method, _ in self.provider.events))
+                self.assert_clean_local()
+
+    def test_upload_retry_limit_and_nontransient_refusal_are_finite(self):
+        for faults, reason, attempts in (
+                (["timeout"] * 3, "UPLOAD_TIMEOUT", 3),
+                (["reset"] * 3, "UPLOAD_RESET", 3),
+                (["transport"] * 3, "UPLOAD_TRANSPORT_UNAVAILABLE", 3),
+                (["http503"] * 3, "UPLOAD_HTTP_TRANSIENT", 3),
+                (["http429_long"], "UPLOAD_HTTP_TRANSIENT", 1),
+                (["http403"], "UPLOAD_UNVERIFIED", 1)):
+            with self.subTest(reason=reason):
+                self.provider = SeedProvider()
+                with self.assertRaisesRegex(v.Refused, "^" + reason + "$"):
+                    self._seed_with_upload_faults(faults)
+                final, = self.provider.releases.values()
+                self.assertTrue(final["draft"])
+                self.assertEqual(final["assets"], [])
+                self.assertEqual(self._upload_attempts(), attempts)
+                self.assertFalse(any(method in ("DELETE", "PATCH") for method, _ in self.provider.events))
+                self.assert_clean_local()
 
     def test_real_private_transit_rewrap_remote_roundtrip_and_cleanup(self):
         rid, pin = self.stage()

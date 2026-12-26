@@ -230,10 +230,16 @@ normal read-only credentials and published-reader behavior are unchanged.
 It verifies the transit, rewraps with the existing asset password, uploads a
 new fixed-tag private draft and verifies the complete remote encrypted ZIP
 before publishing. It removes only the known verified transit draft after
-successful publication. A refusal preserves remote drafts for review; never
-rerun blindly or overwrite an existing Release. The default transit source
-does not contact Drive. Neither source uses a public artifact, exposes a
-password, or launches a game. After
+successful publication. Transient upload transport failures, 429 or 5xx
+allow at most three attempts, each reconciled against the exact newly
+created private draft. A recovered uploaded asset must have the expected
+name, size and SHA-256; missing assets may be retried from byte zero.
+Starter/partial assets or conflicting metadata are retained for review,
+not deleted or overwritten. Recovery diagnostics contain only the finite
+failure category and retry/recovered action. A refusal preserves remote
+drafts for review; never rerun blindly or overwrite an existing Release.
+The default transit source does not contact Drive. Neither source uses a
+public artifact, exposes a password, or launches a game. After
 verification, read the final private manifest SHA-256 independently and set
 the corresponding manifest-pin secret. Revoke the temporary credential and
 remove the one-time transit secrets. This mode is off by default and requires
