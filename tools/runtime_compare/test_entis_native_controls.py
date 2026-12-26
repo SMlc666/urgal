@@ -172,6 +172,9 @@ class EntisNativeControlsTests(unittest.TestCase):
             ("successor_title_poll", "successor_title_poll"),
             ("successor_poll_only", "successor_locked_view"),
             ("successor_queue_busy", "successor_queue_busy"),
+            ("successor_callback_unverified", "successor_callback_unverified"),
+            ("successor_lineage_unverified", "successor_lineage_unverified"),
+            ("successor_owner_unverified", "successor_owner_unverified"),
             ("PRIVATE PROVIDER VALUE", "accepted"),
             ({"private": "value"}, "accepted"),
         ):

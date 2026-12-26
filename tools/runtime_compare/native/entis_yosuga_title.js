@@ -237,8 +237,7 @@ function dialogueInputBuffer(sprite) {
 // Take a stronger owner sample only for the opt-in diagnostic. The shared
 // GetCommand frame can be allocated afresh each poll. Require the Title
 // frame directly above it or the single known modal, not a deeper namesake.
-function titleOwner(ctx, window, nested = false) {
-    if (!bounded(window, 4) || (window & 3)) throw new Error();
+function titleFrameOwner(ctx, nested = false) {
     const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
     const level = nested ? 3 : 2;
     if (depth < level || depth > 128 || !bounded(frames, depth * 4)) throw new Error();
@@ -249,20 +248,47 @@ function titleOwner(ctx, window, nested = false) {
     if (!boundary || boundary >= childBoundary || (nested && childBoundary >= u32(wrapper + 0x3c)) ||
         wideCompare(title + 0x2c, 'Title') || typedContinuation(ctx, boundary) !== TITLE_RETURN_TO_STARTING)
         throw new Error();
-    return [ctx, window, title, boundary].join(':');
+    return {ctx,title,boundary};
 }
 
-function titleNextPoll(ctx, window, title) {
+function titleFrameKey(ctx, nested = false) {
+    const frame=titleFrameOwner(ctx,nested);
+    return [frame.ctx,frame.title,frame.boundary].join(':');
+}
+
+function titleOwner(ctx, window, nested = false) {
+    if (!bounded(window, 4) || (window & 3)) throw new Error();
+    const frame=titleFrameOwner(ctx,nested);
+    return [frame.ctx,window,frame.title,frame.boundary].join(':');
+}
+
+function modalPoll(ctx) {
     // No prediction from the command alias. Both supported modal continuations
-    // are classified from the live poll, and must retain the parent Title.
+    // are independently classified from the live poll.
     const scene = windowPoll(ctx, {continuation: CONFIG_POLL_CONTINUATION}) ? 'config' :
         windowPoll(ctx, {continuation: LOAD_POLL_RETURN, parent_continuation: TITLE_LOAD_RETURN}) ? 'load' : null;
-    if (scene === null || titleOwner(ctx, window, true) !== title.key) throw new Error();
+    if (scene === null) throw new Error();
     const depth = u32(ctx + 0x64), frames = u32(ctx + 0x60);
     const modal = namedObject(u32(frames + (depth - 2) * 4), 0x52cc54, 0x40);
     if (wideCompare(modal + 0x2c, scene === 'config' ? 'ConfigWindow::run' : 'LoadSaveWindow::run')) throw new Error();
     const boundary = u32(modal + 0x3c);
     return {scene, owner: [modal, boundary, typedContinuation(ctx, boundary)].join(':')};
+}
+
+function titleNextPoll(ctx, window, title) {
+    // Preserve the old same-queue diagnostic's complete Title key.
+    const next=modalPoll(ctx);
+    if (titleOwner(ctx,window,true)!==title.key) throw Error();
+    return next;
+}
+
+function titleModalPoll(ctx, expectedTitleFrame) {
+    // The independent control profile additionally qualifies the actual
+    // native callback receiver; the persistent script lineage must not
+    // assume a script modal has the identical native Window/queue.
+    const next=modalPoll(ctx);
+    if (titleFrameKey(ctx,true)!==expectedTitleFrame) throw Error();
+    return next;
 }
 
 function titleCommand(command) {
