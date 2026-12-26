@@ -30,7 +30,7 @@ use reallive::input::{
 use siglus_assets::gameexe::{GameexeConfig, decode_gameexe_dat_bytes};
 use siglus_assets::scene_pck::ScenePck;
 use siglus_scene_vm::audio::{AudioHub, pull_backend::PullAudioOutput};
-use siglus_scene_vm::platform_time::advance_virtual_clock;
+use siglus_scene_vm::platform_time::{ScopedVirtualClock, advance_virtual_clock};
 use siglus_scene_vm::resource::{
     find_initial_gameexe_path, find_scene_pck_path, load_gameexe_decode_options,
     load_scene_pck_decode_options, read_file_bytes,
@@ -315,17 +315,25 @@ impl SiglusRuntime {
 }
 
 fn with_runtime_io<R>(
+    vm_clock: &Option<ScopedVirtualClock>,
     adapter: &Option<Arc<UrgalGameFsAdapter>>,
     save_dir: Option<&Path>,
     f: impl FnOnce() -> R,
 ) -> R {
-    with_optional_vfs(adapter, || {
-        if let Some(dir) = save_dir {
-            siglus_scene_vm::original_save::with_host_save_dir(dir, f)
-        } else {
-            f()
-        }
-    })
+    let run = || {
+        with_optional_vfs(adapter, || {
+            if let Some(dir) = save_dir {
+                siglus_scene_vm::original_save::with_host_save_dir(dir, f)
+            } else {
+                f()
+            }
+        })
+    };
+    if let Some(clock) = vm_clock {
+        clock.with_scope(run)
+    } else {
+        run()
+    }
 }
 
 fn with_optional_vfs<R>(adapter: &Option<Arc<UrgalGameFsAdapter>>, f: impl FnOnce() -> R) -> R {
@@ -484,6 +492,8 @@ pub struct EngineHost {
     logical_width: u32,
     logical_height: u32,
     clock: VirtualClock,
+    // Scope the upstream VM clock independently of the ABI frame counter.
+    vm_clock: Option<ScopedVirtualClock>,
     vfs: Option<Arc<UrgalVfsClient>>,
     vfs_adapter: Option<Arc<UrgalGameFsAdapter>>,
     runtime_save_dir: Option<PathBuf>,
@@ -595,8 +605,9 @@ impl EngineHost {
             );
             return Err(URGAL_CORE_ERR_INVALID_ARG);
         }
+        let vm_clock = (layout.kind == EngineKind::Siglus).then(ScopedVirtualClock::default);
         let (runtime, (logical_width, logical_height)) =
-            with_runtime_io(&vfs_adapter, runtime_save_dir.as_deref(), || {
+            with_runtime_io(&vm_clock, &vfs_adapter, runtime_save_dir.as_deref(), || {
                 let opened = match layout.kind {
                     EngineKind::Siglus => {
                         match SiglusRuntime::open(&layout.root, fallback_size, sample_rate) {
@@ -692,6 +703,7 @@ impl EngineHost {
             logical_width,
             logical_height,
             clock: VirtualClock::default(),
+            vm_clock: vm_clock.clone(),
             vfs,
             vfs_adapter,
             runtime_save_dir,
@@ -711,6 +723,7 @@ impl EngineHost {
         };
 
         with_runtime_io(
+            &vm_clock,
             &instance.vfs_adapter.clone(),
             instance.runtime_save_dir.clone().as_deref(),
             || instance.capture_current_frame(),
@@ -1131,7 +1144,10 @@ impl EngineHost {
     pub fn step(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
         let adapter = self.vfs_adapter.clone();
         let save = self.runtime_save_dir.clone();
-        with_runtime_io(&adapter, save.as_deref(), || self.step_scoped(dt_us))
+        let vm_clock = self.vm_clock.clone();
+        with_runtime_io(&vm_clock, &adapter, save.as_deref(), || {
+            self.step_scoped(dt_us)
+        })
     }
 
     fn step_scoped(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
@@ -1334,11 +1350,16 @@ impl EngineHost {
     }
 
     pub fn shutdown(&mut self) {
-        with_runtime_io(&self.vfs_adapter, self.runtime_save_dir.as_deref(), || {
-            if let ActiveRuntime::Avg32(engine) = &mut self.runtime {
-                engine.shutdown();
-            }
-        });
+        with_runtime_io(
+            &self.vm_clock,
+            &self.vfs_adapter,
+            self.runtime_save_dir.as_deref(),
+            || {
+                if let ActiveRuntime::Avg32(engine) = &mut self.runtime {
+                    engine.shutdown();
+                }
+            },
+        );
         self.host
             .log(URGAL_LOG_INFO, "urgal_siglus_core: instance destroyed");
     }
