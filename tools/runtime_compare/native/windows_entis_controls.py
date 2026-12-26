@@ -36,7 +36,9 @@ NATIVE_CONTROL_PHASES = frozenset({
     "native_resume_begin", "native_resumed", "native_wait_view", "native_wait_foreground",
     "native_control_ready", "native_script_error", "native_unexpected_message",
     "native_process_terminated", "native_process_detached", "native_rpc_timeout", "native_rpc_error",
-    "native_rpc_retired", "native_wait_timeout", "native_view_invalid", "native_cleanup_begin", "native_cleanup_done",
+    "native_rpc_retired", "native_wait_snapshot_timeout", "native_wait_hover_timeout",
+    "native_wait_held_timeout", "native_wait_accepted_timeout", "native_view_invalid",
+    "native_cleanup_begin", "native_cleanup_done",
     "native_cleanup_no_child", "native_cleanup_unavailable",
 }) | frozenset("native_install_" + stage for stage in _INSTALL_FAILURES)
 
@@ -108,21 +110,24 @@ class NativeControls:
             self.broken = True
             raise Refused("adapter_unavailable") from None
 
-    def _wait(self, name, args, wait, accept):
+    def _wait(self, name, args, wait, accept, timeout_phase):
         until = self.clock() + wait
         while self.clock() < until:
             left = until - self.clock()
             _require(left > 0)
             value = self._rpc(name, *args, seconds=min(RPC_SECONDS, left))
-            _require(value != "refused" and self.clock() < until)
+            _require(value != "refused")
+            if self.clock() >= until:
+                break
             if accept(value):
                 return value
             self.pause(.02)
-        self.progress("native_wait_timeout")
+        self.progress(timeout_phase)
         raise Refused("explore_action_receipt")
 
     def _view(self, wait):
-        row = self._wait("controlssnapshot", (), wait, lambda v: v is not None)
+        row = self._wait("controlssnapshot", (), wait, lambda v: v is not None,
+                         "native_wait_snapshot_timeout")
         try:
             view = _snapshot(row)
             # Read-only observations remain valid when the independently
@@ -159,7 +164,8 @@ class NativeControls:
 
     def _permit(self, gen, phase):
         try:
-            self._wait("controlsresult", (gen,), 3, lambda v: v == phase)
+            self._wait("controlsresult", (gen,), 3, lambda v: v == phase,
+                       "native_wait_hover_timeout" if phase == "hover" else "native_wait_held_timeout")
             return self._rpc("controlspermit", gen, phase) is True
         except Refused:
             return False
@@ -178,7 +184,8 @@ class NativeControls:
                                before_press=lambda: self._permit(gen, "hover"),
                                before_release=lambda: self._permit(gen, "held"))
             _require(refused is None)
-            self._wait("controlsresult", (gen,), 45, lambda v: v == "accepted")
+            self._wait("controlsresult", (gen,), 45, lambda v: v == "accepted",
+                       "native_wait_accepted_timeout")
             after, _, state, _, _ = self._view(3)
             _require(after != gen)
         except BaseException:

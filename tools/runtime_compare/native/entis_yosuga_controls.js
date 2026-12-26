@@ -9,6 +9,8 @@
     const MAX_NODES = 384, MAX_DEPTH = 16, FRESH_MS = 1000;
     const byte = a => new Uint8Array(ptr(a).readByteArray(1))[0];
     const i32 = a => u32(a) | 0;
+    const f32 = a => ptr(a).readFloat();
+    const signed32 = n => Number.isSafeInteger(n) && n >= -0x80000000 && n <= 0x7fffffff;
     const reg = (invocation, name) => invocation.context[name].toUInt32();
     const tid = invocation => invocation.threadId;
     const native = (address, rva) => address === BASE + rva;
@@ -59,10 +61,78 @@
             native(u32(vt + 0x10), 0xb4310) && native(u32(vt + 0x60), 0x58780) &&
             native(u32(vt + 0xe8), 0x59650);
     }
+    // 0x4b46b0 converts parent-space integer points to Sprite-local
+    // coordinates using both the affine matrix and the origin. Invert
+    // that exact relation for a candidate, one ancestor at a time; do
+    // not call a guest method or inspect the hit image's pixel contents.
+    function transform(node) {
+        const tx=i32(node+0x20), ty=i32(node+0x24),
+              ox=i32(node+0x28), oy=i32(node+0x2c),
+              a=f32(node+0xa0), b=f32(node+0xa4),
+              c=f32(node+0xa8), d=f32(node+0xac);
+        const det=a*d-b*c;
+        if (![a,b,c,d,det].every(Number.isFinite) || det===0) throw Error();
+        const ia=Math.fround(d/det), ib=Math.fround(-b/det),
+              ic=Math.fround(-c/det), id=Math.fround(a/det);
+        if (![ia,ib,ic,id].every(Number.isFinite)) throw Error();
+        return {tx,ty,ox,oy,a,b,c,d,ia,ib,ic,id};
+    }
+    // The native conversion calls x87 FISTP (default nearest/even).
+    // The math only nominates an interior integer candidate; actual
+    // callback/hit proof remains authoritative, including abnormal FP modes.
+    function roundPoint(n) {
+        if (!Number.isFinite(n)) throw Error();
+        const floor=Math.floor(n);
+        const rounded=n-floor===.5 ? floor+(Math.abs(floor)%2) : Math.round(n);
+        if (!signed32(rounded)) throw Error();
+        return rounded;
+    }
+    function forward(frame, point) {
+        const x=point.x-frame.ox, y=point.y-frame.oy;
+        if (!signed32(x) || !signed32(y)) throw Error();
+        const result={x:frame.tx+roundPoint(frame.a*x+frame.c*y),
+                      y:frame.ty+roundPoint(frame.b*x+frame.d*y)};
+        if (!signed32(result.x) || !signed32(result.y)) throw Error();
+        return result;
+    }
+    function inverse(frame, point) {
+        const dx=point.x-frame.tx, dy=point.y-frame.ty;
+        if (!signed32(dx) || !signed32(dy)) throw Error();
+        // 0x4b46b0 stores both inverse coefficients and pixel deltas as f32.
+        const x=Math.fround(dx), y=Math.fround(dy);
+        const result={x:frame.ox+roundPoint(frame.ia*x+frame.ic*y),
+                      y:frame.oy+roundPoint(frame.ib*x+frame.id*y)};
+        if (!signed32(result.x) || !signed32(result.y)) throw Error();
+        return result;
+    }
+    function buttonPoint(node,chain) {
+        try {
+            // The real EButton +0x70 (0xc6920) chooses the hit image or
+            // ordinary image, then tests its local width and height. Its
+            // optional alternate hit texture is valid only for the
+            // native fallback styles/flag. Only dimensions are read.
+            let image=u32(node+0x228) || u32(node+0x20c);
+            if (!image && ([3,4].includes(u32(node+0x22c)) || (byte(node+0x230)&1)))
+                image=u32(node+0x14);
+            if (!image || !bounded(image,0x20)) return null;
+            const width=u32(image+0x18), height=u32(image+0x1c);
+            if (!width || !height || width>0x7fffffff || height>0x7fffffff) return null;
+            const frames=chain.map(transform);
+            let point={x:Math.floor(width/2),y:Math.floor(height/2)};
+            for (let i=frames.length-1;i>=0;--i) point=forward(frames[i],point);
+            if (point.x<=0 || point.x>=799 || point.y<=0 || point.y>=599) return null;
+            // An unlucky narrow/rotated integer point may quantize outside
+            // the source extent. Do not publish it as an enabled offer.
+            let local=point;
+            for (const frame of frames) local=inverse(frame,local);
+            if (local.x<0 || local.x>=width || local.y<0 || local.y>=height) return null;
+            return point;
+        } catch (_) { return null; }
+    }
     function tree(q, state) {
         const seen = new Set(), found = new Map();
         const coverage = {unmapped_buttons:0, unverified_subtrees:0, other_leaves:0};
-        function visit(node, parent, dx, dy, depth, ancestors) {
+        function visit(node, parent, depth, ancestors) {
             if (depth > MAX_DEPTH || seen.size >= MAX_NODES || seen.has(node))
                 throw Error();
             seen.add(node);
@@ -78,15 +148,11 @@
                 const alias = state.scene==='title' && [9,11].includes(units)
                     ? ALIASES.get(descriptor(node+0x12c)) : null;
                 if (alias) {
-                    // Cached native rectangle is only a *candidate*. Parent
-                    // translations are observed; actual alpha hit decides
-                    // whether the host may send a press.
-                    const l = i32(node+0x54), t = i32(node+0x58),
-                          r = i32(node+0x5c), b = i32(node+0x60);
-                    const x = dx + Math.floor((l+r)/2), y = dy + Math.floor((t+b)/2);
-                    const candidate = l < r && t < b && Number.isSafeInteger(x) &&
-                        Number.isSafeInteger(y) && x > 0 && x < 799 && y > 0 && y < 599
-                        ? {name:alias, node, chain, x, y} : null;
+                    // Actual native hit extent and full parent transforms
+                    // nominate the click point. Only a real hit/dispatch
+                    // can grant input; no opaque pixels are read here.
+                    const point=buttonPoint(node,chain);
+                    const candidate=point ? {name:alias,node,chain,...point} : null;
                     if (found.has(alias)) {
                         if (found.get(alias)) ++coverage.unmapped_buttons;
                         found.set(alias,null);
@@ -100,16 +166,15 @@
             const count = u32(node+0xdc), array = u32(node+0xd8);
             if (count > MAX_NODES || count && !bounded(array, count*4)) throw Error();
             if (!count && !button) ++coverage.other_leaves;
-            const ox = dx + i32(node+0x20), oy = dy + i32(node+0x24);
             for (let i=0; i<count; ++i) {
                 const entry = u32(array+i*4);
                 if (!bounded(entry, 8)) throw Error();
                 const child = u32(entry+4);
                 if (!bounded(child, 4)) throw Error();
-                visit(child,node,ox,oy,depth+1,chain);
+                visit(child,node,depth+1,chain);
             }
         }
-        visit(q,0,0,0,0,[]);
+        visit(q,0,0,[]);
         return {offers:[...found.values()].filter(Boolean).sort((a,b)=>a.name.localeCompare(b.name)),coverage};
     }
 
@@ -327,7 +392,10 @@
                     if (!c || ![BASE+0x485d5,BASE+0x48615].includes(this.returnAddress.toUInt32())) return;
                     try {
                         this.poll={c, q:reg(this,'ecx'), ctx:reg(this,'edi'),
-                            output:args[0].toUInt32(), consume:args[2].toUInt32()===1, popped:false};
+                            output:args[0].toUInt32(),
+                            // Original callers SETNE DL then push EDX;
+                            // the queue reads AL, not its upper 24 bits.
+                            consume:(args[2].toUInt32()&255)!==0, popped:false};
                         this.poll.state=typedState(this.poll.ctx,this.poll.q);
                         polls.set(tid(this),this.poll);
                     } catch (_) {

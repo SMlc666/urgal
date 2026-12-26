@@ -30,6 +30,8 @@ class RPC:
         self.requests = []
 
     def controlssnapshot(self):
+        if self.deny == "snapshot_timeout":
+            return None
         return {"generation": self.gen, "hwnd": 7, "state": deepcopy(self.state),
                 "offers": [{"name": name, "x": 137, "y": 249} for name in self.enabled],
                 "coverage": {"unmapped_buttons": 3, "unverified_subtrees": 1, "other_leaves": 2}}
@@ -48,31 +50,35 @@ class RPC:
         return self.deny != phase and self.phase == phase
 
 
-def native(rpc, *, foreground=7, owns=True):
+def native(rpc, *, foreground=7, owns=True, progress=lambda _: None):
     t = [0.]
 
     def tap(pid, *, before_press, before_release, **kwargs):
         assert pid == 12 and kwargs == {"size": (800, 600), "point": (137, 249),
                                       "expected_window": 7, "recheck": True,
                                       "uncoalesced_move": True}
-        rpc.phase = "hover"
+        if rpc.deny != "hover_timeout":
+            rpc.phase = "hover"
         if not before_press():
             return "no-hover"
-        rpc.phase = "held"
+        rpc.phase = "press_allowed" if rpc.deny == "held_timeout" else "held"
         if not before_release():
             return "no-down"
-        rpc.phase = "accepted"
-        rpc.gen += 1
-        rpc.state, rpc.enabled = CONFIG, []
+        if rpc.deny == "accepted_timeout":
+            rpc.phase = "released"
+        else:
+            rpc.phase = "accepted"
+            rpc.gen += 1
+            rpc.state, rpc.enabled = CONFIG, []
         return None
 
     def pause(dt):
-        t[0] += dt
+        t[0] += 1 if getattr(rpc, 'deny', '') in ('snapshot_timeout', 'hover_timeout', 'held_timeout', 'accepted_timeout') else dt
 
     return NativeControls(12, rpc, Event(),
                           foreground=foreground if callable(foreground) else lambda _: foreground,
                           owns=lambda pid, hwnd: owns and pid == 12 and hwnd == 7,
-                          tap=tap, clock=lambda: t[0], pause=pause)
+                          tap=tap, clock=lambda: t[0], pause=pause, progress=progress)
 
 
 class EntisNativeControlsTests(unittest.TestCase):
@@ -140,6 +146,21 @@ class EntisNativeControlsTests(unittest.TestCase):
                 with self.assertRaises(Refused):
                     with session.actions["config"]():
                         self.fail("rejected native action produced a trace")
+
+    def test_each_existing_wait_refuses_with_its_own_fixed_timeout_phase(self):
+        phases=[]
+        with self.assertRaises(Refused):
+            native(RPC(deny="snapshot_timeout"), progress=phases.append).observe()
+        self.assertEqual(phases, ["native_wait_snapshot_timeout"])
+        for gate in ("hover", "held", "accepted"):
+            with self.subTest(gate=gate):
+                phases=[]
+                session=native(RPC(deny=gate+"_timeout"), progress=phases.append)
+                session.observe()
+                with self.assertRaises(Refused):
+                    with session.actions["config"]():
+                        self.fail("timeout is never an accepted action trace")
+                self.assertEqual(phases, ["native_wait_"+gate+"_timeout"])
 
     def test_hung_rpc_retires_session_without_another_call(self):
         from time import monotonic
