@@ -141,6 +141,8 @@ try {
         Build-SiglusCore
         & cargo build --locked --release --features test-fixtures --bin siglus_fixture_gen --manifest-path native/cores/siglus/Cargo.toml --target-dir $fixtures
         Require-Success 'Build separate generated Siglus fixture tool'
+        & cargo test --locked --release --features test-fixtures --test native_clock_isolation --manifest-path native/cores/siglus/Cargo.toml --target-dir $fixtures
+        Require-Success 'Verify independent native Siglus instance clocks'
         $game = Join-Path $Scratch 'siglus-generated-game'
         & (Join-Path $fixtures 'release/siglus_fixture_gen.exe') --engine siglus_explore_silent --out $game
         Require-Success 'Create silent authored rectangle/wait fixture'

@@ -1735,9 +1735,9 @@ mod tests {
                 let has_emote = std::str::from_utf8(commands)
                     .unwrap()
                     .contains("emote_sprite");
-                // The upstream test clock is process-wide; other cargo test
-                // threads can advance this timed wait. Test actual commands
-                // and require both phases without assuming a wait length.
+                // The host-scoped clock keeps the VM's wait isolated.
+                // Test actual commands in both phases; exact time isolation
+                // is also covered through the C ABI in native_clock_isolation.
                 if has_emote {
                     assert!(!saw_free, "the freed object must not return");
                     saw_draw = true;
