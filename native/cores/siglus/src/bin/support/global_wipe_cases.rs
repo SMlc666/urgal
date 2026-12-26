@@ -38,7 +38,59 @@ const CASES: &[(i32, &[i32])] = &[
     (242, &[4, 0, 5, 0, 2]),
     (243, &[4, 0, 5, 0, 2, 0]),
     (243, &[4, 1, 5, 1, 2, 1]),
+    (200, &[0, 1, 1]),
+    (200, &[1, 0, 1]),
+    (200, &[2, 2, 2]),
+    (200, &[3, 1, 0]),
+    (210, &[0, 0]),
+    (210, &[5, 1]),
+    (210, &[11, 1, 17, 29]),
+    (211, &[4, 1]),
+    (211, &[6, 0]),
+    (211, &[10, 1]),
+    (212, &[0]),
+    (212, &[5]),
+    (212, &[6]),
+    (212, &[11, 0, 17, 29]),
+    (213, &[1]),
+    (213, &[7]),
+    (214, &[4]),
+    (214, &[10]),
+    (215, &[1, 0, 5, 8, 40, 30]),
+    (215, &[2, 1, 8, 4, 55, 35]),
+    (215, &[0, 0, -5, 2, 80, 47]),
+    (900, &[0]),
+    (900, &[1]),
+    (901, &[0, 16000, 1, 0, 0]),
+    (901, &[1, 16000, -1, 3, 1]),
+    (901, &[1, 16000, 1, 3, 0]),
 ];
+
+/// A small, asymmetric generated 24-bit BMP mask; no media from an existing game.
+fn write_mask_bmp(dir: &Path) -> Result<()> {
+    const W: usize = 7;
+    const H: usize = 5;
+    const STRIDE: usize = (W * 3 + 3) & !3;
+    let mut bmp = vec![0; 54 + STRIDE * H];
+    let len = bmp.len() as u32;
+    bmp[..2].copy_from_slice(b"BM");
+    bmp[2..6].copy_from_slice(&len.to_le_bytes());
+    bmp[10..14].copy_from_slice(&54_u32.to_le_bytes());
+    bmp[14..18].copy_from_slice(&40_u32.to_le_bytes());
+    bmp[18..22].copy_from_slice(&(W as u32).to_le_bytes());
+    bmp[22..26].copy_from_slice(&(H as u32).to_le_bytes());
+    bmp[26..28].copy_from_slice(&1_u16.to_le_bytes());
+    bmp[28..30].copy_from_slice(&24_u16.to_le_bytes());
+    for y in 0..H {
+        for x in 0..W {
+            let gray = if (x + 2 * y) % 5 < 2 { 32 } else { 224 };
+            let offset = 54 + y * STRIDE + x * 3;
+            bmp[offset..offset + 3].fill(gray);
+        }
+    }
+    fs::write(dir.join("wipe-test.bmp"), bmp)?;
+    Ok(())
+}
 
 fn scene_pattern(code: &mut Code, stage: i32, phase: usize, width: i32, height: i32) {
     // Four separate visible rect commands. The nonuniform scene distinguishes
@@ -74,6 +126,7 @@ pub(super) fn build(
     height: u32,
 ) -> Result<(ImageManager, Vec<RenderFrame>)> {
     fs::create_dir_all(dir)?;
+    write_mask_bmp(dir)?;
     let mut code = Code::default();
     code.line(1).command(
         &[
@@ -100,11 +153,24 @@ pub(super) fn build(
             width as i32,
             height as i32,
         );
-        code.command_with_int_list(&[codes::ELM_GLOBAL_WIPE_ALL], &[*kind, 96, 0], options);
+        if matches!(*kind, 900 | 901) {
+            code.typed_command_with_int_list(
+                &[codes::ELM_GLOBAL_MASK_WIPE_ALL],
+                &[
+                    (codes::FM_STR, 0),
+                    (codes::FM_INT, *kind),
+                    (codes::FM_INT, 96),
+                    (codes::FM_INT, 0),
+                ],
+                options,
+            );
+        } else {
+            code.command_with_int_list(&[codes::ELM_GLOBAL_WIPE_ALL], &[*kind, 96, 0], options);
+        }
     }
     fs::write(
         dir.join("Scene.pck"),
-        scene_pack(&[("start", scene_chunk(&code.eof(), &[]))]),
+        scene_pack(&[("start", scene_chunk(&code.eof(), &["wipe-test.bmp"]))]),
     )?;
     fs::write(
         dir.join("Gameexe.dat"),
@@ -151,6 +217,16 @@ pub(super) fn build(
         }
         if wipe.current.is_empty() || wipe.next.is_empty() {
             bail!("VM wipe inputs are missing at case {case}");
+        }
+        if matches!(wipe.wipe_type, 900 | 901) {
+            let mask = wipe
+                .mask_image_id
+                .as_ref()
+                .and_then(|h| vm.ctx.images.get(h))
+                .context("actual MASK_WIPE did not resolve the generated mask")?;
+            if mask.width != 7 || mask.height != 5 {
+                bail!("unexpected actual mask dimensions");
+            }
         }
         if wipe.progress > 0.0 && wipe.progress < 1.0 {
             counts[case] += 1;

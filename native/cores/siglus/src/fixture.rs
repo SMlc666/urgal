@@ -171,12 +171,29 @@ impl Code {
         args: &[i32],
         list: &[i32],
     ) -> &mut Self {
+        let typed = args
+            .iter()
+            .map(|&value| (codes::FM_INT, value))
+            .collect::<Vec<_>>();
+        self.typed_command_with_int_list(element, &typed, list)
+    }
+
+    pub fn typed_command_with_int_list(
+        &mut self,
+        element: &[i32],
+        args: &[(i32, i32)],
+        list: &[i32],
+    ) -> &mut Self {
         self.0.push(cd::ELM_POINT);
         for &code in element {
             self.0.push(cd::PUSH);
             self.word(codes::FM_INT).word(code);
         }
-        for &value in args.iter().chain(list) {
+        for &(form, value) in args {
+            self.0.push(cd::PUSH);
+            self.word(form).word(value);
+        }
+        for &value in list {
             self.0.push(cd::PUSH);
             self.word(codes::FM_INT).word(value);
         }
@@ -188,8 +205,8 @@ impl Code {
         for _ in list {
             self.word(codes::FM_INT);
         }
-        for _ in args {
-            self.word(codes::FM_INT);
+        for &(form, _) in args.iter().rev() {
+            self.word(form);
         }
         self.word(0).word(codes::FM_VOID)
     }

@@ -281,27 +281,15 @@ layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
 layout(set = 0, binding = 1, std430) readonly buffer UnderBuf { uint under_px[]; };
 layout(set = 0, binding = 2, std430) readonly buffer CurrBuf { uint curr_px[]; };
 layout(set = 0, binding = 3, std430) readonly buffer NextBuf { uint next_px[]; };
-layout(set = 0, binding = 4, std430) readonly buffer MaskBuf { uint mask_px[]; };
+layout(set = 0, binding = 4) uniform sampler2D mask_texture;
 layout(set = 0, binding = 5, std430) readonly buffer ParamsBuf { vec4 p[6]; };
 
 """ + _GLSL_COMMON + """
 
-vec4 sample_mask(int mw, int mh, float u, float v) {
-	float fx = clamp(u, 0.0, 1.0) * float(mw) - 0.5;
-	float fy = clamp(v, 0.0, 1.0) * float(mh) - 0.5;
-	int x0 = int(floor(fx));
-	int y0 = int(floor(fy));
-	float tx = fx - float(x0);
-	float ty = fy - float(y0);
-	int cx0 = clamp(x0, 0, mw - 1);
-	int cy0 = clamp(y0, 0, mh - 1);
-	int cx1 = clamp(x0 + 1, 0, mw - 1);
-	int cy1 = clamp(y0 + 1, 0, mh - 1);
-	vec4 c00 = unpack_rgba8(mask_px[cy0 * mw + cx0]);
-	vec4 c10 = unpack_rgba8(mask_px[cy0 * mw + cx1]);
-	vec4 c01 = unpack_rgba8(mask_px[cy1 * mw + cx0]);
-	vec4 c11 = unpack_rgba8(mask_px[cy1 * mw + cx1]);
-	return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+// Use the native texture sampler and explicit pixel derivatives. The
+// external mask is RGBA8 with the mip chain owned by the texture cache.
+vec4 sample_mask(vec2 uv, vec2 dx, vec2 dy) {
+	return textureGrad(mask_texture, clamp(uv, vec2(0.0), vec2(1.0)), dx, dy);
 }
 
 // The same 16 option slots and stable wipe seed used by upstream wipe.wgsl.
@@ -393,13 +381,194 @@ float wipe_triangular(int kind, bool reverse, float progress) {
 	return clamp(reverse ? 1.0 - value : value, 0.0, 1.0);
 }
 
+vec4 wipe_rect_sample(bool current, vec2 uv, vec4 rect, float alpha) {
+	vec2 local = (uv - rect.xy) / max(rect.zw, vec2(0.000001));
+	vec4 c = sample_scene(current, local, true);
+	c.a *= alpha;
+	return c;
+}
+
+vec4 wipe_move_rect(int direction, int mode, float progress, bool incoming) {
+	if (mode == 0) return vec4(0.0, 0.0, 1.0, 1.0);
+	if (mode == 1) {
+		vec2 start = vec2(0.0), end = vec2(0.0);
+		if (incoming) {
+			if (direction == 0) start.y = -1.0;
+			else if (direction == 1) start.y = 1.0;
+			else if (direction == 2) start.x = -1.0;
+			else start.x = 1.0;
+		} else {
+			if (direction == 0) end.y = 1.0;
+			else if (direction == 1) end.y = -1.0;
+			else if (direction == 2) end.x = 1.0;
+			else end.x = -1.0;
+		}
+		return vec4(mix(start, end, progress), 1.0, 1.0);
+	}
+	float scale = max(incoming ? progress : 1.0 - progress, 0.000001);
+	vec4 rect = vec4(0.0, 0.0, 1.0, 1.0);
+	if (direction <= 1) {
+		rect.w = scale;
+		if (direction == 1) rect.y = 1.0 - scale;
+	} else {
+		rect.z = scale;
+		if (direction == 3) rect.x = 1.0 - scale;
+	}
+	return rect;
+}
+
+vec4 wipe_scale_rect(int mode, float value) {
+	float scale_value = max(value, 0.000001);
+	vec2 anchor = vec2(0.5), scale = vec2(scale_value);
+	switch (mode) {
+		case 1: anchor = vec2(0.0, 0.0); break;
+		case 2: anchor = vec2(1.0, 0.0); break;
+		case 3: anchor = vec2(0.0, 1.0); break;
+		case 4: anchor = vec2(1.0, 1.0); break;
+		case 5: scale.x = 1.0; break;
+		case 6: scale.y = 1.0; break;
+		case 7: anchor = vec2(0.0, 0.0); scale.x = 1.0; break;
+		case 8: anchor = vec2(0.0, 1.0); scale.x = 1.0; break;
+		case 9: anchor = vec2(0.0, 0.0); scale.y = 1.0; break;
+		case 10: anchor = vec2(1.0, 0.0); scale.y = 1.0; break;
+		case 11: anchor = vec2(wipe_option(2), wipe_option(3)) / max(p[0].xy, vec2(1.0)); break;
+		default: break;
+	}
+	return vec4(anchor * (vec2(1.0) - scale), scale);
+}
+
+vec4 wipe_scale_uv(int mode, float rate) {
+	switch (mode) {
+		case 0: return vec4(vec2(0.5 - 0.5 * rate), vec2(rate));
+		case 1: return vec4(0.0, 0.0, rate, rate);
+		case 2: return vec4(1.0 - rate, 0.0, rate, rate);
+		case 3: return vec4(0.0, 1.0 - rate, rate, rate);
+		case 4: return vec4(1.0 - rate, 1.0 - rate, rate, rate);
+		case 5: {
+			float r = mix(0.49, 1.0, clamp(rate, 0.0, 1.0));
+			return vec4(0.0, 1.0 - r, 1.0, 2.0 * r - 1.0);
+		}
+		case 6: {
+			float r = mix(0.49, 1.0, clamp(rate, 0.0, 1.0));
+			return vec4(1.0 - r, 0.0, 2.0 * r - 1.0, 1.0);
+		}
+		case 7: return vec4(0.0, 0.0, 1.0, rate);
+		case 8: return vec4(0.0, 1.0 - rate, 1.0, rate);
+		case 9: return vec4(0.0, 0.0, rate, 1.0);
+		case 10: return vec4(1.0 - rate, 0.0, rate, 1.0);
+		case 11: {
+			vec2 anchor = vec2(wipe_option(2), wipe_option(3)) / max(p[0].xy, vec2(1.0));
+			return vec4(anchor - anchor * rate, vec2(rate));
+		}
+		default: return vec4(0.0, 0.0, 1.0, 1.0);
+	}
+}
+
+vec4 wipe_uv_sample(bool current, vec2 uv, vec4 box, float alpha) {
+	vec4 c = sample_scene(current, box.xy + uv * box.zw, false);
+	c.a *= alpha;
+	return c;
+}
+
+vec4 wipe_move_scale(int kind, float progress, vec2 uv, vec4 curr, vec4 next) {
+	if (kind == 200) {
+		int direction = int(wipe_option(0)) % 4;
+		int cmode = int(wipe_option(1)), nmode = int(wipe_option(2));
+		vec4 c = wipe_rect_sample(true, uv, wipe_move_rect(direction, cmode, progress, false), 1.0);
+		vec4 n = wipe_rect_sample(false, uv, wipe_move_rect(direction, nmode, progress, true), 1.0);
+		return cmode == 0 ? alpha_over_rgba(c, n) : alpha_over_rgba(n, c);
+	}
+	if (kind == 210 || kind == 211) {
+		bool incoming = kind == 210;
+		vec4 base = incoming ? next : curr;
+		float amount = incoming ? progress : 1.0 - progress;
+		vec4 rect = wipe_scale_rect(int(wipe_option(0)), amount);
+		float alpha = int(wipe_option(1)) == 1 ? amount : 1.0;
+		return alpha_over_rgba(base, wipe_rect_sample(!incoming, uv, rect, alpha));
+	}
+	int mode = int(wipe_option(0));
+	if (kind == 212) {
+		bool first = progress < 0.5;
+		float rate = first ? mix(1.0, 0.001, progress * 2.0)
+			: mix(0.001, 1.0, (progress - 0.5) * 2.0);
+		return wipe_uv_sample(first, uv, wipe_scale_uv(mode, rate), 1.0);
+	}
+	if (kind == 213) {
+		vec4 n = wipe_uv_sample(false, uv, wipe_scale_uv(mode, mix(0.333, 1.0, progress)), progress);
+		return alpha_over_rgba(curr, n);
+	}
+	if (kind == 214) {
+		vec4 c = wipe_uv_sample(true, uv, wipe_scale_uv(mode, mix(1.0, 0.333, progress)), 1.0 - progress);
+		return alpha_over_rgba(next, c);
+	}
+	vec2 dims = max(p[0].xy, vec2(1.0));
+	vec2 start = clamp(vec2(wipe_option(2), wipe_option(3)) / dims, vec2(0.0), vec2(1.0));
+	vec2 end = clamp(vec2(wipe_option(4), wipe_option(5)) / dims, vec2(0.0), vec2(1.0));
+	vec4 rect = vec4(min(start, end), max(abs(end - start), 1.0 / dims));
+	float alpha = mode == 1 ? progress : (mode == 2 ? 1.0 - progress : 1.0);
+	vec4 full = vec4(0.0, 0.0, 1.0, 1.0);
+	if (int(wipe_option(1)) == 0) {
+		return alpha_over_rgba(curr, wipe_rect_sample(false, uv, mix(rect, full, progress), alpha));
+	}
+	return alpha_over_rgba(next, wipe_rect_sample(true, uv, mix(full, rect, progress), alpha));
+}
+
+vec2 rotate_mask_uv(vec2 uv, float cs, float sn, float scale) {
+	vec2 d = uv - vec2(0.5);
+	return vec2(cs*d.x + sn*d.y, -sn*d.x + cs*d.y) / scale + 0.5;
+}
+
+vec4 wipe_mask_rotate(float progress, vec2 uv, vec4 curr, vec4 next) {
+	// The reference binds an opaque white auxiliary texture if there is no
+	// active external mask; generated mask leasing is a separate path.
+	if (p[1].x <= 0.5) return next;
+	float max_root = sqrt(max(wipe_option(1) / 1000.0, 0.000001));
+	float root_now = max_root * (int(wipe_option(0)) != 0 ? 1.0 - progress : progress);
+	float scale = max(root_now * root_now, 0.000001);
+	float angle = radians(360.0 * wipe_option(2) * progress);
+	float cs = cos(angle), sn = sin(angle);
+	vec2 muv = rotate_mask_uv(uv, cs, sn, scale);
+	vec2 dx = vec2(cs, -sn) / (p[0].x * scale);
+	vec2 dy = vec2(sn, cs) / (p[0].y * scale);
+	float cells = clamp(wipe_option(3), 0.0, 64.0);
+	float mask_value = 1.0;
+	bool sample_it = false;
+	if (cells > 0.0) {
+		// Implicit derivatives are measured after fract in the source
+		// shader, including the discontinuity when a 2x2 pixel quad crosses
+		// a tile seam. Reconstruct that quad for the compute sampler.
+		vec2 quad_uv = (vec2((gl_GlobalInvocationID.xy / 2u) * 2u) + 0.5) / p[0].xy;
+		// The upstream fragment clamps its varying before applying the
+		// effect. Helper lanes beyond an odd viewport therefore use 1.0,
+		// not the offscreen pixel center, when forming the gradient.
+		vec2 right_uv = min(quad_uv + vec2(1.0 / p[0].x, 0.0), vec2(1.0));
+		vec2 down_uv = min(quad_uv + vec2(0.0, 1.0 / p[0].y), vec2(1.0));
+		vec2 base = fract(rotate_mask_uv(quad_uv, cs, sn, scale) * cells);
+		dx = fract(rotate_mask_uv(right_uv, cs, sn, scale) * cells) - base;
+		dy = fract(rotate_mask_uv(down_uv, cs, sn, scale) * cells) - base;
+		muv = fract(muv * cells);
+		bool border = int(wipe_option(4)) != 0
+			&& (any(lessThan(muv, vec2(0.03))) || any(greaterThan(muv, vec2(0.97))));
+		sample_it = !border;
+	} else {
+		sample_it = all(greaterThanEqual(muv, vec2(0.0))) && all(lessThanEqual(muv, vec2(1.0)));
+	}
+	if (sample_it) {
+		vec4 m = sample_mask(muv, dx, dy);
+		mask_value = dot(m.rgb, vec3(0.299, 0.587, 0.114)) * m.a;
+	}
+	return mask_value >= 0.5 ? next : curr;
+}
+
 vec4 affected_wipe_effect(int kind, float progress, vec2 uv, vec4 curr, vec4 next) {
 	// Upstream WipeRenderPlan's audited mask/raster endpoint direction differs
 	// from its legacy mosaic/explosion families. Preserve its real renderer
 	// result rather than guessing commercial-original timing.
-	bool old_to_new = kind == 50 || kind == 220 || kind == 221;
+	bool old_to_new = kind == 50 || kind == 220 || kind == 221 || kind == 901;
 	if (progress <= 0.0) return old_to_new ? next : curr;
 	if (progress >= 1.0) return old_to_new ? curr : next;
+	if (kind == 200 || (kind >= 210 && kind <= 215)) return wipe_move_scale(kind, progress, uv, curr, next);
+	if (kind == 901) return wipe_mask_rotate(progress, uv, curr, next);
 	if (kind == 50) {
 		float brightness = dot(vec3(0.299, 0.587, 0.114), curr.rgb);
 		bool hide = int(wipe_option(1)) != 0 ? brightness < 1.0 - progress : brightness > progress;
@@ -496,13 +665,14 @@ void main() {
 		float t = (wipe_type == 1) ? 1.0 : ((wipe_type == 2) ? 0.0 : progress);
 		out_c = mix(next_c, curr_c, t);
 	} else if (wipe_type == 50 || wipe_type == 220 || wipe_type == 221
-			|| wipe_type == 230 || wipe_type == 231 || (wipe_type >= 240 && wipe_type <= 243)) {
+			|| wipe_type == 230 || wipe_type == 231 || (wipe_type >= 240 && wipe_type <= 243)
+			|| wipe_type == 200 || (wipe_type >= 210 && wipe_type <= 215) || wipe_type == 901) {
 		vec2 uv = (vec2(px, py) + 0.5) / vec2(fb_w, fb_h);
 		out_c = alpha_over_rgba(under_c, affected_wipe_effect(wipe_type, progress, uv, curr_c, next_c));
 	} else if (has_mask && (wipe_type == 900 || (wipe_type >= 5 && wipe_type < 200))) {
 		float uv_x = (float(px) + 0.5) / float(fb_w);
 		float uv_y = (float(py) + 0.5) / float(fb_h);
-		vec4 mc = sample_mask(mw, mh, uv_x, uv_y);
+		vec4 mc = sample_mask(vec2(uv_x, uv_y), vec2(1.0 / fb_w, 0.0), vec2(0.0, 1.0 / fb_h));
 		float mask_luma = dot(mc.rgb, vec3(0.299, 0.587, 0.114)) * mc.a;
 		float fade = mask_fade_val(opt0);
 		float reveal = mask_reveal_val(progress, 1.0 - mask_luma, fade);
@@ -848,6 +1018,10 @@ var _emote_shader: RID = RID()
 var _emote_pipeline: RID = RID()
 
 var _tex_rids: Dictionary[int, RID] = {} # backing entry id -> storage buffer
+var _mask_tex_rids: Dictionary[int, RID] = {} # same backing entry id -> optional sampled mask
+var _mask_sampler: RID = RID()
+var _mask_dummy: RID = RID()
+
 var _dummy_rid: RID = RID()
 
 
@@ -929,14 +1103,65 @@ func _compile_compute(glsl_code: String, label: String) -> Dictionary:
 
 
 func clear_textures() -> void:
-	if _rd == null:
-		_tex_rids.clear()
-		return
-	for k in _tex_rids.keys():
-		var rid: RID = _tex_rids[k]
-		if rid.is_valid():
-			_rd.free_rid(rid)
-	_tex_rids.clear()
+	for cache: Dictionary in [_tex_rids, _mask_tex_rids]:
+		if _rd != null:
+			for rid: RID in cache.values():
+				if rid.is_valid():
+					_rd.free_rid(rid)
+		cache.clear()
+
+
+func _create_mask_texture(width: int, height: int, bytes: PackedByteArray) -> RID:
+	if width <= 0 or height <= 0 or bytes.size() != width * height * 4:
+		return RID()
+	var image := Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, bytes)
+	if image == null or image.is_empty():
+		return RID()
+	if maxi(width, height) > 1 and image.generate_mipmaps() != OK:
+		return RID()
+	var format := RDTextureFormat.new()
+	format.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+	format.width = width
+	format.height = height
+	format.mipmaps = image.get_mipmap_count() + 1
+	format.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	return _rd.texture_create(format, RDTextureView.new(), [image.get_data()])
+
+
+func _ensure_mask_sampler() -> bool:
+	if _mask_sampler.is_valid() and _mask_dummy.is_valid():
+		return true
+	var state := RDSamplerState.new()
+	state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	state.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	state.mip_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	state.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	state.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	state.repeat_w = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	state.max_lod = 32.0
+	var sampler := _rd.sampler_create(state)
+	var dummy := _create_mask_texture(1, 1, PackedByteArray([255, 255, 255, 255]))
+	if not sampler.is_valid() or not dummy.is_valid():
+		for rid: RID in [sampler, dummy]:
+			if rid.is_valid():
+				_rd.free_rid(rid)
+		return false
+	_mask_sampler = sampler
+	_mask_dummy = dummy
+	return true
+
+
+func _ensure_mask_rid(key: String, textures: Dictionary) -> RID:
+	if key.is_empty() or not textures.has(key):
+		return _mask_dummy
+	var entry: Dictionary = textures[key]
+	var id := int(entry["id"])
+	if not _mask_tex_rids.has(id):
+		var rid := _create_mask_texture(int(entry["width"]), int(entry["height"]), entry["rgba8"])
+		if not rid.is_valid():
+			return RID()
+		_mask_tex_rids[id] = rid
+	return _mask_tex_rids[id]
 
 
 func _ensure_tex_rid(key: String, textures: Dictionary) -> RID:
@@ -999,10 +1224,16 @@ func free_rt_buffer(rt_rid: RID) -> void:
 func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, bindings: Array) -> Dictionary:
 	if fb_w <= 0 or fb_h <= 0 or not shader.is_valid() or not pipeline.is_valid():
 		return {"ok": false, "error": "Invalid compute grid or pipeline"}
-	for binding: Variant in bindings:
+	for i in bindings.size():
+		var binding: Variant = bindings[i]
 		if binding is RID:
 			if not binding.is_valid():
 				return {"ok": false, "error": "Missing compute storage buffer"}
+		elif binding is RDUniform:
+			var ids: Array[RID] = binding.get_ids()
+			if binding.binding != i or binding.uniform_type != RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE \
+					or ids.size() != 2 or not ids[0].is_valid() or not ids[1].is_valid():
+				return {"ok": false, "error": "Invalid sampled mask binding"}
 		elif not binding is PackedByteArray or binding.is_empty():
 			return {"ok": false, "error": "Missing compute upload"}
 
@@ -1010,6 +1241,9 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 	var uniforms: Array[RDUniform] = []
 	var result := {"ok": true}
 	for i in bindings.size():
+		if bindings[i] is RDUniform:
+			uniforms.append(bindings[i])
+			continue
 		var rid: RID
 		if bindings[i] is RID:
 			rid = bindings[i]
@@ -1077,8 +1311,18 @@ func dispatch_wipe_composite(
 		return {"ok": false, "error": "RD backend not initialized"}
 	if params_f32.size() != 24:
 		return {"ok": false, "error": "Invalid global wipe parameter length"}
+	if not _ensure_mask_sampler():
+		return {"ok": false, "error": "Wipe mask sampler initialization failed"}
+	var texture := _ensure_mask_rid(mask_key, textures)
+	if not texture.is_valid():
+		return {"ok": false, "error": "Wipe mask texture creation failed"}
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding = 4
+	uniform.add_id(_mask_sampler)
+	uniform.add_id(texture)
 	return _dispatch_compute(_wipe_shader, _wipe_pipeline, fb_w, fb_h, [
-		target_rid, under_rid, curr_rid, next_rid, _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
+		target_rid, under_rid, curr_rid, next_rid, uniform, params_f32.to_byte_array(),
 	])
 
 
@@ -1101,9 +1345,10 @@ func dispatch_mesh_3d(
 
 
 func invalidate_texture(id: int) -> void:
-	if _tex_rids.has(id):
-		free_rt_buffer(_tex_rids[id])
-		_tex_rids.erase(id)
+	for cache: Dictionary in [_tex_rids, _mask_tex_rids]:
+		if cache.has(id):
+			free_rt_buffer(cache[id])
+			cache.erase(id)
 
 
 func create_stencil_buffer(fb_w: int, fb_h: int, initial_ref: int) -> RID:
@@ -1146,9 +1391,11 @@ func dispose() -> void:
 	if _rd == null:
 		return
 	clear_textures()
-	for rid in [_dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
+	for rid in [_mask_dummy, _mask_sampler, _dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
 		if rid.is_valid():
 			_rd.free_rid(rid)
+	_mask_dummy = RID()
+	_mask_sampler = RID()
 	_dummy_rid = RID()
 	_sprite_pipeline = RID()
 	_sprite_shader = RID()
