@@ -383,6 +383,59 @@ class HyGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
                         self.assertEqual(set(rows[path]["first"]["fields"]), {"scene", "site"}, report)
                     self.assertEqual(report["status"], "diff", report)
 
+    def test_late_unmapped_live_successor_cannot_publish_an_unclosed_prefix(self):
+        profile = load_profile(_stream({
+            **choice_profile(), "id": "hy_generated_unclosed_successor",
+            "left": {"adapter": "hy_choice_relocated_fixture", "fingerprint": "choice-relocated-normal-v1"},
+        }))
+        for refuse in (False, True):
+            with self.subTest(refuse=refuse):
+                reached = {"left": [], "right": []}
+                children = {"left": [], "right": []}
+
+                @contextmanager
+                def start(side, layout):
+                    def ready(fields):
+                        row = _choice_ready(fields)  # A real, well-formed second VM reply.
+                        reached[side].append(row["fields"])
+                        if refuse and side == "right" and fields["scene"] == "choice_wait":
+                            raise Refused("explore_settlement")  # Not admitted by this adapter.
+                        return row
+
+                    with generated_port("hy_choice", ready, profile, layout, [], side=side) as port:
+                        children[side].append(port)
+                        yield port
+
+                report = explore(profile, partial(start, "left", 3), partial(start, "right", 0),
+                                 max_edges=2, max_depth=2, continuous=True, report_extra_actions=True)
+                left, = children["left"]
+                right, = children["right"]
+                self.assertNotEqual(left.proc.pid, right.proc.pid)
+                for side, port in (("left", left), ("right", right)):
+                    self.assertEqual(port.history, ["start", "advance"])
+                    self.assertEqual(reached[side], [{"scene": "title", "site": "none"},
+                                     {"scene": "story_wait", "site": "approach"},
+                                     {"scene": "choice_wait", "site": "fork"}])
+                    self.assertIsNotNone(port.proc.poll())
+                    self.assertTrue(port.proc.stdin.closed and port.proc.stdout.closed)
+                    self.assertFalse(port.receiver.is_alive())
+                self.assertEqual(right._closed, not refuse)
+                self.assertEqual(report["status"], "not_run", report)
+                if refuse:
+                    self.assertEqual(report["results"], [
+                        {"path": (), "status": "not_run", "first": {"kind": "explore_action_receipt"}},
+                        {"path": ("start", "advance"), "status": "not_run",
+                         "first": {"kind": "explore_settlement", "side": "right"}},
+                    ], report)
+                    self.assertEqual(report["frontier"], [
+                        {"at": (), "kind": "blocked_branch"},
+                        {"at": ("start", "advance"), "kind": "blocked_branch"},
+                    ], report)
+                else:
+                    self.assertTrue(left._closed)
+                    self.assertEqual([row["action_window_status"] for row in report["results"][1:]],
+                                     ["pass", "pass"], report)
+
     def test_wrong_authored_jump_is_diff_even_with_correct_slot_receipt(self):
         profile = choice_profile()
         for continuous in (False, True):
