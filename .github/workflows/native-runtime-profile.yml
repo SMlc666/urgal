@@ -12,7 +12,7 @@ on:
         description: Game probe profile (Entis port title, title static, first dialogue, title census, Hy port smoke and paired natural use exact cache)
         type: choice
         required: true
-        options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, entis-yosuga-original-led, entis-yosuga-title-static, entis-yosuga-port-title, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-title-census, hy-sr-title-explore, hy-sr-inspect-sealed-logs]
+        options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, entis-yosuga-title-static, entis-yosuga-port-title, entis-yosuga-original-led, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-title-census, hy-sr-title-explore, hy-sr-inspect-sealed-logs]
       hy_sealed_logs_run_id:
         description: Completed owner-dispatched main run ID (sealed Hy paired evidence reader only)
         type: number
