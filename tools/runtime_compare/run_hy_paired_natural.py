@@ -719,7 +719,7 @@ def _original(gate, game, reader, api, job, *, optics_diagnostics=False,
         return _wait(gate, "go", PAIR_TIMEOUT)
 
     canvas = PairedCanvas(optics_diagnostics=optics_diagnostics, defer_optics=keyed,
-                          keyed_optics_diagnostics=observational)
+                          keyed_optics_diagnostics=observational, observe_perform_tail=observational)
     keyed_options = {"first_l_keyed": True} if keyed else {}
     observed_packet = None
 

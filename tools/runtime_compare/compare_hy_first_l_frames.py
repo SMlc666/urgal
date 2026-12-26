@@ -16,6 +16,7 @@ TIMING_REPORTING_FLOOR_US = 1_000
 MAX_OBSERVATION_BOUND_US = 1_000_000  # output cap only; never changes motion qualification
 _INTERIOR_TIMING = "intermediate_displacement_phase"
 ANCHORS = ("input_received", "judgment", "window_end")
+MAX_TAIL_PERFORMS = 64
 
 
 class TraceError(ValueError):
@@ -54,6 +55,47 @@ def read_trace(path):
         raise TraceError("trace_json_unverified") from error
 
 
+def perform_tail_entries(value):
+    """Bounded actual FRAME entry/return values, not animation or display samples."""
+    return (type(value) is list and len(value) <= MAX_TAIL_PERFORMS
+            and all(type(entry) is list and len(entry) == 4
+                    and _integer(entry[0], 0, MAX_TAIL_PERFORMS - 1)
+                    and _integer(entry[1], 0, 0x7fffffff)
+                    and _integer(entry[2], 0, 5) and _integer(entry[3], 1, 5)
+                    for entry in value))
+
+
+def perform_tail_observation(records):
+    """Optional post-judgment continuity; no inference of a corresponding paint."""
+    anchors = [row for row in records if row["kind"] == "anchor"]
+    if ([row["name"] for row in anchors] != list(ANCHORS) or anchors[1]["score_delta"] != 35
+            or any(row["kind"] == "gap" for row in records)):
+        return None
+    judgment = anchors[1]["t_us"]
+    frames, ordinal, state, post = [], 0, 0, False
+    for row in records:
+        if row["kind"] != "frame":
+            continue
+        if row["t_us"] < judgment:
+            if "perform_tail" in row:
+                return None
+            continue
+        entries = row.get("perform_tail")
+        if not perform_tail_entries(entries) or not post and not entries:
+            return None
+        post = True
+        for index, ticks, before, after in entries:
+            if index != ordinal or before != state or ordinal >= MAX_TAIL_PERFORMS:
+                return None
+            ordinal, state = ordinal + 1, after
+        if entries:
+            frames.append([row["seq"], entries])
+    if ordinal < 2:
+        return None  # At least one completed follow-up, not just the existing hit marker.
+    return {"status": "observed_completed_performs", "row_paint": "unverified",
+            "frames": frames}
+
+
 def validate(header, records):
     if (type(header) is not dict or header.keys() != {"source", *HEADER} or
             type(header["schema"]) is not int or header["source"] not in SOURCES or
@@ -75,7 +117,8 @@ def validate(header, records):
             base = {"t_us", "seq", "kind"}
             seq = row.get("seq")
             dy = row.get("note_dy")
-            if (row.keys() not in (base, base | {"note_dy"}) or not _integer(seq) or
+            keys = row.keys() - {"perform_tail"} if header["source"] == "original" else row.keys()
+            if (keys not in (base, base | {"note_dy"}) or not _integer(seq) or
                     ("note_dy" in row and not _integer(dy, -480, 480))):
                 raise TraceError("frame_unverified")
             if seq <= last_seq or t <= last_frame_t:
@@ -101,6 +144,8 @@ def validate(header, records):
             gaps.add("producer_reported_gap")
         else:
             raise TraceError("record_unverified")
+    if any("perform_tail" in row for row in records) and (gaps or perform_tail_observation(records) is None):
+        raise TraceError("perform_tail_unverified")
     return header["source"], frames, anchors, score, sorted(gaps)
 
 
@@ -334,6 +379,9 @@ def summarize_keyed_observation(original_packet, godot_packet, *, include_timing
     original = admitted(original_packet, "original")
     observations = {"original_motion": analyze(original)["motion"], "godot_motion": "unavailable",
                     "displacement": "inconclusive", "first_change": "inconclusive", "return": "inconclusive"}
+    tail = perform_tail_observation(original_packet["records"])
+    if tail is not None:
+        observations["original_perform_tail"] = tail
     if godot_packet is None:
         return observations
     godot = admitted(godot_packet, "godot")

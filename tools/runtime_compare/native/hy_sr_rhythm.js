@@ -99,6 +99,9 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
     const forecast = {best: 0, inside_good: false, device_refused: false};
     const early = target.clock - 1764;
     let session = null, canvas = null, opportunity = null, coarse = false, frameSequence = 0;
+    // Optional observed-only tail: completed native updates, NOT paint or consumed ticks.
+    const MAX_TAIL_PERFORMS = 64;
+    let tail = null;
     let keyed = null, uptime, coarseUptime, foreground, keyedOfferSent = false;
     function finish(value) {
         if (!terminal) {
@@ -118,8 +121,20 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             try { f.call(this); } catch (_) { finish('context_unavailable'); }
         }
     };
-    function hook(p, entry, exit) {
-        registered.push(Interceptor.attach(ptr(p), {onEnter: guarded(entry), onLeave: guarded(exit)}));
+    function hook(p, entry, exit, followup) {
+        const start = guarded(entry), end = guarded(exit);
+        // Only FRAME reads observation after terminal (START can invalidate its
+        // lifetime). Input, poll, score and judgment
+        // callbacks retain the original terminal guard.
+        const observe = (normal, after) => function() {
+            if (!terminal) return normal.call(this);
+            if (tail && canvas.active()) {
+                try { after.call(this); } catch (_) { tail = null; }
+            }
+        };
+        registered.push(Interceptor.attach(ptr(p), followup ? {
+            onEnter: observe(start, followup[0]), onLeave: observe(end, followup[1])
+        } : {onEnter: start, onLeave: end}));
     }
     function context(invocation) {
         return session && session.thread === invocation.threadId && session.frame;
@@ -129,6 +144,38 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
         return role(unit) && u32(unit + 0xbe0) === chart && s32(unit + 0xbe4) === count
             && u32(unit + 0x229) === tag && rowMatches(row, target)
             && rowMatches(rowAt(chart, next.index), next) && ordinary(row);
+    }
+    function tailEnter() {
+        const c = this.context;
+        invariant(this.threadId === session.thread && ra(this) === PERFORM
+            && reg(c, 'eax') === tail.frame.unit && storage(reg(c, 'esp') - 0xa4, 0xa8)
+            && tail.entered === null && tail.next < MAX_TAIL_PERFORMS
+            && sameFrame(tail.frame) && rowState(tail.frame.row) === tail.state);
+        const ticks = reg(c, 'edx');
+        invariant(integer(ticks, 0, MAX_CURSOR));
+        this.tailEntry = tail.entered = {ticks, before: tail.state};
+    }
+    function tailLeave() {
+        // A non-tail invocation or nested/changed receiver cannot bridge a gap.
+        invariant(this.threadId === session.thread && this.tailEntry
+            && this.tailEntry === tail.entered && sameFrame(tail.frame));
+        const state = rowState(tail.frame.row);
+        invariant(integer(state, 1, 5));
+        tail.pending.push([tail.next++, this.tailEntry.ticks, this.tailEntry.before, state]);
+        tail.state = state;
+        tail.entered = null;
+    }
+    function tailHandoff(record, crop, enabled) {
+        if (!tail) return;
+        try {
+            // One handoff may follow zero, one or several completed Performs.
+            // Do not label any of them as the painted row. No unfinished or
+            // unverified handoff can connect two observations.
+            invariant(enabled && crop && tail.entered === null
+                && sameFrame(tail.frame) && rowState(tail.frame.row) === tail.state);
+            record.perform_tail = tail.pending;
+            tail.pending = [];
+        } catch (_) { tail = null; }
     }
     function distanceFor(frame, current) {
         invariant(integer(current, frame.previous, MAX_CURSOR));
@@ -388,6 +435,10 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     // cursor for horizontal alignment, not a rendered X/Y list.
                     if (crop && enabled(tid)) cursor = u32(session.unit + 0xbf0);
                 } catch (_) { /* No optical match without the frame's cursor. */ }
+                if (terminal && tail) {
+                    try { tailHandoff(record, crop, enabled(tid)); }
+                    catch (_) { tail = null; }
+                }
                 canvas.frame(record, crop, cursor);
             }, phase => { installStage = phase; })());
         }
@@ -404,7 +455,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
         }, function() {
             if (this.session && session === this.session)
                 finish(this.session.first ? 'phase_unobserved' : 'trial_unobserved');
-        });
+        }, observed ? [() => { tail = null; }, () => { tail = null; }] : null);
         hook(FRAME, function() {
             if (ra(this) !== PERFORM || !session || session.thread !== this.threadId) return;
             const unit = reg(this.context, 'eax');
@@ -416,7 +467,10 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                 award: null, previous: u32(unit + 0xbf0)};
             if (observed && this.context.edx) {
                 const ticks = reg(this.context, 'edx');
-                if (integer(ticks, 0, MAX_CURSOR)) frame.tickBucket = Math.min(ticks, 4);
+                if (integer(ticks, 0, MAX_CURSOR)) {
+                    frame.ticks = ticks;
+                    frame.tickBucket = Math.min(ticks, 4);
+                }
             }
             invariant(sameFrame(frame) && integer(frame.previous, 0, MAX_CURSOR));
             if (session.first) {
@@ -498,15 +552,21 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     // Same verified exact row and same Perform return. A state
                     // read is not proof of row placement or an actual paint.
                     const state = rowState(frame.row);
-                    if (integer(frame.tickBucket, 0, 4) && integer(state, 1, 5))
+                    if (integer(frame.tickBucket, 0, 4) && integer(state, 1, 5)) {
                         fields.keyed_receipt.hit_phase = [frame.tickBucket, state];
+                        if (canvas && session.capture && canvas.active()) {
+                            tail = {frame: {unit: frame.unit, chart: frame.chart, row: frame.row},
+                                state, entered: null, next: 1,
+                                pending: [[0, frame.ticks, 0, state]]};
+                        }
+                    }
                 }
             } else if (firstLOpportunity) {
                 fields.opportunity = opportunity || (coarse ? 'cadence_noncomparable' : 'missing');
             }
             if (canvas) canvas.judgment(a.inputUs, a.timeUs, a.after - a.before);
             finish({schema: 1, event: 'hy.rhythm.judgment', fields});
-        });
+        }, observed ? [tailEnter, tailLeave] : null);
         hook(KEY, function() {
             const frame = context(this), ret = ra(this);
             if (!frame || (ret !== BUFFERED && ret !== IMMEDIATE)) return;

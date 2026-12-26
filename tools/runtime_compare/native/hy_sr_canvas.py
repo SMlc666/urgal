@@ -2,6 +2,8 @@
 from pathlib import Path
 from threading import Event, Lock
 
+from compare_hy_first_l_frames import perform_tail_entries, perform_tail_observation
+
 from .hy_first_l_optics import BPP, ClefCompositedFirstL, DY_MAX, NOTE_CELL_W, ROI, projected_note_x
 
 
@@ -47,7 +49,7 @@ class CanvasCollector:
     """
 
     def __init__(self, optics=None, *, optics_diagnostics=False, defer_optics=False,
-                 keyed_optics_diagnostics=False):
+                 keyed_optics_diagnostics=False, observe_perform_tail=False):
         self.done = Event()
         self._lock = Lock()
         self._rows = []
@@ -57,6 +59,7 @@ class CanvasCollector:
         self._matching = False
         self._keyed_optics_pending = bool(keyed_optics_diagnostics and defer_optics)
         self._keyed_first_unknown = None
+        self._observe_perform_tail = observe_perform_tail
         self._optics_states = [] if optics_diagnostics or self._keyed_optics_pending else None
         self._seq = self._fresh = self._identified = 0
         self._last_cursor = None
@@ -98,7 +101,8 @@ class CanvasCollector:
                 self._fail("canvas_gap")
                 return True
             if kind == "frame":
-                if (row.keys() != {"kind", "seq", "t_us"} or type(row["seq"]) is not int
+                keys = row.keys() - {"perform_tail"} if self._observe_perform_tail else row.keys()
+                if (keys != {"kind", "seq", "t_us"} or type(row["seq"]) is not int
                         or row["seq"] != self._seq or self._seq >= 256):
                     self._fail("canvas_sequence")
                     return True
@@ -110,6 +114,13 @@ class CanvasCollector:
                       or len(data) != ROI_PIXELS * BPP[layout]):
                     self._fail("canvas_crop_layout")
                     return True
+                if "perform_tail" in row:
+                    # A malformed/partial optional witness must not discard the
+                    # independently valid optical capture.
+                    entries = row["perform_tail"]
+                    row = {k: v for k, v in row.items() if k != "perform_tail"}
+                    if data is not None and perform_tail_entries(entries):
+                        row["perform_tail"] = [list(entry) for entry in entries]
                 self._fresh += int(data is not None)
                 self._seq += 1
                 dy = None
@@ -151,6 +162,9 @@ class CanvasCollector:
                 return True
             self._rows.append(dict(row))
             if self._ended:
+                if self._observe_perform_tail and perform_tail_observation(self._rows) is None:
+                    for record in self._rows:
+                        record.pop("perform_tail", None)
                 self.done.set()
             return True
 

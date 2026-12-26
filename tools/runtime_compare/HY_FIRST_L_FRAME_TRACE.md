@@ -98,6 +98,23 @@ These diagnostics remain optional, scoped to independently closed bounce
 observations. They do not equate tick clocks or prove a native row-to-paint
 join, and they change neither judgments nor animation.
 
+The original observed-only keyed trial can additionally retain
+`original_perform_tail` in the existing motion observation. It records
+the verified hit Perform (ordinal 0, exact delivered EDX, state 0 to the
+actual post-Perform state), then complete follow-up Performs for the same
+worker, typed unit, chart, tag and row until the existing canvas window
+closes. Each `frames` pair is a handoff sequence number and the ordered
+list of completed `[ordinal, delivered_ticks, state_before, state_after]`
+since its preceding handoff; a handoff may follow zero or several
+updates. The sealed original packet includes the corresponding optional
+`perform_tail` list on each post-judgment frame. Invalid role, identity,
+uncompleted update, missing verified handoff, gap, discontinuity or
+overflow (64 Performs including the hit) makes the optional chain
+unavailable; ordinary optical capture and terminal receipt are unchanged.
+The terminal input, score, poll and judgment observers stay closed. This
+records delivered ticks and actual row-state reads, **not** proof of tick
+consumption, corresponding row paint, animation rate or parity.
+
 When first change and return do not resolve a difference, equal ordered
 displacement changes still need a timing check at the interior phases.
 Two qualified traces can traverse the same steps but hold an intermediate
