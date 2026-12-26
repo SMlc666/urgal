@@ -152,6 +152,60 @@ def _frame_uses_3d_or_emote(ir_obj: dict[str, Any]) -> bool:
     return False
 
 
+
+def _verify_generated_mesh_controls(
+    irs: Sequence[dict[str, Any]], refs: Sequence[bytes], candidates: Sequence[bytes],
+    width: int, height: int,
+) -> dict[str, Any]:
+    """Gate the standard generated tilted mesh controls, not arbitrary 3D scenes.
+
+    Its constant, opaque slate background identifies covered pixels without
+    an edge exception. Retain the existing Stage-2/3 gates independently.
+    """
+    background = bytes((48, 64, 96, 255))
+    required = {"8x8", "16x16", "32x32", "alpha", "untextured", "outside_uv", "viewport_edge"}
+    seen: set[str] = set()
+    reports = []
+    for i, ir in enumerate(irs):
+        meshes = [c for p in ir["passes"] for c in p["commands"] if c["kind"] == "mesh_3d"]
+        if not meshes:
+            continue
+        if len(meshes) != 1:
+            return {"ok": False, "reason": "expected one generated mesh per control"}
+        cmd = meshes[0]
+        tex = cmd["texture_keys"]
+        ref, candidate = refs[i], candidates[i]
+        ref_coverage = [j for j in range(0, len(ref), 4) if ref[j:j + 4] != background]
+        candidate_coverage = [j for j in range(0, len(candidate), 4) if candidate[j:j + 4] != background]
+        labels = (
+            {f'{tex.get("image_width")}x{tex.get("image_height")}'}
+            if tex.get("tex0") else {"untextured"}
+        )
+        if any(ref[j + 3] != 255 for j in ref_coverage):
+            labels.add("alpha")
+        if any(not 0 <= v[k] <= 1 for v in cmd["uniforms"]["mesh_triangles"] for k in (3, 4)):
+            labels.add("outside_uv")
+        if any((j // 4) % width in (0, width - 1) for j in ref_coverage):
+            labels.add("viewport_edge")
+        seen.update(labels)
+        max_lsb = max(abs(a - b) for a, b in zip(ref, candidate))
+        coverage_ok = 0 < len(ref_coverage) < width * height and ref_coverage == candidate_coverage
+        untextured_ok = "untextured" not in labels or (
+            all(ref[j:j + 4] == bytes((255, 255, 255, 255)) for j in ref_coverage)
+            and ref == candidate
+        )
+        reports.append({
+            "frame": i, "controls": sorted(labels), "coverage": len(ref_coverage),
+            "coverage_exact": coverage_ok, "max_lsb": max_lsb,
+            "ok": coverage_ok and max_lsb <= 2 and untextured_ok,
+        })
+    missing = sorted(required - seen)
+    return {
+        "ok": len(reports) == 7 and not missing and all(r["ok"] for r in reports),
+        "missing_controls": missing, "frames": reports,
+    }
+
+
 def verify_lockstep_sequences(
     ref_dir: str | Path,
     cand_dir: str | Path,
@@ -164,6 +218,7 @@ def verify_lockstep_sequences(
     run_negative_checks: bool = True,
     expect_launcher: bool = False,
     require_draw_omission: bool = False,
+    require_generated_mesh: bool = False,
 ) -> dict[str, Any]:
     """Run Stage-1, Stage-2, Stage-3, and fail-closed negative verification."""
     ref_path = Path(ref_dir)
@@ -350,9 +405,16 @@ def verify_lockstep_sequences(
         negative_ok = negative_ok and omission["ok"]
         negative_checks["ok"] = negative_ok
 
-    overall_ok = stage1_ok and stage2_ok and stage3_ok and negative_ok
+    mesh_controls = (
+        _verify_generated_mesh_controls(ref_irs, ref_fbs, cand_fbs, width, height)
+        if require_generated_mesh else None
+    )
+    overall_ok = stage1_ok and stage2_ok and stage3_ok and negative_ok and (
+        mesh_controls is None or mesh_controls["ok"]
+    )
     return {
         "ok": overall_ok,
+        **({"generated_mesh_controls": mesh_controls} if mesh_controls is not None else {}),
         "width": width,
         "height": height,
         "frame_count": frame_count,
@@ -381,6 +443,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--skip-negative-checks", action="store_true")
     parser.add_argument("--expect-launcher", action="store_true")
     parser.add_argument("--require-draw-omission", action="store_true")
+    parser.add_argument("--require-generated-mesh", action="store_true")
     args = parser.parse_args(argv)
 
     try:
@@ -395,6 +458,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_negative_checks=not args.skip_negative_checks,
             expect_launcher=args.expect_launcher,
             require_draw_omission=args.require_draw_omission,
+            require_generated_mesh=args.require_generated_mesh,
         )
     except (ValueError, KeyError, json.JSONDecodeError, OSError) as exc:
         print(

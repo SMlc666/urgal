@@ -53,11 +53,11 @@ static func run(check: Callable, real_backend: Variant) -> void:
 			"Refreshing the next group copies new pixels into the same owned allocation")
 		real_backend.free_rt_buffer(copied.rid)
 	real_backend.free_rt_buffer(target)
-	_wipe_mask_cache(check, real_backend)
+	_sampled_texture_cache(check, real_backend)
 
 
 
-static func _wipe_mask_cache(check: Callable, backend: Variant) -> void:
+static func _sampled_texture_cache(check: Callable, backend: Variant) -> void:
 	var id := 702901
 	var bytes := PackedByteArray()
 	for i in 15:
@@ -77,11 +77,11 @@ static func _wipe_mask_cache(check: Callable, backend: Variant) -> void:
 			1, 16000, 1, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 		var result: Dictionary = backend.dispatch_wipe_composite(
 			target, under, curr, next, size.x, size.y, "mask", textures, params)
-		check.call(result.ok and backend._mask_tex_rids.has(id)
+		check.call(result.ok and backend._sampled_tex_rids.has(id)
 			and backend._tex_rids.size() == initial_storage,
 			"Global external mask uses only its sampled texture, not a duplicate storage buffer")
-		if backend._mask_tex_rids.has(id):
-			var rid: RID = backend._mask_tex_rids[id]
+		if backend._sampled_tex_rids.has(id):
+			var rid: RID = backend._sampled_tex_rids[id]
 			check.call(backend._rd.texture_is_valid(rid)
 				and backend._rd.texture_get_format(rid).mipmaps == 3,
 				"Odd 3x5 mask has all native mip levels")
@@ -90,13 +90,37 @@ static func _wipe_mask_cache(check: Callable, backend: Variant) -> void:
 			cached = rid
 		for buffer: RID in [target, under, curr, next]:
 			backend.free_rt_buffer(buffer)
+	# The mesh must borrow the exact same mipmapped image when an entry is
+	# already used by a wipe mask, without a new storage upload.
+	var mesh_target: RID = backend.create_rt_buffer(PackedByteArray([
+		32, 64, 96, 255, 32, 64, 96, 255, 32, 64, 96, 255, 32, 64, 96, 255]))
+	var mesh_verts := PackedFloat32Array([
+		-2, 2, 0, 0, 0, 0, 0, -1,
+		-2, -2, 0, 0, 1, 0, 0, -1,
+		2, 2, 0, 1, 0, 0, 0, -1,
+	])
+	var mesh_params := PackedFloat32Array([
+		2, 2, 3, 5, 1, 0, 1, 0,
+		0, 0, -2, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+		1, 1, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+	])
+	var mesh_initial: PackedByteArray = backend.readback_rt_buffer(mesh_target)
+	check.call(not backend.dispatch_mesh_3d(mesh_target, 2, 2, "missing", textures, mesh_verts, mesh_params).ok
+		and backend.readback_rt_buffer(mesh_target) == mesh_initial,
+		"A missing named mesh texture is refused, not rendered as an untextured white material")
+	var mesh_result: Dictionary = backend.dispatch_mesh_3d(
+		mesh_target, 2, 2, "mask", textures, mesh_verts, mesh_params)
+	check.call(mesh_result.ok and backend._sampled_tex_rids.get(id) == cached
+		and backend._tex_rids.size() == initial_storage,
+		"Mesh and wipe mask reuse the same sampled backing RID without another storage copy")
+	backend.free_rt_buffer(mesh_target)
 	backend.invalidate_texture(id)
 	check.call(cached.is_valid() and not backend._rd.texture_is_valid(cached)
-		and not backend._mask_tex_rids.has(id),
+		and not backend._sampled_tex_rids.has(id),
 		"Backing-entry invalidation releases its sampled mask RID")
-	var replacement: RID = backend._ensure_mask_rid("mask", textures)
+	var replacement: RID = backend._ensure_sampled_rid("mask", textures)
 	check.call(replacement.is_valid() and replacement != cached
 		and backend._rd.texture_is_valid(replacement), "Invalidated external mask can be uploaded again")
 	backend.clear_textures()
-	check.call(backend._mask_tex_rids.is_empty() and not backend._rd.texture_is_valid(replacement),
-		"Texture cache clear releases sampled mask RIDs as well as storage RIDs")
+	check.call(backend._sampled_tex_rids.is_empty() and not backend._rd.texture_is_valid(replacement),
+		"Texture cache clear releases sampled image RIDs as well as storage RIDs")

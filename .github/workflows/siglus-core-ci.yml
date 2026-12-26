@@ -499,7 +499,7 @@ jobs:
             -- --backend rd_vulkan --verify-emote-gpu "$TMP_DIR/wgpu_oracle" "$TMP_DIR/godot_out"
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/wgpu_oracle" \
-            "$TMP_DIR/godot_out"
+            "$TMP_DIR/godot_out" --require-generated-mesh
           # Constant-ink clip controls have independent analytical coverage.
           # The same WGPU oracle verifies every native reference pixel; Godot
           # must reproduce those complete frames exactly (no edge tolerance).
