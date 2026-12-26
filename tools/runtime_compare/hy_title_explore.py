@@ -110,8 +110,16 @@ _CONTROL_NAMES = {
 _STORY_IDS = frozenset(("tsubwinunit.meswinmousedown", "tsubwinunit.novelwinmousedown"))
 _CONTROL_FORMS = {"title": "ttitlemenu.", "song_select": "tsongselectmenu.",
                   "album": "talbummenu.", "config": "tconfigmenu.", "story_wait": "tsubwinunit.",
-                  "ranking": "tsongrankingmenu."}
+                  "ranking": "tsongrankingmenu.", "load": "tsavemenu."}
 _CONTROL_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\Z")
+# Finite reasons from a retired, undelivered native control-point watch.
+# A pending null is still handled by the same existing bounded RPC wait.
+_CONTROL_POINT_REFUSALS = frozenset((
+    "arm_entry_view", "arm_entry_candidate", "arm_entry_changed",
+    "arm_close_view", "arm_close_candidate", "arm_close_changed",
+    "arm_point_moved", "scope_lost", "pump_unclosed", "armed_binding_lost",
+    "watch_expired", "arm_close_read_error",
+))
 # The raw native view already proves a published ordinary button, its
 # exact typed front form and a live callback binding. A separate safety
 # boundary excludes external ranking, quit and host display changes even
@@ -128,6 +136,8 @@ def _raw_local_control(view, identity):
     scene = view["state"]["scene"]
     if scene == "story_wait":
         return identity in _STORY_IDS  # _control_offer has already bound a singleton manual WAIT.
+    if scene == "load":
+        return identity == "tsavemenu.closebutton"  # No slot choice, save/load, scroll or unknown method.
     return (scene in _RAW_LOCAL_FORMS and identity.startswith(_CONTROL_FORMS[scene])
             and identity not in _RAW_DENIED)
 
@@ -144,7 +154,7 @@ def _control_offer(value):
     scene, selection = value["state"]["scene"], value["state"]["selection"]
     if (type(scene) is not str or scene not in _CONTROL_FORMS or type(selection) is not str
             or any(not i.startswith(_CONTROL_FORMS[scene]) for i in value["candidates"])
-            or (scene in ("title", "config", "story_wait") and selection != "none")
+            or (scene in ("title", "config", "story_wait", "load") and selection != "none")
             or (scene == "story_wait" and (len(value["candidates"]) != 1
                                            or value["candidates"][0] not in _STORY_IDS))
             or (scene == "song_select" and not re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection))
@@ -263,6 +273,12 @@ class OriginalControlCatalog:
         self.spent = True
         self._wait_rpc("watch_control_click", generation, identity, timeout=1.5, boolean=True)
         grant = self._wait_rpc("control_point", generation, timeout=1.5)
+        if type(grant) is dict and "refused" in grant:
+            if (grant.keys() != {"generation", "refused"}
+                    or type(grant["generation"]) is not int or grant["generation"] != generation
+                    or type(grant["refused"]) is not str or grant["refused"] not in _CONTROL_POINT_REFUSALS):
+                self._control_refused("control_point", "invalid", "explore_action_receipt")
+            self._control_refused("control_point", grant["refused"])
         if (type(grant) is not dict or grant.keys() != {"generation", "point", "window"}
                 or type(grant["generation"]) is not int or grant["generation"] != generation
                 or type(grant["window"]) is not int or not 0 < grant["window"] < 2**32
@@ -314,10 +330,71 @@ class OriginalControlCatalog:
         yield _stream(self.header, accepted_action(name), reached, {"end": True})
 
 
+def _dismiss_startup_opening(live, waiter, *, offer_seconds=15):
+    """One ordinary left pointer pair, only from the actual startup movie."""
+    api = live.ui.exports_sync
+
+    def alive():
+        return not (live.overflow.is_set() or live.detached.is_set() or not live.inbox.empty())
+
+    def await_rpc(method, *args, seconds, boolean=False):
+        deadline = monotonic() + seconds
+        while alive() and monotonic() < deadline:
+            try:
+                value = waiter.request_call(getattr(api, method), *args, seconds=deadline-monotonic())
+            except Exception:
+                # An uncancellable RPC cannot be followed by another.
+                raise Refused("explore_action_receipt") from None
+            if boolean:
+                if value is True:
+                    return True
+                if value is not False:
+                    raise Refused("explore_action_receipt")
+            elif value is not None:
+                return value
+            sleep(min(.02, max(0., deadline-monotonic())))
+        if not alive():
+            raise Refused("explore_action_receipt")
+        return None
+
+    grant = await_rpc("opening_skip_offer", seconds=offer_seconds)
+    if grant is None:
+        return False  # No authorized input, ordinary title wait remains.
+    if (type(grant) is not dict or grant.keys() != {"generation", "point", "window"}
+            or type(grant["generation"]) is not int or grant["generation"] != 1
+            or type(grant["window"]) is not int or not 0 < grant["window"] < 2**32
+            or type(grant["point"]) is not list or len(grant["point"]) != 2
+            or any(type(n) is not int or not 0 < n < limit-1 for n,limit in zip(grant["point"],(640,480)))
+            or foreground_owned_client(live.pid) != grant["window"]):
+        raise Refused("explore_action_receipt")
+
+    def hit():
+        try:
+            if await_rpc("opening_skip_hit", 1, seconds=1.5, boolean=True) is not True:
+                return False
+            # A pre-existing dismissal cannot be credited to this host gesture.
+            return waiter.request_call(api.opening_skip_result,1,seconds=.25) is None and alive()
+        except Exception:
+            # No down and no follow-up RPC after a refused/pending gate.
+            return False
+
+    if tap_owned_client(live.pid, size=(640,480), point=tuple(grant["point"]),
+                        expected_window=grant["window"], recheck=True, uncoalesced_move=True,
+                        before_press=hit, before_release=lambda: alive() and foreground_owned_client(live.pid)==grant["window"]):
+        raise Refused("explore_action_receipt")
+    result = await_rpc("opening_skip_result", 1, seconds=3)
+    if (type(result) is not dict or result.keys() != {"generation","status"}
+            or type(result["generation"]) is not int or result["generation"] != 1 or result["status"] != "dismissed"):
+        raise Refused("explore_action_receipt")
+    return True
+
+
 @contextmanager
-def start_hy_original_control(game, profile, progress, diagnostic=None, *, control_identity=False):
+def start_hy_original_control(game, profile, progress, diagnostic=None, *, control_identity=False, opening_skip=False):
     if profile.get("left") != (CONTROL_IDENTITY_LEFT if control_identity else CONTROL_LEFT):
         raise Refused("unsupported_fingerprint")
+    if opening_skip and not control_identity:
+        raise Refused("adapter_unavailable")
     if control_identity and profile.get("right", {}).get("adapter") != HY_CONTROL_IDENTITY_ADAPTER:
         raise Refused("adapter_unavailable")
     if profile.get("events") != _HY_POINTER_EVENTS:
@@ -326,8 +403,15 @@ def start_hy_original_control(game, profile, progress, diagnostic=None, *, contr
     try:
         device, cwd, exe, already_exited = verified_runtime(game, progress=progress)
         with owned_hy_child(device, cwd, exe, already_exited, progress=progress,
-                            ui_only=True, control_catalog=True) as live:
-            yield OriginalControlCatalog(live, profile, waiter, diagnostic=diagnostic)
+                            ui_only=True, control_catalog=True, **({"opening_skip": True} if opening_skip else {})) as live:
+            dismissed = _dismiss_startup_opening(live, waiter) if opening_skip else False
+            session = OriginalControlCatalog(live, profile, waiter, diagnostic=diagnostic)
+            if dismissed and session.observe()["state"]["fields"] != {"scene": "title", "selection": "none"}:
+                raise Refused("explore_settlement")
+            if opening_skip and diagnostic is not None:
+                key = "opening_dismissed_title_observed" if dismissed else "opening_dismissal_unobserved"
+                diagnostic[key] = diagnostic.get(key, 0) + 1
+            yield session
     except Exception as exc:
         if isinstance(exc, Refused):
             raise
@@ -937,7 +1021,8 @@ def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         pair.clear()
 
 
-def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, control_catalog=False, control_identity=False):
+def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, control_catalog=False, control_identity=False,
+            opening_skip=False):
     installed = root / "native/bin/windows/urgal_native.dll"
     diagnostic = {"title_candidates": [], "unsupported_in_scope": [], "action": None,
                   "owned_close_completed": False}
@@ -966,6 +1051,8 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
             raise Refused("unsupported_fingerprint")
         tree = receipt.strip().decode("ascii", errors="replace")
         control_catalog = control_catalog or control_identity
+        if opening_skip and not control_identity:
+            raise Refused("scope_unverified")
         if control_catalog and natural_reference is not None:
             raise Refused("scope_unverified")
         profile = title_profile(tree, control_catalog=control_catalog, control_identity=control_identity)
@@ -1005,7 +1092,8 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
                           "catalog_max_candidates": 0, "catalog_max_unmapped": 0,
                           "native_click_observed": 0, "fresh_successor_observed": 0}
             left_factory = partial(start_hy_original_control, game, profile, progress, diagnostic,
-                                   **({"control_identity": True} if control_identity else {}))
+                                   **({"control_identity": True} if control_identity else {}),
+                                   **({"opening_skip": True} if opening_skip else {}))
             right_factory = (partial(start_hy_authored_control_identity_port, godot, profile, game,
                                      port_tree=tree, dfm_source_sha=EXE_SHA256, project=root, progress=progress)
                              if control_identity else
@@ -1074,10 +1162,14 @@ def main():
     modes.add_argument("--natural-reference-reader", type=Path)
     modes.add_argument("--control-catalog", action="store_true")
     modes.add_argument("--control-identities", action="store_true")
+    parser.add_argument("--dismiss-startup-opening", action="store_true")
     args = parser.parse_args()
+    if args.dismiss_startup_opening and not args.control_identities:
+        parser.error("--dismiss-startup-opening requires --control-identities")
     result, code = outcome(*(getattr(args, name) for name in ("game", "godot", "run", "codec")),
                            natural_reference=args.natural_reference_reader,
-                           control_catalog=args.control_catalog, control_identity=args.control_identities)
+                           control_catalog=args.control_catalog, control_identity=args.control_identities,
+                           opening_skip=args.dismiss_startup_opening)
     print(json.dumps(result, separators=(",", ":")), flush=True)
     # The dedicated Windows CLI owns and has closed its capture sessions;
     # Frida native provider shutdown is not a game cleanup witness.

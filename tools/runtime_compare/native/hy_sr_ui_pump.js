@@ -15,6 +15,7 @@ let selectorBinding = null, offeredSelector = null, selectorHover = null;
 let selectorSpaceEnabled = false, selectorSpaceSpent = false;
 let censusStatus = 'no_pump', titlePointer = null;
 let controlCatalog = null;
+let openingSkip = null;
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
@@ -346,6 +347,17 @@ rpc.exports = {
         controlCatalog = hySrControlCatalog();
         return rpc.exports.install(expectedPath, null, false, false, false, false);
     },
+    installOpeningSkip() {
+        if (listener === null || controlCatalog === null || openingSkip !== null
+            || typeof hySrOpeningSkip !== 'function') return false;
+        openingSkip = hySrOpeningSkip();
+        if (!openingSkip.install()) return false;
+        Interceptor.flush();
+        return true;
+    },
+    openingSkipOffer() { return openingSkip?.offer() ?? null; },
+    openingSkipHit(generation) { return openingSkip?.hit(generation) === true; },
+    openingSkipResult(generation) { return openingSkip?.result(generation) ?? null; },
     installStatus: () => installStage,
     install(expectedPath, navTag, useSpace = false, pairedNatural = false, passiveTitle = false, pointerTitle = false) {
         // A fixed source stage, never the native error, address or bytes.

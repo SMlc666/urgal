@@ -8,6 +8,7 @@ function hySrControlCatalog() {
     const image = (p, n) => code(p, n) || (p >= 0x57d000 && p + n <= 0x5dcc00);
     const read16 = p => u8(p) | (u8(p + 1) << 8);
     let wanted = null, snapshot = null, observation = 0, watched = null, result = null, pump = null;
+    let pointRefusal = null;
     let story = null, advancing = null, nextStory = null, storyRevoked = false;
     const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
     function abandonStory() {
@@ -17,6 +18,13 @@ function hySrControlCatalog() {
         if (snapshot?.story) snapshot = null;
         if (wanted?.prior?.story || wanted?.successor) wanted = null;
         if (pump?.watch?.target.story || pump?.advancing) pump.bad = true;
+    }
+    function retireWatch(reason) {
+        // A refused, never-delivered grant is different from a pending
+        // pump. Retain only the existing watch's finite terminal outcome.
+        if (watched && !watched.pointDelivered)
+            pointRefusal={generation:watched.view.generation,refused:reason};
+        if (watched?.target.story) abandonStory(); else watched=null;
     }
     function storyView(s) {
         const root=u32(s.hyp+0x4d8), id=s.novel ? 'tsubwinunit.novelwinmousedown' : 'tsubwinunit.meswinmousedown';
@@ -260,6 +268,14 @@ function hySrControlCatalog() {
         const current = read(view.owner, view.hyp, thread);
         return current && sameFields(current.witness, view.witness) ? current : null;
     }
+    function armSample(w, previous, thread, phase) {
+        const current=read(previous.owner,previous.hyp,thread);
+        if (!current) return {refused:phase+'_view'};
+        const target=current.candidates.get(w.id);
+        if (!target) return {refused:phase+'_candidate'};
+        if (!sameFields(current.witness,previous.witness)) return {refused:phase+'_changed'};
+        return {view:current,target};
+    }
     function freshWatch(w,thread) {
         const current=fresh(w.view,thread), selected=current?.candidates.get(w.id);
         // Only the selected pointer must keep its exact clipped point;
@@ -277,6 +293,11 @@ function hySrControlCatalog() {
         if (!typed(receiver, formVmt, offset + 4) || u32(receiver + offset) !== sender
             || u32(sender + 0xb0) !== callback || u32(sender + 0xb4) !== receiver
             || u32(sender + 0xc) !== tag) return false;
+        // This form's completion method is mutable independently of the
+        // selected button. Keep its profile safety proof at callback entry.
+        if (ctx.state?.scene === 'load'
+            && (typeof hySrLocalLoadCloseCurrent !== 'function' || !hySrLocalLoadCloseCurrent(expected.identity)))
+            return false;
         const chain = expected.chain;
         if (u32(ctx.hyp + 0x4d8) !== chain[0]) return false;
         let ox=0,oy=0,l=0,t=0,r=640,b=480;
@@ -364,7 +385,7 @@ function hySrControlCatalog() {
                 if (!wanted && !watched && !advancing) return null;
                 if (watched && (Date.now() > watched.deadline || owner !== watched.view.owner
                     || hyp !== watched.view.hyp || thread !== watched.view.thread)) {
-                    if (watched.target.story) abandonStory(); else watched=null;
+                    retireWatch(Date.now()>watched.deadline ? 'watch_expired' : 'scope_lost');
                 }
                 const view = wanted ? read(owner, hyp, thread) : null;
                 if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness))) wanted = null;
@@ -372,12 +393,12 @@ function hySrControlCatalog() {
                 // No pointer has been delivered yet. Observe the same
                 // semantic lease afresh at arm entry rather than reusing
                 // the preceding view's potentially obsolete center.
-                const armView=watched && !watched.armed ? fresh(watched.view,thread) : null;
-                if (watched && !watched.armed && !armView) {
-                    if (watched.target.story) abandonStory(); else watched=null;
-                }
+                const arm=watched && !watched.armed ? armSample(watched,watched.view,thread,'arm_entry') : null;
+                if (arm?.refused) retireWatch(arm.refused);
+                const armView=arm?.view ?? null;
                 if (watched?.armed && !watched.target.story
-                    && !bindingCurrent(watched.target,watched.view,watched.target.identity[0])) watched=null;
+                    && !bindingCurrent(watched.target,watched.view,watched.target.identity[0]))
+                    retireWatch('armed_binding_lost');
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
                 return pump = {ctx,view, request:wanted, watch:watched, armView, beforeHit:watched?.armed ? hit(watched) : null,
                     advancing,storyEntry,hit:false, returned:false, bad:false};
@@ -393,7 +414,11 @@ function hySrControlCatalog() {
             if (!p || p !== pump) return;
             pump = null;
             try {
-                if (p.bad) { this.invalidate(); if (p.watch === watched) watched = null; return; }
+                if (p.bad) {
+                    if (p.watch && p.watch === watched) retireWatch('pump_unclosed');
+                    this.invalidate();
+                    return;
+                }
                 if (wanted && p.request === wanted && p.view) {
                     const prior = wanted.prior, successor=wanted.successor;
                     if (prior || successor) wanted=null;
@@ -407,8 +432,9 @@ function hySrControlCatalog() {
                     } else if (successor) abandonStory();
                 }
                 if (p.watch && p.watch === watched && !watched.armed) {
-                    const closed=p.armView && thread===watched.view.thread ? fresh(p.armView,thread) : null;
-                    const first=p.armView?.candidates.get(watched.id), selected=closed?.candidates.get(watched.id);
+                    const ending=p.armView && thread===watched.view.thread
+                        ? armSample(watched,p.armView,thread,'arm_close') : {refused:'scope_lost'};
+                    const closed=ending.view, selected=ending.target, first=p.armView?.candidates.get(watched.id);
                     if (first && selected && sameFields(first.point,selected.point)) {
                         // Same generation, same semantic catalog, actual new
                         // center sealed in this pump. The stale center never
@@ -417,23 +443,23 @@ function hySrControlCatalog() {
                         watched.view={...closed,generation:watched.view.generation};
                         watched.target=selected;
                         watched.armed=true;
-                    } else if (watched.target.story) abandonStory(); else watched=null;
+                    } else retireWatch(ending.refused ?? 'arm_point_moved');
                     return;
                 }
                 if (p.watch && p.watch === watched && thread !== watched.view.thread) {
-                    if (watched.target.story) abandonStory(); else watched=null;
+                    retireWatch('scope_lost');
                     return;
                 }
                 if (p.watch && p.watch === watched && !p.hit) {
                     if (!watched.target.story
                         && !bindingCurrent(watched.target,watched.view,watched.target.identity[0])) {
-                        watched=null; return;
+                        retireWatch('armed_binding_lost'); return;
                     }
                     const afterHit = hit(watched);
                     if (!watched.target.story && afterHit===true && !freshWatch(watched,thread)) {
                         // The idle hover must still be admitted by the same
                         // typed control catalog before the ordinary gesture.
-                        watched=null; return;
+                        retireWatch('armed_binding_lost'); return;
                     }
                     if (afterHit === false) watched.hit = false;
                     // A matching idle route can already be present when
@@ -466,14 +492,17 @@ function hySrControlCatalog() {
                     nextStory=settled;
                     advancing=null;
                 }
-            } catch (_) { if (p.watch?.target.story || p.advancing || p.request?.successor) abandonStory();
-                else if (p.watch===watched) watched=null; }
+            } catch (_) {
+                if (p.watch && p.watch===watched)
+                    retireWatch(p.watch.armed ? 'armed_binding_lost' : 'arm_close_read_error');
+                else if (p.watch?.target.story || p.advancing || p.request?.successor) abandonStory();
+            }
         },
         request(expected = null) {
             if (pump || watched || wanted || advancing || storyRevoked
                 || (expected !== null && snapshot?.generation !== expected)) return false;
             wanted = {prior:expected === null ? null : snapshot, successor:expected===null ? nextStory : null};
-            snapshot = null; result = null;
+            snapshot = null; result = null; pointRefusal=null;
             return true;
         },
         view() {
@@ -483,16 +512,18 @@ function hySrControlCatalog() {
         watch(generation, id) {
             if (pump || watched || !snapshot || snapshot.generation !== generation || !snapshot.candidates.has(id)) return false;
             const view = snapshot, target = view.candidates.get(id);
-            snapshot = null;
-            watched = {view, target, id, armed:false, hit:false, deadline:Date.now() + 4000};
+            snapshot = null; pointRefusal=null;
+            watched = {view, target, id, armed:false, hit:false, pointDelivered:false, deadline:Date.now() + 4000};
             return true;
         },
         point(generation) {
             const w = watched;
             // Owned transport only, not enough to authorize a click. The
             // normal host must independently recheck HWND and native hover.
-            return !pump && w?.armed && w.view.generation === generation && Date.now() <= w.deadline
-                ? {generation, point:w.target.point, window:w.view.window} : null;
+            if (pointRefusal?.generation === generation) return pointRefusal;
+            if (pump || !w?.armed || w.view.generation !== generation || Date.now() > w.deadline) return null;
+            w.pointDelivered=true;
+            return {generation, point:w.target.point, window:w.view.window};
         },
         confirmedHit(generation) {
             return !pump && watched !== null && watched.view.generation === generation && watched.hit && Date.now() <= watched.deadline;

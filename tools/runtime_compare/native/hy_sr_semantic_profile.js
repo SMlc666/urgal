@@ -1,11 +1,27 @@
 'use strict';
 
+// The ordinary close's completion is a writable TMethod. Retain the
+// title-origin loading (not saving or slot activation) proof through the
+// selected callback entry as well as the closed idle projection.
+function hySrLocalLoadCloseCurrent(identity) {
+    try {
+        const [sender, vmt, receiver, offset, callback] = identity;
+        const title = boundGlobal(0x5dc75c, 0x58a080);
+        return vmt === 0x58ac94 && offset === 0xe4 && callback === 0x4447f4
+            && typed(receiver, vmt, 0x10f8) && boundGlobal(0x5dc760, 0x58a8a8) === receiver
+            && typed(title, 0x58a4e4, 0xd8) && u32(receiver + offset) === sender
+            && u32(receiver + 0xf4) === 1 && u32(receiver + 0xf8) === 0x4438a0
+            && u32(receiver + 0xfc) === title && u32(receiver + 0x10f4) === 0xffffffff;
+    } catch (_) { return false; }
+}
+
 // Exact Hy build projection only. The generic RTTI catalogue supplies the
 // live tree and bound Sender/receiver identities; the profile recognizes
 // the currently front, independently typed form, never an action's target.
 function hySrSemanticState(view) {
     const forms = {
         0x58a4e4: ['title', 0x5dc75c, 0x58a080, 0xd8],
+        0x58ac94: ['load', 0x5dc760, 0x58a8a8, 0x10f8],
         0x58cbac: ['song_select', 0x5dc76c, 0x58c624, 0x88],
         0x590f9c: ['album', 0x5dc780, 0x590bc0, 0x828],
         0x58bb64: ['config', 0x5dc768, 0x58b354, 0x168],
@@ -44,6 +60,13 @@ function hySrSemanticState(view) {
             if (u8(receiver + 0xa4) !== 1 || u8(view.owner + 0x39) !== 0
                 || !typed(menu, PANEL_TYPE, 0x78) || !active(menu) || u32(menu + 0x2c) !== front
                 || current.some(([, c]) => c.chain[2] !== menu)) return null;
+        } else if (scene === 'load') {
+            // Front title-origin TSaveMenu. The generic RTTI walk discovers
+            // the actual CloseButton binding. Other controls may exist, but
+            // the admitted scope does not select slots or scroll their data.
+            const close = current.find(([id]) => id === 'tsavemenu.closebutton');
+            if (!close || !hySrLocalLoadCloseCurrent(close[1].identity)) return null;
+            return {scene, selection, ids:[close[0]]};
         } else if (scene === 'song_select') {
             if (u8(receiver + 0x70) !== 1) return null;
             const list = u32(receiver + 0x78), index = u32(receiver + 0x7c);
