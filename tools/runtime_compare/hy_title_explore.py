@@ -185,8 +185,12 @@ class OriginalControlCatalog:
         while self._alive() and monotonic() < deadline:
             try:
                 value = self.waiter.request_call(getattr(self.api, method), *args, seconds=deadline - monotonic())
+            except TitleOfferHostDeadline:
+                # A deadline reached inside the synchronous waiter is the
+                # same bounded operation timeout as the outer loop reaching
+                # it between calls. Never issue another RPC after either.
+                self._control_refused(operation, "timeout")
             except Exception:
-                # Never follow a timed-out synchronous native RPC with another.
                 self._control_refused(operation, "rpc_refused", "explore_action_receipt")
             if boolean:
                 if value is True:

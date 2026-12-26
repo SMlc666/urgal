@@ -1968,6 +1968,33 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                 self.assertEqual(rpc.clicks, [])
                 self.assertNotIn("native_click_observed", diagnostic)
 
+    def test_pending_rpc_host_deadline_is_the_same_operation_timeout(self):
+        for operation, method in (("refresh_request", "request_control_view"),
+                                  ("refresh_view", "control_view"),
+                                  ("watch_control_click", "watch_control_click"),
+                                  ("control_point", "control_point")):
+            for error, reason, suffix in ((adapter.TitleOfferHostDeadline("closed_title_host_deadline"),
+                                          "explore_view", "timeout"),
+                                         (RuntimeError("generated provider fault"),
+                                          "explore_action_receipt", "rpc_refused")):
+                with self.subTest(operation=operation, suffix=suffix):
+                    rpc, diagnostic = GeneratedControlRPC(self.offers), {}
+                    with self.session(rpc, diagnostic) as left:
+                        original = left.waiter.request_call
+                        calls = []
+                        def fail_operation(provider, *args, **kwargs):
+                            calls.append(provider.__name__)
+                            if provider == getattr(rpc, method):
+                                raise error
+                            return original(provider, *args, **kwargs)
+                        with patch.object(left.waiter, "request_call", side_effect=fail_operation):
+                            with self.assertRaisesRegex(Refused, "^" + reason + "$"), left.actions["album"]():
+                                self.fail("unverified synchronous RPC accepted")
+                        self.assertEqual(calls[-1], method)
+                        self.assertEqual(calls.count(method), 1)
+                    self.assertEqual(diagnostic["control_refusals"], {operation + "_" + suffix: 1})
+                    self.assertEqual(rpc.clicks, [])
+
     def test_wrong_receipt_hit_or_unprojected_successor_never_accept(self):
         for fault in ("hit", "sender", "receipt_generation", "unknown_successor", "stale_successor"):
             with self.subTest(fault=fault):
