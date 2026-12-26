@@ -194,6 +194,8 @@ class OwnedPort:
         self.records = Queue()
         self.broken = False
         self._close_only = False
+        self._issued_window = False
+        self._action_refusal_phase = None
         self._acceptance_timings = [] if acceptance_timing else None
         self._acceptance_validator = acceptance_validator
         self._closed = False
@@ -241,6 +243,8 @@ class OwnedPort:
             phase = row["phase"]
             _check(type(phase) is str and phase in self.closed_refusals.get(kind, ()))
             _check(self._next() is None and _exit_code(self.proc, self._remaining()) == 2)
+            if kind == "action":
+                self._action_refusal_phase = phase
             raise OwnedPortFailure(phase)
         _check(set(row) == fields | keys and row["kind"] == kind)
         return row
@@ -359,7 +363,17 @@ class OwnedPort:
         finally:
             self._reply_deadline = None
         self.broken = False
+        self._issued_window = True
         yield _stream(self.header, accepted_action(name), *self.window_rows, {"end": True})
+
+    def _verify_managed_close(self):
+        # A standalone close() on a broken pipe sends nothing. A managed
+        # context that issued windows must instead refuse an unsealed prefix;
+        # reaping the process alone does not certify its earlier windows.
+        if self._issued_window and not self._closed:
+            if self._action_refusal_phase is not None:
+                raise OwnedPortFailure(self._action_refusal_phase)
+            raise Refused("explore_action_receipt")
 
     def close(self, *, progress=lambda _: None):
         if self.broken and not self._close_only:
@@ -495,6 +509,7 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
             yield session
             progress("port_close")
             session.close(progress=progress)
+            session._verify_managed_close()
         if verify_saves is not None:
             progress("port_save_scope")
             current = _save_scope_entry(save_dir, stat.S_ISDIR)

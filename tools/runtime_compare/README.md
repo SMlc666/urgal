@@ -167,10 +167,12 @@ Actual restarts still verify each prefix with the same proof. Every
 window is independently accepted and settled; nothing from a retained
 segment is reported before both contexts close cleanly. If its teardown
 fails, only its entry is reported as blocked. The adapter must refuse
-unclean closure, even after later input fails. This measures contiguous
-behavior, not repeatability across launches. Live original launchers and
-provided recordings retain isolated replay by default; the recording API
-currently admits this opt-in only for generated fixtures.
+unclean closure, even after later input fails. Reaping a broken owned child
+is not a close receipt for its earlier windows. A typed coverage gap can
+still close normally and keep the already verified prefix. This measures
+contiguous behavior, not repeatability across launches. Live original
+launchers and provided recordings retain isolated replay by default; the
+recording API currently admits this opt-in only for generated fixtures.
 
 The existing owner-dispatched Hy natural observation is a separate retained
 advisory. After a fresh matching selector and scoped original pointer-pair

@@ -173,6 +173,18 @@ class OwnedClosedRefusalTests(unittest.TestCase):
                     port._reply("action", set())
                 self.assertNotIsInstance(failure.exception, OwnedPortFailure)
 
+    def test_late_verified_refusal_keeps_its_phase_without_sealing_prior_windows(self):
+        valid = {"kind": "refused", "nonce": _NONCE, "step": 2, "phase": "port_settlement"}
+        port = self.port(valid, step=2)
+        port.broken, port._close_only, port._issued_window = True, False, True
+        port._closed = False
+        with self.assertRaisesRegex(OwnedPortFailure, "^port_settlement$"):
+            port._reply("action", set())
+        port.close()  # Direct close still does not try another command.
+        with self.assertRaisesRegex(OwnedPortFailure, "^port_settlement$"):
+            port._verify_managed_close()
+        self.assertFalse(port._closed)
+
     @staticmethod
     def port(packet, *, step=1, tail=None, exit_code=2, diagnostic=True):
         port = object.__new__(OwnedPort)
@@ -438,6 +450,8 @@ class GeneratedPipeCleanupTests(unittest.TestCase):
                     with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
                         _ = port.acceptance_timings
                 self.assertTrue(port._closed)
+                port.close()  # A successfully closed child needs no second request.
+                self.assertEqual(wire.writes, [_ACTION, _CLOSE_1])
                 with self.assertRaisesRegex(Refused, "^explore_action_receipt$"):
                     _ = port.acceptance_timings
 
