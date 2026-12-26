@@ -1634,6 +1634,8 @@ class GeneratedControlRPC:
         self.clicks.append(name)
         self.clicked = {"id": name if self.fault != "sender" else "ttitlemenu.btnstart", "generation": generation,
                         "status": "native_click_observed", "host_attributed": False, "successor": "unobserved"}
+        if name in adapter._STORY_IDS and self.fault != "advance_callback_only":
+            self.clicked.update(status="native_advance_observed", successor="observed")
         if self.fault == "receipt_generation":
             self.clicked["generation"] += 1
         self.state = self.offers[self.state][name] if self.fault != "unknown_successor" else ("unknown", "none")
@@ -1769,3 +1771,62 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
         for port in live:
             port.verify_retained_close()
             self.assertEqual(port.proc.returncode, 0)
+
+    def test_story_wire_requires_typed_single_action_and_fresh_dispatch_receipt(self):
+        title = ("title","none")
+        story = ("story_wait","none")
+        identity = "tsubwinunit.meswinmousedown"
+        offers = {title:{"ttitlemenu.btnstart":story},story:{identity:story}}
+        rpc, diagnostic = GeneratedControlRPC(offers), {}
+        with self.session(rpc,diagnostic) as left:
+            with left.actions["start"]():
+                self.assertEqual(left.observe()["enabled"],["advance"])
+            retired=left.actions["advance"]
+            with retired():
+                self.assertEqual(left.observe()["state"]["fields"],dict(scene="story_wait",selection="none"))
+            with self.assertRaises(Refused), retired():
+                self.fail("retired action consumed")
+        self.assertEqual(diagnostic["native_advance_observed"],1)
+        for fault in ("advance_callback_only","stale_successor","receipt_generation"):
+            rpc, diagnostic=GeneratedControlRPC(offers,fault=fault),{}
+            rpc.state=story
+            with self.session(rpc,diagnostic) as left:
+                with self.assertRaises(Refused), left.actions["advance"]():
+                    self.fail("invalid story receipt accepted")
+            self.assertEqual(diagnostic.get("fresh_successor_observed",0),0)
+        for ids in (["tsubwinunit.unknown"],sorted(adapter._STORY_IDS)):
+            with self.assertRaises(Refused):
+                adapter._control_offer(dict(generation=1,candidates=ids,catalog_complete=False,
+                    state=dict(scene="story_wait",selection="none")))
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_story_successor_explored_without_authored_route_on_actual_generated_port(self):
+        from test_compare import _stage_hy_fixture
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        story=("story_wait","none")
+        offers={("title","none"):{"ttitlemenu.btnstart":story},
+                story:{"tsubwinunit.meswinmousedown":story}}
+        live,native=[],[]
+        @contextmanager
+        def left():
+            rpc=GeneratedControlRPC(offers)
+            native.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self,story="repeat") as (project,game):
+            @contextmanager
+            def right():
+                with hy_port.start_hy_authored_pointer_port(self.godot,self.profile,game,
+                        port_tree=self.profile["right"]["fingerprint"],project=project,
+                        diagnostic=True,album_entry=True,rhythm_entry=True) as port:
+                    live.append(port)
+                    yield port
+            report=explore(self.profile,left,right,max_depth=2,max_edges=2,
+                           prepare_right_first=True,continuous=True,report_extra_actions=True)
+        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status")=="pass"},
+                         {("start",),("start","advance")},report)
+        self.assertEqual(report["status"],"not_run",report)
+        self.assertIn(["ttitlemenu.btnstart","tsubwinunit.meswinmousedown"],[rpc.clicks for rpc in native])
+        for port in live:
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode,0)

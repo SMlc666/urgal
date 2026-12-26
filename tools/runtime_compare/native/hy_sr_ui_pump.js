@@ -383,7 +383,7 @@ rpc.exports = {
             || (pointerTitle && passiveTitle)) return false;
         if (controlCatalog) {
             installStage = 'control_catalog_site';
-            if (pointerTitle || passiveTitle || chartTag !== null || !controlCatalog.install()) return false;
+            if (pointerTitle || passiveTitle || chartTag !== null || !controlCatalog.install(expectedPath)) return false;
         }
         installStage = 'title_pointer_probe';
         if (pointerTitle && typeof hySrTitlePointer !== 'function') return false;

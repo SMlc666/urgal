@@ -414,3 +414,33 @@ shared explorer acceptance. Generated controls exercise two unrelated
 form types, a shared handler, hidden/disabled/replaced controls, an
 occluded or transparent center, stale tags, wrong stacks or workers,
 and duplicate/unclosed callbacks. No stock run is added by these tests.
+
+### Ordinary story continuation in the same owner
+
+The same control-catalog session also projects a stable, independently typed
+`story_wait/none` with the one applicable native SubWin mouse-down callback
+(`advance`). The independent [story profile](HY_STORY_WAIT_WIRE.md) supplies
+the actual AVG/VM/marker/parent chain and the common confirm/dispatcher ABI.
+The clipped candidate must reach the native idle hit route; the shared
+ordinary input attempt has the same owner/window checks as a button.
+
+A mouse callback alone does not authorize an advance. The existing dispatch-one
+provider is reused in-process (the legacy standalone schema-5 observer stays
+unchanged). Its private first-occurrence and normal-return callbacks observe
+the first eligible dispatch at the old next PC and a later fresh wait barrier.
+A subsequent closed owned pump must independently confirm that barrier before
+the existing result can publish `native_advance_observed`, `successor=observed`
+and `host_attributed=false`. The new independently observed view still
+requires a fresh generation. A real loop may revisit the same static PC;
+a stale latch cannot stand in for execution. No script names or text escape
+this private join, and the private dispatch path does not require alias reads.
+Reveal-only, auto/skip, unknown hover routes, missing/competing dispatcher
+closure, changed owner, or a successor that is not a verified manual wait
+leave that edge unverified. This is semantic wait progression, not evidence of
+new text, physical-input attribution, timing, animation, audio or pixel parity.
+
+Generated native pump/dispatch tests exercise Start -> manual wait -> advance,
+same-PC loop, reveal/auto and stale/unclosed dispatches; the same production
+Python explorer then follows a typed generated original wire into a real
+asset-free Godot port and its independently emitted story wait. Neither test
+is a commercial-original runtime run.

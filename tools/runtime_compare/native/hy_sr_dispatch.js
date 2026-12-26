@@ -2,13 +2,16 @@
 // One dispatch entry/return; this script has no scenario or checkpoint rules.
 'use strict';
 
+// The same dispatch-one observer can be owned by an in-process semantic
+// session. Its legacy provider remains a separate, unchanged RPC script.
+function hySrDispatchProvider(hooks = null) {
 const BASE = 0x400000, IMAGE_SIZE = 0x251000;
 const DISPATCH = BASE + 0x24b14, RETURN = BASE + 0x24a6d;
 const SNAP = BASE + 0x1dfff4, AVG_SLOT = BASE + 0x187ab8;
 const AVG_TYPE = BASE + 0x188204, SUBWIN_TYPE = BASE + 0x1875ec;
 const PANEL_TYPE = BASE + 0x1c9d20, BUTTON_TYPE = BASE + 0x1c9e94;
 const PROLOGUE = [0x55, 0x8b, 0xec, 0x83, 0xc4, 0xd0, 0x53, 0x56, 0x57];
-let listener = null;
+let listener = null, ordinal = 0;
 
 function heap(address, size) {
     return Number.isInteger(address) && (address & 3) === 0
@@ -39,8 +42,8 @@ function alias() {
     return name || 'none';
 }
 
-function vmState(prefix, fields) {
-    fields[prefix + '_alias'] = alias();
+function vmState(prefix, fields, withAlias = true) {
+    if (withAlias) fields[prefix + '_alias'] = alias();
     fields[prefix + '_script'] = s32(SNAP + 0xda4);
     fields[prefix + '_crc'] = u32(SNAP + 0xda8);
     fields[prefix + '_pc'] = s32(SNAP + 0xdac);
@@ -106,7 +109,7 @@ function liveAvg(receiver) {
         && u32(avg + 0x68) === receiver ? avg : 0;
 }
 
-rpc.exports = {
+return {
     install(expectedPath) {
         const module = Process.mainModule;
         const windowsPath = name => name.replace(/^\\\\\?\\/, '').toLowerCase();
@@ -120,18 +123,21 @@ rpc.exports = {
 
         let fault = false;
         function refuse() {
-            if (!fault) send('context_unavailable');
+            if (!fault) { if (hooks) hooks.fault(); else send('context_unavailable'); }
             fault = true;
         }
         listener = Interceptor.attach(ptr(DISPATCH), {
             onEnter() {
-                if (fault || this.returnAddress.toUInt32() !== RETURN) return;
+                if (fault || (hooks && !hooks.interested())) return;
+                if (this.returnAddress.toUInt32() !== RETURN) { if (hooks) refuse(); return; }
                 try {
                     const receiver = this.context.eax.toUInt32(), avg = liveAvg(receiver);
-                    if (!avg) return;
+                    if (!avg) { if (hooks) refuse(); return; }
                     const fields = {avg_before_mode: u8(avg + 0x55)};
-                    vmState('before', fields);
-                    this.probe = {receiver, avg, fields};
+                    if (!hooks) vmState('before', fields);
+                    const seq = hooks ? ++ordinal : 0;
+                    this.probe = {receiver, avg, fields, seq, thread:this.threadId};
+                    if (hooks) hooks.enter({receiver, avg, ordinal:seq, thread:this.threadId, caller:RETURN});
                 } catch (_) {
                     refuse();
                 }
@@ -139,16 +145,27 @@ rpc.exports = {
             onLeave() {
                 if (fault || this.probe === undefined) return;
                 try {
-                    const {receiver, avg, fields} = this.probe;
-                    if (liveAvg(receiver) !== avg) return;
-                    fields.yielded = flag(u8(receiver + 0x64));
-                    // Emit dispatch barriers only: normal opcode traffic is not a test event.
-                    if (!fields.yielded && u8(SNAP) === 0
-                        && u8(SNAP + 0xdb0) === 0 && u8(SNAP + 0xdb1) === 0)
+                    const {receiver, avg, fields, seq, thread} = this.probe;
+                    if (liveAvg(receiver) !== avg || (hooks && this.threadId !== thread)) {
+                        if (hooks) refuse();
                         return;
-                    vmState('after', fields);
-                    controls(avg, fields);
-                    send({schema: 5, event: 'hy.vm.dispatch', fields});
+                    }
+                    fields.yielded = flag(u8(receiver + 0x64));
+                    // The story owner needs the FIRST dispatch and its normal
+                    // closure, including instructions the legacy wire filters.
+                    if (!fields.yielded && u8(SNAP) === 0
+                        && u8(SNAP + 0xdb0) === 0 && u8(SNAP + 0xdb1) === 0) {
+                        if (hooks) hooks.returned({ordinal:seq, thread, barrier:null});
+                        return;
+                    }
+                    vmState('after', fields, !hooks);
+                    if (hooks) {
+                        fields.avg_mode = u8(avg + 0x55);
+                        hooks.returned({ordinal:seq, thread, barrier:{schema:5, event:'hy.vm.dispatch', fields}});
+                    } else {
+                        controls(avg, fields);
+                        send({schema: 5, event: 'hy.vm.dispatch', fields});
+                    }
                 } catch (_) {
                     refuse();
                 }
@@ -158,3 +175,9 @@ rpc.exports = {
         return true;
     }
 };
+
+}
+
+// When concatenated into the existing owned control catalog, preserve that
+// script's RPC exports. The private callback path publishes no raw rows.
+if (typeof hySrControlCatalog !== 'function') rpc.exports = hySrDispatchProvider();

@@ -94,7 +94,8 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
             progress("load_" + name)
             source = provider.SCRIPT.read_text(encoding="utf-8")
             if control_catalog:
-                for script_name in ("hy_sr_control_catalog.js", "hy_sr_semantic_profile.js"):
+                for script_name in ("hy_sr_control_catalog.js", "hy_sr_semantic_profile.js",
+                                    "hy_sr_story_wait.js", "hy_sr_dispatch.js"):
                     source += "\n" + ui.SCRIPT.with_name(script_name).read_text(encoding="utf-8")
             if pointer_title:
                 source += "\n" + ui.SCRIPT.with_name("hy_sr_title_pointer.js").read_text(encoding="utf-8")

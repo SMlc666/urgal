@@ -21,7 +21,7 @@ _FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]};
-let tear, hook, click, controlClick, timerId=0, clock=10000;
+let tear, hook, click, controlClick, storyRelease, vmDispatch, timerId=0, clock=10000;
 if (sample.traceReads) out.reads=[];
 const timers = new Map();
 function load(rows) {
@@ -39,7 +39,7 @@ function ptr(at) {
         return Buffer.from(bytes);
     }
     return {toUInt32:()=>at, readU8:()=>read(1).readUInt8(),
-        readU32:()=>read(4).readUInt32LE(), readByteArray:read};
+        readU32:()=>read(4).readUInt32LE(), readS32:()=>read(4).readInt32LE(), readByteArray:read};
 }
 const path = 'C:\\Fixtures\\SR.exe';
 const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
@@ -47,7 +47,11 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
     Interceptor:{attach(at, callbacks){
         const site=at.toUInt32();
         out.sites.push(site);
-        if (site===0x4d4b20) {
+        if (site===0x436acc) {
+            storyRelease=callbacks;
+        } else if (site===0x424b14) {
+            vmDispatch=callbacks;
+        } else if (site===0x4d4b20) {
             controlClick=callbacks;
         } else if (site===0x443070) {
             if (sample.clickAttach === 'throw') throw Error('private attach error');
@@ -77,7 +81,9 @@ vm.runInNewContext((sample.pairedInstall && !sample.missingProbe ? probe() + '\n
     + (sample.pointer && !sample.missingPointer ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_title_pointer.js'),'utf8') : '')
     + (sample.retainedNatural ? '\n' + probe() : '')
     + (sample.controls ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_control_catalog.js'),'utf8') : '')
-    + (sample.controlProjection ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_semantic_profile.js'),'utf8') : ''), scope);
+    + (sample.controlProjection ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_semantic_profile.js'),'utf8') : '')
+    + (sample.story ? ['hy_sr_story_wait.js','hy_sr_dispatch.js'].map(name=>'\n'+fs.readFileSync(
+        process.argv[1].replace('hy_sr_ui_pump.js',name),'utf8')).join('') : ''), scope);
 if (sample.missingSelectorKey) vm.runInNewContext('hySrSelectorKeyWitness = undefined', scope);
 const executable = sample.wrongPath ? 'C:\\Other\\SR.exe' : '\\\\?\\'+path;
 try {
@@ -140,6 +146,16 @@ if (out.ready) for (const call of sample.calls) {
         controlClick.onEnter.call(invocation);
         load(control.between || []);
         if (!control.unclosed) controlClick.onLeave.call(invocation);
+    }
+    for (const [callbacks, occurrences] of [[storyRelease,call.storyReleases],[vmDispatch,call.dispatches]]) {
+        for (const event of occurrences || []) {
+            load(event.before || []);
+            const invocation={context:{eax:ptr(event.receiver),esp:ptr(event.esp || 0)},
+                returnAddress:ptr(event.caller),threadId:event.thread};
+            callbacks.onEnter.call(invocation);
+            load(event.between || []);
+            if (!event.unclosed) callbacks.onLeave.call(invocation);
+        }
     }
     for (const request of call.afterClick || []) invoke(request);
     load(call.between || []);
@@ -2379,6 +2395,8 @@ class HyControlCatalogTests(unittest.TestCase):
             source = session.create_script.call_args.args[0]
             self.assertIn('function hySrControlCatalog()',source)
             self.assertIn('function hySrSemanticState(view)',source)
+            self.assertIn('function hySrStoryWaitProfile(m)',source)
+            self.assertIn('function hySrDispatchProvider(hooks = null)',source)
         device.reset_mock()
         with self.assertRaises(capture.NativeLaunchRefused):
             with capture.owned_hy_child(device,cwd,exe,RuntimeError,progress=lambda _:None,
@@ -2390,3 +2408,120 @@ class HyControlCatalogTests(unittest.TestCase):
         got = self.run_controls(rows=((_CTL[0],[0xcc]),))
         self.assertFalse(got['ready'])
         self.assertEqual(got['sites'],[])
+
+# The exact same UI pump and private dispatch-one owner, with generated typed
+# AVG/SubWin memory. These addresses are unrelated to stock heap allocations.
+_STORY_AVG, _STORY_VM, _STORY_SUB, _STORY_AVG_PANEL, _STORY_PANEL, _STORY_BACK, _STORY_TEXT, _STORY_MARKER, _STORY_STACK = range(0x750000,0x759000,0x1000)
+_STORY_SNAP = 0x5dfff4
+_STORY_ID = 'tsubwinunit.meswinmousedown'
+_STORY_PINS = [
+    (0x436acc,'538bd88b4374'),(0x436a37,'e890000000'),
+    (0x4377e8,'8b90880000004a7f05e8cef1ffffc3'),(0x437798,'8b90880000004a7f05e81ef2ffffc3'),
+    (0x431b6e,'ff9308020000'),(0x4323d6,'ff93b8050000'),(0x4d4c19,'ff93e0000000'),
+    (0x4d87e0,'ff5348'),(0x416d89,'e87a160c00'),(0x424a68,'e8a7000000'),
+    (0x424b14,'558bec83c4d0535657'),(0x424c3d,'8b53688915a00d5e00'),
+]
+
+
+def _story_memory():
+    avg, vm, sub, panel, back, txt, marker = (_STORY_AVG,_STORY_VM,_STORY_SUB,_STORY_PANEL,
+        _STORY_BACK,_STORY_TEXT,_STORY_MARKER)
+    return [(p,u32(v)) for p,v in [
+        (0x5dc74c,0x587ab8),(0x587ab8,avg),(avg,0x588204),(sub,0x5875ec),
+        (HYP+0x480,0x4359b8),(HYP+0x484,avg),(HYP+0x388,0),
+        (avg+0x50,_STORY_AVG_PANEL),(avg+0x68,vm),(avg+0x74,sub),(avg+0x88,0),
+        (vm+0x20,4),(vm+0x44,10000),(sub+0x78,panel),(sub+0x58,txt),(sub+0x5c,marker),
+        (sub+0x50,back),(sub+0x1f8,1),(panel+0xe0,0x431b54),(panel+0xe4,sub),
+        (sub+0x208,0x4377e8),(sub+0x20c,avg),(_STORY_SNAP+0xda4,42),
+        (_STORY_SNAP+0xda8,0x12345),(_STORY_SNAP+0xdac,731),
+    ]] + [(p,[v]) for p,v in [
+        (avg+0x54,1),(avg+0x55,3),(avg+0x78,1),(vm+0x64,1),
+        (_STORY_SNAP,1),(_STORY_SNAP+0xdb0,0),(_STORY_SNAP+0xdb1,0),
+        (0x5e13d4,0),(0x5e13d9,0),(avg+0x81,0),(avg+0x82,0),
+        (avg+0x83,0),(avg+0x84,0),(sub+0x108,1),(TITLE+0xa4,0),
+    ]] + [
+        row for i,(node,parent,geom,children) in enumerate([
+            (ROOT,0,(0,0,640,480),(_STORY_AVG_PANEL,)),
+            (_STORY_AVG_PANEL,ROOT,(0,0,640,480),(panel,marker)),
+            (panel,_STORY_AVG_PANEL,(35,20,530,450),(back,)),
+            (back,panel,(2,200,520,230),(txt,)),(txt,back,(5,8,420,180),()),
+            (marker,_STORY_AVG_PANEL,(400,100,14,14),()),
+        ]) for row in component(node,0x5c9e94 if node==marker else 0x5c9d20,parent,geom,
+            children=(0x760000+i*0x100,*children))+[
+                (node+0x28,[0]),(node+0x51,[0]),(node+0x58,u32(0))]
+    ]
+
+
+@unittest.skipUnless(shutil.which('node'), 'Node is required for generated Hy story catalog controls')
+class HyStoryCatalogTests(unittest.TestCase):
+    title_id='ttitlemenu.btnstart'
+    def run_catalog(self,*steps,rows=()):
+        title = census_memory() + _ctl_rtti(TITLE,0x58a4e4,'TTitleMenu',
+                ((0x58,'BtnStart'),(0x68,'BtnFreePlay')),SHARED_HANDLER) + [
+            (MENU+0x28,[0]),(MENU+0x58,u32(0)),(RANK+0x28,[0]),(RANK+0x34,u32(0)),(RANK+0x38,u32(0)),
+            (START+0xb0,u32(SHARED_HANDLER)),(FREE+0xb0,u32(SHARED_HANDLER)),
+        ]
+        return run(*steps,controls=True,controlProjection=True,story=True,
+                   rows=_ctl_sample()+title+[(p,list(bytes.fromhex(h))) for p,h in _STORY_PINS]+list(rows))
+
+    def title_to_story(self,*rows):
+        return (_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_rpc('watchControlClick',1,self.title_id),_ctl_pump(),_ctl_rpc('controlPoint',1),
+            _ctl_pump(between=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),
+                     (MENU+0x58,u32(START)),(HYP+0x32c,u32(70)),(HYP+0x330,u32(51)))),
+            _ctl_rpc('controlHit',1),_ctl_pump(clicks=(_ctl_click(START),),
+                between=_story_memory()+list(rows)),_ctl_rpc('controlClickResult'),
+            _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'))
+
+    def watch_story(self):
+        return (_ctl_rpc('watchControlClick',2,_STORY_ID),_ctl_pump(),_ctl_rpc('controlPoint',2),
+            _ctl_pump(between=((ROOT+0x58,u32(_STORY_AVG_PANEL)),(_STORY_AVG_PANEL+0x58,u32(_STORY_PANEL)),
+                (HYP+0x32c,u32(252)),(HYP+0x330,u32(318)))),
+            _ctl_rpc('controlHit',2))
+
+    def release_dispatch(self, *, stale=False, no_dispatch=False, unclosed=False, same_pc=False):
+        avg,vm,sub,panel,marker,stack=(_STORY_AVG,_STORY_VM,_STORY_SUB,_STORY_PANEL,_STORY_MARKER,_STORY_STACK)
+        release=dict(receiver=avg,esp=stack,caller=0x436a3c,thread=17,
+            before=[(panel+0x51,[1]),(panel+0x54,u32(panel)),(HYP+0x388,u32(1))]+
+            [(stack+off,u32(v)) for off,v in [(4,sub),(8,0x4377f6),(12,0x431b74),
+                (16,panel),(24,0x4d4c1f),(52,0x4d87e3)]],
+            between=[(avg+0x55,[1]),(sub+0x1f8,u32(0)),(marker+0x25,[0])])
+        dispatch=dict(receiver=vm,caller=0x424a6d,thread=17,
+            before=[(_STORY_SNAP,[0]),(vm+0x64,[0])]+([(_STORY_SNAP+0xdac,u32(732))] if stale else []),
+            between=[(_STORY_SNAP+0xdac,u32(735))],unclosed=unclosed)
+        barrier=dict(receiver=vm,caller=0x424a6d,thread=17,between=[
+            (_STORY_SNAP,[1]),(_STORY_SNAP+0xdac,u32(731 if same_pc else 741)),(vm+0x64,[1]),
+            (avg+0x55,[3]),(sub+0x1f8,u32(1)),(marker+0x25,[1])])
+        return dict(_ctl_pump(between=((HYP+0x388,u32(0)),(panel+0x54,u32(0)),(panel+0x51,[0]))),
+            storyReleases=[release], dispatches=[] if no_dispatch else [dispatch,barrier],
+            afterClick=[_ctl_rpc('controlClickResult')])
+
+    def test_title_story_and_fresh_native_dispatch_in_same_catalog(self):
+        for same_pc in (False,True):
+            with self.subTest(same_pc=same_pc):
+                got=self.run_catalog(*self.title_to_story(),*self.watch_story(),self.release_dispatch(same_pc=same_pc),
+                    _ctl_rpc('controlClickResult'),_ctl_pump(),_ctl_rpc('controlClickResult'),
+                    _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'))
+                self.assertEqual(got['sites'],[0x424b14,0x436acc,0x4d4b20,PUMP])
+                self.assertEqual(got['messages'],[])
+                r=got['returns']
+                self.assertEqual(r[1]['state'],{'scene':'title','selection':'none'})
+                self.assertTrue(r[4])
+                self.assertEqual(r[5]['status'],'native_click_observed')
+                story=dict(generation=2,candidates=[_STORY_ID],catalog_complete=False,state={'scene':'story_wait','selection':'none'})
+                self.assertEqual(r[7],story)
+                self.assertEqual(r[9],{'generation':2,'point':[252,318],'window':444})
+                self.assertTrue(r[10])
+                self.assertEqual(r[11:13],[None,None])
+                self.assertEqual(r[13],{'id':_STORY_ID,'generation':2,'status':'native_advance_observed',
+                    'host_attributed':False,'successor':'observed'})
+                self.assertEqual(r[14:],[True,dict(story,generation=3)])
+
+    def test_story_reveal_auto_and_stale_dispatch_remain_unknown(self):
+        for rows in (((_STORY_AVG+0x55,[2]),),((_STORY_AVG+0x81,[1]),)):
+            got=self.run_catalog(*self.title_to_story(*rows))
+            self.assertIsNone(got['returns'][-1])
+        for invalid in ('stale','no_dispatch','unclosed'):
+            got=self.run_catalog(*self.title_to_story(),*self.watch_story(),
+                self.release_dispatch(**{invalid:True}),_ctl_pump(),_ctl_rpc('controlClickResult'))
+            self.assertIsNone(got['returns'][-1])
