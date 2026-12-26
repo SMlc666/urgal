@@ -106,6 +106,11 @@ func title_wait_page() -> WaitPage:
 	return preload("res://engines/kogado_hy/profiles/sr_wait_page.gd").new()
 
 
+func ranking_entry_rule() -> String:
+	# 422852 supervisor selector 23 -> 41F6B5 / kernel 14.
+	return "SR/FadeMask10_StripesN.bmp"
+
+
 func free_play_entry_rule() -> String:
 	# 422560 -> 41F908, supervisor selector 27 -> 41F7A1 / kernel 14.
 	# StageUnit's Windmill selector and PLAY's Swirl use different routes.
@@ -193,7 +198,7 @@ func ui_se_path(event: String, control: String) -> String:
 			if control in ["BtnMouseEnter", "SideBtnMouseEnter"]:
 				sample = "SysSERain02"
 		"title_activate":
-			if control in ["start", "load", "album", "music", "free_play", "config"]:
+			if control in ["start", "load", "album", "music", "free_play", "config", "ranking"]:
 				sample = "SysSERain03"
 			elif control == "exit":
 				sample = "SysSEPage"
@@ -227,6 +232,11 @@ func ui_se_path(event: String, control: String) -> String:
 				sample = "SysSERain03"
 			elif control == "exit":
 				sample = "SysSERain04"
+		"ranking_activate":
+			if control in ["easy", "normal", "hard", "back", "next"]:
+				sample = "SysSEPage"
+			elif control == "exit":
+				sample = "SysSEClick05"
 		"gallery_activate":
 			if control == "exit":
 				sample = "SysSERain04"

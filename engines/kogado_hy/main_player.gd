@@ -14,7 +14,7 @@ enum AppState {
 	OPENING, TITLE, AVG, MUSICU,
 	SAVE_MENU, LOAD_MENU, CONFIG_MENU, BACKLOG,
 	MAP_SELECT, SONG_SELECT, ALBUM_MENU, MUSIC_MODE,
-	ENDING, MAP_EXIT, AVG_EXIT, TITLE_ENTRY, TITLE_RETURN,
+	ENDING, MAP_EXIT, AVG_EXIT, TITLE_ENTRY, TITLE_RETURN, RANKING_MENU,
 }
 
 var framebuffer: UrgalFramebuffer = null
@@ -69,6 +69,8 @@ var app_state: int = AppState.TITLE:
 				_load_backdrop = null
 			if app_state == AppState.MUSICU:
 				_performance.retire()
+			if app_state == AppState.RANKING_MENU:
+				extra_ui_renderer.ranking.close()
 		app_state = value
 var _title_presented := false
 var title_modal: String = "": # "", "side", "exit"
@@ -566,7 +568,7 @@ func _note_runtime_trace_dialogue(state: Dictionary) -> void:
 
 
 func submit_title_return() -> void:
-	if app_state not in [AppState.ALBUM_MENU, AppState.AVG]:
+	if app_state not in [AppState.ALBUM_MENU, AppState.AVG, AppState.RANKING_MENU]:
 		return
 	if not _title_return.submit(self):
 		enter_title()
@@ -921,6 +923,24 @@ func _paint_song_selector(publish: bool) -> bool:
 		song_sel_hovered, _forms._song_select_ticks, extra_ui_renderer.captured_song_select(), publish)
 
 
+func open_ranking_menu() -> bool:
+	if app_state != AppState.TITLE or engine.profile == null:
+		return false
+	var ranking := extra_ui_renderer.ranking
+	if not ranking.open(engine.game_dir, engine.codec, system_data, config_state.rank):
+		return missing_ui("TSongRankingMenu")
+	var rule := engine.profile.ranking_entry_rule()
+	surface_renderer.move_title_cursor(Vector2i(-1, -1), false)
+	app_state = AppState.RANKING_MENU
+	_start_title_bgm() # 422823: keep the same looping Title source.
+	if not rule.is_empty() and surface_renderer.paint_title_base(title_hovered) and _page_wipe.begin(
+			framebuffer, surface_renderer.load_surface(rule), ranking.paint.bind(false), true):
+		framebuffer.present()
+		return true
+	_render_current_state()
+	return true
+
+
 func open_album_menu() -> void:
 	if not extra_ui_renderer.uses_authored_form("TAlbumMenu"):
 		missing_ui("TAlbumMenu")
@@ -933,7 +953,7 @@ func open_album_menu() -> void:
 	album_viewing_cg = -1
 	album_viewing_variant = 0
 	app_state = AppState.ALBUM_MENU
-	_start_title_bgm() # 422823: same track and loop, hence no restart.
+	_start_title_bgm() # Same Title track and loop; do not restart.
 	_render_current_state()
 
 
@@ -1833,6 +1853,8 @@ func _render_current_state() -> void:
 			system_ui_renderer.render_menu_win(true)
 	elif app_state == AppState.SONG_SELECT:
 		_paint_song_selector(true)
+	elif app_state == AppState.RANKING_MENU:
+		extra_ui_renderer.ranking.paint()
 	elif app_state == AppState.ALBUM_MENU:
 		extra_ui_renderer.render_album(album_page, album_hovered_slot, album_viewing_cg, system_data.get_good_end_count(), system_data.get_bad_end_count(), system_data.unlocked_cgs, album_viewing_variant)
 	elif app_state == AppState.MUSIC_MODE:

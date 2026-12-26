@@ -207,11 +207,22 @@ class GeneratedRhythmOccurrenceExplorer(unittest.TestCase):
         # A different generated chart layout/key pair on both sides; no live
         # game, prerecorded path, fake score, or authored route in Python.
         report, windows, children, packets = self.walk(4, left=4, follow=True)
-        self.assertEqual(windows[("free_play", "play")]["status"], "pass", report)
-        self.assertEqual(windows[("free_play", "play", "exit")]["status"], "pass", report)
+        # If a strict replay diverges, retain the bounded, already admitted
+        # synthetic note packets and child lifecycle. A report containing
+        # only "replay_changed" cannot distinguish an incomplete observation
+        # from a genuinely changed replay. No scoring or gate changes.
+        evidence = {"report": report, "generated_packets": packets,
+                    "children": {side: [{"history": child.history,
+                                        "broken": child.broken,
+                                        "close_only": child._close_only,
+                                        "refusal": child._action_refusal_phase,
+                                        "exit": child.proc.returncode}
+                                       for child in children[side]] for side in ("left", "right")}}
+        self.assertEqual(windows[("free_play", "play")]["status"], "pass", evidence)
+        self.assertEqual(windows[("free_play", "play", "exit")]["status"], "pass", evidence)
         for side in ("left", "right"):
-            self.assertTrue(any(child.history == ["free_play", "play", "exit"] for child in children[side]), report)
-        self.assertEqual(packets["left"], packets["right"])
+            self.assertTrue(any(child.history == ["free_play", "play", "exit"] for child in children[side]), evidence)
+        self.assertEqual(packets["left"], packets["right"], evidence)
 
     def _check_whole_chart(self, variant, expected):
         report, windows, children, packets = self.walk(

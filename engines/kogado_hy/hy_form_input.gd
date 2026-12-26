@@ -68,6 +68,8 @@ func _cancel_owner(clear_hover: bool = false) -> bool:
 		AppState.MUSIC_MODE:
 			if clear_hover or not player.extra_ui_renderer.captured_music_sel().is_empty():
 				return clear_music_pointer()
+		AppState.RANKING_MENU:
+			return player.extra_ui_renderer.ranking.cancel_pointer(clear_hover)
 		AppState.ALBUM_MENU:
 			var renderer := player.extra_ui_renderer
 			var dirty := renderer.album_has_capture()
@@ -155,6 +157,21 @@ func _album_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 			player._render_current_state()
 		return
 	handle_logical_click(pos, mb.button_index)
+
+
+func _ranking_button(pos: Vector2i, pressed: bool) -> String:
+	var ranking := player.extra_ui_renderer.ranking
+	if pressed:
+		if ranking.press(pos):
+			player._render_current_state()
+		return ""
+	if ranking.tree.capture.is_empty():
+		return ""
+	var action := ranking.release(pos)
+	var result := commands.activate_ranking(action)
+	if result.is_empty():
+		player._render_current_state() # Disarm even a no-op selected tab.
+	return result
 
 
 func ctrl_skip_held() -> bool:
@@ -296,6 +313,9 @@ func _route_button(mb: InputEventMouseButton) -> void:
 			_backlog_button(pos, mb)
 		AppState.ALBUM_MENU:
 			_album_button(pos, mb)
+		AppState.RANKING_MENU:
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				_ranking_button(pos, mb.pressed)
 		AppState.TITLE, AppState.SONG_SELECT, AppState.MUSIC_MODE, AppState.MAP_EXIT, AppState.AVG_EXIT, AppState.MAP_SELECT:
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				match player.app_state:
@@ -827,6 +847,9 @@ func handle_logical_move(logical_pos: Vector2i, allow_ui_enter: bool = true) -> 
 		if player.extra_ui_renderer.captured_song_select().is_empty() and _focused and player.is_visible_in_tree():
 			if _set_song_select_hover(player.extra_ui_renderer.hit_test_song_select(logical_pos)):
 				player._render_current_state()
+	elif player.app_state == AppState.RANKING_MENU:
+		if _pointer_allowed() and player.extra_ui_renderer.ranking.move(logical_pos):
+			player._render_current_state()
 	elif player.app_state == AppState.ALBUM_MENU and player.album_viewing_cg < 0 and not player.extra_ui_renderer.album_has_capture():
 		if player.is_inside_tree() and (not _focused or not player.is_visible_in_tree()):
 			return
@@ -981,6 +1004,12 @@ func handle_logical_click(logical_pos: Vector2i, button: int = MOUSE_BUTTON_LEFT
 		if button == MOUSE_BUTTON_LEFT and player.extra_ui_renderer.captured_song_select().is_empty():
 			return commands.activate_song_select(player.extra_ui_renderer.hit_test_song_select(logical_pos))
 		return ""
+
+	elif player.app_state == AppState.RANKING_MENU:
+		if button != MOUSE_BUTTON_LEFT or not player.extra_ui_renderer.ranking.tree.capture.is_empty():
+			return ""
+		_ranking_button(logical_pos, true)
+		return _ranking_button(logical_pos, false)
 
 	elif player.app_state == AppState.ALBUM_MENU:
 		if player.extra_ui_renderer.album_has_capture() or not Rect2i(0, 0, 640, 480).has_point(logical_pos):

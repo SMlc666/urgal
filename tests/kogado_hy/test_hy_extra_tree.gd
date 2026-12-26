@@ -66,7 +66,11 @@ func _run() -> void:
 	var atlas := UrgalSurface.new(30, 4 * 30, Color.GREEN)
 	atlas.image.set_pixel(3, 2, Color.TRANSPARENT)
 	sr._surface_cache["SR/MapPoint"] = atlas
-	r.bind_forms(func(kind: String) -> Dictionary: return forms[kind])
+	# Model engine.get_dfm_form(): unsupported forms return {}, not a
+	# Dictionary lookup error. The partial authoring set is intentional.
+	r.bind_forms(func(kind: String) -> Dictionary: return forms.get(kind, {}))
+	_check(not r.uses_authored_form("TSongRankingMenu") and not r.ranking.authored,
+		"Missing Ranking remains unsupported without disturbing other forms")
 	for kind: String in forms:
 		_check(r.uses_authored_form(kind), kind + " unexpectedly fell back")
 	var moved := r.component_rect("TSongSelectMenu", "MovedControl")

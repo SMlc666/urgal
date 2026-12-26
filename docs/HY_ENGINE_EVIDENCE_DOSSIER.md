@@ -115,8 +115,10 @@ buttons are 8×8 designer placeholders; real sprites (for example TitleStart,
 uses the complete legacy layout instead of mixing authored and legacy positions.
 
 Native `BtnRankingClick@0x004430D8` and `BtnNetRankingClick@0x00443140` post events
-6 and 7. The existing port retains the respective labels, hover, focus and hit
-IDs but does not implement either ranking menu or contact a remote service.
+6 and 7. The local Ranking now follows the authored TSongRankingMenu,
+native SRSys score banks and supervisor route (see [local Ranking evidence](HY_LOCAL_RANKING.md)).
+Internet Ranking still retains its title label, hover, focus and hit ID
+without implementing the remote menu or contacting a remote service.
 The authored-hidden `ExeTimeText` and `ScrTimeText` are not rendered; no normal
 title witness shows them. The original-asset Slice A compares all framebuffer
 bytes between the authored and fallback title paths under both Music flag
