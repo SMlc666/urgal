@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""One-time private draft transit and verified rewrap; never fetches game data."""
+"""One-time verified private Release seeding; never opens ZIP members."""
 from hashlib import sha256
 from http.client import HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
@@ -20,6 +23,10 @@ TRANSIT_ID_ENV = "URGAL_PRIVATE_ASSETS_TRANSIT_RELEASE_ID"
 TRANSIT_PIN_ENV = "URGAL_PRIVATE_ASSETS_TRANSIT_MANIFEST_SHA256"
 TRANSIT_KEY_ENV = "URGAL_PRIVATE_ASSETS_TRANSIT_PASSWORD"
 FAMILY_ENV = "URGAL_PRIVATE_ASSETS_SEED_BUNDLE"
+SOURCE_ENV = "URGAL_PRIVATE_ASSETS_SEED_SOURCE"
+DRIVE_ID_ENV = "URGAL_PRIVATE_ASSETS_DRIVE_FILE_ID"
+DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{20,120}\Z")
+DRIVE_TIMEOUT = 14 * 60
 WORKSPACE = "urgal-private-seed-v1"
 UPLOADS = "uploads.github.com"
 
@@ -96,7 +103,7 @@ class Publisher(v.Release):
         v._require(type(raw) is bytes and 0 < len(raw) <= v.META_LIMIT, "DRAFT_API_UNVERIFIED")
         return v._json(raw)
 
-    def create(self, *, transit):
+    def require_unused(self, *, transit):
         self._private_repository()
         tag = _tag(self.bundle, transit)
         releases = self._api("GET", f"{v.BASE}?per_page=100", 200)
@@ -104,6 +111,10 @@ class Publisher(v.Release):
                    and all(type(row) is dict and type(row.get("tag_name")) is str
                            and row["tag_name"] != tag for row in releases), "DRAFT_ALREADY_PRESENT")
         self._api("GET", f"/repos/{v.REPOSITORY}/git/ref/tags/{tag}", 404)
+        return tag
+
+    def create(self, *, transit):
+        tag = self.require_unused(transit=transit)
         doc = self._api("POST", v.BASE, 201, {
             "tag_name": tag, "name": "Encrypted transit" if transit else "Encrypted private bundle",
             "body": "Encrypted bundle and manifest", "draft": True, "prerelease": False})
@@ -210,6 +221,78 @@ def stage_transit(bundle, source, scratch, password, token, *, connection=HTTPSC
         return draft.release_id, pin, count
 
 
+def _publish_packed(pub, work, packed, pin, count, password):
+    final = pub.create(transit=False)
+    snapshot = pub.upload(final, packed, pin)
+    shutil.rmtree(packed)
+    # Re-fetch every encrypted part and verify the exact plaintext before publishing.
+    roundtrip = work / "roundtrip"
+    v._require(v.prepare(final, pin, password, roundtrip) == count
+               and final.snapshot == snapshot, "UPLOAD_UNVERIFIED")
+    shutil.rmtree(roundtrip)
+    pub.publish(final, snapshot)
+
+
+_GDOWN_CHILD = """
+import os
+import resource
+import sys
+
+os.umask(0o077)
+limit = int(sys.argv[2])
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+import gdown
+
+result = gdown.download(id=sys.stdin.read(), output=sys.argv[1], quiet=True,
+                        use_cookies=False)
+sys.exit(0 if result == sys.argv[1] else 2)
+"""
+
+
+def _download_drive(file_id, target, size):
+    # Only the ID crosses stdin; never put it in argv, a secret-bearing child
+    # environment, or the runner output. Fail closed on an oversized response.
+    try:
+        subprocess.run([sys.executable, "-I", "-c", _GDOWN_CHILD, str(target), str(size)],
+                       input=file_id, text=True, check=True, timeout=DRIVE_TIMEOUT,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       cwd=target.parent,
+                       env={"HOME": str(target.parent), "TMPDIR": str(target.parent),
+                            "PATH": os.defpath, "LANG": "C.UTF-8"})
+        info = target.lstat()
+    except (OSError, subprocess.SubprocessError):
+        raise v.Refused("DRIVE_SOURCE_UNAVAILABLE") from None
+    v._require(stat.S_ISREG(info.st_mode) and info.st_size == size,
+               "PLAINTEXT_PIN_UNVERIFIED")
+
+
+def seed_drive(bundle, scratch, file_id, final_password, token, *, connection=HTTPSConnection):
+    """Download only the explicitly authorized ID, then verify the fixed ZIP identity."""
+    _bundle(bundle)
+    _password(final_password)
+    v._require(type(file_id) is str and DRIVE_ID.fullmatch(file_id) is not None,
+               "DRIVE_ID_UNVERIFIED")
+    pub = Publisher(token, bundle, connection=connection)
+    pub.require_unused(transit=False)  # Before fetching any bytes.
+    work = scratch / WORKSPACE
+    work.mkdir(mode=0o700)
+    try:
+        v._require(shutil.disk_usage(work).free >= 2 * bundle.plain_size + (64 << 20),
+                   "PRIVATE_WORKSPACE_SPACE")
+        source = work / "payload.zip"
+        _download_drive(file_id, source, bundle.plain_size)
+        packed = work / "ciphertext"
+        # pack() independently checks the size, SHA-256 and ZIP identity. No
+        # Release is created if the Drive response fails the pinned identity.
+        count, pin = packer.pack(bundle, source, packed, ask=lambda: final_password)
+        source.unlink()
+        _publish_packed(pub, work, packed, pin, count, final_password)
+        return count
+    finally:
+        shutil.rmtree(work)
+
+
 def rewrap(bundle, scratch, transit_id, transit_pin, transit_password, final_password, token,
            *, connection=HTTPSConnection):
     _bundle(bundle)
@@ -228,15 +311,7 @@ def rewrap(bundle, scratch, transit_id, transit_pin, transit_password, final_pas
         count, pin = packer.pack(bundle, source / "payload.zip", packed, ask=lambda: final_password)
         shutil.rmtree(source)
         pub = Publisher(token, bundle, connection=connection)
-        final = pub.create(transit=False)
-        snapshot = pub.upload(final, packed, pin)
-        shutil.rmtree(packed)
-        # Re-fetch all uploaded ciphertext and decrypt exactly, before publication.
-        roundtrip = work / "roundtrip"
-        v._require(v.prepare(final, pin, final_password, roundtrip) == count
-                   and final.snapshot == snapshot, "UPLOAD_UNVERIFIED")
-        shutil.rmtree(roundtrip)
-        pub.publish(final, snapshot)
+        _publish_packed(pub, work, packed, pin, count, final_password)
         # Preserve transit on every earlier failure. Failure to remove it now
         # does not make the already-published verified final bundle invalid.
         try:
@@ -256,14 +331,24 @@ def main():
     transit_pin = os.environ.pop(TRANSIT_PIN_ENV, "")
     transit_id = os.environ.pop(TRANSIT_ID_ENV, "")
     family = os.environ.pop(FAMILY_ENV, "")
+    source = os.environ.pop(SOURCE_ENV, "")
+    file_id = os.environ.pop(DRIVE_ID_ENV, "")
     try:
         v._trusted_main(os.environ)
         v._require(os.name == "posix" and os.environ.get("GITHUB_ACTIONS") == "true", "TRUSTED_MAIN_REQUIRED")
-        v._require(family in ("hy", "entis") and transit_id.isascii() and transit_id.isdecimal()
-                   and 0 < len(transit_id) <= 16, "DRAFT_ID_UNVERIFIED")
+        v._require(family in ("hy", "entis"), "BUNDLE_UNVERIFIED")
+        v._require(source in ("transit", "gdown"), "SEED_SOURCE_UNVERIFIED")
         bundle = v.HY_BUNDLE if family == "hy" else v.ENTIS_BUNDLE
         scratch = Path(os.environ["RUNNER_TEMP"])
         v._require(scratch.is_absolute() and scratch.is_dir() and not scratch.is_symlink(), "PRIVATE_WORKSPACE")
+        if source == "gdown":
+            v._require(not (transit_id or transit_pin or transit_password), "SEED_SOURCE_CONFLICT")
+            count = seed_drive(bundle, scratch.resolve(strict=True), file_id, final_password, token)
+            print(f"PRIVATE_BUNDLE_SEED=PUBLISHED parts={count} source=gdown")
+            return 0
+        v._require(not file_id, "SEED_SOURCE_CONFLICT")
+        v._require(transit_id.isascii() and transit_id.isdecimal()
+                   and 0 < len(transit_id) <= 16, "DRAFT_ID_UNVERIFIED")
         count, removed = rewrap(bundle, scratch.resolve(strict=True), int(transit_id),
                                 transit_pin, transit_password, final_password, token)
         print(f"PRIVATE_BUNDLE_SEED=PUBLISHED parts={count} transit_cleanup={'removed' if removed else 'retained'}")

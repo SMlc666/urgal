@@ -4,10 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       seed_bundle:
-        description: "Rewrap one verified encrypted private transit into its final private Release (no game launch)"
+        description: "Seed one verified encrypted private Release (no game launch)"
         type: choice
         default: none
         options: [none, hy, entis]
+      seed_source:
+        description: "Explicitly choose gdown for the authorized Drive ID; otherwise use encrypted transit"
+        type: choice
+        default: transit
+        options: [transit, gdown]
       confirm:
         description: "Authorize the selected private run, or one verified private Release publication only in seed_bundle mode"
         type: boolean
@@ -40,8 +45,9 @@ jobs:
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
       inputs.confirm && !inputs.siglus_inner_run && !inputs.siglus_port_run &&
-      (inputs.seed_bundle == 'none' || ((inputs.seed_bundle == 'hy' || inputs.seed_bundle == 'entis') &&
-       !inputs.siglus_normal_preflight))
+      ((inputs.seed_bundle == 'none' && inputs.seed_source == 'transit') ||
+       ((inputs.seed_bundle == 'hy' || inputs.seed_bundle == 'entis') &&
+        (inputs.seed_source == 'transit' || inputs.seed_source == 'gdown') && !inputs.siglus_normal_preflight))
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -71,15 +77,24 @@ jobs:
           umask 077
           "$RUNNER_TEMP/urgal-private-assets-venv/bin/python" -I tools/private_release_assets.py
 
-      - name: Verify private transit and rewrap into final private draft
+      - name: Install pinned gdown wheels without credentials
+        if: inputs.seed_source == 'gdown'
+        run: |
+          "$RUNNER_TEMP/urgal-private-assets-venv/bin/python" -m pip --isolated install \
+            --index-url https://pypi.org/simple --disable-pip-version-check --no-cache-dir \
+            --only-binary=:all: --require-hashes -r tools/private_release_gdown_requirements.txt
+
+      - name: Seed and verify one encrypted private Release
         if: inputs.seed_bundle == 'hy' || inputs.seed_bundle == 'entis'
         env:
           URGAL_PRIVATE_ASSETS_SEED_BUNDLE: ${{ inputs.seed_bundle }}
+          URGAL_PRIVATE_ASSETS_SEED_SOURCE: ${{ inputs.seed_source }}
           URGAL_PRIVATE_ASSETS_WRITE_TOKEN: ${{ secrets.PRIVATE_ASSETS_WRITE_TOKEN }}
           URGAL_PRIVATE_ASSETS_PASSWORD: ${{ secrets.URGAL_PRIVATE_ASSETS_PASSWORD }}
-          URGAL_PRIVATE_ASSETS_TRANSIT_PASSWORD: ${{ secrets.URGAL_PRIVATE_ASSETS_TRANSIT_PASSWORD }}
-          URGAL_PRIVATE_ASSETS_TRANSIT_RELEASE_ID: ${{ secrets.URGAL_PRIVATE_ASSETS_TRANSIT_RELEASE_ID }}
-          URGAL_PRIVATE_ASSETS_TRANSIT_MANIFEST_SHA256: ${{ secrets.URGAL_PRIVATE_ASSETS_TRANSIT_MANIFEST_SHA256 }}
+          URGAL_PRIVATE_ASSETS_TRANSIT_PASSWORD: ${{ inputs.seed_source == 'transit' && secrets.URGAL_PRIVATE_ASSETS_TRANSIT_PASSWORD || '' }}
+          URGAL_PRIVATE_ASSETS_TRANSIT_RELEASE_ID: ${{ inputs.seed_source == 'transit' && secrets.URGAL_PRIVATE_ASSETS_TRANSIT_RELEASE_ID || '' }}
+          URGAL_PRIVATE_ASSETS_TRANSIT_MANIFEST_SHA256: ${{ inputs.seed_source == 'transit' && secrets.URGAL_PRIVATE_ASSETS_TRANSIT_MANIFEST_SHA256 || '' }}
+          URGAL_PRIVATE_ASSETS_DRIVE_FILE_ID: ${{ inputs.seed_source == 'gdown' && secrets.URGAL_PRIVATE_ASSETS_DRIVE_FILE_ID || '' }}
         run: |
           set +x
           umask 077
@@ -98,7 +113,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      inputs.confirm && inputs.seed_bundle == 'none' &&
+      inputs.confirm && inputs.seed_bundle == 'none' && inputs.seed_source == 'transit' &&
       (inputs.siglus_inner_run != inputs.siglus_port_run) && !inputs.siglus_normal_preflight
     runs-on: windows-2025
     timeout-minutes: 40
