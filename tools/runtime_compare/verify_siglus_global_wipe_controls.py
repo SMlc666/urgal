@@ -430,9 +430,87 @@ def verify(ref: Path, cand: Path) -> None:
     print("[OK] actual VM progress, strict non-boundary frames, exact independent mosaic and strict rectangle controls")
 
 
+def verify_lifecycle(ref: Path, cand: Path) -> None:
+    """Real nonblocking WIPE_ALL retrigger, end, and fresh completion."""
+    rm, ri, rf = _load_sequence(ref)
+    cm, ci, cf = _load_sequence(cand)
+    for key in ("width", "height", "frame_count", "frame_indices"):
+        if rm[key] != cm[key]:
+            raise ValueError(f"lifecycle manifest mismatch: {key}")
+    w, h = rm["width"], rm["height"]
+    expected = [(0, 0), (0, 0), (0, 1/12), (1, 0), (1, 0), (1, 1/12),
+                (None, 0), (None, 0), (None, 0), (2, 0), (2, 0)]
+    expected += [(2, n/6) for n in range(1, 6)] + [(None, 0)]
+    if rm["frame_count"] != len(expected):
+        raise ValueError("incomplete actual wipe lifecycle")
+    textures = {t["key"]: (ref / t["file"]).read_bytes()
+                for t in json.loads((ref / "textures_manifest.json").read_text())["textures"]}
+    lease_frames = rm["native_texture_frames"]
+    if len(lease_frames) != len(expected):
+        raise ValueError("incomplete actual per-frame texture leases")
+    old_keys = set()
+    uploads, retirements, sampled_masks = [], [], []
+    identities = {}
+    results = []
+    counts = [0, 0, 0]
+
+    def color(red: int) -> tuple[int, int, int, int]:
+        return red, 50, 110, 255
+
+    for i, ((group, progress), r, c, rp, cp, lease) in enumerate(zip(expected, ri, ci, rf, cf, lease_frames, strict=True)):
+        if not diff_draw_plans(r, c).ok or rp != cp:
+            raise ValueError(f"lifecycle frame {i}: non-exact reference plan/pixels")
+        results.append(diff_rgba8_buffers(rp, cp, w, h, mode="2d_exact", max_lsb=1))
+        keys = set(lease)
+        if len(keys) != len(lease):
+            raise ValueError(f"lifecycle frame {i}: duplicate actual lease key")
+        uploads.append(len(keys - old_keys))
+        retirements.append(len(old_keys - keys))
+        old_keys = keys
+        wipe = [cmd for p in r["passes"] for cmd in p["commands"] if cmd["kind"] == "wipe_composite"]
+        colors = {tuple(rp[n:n+4]) for n in range(0, len(rp), 4)}
+        if group is None:
+            final = color(95 if i < 9 else 211)
+            if wipe or colors != {final} or len(keys) != 1 or {textures[k] for k in keys} != {bytes(final)}:
+                raise ValueError(f"lifecycle frame {i}: explicit/natural completion retained old scene or material")
+            sampled_masks.append(0)
+            continue
+        if len(wipe) != 1:
+            raise ValueError(f"lifecycle frame {i}: missing active authored wipe")
+        cmd = wipe[0]
+        u = cmd["uniforms"]
+        key = cmd["texture_keys"]["mask"]
+        if key not in keys or len(keys) != 3 or len(textures[key]) != w*h*4:
+            raise ValueError(f"lifecycle frame {i}: wrong actual mask lease")
+        identity = (u["random_seed"], key)
+        if group not in identities and any(r != g or r != b or a != 255 for r,g,b,a in zip(*[iter(textures[key])]*4)):
+            raise ValueError(f"lifecycle frame {i}: mask is not opaque grayscale")
+        if (u["wipe_type"] != 40 or tuple(u["option"]) != (0, 5, 7)
+                or f32(u["progress"]) != f32(progress) or identities.setdefault(group, identity) != identity):
+            raise ValueError(f"lifecycle frame {i}: wrong actual wipe identity/progress")
+        before, after = map(color, ((41, 167), (167, 95), (95, 211))[group])
+        if {textures[k] for k in keys - {key}} != {bytes(before), bytes(after)}:
+            raise ValueError(f"lifecycle frame {i}: stale or incomplete scene texture lease")
+        if colors != ({before, after} if progress else {before}):
+            raise ValueError(f"lifecycle frame {i}: wrong independent scene colors at interruption/restart")
+        revealed = sum(tuple(rp[n:n+4]) == after for n in range(0, len(rp), 4))
+        if revealed < counts[group]:
+            raise ValueError(f"lifecycle frame {i}: reveal regressed during one wipe")
+        counts[group] = revealed
+        sampled_masks.append(1)
+    if len({seed for seed, _ in identities.values()}) != 3 or len({key for _, key in identities.values()}) != 3:
+        raise ValueError("authored restart reused a retired mask or seed")
+    if (cm.get("native_texture_uploads") != uploads or cm.get("native_texture_retirements") != retirements
+            or cm.get("native_sampled_masks") != sampled_masks or not check_feedback_drift(results).ok):
+        raise ValueError("production native material replacement or strict lifecycle temporal check failed")
+    print(f"[OK] {w}x{h} actual authored wipe lifecycle: {len(expected)} exact frames, 3 fresh masks, "
+          f"native uploads={sum(uploads)} retirements={sum(retirements)}, zero stale sampled masks")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ref", type=Path)
     parser.add_argument("cand", type=Path)
+    parser.add_argument("--lifecycle", action="store_true")
     args = parser.parse_args()
-    verify(args.ref, args.cand)
+    (verify_lifecycle if args.lifecycle else verify)(args.ref, args.cand)

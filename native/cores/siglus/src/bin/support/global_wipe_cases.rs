@@ -258,33 +258,13 @@ pub(super) fn build(
             code.command_with_int_list(&[codes::ELM_GLOBAL_WIPE_ALL], &[*kind, 96, 0], options);
         }
     }
-    fs::write(
-        dir.join("Scene.pck"),
-        scene_pack(&[(
-            "start",
-            scene_chunk(
-                &code.eof(),
-                &["wipe-test.bmp", "missing-generated-mask.bmp"],
-            ),
-        )]),
+    let mut vm = fixture_vm(
+        dir,
+        width,
+        height,
+        code,
+        &["wipe-test.bmp", "missing-generated-mask.bmp"],
     )?;
-    fs::write(
-        dir.join("Gameexe.dat"),
-        gameexe_with_size(width, height, "start"),
-    )?;
-    let pck = ScenePck::load_lazy(&dir.join("Scene.pck"), &load_scene_pck_decode_options(dir)?)?;
-    let (owner, range) = pck.scn_data_shared(0).context("generated start scene")?;
-    let mut stream =
-        SceneStream::new_shared_range_with_string_codec(owner, range, pck.string_codec)?;
-    stream.jump_to_z_label(0)?;
-    let mut ctx = CommandContext::new(dir.to_path_buf());
-    let append_dir = ctx.globals.append_dir.clone();
-    ctx.install_scene_metadata(&append_dir, &pck)?;
-    ctx.screen_w = width;
-    ctx.screen_h = height;
-    let mut vm = SceneVm::with_config(VmConfig::from_env(), stream, ctx);
-    vm.install_initial_scene_pck(pck, append_dir);
-    vm.restart_scene_name("start", 0)?;
 
     let mut counts = vec![0; cases.len()];
     let mut previous_progress = vec![None; cases.len()];
@@ -362,6 +342,71 @@ pub(super) fn build(
     println!(
         "[OK] authored VM WIPE_ALL cases={} frames={counts:?}",
         cases.len()
+    );
+    Ok((vm.ctx.images, frames))
+}
+
+fn fixture_vm(
+    dir: &Path,
+    width: u32,
+    height: u32,
+    mut code: Code,
+    strings: &[&str],
+) -> Result<SceneVm<'static>> {
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("start", scene_chunk(&code.eof(), strings))]),
+    )?;
+    fs::write(
+        dir.join("Gameexe.dat"),
+        gameexe_with_size(width, height, "start"),
+    )?;
+    let pck = ScenePck::load_lazy(&dir.join("Scene.pck"), &load_scene_pck_decode_options(dir)?)?;
+    let (owner, range) = pck.scn_data_shared(0).context("generated start scene")?;
+    let mut stream =
+        SceneStream::new_shared_range_with_string_codec(owner, range, pck.string_codec)?;
+    stream.jump_to_z_label(0)?;
+    let mut ctx = CommandContext::new(dir.to_path_buf());
+    let append_dir = ctx.globals.append_dir.clone();
+    ctx.install_scene_metadata(&append_dir, &pck)?;
+    ctx.screen_w = width;
+    ctx.screen_h = height;
+    let mut vm = SceneVm::with_config(VmConfig::from_env(), stream, ctx);
+    vm.install_initial_scene_pck(pck, append_dir);
+    vm.restart_scene_name("start", 0)?;
+    Ok(vm)
+}
+
+/// A real authored interruption and restart, including ordinary frames after
+/// explicit and natural completion. The normal 627-frame matrix is unchanged.
+pub(super) fn build_lifecycle(
+    dir: &Path,
+    width: u32,
+    height: u32,
+) -> Result<(ImageManager, Vec<RenderFrame>)> {
+    fs::create_dir_all(dir)?;
+    let code = urgal_siglus_core::fixture::wipe_lifecycle_code(width, height);
+    let mut vm = fixture_vm(dir, width, height, code, &[])?;
+    let mut frames = Vec::new();
+    for i in 0..17 {
+        advance_virtual_clock(Duration::from_millis(16));
+        vm.run_script_proc()?;
+        vm.tick_frame()?;
+        let frame = vm.ctx.render_frame_with_effects();
+        let expected_wait = match i {
+            0..=5 => Some(false),
+            9..=15 => Some(true),
+            _ => None,
+        };
+        if vm.ctx.globals.wipe.as_ref().map(|w| w.wait_flag) != expected_wait
+            || frame.wipe.is_some() != expected_wait.is_some()
+        {
+            bail!("authored wipe lifecycle lost its expected active/wait state at frame {i}");
+        }
+        frames.push(frame);
+    }
+    println!(
+        "[OK] authored nonblocking WIPE_ALL retrigger, WIPE_END, and fresh natural completion (17 frames)"
     );
     Ok((vm.ctx.images, frames))
 }

@@ -184,6 +184,18 @@ impl Code {
         args: &[(i32, i32)],
         list: &[i32],
     ) -> &mut Self {
+        self.typed_command_with_int_list_named(element, args, list, &[])
+    }
+
+    /// Append integer named arguments after the positional list; CD_COMMAND
+    /// descriptors and named ids follow the VM's reverse stack order.
+    pub fn typed_command_with_int_list_named(
+        &mut self,
+        element: &[i32],
+        args: &[(i32, i32)],
+        list: &[i32],
+        named: &[(i32, i32)],
+    ) -> &mut Self {
         self.0.push(cd::ELM_POINT);
         for &code in element {
             self.0.push(cd::PUSH);
@@ -197,18 +209,27 @@ impl Code {
             self.0.push(cd::PUSH);
             self.word(codes::FM_INT).word(value);
         }
+        for &(_, value) in named {
+            self.0.push(cd::PUSH);
+            self.word(codes::FM_INT).word(value);
+        }
         self.0.push(cd::COMMAND);
-        self.word(0)
-            .word((args.len() + 1) as i32)
-            .word(codes::FM_LIST)
-            .word(list.len() as i32);
+        self.word(0).word((args.len() + 1 + named.len()) as i32);
+        for _ in named {
+            self.word(codes::FM_INT);
+        }
+        self.word(codes::FM_LIST).word(list.len() as i32);
         for _ in list {
             self.word(codes::FM_INT);
         }
         for &(form, _) in args.iter().rev() {
             self.word(form);
         }
-        self.word(0).word(codes::FM_VOID)
+        self.word(named.len() as i32);
+        for &(id, _) in named.iter().rev() {
+            self.word(id);
+        }
+        self.word(codes::FM_VOID)
     }
 
     fn typed_command(&mut self, element: &[i32], args: &[(i32, i32)]) -> &mut Self {
@@ -913,4 +934,65 @@ pub fn write_siglus_emote_fixture(dir: &Path) -> io::Result<()> {
         dir.join("Gameexe.ini"),
         b"#SCREEN_SIZE=64,48\r\n#START_SCENE=\"start\",0\r\n",
     )
+}
+
+/// A real authored nonblocking wipe that is restarted, explicitly ended,
+/// then followed by a fresh default-wait wipe. Solid colors expose whether a
+/// cloned NEXT stage survived an interruption; no runtime state injection.
+pub fn wipe_lifecycle_code(width: u32, height: u32) -> Code {
+    let mut code = Code::default();
+    code.line(1).command(
+        &[
+            codes::ELM_GLOBAL_STAGE,
+            codes::ELM_ARRAY,
+            0,
+            codes::ELM_STAGE_CREATE_OBJECT,
+        ],
+        &[1],
+    );
+    let rect = |code: &mut Code, stage, red| {
+        code.command(
+            &[
+                stage,
+                codes::ELM_STAGE_OBJECT,
+                codes::ELM_ARRAY,
+                0,
+                codes::ELM_OBJECT_CREATE_RECT,
+            ],
+            &[
+                0,
+                0,
+                width as i32,
+                height as i32,
+                red,
+                50,
+                110,
+                255,
+                1,
+                0,
+                0,
+            ],
+        );
+    };
+    rect(&mut code, codes::ELM_GLOBAL_FRONT, 41);
+    for red in [167, 95] {
+        rect(&mut code, codes::ELM_GLOBAL_BACK, red);
+        code.typed_command_with_int_list_named(
+            &[codes::ELM_GLOBAL_WIPE_ALL],
+            &[
+                (codes::FM_INT, 40),
+                (codes::FM_INT, 192),
+                (codes::FM_INT, 0),
+            ],
+            &[0, 5, 7],
+            &[(8, 0)], // wait_flag=false: the script can interrupt this wipe.
+        );
+        code.command(&[codes::ELM_GLOBAL_TIMEWAIT], &[48]);
+    }
+    code.command(&[codes::ELM_GLOBAL_WIPE_END], &[]);
+    code.command(&[codes::ELM_GLOBAL_TIMEWAIT], &[48]);
+    rect(&mut code, codes::ELM_GLOBAL_BACK, 211);
+    code.command_with_int_list(&[codes::ELM_GLOBAL_WIPE_ALL], &[40, 96, 0], &[0, 5, 7]);
+    code.command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[]);
+    code
 }
