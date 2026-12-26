@@ -17,6 +17,7 @@ import py7zr
 
 import private_release_assets as v
 import pack_private_assets as packer
+import private_release_seed as seed
 
 FIXTURE_TOKEN = "github_pat_" + "FAKEUNITTEST" * 3
 FIXTURE_PASSWORD = "owned-unit-test-value"
@@ -817,3 +818,279 @@ class OfflinePackerTests(unittest.TestCase):
                          _pin(manifest) + "\n$")
         self.assertNotIn(FIXTURE_PASSWORD, log.getvalue())
         self.assertNotIn(str(self.source), log.getvalue())
+
+
+class SeedProvider:
+    """Generated private-only Release API, including upload stream and draft lifecycle."""
+    def __init__(self):
+        self.releases, self.data, self.events = {}, {}, []
+        self.next_id = 100
+        self.private = True
+        self.bad_repo = False
+        self.corrupt = set()
+        self.corrupt_final = False
+        self.fail_publish = False
+        self.fail_delete = False
+
+    def _id(self):
+        self.next_id += 1
+        return self.next_id
+
+    def connect(self, host, timeout):
+        p = self
+
+        class Connection:
+            def request(self, method, target, headers, body=None):
+                assert host in (v.API, seed.UPLOADS)
+                assert headers["Authorization"] == "Bearer " + FIXTURE_TOKEN
+                assert headers.get("Accept-Encoding") == "identity"
+                self.args = method, target, headers, body
+
+            def getresponse(self):
+                method, target, headers, body = self.args
+                def reply(doc, status=200):
+                    return Reply(status, json.dumps(doc).encode("ascii"))
+                p.events.append((method, target))
+                if host == seed.UPLOADS:
+                    assert method == "POST" and target.startswith(v.BASE + "/")
+                    release_id = int(target.split("/")[-2])
+                    doc = p.releases[release_id]
+                    assert doc["draft"] and p.private
+                    name = target.split("?name=")[1]
+                    assert name == "manifest.json" or name.startswith(("bundle-hy.7z.part", "bundle-entis.7z.part"))
+                    blocks = []
+                    while chunk := body.read(17):
+                        blocks.append(chunk)
+                    raw = b"".join(blocks)
+                    assert len(raw) == int(headers["Content-Length"])
+                    aid = p._id()
+                    row = {"name": name, "id": aid, "size": len(raw), "state": "uploaded",
+                           "digest": "sha256:" + _pin(raw), "url": f"https://{v.API}{v.BASE}/assets/{aid}"}
+                    doc["assets"].append(row)
+                    p.data[aid] = raw
+                    return reply(row, 201)
+                if target == f"/repos/{v.REPOSITORY}":
+                    return reply({"full_name": "not/your-repo" if p.bad_repo else v.REPOSITORY,
+                                  "private": p.private, "visibility": "private" if p.private else "public"})
+                if target == f"{v.BASE}?per_page=100":
+                    return reply(list(p.releases.values()))
+                if "/git/ref/tags/" in target:
+                    tag = target.rsplit("/", 1)[1]
+                    return Reply(200 if any(r["tag_name"] == tag and not r["draft"] for r in p.releases.values()) else 404)
+                if target == v.BASE and method == "POST":
+                    assert p.private
+                    value = json.loads(body)
+                    assert value["draft"] is True and value["tag_name"].startswith(("bundle-hy-", "bundle-entis-"))
+                    rid = p._id()
+                    doc = {"id": rid, "tag_name": value["tag_name"], "draft": True,
+                           "published_at": None, "assets": []}
+                    p.releases[rid] = doc
+                    return reply(doc, 201)
+                if target.startswith(v.BASE + "/assets/"):
+                    aid = int(target.rsplit("/", 1)[1])
+                    doc = next(r for r in p.releases.values() if any(a["id"] == aid for a in r["assets"]))
+                    asset = next(a for a in doc["assets"] if a["id"] == aid)
+                    raw = p.data[aid]
+                    if aid in p.corrupt or (p.corrupt_final and not doc["tag_name"].endswith("-transit")
+                                             and asset["name"] != "manifest.json"):
+                        raw = bytes([raw[0] ^ 1]) + raw[1:]
+                    return Reply(200, raw, **{"Content-Length": str(len(raw))})
+                if target.startswith(v.BASE + "/tags/"):
+                    tag = target.rsplit("/", 1)[1]
+                    doc = next((r for r in p.releases.values() if r["tag_name"] == tag and not r["draft"]), None)
+                    return reply(doc) if doc is not None else Reply(404)
+                if target.startswith(v.BASE + "/"):
+                    rid = int(target.rsplit("/", 1)[1])
+                    doc = p.releases.get(rid)
+                    if doc is None:
+                        return Reply(404)
+                    if method == "PATCH":
+                        assert json.loads(body) == {"draft": False} and doc["draft"]
+                        assert not doc["tag_name"].endswith("-transit")
+                        # Publication must follow actual remote download of every asset.
+                        assert all(("GET", f"{v.BASE}/assets/{a['id']}") in p.events for a in doc["assets"])
+                        if p.fail_publish:
+                            return Reply(500)
+                        doc["draft"], doc["published_at"] = False, "generated-time"
+                    if method == "DELETE":
+                        assert doc["draft"] and doc["tag_name"].endswith("-transit")
+                        assert any(not r["draft"] for r in p.releases.values())
+                        if p.fail_delete:
+                            return Reply(500)
+                        del p.releases[rid]
+                        for asset in doc["assets"]:
+                            del p.data[asset["id"]]
+                        return Reply(204)
+                    return reply(doc)
+                raise AssertionError("unexpected destination")
+
+            def close(self):
+                pass
+
+        return Connection()
+
+
+class PrivateTransitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.plain, _, _ = _fixture()
+        self.source = self.root / "generated.zip"
+        self.source.write_bytes(self.plain)
+        self.key = "generated-transit-key"
+        self.bundle = v.HY_BUNDLE._replace(plain_size=len(self.plain), plain_sha256=_pin(self.plain))
+        self.policy = patch.object(v, "HY_BUNDLE", self.bundle)
+        self.policy.start()
+        self.addCleanup(self.policy.stop)
+        self.parts = patch.object(packer, "PART_BYTES", 128)
+        self.parts.start()
+        self.addCleanup(self.parts.stop)
+        self.provider = SeedProvider()
+
+    def stage(self):
+        rid, pin, count = seed.stage_transit(self.bundle, self.source, self.root, self.key,
+                                             FIXTURE_TOKEN, connection=self.provider.connect)
+        self.assertGreater(count, 1)
+        return rid, pin
+
+    def rewrap(self, rid, pin, *, key=None):
+        return seed.rewrap(self.bundle, self.root, rid, pin, key or self.key, FIXTURE_PASSWORD,
+                           FIXTURE_TOKEN, connection=self.provider.connect)
+
+    def assert_clean_local(self):
+        self.assertEqual({p.name for p in self.root.iterdir()}, {"generated.zip"})
+        self.assertEqual(self.source.read_bytes(), self.plain)
+
+    def test_real_private_transit_rewrap_remote_roundtrip_and_cleanup(self):
+        rid, pin = self.stage()
+        self.assertTrue(self.provider.releases[rid]["draft"])
+        # Published normal reader still cannot read a draft.
+        with self.assertRaises(v.Refused):
+            v.Release(FIXTURE_TOKEN, bundle=self.bundle, connection=self.provider.connect).assets()
+        count, removed = self.rewrap(rid, pin)
+        self.assertTrue(removed)
+        self.assertNotIn(rid, self.provider.releases)
+        final, = self.provider.releases.values()
+        self.assertFalse(final["draft"])
+        self.assertEqual(final["tag_name"], self.bundle.tag)
+        self.assertEqual(len(final["assets"]), count + 1)
+        self.assertTrue(all(self.provider.data[a["id"]] != self.plain for a in final["assets"]))
+        self.assert_clean_local()
+        manifest = next(a for a in final["assets"] if a["name"] == "manifest.json")
+        final_pin = _pin(self.provider.data[manifest["id"]])
+        dest = self.root / "published-check"
+        self.assertEqual(v.prepare(v.Release(FIXTURE_TOKEN, bundle=self.bundle, connection=self.provider.connect),
+                                   final_pin, FIXTURE_PASSWORD, dest), count)
+        self.assertEqual((dest / "payload.zip").read_bytes(), self.plain)
+
+    def test_entis_uses_separate_fixed_tag_and_parts(self):
+        entis = v.ENTIS_BUNDLE._replace(plain_size=len(self.plain), plain_sha256=_pin(self.plain))
+        with patch.object(v, "ENTIS_BUNDLE", entis):
+            rid, pin, _ = seed.stage_transit(entis, self.source, self.root, self.key, FIXTURE_TOKEN,
+                                             connection=self.provider.connect)
+            self.assertEqual(self.provider.releases[rid]["tag_name"], entis.tag + "-transit")
+            count, removed = seed.rewrap(entis, self.root, rid, pin, self.key, FIXTURE_PASSWORD,
+                                         FIXTURE_TOKEN, connection=self.provider.connect)
+            self.assertTrue(removed)
+            final, = self.provider.releases.values()
+            self.assertEqual(final["tag_name"], entis.tag)
+            self.assertEqual(len(final["assets"]), count + 1)
+            self.assertTrue(all(a["name"] == "manifest.json" or a["name"].startswith(entis.part_prefix + ".part")
+                                for a in final["assets"]))
+            self.assert_clean_local()
+
+    def test_nonprivate_wrong_repo_rejected_before_remote_write(self):
+        for attr in ("private", "bad_repo"):
+            with self.subTest(attr=attr):
+                self.provider = SeedProvider()
+                setattr(self.provider, attr, attr == "bad_repo")
+                with self.assertRaisesRegex(v.Refused, "^PRIVATE_REPOSITORY_REQUIRED$"):
+                    self.stage()
+                self.assertFalse(self.provider.releases)
+                self.assertFalse(any(method == "POST" for method, _ in self.provider.events))
+                self.assert_clean_local()
+
+    def test_wrong_draft_id_tag_pin_or_corrupt_transit_never_publishes(self):
+        for fault in ("id", "tag", "published", "pin", "missing_pin", "part", "same_key"):
+            with self.subTest(fault=fault):
+                self.provider = SeedProvider()
+                rid, pin = self.stage()
+                doc = self.provider.releases[rid]
+                if fault == "tag":
+                    doc["tag_name"] = self.bundle.tag
+                elif fault == "published":
+                    doc["draft"] = False
+                    doc["published_at"] = "generated"
+                elif fault == "part":
+                    self.provider.corrupt.add(doc["assets"][0]["id"])
+                with self.assertRaises(v.Refused):
+                    self.rewrap(rid + 1 if fault == "id" else rid,
+                                "" if fault == "missing_pin" else "0"*64 if fault == "pin" else pin,
+                                key=FIXTURE_PASSWORD if fault == "same_key" else None)
+                self.assertEqual(set(self.provider.releases), {rid})
+                self.assertFalse(any(method in ("PATCH", "DELETE") for method, _ in self.provider.events))
+                self.assert_clean_local()
+
+    def test_failed_repack_remote_corruption_or_publish_preserves_transit(self):
+        for fault in ("repack", "remote", "publish"):
+            with self.subTest(fault=fault):
+                self.provider = SeedProvider()
+                rid, pin = self.stage()
+                self.provider.corrupt_final = fault == "remote"
+                self.provider.fail_publish = fault == "publish"
+                if fault == "repack":
+                    with patch.object(packer, "pack", side_effect=v.Refused("GENERATED_REPACK_FAIL")):
+                        with self.assertRaisesRegex(v.Refused, "GENERATED_REPACK_FAIL"):
+                            self.rewrap(rid, pin)
+                else:
+                    with self.assertRaises(v.Refused):
+                        self.rewrap(rid, pin)
+                self.assertIn(rid, self.provider.releases)
+                self.assertTrue(all(doc["draft"] for doc in self.provider.releases.values()))
+                self.assertFalse(any(method == "DELETE" for method, _ in self.provider.events))
+                self.assert_clean_local()
+
+    def test_no_overwrite_and_cleanup_failure_keeps_verified_final(self):
+        rid, pin = self.stage()
+        with self.assertRaisesRegex(v.Refused, "^DRAFT_ALREADY_PRESENT$"):
+            self.stage()
+        self.provider.fail_delete = True
+        count, removed = self.rewrap(rid, pin)
+        self.assertFalse(removed)
+        self.assertIn(rid, self.provider.releases)
+        final = next(doc for doc in self.provider.releases.values() if not doc["draft"])
+        self.assertEqual(len(final["assets"]), count + 1)
+        self.assert_clean_local()
+
+    def test_seed_dispatch_is_explicit_and_keeps_secrets_in_one_step(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/verify-private-asset-release.yml").read_text(encoding="utf-8")
+        self.assertIn("default: none\n", workflow)
+        self.assertIn("github.actor == github.repository_owner", workflow)
+        self.assertIn("github.triggering_actor == github.repository_owner", workflow)
+        self.assertIn("inputs.confirm && !inputs.siglus_inner_run && !inputs.siglus_port_run", workflow)
+        self.assertIn("!inputs.siglus_normal_preflight", workflow)
+        self.assertIn("inputs.confirm && inputs.seed_bundle == 'none'", workflow)
+        step = workflow.split("- name: Verify private transit and rewrap into final private draft", 1)[1].split("- name: Remove the job", 1)[0]
+        self.assertIn("if: inputs.seed_bundle == 'hy' || inputs.seed_bundle == 'entis'", step)
+        self.assertNotIn("secrets.PRIVATE_ASSETS_TOKEN", step)
+        self.assertIn("secrets.PRIVATE_ASSETS_WRITE_TOKEN", step)
+        self.assertEqual(workflow.count("secrets.PRIVATE_ASSETS_WRITE_TOKEN"), 1)
+        self.assertNotIn("upload-artifact@", workflow)
+        self.assertIn('"${RUNNER_TEMP:?}/urgal-private-seed-v1"', workflow)
+
+    def test_seed_main_wrong_owner_refuses_before_data_and_pops_secrets(self):
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "SMlc666/urgal",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_WORKFLOW_REF": v.WORKFLOW_REF, "GITHUB_REPOSITORY_OWNER": "SMlc666",
+               "GITHUB_ACTOR": "other", "GITHUB_TRIGGERING_ACTOR": "SMlc666", "RUNNER_TEMP": str(self.root),
+               seed.FAMILY_ENV: "hy", seed.WRITE_ENV: FIXTURE_TOKEN, v.PASSWORD_ENV: FIXTURE_PASSWORD,
+               seed.TRANSIT_ID_ENV: "123", seed.TRANSIT_PIN_ENV: "a"*64, seed.TRANSIT_KEY_ENV: self.key}
+        with patch.dict(os.environ, env, clear=True), patch.object(seed, "rewrap") as action, \
+                redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(seed.main(), 2)
+            action.assert_not_called()
+            self.assertNotIn(seed.WRITE_ENV, os.environ)
+            self.assertNotIn(v.PASSWORD_ENV, os.environ)
+            self.assertNotIn(seed.TRANSIT_KEY_ENV, os.environ)
+        self.assertEqual(log.getvalue(), "PRIVATE_BUNDLE_SEED=TRUSTED_MAIN_REQUIRED\n")

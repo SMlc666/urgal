@@ -120,6 +120,7 @@ class CiRoutes(unittest.TestCase):
             "tools/pack_private_assets.py",
             "tools/private_release_assets.py",
             "tools/private_release_assets_requirements.txt",
+            "tools/private_release_seed.py",
             "tools/runtime_compare/stage_entis_original.py",
             "tools/runtime_compare/stage_hy_original.py",
             "tools/test_ci_route.py",

@@ -3,8 +3,13 @@ name: Verify private encrypted Release bundle
 on:
   workflow_dispatch:
     inputs:
+      seed_bundle:
+        description: "Rewrap one verified encrypted private transit into its final private Release (no game launch)"
+        type: choice
+        default: none
+        options: [none, hy, entis]
       confirm:
-        description: "Authorize one run of the approved private bundle in the selected mode (never publish)"
+        description: "Authorize the selected private run, or one verified private Release publication only in seed_bundle mode"
         type: boolean
         default: false
       siglus_inner_run:
@@ -34,7 +39,9 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      inputs.confirm && !inputs.siglus_inner_run && !inputs.siglus_port_run
+      inputs.confirm && !inputs.siglus_inner_run && !inputs.siglus_port_run &&
+      (inputs.seed_bundle == 'none' || ((inputs.seed_bundle == 'hy' || inputs.seed_bundle == 'entis') &&
+       !inputs.siglus_normal_preflight))
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -53,6 +60,7 @@ jobs:
             -s tools -p test_private_release_assets.py
 
       - name: Verify private ciphertext and plaintext ZIP identity without extraction of its members
+        if: inputs.seed_bundle == 'none'
         env:
           URGAL_PRIVATE_ASSETS_TOKEN: ${{ secrets.PRIVATE_ASSETS_TOKEN }}
           URGAL_PRIVATE_ASSETS_PASSWORD: ${{ secrets.URGAL_PRIVATE_ASSETS_PASSWORD }}
@@ -63,10 +71,25 @@ jobs:
           umask 077
           "$RUNNER_TEMP/urgal-private-assets-venv/bin/python" -I tools/private_release_assets.py
 
+      - name: Verify private transit and rewrap into final private draft
+        if: inputs.seed_bundle == 'hy' || inputs.seed_bundle == 'entis'
+        env:
+          URGAL_PRIVATE_ASSETS_SEED_BUNDLE: ${{ inputs.seed_bundle }}
+          URGAL_PRIVATE_ASSETS_WRITE_TOKEN: ${{ secrets.PRIVATE_ASSETS_WRITE_TOKEN }}
+          URGAL_PRIVATE_ASSETS_PASSWORD: ${{ secrets.URGAL_PRIVATE_ASSETS_PASSWORD }}
+          URGAL_PRIVATE_ASSETS_TRANSIT_PASSWORD: ${{ secrets.URGAL_PRIVATE_ASSETS_TRANSIT_PASSWORD }}
+          URGAL_PRIVATE_ASSETS_TRANSIT_RELEASE_ID: ${{ secrets.URGAL_PRIVATE_ASSETS_TRANSIT_RELEASE_ID }}
+          URGAL_PRIVATE_ASSETS_TRANSIT_MANIFEST_SHA256: ${{ secrets.URGAL_PRIVATE_ASSETS_TRANSIT_MANIFEST_SHA256 }}
+        run: |
+          set +x
+          umask 077
+          "$RUNNER_TEMP/urgal-private-assets-venv/bin/python" -I tools/private_release_seed.py
+
       - name: Remove the job's temporary private files
         if: always()
         run: |
           rm -rf -- "${RUNNER_TEMP:?}/urgal-private-assets-verified-v1" \
+            "${RUNNER_TEMP:?}/urgal-private-seed-v1" \
             "${RUNNER_TEMP:?}/urgal-private-assets-venv"
 
   siglus_inner:
@@ -75,7 +98,8 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      inputs.confirm && (inputs.siglus_inner_run != inputs.siglus_port_run) && !inputs.siglus_normal_preflight
+      inputs.confirm && inputs.seed_bundle == 'none' &&
+      (inputs.siglus_inner_run != inputs.siglus_port_run) && !inputs.siglus_normal_preflight
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
