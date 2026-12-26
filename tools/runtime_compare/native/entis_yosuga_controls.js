@@ -39,19 +39,25 @@
                 signature: [leaf, full, u32(address + 0x24), u32(address + 0x28)].join(':')};
     }
     function typedState(ctx, q) {
-        let scene = null, key;
+        let scene = null, key, titleKey;
+        const w=qOwner(q);
         if (windowPoll(ctx, {continuation: TITLE_POLL})) {
             scene = {scene:'title', modal_depth:0, modal_kind:'none'};
-            key = titleOwner(ctx, q);
+            titleKey = key = titleOwner(ctx, q);
         } else {
-            // Use the existing independently decoded VM caller frames, not a
-            // predicted result based on the action dispatched.
-            const modalKey = titleOwner(ctx, q, true);
-            const modal = titleNextPoll(ctx, q, {ctx, key: modalKey});
+            // Classify the actual modal from its independent typed caller
+            // frames. Keep the accepted Title interpreter, queue and owner
+            // lifetime; do not derive a new "expected" Title key from the
+            // very modal being admitted. An unqualified new owner remains
+            // unknown even if the allocator reused the old addresses.
+            if (!attempt?.consumed || attempt.failed || attempt.ownerRetired ||
+                attempt.ctx!==ctx || attempt.q!==q || attempt.w!==w) throw Error();
+            titleKey=attempt.titleKey;
+            const modal = titleNextPoll(ctx, q, {ctx, key:titleKey});
             scene = {scene:'front_modal', modal_depth:1, modal_kind:modal.scene};
-            key = modalKey + ':' + modal.owner;
+            key = titleKey + ':' + modal.owner;
         }
-        return {q, w:qOwner(q), ctx, key, state:scene};
+        return {q,w,ctx,key,titleKey,state:scene};
     }
     function baseSprite(node) {
         const vt = u32(node);
@@ -200,6 +206,11 @@
     };
     function invalidate() { snapshot = null; ++generation; }
     function refuse() { invalidate(); if (attempt) attempt.failed = true; }
+    function noteIdle(state) {
+        if (lastPoll && (state.q!==lastPoll.q || state.w!==lastPoll.w ||
+            state.ctx!==lastPoll.ctx || state.key!==lastPoll.key)) invalidate();
+        lastPoll={...state,time:Date.now()};
+    }
     function retireWindow(w) {
         // The complete Window teardown enters with ECX=W, before releasing
         // Q or clearing W+0x55c. Never retain a poll or a lease across that
@@ -208,11 +219,11 @@
         if (lastPoll?.w === w) lastPoll = null;
         for (const [thread,p] of polls)
             if (p.state?.w === w) polls.delete(thread);
-        for (const callback of callbacks.values())
-            for (let c=callback; c; c=c.previous)
-                if (c.idle?.w === w) c.idle = null;
-        if (attempt?.w === w && !attempt.completed && !attempt.consumed) refuse();
-        else if (observed) invalidate();
+        if (attempt?.w === w && !attempt.completed) {
+            attempt.ownerRetired=true;
+            if (!attempt.consumed) refuse();
+            else if (observed) invalidate();
+        } else if (observed) invalidate();
     }
     function current() {
         return !retired && validTime(lastPoll) && validTime(snapshot) &&
@@ -404,16 +415,13 @@
                     const c=this.callback;
                     if (!c || callbacks.get(tid(this))!==c) { refuse(); return; }
                     if (c.previous) callbacks.set(tid(this),c.previous); else callbacks.delete(tid(this));
-                    if (c.receipt && c.receipt===attempt && c.copyback && !attempt.failed) {
+                    if (c.receipt && c.receipt===attempt && c.copyback && !attempt.failed &&
+                        !attempt.ownerRetired) {
                         attempt.consumed=true;
                         invalidate(); lastPoll=null;
                     } else if (c.receipt) refuse();
-                    if (c.idle && !c.receipt) {
-                        const {q,w,ctx,key}=c.idle;
-                        if (lastPoll && (q!==lastPoll.q || w!==lastPoll.w || ctx!==lastPoll.ctx ||
-                            key!==lastPoll.key)) invalidate();
-                        lastPoll={...c.idle,time:Date.now()};
-                    }
+                    // Never refresh an idle helper's old observation on
+                    // this outer callback's potentially much later close.
                 }
             });
             attach(0x5bcc0,{
@@ -438,14 +446,29 @@
                     if (!p || polls.get(tid(this))!==p) return;
                     polls.delete(tid(this));
                     try {
-                        if (typedState(p.ctx,p.q).key!==p.state.key) throw Error();
-                        if (result.toInt32()===4 && !p.popped) { p.c.idle=p.state; return; }
-                        if (result.toInt32()!==0 || !attempt || attempt.failed ||
-                            attempt.q!==p.q || attempt.ctx!==p.ctx || !p.consume || !p.popped ||
+                        const after=typedState(p.ctx,p.q);
+                        if (callbacks.get(tid(this))!==p.c || after.key!==p.state.key ||
+                            after.titleKey!==p.state.titleKey || after.w!==p.state.w) throw Error();
+                        // Native Window.GetCommand loops around this helper
+                        // on its >=1000ms timeout path; a closed empty wait
+                        // result4 is independently observable before that
+                        // outer callback returns. A matching later locked
+                        // message is still required to admit a live view.
+                        if (result.toInt32()===4 && !p.popped && !p.c.receipt) {
+                            noteIdle(after); return;
+                        }
+                        if (result.toInt32()!==0 || !attempt || attempt.failed || attempt.ownerRetired ||
+                            attempt.q!==p.q || attempt.w!==after.w || attempt.ctx!==p.ctx ||
+                            after.state.scene!=='title' || attempt.titleKey!==after.titleKey ||
+                            !p.consume || !p.popped ||
                             !attempt.produced || command(p.output).signature!==attempt.produced)
                             throw Error();
                         if (attempt.consumed || p.c.receipt) throw Error();
                         p.c.receipt=attempt;
+                        // The successful queue result retires any older
+                        // idle observation, but consumption is not closed
+                        // until the outer copyback and callback return.
+                        invalidate(); lastPoll=null;
                     } catch (_) { refuse(); lastPoll=null; }
                 }
             });
@@ -498,9 +521,11 @@
         controlsbegin(gen,name,hwnd) {
             const s=current(), o=s?.offers.find(o=>o.name===name);
             if (!s || !s.empty || !o || gen!==s.generation || hwnd!==s.hwnd ||
+                s.state.scene!=='title' || s.key!==s.titleKey ||
                 attempt && !attempt.completed) return false;
-            attempt={...o,q:s.q,w:s.w,ctx:s.ctx,hwnd,generation:gen,phase:'moving',
-                failed:false,completed:false,consumed:false,produced:null,releaseClosed:false};
+            attempt={...o,q:s.q,w:s.w,ctx:s.ctx,titleKey:s.titleKey,hwnd,generation:gen,phase:'moving',
+                failed:false,completed:false,consumed:false,produced:null,releaseClosed:false,
+                ownerRetired:false};
             return true;
         },
         controlspermit(gen,phase) {
@@ -511,8 +536,11 @@
         controlsresult(gen) {
             if (!attempt || attempt.generation!==gen || attempt.failed) return 'refused';
             const s=current();
-            if (!attempt.completed && attempt.consumed && attempt.releaseClosed && s && s.empty &&
-                s.ctx===attempt.ctx && s.generation!==gen) attempt.completed=true;
+            if (!attempt.completed && attempt.consumed && attempt.releaseClosed &&
+                !attempt.ownerRetired && s && s.empty && s.ctx===attempt.ctx &&
+                s.q===attempt.q && s.w===attempt.w && s.titleKey===attempt.titleKey &&
+                s.state.scene==='front_modal' && s.key!==attempt.titleKey &&
+                s.generation!==gen) attempt.completed=true;
             if (attempt.completed) return 'accepted';
             // Existing receipt progression, not separate observations.
             // Remain in a closed vocabulary even when the 45s wait expires.
@@ -520,6 +548,15 @@
             if (!attempt.releaseClosed) return 'release_open';
             if (!attempt.produced) return 'release_closed';
             if (!attempt.consumed) return 'produced';
+            // Finite distinctions of the same native receipt: a logical
+            // modal poll is not yet an independently locked empty view.
+            if (attempt.ownerRetired) return 'successor_owner_retired';
+            if (validTime(lastPoll) && lastPoll.ctx===attempt.ctx && lastPoll.q===attempt.q &&
+                lastPoll.w===attempt.w && lastPoll.titleKey===attempt.titleKey) {
+                if (lastPoll.state.scene==='title') return 'successor_title_poll';
+                if (!s) return 'successor_poll_only';
+                if (!s.empty) return 'successor_queue_busy';
+            }
             return 'consumed';
         }
     });

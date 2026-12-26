@@ -34,6 +34,10 @@ _ACCEPTED_TIMEOUT_PHASE = {
     "release_closed": "native_wait_command_produce_timeout",
     "produced": "native_wait_command_consume_timeout",
     "consumed": "native_wait_successor_timeout",
+    "successor_owner_retired": "native_wait_successor_owner_retired_timeout",
+    "successor_title_poll": "native_wait_successor_title_poll_timeout",
+    "successor_poll_only": "native_wait_successor_locked_view_timeout",
+    "successor_queue_busy": "native_wait_successor_queue_busy_timeout",
 }
 NATIVE_CONTROL_PHASES = frozenset({
     "native_verify_begin", "native_verified", "native_provider_begin", "native_provider_ready",

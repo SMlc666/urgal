@@ -61,11 +61,14 @@ was re-admitted and disassembled statically. The same independently
 qualified lifetime is now observed at `0x46c10`, with its six-byte
 straight-line prologue and W primary virtual slot +0xb4 validated
 before attaching. ECX is W at entry, unlike the Q receiver of the
-former midpoint call. Retire that W's cached poll, pending idle
-callback, and offer generation; an unconsumed command lease cannot
-survive owner retirement. A genuinely closed consumption may still
-establish a fresh successor, but numeric address reuse does not
-restore old eligibility without a fresh typed poll. Generated
+former midpoint call. Retire that W's cached poll, pending helper
+invocation, and offer generation; an unconsumed command lease cannot
+survive owner retirement. A genuinely closed consumption remains
+evidence of the input/queue receipt even after retirement. The current
+Title-owned modal contract cannot qualify the retired title lifetime
+as a fresh successor merely because numeric addresses were reused.
+A legitimate transition to a distinct new owner would need its own
+source-proven lineage before qualifying that view. Generated
 fixtures reject the old midpoint attachment and verify these
 lifetime distinctions. No claim of successful original startup
 or live comparison follows until the corrected hook actually runs.
@@ -228,6 +231,55 @@ consume and invalid return. Only the existing fully closed
 sequence can yield an accepted trace. The reason for the old
 actual accepted timeout is not asserted until a corrected run.
 
+The real owner/main [#663](https://github.com/SMlc666/urgal/actions/runs/51970267265)
+again reached each live native title catalog; Continue now returned
+`native_wait_successor_timeout`. The existing finite result
+can report consumed only after native release callback closure,
+matched producer, consuming pop, native copyback and outer
+callback closure. This proves the original Continue command
+closed, but not a settled Load view or a paired edge. Config
+separately failed at a native RPC error; no Config acceptance
+or underlying RPC cause was established.
+
+There is a source-grounded timing mismatch in the previous
+idle-view publisher. The outer native Window.GetCommand callback
+(`0x484a0`) branches at `0x48593` for timeout arguments >=1000ms
+and repeatedly calls the same queue helper with a 10ms wait
+at `0x485d0`, until the requested timeout or successful result
+(`0x485d5–0x485f4`). The helper has already returned an actual
+closed empty wait result 4 after `WAIT_TIMEOUT` at `0x5be11–0x5be20`,
+even when the outer callback continues to wait. The old
+implementation delayed every idle helper observation until
+outer return, then assigned that potentially old observation
+a new timestamp. Publish only an idle helper's actual close
+(result 4, no pop, same typed context/owner before and after,
+same enclosing native callback), and never refresh it on a
+later outer callback return. A successful queue result retires
+earlier idle qualification immediately, with actual consuming
+copyback and outer callback close still required to record
+consumed.
+
+After consumption, the independently typed LoadSaveWindow
+GetCommand continuation `0x33cba` and its immediate Title
+parent return `0x27233` (or the independently decoded Config
+modal) must retain the **stored accepted Title key**, including
+interpreter, queue, owning Title frame and typed boundary;
+do not derive a new expected key from the modal under test.
+The current native owner W must retain its qualified lifetime.
+Old Title re-observation, retired owner, a logical modal poll
+without a matching fresh locked catalog, or a locked view
+whose queue is nonempty cannot certify the successor. The
+existing receipt status distinguishes those cases on timeout.
+Generated fixtures exercise the actual Continue/Load caller
+shape while the outer GetCommand callback stays open, subsequent
+callback copyback/closure, stale idle timestamps, changed Title
+frame/context/owner even with matching class names or recycled
+addresses, wrong Load parent continuation, no successful mutex
+lock, false idle-pop and nonempty queue. The modal type is
+read from the live typed continuation, never predicted from
+the action name. This source correction does not establish
+which final condition failed in #663 until a corrected actual run.
+
 ## Use the common original-led explorer without a common engine ABI
 
 The independent Entis profile can implement the existing generic
@@ -251,9 +303,10 @@ The independent Entis profile can implement the existing generic
    and not terminal. Do not share the Hy or Siglus layout or profile.
 
 This resolves a compiled source chain from native registration and
-control tree to input, queue and script receipt. A live original-led
-catalog, runtime action discovery/acceptance and paired comparison
-remain **not run**.
+control tree to input, queue and script receipt. Actual original-led
+title discovery and the Continue queue consumption above are
+verified; a complete native catalog, closed successor and paired
+comparison remain unverified.
 
 ## First original-led implementation
 
