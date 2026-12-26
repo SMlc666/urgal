@@ -104,6 +104,7 @@ trap 'stop_generated_children 143' TERM
 run_generated_lane hy \
     test_compare.HyGeneratedPortChannelTests \
     test_hy_title_explore.HyLiveControlAdmissionTests.test_shared_explorer_drives_actual_generated_right_from_native_contract \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_title_origin_load_close_no_slot_action \
     test_hy_generated_explorer.HyGeneratedAudioPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualExplorerTests \

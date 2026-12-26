@@ -2375,6 +2375,95 @@ class HyControlCatalogTests(unittest.TestCase):
         got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'), projection=True)
         self.assertEqual(got['returns'],[True,None])
 
+    _load_form = 0x740000
+    _load_panel = 0x742000
+    _load_button = 0x744000
+
+    def load_memory(self):
+        # Sparse generated heap uses the reverse-proven field/method ABI,
+        # not original form bytes, sprites, saved data or coordinates.
+        vmt, form, panel, close = 0x58ac94, self._load_form, self._load_panel, self._load_button
+        up, action, vector = close+0x1000, close+0x2000, 0x743000
+        slots = ((0xd0, "UpButton", 0x4445f0, up), (0xe0, "LoadButton", 0x444780, action),
+                 (0xe4, "CloseButton", 0x4447f4, close))
+        rows = _ctl_rtti(form, vmt, 'TSaveMenu', tuple((off, name) for off, name, _, _ in slots),
+                         slots[0][2]) + [
+            (vmt-0x28, u32(0x10f8)), (0x5dc760, u32(0x58a8a8)), (0x58a8a8,u32(form)),
+            (form+0x50,u32(panel)), (form+0xf4,u32(1)), (form+0xf8,u32(0x4438a0)),
+            (form+0xfc,u32(TITLE)), (form+0x10f4,u32(0xffffffff)),
+            (ROOT+0x38,u32(ROOT_MEMBERS+8)), (ROOT_MEMBERS,u32(PANEL)), (ROOT_MEMBERS+4,u32(panel)),
+        ]
+        rows += component(panel,0x5c9d20,ROOT,(0,0,640,480),children=(vector,up,action,close))
+        rows += [(panel+0x28,[0])]
+        methods = bytearray(struct.pack('<H',len(slots)))
+        for i,(off,name,callback,button) in enumerate(slots):
+            name = (name+'Click').encode('ascii')
+            method = struct.pack('<I',callback)+bytes([len(name)])+name
+            methods += struct.pack('<H',len(method)+2)+method
+            rows += component(button,0x5c9e94,panel,(70+i*90,55,40,30),
+                              callback=callback,children=(0,))
+            rows += [(form+off,u32(button)),(button+0xb4,u32(form)),(button+0x28,[0]),
+                     (button+0xc,u32(i+1))]
+        rows += [(vmt+0x600,list(methods))]
+        return rows
+
+    def test_load_front_title_completion_and_only_close(self):
+        rows = self.load_memory()
+        close = self._load_button
+        hit = ((ROOT+0x58,u32(self._load_panel)),(self._load_panel+0x58,u32(close)),
+               (HYP+0x32c,u32(270)),(HYP+0x330,u32(70)))
+        got = self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+             _ctl_rpc('watchControlClick',1,'tsavemenu.loadbutton'),
+             _ctl_rpc('watchControlClick',1,'tsavemenu.upbutton'),
+             _ctl_rpc('watchControlClick',1,'tsavemenu.closebutton'),_ctl_pump(),
+             _ctl_rpc('controlPoint',1),_ctl_pump(between=hit),_ctl_rpc('controlHit',1),
+             _ctl_pump(clicks=(_ctl_click(close),)),_ctl_rpc('controlClickResult'),
+             rows=rows,projection=True)['returns']
+        self.assertEqual(got,[True,{'generation':1,'candidates':['tsavemenu.closebutton'],
+             'catalog_complete':False,'state':{'scene':'load','selection':'none'}},
+             False,False,True,{'generation':1,'point':[270,70],'window':444},True,
+             {'id':'tsavemenu.closebutton','generation':1,'status':'native_click_observed',
+              'host_attributed':False,'successor':'unobserved'}])
+
+    def test_load_refuses_wrong_origin_mode_selection_owner_or_binding(self):
+        form,close = self._load_form,self._load_button
+        rows = self.load_memory()
+        cases = (
+            ('wrong global slot',(0x5dc760,u32(0x58a8ac))),
+            ('wrong receiver',(0x58a8a8,u32(FORM_B))),
+            ('wrong panel',(form+0x50,u32(PANEL))),
+            ('save mode',(form+0xf4,u32(0))),
+            ('unknown mode',(form+0xf4,u32(2))),
+            ('other completion',(form+0xf8,u32(0x443894))),
+            ('other completion receiver',(form+0xfc,u32(FORM_B))),
+            ('other title global',(TITLE_GLOBAL,u32(FORM_A))),
+            ('slot selected',(form+0x10f4,u32(0))),
+            ('invalid selected slot',(form+0x10f4,u32(0xfffffffe))),
+            ('wrong close callback',(close+0xb0,u32(0x444780))),
+            ('wrong ID field',(form+0xe4,u32(close+0x1000))),
+            ('hidden close',(close+0x25,[0])),
+            ('disabled close',(close+0x148,[0])),
+        )
+        for label,change in cases:
+            with self.subTest(label=label):
+                got = self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+                     rows=rows+[change],projection=True)['returns']
+                self.assertEqual(got,[True,None])
+        # The same checks apply immediately before the common callback
+        # (not merely to the earlier closed view). No receipt for a stale
+        # bound completion/mode/selection even if Sender and point survive.
+        hit = ((ROOT+0x58,u32(self._load_panel)),(self._load_panel+0x58,u32(close)),
+               (HYP+0x32c,u32(270)),(HYP+0x330,u32(70)))
+        for change in ((form+0xf4,u32(0)),(form+0xf8,u32(0x443894)),
+                       (form+0xfc,u32(FORM_B)),(form+0x10f4,u32(12))):
+            with self.subTest(change=change):
+                got = self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),
+                    _ctl_rpc('watchControlClick',1,'tsavemenu.closebutton'),_ctl_pump(),
+                    _ctl_pump(between=hit),_ctl_rpc('controlHit',1),
+                    _ctl_pump(clicks=(_ctl_click(close,before=(change,)),)),_ctl_rpc('controlClickResult'),
+                    rows=rows,projection=True)['returns']
+                self.assertEqual(got[-2:],[True,None])
+
     # Independent generated memory, same generic live RTTI/panel walker.
     # Actual published callbacks and field offsets from the pinned EXE
     # evidence; artificial heap objects/geometry, no original bytes loaded.
@@ -2578,16 +2667,77 @@ class HyControlCatalogTests(unittest.TestCase):
             {'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
              'host_attributed':False,'successor':'unobserved'}])
 
+    def test_control_point_exact_terminal_refusals_distinct_from_pending(self):
+        _, init = self.animated_title()
+        pre = (_ctl_rpc('requestControlView'), _ctl_pump(),
+               _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'))
+        def entry(change):
+            return (_ctl_pump(change),)
+        def close(change):
+            return (_ctl_pump(between=(change,)),)
+        cases = (
+            ('arm_entry_view',entry((TITLE+0xa4,[0]))),
+            ('arm_entry_candidate',entry((START+0x25,[0]))),
+            ('arm_entry_changed',entry((FREE+0x25,[0]))),
+            ('arm_close_view',close((TITLE+0xa4,[0]))),
+            ('arm_close_candidate',close((START+0x25,[0]))),
+            ('arm_close_changed',close((START+0xc,u32(23)))),
+            ('arm_point_moved',close((START+0x68,u32(16)))),
+            ('scope_lost',(_ctl_pump((OWNER+8,u32(18)),thread=18),)),
+            ('scope_lost',(dict(_ctl_pump(),closeThread=18),)),
+            ('pump_unclosed',(_ctl_pump(reenter=True),)),
+            ('armed_binding_lost',(_ctl_pump(),_ctl_pump((START+0x68,u32(17))))),
+            ('watch_expired',({'advance':4001},_ctl_pump())),
+            ('arm_close_read_error',close((START+0x28,[2]))),
+        )
+        for reason,steps in cases:
+            with self.subTest(reason=reason,steps=steps):
+                r=self.run_controls(*pre,_ctl_rpc('controlPoint',1),*steps,
+                    _ctl_rpc('controlPoint',1),_ctl_rpc('controlPoint',2),
+                    _ctl_rpc('controlHit',1),_ctl_rpc('controlClickResult'),
+                    rows=init,projection=True)['returns']
+                self.assertEqual(r,[True,True,None,{'generation':1,'refused':reason},None,False,None])
+        pending=self.run_controls(*pre,_ctl_pump(unclosed=True),_ctl_rpc('controlPoint',1),
+            rows=init,projection=True)['returns']
+        self.assertEqual(pending,[True,True,None])
+
+    def test_control_point_native_refusal_cannot_retarget_or_leak_to_new_generation(self):
+        _,init=self.animated_title()
+        r=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),
+            _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),
+            _ctl_pump(between=((START+0x68,u32(16)),)),_ctl_rpc('controlPoint',1),
+            _ctl_pump((START+0x68,u32(15)),),_ctl_rpc('controlPoint',1),
+            _ctl_rpc('controlHit',1),_ctl_rpc('controlClickResult'),
+            _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_rpc('controlPoint',1),_ctl_rpc('watchControlClick',2,'ttitlemenu.btnstart'),
+            _ctl_pump(),_ctl_rpc('controlPoint',2),_ctl_rpc('controlPoint',1),
+            rows=init,projection=True)['returns']
+        refused={'generation':1,'refused':'arm_point_moved'}
+        self.assertEqual(r,[True,True,refused,refused,False,None,True,
+            {'generation':2,'candidates':['ttitlemenu.btnfreeplay','ttitlemenu.btnstart'],
+             'catalog_complete':False,'state':{'scene':'title','selection':'none'}},
+            None,True,{'generation':2,'point':[70,51],'window':444},None])
+        # A read exception at arm entry did not close or retire the ordinary
+        # pending watch in the existing bridge. Do not invent a terminal reason.
+        pending=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),
+            _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),
+            _ctl_pump((START+0x28,[2])),_ctl_rpc('controlPoint',1),
+            _ctl_pump((START+0x28,[0])),_ctl_rpc('controlPoint',1),
+            rows=init,projection=True)['returns']
+        self.assertEqual(pending,[True,True,None,{'generation':1,'point':[70,51],'window':444}])
+
     def test_selected_movement_changed_identity_or_wrong_native_hit_refuses(self):
         decor,init=self.animated_title()
         pre=(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
              _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'))
-        for changed in (((START+0x68,u32(16)),), ((START+0xc,u32(23)),),
-                        ((FREE+0x25,[0]),), ((TITLE+0xa4,[0]),)):
+        for changed,refusal in ((((START+0x68,u32(16)),),'arm_point_moved'),
+                                (((START+0xc,u32(23)),),'arm_close_changed'),
+                                (((FREE+0x25,[0]),),'arm_close_changed'),
+                                (((TITLE+0xa4,[0]),),'arm_close_view')):
             with self.subTest(changed=changed):
                 got=self.run_controls(*pre,_ctl_pump(between=changed),_ctl_rpc('controlPoint',1),
                     _ctl_rpc('controlClickResult'),rows=init,projection=True)['returns']
-                self.assertEqual(got[-2:],[None,None])
+                self.assertEqual(got[-2:],[{'generation':1,'refused':refusal},None])
         wrong_hit=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),(MENU+0x58,u32(decor)),
                    (HYP+0x32c,u32(70)),(HYP+0x330,u32(51)))
         r=self.run_controls(*pre,_ctl_pump(),_ctl_pump(between=wrong_hit),_ctl_rpc('controlHit',1),
