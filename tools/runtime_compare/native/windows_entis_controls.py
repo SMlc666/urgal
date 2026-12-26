@@ -25,7 +25,7 @@ _INSTALL_FAILURES = frozenset({
     "button_hit_vtable", "button_down_vtable", "button_up_vtable", "message", "mutex",
     "wait_entry", "wait_return", "wait_other_entry",
     "wait_other_return", "post_lock", "hit", "hover", "down", "up", "produce", "callback", "poll",
-    "pop", "copyback", "owner_retire", "tree_attach", "tree_detach", "id_change", "enable_change",
+    "pop", "copyback", "owner_retire", "frame_retire", "tree_attach", "tree_detach", "id_change", "enable_change",
     "unexpected_site", "flush", "cleanup",
 })
 _ACCEPTED_TIMEOUT_PHASE = {
@@ -40,6 +40,8 @@ _ACCEPTED_TIMEOUT_PHASE = {
     "successor_queue_busy": "native_wait_successor_queue_busy_timeout",
     "successor_callback_unverified": "native_wait_successor_callback_unverified_timeout",
     "successor_lineage_unverified": "native_wait_successor_lineage_unverified_timeout",
+    "successor_modal_poll_unverified": "native_wait_successor_modal_poll_unverified_timeout",
+    "successor_modal_frame_unverified": "native_wait_successor_modal_frame_unverified_timeout",
     "successor_owner_unverified": "native_wait_successor_owner_unverified_timeout",
 }
 NATIVE_CONTROL_PHASES = frozenset({

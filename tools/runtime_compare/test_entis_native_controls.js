@@ -43,6 +43,7 @@ function fixture(opts={}) {
     bytes(B+0x5bcc0,Buffer.from('518b4424108b54240c','hex'));
     bytes(B+0x1aa50,Buffer.from('8b456485c0760f','hex'));
     bytes(B+0x46c10,Buffer.from('53568bf133db','hex'));
+    bytes(B+0xa31a0,Buffer.from('51568bf18b4654','hex'));
     word(B+0x12ae60+0xb4,B+0x46c10);
     vt(0x12ac08,{244:0x5c040});
     vt(0x12ad50);
@@ -123,6 +124,25 @@ function fixture(opts={}) {
         wide(MODAL+0x2c,modalKind==='load'?'LoadSaveWindow::run':'ConfigWindow::run',0x14a100);
     }
     scene();
+    function lexicalModal(before,after,{wrongName=false,duplicate=false,wrongOrder=false,badType=false}={}) {
+        scene(true);
+        let index=3, previous=null;
+        function anonymous(depth) {
+            const block=0x300000+index*0x1000;
+            word(block,badType?0x529da0:0x52cc54);
+            // Depths include equal adjacent native scope boundaries and
+            // slots that are not typed return PCs.
+            word(block+0x3c,wrongOrder?20:depth);
+            wide(block+0x2c,wrongName?'UnexpectedFunction':'',block+0x100);
+            word(FRAMES+index*4,duplicate&&previous?previous:block);
+            previous=block;++index;
+        }
+        before.forEach(anonymous);
+        word(FRAMES+index++*4,MODAL);
+        after.forEach(anonymous);
+        word(FRAMES+index++*4,FRAME);
+        for(const context of [CTX,ALT_CTX])word(context+0x64,index);
+    }
     function record(addr,full,notification=0) {
         zero(addr,0x2c);word(addr,B+0x12af20);
         wide(addr+4,aliases[action],addr+0x80);
@@ -243,6 +263,14 @@ function fixture(opts={}) {
         modalMessage:(wait=0)=>msg(0xf,undefined,undefined,undefined,wait,
             {q:ALT_Q,wrap:ALT_WRAP,mutex:ALT_MUTEX}),
         replaceTitle:()=>word(FRAMES+8,ALT_TITLE),
+        lexicalModal,
+        retireForeignScript:()=>site(0xa31a0,{ecx:0x170010},2),
+        retireScript:(which)=>{
+            word(CTX+0x64,which==='title'?3:4);
+            site(0xa31a0,{ecx:CTX+0x10},2);
+            // Simulate a subsequent allocation at the very same address.
+            scene(true);
+        },
         replaceWindow:()=>{
             zero(ALT_W,0x560);word(ALT_W,B+0x12ae60);word(ALT_W+0x55c,Q);
             word(Q+0x1b8,ALT_W);
@@ -543,7 +571,7 @@ for (const [fault,expected] of [
     ['wrong_callback_ctx','successor_callback_unverified'],
     ['other_script_ctx','consumed'],
     ['unrelated_title','successor_lineage_unverified'],
-    ['wrong_modal_parent','successor_lineage_unverified'],
+    ['wrong_modal_parent','successor_modal_frame_unverified'],
 ]) {
     const f=fixture({action:'continue'}),gen=consumeTitle(f);f.scene(true);f.newModalOwner();
     if(fault==='unrelated_title') f.replaceTitle();
@@ -576,6 +604,37 @@ for (const [fault,expected] of [
     assert.notEqual(f.rpc.controlsresult(gen),'accepted');
     assert.equal(f.snap(),null);
 }
+// Original Cotopha Enter allocates every anonymous lexical scope. The
+// port's logical stack collapsed these; the old adjacent-frame assumption
+// rejects these real native shapes even when the accepted owners are exact.
+for(const action of ['config','continue'])
+for(const [before,after] of [[[3,4,4,5],[]],[[],[6,6,7]],[[3,5],[6,7]]]) {
+    const f=fixture({action}),gen=consumeTitle(f,action);
+    f.lexicalModal(before,after);f.newModalOwner();f.retireForeignScript();
+    f.poll(true,{q:f.ALT_Q,w:f.ALT_W});
+    assert.equal(f.rpc.controlsresult(gen),'successor_poll_only');
+    f.modalMessage();
+    assert.equal(f.rpc.controlsresult(gen),'accepted');
+    assert.equal(f.snap().state.modal_kind,action==='config'?'config':'load');
+}
+for(const [fault,before,after] of [
+    ['wrongName',[3],[6]],['duplicate',[3,4],[6]],['wrongOrder',[3],[6]],['badType',[],[6]],
+]) {
+    const f=fixture({action:'continue'}),gen=consumeTitle(f);
+    f.lexicalModal(before,after,{[fault]:true});f.newModalOwner();
+    f.poll(true,{q:f.ALT_Q,w:f.ALT_W});f.modalMessage();
+    assert.notEqual(f.rpc.controlsresult(gen),'accepted',fault);
+    assert.equal(f.snap(),null,fault);
+}
+for(const fault of ['title','modal']) {
+    const f=fixture({action:'continue'}),gen=consumeTitle(f);
+    f.scene(true);f.newModalOwner();
+    if(fault==='modal')f.poll(true,{q:f.ALT_Q,w:f.ALT_W});
+    f.retireScript(fault);f.lexicalModal([3,4],[6,7]);
+    f.poll(true,{q:f.ALT_Q,w:f.ALT_W});f.modalMessage();
+    assert.notEqual(f.rpc.controlsresult(gen),'accepted',fault);
+    assert.equal(f.snap(),null,fault);
+}
 for (const when of ['retireDuringPoll','retireDuringCallback']) {
     const f=fixture();f.ready();f[when]();f.msg(0xf);
     assert.equal(f.snap(),null,when);
@@ -587,6 +646,7 @@ for (const opts of [
     {badRetireVtable:true,expectedRefusal:'owner_retire'},
     {badRetireEntry:true,expectedRefusal:'owner_retire'},
     {attachFailure:0x46c10,expectedRefusal:'owner_retire'},
+    {attachFailure:0xa31a0,expectedRefusal:'frame_retire'},
     {attachFailure:0x5b050,expectedRefusal:'message'},
     {attachFailure:0x5c077,expectedRefusal:'wait_return'},
     {attachFailure:0x48663,expectedRefusal:'copyback'},

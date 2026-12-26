@@ -44,7 +44,7 @@
         throw Error();
     }
     function typedState(ctx, q, callback) {
-        let scene=null, key, titleKey, w;
+        let scene=null, key, titleKey, w, modalFrame=null;
         // 0x484a0 receives the actual native W in ECX and the interpreter
         // as its first stack argument (saved in EDI). Its two helper
         // callers load W+0x55c; bind the reciprocal Q to that receiver,
@@ -62,12 +62,17 @@
             // persistent Title frame. Its *own* actual native W/Q is
             // separately proved above. A script modal need not reuse the
             // title's native Window; neither identity implies the other.
-            if (!attempt?.consumed || attempt.failed || attempt.ctx!==ctx)
+            if (!attempt?.consumed || attempt.failed || attempt.titleFrameRetired || attempt.ctx!==ctx)
                 successorRefusal(ctx,'successor_lineage_unverified');
             titleKey=attempt.titleKey;
             let modal;
             try { modal=titleModalPoll(ctx,titleKey); }
-            catch (_) { successorRefusal(ctx,'successor_lineage_unverified'); }
+            catch (error) {
+                const reason=['successor_modal_poll_unverified','successor_modal_frame_unverified'].includes(error.message)
+                    ?error.message:'successor_lineage_unverified';
+                successorRefusal(ctx,reason);
+            }
+            modalFrame=modal.frame;
             const same=w===attempt.w && q===attempt.q;
             const distinct=w!==attempt.w && q!==attempt.q;
             // A genuinely distinct modal pair has its own reciprocal and
@@ -83,7 +88,7 @@
             if (prior && (prior.retired || prior.q!==q || prior.w!==w || prior.key!==key))
                 successorRefusal(ctx,'successor_owner_unverified');
         }
-        return {q,w,ctx,key,titleKey,state:scene};
+        return {q,w,ctx,key,titleKey,modalFrame,state:scene};
     }
     function baseSprite(node) {
         const vt = u32(node);
@@ -221,7 +226,7 @@
         0x5b0d8:'post_lock', 0xc6920:'hit',
         0xc6a30:'hover', 0xc6b70:'down', 0xc6c00:'up',
         0x5b718:'produce', 0x484a0:'callback', 0x5bcc0:'poll',
-        0x5bebb:'pop', 0x48663:'copyback', 0x46c10:'owner_retire',
+        0x5bebb:'pop', 0x48663:'copyback', 0x46c10:'owner_retire', 0xa31a0:'frame_retire',
         0xb62b0:'tree_attach', 0xb6320:'tree_detach',
         0x586c0:'id_change', 0x58740:'enable_change'
     };
@@ -237,7 +242,7 @@
             // This is the first *closed* typed idle helper, not merely a
             // candidate on entry. Lease its exact modal Window and frame.
             if (!attempt.modal)
-                attempt.modal={q:state.q,w:state.w,key:state.key,retired:false};
+                attempt.modal={q:state.q,w:state.w,key:state.key,frame:state.modalFrame,retired:false};
             attempt.successorProblem=null;
         }
         if (lastPoll && (state.q!==lastPoll.q || state.w!==lastPoll.w ||
@@ -258,6 +263,34 @@
             if (!attempt.consumed) refuse();
             else if (observed) invalidate();
         } else if (observed) invalidate();
+    }
+    function retiringScriptFrame(stack) {
+        // a31a0 operates on the actual interpreter stack at ctx+0x10,
+        // and decreases the live frame count before disposing the top.
+        // An exact accepted Title/modal frame cannot reappear at a reused
+        // address after this native lifetime boundary.
+        const ctx=stack-0x10;
+        if(attempt?.ctx!==ctx&&lastPoll?.ctx!==ctx&&snapshot?.ctx!==ctx&&
+            !Array.from(polls.values()).some(p=>p.state?.ctx===ctx))return;
+        try {
+            const count=u32(ctx+0x64), frames=u32(ctx+0x60);
+            if(!count||count>128||!bounded(frames,count*4))return;
+            const frame=u32(frames+(count-1)*4);
+            const namesFrame=state=>state?.ctx===ctx &&
+                (Number(state.titleKey.split(':')[1])===frame||state.modalFrame===frame);
+            const observed=namesFrame(snapshot)||namesFrame(lastPoll);
+            if(namesFrame(lastPoll))lastPoll=null;
+            for(const [thread,p] of polls)if(namesFrame(p.state))polls.delete(thread);
+            if(attempt?.ctx===ctx&&!attempt.completed) {
+                if(Number(attempt.titleKey.split(':')[1])===frame) {
+                    attempt.titleFrameRetired=true;
+                    if(!attempt.consumed)refuse();
+                    else {attempt.successorProblem='successor_lineage_unverified';invalidate();}
+                }
+                if(attempt.modal?.frame===frame) {attempt.modal.retired=true;invalidate();}
+            }
+            if(observed)invalidate();
+        } catch (_) {refuse();}
     }
     function current() {
         return !retired && validTime(lastPoll) && validTime(snapshot) &&
@@ -530,6 +563,9 @@
             if (!native(u32(WVT+0xb4),0x46c10) ||
                 !matches(BASE+0x46c10,'53568bf133db')) throw Error();
             attach(0x46c10,function () { retireWindow(reg(this,'ecx')); });
+            installStage='frame_retire';
+            if(!matches(BASE+0xa31a0,'51568bf18b4654'))throw Error();
+            attach(0xa31a0,function(){retiringScriptFrame(reg(this,'ecx'));});
             // These four native Sprite function entries receive the parent
             // or the subject Sprite in ECX before a relevant tree mutation.
             for (const rva of [0xb62b0,0xb6320,0x586c0,0x58740])
@@ -565,7 +601,7 @@
                 s.state.scene!=='title' || attempt && !attempt.completed) return false;
             attempt={...o,q:s.q,w:s.w,ctx:s.ctx,titleKey:s.titleKey,titleViewKey:s.key,
                 hwnd,generation:gen,phase:'moving',failed:false,completed:false,
-                consumed:false,produced:null,releaseClosed:false,ownerRetired:false,
+                consumed:false,produced:null,releaseClosed:false,ownerRetired:false,titleFrameRetired:false,
                 modal:null,successorProblem:null};
             return true;
         },
@@ -578,7 +614,7 @@
             if (!attempt || attempt.generation!==gen || attempt.failed) return 'refused';
             const s=current();
             const modal=attempt.modal;
-            if (!attempt.completed && attempt.consumed && attempt.releaseClosed &&
+            if (!attempt.completed && attempt.consumed && attempt.releaseClosed && !attempt.titleFrameRetired &&
                 modal && !modal.retired && s && s.empty && s.ctx===attempt.ctx &&
                 s.q===modal.q && s.w===modal.w && s.key===modal.key &&
                 s.titleKey===attempt.titleKey && s.state.scene==='front_modal' &&
