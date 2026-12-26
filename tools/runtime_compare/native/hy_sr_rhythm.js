@@ -103,6 +103,21 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
     const MAX_TAIL_PERFORMS = 64;
     let tail = null;
     let keyed = null, uptime, coarseUptime, foreground, keyedOfferSent = false;
+    // Optional only on the already-owned observed keyed trial. A failed
+    // row/paint witness must never alter the judgment or independent optics.
+    function paintScope(tid) {
+        if (!session || session.thread !== tid || !session.capture) return null;
+        const entry = terminal ? tail?.entered : session.frame;
+        if (!entry) return null;
+        const frame = terminal ? tail.frame : entry;
+        if (!terminal && !(frame.award?.keyCommitted && frame.award.tier === 3
+                && frame.award.after === 35)) return null;
+        return {token:entry, frame, unit:frame.unit, chart:frame.chart, count, index:target.index,
+            ebp:entry.ebp, ticks:entry.ticks, ordinal:terminal ? tail.next : 0,
+            before:terminal ? entry.before : 5, thread:tid};
+    }
+    const rowPaint = observed && captureCanvas && typeof hySrRowPaint === 'function'
+        ? hySrRowPaint(paintScope, s => !!session && session.thread === s.thread && sameFrame(s.frame)) : null;
     function finish(value) {
         if (!terminal) {
             stage = typeof value === 'string' ? value : 'complete';
@@ -153,7 +168,8 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             && sameFrame(tail.frame) && rowState(tail.frame.row) === tail.state);
         const ticks = reg(c, 'edx');
         invariant(integer(ticks, 0, MAX_CURSOR));
-        this.tailEntry = tail.entered = {ticks, before: tail.state};
+        if (rowPaint) rowPaint.begin();
+        this.tailEntry = tail.entered = {ticks, before: tail.state, ebp: reg(c,'esp')-4};
     }
     function tailLeave() {
         // A non-tail invocation or nested/changed receiver cannot bridge a gap.
@@ -161,6 +177,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
             && this.tailEntry === tail.entered && sameFrame(tail.frame));
         const state = rowState(tail.frame.row);
         invariant(integer(state, 1, 5));
+        if (rowPaint) rowPaint.finish(paintScope(this.threadId), state);
         tail.pending.push([tail.next++, this.tailEntry.ticks, this.tailEntry.before, state]);
         tail.state = state;
         tail.entered = null;
@@ -439,8 +456,11 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     try { tailHandoff(record, crop, enabled(tid)); }
                     catch (_) { tail = null; }
                 }
+                if (record.row_paint && (!record.perform_tail?.length
+                    || record.perform_tail[record.perform_tail.length-1][0] !== record.row_paint[0]))
+                    delete record.row_paint;
                 canvas.frame(record, crop, cursor);
-            }, phase => { installStage = phase; })());
+            }, phase => { installStage = phase; }, rowPaint)());
         }
         installStage = 'rhythm_attach';
         hook(START, function() {
@@ -455,7 +475,8 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
         }, function() {
             if (this.session && session === this.session)
                 finish(this.session.first ? 'phase_unobserved' : 'trial_unobserved');
-        }, observed ? [() => { tail = null; }, () => { tail = null; }] : null);
+        }, observed ? [() => { tail = null; if (rowPaint) rowPaint.begin(); },
+            () => { tail = null; if (rowPaint) rowPaint.begin(); }] : null);
         hook(FRAME, function() {
             if (ra(this) !== PERFORM || !session || session.thread !== this.threadId) return;
             const unit = reg(this.context, 'eax');
@@ -492,10 +513,12 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     frame.ordinal = 0;
                 }
             }
+            if (rowPaint) rowPaint.begin();
             session.frame = this.frame = frame;
         }, function() {
             const frame = context(this);
             if (!this.frame || this.frame !== frame) return;
+            const paint = rowPaint ? paintScope(this.threadId) : null;
             session.frame = null;
             invariant(sameFrame(frame) && frame.key === null);
             if (predictive) {
@@ -555,6 +578,7 @@ function install(path, config, captureCanvas = false, firstLOpportunity = false,
                     if (integer(frame.tickBucket, 0, 4) && integer(state, 1, 5)) {
                         fields.keyed_receipt.hit_phase = [frame.tickBucket, state];
                         if (canvas && session.capture && canvas.active()) {
+                            if (rowPaint) rowPaint.finish(paint, state);
                             tail = {frame: {unit: frame.unit, chart: frame.chart, row: frame.row},
                                 state, entered: null, next: 1,
                                 pending: [[0, frame.ticks, 0, state]]};

@@ -51,6 +51,102 @@ established by this source analysis.
 `test_hy_rhythm_receipt.py` checks these rules with **generated receipts
 only**; it does not start Free Play or simulate a live sample.
 
+## Observed-only native row-to-canvas join (#671)
+
+The exact PE SHA-256 above was rechecked for executable-only static
+analysis. The following are complete instruction boundaries and caller
+register/stack relations, not a new original execution result.
+
+- Perform entry `44120C` saves delivered EDX at `[EBP-2C]` and
+  `44120F` sets EBX=unit. `441641` sets EDI=unit+C00h; `441647..44165D`
+  forms the row pointer from the authored ordinal at `[EBP-3C]` and
+  chart pointer unit+BE0h (stride 28). The actual reset is
+  `44165F xor ecx,ecx; 441661 mov [ebx+1C00h],ecx`.
+  Observe the non-branch MOV at `441661` with ECX=0, EDI at the
+  list base, and a valid prior count. The first committed slot must
+  see actual count 0, so the zero write cannot be bypassed. Do not
+  hook the unconditional jump at `441667` as a function thunk.
+- After `441746` invalidation, `44174B..44178C` write x, y, sprite
+  and lane; `44178F add edi,10h` advances the slot pointer.
+  `441792 inc dword ptr [ebx+1C00h]` is the pre-increment hook:
+  the four words of EDI−10h already exist, count names its index,
+  ESI is the real chart row and [EBP−3Ch] the ordinal. Count must
+  advance exactly once across each committed index, with monotonically
+  increasing authored ordinal; the final count and all slot words at
+  the existing Perform return must match. **Do not attach a commit
+  observer at 441798:** `4416C8` jumps there when count reaches 256,
+  without writing a slot. `441798..4417AA` then subtract the delivered
+  tick count from the same row state and clamp to one. The slot stores
+  the pre-decrement pose, not the state read at return.
+- The 10-entry lane baseline at 57DCA4 and native sprite mapping at
+  57DCCC are coordinate metadata. X is floor(row clock/441) minus
+  floor(current clock/441) plus 84 (`441681..441694`); Y adds
+  4×max(0,state−1) to the lane baseline. The actual slot fields and
+  caller locals are checked, not guessed from the position of a glyph.
+  The ordinary target must be unique and no other sealed row's
+  27×66 box may overlap its box. Incomplete or capped lists that do
+  not contain the target are unknown.
+- Published TMusicUnit RTTI method SheetPDraw is `43F17C`.
+  THyRGBPanel VMT 5C9D20+78h dispatches `4D4DC4`, which invokes
+  the live OnDraw code at panel+140h with owner at +144h
+  (`4D4DF4`, return 4D4DFA). It supplies EAX=unit,
+  EDX=panel, ECX=destination; stack at callee entry ESP+4
+  holds six dwords in order height, width, sourceY, sourceX,
+  destinationY, destinationX. Require the actual unit+A8h SheetP,
+  its typed VMT and live callback/owner pair. `43F21F..43F264`
+  intersects the supplied region with half-open [9,0,486,180).
+  `43F269..43F33E` walks the sealed stem list in EBX with
+  [EBP−20h] as slot index. `43F344..43F556` revisits the same
+  list for letters using [EBP−24h]. No other row can satisfy the
+  target's two blits.
+- Stem `43F325→4CCB54`, return 43F32A, uses EAX destination,
+  EDX/ECX destination x/y and ESP+4 [height,width,sourceY,sourceX,
+  source] with source=unit+194h. Sprite atlas cell dimensions are
+  27×66 (column sprite%5, row sprite>=5). Letter
+  `43F451/43F53D→4CC9A8`, returns 43F456/43F542, uses the same
+  registers and stack with an extra packed key dword first;
+  source=unit+198h. Letter atlas cell is 27×23, column lane%10,
+  row floor(lane/10). The lower sprite branch (<5) draws the
+  letter at note y+43, upper branch at note y. At both calls EBX
+  and the caller frame's loop ordinal bind the same current slot.
+  Verify the actual clipped rect at [EBP−74h], full source extent,
+  destination rect and the individual blit returns AL=1, not just
+  the outer staff function's unconditional successful phase return.
+  These blitters check source bounds, lock and pass through
+  `4C9138` (`4CCC65/4CCAD1`). Its software path clips to destination
+  dimensions and can return AL1 for an empty clipped request. The
+  observer therefore also requires the full target rect in the
+  actual 640×480 scratch, and does not qualify the alternate
+  destination+42h=1 path.
+- The real dirty worker `419FA1..419FAD` stores form+31Ch scratch
+  at [EBP−A4h]. `41A21E→4DB194` passes root form+4D8h in EAX,
+  that locked scratch in EDX; `4DB507→4DA13C` and the recursive
+  `4DB113→4DA13C` preserve the destination. `4DA5E2` invokes
+  VMT+78h, including the panel callback above. Bind the exact
+  active dirty worker, this compose call/return and scratch identity,
+  then the existing successful COPY→UNLOCK→HANDOFF sequence.
+  A union of accepted dirty rectangles must cover the complete
+  target stem rect within the existing aperture. A crop retained
+  from an adjacent write cannot establish row composition.
+
+Only the existing opt-in observed keyed trial installs these additional
+inline hooks. A complete slot generation is sealed on the matching
+Perform return, then only one full target stem+letter in one valid
+post-Perform scratch composition may qualify. Before-write synchronous
+draws, duplicate/partial/foreign/stale/ambiguous visits, missing
+generation, failed blit/copy or varying target state drop only the
+optional row witness. On each handoff the candidate's Perform must be
+the last freshly completed entry in the existing observation tail;
+previous generations cannot earn a second receipt. The existing
+independent native final-canvas matcher must recognize the full
+unoverwritten target glyph and stem and report exactly the pre-decrement
+state's displacement. Clef-overwrite recovery, a retained crop or
+projection alone is not this proof. No new profile, input, workflow,
+raw palette, source pixels or addresses are emitted. The optional
+verified frame scalars are specified in HY_FIRST_L_FRAME_TRACE.md.
+Current generated validation proves the hook and wire behavior, not
+that the stock executable has yet produced a qualified paint.
+
 ## Minimal installed observer draft
 
 `native/hy_sr_rhythm.js` adds a **judgment and score only** path. Its four

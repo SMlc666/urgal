@@ -10,7 +10,7 @@ const DRAW = 0x419eac, COPY = 0x4cd314, UNLOCK = 0x4abda8, HANDOFF = 0x4aea48;
 const FORM = 0x1010000, DRIVER = 0x1011000, TARGET = 0x1012000, SCRATCH = 0x1013000;
 const FP = 0x1014000, SP = FP - 0x300, RASTER = 0x2000000, VEC = 0x1020000;
 
-function fixture({format = 1, bpp = 2, badSite = false} = {}) {
+function fixture({format = 1, bpp = 2, badSite = false, rowWitness = false} = {}) {
     const hooks = new Map(), reads = [], rows = [], memory = new Map(), pitch = 640 * bpp + 16;
     const raster = new Uint8Array(pitch * 480);
     const byte = (p, v) => { memory.set(p, v & 255); };
@@ -34,6 +34,7 @@ function fixture({format = 1, bpp = 2, badSite = false} = {}) {
         const cb = hooks.get(addr);
         const call = {threadId, returnAddress:ptr(ret),
             context:Object.fromEntries(Object.entries(registers).map(([k,v]) => [k,ptr(v)]))};
+        if (typeof cb === 'function') { cb.call(call); return () => {}; }
         cb.onEnter.call(call);
         return (rv) => cb.onLeave?.call(call, ptr(rv));
     }
@@ -68,8 +69,128 @@ function fixture({format = 1, bpp = 2, badSite = false} = {}) {
     const make = vm.runInNewContext(source + '\nhySrCanvas', context);
     let t = 1e6;
     const stages = [];
+    let witness = null, nativeScope = null, live = true;
+    const U=0x1030000, CH=0x1040000, PF=0x1050000, SF=0x1060000, BF=0x1061000,
+        P=0x1070000, STEM_SRC=0x1080000, LETTER_SRC=0x1090000, ROOT=0x1100000;
+    const CLEAR=0x441661, INC=0x441792, COMPOSE=0x4db194, STAFF=0x43f17c, STEM=0x4ccb54, LETTER=0x4cc9a8;
+    const expected = [268,361,295,427]; // independent generated slot / sheet geometry
+    if(rowWitness) {
+        // Source guard bytes are the documented executable instruction
+        // boundaries; all heap objects, list rows, registers and pixels below
+        // are independently generated, never a stock canvas.
+        const sites = [
+            [0x44165f,'33c9898b001c0000e94b010000'],
+            [0x441746,'e8f94b09008b55b489178b4db0894f048b460cb90a00000099f7f98b0495ccdc57008947088a561484d274178b4f0883f9057d07b804000000eb05b8090000008947088b560c89570c83c710ff83001c0000'],
+            [0x44178f,'83c710ff83001c00008b4e18497e13'],
+            [0x44179e,'8b45d42946188b56184a7d07c7461801000000'],
+            [COMPOSE,'558bec81c404feffff5356578955908bd8'],
+            [0x419fa1,'8b8568ffffff8b901c03000089955cffffff'],
+            [0x41a20c,'8b8d68ffffff8b955cffffff8b81d8040000e8710f0c00'],
+            [0x4da5e0,'8b30ff5678'],[0x4d4df4,'ff93400100008bd8'],
+            [STAFF,'558bec81c45cffffff535657894df48955f88945fc'],
+            [STEM,'558bec83c4c4535657894dd08955d48bd88b7d108b7514'],
+            [LETTER,'558bec83c4c4535657894dd08955d48bd88b7d148b7518']
+        ];
+        for(const [at,hex] of sites) for(let i=0;i<hex.length;i+=2) byte(at+i/2,parseInt(hex.slice(i,i+2),16));
+        for(const [ret,at] of [[0x43f32a,STEM],[0x43f456,LETTER],[0x43f542,LETTER]]){byte(ret-5,0xe8);word(ret-4,at-ret);}
+        [86,75,65,54,66,55,45,34,54,66].forEach((v,i)=>word(0x57dca4+4*i,v));
+        [0,1,2,3,8,7,6,5,3,8].forEach((v,i)=>word(0x57dccc+4*i,v));
+        for(const [p,v] of [[0x5c9d20+0x78,0x4d4dc4],[U+0xa8,P],[P,0x5c9d20],[P+0x140,STAFF],[P+0x144,U],
+                [U+0x194,STEM_SRC],[U+0x198,LETTER_SRC],[FORM+0x4d8,ROOT],[FP-0xa4,SCRATCH],
+                [STEM_SRC+0x38,135],[STEM_SRC+0x3c,132],[LETTER_SRC+0x38,270],[LETTER_SRC+0x3c,69]]) word(p,v);
+        for(const p of [P+0x24,P+0x25,STEM_SRC+0x34,LETTER_SRC+0x34,SCRATCH+0x34]) byte(p,1);
+        byte(SCRATCH+0x42,0);
+        const create = vm.runInNewContext(source+'\nhySrRowPaint',context);
+        witness = create(tid=>tid===9 ? nativeScope : null,s=>live && s.unit===U && s.chart===CH);
+    }
     const install = make(() => (t += 33333), tid => tid === 9,
-        (row, crop) => rows.push({row:{...row}, crop}), phase => stages.push(phase));
+        (row, crop) => rows.push({row:{...row}, crop}), phase => stages.push(phase), witness);
+    function perform({ordinal=0,state=5,ticks=0,skipCommit=false,wrongRow=false,lane=6,
+            wrongSlot=false,duplicate=false,missingClear=false,overlap=false,foreignFrame=false,
+            capSkip=false,tear=false,skipFinish=false,foreignThread=false,noIncrement=false,noReset=false}={}) {
+        if(!witness) throw new Error('row witness fixture required');
+        witness.begin();
+        const count=capSkip?257:2,index=capSkip?256:0;
+        nativeScope={token:{},unit:U,chart:CH,count,index,ebp:PF,ticks,ordinal,before:state,thread:9};
+        word(PF-0x2c,ticks);word(PF-0x30,4410);word(PF-0x38,10);word(U+0x1c00,2);
+        if(!missingClear && hooks.has(CLEAR)) enter(CLEAR,0,{ebx:U,ebp:PF,edi:U+0xc00,ecx:0})();
+        if(!noReset)word(U+0x1c00,0);
+        const supplied=capSkip?256:2;
+        for(let i=0;i<count;i++) {
+            const target=i===index, rowLane=target?lane:5, initial=target?state:0,
+                x=target?114:capSkip?85:overlap?120:154, y=[86,75,65,54,66,55,45,34,54,66][rowLane%10]+Math.max(0,initial-1)*4,
+                row=CH+28*i, slot=U+0xc00+16*i;
+            for(const [p,v] of [[row,(x-84+10)*441],[row+8,1],[row+12,rowLane],[row+24,initial]])word(p,v);
+            byte(row+20,0);
+            if(i>=supplied) continue; // 441798 capacity branch bypasses 441792.
+            for(const [j,v] of [x,y,[0,1,2,3,8,7,6,5,3,8][rowLane%10],rowLane].entries())word(slot+4*j,v);
+            word(PF-0x3c,i);
+            if(hooks.has(INC) && !(skipCommit && target)){
+                const entry=()=>enter(INC,0,{ebx:U,ebp:foreignFrame&&target?PF+4:PF,
+                    esi:wrongRow&&target?row+28:row,edi:wrongSlot&&target?slot+32:slot+16},foreignThread&&target?10:9);
+                entry()();
+                if(duplicate&&target)entry()();
+            }
+            if(!(noIncrement&&i===supplied-1))word(U+0x1c00,i+1);
+            if(target && !skipFinish)word(row+24,Math.max(1,state-ticks));
+        }
+        if(!skipFinish) witness.finish(nativeScope,Math.max(1,state-ticks));
+        if(tear)word(U+0xc00+4,62);
+        nativeScope=null;
+    }
+    function paintRow({partial=false,wrongOwner=false,wrongPanel=false,wrongScratch=false,
+            wrongStaffCaller=false,wrongSlot=false,wrongAtlas=false,wrongClip=false,
+            badStem=false,badLetter=false,skipLetter=false,duplicate=false,duplicateBlit=false,
+            noCompose=false,failedCompose=false,noStaff=false,adjacent=false,partialCopy=false,
+            union=false,failCopy=false,misalignedCopy=false,otherGeneration=false,state=5,lane=6}={}) {
+        const endDraw=enter(DRAW,0x4168f4,{eax:FORM,esp:FP+4});
+        byte(SCRATCH+0x43,1);word(SCRATCH+0x44,1);
+        const endCompose=noCompose||!hooks.has(COMPOSE)?()=>{}:enter(COMPOSE,0x41a223,{eax:ROOT,edx:SCRATCH,ebp:FP});
+        const nativeY=[86,75,65,54,66,55,45,34,54,66][lane%10]+4*(state-1),
+            sprite=[0,1,2,3,8,7,6,5,3,8][lane%10], dstY=300+nativeY,
+            bounds=[expected[0],dstY,expected[2],dstY+66];
+        if(wrongOwner)word(P+0x144,U+4);
+        const oneStaff=()=>{
+            for(const [i,v] of [partial?100:180,486,0,0,300,154].entries())word(SF+4+4*i,v);
+            const endStaff=enter(STAFF,wrongStaffCaller?0x4d4dff:0x4d4dfa,{eax:U,edx:wrongPanel?P+4:P,
+                ecx:wrongScratch?SCRATCH+4:SCRATCH,esp:SF});
+            const fp=SF-4, slot=U+0xc00;
+            function blit(letter) {
+                const h=letter?23:66, sy=letter?Math.floor(lane/10)*23:(sprite>=5?66:0),
+                    sx=letter?lane%10*27:sprite%5*27, src=letter?LETTER_SRC:STEM_SRC,
+                    letterY=letter&&sprite<5?43:0;
+                for(const [i,v] of [114,nativeY+letterY,wrongClip?140:141,nativeY+letterY+h].entries())word(fp-0x74+4*i,v);
+                word(fp-(letter?0x24:0x20),0);
+                const values=letter?[0,h,27,sy,sx,wrongAtlas?STEM_SRC:src]:[h,27,sy,sx,wrongAtlas?LETTER_SRC:src];
+                for(const [i,v] of values.entries())word(BF+4+4*i,v);
+                enter(letter?LETTER:STEM,letter?(sprite<5?0x43f456:0x43f542):0x43f32a,{eax:SCRATCH,edx:bounds[0],ecx:bounds[1]+letterY,
+                    ebp:fp,ebx:wrongSlot?slot+16:slot,esp:BF})(letter&&badLetter||!letter&&badStem?0:1);
+            }
+            if(hooks.has(STEM))blit(false);
+            if(duplicateBlit&&hooks.has(STEM))blit(false);
+            if(!skipLetter&&hooks.has(LETTER))blit(true);
+            endStaff(1);
+        };
+        if(!noStaff&&hooks.has(STAFF))oneStaff();
+        if(duplicate&&hooks.has(STAFF))oneStaff();
+        endCompose(failedCompose?0:1);
+        if(otherGeneration) witness.begin();
+        byte(SCRATCH+0x43,0);word(SCRATCH+0x44,0);
+        byte(TARGET+0x43,1);word(TARGET+0x44,1);
+        const copyRects=adjacent?[[150,360,155,365]]:partialCopy?[[bounds[0],bounds[1],bounds[2]-1,bounds[3]]]:
+            union?[[bounds[0],bounds[1],bounds[0]+13,bounds[3]],[bounds[0]+13,bounds[1],bounds[2],bounds[3]]]:[bounds];
+        word(FP-0x18,VEC+16*copyRects.length);
+        for(const [i,[l,t,r,b]] of copyRects.entries()) {
+            for(const [p,v] of [[FP-0x184,l],[FP-0x180,t],[FP-0x17c,r],[FP-0x178,b],
+                    [SP+4,b-t],[SP+8,r-l],[SP+12,t],[SP+16,l],[SP+20,misalignedCopy?SCRATCH+4:SCRATCH]])word(p,v);
+            enter(COPY,0x41ab10,{eax:TARGET,edx:l,ecx:t,ebx:i,ebp:FP,esp:SP})(failCopy?0:1);
+        }
+        const finish=enter(UNLOCK,0x41ab56,{eax:TARGET,ebp:FP});
+        byte(TARGET+0x43,0);word(TARGET+0x44,0);finish(1);
+        enter(HANDOFF,0x41aca4,{eax:DRIVER,ebp:FP})();
+        endDraw();
+    }
+
     function paint(rgbWord, {wrongThread=false, noCopy=false, abandoned=false, wrongUnlock=false,
         failCopy=false, duplicateIndex=false, truncated=false, wrongHandoff=false, badLock=false,
         besideRoi=false}={}) {
@@ -95,8 +216,50 @@ function fixture({format = 1, bpp = 2, badSite = false} = {}) {
         if (!abandoned) enter(HANDOFF,wrongHandoff?0x419dd5:0x41aca4,{eax:DRIVER,ebp:FP})();
         endDraw();
     }
-    return {install,paint,reads,rows,word,byte,stages};
+    return {install,paint,reads,rows,word,byte,stages,perform,paintRow,hooks,retire:()=>{live=false;}};
 }
+
+test('same actual clear/slot, full stem+letter, and covered scratch handoff qualify only generated row scalar',()=>{
+    for(const [state,ordinal,ticks,copy] of [[5,0,0,{}],[4,1,1,{union:true}],[1,4,0,{}],[1,4,0,{lane:13}]]){
+        const f=fixture({rowWitness:true});f.install();
+        assert(f.hooks.has(0x441792));assert(!f.hooks.has(0x441798));
+        f.perform({state,ordinal,ticks,...(copy.lane?{lane:copy.lane}:{})});f.paintRow({state,...copy});
+        assert.equal(f.rows.length,1);assert(f.rows[0].crop);
+        assert.deepEqual(JSON.parse(JSON.stringify(f.rows[0].row.row_paint)),[ordinal,state]);
+        assert.deepEqual(Object.keys(f.rows[0].row).sort(),['kind','row_paint','seq','t_us']);
+    }
+});
+
+test('uncommitted/missing/overflow/duplicate/torn native lists cannot identify a row despite fresh final canvas',()=>{
+    for(const options of [{skipCommit:true},{wrongRow:true},{wrongSlot:true},{duplicate:true},{missingClear:true},
+            {overlap:true},{foreignFrame:true},{capSkip:true},{tear:true},{skipFinish:true},{foreignThread:true},
+            {noIncrement:true},{noReset:true}]){
+        const f=fixture({rowWitness:true});f.install();f.perform(options);f.paintRow();
+        assert(f.rows[0].crop,JSON.stringify(options));assert.equal(f.rows[0].row.row_paint,undefined,JSON.stringify(options));
+    }
+});
+
+test('partial, foreign, duplicate, failed or retained sheet composition refuses row proof without erasing valid optical crop',()=>{
+    for(const options of [{partial:true},{wrongOwner:true},{wrongPanel:true},{wrongScratch:true},
+            {wrongStaffCaller:true},{wrongSlot:true},{wrongAtlas:true},{wrongClip:true},{badStem:true},
+            {badLetter:true},{skipLetter:true},{duplicate:true},{duplicateBlit:true},{noCompose:true},
+            {failedCompose:true},{noStaff:true},{adjacent:true},{partialCopy:true},{otherGeneration:true}]){
+        const f=fixture({rowWitness:true});f.install();f.perform();f.paintRow(options);
+        assert(f.rows[0].crop,JSON.stringify(options));assert.equal(f.rows[0].row.row_paint,undefined,JSON.stringify(options));
+    }
+    for(const options of [{failCopy:true},{misalignedCopy:true}]){
+        const f=fixture({rowWitness:true});f.install();f.perform();f.paintRow(options);
+        assert.equal(f.rows[0].crop,null);assert.equal(f.rows[0].row.row_paint,undefined);
+    }
+});
+
+test('refused optional exact instruction guard and revoked owner do not break the ordinary canvas',()=>{
+    const refused=fixture({rowWitness:true});refused.byte(0x441792,0xcc);refused.install();
+    assert(!refused.hooks.has(0x441792));refused.perform();refused.paintRow();
+    assert(refused.rows[0].crop);assert.equal(refused.rows[0].row.row_paint,undefined);
+    const revoked=fixture({rowWitness:true});revoked.install();revoked.perform();revoked.retire();revoked.paintRow();
+    assert(revoked.rows[0].crop);assert.equal(revoked.rows[0].row.row_paint,undefined);
+});
 
 const cropWord = (capture, x, y) => {
     const data = new Uint8Array(capture.crop.bytes);

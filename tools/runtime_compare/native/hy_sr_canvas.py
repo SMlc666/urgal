@@ -2,7 +2,7 @@
 from pathlib import Path
 from threading import Event, Lock
 
-from compare_hy_first_l_frames import perform_tail_entries, perform_tail_observation
+from compare_hy_first_l_frames import perform_tail_entries, perform_tail_observation, qualified_row_paint
 
 from .hy_first_l_optics import BPP, ClefCompositedFirstL, DY_MAX, NOTE_CELL_W, ROI, projected_note_x
 
@@ -60,6 +60,7 @@ class CanvasCollector:
         self._keyed_optics_pending = bool(keyed_optics_diagnostics and defer_optics)
         self._keyed_first_unknown = None
         self._observe_perform_tail = observe_perform_tail
+        self._pending_row_paint = {}
         self._optics_states = [] if optics_diagnostics or self._keyed_optics_pending else None
         self._seq = self._fresh = self._identified = 0
         self._last_cursor = None
@@ -101,7 +102,7 @@ class CanvasCollector:
                 self._fail("canvas_gap")
                 return True
             if kind == "frame":
-                keys = row.keys() - {"perform_tail"} if self._observe_perform_tail else row.keys()
+                keys = row.keys() - {"perform_tail", "row_paint"} if self._observe_perform_tail else row.keys()
                 if (keys != {"kind", "seq", "t_us"} or type(row["seq"]) is not int
                         or row["seq"] != self._seq or self._seq >= 256):
                     self._fail("canvas_sequence")
@@ -121,6 +122,13 @@ class CanvasCollector:
                     row = {k: v for k, v in row.items() if k != "perform_tail"}
                     if data is not None and perform_tail_entries(entries):
                         row["perform_tail"] = [list(entry) for entry in entries]
+                if "row_paint" in row:
+                    # Native geometry is only a candidate. The packet keeps a
+                    # row binding only after the existing independent optics
+                    # recognizes both glyph/stem in this exact borrowed crop.
+                    if data is not None and cursor is not None and qualified_row_paint(row, optical=False):
+                        self._pending_row_paint[len(self._rows)] = list(row["row_paint"])
+                    row = {k: v for k, v in row.items() if k != "row_paint"}
                 self._fresh += int(data is not None)
                 self._seq += 1
                 dy = None
@@ -165,6 +173,7 @@ class CanvasCollector:
                 if self._observe_perform_tail and perform_tail_observation(self._rows) is None:
                     for record in self._rows:
                         record.pop("perform_tail", None)
+                    self._pending_row_paint.clear()
                 self.done.set()
             return True
 
@@ -172,6 +181,7 @@ class CanvasCollector:
         self._failure = reason
         self._keyed_first_unknown = None
         self._rows.clear()
+        self._pending_row_paint.clear()
         if self._pending_optics is not None:
             self._pending_optics.clear()
         if self._optics_states is not None:
@@ -190,6 +200,7 @@ class CanvasCollector:
             if self._failure or not self._ended or self._matching:
                 return None
             if not self._pending_optics and not self._keyed_optics_pending:
+                self._qualify_row_paints()
                 return {**HEADER, "records": [dict(record) for record in self._rows]}
             pending, self._pending_optics = self._pending_optics, []
             self._matching = True
@@ -210,6 +221,7 @@ class CanvasCollector:
             with self._lock:
                 self._fail("canvas_optics")
 
+        direct_matches = {index for index, _, _ in matches}
         # Optional exact composite proof is deferred, after native judgment
         # and window close. Neither a matching clock nor a bbox supplies Y.
         if clef_scope is not None:
@@ -236,7 +248,20 @@ class CanvasCollector:
                     self._optics_states[diagnostic] = (
                         row["t_us"], "matched_zero" if dy == 0 else "matched_displaced")
             self._identified += len(matches)
+            self._qualify_row_paints(direct_matches)
             return {**HEADER, "records": [dict(record) for record in self._rows]}
+
+    def _qualify_row_paints(self, direct_matches=None):
+        # Call under the collector lock. Clef-overwrite recovery remains
+        # separate; it must not satisfy this full unoverwritten row witness.
+        anchor = next((r["t_us"] for r in self._rows if r.get("name") == "judgment"), None)
+        for index, paint in self._pending_row_paint.items():
+            row = self._rows[index]
+            if (anchor is not None and 0 <= row["t_us"] - anchor <= 1_000_000
+                    and (direct_matches is None or index in direct_matches)
+                    and qualified_row_paint({**row, "row_paint": paint})):
+                row["row_paint"] = paint
+        self._pending_row_paint.clear()
 
     def _clef_scope(self, times):
         """Call under the collector lock; frame copies never include crop bytes."""
