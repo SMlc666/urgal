@@ -1840,6 +1840,64 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
         self.assertFalse(any(edge["path"] == (open_config, lower) for edge in report["results"]), report)
         self.assertNotIn(lower, [name for rpc in native for name in rpc.clicks])
 
+    def test_raw_load_never_admits_slots_or_other_local_methods(self):
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        load = ("load", "none")
+        title = ("title", "none")
+        close = "tsavemenu.closebutton"
+        fields = {close:title, "tsavemenu.loadbutton":title, "tsavemenu.savebutton":title,
+                  "tsavemenu.savedata1":load, "tsavemenu.upbutton":load, "tsavemenu.downbutton":load,
+                  "tsavemenu.generatedunknown":load}
+        rpc = GeneratedControlRPC({load:fields,title:{"ttitlemenu.btnload": load}})
+        rpc.state = load
+        with patch.object(adapter,"_CONTROL_NAMES",{}), self.session(rpc) as left:
+            self.assertEqual(left.observe()["enabled"], sorted(fields))
+            self.assertEqual(set(left.actions),{close})
+            with left.actions[close]():
+                self.assertEqual(left.observe()["state"]["fields"],{"scene":"title","selection":"none"})
+        self.assertEqual(rpc.clicks,[close])
+        for scene,selection,ids in (("load","slot_1",[close]),("load","none",["ttitlemenu.btnload"])):
+            with self.assertRaises(Refused):
+                adapter._control_offer(dict(generation=1,candidates=ids,catalog_complete=False,
+                                            state=dict(scene=scene,selection=selection)))
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_shared_title_origin_load_close_no_slot_action(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        title,load = ("title","none"),("load","none")
+        entry,close = "ttitlemenu.btnload","tsavemenu.closebutton"
+        offers = {title:{entry:load},load:{close:title,"tsavemenu.loadbutton":title,
+                                         "tsavemenu.savedata1":load}}
+        native, ports = [], []
+        @contextmanager
+        def left():
+            rpc = GeneratedControlRPC(offers)
+            native.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self,system="identity_open") as (project,game), \
+                patch.object(adapter,"_CONTROL_NAMES",{}):
+            source = sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+            @contextmanager
+            def right():
+                with hy_port.start_hy_authored_control_identity_port(self.godot,self.profile,game,
+                     port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=source,project=project) as port:
+                    ports.append(port)
+                    yield port
+            report=explore(self.profile,left,right,max_depth=2,max_edges=2,prepare_right_first=True,
+                           continuous=True,report_extra_actions=True,prune_unpaired_actions=True)
+        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status")=="pass"},
+                         {(entry,),(entry,close)},report)
+        self.assertEqual(report["status"],"not_run",report)
+        self.assertIn([entry,close],[rpc.clicks for rpc in native])
+        self.assertEqual({id for rpc in native for id in rpc.clicks},{entry,close})
+        for port in ports:
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode,0)
+
     def test_raw_ranking_checkpoint_validation(self):
         self.assertTrue(hy_port._ranking_selection("rank_1_page_0_of_0"))
         self.assertTrue(hy_port._ranking_selection("rank_2_page_25_of_26"))
@@ -1994,6 +2052,30 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                         self.assertEqual(calls.count(method), 1)
                     self.assertEqual(diagnostic["control_refusals"], {operation + "_" + suffix: 1})
                     self.assertEqual(rpc.clicks, [])
+
+    def test_control_point_terminal_refusals_are_generation_bound_and_never_send_input(self):
+        valid = [{"generation": 1, "refused": reason}
+                 for reason in sorted(adapter._CONTROL_POINT_REFUSALS)]
+        invalid = [{"generation": 2, "refused": "scope_lost"},
+                   {"generation": True, "refused": "scope_lost"},
+                   {"generation": 1, "refused": "unknown"},
+                   {"generation": 1, "refused": []},
+                   {"generation": 1, "refused": "scope_lost", "point": [20, 20]},
+                   {"refused": "scope_lost"}]
+        for grant, accepted in ([(value, True) for value in valid] +
+                                [(value, False) for value in invalid]):
+            with self.subTest(grant=grant):
+                rpc, diagnostic = GeneratedControlRPC(self.offers), {}
+                with self.session(rpc, diagnostic) as left:
+                    with patch.object(rpc, "control_point", return_value=grant) as point:
+                        reason = "explore_view" if accepted else "explore_action_receipt"
+                        with self.assertRaisesRegex(Refused, "^" + reason + "$"), left.actions["album"]():
+                            self.fail("terminal refusal authorized a pointer")
+                        point.assert_called_once_with(1)
+                label = grant["refused"] if accepted else "invalid"
+                self.assertEqual(diagnostic["control_refusals"], {"control_point_" + label: 1})
+                self.assertEqual(rpc.clicks, [])
+                self.assertNotIn("native_click_observed", diagnostic)
 
     def test_wrong_receipt_hit_or_unprojected_successor_never_accept(self):
         for fault in ("hit", "sender", "receipt_generation", "unknown_successor", "stale_successor"):
