@@ -2637,13 +2637,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shion-xfile"
-version = "0.1.0"
-dependencies = [
- "flate2",
-]
-
-[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2702,6 +2695,7 @@ dependencies = [
  "eluna_rs",
  "encoding_rs",
  "env_logger",
+ "flate2",
  "game_fs",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
@@ -2715,7 +2709,6 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 2.1.5",
  "serde_json",
- "shion-xfile",
  "siglus_assets",
  "siglus_key_recovery",
  "siglus_omv_decoder",

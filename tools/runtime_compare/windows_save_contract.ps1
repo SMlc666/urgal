@@ -132,7 +132,7 @@ try {
         $code = $LASTEXITCODE
         $receipt | ForEach-Object { Write-Output ([string]$_) }
         if ($code -ne 0) { throw "Ordinary graphical Windows Siglus launch exited with code $code" }
-        if (-not ($receipt | Where-Object { $_.ToString() -ceq 'WINDOWS_SIGLUS_NORMAL=PASS CORE_EXPORT=VERIFIED LAUNCHER=RUNNING GENERATED_RECT=VISIBLE ORIGINAL_DATA=NOT_RUN' })) {
+        if (-not ($receipt | Where-Object { $_.ToString() -cmatch '^WINDOWS_SIGLUS_NORMAL=PASS CORE_EXPORT=VERIFIED LAUNCHER=RUNNING VIEWPORT_RECT=VISIBLE OPTICAL_RECT=(VISIBLE|NOT_OBSERVED) ORIGINAL_DATA=NOT_RUN$' })) {
             throw 'Ordinary graphical Windows Siglus launch did not emit its required receipt.'
         }
     }

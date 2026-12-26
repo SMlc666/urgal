@@ -851,6 +851,34 @@ fn composite_siglus_sprite(
             let dst = py as usize * fb_stride + dst_x;
             let (source, _) = img.rgba[src..src + row_bytes].as_chunks::<4>();
             let (target, _) = fb[dst..dst + row_bytes].as_chunks_mut::<4>();
+            // Copy the proven opaque prefix of a wide clipped row in bulk.
+            // Stop at the first mixed block; the untouched tail keeps the
+            // exact blend/skip path without rescanning its alpha.
+            const ALPHA: u128 = 0xff00_0000_ff00_0000_ff00_0000_ff00_0000;
+            let opaque = if source.len() >= 32 && source[0][3] == 255 {
+                source
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .take_while(|pixels| {
+                        let rgba = u128::from_le_bytes(
+                            *pixels.as_flattened().first_chunk::<16>().unwrap(),
+                        );
+                        rgba & ALPHA == ALPHA
+                    })
+                    .count()
+                    * 4
+            } else {
+                0
+            };
+            let (source, target) = if opaque == 0 {
+                (source, target)
+            } else {
+                let (opaque_source, tail_source) = source.split_at(opaque);
+                let (opaque_target, tail_target) = target.split_at_mut(opaque);
+                opaque_target.copy_from_slice(opaque_source);
+                (tail_source, tail_target)
+            };
             for (d, s) in target.iter_mut().zip(source) {
                 match s[3] {
                     0 => (),
@@ -1353,6 +1381,71 @@ mod tests {
         expected[12] = [120, 35, 83, 255];
         expected[13] = [26, 51, 112, 211];
         assert_eq!(canvas.as_chunks::<4>().0, expected);
+    }
+
+    #[test]
+    fn wide_unscaled_rows_preserve_clipped_opaque_mixed_and_invalid_pixels() {
+        const IW: usize = 97;
+        const IH: usize = 6;
+        const W: usize = 95;
+        const H: usize = 7;
+        let mut image = RgbaImage {
+            width: IW as u32,
+            height: IH as u32,
+            center_x: 0,
+            center_y: 0,
+            rgba: (0..IW * IH)
+                .flat_map(|i| {
+                    let (x, y) = (i % IW, i / IW);
+                    let a = match (x, y) {
+                        (13, 3) => 128, // mixed in the first clipped block
+                        (75, 4) => 64,  // mixed only after a long opaque prefix
+                        (87, 4) | (_, 5) => 0,
+                        _ => 255,
+                    };
+                    [x as u8, (x * 3 + y) as u8, (x + y * 5) as u8, a]
+                })
+                .collect(),
+        };
+        let sprite = Sprite {
+            visible: true,
+            x: -5,
+            y: 2,
+            size_mode: SpriteSizeMode::Explicit {
+                width: 89,
+                height: 5,
+            },
+            src_clip: Some(ClipRect {
+                left: 3,
+                top: 1,
+                right: 92,
+                bottom: 6,
+            }),
+            dst_clip: Some(ClipRect {
+                left: 3,
+                top: 3,
+                right: 80,
+                bottom: 7,
+            }),
+            ..Sprite::default()
+        };
+        let base = [21, 32, 60, 188];
+        let mut output = base.repeat(W * H);
+        let mut expected = output.clone();
+        for y in 3..7 {
+            for x in 3..80 {
+                let i = ((y - 1) * IW + x + 8) * 4;
+                let p = (y * W + x) * 4;
+                let rgba = image.rgba[i..i + 4].try_into().unwrap();
+                expected[p..p + 4].copy_from_slice(&blend_rgba8(base, rgba, SpriteBlend::Normal));
+            }
+        }
+        composite_siglus_sprite(&mut output, W as u32, H as u32, &sprite, &image, 255);
+        assert_eq!(output, expected);
+        // The existing malformed-input guard must stay before any span copy.
+        image.rgba.pop();
+        composite_siglus_sprite(&mut output, W as u32, H as u32, &sprite, &image, 255);
+        assert_eq!(output, expected);
     }
 
     fn memo_test_image(red: u8, center_x: i32) -> RgbaImage {

@@ -417,7 +417,8 @@
           "tools/runtime_compare/windows_save_contract.ps1",
           "tools/runtime_compare/native/windows_client_pixels.py",
           "tools/runtime_compare/native/windows_game_input.py",
-          "tools/runtime_compare/test_windows_client_pixels.py"
+          "tools/runtime_compare/test_windows_client_pixels.py",
+          "tests/siglus/normal_launch_viewport_witness.gd"
         ]
       },
       "workflow_dispatch": true

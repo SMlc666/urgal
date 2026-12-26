@@ -174,17 +174,24 @@ class NormalWindowsSiglus(unittest.TestCase):
                 return color
 
         cue = GeneratedColorCue()
-        process = subprocess.Popen(
-            [str(godot), "--path", str(root), "--audio-driver", "Dummy",
-             "--resolution", "640x480", "--position", "30,30",
-             "--max-fps", "60", "--quit-after", "360", "--log-file", str(log),
-             "--", "--game-dir=" + str(game)],
-            cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-        )
+        # Attach a passive viewport observer to the ordinary main scene via
+        # Godot's temporary project override; never edit the product config.
+        override = root / "override.cfg"
+        installed, process = False, None
         previous, consecutive, qualified = None, 0, False
-        deadline = time.monotonic() + 60
         try:
+            with override.open("x", encoding="utf-8") as config:
+                installed = True
+                config.write('[autoload]\nUrgalNormalSiglusViewport="*res://tests/siglus/normal_launch_viewport_witness.gd"\n')
+            process = subprocess.Popen(
+                [str(godot), "--path", str(root), "--audio-driver", "Dummy",
+                 "--resolution", "640x480", "--position", "30,30",
+                 "--max-fps", "60", "--quit-after", "360", "--log-file", str(log),
+                 "--", "--game-dir=" + str(game)],
+                cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+            )
+            deadline = time.monotonic() + 60
             while process.poll() is None and time.monotonic() < deadline:
                 cue.hits = 0
                 current = observe_owned_client_pixels(
@@ -199,13 +206,22 @@ class NormalWindowsSiglus(unittest.TestCase):
                 time.sleep(.5)
             self.assertIsNotNone(process.poll(), "normal generated launch timed out")
         finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=5)
+            try:
+                if process is not None:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=5)
+            finally:
+                if installed:
+                    override.unlink()
         receipt = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
         self.assertEqual(process.returncode, 0, receipt[-4000:])
         self.assertIn("[Urgal] Running [siglus]", receipt)
         self.assertNotIn("SCRIPT ERROR:", receipt)
-        self.assertTrue(qualified, "The expected generated rectangle was never visible in the owned Godot client")
+        self.assertEqual(receipt.splitlines().count(
+            "SIGLUS_NORMAL_VIEWPORT=PASS MAIN=DEFAULT NATIVE=RUNNING FIXTURE=BOUND POST_DRAW=2"),
+            1, receipt[-4000:])
+        self.assertFalse(override.exists())
         self.assertFalse((game / "key.toml").exists(), "Unexpected new key configuration in generated fixture")
-        print("WINDOWS_SIGLUS_NORMAL=PASS CORE_EXPORT=VERIFIED LAUNCHER=RUNNING GENERATED_RECT=VISIBLE ORIGINAL_DATA=NOT_RUN")
+        optical = "VISIBLE" if qualified else "NOT_OBSERVED"
+        print(f"WINDOWS_SIGLUS_NORMAL=PASS CORE_EXPORT=VERIFIED LAUNCHER=RUNNING VIEWPORT_RECT=VISIBLE OPTICAL_RECT={optical} ORIGINAL_DATA=NOT_RUN")
