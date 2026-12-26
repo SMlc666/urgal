@@ -382,6 +382,25 @@
       },
       "workflow_dispatch": true
     },
+    "private_bundle": {
+      "pull_request": {
+        "branches": ["main"],
+        "paths": [
+          ".github/workflows/native-runtime-profile.yml",
+          ".github/workflows/platform-probes.yml",
+          ".github/workflows/verify-private-asset-release.yml",
+          "tools/ci_route.py",
+          "tools/ci_route_policy.json",
+          "tools/pack_private_assets.py",
+          "tools/private_release_assets.py",
+          "tools/private_release_assets_requirements.txt",
+          "tools/runtime_compare/stage_entis_original.py",
+          "tools/runtime_compare/stage_hy_original.py",
+          "tools/test_ci_route.py",
+          "tools/test_private_release_assets.py"
+        ]
+      }
+    },
     "windows_siglus": {
       "pull_request": {
         "paths": [

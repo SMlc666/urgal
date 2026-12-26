@@ -184,6 +184,42 @@ dispatch inputs. The existing private `bundle-01-20261223` is Siglus and
 cannot be selected as Hy or Entis; the new bundle must already exist and
 its manifest secret must be provisioned before dispatch.
 
+The owner-local packer reuses those exact plaintext pins and the existing
+pinned Python archive dependencies. Install the dependencies before entering
+any password (Python 3.12, in a clean venv). Then run from a trusted checkout:
+
+```sh
+python3.12 -m venv .private-pack-venv
+.private-pack-venv/bin/python -m pip --isolated install --only-binary=:all: --require-hashes -r tools/private_release_assets_requirements.txt
+.private-pack-venv/bin/python -I tools/pack_private_assets.py hy /local/exact-hy.zip ./hy-sealed
+.private-pack-venv/bin/python -I tools/pack_private_assets.py entis /local/exact-entis.zip ./entis-sealed
+```
+
+On Windows use `py -3.12 -m venv .private-pack-venv` and
+`.private-pack-venv\Scripts\python.exe` instead. Supply the original ZIP you
+already hold, not a downloaded URL or an unpacked/repacked directory. The
+packer asks twice for the **existing** asset password on the terminal without
+echo; it refuses the echo fallback. It stores a single encrypted `payload.zip`
+member directly into 480 MiB ciphertext volumes, hashes and decrypts to a
+streaming hash without writing any plaintext copy, and publishes only the
+verified parts and manifest in a new output directory. Allow free space about
+the original ZIP size plus 64 MiB. It neither uploads nor contacts any service.
+Keep the printed `manifest_sha256` for the corresponding Actions secret above.
+
+If you choose to upload locally using GitHub CLI, first confirm the fixed
+repository is still private, then explicitly create the matching new Release.
+For Hy, in a POSIX shell, for example:
+
+```sh
+test "$(gh repo view SMlc666/urgal-private-assets --json visibility --jq .visibility)" = PRIVATE &&
+  gh release create bundle-hy-sr-v1 --repo SMlc666/urgal-private-assets --title 'Hy encrypted bundle' --notes 'Encrypted bundle and manifest' ./hy-sealed/manifest.json ./hy-sealed/bundle-hy.7z.part[0-9][0-9]
+```
+
+For Entis use `bundle-entis-yosuga-v1`, `./entis-sealed/manifest.json` and
+`./entis-sealed/bundle-entis.7z.part[0-9][0-9]`. Never supply the raw ZIP or
+password to the Release, and do not overwrite a previously verified Release.
+The existing password in the Actions secret must match the one entered locally.
+
 The same bounded private Release transport fetches the selected verified
 ZIP directly into the Windows capture runner's private temporary directory,
 using the existing read-only PAT and password only in the preparation
@@ -242,8 +278,9 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/runtime_compare/native/windows_client_pixels.py`: shared passive Windows optical sampling of exposed owned client points with matching client/screen reads, actual geometry and process identity; no input, recorded imagery, renderer timestamp or semantic title claim.
 - `tools/runtime_compare/test_windows_client_pixels.py`: generated ownership, geometry, clipping, color disagreement, stale-source and non-uniformity controls for the passive optical witness; real Windows positive/flat/covered generated windows also exercised in the existing normal-launch bridge tests.
 - `tools/private_release_assets.py`: owner/main-only private Release transport, bounded exact ciphertext and raw ZIP verification, and private atomic staging; no artifact/cache upload.
+- `tools/pack_private_assets.py`: owner-local offline packer for the fixed Hy/Entis ZIP pins; secure terminal-only password, direct encrypted volumes, streaming roundtrip hash and manifest; no network/upload or raw output.
 - `tools/private_release_assets_requirements.txt`: reviewed binary-wheel hashes for the private verification workflow's stock 7z decoder and its dependencies on Ubuntu/Windows x86_64.
-- `tools/test_private_release_assets.py`: generated AES/header-encrypted fixture, mocked GitHub transport, redirect credential, integrity and cleanup controls; no network or proprietary assets.
+- `tools/test_private_release_assets.py`: generated AES/header-encrypted fixture, offline packer roundtrip, mocked GitHub transport, redirect credential, integrity and cleanup controls; no network or proprietary assets.
 
 - `tools/run_hy_desktop_mode_x11.sh`: Runtime CI launches the ordinary generated Hy desktop-mode test in a bounded Xvfb session with a real Openbox window manager and validates the actual owned X11 window state and client geometry. Cleans up its own fixture and window manager, requires the native success marker, and uses no original game or external display. Run `GODOT_BIN=/path/to/pinned/godot bash tools/run_hy_desktop_mode_x11.sh` after the native asset-free build with signed Noble `xvfb`, `xauth`, `openbox`, and `x11-utils`.
 

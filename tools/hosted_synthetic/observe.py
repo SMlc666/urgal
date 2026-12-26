@@ -141,6 +141,28 @@ def leader_running(process):
     return state is None
 
 
+def fixture_binding_failure(process, receipt_fd):
+    """Bounded generated-child status without reaping its group anchor."""
+    child, status = "unknown", "none"
+    try:
+        state = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if state is None:
+            child = "running"
+        elif state.si_pid == process.pid and 0 <= state.si_status <= 255:
+            kind = {os.CLD_EXITED: "exited", os.CLD_KILLED: "killed",
+                    os.CLD_DUMPED: "dumped"}.get(state.si_code)
+            if kind is not None:
+                child, status = kind, str(state.si_status)
+    except OSError:
+        pass
+    marker = b"FIXTURE_READY\n"
+    try:
+        ready = str(int(os.pread(receipt_fd, len(marker), 0) == marker))
+    except OSError:
+        ready = "unknown"
+    return f"child={child} status={status} ready={ready}"
+
+
 def owned_anchor(process):
     running = leader_running(process)
     if os.getpgid(process.pid) != process.pid or os.getsid(process.pid) != process.pid:

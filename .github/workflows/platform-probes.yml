@@ -57,6 +57,18 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tools -p test_ci_route.py
           python3 -B tools/ci_route.py platform
+      - name: Verify generated private Release packer and transport
+        if: steps.select.outputs.private_bundle == 'true'
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d -- "$RUNNER_TEMP/urgal-private-controls.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          /usr/bin/python3 -m venv "$work/venv"
+          timeout --kill-after=5s 90s "$work/venv/bin/python" -m pip --isolated install \
+            --index-url https://pypi.org/simple --disable-pip-version-check --no-cache-dir \
+            --only-binary=:all: --require-hashes -r tools/private_release_assets_requirements.txt
+          timeout --kill-after=5s 60s "$work/venv/bin/python" -I -B -m unittest discover \
+            -s tools -p test_private_release_assets.py
 
   hy-native:
     needs: route

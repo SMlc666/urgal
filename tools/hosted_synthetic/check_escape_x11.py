@@ -194,6 +194,7 @@ def run(root, mouse=False, target=TARGET, *, focus_loss=False):
                 break
             time.sleep(.02)
         if xid is None:
+            print("SYNTHETIC_ESCAPE_BIND=" + obs.fixture_binding_failure(proc, fd.fileno()), flush=True)
             raise ValueError("fixture_unbound")
         obs.command(["xdotool", "windowfocus", "--sync", str(xid)]).check_returncode()
         window = OwnedOpeningWindow(os.environ["DISPLAY"], xid, 24, "port", proc.pid, exact_focus=True)
