@@ -231,13 +231,25 @@ It verifies the transit, rewraps with the existing asset password, uploads a
 new fixed-tag private draft and verifies the complete remote encrypted ZIP
 before publishing. It removes only the known verified transit draft after
 successful publication. A refusal preserves remote drafts for review; never
-rerun blindly or overwrite an existing Release. The runner does not download
-from Drive, use a public artifact, expose a password, or launch a game. After
+rerun blindly or overwrite an existing Release. The default transit source
+does not contact Drive. Neither source uses a public artifact, exposes a
+password, or launches a game. After
 verification, read the final private manifest SHA-256 independently and set
 the corresponding manifest-pin secret. Revoke the temporary credential and
 remove the one-time transit secrets. This mode is off by default and requires
 a separate owner-authorized transfer, explicit confirmation and temporary
 credentials; regular verify/launch modes are mutually exclusive with it.
+
+When the owner separately authorizes the exact file from their connected
+Drive, select `seed_bundle=hy|entis`, `seed_source=gdown`, and `confirm=true`.
+Set `URGAL_PRIVATE_ASSETS_DRIVE_FILE_ID` to that raw file ID as a one-time
+Actions secret. This direct mode does not need any transit secrets or upload:
+it downloads that one ID in a bounded, quiet gdown process with no cookies
+or access to the runner's private credentials. It refuses all bytes except
+the bundle's fixed size and SHA-256, then uses the same encrypted draft and
+remote round-trip verification before publishing. Remove the one-time Drive
+ID secret and revoke the temporary write credential after the run. Do not
+enter the ID as a dispatch input or commit it to the repository.
 
 The same bounded private Release transport fetches the selected verified
 ZIP directly into the Windows capture runner's private temporary directory,
@@ -298,8 +310,9 @@ exercise SAF, or claim Siglus is playable on mobile.
 - `tools/runtime_compare/test_windows_client_pixels.py`: generated ownership, geometry, clipping, color disagreement, stale-source and non-uniformity controls for the passive optical witness; real Windows positive/flat/covered generated windows also exercised in the existing normal-launch bridge tests.
 - `tools/private_release_assets.py`: owner/main-only private Release transport, bounded exact ciphertext and raw ZIP verification, and private atomic staging; no artifact/cache upload.
 - `tools/pack_private_assets.py`: owner-local offline packer for the fixed Hy/Entis ZIP pins; secure terminal-only password, direct encrypted volumes, streaming roundtrip hash and manifest; no network/upload or raw output.
-- `tools/private_release_seed.py`: one-time owner-approved encrypted transit and verified private draft rewrap/publish only; existing exact ZIP pins, separate temporary credential/key, no public artifact, no original download or launch.
+- `tools/private_release_seed.py`: one-time owner-approved private draft seeding from encrypted transit or a pinned Drive ZIP via gdown, with a temporary write credential and verified remote round trip; no public artifact or game launch.
 - `tools/private_release_assets_requirements.txt`: reviewed binary-wheel hashes for the private verification workflow's stock 7z decoder and its dependencies on Ubuntu/Windows x86_64.
+- `tools/private_release_gdown_requirements.txt`: hash-pinned public binary wheels for the explicit owner/main gdown seed route on Ubuntu x86_64, installed before granting the step access to secrets; no original asset or credential material.
 - `tools/test_private_release_assets.py`: generated AES/header-encrypted fixture, offline packer roundtrip, mocked GitHub transport, redirect credential, integrity and cleanup controls; no network or proprietary assets.
 
 - `tools/run_hy_desktop_mode_x11.sh`: Runtime CI launches the ordinary generated Hy desktop-mode test in a bounded Xvfb session with a real Openbox window manager and validates the actual owned X11 window state and client geometry. Cleans up its own fixture and window manager, requires the native success marker, and uses no original game or external display. Run `GODOT_BIN=/path/to/pinned/godot bash tools/run_hy_desktop_mode_x11.sh` after the native asset-free build with signed Noble `xvfb`, `xauth`, `openbox`, and `x11-utils`.
