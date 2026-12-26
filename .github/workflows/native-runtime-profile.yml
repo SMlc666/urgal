@@ -1266,7 +1266,7 @@ jobs:
               }
               if ($hyTitleExplore) {
                 if ($privateHy) {
-                  & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec" --control-catalog
+                  & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec" --control-identities
                   exit $LASTEXITCODE
                 }
                 $references = Join-Path $build 'Release/urgal_hy_first_l_refs.dll'

@@ -5,6 +5,7 @@ extends SceneTree
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
 const TitleFixture := preload("res://tests/kogado_hy/fixture_title_dfm.gd")
 const ChoiceFixture := preload("res://tests/kogado_hy/fixture_owned_choice.gd")
+const RankingFixture := preload("res://tests/kogado_hy/test_hy_local_ranking.gd")
 const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.gd")
 const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_channel.gd")
 const RhythmWindow := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_window.gd")
@@ -29,7 +30,9 @@ var _title_discovery_exercised := false
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() == 2 and args[0] == "--test-owned-rhythm-window":
+	if args == PackedStringArray(["--test-owned-ranking-fields"]):
+		call_deferred("_run_owned_ranking_fields")
+	elif args.size() == 2 and args[0] == "--test-owned-rhythm-window":
 		call_deferred("_run_rhythm_window_fixture", args[1])
 	elif not args.is_empty() and args[0] == "--generated-hy-title-channel-v1":
 		call_deferred("_run_title_channel", args.slice(1))
@@ -303,7 +306,21 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 			if node.name == "TitleOption":
 				node.props.merge({"OffsetX": 209, "OffsetY": 105}, true)
 			elif node.name == "TitleLoad":
-				node.props.merge({"OffsetX": 453, "OffsetY": 361, "Enabled": system_menus != "disabled"}, true)
+				node.props.merge({"OffsetX": 453, "OffsetY": 361, "Enabled": system_menus not in ["disabled", "identity_disabled"]}, true)
+		if system_menus.begins_with("identity_"):
+			# Raw field names independent of the bitmap resource names.
+			match node.name:
+				"TitleStart": node.name = "BtnStart"
+				"TitleFree": node.name = "BtnFreePlay"
+				"OwnedGalleryEntry": node.name = "BtnAlbum"
+				"TitleLoad": node.name = "BtnLoad"
+				"TitleRanking":
+					if system_menus == "identity_ranking":
+						node.name = "BtnRanking"
+						node.props.merge({"OffsetX": 100, "OffsetY": 335}, true)
+				"TitleOption":
+					node.name = "BtnConfig"
+					node.props.Text = "FixtureRenamedOption.png"
 	var song_form := preload("res://tests/kogado_hy/fixture_extra_forms.gd").get_form("TSongSelectMenu")
 	if selector_variant >= 0:
 		for node: Dictionary in song_form.children[0].children:
@@ -359,12 +376,29 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 	if not system_menus.is_empty():
 		var runtime := preload("res://tests/kogado_hy/fixture_runtime_forms.gd")
 		var config := runtime.config()
+		var field_collision := {}
 		for node: Dictionary in config.children:
 			if node.name == "BGMVBtnL":
-				node.props.merge({"OffsetX": 338, "OffsetY": 95, "Enabled": system_menus != "disabled"}, true)
+				node.props.merge({"OffsetX": 338, "OffsetY": 95,
+					"Enabled": system_menus not in ["disabled", "identity_disabled"]}, true)
+				if system_menus == "identity_alias":
+					node.name = "RenamedGainControl" # Same command and bitmap, a different raw field.
+				elif system_menus == "identity_collision":
+					field_collision = node.duplicate(true)
+					field_collision.name = "bgmvbtnl"
+			elif node.name == "VoiceVBtnR" and system_menus == "identity_disabled":
+				node.props.Visible = false
+		if not field_collision.is_empty():
+			config.children.append(field_collision)
+		if system_menus == "identity_obscured":
+			config.children.append({"class": "THyRGBBtn", "name": "UnknownOverlay", "props": {
+				"Parent": "ConfigPanel", "OffsetX": 338, "OffsetY": 95, "SizeX": 11, "SizeY": 12,
+				"OnClick": "UnknownFixtureClick"}})
 		stream.store_buffer(TitleFixture.serialize(config))
 		var save := runtime.save()
 		stream.store_buffer(TitleFixture.serialize(save))
+	if system_menus == "identity_ranking":
+		stream.store_buffer(TitleFixture.serialize(RankingFixture._form()))
 	stream.close()
 	var button := UrgalSurface.new(46, 66, Color.AQUA).image.save_png_to_buffer()
 	var art := {
@@ -433,7 +467,7 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 		var save_art := runtime.SaveArt.new()
 		for key: String in ["SaveLoadScreen", "SaveSaveBtn", "SaveLoadBtn", "SaveCloseBtn", "SaveScrollUp", "SaveScrollDown", "SaveSelect", "SaveScrollBar"]:
 			art[key] = save_art.read_entry(key)
-		art.merge({"TitleLoad": button, "TitleOption": button,
+		art.merge({"TitleLoad": button, "TitleOption": button, "FixtureRenamedOption": button,
 			"CfgBack": UrgalSurface.new(640, 480, Color.BEIGE).image.save_png_to_buffer(),
 			"CfgParts": UrgalSurface.new(552, 224, Color.TEAL).image.save_png_to_buffer(),
 			"CfgMesBox": UrgalSurface.new(92, 20, Color.ORANGE).image.save_png_to_buffer()})
@@ -441,6 +475,15 @@ static func _make_title_offer_fixture(game: String, free_enabled: bool, delayed 
 		star.fill_rect(Rect2i(0, 0, 220, 480), Color.BLACK)
 		star.fill_rect(Rect2i(440, 0, 200, 480), Color.WHITE)
 		art["FadeMask11_Star"] = star.image.save_png_to_buffer()
+		if system_menus == "identity_badart":
+			art.erase("CfgParts")
+	if system_menus == "identity_ranking":
+		var ranking_art := RankingFixture._art()
+		for key: String in ranking_art.images:
+			if key.begins_with("Rank") or key.begins_with("FixtureBtn") or key in [
+					"FadeMask10_StripesN.bmp", "Wait", "FadeMask16_Noise.bmp"]:
+				art[key] = ranking_art.images[key]
+		art["TitleRanking"] = button
 	art.merge(extra_art, true)
 	_write_pack_entries(game.path_join("SR.pak"), art)
 	var song := game.path_join("Song/SR01")
@@ -510,7 +553,7 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	if args.is_empty() or args.size() > 3 \
 			or (args.size() == 3 and (args[1] not in ["--generated-rhythm-ready", "--generated-rhythm-disabled"]
 				or args[2] not in ["--generated-album-open", "--generated-album-disabled"])) \
-			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled"]):
+			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled", "--generated-system-identity_open", "--generated-system-identity_disabled", "--generated-system-identity_alias", "--generated-system-identity_collision", "--generated-system-identity_obscured", "--generated-system-identity_badart", "--generated-system-identity_full", "--generated-system-identity_ranking", "--generated-system-identity_story"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -524,6 +567,12 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	var local_choices := args.size() == 2 and args[1] == "--generated-story-choices"
 	var album := args[-1].trim_prefix("--generated-album-") if args.size() >= 2 and args[-1].begins_with("--generated-album-") else ""
 	var system_menus := args[1].trim_prefix("--generated-system-") if args.size() == 2 and args[1].begins_with("--generated-system-") else ""
+	var identity_story := system_menus == "identity_story"
+	if identity_story:
+		system_menus = "identity_open"
+	if system_menus == "identity_full":
+		rhythm = "ready"
+		album = "open"
 	_make_title_offer_fixture(game, true, not local_choices, 0, false, true, rhythm, album, -1, {}, system_menus)
 	if local_choices:
 		_write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture.local_image())
@@ -531,12 +580,12 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 		var ini := FileAccess.open(game.path_join("SR.ini"), FileAccess.WRITE)
 		ini.store_string("[SR]\nUserTextSpeed=0\n")
 		ini.close()
-	elif args.size() == 2 and rhythm.is_empty() and album.is_empty() and system_menus.is_empty():
+	elif identity_story or (args.size() == 2 and rhythm.is_empty() and album.is_empty() and system_menus.is_empty()):
 		var text := "Read."
 		var prefix := PackedByteArray()
 		if args[1] == "--generated-story-event_budget":
 			text = "x".repeat(180)
-		elif args[1] == "--generated-story-repeat":
+		elif identity_story or args[1] == "--generated-story-repeat":
 			# CLEAR; PUSH 1; TEXT; WAIT; relative jump to CLEAR.
 			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
 			prefix.encode_s32(14, -12)
@@ -1334,6 +1383,83 @@ func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
 		"Different authored eligibility let the same walker discover different first successor edges")
 	if failures == before:
 		print("HY_OWNED_POINTER_CONTINUATION=PASS layouts=2")
+
+
+# Synthetic records are created only in this generated test, via the
+# production score API. The ordinary owned child remains fresh-save-only.
+func _run_owned_ranking_fields() -> void:
+	root.size = Vector2i(640, 480)
+	var temp := DirAccess.create_temp("urgal-generated-ranking-fields")
+	if temp == null:
+		quit(2)
+		return
+	var folder := temp.get_current_dir()
+	var game := folder.path_join("game")
+	_make_title_offer_fixture(game, true, true, -1, false, true, "", "", -1, {}, "identity_ranking")
+	for i in range(12):
+		var code := "AA%02d" % (i + 1)
+		var song := game.path_join("Song").path_join(code)
+		DirAccess.make_dir_recursive_absolute(song)
+		RankingFixture._pack(song.path_join("Song.pak"), {
+			"SONG.ID": ("Ver1.02\r\n%s\r\n-\r\n-\r\n-\r\n-\r\n-\r\n-\r\n" % code).to_ascii_buffer(),
+			"songname.png": UrgalSurface.new(172, 32, Color.CORAL).image.save_png_to_buffer()})
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = folder.path_join("saves")
+	root.add_child(host)
+	if not host.boot_game_dir(game).ok:
+		quit(2)
+		return
+	var player := host.active_player as KogadoHyMainPlayer
+	for i in range(12):
+		var code := "AA%02d" % (i + 1)
+		_check(player.system_data.record_song_score(code, 1, 100 + i), "Generated Normal score")
+	_check(player.system_data.record_song_score("AA01", 0, 10), "Generated Easy score")
+	_check(player.system_data.record_song_score("AA02", 2, 15), "Generated Hard score")
+	var source := FileAccess.get_sha256(game.path_join("FixtureRuntime.exe"))
+	var session := OwnedPointerSession.new(host, Callable(), 7000, false, false, false, false,
+		true, Callable(), Callable(), true, false, false, source)
+	var offer := {}
+	var deadline := Time.get_ticks_msec() + 5000
+	while Time.get_ticks_msec() < deadline:
+		offer = session.observe()
+		if not offer.is_empty():
+			break
+		await process_frame
+	var actions := [
+		["ttitlemenu.btnranking", "rank_1_page_0_of_2"],
+		["tsongrankingmenu.btnfwd", "rank_1_page_1_of_2"],
+		["tsongrankingmenu.btnback", "rank_1_page_0_of_2"],
+		["tsongrankingmenu.btneasy", "rank_0_page_0_of_2"],
+		["tsongrankingmenu.btnfwd", "rank_0_page_1_of_2"],
+		["tsongrankingmenu.btnhard", "rank_2_page_0_of_2"],
+		["tsongrankingmenu.btnexit", ""]]
+	for step in actions.size():
+		var action: String = actions[step][0]
+		var selection: String = actions[step][1]
+		if offer.is_empty() or not offer.get("candidates", PackedStringArray()).has(action):
+			_check(false, "Current Ranking component not offered: " + action)
+			break
+		if step == 1:
+			_check(not offer.candidates.has("tsongrankingmenu.btnnormal") and not offer.candidates.has("tsongrankingmenu.btnback"),
+				"Selected callback/no-op and disabled edge have no raw command")
+		if step == 2:
+			_check(not offer.candidates.has("tsongrankingmenu.btnfwd"), "Terminal page cannot navigate farther")
+		var receipt := await session.submit(offer.ticket, action)
+		var state := {"scene": "title"} if selection.is_empty() else {"scene": "ranking", "selection": selection}
+		_check(receipt == {"kind": "action", "accepted": action, "state": state}, "Actual Ranking release: " + action)
+		if receipt.get("kind") != "action":
+			break
+		offer = session.observe()
+	_check(player.config_state.rank == 1, "Local Ranking tabs preserve configured difficulty")
+	_check(player.app_state == player.AppState.TITLE and not offer.is_empty() and offer.state == {"scene": "title"},
+		"Actual Wait/Noise terminal unlocks Title")
+	host.stop_game()
+	host.free()
+	await process_frame
+	temp = null
+	if failures == 0:
+		print("HY_OWNED_RANKING_FIELDS=PASS actions=7")
+	quit(0 if failures == 0 else 1)
 
 
 func _check_stale_rhythm_offer(host: UrgalLauncher) -> void:

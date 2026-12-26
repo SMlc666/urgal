@@ -401,13 +401,18 @@ pump. Every complete walk still validates visibility, bounds, membership
 and routing; an unrelated changing ornament or another moving button does
 not retire this semantic lease. Candidate points are taken from the latest
 closed view. The watch consumes its generation and only yields a **private
-pointer candidate** after a new same-binding closed pump with the exact
-selected point. A later observed selected-center change retires that
+pointer candidate** after a new same-binding closed pump with the exact selected point stable
+across its entry and return. Before the pointer is delivered, that new
+closed arm view may update a center that moved since the preceding
+offer; the old location is never sent. A later observed selected-center change retires that
 armed pointer even if its center subsequently returns; a new view, not
 an old hit, is needed. The story/VM witness below remains unchanged. A clipped
 center is not a hit: an
-independently observed change to the native hit route and matching
-client cursor, closed in a subsequent pump, are required. No method is
+independently observed native hit route and matching client cursor,
+closed in a subsequent idle pump, are required. An already matching
+native idle hover also qualifies: the current selected point, binding
+and independent catalog are rechecked; no old callback can authorize
+the gesture. A held input cannot create this idle-hit receipt. No method is
 called or input submitted by this producer. Only the requested distinct
 Sender/receiver/field/method on the ordinary release stack with closed
 bridge and pump yields `native_click_observed`.
@@ -462,3 +467,27 @@ selected pointer candidate. The scoped lease accepts those cases while
 selected motion, binding changes, missing controls and wrong native
 hit paths still refuse. A further stock run must establish whether
 this defect explains the actual observed failure.
+
+The subsequent stock title run closed one independently matched Album
+action and fresh successor, but still recorded three control-point
+timeouts and one native-hit timeout. The generated already-hovered
+selected-button control demonstrates a separate false refusal in the
+old mandatory hover-transition rule; the new rule requires a fresh
+closed idle hit, even when that exact native route is already present.
+It still rejects a held input, wrong route or stale identity and needs
+the ordinary click bridge. Whether this is the particular stock
+hit timeout must be tested, not assumed.
+
+A further generated typed-title control moves only the selected center
+between the preceding semantic view and the next arm pump, where it is
+stable across both samples. The old arm discarded the lease even though
+no pointer had been delivered. The new arm returns only the newly closed
+point; a change *within* the arm pump, a changed catalog/binding, or
+movement after arming still retires the candidate. The stock UI's common
+geometry recursion at `4D7844` adds the actual `+68/+6c` and follows
+`+2c`; `4D7F30` checks half-open `+70/+74` bounds and invokes the
+transparency test at `4D7E9C`. Title-specific hover callbacks `442E30`
+and `442E9C` update the form's focus tag at `+d0`, not the geometry.
+This evidence supports runtime geometry and the closed native hit,
+rather than guessed title coordinates or a claim that stock controls
+are known to move at the observed timeout.

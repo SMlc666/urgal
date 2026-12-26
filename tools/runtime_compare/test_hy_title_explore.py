@@ -1215,7 +1215,7 @@ while True:
                 self.assertEqual(result["results"][0], {"path": (), "status": "pass", "first": None})
                 self.assertEqual(result["status"], "not_run")
                 if rotates:
-                    self.assertEqual(result["results"][1]["first"], {"kind": "explore_view"})
+                    self.assertEqual(result["results"][1]["first"], {"kind": "explore_view", "side": "left", "replay_at": ()})
                     self.assertEqual(self.diag["original_failure"]["reason"], "offer_changed")
                     dispatch.assert_not_called()
                 else:
@@ -1670,6 +1670,232 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             finally:
                 self.assertTrue(waiter.reap_after_close())
 
+    def test_raw_profile_is_explicit_and_rejects_unmatched_adapter_or_media(self):
+        raw = adapter.title_profile("1" * 40, control_identity=True)
+        self.assertEqual(raw["left"], adapter.CONTROL_IDENTITY_LEFT)
+        self.assertEqual(raw["right"]["adapter"], hy_port.HY_CONTROL_IDENTITY_ADAPTER)
+        self.assertEqual(raw["events"], hy_port._HY_POINTER_EVENTS)
+        for profile, mode in ((raw, False),
+                              ({**raw, "right": {**raw["right"], "adapter": hy_port.HY_POINTER_ADAPTER}}, True),
+                              ({**raw, "events": hy_port._HY_ACTION_EVENTS}, True)):
+            with self.subTest(mode=mode), patch.object(adapter, "verified_runtime") as native:
+                with self.assertRaises(Refused):
+                    with adapter.start_hy_original_control("generated", profile, lambda _: None,
+                                                           control_identity=mode):
+                        self.fail("unmatched raw profile admitted")
+                native.assert_not_called()
+
+    def test_raw_native_current_identity_policy_and_story_remain_partial(self):
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        title, config, story = ("title", "none"), ("config", "none"), ("story_wait", "none")
+        fields = {title: {"ttitlemenu.btnconfig": config, "ttitlemenu.btnexit": title,
+                          "ttitlemenu.btnnetranking": title, "ttitlemenu.btnstart": story},
+                  config: {"tconfigmenu.bgmvbtnl": config, "tconfigmenu.voicevbtnr": config,
+                           "tconfigmenu.dispfullbtn": config, "tconfigmenu.dispwindowbtn": config,
+                           "tconfigmenu.btnexit": title},
+                  story: {"tsubwinunit.meswinmousedown": story}}
+        rpc = GeneratedControlRPC(fields)
+        # The raw lane does not depend on the old per-action semantic aliases.
+        with patch.object(adapter, "_CONTROL_NAMES", {}), self.session(rpc) as left:
+            self.assertEqual(left.observe()["enabled"], sorted(fields[title]))
+            self.assertNotIn("ttitlemenu.btnexit", left.actions)
+            self.assertNotIn("ttitlemenu.btnnetranking", left.actions)
+            with left.actions["ttitlemenu.btnconfig"]():
+                self.assertEqual(left.observe()["enabled"], sorted(fields[config]))
+                self.assertNotIn("tconfigmenu.dispfullbtn", left.actions)
+                self.assertNotIn("tconfigmenu.dispwindowbtn", left.actions)
+                old = left.actions["tconfigmenu.bgmvbtnl"]
+            with old():
+                pass
+            with self.assertRaises(Refused), old():
+                self.fail("old native raw generation retargeted a new occurrence")
+            with left.actions["tconfigmenu.voicevbtnr"]():
+                pass
+            with left.actions["tconfigmenu.btnexit"]():
+                pass
+            with left.actions["ttitlemenu.btnstart"]():
+                self.assertEqual(left.observe()["enabled"], ["advance"])
+                self.assertEqual(set(left.actions), {"advance"})
+                self.assertFalse(left.observe()["catalog_complete"])
+                advance = left.actions["advance"]
+            with advance():
+                self.assertEqual(left.observe()["enabled"], ["advance"])
+            with self.assertRaises(Refused), advance():
+                self.fail("stale manual-wait action retargeted a later occurrence")
+        self.assertEqual(rpc.clicks, ["ttitlemenu.btnconfig", "tconfigmenu.bgmvbtnl",
+                                      "tconfigmenu.voicevbtnr", "tconfigmenu.btnexit", "ttitlemenu.btnstart",
+                                      "tsubwinunit.meswinmousedown"])
+
+    def test_raw_semantic_wait_advance_uses_both_native_handlers_and_requires_fresh_receipt(self):
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        story = ("story_wait", "none")
+        for identity in sorted(adapter._STORY_IDS):
+            for fault in (None, "advance_callback_only", "stale_successor"):
+                with self.subTest(identity=identity,fault=fault):
+                    rpc, diagnostic = GeneratedControlRPC({story:{identity:story}},fault=fault),{}
+                    rpc.state = story
+                    with patch.object(adapter,"_CONTROL_NAMES",{}), self.session(rpc,diagnostic) as left:
+                        self.assertEqual(left.observe()["enabled"],["advance"])
+                        self.assertEqual(set(left.actions),{"advance"})
+                        if fault:
+                            with self.assertRaises(Refused), left.actions["advance"]():
+                                self.fail("unbound raw story receipt accepted")
+                            self.assertEqual(diagnostic.get("fresh_successor_observed",0),0)
+                        else:
+                            with left.actions["advance"]():
+                                self.assertEqual(left.observe()["state"]["fields"],
+                                                 {"scene":"story_wait","selection":"none"})
+                            self.assertEqual(diagnostic["native_advance_observed"],1)
+                    self.assertEqual(rpc.clicks,[identity])
+        for state, ids in (({"scene":"title","selection":"none"},["advance"]),
+                           ({"scene":"story_wait","selection":"none"},["tsubwinunit.unknown"]),
+                           ({"scene":"story_wait","selection":"none"},sorted(adapter._STORY_IDS))):
+            with self.assertRaises(Refused):
+                adapter._control_offer(dict(generation=1,candidates=ids,catalog_complete=False,state=state))
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_shared_explorer_native_contract_all_local_config_controls(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        title, config = ("title", "none"), ("config", "none")
+        # Independent native wire fixture declarations. No list of product
+        # dispatch methods and no right-side view copied as a reference.
+        fields = """advbtnnormalset animeoff animeon askipbtnl askipbtnr autoadvoff autoadvon
+        autofreeoff autofreeon bgmvbtnl bgmvbtnr btnexit effectnormal effectsimple fps30btn
+        fpsfullbtn fpsnosyncbtn keyvbtnl keyvbtnr mainvbtnl mainvbtnr mesboxbtnl mesboxbtnr
+        musicbtnnormalset placeoff placeon rankeasy rankhard ranknormal rearvbtnl rearvbtnr
+        sevbtnl sevbtnr speedbtnl speedbtnr sysbtnnormalset timingsound timingtimer voicevbtnl
+        voicevbtnr wordhiquality wordnormal wordoff dispfullbtn dispwindowbtn""".split()
+        fields = {"tconfigmenu." + field: title if field == "btnexit" else config for field in fields}
+        self.assertEqual(len(fields), 45)
+        open_config = "ttitlemenu.btnconfig"
+        unknown = "ttitlemenu.generatedunknown"
+        unknown_cfg = "tconfigmenu.generatedunknown"
+        offers = {title: {open_config: config, unknown: title, "ttitlemenu.btnexit": title,
+                          "ttitlemenu.btnnetranking": title},
+                  config: {**fields, unknown_cfg: config}}
+        live, native = [], []
+        @contextmanager
+        def left():
+            rpc = GeneratedControlRPC(offers)
+            native.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self, system="identity_open") as (project, game), \
+                patch.object(adapter, "_CONTROL_NAMES", {}):
+            source = sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest()
+            @contextmanager
+            def right():
+                with hy_port.start_hy_authored_control_identity_port(self.godot, self.profile, game,
+                        port_tree=self.profile["right"]["fingerprint"], dfm_source_sha=source, project=project) as port:
+                    live.append(port)
+                    yield port
+            report = explore(self.profile, left, right, max_depth=2, max_edges=44,
+                             prepare_right_first=True, continuous=True, report_extra_actions=True,
+                             prune_unpaired_actions=True)
+        allowed = set(fields) - {"tconfigmenu.dispfullbtn", "tconfigmenu.dispwindowbtn"}
+        expected = {(open_config,)} | {(open_config, name) for name in allowed}
+        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"},
+                         expected, report)
+        self.assertEqual(report["status"], "not_run", report) # Neither partial catalog is complete.
+        clicks = {name for rpc in native for name in rpc.clicks}
+        self.assertEqual(clicks, allowed | {open_config})
+        for path in ((unknown,), (open_config, unknown_cfg)):
+            self.assertIn({"path": path, "kind": "unsupported_action", "side": "right"},
+                          report["frontier"], report)
+            self.assertFalse(any(edge["path"] == path for edge in report["results"]), report)
+        for port in live:
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode, 0)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_shared_explorer_does_not_guess_field_alias(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        title, config = ("title", "none"), ("config", "none")
+        open_config, lower, voice = "ttitlemenu.btnconfig", "tconfigmenu.bgmvbtnl", "tconfigmenu.voicevbtnr"
+        offers = {title: {open_config: config}, config: {lower: config, voice: config}}
+        native = []
+        @contextmanager
+        def left():
+            rpc = GeneratedControlRPC(offers)
+            native.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self, system="identity_alias") as (project, game):
+            source = sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest()
+            right = partial(hy_port.start_hy_authored_control_identity_port, self.godot, self.profile, game,
+                            port_tree=self.profile["right"]["fingerprint"], dfm_source_sha=source, project=project)
+            report = explore(self.profile, left, right, max_depth=2, max_edges=2,
+                             prepare_right_first=True, continuous=True, report_extra_actions=True,
+                             prune_unpaired_actions=True)
+        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"},
+                         {(open_config,), (open_config, voice)}, report)
+        self.assertIn({"path": (open_config, lower), "kind": "unsupported_action", "side": "right"},
+                      report["frontier"], report)
+        self.assertFalse(any(edge["path"] == (open_config, lower) for edge in report["results"]), report)
+        self.assertNotIn(lower, [name for rpc in native for name in rpc.clicks])
+
+    def test_raw_ranking_checkpoint_validation(self):
+        self.assertTrue(hy_port._ranking_selection("rank_1_page_0_of_0"))
+        self.assertTrue(hy_port._ranking_selection("rank_2_page_25_of_26"))
+        for malformed in ("rank_3_page_0_of_0", "rank_1_page_1_of_0", "rank_1_page_2_of_2",
+                          "rank_1_page_0_of_27", "rank_01_page_0_of_0", "rank_1_page_00_of_0", None):
+            self.assertFalse(hy_port._ranking_selection(malformed))
+        state = dict(scene="ranking", selection="rank_2_page_1_of_2")
+        with self.assertRaises(Refused):
+            hy_port._hy_pointer_state(state, album_entry=True, rhythm_entry=True)
+        self.assertEqual(hy_port._hy_pointer_state(state, control_identity=True)["fields"], state)
+        self.assertEqual(hy_port.HyControlIdentityPort._FORMS["ranking"], "tsongrankingmenu")
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_shared_ranking_empty_page_entry_and_exit(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        title, ranking = ("title", "none"), ("ranking", "rank_1_page_0_of_0")
+        entry, exit_action = "ttitlemenu.btnranking", "tsongrankingmenu.btnexit"
+        unknown = "tsongrankingmenu.generatedunknown"
+        offers = {title: {entry: ranking}, ranking: {exit_action: title, unknown: ranking}}
+        native = []
+        @contextmanager
+        def left():
+            rpc = GeneratedControlRPC(offers)
+            native.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self, system="identity_ranking") as (project, game):
+            source = sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest()
+            right = partial(hy_port.start_hy_authored_control_identity_port, self.godot, self.profile, game,
+                            port_tree=self.profile["right"]["fingerprint"], dfm_source_sha=source, project=project)
+            report = explore(self.profile, left, right, max_depth=2, max_edges=2,
+                             prepare_right_first=True, continuous=True, report_extra_actions=True,
+                             prune_unpaired_actions=True)
+        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"},
+                         {(entry,), (entry, exit_action)}, report)
+        self.assertIn({"path": (entry, unknown), "kind": "unsupported_action", "side": "right"}, report["frontier"], report)
+        self.assertNotIn(unknown, [name for rpc in native for name in rpc.clicks])
+        self.assertEqual(report["status"], "not_run", report)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_ranking_generated_populated_pages_and_tabs(self):
+        from test_compare import ROOT, _HY_CHANNEL
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        project = ROOT.parent.parent
+        result = subprocess.run(
+            [str(self.godot), "--headless", "--audio-driver", "Dummy", "--path", str(project), "--script",
+             "res://" + _HY_CHANNEL.script, "--", "--test-owned-ranking-fields"],
+            cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
+        self.assertTrue(len(result.stdout) <= 8192 and result.returncode == 0
+                        and result.stdout.splitlines().count(b"HY_OWNED_RANKING_FIELDS=PASS actions=7") == 1
+                        and b"SCRIPT ERROR:" not in result.stdout and b"Parse Error:" not in result.stdout,
+                        "Generated populated Ranking owned component release did not settle")
+
     def test_fresh_click_and_successor_only_and_unknown_count(self):
         rpc, diagnostic = GeneratedControlRPC(self.offers), {}
         with self.session(rpc, diagnostic) as left:
@@ -1819,32 +2045,45 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
     def test_story_successor_explored_without_authored_route_on_actual_generated_port(self):
+        from hashlib import sha256
         from test_compare import _stage_hy_fixture
         self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
         story=("story_wait","none")
         offers={("title","none"):{"ttitlemenu.btnstart":story},
                 story:{"tsubwinunit.meswinmousedown":story}}
-        live,native=[],[]
-        @contextmanager
-        def left():
-            rpc=GeneratedControlRPC(offers)
-            native.append(rpc)
-            with self.session(rpc) as session:
-                yield session
-        with _stage_hy_fixture(self,story="repeat") as (project,game):
-            @contextmanager
-            def right():
-                with hy_port.start_hy_authored_pointer_port(self.godot,self.profile,game,
-                        port_tree=self.profile["right"]["fingerprint"],project=project,
-                        diagnostic=True,album_entry=True,rhythm_entry=True) as port:
-                    live.append(port)
-                    yield port
-            report=explore(self.profile,left,right,max_depth=2,max_edges=2,
-                           prepare_right_first=True,continuous=True,report_extra_actions=True)
-        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status")=="pass"},
-                         {("start",),("start","advance")},report)
-        self.assertEqual(report["status"],"not_run",report)
-        self.assertIn(["ttitlemenu.btnstart","tsubwinunit.meswinmousedown"],[rpc.clicks for rpc in native])
-        for port in live:
-            port.verify_retained_close()
-            self.assertEqual(port.proc.returncode,0)
+        for raw in (False, True):
+            with self.subTest(raw_identity=raw):
+                self.profile=adapter.title_profile("1"*40,control_catalog=not raw,control_identity=raw)
+                live,native=[],[]
+                @contextmanager
+                def left():
+                    rpc=GeneratedControlRPC(offers)
+                    native.append(rpc)
+                    with self.session(rpc) as session:
+                        yield session
+                fixture={"system":"identity_story"} if raw else {"story":"repeat"}
+                with _stage_hy_fixture(self,**fixture) as (project,game):
+                    @contextmanager
+                    def right():
+                        kwargs={"port_tree":self.profile["right"]["fingerprint"],"project":project}
+                        if raw:
+                            factory=hy_port.start_hy_authored_control_identity_port
+                            kwargs["dfm_source_sha"]=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+                        else:
+                            factory=hy_port.start_hy_authored_pointer_port
+                            kwargs.update(diagnostic=True,album_entry=True,rhythm_entry=True)
+                        with factory(self.godot,self.profile,game,**kwargs) as port:
+                            live.append(port)
+                            yield port
+                    report=explore(self.profile,left,right,max_depth=3,max_edges=3,
+                                   prepare_right_first=True,continuous=True,report_extra_actions=True,
+                                   prune_unpaired_actions=raw)
+                start="ttitlemenu.btnstart" if raw else "start"
+                self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status")=="pass"},
+                                 {(start,),(start,"advance"),(start,"advance","advance")},report)
+                self.assertEqual(report["status"],"not_run",report)
+                self.assertIn(["ttitlemenu.btnstart","tsubwinunit.meswinmousedown","tsubwinunit.meswinmousedown"],
+                              [rpc.clicks for rpc in native])
+                for port in live:
+                    port.verify_retained_close()
+                    self.assertEqual(port.proc.returncode,0)

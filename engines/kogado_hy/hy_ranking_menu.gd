@@ -26,6 +26,7 @@ var _page_art := {}
 var _system: HySystemData
 var _game_dir := ""
 var _codec: Object
+var _input_projection := []
 
 
 func bind(form: Dictionary) -> bool:
@@ -188,6 +189,7 @@ func open(game_dir: String, codec: Object, system: HySystemData, difficulty: int
 
 
 func close() -> void:
+	_input_projection.clear()
 	cancel_pointer()
 	_system = null
 	_codec = null
@@ -254,9 +256,22 @@ func paint(publish := true) -> bool:
 	for id: String in ACTIONS:
 		tree.set_state(id, {"hovered": hovered == id})
 	tree.paint(fb.surface, _load_asset)
+	var projection := fb.new_input_projection()
+	_input_projection = [projection, fb.get_instance_id(), tree.input_layout_revision, rank, page, page_count]
 	if publish:
-		fb.present()
+		fb.present_input_projection(projection)
 	return true
+
+
+func input_projection() -> int:
+	return 0 if _input_projection.is_empty() else _input_projection[0]
+
+
+func has_submitted_projection(fb: UrgalFramebuffer, system: HySystemData) -> bool:
+	return authored and _system != null and _system == system and renderer != null \
+		and is_instance_valid(fb) and fb == renderer.framebuffer and fb.is_visible_in_tree() \
+		and fb.submitted_input_projection > 0 and _input_projection == [
+			fb.submitted_input_projection, fb.get_instance_id(), tree.input_layout_revision, rank, page, page_count]
 
 
 func move(pos: Vector2i) -> bool:
@@ -291,28 +306,28 @@ func cancel_pointer(clear_hover := true) -> bool:
 
 # Callback acceptance is distinct from a button hit. Selected tab and
 # terminal page controls never play a cue; only successful transitions do.
-func activate(action: String) -> bool:
+func can_activate(action: String) -> bool:
 	if _system == null:
 		return false
 	var id: String = ACTIONS.find_key(action) if action in ACTIONS.values() else ""
 	if id.is_empty() or not tree.interactive(id):
 		return false
 	match action:
-		"exit":
-			return true
-		"back":
-			if page <= 0:
-				return false
-			page -= 1
-		"next":
-			if page + 1 >= page_count:
-				return false
-			page += 1
+		"exit": return true
+		"back": return page > 0
+		"next": return page + 1 < page_count
+		_: return TABS.find(id) != rank
+
+
+func activate(action: String) -> bool:
+	if not can_activate(action):
+		return false
+	match action:
+		"exit": return true
+		"back": page -= 1
+		"next": page += 1
 		_:
-			var next := TABS.find(id)
-			if next == rank:
-				return false
-			rank = next
+			rank = TABS.find(ACTIONS.find_key(action))
 			page = 0
 	_refresh_page()
 	return true

@@ -533,5 +533,120 @@ class GeneratedPipeCleanupTests(unittest.TestCase):
                 self.assertEqual(wire.waited, "exit_code" in outcome)
 
 
+class ConfirmedUnpairedPruningTests(unittest.TestCase):
+    """Only a current pair's known peer registry gap can save a restart."""
+
+    def run_pair(self, *, left=None, right=None, registry=None, complete=False, stale=False,
+                 refuse_close=False, continuous=True, prune=True, change_registry=False, **limits):
+        left = left if left is not None else {"title":["activate","unpaired","opaque.unmapped"], "settled":[]}
+        right = right if right is not None else {"title":["activate"],"settled":[]}
+        starts, closed, acts = [], [], []
+        counts = {"left":0,"right":0}
+        def factory(side):
+            @contextmanager
+            def open_session():
+                counts[side] += 1
+                starts.append(side)
+                graph = left if side == "left" else right
+                handlers = (registry(side, counts[side]) if registry else
+                            ({"activate","unpaired"} if side == "left" else {"activate"}))
+                class Session:
+                    header = {"schema":1,**_PROFILE[side],"status":"ready"}
+                    scene, seen = "title", 0
+                    def observe(self):
+                        self.seen += 1
+                        if change_registry and side == "right" and self.seen == 3:
+                            self.actions["unpaired"] = partial(self.act,"unpaired")
+                        if stale and side == "right" and self.seen == 2:
+                            raise Refused("explore_view")
+                        enabled = graph[self.scene]
+                        return {"state":_state(self.scene),"enabled":enabled,"terminal":not enabled and complete,
+                                "catalog_complete":complete}
+                    @contextmanager
+                    def act(self,name):
+                        self_outer.assertIn(name,graph[self.scene])
+                        acts.append((side,name))
+                        self.scene="settled"
+                        yield _stream(self.header,accepted_action(name),_state(self.scene),{"end":True})
+                    def verify_retained_close(self):
+                        self_outer.assertIn(side,closed)
+                        if refuse_close and side == "right":
+                            raise Refused("explore_action_receipt")
+                self_outer=self
+                session=Session()
+                session.actions={name:partial(session.act,name) for name in handlers}
+                try: yield session
+                finally: closed.append(side)
+            return open_session
+        report=explore(_PROFILE,factory("left"),factory("right"),continuous=continuous,
+                       report_extra_actions=True,prune_unpaired_actions=prune,**limits)
+        return report,starts,closed,acts
+
+    def test_known_peer_gap_preserves_unknown_and_avoids_reopening_for_unsupported(self):
+        old, opens, _, calls = self.run_pair(prune=False,max_edges=2,max_depth=1)
+        self.assertEqual(len(opens),6,old)
+        self.assertEqual(calls,[("left","activate"),("right","activate")])
+        report, opens, closes, calls = self.run_pair(max_edges=2,max_depth=1)
+        self.assertEqual(opens,["left","right"],report)
+        self.assertEqual(closes,["right","left"])
+        self.assertEqual(calls,[("left","activate"),("right","activate")])
+        self.assertEqual([r["path"] for r in report["results"]],[(),("activate",)])
+        self.assertEqual(report["status"],"not_run")
+        self.assertEqual(report["frontier"],[{"at":(),"kind":"unsupported_action","count":1},
+            {"path":("unpaired",),"kind":"unsupported_action","side":"right"}])
+        self.assertNotIn("opaque.unmapped",repr(report))
+        self.assertEqual(report["results"][1]["action_window_status"],"pass")
+
+    def test_partial_or_complete_missing_offer_with_peer_handler_is_not_pruned(self):
+        graph={"title":["unpaired"],"settled":[]}
+        for complete, reason in ((False,"action_catalog_incomplete"),(True,"action_missing")):
+            # A complete empty terminal differs at root. A known other
+            # peer offer isolates the action-missing check in that mode.
+            report,_,_,acts=self.run_pair(left=graph,right={"title":["other"] if complete else [],"settled":[]},
+                complete=complete,registry=lambda *_:{"unpaired","other"},max_edges=1,max_depth=1)
+            self.assertEqual(acts,[])
+            self.assertEqual(report["results"][-1]["first"],{"kind":reason,"side":"right"},report)
+            self.assertNotIn({"path":("unpaired",),"kind":"unsupported_action","side":"right"},report["frontier"])
+
+    def test_unstable_view_or_failed_cooperative_close_has_no_pruned_frontier(self):
+        for fault in ({"stale":True},{"refuse_close":True}):
+            report,_,_,acts=self.run_pair(left={"title":["unpaired"],"settled":[]},**fault,max_edges=0)
+            self.assertEqual(acts,[])
+            self.assertEqual(report["frontier"],[{"at":(),"kind":"blocked_branch"}],report)
+            self.assertEqual(report["status"],"not_run")
+
+    def test_pruned_registry_plan_is_replayed_not_assumed_constant(self):
+        def registry(side, ordinal):
+            return {"a","b","unpaired"} if side=="left" or ordinal>1 else {"a","b"}
+        report,_,_,acts=self.run_pair(left={"title":["a","b","unpaired"],"settled":[]},
+            right={"title":["a","b"],"settled":[]},registry=registry,max_edges=2,max_depth=1)
+        self.assertEqual(acts,[])
+        self.assertEqual([r["first"]["kind"] for r in report["results"][1:]],["replay_changed","replay_changed"],report)
+        self.assertIn({"path":("unpaired",),"kind":"unsupported_action","side":"right"},report["frontier"])
+
+    def test_changed_same_view_registry_does_not_send_retained_child(self):
+        report,_,_,acts=self.run_pair(change_registry=True,max_edges=2,max_depth=1)
+        self.assertEqual(acts,[])
+        self.assertEqual(report["results"][-1]["first"],{"kind":"action_view_changed"},report)
+        self.assertEqual(report["results"][-1]["path"],("activate",))
+
+    def test_budget_and_ambiguity_are_not_silently_consumed_or_pruned(self):
+        report,_,_,acts=self.run_pair(max_edges=0)
+        self.assertEqual(acts,[])
+        self.assertIn({"path":("activate",),"kind":"edge_limit"},report["frontier"])
+        self.assertIn({"path":("unpaired",),"kind":"unsupported_action","side":"right"},report["frontier"])
+        report,_,_,acts=self.run_pair(left={"title":["unpaired","unpaired"],"settled":[]},max_edges=1,max_depth=1)
+        self.assertEqual(acts,[])
+        self.assertEqual(report["results"][-1]["path"],("unpaired",))
+        self.assertNotIn({"path":("unpaired",),"kind":"unsupported_action","side":"right"},report["frontier"])
+        report,_,_,acts=self.run_pair(left={"title":["unpaired"],"settled":[]},
+            right={"title":["unpaired","unpaired"],"settled":[]},max_edges=1,max_depth=1)
+        self.assertEqual(acts,[])
+        self.assertEqual(report["results"][-1]["path"],("unpaired",))
+        self.assertNotIn({"path":("unpaired",),"kind":"unsupported_action","side":"right"},report["frontier"])
+        with self.assertRaisesRegex(Refused,"^explore_prune_option$"):
+            explore(_PROFILE,None,None,prune_unpaired_actions=True)
+
+
 if __name__ == "__main__":
     unittest.main()

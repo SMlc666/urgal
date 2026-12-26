@@ -8,7 +8,8 @@ function hySrSemanticState(view) {
         0x58a4e4: ['title', 0x5dc75c, 0x58a080, 0xd8],
         0x58cbac: ['song_select', 0x5dc76c, 0x58c624, 0x88],
         0x590f9c: ['album', 0x5dc780, 0x590bc0, 0x828],
-        0x58bb64: ['config', 0x5dc768, 0x58b354, 0x168]
+        0x58bb64: ['config', 0x5dc768, 0x58b354, 0x168],
+        0x58fe7c: ['ranking', 0x5dc778, 0x58fa44, 0x1e8]
     };
     try {
         const root = u32(view.hyp + 0x4d8);
@@ -65,6 +66,19 @@ function hySrSemanticState(view) {
             const page = u32(receiver + 0x6c8);
             if (page > 1 || u8(receiver + 0x818) !== 0) return null;
             selection = `page_${page + 1}`;
+        } else if (scene === 'ranking') {
+            // 42280F/422837 initialize before 422869 attaches +50.
+            // 44F740 stores the opening rank's max page count (+11C).
+            // 44F666 writes zero-based current page (+1C0); the empty
+            // branch 44F6E4 explicitly writes zero. Tab callbacks update
+            // +1E0, not the configured rank, and retain the opening count.
+            const nativeRank = u8(receiver + 0x1e0);
+            const page = u32(receiver + 0x1c0), count = u32(receiver + 0x11c);
+            if (nativeRank > 2 || count > 26 || (count === 0 ? page !== 0 : page >= count))
+                return null;
+            // Native Normal/Hard/Easy -> port Easy/Normal/Hard.
+            const rank = [1, 2, 0][nativeRank];
+            selection = `rank_${rank}_page_${page}_of_${count}`;
         }
         return {scene, selection, ids: current.map(([id]) => id).sort()};
     } catch (_) {

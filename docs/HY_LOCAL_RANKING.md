@@ -87,6 +87,41 @@ separate features and are not implemented here.
   are reused on a failed asset load (native 44F538 only enables the
   four row components after successful card loading).
 
+## Original-led native scene projection
+
+The exact read-only PE data word at slot **5DC778 is 58FA44**; 4227E9…4227EE
+assign the new TSongRankingMenu instance through that bound global. The native
+projector checks the same independently typed front panel and owned live
+RTTI receiver as other native forms (VMT 58FE7C, instance size 1E8 and root
++50). It reads current rank byte +1E0, stored page count +11C and current
+zero-based page +1C0 rather than deriving them from the last clicked label.
+44F666 writes the current page when count is positive; 44F6E4 explicitly
+writes zero, followed by zero counters and disabled Back/Fwd at
+44F6EA…44F717. A count above 26 is impossible for 256 four-byte code slots
+and ten rows per page; a page outside that count is invalid, including nonzero
+page when count is zero. Native 0/1/2 maps to API rank 1/2/0 respectively.
+The semantic state is `scene=ranking` and
+`selection=rank_<API rank>_page_<zero-based page>_of_<opening count>`.
+The ordinary native tree walker still discovers independently bound enabled
+field identities; this state mapping asserts neither all possible buttons
+nor a fabricated callback. Generated native-memory tests independently
+verify the front form, bank mapping, zero-page branch, bounds, and semantic
+lease revocation; a stock-runtime comparison is not inferred.
+
+The actual Godot Ranking owner now records the submitted CPU projection
+of its ordinary component tree, difficulty, page and opening count,
+including the existing entry wipe terminal. The same raw DFM profile
+offers enabled ordinary Ranking controls by current `class.field` identity,
+not aliases or a second list of callback names. A real matched release
+and accepted product command must precede the new CPU projection; Exit
+requires the shared title-return terminal. A selected tab's silent no-op
+is outside this command scope, and a disabled arrow cannot be offered.
+Generated tests cover a fresh empty-ranking Entry/Exit through the
+shared explorer, and seven actual owned gestures with synthetic positive
+records across Normal/Easy/Hard and both page directions. The ordinary
+comparison child still uses a fresh disposable save; no existing saved
+scores or names are read by these tests.
+
 ## Native asset binding
 
 44F9A0 replaces designer placeholders with `RankBase.png`,

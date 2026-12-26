@@ -597,7 +597,7 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
 
 def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
             prepare_right_first=False, report_event_counts=False, report_extra_actions=False,
-            continuous=False, aligned_payload_keys=None, unverified_payload_fields=None):
+            continuous=False, aligned_payload_keys=None, unverified_payload_fields=None, prune_unpaired_actions=False):
     """Discover and compare a bounded original-led action tree.
 
     Only a trusted local harness calls this API. The factories return context
@@ -620,7 +620,10 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     multiple closed actions without restarting. Only a sole BFS successor
     can retain the same pair. This measures one contiguous execution, not
     reproducibility across launches. If a fresh pair is needed, replay still
-    checks every prefix. The entire retained segment is provisional until
+    checks every prefix. A missing/failed prefix proof preserves its typed
+    first reason and the bounded `replay_at` prefix, not a fabricated change.
+    Only a different observed checkpoint is `replay_changed`.
+    The entire retained segment is provisional until
     both contexts exit successfully. Trusted sessions whose ordinary close
     can return after reaping a broken process may supply verify_retained_close()
     to verify teardown before publishing new retained action checkpoints. If
@@ -660,6 +663,19 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     offers still need matching unique bindings before either side acts.
     Unverified catalogs do not erase a closed window or imply a pass.
     Replay must reproduce the catalog check; no port-only action is queued.
+
+    With the explicit `prune_unpaired_actions` option, a freshly checked
+    same-scene pair need not reopen merely to refuse a uniquely offered,
+    locally bound reference action for which the peer has no code-bound
+    handler. Preserve that known unsupported path on the frontier (side
+    right), not a missing product action or a tested result. A partial
+    catalog is no evidence of an absent offer: any callable peer handler
+    stays eligible for the existing strict check. Unknown local names
+    remain counted, never reported. The closed checkpoint binds this
+    dispatch plan on replay; a changed registry invalidates the replay.
+    Pruned paths do not consume execution budget and may leave a sole
+    retained successor. New frontier evidence requires successful teardown.
+
     """
     _require(type(max_edges) is int and 0 <= max_edges <= MAX_EXPLORE_EDGES
              and type(max_depth) is int and 0 <= max_depth <= MAX_EXPLORE_DEPTH, "explore_budget")
@@ -669,6 +685,8 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     _require(type(report_event_counts) is bool, "explore_event_count_option")
     _require(type(report_extra_actions) is bool, "explore_extra_action_option")
     _require(type(continuous) is bool, "explore_continuous_option")
+    _require(type(prune_unpaired_actions) is bool and (not prune_unpaired_actions or report_extra_actions),
+             "explore_prune_option")
     _require(aligned_payload_keys is None or type(aligned_payload_keys) is dict and all(
         event in profile["events"] and type(fields) is tuple and bool(fields)
         and all(type(field) is str and field in profile["events"][event]["fields"] for field in fields)
@@ -692,8 +710,37 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     def observe(session):
         return _discovery_view(profile, session, include_catalog=report_extra_actions)
 
+    def dispatch_plan(sessions, checkpoint):
+        if checkpoint is None:
+            return (), 0, ()
+        enabled = checkpoint[0]["left"][1]
+        known = tuple(name for name in sorted(set(enabled)) if callable(sessions["left"].actions.get(name)))
+        # A partial peer catalog cannot prove missing offers. Registry
+        # absence, unlike a missing/ambiguous offer, already proves this
+        # trusted adapter cannot dispatch the particular known action.
+        right_enabled = checkpoint[0]["right"][1]
+        pruned = tuple(name for name in known if prune_unpaired_actions and enabled.count(name) == 1
+                       and right_enabled.count(name) <= 1 and not callable(sessions["right"].actions.get(name)))
+        return tuple(name for name in known if name not in pruned), len(set(enabled)) - len(known), pruned
+
+    def bind_plan(sessions, checkpoint):
+        return (*checkpoint, dispatch_plan(sessions, checkpoint)) if prune_unpaired_actions and checkpoint is not None else checkpoint
+
+    def successors(sessions, checkpoint):
+        # In opt-in mode use exactly the plan bound to the fresh checkpoint.
+        if prune_unpaired_actions and checkpoint is not None:
+            return checkpoint[3]
+        return dispatch_plan(sessions, checkpoint)
+
     def fresh_attempt(sessions, path, event_counts):
-        views = {side: observe(sessions[side]) for side in SIDES}
+        views = {}
+        for side in SIDES:
+            try:
+                views[side] = observe(sessions[side])
+            except (Refused, OSError) as err:
+                if not path:
+                    raise  # Keep the ordinary first-open failure contract.
+                return "not_run", {"kind": _explore_error(err), "side": side, "replay_at": ()}, None
         if path and views != checkpoints[()][0]:
             return "not_run", {"kind": "replay_changed"}, None
         if not _same_settlement(views, compare_terminal=not report_extra_actions):
@@ -702,11 +749,16 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         if report_extra_actions:
             changed = _recheck_views(observe, sessions, views)
             if changed is not None:
-                return "not_run", {"kind": "replay_changed"} if path else changed, None
+                if path:
+                    # A fresh *observed* changed view is distinct from an
+                    # unavailable/refused view during the replay's root.
+                    changed = ({"kind": "replay_changed"} if changed["kind"] == "action_view_changed"
+                               else {**changed, "replay_at": ()})
+                return "not_run", changed, None
             catalog = _extra_action_check(sessions, views)
             if catalog is None:
                 return "diff", {"kind": "state_mismatch"}, None
-            checkpoint += (catalog,)
+            checkpoint = bind_plan(sessions, (*checkpoint, catalog))
             if path and checkpoint != checkpoints[()]:
                 return "not_run", {"kind": "replay_changed"}, None
         for step, action in enumerate(path, 1):
@@ -716,21 +768,18 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                 profile, sessions, views, action, observe=observe, event_counts=counts,
                 report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys,
                 unverified_payload_fields=unverified_payload_fields)
+            checkpoint = bind_plan(sessions, checkpoint)
+            if checkpoint is None:
+                # No new proof is not a changed proof. Preserve the typed
+                # refusal (or separately observed diff), and identify the
+                # actual failed replay prefix rather than its queued child.
+                if step < len(path):
+                    reason = {**reason, "replay_at": path[:step]}
+                return status, reason, None
             if step < len(path) and checkpoint != checkpoints[path[:step]]:
                 return "not_run", {"kind": "replay_changed"}, None
-            if checkpoint is None:
-                return status, reason, None
             views = checkpoint[0]
         return status, reason, checkpoint
-
-    def successors(session, checkpoint):
-        if checkpoint is None:
-            return (), 0
-        # Do not disclose or queue reference names with no local code-bound
-        # handler. Continue unrelated, admitted branches.
-        enabled = sorted(set(checkpoint[0]["left"][1]))
-        admitted = tuple(name for name in enabled if callable(session.actions.get(name)))
-        return admitted, len(enabled) - len(admitted)
 
     def attempt_segment(path, extra_edges):
         start_path = path
@@ -751,7 +800,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                 event_counts = {} if report_event_counts else None
                 status, reason, checkpoint = fresh_attempt(sessions, path, event_counts)
                 for step in range(extra_edges + 1):
-                    actions = successors(sessions["left"], checkpoint)
+                    actions = successors(sessions, checkpoint)
                     outcomes.append((path, event_counts, status, reason, checkpoint, actions))
                     if step == extra_edges or len(path) == max_depth or len(actions[0]) != 1:
                         break
@@ -760,6 +809,9 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     event_counts = {} if report_event_counts else None
                     views = checkpoint[0]
                     changed = _recheck_views(observe, sessions, views)
+                    if (changed is None and prune_unpaired_actions
+                            and dispatch_plan(sessions, checkpoint) != checkpoint[3]):
+                        changed = {"kind": "action_view_changed"}
                     if changed is not None:
                         status, reason, checkpoint = "not_run", changed, None
                     else:
@@ -767,17 +819,19 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                             profile, sessions, views, action, observe=observe, event_counts=event_counts,
                             report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys,
                             unverified_payload_fields=unverified_payload_fields)
+                        checkpoint = bind_plan(sessions, checkpoint)
                         if checkpoint is None and status in ("not_run", "diff"):
                             # A current, independently observed action verdict,
                             # not a provisional checkpoint or stale successor.
-                            retained_terminal = (path, None, status, reason, None, ((), 0))
+                            retained_terminal = (path, None, status, reason, None, ((), 0, ()))
                 completed = True
             _require(completed, "explore_action_receipt")
             # A fresh single outcome may only report a terminal refusal after
             # replaying an already sealed prefix; that is not a new checkpoint.
             # Check the actual retained evidence after both contexts have exited.
-            if continuous and any(path and checkpoint is not None
-                                  for path, _, _, _, checkpoint, _ in outcomes):
+            if ((continuous and any(path and checkpoint is not None for path, _, _, _, checkpoint, _ in outcomes))
+                    or (prune_unpaired_actions and any(checkpoint is not None and actions[2]
+                                                       for _, _, _, _, checkpoint, actions in outcomes))):
                 try:
                     for side in SIDES:
                         verify_close = getattr(sessions[side], "verify_retained_close", None)
@@ -787,7 +841,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     # Reap succeeded but the cooperative close proof did not.
                     # Keep the bounded terminal refusal/diff, never any new
                     # checkpoint, payload sidecar, pass, or successor catalog.
-                    blocked = [(start_path, None, "not_run", {"kind": _explore_error(err)}, None, ((), 0))]
+                    blocked = [(start_path, None, "not_run", {"kind": _explore_error(err)}, None, ((), 0, ()))]
                     if retained_terminal is not None:
                         blocked.append(retained_terminal)
                     return blocked
@@ -797,7 +851,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             if right_preparation_pending:
                 reason["side"] = "right"  # No reference process has been started.
             # No speculative descendant or evidence from a failed session.
-            return [(start_path, None, "not_run", reason, None, ((), 0))]
+            return [(start_path, None, "not_run", reason, None, ((), 0, ()))]
 
     queue, results, frontier, checkpoints = [()], [], [], {}
     segment = []
@@ -848,9 +902,11 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             frontier.append({"at": path, "kind": "blocked_branch"})
             continue
         checkpoints[path] = checkpoint
-        admitted, unknown = actions
+        admitted, unknown, unpaired = actions
         if unknown:
             frontier.append({"at": path, "kind": "unsupported_action", "count": unknown})
+        frontier.extend({"path": path + (action,), "kind": "unsupported_action", "side": "right"}
+                        for action in unpaired)
         children = [path + (action,) for action in admitted]
         if len(path) == max_depth:
             frontier.extend({"path": child, "kind": "depth_limit"} for child in children)

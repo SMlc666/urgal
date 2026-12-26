@@ -935,6 +935,7 @@ func open_ranking_menu() -> bool:
 	_start_title_bgm() # 422823: keep the same looping Title source.
 	if not rule.is_empty() and surface_renderer.paint_title_base(title_hovered) and _page_wipe.begin(
 			framebuffer, surface_renderer.load_surface(rule), ranking.paint.bind(false), true):
+		_page_wipe.bind_terminal_input_projection(framebuffer, ranking.input_projection())
 		framebuffer.present()
 		return true
 	_render_current_state()

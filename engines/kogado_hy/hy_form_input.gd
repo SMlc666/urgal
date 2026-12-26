@@ -10,6 +10,8 @@ signal title_pointer_dispatched(action: String, accepted: bool)
 signal song_pointer_dispatched(action: String, result: String)
 signal album_pointer_dispatched(action: String, result: String)
 signal system_pointer_dispatched(scope: StringName, action: String, result: String)
+signal system_field_release_received(scope: StringName, identity: String)
+signal system_field_dispatched(scope: StringName, identity: String, result: String)
 
 const AppState = KogadoHyMainPlayer.AppState
 const OpeningStop = KogadoHyMainPlayer.OpeningStop
@@ -167,8 +169,17 @@ func _ranking_button(pos: Vector2i, pressed: bool) -> String:
 		return ""
 	if ranking.tree.capture.is_empty():
 		return ""
+	var field := ""
+	if owns_system_pointer(&"ranking") and (system_field_release_received.has_connections() \
+			or system_field_dispatched.has_connections()) and ranking.tree.capture == ranking.tree.hit_test(pos):
+		field = ranking.tree.field_identity(ranking.tree.capture)
 	var action := ranking.release(pos)
+	var received := not field.is_empty() and ranking.can_activate(action)
+	if received:
+		system_field_release_received.emit(&"ranking", field)
 	var result := commands.activate_ranking(action)
+	if received:
+		system_field_dispatched.emit(&"ranking", field, result)
 	if result.is_empty():
 		player._render_current_state() # Disarm even a no-op selected tab.
 	return result
@@ -262,6 +273,8 @@ func owns_album_pointer() -> bool:
 
 
 func owns_system_pointer(scope: StringName) -> bool:
+	if scope == &"ranking":
+		return player.app_state == AppState.RANKING_MENU and _owns_extra_pointer()
 	return player.sys_return_state == AppState.TITLE and _owns_extra_pointer() and (
 		(scope == &"config" and player.app_state == AppState.CONFIG_MENU)
 		or (scope == &"load" and player.app_state == AppState.LOAD_MENU))
@@ -494,6 +507,8 @@ func _dispatch_title_pointer(action: String) -> void:
 			title_pointer_dispatched.emit(action, result == "open_config")
 		"load":
 			title_pointer_dispatched.emit(action, result == "open_load")
+		"ranking":
+			title_pointer_dispatched.emit(action, result == "open_ranking")
 
 
 func _keycode_to_musicu_char(ke: InputEventKey) -> String:
@@ -630,6 +645,10 @@ func _save_pointer_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 	# The tree validates widget identity. A matching widget can still point
 	# at a different slot, mode or VM by the time its OnClick would fire.
 	var captured := _slot_guard
+	var field := ""
+	if (system_field_release_received.has_connections() or system_field_dispatched.has_connections()) \
+			and layout.tree.capture == layout.tree.hit_test(pos):
+		field = layout.tree.field_identity(layout.tree.capture)
 	var released := layout.release(pos, player.save_scroll_top, save_mode)
 	_slot_guard = {}
 	player.save_hovered_id = String(player.system_ui_renderer.hit_test_save_load(pos, player.save_scroll_top, save_mode).type)
@@ -638,9 +657,13 @@ func _save_pointer_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		var semantic := system_release_action(&"load", released) if owns_system_pointer(&"load") else ""
 		if not semantic.is_empty():
 			pointer_release_received.emit(&"load", semantic)
+			if not field.is_empty():
+				system_field_release_received.emit(&"load", field)
 		var result := commands.slot_picker(released)
 		if not semantic.is_empty():
 			system_pointer_dispatched.emit(&"load", semantic, result)
+			if not field.is_empty():
+				system_field_dispatched.emit(&"load", field, result)
 
 
 func _update_save_scroll_drag(pos: Vector2i) -> void:
@@ -696,6 +719,10 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		if clears_hover:
 			player._render_current_state()
 		return # Dropping a drag over a button must not activate it.
+	var field := ""
+	if (system_field_release_received.has_connections() or system_field_dispatched.has_connections()) \
+			and layout.tree.capture == layout.tree.hit_test(pos):
+		field = layout.tree.field_identity(layout.tree.capture)
 	var released := layout.release(pos)
 	player.cfg_hovered_id = _config_hover(player.system_ui_renderer.hit_test_config(pos))
 	if released.type == "none":
@@ -705,12 +732,18 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 			# Original Return repaints the released button before the star
 			# wipe freezes Config as its source. Publish only that source.
 			player._render_current_state()
-		var semantic := system_release_action(&"config", released) if owns_system_pointer(&"config") else ""
+		var owned := owns_system_pointer(&"config")
+		var semantic := system_release_action(&"config", released) if owned else ""
+		var field_received: bool = owned and not field.is_empty() and released.type in ["button", "slider_step"]
 		if not semantic.is_empty():
 			pointer_release_received.emit(&"config", semantic)
+		if field_received:
+			system_field_release_received.emit(&"config", field)
 		var result := commands.config(released)
 		if not semantic.is_empty():
 			system_pointer_dispatched.emit(&"config", semantic, result)
+		if field_received:
+			system_field_dispatched.emit(&"config", field, result)
 
 
 static func _config_hover(hit: Dictionary) -> String:

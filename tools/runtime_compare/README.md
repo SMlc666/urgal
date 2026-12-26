@@ -421,9 +421,59 @@ settled only after its ordinary CPU submission (the wipe terminal when
 present); a BGM receipt requires the actual changed, applied gain target.
 Load does not activate any saved slot, and all configuration writes stay
 inside the one disposable save sandbox. Other settings, save actions,
-Ranking and unknown owners remain incomplete. Generated tests follow
+Ranking and unknown owners remain incomplete in the fixed legacy wire. Generated tests follow
 an independent catalog and refuse disabled controls, with and without
 the optional event extension.
+
+A separate opt-in raw-control adapter (`hy_port_control_identity`) uses
+the same owned mixed session and shared explorer with canonical lower-case
+`DFM form.class + "." + component.name` action IDs. It pins the independently
+known executable SHA-256; duplicate DFM forms or component identities,
+unmatched aliases, absent or obscured controls and unverified source
+provenance are not executable offers. The child independently joins the
+actual component tree, current CPU projection and ordinary matched release
+to the existing product command. No callback address or requested
+coordinate crosses the wire; nonce, step and the ordinal of the current
+sorted offer select one leased gesture. Old semantic profiles retain their
+fixed wire. Config enumerates command-bound release buttons, including
+volume and non-volume settings: generated tests exercise 43 local authored
+buttons, leaving the two host display switches, drag tracks, save-slot
+actions and other unverified gestures outside this scope. An independently
+witnessed manual story WAIT uses the existing semantic `advance` action
+in the same dynamic catalog rather than pretending its SubWin handler is
+a DFM component. The current ordinal is scoped to that WAIT; both sides
+must establish the normal input and fresh next state, not merely a
+`story_wait` scene label. A stale, unpainted, revealing, auto/skip or
+unverified wait remains unavailable. These local
+config-value and applied-gain receipts do not establish original settings
+parity. The raw catalog also opens and leaves the actual local Ranking
+form, whose typed selection carries API difficulty, current page and
+opening page count. Its independently painted component tree uses the
+same release/settlement path: selected-tab no-op and disabled page arrows
+are not command offers. Generated native wire and fresh-save Godot match
+Entry/Exit, and a distinct populated generated save exercises both page
+directions and difficulty changes, including the native opening-count
+quirk. No existing user save or Internet Ranking is touched. The raw
+native catalog uses the same exact form.field IDs from
+its live RTTI binding rather than mapping field names to semantic aliases.
+The existing shared explorer requires a unique independently offered action
+and callable on both sides before either gesture; native-only unknown fields
+are never dispatched by the explorer. The live Hy catalog also records a
+known unmatched current action on the unsupported frontier without reopening
+a pair simply to refuse that action. The plan is checked again on replay,
+and partial offers never imply a missing product action. Generated native-wire plus real Godot
+tests discover the full ordinary local Config button set, refuse unmatched
+field aliases, and keep both catalogs partial. On a future actual owned run
+the same CLI/explorer can select --control-identities; its independently
+pinned native executable hash binds the right DFM source. No stock raw
+comparison or original media parity has been established by these tests.
+After real stock raw identity traversal passes, use it for ordinary control
+catalog traversal instead of _CONTROL_NAMES and the fixed Hy action-code
+tables. They remain temporary compatibility for existing tested semantic,
+recorded-reference, story handler and dedicated rhythm measurement callers;
+Manual story continuation already uses its independent semantic action
+in the dynamic catalog; further drag/rhythm occurrence semantics must
+migrate independently, not by renaming them to pretend DFM buttons.
 
 An opt-in event extension on that same mixed Hy catalog (`action_events=True`)
 uses the existing owned action window and shared explorer. It records only
@@ -1093,4 +1143,4 @@ require one additional shared observer on that engine.
 
 ### Native Hy control exploration
 
-The existing `hy-sr-title-explore` Windows owner/main dispatch now uses the same shared `explore` interface for live Hy native controls and the retained Godot Album/selector/session catalog. The new live catalog is selected by the exact verified Hy private Release source; the prior exact-cache invocation retains its legacy reference-reader diagnostic. No Drive fallback; other title/census and measurement profiles retain their existing source restrictions. The initial dispatch uses an eight-edge, depth-three shared explorer budget (any remaining routes are reported as frontier), not a fixed route. The Hy-specific projector recognizes only currently attached typed front forms and independent state fields. Candidate IDs derive from the live native tree and published field bindings, not fixed coordinates or a chosen menu route. Each callback lease is current-generation only, requires fresh native hit and observed ordinary release/click, and closes on a fresh independently projected successor. Unknown semantic mappings among resolved live field IDs remain counted and unsupported; live buttons with unresolved or ambiguous native bindings are not individually enumerated yet, so the catalog remains incomplete. Quit and external ranking are never automatically activated. An unknown successor is not a pass. The shared explorer compares semantic action and state only in this lane. Physical host attribution, media/timing and complete catalog parity remain unverified.
+The existing `hy-sr-title-explore` Windows owner/main dispatch now uses the same shared `explore` interface for live Hy native controls and the retained Godot Album/selector/session catalog. The live catalog selects canonical raw control identities by default for the exact verified Hy private Release source; the prior exact-cache invocation retains its legacy reference-reader diagnostic. No Drive fallback; other title/census and measurement profiles retain their existing source restrictions. The initial dispatch uses an eight-edge, depth-three shared explorer budget (any remaining routes are reported as frontier), not a fixed route. The Hy-specific projector recognizes only currently attached typed front forms and independent state fields. Candidate IDs derive from the live native tree and published field bindings, not fixed coordinates or a chosen menu route. Each callback lease is current-generation only, requires fresh native hit and observed ordinary release/click, and closes on a fresh independently projected successor. Unpaired resolved field IDs remain explicitly unsupported on the frontier, while live buttons with unresolved or ambiguous native bindings are not individually enumerated yet; the catalog remains incomplete. Quit and external ranking are never automatically activated. An unknown successor is not a pass. The shared explorer compares semantic action and state only in this lane. Physical host attribution, media/timing and complete catalog parity remain unverified.

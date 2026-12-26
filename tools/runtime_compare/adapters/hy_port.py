@@ -20,6 +20,7 @@ HY_CODES = {"start": b"S", "free_play": b"F"}
 HY_STATES = ("story_wait", "song_select")
 HY_AUTHORED_ADAPTER = "hy_port_title"
 HY_POINTER_ADAPTER = "hy_port_pointer"
+HY_CONTROL_IDENTITY_ADAPTER = "hy_port_control_identity"
 HY_LOCAL_CHOICE_ADAPTER = "hy_port_local_choice"
 HY_LOCAL_CHOICE_EVENTS = {
     "hy.local_ready": {"fields": {"scene": "str", "selection": "str", "site": "str"}},
@@ -64,7 +65,17 @@ def start_hy_authored_title_port(godot, profile, game, *, port_tree, project=PRO
                                       _HY_AUTHORED, HY_AUTHORED_ADAPTER)
 
 
-def _hy_pointer_state(state, *, rhythm_entry=False, album_entry=False):
+def _ranking_selection(selection):
+    """Typed common Ranking checkpoint: API difficulty, page, opening count."""
+    match = re.fullmatch(r"rank_([0-2])_page_(0|[1-9][0-9]?)_of_(0|[1-9][0-9]?)", selection) \
+        if type(selection) is str else None
+    if match is None:
+        return False
+    _, page, count = map(int, match.groups())
+    return count <= 26 and (page == 0 if count == 0 else page < count)
+
+
+def _hy_pointer_state(state, *, rhythm_entry=False, album_entry=False, control_identity=False):
     if type(state) is not dict:
         raise Refused("explore_settlement")
     scene = state.get("scene")
@@ -78,6 +89,9 @@ def _hy_pointer_state(state, *, rhythm_entry=False, album_entry=False):
         selection = "none"
     elif album_entry and scene == "album" and state.keys() == {"scene", "selection"} and state["selection"] in (
             "page_1", "page_2"):
+        selection = state["selection"]
+    elif control_identity and scene == "ranking" and state.keys() == {"scene", "selection"} \
+            and _ranking_selection(state["selection"]):
         selection = state["selection"]
     else:
         raise Refused("explore_settlement")
@@ -407,6 +421,51 @@ class HyActionEventPort(OwnedPort):
 
     def _window(self, state, row, action, media):
         return _hy_action_event_rows(state, row["post_action"]) if action is not None else (state,)
+
+
+class HyControlIdentityPort(OwnedPort):
+    """Current raw DFM field names, not a registry of global action opcodes."""
+    MAX_RECORD_BYTES = 8192
+    _FORMS = {"title": "ttitlemenu", "album": "talbummenu", "song_select": "tsongselectmenu",
+              "config": "tconfigmenu", "load": "tsavemenu", "ranking": "tsongrankingmenu"}
+
+    def _admit_codes(self, state, enabled):
+        scene = state["fields"]["scene"]
+        if scene == "story_wait":
+            # The ordinary manual WAIT is a semantic action, not a DFM
+            # component. No raw handler name or other verb is valid here.
+            _check(state["fields"].get("selection") == "none" and type(enabled) is list
+                   and enabled in ([], ["advance"]))
+        else:
+            form = self._FORMS.get(scene)
+            _check(type(enabled) is list and len(enabled) <= 96
+                   and all(type(name) is str and len(name) <= 64
+                           and re.fullmatch(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*", name)
+                           and name.partition(".")[0] == form for name in enabled)
+                   and enabled == sorted(set(enabled)))
+        # The child independently has the same parked sorted candidates.
+        # Only the nonce/step and bounded ordinal are input to it.
+        return {name: f"@{i:02d}".encode("ascii") for i, name in enumerate(enabled)}
+
+
+def start_hy_authored_control_identity_port(godot, profile, game, *, port_tree, dfm_source_sha,
+                                           project=PROJECT, progress=lambda _: None):
+    """Raw DFM class.field actions in the ordinary mixed owned session.
+
+    Trusted caller pins the precise executable providing the component tree;
+    no action name, native pointer, or guessed alias selects that source.
+    """
+    _check(type(dfm_source_sha) is str and re.fullmatch(r"[0-9a-f]{64}", dfm_source_sha)
+           and profile.get("events") == _HY_POINTER_EVENTS)
+    godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
+                                                           HY_CONTROL_IDENTITY_ADAPTER)
+    return start_owned_port(godot, project, _HY_AUTHORED.script, "--hy-pointer-catalog-diagnostic-v1",
+                            (str(game), "--owned-control-identities", dfm_source_sha),
+                            header, b"HY_POINTER_CHANNEL_V1 ", {},
+                            partial(_hy_pointer_state, rhythm_entry=True, album_entry=True, control_identity=True),
+                            session_factory=partial(HyControlIdentityPort, closed_refusals=HY_POINTER_REFUSALS),
+                            timeout=65, action_limit=OWNED_CONTINUATION_ACTIONS, progress=progress,
+                            verify_saves=partial(_verify_hy_pointer_saves, system_menus=True))
 
 
 def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=PROJECT,

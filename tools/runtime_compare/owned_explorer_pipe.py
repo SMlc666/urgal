@@ -265,9 +265,7 @@ class OwnedPort:
         row = self._reply("offer" if action is None else "action", fields)
         _check(action is None or row["accepted"] == action)
         state, enabled = self.map_state(row["state"]), row["enabled"]
-        _check(type(enabled) is list and len(enabled) <= len(self.codes)
-               and all(type(a) is str and a in self.codes for a in enabled)
-               and len(set(enabled)) == len(enabled))
+        admitted_codes = self._admit_codes(state, enabled)
         if post:
             _check(self._action_window_value is None)
             validate = self._action_window.validate
@@ -279,6 +277,12 @@ class OwnedPort:
             sample = (self._acceptance_validator(value, self.state, action, state, enabled, media)
                       if self._acceptance_validator is not None else _acceptance_sample(value))
         self.state, self.enabled = state, tuple(enabled)
+        if admitted_codes is not self.codes:
+            # A trusted dynamic catalog binds only this parked, validated
+            # view. Previous closures retain the old step lease.
+            self.codes = admitted_codes
+            self._default_actions = {name: partial(self.act, name) for name in self.codes}
+            self.actions = dict(self._default_actions)
         # The same semantic action may become enabled again at a later
         # generation. Preserve trusted narrowed/custom registries; refresh
         # only the currently registered ordinary code-bound handlers.
@@ -296,6 +300,12 @@ class OwnedPort:
             raise
         if sample is not None:
             self._acceptance_timings.append({"action": action, **sample})
+
+    def _admit_codes(self, state, enabled):
+        _check(type(enabled) is list and len(enabled) <= len(self.codes)
+               and all(type(a) is str and a in self.codes for a in enabled)
+               and len(set(enabled)) == len(enabled))
+        return self.codes
 
     @property
     def acceptance_timings(self):

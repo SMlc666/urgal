@@ -2375,6 +2375,104 @@ class HyControlCatalogTests(unittest.TestCase):
         got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'), projection=True)
         self.assertEqual(got['returns'],[True,None])
 
+    # Independent generated memory, same generic live RTTI/panel walker.
+    # Actual published callbacks and field offsets from the pinned EXE
+    # evidence; artificial heap objects/geometry, no original bytes loaded.
+    _ranking_form = 0x735000
+    _ranking_panel = 0x736000
+    _ranking_vector = 0x737000
+    _ranking_slots = (
+        (0x54, 'BtnEasy', 0x4505d8), (0x58, 'BtnNormal', 0x450560),
+        (0x5c, 'BtnHard', 0x4504e4), (0xb0, 'BtnBack', 0x4506d4),
+        (0xb4, 'BtnFwd', 0x450654), (0x110, 'BtnExit', 0x45074c),
+    )
+
+    def ranking_memory(self, native_rank, page, count, tabs=('BtnEasy', 'BtnNormal', 'BtnHard')):
+        vmt, form, panel = 0x58fe7c, self._ranking_form, self._ranking_panel
+        controls = tuple(range(0x738000, 0x73e000, 0x1000))
+        slots = self._ranking_slots
+        fields = tuple((offset, field) for offset, field, _ in slots)
+        rows = _ctl_rtti(form, vmt, 'TSongRankingMenu', fields, slots[0][2]) + [
+            (vmt-0x28, u32(0x1e8)),
+            (0x5dc778, u32(0x58fa44)), (0x58fa44, u32(form)),
+            (form+0x50, u32(panel)), (form+0x1e0, [native_rank]),
+            (form+0x11c, u32(count)), (form+0x1c0, u32(page)),
+            (ROOT+0x38, u32(ROOT_MEMBERS+4)), (ROOT_MEMBERS, u32(panel)),
+        ]
+        rows += component(panel, 0x5c9d20, ROOT, (0,0,640,480),
+                          children=(self._ranking_vector, *controls))
+        rows += [(panel+0x28,[0])]
+        methods = bytearray(struct.pack('<H', len(slots)))
+        ids = []
+        for i, (offset, field, callback) in enumerate(slots):
+            control = controls[i]
+            name = (field + 'Click').encode('ascii')
+            method = struct.pack('<I', callback) + bytes([len(name)]) + name
+            methods += struct.pack('<H', len(method)+2) + method
+            enabled = field == 'BtnExit' or field in tabs or (
+                field == 'BtnBack' and page > 0) or (
+                field == 'BtnFwd' and page + 1 < count)
+            rows += component(control, 0x5c9e94, panel, (19+i*61,15,49,27),
+                              callback=callback, children=(0,))
+            rows += [(form+offset, u32(control)), (control+0xb4,u32(form)),
+                     (control+0x24,[int(enabled)]), (control+0x28,[0]), (control+0xc,u32(i+1))]
+            if enabled:
+                ids.append('tsongrankingmenu.' + field.lower())
+        # The six published methods exceed the single-method helper's
+        # reserved 0x60 bytes; keep the synthetic class name disjoint.
+        form_name = b'TSongRankingMenu'
+        rows += [(vmt+0x600, list(methods)), (vmt-0x2c,u32(vmt+0x800)),
+                 (vmt+0x800,[len(form_name),*form_name])]
+        return rows, sorted(ids)
+
+    def test_local_ranking_typed_front_and_actual_rank_page_state(self):
+        # Rank is native enum 0/1/2, not the current offered button or
+        # global configuration. Empty opening ranks can have other tabs;
+        # no recomputation of the original stored opening page count.
+        for nr,rank,page,count,tabs in (
+            (0,1,0,2,('BtnEasy','BtnNormal','BtnHard')),
+            (1,2,1,2,('BtnEasy','BtnNormal','BtnHard')),
+            (2,0,25,26,('BtnEasy',)),
+            (0,1,0,0,('BtnEasy',)),
+            (1,2,0,0,()),
+        ):
+            with self.subTest(native=nr,rank=rank,page=page,count=count,tabs=tabs):
+                rows,ids = self.ranking_memory(nr,page,count,tabs)
+                got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(),
+                                        _ctl_rpc('controlView'), rows=rows,projection=True)['returns']
+                self.assertEqual(got,[True,{'generation':1,'candidates':ids,
+                    'catalog_complete':False,
+                    'state':{'scene':'ranking','selection':f'rank_{rank}_page_{page}_of_{count}'}}])
+
+    def test_local_ranking_refuses_wrong_owner_or_invalid_page_state(self):
+        form = self._ranking_form
+        rows,_ = self.ranking_memory(0,0,2)
+        for name,change in (
+            ('wrong global slot', ((0x5dc778,u32(0x58fa48)),)),
+            ('wrong bound instance', ((0x58fa44,u32(FORM_B)),)),
+            ('wrong receiver root', ((form+0x50,u32(ROOT)),)),
+            ('unknown rank', ((form+0x1e0,[3]),)),
+            ('negative rank byte', ((form+0x1e0,[255]),)),
+            ('page beyond count', ((form+0x1c0,u32(2)),)),
+            ('negative page word', ((form+0x1c0,u32(0xffffffff)),)),
+            ('count beyond table', ((form+0x11c,u32(27)),)),
+            ('negative count word', ((form+0x11c,u32(0xffffffff)),)),
+            ('empty opening count with nonzero page', ((form+0x11c,u32(0)),(form+0x1c0,u32(1)))),
+        ):
+            with self.subTest(name=name):
+                got = self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),
+                                        _ctl_rpc('controlView'),rows=rows+list(change),projection=True)['returns']
+                self.assertEqual(got,[True,None])
+        # A rank or page change in the same scoped pump retires the
+        # previous semantic lease even though every raw control is unchanged.
+        for change in (((form+0x1e0,[2]),), ((form+0x1c0,u32(1)),), ((form+0x11c,u32(3)),)):
+            with self.subTest(transition=change):
+                got = self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+                    _ctl_rpc('requestControlView',1),_ctl_pump(between=change),_ctl_rpc('controlView'),
+                    rows=rows,projection=True)['returns']
+                self.assertEqual(got[1]['state'],{'scene':'ranking','selection':'rank_1_page_0_of_2'})
+                self.assertEqual(got[-2:],[True,None])
+
     def animated_title(self):
         decor = 0x74f000
         init = census_memory() + _ctl_rtti(TITLE,0x58a4e4,'TTitleMenu',
@@ -2433,6 +2531,52 @@ class HyControlCatalogTests(unittest.TestCase):
         self.assertEqual(r[1],r[3])
         self.assertEqual(r[5:],[
             {'generation':1,'point':[74,51],'window':444},None,False,None])
+
+    def test_undelivered_point_can_refresh_in_new_closed_arm_view(self):
+        _decor,init=self.animated_title()
+        r=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),
+            # The previous pointer is stale, but has never left the native
+            # producer. A fresh matching typed view remains stable at x74.
+            _ctl_pump((START+0x68,u32(19)),),
+            _ctl_rpc('controlPoint',1),_ctl_rpc('controlHit',1),
+            _ctl_pump(between=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),
+                (MENU+0x58,u32(START)),(HYP+0x32c,u32(74)),(HYP+0x330,u32(51)))),
+            _ctl_rpc('controlHit',1),_ctl_pump(clicks=(_ctl_click(START),)),
+            _ctl_rpc('controlClickResult'),rows=init,projection=True)['returns']
+        self.assertEqual(r[3:],[{'generation':1,'point':[74,51],'window':444},False,True,
+            {'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
+             'host_attributed':False,'successor':'unobserved'}])
+
+    def test_already_hovered_native_selected_button_gets_closed_idle_hit(self):
+        _decor,init=self.animated_title()
+        hover=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),(MENU+0x58,u32(START)),
+               (HYP+0x32c,u32(70)),(HYP+0x330,u32(51)))
+        r=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),_ctl_pump(),
+            _ctl_rpc('controlPoint',1),_ctl_rpc('controlHit',1),_ctl_pump(),
+            _ctl_rpc('controlHit',1),_ctl_rpc('controlClickResult'),
+            _ctl_pump(clicks=(_ctl_click(START),)),_ctl_rpc('controlClickResult'),
+            rows=init+list(hover),projection=True)['returns']
+        self.assertEqual(r[3:],[
+            {'generation':1,'point':[70,51],'window':444},False,True,None,
+            {'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
+             'host_attributed':False,'successor':'unobserved'}])
+
+    def test_already_hovered_held_input_cannot_supply_idle_hit(self):
+        _decor,init=self.animated_title()
+        hover=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),(MENU+0x58,u32(START)),
+               (HYP+0x32c,u32(70)),(HYP+0x330,u32(51)))
+        r=self.run_controls(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),_ctl_pump(),
+            _ctl_pump((START+0x54,u32(START)),between=((START+0x54,u32(0)),)),
+            _ctl_rpc('controlHit',1),_ctl_rpc('controlClickResult'),
+            _ctl_pump(),_ctl_rpc('controlHit',1),
+            _ctl_pump(clicks=(_ctl_click(START),)),_ctl_rpc('controlClickResult'),
+            rows=init+list(hover),projection=True)['returns']
+        self.assertEqual(r[3:],[False,None,True,
+            {'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
+             'host_attributed':False,'successor':'unobserved'}])
 
     def test_selected_movement_changed_identity_or_wrong_native_hit_refuses(self):
         decor,init=self.animated_title()

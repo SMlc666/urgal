@@ -9,7 +9,7 @@ const VOICED_INK := preload("res://tools/runtime_compare/drivers/hy_voiced_ink.g
 
 # The scoped live port offer is independent of any reference's choices.
 # Addresses, positions and owner identities never leave the adapter.
-static func observe_title_actions(host: UrgalLauncher, album := false, system_menus := false) -> Dictionary:
+static func observe_title_actions(host: UrgalLauncher, album := false, system_menus := false, ranking := false) -> Dictionary:
 	var player := host.active_player as KogadoHyMainPlayer
 	var owner := _title_owner(host, player)
 	if owner.is_empty() or not player.title_pressed.is_empty():
@@ -30,6 +30,8 @@ static func observe_title_actions(host: UrgalLauncher, album := false, system_me
 			names.append("config")
 		if ui.save_layout.uses_authored_form and player.surface_renderer.load_surface("SR/SaveLoadScreen") != null:
 			names.append("load")
+	if ranking and player.extra_ui_renderer.ranking.authored:
+		names.append("ranking")
 	for name: String in names:
 		if not player.surface_renderer.has_touch_title_action(name, "", true):
 			continue
@@ -53,12 +55,12 @@ static func _title_owner(host: UrgalLauncher, player: KogadoHyMainPlayer) -> Arr
 
 # One ordinary viewport gesture. The receipt is emitted by HyFormInput after
 # its real matched release called HyFormActions, independently of the canvas.
-static func submit_title_action(host: UrgalLauncher, offer: Dictionary, name: String, album := false, system_menus := false) -> Dictionary:
+static func submit_title_action(host: UrgalLauncher, offer: Dictionary, name: String, album := false, system_menus := false, identity := "") -> Dictionary:
 	if offer.get("spent") != false or not offer.get("owner") is Array or not offer.get("targets") is Dictionary:
 		return {}
 	offer.spent = true
 	var player := host.active_player as KogadoHyMainPlayer
-	var live := observe_title_actions(host, album, system_menus)
+	var live := observe_title_actions(host, album, system_menus, not identity.is_empty())
 	if live.is_empty() or live.owner != offer.owner or live.targets != offer.targets or not live.targets.has(name):
 		return {}
 	var viewport := player.get_viewport()
@@ -67,7 +69,7 @@ static func submit_title_action(host: UrgalLauncher, offer: Dictionary, name: St
 	var move := InputEventMouseMotion.new()
 	move.position = point
 	viewport.push_input(move, true)
-	var hover_offer := observe_title_actions(host, album, system_menus)
+	var hover_offer := observe_title_actions(host, album, system_menus, not identity.is_empty())
 	if hover_offer.is_empty() or hover_offer.owner != live.owner or hover_offer.targets != live.targets \
 			or viewport.gui_get_hovered_control() != fb or player.title_hovered != name:
 		return {}
@@ -76,8 +78,10 @@ static func submit_title_action(host: UrgalLauncher, offer: Dictionary, name: St
 	var forms := player._forms
 	forms.title_pointer_dispatched.connect(witness)
 	_title_button(viewport, point, true)
+	var component_tree := player.surface_renderer._title_layer("").tree
 	var owned: bool = (_title_owner(host, player) == live.owner and player.title_pressed == name
-		and player.surface_renderer.hit_test_title(fb.screen_to_logical(point)) == name and accepted.is_empty())
+		and player.surface_renderer.hit_test_title(fb.screen_to_logical(point)) == name and accepted.is_empty()
+		and (identity.is_empty() or component_tree.field_identity(component_tree.capture) == identity))
 	var canvas := {"scene": -1}
 	var submitted := func(_seq: int, _t_us: int, image: Image) -> void:
 		if is_instance_valid(player) and image.get_size() == fb.logical_size:
