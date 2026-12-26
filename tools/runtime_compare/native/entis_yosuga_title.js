@@ -282,13 +282,55 @@ function titleNextPoll(ctx, window, title) {
     return next;
 }
 
+// Actual native opcode Enter (1bf40 -> a3080) pushes a new StackFrame
+// even for an empty lexical-block name; unlike the port's logical call
+// stack, these inner frames are not merged into the enclosing function.
+// Their boundaries are value-stack depths, NOT saved return-PC objects.
+function nativeNamedParent(ctx, index, childBoundary, seen) {
+    const frames=u32(ctx+0x60);
+    let limit=childBoundary-1; // named child has its own pushed return PC
+    for(let i=index-1;i>=0;--i) {
+        const frame=namedObject(u32(frames+i*4),0x52cc54,0x40);
+        const boundary=u32(frame+0x3c), descriptor=frame+0x2c;
+        if(!boundary||boundary>limit||seen.has(frame)||u32(descriptor)!==0x529518)
+            throw Error();
+        seen.add(frame);
+        if(u32(descriptor+8)>0) return {frame,boundary,index:i};
+        // Empty native scopes can enter at the identical live depth.
+        // Do not read a typed continuation from an anonymous block.
+        limit=boundary;
+    }
+    throw Error();
+}
+
 function titleModalPoll(ctx, expectedTitleFrame) {
-    // The independent control profile additionally qualifies the actual
-    // native callback receiver; the persistent script lineage must not
-    // assume a script modal has the identical native Window/queue.
-    const next=modalPoll(ctx);
-    if (titleFrameKey(ctx,true)!==expectedTitleFrame) throw Error();
-    return next;
+    // Classify the actual typed wrapper's caller first, independent of
+    // the requested action. Load's own saved parent and exact create/run
+    // instructions are then checked at its nearest *named* native frame.
+    let scene;
+    try {
+        scene=windowPoll(ctx,{continuation:CONFIG_POLL_CONTINUATION})?'config':
+            windowPoll(ctx,{continuation:LOAD_POLL_RETURN})?'load':null;
+        if(!scene)throw Error();
+    } catch (_) {throw Error('successor_modal_poll_unverified');}
+    const depth=u32(ctx+0x64),frames=u32(ctx+0x60);
+    const wrapper=namedObject(u32(frames+(depth-1)*4),0x52cc54,0x40);
+    const seen=new Set([wrapper]);
+    let modal,resume;
+    try {
+        modal=nativeNamedParent(ctx,depth-1,u32(wrapper+0x3c),seen);
+        if(wideCompare(modal.frame+0x2c,scene==='config'?'ConfigWindow::run':'LoadSaveWindow::run'))throw Error();
+        resume=typedContinuation(ctx,modal.boundary);
+        if(scene==='load') {
+            const image=scriptImage(ctx);
+            if(resume!==TITLE_LOAD_RETURN||!matches(image+0x27167,TITLE_LOAD_CREATE)||
+                !matches(image+TITLE_LOAD_RETURN-TITLE_LOAD_RUN.length/2,TITLE_LOAD_RUN))throw Error();
+        }
+    } catch (_) {throw Error('successor_modal_frame_unverified');}
+    const title=nativeNamedParent(ctx,modal.index,modal.boundary,seen);
+    if(wideCompare(title.frame+0x2c,'Title')||typedContinuation(ctx,title.boundary)!==TITLE_RETURN_TO_STARTING||
+        [ctx,title.frame,title.boundary].join(':')!==expectedTitleFrame)throw Error('successor_lineage_unverified');
+    return {scene,frame:modal.frame,owner:[modal.frame,modal.boundary,resume].join(':')};
 }
 
 function titleCommand(command) {

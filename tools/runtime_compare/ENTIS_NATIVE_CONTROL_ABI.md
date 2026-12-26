@@ -324,6 +324,80 @@ script lineage or receiver pair. No claim that #668's actual
 modal receiver differed, or that a real paired transition is
 now accepted, follows from these static/generated checks.
 
+## Native lexical scopes are not the port's logical call stack
+
+Real owner/main [#676](https://github.com/SMlc666/urgal/actions/runs/51985319845)
+authenticated the private Release and reached the same three original
+Title catalogs (2 mapped, 2 unmapped, 3 other leaves, 0 unverified
+subtrees). Both Config and Continue completed their actual command
+consumption but failed with `native_wait_successor_lineage_unverified_timeout`.
+This does not establish a modal receiver, exact failing frame, or paired
+successor.
+
+Static inspection of the same fingerprint-qualified executable resolves
+one real source mismatch in that decoder. In the Cotopha opcode table
+`0x129eb0`, opcode 4 selects `0x1bf40`. The Enter handler decodes the
+actual technical frame name at `0x1bf88`, then unconditionally invokes
+`0x1bfab -> 0xa3080`, before its formal-local processing. The native
+constructor allocates a 0x48-byte object and installs frame vtable
+`0x12cc54` at `0xa30ea`. It initializes the wide descriptor at +0x2c
+(`0xa30cf–0xa30e1`) and copies the Enter operand's actual name at
+`0xa30f2–0xa315e`, including the empty-name case. The actual frame
+push at `0xa3165–0xa318e` sets +0x3c from the live value-stack depth,
+increments the native frame count and installs the pointer in the
+active frame array. It does not special-case an empty scope name.
+
+In contrast the project's independent logical CSX stack merges a
+non-call empty-name Enter into its enclosing frame's block locals.
+The old native decoder assumed that collapsed arrangement when it
+required exactly the immediate `depth-2` modal and `depth-3` Title.
+That is not the actual native ABI. A native lexical frame is a real
+frame with an empty name, and its saved boundary is a value-stack depth,
+not a saved script return PC. A nested empty block may even have the
+same depth as its own enclosing block.
+
+The independent original-led decoder now traverses only those actual
+empty-name native frames between its separately proven GetCommand
+wrapper, nearest matching named modal and retained exact accepted Title.
+Every traversed frame has the verified native type and ordered boundary;
+no duplicate pointer, unrelated named method, invalid lexical depth,
+or unverified typed saved continuation is accepted. Named call children
+must have their own saved return value above the underlying lexical
+depth. The actual Config/Load GetCommand caller remains mandatory.
+For Load, the real named modal's saved parent must still be the exact
+`0x27233` Title return, including the existing create/run instruction
+qualification, not merely a similarly named modal or an anonymous
+frame's stack slot. The accepted interpreter, Title frame identity and
+boundary, native reciprocal Window/queue, consumed original receipt
+and fresh locked empty view remain independent mandatory gates.
+
+The matching native opcode 5 Leave (`0x1c510 -> 0x1c54d -> 0xa31a0`)
+and script return/tail-unwind paths all call the same frame retirement
+routine. Its entry ECX is the embedded interpreter stack at
+`ctx+0x10`; `0xa31a4–0xa31b6` decreases the exact active count and
+loads its retiring top. The verified relocatable entry begins
+`51 56 8b f1 8b 46 54`. The existing owned hook group now retires only
+its own observed/accepted Title or bound modal frame on that real
+lifetime boundary, including a frame retired before an idle helper
+closes. Unrelated interpreter contexts and ordinary anonymous block
+leaves cannot end the lease. An old named frame's numeric address being
+reused cannot resurrect an accepted lineage. The existing finite
+successor phase also distinguishes an unqualified actual modal poll
+from an unqualified named modal parent; no additional guest data are
+emitted.
+
+Generated production-native callbacks exercise both Config and Load
+with actual separate native receiver pairs and nested empty frames
+before the modal, before the wrapper, and in both places, including
+equal boundaries and non-return lexical stack slots. They reject an
+inserted unrelated named function, duplicate frame, invalid depth/type,
+invalid actual Load parent, unrelated accepted Title, and native
+retirement followed by same-address reuse. The legacy diagnostic
+continues to use its previous strict same-queue profile. These source
+and generated checks do not prove that the anonymous frame shape was
+the exact reason for #676's actual timeout; that requires a corrected
+ordinary original-led run.
+
 ## Use the common original-led explorer without a common engine ABI
 
 The independent Entis profile can implement the existing generic
