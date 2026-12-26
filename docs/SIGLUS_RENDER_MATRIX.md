@@ -92,13 +92,17 @@ Each E-mote object renders into an offscreen `Rgba8Unorm` target with a `Depth24
 
 ## 4. Per-Sprite Wipe FX, Full-Screen Wipes & 3D Page Wipe
 
-- **10 Per-Sprite `wipe_fx_mode` Effects (`layer.rs:183-190`, `render/shaders/sprite.wgsl:781-822`)**:
+- **Historical per-sprite `wipe_fx_mode` renderer fields** (not current VM-emitted screen wipes):
   - `0`: `none`
   - Single-source (`tex0`): `1` `mosaic` (`c.a = 1.0`), `2` `raster_h`, `3` `raster_v`, `4` `explosion_blur` (10-tap radial weights `0.19..0.01`, `c.a = 1.0`), `5` `shimi` (luminance `<= threshold`), `6` `shimi_inv` (luminance `>= threshold`).
   - Dual-source (`tex0` + `tex3` via `wipe_src_image_id`): `10` `cross_mosaic`, `11` `cross_raster_h`, `12` `cross_raster_v`, `13` `cross_explosion_blur` (`c.a = 1.0`).
+  - The upstream refactor [a1cd442](https://github.com/xmoezzz/siglus_rs/commit/a1cd442220f87d0587a18b5f0f88e9dabb119eaf) removed the old synthetic sprite compositor and its nonzero material writes. Current normal `WIPE`/`WIPE_ALL` emits the following whole-scene plan instead.
 - **Full-Screen Two-RT Wipe (`WipeRenderPlan` + `render/shaders/wipe.wgsl`)**:
   - Partitions scene into `under`, `current`, `next`, `over` sprite lists, with `wipe_type: i32`, `option: Vec<i32>` (16 floats packed into `option0..option3`), `progress: f32`, `mask_image_id: Option<ImageHandle>`, and fixed `random_seed: u32`.
   - Renders `under` -> `rt_under`, `current` -> `rt_current`, `next` -> `rt_next`; runs fullscreen triangle `render/shaders/wipe.wgsl` binding `under_tex`, `current_tex`, `next_tex`, `mask_tex`, and `WipeUniform`; then draws `over` on top.
+  - Godot's existing global Vulkan compositor now transports all sixteen option slots (including the stable seed) and exact f32 progress, and supports Shimi (50), cross/single raster (220/221), mosaic (230/231), and explosion blur (240–243) in addition to previously qualified 0/1/2 and external mask 900. It samples the existing composed storage targets, without extra full-size targets or a second effect pipeline.
+  - The generated 21-case ordinary VM `WIPE_ALL` fixture exercises five real progress frames per case at 64x48 and 65x49, including near-cell-boundaries, both raster directions, inverse Shimi, single mosaic stages and random/explicit blur centers. Existing strict Stage 1/2/3 gates remain unchanged. All non-boundary frames meet strict max-1-LSB per-pixel comparison; the separate mathematical mosaic control checks exact pixel-center bins and reports any reference-boundary disagreement without qualifying it as equality. The independently measured temporal peak gate can still fail for transient 0-to-1-LSB rounding; that result is explicitly recorded, not claimed as strict temporal parity.
+  - The native CPU compositor still approximates these effects by alpha mixing. Current global move/scale families (200/210–215), generated masks and mask 901, and true page geometry 300/301 remain separate incomplete product scope; this is not a commercial-original or CPU parity claim.
 - **3D Page Wipe (`render/shaders/page_wipe.wgsl`)**:
   - Renders curved/folded 3D page mesh (`clip_position: vec4<f32>`, `uv: vec2<f32>`) sampling `page_tex` with `color.a <= 0.0` discard.
 

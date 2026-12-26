@@ -163,6 +163,37 @@ impl Code {
         )
     }
 
+    /// Void integer command with a final integer-list argument, using the
+    /// compiler's recursive FM_LIST operand descriptors.
+    pub fn command_with_int_list(
+        &mut self,
+        element: &[i32],
+        args: &[i32],
+        list: &[i32],
+    ) -> &mut Self {
+        self.0.push(cd::ELM_POINT);
+        for &code in element {
+            self.0.push(cd::PUSH);
+            self.word(codes::FM_INT).word(code);
+        }
+        for &value in args.iter().chain(list) {
+            self.0.push(cd::PUSH);
+            self.word(codes::FM_INT).word(value);
+        }
+        self.0.push(cd::COMMAND);
+        self.word(0)
+            .word((args.len() + 1) as i32)
+            .word(codes::FM_LIST)
+            .word(list.len() as i32);
+        for _ in list {
+            self.word(codes::FM_INT);
+        }
+        for _ in args {
+            self.word(codes::FM_INT);
+        }
+        self.word(0).word(codes::FM_VOID)
+    }
+
     fn typed_command(&mut self, element: &[i32], args: &[(i32, i32)]) -> &mut Self {
         self.typed_command_overload(element, 0, args)
     }
