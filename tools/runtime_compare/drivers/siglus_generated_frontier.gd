@@ -81,7 +81,7 @@ func _tick_state() -> String:
 	launcher._process(0.016)
 	if not _owned() or fb.perf_submit_sequence != prior_submit + 1 			or int(engine.core_host.call("get_frame_index")) != prior_frame + 1 			or (engine.last_step_flags & UrgalSiglusEngine.FRAME_DIRTY) == 0:
 		return ""
-	if (engine.last_step_flags & UrgalSiglusEngine.CPU_FRAME_OMITS_EMOTE) != 0:
+	if (engine.last_step_flags & (UrgalSiglusEngine.CPU_FRAME_OMITS_EMOTE | UrgalSiglusEngine.CPU_FRAME_OMITS_SPRITE_WIPE)) != 0:
 		return ""  # A partial CPU surface cannot witness a settled state.
 	var image := fb.surface.image
 	if image == null or image.get_size() != Vector2i(160, 120):

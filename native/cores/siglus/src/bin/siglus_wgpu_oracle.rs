@@ -1132,12 +1132,183 @@ fn build_test_suite() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
         frames.push(RenderFrame::ordinary(list(vec![bg(&ov_bg), fg])));
     }
 
+    // Per-sprite wipe effects act on the original sampled color before
+    // other sprite material stages. The two-source fixture uses an image
+    // referenced only as a wipe source, never a normal sprite.
+    let dark = images.solid_rgba((34, 68, 102, 255));
+    let light = images.solid_rgba((203, 149, 101, 255));
+    let old_only = images.solid_rgba((17, 29, 43, 255));
+    handles.extend([dark.clone(), light.clone(), old_only.clone()]);
+    for (image, mode, params, old) in [
+        (dark.clone(), 5, [0.0, 0.5, 0.0, 0.0], None),
+        (light.clone(), 6, [0.0, 0.5, 0.0, 0.0], None),
+        (dark, 0, [0.0; 4], None),
+        (
+            light.clone(),
+            10,
+            [0.5, 1.0, 0.0, 0.0],
+            Some(old_only.clone()),
+        ),
+        (light.clone(), 10, [0.5, 1.0, 1.0, 0.0], Some(old_only)),
+        (light, 10, [0.5, 1.0, 0.0, 0.0], None),
+    ] {
+        let fg = Sprite {
+            wipe_fx_mode: mode,
+            wipe_fx_params: params,
+            wipe_src_image_id: old,
+            ..bg(&image)
+        };
+        frames.push(RenderFrame::ordinary(list(vec![bg(&ov_bg), fg])));
+    }
+
+    // Paired genuine feedback sequences over identical generated packets,
+    // background and alpha state: first effect-off, then sprite mosaic.
+    // Fresh packet ids prevent history from crossing the two sequences.
+    for effect in [false, true] {
+        let (a, b) = build_emote_feature_matrix_packets(WIDTH, HEIGHT).unwrap();
+        for packet in [a, b] {
+            let fg = Sprite {
+                visible: true,
+                fit: SpriteFit::PixelRect,
+                size_mode: SpriteSizeMode::Explicit {
+                    width: WIDTH,
+                    height: HEIGHT,
+                },
+                emote_render: Some(packet),
+                wipe_fx_mode: if effect { 1 } else { 0 },
+                wipe_fx_params: if effect {
+                    [0.25, 1.0, 0.0, 0.0]
+                } else {
+                    [0.0; 4]
+                },
+                ..Sprite::default()
+            };
+            frames.push(RenderFrame::ordinary(list(vec![bg(&ov_bg), fg])));
+        }
+    }
+
+    (images, handles, frames)
+}
+
+// Independent material witnesses are not consecutive feedback frames.
+// Each uses the existing strict per-frame comparator; the ordered cross
+// raster/blur subsequences are also checked as temporal progress series.
+fn build_sprite_wipe_controls() -> (ImageManager, Vec<ImageHandle>, Vec<RenderFrame>) {
+    let mut images = ImageManager::new(std::env::temp_dir());
+    let ov_bg = images.solid_rgba((51, 85, 153, 255));
+    let mut handles = vec![ov_bg.clone()];
+    let mut frames = Vec::new();
+    let bg = |image: &ImageHandle| Sprite {
+        visible: true,
+        fit: SpriteFit::FullScreen,
+        image_id: Some(image.clone()),
+        ..Sprite::default()
+    };
+    let list = |sprites: Vec<Sprite>| {
+        sprites
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| RenderSprite::with_sorter(None, None, 0, i as i32, s))
+            .collect::<Vec<_>>()
+    };
+    // Varied texture content and dimensions exercise sampling, effective
+    // single-source p3, both cross-mosaic directions, and cross progress.
+    let patterned = images.insert_image(make_quadrant_atlas(16, 16));
+    let previous = images.insert_image(make_horizontal_gradient_mask(9, 7));
+    let translucent = images.solid_rgba((153, 51, 85, 100));
+    let effect_mask = images.solid_rgba((255, 255, 255, 85));
+    handles.extend([
+        patterned.clone(),
+        previous.clone(),
+        translucent.clone(),
+        effect_mask.clone(),
+    ]);
+    for (mode, fx, row, direction) in [
+        (0, [0.0; 4], 0.0, 0.0),
+        (1, [0.25, 1.0, 0.0, 0.0], 0.0, 0.0),
+        (1, [0.5, 1.0, 0.0, 1.0], 0.0, 0.0),
+        (2, [3.0, 3.0, 2.0, 0.0], 0.0, 0.0),
+        (2, [5.0, 2.0, 3.0, 0.65], 0.0, 0.0),
+        (3, [3.0, 3.0, 2.0, 0.0], 0.0, 0.0),
+        (3, [5.0, 2.0, 3.0, 0.65], 0.0, 0.0),
+        (4, [0.5, 0.5, 16.0, 1.0], 0.0, 0.0),
+        (4, [0.25, 0.6, 0.0, 1.0], 0.0, 0.0),
+        (5, [0.5, 0.5, 0.0, 0.0], 0.0, 0.0),
+        (6, [0.5, 0.5, 0.0, 0.0], 0.0, 0.0),
+        (10, [0.25, 1.0, 0.25, 255.0], 0.0, 0.0),
+        (10, [0.25, 1.0, 0.25, 255.0], 0.0, 1.0),
+        (11, [3.0, 2.0, 2.0, 0.0], 0.0, 0.0),
+        (11, [3.0, 2.0, 2.0, 0.4], 0.0, 0.0),
+        (11, [3.0, 2.0, 2.0, 1.0], 0.0, 0.0),
+        (12, [3.0, 2.0, 2.0, 0.0], 0.0, 0.0),
+        (12, [3.0, 2.0, 2.0, 0.4], 0.0, 0.0),
+        (12, [3.0, 2.0, 2.0, 1.0], 0.0, 0.0),
+        (13, [0.5, 0.5, 12.0, 0.4], 0.0, 0.0),
+        (13, [0.5, 0.5, 12.0, 0.4], 0.35, 0.0),
+        (13, [0.5, 0.5, 12.0, 0.4], 1.0, 0.0),
+    ] {
+        let fg = Sprite {
+            wipe_fx_mode: mode,
+            wipe_fx_params: fx,
+            wipe_src_image_id: (mode >= 10).then(|| previous.clone()),
+            tonecurve_row: row,
+            tonecurve_sat: direction,
+            ..bg(&patterned)
+        };
+        frames.push(RenderFrame::ordinary(list(vec![bg(&ov_bg), fg])));
+    }
+    // Opaque-output effects must respect the source alpha override, then
+    // participate in ordinary mask/color/transform ordering.
+    for mode in [0, 1, 4, 5, 6] {
+        let mut fg = make_rect_sprite(translucent.clone(), 4, 8, 32, 24, SpriteBlend::Normal);
+        fg.wipe_fx_mode = mode;
+        fg.wipe_fx_params = [0.25, 0.5, 12.0, 1.0];
+        fg.alpha = 85;
+        fg.mask_image_id = Some(effect_mask.clone());
+        fg.dst_clip = Some(ClipRect {
+            left: 8,
+            top: 12,
+            right: 28,
+            bottom: 32,
+        });
+        fg.color_rate = 255;
+        fg.color_r = 225;
+        fg.color_g = 15;
+        fg.color_b = 90;
+        frames.push(RenderFrame::ordinary(list(vec![bg(&ov_bg), fg])));
+    }
+    // WGPU's Overlay pipeline owns tex3 as the pre-group backdrop, even
+    // when the sprite also declares a secondary wipe source.
+    let dual_overlay = Sprite {
+        blend: SpriteBlend::Overlay,
+        wipe_fx_mode: 10,
+        wipe_fx_params: [0.5, 1.0, 0.0, 0.0],
+        wipe_src_image_id: Some(previous),
+        ..bg(&patterned)
+    };
+    frames.push(RenderFrame::ordinary(list(vec![bg(&ov_bg), dual_overlay])));
+
+    // An affine transformed effect uses the same clipped sprite UVs.
+    let mut rotated = make_rect_sprite(patterned.clone(), 30, 12, 24, 16, SpriteBlend::Normal);
+    rotated.rotate = std::f32::consts::FRAC_PI_2;
+    rotated.pivot_x = 12.0;
+    rotated.pivot_y = 8.0;
+    rotated.wipe_fx_mode = 1;
+    rotated.wipe_fx_params = [0.25, 1.0, 0.0, 0.0];
+    rotated.dst_clip = Some(ClipRect {
+        left: 18,
+        top: 10,
+        right: 44,
+        bottom: 36,
+    });
+    frames.push(RenderFrame::ordinary(list(vec![bg(&ov_bg), rotated])));
     (images, handles, frames)
 }
 
 #[derive(Clone, Copy)]
 enum OracleSuite {
     Standard,
+    SpriteWipeControls,
     ClipControls(u32, u32),
     StencilAlphaControls,
 }
@@ -1146,7 +1317,9 @@ impl OracleSuite {
     fn dimensions(self) -> (u32, u32) {
         match self {
             Self::ClipControls(width, height) => (width, height),
-            Self::Standard | Self::StencilAlphaControls => (WIDTH, HEIGHT),
+            Self::Standard | Self::SpriteWipeControls | Self::StencilAlphaControls => {
+                (WIDTH, HEIGHT)
+            }
         }
     }
 }
@@ -1190,6 +1363,10 @@ impl OracleApp {
             }
             OracleSuite::Standard => {
                 let (images, handles, frames) = build_test_suite();
+                (images, handles, frames, None)
+            }
+            OracleSuite::SpriteWipeControls => {
+                let (images, handles, frames) = build_sprite_wipe_controls();
                 (images, handles, frames, None)
             }
         };
@@ -1296,6 +1473,12 @@ fn parse_args() -> Result<(PathBuf, OracleSuite)> {
                     Some("1920x1080") => OracleSuite::ClipControls(1920, 1080),
                     _ => bail!("--clip-controls requires 1280x720 or 1920x1080"),
                 });
+            }
+            "--sprite-wipe-controls" => {
+                if suite.is_some() {
+                    bail!("only one generated suite can be selected");
+                }
+                suite = Some(OracleSuite::SpriteWipeControls);
             }
             "--stencil-alpha-controls" => {
                 if suite.is_some() {

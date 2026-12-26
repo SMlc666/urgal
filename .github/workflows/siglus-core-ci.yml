@@ -487,6 +487,51 @@ jobs:
           python3 -B tools/runtime_compare/verify_siglus_lockstep_e2e.py \
             "$TMP_DIR/wgpu_oracle" \
             "$TMP_DIR/godot_out"
+          # Independent per-sprite materials are not a feedback timeline.
+          # Keep Stage 1 / strict 2D Stage 2 on every case, then explicitly
+          # apply the unchanged Stage 3 drift gate to the ordered progress
+          # triplets (not to unrelated static materials of different modes).
+          FX_REF="$TMP_DIR/sprite_wipe_reference"
+          FX_OUT="$TMP_DIR/sprite_wipe_godot"
+          FX_METRICS="$TMP_DIR/sprite_wipe_metrics"
+          mkdir -p "$FX_METRICS"
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$ORACLE_BIN" --out "$FX_REF" --sprite-wipe-controls
+          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
+            --script res://tools/runtime_compare/run_godot_siglus_renderer.gd \
+            -- --backend rd_vulkan "$FX_REF" "$FX_OUT"
+          python3 -B - "$FX_REF" "$FX_OUT" <<'PYEOF'
+          import json
+          from pathlib import Path
+          import sys
+          for directory in sys.argv[1:]:
+              manifest = json.loads((Path(directory) / "manifest.json").read_text())
+              assert (manifest["width"], manifest["height"], manifest["frame_count"]) == (64, 48, 29)
+          PYEOF
+          for INDEX in {0..28}; do
+            python3 -B tools/runtime_compare/render_lockstep_diff.py stage1 \
+              "$FX_REF/frame_${INDEX}_ir.json" "$FX_OUT/frame_${INDEX}_ir.json" > "$FX_METRICS/ir.json" || { cat "$FX_METRICS/ir.json"; exit 1; }
+            python3 -B tools/runtime_compare/render_lockstep_diff.py stage2 \
+              "$FX_REF/frame_${INDEX}_fb.rgba" "$FX_OUT/frame_${INDEX}_fb.rgba" \
+              --width 64 --height 48 --mode 2d_exact --max-lsb 1 > "$FX_METRICS/frame_${INDEX}.json" || { cat "$FX_METRICS/frame_${INDEX}.json"; exit 1; }
+          done
+          python3 -B - "$FX_METRICS" <<'PYEOF'
+          import json
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "tools/runtime_compare")
+          from render_lockstep_diff import check_feedback_drift
+          metrics = Path(sys.argv[1])
+          for name, indices in (("cross_raster_h", range(13, 16)),
+                                ("cross_raster_v", range(16, 19)),
+                                ("cross_explosion_blur", range(19, 22))):
+              result = check_feedback_drift([json.loads((metrics / f"frame_{i}.json").read_text()) for i in indices])
+              if not result.ok:
+                  raise SystemExit(f"{name}: {result.to_dict()}")
+              print(f"[OK] ordered {name} progress, unchanged Stage 3 gate")
+          print("[OK] 29 actual sprite wipe material frames, strict Stage 1/2")
+          PYEOF
           # Constant-ink clip controls have independent analytical coverage.
           # The same WGPU oracle verifies every native reference pixel; Godot
           # must reproduce those complete frames exactly (no edge tolerance).

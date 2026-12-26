@@ -245,6 +245,8 @@ pub const URGAL_STEP_FLAG_AUDIO_ACTIVE: u32 = 1 << 2;
 pub const URGAL_STEP_FLAG_QUIT_REQUESTED: u32 = 1 << 3;
 /// A CPU framebuffer was produced, but this frame calls for E-mote composition.
 pub const URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE: u32 = 1 << 4;
+/// A CPU framebuffer was produced, but the frame requires per-sprite wipe effects.
+pub const URGAL_STEP_FLAG_CPU_FRAME_OMITS_SPRITE_WIPE: u32 = 1 << 5;
 
 #[repr(C)]
 pub struct UrgalCoreInstance {

@@ -1582,6 +1582,10 @@ mod tests {
                 let rgba = unsafe { core::slice::from_raw_parts(fb.view.pixels, fb.view.byte_len) };
                 assert!(rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
                 assert_eq!(
+                    step.flags & crate::abi::URGAL_STEP_FLAG_CPU_FRAME_OMITS_SPRITE_WIPE,
+                    0
+                );
+                assert_eq!(
                     step.flags & URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE != 0,
                     has_emote && (render_flags & URGAL_STEP_FLAG_FRAME_DIRTY) != 0,
                     "mode {mode}, frame {frame}"

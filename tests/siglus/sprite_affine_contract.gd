@@ -44,8 +44,22 @@ static func run(check: Callable, vulkan: bool) -> void:
 
 	var rotated_params: Dictionary = Renderer._pack_sprite_2d_rd_params(8, 8, rotated.passes[0].commands[0], 0, null, textures)
 	var normal_params: Dictionary = Renderer._pack_sprite_2d_rd_params(8, 8, normal.passes[0].commands[0], 0, null, textures)
-	check.call(rotated_params.ok and rotated_params.params.size() == 52 and rotated_params.params[43] == 1.0
+	check.call(rotated_params.ok and rotated_params.params.size() == 64 and rotated_params.params[43] == 1.0
 		and normal_params.ok and normal_params.params[43] == 0.0, "Affine dispatch uses the quad path only when needed")
+	var incomplete: Dictionary = normal.passes[0].commands[0].duplicate(true)
+	incomplete.uniforms["wipe_fx_mode"] = 5
+	check.call(not Renderer._pack_sprite_2d_rd_params(8, 8, incomplete, 0, null, textures).ok,
+		"An old mode-only IR cannot be mistaken for a rendered effect")
+	incomplete.uniforms["wipe_fx_code"] = 10
+	incomplete.uniforms["wipe_fx_params"] = [0.5, 1.0, 0.0, 0.0]
+	check.call(not Renderer._pack_sprite_2d_rd_params(8, 8, incomplete, 0, null, textures).ok,
+		"An active dual-source effect without a leased secondary refuses")
+	incomplete.uniforms["wipe_fx_code"] = 1
+	incomplete.uniforms["wipe_fx_params"] = [0.5, 1.0, 0.0, 1.0]
+	check.call(not Renderer._pack_sprite_2d_rd_params(8, 8, incomplete, 0, null, textures).ok,
+		"A malformed single-source effective parameter refuses")
+	check.call(not Renderer._pack_mesh_3d_rd_params(8, 8, incomplete, textures).ok,
+		"An active mesh wipe refuses instead of substituting an ordinary mesh")
 	var crop_params: Dictionary = Renderer._pack_sprite_2d_rd_params(2, 2, crop.passes[0].commands[0], 0, null, textures)
 	check.call(crop_params.ok and crop_params.params.slice(12, 16) == PackedFloat32Array([0.25, 0., 0.75, 1.]),
 		"Fullscreen clip selects texture UV coordinates rather than clipping the target rectangle")

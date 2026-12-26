@@ -27,6 +27,7 @@ use siglus_scene_vm::layer::{
     ClipRect, RenderFrame, RenderSprite, Sprite, SpriteBlend, SpriteFit, SpriteSizeMode,
     WipeRenderPlan,
 };
+use siglus_scene_vm::plan_sprite_wipe;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RenderPassKind {
@@ -228,6 +229,7 @@ struct TranslateCtx<'a> {
     image_hashes: Option<&'a mut ImageHashMemo>,
     textures: FrameTextures,
     cpu_frame_omits_emote: bool,
+    cpu_frame_omits_sprite_wipe: bool,
 }
 
 impl TranslateCtx<'_> {
@@ -296,6 +298,16 @@ fn append_siglus_sprite_command(
         Some((im, hash)) => (Some(format!("img_{hash:016x}")), im.center_x, im.center_y),
         None => (None, 0, 0),
     };
+    let wipe = plan_sprite_wipe(sp, ctx.images);
+    ctx.cpu_frame_omits_sprite_wipe |= wipe.effect_code != 0;
+    let wipe_key = if wipe.effect_code >= 10 {
+        let (_, hash) = ctx
+            .sprite(wipe.source)
+            .ok_or_else(|| "resolved sprite wipe source is unavailable".to_string())?;
+        Some(format!("img_{hash:016x}"))
+    } else {
+        None
+    };
     let (explicit_w, explicit_h) = resolve_sprite_dimensions(
         sp,
         img.as_ref()
@@ -330,11 +342,8 @@ fn append_siglus_sprite_command(
                     .tonecurve_image_id
                     .as_ref()
                     .is_some_and(|id| ctx.images.get(id).is_some())
-                || sp
-                    .wipe_src_image_id
-                    .as_ref()
-                    .is_some_and(|id| ctx.images.get(id).is_some())
-                || sp.wipe_fx_mode != 0));
+                || wipe.source.is_some()
+                || wipe.raw_mode != 0));
     json.push_str("{\"blend_state\":{\"alpha_blend\":");
     json.push_str(if alpha_blend { "true" } else { "false" });
     json.push_str(",\"alpha_test\":");
@@ -365,6 +374,10 @@ fn append_siglus_sprite_command(
     push_json_opt_str(json, mask_key.as_deref());
     json.push_str(",\"tex0\":");
     push_json_opt_str(json, tex0_key.as_deref());
+    if let Some(key) = wipe_key.as_deref() {
+        json.push_str(",\"wipe_src\":");
+        push_json_escaped(json, key);
+    }
     json.push_str("},\"transform\":{");
     if sp.mesh_kind != 0 {
         let _ = write!(
@@ -503,9 +516,22 @@ fn append_siglus_sprite_command(
     }
     let _ = write!(
         json,
-        "\"sorter_layer\":{},\"sorter_order\":{},\"tr\":{},\"wipe_fx_mode\":{}}}}}",
-        item.sorter_layer, item.sorter_order, sp.tr, sp.wipe_fx_mode
+        "\"sorter_layer\":{},\"sorter_order\":{},\"tr\":{},\"wipe_fx_mode\":{}",
+        item.sorter_layer, item.sorter_order, sp.tr, wipe.raw_mode
     );
+    if wipe.raw_mode != 0 {
+        let _ = write!(
+            json,
+            ",\"wipe_fx_code\":{},\"wipe_fx_params\":",
+            wipe.effect_code
+        );
+        push_json_vec4(json, wipe.params)?;
+        json.push_str(",\"tonecurve_row\":");
+        push_json_f32(json, wipe.auxiliary_row)?;
+        json.push_str(",\"tonecurve_sat\":");
+        push_json_f32(json, wipe.auxiliary_direction)?;
+    }
+    json.push_str("}}");
     Ok(())
 }
 
@@ -956,6 +982,8 @@ pub struct TranslatedRenderOutput {
     /// Visible render plan requires E-mote. CPU output remains best effort;
     /// this says nothing about equality or completeness of other features.
     pub cpu_frame_omits_emote: bool,
+    /// Visible render plan requires a sprite wipe not drawn by the CPU compositor.
+    pub cpu_frame_omits_sprite_wipe: bool,
     pub referenced_images: Vec<(u32, FrameTexture)>,
 }
 
@@ -998,6 +1026,7 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
         image_hashes,
         textures: FrameTextures::default(),
         cpu_frame_omits_emote: false,
+        cpu_frame_omits_sprite_wipe: false,
     };
 
     let mut json = String::with_capacity(512 + frame.submitted_sprite_count() * 384);
@@ -1129,6 +1158,7 @@ pub(crate) fn translate_siglus_render_frame_with_memo(
         command_count: total_cmds,
         framebuffer_rgba: fb,
         cpu_frame_omits_emote: ctx.cpu_frame_omits_emote,
+        cpu_frame_omits_sprite_wipe: ctx.cpu_frame_omits_sprite_wipe,
         referenced_images,
     })
 }
@@ -1307,6 +1337,86 @@ mod tests {
             },
             false,
         );
+    }
+
+    #[test]
+    fn sprite_wipe_shares_effective_parameters_and_leases_only_active_secondary() {
+        let mut images = ImageManager::new(std::env::temp_dir());
+        let first = images.solid_rgba((203, 149, 101, 255));
+        let second = images.solid_rgba((17, 29, 43, 255));
+        let sprite = Sprite {
+            visible: true,
+            fit: SpriteFit::FullScreen,
+            image_id: Some(first),
+            wipe_fx_params: [0.5, 1.0, 0.25, 255.0],
+            tonecurve_row: 0.75,
+            tonecurve_sat: 1.0,
+            ..Sprite::default()
+        };
+        let render = |sprite: Sprite| {
+            translate_siglus_render_frame(
+                &RenderFrame::ordinary(vec![RenderSprite::new(None, None, sprite)]),
+                &images,
+                4,
+                4,
+                1,
+            )
+            .unwrap()
+        };
+        let ordinary = render(sprite.clone());
+        for (mode, has_secondary, effective, count) in [
+            (1, true, 1, 1),
+            (2, false, 2, 1),
+            (3, false, 3, 1),
+            (4, false, 4, 1),
+            (5, false, 5, 1),
+            (6, false, 6, 1),
+            (10, true, 10, 2),
+            (11, true, 11, 2),
+            (12, true, 12, 2),
+            (13, true, 13, 2),
+            (10, false, 0, 1),
+            (7, false, 0, 1),
+        ] {
+            let source = Sprite {
+                wipe_fx_mode: mode,
+                wipe_src_image_id: has_secondary.then(|| second.clone()),
+                ..sprite.clone()
+            };
+            let plan = plan_sprite_wipe(&source, &images);
+            assert_eq!(plan.effect_code, effective);
+            assert_eq!(plan.params[3], if mode >= 10 { 255.0 } else { 0.0 });
+            assert_eq!(plan.auxiliary_direction, if mode >= 10 { 1.0 } else { 0.0 });
+            let out = render(source);
+            let ir = String::from_utf8_lossy(&out.ir_json);
+            assert!(ir.contains(&format!(r#""wipe_fx_code":{effective}"#)));
+            assert!(ir.contains(if mode >= 10 {
+                r#""wipe_fx_params":[0.5,1.0,0.25,255.0]"#
+            } else {
+                r#""wipe_fx_params":[0.5,1.0,0.25,0.0]"#
+            }));
+            assert_eq!(ir.contains(r#""wipe_src":"img_"#), count == 2);
+            assert_eq!(out.referenced_images.len(), count);
+            assert_eq!(out.cpu_frame_omits_sprite_wipe, effective != 0);
+            assert!(!out.cpu_frame_omits_emote);
+            assert_eq!(out.framebuffer_rgba, ordinary.framebuffer_rgba);
+            assert_eq!(
+                out.referenced_images
+                    .iter()
+                    .any(|(_, t)| t.rgba() == [17, 29, 43, 255]),
+                count == 2
+            );
+        }
+        assert!(!ordinary.cpu_frame_omits_sprite_wipe);
+        assert_eq!(ordinary.referenced_images.len(), 1);
+        let hidden = render(Sprite {
+            visible: false,
+            wipe_fx_mode: 10,
+            wipe_src_image_id: Some(second),
+            ..sprite
+        });
+        assert!(!hidden.cpu_frame_omits_sprite_wipe);
+        assert!(hidden.referenced_images.is_empty());
     }
 
     #[test]
@@ -1846,6 +1956,7 @@ mod emote_material_lease_tests {
             image_hashes: None,
             textures: FrameTextures::default(),
             cpu_frame_omits_emote: false,
+            cpu_frame_omits_sprite_wipe: false,
         };
         assert!(
             ctx.emote_binding(&a, EmoteTexture::Resource(u32::MAX))

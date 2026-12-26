@@ -21,6 +21,7 @@ const IR_DIRTY := 1 << 1
 const AUDIO_ACTIVE := 1 << 2
 const QUIT_REQUESTED := 1 << 3
 const CPU_FRAME_OMITS_EMOTE := 1 << 4
+const CPU_FRAME_OMITS_SPRITE_WIPE := 1 << 5
 
 var framebuffer: UrgalFramebuffer = null
 var core_host: Object = null
@@ -613,6 +614,7 @@ func get_runtime_status() -> Dictionary:
 	base["virtual_clock_ms"] = virtual_clock_ms
 	base["last_step_flags"] = last_step_flags
 	base["cpu_frame_omits_emote"] = last_step_flags >= 0 and (last_step_flags & CPU_FRAME_OMITS_EMOTE) != 0
+	base["cpu_frame_omits_sprite_wipe"] = last_step_flags >= 0 and (last_step_flags & CPU_FRAME_OMITS_SPRITE_WIPE) != 0
 	base["last_error"] = last_error
 	base["render_mode"] = render_mode
 	base["resolved_render_mode"] = resolved_render_mode

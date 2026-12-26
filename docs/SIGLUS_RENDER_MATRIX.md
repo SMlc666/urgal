@@ -96,6 +96,26 @@ Each E-mote object renders into an offscreen `Rgba8Unorm` target with a `Depth24
   - `0`: `none`
   - Single-source (`tex0`): `1` `mosaic` (`c.a = 1.0`), `2` `raster_h`, `3` `raster_v`, `4` `explosion_blur` (10-tap radial weights `0.19..0.01`, `c.a = 1.0`), `5` `shimi` (luminance `<= threshold`), `6` `shimi_inv` (luminance `>= threshold`).
   - Dual-source (`tex0` + `tex3` via `wipe_src_image_id`): `10` `cross_mosaic`, `11` `cross_raster_h`, `12` `cross_raster_v`, `13` `cross_explosion_blur` (`c.a = 1.0`).
+
+The shared native sprite-wipe planner supplies the effective mode, resolved
+secondary source, parameters and cross-effect auxiliaries. Urgal transports
+that resolved material with the ordinary texture lease. Godot's 2D effect
+path samples before alpha and other material stages using the same shader
+body as ordinary sprites. It uses an attachment-less fragment dispatch and
+native RGBA8 mip generation for implicit Vulkan LOD; no extra composited
+image, guessed derivative or shader-readback pass is required. An invalid
+active effect material or unsupported active mesh effect is refused. The
+best-effort native CPU framebuffer still omits active sprite wipe effects;
+`URGAL_STEP_FLAG_CPU_FRAME_OMITS_SPRITE_WIPE` prevents qualifying it as a
+complete visual capture without changing normal CPU playback.
+
+Generated independent material controls cover all ten modes on real WGPU and
+Godot Vulkan with unchanged strict per-frame Stage 1/2. The existing temporal
+suite retains Stage 3, and ordered cross-raster H/V and cross-blur progress
+triplets also pass that gate. Complex E-mote feedback temporal equality and
+commercial-original VM emission are separate acceptance boundaries, not
+implied by the material tests.
+
 - **Full-Screen Two-RT Wipe (`WipeRenderPlan` + `render/shaders/wipe.wgsl`)**:
   - Partitions scene into `under`, `current`, `next`, `over` sprite lists, with `wipe_type: i32`, `option: Vec<i32>` (16 floats packed into `option0..option3`), `progress: f32`, `mask_image_id: Option<ImageHandle>`, and fixed `random_seed: u32`.
   - Renders `under` -> `rt_under`, `current` -> `rt_current`, `next` -> `rt_next`; runs fullscreen triangle `render/shaders/wipe.wgsl` binding `under_tex`, `current_tex`, `next_tex`, `mask_tex`, and `WipeUniform`; then draws `over` on top.

@@ -148,6 +148,11 @@ fn run_siglus(
         if translated.cpu_frame_omits_emote {
             bail!("Frame {frame_index}: E-mote composition is not supported by this CPU oracle");
         }
+        if translated.cpu_frame_omits_sprite_wipe {
+            bail!(
+                "Frame {frame_index}: per-sprite wipe effects are not supported by this CPU oracle"
+            );
+        }
         tex_exporter.export_lease(&translated.referenced_images)?;
         final_w = translated.logical_width;
         final_h = translated.logical_height;

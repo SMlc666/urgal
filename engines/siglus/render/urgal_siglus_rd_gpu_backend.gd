@@ -62,17 +62,32 @@ vec4 alpha_over_rgba(vec4 under_c, vec4 over_c) {
 """
 
 const _GLSL_SPRITE_2D := """#version 450
+#ifndef URGAL_SPRITE_EFFECT
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#endif
 
 layout(set = 0, binding = 0, std430) buffer TargetBuf { uint target_px[]; };
 layout(set = 0, binding = 1, std430) readonly buffer TexBuf { uint tex_px[]; };
 layout(set = 0, binding = 2, std430) readonly buffer MaskBuf { uint mask_px[]; };
-layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[13]; };
+layout(set = 0, binding = 3, std430) readonly buffer ParamsBuf { vec4 p[16]; };
 layout(set = 0, binding = 4, std430) readonly buffer OverlayBackdropBuf { uint backdrop_px[]; };
+#ifdef URGAL_SPRITE_EFFECT
+layout(set = 0, binding = 5, std430) readonly buffer WipeSourceBuf { uint wipe_px[]; };
+layout(set = 0, binding = 6) uniform sampler2D primary_mips;
+layout(set = 0, binding = 7) uniform sampler2D secondary_mips;
+#endif
 
 """ + _GLSL_COMMON + """
 
-vec4 sample_tex(int tw, int th, float u, float v) {
+vec4 sprite_texel(int index, bool secondary) {
+#ifdef URGAL_SPRITE_EFFECT
+	return unpack_rgba8(secondary ? wipe_px[index] : tex_px[index]);
+#else
+	return unpack_rgba8(tex_px[index]);
+#endif
+}
+
+vec4 sample_tex(int tw, int th, float u, float v, bool secondary) {
 	float fx = clamp(u, 0.0, 1.0) * float(tw) - 0.5;
 	float fy = clamp(v, 0.0, 1.0) * float(th) - 0.5;
 	int x0 = int(floor(fx));
@@ -83,14 +98,92 @@ vec4 sample_tex(int tw, int th, float u, float v) {
 	int cy0 = clamp(y0, 0, th - 1);
 	int cx1 = clamp(x0 + 1, 0, tw - 1);
 	int cy1 = clamp(y0 + 1, 0, th - 1);
-	vec4 c00 = unpack_rgba8(tex_px[cy0 * tw + cx0]);
-	vec4 c10 = unpack_rgba8(tex_px[cy0 * tw + cx1]);
-	vec4 c01 = unpack_rgba8(tex_px[cy1 * tw + cx0]);
-	vec4 c11 = unpack_rgba8(tex_px[cy1 * tw + cx1]);
+	vec4 c00 = sprite_texel(cy0 * tw + cx0, secondary);
+	vec4 c10 = sprite_texel(cy0 * tw + cx1, secondary);
+	vec4 c01 = sprite_texel(cy1 * tw + cx0, secondary);
+	vec4 c11 = sprite_texel(cy1 * tw + cx1, secondary);
 	vec4 top = mix(c00, c10, tx);
 	vec4 bot = mix(c01, c11, tx);
 	return mix(top, bot, ty);
 }
+
+// The planner supplies effective parameters (including the single/dual
+// p3 and auxiliary values). Both effect sources use the same sampling and
+// UV functions; a pixel displaced outside the texture is transparent.
+#ifdef URGAL_SPRITE_EFFECT
+vec4 sample_effect(vec2 uv, bool secondary) {
+	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec4(0.0);
+	if (!secondary && p[8].w <= 0.5) return vec4(p[9].z, p[9].w, p[10].x, 1.0);
+	ivec2 size = secondary ? ivec2(p[13].yz) : ivec2(p[0].zw);
+	bool mipped = secondary ? p[15].z > 0.5 : p[15].y > 0.5;
+	if (!mipped) return sample_tex(size.x, size.y, uv.x, uv.y, secondary);
+	// Real implicit derivatives are important when raster/mosaic displace
+	// UVs: even at an enlarged base quad the effect can minify a texture.
+	return secondary ? texture(secondary_mips, uv) : texture(primary_mips, uv);
+}
+
+vec2 mosaic_uv(vec2 uv, vec4 fx) {
+	vec2 cut = vec2(max(fx.x, 1e-5), max(fx.x * max(fx.y, 1e-5), 1e-5));
+	return floor(uv / cut) * cut;
+}
+
+vec2 raster_uv(vec2 uv, vec4 fx, bool vertical) {
+	float fraction_num = max(fx.x, 1.0);
+	float coord = (fract((vertical ? uv.x : uv.y) * fraction_num) - fraction_num * 0.1) / fraction_num;
+	float rp = clamp(1.0 - fx.w, 1e-4, 1.0);
+	float lv = max((1.0 - rp) * 100.0, 1e-4);
+	float amp = 1.0 - ((log(lv) / log(10.0)) + 1.0) / 3.0;
+	float shift = sin(3.14159265 * fx.w * fx.z + coord * 3.14159265 * fx.y) * amp;
+	return uv + (vertical ? vec2(0.0, shift) : vec2(shift, 0.0));
+}
+
+vec4 explosion_sample(vec2 uv, vec4 fx, bool secondary) {
+	vec2 size = secondary ? p[13].yz : p[0].zw;
+	float texel = 1.0 / max(max(size.x, size.y), 1.0);
+	vec2 dir = fx.xy - uv;
+	float len = length(dir);
+	if (len <= 1e-5 || fx.z <= 1e-5) return sample_effect(uv, secondary);
+	dir = normalize(dir) * texel * fx.z * len * max(fx.w, 0.0);
+	const float weights[10] = float[10](0.19, 0.17, 0.15, 0.13, 0.11, 0.09, 0.07, 0.05, 0.03, 0.01);
+	vec4 color = sample_effect(uv, secondary) * weights[0];
+	for (int tap = 1; tap < 10; ++tap) color += sample_effect(uv + dir*float(tap), secondary) * weights[tap];
+	return color;
+}
+
+vec4 sample_sprite_wipe(vec2 uv) {
+	vec4 color;
+	int mode = int(p[13].x);
+	vec4 fx = p[14];
+	if (mode == 1 || mode == 10) {
+		vec2 sample_uv = mosaic_uv(uv, fx);
+		color = sample_effect(sample_uv, false);
+		if (mode == 1) {
+			color.a = 1.0;
+		} else {
+			vec4 previous = sample_effect(sample_uv, true);
+			if (fx.w < 230.5) color = fx.z >= 0.5 ? color : previous;
+			else color = p[15].x < 0.5 ? mix(previous, color, clamp(fx.z, 0.0, 1.0)) : mix(color, previous, clamp(fx.z, 0.0, 1.0));
+		}
+	} else if (mode == 2 || mode == 3 || mode == 11 || mode == 12) {
+		bool vertical = mode == 3 || mode == 12;
+		vec2 sample_uv = raster_uv(uv, fx, vertical);
+		color = sample_effect(sample_uv, false);
+		if (mode >= 10) color = mix(sample_effect(sample_uv, true), color, clamp(fx.w, 0.0, 1.0));
+	} else if (mode == 4 || mode == 13) {
+		color = explosion_sample(uv, fx, false);
+		if (mode == 13) color = mix(explosion_sample(uv, fx, true), color, clamp(p[13].w, 0.0, 1.0));
+		color.a = 1.0;
+	} else if (mode == 5 || mode == 6) {
+		color = sample_effect(uv, false);
+		float y = dot(vec3(0.2989, 0.5886, 0.1145), color.rgb);
+		if ((mode == 5 && y <= fx.y) || (mode == 6 && y >= fx.y)) color.a *= fx.x;
+	} else {
+		color = vec4(0.0);
+	}
+	return color;
+}
+
+#endif
 
 vec4 sample_mask(int mw, int mh, float u, float v) {
 	float fx = clamp(u, 0.0, 1.0) * float(mw) - 0.5;
@@ -137,8 +230,13 @@ bool affine_in_triangle(vec2 q,vec2 a,vec2 b,vec2 c,vec2 ta,vec2 tb,vec2 tc,out 
 void main() {
 	int fb_w = int(p[0].x);
 	int fb_h = int(p[0].y);
+#ifdef URGAL_SPRITE_EFFECT
+	int px = int(gl_FragCoord.x);
+	int py = int(gl_FragCoord.y);
+#else
 	int px = int(gl_GlobalInvocationID.x);
 	int py = int(gl_GlobalInvocationID.y);
+#endif
 	if (px >= fb_w || py >= fb_h) return;
 
 	int sc_l = int(p[1].x);
@@ -173,7 +271,11 @@ void main() {
 	int tex_w = int(p[0].z);
 	int tex_h = int(p[0].w);
 	bool has_tex = (p[8].w > 0.5);
-	vec4 sc = has_tex ? sample_tex(tex_w, tex_h, uv_u, uv_v) : vec4(p[9].z, p[9].w, p[10].x, 1.0);
+#ifdef URGAL_SPRITE_EFFECT
+	vec4 sc = sample_sprite_wipe(vec2(uv_u, uv_v));
+#else
+	vec4 sc = has_tex ? sample_tex(tex_w, tex_h, uv_u, uv_v, false) : vec4(p[9].z, p[9].w, p[10].x, 1.0);
+#endif
 
 	vec3 c_xf = sc.rgb;
 	float sa = sc.a * p[4].x; // alpha_mul
@@ -682,6 +784,14 @@ var _emote_shader: RID = RID()
 var _emote_pipeline: RID = RID()
 
 var _tex_rids: Dictionary[int, RID] = {} # backing entry id -> storage buffer
+var _effect_tex_rids: Dictionary[int, RID] = {} # optional sampled image on the same backing id
+var _effect_shader := RID()
+var _effect_pipeline := RID()
+var _effect_sampler := RID()
+var _effect_dummy_texture := RID()
+var _effect_framebuffer := RID()
+var _effect_framebuffer_size := Vector2i.ZERO
+var _effect_framebuffer_format := -1
 var _dummy_rid: RID = RID()
 
 
@@ -763,14 +873,12 @@ func _compile_compute(glsl_code: String, label: String) -> Dictionary:
 
 
 func clear_textures() -> void:
-	if _rd == null:
-		_tex_rids.clear()
-		return
-	for k in _tex_rids.keys():
-		var rid: RID = _tex_rids[k]
-		if rid.is_valid():
-			_rd.free_rid(rid)
+	if _rd != null:
+		for table: Dictionary in [_tex_rids, _effect_tex_rids]:
+			for rid: RID in table.values():
+				if rid.is_valid(): _rd.free_rid(rid)
 	_tex_rids.clear()
+	_effect_tex_rids.clear()
 
 
 func _ensure_tex_rid(key: String, textures: Dictionary) -> RID:
@@ -785,6 +893,97 @@ func _ensure_tex_rid(key: String, textures: Dictionary) -> RID:
 			return RID()
 		_tex_rids[id] = rid
 	return _tex_rids[id]
+
+
+func _create_effect_texture(width: int, height: int, rgba: PackedByteArray) -> RID:
+	# Godot's native RGBA8 mip generator matches the upstream byte-space
+	# rounded box filter. Upload once for this immutable source entry.
+	var image := Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, rgba)
+	if image == null or image.generate_mipmaps() != OK:
+		return RID()
+	var fmt := RDTextureFormat.new()
+	fmt.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+	fmt.width = width
+	fmt.height = height
+	fmt.mipmaps = image.get_mipmap_count() + 1
+	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
+	return _rd.texture_create(fmt, RDTextureView.new(), [image.get_data()])
+
+
+func _ensure_effect_texture(key: String, textures: Dictionary) -> RID:
+	if key.is_empty() or not textures.has(key):
+		return RID()
+	var entry: Dictionary = textures[key]
+	var id := int(entry.id)
+	if not _effect_tex_rids.has(id):
+		var rid := _create_effect_texture(int(entry.width), int(entry.height), entry.rgba8)
+		if not rid.is_valid(): return RID()
+		_effect_tex_rids[id] = rid
+	return _effect_tex_rids[id]
+
+
+func _ensure_effect_pipeline(width: int, height: int) -> Dictionary:
+	var size := Vector2i(width, height)
+	if width <= 0 or height <= 0:
+		return {"ok": false, "error": "Invalid sprite effect grid"}
+	if _effect_framebuffer_size != size or not _effect_framebuffer.is_valid():
+		var framebuffer := _rd.framebuffer_create_empty(size, RenderingDevice.TEXTURE_SAMPLES_1, _effect_framebuffer_format)
+		if not framebuffer.is_valid():
+			return {"ok": false, "error": "Sprite effect empty framebuffer unavailable"}
+		if _effect_framebuffer.is_valid(): _rd.free_rid(_effect_framebuffer)
+		_effect_framebuffer = framebuffer
+		_effect_framebuffer_size = size
+		_effect_framebuffer_format = _rd.framebuffer_get_format(framebuffer)
+	if _effect_pipeline.is_valid(): return {"ok": true}
+	# A fragment dispatch over an attachment-less framebuffer uses the very
+	# same target storage buffer and shader body. Vulkan's implicit texture
+	# derivatives then match the upstream rather than approximating its LOD.
+	var src := RDShaderSource.new()
+	src.source_vertex = """#version 450
+void main() {
+	vec2 pos = vec2((gl_VertexIndex == 1) ? 3.0 : -1.0, (gl_VertexIndex == 2) ? 3.0 : -1.0);
+	gl_Position=vec4(pos,0.0,1.0);
+}
+"""
+	src.source_fragment = _GLSL_SPRITE_2D.replace("#version 450", "#version 450\n#define URGAL_SPRITE_EFFECT")
+	var spirv := _rd.shader_compile_spirv_from_source(src)
+	if spirv == null or not spirv.compile_error_vertex.is_empty() or not spirv.compile_error_fragment.is_empty():
+		return {"ok": false, "error": "Sprite effect fragment compilation failed: " + (spirv.compile_error_vertex + spirv.compile_error_fragment if spirv != null else "null shader")}
+	var shader := _rd.shader_create_from_spirv(spirv)
+	if not shader.is_valid(): return {"ok": false, "error": "Sprite effect fragment shader unavailable"}
+	var pipeline := _rd.render_pipeline_create(shader, _rd.framebuffer_get_format(_effect_framebuffer), -1,
+		RenderingDevice.RENDER_PRIMITIVE_TRIANGLES, RDPipelineRasterizationState.new(),
+		RDPipelineMultisampleState.new(), RDPipelineDepthStencilState.new(), RDPipelineColorBlendState.new())
+	if not pipeline.is_valid():
+		_rd.free_rid(shader)
+		return {"ok": false, "error": "Sprite effect fragment pipeline unavailable"}
+	var sampler_state := RDSamplerState.new()
+	sampler_state.min_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	sampler_state.mag_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	sampler_state.mip_filter = RenderingDevice.SAMPLER_FILTER_LINEAR
+	sampler_state.max_lod = 32.0
+	sampler_state.repeat_u = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	sampler_state.repeat_v = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	sampler_state.repeat_w = RenderingDevice.SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE
+	var sampler := _rd.sampler_create(sampler_state)
+	var dummy := _create_effect_texture(1, 1, PackedByteArray([255, 255, 255, 255]))
+	if not sampler.is_valid() or not dummy.is_valid():
+		for rid: RID in [pipeline, shader, sampler, dummy]:
+			if rid.is_valid(): _rd.free_rid(rid)
+		return {"ok": false, "error": "Sprite effect sampler initialization failed"}
+	_effect_pipeline = pipeline
+	_effect_shader = shader
+	_effect_sampler = sampler
+	_effect_dummy_texture = dummy
+	return {"ok": true}
+
+func _sampled_uniform(binding: int, texture: RID) -> RDUniform:
+	var uniform := RDUniform.new()
+	uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+	uniform.binding = binding
+	uniform.add_id(_effect_sampler)
+	uniform.add_id(texture)
+	return uniform
 
 
 static func _make_storage_uniform(binding: int, rid: RID) -> RDUniform:
@@ -830,13 +1029,19 @@ func free_rt_buffer(rt_rid: RID) -> void:
 ## Storage bindings stay in shader order. A RID is borrowed; a byte array is
 ## one dispatch-owned upload. Submit and synchronize before releasing uploads
 ## and their uniform set, including when setup fails partway through.
-func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, bindings: Array) -> Dictionary:
+func _dispatch_gpu(shader: RID, pipeline: RID, fb_w: int, fb_h: int, bindings: Array, framebuffer: RID = RID()) -> Dictionary:
 	if fb_w <= 0 or fb_h <= 0 or not shader.is_valid() or not pipeline.is_valid():
 		return {"ok": false, "error": "Invalid compute grid or pipeline"}
-	for binding: Variant in bindings:
+	for i in bindings.size():
+		var binding: Variant = bindings[i]
 		if binding is RID:
 			if not binding.is_valid():
 				return {"ok": false, "error": "Missing compute storage buffer"}
+		elif binding is RDUniform:
+			var ids: Array[RID] = binding.get_ids()
+			if binding.binding != i or binding.uniform_type != RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE \
+					or ids.size() != 2 or not ids[0].is_valid() or not ids[1].is_valid():
+				return {"ok": false, "error": "Invalid sampled texture binding"}
 		elif not binding is PackedByteArray or binding.is_empty():
 			return {"ok": false, "error": "Missing compute upload"}
 
@@ -844,6 +1049,9 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 	var uniforms: Array[RDUniform] = []
 	var result := {"ok": true}
 	for i in bindings.size():
+		if bindings[i] is RDUniform:
+			uniforms.append(bindings[i])
+			continue
 		var rid: RID
 		if bindings[i] is RID:
 			rid = bindings[i]
@@ -860,11 +1068,18 @@ func _dispatch_compute(shader: RID, pipeline: RID, fb_w: int, fb_h: int, binding
 		if not uniform_set.is_valid():
 			result = {"ok": false, "error": "Compute uniform set creation failed"}
 		else:
-			var list := _rd.compute_list_begin()
-			_rd.compute_list_bind_compute_pipeline(list, pipeline)
-			_rd.compute_list_bind_uniform_set(list, uniform_set, 0)
-			_rd.compute_list_dispatch(list, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
-			_rd.compute_list_end()
+			if framebuffer.is_valid():
+				var draw := _rd.draw_list_begin(framebuffer)
+				_rd.draw_list_bind_render_pipeline(draw, pipeline)
+				_rd.draw_list_bind_uniform_set(draw, uniform_set, 0)
+				_rd.draw_list_draw(draw, false, 1, 3)
+				_rd.draw_list_end()
+			else:
+				var list := _rd.compute_list_begin()
+				_rd.compute_list_bind_compute_pipeline(list, pipeline)
+				_rd.compute_list_bind_uniform_set(list, uniform_set, 0)
+				_rd.compute_list_dispatch(list, int(ceil(float(fb_w) / 8.0)), int(ceil(float(fb_h) / 8.0)), 1)
+				_rd.compute_list_end()
 			_rd.submit()
 			_rd.sync()
 			_rd.free_rid(uniform_set)
@@ -881,19 +1096,50 @@ func dispatch_sprite_2d(
 	mask_key: String,
 	textures: Dictionary,
 	params_f32: PackedFloat32Array,
-	overlay_backdrop: RID = RID()
+	overlay_backdrop: RID = RID(),
+	wipe_key: String = ""
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
-	if params_f32.size() != 52:
+	if params_f32.size() != 64:
 		return {"ok": false, "error": "Invalid sprite_2d parameter length"}
 	var overlay := int(params_f32[32]) == 5
 	if overlay and (not overlay_backdrop.is_valid() or overlay_backdrop == target_rid):
 		return {"ok": false, "error": "Overlay requires a separate pre-group backdrop"}
-	return _dispatch_compute(_sprite_shader, _sprite_pipeline, fb_w, fb_h, [
-		target_rid, _ensure_tex_rid(tex_key, textures), _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
-		overlay_backdrop if overlay else _dummy_rid,
-	])
+	var mode := int(params_f32[52])
+	if mode == 0:
+		return _dispatch_gpu(_sprite_shader, _sprite_pipeline, fb_w, fb_h, [
+			target_rid, _ensure_tex_rid(tex_key, textures), _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
+			overlay_backdrop if overlay else _dummy_rid,
+		])
+	var init := _ensure_effect_pipeline(fb_w, fb_h)
+	if not init.ok: return init
+	var primary := _effect_dummy_texture
+	var secondary := _effect_dummy_texture
+	var tex_rid := _dummy_rid
+	var wipe_source := _dummy_rid
+	if params_f32[61] > 0.5:
+		primary = _ensure_effect_texture(tex_key, textures)
+	else:
+		tex_rid = _ensure_tex_rid(tex_key, textures)
+	if mode >= 10:
+		if wipe_key.is_empty() or not textures.has(wipe_key):
+			return {"ok": false, "error": "Dual-source wipe requires a leased secondary texture"}
+		# Upstream binds tex3 to the group's backdrop for Overlay, even if
+		# a per-sprite wipe source is present. Reuse that exact snapshot.
+		if overlay:
+			wipe_source = overlay_backdrop
+		elif params_f32[62] > 0.5:
+			secondary = _ensure_effect_texture(wipe_key, textures)
+		else:
+			wipe_source = _ensure_tex_rid(wipe_key, textures)
+	if not primary.is_valid() or not secondary.is_valid() or not wipe_source.is_valid() or not tex_rid.is_valid():
+		return {"ok": false, "error": "Sprite effect source upload failed"}
+	return _dispatch_gpu(_effect_shader, _effect_pipeline, fb_w, fb_h, [
+		target_rid, tex_rid, _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
+		overlay_backdrop if overlay else _dummy_rid, wipe_source,
+		_sampled_uniform(6, primary), _sampled_uniform(7, secondary),
+	], _effect_framebuffer)
 
 
 func dispatch_wipe_composite(
@@ -909,7 +1155,7 @@ func dispatch_wipe_composite(
 ) -> Dictionary:
 	if not is_ready():
 		return {"ok": false, "error": "RD backend not initialized"}
-	return _dispatch_compute(_wipe_shader, _wipe_pipeline, fb_w, fb_h, [
+	return _dispatch_gpu(_wipe_shader, _wipe_pipeline, fb_w, fb_h, [
 		target_rid, under_rid, curr_rid, next_rid, _ensure_tex_rid(mask_key, textures), params_f32.to_byte_array(),
 	])
 
@@ -927,15 +1173,16 @@ func dispatch_mesh_3d(
 		return {"ok": false, "error": "RD backend not initialized"}
 	if verts_f32.is_empty():
 		return {"ok": true}
-	return _dispatch_compute(_mesh3d_shader, _mesh3d_pipeline, fb_w, fb_h, [
+	return _dispatch_gpu(_mesh3d_shader, _mesh3d_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), verts_f32.to_byte_array(), params_f32.to_byte_array(),
 	])
 
 
 func invalidate_texture(id: int) -> void:
-	if _tex_rids.has(id):
-		free_rt_buffer(_tex_rids[id])
-		_tex_rids.erase(id)
+	for table: Dictionary in [_tex_rids, _effect_tex_rids]:
+		if table.has(id):
+			free_rt_buffer(table[id])
+			table.erase(id)
 
 
 func create_stencil_buffer(fb_w: int, fb_h: int, initial_ref: int) -> RID:
@@ -969,7 +1216,7 @@ func dispatch_emote_sprite(
 	elif params_f32.size() != 16:
 		return {"ok": false, "error": "Invalid E-mote parameter block"}
 	var stencil := stencil_rid if stencil_rid.is_valid() else _dummy_rid
-	return _dispatch_compute(_emote_shader, _emote_pipeline, fb_w, fb_h, [
+	return _dispatch_gpu(_emote_shader, _emote_pipeline, fb_w, fb_h, [
 		target_rid, _ensure_tex_rid(tex_key, textures), verts_f32.to_byte_array(), params_f32.to_byte_array(), stencil,
 	])
 
@@ -978,10 +1225,17 @@ func dispose() -> void:
 	if _rd == null:
 		return
 	clear_textures()
-	for rid in [_dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
+	for rid in [_effect_pipeline, _effect_shader, _effect_sampler, _effect_dummy_texture, _effect_framebuffer, _dummy_rid, _sprite_pipeline, _sprite_shader, _wipe_pipeline, _wipe_shader, _mesh3d_pipeline, _mesh3d_shader, _emote_pipeline, _emote_shader]:
 		if rid.is_valid():
 			_rd.free_rid(rid)
 	_dummy_rid = RID()
+	_effect_framebuffer = RID()
+	_effect_framebuffer_size = Vector2i.ZERO
+	_effect_framebuffer_format = -1
+	_effect_pipeline = RID()
+	_effect_shader = RID()
+	_effect_sampler = RID()
+	_effect_dummy_texture = RID()
 	_sprite_pipeline = RID()
 	_sprite_shader = RID()
 	_wipe_pipeline = RID()

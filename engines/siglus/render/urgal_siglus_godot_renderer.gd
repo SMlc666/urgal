@@ -109,8 +109,9 @@ func _texture_entry(width: int, height: int, rgba8: PackedByteArray) -> Dictiona
 	return {"width": width, "height": height, "rgba8": rgba8.duplicate(), "id": _next_texture_id, "refs": 0}
 
 
-## An entry owns exactly one physical buffer; dropping one of several names
-## cannot retire it. Passing an empty entry removes just that logical name.
+## One backing entry id owns its storage buffer and any optional sampled mip
+## image. Dropping one of several aliases cannot retire them. Passing an empty
+## entry removes only that logical name.
 func _bind(table: Dictionary, name: String, entry: Dictionary) -> void:
 	var old: Dictionary = table.get(name, {})
 	if is_same(old, entry):
@@ -533,6 +534,20 @@ static func _finite_transform_vector(value: Variant, count: int) -> bool:
 	return true
 
 
+# Native plans carry the shared planner's effective code, not just a raw
+# effect number. A pre-existing plan that only advertised an active mode
+# cannot be mistaken for a complete rendered wipe.
+static func _resolve_sprite_wipe_code(uniforms: Dictionary) -> Dictionary:
+	var raw: Variant = uniforms.get("wipe_fx_mode", 0)
+	var ordinary := (raw is int and int(raw) == 0) or (raw is String and String(raw) == "none")
+	if not uniforms.has("wipe_fx_code") and not ordinary:
+		return _fail("sprite wipe: missing effective material")
+	var code: Variant = uniforms.get("wipe_fx_code", 0)
+	if not code is int or not _RenderIR.WIPE_FX_BY_CODE.has(code):
+		return _fail("sprite wipe: invalid effective mode")
+	return {"ok": true, "code": int(code)}
+
+
 static func _pack_sprite_2d_rd_params(
 	target_w: int,
 	target_h: int,
@@ -571,6 +586,42 @@ static func _pack_sprite_2d_rd_params(
 		has_mask = true
 		mask_w = maxi(1, int(me["width"]))
 		mask_h = maxi(1, int(me["height"]))
+
+	var wipe_res := _resolve_sprite_wipe_code(uniforms)
+	if not wipe_res.ok:
+		return wipe_res
+	var wipe_code: int = wipe_res.code
+	var wipe_key := ""
+	var wipe_size := Vector2i.ONE
+	var wipe_params: Array = [0.0, 0.0, 0.0, 0.0]
+	var wipe_row := 0.0
+	var wipe_direction := 0.0
+	var primary_mips := false
+	var secondary_mips := false
+	if wipe_code != 0:
+		primary_mips = has_tex and not textures[tex_key].has("version")
+		var raw_params: Variant = uniforms.get("wipe_fx_params")
+		var raw_row: Variant = uniforms.get("tonecurve_row", 0.0)
+		var raw_direction: Variant = uniforms.get("tonecurve_sat", 0.0)
+		if not _finite_transform_vector(raw_params, 4) or not _finite_transform_vector([raw_row, raw_direction], 2):
+			return _fail("sprite wipe: invalid effective parameters")
+		wipe_params = raw_params
+		wipe_row = float(raw_row)
+		wipe_direction = float(raw_direction)
+		if wipe_code < 10 and (float(wipe_params[3]) != 0.0 or wipe_direction != 0.0):
+			return _fail("sprite wipe: noncanonical single-source parameters")
+		if tex0_var != null and not has_tex:
+			return _fail("sprite wipe: missing leased primary texture")
+		if wipe_code >= 10:
+			var raw_key: Variant = tex_keys.get("wipe_src")
+			if not raw_key is String or String(raw_key).is_empty() or not textures.has(String(raw_key)):
+				return _fail("sprite wipe: missing leased secondary texture")
+			wipe_key = String(raw_key)
+			var source: Dictionary = textures[wipe_key]
+			# Overlay's shader aux binding is its pre-group backdrop, not the
+			# requested wipe source. Its dimensions are those of the target.
+			wipe_size = Vector2i(target_w, target_h) if blend_code == 5 else Vector2i(int(source.width), int(source.height))
+			secondary_mips = blend_code != 5 and not source.has("version")
 
 	var fit_str: String = String(tr_dict.get("fit", "PixelRect"))
 	var size_mode: String = String(tr_dict.get("size_mode", "Intrinsic"))
@@ -712,7 +763,7 @@ static func _pack_sprite_2d_rd_params(
 	var eff_alpha: float = u_alpha * u_tr
 	# Zero-opacity Overlay still writes the group's original backdrop
 	# unless alpha_test discards it; it is not a no-op over earlier members.
-	if eff_alpha <= 0.0 and blend_code != 5:
+	if eff_alpha <= 0.0 and blend_code != 5 and wipe_code == 0:
 		return {"ok": true, "skip": true}
 
 	var tint_r: float = 0.0
@@ -787,7 +838,15 @@ static func _pack_sprite_2d_rd_params(
 		solid_b, float(int(uniforms.get("mask_center_x", 0))), float(int(uniforms.get("mask_center_y", 0))), 1.0 if affine else 0.0,
 	])
 	params.append_array(corners) # p[11..12]: transformed TL, TR, BR, BL
-	return {"ok": true, "skip": false, "tex_key": tex_key, "mask_key": mask_key, "params": params}
+	params.append_array(PackedFloat32Array([
+		# p[13]: resolved effect, secondary texture size, cross-blur progress
+		float(wipe_code), float(wipe_size.x), float(wipe_size.y), wipe_row,
+		# p[14]: shared planner's effective effect parameters
+		float(wipe_params[0]), float(wipe_params[1]), float(wipe_params[2]), float(wipe_params[3]),
+		# p[15]: cross-mosaic direction and sampled image mip availability
+		wipe_direction, 1.0 if primary_mips else 0.0, 1.0 if secondary_mips else 0.0, 0.0,
+	]))
+	return {"ok": true, "skip": false, "tex_key": tex_key, "mask_key": mask_key, "wipe_key": wipe_key, "params": params}
 
 
 static func _pack_mesh_3d_rd_params(
@@ -797,6 +856,11 @@ static func _pack_mesh_3d_rd_params(
 	textures: Dictionary
 ) -> Dictionary:
 	var uniforms: Dictionary = cmd["uniforms"]
+	var wipe_res := _resolve_sprite_wipe_code(uniforms)
+	if not wipe_res.ok:
+		return wipe_res
+	if int(wipe_res.code) != 0:
+		return _fail("per-sprite wipe on mesh_3d is not supported")
 	var raw_tris: Variant = uniforms.get("mesh_triangles", [])
 	if typeof(raw_tris) != TYPE_ARRAY:
 		return {"ok": true, "skip": true}
@@ -1178,7 +1242,7 @@ func _execute_draw_plan_rd_vulkan(
 					var d_res: Dictionary = _rd_backend.dispatch_sprite_2d(
 						target_rid, lw, lh,
 						String(packed["tex_key"]), String(packed["mask_key"]),
-						frame.sources, packed["params"], overlay_snapshot if overlay else RID()
+						frame.sources, packed["params"], overlay_snapshot if overlay else RID(), String(packed["wipe_key"])
 					)
 					if not bool(d_res.get("ok", false)):
 						err_out = String(d_res.get("error", "dispatch_sprite_2d failed"))

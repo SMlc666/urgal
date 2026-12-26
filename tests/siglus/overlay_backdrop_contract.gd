@@ -34,10 +34,10 @@ class TraceBackend extends Backend:
 		super.free_rt_buffer(rt_rid)
 
 	func dispatch_sprite_2d(target_rid: RID, fb_w: int, fb_h: int, tex_key: String, mask_key: String,
-			textures: Dictionary, params_f32: PackedFloat32Array, overlay_backdrop: RID = RID()) -> Dictionary:
+			textures: Dictionary, params_f32: PackedFloat32Array, overlay_backdrop: RID = RID(), wipe_key: String = "") -> Dictionary:
 		if reject_overlay_draw and overlay_backdrop.is_valid():
 			return {"ok": false, "error": "test dispatch refusal"}
-		return super.dispatch_sprite_2d(target_rid, fb_w, fb_h, tex_key, mask_key, textures, params_f32, overlay_backdrop)
+		return super.dispatch_sprite_2d(target_rid, fb_w, fb_h, tex_key, mask_key, textures, params_f32, overlay_backdrop, wipe_key)
 
 static func _sprite(key: String, overlay := false, alpha := 255, pass_name := "main") -> Dictionary:
 	return {"kind": "sprite_2d", "pass_name": pass_name, "render_target": "swapchain",
