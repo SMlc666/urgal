@@ -148,8 +148,8 @@ def observe(game, timeout=90, *, route="title", progress=None, close_provider=Fa
     separately examines OS-provided button properties between scoped Title polls.
     title_window_entry is a one-request, same-owner closed-poll sample;
     it does not run UIA or report more than a Win32 metadata classification.
-    title_window_locator is a separate off-creator metadata-only reviewer;
-    its installed-instance candidate never qualifies a window or input.
+    title_window_locator may independently observe one natural callback of
+    an exact registered installed instance; it never qualifies a control.
     """
     if not _valid_title_modes(route, title_command, title_accessibility,
                               title_window_entry, title_window_locator):
@@ -303,7 +303,11 @@ def _title_window_entry(script, results, pid, deadline, arm, *, locator=False):
     except OSError:
         return None, focus_unavailable
     candidates, reasons = _entry_enums(locator)
-    if type(entry) is str and entry in candidates:
+    if locator and type(entry) is tuple:
+        candidate, execution = entry
+        return {"status": "review_candidate", "entry": candidate, "scope": "single_poll_lifetime_unverified",
+                "execution": execution}, None
+    if not locator and type(entry) is str and entry in candidates:
         return {"status": "review_candidate", "entry": entry, "scope": "single_poll_lifetime_unverified"}, None
     if type(entry) is str and entry in reasons:
         return {"status": "unavailable", "reason": entry}, None
@@ -387,10 +391,16 @@ def _owned(device, cwd, exe, timeout, already_exited, *, route="title", progress
                     return
                 settled = True
                 if (received == armed_for == 1 and type(payload) is dict
-                        and payload.keys() == {"marker", "entry"} and payload["marker"] == _ENTRY_CLOSED
-                        and type(payload["entry"]) is str
-                        and (payload["entry"] in window_candidates or payload["entry"] in window_reasons)):
-                    results.put_nowait((_ENTRY_CLOSED, payload["entry"], None))
+                        and payload.get("marker") == _ENTRY_CLOSED and type(payload.get("entry")) is str
+                        and ((payload.keys() == {"marker", "entry"} and
+                              (payload["entry"] in window_reasons or
+                               (not title_window_locator and payload["entry"] in window_candidates)))
+                             or (title_window_locator and payload.keys() == {"marker", "entry", "execution"}
+                                 and payload["entry"] in window_candidates
+                                 and type(payload["execution"]) is str
+                                 and payload["execution"] in {"executed", "unverified"}))):
+                    value = ((payload["entry"], payload["execution"]) if "execution" in payload else payload["entry"])
+                    results.put_nowait((_ENTRY_CLOSED, value, None))
                 else:
                     reason = _ENTRY_RETIRED.get(marker)
                     if marker == "title_window_entry_ready_invalid":

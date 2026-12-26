@@ -921,8 +921,10 @@ def _opportunity_scope(env):
         "GITHUB_REPOSITORY": repo, "GITHUB_REF": "refs/heads/main",
         "GITHUB_WORKFLOW_REF": repo + "/.github/workflows/native-runtime-profile.yml@refs/heads/main",
         "GITHUB_ACTOR": "SMlc666", "GITHUB_TRIGGERING_ACTOR": "SMlc666",
-        "GAME_PROFILE": "hy-sr-paired-natural", "HY_RHYTHM_SOURCE": "cache",
-    }.items()) and not any(env.get(key) == "true" for key in (
+        "GAME_PROFILE": "hy-sr-paired-natural",
+    }.items()) and (env.get("HY_RHYTHM_SOURCE") == "cache"
+                    or (env.get("HY_RHYTHM_SOURCE") == "private-release"
+                        and env.get("URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED") == "hy")) and not any(env.get(key) == "true" for key in (
         "HY_OBSERVE_FIRST_KEY_WINDOW", "HY_OBSERVE_TITLE_WGC", "HY_OBSERVE_FINAL_CANVAS"))
 
 

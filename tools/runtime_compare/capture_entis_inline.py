@@ -19,7 +19,7 @@ def main():
     route.add_argument("--title-window-entry", action="store_true",
                        help="passively qualify the owned Title window's native procedure metadata")
     route.add_argument("--title-window-locator", action="store_true",
-                       help="passively locate owned installed procedure metadata, not a live control")
+                       help="passively locate an owned instance and observe a verified registered callback, not a live control")
     args = cli.parse_args()
     if args.title_accessibility or args.title_window_entry or args.title_window_locator:
         phases = []

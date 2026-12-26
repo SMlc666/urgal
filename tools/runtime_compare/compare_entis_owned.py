@@ -139,10 +139,15 @@ _FIRST_DIALOGUE_RUN_SCOPE = {
 
 
 def _isolated_dialogue_port_allowed(original, outcome, env):
-    # Only the owner's pre-existing exact-cache route may continue after a
-    # finished, specifically scoped negative; never retry the original.
+    # Only the owner's exact-source route may continue after a finished,
+    # specifically scoped negative; never retry the original. An opted-in
+    # private bundle must have passed the ordinary exact ZIP stager.
+    scope = dict(_FIRST_DIALOGUE_RUN_SCOPE)
+    if (env.get("ENTIS_CONFIG_SOURCE") == "private-release"
+            and env.get("URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED") == "entis"):
+        scope["ENTIS_CONFIG_SOURCE"] = "private-release"
     if (original.returncode != 2 or outcome.get("status") != "not_run"
-            or any(env.get(k) != v for k, v in _FIRST_DIALOGUE_RUN_SCOPE.items())):
+            or any(env.get(k) != v for k, v in scope.items())):
         return False
     first = outcome.get("first") or {}
     reason = first.get("native_reason")

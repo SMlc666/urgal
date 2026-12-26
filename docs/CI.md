@@ -147,6 +147,58 @@ geometry; only those exact images may be passed to the passive normal-launch
 observer (issue #668). No auto-generated configuration or authorization
 handling is part of this preflight.
 
+### Existing Hy/Entis native profiles, explicit private Release source
+
+The ordinary owner/main **Native runtime profile** has an alternate exact
+source, not a fallback from a missing cache. Choose `hy_rhythm_source=private-release`
+for `hy-sr-rhythm-natural` or `hy-sr-paired-natural` (leave Entis source at
+`drive`); or `entis_config_source=private-release` for ordinary
+`entis-yosuga-config` or `entis-yosuga-first-dialogue` (leave Hy source at
+`third`). Entis Config may explicitly select the existing passive
+`entis_title_window_locator=true` metadata-only route on that same verified
+private ZIP, with all its previous owner/main, no-input and conflict gates;
+live title-entry, other specialized views, static probes, continuous
+port-only trials and unrelated flags remain cache-only. The paired first-L
+selection and independent observation/receipt gates are unchanged.
+With ordinary `cache` selection, a missing exact cache still refuses before
+launch; with explicit private Release selection neither game cache nor Drive
+download is used.
+
+These immutable bundle identities are separate from the existing Siglus bundle:
+
+| Family | Private Release tag | Ordered ciphertext names | Independently pinned manifest Actions secret |
+| --- | --- | --- | --- |
+| Hy | `bundle-hy-sr-v1` | `bundle-hy.7z.part01`, ... | `URGAL_PRIVATE_ASSETS_HY_MANIFEST_SHA256` |
+| Entis | `bundle-entis-yosuga-v1` | `bundle-entis.7z.part01`, ... | `URGAL_PRIVATE_ASSETS_ENTIS_MANIFEST_SHA256` |
+
+Prepare the owner-authorized exact original ZIP offline as a **single**
+`payload.zip` member of a 7z AES-256 archive with encrypted headers. Split
+ciphertext only into ordered parts of at most 600 MiB, and create the same
+schema-1 `manifest.json` recording each part, the combined ciphertext and
+exact plaintext ZIP sizes and SHA-256 values. Upload only these encrypted
+parts and manifest to the existing private asset repository; never the
+raw ZIP, password, key or token. The two known plaintext pins in the
+transport must match the corresponding ordinary game stager pins. The
+manifest pins for these new tags are independent secrets, not public
+dispatch inputs. The existing private `bundle-01-20261223` is Siglus and
+cannot be selected as Hy or Entis; the new bundle must already exist and
+its manifest secret must be provisioned before dispatch.
+
+The same bounded private Release transport fetches the selected verified
+ZIP directly into the Windows capture runner's private temporary directory,
+using the existing read-only PAT and password only in the preparation
+step. This avoids re-encrypting raw data into another large, evictable
+Actions cache. The pinned decoder is installed before secrets are
+provided. No credential or source bytes enter the launcher environment,
+public artifact or logs: the ordinary stager re-verifies the ZIP pin
+before the existing launcher receives the staged installation. All
+temporary ciphertext, ZIP and decoder paths are removed on success or
+failure. If the tag, manifest pin, credentials, digest, staging or cleanup
+is unavailable, the private source refuses; it never switches to Drive.
+The alternate source shares the native profile's existing comparison,
+scalar evidence and cleanup contracts, not a new workflow or a game
+acceptance shortcut.
+
 ### Opt-in Siglus ARM64 packaging audit
 
 For the separate generated SAF device test, use the same manual packaging lane with `saf_probe=true`; see [Android SAF device witness](ANDROID_SAF_WITNESS.md). No production SAF switch is enabled.
