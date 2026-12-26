@@ -20,7 +20,7 @@ they do not replace the runtime identity checks.
 | `0x46f60–0x46fb3` | Factory creates a 0x1c4-byte native queue/window object Q with primary vtable `0x12ac08` and secondary facet Q+0x16c (vtable `0x12abbc`). |
 | `0x46aec`, `0x469db–0x469e3`, `0x46b88–0x46b90` | W stores Q at +0x55c; Q+0x1b8 points back to W; primary virtual +0x3c attaches W+0x118 to Q with priority zero. |
 | `0x46c10`, `0x46c6e–0x46c90` | Complete Window teardown enters with ECX=W; W primary vtable +0xb4 points to `0x46c10`, and the destructor directly calls that entry at `0x467b8`. The routine saves W in ESI, reads Q from W+0x55c, releases Q, then clears the owner reference. Pointer identity alone cannot survive this lifetime. |
-| `0x485c3–0x485d5`, `0x48600–0x48615` | Accepted native Window.GetCommand branches load Q from W+0x55c and call the real queue helper `0x5bcc0`. |
+| `0x484a0–0x484c6`, `0x485c3–0x485d5`, `0x48600–0x48615` | Window.GetCommand enters with ECX=W (saved in EBP), its first stack argument (entry ESP+4) is the interpreter saved in EDI. Both accepted native branches load Q from that W+0x55c and call the real queue helper `0x5bcc0`. Check that the helper's current ECX=Q and EDI=interpreter agree with its actual enclosing callback's W and first argument, including the reciprocal Q+0x1b8 owner. |
 | secondary vtable `0x12abbc+0x1c`, `0x462f4` | The compiled window-message method at `0x46240` calls the common native handler `0x5b050`. |
 | `0x5b0a5–0x5b0b4` | Common handler derives Q as secondary facet (EBX) minus 0x16c in ESI, and loads the supplied window wrapper's HWND at +4. |
 | `0x5b0d2`, `0x5b0d8` | Calls Q primary virtual +0xf4 then enters the locked message path. At post-call site ESI is Q, EBX is its secondary facet, EBP is the Win32 message. |
@@ -262,14 +262,15 @@ consumed.
 After consumption, the independently typed LoadSaveWindow
 GetCommand continuation `0x33cba` and its immediate Title
 parent return `0x27233` (or the independently decoded Config
-modal) must retain the **stored accepted Title key**, including
-interpreter, queue, owning Title frame and typed boundary;
-do not derive a new expected key from the modal under test.
-The current native owner W must retain its qualified lifetime.
-Old Title re-observation, retired owner, a logical modal poll
-without a matching fresh locked catalog, or a locked view
-whose queue is nonempty cannot certify the successor. The
-existing receipt status distinguishes those cases on timeout.
+modal) must retain the **stored accepted Title script lineage**:
+interpreter, owning Title frame and typed boundary.
+Do not derive a new expected key from the modal under test.
+Keep its native callback/queue identity separate from that
+persistent script lineage, as described below. Old Title
+re-observation, unqualified retired owner, a logical modal
+poll without a matching fresh locked catalog, or a locked
+view whose queue is nonempty cannot certify the successor.
+The existing receipt status distinguishes those cases on timeout.
 Generated fixtures exercise the actual Continue/Load caller
 shape while the outer GetCommand callback stays open, subsequent
 callback copyback/closure, stale idle timestamps, changed Title
@@ -279,6 +280,49 @@ lock, false idle-pop and nonempty queue. The modal type is
 read from the live typed continuation, never predicted from
 the action name. This source correction does not establish
 which final condition failed in #663 until a corrected actual run.
+
+The next real [#668](https://github.com/SMlc666/urgal/actions/runs/51979205185)
+observed the same title catalog in three owned launches. Both
+Config and Continue now reached `native_wait_successor_timeout`,
+which denotes fully closed native release, matching producer,
+consuming queue pop, copyback and outer callback closure, but
+no qualified fresh modal successor. Config no longer had the
+previous generic RPC error. This is real consumption of both
+original commands, not two paired transitions.
+
+The old same-queue Title diagnostic used a compound key
+[interpreter, Q, Title frame, typed boundary]. It is not the
+native owner ABI of a potentially separate modal Window:
+`0x484a0` saves the actual callback's ECX Window receiver W
+in EBP (`0x484c6`), and the first stack argument saved in EDI
+at `0x484c0` is the interpreter. Both verified helper calls
+load the queue from that actual W+0x55c; the queue's +0x1b8
+backpointer and W's reciprocal link qualify its ownership.
+The shared script frame decoder now separates persistent
+Title lineage from the native receiver key without changing
+the legacy same-queue diagnostic. For this independent control
+profile each modal helper must match its own actual callback
+W and interpreter argument, and its separately decoded modal
+caller must retain the previously accepted Title frame.
+The native W/Q may be the same still-live pair or an entirely
+distinct, independently qualified pair; neither a partial
+address reuse nor the previously retired title pair qualifies.
+The first closed modal helper binds its precise modal frame
+and receiver pair; retirement or substitution of that
+bound modal does not resurrect a successor at recycled addresses.
+A successful consume is still required before any modal binding,
+and a fresh locked empty catalog must belong to that exact
+new modal receiver. This uses the existing callback and helper
+hooks, not a native method invocation or a title route guess.
+Generated positives cover both Config and Load with distinct
+modal W/Q and owned HWND, including retired title owner;
+negatives cover wrong callback receiver/argument/interpreter,
+unrelated Title or wrong Load parent, old/mixed/recycled modal
+owner and a locked message from the wrong native Window.
+The bounded timeout states distinguish unqualified callback,
+script lineage or receiver pair. No claim that #668's actual
+modal receiver differed, or that a real paired transition is
+now accepted, follows from these static/generated checks.
 
 ## Use the common original-led explorer without a common engine ABI
 
@@ -304,9 +348,9 @@ The independent Entis profile can implement the existing generic
 
 This resolves a compiled source chain from native registration and
 control tree to input, queue and script receipt. Actual original-led
-title discovery and the Continue queue consumption above are
-verified; a complete native catalog, closed successor and paired
-comparison remain unverified.
+title discovery and both Config and Continue queue consumption
+above are verified; a complete native catalog, closed successor
+and paired comparison remain unverified.
 
 ## First original-led implementation
 

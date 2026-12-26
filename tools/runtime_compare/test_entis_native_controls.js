@@ -15,7 +15,9 @@ function fixture(opts={}) {
     let now=0;
     const action=opts.action??'config', button=action==='continue'?C:A,
           modalKind=opts.modalKind??(action==='continue'?'load':'config');
-    const ALT_TITLE=0x14b000, ALT_CTX=0x14c000, ALT_W=0x1a0000;
+    const ALT_TITLE=0x14b000, ALT_CTX=0x14c000, ALT_W=0x1a0000,
+          ALT_Q=0x1b0000, ALT_S=ALT_W+0x118, ALT_WRAP=0x1c0000,
+          ALT_HWND=102, ALT_MUTEX=43;
     const mem=new Map(), hooks=new Map();
     const bytes=(a,b)=>Buffer.from(b).forEach((v,i)=>mem.set(a+i,v));
     const word=(a,n)=>bytes(a,asWord(n));
@@ -157,28 +159,31 @@ function fixture(opts={}) {
     }
     const leave=(rva,inv,value=0)=>hooks.get(rva).onLeave.call(inv,pointer(value));
     const site=(rva,regs={},thread=1)=>hooks.get(rva).call(invocation(regs,0,thread));
-    const openCallback=()=>enter(0x484a0,{},[],0,2);
+    const openCallback=(w=W,ctx=CTX)=>enter(0x484a0,{ecx:w},[ctx],0,2);
     const closeCallback=c=>leave(0x484a0,c);
     const copyback=(ctx=CTX)=>site(0x48663,{edi:ctx},2);
-    function pollHelper(idle=true,{caller=0x48615,ctx=CTX,copy=true,idlePop=false,beforeLeave=()=>{}}={}) {
-        const p=enter(0x5bcc0,{ecx:Q,edi:ctx},[OUT,0,opts.peek?0:(opts.consumeWord??1)],
+    function pollHelper(idle=true,{caller=0x48615,ctx=CTX,q=Q,copy=true,idlePop=false,beforeLeave=()=>{}}={}) {
+        const p=enter(0x5bcc0,{ecx:q,edi:ctx},[OUT,0,opts.peek?0:(opts.consumeWord??1)],
             B+(opts.wrongCaller?0x48ff0:caller),2);
-        if((!idle&&!opts.noPop)||idlePop) site(0x5bebb,{ebx:Q},2);
-        if(!idle) word(Q+0x1a8,0);
+        if((!idle&&!opts.noPop)||idlePop) site(0x5bebb,{ebx:q},2);
+        if(!idle) word(q+0x1a8,0);
         beforeLeave();
         leave(0x5bcc0,p,idle?4:0);
         if(!idle&&!opts.noCopy&&copy) copyback(ctx);
     }
     function poll(idle=true, options={}) {
-        const c=openCallback();pollHelper(idle,options);closeCallback(c);
+        const c=openCallback(options.callbackW??options.w??W,options.callbackCtx??options.ctx??CTX);
+        pollHelper(idle,options);closeCallback(c);
     }
     const [px,py]=opts.point??(action==='continue'?[160,210]:[160,170]);
-    function msg(kind,x=px,y=py,body=()=>{},waitResult=opts.wait??0) {
-        const m=enter(0x5b050,{ecx:Q+0x16c},[WRAP,kind,0,(y<<16)|x]);
-        const lock=enter(0x5c040,{ecx:Q},[],B+0x5b0d8);
-        site(0x5c071,{esi:Q,esp:SP});site(0x5c077,{esi:Q,eax:waitResult});
+    function msg(kind,x=px,y=py,body=()=>{},waitResult=opts.wait??0,target={q:Q,wrap:WRAP,mutex:MUTEX}) {
+        const {q,wrap,mutex}=target;
+        word(SP,mutex);
+        const m=enter(0x5b050,{ecx:q+0x16c},[wrap,kind,0,(y<<16)|x]);
+        const lock=enter(0x5c040,{ecx:q},[],B+0x5b0d8);
+        site(0x5c071,{esi:q,esp:SP});site(0x5c077,{esi:q,eax:waitResult});
         leave(0x5c040,lock);
-        site(0x5b0d8,{esi:Q,ebx:Q+0x16c,ebp:kind});
+        site(0x5b0d8,{esi:q,ebx:q+0x16c,ebp:kind});
         body();leave(0x5b050,m);
     }
     function hit(success=true) {
@@ -227,7 +232,16 @@ function fixture(opts={}) {
         return rpc.controlsresult(before.generation);
     }
     return {rpc,word,ready,move,down,up,accept,snap,msg,poll,scene,
-        openCallback,closeCallback,pollHelper,copyback,ALT_CTX,
+        openCallback,closeCallback,pollHelper,copyback,ALT_CTX,ALT_W,ALT_Q,ALT_HWND,
+        newModalOwner:()=>{
+            zero(ALT_Q,0x600);zero(ALT_W,0x600);
+            sprite(ALT_Q,0x12ac08,0,[ALT_S]);sprite(ALT_S,0x12ad50,ALT_Q,[]);
+            word(ALT_Q+0x16c,B+0x12abbc);word(ALT_Q+0x1b8,ALT_W);
+            word(ALT_Q+0x180,ALT_MUTEX);word(ALT_W,B+0x12ae60);word(ALT_W+0x55c,ALT_Q);
+            word(ALT_WRAP+4,ALT_HWND);
+        },
+        modalMessage:(wait=0)=>msg(0xf,undefined,undefined,undefined,wait,
+            {q:ALT_Q,wrap:ALT_WRAP,mutex:ALT_MUTEX}),
         replaceTitle:()=>word(FRAMES+8,ALT_TITLE),
         replaceWindow:()=>{
             zero(ALT_W,0x560);word(ALT_W,B+0x12ae60);word(ALT_W+0x55c,Q);
@@ -238,13 +252,13 @@ function fixture(opts={}) {
         // Retire while an idle typed poll is open, before its callback can
         // publish an obsolete owner. The caller's thread is still live.
         retireDuringPoll:()=>{
-            const c=enter(0x484a0,{},[],0,2);
+            const c=openCallback();
             const p=enter(0x5bcc0,{ecx:Q,edi:CTX},[OUT,0,1],B+0x48615,2);
             site(0x46c10,{ecx:W});
             leave(0x5bcc0,p,4);leave(0x484a0,c);
         },
         retireDuringCallback:()=>{
-            const c=enter(0x484a0,{},[],0,2);
+            const c=openCallback();
             const p=enter(0x5bcc0,{ecx:Q,edi:CTX},[OUT,0,1],B+0x48615,2);
             leave(0x5bcc0,p,4);
             site(0x46c10,{ecx:W});
@@ -499,11 +513,68 @@ for (const how of ['title','ctx','window','retired','owner_changed_during_poll',
     if (how==='window') f.replaceWindow(); // same Q, different complete W
     if (how==='retired') f.retire(); // old numeric W/Q still in fixture
     if (how==='wrong_parent_return') f.word(0x148000+0x1c,0x27342);
-    f.poll(true,{ctx:how==='ctx'?f.ALT_CTX:CTX,idlePop:how==='idle_pop',
+    f.poll(true,{ctx:how==='ctx'?f.ALT_CTX:CTX,
+                 w:how==='window'?f.ALT_W:W,idlePop:how==='idle_pop',
                  beforeLeave:how==='owner_changed_during_poll'?f.replaceWindow:()=>{}});
     f.msg(0xf);
     assert.notEqual(f.rpc.controlsresult(gen),'accepted',how);
     assert.equal(f.snap(),null,how);
+}
+for (const action of ['config','continue']) for (const retired of [false,true]) {
+    const f=fixture({action}),gen=consumeTitle(f,action);
+    if (retired) f.retire();
+    f.scene(true);f.newModalOwner();
+    const c=f.openCallback(f.ALT_W,CTX);
+    f.pollHelper(true,{q:f.ALT_Q,caller:0x485d5});
+    assert.equal(f.rpc.controlsresult(gen),'successor_poll_only');
+    // A locked message from the old title's unrelated Q cannot qualify
+    // the new native receiver, even if that same process remains live.
+    f.msg(0xf);
+    assert.equal(f.rpc.controlsresult(gen),'successor_poll_only');
+    f.modalMessage();
+    assert.equal(f.rpc.controlsresult(gen),'accepted');
+    assert.deepEqual(f.snap().state,{scene:'front_modal',modal_depth:1,
+                                    modal_kind:action==='continue'?'load':'config'});
+    assert.equal(f.snap().hwnd,f.ALT_HWND);
+    f.closeCallback(c);
+}
+for (const [fault,expected] of [
+    ['wrong_callback_w','successor_callback_unverified'],
+    ['wrong_callback_ctx','successor_callback_unverified'],
+    ['other_script_ctx','consumed'],
+    ['unrelated_title','successor_lineage_unverified'],
+    ['wrong_modal_parent','successor_lineage_unverified'],
+]) {
+    const f=fixture({action:'continue'}),gen=consumeTitle(f);f.scene(true);f.newModalOwner();
+    if(fault==='unrelated_title') f.replaceTitle();
+    if(fault==='wrong_modal_parent') f.word(0x148000+0x1c,0x27342);
+    f.poll(true,{q:f.ALT_Q,w:f.ALT_W,
+        callbackW:fault==='wrong_callback_w'?W:f.ALT_W,
+        callbackCtx:fault==='wrong_callback_ctx'?f.ALT_CTX:(fault==='other_script_ctx'?f.ALT_CTX:CTX),
+        ctx:fault==='other_script_ctx'?f.ALT_CTX:CTX});
+    f.modalMessage();
+    assert.equal(f.rpc.controlsresult(gen),expected,fault);
+    assert.equal(f.snap(),null,fault);
+}
+{
+    const f=fixture({action:'continue'}),gen=consumeTitle(f);f.scene(true);f.newModalOwner();
+    f.poll(true,{q:f.ALT_Q,w:f.ALT_W});
+    assert.equal(f.rpc.controlsresult(gen),'successor_poll_only');
+    // This exact independently admitted modal receiver retired before
+    // its locked view. A newly recycled pair cannot resurrect it.
+    f.retire(f.ALT_W);f.newModalOwner();
+    f.poll(true,{q:f.ALT_Q,w:f.ALT_W});f.modalMessage();
+    assert.equal(f.rpc.controlsresult(gen),'successor_owner_retired');
+    assert.equal(f.snap(),null);
+}
+{
+    const f=fixture({action:'continue'}),gen=consumeTitle(f);f.scene(true);f.newModalOwner();
+    f.poll(true,{q:f.ALT_Q,w:f.ALT_W});
+    // Even a valid old title W/Q cannot replace the modal owner already
+    // bound by its closed typed poll.
+    f.poll();f.msg(0xf);
+    assert.notEqual(f.rpc.controlsresult(gen),'accepted');
+    assert.equal(f.snap(),null);
 }
 for (const when of ['retireDuringPoll','retireDuringCallback']) {
     const f=fixture();f.ready();f[when]();f.msg(0xf);
