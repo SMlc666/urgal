@@ -283,6 +283,7 @@ typedef struct UrgalCoreApiV1 {
 #define URGAL_CORE_INPUT_OBSERVATION_VERSION_1 1u
 #define URGAL_INPUT_SCOPE_UNOBSERVED      0u
 #define URGAL_INPUT_SCOPE_HARD_DECIDE     1u
+#define URGAL_INPUT_SCOPE_MESSAGE_KEY      2u /* fully revealed MESSAGE_KEY_WAIT */
 #define URGAL_INPUT_OFFER_ENTER           (1u << 0)
 #define URGAL_INPUT_OFFER_PRIMARY_POINTER (1u << 1)
 

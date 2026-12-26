@@ -34,7 +34,7 @@ _REFUSALS = {
 
 
 def _state(value):
-    _check(type(value) is dict and value.keys() == {"scene"} and value["scene"] in ("hard_decide", "native_selbtn"))
+    _check(type(value) is dict and value.keys() == {"scene"} and value["scene"] in ("hard_decide", "message_key_wait", "native_selbtn"))
     return {"event": "scene.ready", "t_us": 0, "fields": value}
 
 
@@ -62,6 +62,8 @@ class SiglusAuthoredPort(OwnedPort):
                and enabled == sorted(set(enabled)))
         if state["fields"]["scene"] == "hard_decide":
             _check(set(enabled) <= {"advance_key", "advance_pointer"})
+        elif state["fields"]["scene"] == "message_key_wait":
+            _check(set(enabled) <= {"advance_key"})
         else:
             _check(all(re.fullmatch(r"select_choice_(?:0|[1-9][0-9]{0,2})", name) is not None
                        and int(name.rsplit("_", 1)[1]) < 128 for name in enabled))

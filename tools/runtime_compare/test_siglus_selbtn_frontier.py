@@ -5,6 +5,7 @@ from hashlib import sha256
 import os
 import subprocess
 import tempfile
+import sys
 from pathlib import Path
 import unittest
 
@@ -85,12 +86,14 @@ class SelectionPacket(unittest.TestCase):
         port = SiglusAuthoredPort.__new__(SiglusAuthoredPort)
         selector = _state({"scene": "native_selbtn"})
         hard = _state({"scene": "hard_decide"})
+        message = _state({"scene": "message_key_wait"})
+        self.assertEqual(port._admit_codes(message, ["advance_key"]), {"advance_key": b"@00"})
         self.assertEqual(port._admit_codes(selector, ["select_choice_127", "select_choice_2"]),
                          {"select_choice_127": b"@00", "select_choice_2": b"@01"})
         self.assertEqual(port._admit_codes(hard, ["advance_pointer"]), {"advance_pointer": b"@00"})
         for state, bad in ((selector, ["select_choice_128"]), (selector, ["select_choice_02"]),
-                           (selector, ["advance_key"]), (hard, ["select_choice_1"]),
-                           (selector, ["select_choice_2", "select_choice_1"]),
+                           (selector, ["advance_key"]), (hard, ["select_choice_1"]), (message, ["advance_pointer"]),
+                           (message, ["select_choice_1"]), (selector, ["select_choice_2", "select_choice_1"]),
                            (selector, ["select_choice_2"] * 2),
                            (selector, sorted(f"select_choice_{slot}" for slot in range(97)))):
             with self.subTest(bad=bad), self.assertRaises(Refused):
@@ -376,8 +379,14 @@ class AuthoredOwnedSelection(unittest.TestCase):
     def start(self, mode):
         with tempfile.TemporaryDirectory() as directory:
             game = Path(directory) / "game"
-            subprocess.run([self.generator, "--engine", mode, "--width", "320", "--height", "240",
-                            "--out", game], check=True, stdout=subprocess.DEVNULL)
+            if mode == "message_key":
+                fixture = Path(__file__).with_name("siglus_mwnd_next_fixture.py")
+                subprocess.run([sys.executable, "-B", str(fixture), str(game),
+                                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "--message-key"],
+                               check=True, stdout=subprocess.DEVNULL)
+            else:
+                subprocess.run([self.generator, "--engine", mode, "--width", "320", "--height", "240",
+                                "--out", game], check=True, stdout=subprocess.DEVNULL)
             def fixture_contents():
                 # Only our generated source fixture, never actual game assets.
                 return {path.relative_to(game).as_posix(): sha256(path.read_bytes()).hexdigest()
@@ -443,6 +452,45 @@ class AuthoredOwnedSelection(unittest.TestCase):
             self.assertEqual(port.observe()["state"]["fields"], {"scene": "hard_decide"})
         self.assertTrue(port._closed)
         self.assertEqual(port.proc.returncode, 0)
+
+    def test_two_live_production_message_waits_share_retained_explorer(self):
+        @contextmanager
+        def start():
+            with self.start("message_key") as port:
+                initial = port.observe()
+                self.assertEqual(initial["state"]["fields"], {"scene": "message_key_wait"})
+                self.assertEqual(initial["enabled"], ["advance_key"])
+                yield port
+        report = explore(self.profile, start, start, max_edges=2, max_depth=2,
+                         continuous=True, report_extra_actions=True)
+        paths = {tuple(entry["path"]): entry for entry in report["results"]}
+        self.assertEqual(set(paths), {(), ("advance_key",), ("advance_key", "advance_key")})
+        self.assertEqual(report["status"], "not_run")
+        self.assertEqual(paths[("advance_key",)]["action_window_status"], "pass")
+        self.assertEqual(paths[("advance_key", "advance_key")]["action_window_status"], "pass")
+        self.assertEqual(len(self.ports), 2)
+        self.assertNotEqual(self.ports[0].proc.pid, self.ports[1].proc.pid)
+        for port in self.ports:
+            self.assertTrue(port._closed and port.proc.returncode == 0)
+            self.assertEqual(port.history, ["advance_key", "advance_key"])
+            self.assertEqual(port.state["fields"], {"scene": "hard_decide"})
+            self.assertEqual(len(port.frame_evidence), 2)
+            self.assertGreater(port.frame_evidence[0]["native_steps"], 1)
+            self.assertTrue(all((row["width"], row["height"]) == (800, 600)
+                                for row in port.frame_evidence))
+
+    def test_message_occurrence_not_the_next_same_name_or_hard_wait(self):
+        with self.start("message_key") as port:
+            first = port.actions["advance_key"]
+            with first():
+                pass
+            self.assertEqual(port.observe()["state"]["fields"], {"scene": "message_key_wait"})
+            with self.assertRaises(Refused), first():
+                self.fail("old message occurrence accepted at successor")
+            with port.actions["advance_key"]():
+                pass
+            self.assertEqual(port.observe()["state"]["fields"], {"scene": "hard_decide"})
+        self.assertTrue(port._closed and port.proc.returncode == 0)
 
     def test_late_delivery_never_becomes_vm_acceptance(self):
         with self.start("siglus_selbtn_late") as port:

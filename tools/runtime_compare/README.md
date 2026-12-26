@@ -205,7 +205,9 @@ the trusted caller verifies the independently selected production resource
 policy and any legitimately supplied required configuration. The adapter
 does not select a decoder policy and never obtains or invents resource
 configuration. The existing owned wire discovers native
-hard-decide and SELBTN actions, including actual sparse slot IDs. Native input
+hard-decide, fully revealed native MESSAGE_KEY_WAIT, and SELBTN actions,
+including actual sparse slot IDs. Message waits expose only native Enter
+until a message-specific pointer target is independently established. Native input
 consumption and a fresh stable CPU submission (with authored resolution and
 normal process timing) are independently observed in a fresh ordinary installation
 save sandbox; local wait generations and

@@ -424,10 +424,12 @@ void call_core_host_observe_input(void*, GDExtensionClassInstancePtr instance, c
     constexpr uint64_t max_exact_json = (uint64_t{1} << 53) - 1;
     if (ext->observe_input(inst->core_instance, &observation) != URGAL_CORE_OK ||
         observation.struct_size != sizeof(observation) || observation.frame_index == 0 ||
-        observation.frame_index != inst->frame_index || observation.scope > URGAL_INPUT_SCOPE_HARD_DECIDE ||
+        observation.frame_index != inst->frame_index || observation.scope > URGAL_INPUT_SCOPE_MESSAGE_KEY ||
         (observation.offers & ~offers) ||
         (observation.scope == URGAL_INPUT_SCOPE_UNOBSERVED && (observation.offers || observation.wait_sequence)) ||
-        (observation.scope == URGAL_INPUT_SCOPE_HARD_DECIDE && !observation.wait_sequence) ||
+        (observation.scope != URGAL_INPUT_SCOPE_UNOBSERVED && !observation.wait_sequence) ||
+        (observation.scope == URGAL_INPUT_SCOPE_MESSAGE_KEY &&
+         (observation.offers & URGAL_INPUT_OFFER_PRIMARY_POINTER)) ||
         (observation.consumed != 0 && observation.consumed != URGAL_INPUT_OFFER_ENTER &&
          observation.consumed != URGAL_INPUT_OFFER_PRIMARY_POINTER) ||
         bool(observation.consumed) != bool(observation.consumed_wait_sequence) ||
