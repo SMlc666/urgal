@@ -9,6 +9,8 @@ import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 import sys
+import os
+import importlib.util
 
 from compare import Refused, _stream, accepted_action
 from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _entis_named_modal_state
@@ -183,7 +185,7 @@ class EntisNativeControlsTests(unittest.TestCase):
                 device.attach.return_value = attached
                 attached.create_script.return_value = script
                 attached.is_detached = False
-                script.exports_sync.controlsinstall.return_value = True
+                script.exports_sync.controlsinstall.return_value = "ready"
                 frida = SimpleNamespace(__version__="17.25.2", get_local_device=lambda: device,
                                         ProcessNotFoundError=Gone)
                 original = Mock(catalog={})
@@ -201,17 +203,85 @@ class EntisNativeControlsTests(unittest.TestCase):
                     device.kill.assert_not_called()
                 attached.detach.assert_not_called()
 
+    @unittest.skipUnless(os.name == "nt" and importlib.util.find_spec("frida") is not None,
+                         "existing Windows Frida provider required")
+    def test_real_frida_exports_on_owned_generated_process(self):
+        # This uses an ordinary generated empty process, never an original
+        # game. The real x64 image must reach the installer export and fail
+        # its exact x86 module gate, not be attached as an admitted game.
+        import frida
+        from native.hy_sr_title_pointer import ClosedOfferWaiter
+        from native.windows_yosuga_inline import FRIDA_VERSION, SCRIPT
+        from native.windows_entis_controls import CONTROL_SCRIPT
+        self.assertEqual(frida.__version__, FRIDA_VERSION)
+        device = frida.get_local_device()
+        waiter = ClosedOfferWaiter()
+        pid, session = None, None
+        try:
+            pid = device.spawn([sys.executable, "-c", "pass"], stdio="pipe")
+            session = device.attach(pid)
+            script = session.create_script(SCRIPT.read_text(encoding="utf-8") + "\n" +
+                                           CONTROL_SCRIPT.read_text(encoding="utf-8"))
+            errors = []
+            script.on("message", lambda _message, _data: errors.append(True))
+            script.load()
+            self.assertEqual(waiter.request_call(script.exports_sync.controlsinstall, sys.executable,
+                                                 seconds=10), "refused:module")
+            self.assertFalse(errors)
+        finally:
+            try:
+                if pid is not None:
+                    try:
+                        device.kill(pid)
+                    except frida.ProcessNotFoundError:
+                        pass
+            finally:
+                if session is not None and not session.is_detached:
+                    session.detach()
+                self.assertTrue(waiter.reap_after_close())
+
+    def test_fixed_install_phase_report_refuses_before_resume_and_cleans_owned_child(self):
+        class Gone(Exception):
+            pass
+        for receipt, expected in (("refused:wait_return", "native_install_wait_return"),
+                                  ("refused:PRIVATE RAW MESSAGE", "native_install_receipt_unverified")):
+            device, attached, script = Mock(), Mock(), Mock()
+            device.spawn.return_value = 123
+            device.attach.return_value = attached
+            attached.create_script.return_value = script
+            attached.is_detached = False
+            script.exports_sync.controlsinstall.return_value = receipt
+            frida = SimpleNamespace(__version__="17.25.2", get_local_device=lambda: device,
+                                    ProcessNotFoundError=Gone)
+            phases=[]
+            with patch.dict(sys.modules, {"frida": frida}), \
+                 patch("native.windows_entis_controls.os", SimpleNamespace(name="nt")), \
+                 patch("native.windows_entis_controls._verify", return_value=(HERE, HERE/"fixture.exe")):
+                with self.assertRaises(Refused):
+                    with start_entis_original_controls({"left": IDENTITY}, HERE, progress=phases.append):
+                        self.fail("refused installer must never grant ready")
+            self.assertIn(expected, phases)
+            self.assertNotIn("native_install_ready", phases)
+            self.assertNotIn("native_resumed", phases)
+            self.assertEqual(phases[-1], "native_cleanup_done")
+            device.resume.assert_not_called()
+            device.kill.assert_called_once_with(123)
+            attached.detach.assert_called_once()
+
     def test_common_explorer_chooses_original_offer_and_closes_real_adapter(self):
         starts = []
         focus = [7]
         @contextmanager
-        def left(profile, _game, *, report_catalog):
+        def left(profile, _game, *, report_catalog, progress):
             self.assertEqual(profile["left"], IDENTITY)
             rpc = RPC()
             focus[0] = 7
             session = native(rpc, foreground=lambda _: focus[0])
             starts.append(rpc)
+            progress("native_control_ready")
+            progress("not_a_fixed_phase")
             yield session
+            progress("native_cleanup_done")
             report_catalog(list(session.catalog.values()))
 
         @contextmanager
@@ -251,6 +321,9 @@ class EntisNativeControlsTests(unittest.TestCase):
              patch("compare_entis_owned.start_entis_authored_input_port", right):
             result, code = _native_control_explore(None, None, None, "1" * 40)
         self.assertEqual(code, 3)  # partial, not a false parity verdict
+        self.assertTrue(result["left_lifecycle"])
+        self.assertTrue(all(phases == ["native_control_ready", "native_cleanup_done"]
+                            for phases in result["left_lifecycle"]))
         self.assertEqual(result["left_catalog"]["samples"][0], {"scene": "title", "known_offers": 1,
                          "unmapped_buttons": 3, "unverified_subtrees": 1, "other_leaves": 2})
         action = next(r for r in result["results"] if r["path"] == ("config",))

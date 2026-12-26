@@ -115,7 +115,24 @@
 
     let installed = [], lastPoll = null, snapshot = null, generation = 0, attempt = null, retired = false;
     const messages = new Map(), callbacks = new Map(), polls = new Map(), waits = new Map();
-    const attach = (rva, handler) => installed.push(Interceptor.attach(ptr(BASE+rva), handler));
+    // The actual installer returns its own closed, fixed failure stage. No
+    // exception strings, process paths, memory bytes or addresses leave it.
+    const HOOK_STAGE = {
+        0x5b050:'message', 0x5c040:'mutex',
+        0x5c071:'wait_entry', 0x5c077:'wait_return',
+        0x5c09f:'wait_other_entry', 0x5c0a5:'wait_other_return',
+        0x5b0d8:'post_lock', 0xc6920:'hit',
+        0xc6a30:'hover', 0xc6b70:'down', 0xc6c00:'up',
+        0x5b718:'produce', 0x484a0:'callback', 0x5bcc0:'poll',
+        0x5bebb:'pop', 0x48663:'copyback', 0x46c7c:'owner_retire',
+        0xb62b0:'tree_attach', 0xb6320:'tree_detach',
+        0x586c0:'id_change', 0x58740:'enable_change'
+    };
+    let installStage = 'module';
+    const attach = (rva, handler) => {
+        installStage=HOOK_STAGE[rva] ?? 'unexpected_site';
+        installed.push(Interceptor.attach(ptr(BASE+rva), handler));
+    };
     function invalidate() { snapshot = null; ++generation; }
     function refuse() { invalidate(); if (attempt) attempt.failed = true; }
     function current() {
@@ -143,16 +160,24 @@
     }
 
     function install(path) {
-        const mod = Process.mainModule;
-        const norm = value => value.replace(/^\\\\\?\\/, '').toLowerCase();
-        if (installed.length || Process.platform !== 'windows' || Process.arch !== 'ia32' ||
-            mod.base.toUInt32() !== BASE || norm(mod.path) !== norm(path) ||
-            mod.size <= 0x12daa8+0xe8 || !SITES.every(([a,h])=>matches(a,h))) return false;
+        installStage = 'module';
         try {
-            if (!native(u32(MSGVT + 0x1c), 0x46240) || !native(u32(QVT+0xf4), 0x5c040) ||
-                !native(u32(QVT+0xe8), 0x59650) || !native(u32(BUTTON+0x70), 0xc6920) ||
-                !native(u32(BUTTON+0x84), 0xc6b70) || !native(u32(BUTTON+0x88), 0xc6c00))
-                return false;
+            const mod = Process.mainModule;
+            const norm = value => value.replace(/^\\\\\?\\/, '').toLowerCase();
+            if (installed.length || Process.platform !== 'windows' || Process.arch !== 'ia32' ||
+                mod.base.toUInt32() !== BASE || norm(mod.path) !== norm(path)) return 'refused:module';
+            installStage='module_extent';
+            if (mod.size <= 0x12daa8+0xe8) return 'refused:module_extent';
+            installStage='module_sites';
+            if (!SITES.every(([a,h])=>matches(a,h))) return 'refused:module_sites';
+            for (const [stage,address,target] of [
+                ['message_vtable',MSGVT+0x1c,0x46240], ['mutex_vtable',QVT+0xf4,0x5c040],
+                ['picker_vtable',QVT+0xe8,0x59650], ['button_hit_vtable',BUTTON+0x70,0xc6920],
+                ['button_down_vtable',BUTTON+0x84,0xc6b70], ['button_up_vtable',BUTTON+0x88,0xc6c00]
+            ]) {
+                installStage=stage;
+                if (!native(u32(address),target)) return 'refused:'+stage;
+            }
             attach(0x5b050, {
                 onEnter(args) {
                     try {
@@ -331,11 +356,15 @@
                         if (attempt && !attempt.produced) refuse(); else invalidate();
                     }
                 });
+            installStage='flush';
             Interceptor.flush();
-            return true;
+            return 'ready';
         } catch (_) {
-            for (const hook of installed) hook.detach();
-            installed=[]; retired=true; return false;
+            let stage=installStage;
+            for (const hook of installed) {
+                try { hook.detach(); } catch (_) { stage='cleanup'; }
+            }
+            installed=[]; retired=true; return 'refused:'+stage;
         }
     }
     Object.assign(rpc.exports,{

@@ -268,7 +268,12 @@ func _run() -> void:
 	p.enter_title()
 	check(p.handle_logical_click(p.surface_renderer.title_rect("ranking").get_center()) == "ranking_unavailable"
 		and p.app_state == p.AppState.TITLE, "missing form never changes owner")
-	check(r.bind(_form()), "valid authored local Ranking form")
+	# Exercise the production shared form initializer too: a different
+	# game/partial fixture can omit the other forms without losing Ranking.
+	p.extra_ui_renderer.bind_forms(func(kind: String) -> Dictionary:
+		return _form() if kind == "TSongRankingMenu" else {})
+	check(p.extra_ui_renderer.uses_authored_form("TSongRankingMenu") and r.authored,
+		"valid authored local Ranking through shared initializer")
 	for i in range(1, 13):
 		_make_song(p.engine.game_dir, "AA%02d" % i, i)
 	_make_song(p.engine.game_dir, "AA13", 13, "WRNG")

@@ -12,7 +12,7 @@ from adapters.entis_port import _entis_named_modal_state
 from adapters.entis_yosuga_native import FINGERPRINT
 from native.windows_yosuga_inline import FRIDA_VERSION, SCRIPT, _verify
 from native.windows_game_input import _belongs, _user, foreground_owned_client, tap_owned_client
-from native.hy_sr_title_pointer import ClosedOfferWaiter
+from native.hy_sr_title_pointer import ClosedOfferWaiter, TitleOfferHostDeadline
 
 ADAPTER = "entis_yosuga_controls_v1"
 IDENTITY = {"adapter": ADAPTER, "fingerprint": FINGERPRINT}
@@ -20,6 +20,25 @@ CONTROL_SCRIPT = Path(__file__).with_name("entis_yosuga_controls.js")
 _ACTIONS = frozenset({"config", "continue"})
 SIZE = (800, 600)
 RPC_SECONDS = 2.0
+_INSTALL_FAILURES = frozenset({
+    "module", "module_extent", "module_sites", "message_vtable", "mutex_vtable", "picker_vtable",
+    "button_hit_vtable", "button_down_vtable", "button_up_vtable", "message", "mutex",
+    "wait_entry", "wait_return", "wait_other_entry",
+    "wait_other_return", "post_lock", "hit", "hover", "down", "up", "produce", "callback", "poll",
+    "pop", "copyback", "owner_retire", "tree_attach", "tree_detach", "id_change", "enable_change",
+    "unexpected_site", "flush", "cleanup",
+})
+NATIVE_CONTROL_PHASES = frozenset({
+    "native_verify_begin", "native_verified", "native_provider_begin", "native_provider_ready",
+    "native_spawn_begin", "native_spawned", "native_attach_begin", "native_attached",
+    "native_script_create", "native_script_load", "native_script_loaded",
+    "native_install_begin", "native_install_ready", "native_install_receipt_unverified",
+    "native_resume_begin", "native_resumed", "native_wait_view", "native_wait_foreground",
+    "native_control_ready", "native_script_error", "native_unexpected_message",
+    "native_process_terminated", "native_process_detached", "native_rpc_timeout", "native_rpc_error",
+    "native_rpc_retired", "native_wait_timeout", "native_view_invalid", "native_cleanup_begin", "native_cleanup_done",
+    "native_cleanup_no_child", "native_cleanup_unavailable",
+}) | frozenset("native_install_" + stage for stage in _INSTALL_FAILURES)
 
 
 def _owned_hwnd(pid, window):
@@ -58,17 +77,19 @@ def _snapshot(row):
 class NativeControls:
     def __init__(self, pid, rpc, failed, *, clock=monotonic, pause=sleep,
                  foreground=foreground_owned_client, owns=_owned_hwnd,
-                 tap=tap_owned_client, waiter=None):
+                 tap=tap_owned_client, waiter=None, progress=lambda _: None):
         self.pid, self.rpc, self.failed = pid, rpc, failed
         self.clock, self.pause, self.foreground, self.tap = clock, pause, foreground, tap
-        self.owns = owns
+        self.owns, self.progress = owns, progress
         self.waiter = waiter if waiter is not None else ClosedOfferWaiter()
         self.header = {"schema": 1, **IDENTITY, "status": "ready"}
         self.actions, self.broken = {}, False
         self.catalog = {}
 
     def _rpc(self, name, *args, seconds=RPC_SECONDS):
-        _require(not self.failed.is_set() and not self.broken and seconds > 0)
+        if self.failed.is_set() or self.broken or seconds <= 0:
+            self.progress("native_rpc_retired")
+            raise Refused("adapter_unavailable")
         deadline = monotonic() + seconds
         try:
             # Shared mechanics only: the existing Frida host waiter is
@@ -76,7 +97,12 @@ class NativeControls:
             value = self.waiter.request_call(getattr(self.rpc, name), *args, seconds=seconds)
             _require(monotonic() < deadline and not self.failed.is_set())
             return value
+        except TitleOfferHostDeadline:
+            self.broken = True
+            self.progress("native_rpc_timeout")
+            raise Refused("adapter_unavailable") from None
         except Exception:
+            self.progress("native_rpc_error")
             # Never retry a late or failed native RPC. Teardown stops the
             # owned child before the pending worker is allowed to reap.
             self.broken = True
@@ -92,15 +118,20 @@ class NativeControls:
             if accept(value):
                 return value
             self.pause(.02)
+        self.progress("native_wait_timeout")
         raise Refused("explore_action_receipt")
 
     def _view(self, wait):
         row = self._wait("controlssnapshot", (), wait, lambda v: v is not None)
-        view = _snapshot(row)
-        # Read-only observations remain valid when the independently
-        # executing port owns foreground. Still prove exact HWND ownership.
-        _require(self.owns(self.pid, view[1]), "explore_view")
-        return view
+        try:
+            view = _snapshot(row)
+            # Read-only observations remain valid when the independently
+            # executing port owns foreground. Still prove exact HWND ownership.
+            _require(self.owns(self.pid, view[1]), "explore_view")
+            return view
+        except Exception:
+            self.progress("native_view_invalid")
+            raise Refused("explore_view") from None
 
     def initialize(self):
         # Wait for the ordinary launch's exact owned foreground client,
@@ -111,6 +142,7 @@ class NativeControls:
             _, hwnd, _, _, _ = self._view(until-self.clock())
             if self.foreground(self.pid) == hwnd:
                 return
+            self.progress("native_wait_foreground")
             self.pause(.02)
         raise Refused("explore_view")
 
@@ -160,6 +192,7 @@ class NativeControls:
 @contextmanager
 def start_entis_original_controls(profile, game, *, progress=lambda _: None, report_catalog=lambda _: None):
     """Exactly the existing authenticated, suspended-spawn Frida model."""
+    progress("native_verify_begin")
     _require(profile.get("left") == IDENTITY, "unsupported_fingerprint")
     _require(os.name == "nt" and struct.calcsize("P") == 8, "adapter_unavailable")
     try:
@@ -168,6 +201,7 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
     except (ImportError, OSError, ValueError):
         raise Refused("adapter_unavailable") from None
     _require(frida.__version__ == FRIDA_VERSION, "adapter_unavailable")
+    progress("native_verified")
     failed = Event()
     exited = Event()
     waiter = ClosedOfferWaiter()
@@ -175,23 +209,59 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
     pid = None
     original = None
     try:
+        progress("native_provider_begin")
         device = frida.get_local_device()
+        progress("native_provider_ready")
+        progress("native_spawn_begin")
         pid = device.spawn([str(exe)], cwd=str(cwd), stdio="pipe")
+        progress("native_spawned")
+        progress("native_attach_begin")
         session = device.attach(pid)
+        progress("native_attached")
+
         def detached(reason, *_):
             if reason == "process-terminated":
                 exited.set()
+                progress("native_process_terminated")
+            else:
+                progress("native_process_detached")
             failed.set()
         session.on("detached", detached)
+        progress("native_script_create")
         script = session.create_script(SCRIPT.read_text(encoding="utf-8") + "\n" +
                                        CONTROL_SCRIPT.read_text(encoding="utf-8"))
-        # No guest memory/events/log strings are printed by this adapter.
-        script.on("message", lambda *_: failed.set())
+        # Frida's Python RPC dispatch handles its own internal replies
+        # before the registered message handler. Never expose error strings.
+        def script_message(message, _data):
+            progress("native_script_error" if type(message) is dict and message.get("type") == "error"
+                     else "native_unexpected_message")
+            failed.set()
+        script.on("message", script_message)
+        progress("native_script_load")
         script.load()
-        _require(waiter.request_call(script.exports_sync.controlsinstall, str(exe),
-                                     seconds=10) is True and not failed.is_set(), "adapter_unavailable")
+        progress("native_script_loaded")
+        _require(not failed.is_set(), "adapter_unavailable")
+        progress("native_install_begin")
+        try:
+            installed = waiter.request_call(script.exports_sync.controlsinstall, str(exe), seconds=10)
+        except TitleOfferHostDeadline:
+            progress("native_rpc_timeout")
+            raise Refused("adapter_unavailable") from None
+        except Exception:
+            progress("native_rpc_error")
+            raise Refused("adapter_unavailable") from None
+        if installed != "ready":
+            stage = installed.removeprefix("refused:") if type(installed) is str and installed.startswith("refused:") else ""
+            progress("native_install_" + stage if stage in _INSTALL_FAILURES
+                     else "native_install_receipt_unverified")
+            raise Refused("adapter_unavailable")
+        _require(not failed.is_set(), "adapter_unavailable")
+        progress("native_install_ready")
+        progress("native_resume_begin")
         device.resume(pid)
-        original = NativeControls(pid, script.exports_sync, failed, waiter=waiter)
+        progress("native_resumed")
+        original = NativeControls(pid, script.exports_sync, failed, waiter=waiter, progress=progress)
+        progress("native_wait_view")
         original.initialize()
         progress("native_control_ready")
         yield original
@@ -201,6 +271,7 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
         raise Refused("adapter_unavailable") from None
     finally:
         # Same exact PID only. Reaping errors prevent a trusted checkpoint.
+        progress("native_cleanup_begin")
         try:
             if pid is not None:
                 try:
@@ -210,6 +281,7 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
                     except frida.ProcessNotFoundError:
                         pass
                 except Exception:
+                    progress("native_cleanup_unavailable")
                     raise Refused("adapter_unavailable") from None
                 finally:
                     try:
@@ -217,9 +289,12 @@ def start_entis_original_controls(profile, game, *, progress=lambda _: None, rep
                             session.detach()
                     except Exception:
                         if not session.is_detached:
+                            progress("native_cleanup_unavailable")
                             raise Refused("adapter_unavailable") from None
         finally:
             if not waiter.reap_after_close():
+                progress("native_cleanup_unavailable")
                 raise Refused("adapter_unavailable")
+        progress("native_cleanup_done" if pid is not None else "native_cleanup_no_child")
         if original is not None:
             report_catalog(list(original.catalog.values()))
