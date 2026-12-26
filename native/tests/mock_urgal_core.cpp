@@ -232,7 +232,10 @@ int32_t mock_create(const UrgalCreateDescV1* desc, UrgalCoreInstance** out_insta
     paint_framebuffer(inst);
     emit_log(inst, URGAL_LOG_INFO, "mock_urgal_core: instance created");
     *out_instance = inst;
-    if (inst->read_provider_vfs && inst->width == 37) return URGAL_CORE_ERR_INVALID_ARG;
+    if (inst->read_provider_vfs && inst->width == 37) {
+        emit_log(inst, URGAL_LOG_ERROR, "mock_urgal_core: generated create failure");
+        return URGAL_CORE_ERR_INVALID_ARG;
+    }
     return URGAL_CORE_OK;
 }
 

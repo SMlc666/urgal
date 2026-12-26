@@ -319,6 +319,14 @@ void create_core_instance(UrgalCoreHostInstance* inst, const GDExtensionConstVar
     int32_t rc = inst->api->create(&desc, &created);
     if (rc != URGAL_CORE_OK || !created) {
         inst->last_error = "create_instance: core create failed with status " + std::to_string(rc);
+        // destroy_instance above cleared the previous session's messages.
+        // Preserve the current create callback's bounded error before
+        // rollback destroys the partial instance and releases its provider.
+        {
+            std::lock_guard<std::mutex> lk(inst->msg_mutex);
+            if (!inst->message_boxes.empty())
+                inst->last_error += ": " + inst->message_boxes.back();
+        }
         set_return_bool(r_ret, false);
         return;
     }

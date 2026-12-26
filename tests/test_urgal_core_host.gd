@@ -383,13 +383,21 @@ func _test_native_read_provider() -> void:
 	var failed_lifetime: WeakRef = weakref(failed)
 	assert(not bool(host.call("create_instance_with_read_provider", failed, "", 0, 37, 48)),
 		"Generated native core deliberately rejects after returning a partial instance")
+	assert(String(host.call("get_last_error")) == "create_instance: core create failed with status -1: mock_urgal_core: generated create failure",
+		"The current native create callback error must survive rollback")
 	assert(failed.files.size() == 4 and _live_descriptors(failed.files) == 0,
 		"Failed native create must also close outstanding descriptors")
 	failed = null
 	assert(failed_lifetime.get_ref() == null and not bool(host.call("is_instance_active")),
 		"Failed native create must not retain its provider")
+	assert(not bool(host.call("create_instance", fixture_path, "", 0, 4097, 48)),
+		"Generated mock rejects oversized dimensions without emitting a callback")
+	assert(String(host.call("get_last_error")) == "create_instance: core create failed with status -1",
+		"An unrelated later failure must not reuse the previous create error")
 	assert(bool(host.call("create_instance", fixture_path, "", 0, 64, 48)),
 		"Normal physical open still works after provider teardown")
+	assert(String(host.call("get_last_error")).is_empty() and String(host.call("pop_message_box")).is_empty(),
+		"A successful create has neither stale error nor stale message")
 	host.call("destroy_instance")
 	_passed_sections += 1
 	print("[PASS] Native read-provider errno, descriptor custody, owner thread, failure cleanup, and scoped saves")
