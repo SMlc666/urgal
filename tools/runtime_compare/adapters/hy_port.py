@@ -345,15 +345,15 @@ def start_hy_authored_pointer_port(godot, profile, game, *, port_tree, project=P
         raise Refused("explore_state")
     if (type(dialogue_timing) is not bool or dialogue_timing and (not diagnostic or acceptance_timing)
             or type(extended_continuation) is not bool or extended_continuation and not dialogue_timing
-            or type(rhythm_entry) is not bool
-            or rhythm_entry and (not diagnostic or acceptance_timing or dialogue_timing or extended_continuation)
+            or type(rhythm_entry) is not bool or type(album_entry) is not bool
+            or (rhythm_entry or album_entry) and (not diagnostic or acceptance_timing or dialogue_timing)
             or type(rhythm_window) is not bool or rhythm_window and not rhythm_entry
             or type(natural_window) is not bool or natural_window and (not rhythm_entry or rhythm_window)
-            or type(album_entry) is not bool
-            or album_entry and (not diagnostic or acceptance_timing or dialogue_timing or rhythm_entry)):
+            or album_entry and (rhythm_window or natural_window)):
         raise Refused("explore_state")
     state_validator = partial(_hy_pointer_state, rhythm_entry=rhythm_entry, album_entry=album_entry)
-    flag = ("--hy-pointer-album-diagnostic-v1" if album_entry else
+    flag = ("--hy-pointer-catalog-diagnostic-v1" if album_entry and rhythm_entry else
+            "--hy-pointer-album-diagnostic-v1" if album_entry else
             "--hy-pointer-rhythm-natural-diagnostic-v1" if natural_window else
             "--hy-pointer-rhythm-window-diagnostic-v1" if rhythm_window else
             "--hy-pointer-rhythm-diagnostic-v1" if rhythm_entry else

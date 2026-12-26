@@ -645,7 +645,7 @@ def _native_profile_bundle(env, platform):
              and owner == "SMlc666" and env.get("GITHUB_ACTOR") == owner
              and env.get("GITHUB_TRIGGERING_ACTOR") == owner, "TRUSTED_NATIVE_MAIN_REQUIRED")
     profile, hy, entis = (env.get(k) for k in ("GAME_PROFILE", "HY_RHYTHM_SOURCE", "ENTIS_CONFIG_SOURCE"))
-    if profile in ("hy-sr-rhythm-natural", "hy-sr-paired-natural") and (hy, entis) == ("private-release", "drive"):
+    if profile in ("hy-sr-rhythm-natural", "hy-sr-paired-natural", "hy-sr-title-explore") and (hy, entis) == ("private-release", "drive"):
         return HY_BUNDLE
     if profile in ("entis-yosuga-config", "entis-yosuga-first-dialogue") and (hy, entis) == ("third", "private-release"):
         return ENTIS_BUNDLE

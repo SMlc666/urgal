@@ -27,7 +27,7 @@ on:
         type: boolean
         default: false
       hy_rhythm_source:
-        description: Original ZIP source (private-release only for ordinary Hy rhythm/paired; title census requires cache)
+        description: Original ZIP source (private-release for ordinary Hy rhythm/paired and live title-explore; title census requires cache)
         type: choice
         options: [third, alternate, primary, cache, private-release]
         default: third
@@ -404,7 +404,7 @@ jobs:
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       ((inputs.hy_rhythm_source != 'private-release' && inputs.entis_config_source != 'private-release') ||
-      ((((inputs.profile == 'hy-sr-paired-natural' || inputs.profile == 'hy-sr-rhythm-natural') && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive') ||
+      ((((inputs.profile == 'hy-sr-paired-natural' || inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-title-explore') && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive') ||
       ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-first-dialogue') && inputs.entis_config_source == 'private-release' && inputs.hy_rhythm_source == 'third')) &&
       inputs.hy_sealed_logs_run_id == 0 && !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace &&
       !inputs.hy_port_continuous && !inputs.hy_port_rhythm_entry && !inputs.entis_port_continuous && !inputs.owned_acceptance_timing && !inputs.owned_extended_continuation &&
@@ -427,7 +427,7 @@ jobs:
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.hy_paired_first_l_great && !inputs.hy_paired_first_l_observation && !inputs.hy_observe_first_l_opportunity && !inputs.entis_compare_continue &&
       !inputs.entis_compare_new_game && !inputs.entis_title_accessibility && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
-      ((inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') || (inputs.hy_rhythm_source == 'cache' && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
+      ((inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') || ((inputs.hy_rhythm_source == 'cache' || (inputs.profile == 'hy-sr-title-explore' && inputs.hy_rhythm_source == 'private-release')) && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.hy_paired_first_l_great && !inputs.hy_paired_first_l_observation && !inputs.hy_observe_first_l_opportunity && !inputs.entis_compare_continue &&
       !inputs.entis_compare_new_game && !inputs.entis_title_accessibility && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
@@ -445,7 +445,7 @@ jobs:
       (!inputs.entis_compare_continue || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_compare_new_game || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.entis_measure_bgm || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache' && !inputs.entis_return_from_config)) &&
-      (!(inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || needs.hy_cache_relay.result == 'success') &&
+      (inputs.hy_rhythm_source == 'private-release' || !(inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || needs.hy_cache_relay.result == 'success') &&
       (inputs.entis_config_source == 'private-release' || !(inputs.profile == 'entis-yosuga-first-dialogue' || inputs.profile == 'entis-yosuga-title-static' || inputs.profile == 'entis-yosuga-port-title' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) || needs.entis_cache_seed.result == 'success') &&
       !( inputs.profile == 'entis-yosuga-config' && (inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft') ) }}
     environment: first-opening-approved
@@ -695,12 +695,13 @@ jobs:
           }
           $hyRhythm = $env:GAME_PROFILE -ceq 'hy-sr-rhythm-natural'
           $hyPairedNatural = $env:GAME_PROFILE -ceq 'hy-sr-paired-natural'
+          $hyTitleExplore = $env:GAME_PROFILE -ceq 'hy-sr-title-explore'
           $privateHy = $env:HY_RHYTHM_SOURCE -ceq 'private-release'
           $privateEntis = $env:ENTIS_CONFIG_SOURCE -ceq 'private-release'
           $privateRelease = $privateHy -or $privateEntis
           Remove-Item Env:URGAL_NATIVE_PRIVATE_BUNDLE_VERIFIED -ErrorAction SilentlyContinue
           if ($privateRelease -and ($env:PRIVATE_RELEASE_READY -cne 'true' -or
-              !(($privateHy -and !$privateEntis -and ($hyRhythm -or $hyPairedNatural) -and $env:ENTIS_CONFIG_SOURCE -ceq 'drive') -or
+              !(($privateHy -and !$privateEntis -and ($hyRhythm -or $hyPairedNatural -or $hyTitleExplore) -and $env:ENTIS_CONFIG_SOURCE -ceq 'drive') -or
                 ($privateEntis -and !$privateHy -and $env:GAME_PROFILE -cin @('entis-yosuga-config', 'entis-yosuga-first-dialogue') -and $env:HY_RHYTHM_SOURCE -ceq 'third')) -or
               ![string]::IsNullOrEmpty($env:HY_DRIVE_ID) -or ![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID) -or
               ![string]::IsNullOrEmpty($env:HY_PRIMARY_DRIVE_ID) -or ![string]::IsNullOrEmpty($env:HY_ALTERNATE_DRIVE_ID))) {
@@ -741,8 +742,7 @@ jobs:
             Write-Output 'HY_RELEASE_STATIC=EXACT_CACHE_ONLY'
             exit 2
           }
-          $hyTitleExplore = $env:GAME_PROFILE -ceq 'hy-sr-title-explore'
-          if (($hyTitleCensus -or $hyTitleExplore) -and ($env:HY_RHYTHM_SOURCE -cne 'cache' -or ![string]::IsNullOrEmpty($id) -or ![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID))) {
+          if (($hyTitleCensus -or $hyTitleExplore) -and (($env:HY_RHYTHM_SOURCE -cne 'cache' -and !($hyTitleExplore -and $privateHy)) -or ![string]::IsNullOrEmpty($id) -or ![string]::IsNullOrEmpty($env:ENTIS_DRIVE_ID))) {
             Write-Output 'HY_TITLE_CENSUS=EXACT_CACHE_ONLY'
             exit 2
           }
@@ -1219,7 +1219,7 @@ jobs:
               $build = Join-Path $run 'urgal-native'
               $buildOptions = @()
               $targets = @('urgal_native')
-              if ($hyPairedNatural -or $hyTitleExplore) {
+              if ($hyPairedNatural -or ($hyTitleExplore -and !$privateHy)) {
                 $buildOptions += '-DBUILD_TESTING=ON'
                 $targets += 'urgal_hy_first_l_refs'
               }
@@ -1242,6 +1242,10 @@ jobs:
                 exit $pairedExit
               }
               if ($hyTitleExplore) {
+                if ($privateHy) {
+                  & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec" --control-catalog
+                  exit $LASTEXITCODE
+                }
                 $references = Join-Path $build 'Release/urgal_hy_first_l_refs.dll'
                 & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec" --natural-reference-reader "$references"
                 $titleExploreExit = $LASTEXITCODE

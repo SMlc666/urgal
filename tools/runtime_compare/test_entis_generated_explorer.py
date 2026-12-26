@@ -10,7 +10,7 @@ import unittest
 
 from canvas_phase_window import phase_action_rows, phase_events
 from closed_audio_cues import BOUNDARY, audio_cue_events, audio_cue_rows
-from compare import Refused, explore, load_profile, _stream, accepted_action
+from compare import Refused, explore, load_profile, _stream, accepted_action, read_trace
 from generated_explorer_pipe import (ENTIS_CUE_EPISODE, ENTIS_PHASE_WINDOW, GENERATED_GODOT,
                                      NATIVE_WINDOW_TIMING_BINDING, _check, _visual_rows, generated_port)
 from owned_explorer_pipe import OwnedPort, _IncompleteMedia, start_owned_port, PROJECT
@@ -188,6 +188,33 @@ class _GeneratedExplorerCase(unittest.TestCase):
         return report, sessions
 
 class EntisGeneratedOwnedExplorerTests(_GeneratedExplorerCase):
+    def test_unoffered_callback_cannot_dispatch_in_a_later_native_offer(self):
+        profile = load_profile(_stream({
+            "schema": 1, "id": "entis_generated_offer_lease",
+            "left": {"adapter": "entis_generated_reference", "fingerprint": "fixture-left"},
+            "right": {"adapter": "entis_generated_owned", "fingerprint": "fixture-right"},
+            "events": {"window.ready": {"fields": {'page': 'str'}},
+                       "action.accepted": {"fields": {"name": "str"}}},
+            "route": [{"expect": "window.ready"}],
+        }))
+        with generated_port("entis", _parse_state, profile, 0, []) as port:
+            self.assertNotIn("cancel_request", port.observe()["enabled"])
+            retired = port.actions["cancel_request"]
+            delayed = retired()  # Even a context created before the offer must not acquire the later lease.
+            with port.actions["config"]() as stream:
+                self.assertEqual(read_trace(profile, "right", stream)[0], accepted_action("config"))
+            current = port.observe()
+            self.assertIn("cancel_request", current["enabled"])
+            for revoked in (retired(), delayed):
+                with self.assertRaisesRegex(Refused, "^explore_action_receipt$"), revoked:
+                    self.fail("retired callback reached the current offered native control")
+                self.assertEqual(port.history, ["config"])
+                self.assertEqual(port.observe(), current)
+            with port.actions["cancel_request"]() as stream:
+                self.assertEqual(read_trace(profile, "right", stream)[0], accepted_action("cancel_request"))
+        self.assertEqual(port.history, ["config", "cancel_request"])
+        self.assertTrue(port._closed and port.proc.returncode == 0)
+
     def test_reference_discovers_cancel_to_title_or_popup_on_one_real_child(self):
         for layout, choice in ((0, "config"), (1, "continue")):
             with self.subTest(layout=layout):

@@ -2,7 +2,7 @@
 """Compare versioned semantic traces without starting or inspecting a process."""
 import argparse
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from io import BytesIO
 import hashlib
 import json
@@ -36,6 +36,14 @@ def _stream(*rows):
 def _require(ok, reason):
     if not ok:
         raise Refused(reason)
+
+
+@contextmanager
+def leased_action(current, activate, *args, **kwargs):
+    """A code-bound callback belongs to its issuing offer, not a later reuse."""
+    _require(current(), "explore_action_receipt")
+    with activate(*args, **kwargs) as window:
+        yield window
 
 
 def _object(pairs):
@@ -324,7 +332,7 @@ def replay(profile, side, stream, actions):
 # Keep generated/live harnesses bounded independently of the fixed-route CLI.
 MAX_EXPLORE_EDGES = 64
 MAX_EXPLORE_DEPTH = 8
-MAX_ENABLED = 16
+MAX_ENABLED = 96  # bounded live native catalogs, e.g. Hy configuration has >16 controls
 MAX_ACTION_EVENTS = 128
 MAX_EVENT_COUNT_DIFFS = 8
 EXPLORE_REASONS = frozenset({

@@ -67,8 +67,11 @@ must equal that exact bucket; the consuming poll must follow the host return
 within the unchanged QPC and native scope checks. This does not identify a
 specific sender: a different event could share that bucket. Report
 `coarse_bucket_unattributed` with `host_attributed=false` only from a
-closed original worker, and qualify motion solely from the actual validated
-same-layer trace. The strict key receipt and timing gates are unchanged.
+closed original worker. Both ordinary and coarse clock observations require
+natural EOF, the receipt-unverified terminal phase, normal observational
+exit 2 and a validated same-layer packet to report observed flat/bounce.
+A closed hit with an unavailable or contradictory packet remains motion
+unverified. The strict key receipt and timing gates are unchanged.
 
 Raw observed timestamp deltas are always preserved. Visual timing differences
 are resolved only when the last/first-observed change brackets are disjoint

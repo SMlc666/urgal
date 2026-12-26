@@ -23,7 +23,7 @@ from native.hy_sr_canvas import KEYED_OPTICS_WITNESSES
 from native.hy_sr_freeplay_navigation import (
     SELECTOR_HOVER_REFUSALS, is_selector_hover_probe_phase, selector_diagnostic)
 from native.hy_sr_ui_pump import INSTALL_REFUSALS as UI_INSTALL_REFUSALS
-from native.hy_sr_rhythm import (COARSE_OBSERVATION, HIT_PHASE_PREFIX, INSTALL_REFUSALS, KEYED_ADMISSION_PREFIX,
+from native.hy_sr_rhythm import (HIT_PHASE_PREFIX, INSTALL_REFUSALS, KEYED_ADMISSION_PREFIX,
                                  KEYED_OBSERVED, OPPORTUNITY_STATES, hit_phase_marker, keyed_admission)
 from run_hy_port_authored_smoke import HOME_KEYS, isolated_env
 
@@ -345,16 +345,6 @@ def _closed_original_observation(out):
     return _original_observation_candidate(out)
 
 
-def _retain_original_observation(out, evidence):
-    """Archive a completed observation, never a strict input or parity result."""
-    closed = _closed_original_observation(out)
-    if closed is None:
-        return None
-    packet, issues = closed
-    evidence.trace("original", packet)
-    return issues
-
-
 def _closed_godot_observation(out, released):
     """A peer's actual typed trace and complete receipt-window boundaries."""
     if (not out.done.is_set() or not out.eof or out.fault or out.phase != "capture_closed"
@@ -478,9 +468,8 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                     # A killed or crashing worker cannot close a base score
                     # envelope, even if it already wrote a diagnostic phase.
                     admission.pop("base_score_envelope", None)
-                coarse_advisory = admission.get("clock_relation") == COARSE_OBSERVATION
-                coarse_closed = None
-                if coarse_advisory:
+                closed = None
+                if observed and admission["native"] in KEYED_OBSERVED.values():
                     if (not natural_eof.get("original") or original.phase != "first_l_receipt_unverified"
                             or before.get("original") != 2 or procs["original"].returncode != 2):
                         admission.pop("clock_relation", None)
@@ -488,31 +477,23 @@ def _run_pair(specs, gate, *, timeout=PAIR_TIMEOUT, progress=lambda _phase: None
                         admission.update(source="unobserved", native="unobserved")
                     else:
                         try:
-                            coarse_closed = _closed_original_observation(original)
+                            closed = _closed_original_observation(original)
                         except (TraceError, ValueError, RecursionError):
                             pass
-                        if coarse_closed is None and admission["native"] in (
+                        if closed is None and admission["native"] in (
                                 KEYED_OBSERVED["observed_flat"], KEYED_OBSERVED["observed_excursion_return"]):
-                            # Native hit does not by itself qualify motion.
+                            # An ordinary or coarse native hit alone cannot qualify motion.
                             admission["native"] = KEYED_OBSERVED["inconclusive"]
-                elif observed and not natural_eof.get("original") and admission["native"] in KEYED_OBSERVED.values():
-                    admission.update(source="unobserved", native="unobserved")
                 outcome[0]["original_key_admission"] = admission
                 if observed and original.key_admission["host"] == "delivered_fresh":
                     outcome[0]["trial"] = "first_l_observation"
-                    if (evidence is not None and natural_eof.get("original")
-                            and before.get("original") == procs["original"].returncode == 2):
+                    if evidence is not None and closed is not None:
                         try:
-                            if coarse_advisory:
-                                issues = None
-                                if coarse_closed is not None:
-                                    packet, issues = coarse_closed
-                                    evidence.trace("original", packet)
-                            else:
-                                issues = _retain_original_observation(original, evidence)
+                            packet, issues = closed
+                            evidence.trace("original", packet)
                         except (TraceError, ValueError, RecursionError):
-                            issues = None
-                        if issues is not None:
+                            pass
+                        else:
                             outcome[0]["original_motion_issues"] = issues
                             if "note_sample_unobserved" in issues and original.optics_witness:
                                 outcome[0]["original_first_unknown_optics"] = original.optics_witness

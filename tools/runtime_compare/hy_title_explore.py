@@ -1,4 +1,4 @@
-"""Observe a bounded authored Hy title lane through the existing explorer."""
+"""Explore the live, independently projected Hy native action catalog."""
 import argparse
 from contextlib import contextmanager
 from functools import partial
@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+from time import monotonic, sleep
 
 from capture_hy_inline import (TITLE_TIMEOUT, WAIT_TIMEOUT, NativeLaunchRefused, owned_hy_child,
                                verified_runtime)
@@ -19,7 +20,7 @@ from compare_hy_first_l_frames import (TraceError, analyze as analyze_canvas, bo
 from compare_hy_rhythm_receipts import _trace as receipt_trace, compare_receipts
 from compare import (
     EXPLORE_REASONS, Refused, _discovery_view, _header, _read_action_trace, _state_key, explore,
-    load_profile, accepted_action,
+    load_profile, accepted_action, leased_action, _stream,
 )
 from native.hy_sr_canvas import NATURAL_OPTICS_UNMATCHED
 from native.hy_sr_dispatch import FINGERPRINT
@@ -28,12 +29,13 @@ from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWait
                                         TitleOfferHostDeadline, read_title_arm_audit, read_title_offer_audit,
                                         run_title_action, wait_closed_title_offer, wait_closed_title_selector)
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
-from native.windows_game_input import observe_owned_window
+from native.windows_game_input import foreground_owned_client, observe_owned_window, tap_owned_client
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
 from adapters.hy_port import (HY_POINTER_ADAPTER, HY_STATES, _HY_PORT_OPTICS_UNMATCHED,
                               _HY_NATURAL_WINDOW_REFUSALS, _HY_POINTER_EVENTS, start_hy_authored_pointer_port)
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
+CONTROL_LEFT = {"adapter": "hy_original_control_catalog", "fingerprint": FINGERPRINT}
 REFUSALS = frozenset({
     "inline_title_offer_changed", "inline_title_offer_unavailable", "inline_title_offer_host_deadline",
     "inline_title_action_unsupported",
@@ -71,11 +73,11 @@ def _failure(phase, error=None, reason=None):
     return {"phase": phase, "reason": reason, "exception": kind}
 
 
-def title_profile(tree):
+def title_profile(tree, *, control_catalog=False):
     if type(tree) is not str or re.fullmatch(r"[0-9a-f]{40}", tree) is None:
         raise Refused("unsupported_fingerprint")
-    raw = {"schema": 1, "id": "hy_authored_title_native_observation_retained",
-           "left": LEFT, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
+    raw = {"schema": 1, "id": "hy_live_control_exploration" if control_catalog else "hy_authored_title_native_observation_retained",
+           "left": CONTROL_LEFT if control_catalog else LEFT, "right": {"adapter": HY_POINTER_ADAPTER, "fingerprint": tree},
            "events": _HY_POINTER_EVENTS,
            "route": [{"expect": "scene.ready"}]}  # Required v1 shape; explore never drives this.
     return load_profile(BytesIO(json.dumps(raw).encode("ascii")))
@@ -83,6 +85,185 @@ def title_profile(tree):
 
 def _title_state():
     return {"event": "scene.ready", "t_us": 0, "fields": {"scene": "title", "selection": "none"}}
+
+
+# The Hy profile interprets published field identities from the own native
+# catalog; the catalog (not this mapping) establishes what is enabled now.
+_CONTROL_NAMES = {
+    "ttitlemenu.btnstart": "start", "ttitlemenu.btnload": "load",
+    "ttitlemenu.btnalbum": "album", "ttitlemenu.btnmusic": "music",
+    "ttitlemenu.btnfreeplay": "free_play", "ttitlemenu.btnranking": "ranking",
+    "ttitlemenu.btnnetranking": "internet_ranking", "ttitlemenu.btnconfig": "config",
+    "ttitlemenu.btnexit": "quit_game",
+    "tsongselectmenu.btnback": "back", "tsongselectmenu.btnnext": "next",
+    "tsongselectmenu.btnplay": "play", "tsongselectmenu.btnexit": "exit",
+    "talbummenu.pagebtn1": "album_page_one", "talbummenu.pagebtn2": "album_page_two",
+    "talbummenu.pagebtn3": "album_page_three", "talbummenu.exitbtn": "album_exit",
+    "tconfigmenu.bgmvbtnl": "bgm_lower", "tconfigmenu.bgmvbtnr": "bgm_raise",
+    "tconfigmenu.btnexit": "config_exit",
+}
+_CONTROL_FORMS = {"title": "ttitlemenu.", "song_select": "tsongselectmenu.",
+                  "album": "talbummenu.", "config": "tconfigmenu."}
+_CONTROL_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\Z")
+
+
+def _control_offer(value):
+    if (type(value) is not dict or value.keys() != {"generation", "candidates", "catalog_complete", "state"}
+            or type(value["generation"]) is not int or not 0 < value["generation"] < 2**32
+            or value["catalog_complete"] is not False or type(value["state"]) is not dict
+            or value["state"].keys() != {"scene", "selection"} or type(value["candidates"]) is not list
+            or not 1 <= len(value["candidates"]) <= 96
+            or any(type(i) is not str or len(i) > 64 or not _CONTROL_ID.fullmatch(i) for i in value["candidates"])
+            or value["candidates"] != sorted(set(value["candidates"]))):
+        raise Refused("explore_view")
+    scene, selection = value["state"]["scene"], value["state"]["selection"]
+    if (type(scene) is not str or scene not in _CONTROL_FORMS or type(selection) is not str
+            or any(not i.startswith(_CONTROL_FORMS[scene]) for i in value["candidates"])
+            or (scene in ("title", "config") and selection != "none")
+            or (scene == "song_select" and not re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection))
+            or (scene == "album" and selection not in ("page_1", "page_2"))):
+        raise Refused("explore_view")
+    return value
+
+
+class OriginalControlCatalog:
+    """One real owned Hy session implementing the existing shared explorer interface."""
+    def __init__(self, live, profile, waiter, *, timeout=TITLE_TIMEOUT, diagnostic=None):
+        self.live, self.api, self.waiter = live, live.ui.exports_sync, waiter
+        self.diagnostic = diagnostic if diagnostic is not None else {}
+        self.header = {"schema": 1, **profile["left"], "status": "ready"}
+        self.spent = True
+        self._bind(self._read_offer(None, timeout))
+
+    def _alive(self):
+        return not (self.live.overflow.is_set() or self.live.detached.is_set() or not self.live.inbox.empty())
+
+    def _wait_rpc(self, method, *args, timeout, boolean=False):
+        deadline = monotonic() + timeout
+        while self._alive() and monotonic() < deadline:
+            try:
+                value = self.waiter.request_call(getattr(self.api, method), *args, seconds=deadline - monotonic())
+            except Exception:
+                # Never follow a timed-out synchronous native RPC with another.
+                raise Refused("explore_action_receipt") from None
+            if boolean:
+                if value is True:
+                    return value
+                if value is not False:
+                    raise Refused("explore_view")
+            elif value is not None:
+                return value
+            sleep(min(.02, max(0., deadline - monotonic())))
+        raise Refused("explore_view")
+
+    def _read_offer(self, expected, timeout):
+        deadline = monotonic() + timeout
+        self._wait_rpc("request_control_view", expected, timeout=timeout, boolean=True)
+        view = _control_offer(self._wait_rpc("control_view", timeout=max(0., deadline-monotonic())))
+        if expected is not None and view["generation"] != expected:
+            raise Refused("explore_view")
+        return view
+
+    def _bind(self, view):
+        self.bound = view
+        self.spent = False
+        self.names = {}
+        generation = view["generation"]
+        for n, identity in enumerate(view["candidates"]):
+            name = _CONTROL_NAMES.get(identity, f"unmapped_control_{n}")
+            if name in self.names:
+                raise Refused("explore_enabled")
+            self.names[name] = identity
+        self.diagnostic["catalog_max_candidates"] = max(self.diagnostic.get("catalog_max_candidates", 0), len(self.names))
+        self.diagnostic["catalog_max_unmapped"] = max(self.diagnostic.get("catalog_max_unmapped", 0),
+                sum(identity not in _CONTROL_NAMES for identity in self.names.values()))
+        self.actions = {name: partial(leased_action, partial(self._current, generation), self._action, name)
+                        for name, identity in self.names.items()
+                        if identity in _CONTROL_NAMES and name not in ("quit_game", "internet_ranking")}
+
+    def _current(self, generation):
+        return not self.spent and self._alive() and self.bound["generation"] == generation
+
+    def observe(self):
+        if not self._current(self.bound["generation"]):
+            raise Refused("explore_view")
+        if self._read_offer(self.bound["generation"], 1.5) != self.bound:
+            raise Refused("explore_view")
+        state = {"event": "scene.ready", "t_us": 0, "fields": dict(self.bound["state"])}
+        return {"state": state, "enabled": sorted(self.names), "terminal": False, "catalog_complete": False}
+
+    @contextmanager
+    def _action(self, name):
+        self.observe()
+        if name not in self.actions:
+            raise Refused("explore_action_registry")
+        generation, identity = self.bound["generation"], self.names[name]
+        self.spent = True
+        self._wait_rpc("watch_control_click", generation, identity, timeout=1.5, boolean=True)
+        grant = self._wait_rpc("control_point", generation, timeout=1.5)
+        if (type(grant) is not dict or grant.keys() != {"generation", "point", "window"}
+                or type(grant["generation"]) is not int or grant["generation"] != generation
+                or type(grant["window"]) is not int or not 0 < grant["window"] < 2**32
+                or type(grant["point"]) is not list or len(grant["point"]) != 2
+                or any(type(n) is not int or not 0 < n < limit - 1 for n, limit in zip(grant["point"], (640,480)))
+                or foreground_owned_client(self.live.pid) != grant["window"]):
+            raise Refused("explore_action_receipt")
+
+        def before_press():
+            try:
+                self._wait_rpc("control_hit", generation, timeout=1.5, boolean=True)
+                # No earlier native Click may be credited to this gesture.
+                return (self.waiter.request_call(self.api.control_click_result, seconds=.25) is None
+                        and self._alive())
+            except Exception:
+                return False
+
+        def before_release():
+            # Ordinary host hold: only a same-owner input attempt, not a
+            # native release or physical-event attribution claim.
+            sleep(.035)
+            return self._alive() and foreground_owned_client(self.live.pid) == grant["window"]
+
+        if tap_owned_client(self.live.pid, size=(640,480), point=tuple(grant["point"]),
+                            expected_window=grant["window"], recheck=True, uncoalesced_move=True,
+                            before_press=before_press, before_release=before_release):
+            raise Refused("explore_action_receipt")
+        got = self._wait_rpc("control_click_result", timeout=4)
+        if (type(got) is not dict or got.keys() != {"id", "generation", "status", "host_attributed", "successor"}
+                or type(got["generation"]) is not int or got["generation"] != generation
+                or got["id"] != identity or got["status"] != "native_click_observed"
+                or got["host_attributed"] is not False or got["successor"] != "unobserved"):
+            raise Refused("explore_action_receipt")
+        self.diagnostic["native_click_observed"] = self.diagnostic.get("native_click_observed", 0) + 1
+        # A closed callback proves semantic consumption, not the causal
+        # physical edge, timing, pixels, or destination. The latter comes
+        # only from a newly closed, independently projected native view.
+        view = self._read_offer(None, WAIT_TIMEOUT)
+        if view["generation"] <= generation:
+            raise Refused("explore_settlement")
+        self._bind(view)
+        reached = self.observe()["state"]
+        self.diagnostic["fresh_successor_observed"] = self.diagnostic.get("fresh_successor_observed", 0) + 1
+        yield _stream(self.header, accepted_action(name), reached, {"end": True})
+
+
+@contextmanager
+def start_hy_original_control(game, profile, progress, diagnostic=None):
+    if profile.get("left") != CONTROL_LEFT:
+        raise Refused("unsupported_fingerprint")
+    waiter = ClosedOfferWaiter()
+    try:
+        device, cwd, exe, already_exited = verified_runtime(game, progress=progress)
+        with owned_hy_child(device, cwd, exe, already_exited, progress=progress,
+                            ui_only=True, control_catalog=True) as live:
+            yield OriginalControlCatalog(live, profile, waiter, diagnostic=diagnostic)
+    except Exception as exc:
+        if isinstance(exc, Refused):
+            raise
+        raise Refused("adapter_unavailable") from None
+    finally:
+        if not waiter.reap_after_close():
+            raise Refused("explore_action_receipt")
 
 
 class OriginalTitle:
@@ -683,7 +864,7 @@ def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         pair.clear()
 
 
-def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None):
+def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, control_catalog=False):
     installed = root / "native/bin/windows/urgal_native.dll"
     diagnostic = {"title_candidates": [], "unsupported_in_scope": [], "action": None,
                   "owned_close_completed": False}
@@ -711,7 +892,9 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None):
         if code or invoke(["git", "diff", "--quiet", "HEAD", "--"], root, run, env, timeout=10)[0]:
             raise Refused("unsupported_fingerprint")
         tree = receipt.strip().decode("ascii", errors="replace")
-        profile = title_profile(tree)
+        if control_catalog and natural_reference is not None:
+            raise Refused("scope_unverified")
+        profile = title_profile(tree, control_catalog=control_catalog)
         natural = None
         if natural_reference is not None:
             phase = "bootstrap_natural"
@@ -739,17 +922,35 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None):
         install_attempted = True
         shutil.copyfile(codec, installed)
         phase = "explore"
-        pair = {}
-        report = explore(profile, partial(start_hy_original_title, game, profile, diagnostic, progress,
-                                 semantic_followup=partial(_retained_followup, profile, diagnostic, pair, progress,
-                                                           natural=natural),
-                                 **({"natural": natural} if natural is not None else {})),
-                         partial(_retained_port, godot, profile, game, port_tree=tree, project=root,
-                                 diagnostics=diagnostic, progress=progress, pair=pair,
-                                 **({"natural": natural} if natural is not None else {})),
-                         max_edges=1, max_depth=1, prepare_right_first=True, continuous=True,
-                         report_extra_actions=True)
-        code = smoke_exit(report, diagnostic)
+        if control_catalog:
+            # Both factories publish independently observed action catalogs to
+            # the same explorer. No chosen title action or scripted route.
+            diagnostic = {"admission": "live_control_catalog", "catalog_complete": False,
+                          "scope": "semantic_state_only", "physical_host_attribution": "not_run",
+                          "media_comparison": "not_run", "catalog_max_candidates": 0,
+                          "catalog_max_unmapped": 0, "native_click_observed": 0,
+                          "fresh_successor_observed": 0}
+            report = explore(profile, partial(start_hy_original_control, game, profile, progress, diagnostic),
+                             partial(start_hy_authored_pointer_port, godot, profile, game,
+                                     port_tree=tree, project=root, progress=progress, diagnostic=True,
+                                     album_entry=True, rhythm_entry=True),
+                             # Initial 55-minute dispatch budget; the shared
+                             # explorer still chooses actions and reports its frontier.
+                             max_edges=8, max_depth=3,
+                             prepare_right_first=True, continuous=True, report_extra_actions=True)
+            code = {"pass": 0, "diff": 1}.get(report["status"], 2)
+        else:
+            pair = {}
+            report = explore(profile, partial(start_hy_original_title, game, profile, diagnostic, progress,
+                                     semantic_followup=partial(_retained_followup, profile, diagnostic, pair, progress,
+                                                               natural=natural),
+                                     **({"natural": natural} if natural is not None else {})),
+                             partial(_retained_port, godot, profile, game, port_tree=tree, project=root,
+                                     diagnostics=diagnostic, progress=progress, pair=pair,
+                                     **({"natural": natural} if natural is not None else {})),
+                             max_edges=1, max_depth=1, prepare_right_first=True, continuous=True,
+                             report_extra_actions=True)
+            code = smoke_exit(report, diagnostic)
     except Exception as exc:
         failure = _failure(phase, exc)
     finally:
@@ -790,10 +991,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("game", "godot", "run", "codec"):
         parser.add_argument(name, type=Path)
-    parser.add_argument("--natural-reference-reader", type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--natural-reference-reader", type=Path)
+    modes.add_argument("--control-catalog", action="store_true")
     args = parser.parse_args()
     result, code = outcome(*(getattr(args, name) for name in ("game", "godot", "run", "codec")),
-                           natural_reference=args.natural_reference_reader)
+                           natural_reference=args.natural_reference_reader,
+                           control_catalog=args.control_catalog)
     print(json.dumps(result, separators=(",", ":")), flush=True)
     # The dedicated Windows CLI owns and has closed its capture sessions;
     # Frida native provider shutdown is not a game cleanup witness.

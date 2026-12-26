@@ -21,7 +21,7 @@ _FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]};
-let tear, hook, click, timerId=0, clock=10000;
+let tear, hook, click, controlClick, timerId=0, clock=10000;
 if (sample.traceReads) out.reads=[];
 const timers = new Map();
 function load(rows) {
@@ -47,7 +47,9 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
     Interceptor:{attach(at, callbacks){
         const site=at.toUInt32();
         out.sites.push(site);
-        if (site===0x443070) {
+        if (site===0x4d4b20) {
+            controlClick=callbacks;
+        } else if (site===0x443070) {
             if (sample.clickAttach === 'throw') throw Error('private attach error');
             if (sample.clickAttach === 'missing') return null;
             click=callbacks;
@@ -73,7 +75,9 @@ const source = fs.readFileSync(process.argv[1], 'utf8');
 const probe = () => fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_freeplay_probe.js'),'utf8');
 vm.runInNewContext((sample.pairedInstall && !sample.missingProbe ? probe() + '\n' : '') + source
     + (sample.pointer && !sample.missingPointer ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_title_pointer.js'),'utf8') : '')
-    + (sample.retainedNatural ? '\n' + probe() : ''), scope);
+    + (sample.retainedNatural ? '\n' + probe() : '')
+    + (sample.controls ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_control_catalog.js'),'utf8') : '')
+    + (sample.controlProjection ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_semantic_profile.js'),'utf8') : ''), scope);
 if (sample.missingSelectorKey) vm.runInNewContext('hySrSelectorKeyWitness = undefined', scope);
 const executable = sample.wrongPath ? 'C:\\Other\\SR.exe' : '\\\\?\\'+path;
 try {
@@ -85,13 +89,14 @@ try {
         : [executable, null, false, false, false, false];
     // Frida 17.25.2 GumJS message-dispatcher calls exports with ...args,
     // data; the no-binary Python request supplies null as the trailing arg.
-    out.ready = scope.rpc.exports.install(...args, null);
+    out.ready = sample.controls ? scope.rpc.exports.installControls(executable, null)
+        : scope.rpc.exports.install(...args, null);
 } catch (err) {
     if (!sample.installDiagnostic) throw err;
     out.ready = false;
 }
 if (sample.installDiagnostic) out.installStatus = scope.rpc.exports.installStatus();
-if (sample.pointer) out.returns = [];
+if (sample.pointer || sample.controls) out.returns = [];
 function invoke(request) {
     load(request.rows || []);
     const result = scope.rpc.exports[request.rpc](...request.args);
@@ -127,6 +132,14 @@ if (out.ready) for (const call of sample.calls) {
         click.onEnter.call(invocation);
         load(button.between || []);
         if (!button.unclosed) click.onLeave.call(invocation);
+    }
+    for (const control of call.controlClicks || []) {
+        load(control.before || []);
+        const invocation = {context:{eax:ptr(control.sender),esp:ptr(control.esp)},
+            threadId:control.thread, returnAddress:ptr(control.caller)};
+        controlClick.onEnter.call(invocation);
+        load(control.between || []);
+        if (!control.unclosed) controlClick.onLeave.call(invocation);
     }
     for (const request of call.afterClick || []) invoke(request);
     load(call.between || []);
@@ -2183,3 +2196,197 @@ class HyTitleActionHostTests(unittest.TestCase):
         self.assertEqual(pointer.run_title_action(7, api, "free_play", 1, 1, lambda: True, lambda _: None),
                          (None, "inline_title_action_pointer_refused"))
         api.title_action_result.assert_not_called()
+
+
+# Two unrelated generated Delphi receiver types; the first has two fields
+# sharing an actual method address. No stock form or EXE enters this test.
+_CTL = (0x4d4b20, 0x4dc0b4, 0x4d88d0, 0x4d8d6f)
+_CTL_BYTES = [bytes.fromhex(k) for k in (
+    '536683b8b2000000007410', '8a904801000084d27405e85d8affff', 'ff5230', 'ff5230')]
+FORM_A, FORM_B, FORM_PANEL_B, CTRL_ON_B, FORM_B_MEMBERS = range(0x730000, 0x735000, 0x1000)
+VMT_A, VMT_B = 0x58d000, 0x58e000
+SHARED_HANDLER, OTHER_HANDLER = 0x421000, 0x421100
+
+
+def _ctl_rtti(owner, vmt, name, offset_and_names, code):
+    def short(value):
+        return bytes([len(value)]) + value.encode('ascii')
+    table = vmt + 0x300
+    classes, slot, methods, class_name = (vmt + offset for offset in (0x500, 0x540, 0x600, 0x660))
+    method = struct.pack('<I', code) + short('Invoke')
+    fields = b''.join(struct.pack('<IH', offset, 0) + short(field) for offset, field in offset_and_names)
+    return [(owner, u32(vmt)), (vmt-0x4c, u32(vmt)), (vmt-0x2c, u32(class_name)),
+            (vmt-0x28, u32(0xc0)), (vmt-0x38, u32(table)), (vmt-0x34, u32(methods)),
+            (table, list(struct.pack('<HI', len(offset_and_names), classes) + fields)),
+            (classes, list(struct.pack('<HI', 1, slot))), (slot, u32(0x5c9e94)),
+            (methods, list(struct.pack('<HH', 1, len(method)+2) + method)), (class_name, list(short(name)))]
+
+
+def _ctl_sample():
+    btn, panel, a, b = 0x5c9e94, 0x5c9d20, START, FREE
+    return [(p, list(raw)) for p, raw in zip(_CTL, _CTL_BYTES)] + [
+            (btn-0x4c,u32(btn)), (btn-0x28,u32(0x170)),
+            (HYP, u32(0x58369c)), (HYP + 0x14c, u32(444)), (HYP + 0x2d8, [2]),
+            (HYP + 0x388, u32(0)), (OWNER + 8, u32(17)), (STACK + 4, u32(0x4d88d3)),
+            (HYP+0x328,u32(0)), (HYP+0x32c,u32(0)), (HYP+0x330,u32(0)),
+            (ROOT+0x58,u32(0)), (PANEL+0x58,u32(0)), (FORM_PANEL_B+0x58,u32(0)),
+            (FORM_A + 0x58, u32(a)), (FORM_A + 0x5c, u32(b)),
+            (FORM_B + 0x68, u32(CTRL_ON_B)),
+            (ROOT+0x28,[0]), (PANEL+0x28,[0]), (FORM_PANEL_B+0x28,[0]),
+            (a+0x28,[0]), (b+0x28,[1]), (CTRL_ON_B+0x28,[0]),
+            (a + 0xb4, u32(FORM_A)), (b + 0xb4, u32(FORM_A)),
+            (CTRL_ON_B + 0xb4, u32(FORM_B)),
+            (a + 0xc, u32(17)), (b + 0xc, u32(21)), (CTRL_ON_B + 0xc, u32(3)),
+            ] + _ctl_rtti(FORM_A, VMT_A, 'TFixtureA', ((0x58,'Alpha'),(0x5c,'Beta')), SHARED_HANDLER) \
+        + _ctl_rtti(FORM_B, VMT_B, 'TFixtureB', ((0x68,'Third'),), OTHER_HANDLER) \
+        + component(ROOT, panel, 0, (0,0,640,480), children=(ROOT_MEMBERS, PANEL)) \
+        + component(PANEL, panel, ROOT, (11,22,100,45), children=(PANEL_MEMBERS,a,b)) \
+        + component(a, btn, PANEL, (2,1,20,16), callback=SHARED_HANDLER, children=(0,)) \
+        + component(b, btn, PANEL, (55,21,100,40), callback=SHARED_HANDLER, children=(0,)) \
+        + component(FORM_PANEL_B, panel, ROOT, (30,35,80,60), children=(FORM_B_MEMBERS,CTRL_ON_B)) \
+        + component(CTRL_ON_B, btn, FORM_PANEL_B, (6,3,30,20), callback=OTHER_HANDLER, children=(0,)) \
+        + [(a + 0xb4, u32(FORM_A)), (b + 0xb4, u32(FORM_A)), (CTRL_ON_B + 0xb4, u32(FORM_B))]
+
+
+def _ctl_rpc(name, *args):
+    return {'rpc':name, 'args':list(args)}
+
+
+def _ctl_click(sender=FREE, **overrides):
+    return dict({'sender':sender,'esp':STACK,'caller':0x4dc0c3,'thread':17}, **overrides)
+
+
+def _ctl_pump(*rows, clicks=(), **knobs):
+    return dict(census_call(*rows, **knobs), controlClicks=clicks)
+
+
+@unittest.skipUnless(shutil.which('node'), 'Node is required for native pump controls')
+class HyControlCatalogTests(unittest.TestCase):
+    _beta_hit = ((ROOT+0x58,u32(PANEL)), (PANEL+0x58,u32(FREE)), (HYP+0x32c,u32(88)), (HYP+0x330,u32(55)))
+    _third_hit = ((ROOT+0x58,u32(FORM_PANEL_B)), (FORM_PANEL_B+0x58,u32(CTRL_ON_B)),
+                  (HYP+0x32c,u32(51)), (HYP+0x330,u32(48)))
+
+    def run_controls(self, *steps, rows=(), projection=False):
+        return run(*steps, controls=True, controlProjection=projection, rows=_ctl_sample()+list(rows))
+
+    def watch(self, *, id='tfixturea.beta'):
+        return (_ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'),
+                _ctl_rpc('watchControlClick',1,id), _ctl_rpc('controlPoint',1), _ctl_pump(), _ctl_rpc('controlPoint',1),
+                _ctl_rpc('controlHit',1), _ctl_pump(between=self._beta_hit), _ctl_rpc('controlHit',1))
+
+    def test_two_live_views_and_shared_callback_single_sender(self):
+        got = self.run_controls(*self.watch(), _ctl_pump(clicks=(_ctl_click(),),
+                between=((ROOT_MEMBERS,u32(FORM_PANEL_B)),)), _ctl_rpc('controlClickResult'),
+            _ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'),
+            _ctl_rpc('watchControlClick',1,'tfixtureb.third'), _ctl_rpc('watchControlClick',2,'tfixtureb.third'),
+            _ctl_pump(), _ctl_pump(between=self._third_hit),
+            _ctl_pump((STACK+4,u32(0x4d8d72)), clicks=(_ctl_click(CTRL_ON_B),)),
+            _ctl_rpc('controlClickResult'))
+        self.assertTrue(got['ready'])
+        self.assertEqual(got['sites'], [0x4d4b20,PUMP])
+        self.assertEqual(got['messages'], [])
+        self.assertEqual(got['returns'], [True,
+            {'generation':1,'candidates':['tfixturea.alpha','tfixturea.beta'],'catalog_complete':False},
+            True,None,{'generation':1,'point':[88,55],'window':444},False,True,
+            {'id':'tfixturea.beta','generation':1,'status':'native_click_observed',
+             'host_attributed':False,'successor':'unobserved'},True,
+            {'generation':2,'candidates':['tfixtureb.third'],'catalog_complete':False},False,True,
+            {'id':'tfixtureb.third','generation':2,'status':'native_click_observed',
+             'host_attributed':False,'successor':'unobserved'}])
+
+    def test_missing_or_stale_binding_does_not_offer(self):
+        for updates in (((FREE + 0x148,[0]),), ((FREE + 0x25,[0]),), ((FREE + 0x27,[0]),), ((FREE + 0xb0,u32(OTHER_HANDLER)),),
+                        ((FORM_A + 0x5c,u32(0)),), ((FORM_A + 0x58,u32(FREE)),)):
+            with self.subTest(updates=updates):
+                got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(),
+                                        _ctl_rpc('controlView'),rows=updates)['returns'][-1]
+                self.assertNotIn('tfixturea.beta',got['candidates'])
+        got = self.run_controls(_ctl_rpc('requestControlView'),
+            _ctl_pump(between=((FREE+0xc,u32(22)),)), _ctl_rpc('controlView'))
+        self.assertIsNone(got['returns'][-1])
+        got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(),
+            _ctl_rpc('watchControlClick',1,'tfixturea.beta'),
+            _ctl_pump((PANEL_MEMBERS + 4,u32(RANK))), _ctl_rpc('controlPoint',1))
+        self.assertIsNone(got['returns'][-1])
+
+    def test_transparent_candidate_center_without_native_hit_cannot_earn_receipt(self):
+        got = self.run_controls(*self.watch()[:7],
+            _ctl_pump(between=((HYP+0x32c,u32(88)), (HYP+0x330,u32(55)),
+                               (ROOT+0x58,u32(PANEL)), (PANEL+0x58,u32(START)))),
+            _ctl_rpc('controlHit',1), _ctl_pump(clicks=(_ctl_click(),)), _ctl_rpc('controlClickResult'))
+        self.assertEqual(got['returns'][-2:],[False,None])
+
+    def test_wrong_sender_stack_thread_or_unclosed_receipt(self):
+        for event in (
+            _ctl_click(START), _ctl_click(thread=18), _ctl_click(caller=0x4d88d3),
+            _ctl_click(before=((STACK+4,u32(0x4d9200)),)), _ctl_click(unclosed=True),
+            _ctl_click(before=((FREE+0xc,u32(99)),)),
+        ):
+            with self.subTest(event=event):
+                got = self.run_controls(*self.watch(), _ctl_pump(clicks=(event,)), _ctl_rpc('controlClickResult'))
+                self.assertIsNone(got['returns'][-1])
+        for step in (_ctl_pump(clicks=(_ctl_click(), _ctl_click())), _ctl_pump(clicks=(_ctl_click(),), unclosed=True),
+                     dict(_ctl_pump(clicks=(_ctl_click(),)),closeThread=18),
+                     _ctl_pump(clicks=(_ctl_click(),), reenter=True)):
+            with self.subTest(step=step):
+                got = self.run_controls(*self.watch(),step,_ctl_rpc('controlClickResult'))
+                self.assertIsNone(got['returns'][-1])
+
+    def test_fresh_reobserve_keeps_generation_and_revokes_changed_scope(self):
+        got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'),
+            _ctl_rpc('requestControlView',2), _ctl_rpc('requestControlView',1), _ctl_rpc('controlView'),
+            _ctl_pump(), _ctl_rpc('controlView'), _ctl_rpc('requestControlView',1),
+            _ctl_pump(between=((FREE+0xc,u32(22)),)), _ctl_rpc('controlView'),
+            _ctl_rpc('watchControlClick',1,'tfixturea.beta'))['returns']
+        self.assertEqual(got[2:6],[False,True,None,got[1]])
+        self.assertEqual(got[6:],[True,None,False])
+        got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(),
+            _ctl_pump((ROOT_MEMBERS,u32(FORM_PANEL_B)), (ROOT+0x38,u32(ROOT_MEMBERS+8))),
+            _ctl_rpc('requestControlView',1), _ctl_rpc('controlView'))['returns']
+        self.assertEqual(got[-2:],[False,None])
+
+    def test_live_catalog_runs_independent_typed_projection_or_refuses(self):
+        init = census_memory() + _ctl_rtti(TITLE,0x58a4e4,'TTitleMenu',
+                ((0x58,'BtnStart'),(0x68,'BtnFreePlay')),SHARED_HANDLER) + [
+            (MENU+0x28,[0]),(RANK+0x28,[0]),(RANK+0x34,u32(0)),(RANK+0x38,u32(0)),
+            (START+0xb0,u32(SHARED_HANDLER)),(FREE+0xb0,u32(SHARED_HANDLER)),
+        ]
+        got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'),
+            _ctl_rpc('requestControlView',1), _ctl_pump((TITLE + 0xa4,[0])), _ctl_rpc('controlView'),
+            rows=init,projection=True)['returns']
+        self.assertEqual(got,[True,{'generation':1,'candidates':['ttitlemenu.btnfreeplay','ttitlemenu.btnstart'],
+            'catalog_complete':False, 'state':{'scene':'title','selection':'none'}},True,None])
+        got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'), projection=True)
+        self.assertEqual(got['returns'],[True,None])
+
+    def test_python_loader_only_arms_opt_in_owned_verified_child(self):
+        from pathlib import Path
+        cwd = Path('/fixture')
+        exe = cwd / 'SR.exe'
+        device = Mock()
+        with patch.object(capture,'verified_game',return_value=(cwd,exe)) as verify:
+            session = device.attach.return_value
+            session.is_detached = False
+            script = session.create_script.return_value
+            script.exports_sync.install_controls.return_value = True
+            with capture.owned_hy_child(device,cwd,exe,RuntimeError,progress=lambda _:None,
+                                        ui_only=True,control_catalog=True) as live:
+                self.assertIs(live.ui,script)
+            verify.assert_called_once_with(cwd)
+            script.exports_sync.install_controls.assert_called_once_with(str(exe))
+            script.exports_sync.install.assert_not_called()
+            device.kill.assert_called_once_with(device.spawn.return_value)
+            source = session.create_script.call_args.args[0]
+            self.assertIn('function hySrControlCatalog()',source)
+            self.assertIn('function hySrSemanticState(view)',source)
+        device.reset_mock()
+        with self.assertRaises(capture.NativeLaunchRefused):
+            with capture.owned_hy_child(device,cwd,exe,RuntimeError,progress=lambda _:None,
+                                        ui_only=True,pointer_title=True,control_catalog=True):
+                self.fail('mixed scope must refuse before spawn')
+        device.spawn.assert_not_called()
+
+    def test_malformed_binary_anchor_is_not_hooked(self):
+        got = self.run_controls(rows=((_CTL[0],[0xcc]),))
+        self.assertFalse(got['ready'])
+        self.assertEqual(got['sites'],[])

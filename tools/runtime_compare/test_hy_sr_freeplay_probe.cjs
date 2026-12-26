@@ -482,3 +482,45 @@ assert.equal(selectorKey(null,true,98),'gui_window');
         m.u32=p=>p===m.owner+8 && ++reads===2 ? 18 : u(p);}],
 ].forEach(([reason,negative],i)=>assert.equal(selectorKey(negative),reason,'Space negative '+i));
 console.log('Hy Free Play selector: 3 stock Space ownership positives / 30 fixed refusal controls');
+
+// Semantic projection is separate from the shared native control census.
+// Use generated heap values here, including wrong owner and background rows.
+{
+    const semantic = fs.readFileSync(__dirname + '/native/hy_sr_semantic_profile.js', 'utf8');
+    function projected(scene, mutate) {
+        const vmt = {title:0x58a4e4,song_select:0x58cbac,album:0x590f9c,config:0x58bb64}[scene];
+        const slots = {title:0x5dc75c,song_select:0x5dc76c,album:0x5dc780,config:0x5dc768};
+        const prefix = {title:'ttitlemenu',song_select:'tsongselectmenu',album:'talbummenu',config:'tconfigmenu'}[scene];
+        const hyp=0x2100000, owner=0x2101000, root=0x2102000, panel=0x2103000, menu=0x2104000;
+        const form=0x2105000, behind=0x2106000, rows=0x2107000, list=0x2108000, str1=0x2109000,str2=0x2109100;
+        const PANEL_TYPE=0x5c9d20, m=new Map(), globals=new Map([[slots[scene],form]]);
+        const put=(p, values)=>Object.entries(values).forEach(([off,value])=>m.set(p+Number(off),value));
+        put(hyp,{0x4d8:root}); put(root,{0:PANEL_TYPE,0x24:1,0x25:1,0x34:rows,0x38:rows+8});
+        put(rows,{0:behind,4:panel}); put(behind,{0:PANEL_TYPE,0x24:1,0x25:1,0x2c:root});
+        put(panel,{0:PANEL_TYPE,0x24:1,0x25:1,0x2c:root}); put(menu,{0:PANEL_TYPE,0x24:1,0x25:1,0x2c:panel});
+        put(form,{0:vmt,0x50:panel,0x54:menu,0xa4:1,0x70:1,0x78:list,0x7c:0,0x6c8:0,0x818:0});
+        put(list,{0:0x5193f4,0x10:2,0xc:rows+16}); put(rows,{16:str1,24:str2});
+        put(str1,{[-4]:4,0:83,1:82,2:48,3:49}); put(str2,{[-4]:4,0:83,1:82,2:48,3:50});
+        const id=prefix+'.btnsample', view={hyp,owner,candidates:new Map([[id,{chain:scene==='title'?[root,panel,menu]:[root,panel],identity:[0,vmt,form]}],
+            [prefix+'.background',{chain:[root,behind],identity:[0,vmt,form]}]])};
+        const u32=p=>m.get(p)??0,u8=p=>u32(p)&255;
+        if (mutate) mutate({m,view,globals,hyp,owner,root,panel,menu,form,behind,list,rows,str1,str2});
+        const run=vm.runInNewContext(semantic+'\nhySrSemanticState',{u32,u8,typed:(p,t)=>u32(p)===t,
+            data:(p,n)=>p>=0x2100000&&p+n<0x2110000,active:p=>u8(p+0x24)===1&&u8(p+0x25)===1,
+            boundGlobal:p=>globals.get(p),PANEL_TYPE});
+        const value=run(view);
+        return value&&JSON.parse(JSON.stringify(value));
+    }
+    assert.deepEqual(projected('title'),{scene:'title',selection:'none',ids:['ttitlemenu.btnsample']});
+    assert.deepEqual(projected('song_select'),{scene:'song_select',selection:'SR01',ids:['tsongselectmenu.btnsample']});
+    assert.equal(projected('song_select',x=>x.m.set(x.form+0x7c,1)).selection,'SR02');
+    assert.equal(projected('song_select',x=>x.m.set(x.form+0x7c,3)),null);
+    assert.equal(projected('song_select',x=>x.m.set(x.str2+3,49)),null);
+    assert.equal(projected('album',x=>x.m.set(x.form+0x6c8,1)).selection,'page_2');
+    assert.equal(projected('album',x=>x.m.set(x.form+0x818,1)),null);
+    assert.equal(projected('album',x=>x.m.set(x.form+0x6c8,2)),null);
+    assert.equal(projected('title',x=>x.m.set(x.owner+0x39,1)),null);
+    assert.equal(projected('title',x=>x.globals.clear()),null);
+    assert.equal(projected('title',x=>x.m.set(x.panel+0x24,0)),null);
+    assert.equal(projected('config').scene,'config');
+}

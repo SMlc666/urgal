@@ -14,6 +14,7 @@ let navigationSnapshot = null, navigationSequence = 0;
 let selectorBinding = null, offeredSelector = null, selectorHover = null;
 let selectorSpaceEnabled = false, selectorSpaceSpent = false;
 let censusStatus = 'no_pump', titlePointer = null;
+let controlCatalog = null;
 const STAGES = [
     'no_pump', 'pump_seen', 'common_wait', 'wait_context',
     'owner_verified', 'title_verified', 'panel_verified', 'menu_verified', 'start_verified', 'ready'
@@ -334,6 +335,17 @@ rpc.exports = {
         const evidence = {cursor: observed.cursor, route: observed.route, queue: observed.queue};
         return includeProbe === true ? {...evidence, probe: observed.probe, hit: observed.hit} : evidence;
     },
+    requestControlView(expected = null) { return controlCatalog?.request(expected) === true; },
+    controlView() { return controlCatalog?.view() ?? null; },
+    watchControlClick(generation, id) { return controlCatalog?.watch(generation, id) === true; },
+    controlPoint(generation) { return controlCatalog?.point(generation) ?? null; },
+    controlHit(generation) { return controlCatalog?.confirmedHit(generation) === true; },
+    controlClickResult() { return controlCatalog?.result() ?? null; },
+    installControls(expectedPath) {
+        if (listener !== null || controlCatalog !== null || typeof hySrControlCatalog !== 'function') return false;
+        controlCatalog = hySrControlCatalog();
+        return rpc.exports.install(expectedPath, null, false, false, false, false);
+    },
     installStatus: () => installStage,
     install(expectedPath, navTag, useSpace = false, pairedNatural = false, passiveTitle = false, pointerTitle = false) {
         // A fixed source stage, never the native error, address or bytes.
@@ -369,6 +381,10 @@ rpc.exports = {
         if (typeof passiveTitle !== 'boolean' || typeof pointerTitle !== 'boolean'
             || ((passiveTitle || pointerTitle && !retainedNatural) && chartTag !== null)
             || (pointerTitle && passiveTitle)) return false;
+        if (controlCatalog) {
+            installStage = 'control_catalog_site';
+            if (pointerTitle || passiveTitle || chartTag !== null || !controlCatalog.install()) return false;
+        }
         installStage = 'title_pointer_probe';
         if (pointerTitle && typeof hySrTitlePointer !== 'function') return false;
         if (retainedNatural) titlePointer = hySrTitlePointer(
@@ -402,6 +418,7 @@ rpc.exports = {
                 selectorBinding = null;
                 reached(1);
                 if (this.returnAddress.toUInt32() !== WAIT_RETURN) {
+                    controlCatalog?.invalidate();
                     if (pointerTitle) this.titlePointerRefusal = 'other_wrapper';
                     return;
                 }
@@ -414,10 +431,15 @@ rpc.exports = {
                     // the wrapper's outer caller or a specific stack frame.
                     if (!data(owner, 0x3c) || ebx.toUInt32() !== owner
                         || !data(hyp, 0x4dc) || hyp === owner) {
+                        controlCatalog?.invalidate();
                         if (pointerTitle) this.titlePointerRefusal = 'wrapper_context';
                         return;
                     }
                     reached(3);
+                    if (controlCatalog) {
+                        this.controlPump = controlCatalog.enter(owner, hyp, this.threadId);
+                        return;
+                    }
                     if (pointerTitle) {
                         this.titlePointerSample = titlePointer.enter(owner, hyp, this.threadId);
                         if (retainedNatural && offeredSelector && !selectorHover?.spent) {
@@ -488,6 +510,7 @@ rpc.exports = {
                     reached(9);
                     send({schema: 1, event: 'hy.ui.pump', fields: {surface: 'title', start_ready: true}});
                 } catch (_) {
+                    if (controlCatalog) { controlCatalog.invalidate(); return; }
                     if (pointerTitle) {
                         this.titlePointerRefusal = 'read_unavailable';
                         titlePointer.reject();
@@ -502,6 +525,10 @@ rpc.exports = {
                 }
             },
             onLeave() {
+                if (controlCatalog) {
+                    controlCatalog.leave(this.controlPump, this.threadId);
+                    return;
+                }
                 if (pointerTitle) {
                     titlePointer.leave(this.titlePointerSample, this.threadId, this.titlePointerRefusal);
                     return;
