@@ -44,7 +44,7 @@ use siglus_scene_vm::layer::{
 use siglus_scene_vm::render::Renderer;
 use siglus_scene_vm::runtime::FrameCaptureBackend;
 use siglus_scene_vm::text_render::{FontCache, PositionedTextGlyph, TextStyle};
-use urgal_siglus_core::render_backend::translate_siglus_render_frame;
+use urgal_siglus_core::render_backend::RenderFrameCache;
 use urgal_siglus_core::synthetic_psb::{
     build_emote_feature_matrix_packets, build_synthetic_emote_psb_mdf,
 };
@@ -1205,12 +1205,13 @@ impl OracleApp {
         };
 
         let mut tex_exporter = TextureExporter::new(self.out_dir.clone());
+        let mut render_cache = RenderFrameCache::default();
         let mut frame_indices = Vec::with_capacity(frames.len());
         for (idx, frame) in frames.iter().enumerate() {
             let frame_index = (idx as u64) + 1;
-            let translated =
-                translate_siglus_render_frame(frame, &images, width, height, frame_index)
-                    .map_err(anyhow::Error::msg)?;
+            let translated = render_cache
+                .translate(frame, &images, width, height, frame_index)
+                .map_err(anyhow::Error::msg)?;
             tex_exporter.export_lease(&translated.referenced_images)?;
             fs::write(
                 self.out_dir.join(format!("frame_{idx}_ir.json")),

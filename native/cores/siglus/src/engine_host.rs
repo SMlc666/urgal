@@ -55,11 +55,10 @@ use crate::abi::{
     UrgalHostCallbacksV1, UrgalRenderIrViewV1, UrgalStepResultV1, UrgalTextureViewV1,
 };
 use crate::render_backend::{
-    ImageHashMemo, translate_flat_rgba_frame, translate_siglus_render_frame_with_memo,
+    MAX_VIEWPORT_DIM, RenderFrameCache, translate_flat_rgba_frame, validate_logical_dimensions,
 };
 use crate::vfs_bridge::{SAVE_NAMESPACE, UrgalGameFsAdapter, UrgalVfsClient};
 
-const MAX_VIEWPORT_DIM: u32 = 8192;
 const MAX_INPUT_QUEUE: usize = 256;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -247,7 +246,7 @@ fn boot_config_from(cfg: Option<&GameexeConfig>) -> SiglusBootConfig {
 
 struct SiglusRuntime {
     vm: SceneVm<'static>,
-    image_hashes: ImageHashMemo,
+    render_cache: RenderFrameCache,
 }
 
 impl SiglusRuntime {
@@ -272,6 +271,9 @@ impl SiglusRuntime {
             )
         };
 
+        // Gameexe can override the caller's already validated viewport. Admit
+        // its logical dimensions before VM or generated wipe allocations.
+        validate_logical_dimensions(initial_size.0, initial_size.1).map_err(anyhow::Error::msg)?;
         let pck_path = find_scene_pck_path(project_dir)
             .with_context(|| format!("locate Scene.pck under {}", project_dir.display()))?;
         let opt = load_scene_pck_decode_options(project_dir)?;
@@ -305,7 +307,7 @@ impl SiglusRuntime {
         Ok((
             Self {
                 vm,
-                image_hashes: ImageHashMemo::default(),
+                render_cache: RenderFrameCache::default(),
             },
             initial_size,
         ))
@@ -799,18 +801,13 @@ impl EngineHost {
                 let render_frame = rt.vm.ctx.render_frame_with_effects();
                 let lw = rt.vm.ctx.screen_w.max(1);
                 let lh = rt.vm.ctx.screen_h.max(1);
-                let out = translate_siglus_render_frame_with_memo(
-                    &render_frame,
-                    &rt.vm.ctx.images,
-                    lw,
-                    lh,
-                    frame_index,
-                    Some(&mut rt.image_hashes),
-                )
-                .map_err(|err| {
-                    self.set_error(&err);
-                    URGAL_CORE_ERR_INTERNAL
-                })?;
+                let out = rt
+                    .render_cache
+                    .translate(&render_frame, &rt.vm.ctx.images, lw, lh, frame_index)
+                    .map_err(|err| {
+                        self.set_error(&err);
+                        URGAL_CORE_ERR_INTERNAL
+                    })?;
                 self.logical_width = out.logical_width;
                 self.logical_height = out.logical_height;
                 self.ir_json = Arc::new(out.ir_json);

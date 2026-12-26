@@ -34,7 +34,7 @@ def wipe_command(ir: dict) -> dict:
     commands = [c for p in ir["passes"] for c in p["commands"] if c["kind"] == "wipe_composite"]
     if len(commands) != 1:
         raise ValueError("generated frame has no unique whole-scene WIPE")
-    return commands[0]["uniforms"]
+    return commands[0]
 
 
 def rect_scene(ir: dict, current: bool, textures: dict, w: int, h: int) -> list[bytes]:
@@ -198,16 +198,34 @@ def verify(ref: Path, cand: Path) -> None:
                 for t in json.loads((ref / "textures_manifest.json").read_text())["textures"]}
     sequences = defaultdict(list)
     known_edges, rectangle_edges = [], []
+    generated_masks = defaultdict(set)
+    checked_gray = set()
+    generated_frames = 0
     analytic = rect_analytic = masks = mask_exact = strict = exact = 0
     for i, (r, c, rp, cp) in enumerate(zip(ri, ci, rf, cf, strict=True)):
         if not diff_draw_plans(r, c).ok:
             raise ValueError(f"frame {i}: Stage 1 mismatch")
-        u = wipe_command(r)
+        command = wipe_command(r)
+        u = command["uniforms"]
         kind = u["wipe_type"]
         result = diff_rgba8_buffers(rp, cp, w, h, mode="2d_exact", max_lsb=1)
         strict += result.ok
         exact += result.max_abs_diff == 0
-        sequences[(kind, tuple(u["option"]), u["random_seed"])].append((i, u["progress"], result))
+        identity = (kind, tuple(u["option"]), u["random_seed"])
+        sequences[identity].append((i, u["progress"], result))
+        if 5 <= kind < 200 and kind != 50:
+            key = command["texture_keys"]["mask"]
+            pixels = textures.get(key)
+            if pixels is None or len(pixels) != w * h * 4:
+                raise ValueError(f"frame {i}: generated mask missing from actual native lease")
+            if key not in checked_gray:
+                if any(r != g or r != b or a != 255 for r, g, b, a in zip(*[iter(pixels)] * 4)):
+                    raise ValueError(f"frame {i}: generated mask is not opaque grayscale")
+                checked_gray.add(key)
+            generated_masks[identity].add(key)
+            if result.max_abs_diff != 0:
+                raise ValueError(f"frame {i}: generated mask render is not byte-exact")
+            generated_frames += 1
         if kind in (230, 231):
             expected, cell = mosaic_pixels(r, u, textures, w, h)
             if expected != cp:
@@ -243,8 +261,16 @@ def verify(ref: Path, cand: Path) -> None:
                                 "max_abs_diff": result.max_abs_diff})
 
     failed_temporal = []
-    if len(sequences) != 47 or analytic != 30 or rect_analytic != 50 or masks != 25:
+    if (len(sequences) != 107 or analytic != 30 or rect_analytic != 50 or masks != 25
+            or generated_frames != 300 or len(generated_masks) != 60
+            or len({kind for kind, _, _ in generated_masks}) != 59):
         raise ValueError("incomplete generated WIPE cases")
+    if any(len(keys) != 1 for keys in generated_masks.values()):
+        raise ValueError("generated mask changed during one wipe's progress")
+    repeated = [(opts, seed, next(iter(keys))) for (kind, opts, seed), keys in generated_masks.items() if kind == 40]
+    if (len(repeated) != 2 or repeated[0][0] != repeated[1][0]
+            or repeated[0][1] == repeated[1][1] or repeated[0][2] == repeated[1][2]):
+        raise ValueError("fresh random wipe did not regenerate from its actual VM seed")
     for (kind, options, seed), series in sequences.items():
         if [f32(p) for _, p, _ in series] != [f32(i / 6) for i in range(1, 6)]:
             raise ValueError(f"missing/reordered actual VM progress for type {kind} {options}")
@@ -255,6 +281,8 @@ def verify(ref: Path, cand: Path) -> None:
         # a 0→1 LSB rounding peak fails that gate.
         drift = check_feedback_drift([d for _, _, d in series])
         if not drift.ok:
+            if (kind, options, seed) in generated_masks:
+                raise ValueError(f"generated mask temporal control failed (type {kind})")
             failed_temporal.append({"type": kind, "options": options, **drift.to_dict()})
     print(json.dumps({"width": w, "height": h, "stage1_frames": len(ri),
                       "stage2_strict_frames": strict, "stage2_exact_frames": exact,
@@ -262,6 +290,8 @@ def verify(ref: Path, cand: Path) -> None:
                       "independent_mosaic_exact_frames": analytic,
                       "independent_rectangle_strict_frames": rect_analytic,
                       "external_mask_frames": masks, "external_mask_exact_frames": mask_exact,
+                      "generated_mask_exact_frames": generated_frames,
+                      "generated_mask_strict_temporal_sequences": len(generated_masks),
                       "reference_mosaic_boundary_failures": known_edges,
                       "reference_rectangle_boundary_failures": rectangle_edges,
                       "stage3_strict_qualified": not failed_temporal,

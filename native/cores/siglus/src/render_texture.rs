@@ -131,7 +131,7 @@ impl ImageHashMemo {
 #[derive(Default)]
 pub(crate) struct FrameTextures {
     sprites: BTreeMap<u32, FrameTexture>, // Preserve the upstream ImageHandle's ABI id.
-    materials: BTreeMap<u64, FrameTexture>, // E-mote has no ImageManager handle.
+    materials: BTreeMap<u64, FrameTexture>, // Directly owned material with no ImageManager handle.
 }
 impl FrameTextures {
     pub(crate) fn sprite(
@@ -156,13 +156,30 @@ impl FrameTextures {
             return Err("invalid native E-mote texture dimensions or RGBA8 length".into());
         }
         let view = FrameTexture::new(t.width, t.height, t.rgba.clone(), memo);
+        self.insert_material(view)
+    }
+
+    pub(crate) fn generated_mask(
+        &mut self,
+        image: &Arc<RgbaImage>,
+        memo: Option<&mut ImageHashMemo>,
+    ) -> Result<String, String> {
+        let len = u64::from(image.width) * u64::from(image.height);
+        if len == 0 || len.checked_mul(4) != Some(image.rgba.len() as u64) {
+            return Err("invalid generated wipe mask dimensions or RGBA8 length".into());
+        }
+        let view = FrameTexture::new(image.width, image.height, image.clone(), memo);
+        self.insert_material(view)
+    }
+
+    fn insert_material(&mut self, view: FrameTexture) -> Result<String, String> {
         let key = view.key();
         match self.materials.entry(view.hash) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(view);
             }
             std::collections::btree_map::Entry::Occupied(slot) if !slot.get().matches(&view) => {
-                return Err("ambiguous native E-mote content key".into());
+                return Err("ambiguous native material content key".into());
             }
             _ => {}
         }
