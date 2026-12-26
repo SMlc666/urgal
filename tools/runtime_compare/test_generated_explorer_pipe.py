@@ -198,6 +198,70 @@ class OwnedClosedRefusalTests(unittest.TestCase):
 
 
 class OwnedHostCleanupTests(unittest.TestCase):
+    def test_deferred_readiness_is_one_shot_and_no_unadmitted_input_or_close(self):
+        # The unvalidated child exists, but has not granted an offer or X.
+        port = object.__new__(OwnedPort)
+        port.proc = SimpleNamespace(poll=Mock(return_value=None))
+        port._ready_pending = True
+        port._ready_failure = None
+        port._ready_reply = Mock(side_effect=OwnedPortFailure("port_boot"))
+        port._send = Mock()
+        port._ready_progress = Mock()
+        port._closed = False
+        port._action_refusal_phase = None
+        self.assertTrue(port.owned_live())
+        with self.assertRaises(Refused), port.act(_NAME):
+            self.fail("unadmitted action")
+        for _ in range(2):
+            with self.assertRaisesRegex(OwnedPortFailure, "^port_boot$"):
+                port.prepare_ready()
+        port._ready_reply.assert_called_once()
+        port._ready_progress.assert_called_once_with("port_boot")
+        port._close_only = False
+        port.close()
+        port._send.assert_not_called()
+        with self.assertRaises(Refused):
+            port.verify_retained_close()
+        port._ready_pending = True
+        port._ready_reply.reset_mock()
+        port.close()
+        port._ready_reply.assert_not_called()
+        port._send.assert_not_called()
+
+    def test_deferred_verified_refusal_preserves_phase_only_after_successful_cleanup(self):
+        for cleanup_fault in (False, True):
+            with self.subTest(cleanup_fault=cleanup_fault):
+                wire = _Wire(_RECEIPT, exit_code=2)
+                wire.output.get_nowait()
+                wire.output.put(_frame(_row("refused", 0, phase="port_boot")))
+                wire.output.put(b"")
+                wire.closed = True
+                phases = []
+                proc = MagicMock()
+                proc.stdin, proc.stdout, proc.poll, proc.wait = wire.stdin, wire.stdout, wire.poll, wire.wait
+                if cleanup_fault:
+                    proc.stdout.close = Mock(side_effect=OSError("mock cleanup"))
+                opts = dict(closed_refusals=HY_POINTER_REFUSALS)
+                factory = partial(OwnedPort, **opts)
+                with patch("owned_explorer_pipe.uuid4", return_value=SimpleNamespace(hex=_NONCE)), \
+                     patch("owned_explorer_pipe.subprocess.Popen", return_value=proc):
+                    try:
+                        with start_owned_port("trusted-owned-godot", ".", "owned.gd", "--generated", (),
+                                              {}, _PREFIX, {_NAME: b"F"}, _state,
+                                              session_factory=factory, verify_saves=lambda _: None,
+                                              progress=phases.append, defer_ready=True) as port:
+                            self.assertTrue(port._ready_pending)
+                            with self.assertRaisesRegex(OwnedPortFailure, "^port_boot$"):
+                                port.prepare_ready()
+                    except OSError:
+                        self.assertTrue(cleanup_fault)
+                    else:
+                        self.assertFalse(cleanup_fault)
+                self.assertEqual(phases[-1], "port_process_cleanup" if cleanup_fault else "port_boot")
+                self.assertEqual(wire.writes, [])
+                self.assertFalse(port._closed)
+                self.assertTrue(wire.waited)
+
     def test_invalid_owned_action_caps_are_refused_before_launch(self):
         for limit in (False, True, 0, -1, 9, 15, 17, "16", 16.0):
             with self.subTest(limit=limit), patch("owned_explorer_pipe.subprocess.Popen") as launch:

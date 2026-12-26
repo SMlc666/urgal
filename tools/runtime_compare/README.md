@@ -1181,7 +1181,13 @@ port-only and metadata-only modes). It reuses the normal production Windows buil
 and the verified private installation. The existing owned Windows Job gates one
 paired worker before either player starts. The two real players receive separate
 writable local copies of the same authenticated baseline, including on replay;
-never share a mutable install or saves. `compare.explore` chooses each action from
+never share a mutable install or saves. Both independent copies finish before
+either process launches. The normal factories start concurrently, then qualify
+their native-ready state independently even when the peer cannot qualify.
+`both_owned_live=1` means simultaneous owned-process liveness was separately
+verified, not that either scope, media, or action was admitted. An unavailable
+peer leaves the comparison `not_run`, with the other observed scope preserved;
+there is no input or guessed comparison session. `compare.explore` chooses each action from
 the fresh original catalog; the normal authored right adapter independently
 consumes the matching native action and submits a fresh CPU frame. Semantic-only
 projection does not align unrelated render layers or audio. Reports contain only

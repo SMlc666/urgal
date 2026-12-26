@@ -3,6 +3,7 @@
 Only the semantic input/settlement domain is currently comparable. No pixels,
 audio, filenames, save contents, native addresses or decoder data are exported.
 """
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import hashlib
 import io
@@ -14,7 +15,7 @@ import shutil
 import stat
 from tempfile import TemporaryDirectory
 
-from compare import EXPLORE_REASONS, Refused, explore, load_profile
+from compare import EXPLORE_REASONS, Refused, _discovery_view, _header, explore, load_profile
 from adapters.siglus_port import (SIGLUS_AUTHORED_ADAPTER, SIGLUS_SEMANTIC_EVENTS,
                                   start_siglus_authored_port)
 from native.normal_launch_bridge import _physical, _read_only_image, _image_identity, _already_owned_job
@@ -34,7 +35,11 @@ _ORIGINAL_PHASES = frozenset({'not_started', 'siglus_native_spawn', 'siglus_nati
                               'siglus_native_scope_unobserved', 'siglus_native_rpc_timeout', 'siglus_native_rpc_error'})
 _PORT_PHASES = frozenset({'not_started', 'port_temp', 'port_spawn', 'port_offer', 'port_offer_ready',
                          'port_close', 'port_child_exit', 'port_process_cleanup', 'port_save_scope',
-                         'port_temp_cleanup', 'port_response', 'port_settlement'})
+                         'port_temp_cleanup', 'port_response', 'port_settlement', 'port_game_close', 'port_boot',
+                         'port_offer_no_frame', 'port_offer_cpu_omits', 'port_offer_core_unavailable',
+                         'port_offer_render_mode_unadmitted', 'port_offer_native_snapshot_unverified',
+                         'port_offer_scope_unstable', 'port_offer_scope_unobserved',
+                         'port_offer_scope_unobserved_with_omissions'})
 _PAIR_REFUSALS = frozenset({'SIGLUS_PAIR_JOB_UNVERIFIED', 'SIGLUS_PAIR_IMAGE_UNVERIFIED',
                           'SIGLUS_PAIR_WORKER_UNAVAILABLE', 'SIGLUS_PAIR_CLEANUP_UNVERIFIED',
                           'SIGLUS_PAIR_WORKSPACE_SPACE'})
@@ -44,7 +49,7 @@ _RESULT = re.compile(r'semantic=(pass|diff|not_run) left=([a-z_]+) right=([a-z_]
                      r'(?:native_report=not_observed|native_scope=([a-z_]+) settled=([01]) enter=([01]) '
                      r'host_enter=([01]) candidates=([0-9]{1,2}) unmapped=([0-9]{1,3}) '
                      r'hover=([01]) gpu_submit=([01]) host_actions=([0-8])) '
-                     r'original_phase=([a-z_]+) port_phase=([a-z_]+) visual=not_run audio=not_run')
+                     r'original_phase=([a-z_]+) port_phase=([a-z_]+) both_owned_live=([01]) visual=not_run audio=not_run')
 
 
 def _reason(entry):
@@ -52,9 +57,11 @@ def _reason(entry):
     return value if value in _REASON else 'adapter_error'
 
 
-def _summary(report, initial):
+def _summary(report, initial, *, both_owned_live):
     # The comparator already returns normalized typed outcomes. Export only
     # bounded domain counts, not arbitrary child strings or route payloads.
+    if type(both_owned_live) is not bool:
+        raise Refused('explore_action_receipt')
     rows = report['results']
     edges = [row for row in rows if row['path']]
     statuses = [row.get('action_window_status', 'pass' if row['status'] == 'pass' else 'not_run')
@@ -69,7 +76,8 @@ def _summary(report, initial):
     value = (f"semantic={report['status']} left={initial['left']} right={initial['right']} "
              f"edges={len(edges)} closed={matched + differing} matched={matched} differing={differing} "
              f"frontier={len(report['frontier'])} first={first} native_report=not_observed "
-             f"original_phase=not_started port_phase=not_started visual=not_run audio=not_run")
+             f"original_phase=not_started port_phase=not_started both_owned_live={int(both_owned_live)} "
+             f"visual=not_run audio=not_run")
     if not valid_pair_result(value):
         raise Refused('explore_action_receipt')
     return value
@@ -83,11 +91,12 @@ def valid_pair_result(value):
     match = _RESULT.fullmatch(value)
     if match is None:
         return False
-    status, left, right, edges, closed, matched, differing, frontier, first, native, settled, enter, host_enter, candidates, unmapped, hover, _, _, original_phase, port_phase = match.groups()
+    status, left, right, edges, closed, matched, differing, frontier, first, native, settled, enter, host_enter, candidates, unmapped, hover, _, _, original_phase, port_phase, both_owned_live = match.groups()
     edges, closed, matched, differing = map(int, (edges, closed, matched, differing))
     return (left in SCOPES and right in SCOPES and first in _REASON and
             closed == matched + differing <= edges <= MAX_EDGES and
-            (not closed or left != 'unobserved' and right != 'unobserved') and
+            (not closed or left != 'unobserved' and right != 'unobserved' and both_owned_live == '1') and
+            (status not in ('pass', 'diff') or both_owned_live == '1' and left != 'unobserved' and right != 'unobserved') and
             (status != 'pass' or first == 'none' and closed == edges and int(frontier) == 0
              and left != 'unobserved' and right != 'unobserved') and (not differing or status == 'diff') and
             original_phase in _ORIGINAL_PHASES and port_phase in _PORT_PHASES and
@@ -103,7 +112,7 @@ def pair_observed(value):
     match = _RESULT.fullmatch(value)
     # Both root scopes actually witnessed, plus an independently closed action
     # or a proven differing initial semantic state.
-    return bool(match and match[2] != 'unobserved' and match[3] != 'unobserved' and
+    return bool(match and match[21] == '1' and match[2] != 'unobserved' and match[3] != 'unobserved' and
                 (int(match[5]) > 0 or match[1] == 'diff' and match[9] == 'state_mismatch' and
                  int(match[4]) == 0 and match[2] != match[3]))
 
@@ -157,26 +166,110 @@ def _compare_pair(profile, source, scratch, left, right, *, relative=Path("data"
         return 'SIGLUS_PAIR_WORKSPACE_SPACE'
     initial = dict.fromkeys(('left', 'right'), 'unobserved')
     started = set()
+    factories = {'left': left, 'right': right}
+    sides = ('left', 'right')
+    active_pair = None
+    both_owned_live = False
+
+    def launch(side, game):
+        # A per-child stack is transferred back to the enclosing pair only
+        # after its normal deferred factory yields. A startup refusal cannot
+        # block or clean up the other independent child.
+        owned = ExitStack()
+        try:
+            session = owned.enter_context(factories[side](game))
+        except BaseException:
+            owned.close()
+            raise
+        return owned, session
+
+    def overlap(sessions):
+        if sessions.keys() != factories.keys():
+            return False
+        try:
+            # Exact same left process remains alive across the right's own
+            # live-handle check. A liveness overlap is not readiness/parity.
+            return (sessions['left'].owned_live() is True and
+                    sessions['right'].owned_live() is True and
+                    sessions['left'].owned_live() is True)
+        except (Refused, OSError, ValueError):
+            return False
+
+    def qualify(side, session):
+        # Each ordinary owned factory's original bounded readiness protocol,
+        # independently performed while both spawned children run. The common
+        # explorer is still the only action/settlement comparison.
+        session.prepare_ready()
+        if _header(profile, side, session.header) != 'ready':
+            raise Refused('adapter_unavailable')
+        state, *_ = _discovery_view(profile, session, include_catalog=True)
+        event, fields = state
+        if event != 'scene.ready' or dict(fields).keys() != {'scene'}:
+            raise Refused('explore_view')
+        scene = dict(fields)['scene']
+        if scene not in SCOPES or scene == 'unobserved':
+            raise Refused('explore_view')
+        return scene
 
     @contextmanager
-    def start(side, factory):
-        with _copy_install(source, scratch, size, relative=relative) as game:
-            with factory(game) as session:
-                if side not in started:
-                    scene = session.observe()['state']['fields']['scene']
-                    if scene not in SCOPES or scene == 'unobserved':
-                        raise Refused('explore_view')
-                    initial[side] = scene
-                    started.add(side)
-                yield session
+    def start_pair():
+        nonlocal active_pair, both_owned_live
+        if active_pair is not None:
+            raise Refused('explore_action_receipt')
+        with ExitStack() as children:
+            # Copy BOTH independent installations before launching either
+            # process. A large second file copy must never consume a
+            # running peer's normal startup/native-ready deadline.
+            games = {side: children.enter_context(_copy_install(source, scratch, size, relative=relative))
+                     for side in sides}
+            sessions, ready = {}, set()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pending = {side: pool.submit(launch, side, games[side]) for side in sides}
+                # Collect all independent launches and take ownership of
+                # every successful context even when the peer refuses.
+                for side in sides:
+                    try:
+                        owned, session = pending[side].result()
+                    except Exception:
+                        # No raw adapter exception leaves the worker. Keep
+                        # collecting/retiring the peer before reporting not_run.
+                        continue
+                    children.callback(owned.close)
+                    sessions[side] = session
+                concurrent_live = overlap(sessions)
+                both_owned_live = both_owned_live or concurrent_live
+                pending = {side: pool.submit(qualify, side, session) for side, session in sessions.items()}
+                for side, lease in pending.items():
+                    try:
+                        scene = lease.result()
+                    except Exception:
+                        # This readiness failed, not the other real process.
+                        continue
+                    if side not in started:
+                        initial[side] = scene
+                        started.add(side)
+                    ready.add(side)
+            active_pair = (sessions, concurrent_live and ready == set(sides))
+            try:
+                # The second generic factory below publishes the actual
+                # reference or refuses, after BOTH startup/ready attempts.
+                # It never invents a ready/unavailable comparison session.
+                yield sessions.get('right')
+            finally:
+                active_pair = None
 
-    # Right may take longer to open an ordinary installation; park its actual
-    # wait first so the original is not drifting during normal initialization.
-    # The existing explorer still takes every action and successor from left.
-    report = explore(profile, lambda: start('left', left), lambda: start('right', right),
-                     max_edges=MAX_EDGES, max_depth=MAX_EDGES, continuous=True,
-                     prepare_right_first=True, report_extra_actions=True, prune_unpaired_actions=True)
-    return _summary(report, initial)
+    @contextmanager
+    def start_left():
+        if active_pair is None or not active_pair[1]:
+            raise Refused('adapter_unavailable')
+        yield active_pair[0]['left']
+
+    # Existing shared original-led action explorer; both actual contexts are
+    # created and independently qualified inside the first owned entry.
+    report = explore(profile, start_left, start_pair, max_edges=MAX_EDGES, max_depth=MAX_EDGES,
+                     continuous=True, prepare_right_first=True, report_extra_actions=True,
+                     prune_unpaired_actions=True)
+    return _summary(report, initial, both_owned_live=both_owned_live)
 
 
 def _held_godot(stack, godot):
@@ -240,9 +333,10 @@ def run_pair_worker(target, pin, job, pair):
             value = _compare_pair(profile, target.parent, scratch,
                                  lambda game: start_siglus_original(profile, game / target.name, pin, job=job,
                                                                      progress=lambda phase: progress('original', phase),
-                                                                     report_native=native_report),
+                                                                     report_native=native_report,
+                                                                     defer_initialize=True),
                                  lambda game: start_siglus_authored_port(godot, profile, game, port_tree=tree,
-                                                                         project=project, timeout=90,
+                                                                         project=project, timeout=150, defer_ready=True,
                                                                          progress=lambda phase: progress('port', phase)),
                                  relative=target.parent.relative_to(scratch / "install"))
             if value not in _PAIR_REFUSALS:

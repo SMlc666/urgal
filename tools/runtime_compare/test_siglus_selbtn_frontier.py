@@ -390,7 +390,7 @@ class AuthoredOwnedSelection(unittest.TestCase):
         self.ports = []
 
     @contextmanager
-    def start(self, mode, *, profile=None):
+    def start(self, mode, *, profile=None, defer_ready=False):
         with tempfile.TemporaryDirectory() as directory:
             game = Path(directory) / "game"
             if mode == "message_key":
@@ -407,10 +407,49 @@ class AuthoredOwnedSelection(unittest.TestCase):
                         for path in game.rglob("*") if path.is_file()}
             before = fixture_contents()
             with start_siglus_authored_port(self.godot, profile or self.profile, game,
-                                            port_tree="c" * 40) as port:
+                                            port_tree="c" * 40, defer_ready=defer_ready,
+                                            timeout=150 if defer_ready else 30) as port:
                 self.ports.append(port)
                 yield port
             self.assertEqual(fixture_contents(), before, "ordinary launcher changed its game data")
+
+    def test_deferred_real_player_owns_process_before_independent_ready(self):
+        with self.start("siglus_selbtn_authored_single", defer_ready=True) as port:
+            self.assertTrue(port.owned_live())
+            self.assertTrue(port._ready_pending)
+            self.assertEqual(port.history, [])
+            with self.assertRaises(Refused), port.act("select_choice_2"):
+                self.fail("deferred child accepted input before native readiness")
+            port.prepare_ready()
+            self.assertFalse(port._ready_pending)
+            initial = port.observe()
+            port.prepare_ready()  # A second call never consumes a stale or next offer.
+            self.assertEqual(port.observe(), initial)
+            self.assertIn("select_choice_2", initial["enabled"])
+            with port.actions["select_choice_2"]():
+                pass
+            self.assertEqual(port.history, ["select_choice_2"])
+        self.assertTrue(port._closed and port.proc.returncode == 0)
+
+    def test_real_startup_rediscovery_after_native_cpu_omission(self):
+        # This fixture renders ordinary frames, then generated E-mote with
+        # unsupported stateful alpha hit readback (truthfully marked omitted),
+        # then frees it and enters a real
+        # hard key wait. Old initial _settle returned at the first frame gap.
+        with self.start("siglus_emote_startup_gap") as port:
+            initial = port.observe()
+            self.assertEqual(initial["state"]["fields"]["scene"], "hard_decide")
+            self.assertIn("advance_key", initial["enabled"])
+            # No action was invented or sent during the unobserved interval.
+            self.assertEqual(port.history, [])
+        self.assertTrue(port._closed and port.proc.returncode == 0)
+
+    def test_real_ordinary_unobserved_initial_scope_has_finite_reason(self):
+        # Existing raster fixture has only normal timed script waits; there
+        # is real submitted CPU geometry but no supported input offer.
+        with self.assertRaisesRegex(OwnedPortFailure, "^port_offer_scope_unobserved$"):
+            with self.start("siglus_raster"):
+                self.fail("timed wait was mislabeled a ready native input scope")
 
     def test_normal_authored_time_and_resolution_in_retained_independent_pair(self):
         start = partial(self.start, "siglus_selbtn_authored_single")

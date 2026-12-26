@@ -181,6 +181,9 @@ class OwnedPort:
     """Own one parked Godot player, with a bounded reply and close protocol."""
     MAX_RECORD_BYTES = 2048
     _settlement_incomplete_close = False  # A raw/uninitialized test record is never opted in.
+    _ready_pending = False
+    _ready_failure = None
+    _ready_progress = staticmethod(lambda _: None)
 
     def __init__(self, proc, header, nonce, prefix, codes, map_state, *, timeout=TIMEOUT, action_limit=2,
                  closed_refusals=None, acceptance_timing=False, acceptance_validator=None, catalog_reason_validator=None,
@@ -361,7 +364,30 @@ class OwnedPort:
         _check((not self.broken or closing and self._close_only)
                and self.proc.poll() is None and self.records.empty())
 
+    def owned_live(self):
+        # Process liveness, never native readiness or a compared state.
+        return self.proc.poll() is None
+
+    def prepare_ready(self):
+        # Only the explicitly deferred factory sets this lease. The other
+        # callers retain their exact synchronous initial receipt protocol.
+        if self._ready_failure is not None:
+            raise self._ready_failure
+        if not self._ready_pending:
+            return
+        self._ready_pending = False
+        try:
+            self._ready_reply()
+        except BaseException as err:
+            self.broken = True
+            self._ready_failure = err
+            if isinstance(err, OwnedPortFailure):
+                self._ready_progress(str(err))  # Already validated bounded refusal phase.
+            raise
+        self._ready_progress("port_offer_ready")
+
     def observe(self):
+        self.prepare_ready()
         self._parked()
         # Scoped adapters do not attest the full engine catalog.
         return {"state": self.state, "enabled": list(self.enabled), "terminal": False, "catalog_complete": False}
@@ -377,6 +403,7 @@ class OwnedPort:
 
     @contextmanager
     def act(self, name, *, on_submitted=None):
+        _check(not self._ready_pending and self._ready_failure is None)
         _check(len(self.history) < self.action_limit and name in self.enabled and name in self.actions)
         # Trusted caller may consume an independent source event while the
         # ordinary owned child executes a bounded action. A pipe submission
@@ -405,6 +432,11 @@ class OwnedPort:
             raise Refused("explore_action_receipt")
 
     def close(self, *, progress=lambda _: None):
+        if self._ready_pending:
+            # Never send X into an as-yet unvalidated initial wire. The owned
+            # process scope will reap it, not seal an unobserved action.
+            self.broken = True
+            return
         if self.broken and not self._close_only:
             return
         self._send(b"X")
@@ -486,7 +518,7 @@ def _story_framebuffer_env(environ, project, script, flag, args):
 def start_owned_port(godot, project, script, flag, args, header, prefix, codes, map_state, *,
                      session_factory=OwnedPort, timeout=TIMEOUT, action_limit=2, progress=lambda _: None,
                      verify_saves=None, acceptance_timing=False, catalog_reason_validator=None, action_window=None,
-                     generated_story_framebuffer=False):
+                     generated_story_framebuffer=False, defer_ready=False):
     """Start only the owned child specified by a trusted local adapter."""
     _check(type(action_limit) is int and (1 <= action_limit <= OWNED_CONTINUATION_ACTIONS
            or action_limit == EXTENDED_OWNED_CONTINUATION_ACTIONS)
@@ -496,7 +528,7 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
                 and action_window.action in codes and callable(action_window.validate)
                 and type(action_window.receive_seconds) is int and timeout <= action_window.receive_seconds <= 90
                 and not acceptance_timing and action_limit == OWNED_CONTINUATION_ACTIONS))
-           and type(generated_story_framebuffer) is bool)
+           and type(generated_story_framebuffer) is bool and type(defer_ready) is bool)
     display_options = ["--headless"]
     display_env = {}
     if generated_story_framebuffer:
@@ -533,8 +565,12 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
                                       timeout=timeout, action_limit=action_limit,
                                       **timing_options)
             child.reader = session.receiver
-            session._ready_reply()
-            progress("port_offer_ready")
+            if defer_ready:
+                session._ready_pending = True
+                session._ready_progress = progress
+            else:
+                session._ready_reply()
+                progress("port_offer_ready")
             yield session
             progress("port_close")
             session.close(progress=progress)
@@ -546,6 +582,12 @@ def start_owned_port(godot, project, script, flag, args, header, prefix, codes, 
             verify_saves(save_dir)
     finally:
         _dispose_temporary(temporary, progress)
+    if defer_ready and session._ready_failure is not None:
+        # Normal cleanup must not hide the initial barrier in a paired
+        # report. Only a successfully retired process/save/temp can restore
+        # this phase; any cleanup exception keeps its own progress code.
+        err = session._ready_failure
+        progress(str(err) if isinstance(err, OwnedPortFailure) else "port_offer")
     if acceptance_timing:
         # A closed wire alone does not seal measurements: handles, owned
         # save validation and private temp removal must all have succeeded.

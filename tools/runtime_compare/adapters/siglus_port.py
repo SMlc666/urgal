@@ -31,8 +31,13 @@ SIGLUS_NATIVE_EVENTS = {
 # proof mandatory locally; the shared trace then contains semantics only.
 SIGLUS_SEMANTIC_EVENTS = {name: SIGLUS_NATIVE_EVENTS[name] for name in
                           ("scene.ready", "action.accepted")}
+_OFFER_REFUSALS = frozenset({"port_boot", "port_offer", "port_game_close",
+                            "port_offer_no_frame", "port_offer_cpu_omits", "port_offer_core_unavailable",
+                            "port_offer_render_mode_unadmitted",
+                            "port_offer_native_snapshot_unverified", "port_offer_scope_unstable",
+                            "port_offer_scope_unobserved", "port_offer_scope_unobserved_with_omissions"})
 _REFUSALS = {
-    "offer": frozenset({"port_boot", "port_offer", "port_game_close"}),
+    "offer": _OFFER_REFUSALS,
     "action": frozenset({"port_dispatch", "port_settlement", "port_game_close"}),
     "closed": frozenset({"port_close", "port_game_close"}),
 }
@@ -105,7 +110,7 @@ class SiglusSemanticPort(SiglusAuthoredPort):
         return super()._window(state, row, action, media)[-1:]
 
 
-def start_siglus_authored_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None, timeout=30):
+def start_siglus_authored_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None, timeout=30, defer_ready=False):
     """Run the ordinary launcher for an independently admitted game directory.
 
     Only a resolved actual native hard-wait or selection scope is admitted;
@@ -114,10 +119,13 @@ def start_siglus_authored_port(godot, profile, game, *, port_tree, project=PROJE
     """
     events = profile.get("events")
     _check(events == SIGLUS_NATIVE_EVENTS or events == SIGLUS_SEMANTIC_EVENTS)
-    _check(type(timeout) is int and 30 <= timeout <= 90)
+    _check(type(defer_ready) is bool and type(timeout) is int and
+           (75 <= timeout <= 150 if defer_ready else 30 <= timeout <= 90))
     session = SiglusSemanticPort if events == SIGLUS_SEMANTIC_EVENTS else SiglusAuthoredPort
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            SIGLUS_AUTHORED_ADAPTER)
-    return start_owned_port(godot, project, SCRIPT, FLAG, (f"--game-dir={game.as_posix()}",), header, PREFIX,
+    args = (f"--game-dir={game.as_posix()}",) + (("--owned-startup-75s",) if defer_ready else ())
+    return start_owned_port(godot, project, SCRIPT, FLAG, args, header, PREFIX,
                             {}, _state, session_factory=partial(session, closed_refusals=_REFUSALS, settlement_incomplete_close=True),
-                            action_limit=OWNED_CONTINUATION_ACTIONS, timeout=timeout, progress=progress, verify_saves=_verify_saves)
+                            action_limit=OWNED_CONTINUATION_ACTIONS, timeout=timeout, progress=progress, verify_saves=_verify_saves,
+                            defer_ready=defer_ready)

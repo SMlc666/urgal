@@ -6,10 +6,11 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
-from compare import load_profile, Refused
+from compare import load_profile, Refused, scene_state
 from adapters.siglus_port import (SIGLUS_AUTHORED_ADAPTER, SIGLUS_SEMANTIC_EVENTS,
                                   start_siglus_authored_port)
 from run_siglus_paired_owned import (_compare_pair, _copy_install, _tree_size, _summary, _native_report,
@@ -59,19 +60,111 @@ class PairControls(unittest.TestCase):
                 self.assertEqual(_compare_pair(_profile(), source, root, reject, reject),
                                  'SIGLUS_PAIR_WORKSPACE_SPACE')
 
+    def test_independently_started_and_prepared_pair_with_unavailable_peer(self):
+        # Generated lifecycle controls only. Neither barrier can complete if
+        # the factory waits on a peer admission before starting the other.
+        # Real independent production-process coverage is below.
+        for startup_fault, readiness_fault, live_fault, cleanup_fault in (
+                (None, None, None, None), (None, 'right', None, None),
+                (None, 'left', None, None), (None, None, 'left', None),
+                ('right', None, None, None), ('left', None, None, None),
+                (None, None, None, 'right')):
+            with self.subTest(startup=startup_fault, readiness=readiness_fault,
+                              liveness=live_fault, cleanup=cleanup_fault), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                source = root / 'source'
+                source.mkdir()
+                (source / 'generated.dat').write_bytes(b'generated data')
+                profile = _profile()
+                launching = Barrier(2, timeout=3)
+                preparing = Barrier(1 if startup_fault else 2, timeout=3)
+                events = []
+                test = self
+
+                class Player:
+                    def __init__(self, side):
+                        self.side = side
+                        self.header = {'schema': 1, 'status': 'ready', **profile[side]}
+                        self.actions = {}
+                        self.ready = self.closed = False
+
+                    def owned_live(self):
+                        return not self.closed and self.side != live_fault
+
+                    def prepare_ready(self):
+                        events.append(('prepare', self.side))
+                        preparing.wait()
+                        if self.side == readiness_fault:
+                            raise Refused('adapter_unavailable')
+                        self.ready = True
+
+                    def observe(self):
+                        test.assertTrue(self.ready)
+                        events.append(('observe', self.side))
+                        state = 'hard_decide' if self.side == 'left' else 'message_key_wait'
+                        return {'state': scene_state(state), 'enabled': [],
+                                'terminal': False, 'catalog_complete': False}
+
+                    def verify_retained_close(self):
+                        if not self.closed:
+                            raise Refused('explore_action_receipt')
+
+                @contextmanager
+                def factory(side, game):
+                    events.append(('start', side))
+                    test.assertEqual(len(list(root.glob('siglus-owned-copy-*'))), 2)
+                    test.assertEqual((game / 'generated.dat').read_bytes(), b'generated data')
+                    launching.wait()
+                    if side == startup_fault:
+                        raise Refused('adapter_unavailable')
+                    player = Player(side)
+                    try:
+                        yield player
+                    finally:
+                        events.append(('close', side))
+                        player.closed = True
+                        if side == cleanup_fault:
+                            raise Refused('adapter_unavailable')
+
+                value = _compare_pair(profile, source, root, lambda game: factory('left', game),
+                                      lambda game: factory('right', game))
+                self.assertTrue(valid_pair_result(value), value)
+                self.assertEqual(sorted(side for action, side in events if action == 'start'), ['left', 'right'])
+                for side in ('left', 'right'):
+                    if side != startup_fault:
+                        self.assertIn(('prepare', side), events)
+                        self.assertIn(('close', side), events)
+                    if side in (startup_fault, readiness_fault):
+                        self.assertNotIn(('observe', side), events)
+                        self.assertIn(f'{side}=unobserved', value)
+                    else:
+                        self.assertIn(('observe', side), events)
+                        state = 'hard_decide' if side == 'left' else 'message_key_wait'
+                        self.assertIn(f'{side}={state}', value)
+                self.assertEqual(list(root.iterdir()), [source])
+                have_overlap = startup_fault is None and live_fault is None
+                self.assertIn(f'both_owned_live={int(have_overlap)}', value)
+                if any((startup_fault, readiness_fault, live_fault, cleanup_fault)):
+                    self.assertIn('semantic=not_run', value)
+                    self.assertFalse(pair_observed(value))
+                    self.assertIn('edges=0 closed=0 matched=0 differing=0', value)
+                else:
+                    self.assertIn('semantic=diff', value)
+                    self.assertTrue(pair_observed(value))
+
     def test_closed_window_count_and_unknown_media(self):
         report = {'status': 'not_run', 'results': [
             {'path': (), 'status': 'not_run', 'first': {'kind': 'action_catalog_incomplete'}},
             {'path': ('advance_key',), 'status': 'not_run', 'action_window_status': 'pass',
              'first': {'kind': 'action_catalog_incomplete'}},
         ], 'frontier': []}
-        value = _summary(report, {'left': 'hard_decide', 'right': 'hard_decide'})
+        value = _summary(report, {'left': 'hard_decide', 'right': 'hard_decide'}, both_owned_live=True)
         self.assertTrue(pair_observed(value))
         self.assertIn('semantic=not_run', value)
         self.assertIn('closed=1 matched=1 differing=0', value)
         self.assertTrue(value.endswith('visual=not_run audio=not_run'))
         for invalid in (value.replace('visual=not_run', 'visual=pass'), value.replace('closed=1', 'closed=2'),
-                        value.replace('right=hard_decide', 'right=unobserved'), value.replace('first=action_catalog_incomplete', 'first=private_text')):
+                        value.replace('right=hard_decide', 'right=unobserved'), value.replace('both_owned_live=1', 'both_owned_live=0'), value.replace('first=action_catalog_incomplete', 'first=private_text')):
             self.assertFalse(valid_pair_result(invalid))
 
     def test_differing_catalog_without_closed_action_not_counted_as_closed(self):
@@ -79,11 +172,11 @@ class PairControls(unittest.TestCase):
             {'path': (), 'status': 'pass', 'first': None},
             {'path': ('advance_key',), 'status': 'diff', 'first': {'kind': 'ambiguous_action'}},
         ], 'frontier': []}
-        value = _summary(report, {'left': 'hard_decide', 'right': 'hard_decide'})
+        value = _summary(report, {'left': 'hard_decide', 'right': 'hard_decide'}, both_owned_live=True)
         self.assertIn('closed=0 matched=0 differing=0', value)
         self.assertFalse(pair_observed(value))
         report['results'] = [{'path': (), 'status': 'diff', 'first': {'kind': 'state_mismatch'}}]
-        value = _summary(report, {'left': 'hard_decide', 'right': 'native_selbtn'})
+        value = _summary(report, {'left': 'hard_decide', 'right': 'native_selbtn'}, both_owned_live=True)
         self.assertTrue(pair_observed(value))
         self.assertIn('closed=0', value)
 
@@ -96,7 +189,7 @@ class PairControls(unittest.TestCase):
                                 'unmapped=1 hover=0 gpu_submit=1 host_actions=0')
         value = ('semantic=not_run left=native_selbtn right=hard_decide edges=0 closed=0 matched=0 '
                  'differing=0 frontier=1 first=adapter_error ' + scalar + ' original_phase=siglus_native_scope_ready '
-                 'port_phase=port_offer visual=not_run audio=not_run')
+                 'port_phase=port_offer both_owned_live=1 visual=not_run audio=not_run')
         self.assertTrue(valid_pair_result(value))
         self.assertFalse(pair_observed(value))
         for bad in ({**report, 'candidate_count': 17}, {**report, 'host_actions': True},
@@ -131,7 +224,7 @@ class PairControls(unittest.TestCase):
 
     def test_worker_reuses_job_before_go_and_refuses_cleanup(self):
         result = ('semantic=not_run left=hard_decide right=hard_decide edges=1 closed=1 '
-                  'matched=1 differing=0 frontier=0 first=action_catalog_incomplete native_report=not_observed original_phase=not_started port_phase=not_started visual=not_run audio=not_run')
+                  'matched=1 differing=0 frontier=0 first=action_catalog_incomplete native_report=not_observed original_phase=not_started port_phase=not_started both_owned_live=1 visual=not_run audio=not_run')
         with patch('run_siglus_inner_direct.subprocess.Popen') as spawn:
             from unittest.mock import Mock
             job = Mock()
@@ -174,7 +267,7 @@ class GeneratedPair(unittest.TestCase):
             baseline = contents(source)
             @contextmanager
             def player(game):
-                with start_siglus_authored_port(godot, profile, game, port_tree='c' * 40) as port:
+                with start_siglus_authored_port(godot, profile, game, port_tree='c' * 40, timeout=90, defer_ready=True) as port:
                     seen.append((game, port))
                     yield port
             value = _compare_pair(profile, source, root, player, player)
@@ -187,5 +280,6 @@ class GeneratedPair(unittest.TestCase):
         self.assertTrue(all(not game.exists() and port._closed and port.proc.returncode == 0 for game, port in seen))
         self.assertNotEqual(seen[0][1].proc.pid, seen[1][1].proc.pid)
         self.assertIn('visual=not_run audio=not_run', value)
+        self.assertIn('both_owned_live=1', value)
         self.assertIn('closed=4 matched=4 differing=0', value)
         self.assertIn('first=explore_settlement', value)

@@ -367,7 +367,11 @@ class FactoryOwnershipTests(unittest.TestCase):
         self._factory(qualify=True, install=True, scope_ready=False)
         self._factory(qualify=True, install=True, exit_verified=False)
 
-    def _factory(self, *, qualify, install, scope_ready=True, exit_verified=True):
+    def test_deferred_original_starts_before_scope_admission_and_retires_unknown(self):
+        self._factory(qualify=True, install=True, deferred=True)
+        self._factory(qualify=True, install=True, scope_ready=False, deferred=True)
+
+    def _factory(self, *, qualify, install, scope_ready=True, exit_verified=True, deferred=False):
         profile = {"left": original.SIGLUS_ORIGINAL_IDENTITY, "events": original.SIGLUS_ORIGINAL_EVENTS}
         with TemporaryDirectory() as directory:
             target = Path(directory).resolve() / "StartData" / "GameData" / "data" / "SiglusEngine.exe"
@@ -448,7 +452,37 @@ class FactoryOwnershipTests(unittest.TestCase):
                                lambda owner: initialize(owner, seconds=.2)),
                   patch.dict(sys.modules, {"frida": frida}),
                   patch.dict(os.environ, {"PRIVATE_TEST_SECRET": "not_a_value"})):
-                if qualify and install and scope_ready and exit_verified:
+                if deferred:
+                    with original.start_siglus_original(profile, target, pin, job=777,
+                                                        report_native=reports.append,
+                                                        defer_initialize=True) as owner:
+                        self.assertIsNone(owner.expected)
+                        self.assertTrue(owner.owned_live())
+                        self.assertEqual(rpc.row["visit"], 1 if scope_ready else 0)
+                        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+                            owner.observe()
+                        if scope_ready:
+                            owner.prepare_ready()
+                            self.assertEqual(owner.expected, ("hard_decide", 1))
+                            visits = rpc.row["visit"]
+                            owner.prepare_ready()
+                            self.assertEqual(rpc.row["visit"], visits)
+                            with patch.object(owner, "client", lambda _: (HWND, SIZE, THREAD)):
+                                self.assertEqual(owner.observe()["state"], scene_state("hard_decide"))
+                        else:
+                            for _ in range(2):
+                                with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+                                    owner.prepare_ready()
+                            self.assertTrue(owner.broken)
+                            self.assertIsNone(owner.expected)
+                            self.assertEqual(owner.actions, {})
+                            self.assertTrue(owner.owned_live())
+                    self.assertFalse(owner.owned_live())
+                    self.assertTrue(owner.verify_retained_close())
+                    self.assertEqual(len(reports), 1)
+                    self.assertEqual(reports[0]["scope_settled"], scope_ready)
+                    self.assertEqual(reports[0]["host_actions"], 0)
+                elif qualify and install and scope_ready and exit_verified:
                     with original.start_siglus_original(profile, target, pin, job=777,
                                                         report_native=reports.append) as owner:
                         self.assertEqual(owner.expected, ("hard_decide", 1))

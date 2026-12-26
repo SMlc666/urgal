@@ -9,6 +9,7 @@ const RETIREMENT := preload("res://tests/fixture_audio_retirement.gd")
 const PREFIX := "SIGLUS_NATIVE_OWNED_V1 "
 const FLAG := "--siglus-native-owned-v1"
 const WAIT_MS := 15_000
+const STARTUP_WAIT_MS := 75_000
 const BITS := {"advance_key": 1, "advance_pointer": 2}
 var launcher: UrgalLauncher
 var engine: UrgalSiglusEngine
@@ -16,6 +17,11 @@ var fb: UrgalFramebuffer
 var sample := {}
 var ready := {}
 var ticket := 0
+var startup_open := true
+var startup_submissions := 0
+var startup_omissions := 0
+var startup_native_snapshots := 0
+var startup_candidates := 0
 
 
 func _initialize() -> void:
@@ -35,13 +41,20 @@ func _submitted(sequence: int, stamp: int, image: Image) -> void:
 	sample = {}
 	if not _owned() or engine.resolved_render_mode != engine.RENDER_MODE_CPU_FRAMEBUFFER \
 			or (engine.last_step_flags & engine.FRAME_DIRTY) == 0 \
-			or (engine.last_step_flags & engine.CPU_FRAME_OMITS_EMOTE) != 0 \
 			or image == null or image.get_size() != fb.logical_size or image.get_format() != Image.FORMAT_RGBA8:
 		return
+	if startup_open:
+		startup_submissions += 1
+	if (engine.last_step_flags & engine.CPU_FRAME_OMITS_EMOTE) != 0:
+		if startup_open:
+			startup_omissions += 1
+		return # Never certify a complete CPU visual frame when native reports omission.
 	var frame := int(engine.core_host.call("get_frame_index"))
 	var hard := NativeObservation.read_input(engine.core_host, frame)
 	var selection := NativeObservation.read_selection(engine.core_host, frame, image.get_size())
 	if not hard.is_empty() and not selection.is_empty():
+		if startup_open:
+			startup_native_snapshots += 1
 		sample = {"frame": frame, "sequence": sequence, "stamp": stamp, "size": image.get_size(),
 			"hard": hard, "selection": selection}
 
@@ -101,20 +114,52 @@ static func _new_occurrence(offer: Dictionary, old: Dictionary) -> bool:
 func _settle(first: Dictionary, old: Dictionary, deadline: int, consumed: bool) -> Dictionary:
 	var row := first
 	var prior_offer := {}
+	var prior_frame := -1
 	var first_row := true
+	var initial := old.is_empty() and not consumed
 	while not row.is_empty():
+		if initial and prior_frame >= 0 and row.frame != prior_frame + 1:
+			# A boot frame was not observed (e.g. native CPU omission).
+			# Do not bridge the gap as stability; start a new observation.
+			prior_offer = {}
+		prior_frame = row.frame
 		if not (first_row and consumed) and not _no_receipt(row):
-			return {}
+			if not initial:
+				return {} # After an action, no unrelated receipt can be ignored.
+			prior_offer = {}
+			first_row = false
+			row = await _next_frame(row.frame, deadline, false)
+			continue
 		var offer := _offer(row)
 		if _new_occurrence(offer, old):
+			if initial:
+				startup_candidates += 1
 			if offer == prior_offer:
 				return {"offer": offer, "sample": row}
 			prior_offer = offer
 		else:
 			prior_offer = {}
 		first_row = false
-		row = await _next_frame(row.frame, deadline, true)
+		row = await _next_frame(row.frame, deadline, not initial)
 	return {}
+
+
+func _startup_reason() -> String:
+	# These are local startup refusal categories from actual existing
+	# native callbacks, not a scene claim or a new input source.
+	if not _owned():
+		return "port_offer_core_unavailable"
+	if engine.resolved_render_mode != engine.RENDER_MODE_CPU_FRAMEBUFFER:
+		return "port_offer_render_mode_unadmitted"
+	if startup_submissions == 0:
+		return "port_offer_no_frame"
+	if startup_omissions == startup_submissions:
+		return "port_offer_cpu_omits"
+	if startup_native_snapshots == 0:
+		return "port_offer_native_snapshot_unverified"
+	if startup_candidates > 0:
+		return "port_offer_scope_unstable"
+	return "port_offer_scope_unobserved" if startup_omissions == 0 else "port_offer_scope_unobserved_with_omissions"
 
 
 func observe() -> Dictionary:
@@ -210,7 +255,8 @@ static func _post(receipt: Dictionary, _view: Dictionary) -> Dictionary:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 3 or args[0] != FLAG or not WIRE.is_nonce(args[1]) or not args[2].begins_with("--game-dir="):
+	if args.size() not in [3, 4] or args[0] != FLAG or not WIRE.is_nonce(args[1]) \
+			or not args[2].begins_with("--game-dir=") or (args.size() == 4 and args[3] != "--owned-startup-75s"):
 		quit(2)
 		return
 	var diagnostic := {"step": 0, "phase": "port_boot"}
@@ -233,16 +279,19 @@ func _run() -> void:
 		playback_bound = retirement.watch(engine._audio_player)
 		fb.canvas_submitted.connect(_submitted)
 		WIRE.mark_failure(diagnostic, 0, "port_offer")
-		var deadline := Time.get_ticks_msec() + WAIT_MS
+		var deadline := Time.get_ticks_msec() + (STARTUP_WAIT_MS if args.size() == 4 else WAIT_MS)
 		# Natural title/story startup may render many frames before an admitted
 		# native wait. Walk those frames without ever dispatching an input.
 		var first := await _next_frame(-1, deadline, false)
 		var initial := await _settle(first, {}, deadline, false)
+		startup_open = false
 		if not initial.is_empty():
 			ready = initial.offer
 			step = await WIRE.serve(self, args[1], PREFIX, {}, _project, Callable(), Callable(),
 				PackedStringArray(), WIRE.CONTINUATION_ACTIONS, diagnostic, false, Callable(), _post,
 				false, Callable(), true, true)
+		else:
+			WIRE.mark_failure(diagnostic, 0, _startup_reason())
 		if is_instance_valid(fb) and fb.canvas_submitted.is_connected(_submitted):
 			fb.canvas_submitted.disconnect(_submitted)
 	launcher.stop_game()
