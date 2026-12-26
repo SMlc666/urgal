@@ -1266,8 +1266,11 @@ func _execute_draw_plan_rd_vulkan(
 				var mask_h: int = 1
 				var has_mask: float = 0.0
 				var mv: Variant = tex_keys.get("mask", null)
-				if mv != null and typeof(mv) == TYPE_STRING and frame.sources.has(String(mv)):
+				if mv != null and typeof(mv) == TYPE_STRING and not String(mv).is_empty():
 					mask_key = String(mv)
+					if not frame.sources.has(mask_key):
+						err_out = "Declared wipe mask texture is not registered: %s" % mask_key
+						break
 					var me: Dictionary = frame.sources[mask_key]
 					mask_w = maxi(1, int(me["width"]))
 					mask_h = maxi(1, int(me["height"]))

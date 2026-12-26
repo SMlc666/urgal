@@ -5,6 +5,7 @@
 //! Real generated VM WIPE_ALL commands, not manually populated sprite fields.
 use anyhow::{Context, Result, bail};
 use siglus_assets::scene_pck::ScenePck;
+use siglus_scene_vm::GeneratedWipeMaskCache;
 use siglus_scene_vm::image_manager::ImageManager;
 use siglus_scene_vm::layer::RenderFrame;
 use siglus_scene_vm::platform_time::advance_virtual_clock;
@@ -136,6 +137,19 @@ const CASES: &[(i32, &[i32])] = &[
     (301, &[1, 1200, 0]),
 ];
 
+// These raw authored values intentionally exercise the upstream renderer's
+// fallback, not its unimplemented original effect semantics. The final
+// known generated-mask case independently tests the same endpoint rules.
+const FALLBACK_CASES: &[(i32, &[i32])] = &[
+    (6, &[0]),
+    (6, &[1]),
+    (199, &[2]),
+    (900, &[2]),                 // MASK_WIPE_ALL names an absent generated BMP.
+    (901, &[0, 16000, 0, 0, 0]), // same absent BMP, rotating-mask negative control.
+    (3, &[]),                    // unsupported outside the mask family, generic fallback negative.
+];
+const MASK_ENDPOINT_CONTROL: (i32, &[i32]) = (5, &[0, 2, 7]);
+
 /// A small, asymmetric generated 24-bit BMP mask; no media from an existing game.
 fn write_mask_bmp(dir: &Path) -> Result<()> {
     const W: usize = 7;
@@ -214,7 +228,13 @@ pub(super) fn build(
         width as i32,
         height as i32,
     );
-    for (i, (kind, options)) in CASES.iter().enumerate() {
+    let cases: Vec<_> = CASES
+        .iter()
+        .chain(FALLBACK_CASES)
+        .copied()
+        .chain(std::iter::once(MASK_ENDPOINT_CONTROL))
+        .collect();
+    for (i, (kind, options)) in cases.iter().enumerate() {
         code.line(i as i32 + 2);
         scene_pattern(
             &mut code,
@@ -227,7 +247,7 @@ pub(super) fn build(
             code.typed_command_with_int_list(
                 &[codes::ELM_GLOBAL_MASK_WIPE_ALL],
                 &[
-                    (codes::FM_STR, 0),
+                    (codes::FM_STR, if i < CASES.len() { 0 } else { 1 }),
                     (codes::FM_INT, *kind),
                     (codes::FM_INT, 96),
                     (codes::FM_INT, 0),
@@ -240,7 +260,13 @@ pub(super) fn build(
     }
     fs::write(
         dir.join("Scene.pck"),
-        scene_pack(&[("start", scene_chunk(&code.eof(), &["wipe-test.bmp"]))]),
+        scene_pack(&[(
+            "start",
+            scene_chunk(
+                &code.eof(),
+                &["wipe-test.bmp", "missing-generated-mask.bmp"],
+            ),
+        )]),
     )?;
     fs::write(
         dir.join("Gameexe.dat"),
@@ -260,23 +286,30 @@ pub(super) fn build(
     vm.install_initial_scene_pck(pck, append_dir);
     vm.restart_scene_name("start", 0)?;
 
-    let mut counts = vec![0; CASES.len()];
+    let mut counts = vec![0; cases.len()];
+    let mut previous_progress = vec![None; cases.len()];
     let mut case = 0;
     let mut frames = Vec::new();
-    for _ in 0..CASES.len() * 15 {
+    let mut mask_cache = GeneratedWipeMaskCache::default();
+    let mut completed = false;
+    for _ in 0..cases.len() * 15 {
         advance_virtual_clock(Duration::from_millis(16));
         vm.run_script_proc()?;
         vm.tick_frame()?;
         let frame = vm.ctx.render_frame_with_effects();
         let Some(wipe) = frame.wipe.as_ref() else {
-            if case == CASES.len() - 1 && counts[case] >= 3 {
+            if case == cases.len() - 1 && counts[case] == 6 {
+                if frame.sprites.is_empty() {
+                    bail!("VM retired the final wipe without a visible completion scene");
+                }
+                completed = true;
                 break;
             }
             continue;
         };
-        let matches_case = |i: usize| wipe.wipe_type == CASES[i].0 && wipe.option == CASES[i].1;
+        let matches_case = |i: usize| wipe.wipe_type == cases[i].0 && wipe.option == cases[i].1;
         if !matches_case(case) {
-            if counts[case] < 3 || case + 1 >= CASES.len() || !matches_case(case + 1) {
+            if counts[case] < 3 || case + 1 >= cases.len() || !matches_case(case + 1) {
                 bail!(
                     "unexpected VM wipe type={} options={:?}, case={case} counts={counts:?}",
                     wipe.wipe_type,
@@ -288,7 +321,14 @@ pub(super) fn build(
         if wipe.current.is_empty() || wipe.next.is_empty() {
             bail!("VM wipe inputs are missing at case {case}");
         }
-        if matches!(wipe.wipe_type, 900 | 901) {
+        let fallback = case >= CASES.len() && case < CASES.len() + FALLBACK_CASES.len();
+        if fallback {
+            if wipe.mask_image_id.is_some()
+                || mask_cache.resolve(Some(wipe), width, height).is_some()
+            {
+                bail!("unexpected material for authored raw fallback at case {case}");
+            }
+        } else if matches!(wipe.wipe_type, 900 | 901) {
             let mask = wipe
                 .mask_image_id
                 .as_ref()
@@ -298,17 +338,30 @@ pub(super) fn build(
                 bail!("unexpected actual mask dimensions");
             }
         }
-        if wipe.progress > 0.0 && wipe.progress < 1.0 {
+        if case >= CASES.len() {
+            // Capture the actual initial VM frame once, retaining the five
+            // interior samples. Completion retires the WIPE plan.
+            if previous_progress[case] != Some(wipe.progress) {
+                previous_progress[case] = Some(wipe.progress);
+                counts[case] += 1;
+                frames.push(frame);
+            }
+        } else if wipe.progress > 0.0 && wipe.progress < 1.0 {
             counts[case] += 1;
             frames.push(frame);
         }
     }
-    if counts.iter().any(|&count| count != 5) {
+    if !completed
+        || counts
+            .iter()
+            .enumerate()
+            .any(|(i, &count)| count != if i < CASES.len() { 5 } else { 6 })
+    {
         bail!("not all authored VM wipe cases were sampled: {counts:?}");
     }
     println!(
         "[OK] authored VM WIPE_ALL cases={} frames={counts:?}",
-        CASES.len()
+        cases.len()
     );
     Ok((vm.ctx.images, frames))
 }
