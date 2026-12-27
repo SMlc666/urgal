@@ -150,38 +150,49 @@ proc. The port's abstract Rust enums do not encode the original proc
 numbers.
 
 Actual #20 (52123182270) independently repeated the type-1 raw proc
-and the GPU composite, but returned `proc1_flow=none`. Previously both
-a missing decoder/section and a decoded but unexecuted inner-loop
-marker could erase the source result. The source reverse now uses the
-already hash/identity-verified read-only executable lease and reads only
-PE technical headers plus exactly the raw-backed, non-writable
-`.text` interval 63a470…63b656 (4583 bytes). Frida decodes those bytes
-in readable scratch without executing them, verifies the escaped
-relative branch target against the actual signed x86 displacement,
-and translates scratch addresses to original image addresses. The
-pinned Frida decoder requires a 16-byte input lookahead (even for a
-15-byte x86 instruction), which stays within the approved window. This
-source stays within the owned runner; no raw code bytes, resources,
-or live arbitrary memory values are emitted.
+and GPU composite, but returned `proc1_flow=none`. The held-file source
+and independent static retention corrected that absence. Actual #22
+(52133002788) did not complete native installation; it produced no
+native source report. Actual #23 (52136041205) then independently
+observed native type 1, original GPU composite and both owned processes
+while returning the bounded zero-address `source_section` reason.
+This is not a decoded handler and does not identify a portable scope.
+
+The exact hash/identity-verified read-only executable lease reads only
+PE technical headers and exactly the scheduler VA interval
+63a470…63b656 (4583 bytes). The section's arbitrary label is not a
+code identity: require one raw-backed, non-overlapping section containing
+the entire window, with CNT_CODE, MEM_READ, MEM_EXECUTE and no MEM_WRITE.
+Before the raw bytes are decoded, the existing independent exact native
+scheduler prologue and type 19/26/15 branch spans (all existing
+scheduler-window SITES) must agree. Other sections are not read. Frida
+decodes in readable scratch without executing the bytes, independently
+verifies relative branch signed displacement, and translates the
+scratch addresses to original image addresses. The pinned Frida decoder
+requires 16 bytes of input lookahead even for a 15-byte x86 instruction;
+this stays within the approved window. Raw code bytes, game resources,
+and arbitrary live memory values never leave the owned runner.
 
 The finite source walk starts at 63a4b9, the independently pinned
 scheduler loop target. At most 384 decoded instructions are cached;
 type 1 is isolated only after loading the actual proc type through
-global aeca94 or an actual native owner/proc pointer. No indirect
-target is dereferenced. A marker is permitted for a file-derived
-route only when the entire live non-writable `.text` window matches
-the held file's bytes, before hooks modify them. The existing live
-decoder remains an optional fallback. The static source survives a
-missing inner-loop callback or a native type change during the
-scheduler visit, with hit=false. Only the separately executed
-same-owner/thread, closed native marker can set hit=true.
+global aeca94 or a real native owner/proc pointer. No indirect target is
+dereferenced. A marker for a file-derived route additionally requires
+the full live RX code window to match the held bytes before patching.
+The existing checked live decoder remains an optional fallback.
+The 25 ordinary verified native hooks commit before optional source
+marker attachment; a synchronous optional attachment/flush refusal
+does not retire the ordinary adapter. Static source survives a missed
+inner-loop/native-type change, with hit=false. Only actual same-owner
+and thread execution of a marker in the closed native visit sets hit=true.
 
-The single bounded `proc1_flow` wire gives load, discriminating
-branch, isolated handler, stopping instruction, direct callee,
-actual marker bit and finite stop reason. If source remains absent,
-API/section/decode reasons contain zero addresses and no marker.
-An unresolved path or static source is not a native action,
-script/result interpretation, or portable scene.
+The existing bounded `proc1_flow` carries load, discriminating branch,
+isolated handler, stopping instruction, direct callee, actual marker
+bit and finite stop reason. When both technical sources fail, the
+specific held source header/image/section/raw/pin/decoder refusal is
+retained with zero addresses and no marker (or an absent source API).
+An unresolved path/static source is not an input action, script/result
+interpretation or portable scene.
 
 A generation is issued only for the actual observed creation/push and
 matching copy, on the original proc stack. Unknown pre-attached waits,

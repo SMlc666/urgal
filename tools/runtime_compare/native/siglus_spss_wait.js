@@ -244,14 +244,17 @@
             // The exact held PE source is independent of native callback
             // scheduling and executable page admission. Keep the existing
             // live text decoder as a fallback, not as a scope gate.
-            const disk=p.fileDecoder(diskWindow,m);
-            if(disk){
+            const pins=SITES.filter(([a,h])=>a>=p.START&&a+h.length/2<=p.END);
+            const disk=p.fileDecoder(diskWindow,m,pins);
+            let diskReason=disk&&disk.reason;
+            if(disk&&disk.decode){
                 const map=p.capture(disk.decode);
                 if(map.has(p.LOOP))return {p,map,targetInText:disk.targetInText,
                     markerAllowed:disk.markerAllowed,staticFlow:p.resolve(map,{},disk.targetInText)};
+                diskReason='source_decode';
             }
             const text=p.textSection(m);
-            if(!text)return unavailable('source_section');
+            if(!text)return unavailable(diskReason||'source_section');
             const decode=a=>{
                 if(!p.inCode(a)||a+16>p.END)return null;
                 const r=Process.findRangeByAddress(ptr(a));
@@ -260,7 +263,7 @@
                 return {address:i.address.toUInt32(),next:i.next.toUInt32(),mnemonic:i.mnemonic,operands:i.operands};
             };
             const map=p.capture(decode);
-            if(!map.has(p.LOOP))return unavailable('source_decode');
+            if(!map.has(p.LOOP))return unavailable(diskReason||'source_decode');
             const targetInText=a=>a>=text.start&&a<text.end;
             return {p,map,targetInText,markerAllowed:true,staticFlow:p.resolve(map,{},targetInText)};
         }catch(_){return unavailable('source_decode');}
@@ -268,17 +271,25 @@
     function markProcOne(plan,flow,flush=false) {
         const marker=flow.target?flow.site:flow.handler;
         if(!marker||marker===plan.p.LOOP||!plan.map.has(marker))return;
+        let listener=null;
         try {
-            listeners.push(Interceptor.attach(ptr(marker),function () {
+            listener=Interceptor.attach(ptr(marker),function () {
                 try {
                     if(!sched||sched.bad||sched.thread!==this.threadId||push||pendingPop)return;
                     const now=core(),s=sched.procOne;
                     if(s&&currentScheduler(this,now)&&s.flow===flow&&
                             same(s.core,now)&&s.core.end===now.end)s.hit=true;
                 }catch(_){}
-            }));
+            });
+            listeners.push(listener);
             if(flush)Interceptor.flush();
-        }catch(_){}
+        }catch(_){
+            if(listener){
+                const at=listeners.indexOf(listener);
+                if(at>=0)listeners.splice(at,1);
+                try{listener.detach();}catch(_){}
+            }
+        }
     }
     function installProcOne(plan) {
         if(!plan)return;
@@ -1129,8 +1140,22 @@
                 // for a separately armed ordinary host injection.
                 bindMessageExtra();
                 const procOnePlan=prepareProcOne(m,diskWindow);
-                installHooks(); installEnterHooks(); installSelectorHooks(); installRenderHooks(); installProcOne(procOnePlan);
-                Interceptor.flush(); installed = true; return true;
+                installHooks(); installEnterHooks(); installSelectorHooks(); installRenderHooks();
+                // First commit the existing verified hooks, independently
+                // of an optional source marker. A source-only attach/flush
+                // failure must not discard the ordinary original adapter.
+                Interceptor.flush();
+                const ordinaryCount=listeners.length;
+                installed = true;
+                try {
+                    installProcOne(procOnePlan);
+                    if(listeners.length!==ordinaryCount)Interceptor.flush();
+                }catch(_){
+                    while(listeners.length>ordinaryCount){
+                        try{listeners.pop().detach();}catch(_){}
+                    }
+                }
+                return true;
             } catch (_) { detach(); return false; }
         },
         sample(_data) { return snapshot(); },

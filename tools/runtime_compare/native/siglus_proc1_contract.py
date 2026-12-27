@@ -6,12 +6,16 @@ _IMAGE_BASE, _IMAGE_SIZE = 0x400000, 0x4c11000
 
 
 def read_scheduler_source(image, file_size):
-    """Read only the admitted PE headers and exact scheduler .text window.
+    """Read the admitted PE technical headers and unique scheduler code window.
 
     Caller retains the already hash/identity-verified read-only executable
-    lease. The returned technical bytes stay inside the owned native runner;
-    only the independently validated scalar source result can leave it.
+    lease. Section names are not identities: require one raw-backed,
+    non-overlapping read-only executable code mapping. Native known code
+    pins are independently checked against its bytes before decoding.
     """
+    def refusal(reason):
+        return {"reason": reason}
+
     def read(at, count):
         if not (0 <= at <= file_size and 0 <= count <= file_size - at):
             raise ValueError("source_bounds")
@@ -31,52 +35,61 @@ def read_scheduler_source(image, file_size):
         dos = read(0, 64)
         pe = u32(dos, 0x3c)
         if dos[:2] != b"MZ" or not 0x40 <= pe <= 0x1000:
-            return None
+            return refusal("source_header")
         hdr = read(pe, 24)
         count, opt = u16(hdr, 6), u16(hdr, 20)
         if (hdr[:4] != b"PE\0\0" or u16(hdr, 4) != 0x14c
                 or not 1 <= count <= 32 or not 0x70 <= opt <= 0x1000):
-            return None
+            return refusal("source_header")
         optional = read(pe + 24, opt)
         if (u16(optional, 0) != 0x10b or u32(optional, 28) != _IMAGE_BASE
                 or u32(optional, 56) != _IMAGE_SIZE):
-            return None
+            return refusal("source_image")
         table_at = pe + 24 + opt
         table_end = table_at + count * 40
-        if table_end > 0x10000 or u32(optional, 60) < table_end:
-            return None
+        headers = u32(optional, 60)
+        if table_end > 0x10000 or headers < table_end or headers > file_size:
+            return refusal("source_header")
         sections = read(table_at, count * 40)
-        texts = [sections[i:i + 40] for i in range(0, len(sections), 40)
-                 if sections[i:i + 8] == b".text\0\0\0"]
-        if len(texts) != 1:
-            return None
-        text = texts[0]
-        vsize, rva, raw_size, raw_at = (u32(text, a) for a in (8, 12, 16, 20))
-        flags = u32(text, 36)
-        start, end = _IMAGE_BASE + rva, _IMAGE_BASE + rva + vsize
-        offset = _SOURCE_START - start
-        width = _SOURCE_END - _SOURCE_START
-        if (not _IMAGE_BASE <= start <= _SOURCE_START < _SOURCE_END <= end <= _IMAGE_BASE + _IMAGE_SIZE
-                or flags & 0x60000020 != 0x60000020 or flags & 0x80000000
-                or raw_at < u32(optional, 60) or raw_at + raw_size > file_size
-                or not 0 <= offset <= raw_size - width):
-            return None
-        for i in range(0, len(sections), 40):
-            other = sections[i:i + 40]
-            if other == text:
-                continue
-            ovsize, orva, osize, oat = (u32(other, a) for a in (8, 12, 16, 20))
-            if ((ovsize and orva < rva + vsize and rva < orva + ovsize)
-                    or (osize and oat < raw_at + raw_size and raw_at < oat + osize)):
-                return None
-        raw = read(raw_at + offset, width)
-        return {"start": start, "end": end, "code": list(raw)}
+        metadata = [tuple(u32(sections, i + a) for a in (8, 12, 16, 20, 36))
+                    for i in range(0, len(sections), 40)]
     except (OSError, ValueError, struct.error, OverflowError):
-        return None
+        return refusal("source_header")
+
+    # Select by the exact technical VA window first, never by the
+    # file's arbitrary section-name bytes or a different section.
+    lo, hi = _SOURCE_START - _IMAGE_BASE, _SOURCE_END - _IMAGE_BASE
+    candidates = [i for i, (vsize, rva, _, _, _) in enumerate(metadata)
+                  if rva <= lo < hi <= rva + vsize]
+    if len(candidates) != 1:
+        return refusal("source_section")
+    selected = candidates[0]
+    vsize, rva, raw_size, raw_at, flags = metadata[selected]
+    if (rva < headers or rva + vsize > _IMAGE_SIZE
+            or flags & 0x60000020 != 0x60000020 or flags & 0x80000000):
+        return refusal("source_section")
+    offset, width = lo - rva, hi - lo
+    if (raw_at < headers or raw_at + raw_size > file_size
+            or not 0 <= offset <= raw_size - width):
+        return refusal("source_raw")
+    for i, (ovsize, orva, osize, oat, _) in enumerate(metadata):
+        if i == selected:
+            continue
+        if ovsize and orva < rva + vsize and rva < orva + ovsize:
+            return refusal("source_section")
+        if osize and oat < raw_at + raw_size and raw_at < oat + osize:
+            return refusal("source_raw")
+    try:
+        raw = read(raw_at + offset, width)
+    except (OSError, ValueError, OverflowError):
+        return refusal("source_raw")
+    return {"start": _IMAGE_BASE + rva, "end": _IMAGE_BASE + rva + vsize,
+            "code": list(raw)}
 
 
 _FIELDS = ("load", "branch", "handler", "site", "target")
-_UNAVAILABLE = frozenset(("source_api", "source_section", "source_decode"))
+_UNAVAILABLE = frozenset(("source_api", "source_header", "source_image",
+                          "source_section", "source_raw", "source_pin", "source_decode"))
 _REASONS = frozenset(("limit", "bounds", "decode", "loop", "condition", "indirect",
                       "call", "call_before", "return", "write", "opcode")) | _UNAVAILABLE
 
