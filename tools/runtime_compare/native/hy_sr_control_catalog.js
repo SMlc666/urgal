@@ -224,9 +224,9 @@ function hySrControlCatalog() {
         return [ox,oy,Math.max(clip[0],ox),Math.max(clip[1],oy),
             Math.min(clip[2],ox+w),Math.min(clip[3],oy+h)];
     }
-    function read(owner, hyp, thread, pendingRhythm=false) {
+    function read(owner, hyp, thread, pendingRhythm=false, privatePending=false) {
         if (!scope(owner, hyp, thread) || yes(owner + 0x34) || ![2, 4].includes(u8(hyp + 0x2d8))
-            || u32(hyp + 0x388) !== 0) return null;
+            || (!privatePending && u32(hyp + 0x388) !== 0)) return null;
         const window = u32(hyp + 0x14c), root = u32(hyp + 0x4d8);
         if (!window || !typed(root, PANEL_TYPE, 0x78)) return null;
         const storyWait=story?.readWait(context(owner,hyp,thread));
@@ -290,8 +290,8 @@ function hySrControlCatalog() {
         }
         return view;
     }
-    function fresh(view, thread) {
-        const current = read(view.owner, view.hyp, thread);
+    function fresh(view, thread, privatePending=false) {
+        const current = read(view.owner, view.hyp, thread, false, privatePending);
         return current && sameFields(current.witness, view.witness) ? current : null;
     }
     function armSample(w, previous, thread, phase) {
@@ -303,7 +303,10 @@ function hySrControlCatalog() {
         return {view:current,target};
     }
     function freshWatch(w,thread) {
-        const current=fresh(w.view,thread), selected=current?.candidates.get(w.id);
+        // On the same owned worker, a pending normal GUI record does
+        // not change this privately rechecked menu catalog/binding.
+        // No public view or initial move certificate is obtained here.
+        const current=fresh(w.view,thread,!w.target.story), selected=current?.candidates.get(w.id);
         // Only the selected pointer must keep its exact clipped point;
         // other controls can move. Story still requires its full private
         // VM/marker witness via fresh(), not this menu projection.
@@ -366,12 +369,14 @@ function hySrControlCatalog() {
     // Preserve only a previously certified hit on its complete unchanged
     // capture path; the two whole layouts are also checked by the pinned
     // title producer. A held capture is never a new hover or public hit.
-    function heldShape(w,closed=true) {
+    function heldShape(w) {
         const {view,target}=w, chain=target.chain, leaf=chain[chain.length-1];
         // The separate story WAIT has an ordinary MouseDown/VM receipt,
         // not this button-release ABI. Its established qualification is
         // unchanged; do not infer a new story gesture from held fields.
-        if (target.story || (closed && u32(view.hyp+0x388)!==0) || u8(leaf+0x51)!==1
+        // Capture/pressed and selected route are the native hold witness.
+        // A GUI Up may already be queued at the owned pump's close.
+        if (target.story || u8(leaf+0x51)!==1
             || !chain.slice(0,-1).every((p,i)=>u32(p+0x58)===chain[i+1])) return null;
         if (chain.every((p,i)=>u32(p+0x54)===(chain[i+1]||0))) return 'chain';
         if (chain.every(p=>u32(p+0x54)===leaf)) return 'flat';
@@ -380,20 +385,25 @@ function hySrControlCatalog() {
     function pointNow(generation) {
         const w=watched;
         if (pointRefusal?.generation===generation) return pointRefusal;
-        if (pump || !w?.armed || w.view.generation!==generation || Date.now()>w.deadline) return null;
+        if (pump || !w?.armed || !w.pointReady || w.view.generation!==generation || Date.now()>w.deadline) return null;
         w.pointDelivered=true;
         return {generation,point:w.target.point,window:w.view.window};
     }
     function hitNow(generation) {
         return !pump && watched!==null && watched.view.generation===generation && watched.hit
-            && !watched.held && Date.now()<=watched.deadline;
+            && watched.idleHit && !watched.held && Date.now()<=watched.deadline;
     }
     function finishPoint(w,thread) {
-        if (!w || !pointWait.has(w.view.generation)) return;
-        // A previously armed but not yet returned grant must still have
-        // the exact current selected binding/point in this closed pump.
+        if (!w || w.pointDelivered) return;
+        const waiting=pointWait.has(w.view.generation);
+        if (!waiting && w.pointReady && u32(w.view.hyp+0x388)===0) return;
+        // Retain the exact unissued menu grant across pending input, but
+        // publish it only at a fresh idle closed pump. Changed identity,
+        // geometry or catalog still refuses; story's stricter WAIT proof
+        // has not changed.
         if (!freshWatch(w,thread)) { retireWatch('armed_binding_lost'); return; }
-        pointWait.finish(w.view.generation,()=>pointNow(w.view.generation));
+        w.pointReady=u32(w.view.hyp+0x388)===0;
+        if (waiting && w.pointReady) pointWait.finish(w.view.generation,()=>pointNow(w.view.generation));
     }
     return {
         install(expectedPath) {
@@ -492,7 +502,7 @@ function hySrControlCatalog() {
                 // before the bridge. Recheck that same prior held shape
                 // here (pending input is normal), not at OnClick. A foreign
                 // capture restored inside the release must not keep it.
-                if (watched?.armed && watched.held && heldShape(watched,false)!==watched.held) {
+                if (watched?.armed && watched.held && heldShape(watched)!==watched.held) {
                     watched.trace.capture='changed';
                     retireWatch('armed_binding_lost');
                 }
@@ -549,6 +559,7 @@ function hySrControlCatalog() {
                         watched.view={...closed,generation:watched.view.generation};
                         watched.target=selected;
                         watched.armed=true;
+                        watched.pointReady=true;
                         finishPoint(watched,thread);
                     } else retireWatch(ending.refused ?? 'arm_point_moved');
                     return;
@@ -567,6 +578,12 @@ function hySrControlCatalog() {
                     if (afterRoute===true && !freshWatch(watched,thread)) {
                         retireWatch('armed_binding_lost'); return;
                     }
+                    const idle=u32(watched.view.hyp+0x388)===0;
+                    // Only an idle closed pump qualifies a public hit or
+                    // new candidate. Previously certified internal hit
+                    // and exact held capture may survive queued input.
+                    watched.idleHit=afterRoute===true && idle;
+                    if (!idle || afterRoute===null) watched.pointReady=false;
                     if (afterRoute===null) {
                         const shape=heldShape(watched);
                         if (!watched.target.story) capturePhase(watched,shape);
@@ -581,7 +598,7 @@ function hySrControlCatalog() {
                         // Only an ordinary queued root move in this generation,
                         // closed in this pump, may establish a fresh idle hit.
                         // An ended hold without its bridge cannot carry a hit.
-                        if (afterRoute===true && p.moveSeen) watched.hit=true;
+                        if (afterRoute===true && idle && p.moveSeen) watched.hit=true;
                     }
                     finishPoint(watched,thread);
                     if (watched && hitNow(watched.view.generation)) hitWait.finish(watched.view.generation,true);
@@ -632,7 +649,8 @@ function hySrControlCatalog() {
             if (pump || watched || !snapshot || snapshot.generation !== generation || !snapshot.candidates.has(id)) return false;
             const view = snapshot, target = view.candidates.get(id);
             snapshot = null; pointRefusal=clickRefusal=null;
-            watched = {view, target, id, armed:false, hit:false, held:null, pointDelivered:false, deadline:Date.now() + 4000,
+            watched = {view, target, id, armed:false, hit:false,idleHit:false,held:null,
+                pointReady:false,pointDelivered:false, deadline:Date.now() + 4000,
                 trace:{down:pointerAvailable?'not_seen':'unavailable',capture:'not_seen',
                     up:pointerAvailable?'not_seen':'unavailable',bridge:'not_seen'}};
             return true;
@@ -640,7 +658,7 @@ function hySrControlCatalog() {
         moveEnter(event) {
             const p=pump,w=p?.watch;
             if (!w?.armed || !w.pointDelivered || w!==watched || p.bad) return null;
-            w.hit=false;p.moveSeen=false;
+            w.hit=false;w.idleHit=false;p.moveSeen=false;
             if (p.move) {p.bad=true;return null;}
             try {
                 if (!event || event.thread!==w.view.thread || event.root!==w.view.root
@@ -685,7 +703,7 @@ function hySrControlCatalog() {
             if (!p || p!==pump || w!==watched || thread!==w.view.thread || w.trace[kind]!=='entered') return;
             w.trace[kind]=consumed?'consumed':'unconsumed';
             if (kind==='down') {
-                try { capturePhase(w,heldShape(w,false)); }
+                try { capturePhase(w,heldShape(w)); }
                 catch (_) { w.trace.capture='unverified'; }
             }
         },
