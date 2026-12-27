@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from compare import Refused, explore
+from compare import Refused, explore, read_trace
 import hy_title_explore as adapter
 from native import hy_sr_title_pointer as native_pointer, windows_game_input
 from native.hy_sr_title_pointer import run_title_action
@@ -1483,7 +1483,7 @@ class HyExplorerFailureTests(unittest.TestCase):
 
 
 class HyExplorerBootstrapTests(unittest.TestCase):
-    def outcome(self, *, invokes=(), explore=None, unlink=None, natural_reference=None):
+    def outcome(self, *, invokes=(), explore=None, unlink=None, natural_reference=None, **options):
         root = Path("/generated")
         temp = root / "temp"
         run = temp / "lane"
@@ -1496,7 +1496,41 @@ class HyExplorerBootstrapTests(unittest.TestCase):
                 patch.object(adapter, "isolated_env", return_value={}), \
                 patch.object(adapter, "invoke", side_effect=iter(invokes)), \
                 patch.object(adapter.shutil, "copyfile"), patch.object(adapter, "explore", side_effect=explore):
-            return adapter.outcome(run / "game", godot, run, codec, root=root, natural_reference=natural_reference)
+            return adapter.outcome(run / "game", godot, run, codec, root=root, natural_reference=natural_reference, **options)
+
+    def test_expanded_config_audio_preserves_cold_pair_guard_and_independent_media_domains(self):
+        ini=Mock()
+        opened=[]
+        def port_factory(*args,**kwargs):
+            self.assertEqual(ini.ready.call_count,len(opened)+1)
+            self.assertTrue(kwargs["audio_starts"])
+            opened.append(kwargs)
+            return "generated port factory"
+        def compare(profile,left,right,**options):
+            self.assertEqual(profile["events"],hy_port._HY_CONTROL_DRAG_AUDIO_EVENTS)
+            self.assertIs(left.keywords["cold_ini"],ini)
+            self.assertTrue(left.keywords["audio_starts"])
+            self.assertTrue(left.keywords["opening_skip"])
+            self.assertEqual(options["aligned_payload_keys"],{"hy.config.value":("phase","name"),
+                                                            "hy.audio.started":("phase","channel")})
+            self.assertEqual(options["optional_event_domains"],{"hy.audio.coverage":("hy.audio.started",)})
+            self.assertEqual(options["ordered_event_domains"],("hy.audio.coverage",))
+            self.assertEqual((options["max_edges"],options["max_depth"],options["time_budget_seconds"]),(64,8,1200))
+            self.assertTrue(options["fair_branches"] and options["prepare_right_first"])
+            # The existing guard is the only path to the fresh right factory.
+            guard=right.args[0]
+            self.assertEqual(guard(progress=lambda _:None),"generated port factory")
+            ini.ready.side_effect=Refused("scope_unverified")
+            with self.assertRaises(Refused):guard(progress=lambda _:None)
+            self.assertEqual(len(opened),1)
+            return {"status":"not_run","results":[]}
+        with patch.object(adapter,"ColdReplayIni",return_value=ini), \
+                patch.object(adapter,"start_hy_authored_control_identity_port",side_effect=port_factory):
+            result,code=self.outcome(invokes=[(0,b"1"*40)]*4,explore=compare,
+                control_identity=True,opening_skip=True,control_drag=True,audio_starts=True,expanded_exploration=True)
+        self.assertNotIn("failure",result)
+        self.assertEqual(code,2)
+        self.assertEqual(len(opened),1)
 
     def test_bootstrap_import_timeout_retains_fixed_stage_and_class(self):
         receipt = (0, b"1" * 40)
@@ -1595,6 +1629,10 @@ class GeneratedControlRPC:
         self.clicked = None
         self.fault = fault
         self.clicks = []
+        self.audio_packet = None
+
+    def control_audio_result(self, generation, successor):
+        return self.audio_packet
 
     def request_control_view(self, generation):
         if generation is not None and generation != self.generation:
@@ -1651,6 +1689,67 @@ class GeneratedControlRPC:
                                overflow=Event(), detached=Event())
 
 
+class GeneratedDragRPC(GeneratedControlRPC):
+    """Independent generated native action/value wire, not a stock run."""
+    def __init__(self,values,ordinary=None):
+        title,config=("title","none"),("config","none")
+        self.values=values
+        self.current={name: row["before"] for name,row in values.items()}
+        self.ordinary=ordinary or {}
+        self.stage=None
+        super().__init__({title:{"ttitlemenu.btnconfig":config},
+                          config:{**{name:config for name in values},**{name:config for name in self.ordinary},
+                                  "tconfigmenu.btnexit":title}})
+
+    def control_view(self,diagnose=False):
+        view=super().control_view(diagnose)
+        if self.state==("config","none"):
+            if self.values:
+                view["drags"]=sorted(self.values)
+            view["config_values"]=[{"name": name, "value": self.current[name],
+                "maximum":self.values[name]["maximum"], "inverse":self.values[name]["inverse"]}
+                for name in sorted(self.values)]
+        return view
+
+    def control_point(self,generation,wait_ms=None):
+        point=super().control_point(generation,wait_ms)
+        if self.armed[1] in self.values:
+            point["drag_point"]=[135+generation,44+generation]
+        return point
+
+    def control_drag_phase(self,generation,phase,wait_ms=None):
+        return self.armed is not None and self.armed[0]==generation and self.stage==phase
+
+    def tap(self,pid,*,size,point,expected_window,recheck,uncoalesced_move,before_press,before_release,
+            drag_point=None,after_drag=None):
+        generation,name=self.armed
+        if name not in self.values:
+            assert drag_point is None and after_drag is None
+            result=super().tap(pid,size=size,point=point,expected_window=expected_window,recheck=recheck,
+                               uncoalesced_move=uncoalesced_move,before_press=before_press,before_release=before_release)
+            if result is None and name in self.ordinary:
+                field,value=self.ordinary[name]
+                self.current[field]=value
+            return result
+        assert pid==91 and size==(640,480) and expected_window==99 and recheck and uncoalesced_move
+        assert point==(81+generation,44+generation) and drag_point==(135+generation,44+generation)
+        if not before_press():
+            return "native_input_refused"
+        self.stage="pressed"
+        if not before_release():
+            return "native_input_refused"
+        self.stage="moved"
+        if not after_drag():
+            return "native_input_refused"
+        self.clicks.append(name)
+        self.clicked={"id":name,"generation":generation,"status":"native_drag_observed","host_attributed":False,
+                      "successor":"unobserved","values":{**self.values[name],"before":self.current[name]}}
+        self.current[name]=self.values[name]["move"]
+        self.stage=None
+        self.generation+=1
+        return None
+
+
 class HyLiveControlAdmissionTests(unittest.TestCase):
     offers = {("title", "none"): {"ttitlemenu.btnalbum": ("album", "page_1"),
                                 "ttitlemenu.btnfreeplay": ("song_select", "SR01"),
@@ -1694,6 +1793,131 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                                                            control_identity=mode):
                         self.fail("unmatched raw profile admitted")
                 native.assert_not_called()
+
+    def test_raw_audio_scope_is_explicit_and_fresh_native_receipt_only(self):
+        self.profile=adapter.title_profile("1"*40,control_identity=True,audio_starts=True)
+        self.assertEqual(self.profile["events"],hy_port._HY_AUDIO_START_EVENTS)
+        self.assertEqual(self.profile["left"],adapter.CONTROL_IDENTITY_LEFT)
+        with self.assertRaises(Refused): adapter.title_profile("1"*40,control_catalog=True,audio_starts=True)
+        ordinary=adapter.title_profile("1"*40,control_identity=True)
+        for profile,mode in ((self.profile,False),(ordinary,True)):
+            with patch.object(adapter,"verified_runtime") as native, self.assertRaises(Refused):
+                with adapter.start_hy_original_control("generated",profile,lambda _:None,
+                        control_identity=True,audio_starts=mode): self.fail("wrong native media admission")
+            native.assert_not_called()
+        row={"channel":"ui_se","source":"syssefixture","phase":"before"}
+        packet={"generation":1,"successor_generation":2,"status":"observed","starts":[row]}
+        unknown={"generation":1,"successor_generation":2,"status":"unverified"}
+        for variant in (packet,{**packet,"starts":[]},unknown,{**packet,"generation":9},
+                        {**packet,"starts":[{**row,"source":"unsafe/path"}]},
+                        {**unknown,"starts":[row]}, {"generation":1,"successor_generation":2,"status":"incomplete"}):
+            with self.subTest(variant=variant):
+                rpc=GeneratedControlRPC(self.offers);rpc.audio_packet=variant
+                diag={}
+                with self.session(rpc,diag) as left:
+                    if variant in (packet,{**packet,"starts":[]},unknown):
+                        with left.actions["ttitlemenu.btnalbum"]() as stream:
+                            rows=read_trace(self.profile,"left",stream)
+                        self.assertEqual([r["fields"] for r in rows[1:-2]],variant.get("starts",[]))
+                        self.assertEqual(rows[-2], {"event":"hy.audio.coverage","t_us":0,
+                                                    "fields":{"status":variant["status"]}})
+                        self.assertEqual(diag["audio_windows_observed" if variant["status"]=="observed"
+                                              else "audio_windows_unverified"],1)
+                        self.assertFalse(left.spent)
+                    else:
+                        with self.assertRaisesRegex(Refused,"^explore_media_coverage$"), left.actions["ttitlemenu.btnalbum"]():
+                            self.fail("Unknown native media became empty audio")
+                        self.assertEqual(diag["audio_windows_incomplete"],1)
+                        self.assertTrue(left.spent)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_audio_native_reference_finds_matching_missing_extra_and_unknown_cues(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture, HyGeneratedPortChannelTests
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,audio_starts=True)
+        entry="ttitlemenu.btnalbum"
+        offers={("title","none"):{entry:("album","page_1")},("album","page_1"):{"talbummenu.pagebtn2":("album","page_2")}}
+        # Independent authored symbolic expectation, never copied from port.
+        expected=[{"channel":"ui_se","source":"sysserain02","phase":"before"},
+                  {"channel":"ui_se","source":"sysserain03","phase":"after"}]
+        with _stage_hy_fixture(self,system="identity_full") as (project,game), patch.object(adapter,"_CONTROL_NAMES",{}):
+            source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+            for case in ("match","missing","extra","unverified"):
+                with self.subTest(case=case):
+                    HyGeneratedPortChannelTests._generated_action_cues(game)
+                    if case=="missing": (game/"SR/SysSERain03.adp").unlink()
+                    live=[];native=[]
+                    @contextmanager
+                    def left():
+                        rpc=GeneratedControlRPC(offers);native.append(rpc)
+                        rpc.audio_packet={"generation":1,"successor_generation":2,
+                            **({"status":"incomplete"} if case=="unverified" else
+                               {"status":"observed","starts":expected[:1] if case=="extra" else expected})}
+                        with self.session(rpc) as session: yield session
+                    @contextmanager
+                    def right():
+                        with hy_port.start_hy_authored_control_identity_port(self.godot,self.profile,game,
+                            port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=source,
+                            project=project,audio_starts=True) as port:
+                            live.append(port);yield port
+                    report=explore(self.profile,left,right,max_depth=1,max_edges=1,continuous=True,
+                                   prepare_right_first=True,report_extra_actions=True,report_event_counts=True,
+                                   prune_unpaired_actions=True, **hy_port._HY_AUDIO_COVERAGE_COMPARE)
+                    edge=next(r for r in report["results"] if r["path"]==(entry,))
+                    if case=="match": self.assertEqual(edge.get("action_window_status"),"pass",report)
+                    elif case in ("missing","extra"):
+                        self.assertEqual(edge["status"],"diff",report)
+                        self.assertIn({"event":"hy.audio.started","left":2 if case=="missing" else 1,
+                                       "right":1 if case=="missing" else 2},edge["event_count_diffs"]["entries"],report)
+                    else: self.assertEqual(edge["first"],{"kind":"explore_media_coverage","side":"left"},report)
+                    self.assertEqual([name for rpc in native for name in rpc.clicks],[entry])
+                    for port in live:
+                        port.verify_retained_close();self.assertEqual(port.proc.returncode,0)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_wait_actual_numeric_bgm_start_matches_or_reports_missing(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture, HyGeneratedPortChannelTests
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,audio_starts=True)
+        entry="ttitlemenu.btnstart";state=("story_wait","none")
+        offers={("title","none"):{entry:state},state:{"tsubwinunit.meswinmousedown":state}}
+        starts=[{"channel":"ui_se","source":"sysserain02","phase":"before"},
+                {"channel":"ui_se","source":"sysserain03","phase":"after"}]
+        bgm=[{"channel":"bgm","source":"track15","phase":"after"}]
+        class NativeFixture(GeneratedControlRPC):
+            def control_audio_result(self,generation,successor):
+                return {"generation":generation,"successor_generation":successor,"status":"observed",
+                        "starts":starts if generation==1 else bgm}
+        for missing in (False,True):
+            with self.subTest(missing=missing), _stage_hy_fixture(self,system="identity_story_audio") as (project,game):
+                HyGeneratedPortChannelTests._generated_action_cues(game)
+                # The helper authored an arbitrary alternating non-musical PCM
+                # fixture; copy only those generated bytes, no game music.
+                if not missing:
+                    (game/"BGM/Track15.bgm").write_bytes((game/"BGM/Track14.bgm").read_bytes())
+                sha=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest();live=[]
+                @contextmanager
+                def left():
+                    with self.session(NativeFixture(offers)) as session: yield session
+                @contextmanager
+                def right():
+                    with hy_port.start_hy_authored_control_identity_port(self.godot,self.profile,game,
+                        port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=sha,project=project,
+                        audio_starts=True) as port:
+                        live.append(port);yield port
+                report=explore(self.profile,left,right,max_depth=2,max_edges=2,continuous=True,
+                               report_extra_actions=True,prepare_right_first=True,report_event_counts=True,
+                               prune_unpaired_actions=True, **hy_port._HY_AUDIO_COVERAGE_COMPARE)
+                edge=next(r for r in report["results"] if r["path"]==(entry,"advance"))
+                if missing:
+                    self.assertEqual(edge["first"]["kind"],"missing_event",report)
+                    self.assertIn({"event":"hy.audio.started","left":1,"right":0},edge["event_count_diffs"]["entries"],report)
+                else: self.assertEqual(edge.get("action_window_status"),"pass",report)
+                self.assertEqual(len(live),1,report)
+                self.assertEqual(live[0].history,[entry,"advance"])
+                live[0].verify_retained_close()
 
     def test_raw_native_current_identity_policy_and_story_remain_partial(self):
         self.profile = adapter.title_profile("1" * 40, control_identity=True)
@@ -1915,6 +2139,51 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             port.verify_retained_close()
             self.assertEqual(port.proc.returncode,0)
 
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT") and shutil.which("node"),
+                         "generated live Godot and native callback fixture required")
+    def test_raw_config_audio_profile_continues_into_independent_partial_rhythm(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,control_drag=True,audio_starts=True)
+        title,selector,playing=("title","none"),("song_select","SR01"),("rhythm_ready","SR01")
+        free,play="ttitlemenu.btnfreeplay","tsongselectmenu.btnplay"
+        offers={title:{free:selector},selector:{play:playing},playing:{}}
+        # The actual generated native callback fixture closes the ordinary
+        # audio window, reaches a proven Perform, refreshes its empty lease,
+        # and tries to retrieve the immutable receipt during the next pump.
+        # Never substitute the later idle-only fallback for that RPC.
+        from test_hy_sr_ui_pump import HyControlCatalogTests
+        wire=HyControlCatalogTests().audio_passive_rhythm_episode('valid')
+        passive_packet=wire['returns'][-3]
+        seen,diagnostics=[],[]
+        class Native(GeneratedControlRPC):
+            def control_audio_result(self,generation,successor):
+                if self.state==playing:
+                    if passive_packet is None:return None
+                    return {**passive_packet,"generation":generation,"successor_generation":successor}
+                return {"generation":generation,"successor_generation":successor,"status":"unverified"}
+        @contextmanager
+        def left():
+            rpc=Native(offers);seen.append(rpc)
+            diagnostic={};diagnostics.append(diagnostic)
+            with self.session(rpc,diagnostic) as session:yield session
+        with _stage_hy_fixture(self,system="identity_full") as (project,game):
+            source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+            right=partial(hy_port.start_hy_authored_control_identity_port,self.godot,self.profile,game,
+                          port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=source,project=project,audio_starts=True)
+            options={**adapter._HY_CONTROL_VALUE_COMPARE,**hy_port._HY_AUDIO_COVERAGE_COMPARE}
+            options["aligned_payload_keys"]={**options["aligned_payload_keys"],"hy.audio.started":("phase","channel")}
+            report=explore(self.profile,left,right,max_depth=2,max_edges=2,prepare_right_first=True,
+                           continuous=True,report_extra_actions=True,prune_unpaired_actions=True,**options)
+        edges={row["path"]:row for row in report["results"]}
+        self.assertIn((free,play),edges,report)
+        self.assertEqual(edges[(free,play)].get("action_window_status"),"not_run",report)
+        self.assertIn([free,play],[rpc.clicks for rpc in seen],report)
+        self.assertEqual(report["status"],"not_run",report)
+        self.assertTrue(any(d.get("audio_windows_observed",0)>=1 for d in diagnostics),(report,diagnostics))
+        self.assertFalse(any(d.get("audio_windows_incomplete") for d in diagnostics),(report,diagnostics))
+
     @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
     def test_raw_shared_explorer_native_contract_all_local_config_controls(self):
         from hashlib import sha256
@@ -2115,6 +2384,206 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                         and result.stdout.splitlines().count(b"HY_OWNED_RANKING_FIELDS=PASS actions=7") == 1
                         and b"SCRIPT ERROR:" not in result.stdout and b"Parse Error:" not in result.stdout,
                         "Generated populated Ranking owned component release did not settle")
+
+    def test_raw_drag_offer_is_typed_current_panel_subset_only(self):
+        self.profile=adapter.title_profile("1"*40,control_identity=True,control_drag=True)
+        drag="tconfigmenu.speedslider"
+        offer={"generation":1,"catalog_complete":False,"candidates":[drag],
+               "state":{"scene":"config","selection":"none"},"drags":[drag],
+               "config_values":[{"name":drag,"value":37,"maximum":100,"inverse":True}]}
+        self.assertEqual(adapter._control_offer(offer),offer)
+        readback_only={k:v for k,v in offer.items() if k!="drags"}
+        self.assertEqual(adapter._control_offer(readback_only),readback_only)
+        self.assertFalse(adapter._raw_local_control(readback_only,drag))
+        self.assertTrue(adapter._raw_local_control(offer,drag))
+        for bad in ({"drags":[]},{"drags":[drag,drag]},{"drags":["tconfigmenu.unknown"]},
+                    {"drags":"bad"},{"state":{"scene":"title","selection":"none"}},
+                    {"config_values":[]},{"config_values":[{"name":drag,"value":101,"maximum":100,"inverse":True}]},
+                    {"config_values":[{"name":"tconfigmenu.unknown","value":37,"maximum":100,"inverse":True}]}):
+            with self.subTest(bad=bad),self.assertRaises(Refused):
+                adapter._control_offer({**offer,**bad})
+        with self.assertRaises(Refused):
+            adapter.title_profile("1"*40,control_drag=True)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"),"generated live Godot required")
+    def test_raw_shared_drag_current_field_values_and_real_godot_difference(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,control_drag=True)
+        initial={"bgmvslider":70,"voicevslider":100,"sevslider":100,"rearvslider":90,
+                 "speedslider":100,"mesboxslider":25,"askipslider":2000,"mainvslider":100,"keyvslider":100}
+        values={}
+        for field,before in initial.items():
+            maximum=5000 if field=="askipslider" else 100
+            inverse=field=="speedslider"
+            down,move=(maximum*3//4,maximum//4) if inverse else (maximum//4,maximum*3//4)
+            values["tconfigmenu."+field]=dict(kind="drag",before=before,down=down,move=move,
+                                             maximum=maximum,inverse=inverse)
+        opening="ttitlemenu.btnconfig"
+        # First all nine ordinary authored panel gestures; then a genuine
+        # differing native fixture readback (including direction/quantization)
+        # must be detected, not rewritten to the port's expected value.
+        for variant in ("all","different"):
+            current=values if variant=="all" else {"tconfigmenu.speedslider":
+                                                  {**values["tconfigmenu.speedslider"],"move":26}}
+            seen=[]
+            @contextmanager
+            def left():
+                rpc=GeneratedDragRPC(current)
+                seen.append(rpc)
+                with self.session(rpc) as session:
+                    yield session
+            with _stage_hy_fixture(self,system="identity_open") as (project,game):
+                source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+                right=partial(hy_port.start_hy_authored_control_identity_port,self.godot,self.profile,game,
+                              port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=source,project=project)
+                report=explore(self.profile,left,right,max_depth=2,max_edges=len(current)+2,
+                               prepare_right_first=True,continuous=True,report_extra_actions=True,
+                               prune_unpaired_actions=True,**adapter._HY_CONTROL_VALUE_COMPARE)
+            paths={(opening,)}|{(opening,name) for name in current}
+            passing={edge["path"] for edge in report["results"] if edge.get("action_window_status")=="pass"}
+            if variant=="all":
+                self.assertTrue(paths<=passing,report)
+            else:
+                self.assertTrue(any(edge["path"]==(opening,) and edge.get("action_window_status")=="not_run"
+                                    for edge in report["results"]),report)
+                self.assertTrue(any(edge["path"]==(opening,"tconfigmenu.speedslider") and edge.get("action_window_status")=="diff"
+                                    for edge in report["results"]),report)
+            self.assertTrue(set(current)<=set(name for rpc in seen for name in rpc.clicks),report)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_config_readback_without_drag_keeps_ordinary_diff_and_visible_unsupported_track(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,control_drag=True)
+        field,button="tconfigmenu.bgmvslider","tconfigmenu.bgmvbtnl"
+        values={field:dict(kind="drag",before=70,down=25,move=75,maximum=100,inverse=False)}
+        seen=[]
+        class ReadbackOnly(GeneratedDragRPC):
+            def control_view(self,diagnose=False):
+                view=super().control_view(diagnose)
+                view.pop("drags",None)
+                return view
+        @contextmanager
+        def left():
+            rpc=ReadbackOnly(values,ordinary={button:(field,68)})
+            seen.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self,system="identity_open") as (project,game):
+            source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+            right=partial(hy_port.start_hy_authored_control_identity_port,self.godot,self.profile,game,
+                          port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=source,project=project)
+            report=explore(self.profile,left,right,max_depth=2,max_edges=2,prepare_right_first=True,
+                           continuous=True,fair_branches=True,report_extra_actions=True,
+                           prune_unpaired_actions=True,**adapter._HY_CONTROL_VALUE_COMPARE)
+        config=("ttitlemenu.btnconfig",)
+        self.assertTrue(any(row["path"]==config+(button,) and row.get("action_window_status")=="diff"
+                            for row in report["results"]),report)
+        self.assertTrue(any(row.get("at")==config and row.get("kind")=="unsupported_action"
+                            and row.get("count",0)>=1 for row in report["frontier"]),report)
+        self.assertNotIn(field,[name for rpc in seen for name in rpc.clicks])
+        self.assertIn(button,[name for rpc in seen for name in rpc.clicks])
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_config_known_arrow_difference_survives_unknown_other_values(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True,control_drag=True)
+        field="tconfigmenu.bgmvslider"
+        button="tconfigmenu.bgmvbtnl"
+        values={field:dict(kind="drag",before=70,down=25,move=75,maximum=100,inverse=False)}
+        seen=[]
+        @contextmanager
+        def left():
+            # A deliberately different actual generated native scalar
+            # after a genuine ordinary button receipt, not a drag event.
+            rpc=GeneratedDragRPC(values,ordinary={button:(field,68)})
+            seen.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self,system="identity_open") as (project,game):
+            source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+            right=partial(hy_port.start_hy_authored_control_identity_port,self.godot,self.profile,game,
+                          port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=source,project=project)
+            report=explore(self.profile,left,right,max_depth=2,max_edges=2,prepare_right_first=True,
+                           continuous=True,report_extra_actions=True,prune_unpaired_actions=True,
+                           **adapter._HY_CONTROL_VALUE_COMPARE)
+        edges={row["path"]:row for row in report["results"]}
+        opening=("ttitlemenu.btnconfig",)
+        self.assertEqual(edges[opening].get("action_window_status"),"not_run",report)
+        result=edges[opening+(button,)]
+        self.assertEqual(result.get("action_window_status",result["status"]),"diff",report)
+        self.assertTrue(any(button in rpc.clicks for rpc in seen),report)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_config_and_audio_share_real_action_window_with_independent_unknown_domain(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture, HyGeneratedPortChannelTests
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile = adapter.title_profile("1"*40, control_identity=True, control_drag=True, audio_starts=True)
+        self.assertEqual(self.profile["events"], hy_port._HY_CONTROL_DRAG_AUDIO_EVENTS)
+        field, button, entry = "tconfigmenu.bgmvslider", "tconfigmenu.bgmvbtnl", "ttitlemenu.btnconfig"
+        values = {field: dict(kind="drag",before=70,down=25,move=75,maximum=100,inverse=False)}
+        cues = [{"channel":"ui_se","source":"sysserain02","phase":"before"},
+                {"channel":"ui_se","source":"sysserain03","phase":"after"}]
+        options={**adapter._HY_CONTROL_VALUE_COMPARE, **hy_port._HY_AUDIO_COVERAGE_COMPARE}
+        options["aligned_payload_keys"]={**options["aligned_payload_keys"],"hy.audio.started":("phase","channel")}
+        for case in ("config_diff", "config_unknown", "same_config"):
+            with self.subTest(case=case), _stage_hy_fixture(self,system="identity_open") as (project,game):
+                HyGeneratedPortChannelTests._generated_action_cues(game)
+                if case == "config_unknown":
+                    (game/"SR/SysSERain03.adp").unlink()
+                source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+                class NativeFixture(GeneratedDragRPC):
+                    def control_audio_result(self,generation,successor):
+                        return {"generation":generation,"successor_generation":successor,
+                                **({"status":"observed","starts":cues} if case=="config_unknown"
+                                   else {"status":"unverified"})}
+                native, live = [], []
+                @contextmanager
+                def left():
+                    rpc=NativeFixture({} if case=="config_unknown" else values,
+                                      ordinary={} if case=="config_unknown" else {button:(field,68 if case=="config_diff" else 69)})
+                    native.append(rpc)
+                    with self.session(rpc) as session:
+                        yield session
+                @contextmanager
+                def right():
+                    with hy_port.start_hy_authored_control_identity_port(self.godot,self.profile,game,
+                            port_tree=self.profile["right"]["fingerprint"],dfm_source_sha=source,
+                            project=project,audio_starts=True) as port:
+                        live.append(port)
+                        yield port
+                report=explore(self.profile,left,right,max_edges=1 if case=="config_unknown" else 2,
+                               max_depth=1 if case=="config_unknown" else 2,prepare_right_first=True,
+                               continuous=True,report_extra_actions=True,prune_unpaired_actions=True,
+                               report_event_counts=True,**options)
+                target=(entry,) if case=="config_unknown" else (entry,button)
+                edge=next(row for row in report["results"] if row["path"]==target)
+                if case=="config_unknown":
+                    self.assertEqual((edge["status"],edge["first"]["kind"],edge["first"]["event"]),
+                                     ("diff","missing_event","hy.audio.started"),report)
+                    self.assertIn({"event":"hy.audio.started","left":2,"right":1},edge["event_count_diffs"]["entries"],report)
+                    self.assertNotIn("domain_coverage",edge)
+                else:
+                    self.assertEqual(edge["domain_coverage"], {"status":"partial","entries":[{
+                        "event":"hy.audio.coverage","left":"unverified","right":"observed"}]},report)
+                    self.assertNotIn("event_count_diffs",edge)
+                    if case=="config_diff":
+                        self.assertEqual((edge["status"],edge["first"]["kind"],edge["first"]["event"]),
+                                         ("diff","wrong_payload","hy.config.value"),report)
+                        self.assertIn("value",edge["first"]["fields"])
+                    else:
+                        self.assertEqual((edge["status"],edge["first"]["kind"]),("not_run","explore_media_coverage"),report)
+                    self.assertTrue(any(button in rpc.clicks for rpc in native),report)
+                self.assertTrue(any(tuple(port.history)==target for port in live),report)
+                for port in live:
+                    port.verify_retained_close()
+                    self.assertEqual(port.proc.returncode,0)
 
     def test_fresh_click_and_successor_only_and_unknown_count(self):
         rpc, diagnostic = GeneratedControlRPC(self.offers), {}

@@ -20,10 +20,11 @@ PAYLOAD = {"schema": 1, "event": pump.RAW_EVENT, "fields": {"surface": "title", 
 _FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
-const cells = new Map(), out = {sites:[], messages:[]};
+const cells = new Map(), out = {sites:[], messages:[]}, audioHooks = new Map();
 let tear, hook, click, controlClick, controlMove, storyRelease, vmDispatch, timerId=0, clock=10000;
 const controlPointers={};
 const rhythmHooks=new Map();
+const dragHooks={};
 if (sample.traceReads) out.reads=[];
 const timers = new Map();
 function load(rows) {
@@ -57,6 +58,11 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
                 if(sample.rhythmFault==='detach_throw' && site===0x43e6c4) throw Error('private optional rhythm detach');
                 rhythmHooks.delete(site);
             }};
+        } else if ([0x419280,0x4173b4,0x4b1d6c,0x4b1df8,0x4b2d24,0x4b2e80,0x4b1438,0x4b144e].includes(site)) {
+            if (sample.audioAttach==='missing' && site===0x4173b4) return null;
+            if (sample.audioAttach==='throw' && site===0x4173b4) throw Error('private audio attach');
+            audioHooks.set(site,callbacks);
+            return {detach(){audioHooks.delete(site);(out.audioDetached??=[]).push(site);}};
         } else if (site===0x436acc) {
             storyRelease=callbacks;
         } else if (site===0x424b14) {
@@ -69,6 +75,11 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
             if (sample.pointerAttach===kind+'_missing') return null;
             controlPointers[kind]=callbacks;
             return {detach(){delete controlPointers[kind];(out.pointerDetached??=[]).push(kind);}};
+        } else if ([0x4d4bf0,0x4d4bc0,0x4d4c28].includes(site)) {
+            if (sample.dragAttach==='missing' && site===0x4d4bc0) return null;
+            if (sample.dragAttach==='throw' && site===0x4d4bc0) throw Error('private drag attach');
+            dragHooks[site]=callbacks;
+            return {detach(){delete dragHooks[site];(out.dragDetached??=[]).push(site);}};
         } else if (site===0x4d4b20) {
             controlClick=callbacks;
         } else if (site===0x443070) {
@@ -81,8 +92,10 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
             if (sample.pumpAttachThrows) throw Error('private pump attach error');
             hook=callbacks;
         }
-        return {};
+        return {detach:()=>audioHooks.delete(site)};
     },flush(){
+        if (!controlClick && ((sample.dragFlush && Object.keys(dragHooks).length) || (sample.audioFlush && audioHooks.size)))
+            throw Error('private optional media flush');
         if (sample.rhythmView && !controlClick && rhythmHooks.size && ['flush_throw','detach_throw'].includes(sample.rhythmFault))
             throw Error('private optional rhythm flush');
         if ((sample.pumpFlushThrows && hook) || (sample.clickFlush && click)
@@ -102,6 +115,7 @@ vm.runInNewContext((sample.pairedInstall && !sample.missingProbe ? probe() + '\n
     + (sample.pointer && !sample.missingPointer ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_title_pointer.js'),'utf8') : '')
     + (sample.retainedNatural ? '\n' + probe() : '')
     + (sample.controls ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_control_catalog.js'),'utf8') : '')
+    + (sample.audioStarts ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_audio_transport.js'),'utf8') : '')
     + (sample.controlProjection ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_semantic_profile.js'),'utf8') : '')
     + (sample.rhythmView ? '\n'+fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_rhythm_view.js'),'utf8') : '')
     + (sample.story ? ['hy_sr_story_wait.js','hy_sr_dispatch.js'].map(name=>'\n'+fs.readFileSync(
@@ -117,7 +131,7 @@ try {
         : [executable, null, false, false, false, false];
     // Frida 17.25.2 GumJS message-dispatcher calls exports with ...args,
     // data; the no-binary Python request supplies null as the trailing arg.
-    out.ready = sample.controls ? scope.rpc.exports.installControls(executable, null)
+    out.ready = sample.controls ? scope.rpc.exports.installControls(executable, sample.controlDrag===true, sample.audioStarts===true, null)
         : scope.rpc.exports.install(...args, null);
 } catch (err) {
     if (!sample.installDiagnostic) throw err;
@@ -133,6 +147,31 @@ function invoke(request) {
         out.returns.push('pending');
         result.then(value=>{out.returns[index]=value;});
     } else out.returns.push(result);
+}
+let pendingAudioRequest=null;
+function audioCall(event) {
+    load(event.before || []);
+    const invoke=(site,eax,edx,ecx,ret)=>{
+        const h=audioHooks.get(site), inv={context:{eax:ptr(eax),edx:ptr(edx),ecx:ptr(ecx),esp:ptr(0x700000)},
+            returnAddress:ptr(ret),threadId:event.thread ?? 17};
+        h.onEnter.call(inv);return [h,inv];
+    };
+    const leave=([h,inv],val)=>h.onLeave.call(inv,ptr(val));
+    if (event.finishRequest===true) {
+        if (!pendingAudioRequest) throw Error('no generated outstanding request');
+        leave(pendingAudioRequest,1);pendingAudioRequest=null;return;
+    }
+    const b=event.channel==='bgm', key=0x781004;
+    const request=invoke(b?0x4173b4:0x419280,0x702000,b?0:key,b?14:0,b?0x4177be:0x442e71);
+    if (event.deferRequest===true) {
+        if (pendingAudioRequest) throw Error('duplicate generated outstanding request');
+        pendingAudioRequest=request;return;
+    }
+    if (event.requestOnly!==true) {
+        const play=invoke(b?0x4b2d24:0x4b1d6c,b?0x784000:0x783000,0,0,b?0x4174df:0x4193c6);
+        if (event.unclosed!==true) leave(play,event.retval ?? 1);
+    }
+    leave(request,1);
 }
 async function runCalls() {
 if (out.ready) for (const call of sample.calls) {
@@ -161,6 +200,15 @@ if (out.ready) for (const call of sample.calls) {
         load(button.between || []);
         if (!button.unclosed) click.onLeave.call(invocation);
     }
+    for (const event of call.audioBefore || []) audioCall(event);
+    function dragEvent(event) {
+        load(event.before || []);
+        const callbacks=dragHooks[event.site], invocation={context:{eax:ptr(event.sender),esp:ptr(event.esp),
+            edx:ptr(event.edx),ecx:ptr(event.ecx)},returnAddress:ptr(event.caller),threadId:event.thread};
+        callbacks.onEnter.call(invocation);
+        load(event.between || []);
+        if (!event.unclosed) callbacks.onLeave.call(invocation);
+    }
     for (const move of call.controlMoves || []) {
         load(move.before || []);
         const y=Buffer.alloc(4);y.writeInt32LE(move.y);
@@ -169,6 +217,7 @@ if (out.ready) for (const call of sample.calls) {
             threadId:move.thread,returnAddress:ptr(move.caller)};
         controlMove.onEnter.call(invocation);
         load(move.between || []);
+        for (const event of move.drags || []) dragEvent(event);
         if (!move.unclosed) controlMove.onLeave.call(invocation,ptr(move.consumed===false?0:1));
     }
     function controlClickEvent(control) {
@@ -192,6 +241,7 @@ if (out.ready) for (const call of sample.calls) {
         if (!edge.unclosed) callback.onLeave.call(invocation,ptr(edge.consumed===false?0:1));
     }
     for (const control of call.controlClicks || []) controlClickEvent(control);
+    for (const event of call.drags || []) dragEvent(event);
     for (const [callbacks, occurrences] of [[storyRelease,call.storyReleases],[vmDispatch,call.dispatches]]) {
         for (const event of occurrences || []) {
             load(event.before || []);
@@ -201,6 +251,20 @@ if (out.ready) for (const call of sample.calls) {
             load(event.between || []);
             if (!event.unclosed) callbacks.onLeave.call(invocation);
         }
+    }
+    for (const event of call.audioAfter || []) audioCall(event);
+    if (call.rhythmPaint) {
+        // The same generated native callbacks used by the independently
+        // closed rhythm fixture; no chart/audio data and no fake paint result.
+        const invoke=(site,registers,caller,thread=17)=>{
+            const h=rhythmHooks.get(site), inv={context:Object.fromEntries(
+                Object.entries(registers).map(([k,v])=>[k,ptr(v)])),returnAddress:ptr(caller),threadId:thread};
+            h.onEnter.call(inv);return (value=1)=>h.onLeave.call(inv,ptr(value));
+        };
+        invoke(0x43e6c4,{eax:0x760000,edx:3},0x41b6ab,call.rhythmPaint==='foreign_update'?18:17)();
+        const compose=invoke(0x4db194,{eax:0x704000,edx:0x768000,ebp:0x76a100},0x41a223);
+        invoke(0x43f17c,{eax:0x760000,edx:0x767000,ecx:0x768000,esp:0x76b100},0x4d4dfa)();
+        compose(call.rhythmPaint==='failed_compose'?0:1);
     }
     for (const request of call.afterClick || []) invoke(request);
     load(call.between || []);
@@ -2331,7 +2395,7 @@ def _ctl_edge(kind, x=70, y=51, **overrides):
                      caller={'down':0x416d8e,'up':0x416daf}[kind],thread=17),**overrides)
 
 
-def _ctl_pump(*rows, clicks=(), moves=None, during=(), afterClick=(), **knobs):
+def _ctl_pump(*rows, clicks=(), moves=None, drags=(), during=(), afterClick=(), **knobs):
     if moves is None:
         # The historical fixture marked an intended move with two rendered
         # cursor fields. Emit the actual queued root move in the fixture;
@@ -2340,8 +2404,257 @@ def _ctl_pump(*rows, clicks=(), moves=None, during=(), afterClick=(), **knobs):
         if HYP+0x32c in before_close and HYP+0x330 in before_close:
             x,y = (struct.unpack('<i',bytes(before_close[p]))[0] for p in (HYP+0x32c,HYP+0x330))
             moves = (_ctl_move(x,y,between=knobs['between']),)
-    return dict(census_call(*rows, **knobs), controlClicks=clicks, controlMoves=moves or (),
+    return dict(census_call(*rows, **knobs), controlClicks=clicks, controlMoves=moves or (),drags=drags,
                 during=during, afterClick=afterClick)
+
+
+# Exact published callback pairs and writer offsets from static UI
+# evidence; generated independent memory and ABI registers, no PE input.
+_SLIDER_SPECS = (
+    (0x60,'BGMVSlider',0x44776c,0x44778c,HYP+0x4a8,100,False),
+    (0x70,'VoiceVSlider',0x447808,0x447828,HYP+0x4b0,100,False),
+    (0x80,'SEVSlider',0x4478a4,0x4478c4,HYP+0x4b8,100,False),
+    (0x90,'RearVSlider',0x447940,0x447960,HYP+0x4c8,100,False),
+    (0xb8,'SpeedSlider',0x447ab8,0x447adc,0x5fd10c,100,True),
+    (0xc8,'MesBoxSlider',0x447c10,0x447c30,0x5fd104,100,False),
+    (0xd8,'ASkipSlider',0x447cd0,0x447cf0,0x5fd110,5000,False),
+    (0xfc,'MainVSlider',0x447e28,0x447e48,0x5fd118,100,False),
+    (0x10c,'KeyVSlider',0x447ec4,0x447ee4,0x5fd11c,100,False),
+)
+_SLIDER_FORM, _SLIDER_PANEL, _SLIDER_VEC = 0x735000,0x736000,0x737000
+_SLIDER_CONTROLS = tuple(0x740000+i*0x1000 for i in range(9))
+
+
+def _slider_sample():
+    vmt=0x58bb64
+    rows=_ctl_sample()+census_memory()+_ctl_rtti(_SLIDER_FORM,vmt,'TConfigMenu',
+                    tuple((o,n) for o,n,*_ in _SLIDER_SPECS),_SLIDER_SPECS[0][2])
+    rows += [(vmt-0x28,u32(0x168)),(vmt+0x540,u32(0x5c9d20)),
+             (0x5c9d20-0x4c,u32(0x5c9d20)),(0x5c9d20-0x28,u32(0x148)),
+             (0x5dc768,u32(0x58b354)),(0x58b354,u32(_SLIDER_FORM)),(_SLIDER_FORM+0x50,u32(_SLIDER_PANEL)),
+             (0x5c9d20+0x48,u32(0x4d4bf0)),(0x5c9d20+0x44,u32(0x4d4bc0)),(0x5c9d20+0x4c,u32(0x4d4c28)),
+             (0x4d87e0,[0xff,0x53,0x48]),(0x4d8330,[0xff,0x53,0x44]),(0x4d8899,[0xff,0x53,0x4c])]
+    rows += component(ROOT,0x5c9d20,0,(0,0,640,480),children=(ROOT_MEMBERS,_SLIDER_PANEL))
+    rows += component(_SLIDER_PANEL,0x5c9d20,ROOT,(0,0,640,480),children=(_SLIDER_VEC,*_SLIDER_CONTROLS))
+    rows += [(ROOT+0x27,[0,0]),(_SLIDER_PANEL+0x27,[0,0]),(ROOT+0x58,u32(0)),(_SLIDER_PANEL+0x58,u32(0))]
+    methods=bytearray(struct.pack('<H',2*len(_SLIDER_SPECS)))
+    for i,(offset,field,down,move,store,maximum,inverse) in enumerate(_SLIDER_SPECS):
+        sender=_SLIDER_CONTROLS[i]
+        for addr,suffix in ((down,'MouseDown'),(move,'MouseMove')):
+            name=(field+suffix).encode('ascii')
+            method=struct.pack('<I',addr)+bytes([len(name)])+name
+            methods+=struct.pack('<H',len(method)+2)+method
+        rows += component(sender,0x5c9d20,_SLIDER_PANEL,(40,30+i*40,117,15),children=(0,))
+        initial=maximum//2
+        rows += [(sender+0x28,[0]),(sender+0x51,[0]),(sender+0x58,u32(0)),(_SLIDER_FORM+offset,u32(sender)),
+                 (sender+0xe0,u32(down)),(sender+0xe4,u32(_SLIDER_FORM)),
+                 (sender+0xd8,u32(move)),(sender+0xdc,u32(_SLIDER_FORM)),
+                 (sender+0xe8,u32(0)),(sender+0xec,u32(0)),(sender+0xb0,u32(0)),
+                 (store,u32(initial)),(sender+0xc,u32(maximum-initial if inverse else initial))]
+    # The generated table does not overlap the generated class-name token.
+    method_table=0x58bb64+0xa00
+    rows += [(vmt-0x34,u32(method_table)),(method_table,list(methods))]
+    return rows
+
+
+@unittest.skipUnless(shutil.which('node'), 'Node is required for native pump controls')
+class HySliderCatalogTests(unittest.TestCase):
+    def run_drag(self, *steps, rows=()):
+        return run(*steps,controls=True,controlProjection=True,controlDrag=True,rows=_slider_sample()+list(rows))
+
+    @staticmethod
+    def lease(i):
+        sender=_SLIDER_CONTROLS[i];name='tconfigmenu.'+_SLIDER_SPECS[i][1].lower()
+        return (_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+                _ctl_rpc('watchControlClick',1,name),_ctl_pump(),_ctl_rpc('controlPoint',1),
+                _ctl_pump(between=((ROOT+0x58,u32(_SLIDER_PANEL)),(_SLIDER_PANEL+0x58,u32(sender)),
+                                   (HYP+0x32c,u32(71)),(HYP+0x330,u32(37+i*40)))),
+                _ctl_rpc('controlHit',1))
+
+    @staticmethod
+    def event(i,phase,**override):
+        sender=_SLIDER_CONTROLS[i]
+        _,_,_,_,store,maximum,inverse=_SLIDER_SPECS[i]
+        phase_info={"down":(0x4d4bf0,0x4d87e3,0,8,31),
+                    "move":(0x4d4bc0,0x4d8333,8,85,85),
+                    "up": (0x4d4c28,0x4d889c,0,0,85)}
+        site,caller,edx,ecx,x=phase_info[phase]
+        held=phase!='up'
+        captures=tuple((p+0x54,u32(sender if held else 0)) for p in (ROOT,_SLIDER_PANEL,sender))
+        before=(*captures,(sender+0x51,[int(held)]),(STACK+4,u32(7)),(STACK+8,u32(x)))
+        value=(maximum//4 if phase=='down' else maximum*3//4)
+        stored=maximum-value if inverse else value
+        between=((store,u32(stored)),(sender+0xc,u32(maximum-stored if inverse else stored))) if held else ()
+        return {**dict(site=site,caller=caller,sender=sender,esp=STACK,edx=edx,ecx=ecx,thread=17,
+                       before=before,between=between),**override}
+
+    @staticmethod
+    def drag_pump(i,stage,event):
+        if stage=='move':
+            return _ctl_pump(moves=(_ctl_move(125,37+i*40,drags=[event]),))
+        return _ctl_pump(drags=[event])
+
+    def test_all_nine_native_panel_pairs_close_actual_held_gesture(self):
+        for i,(_,field,_,_,_,maximum,inverse) in enumerate(_SLIDER_SPECS):
+            with self.subTest(field=field):
+                action='tconfigmenu.'+field.lower()
+                got=self.run_drag(*self.lease(i),_ctl_pump(drags=[self.event(i,'down')]),
+                    _ctl_rpc('controlDragPhase',1,'pressed'),self.drag_pump(i,'move',self.event(i,'move')),
+                    _ctl_rpc('controlDragPhase',1,'moved'),_ctl_pump(drags=[self.event(i,'up')]),
+                    _ctl_rpc('controlClickResult'),_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'))
+                self.assertTrue(got['ready'])
+                self.assertEqual(set(got['sites']),{0x4d4b20,0x4d4bf0,0x4d4bc0,0x4d4c28,0x4d82e4,0x4d8408,0x4d8800,PUMP})
+                self.assertEqual(len(got['returns'][1]['drags']),9)
+                before=next(row for row in got['returns'][1]['config_values'] if row['name']==action)
+                self.assertEqual(before,dict(name=action,value=maximum//2,maximum=maximum,inverse=inverse))
+                self.assertEqual(got['returns'][3]['point'],[71,37+i*40])
+                self.assertEqual(got['returns'][3]['drag_point'],[125,37+i*40])
+                self.assertEqual(got['returns'][4:7],[True,True,True])
+                values=dict(kind='drag',before=maximum//2,down=maximum*3//4 if inverse else maximum//4,
+                            move=maximum//4 if inverse else maximum*3//4,maximum=maximum,inverse=inverse)
+                self.assertEqual(got['returns'][7],dict(id=action,generation=1,status='native_drag_observed',
+                                                          host_attributed=False,successor='unobserved',values=values))
+                self.assertEqual(got['returns'][-1]['generation'],2)
+                after=next(row for row in got['returns'][-1]['config_values'] if row['name']==action)
+                self.assertEqual(after,dict(name=action,value=values['move'],maximum=maximum,inverse=inverse))
+
+    def test_slider_audio_anchors_actual_down_and_fresh_closed_config_successor(self):
+        before = {"channel":"ui_se","source":"syssefixture","phase":"before"}
+        after = {"channel":"bgm","source":"track14","phase":"after"}
+        for bad in (False, True):
+            with self.subTest(bad=bad):
+                down=dict(_ctl_pump(drags=[self.event(0,"down")]),
+                          audioBefore=[{"retval":0 if bad else 1}],audioAfter=[{"channel":"bgm"}])
+                got=run(*self.lease(0),down,_ctl_rpc("controlDragPhase",1,"pressed"),
+                        self.drag_pump(0,"move",self.event(0,"move")),_ctl_rpc("controlDragPhase",1,"moved"),
+                        _ctl_pump(drags=[self.event(0,"up")]),_ctl_rpc("controlClickResult"),
+                        _ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"),
+                        _ctl_rpc("controlAudioResult",1,2),_ctl_rpc("controlAudioResult",1,2),
+                        controls=True,controlProjection=True,controlDrag=True,audioStarts=True,
+                        rows=_slider_sample()+_audio_control_memory())
+                self.assertTrue(got["ready"],got)
+                self.assertEqual(got["returns"][-3]["generation"],2,got)
+                self.assertEqual(got["returns"][-2], {"generation":1,"successor_generation":2,
+                    **({"status":"unverified"} if bad else {"status":"observed","starts":[before,after]})},got)
+                self.assertIsNone(got["returns"][-1],got)
+                self.assertEqual(got["returns"][7]["status"],"native_drag_observed",got)
+
+    def test_unavailable_optional_drag_keeps_all_typed_readback_ids_and_no_click_authority(self):
+        action='tconfigmenu.bgmvslider'
+        for settings,mutated,detached in (({},[(0x4d87e0,[0])],[]),
+            ({'dragAttach':'missing'},[],[0x4d4bf0]),({'dragAttach':'throw'},[],[0x4d4bf0]),
+            ({'dragFlush':True},[],[0x4d4bf0,0x4d4bc0,0x4d4c28])):
+            with self.subTest(settings=settings,mutated=mutated):
+                out=run(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+                    _ctl_rpc('watchControlClick',1,action),controls=True,controlProjection=True,controlDrag=True,
+                    rows=_slider_sample()+mutated,**settings)
+                self.assertTrue(out['ready'],out)
+                self.assertEqual(out.get('dragDetached',[]),detached,out)
+                view=out['returns'][1]
+                self.assertEqual(len(view['candidates']),9,out)
+                self.assertEqual(len(view['config_values']),9,out)
+                self.assertNotIn('drags',view,out)
+                self.assertFalse(out['returns'][-1],out)
+                self.assertEqual(next(x for x in view['config_values'] if x['name']==action)['value'],50)
+
+    def test_drag_leaf_move_without_exact_ordinary_root_motion_is_not_consumed(self):
+        for move in (_ctl_pump(drags=[self.event(0,'move')]),
+                     _ctl_pump(moves=(_ctl_move(126,37,drags=[self.event(0,'move')]),)),
+                     _ctl_pump(moves=(_ctl_move(125,37,drags=[self.event(0,'move')],consumed=False),))):
+            with self.subTest(move=move):
+                out=self.run_drag(*self.lease(0),_ctl_pump(drags=[self.event(0,'down')]),move,
+                    _ctl_rpc('controlDragPhase',1,'moved'),_ctl_pump(drags=[self.event(0,'up')]),
+                    _ctl_rpc('controlClickResult'))
+                self.assertEqual(out['returns'][-2:],[False,None],out)
+
+    def test_drag_wrong_dispatch_or_capture_cannot_become_click_or_value(self):
+        for phase,mutation in (('down',{'caller':0x4d889c}),('down',{'unclosed':True}),
+                               ('move',{'caller':0x4d83f8}),('move',{'edx':0}),('move',{'thread':18}),
+                               ('up',{'caller':0x4d8d38}),('up',{'unclosed':True})):
+            with self.subTest(phase=phase,mutation=mutation):
+                events=[]
+                for stage in ('down','move','up'):
+                    event=self.event(0,stage)
+                    if stage==phase:event.update(mutation)
+                    events.append(self.drag_pump(0,stage,event))
+                got=self.run_drag(*self.lease(0),*events,_ctl_rpc('controlClickResult'))
+                self.assertIsNone(got['returns'][-1])
+        # A valid bridge alone cannot stand in for the selected captured
+        # leaf, its exact local coordinates or one closed dispatch.
+        down=self.event(0,'down')
+        bad_capture=dict(down,before=(*down['before'],(ROOT+0x54,u32(_SLIDER_CONTROLS[1]))))
+        bad_point=dict(down,before=(*down['before'],(STACK+8,u32(32))))
+        for calls in ((bad_capture,),(bad_point,),(down,down)):
+            with self.subTest(calls=len(calls),before=calls[0]['before'][-1]):
+                got=self.run_drag(*self.lease(0),_ctl_pump(drags=calls),
+                    self.drag_pump(0,'move',self.event(0,'move')),_ctl_pump(drags=[self.event(0,'up')]),
+                    _ctl_rpc('controlClickResult'))
+                self.assertIsNone(got['returns'][-1])
+        # Both published method pairs and actual readback are required.
+        for update in (((_SLIDER_CONTROLS[0]+0xdc,u32(0)),),((_SLIDER_CONTROLS[0]+0xc,u32(99)),)):
+            got=self.run_drag(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),rows=update)
+            self.assertNotIn('tconfigmenu.bgmvslider',got['returns'][-1]['candidates'])
+
+
+    def test_drag_closed_stationary_readback_is_an_observable_difference(self):
+        # Never replace a valid readback by the requested pointer value.
+        # A broken callback could consume a genuine gesture yet keep its
+        # initial value. The shared explorer needs that difference.
+        sender=_SLIDER_CONTROLS[0]
+        store=_SLIDER_SPECS[0][4]
+        unchanged=((store,u32(50)),(sender+0xc,u32(50)))
+        got=self.run_drag(*self.lease(0),
+            _ctl_pump(drags=[self.event(0,'down',between=unchanged)]),
+            _ctl_rpc('controlDragPhase',1,'pressed'),
+            self.drag_pump(0,'move',self.event(0,'move',between=unchanged)),
+            _ctl_rpc('controlDragPhase',1,'moved'),
+            _ctl_pump(drags=[self.event(0,'up')]),_ctl_rpc('controlClickResult'))
+        self.assertEqual(got['returns'][-1]['values'],
+            dict(kind='drag',before=50,down=50,move=50,maximum=100,inverse=False))
+
+
+def _audio_control_memory():
+    pins = [(0x419280,'558bec83c4cc535657'),(0x4173b4,'558bec83c4d0535657'),
+        (0x4b1d6c,'538bd851881424'),(0x4b1df8,'538bd88a432484'),(0x4b2d24,'538bd856518814248a'),
+        (0x4b2e80,'558bec83c4d8535657'),(0x4b1438,'518a502484d275'),
+        (0x4b144b,'ff502485c07d0433c05ac3'),(0x4b0cd2,'89583885db74'),
+        (0x4b1d99,'ff513085c07d0533c0'),(0x4b1de7,'ff513085c07d0533c0'),
+        (0x4b2e21,'ff513085c07d0433c0'),(0x4b1e1a,'ff514885c07d0433c0'),
+        (0x4b1e3a,'ff514885c07d0433c0'),(0x4b2ef0,'ff514885c07d1533c0'),
+        (0x41932c,'ff513c8845d3'),(0x4193c3,'ff513c8845d3'),(0x4174dc,'ff513c8845d3'),
+        (0x4b1db5,'ff52408bc3e8'),(0x4b2d4c,'ff52408bc3e8')]
+    rows = [(p,list(bytes.fromhex(h))) for p,h in pins]
+    for v,size,play,stop in [(0x5c3618,0x70,0x4b1d6c,0x4b1df8),(0x5c36bc,0x78,0x4b1d6c,0x4b1df8),
+                            (0x5c34d0,0x250,0x4b2d24,0x4b2e80),(0x5c3574,0x258,0x4b2d24,0x4b2e80)]:
+        rows += [(v-0x4c,u32(v)),(v-0x28,u32(size)),(v+0x3c,u32(play)),(v+0x40,u32(stop))]
+    rows += [(HYP+off,u32(0)) for off in (0x3a0,0x3a4,0x3a8,0x3c8,0x3d8,0x3e8,0x400,0x404,0x408,0x41c)]
+    rows += [(HYP+0x4d4,u32(0x782000)),(0x782000,u32(0x5c33a4)),
+        (HYP+0x41c,u32(0x783000)),(HYP+0x3a4,u32(0x784000)),
+        (0x781000,u32(16)),(0x781004,list(b'SysSEFixture.adp'))]
+    for p,typ in [(0x783000,0x5c3618),(0x784000,0x5c34d0)]:
+        rows += [(p,u32(typ)),(p+0x24,[1]),(p+0x38,u32(0x782000)),(p+0x3c,u32(0x785000))]
+    return rows
+
+
+def _audio_rhythm_fixture():
+    """Generated typed Perform successor, independent of audio/ordinary click."""
+    unit,panel,sheet,scratch,vector,fp,sp=0x760000,0x766000,0x767000,0x768000,0x769000,0x76a100,0x76b100
+    pins=[(address,list(bytes.fromhex(code))) for address,code in (
+        (0x43e6c4,'558bec83c4c45356578bfa8bd8'), (0x4db194,'558bec81c404feffff5356578955908bd8'),
+        (0x43f17c,'558bec81c45cffffff535657894df48955f8'), (0x41b6a5,'ff9380040000'),
+        (0x41a21e,'e8710f0c00'), (0x4d4df4,'ff9340010000'))]
+    pins.append((0x5c9d20+0x78,u32(0x4d4dc4)))
+    active=[(0x5dc750,u32(0x5882d0)),(0x5882d0,u32(unit)),(unit,u32(0x589a78)),
+        (unit+0x135,[3]),(unit+0x238,u32(0)),(unit+0x50,u32(panel)),(unit+0xa8,u32(sheet)),
+        (unit+0x229,list(b'SR01')),(HYP+0x480,u32(0x43e6c4)),(HYP+0x484,u32(unit)),
+        (HYP+0x31c,u32(scratch)),(ROOT_MEMBERS,u32(panel)),
+        (sheet+0x140,u32(0x43f17c)),(sheet+0x144,u32(unit)),
+        (scratch+0x34,[1]),(scratch+0x38,u32(640)),(scratch+0x3c,u32(480)),
+        (scratch+0x42,[0,1]),(scratch+0x44,u32(1)),(fp-0x98,u32(HYP)),(fp-0xa4,u32(scratch))]
+    active+=component(panel,0x5c9d20,ROOT,(0,0,640,480),children=(vector,sheet))
+    active+=component(sheet,0x5c9d20,panel,(0,300,477,180),children=(0,))
+    active += [(sp+4+4*i,u32(value)) for i,value in enumerate((50,100,3,4,5,6))]
+    return pins,active
 
 
 @unittest.skipUnless(shutil.which('node'), 'Node is required for native pump controls')
@@ -2357,6 +2670,138 @@ class HyControlCatalogTests(unittest.TestCase):
         return (_ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'),
                 _ctl_rpc('watchControlClick',1,id), _ctl_rpc('controlPoint',1), _ctl_pump(), _ctl_rpc('controlPoint',1),
                 _ctl_rpc('controlHit',1), _ctl_pump(between=self._beta_hit), _ctl_rpc('controlHit',1))
+
+    def test_owned_audio_start_window_real_hooks_and_fresh_successor(self):
+        before = {"channel":"ui_se","source":"syssefixture","phase":"before"}
+        after = {"channel":"bgm","source":"track14","phase":"after"}
+        for case in ("match", "empty", "unknown", "foreign", "unclosed", "failure", "stale"):
+            with self.subTest(case=case):
+                hover = [] if case=="empty" else [{"thread":18 if case=="foreign" else 17,
+                    "retval":0 if case=="failure" else 1, "unclosed":case=="unclosed",
+                    "before":[(0x781000,u32(16)),(0x781004,list(b'UnknownCueXX.adp'))] if case=="unknown" else []}]
+                click = dict(_ctl_pump(clicks=(_ctl_click(),), between=((ROOT_MEMBERS,u32(FORM_PANEL_B)),)),
+                    audioBefore=hover, audioAfter=[] if case=="empty" else [{"channel":"bgm"}])
+                result = run(*self.watch(), click, _ctl_rpc('controlClickResult'),
+                    _ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'),
+                    _ctl_rpc('controlAudioResult',1,1 if case=="stale" else 2),
+                    _ctl_rpc('controlAudioResult',1,2), _ctl_rpc('controlAudioResult',1,2),
+                    controls=True,audioStarts=True, rows=_ctl_sample()+_audio_control_memory())
+                self.assertTrue(result['ready'], result)
+                got=result['returns'][-3:]
+                expected={"generation":1,"successor_generation":2}
+                if case in ("match", "empty", "stale"):
+                    expected.update(status="observed",starts=[] if case=="empty" else [before,after])
+                else: expected.update(status="unverified")
+                self.assertEqual(got, [None,expected,None] if case=="stale" else [expected,None,None],result)
+
+    def audio_passive_rhythm_episode(self, case="valid"):
+        pins,active=_audio_rhythm_fixture()
+        # Close an ordinary actual callback, then a separately proven native
+        # Perform paint. Refresh the retained empty generation on its next
+        # real paint before the final immutable audio packet is requested.
+        click=dict(_ctl_pump(clicks=(_ctl_click(),),between=active),
+                   audioBefore=[{"retval":0}] if case=='unverified' else [{}],audioAfter=[{"channel":"bgm"}])
+        action=({"advance":5000},_ctl_pump(between=active)) if case=='incomplete' else (click,)
+        earlier=(_ctl_rpc('controlAudioResult',1,2),) if case=='queued' else ()
+        def paint(mode=True, **knobs): return dict(_ctl_pump(**knobs),rhythmPaint=mode)
+        steps=[*self.watch(),*action,_ctl_rpc('controlClickResult'),_ctl_rpc('requestControlView'),
+            paint(),_ctl_rpc('controlView'),
+            paint(during=(_ctl_rpc('requestControlView',2),*earlier)),
+            _ctl_rpc('controlView'),paint(),_ctl_rpc('controlView')]
+        result=_ctl_rpc('controlAudioResult',1,2)
+        if case in ('valid','queued','unverified'):
+            steps += [paint(during=(_ctl_rpc('controlAudioResult',2,2),result,result),
+                               audioAfter=[{"channel":"bgm"}]),result]
+        elif case in ('bad','foreign_update'):
+            steps += [paint('failed_compose' if case=='bad' else 'foreign_update',afterClick=(result,)),result]
+        elif case=='foreign':
+            steps += [dict(_ctl_pump(during=(result,)),thread=18),result]
+        elif case=='stale':
+            steps += [paint(during=(_ctl_rpc('controlAudioResult',1,3),)),result]
+        elif case=='incomplete':
+            steps += [paint(during=(result,)),result]
+        elif case=='new_generation':
+            steps += [_ctl_rpc('requestControlView'),paint(during=(result,)),_ctl_rpc('controlView'),result]
+        else: raise AssertionError(case)
+        return run(*steps,controls=True,controlDrag=True,audioStarts=True,rhythmView=True,
+                   rows=_ctl_sample()+_audio_control_memory()+pins)
+
+    def test_immutable_audio_receipt_is_not_starved_by_retained_passive_rhythm(self):
+        expected=dict(generation=1,successor_generation=2,status='observed',starts=[
+            {'channel':'ui_se','source':'syssefixture','phase':'before'},
+            {'channel':'bgm','source':'track14','phase':'after'}])
+        state=dict(generation=2,candidates=[],catalog_complete=False,state=dict(scene='rhythm_ready',selection='SR01'))
+        for case in ('valid','queued','unverified','bad','foreign','foreign_update','stale','incomplete','new_generation'):
+            with self.subTest(case=case):
+                out=self.audio_passive_rhythm_episode(case)
+                self.assertTrue(out['ready'],out)
+                self.assertIn(state,out['returns'],out)
+                if case in ('valid','queued'):
+                    self.assertEqual(out['returns'][-4:],[None,expected,None,None],out)
+                elif case=='unverified':
+                    self.assertEqual(out['returns'][-4:],[None,dict(generation=1,successor_generation=2,status='unverified'),None,None],out)
+                elif case in ('bad','foreign','foreign_update'):
+                    self.assertEqual(out['returns'][-2:],[None,None],out)
+                elif case=='new_generation':
+                    self.assertEqual(out['returns'][-4:],[True,None,{**state,'generation':3},None],out)
+                elif case=='incomplete':
+                    self.assertEqual(out['returns'][-2:],[None,dict(generation=1,successor_generation=2,status='incomplete')],out)
+                else:
+                    self.assertEqual(out['returns'][-2:],[None,expected],out)
+                if case=='queued': self.assertIsNone(out['returns'][-7],out)
+
+    def test_optional_audio_observer_failure_and_missing_manager_do_not_veto_click(self):
+        cases=[("anchor",{},[(0x4b1d99,[0])]),("attach",{"audioAttach":"missing"},[]),
+               ("throw",{"audioAttach":"throw"},[]),("flush",{"audioFlush":True},[]),
+               ("manager",{},[(HYP+0x4d4,u32(0))])]
+        for label,settings,mutation in cases:
+            with self.subTest(label=label):
+                out=run(*self.watch(),_ctl_pump(clicks=(_ctl_click(),),between=((ROOT_MEMBERS,u32(FORM_PANEL_B)),)),
+                    _ctl_rpc('controlClickResult'),_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+                    _ctl_rpc('controlAudioResult',1,2),controls=True,audioStarts=True,
+                    rows=_ctl_sample()+_audio_control_memory()+mutation,**settings)
+                self.assertTrue(out['ready'],out)
+                self.assertEqual(out['returns'][-4]['status'],'native_click_observed',out)
+                self.assertEqual(out['returns'][-1],dict(generation=1,successor_generation=2,status='unverified'),out)
+
+    def test_audio_manager_change_and_later_idle_play_cannot_forge_closed_receipt(self):
+        for case in ("replacement","restored","late"):
+            with self.subTest(case=case):
+                replacement=((0x786000,u32(0x5c33a4)),(HYP+0x4d4,u32(0x786000)))
+                restore=((HYP+0x4d4,u32(0x782000)),)
+                click=_ctl_pump(clicks=(_ctl_click(),),between=((ROOT_MEMBERS,u32(FORM_PANEL_B)),))
+                if case=="replacement":click["between"]=(*click['between'],*replacement)
+                if case=="restored":
+                    click['audioBefore']=[{"before":replacement}]
+                    click['audioAfter']=[{"channel":"bgm","before":restore}]
+                late=dict(_ctl_pump(),audioAfter=[{"channel":"bgm"}]) if case=="late" else _ctl_pump()
+                out=run(*self.watch(),click,_ctl_rpc('controlClickResult'),_ctl_rpc('requestControlView'),
+                        _ctl_pump(),_ctl_rpc('controlView'),late,_ctl_rpc('controlAudioResult',1,2),
+                        controls=True,audioStarts=True,rows=_ctl_sample()+_audio_control_memory())
+                expected=dict(generation=1,successor_generation=2,status='observed',starts=[]) if case=='late' \
+                         else dict(generation=1,successor_generation=2,status='unverified')
+                self.assertEqual(out['returns'][-1],expected,out)
+
+    def test_request_crossing_closed_arm_cannot_certify_empty_start_window(self):
+        watch=list(self.watch())
+        # Independently generated request begins after watch but before
+        # the closed native arm and returns later without any Play.
+        watch[5]=dict(watch[5],audioBefore=[{"deferRequest":True}])
+        watch[8]=dict(watch[8],audioBefore=[{"finishRequest":True}])
+        out=run(*watch,_ctl_pump(clicks=(_ctl_click(),),between=((ROOT_MEMBERS,u32(FORM_PANEL_B)),)),
+            _ctl_rpc('controlClickResult'),_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_rpc('controlAudioResult',1,2),controls=True,audioStarts=True,rows=_ctl_sample()+_audio_control_memory())
+        self.assertEqual(out['returns'][-4]['status'],'native_click_observed',out)
+        self.assertEqual(out['returns'][-1],dict(generation=1,successor_generation=2,status='unverified'),out)
+
+    def test_audio_unknown_cannot_qualify_without_a_consumed_action(self):
+        got=run(*self.watch(), {"advance":5000}, _ctl_pump(), _ctl_rpc("controlClickResult"),
+                _ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"),
+                _ctl_rpc("controlAudioResult",1,2),controls=True,audioStarts=True,
+                rows=_ctl_sample()+_audio_control_memory())
+        self.assertTrue(got["ready"],got)
+        self.assertIsNone(got["returns"][-4],got)
+        self.assertEqual(got["returns"][-1],{"generation":1,"successor_generation":2,"status":"incomplete"},got)
 
     def test_two_live_views_and_shared_callback_single_sender(self):
         got = self.run_controls(*self.watch(), _ctl_pump(clicks=(_ctl_click(),),
@@ -3184,7 +3629,8 @@ class HyControlCatalogTests(unittest.TestCase):
             script.exports_sync.install.assert_not_called()
             device.kill.assert_called_once_with(device.spawn.return_value)
             source = session.create_script.call_args.args[0]
-            self.assertIn('function hySrControlCatalog()',source)
+            self.assertIn('function hySrControlCatalog(dragEnabled = false, audioStarts = false)',source)
+            self.assertNotIn('function hySrAudioTransport',source)
             self.assertIn('function hySrSemanticState(view)',source)
             self.assertIn('function hySrStoryWaitProfile(m)',source)
             self.assertIn('function hySrDispatchProvider(hooks = null)',source)
@@ -3193,6 +3639,19 @@ class HyControlCatalogTests(unittest.TestCase):
             with capture.owned_hy_child(device,cwd,exe,RuntimeError,progress=lambda _:None,
                                         ui_only=True,pointer_title=True,control_catalog=True):
                 self.fail('mixed scope must refuse before spawn')
+        device.spawn.assert_not_called()
+        # Drag is explicit within the same authenticated native catalog.
+        device.reset_mock()
+        with patch.object(capture,'verified_game',return_value=(cwd,exe)):
+            with capture.owned_hy_child(device,cwd,exe,RuntimeError,progress=lambda _:None,
+                                        ui_only=True,control_catalog=True,control_drag=True):
+                pass
+            script.exports_sync.install_controls.assert_called_once_with(str(exe),True)
+        device.reset_mock()
+        with self.assertRaises(capture.NativeLaunchRefused):
+            with capture.owned_hy_child(device,cwd,exe,RuntimeError,progress=lambda _:None,
+                                        ui_only=True,control_drag=True):
+                self.fail('drag without native catalog must refuse')
         device.spawn.assert_not_called()
 
     def test_malformed_binary_anchor_is_not_hooked(self):
@@ -3246,14 +3705,15 @@ def _story_memory():
 @unittest.skipUnless(shutil.which('node'), 'Node is required for generated Hy story catalog controls')
 class HyStoryCatalogTests(unittest.TestCase):
     title_id='ttitlemenu.btnstart'
-    def run_catalog(self,*steps,rows=()):
+    def run_catalog(self,*steps,rows=(),audio_starts=False):
         title = census_memory() + _ctl_rtti(TITLE,0x58a4e4,'TTitleMenu',
                 ((0x58,'BtnStart'),(0x68,'BtnFreePlay')),SHARED_HANDLER) + [
             (MENU+0x28,[0]),(MENU+0x58,u32(0)),(RANK+0x28,[0]),(RANK+0x34,u32(0)),(RANK+0x38,u32(0)),
             (START+0xb0,u32(SHARED_HANDLER)),(FREE+0xb0,u32(SHARED_HANDLER)),
         ]
-        return run(*steps,controls=True,controlProjection=True,story=True,
-                   rows=_ctl_sample()+title+[(p,list(bytes.fromhex(h))) for p,h in _STORY_PINS]+list(rows))
+        return run(*steps,controls=True,controlProjection=True,story=True,audioStarts=audio_starts,
+                   rows=_ctl_sample()+title+[(p,list(bytes.fromhex(h))) for p,h in _STORY_PINS]
+                   +(_audio_control_memory() if audio_starts else [])+list(rows))
 
     def title_to_story(self,*rows):
         return (_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
@@ -3318,6 +3778,17 @@ class HyStoryCatalogTests(unittest.TestCase):
                                  (HYP+0x388,u32(1)),(at,good))),),between=((HYP+0x388,u32(0)),)),
                     _ctl_rpc('controlHit',2))
                 self.assertFalse(got['returns'][-1])
+
+    def test_audio_start_phase_anchors_actual_story_release_then_dispatch_successor(self):
+        release=dict(self.release_dispatch(),audioBefore=[{}],audioAfter=[{"channel":"bgm"}])
+        got=self.run_catalog(*self.title_to_story(),_ctl_rpc('controlAudioResult',1,2),
+            *self.watch_story(),release,_ctl_pump(),_ctl_rpc('controlClickResult'),
+            _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_rpc('controlAudioResult',2,3),audio_starts=True)
+        self.assertTrue(got['ready'],got)
+        self.assertEqual(got['returns'][-1],{"generation":2,"successor_generation":3,"status":"observed","starts":[
+            {"channel":"ui_se","source":"syssefixture","phase":"before"},
+            {"channel":"bgm","source":"track14","phase":"after"}]},got)
 
     def test_story_reveal_auto_and_stale_dispatch_remain_unknown(self):
         for rows in (((_STORY_AVG+0x55,[2]),),((_STORY_AVG+0x81,[1]),)):

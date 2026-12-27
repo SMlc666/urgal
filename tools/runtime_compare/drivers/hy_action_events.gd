@@ -15,6 +15,9 @@ var _anchor := -1
 var _seq := -1
 var _rows: Array[Dictionary] = []
 var _bad := false
+var _audio_unknown := false
+var _starts_only := false
+var _opened := -1
 var _frame := {}
 var _frame_at := -1
 var _transition := []
@@ -24,13 +27,18 @@ var _visible := -1
 var _message := ""
 
 
-func attach(player: KogadoHyMainPlayer, same: Callable) -> void:
+func attach(player: KogadoHyMainPlayer, same: Callable, starts_only := false) -> void:
 	_p = player
 	_same = same
 	_fb = player.framebuffer
 	_audio = player.audio_mgr
 	_vm = player.engine.vm
 	_renderer = player.surface_renderer
+	_starts_only = starts_only
+	_opened = Time.get_ticks_usec()
+	if _starts_only:
+		_audio.playback_submitted.connect(_started)
+		return # The enclosing action still independently seals its real CPU successor.
 	_fb.canvas_submitted.connect(_canvas)
 	_audio.playback_submitted.connect(_started)
 	_vm.dialogue_emitted.connect(_emitted)
@@ -39,12 +47,18 @@ func attach(player: KogadoHyMainPlayer, same: Callable) -> void:
 
 
 func _append(event: String, fields: Dictionary, stamp: int) -> void:
-	if _bad:
+	if _bad or (_starts_only and _audio_unknown):
 		return
 	# Pre-consume cues are ordered, but not given fabricated negative times.
 	var elapsed := 0 if _anchor < 0 else stamp - _anchor
-	if not _same.call() or elapsed < 0 or elapsed > MAX_US or _rows.size() >= MAX_ROWS - 1:
+	if not _same.call() or elapsed < 0 or elapsed > MAX_US or (_starts_only and stamp - _opened > MAX_US):
 		_bad = true
+		return
+	if _rows.size() >= MAX_ROWS - 1:
+		if _starts_only:
+			_audio_unknown = true
+		else:
+			_bad = true
 		return
 	_rows.append({"event": event, "fields": fields, "t_us": elapsed})
 
@@ -82,8 +96,11 @@ func _bgm_slot(phase: String) -> void:
 
 func _started(channel: String, path: String) -> void:
 	var identity := _source(channel, path)
-	if identity.is_empty():
-		_bad = true
+	if identity.is_empty() or (_starts_only and channel == "bgm" and not identity.begins_with("track")):
+		if _starts_only and _same.call():
+			_audio_unknown = true
+		else:
+			_bad = true
 		return
 	_append("hy.audio.started", {"channel": channel, "source": identity,
 		"phase": "before" if _anchor < 0 else "after"}, Time.get_ticks_usec())
@@ -95,6 +112,8 @@ func accepted() -> void:
 		return
 	_anchor = Time.get_ticks_usec()
 	_seq = _fb.perf_submit_sequence
+	if _starts_only:
+		return
 	_transition = _transition_flags()
 	if true in _transition:
 		_bad = true # A pre-existing transition cannot anchor a fresh episode.
@@ -169,6 +188,16 @@ func _projected(projection: int, state: Dictionary) -> void:
 
 
 func finish(sequence: int) -> Dictionary:
+	if _starts_only:
+		if _bad or _anchor < 0 or not _same.call() or Time.get_ticks_usec() - _opened > MAX_US \
+				or sequence <= _seq or sequence != _fb.perf_submit_sequence:
+			return {"status": "incomplete"}
+		# This same-session receiver and new exact CPU submission close the
+		# semantic gesture independently. A failed symbolic audio projection
+		# is not observed silence and cannot supply partial START rows.
+		if _audio_unknown:
+			return {"status": "unverified"}
+		return {"status": "observed", "starts": _rows.map(func(row: Dictionary): return row.fields)}
 	_bgm_slot("after")
 	var elapsed := Time.get_ticks_usec() - _anchor
 	if _bad or _anchor < 0 or elapsed < 0 or elapsed > MAX_US or sequence != _seq \

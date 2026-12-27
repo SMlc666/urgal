@@ -531,6 +531,26 @@ Manual story continuation already uses its independent semantic action
 in the dynamic catalog; further drag/rhythm occurrence semantics must
 migrate independently, not by renaming them to pretend DFM buttons.
 
+An independent opt-in `--control-identities --control-drags` extension
+admits current THyRGBPanel track fields with the verified paired native
+and authored handler bindings. It uses each side's own current geometry
+and the ordinary held press/motion/release path. The existing explorer
+compares actual stored before/down/held-motion values, range and inverse
+orientation; it never substitutes requested coordinates for readback.
+The same profile compares the independently read nine numeric Config
+track values before/after any closed Config action, so ordinary arrows
+and Reset can reveal a setting-value difference without a button map.
+Unknown values are marked unverified rather than filled from the peer;
+other Config settings, sound, pixels and persistence are not attested
+by this vector. The `--control-identities-audio --control-drags` invocation
+adds independent START-only audio observation to the same actual action
+without duplicating its catalog or treating unknown audio as equality. Unknown panels stay unsupported, and the ordinary default
+workflow does not enable this extension; the existing owner-only
+private-Release expanded opt-in does. See
+[native track evidence](HY_CONFIG_DRAG_WIRE.md).
+Generated native-wire plus actual Godot tests do not establish stock
+drag or setting-value parity.
+
 An opt-in event extension on that same mixed Hy catalog (`action_events=True`)
 uses the existing owned action window and shared explorer. It records only
 qualified local BGM/System-SE playback submissions, the current BGM slot
@@ -1199,7 +1219,25 @@ require one additional shared observer on that engine.
 
 ### Native Hy control exploration
 
-The existing `hy-sr-title-explore` Windows owner/main dispatch now uses the same shared `explore` interface for live Hy native controls and the retained Godot Album/selector/session catalog. The live catalog selects canonical raw control identities by default for the exact verified Hy private Release source; the prior exact-cache invocation retains its legacy reference-reader diagnostic. No Drive fallback; other title/census and measurement profiles retain their existing source restrictions. The ordinary dispatch uses an eight-edge, depth-three shared explorer budget, not a fixed route. The same owner/main private Release lane may set the existing `owned_extended_continuation=true` switch to explore up to 64 edges and eight levels with fair parent breadth and a 20-minute exploration start budget inside the existing 55-minute job. Its default and earlier exact-cache Godot-only continuation mode are unchanged. All remaining routes stay explicit in the frontier; no selected game control or additional capture workflow is introduced. The Hy-specific projector recognizes only currently attached typed front forms and independent state fields. Candidate IDs derive from the live native tree and published field bindings, not fixed coordinates or a chosen menu route. Each callback lease is current-generation only, requires fresh native hit and observed ordinary release/click, and closes on a fresh independently projected successor. Unpaired resolved field IDs remain explicitly unsupported on the frontier, while live buttons with unresolved or ambiguous native bindings are not individually enumerated yet; the catalog remains incomplete. Quit and external ranking are never automatically activated. An unknown successor is not a pass. The shared explorer compares semantic action and state only in this lane. Physical host attribution, media/timing and complete catalog parity remain unverified.
+The existing `hy-sr-title-explore` Windows owner/main dispatch now uses the same shared `explore` interface for live Hy native controls and the retained Godot Album/selector/session catalog. The live catalog selects canonical raw control identities by default for the exact verified Hy private Release source; the prior exact-cache invocation retains its legacy reference-reader diagnostic. No Drive fallback; other title/census and measurement profiles retain their existing source restrictions. The ordinary dispatch uses an eight-edge, depth-three shared explorer budget, not a fixed route. The same owner/main private Release lane may set the existing `owned_extended_continuation=true` switch to explore up to 64 edges and eight levels with fair parent breadth and a 20-minute exploration start budget inside the existing 55-minute job. Its default and earlier exact-cache Godot-only continuation mode are unchanged. All remaining routes stay explicit in the frontier; no selected game control or additional capture workflow is introduced. The Hy-specific projector recognizes only currently attached typed front forms and independent state fields. Candidate IDs derive from the live native tree and published field bindings, not fixed coordinates or a chosen menu route. Each callback lease is current-generation only, requires fresh native hit and observed ordinary release/click, and closes on a fresh independently projected successor. Unpaired resolved field IDs remain explicitly unsupported on the frontier, while live buttons with unresolved or ambiguous native bindings are not individually enumerated yet; the catalog remains incomplete. Quit and external ranking are never automatically activated. An unknown successor is not a pass. The ordinary lane compares semantic action and state only; the existing private-Release expanded opt-in additionally compares independent Config values/gestures and START-only UI/BGM evidence. Physical host attribution, wider media/timing and complete catalog parity remain unverified.
+
+
+The explicit independent `--control-identities-audio` scope uses the same
+raw DFM identity / semantic manual WAIT explorer and owned input session. It compares only the existing `hy.audio.started` rows in the
+common UI system-cue and numbered BGM-track START families, not all audio.
+The native exact-build source and its ordinary action closure are in
+[HY_AUDIO_TRANSPORT_WIRE.md](HY_AUDIO_TRANSPORT_WIRE.md). Generated tests
+use independent symbolic native expectations and actual Godot raw field
+or WAIT actions, detect missing/extra system cue and missing numeric
+BGM START on a generated manual WAIT, and report unknown source families
+as unverified only after the action closes. This domain can be combined
+with `--control-drags`; independently observed Config or audio differences
+remain differences despite the other domain being unknown. Invalid
+owner/consume/successor receipts still refuse. The default owner/main
+dispatch remains semantic-only; its existing private-Release expanded
+opt-in selects Config values/gestures and START-only audio together. No physical output, timing, STOP,
+current BGM state, text, frame/transition or complete game parity is
+inferred from this START domain.
 
 ### Actual Siglus paired semantic run
 

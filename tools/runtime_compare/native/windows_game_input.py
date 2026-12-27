@@ -262,8 +262,9 @@ class PointerAttempt:
 
 
 def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_press=None, recheck=False,
-                     expected_window=None, uncoalesced_move=False, before_release=None, attempt=None):
-    """Send one pointer pair, only inside the expected foreground client size."""
+                     expected_window=None, uncoalesced_move=False, before_release=None, attempt=None,
+                     drag_point=None, after_drag=None):
+    """Send one owned pointer pair; optional one held move with a native phase gate."""
     def refused(reason, boundary):
         if attempt is not None:
             attempt.boundary = boundary
@@ -271,10 +272,16 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
 
     if before_release is not None and (expected_window is None or not recheck or before_press is None):
         return refused("native_input_release_unverified", "release_scope")
+    if ((drag_point is None) != (after_drag is None)
+            or drag_point is not None and (not uncoalesced_move or before_release is None or not callable(after_drag)
+                                          or type(drag_point) not in (tuple,list) or len(drag_point)!=2
+                                          or any(type(n) is not int for n in drag_point))):
+        return refused("native_input_release_unverified", "release_scope")
     u = api if api is not None else _user()
     w, h = size
     x, y = point
-    if not 0 < x < w - 1 or not 0 < y < h - 1:
+    if (not 0 < x < w - 1 or not 0 < y < h - 1 or drag_point is not None
+            and (tuple(drag_point)==(x,y) or not 0<drag_point[0]<w-1 or not 0<drag_point[1]<h-1)):
         return refused("native_input_point_refused", "point_bounds")
     window = u.GetForegroundWindow()
     if not _belongs(u, window, pid) or (expected_window is not None and window != expected_window):
@@ -367,17 +374,40 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
         if not before_press():
             return refused("native_input_unexpected_prior_event", "native_hover_gate")
 
-    def same_receiver():
+    def same_receiver(logical=(x,y), screen=p):
         rect2 = _Rect()
-        same_point = _Point(x, y)
+        same_point = _Point(*logical)
         return not (u.GetForegroundWindow() != window or not _belongs(u, window, pid)
                     or not u.GetClientRect(window, C.byref(rect2))
                     or (rect2.left, rect2.top, rect2.right, rect2.bottom) != (0, 0, w, h)
                     or not u.ClientToScreen(window, C.byref(same_point))
-                    or (same_point.x, same_point.y) != (p.x, p.y)
-                    or not u.GetCursorPos(C.byref(actual)) or (actual.x, actual.y) != (p.x, p.y)
+                    or (same_point.x, same_point.y) != (screen.x, screen.y)
+                    or not u.GetCursorPos(C.byref(actual)) or (actual.x, actual.y) != (screen.x, screen.y)
                     or not _belongs(u, u.WindowFromPoint(actual), pid)
                     or (uncoalesced_move and u.WindowFromPoint(actual) != hit_window))
+
+    def move_held():
+        # Same exact client, geometry, hit-window and known desktop mapping;
+        # one queued absolute move, no retries or alternate endpoint.
+        end = _Point(*drag_point)
+        if (not same_receiver() or not u.ClientToScreen(window,C.byref(end))
+                or u.WindowFromPoint(end)!=hit_window or not _belongs(u,hit_window,pid)
+                or tuple(u.GetSystemMetrics(metric) for metric in (76,77,78,79))!=desktop):
+            return None
+        dx,dy=_absolute_coordinate(end.x,vx,vw),_absolute_coordinate(end.y,vy,vh)
+        if dx is None or dy is None or not send(_ABSOLUTE_UNCOALESCED_MOVE,dx,dy):
+            return None
+        for observation in range(5):
+            if (u.GetForegroundWindow()!=window or not _belongs(u,window,pid)
+                    or not u.GetCursorPos(C.byref(actual))):
+                return None
+            position=(actual.x,actual.y)
+            if position==(end.x,end.y):
+                return end if same_receiver(drag_point,end) else None
+            if position!=(p.x,p.y) or observation==4:
+                return None
+            sleep(.005)
+        return None
 
     # The native hover/same-owner check can wait. Recheck after it, not
     # just before. For the opt-in held observer also require no existing buttons.
@@ -405,7 +435,12 @@ def tap_owned_client(pid, *, size, point, api=None, sleep=time.sleep, before_pre
             if before_release() is True:
                 if attempt is not None:
                     attempt.boundary = "post_capture_recheck"
-                release_qualified = same_receiver()
+                if drag_point is None:
+                    release_qualified = same_receiver()
+                else:
+                    end = move_held()
+                    if end is not None and after_drag() is True:
+                        release_qualified = same_receiver(drag_point,end)
     finally:
         if attempt is not None:
             if release_qualified:

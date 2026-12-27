@@ -108,3 +108,32 @@ function hySrSemanticState(view) {
         return null;
     }
 }
+
+// Exact writer/readback evidence, not an action name table. The catalog
+// still discovers the live published field and both actual TMethods.
+function hySrSliderBinding(formVmt, offset, down, move) {
+    if (formVmt !== 0x58bb64) return null;
+    const pairs = [
+        [0x60,0x44776c,0x44778c,0x4a8,true,100,false],
+        [0x70,0x447808,0x447828,0x4b0,true,100,false],
+        [0x80,0x4478a4,0x4478c4,0x4b8,true,100,false],
+        [0x90,0x447940,0x447960,0x4c8,true,100,false],
+        [0xb8,0x447ab8,0x447adc,0x5fd10c,false,100,true],
+        [0xc8,0x447c10,0x447c30,0x5fd104,false,100,false],
+        [0xd8,0x447cd0,0x447cf0,0x5fd110,false,5000,false],
+        [0xfc,0x447e28,0x447e48,0x5fd118,false,100,false],
+        [0x10c,0x447ec4,0x447ee4,0x5fd11c,false,100,false]
+    ];
+    const row=pairs.find(p=>p[0]===offset && p[1]===down && p[2]===move);
+    if (!row) return null;
+    return {move,store:row[3],hyp:row[4],maximum:row[5],inverse:row[6],travel:108,knob:9};
+}
+
+function hySrSliderValue(binding, hyp, sender) {
+    const address=binding.hyp ? hyp+binding.store : binding.store;
+    if ((binding.hyp ? !data(address,4) : ![0x5fd10c,0x5fd104,0x5fd110,0x5fd118,0x5fd11c].includes(address))
+        || !typed(sender,0x5c9d20,0x148)) return null;
+    const value=u32(address), tag=u32(sender+0xc);
+    if (value>binding.maximum || tag!==(binding.inverse ? binding.maximum-value : value)) return null;
+    return value;
+}

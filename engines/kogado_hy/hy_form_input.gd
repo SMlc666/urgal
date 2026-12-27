@@ -12,6 +12,8 @@ signal album_pointer_dispatched(action: String, result: String)
 signal system_pointer_dispatched(scope: StringName, action: String, result: String)
 signal system_field_release_received(scope: StringName, identity: String)
 signal system_field_dispatched(scope: StringName, identity: String, result: String)
+signal system_field_drag_received(scope: StringName, identity: String)
+signal system_field_drag_dispatched(scope: StringName, identity: String, result: String)
 
 const AppState = KogadoHyMainPlayer.AppState
 const OpeningStop = KogadoHyMainPlayer.OpeningStop
@@ -701,10 +703,15 @@ func _config_button(pos: Vector2i, mb: InputEventMouseButton) -> void:
 		if not layout.has_capture():
 			return
 		if hit.type == "slider_set":
+			var field := _owned_slider_field(layout)
+			if not field.is_empty() and system_field_drag_received.has_connections():
+				system_field_drag_received.emit(&"config", field)
 			var clears_hover := layout.hover_may_change_frame(player.cfg_hovered_id)
 			player.cfg_hovered_id = hit.id
 			if int(hit.value) != player.config_state.get_slider_value(hit.id):
-				commands.config(hit)
+				var result := commands.config(hit)
+				if not field.is_empty() and system_field_drag_dispatched.has_connections():
+					system_field_drag_dispatched.emit(&"config", field, result)
 			elif clears_hover:
 				player._render_current_state()
 		else:
@@ -751,12 +758,22 @@ static func _config_hover(hit: Dictionary) -> String:
 	return "" if hit.get("type") == "slider_set" else String(hit.get("hover", hit.get("id", "")))
 
 
+func _owned_slider_field(layout: RefCounted) -> String:
+	if not (system_field_drag_received.has_connections() or system_field_drag_dispatched.has_connections()) \
+			or not owns_system_pointer(&"config") or layout.captured_slider().is_empty():
+		return ""
+	return layout.tree.field_identity(layout.tree.capture, "THyRGBPanel")
+
+
 func _update_config_slider_drag(sid: String, pos: Vector2i) -> void:
 	if pos.x < 0 or pos.y < 0:
 		return
 	var value := player.system_ui_renderer.config_slider_value_at(sid, pos.x)
 	if value >= 0 and value != player.config_state.get_slider_value(sid):
-		commands.config({"type": "slider_set", "id": sid, "value": value})
+		var field := _owned_slider_field(player.system_ui_renderer.config_layout)
+		var result := commands.config({"type": "slider_set", "id": sid, "value": value})
+		if not field.is_empty() and system_field_drag_dispatched.has_connections():
+			system_field_drag_dispatched.emit(&"config", field, result)
 
 
 func _backlog_button(pos: Vector2i, mb: InputEventMouseButton) -> void:

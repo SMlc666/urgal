@@ -40,6 +40,8 @@ var _natural_return := false
 var _album_enabled: bool
 var _system_enabled: bool
 var _action_events: bool
+var _identity_drag := false
+var _audio_starts: bool
 var _identity_source_sha := ""
 var _identity_sources := {}
 
@@ -47,7 +49,7 @@ var _identity_sources := {}
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
 		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
 		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable(),
-		album_enabled := false, natural_return := false, action_events := false, identity_source_sha := "") -> void:
+		album_enabled := false, natural_return := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -63,6 +65,8 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	_system_enabled = _album_enabled and _rhythm_enabled
 	_action_events = action_events and _system_enabled
 	_identity_source_sha = identity_source_sha if _system_enabled else ""
+	_identity_drag = identity_drag and not _identity_source_sha.is_empty()
+	_audio_starts = audio_starts and not _identity_source_sha.is_empty() and not _action_events
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
 		_capture_rhythm = capture_rhythm
@@ -357,6 +361,7 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var accepted_name := action
 	var identity := "" if _identity_source_sha.is_empty() or offer.scope == &"story" else action
 	var identity_system: bool = not identity.is_empty() and offer.scope in [&"config", &"load", &"ranking"]
+	var slider: bool = identity_system and offer.get("drags", {}).has(action)
 	if not _identity_source_sha.is_empty() and _live_offer(_settled_state()) != offer:
 		return {}
 	if not identity.is_empty():
@@ -386,9 +391,9 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 	var start_witness: StartWitness
 	var dialogue_witness: DialogueWitness
 	var event_window: ActionEvents
-	if _action_events:
+	if _action_events or _audio_starts:
 		event_window = ActionEvents.new()
-		event_window.attach(_player, _same_session)
+		event_window.attach(_player, _same_session, _audio_starts)
 	if _story_timing and offer.scope == &"story":
 		dialogue_witness = DialogueWitness.new()
 		dialogue_witness.attach(_player, _vm, _same_session)
@@ -445,7 +450,9 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			story.text = true
 			if dialogue_witness != null:
 				dialogue_witness.emitted(text)
-	if identity_system:
+	if slider:
+		_forms.system_field_drag_received.connect(on_release)
+	elif identity_system:
 		_forms.system_field_release_received.connect(on_release)
 	else:
 		_forms.pointer_release_received.connect(on_release)
@@ -458,10 +465,14 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		_vm.click_wait_consumed.connect(on_story)
 		_vm.dialogue_emitted.connect(on_text)
 	var accepted := false
+	var control_value := {}
 	if offer.scope == &"title":
 		accepted = TitleDriver.submit_title_action(_host, offer, action, _album_enabled, _system_enabled, identity).get("accepted") == action
 	elif offer.scope == &"album":
 		accepted = _submit_album(offer, action, identity)
+	elif slider:
+		control_value = _submit_slider(offer, action)
+		accepted = not control_value.is_empty()
 	elif offer.scope in [&"config", &"load", &"ranking"]:
 		accepted = _submit_system(offer, action, identity_system)
 	elif offer.scope == &"story":
@@ -473,7 +484,9 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		_vm.choice_wait_consumed.disconnect(on_choice)
 	else:
 		accepted = _submit_song(offer, action, identity)
-	if identity_system:
+	if slider:
+		_forms.system_field_drag_received.disconnect(on_release)
+	elif identity_system:
 		_forms.system_field_release_received.disconnect(on_release)
 	else:
 		_forms.pointer_release_received.disconnect(on_release)
@@ -536,6 +549,13 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 						continue
 				if not state.is_empty():
 					result = {"kind": "action", "accepted": accepted_name, "state": state}
+					if slider:
+						result["control_value"] = control_value
+					if _identity_drag:
+						if offer.scope == &"config":
+							result["config_before"] = _control_config_values(offer)
+						if state.get("scene") == "config":
+							result["config_after"] = _control_config_values(_system_offer(&"config", true))
 					if event_window != null:
 						result["action_events"] = event_window.finish(cpu.seq)
 					if _acceptance_timing and receiver[0][3] >= 0:
@@ -788,8 +808,61 @@ static func _identity_config_expected(hit: Dictionary, current: HyConfigState) -
 	return {"result": result, "settings": cfg.to_dict(), "bgm": cfg.bgm_vol}
 
 
+# Derive a two-point ordinary drag from the current authored track's
+# independent local knob travel. Never turn a panel into a release button.
+func _slider_plan(id: String, command: Dictionary) -> Dictionary:
+	var layout := _player.system_ui_renderer.config_layout
+	var tree: HyTree = layout.tree
+	var sid: String = command.id
+	if not tree.interactive(id) or tree.node(id).get("class") != "THyRGBPanel" \
+			or tree.event_name(id, "OnMouseDown").is_empty() or tree.event_name(id, "OnMouseMove").is_empty() \
+			or not tree.event_name(id, "OnClick").is_empty() or not tree.event_name(id, "OnMouseUp").is_empty() \
+			or layout.rect(sid) != tree.rect(id):
+		return {}
+	var rect := tree.rect(id)
+	var travel := rect.size.x - 9
+	if not rect.has_area() or travel < 4:
+		return {}
+	var lo := layout.value_at(sid, rect.position.x + 4)
+	var hi := layout.value_at(sid, rect.position.x + 4 + travel)
+	var maximum := maxi(lo, hi)
+	if maximum not in [100, 5000] or mini(lo, hi) != 0:
+		return {}
+	var src := _player.surface_renderer.load_surface(tree.node(id).state.asset)
+	var tile := HyTree.sprite_tile(src, tree.node(id).state)
+	if not tile.has_area() or not src.image.get_region(tile).get_used_rect().has_area():
+		return {}
+	var start := Vector2i(rect.position.x + 4 + int(travel / 4), rect.get_center().y)
+	var finish := Vector2i(rect.position.x + 4 + int(travel * 3 / 4), rect.get_center().y)
+	var start_target := _avg_pointer_target(start)
+	var finish_target := _avg_pointer_target(finish)
+	if start_target.is_empty() or finish_target.is_empty() or tree.hit_test(start) != id or tree.hit_test(finish) != id:
+		return {}
+	var first := layout.hit_test(start)
+	var last := layout.hit_test(finish)
+	if first.get("type") != "slider_set" or last.get("type") != "slider_set" or first.get("id") != sid \
+			or last.get("id") != sid or first.value == last.value:
+		return {}
+	return {"start": start_target, "finish": finish_target, "first": first.value, "last": last.value,
+		"maximum": maximum, "inverse": lo != 0, "before": _player.config_state.get_slider_value(sid),
+		"revision": tree.input_layout_revision, "command": first}
+
+
 # Reuse the same component-tree input projection used by Album/Song.
 # The legacy semantic subset and raw authored identities share the picker.
+func _control_config_values(offer: Dictionary) -> Array[Dictionary]:
+	var drags: Dictionary = offer.get("drags", {})
+	var names := drags.keys()
+	names.sort()
+	var values: Array[Dictionary] = []
+	for field: String in names:
+		var plan: Dictionary = drags[field]
+		# This is the actual stored value at the independently bound
+		# current offer, not the requested slider coordinate or callback.
+		values.append({"name": field, "value": plan.before, "maximum": plan.maximum, "inverse": plan.inverse})
+	return values
+
+
 func _system_offer(scope: StringName, identities := false) -> Dictionary:
 	var owner := _system_owner(scope)
 	if owner.is_empty():
@@ -799,8 +872,15 @@ func _system_offer(scope: StringName, identities := false) -> Dictionary:
 		return {}
 	var bindings := {}
 	var commands := {}
+	var drags := {}
 	for id: String in tree.order:
 		var hit := _system_command(scope, id)
+		if identities and _identity_drag and scope == &"config" and hit.get("type") == "slider_set":
+			var field := tree.field_identity(id, "THyRGBPanel")
+			var plan := _slider_plan(id, hit)
+			if not field.is_empty() and not plan.is_empty():
+				drags[field] = plan
+			continue
 		var action := FormInput.system_release_action(scope, hit)
 		if identities:
 			action = tree.field_identity(id) if _identity_system_command(scope, hit) else ""
@@ -828,9 +908,15 @@ func _system_offer(scope: StringName, identities := false) -> Dictionary:
 		tile.size = tile.size.min(tree.rect(id).size)
 		if not src.image.get_region(tile).get_used_rect().has_area():
 			targets.erase(action)
+	if not drags.is_empty():
+		for field: String in drags:
+			targets[field] = drags[field].start
+			commands[field] = drags[field].command
 	var offer := {"scope": scope, "owner": owner, "projection": _fb.submitted_input_projection, "targets": targets}
 	if identities:
 		offer["commands"] = commands
+		if _identity_drag:
+			offer["drags"] = drags
 	return offer
 
 
@@ -884,6 +970,72 @@ func _submit_system(offer: Dictionary, action: String, identities := false) -> b
 		# logical gain target receipt, not an audio sample/parity claim.
 		return _player.config_state.bgm_vol == wanted and _player.audio_mgr._bgm_master == wanted
 	return true
+
+
+# Synchronous ordinary down/held move/up. A true local state change and
+# matched product dispatch on held motion are required, not merely a hit.
+func _slider_capture_current(tree: HyTree, field: String, plan: Dictionary, expected: HyConfigState) -> bool:
+	return _same_session() and _forms.owns_system_pointer(&"config") and tree == _system_tree(&"config") \
+		and tree.input_layout_revision == plan.revision and tree.field_identity(tree.capture, "THyRGBPanel") == field \
+		and _player.system_ui_renderer.config_layout.captured_slider() == plan.command.id \
+		and _player.config_state.to_dict() == expected.to_dict() \
+		and _player.system_ui_renderer.has_submitted_config_projection(_fb, _player.config_state)
+
+
+func _submit_slider(offer: Dictionary, action: String) -> Dictionary:
+	var live := _system_offer(&"config", true)
+	if live != offer or not live.get("drags", {}).has(action):
+		return {}
+	var plan: Dictionary = live.drags[action]
+	var motion := InputEventMouseMotion.new()
+	motion.position = plan.start[1]
+	_viewport.push_input(motion, true)
+	var hovered := _system_offer(&"config", true)
+	if hovered.get("owner") != live.owner or hovered.get("targets") != live.targets \
+		or hovered.get("commands") != live.commands or hovered.get("drags") != live.drags \
+		or _viewport.gui_get_hovered_control() != _fb or _fb.screen_to_logical(plan.start[1]) != plan.start[0]:
+		return {}
+	var tree := _system_tree(&"config")
+	var expected := HyConfigState.new()
+	expected.from_dict(_player.config_state.to_dict())
+	var result_name := "cfg_slider_" + String(plan.command.id)
+	var results: Array[Array] = []
+	var on_dispatch := func(scope: StringName, field: String, result: String) -> void:
+		results.append([scope, field, result])
+	_forms.system_field_drag_dispatched.connect(on_dispatch)
+	TitleDriver._title_button(_viewport, plan.start[1], true)
+	var expected_results: Array[Array] = []
+	if plan.before != plan.first:
+		expected_results.append([&"config", action, result_name])
+	var first: int = _player.config_state.get_slider_value(plan.command.id)
+	# Read actual stored values, even if the applied command disagrees with
+	# its requested projection. Only the selected setting may have changed.
+	expected.set_slider_value(plan.command.id, first)
+	var admitted: bool = _slider_capture_current(tree, action, plan, expected) and results == expected_results \
+		and first >= 0 and first <= plan.maximum and (plan.before != plan.first or first == plan.before)
+	var last := -1
+	if admitted:
+		var held := InputEventMouseMotion.new()
+		held.position = plan.finish[1]
+		held.button_mask = MOUSE_BUTTON_MASK_LEFT
+		_viewport.push_input(held, true)
+		if first != plan.last:
+			expected_results.append([&"config", action, result_name])
+		last = _player.config_state.get_slider_value(plan.command.id)
+		expected.set_slider_value(plan.command.id, last)
+		admitted = _slider_capture_current(tree, action, plan, expected) and results == expected_results \
+			and last >= 0 and last <= plan.maximum and (first != plan.last or last == first) \
+			and _fb.screen_to_logical(plan.finish[1]) == plan.finish[0]
+	# The same owned gesture is always balanced, even after a rejected
+	# intermediate state. A cancel cannot be counted as acceptance.
+	if _same_session():
+		TitleDriver._title_button(_viewport, plan.finish[1], false, not admitted)
+	_forms.system_field_drag_dispatched.disconnect(on_dispatch)
+	if not admitted or not _forms.owns_system_pointer(&"config") or not tree.capture.is_empty() \
+		or results != expected_results or _player.config_state.to_dict() != expected.to_dict() \
+		or not _player.system_ui_renderer.has_submitted_config_projection(_fb, _player.config_state):
+		return {}
+	return {"before": plan.before, "down": first, "move": last, "maximum": plan.maximum, "inverse": plan.inverse}
 
 
 func _settled_state() -> Dictionary:

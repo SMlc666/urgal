@@ -132,6 +132,13 @@ run_generated_lane entis_rhythm \
     test_hy_title_explore.HyOriginalExplorerTests.test_partial_native_root_does_not_dispatch_or_label_new_live_port_album \
     test_compare.HyGeneratedStoryContinuationTests \
     test_hy_title_explore.HyLiveControlAdmissionTests.test_story_successor_explored_without_authored_route_on_actual_generated_port \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_drag_current_field_values_and_real_godot_difference \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_readback_without_drag_keeps_ordinary_diff_and_visible_unsupported_track \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_audio_profile_continues_into_independent_partial_rhythm \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_known_arrow_difference_survives_unknown_other_values \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_config_and_audio_share_real_action_window_with_independent_unknown_domain \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_audio_native_reference_finds_matching_missing_extra_and_unknown_cues \
+    test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_wait_actual_numeric_bgm_start_matches_or_reports_missing \
     test_hy_generated_explorer.HyGeneratedOwnedExplorerTests &
 entis_rhythm_pid=$!
 wait -n "$hy_pid" "$entis_rhythm_pid" || stop_generated_children "$?"
