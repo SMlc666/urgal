@@ -12,6 +12,7 @@ var _slot := -1
 var _rate := 0
 var _pushed := -1
 var _discarded := -1
+var _submission_pushed := -1
 var _spent := false
 
 
@@ -60,6 +61,38 @@ func _mark_boundary() -> bool:
 	_discarded = _capture.get_discarded_frames()
 	AudioServer.unlock()
 	return true
+
+
+# The caller has independently verified the actual newly started
+# playback since mark_receiver(). A receiver can precede play by several
+# mixer blocks; a fixed receiver-prefix alone cannot certify a quiet cue.
+# Keep those earlier samples as well as enough contiguous later blocks.
+func mark_playback_submission() -> bool:
+	if _spent or _pushed < 0 or _submission_pushed >= 0 or not _available():
+		return false
+	AudioServer.lock()
+	var pushed := _capture.get_pushed_frames()
+	var valid := _capture.get_discarded_frames() == _discarded and pushed >= _pushed \
+		and pushed - _pushed == _capture.get_frames_available()
+	if valid:
+		_submission_pushed = pushed
+	AudioServer.unlock()
+	return valid
+
+
+func read_after_submission(tree: SceneTree, frames: int) -> Dictionary:
+	if _spent:
+		return _unknown("window_closed")
+	if _submission_pushed < 0 or _submission_pushed < _pushed:
+		_spent = true
+		return _unknown("submission_unverified")
+	if frames <= 0 or frames > MAX_FRAMES:
+		_spent = true
+		return _unknown("window_budget")
+	var result := await read(tree, _submission_pushed - _pushed + frames)
+	if result.get("status") == "observed":
+		result["post_submission_frames"] = frames
+	return result
 
 
 func read(tree: SceneTree, frames: int) -> Dictionary:

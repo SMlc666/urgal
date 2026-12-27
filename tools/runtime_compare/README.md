@@ -399,7 +399,13 @@ A separate bounded generated scope qualifies every manual row of a short
 three- or four-note chart against its authored PCM position, chart key,
 projected key, and keysound identity. The running chart supplies the number
 and order of eligible inputs; each still requires fresh CPU pixels and its
-own real receiver, judge, and isolated software cue. The comparer requires
+own real receiver, judge, and isolated software cue. The latter retains the
+contiguous receiver prefix through the verified new matching playing slot
+and at least 3072 covered mixer frames after that submission. A delayed
+submission, unavailable slot, or discarded prefix cannot be reported as
+quiet merely because the first receiver-relative frames were silent.
+This is an untimed software-mix observation, not latency measurement.
+The comparer requires
 the exact profile count, not a prefix. Overlap is refused before input,
 without trying a later candidate. The late-note control leaves the preceding
 rows, score, and natural selector return intact while changing only the

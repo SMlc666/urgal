@@ -466,6 +466,12 @@ func _post_clock_issue() -> String:
 	return "post_hit_clock_unobserved" if _paint_cursor <= _hit_cursor else ""
 
 
+func _observe_key_voice_started(_pool_cursor: int) -> void:
+	# Optional owned sidecar, invoked only after the ordinary actual key
+	# receiver/commit and the expected new playing pool stream are proved.
+	pass
+
+
 func _fire(tree: SceneTree) -> Dictionary:
 	var audio := _player.audio_mgr
 	var art := _background()
@@ -500,6 +506,8 @@ func _fire(tree: SceneTree) -> Dictionary:
 	var slot := voice_cursor % audio.keysound_pool.size() if not audio.keysound_pool.is_empty() else -1
 	var voice_started := expected_stream != null and slot >= 0 and audio._pool_cursor == voice_cursor + 1 \
 		and audio.keysound_pool[slot].playing and audio.keysound_pool[slot].stream == expected_stream
+	if voice_started:
+		_observe_key_voice_started(audio._pool_cursor)
 	while _live() and _post_refusal.is_empty() and _last_pose_tick < MAX_TICKS and Time.get_ticks_msec() < _post_end_ms:
 		await tree.process_frame
 		var now := Time.get_ticks_msec()

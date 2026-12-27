@@ -80,10 +80,14 @@ class Occurrence extends One:
 			var pcm := int(_row.pcm_pos)
 			var at := clampi(pcm, _chart._judgment_start, _chart.current_pcm_pos)
 			in_great_aperture = absi(pcm - at) < M.WIN_GREAT
+
+	func _observe_key_voice_started(pool_cursor: int) -> void:
+		if cue_ready and _hit_authenticated and _live() and pool_cursor == audio_slot + 1 \
+				and cue.mark_playback_submission():
 			_read_cue(_player.get_tree())
 
 	func _read_cue(tree: SceneTree) -> void:
-		cue_span = await cue.read(tree, FRAMES)
+		cue_span = await cue.read_after_submission(tree, FRAMES)
 		if _live():
 			sampled_slot = _player.audio_mgr._pool_cursor
 
@@ -199,7 +203,8 @@ class Occurrence extends One:
 				or receipt.get("key_voice") != "started" or sampled_slot != audio_slot + 1 \
 				or _player.audio_mgr._pool_cursor != sampled_slot \
 				or cue_span.get("status") != "observed" or cue_span.get("boundary") != Mix.BOUNDARY \
-				or cue_span.get("frames") != FRAMES or cue_span.get("sample_rate") != roundi(AudioServer.get_mix_rate()):
+				or cue_span.get("post_submission_frames") != FRAMES or cue_span.get("frames", 0) < FRAMES \
+				or cue_span.get("sample_rate") != roundi(AudioServer.get_mix_rate()):
 			return {}
 		var peak: Vector2 = cue_span.peak
 		var level := maxf(peak.x, peak.y)
