@@ -41,6 +41,15 @@ inline const UrgalCoreSelbtnObservationApiV1* selbtn_observation_api(const Urgal
            extended->selbtn_reserved == 0 && extended->observe_selbtn ? extended : nullptr;
 }
 
+/** The optional GROUP tail does not reinterpret either older wait domain. */
+inline const UrgalCoreGroupObservationApiV1* group_observation_api(const UrgalCoreApiV1* api) noexcept {
+    if (!selbtn_observation_api(api) ||
+        api->struct_size < sizeof(UrgalCoreGroupObservationApiV1)) return nullptr;
+    const auto* extended = reinterpret_cast<const UrgalCoreGroupObservationApiV1*>(api);
+    return extended->group_version == URGAL_CORE_GROUP_OBSERVATION_VERSION_1 &&
+           extended->group_reserved == 0 && extended->observe_group ? extended : nullptr;
+}
+
 /**
  * Cross-platform selective on-demand engine core loader.
  *

@@ -103,6 +103,17 @@ class SelectionPacket(unittest.TestCase):
             with self.assertRaises(Refused):
                 _state(bad)
 
+    def test_blocking_group_numbers_require_independent_opt_in(self):
+        port = SiglusAuthoredPort.__new__(SiglusAuthoredPort)
+        with self.assertRaises(Refused):
+            _state({"scene": "native_group_wait"})
+        group = _state({"scene": "native_group_wait"}, enable_group=True)
+        self.assertEqual(port._admit_codes(group, ["select_group_button_43", "select_group_button_7"]),
+                         {"select_group_button_43": b"@00", "select_group_button_7": b"@01"})
+        for cross in ["select_choice_7", "advance_key", "select_group_button_07", "select_group_button_2147483648"]:
+            with self.subTest(cross=cross), self.assertRaises(Refused):
+                port._admit_codes(group, [cross])
+
     def test_semantic_only_projection_still_requires_local_frame_receipt(self):
         port = SiglusSemanticPort.__new__(SiglusSemanticPort)
         state = _state({"scene": "message_key_wait"})
@@ -390,7 +401,7 @@ class AuthoredOwnedSelection(unittest.TestCase):
         self.ports = []
 
     @contextmanager
-    def start(self, mode, *, profile=None, defer_ready=False):
+    def start(self, mode, *, profile=None, defer_ready=False, enable_group=False):
         with tempfile.TemporaryDirectory() as directory:
             game = Path(directory) / "game"
             if mode == "message_key":
@@ -408,7 +419,7 @@ class AuthoredOwnedSelection(unittest.TestCase):
             before = fixture_contents()
             with start_siglus_authored_port(self.godot, profile or self.profile, game,
                                             port_tree="c" * 40, defer_ready=defer_ready,
-                                            timeout=150 if defer_ready else 30) as port:
+                                            timeout=150 if defer_ready else 30, enable_group=enable_group) as port:
                 self.ports.append(port)
                 yield port
             self.assertEqual(fixture_contents(), before, "ordinary launcher changed its game data")
@@ -566,6 +577,44 @@ class AuthoredOwnedSelection(unittest.TestCase):
                 pass
             self.assertEqual(port.observe()["state"]["fields"], {"scene": "hard_decide"})
         self.assertTrue(port._closed and port.proc.returncode == 0)
+
+    def test_normal_group_raw_numbers_reach_distinct_actual_successors(self):
+        for action, offers in (("select_group_button_7", ["advance_key"]),
+                               ("select_group_button_43", [])):
+            with self.subTest(action=action):
+                with self.start("siglus_group_startup", enable_group=True) as port:
+                    first = port.observe()
+                    self.assertEqual(first["state"]["fields"], {"scene": "native_group_wait"})
+                    self.assertEqual(first["enabled"], ["select_group_button_43", "select_group_button_7"])
+                    self.assertFalse(first["terminal"] or first["catalog_complete"])
+                    with port.actions[action]():
+                        pass
+                    self.assertEqual(port.observe()["state"]["fields"], {"scene": "hard_decide"})
+                    self.assertEqual(port.observe()["enabled"], offers)
+                    self.assertEqual(len(port.frame_evidence), 1)
+                    self.assertEqual((port.frame_evidence[0]["width"], port.frame_evidence[0]["height"]), (320, 240))
+                self.assertTrue(port._closed and port.proc.returncode == 0)
+
+    def test_same_shared_explorer_finds_real_missing_group_choice(self):
+        start_left = partial(self.start, "siglus_group_startup", enable_group=True)
+        start_right = partial(self.start, "siglus_group_startup_single", enable_group=True)
+        report = explore(self.profile, start_left, start_right, max_edges=2, max_depth=1, report_extra_actions=True)
+        paths = {tuple(entry["path"]): entry for entry in report["results"]}
+        self.assertEqual(paths[("select_group_button_43",)]["first"],
+                         {"kind": "unsupported_action", "side": "right"})
+        self.assertEqual(paths[("select_group_button_7",)]["action_window_status"], "pass")
+        self.assertEqual(report["status"], "not_run")
+        self.assertTrue(all(port._closed and port.proc.returncode == 0 for port in self.ports))
+
+    def test_default_profile_sees_live_group_without_admitting_actions(self):
+        with self.assertRaisesRegex(OwnedPortFailure, "^port_offer_group_unadmitted$"):
+            with self.start("siglus_group_startup"):
+                self.fail("default profile admitted another native scope's inputs")
+
+    def test_genuinely_halted_normal_vm_not_a_verified_offer_or_terminal(self):
+        with self.assertRaisesRegex(OwnedPortFailure, "^port_offer_vm_halted$"):
+            with self.start("siglus"):
+                self.fail("halted VM was labeled ready")
 
     def test_late_delivery_never_becomes_vm_acceptance(self):
         with self.start("siglus_selbtn_late") as port:

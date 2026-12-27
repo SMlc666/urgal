@@ -356,6 +356,47 @@ typedef struct UrgalCoreSelbtnObservationApiV1 {
  * Instance destruction does not authorize unloading: V1 has no module
  * shutdown or retirement handshake.
  */
+/* Optional, independently versioned Siglus blocking stage GROUP tail.
+ * Coordinates are native target candidates; hovered_number is authoritative
+ * only if hovered_valid is 1. HALTED is factual VM state, not parity.
+ * UNADMITTED_WAIT is a live blocking GROUP identity without action proof. */
+#define URGAL_CORE_GROUP_OBSERVATION_VERSION_1 1u
+#define URGAL_GROUP_SCOPE_UNOBSERVED 0u
+#define URGAL_GROUP_SCOPE_OFFERS 1u
+#define URGAL_GROUP_SCOPE_HELD 2u
+#define URGAL_GROUP_SCOPE_HALTED 3u
+#define URGAL_GROUP_SCOPE_UNADMITTED_WAIT 4u
+#define URGAL_GROUP_MAX_CHOICES 128u
+
+typedef struct UrgalGroupChoiceV1 {
+    int32_t number;
+    int32_t x;
+    int32_t y;
+} UrgalGroupChoiceV1;
+
+typedef struct UrgalGroupObservationV1 {
+    uint32_t struct_size;
+    uint32_t scope;
+    uint32_t choice_count;
+    uint32_t hovered_valid;
+    uint64_t frame_index;
+    uint64_t wait_sequence;
+    uint64_t delivered_sequence;
+    uint64_t consumed_sequence;
+    int32_t hovered_number;
+    int32_t held_number;
+    int32_t delivered_number;
+    int32_t consumed_number;
+    UrgalGroupChoiceV1 choices[URGAL_GROUP_MAX_CHOICES];
+} UrgalGroupObservationV1;
+
+typedef struct UrgalCoreGroupObservationApiV1 {
+    UrgalCoreSelbtnObservationApiV1 selbtn;
+    uint32_t group_version;
+    uint32_t group_reserved;
+    int32_t (*observe_group)(UrgalCoreInstance*, uint32_t include_choices, UrgalGroupObservationV1*);
+} UrgalCoreGroupObservationApiV1;
+
 typedef const UrgalCoreApiV1* (*UrgalCoreGetApiFn)(uint32_t requested_abi_version);
 
 static inline int32_t urgal_core_validate_api_v1(const UrgalCoreApiV1* api) {

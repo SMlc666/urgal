@@ -121,6 +121,14 @@ fn run() -> Result<(), String> {
             write_siglus_explore_transition(&dir, ms)
                 .map_err(|err| format!("failed to write Siglus transition frontier: {err}"))?
         }
+        "siglus_group_startup" | "siglus_group_startup_single" | "siglus_group_startup_overlap" => {
+            urgal_siglus_core::fixture::write_siglus_group_startup_fixture(
+                &dir,
+                engine == "siglus_group_startup_single",
+                engine == "siglus_group_startup_overlap",
+            )
+            .map_err(|err| format!("failed to write ordinary generated group fixture: {err}"))?
+        }
         "siglus_emote" => urgal_siglus_core::fixture::write_siglus_emote_fixture(&dir)
             .map_err(|err| format!("failed to write Siglus E-mote fixture: {err}"))?,
         "siglus_emote_hit" => urgal_siglus_core::fixture::write_siglus_emote_hit_fixture(&dir)

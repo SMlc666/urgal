@@ -8,6 +8,7 @@ const NativeObservation := preload("res://tools/runtime_compare/drivers/siglus_n
 const RETIREMENT := preload("res://tests/fixture_audio_retirement.gd")
 const PREFIX := "SIGLUS_NATIVE_OWNED_V1 "
 const FLAG := "--siglus-native-owned-v1"
+const GROUP_FLAG := "--owned-group-v1"
 const WAIT_MS := 15_000
 const STARTUP_WAIT_MS := 75_000
 const BITS := {"advance_key": 1, "advance_pointer": 2}
@@ -22,6 +23,7 @@ var startup_submissions := 0
 var startup_omissions := 0
 var startup_native_snapshots := 0
 var startup_candidates := 0
+var enable_group := false
 
 
 func _initialize() -> void:
@@ -52,11 +54,15 @@ func _submitted(sequence: int, stamp: int, image: Image) -> void:
 	var frame := int(engine.core_host.call("get_frame_index"))
 	var hard := NativeObservation.read_input(engine.core_host, frame)
 	var selection := NativeObservation.read_selection(engine.core_host, frame, image.get_size())
-	if not hard.is_empty() and not selection.is_empty():
+	var group := NativeObservation.read_group(engine.core_host, frame, image.get_size(), enable_group) \
+		if enable_group or (not hard.is_empty() and not selection.is_empty() and hard.scope == 0 and selection.scope == 0) else {}
+	if not hard.is_empty() and not selection.is_empty() and (not enable_group or not group.is_empty()):
 		if startup_open:
 			startup_native_snapshots += 1
 		sample = {"frame": frame, "sequence": sequence, "stamp": stamp, "size": image.get_size(),
-			"hard": hard, "selection": selection}
+			"hard": hard, "selection": selection, "group": group if enable_group else {},
+			"halted": group.get("scope", 0) == 3,
+			"group_unadmitted": group.get("scope", 0) == 4}
 
 
 func _current() -> bool:
@@ -72,30 +78,44 @@ func _next_frame(prior: int, deadline: int, contiguous: bool) -> Dictionary:
 	return {}
 
 
+static func _no_group_receipt(row: Dictionary) -> bool:
+	return row.group.get("delivered_sequence", 0) == 0 and row.group.get("consumed_sequence", 0) == 0
+
+
 static func _no_receipt(row: Dictionary) -> bool:
-	return row.hard.consumed == 0 and row.selection.delivered_sequence == 0 and row.selection.consumed_sequence == 0
+	return row.hard.consumed == 0 and row.selection.delivered_sequence == 0 \
+		and row.selection.consumed_sequence == 0 and _no_group_receipt(row)
 
 
 static func _offer(row: Dictionary) -> Dictionary:
-	if row.is_empty():
+	if row.is_empty() or row.halted:
 		return {}
 	var hard: Dictionary = row.hard
 	var selection: Dictionary = row.selection
+	var group: Dictionary = row.group
+	var group_scope: int = group.get("scope", 0)
 	var actions := PackedStringArray()
 	var choices := {}
 	var scene := ""
 	var generation := 0
-	if hard.scope in [1, 2] and selection.scope == 0:
+	if hard.scope in [1, 2] and selection.scope == 0 and group_scope == 0:
 		scene = "hard_decide" if hard.scope == 1 else "message_key_wait"
 		generation = hard.wait_sequence
 		for action: String in BITS:
 			if hard.offers & int(BITS[action]):
 				actions.append(action)
-	elif hard.scope == 0 and selection.scope == 1:
+	elif hard.scope == 0 and selection.scope == 1 and group_scope == 0:
 		scene = "native_selbtn"
 		generation = selection.wait_sequence
 		for choice: Array in selection.choices:
 			var action := "select_choice_%d" % int(choice[0])
+			choices[action] = choice
+			actions.append(action)
+	elif hard.scope == 0 and selection.scope == 0 and group_scope == 1:
+		scene = "native_group_wait"
+		generation = group.wait_sequence
+		for choice: Array in group.choices:
+			var action := "select_group_button_%d" % int(choice[0])
 			choices[action] = choice
 			actions.append(action)
 	if scene.is_empty() or actions.size() > WIRE.MAX_DYNAMIC_CANDIDATES:
@@ -157,6 +177,10 @@ func _startup_reason() -> String:
 		return "port_offer_cpu_omits"
 	if startup_native_snapshots == 0:
 		return "port_offer_native_snapshot_unverified"
+	if _current() and sample.halted:
+		return "port_offer_vm_halted"
+	if _current() and sample.group_unadmitted:
+		return "port_offer_group_unadmitted"
 	if startup_candidates > 0:
 		return "port_offer_scope_unstable"
 	return "port_offer_scope_unobserved" if startup_omissions == 0 else "port_offer_scope_unobserved_with_omissions"
@@ -191,7 +215,10 @@ static func _held(row: Dictionary, old: Dictionary, action: String) -> bool:
 		return false
 	if old.scene in ["hard_decide", "message_key_wait"]:
 		return _offer(row) == old
-	return row.hard.scope == 0 and row.selection.scope == 2 \
+	if old.scene == "native_group_wait":
+		return row.hard.scope == 0 and row.selection.scope == 0 and row.group.get("scope", 0) == 2 \
+			and row.group.wait_sequence == old.generation and row.group.held_number == int(old.choices[action][0])
+	return row.hard.scope == 0 and row.selection.scope == 2 and row.group.get("scope", 0) == 0 \
 		and row.selection.wait_sequence == old.generation \
 		and row.selection.held_slot == int(old.choices[action][0])
 
@@ -201,9 +228,13 @@ static func _consumed(row: Dictionary, old: Dictionary, action: String) -> bool:
 		return false
 	if old.scene in ["hard_decide", "message_key_wait"]:
 		return row.hard.consumed == BITS[action] and row.hard.consumed_wait_sequence == old.generation \
-			and row.selection.delivered_sequence == 0 and row.selection.consumed_sequence == 0
+			and row.selection.delivered_sequence == 0 and row.selection.consumed_sequence == 0 and _no_group_receipt(row)
 	var slot := int(old.choices[action][0])
-	return row.hard.consumed == 0 and row.selection.delivered_sequence == old.generation \
+	if old.scene == "native_group_wait":
+		return row.hard.consumed == 0 and row.selection.delivered_sequence == 0 and row.selection.consumed_sequence == 0 \
+			and row.group.get("delivered_sequence", 0) == old.generation \
+			and row.group.consumed_sequence == old.generation and row.group.delivered_number == slot and row.group.consumed_number == slot
+	return _no_group_receipt(row) and row.hard.consumed == 0 and row.selection.delivered_sequence == old.generation \
 		and row.selection.consumed_sequence == old.generation and row.selection.delivered_slot == slot \
 		and row.selection.consumed_slot == slot
 
@@ -216,6 +247,9 @@ func submit(lease: int, action: String) -> Dictionary:
 	var position: Variant = null
 	if old.scene == "native_selbtn":
 		position = NativeObservation.choice_position(fb, old.choices[action])
+	elif old.scene == "native_group_wait":
+		var choice: Array = old.choices[action]
+		position = NativeObservation.point_position(fb, Vector2i(choice[1], choice[2]))
 	elif action == "advance_pointer":
 		# The native ABI admits this only inside its control-free pointer scope.
 		position = fb.get_global_rect().get_center()
@@ -225,6 +259,18 @@ func submit(lease: int, action: String) -> Dictionary:
 		return {}
 	var deadline := Time.get_ticks_msec() + WAIT_MS
 	var before: int = sample.frame
+	if old.scene == "native_group_wait":
+		# A sample point is not necessarily the winning native hit. No down
+		# is sent until a fresh ordinary pointer motion proves this exact row.
+		var motion := InputEventMouseMotion.new()
+		motion.position = position
+		if not engine.host_input(motion):
+			return {}
+		var hover := await _next_frame(before, deadline, true)
+		if hover.is_empty() or not _no_receipt(hover) or _offer(hover) != old \
+				or hover.group.hovered_valid != 1 or hover.group.hovered_number != int(old.choices[action][0]):
+			return {}
+		before = hover.frame
 	if not _gesture(action, position, true):
 		return {}
 	var held := await _next_frame(before, deadline, true)
@@ -245,8 +291,10 @@ func submit(lease: int, action: String) -> Dictionary:
 			"width": final.size.x, "height": final.size.y}}
 
 
-static func _project(state: Dictionary) -> Dictionary:
-	return state if state.get("scene") in ["hard_decide", "message_key_wait", "native_selbtn"] else {}
+func _project(state: Dictionary) -> Dictionary:
+	var scope: String = state.get("scene", "")
+	return state if scope in ["hard_decide", "message_key_wait", "native_selbtn"] \
+		or (enable_group and scope == "native_group_wait") else {}
 
 
 static func _post(receipt: Dictionary, _view: Dictionary) -> Dictionary:
@@ -255,8 +303,14 @@ static func _post(receipt: Dictionary, _view: Dictionary) -> Dictionary:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() not in [3, 4] or args[0] != FLAG or not WIRE.is_nonce(args[1]) \
-			or not args[2].begins_with("--game-dir=") or (args.size() == 4 and args[3] != "--owned-startup-75s"):
+	if args.size() < 3 or args.size() > 5 or args[0] != FLAG or not WIRE.is_nonce(args[1]) \
+			or not args[2].begins_with("--game-dir="):
+		quit(2)
+		return
+	var options := args.slice(3)
+	var long_startup := options.has("--owned-startup-75s")
+	enable_group = options.has(GROUP_FLAG)
+	if options.size() != int(long_startup) + int(enable_group):
 		quit(2)
 		return
 	var diagnostic := {"step": 0, "phase": "port_boot"}
@@ -279,7 +333,7 @@ func _run() -> void:
 		playback_bound = retirement.watch(engine._audio_player)
 		fb.canvas_submitted.connect(_submitted)
 		WIRE.mark_failure(diagnostic, 0, "port_offer")
-		var deadline := Time.get_ticks_msec() + (STARTUP_WAIT_MS if args.size() == 4 else WAIT_MS)
+		var deadline := Time.get_ticks_msec() + (STARTUP_WAIT_MS if long_startup else WAIT_MS)
 		# Natural title/story startup may render many frames before an admitted
 		# native wait. Walk those frames without ever dispatching an input.
 		var first := await _next_frame(-1, deadline, false)

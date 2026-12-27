@@ -285,6 +285,100 @@ pub fn write_siglus_fixture(dir: &Path, width: u32, height: u32) -> io::Result<(
     Ok(())
 }
 
+/// Ordinary front-stage GROUP.SEL, with two independent generated real buttons.
+/// No scripted driver or test hooks execute inside the compiled scene.
+pub fn write_siglus_group_startup_fixture(
+    dir: &Path,
+    single: bool,
+    overlap: bool,
+) -> io::Result<()> {
+    use codes::*;
+    fs::create_dir_all(dir)?;
+    let mut code = Code::default();
+    code.line(1).command(
+        &[ELM_GLOBAL_STAGE, ELM_ARRAY, 1, ELM_STAGE_CREATE_OBJECT],
+        &[2],
+    );
+    for (slot, x, number) in [(0, 20, 7), (1, if overlap { 20 } else { 140 }, 43)] {
+        if single && slot == 1 {
+            break;
+        }
+        code.typed_command_overload(
+            &[
+                ELM_GLOBAL_FRONT,
+                ELM_STAGE_OBJECT,
+                ELM_ARRAY,
+                slot,
+                ELM_OBJECT_CREATE_RECT,
+            ],
+            2,
+            &[0, 0, 80, 40, 200, 170, 30, 255, 1, x, 20].map(|v| (FM_INT, v)),
+        );
+        code.typed_command_overload(
+            &[
+                ELM_GLOBAL_FRONT,
+                ELM_STAGE_OBJECT,
+                ELM_ARRAY,
+                slot,
+                ELM_OBJECT_SET_BUTTON,
+            ],
+            2,
+            &[number, 0, 15, -1].map(|v| (FM_INT, v)),
+        );
+    }
+    // GROUP.SEL has an ordinary int result. Two versions of the normal
+    // hard wait can only be reached with respectively actual 7 and 43.
+    code.0.push(cd::ELM_POINT);
+    for elm in [
+        ELM_GLOBAL_FRONT,
+        STAGE_ELM_OBJBTNGROUP,
+        ELM_ARRAY,
+        0,
+        ELM_GROUP_SEL,
+    ] {
+        code.0.push(cd::PUSH);
+        code.word(FM_INT).word(elm);
+    }
+    code.0.push(cd::COMMAND);
+    code.word(0).word(0).word(0).word(FM_INT);
+    for (label, button) in [(1, 7), (2, 43)] {
+        code.0.push(cd::COPY);
+        code.word(FM_INT);
+        code.0.push(cd::PUSH);
+        code.word(FM_INT).word(button);
+        code.0.push(cd::OPERATE_2);
+        code.word(FM_INT).word(FM_INT);
+        code.0.push(op::EQUAL);
+        code.0.push(cd::GOTO_TRUE);
+        code.word(label);
+    }
+    code.0.push(cd::EOF);
+    let a = code.0.len() as i32;
+    code.0.push(cd::POP);
+    code.word(FM_INT);
+    code.line(2)
+        .command(&[ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE], &[]);
+    code.0.push(cd::EOF);
+    let b = code.0.len() as i32;
+    code.0.push(cd::POP);
+    code.word(FM_INT);
+    code.line(3)
+        .command(&[ELM_GLOBAL_SCRIPT, ELM_SCRIPT_SET_KEY_DISABLE], &[13])
+        .command(&[ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE], &[]);
+    let mut body = scene_chunk(&code.eof(), &[]);
+    let labels = body.len();
+    for address in [0, a, b] {
+        body.extend(address.to_le_bytes());
+    }
+    put(&mut body, 7, labels);
+    put(&mut body, 8, 3);
+    fs::write(dir.join("Scene.pck"), scene_pack(&[("start", body)]))?;
+    fs::write(
+        dir.join("Gameexe.dat"),
+        gameexe_with_size(320, 240, "start"),
+    )
+}
+
 /// An authored scene playing a generated tone through the normal SE opcode.
 pub fn write_siglus_audio_fixture(dir: &Path) -> io::Result<()> {
     write_siglus_fixture(dir, 320, 240)?;

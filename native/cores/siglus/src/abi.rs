@@ -516,6 +516,49 @@ pub struct UrgalCoreSelbtnObservationApiV1 {
     pub observe_selbtn: Option<UrgalCoreObserveSelbtnFn>,
 }
 
+pub const URGAL_CORE_GROUP_OBSERVATION_VERSION_1: u32 = 1;
+pub const URGAL_GROUP_SCOPE_UNOBSERVED: u32 = 0;
+pub const URGAL_GROUP_SCOPE_OFFERS: u32 = 1;
+pub const URGAL_GROUP_SCOPE_HELD: u32 = 2;
+pub const URGAL_GROUP_SCOPE_HALTED: u32 = 3;
+pub const URGAL_GROUP_SCOPE_UNADMITTED_WAIT: u32 = 4;
+pub const URGAL_GROUP_MAX_CHOICES: usize = siglus_scene_vm::runtime::MAX_GROUP_CHOICES;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UrgalGroupChoiceV1 {
+    pub number: i32,
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+pub struct UrgalGroupObservationV1 {
+    pub struct_size: u32,
+    pub scope: u32,
+    pub choice_count: u32,
+    pub hovered_valid: u32,
+    pub frame_index: u64,
+    pub wait_sequence: u64,
+    pub delivered_sequence: u64,
+    pub consumed_sequence: u64,
+    pub hovered_number: i32,
+    pub held_number: i32,
+    pub delivered_number: i32,
+    pub consumed_number: i32,
+    pub choices: [UrgalGroupChoiceV1; URGAL_GROUP_MAX_CHOICES],
+}
+
+#[repr(C)]
+pub struct UrgalCoreGroupObservationApiV1 {
+    pub selbtn: UrgalCoreSelbtnObservationApiV1,
+    pub group_version: u32,
+    pub group_reserved: u32,
+    pub observe_group: Option<
+        unsafe extern "C" fn(*mut UrgalCoreInstance, u32, *mut UrgalGroupObservationV1) -> i32,
+    >,
+}
+
 pub fn validate_core_api_v1(api: &UrgalCoreApiV1) -> bool {
     if api.abi_version != URGAL_CORE_ABI_VERSION_1 {
         return false;

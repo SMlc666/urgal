@@ -35,7 +35,8 @@ _OFFER_REFUSALS = frozenset({"port_boot", "port_offer", "port_game_close",
                             "port_offer_no_frame", "port_offer_cpu_omits", "port_offer_core_unavailable",
                             "port_offer_render_mode_unadmitted",
                             "port_offer_native_snapshot_unverified", "port_offer_scope_unstable",
-                            "port_offer_scope_unobserved", "port_offer_scope_unobserved_with_omissions"})
+                            "port_offer_scope_unobserved", "port_offer_scope_unobserved_with_omissions",
+                            "port_offer_vm_halted", "port_offer_group_unadmitted"})
 _REFUSALS = {
     "offer": _OFFER_REFUSALS,
     "action": frozenset({"port_dispatch", "port_settlement", "port_game_close"}),
@@ -43,8 +44,11 @@ _REFUSALS = {
 }
 
 
-def _state(value):
-    _check(type(value) is dict and value.keys() == {"scene"} and value["scene"] in ("hard_decide", "message_key_wait", "native_selbtn"))
+def _state(value, *, enable_group=False):
+    scopes = ("hard_decide", "message_key_wait", "native_selbtn")
+    if enable_group:
+        scopes += ("native_group_wait",)
+    _check(type(value) is dict and value.keys() == {"scene"} and value["scene"] in scopes)
     return {"event": "scene.ready", "t_us": 0, "fields": value}
 
 
@@ -74,6 +78,9 @@ class SiglusAuthoredPort(OwnedPort):
             _check(set(enabled) <= {"advance_key", "advance_pointer"})
         elif state["fields"]["scene"] == "message_key_wait":
             _check(set(enabled) <= {"advance_key"})
+        elif state["fields"]["scene"] == "native_group_wait":
+            _check(all(re.fullmatch(r"select_group_button_(?:0|[1-9][0-9]{0,9})", name) is not None
+                       and int(name.rsplit("_", 1)[1]) <= 2147483647 for name in enabled))
         else:
             _check(all(re.fullmatch(r"select_choice_(?:0|[1-9][0-9]{0,2})", name) is not None
                        and int(name.rsplit("_", 1)[1]) < 128 for name in enabled))
@@ -110,7 +117,8 @@ class SiglusSemanticPort(SiglusAuthoredPort):
         return super()._window(state, row, action, media)[-1:]
 
 
-def start_siglus_authored_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None, timeout=30, defer_ready=False):
+def start_siglus_authored_port(godot, profile, game, *, port_tree, project=PROJECT, progress=lambda _: None,
+                               timeout=30, defer_ready=False, enable_group=False):
     """Run the ordinary launcher for an independently admitted game directory.
 
     Only a resolved actual native hard-wait or selection scope is admitted;
@@ -119,13 +127,15 @@ def start_siglus_authored_port(godot, profile, game, *, port_tree, project=PROJE
     """
     events = profile.get("events")
     _check(events == SIGLUS_NATIVE_EVENTS or events == SIGLUS_SEMANTIC_EVENTS)
-    _check(type(defer_ready) is bool and type(timeout) is int and
+    _check(type(enable_group) is bool and type(defer_ready) is bool and type(timeout) is int and
            (75 <= timeout <= 150 if defer_ready else 30 <= timeout <= 90))
     session = SiglusSemanticPort if events == SIGLUS_SEMANTIC_EVENTS else SiglusAuthoredPort
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            SIGLUS_AUTHORED_ADAPTER)
     args = (f"--game-dir={game.as_posix()}",) + (("--owned-startup-75s",) if defer_ready else ())
+    if enable_group:
+        args += ("--owned-group-v1",)
     return start_owned_port(godot, project, SCRIPT, FLAG, args, header, PREFIX,
-                            {}, _state, session_factory=partial(session, closed_refusals=_REFUSALS, settlement_incomplete_close=True),
+                            {}, partial(_state, enable_group=enable_group), session_factory=partial(session, closed_refusals=_REFUSALS, settlement_incomplete_close=True),
                             action_limit=OWNED_CONTINUATION_ACTIONS, timeout=timeout, progress=progress, verify_saves=_verify_saves,
                             defer_ready=defer_ready)

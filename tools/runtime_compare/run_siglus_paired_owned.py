@@ -40,7 +40,8 @@ _PORT_PHASES = frozenset({'not_started', 'port_temp', 'port_spawn', 'port_offer'
                          'port_offer_no_frame', 'port_offer_cpu_omits', 'port_offer_core_unavailable',
                          'port_offer_render_mode_unadmitted', 'port_offer_native_snapshot_unverified',
                          'port_offer_scope_unstable', 'port_offer_scope_unobserved',
-                         'port_offer_scope_unobserved_with_omissions'})
+                         'port_offer_scope_unobserved_with_omissions', 'port_offer_vm_halted',
+                         'port_offer_group_unadmitted'})
 _PAIR_REFUSALS = frozenset({'SIGLUS_PAIR_JOB_UNVERIFIED', 'SIGLUS_PAIR_IMAGE_UNVERIFIED',
                           'SIGLUS_PAIR_WORKER_UNAVAILABLE', 'SIGLUS_PAIR_CLEANUP_UNVERIFIED',
                           'SIGLUS_PAIR_WORKSPACE_SPACE'})

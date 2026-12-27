@@ -38,7 +38,7 @@ use siglus_scene_vm::resource::{
 use siglus_scene_vm::runtime::CommandContext;
 use siglus_scene_vm::runtime::input::{VmKey, VmMouseButton};
 use siglus_scene_vm::runtime::{
-    DecideAction, DecideScope, DecidedWait, PointerReceipt, SelectedChoice,
+    DecideAction, DecideScope, DecidedWait, PointerReceipt, SelectedChoice, SelectedGroup,
 };
 use siglus_scene_vm::scene_stream::SceneStream;
 use siglus_scene_vm::vm::{SceneVm, VmConfig};
@@ -503,6 +503,7 @@ pub struct EngineHost {
     input_queue: VecDeque<InputEvent>,
     input_frame: Option<(u64, Option<DecidedWait>)>,
     selbtn_frame: Option<(Option<SelectedChoice>, Option<SelectedChoice>)>,
+    group_frame: Option<(Option<SelectedGroup>, Option<SelectedGroup>)>,
     quit_requested: bool,
     last_error: CString,
     ir_json: Arc<Vec<u8>>,
@@ -713,6 +714,7 @@ impl EngineHost {
             input_queue: VecDeque::with_capacity(32),
             input_frame: None,
             selbtn_frame: None,
+            group_frame: None,
             quit_requested: false,
             last_error: CString::new("").unwrap_or_default(),
             ir_json: Arc::new(Vec::new()),
@@ -887,7 +889,7 @@ impl EngineHost {
         Ok(cpu_frame_omits_emote)
     }
 
-    fn drain_input_queue(&mut self) -> (Option<DecidedWait>, Option<SelectedChoice>) {
+    fn drain_input_queue(&mut self) -> (Option<DecidedWait>, Option<PointerReceipt>) {
         let mut decided = None;
         let mut selected = None;
         while let Some(ev) = self.input_queue.pop_front() {
@@ -939,8 +941,11 @@ impl EngineHost {
                                     Some(PointerReceipt::Decide(receipt)) => {
                                         decided = Some(receipt)
                                     }
-                                    Some(PointerReceipt::Selection(receipt)) => {
-                                        selected = Some(receipt)
+                                    Some(
+                                        receipt @ (PointerReceipt::Selection(_)
+                                        | PointerReceipt::Group(_)),
+                                    ) => {
+                                        selected = Some(receipt);
                                     }
                                     None => {}
                                 }
@@ -1154,6 +1159,86 @@ impl EngineHost {
         Ok(result)
     }
 
+    pub(crate) fn observe_group(
+        &mut self,
+        include_choices: bool,
+    ) -> Result<crate::abi::UrgalGroupObservationV1, i32> {
+        use crate::abi::{
+            URGAL_GROUP_MAX_CHOICES, URGAL_GROUP_SCOPE_HALTED, URGAL_GROUP_SCOPE_HELD,
+            URGAL_GROUP_SCOPE_OFFERS, URGAL_GROUP_SCOPE_UNADMITTED_WAIT,
+            URGAL_GROUP_SCOPE_UNOBSERVED, UrgalGroupChoiceV1, UrgalGroupObservationV1,
+        };
+        let ActiveRuntime::Siglus(rt) = &mut self.runtime else {
+            return Err(URGAL_CORE_ERR_UNSUPPORTED);
+        };
+        if !self.input_queue.is_empty() {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        }
+        let Some((frame_index, _)) = self.input_frame else {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        };
+        let Some((delivered, consumed)) = self.group_frame else {
+            return Err(URGAL_CORE_ERR_NOT_FOUND);
+        };
+        let mut row = UrgalGroupObservationV1 {
+            struct_size: size_of::<UrgalGroupObservationV1>() as u32,
+            scope: URGAL_GROUP_SCOPE_UNOBSERVED,
+            choice_count: 0,
+            hovered_valid: 0,
+            frame_index,
+            wait_sequence: 0,
+            delivered_sequence: delivered.map_or(0, |r| r.generation),
+            consumed_sequence: consumed.map_or(0, |r| r.generation),
+            hovered_number: 0,
+            held_number: 0,
+            delivered_number: delivered.map_or(0, |r| r.number),
+            consumed_number: consumed.map_or(0, |r| r.number),
+            choices: [UrgalGroupChoiceV1::default(); URGAL_GROUP_MAX_CHOICES],
+        };
+        if rt.vm.is_halted() {
+            row.scope = URGAL_GROUP_SCOPE_HALTED;
+            return Ok(row);
+        }
+        if let Some(generation) = rt.vm.ctx.observe_group_wait_identity() {
+            row.scope = URGAL_GROUP_SCOPE_UNADMITTED_WAIT;
+            row.wait_sequence = generation;
+        }
+        if !include_choices {
+            // The default caller learns the real native wait type without
+            // cataloging geometry, dispatching input, or admitting actions.
+            return Ok(row);
+        }
+        if let Some(held) = rt.vm.ctx.observe_held_group() {
+            row.scope = URGAL_GROUP_SCOPE_HELD;
+            row.wait_sequence = held.generation;
+            row.held_number = held.number;
+        } else {
+            let wait = with_runtime_io(
+                &self.vm_clock,
+                &self.vfs_adapter,
+                self.runtime_save_dir.as_deref(),
+                || rt.vm.ctx.observe_group_wait(),
+            );
+            if let Some(wait) = wait {
+                row.scope = URGAL_GROUP_SCOPE_OFFERS;
+                row.wait_sequence = wait.generation;
+                row.choice_count = wait.choices.len() as u32;
+                if let Some(hovered) = wait.hovered {
+                    row.hovered_valid = 1;
+                    row.hovered_number = hovered;
+                }
+                for (out, choice) in row.choices.iter_mut().zip(wait.choices) {
+                    *out = UrgalGroupChoiceV1 {
+                        number: choice.number,
+                        x: choice.x,
+                        y: choice.y,
+                    };
+                }
+            }
+        }
+        Ok(row)
+    }
+
     pub fn step(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
         let adapter = self.vfs_adapter.clone();
         let save = self.runtime_save_dir.clone();
@@ -1166,21 +1251,29 @@ impl EngineHost {
     fn step_scoped(&mut self, dt_us: u64) -> Result<UrgalStepResultV1, i32> {
         self.input_frame = None;
         self.selbtn_frame = None;
-        let (decided, selected) = self.drain_input_queue();
+        self.group_frame = None;
+        let (decided, selector) = self.drain_input_queue();
         let mut consumed = None;
+        let mut group_consumed = None;
         let frame_index = self.clock.advance(dt_us);
         let dt_ms: u32 = ((dt_us.saturating_add(500)) / 1000).min(u64::from(u32::MAX)) as u32;
 
         match &mut self.runtime {
             ActiveRuntime::Siglus(rt) => {
                 advance_virtual_clock(Duration::from_millis(u64::from(dt_ms)));
-                let script = if let Some(selected) = selected {
-                    rt.vm.run_script_proc_observed_selection(selected)
-                } else {
-                    rt.vm.run_script_proc().map(|running| (running, None))
+                let script = match selector {
+                    Some(PointerReceipt::Selection(choice)) => rt
+                        .vm
+                        .run_script_proc_observed_selection(choice)
+                        .map(|(_, receipt)| consumed = receipt),
+                    Some(PointerReceipt::Group(group)) => rt
+                        .vm
+                        .run_script_proc_observed_group(group)
+                        .map(|(_, receipt)| group_consumed = receipt),
+                    Some(PointerReceipt::Decide(_)) | None => rt.vm.run_script_proc().map(|_| ()),
                 };
                 match script {
-                    Ok((_, returned)) => consumed = returned,
+                    Ok(()) => {}
                     Err(err) => {
                         self.set_error(&format!("Siglus run_script_proc error: {err:#}"));
                         return Err(URGAL_CORE_ERR_INTERNAL);
@@ -1241,7 +1334,16 @@ impl EngineHost {
         }
 
         self.input_frame = Some((frame_index, decided));
+        let selected = match selector {
+            Some(PointerReceipt::Selection(choice)) => Some(choice),
+            Some(PointerReceipt::Decide(_) | PointerReceipt::Group(_)) | None => None,
+        };
+        let group_selected = match selector {
+            Some(PointerReceipt::Group(group)) => Some(group),
+            Some(PointerReceipt::Decide(_) | PointerReceipt::Selection(_)) | None => None,
+        };
         self.selbtn_frame = Some((selected, consumed));
+        self.group_frame = Some((group_selected, group_consumed));
         Ok(UrgalStepResultV1 {
             struct_size: size_of::<UrgalStepResultV1>() as u32,
             flags,

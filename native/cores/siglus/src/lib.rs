@@ -46,40 +46,46 @@ const CORE_NAME_CSTR: &[u8] = b"urgal_siglus_core\0";
 const CORE_VERSION_CSTR: &[u8] = b"0.1.0\0";
 const EMPTY_ERROR_CSTR: &[u8] = b"\0";
 
-static SIGLUS_CORE_API_V1: UrgalCoreSelbtnObservationApiV1 = UrgalCoreSelbtnObservationApiV1 {
-    input: UrgalCoreInputObservationApiV1 {
-        base: UrgalCoreApiV1 {
-            abi_version: URGAL_CORE_ABI_VERSION_1,
-            struct_size: size_of::<UrgalCoreSelbtnObservationApiV1>() as u32,
-            engine_kind: URGAL_ENGINE_SIGLUS,
-            supported_render_modes: URGAL_RENDER_MODE_KNOWN_MASK,
-            core_name_utf8: CORE_NAME_CSTR.as_ptr().cast::<c_char>(),
-            core_version_utf8: CORE_VERSION_CSTR.as_ptr().cast::<c_char>(),
-            create: Some(siglus_create),
-            destroy: Some(siglus_destroy),
-            step: Some(siglus_step),
-            acquire_framebuffer: Some(siglus_acquire_framebuffer),
-            release_framebuffer: Some(siglus_release_framebuffer),
-            acquire_render_ir: Some(siglus_acquire_render_ir),
-            release_render_ir: Some(siglus_release_render_ir),
-            acquire_texture: Some(siglus_acquire_texture),
-            audio_pull_f32: Some(siglus_audio_pull_f32),
-            on_pointer: Some(siglus_on_pointer),
-            on_key: Some(siglus_on_key),
-            on_resize: Some(siglus_on_resize),
-            last_error: Some(siglus_last_error),
+static SIGLUS_CORE_API_V1: abi::UrgalCoreGroupObservationApiV1 =
+    abi::UrgalCoreGroupObservationApiV1 {
+        selbtn: UrgalCoreSelbtnObservationApiV1 {
+            input: UrgalCoreInputObservationApiV1 {
+                base: UrgalCoreApiV1 {
+                    abi_version: URGAL_CORE_ABI_VERSION_1,
+                    struct_size: size_of::<abi::UrgalCoreGroupObservationApiV1>() as u32,
+                    engine_kind: URGAL_ENGINE_SIGLUS,
+                    supported_render_modes: URGAL_RENDER_MODE_KNOWN_MASK,
+                    core_name_utf8: CORE_NAME_CSTR.as_ptr().cast::<c_char>(),
+                    core_version_utf8: CORE_VERSION_CSTR.as_ptr().cast::<c_char>(),
+                    create: Some(siglus_create),
+                    destroy: Some(siglus_destroy),
+                    step: Some(siglus_step),
+                    acquire_framebuffer: Some(siglus_acquire_framebuffer),
+                    release_framebuffer: Some(siglus_release_framebuffer),
+                    acquire_render_ir: Some(siglus_acquire_render_ir),
+                    release_render_ir: Some(siglus_release_render_ir),
+                    acquire_texture: Some(siglus_acquire_texture),
+                    audio_pull_f32: Some(siglus_audio_pull_f32),
+                    on_pointer: Some(siglus_on_pointer),
+                    on_key: Some(siglus_on_key),
+                    on_resize: Some(siglus_on_resize),
+                    last_error: Some(siglus_last_error),
+                },
+                observation_version: URGAL_CORE_INPUT_OBSERVATION_VERSION_1,
+                observation_reserved: 0,
+                observe_input: Some(siglus_observe_input),
+            },
+            selbtn_version: URGAL_CORE_SELBTN_OBSERVATION_VERSION_1,
+            selbtn_reserved: 0,
+            observe_selbtn: Some(siglus_observe_selbtn),
         },
-        observation_version: URGAL_CORE_INPUT_OBSERVATION_VERSION_1,
-        observation_reserved: 0,
-        observe_input: Some(siglus_observe_input),
-    },
-    selbtn_version: URGAL_CORE_SELBTN_OBSERVATION_VERSION_1,
-    selbtn_reserved: 0,
-    observe_selbtn: Some(siglus_observe_selbtn),
-};
+        group_version: abi::URGAL_CORE_GROUP_OBSERVATION_VERSION_1,
+        group_reserved: 0,
+        observe_group: Some(siglus_observe_group),
+    };
 
 pub fn core_api_v1() -> &'static UrgalCoreApiV1 {
-    &SIGLUS_CORE_API_V1.input.base
+    &SIGLUS_CORE_API_V1.selbtn.input.base
 }
 
 struct CoreInstance {
@@ -274,6 +280,24 @@ unsafe extern "C" fn siglus_observe_selbtn(
         owner_call(instance, |state| {
             check_struct(out_observation)?;
             out_observation.write(state.host.observe_selbtn()?);
+            Ok(())
+        })
+    }
+}
+
+unsafe extern "C" fn siglus_observe_group(
+    instance: *mut UrgalCoreInstance,
+    include_choices: u32,
+    out_observation: *mut abi::UrgalGroupObservationV1,
+) -> i32 {
+    // Same owning thread, checked size and immutable ABI prefix as SELBTN.
+    unsafe {
+        owner_call(instance, |state| {
+            check_struct(out_observation)?;
+            if include_choices > 1 {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            out_observation.write(state.host.observe_group(include_choices != 0)?);
             Ok(())
         })
     }
@@ -856,6 +880,142 @@ mod tests {
 
         // SAFETY: Unsupported ABI version must return null.
         assert!(unsafe { urgal_core_get_api(999) }.is_null());
+    }
+
+    #[test]
+    fn real_group_owner_requires_live_hit_held_slot_and_delayed_int() {
+        use crate::abi::{
+            URGAL_GROUP_SCOPE_HALTED, URGAL_GROUP_SCOPE_HELD, URGAL_GROUP_SCOPE_OFFERS,
+            URGAL_GROUP_SCOPE_UNADMITTED_WAIT, URGAL_GROUP_SCOPE_UNOBSERVED,
+            URGAL_MOUSE_BUTTON_LEFT, URGAL_POINTER_DOWN, URGAL_POINTER_MOVE, URGAL_POINTER_UP,
+            URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
+        };
+        use crate::engine_host::InputEvent;
+
+        let make_host = |dir: &std::path::Path| {
+            let root = CString::new(dir.to_str().unwrap()).unwrap();
+            let mut desc = make_create_desc(root.as_ptr());
+            desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+            unsafe { EngineHost::create(&desc) }.expect("ordinary generated VM boot")
+        };
+        let press = |host: &mut EngineHost, kind, x| {
+            host.push_input(InputEvent::Pointer {
+                kind,
+                x,
+                y: 40.0,
+                button: URGAL_MOUSE_BUTTON_LEFT,
+                wheel_delta_x: 0.0,
+                wheel_delta_y: 0.0,
+                modifiers: 0,
+            })
+            .unwrap();
+        };
+        for (case, down, up, expected) in [
+            ("7", 60.0, 60.0, Some(7)),
+            ("43", 180.0, 180.0, Some(43)),
+            ("cross", 60.0, 180.0, None),
+            ("interrupted", 60.0, 60.0, None),
+        ] {
+            let game = TempDir::new(case);
+            crate::fixture::write_siglus_group_startup_fixture(&game.0, false, false).unwrap();
+            let mut host = make_host(&game.0);
+            let step = host.step(16_000).unwrap();
+            let unadmitted = host.observe_group(false).unwrap();
+            assert_eq!(unadmitted.scope, URGAL_GROUP_SCOPE_UNADMITTED_WAIT);
+            assert_eq!(unadmitted.choice_count, 0);
+            let initial = host.observe_group(true).unwrap();
+            assert_eq!(unadmitted.wait_sequence, initial.wait_sequence);
+            assert_eq!(initial.scope, URGAL_GROUP_SCOPE_OFFERS);
+            assert_eq!(initial.frame_index, step.frame_index);
+            assert_eq!(initial.choice_count, 2);
+            assert_eq!(
+                [initial.choices[0].number, initial.choices[1].number],
+                [7, 43]
+            );
+            assert_eq!(host.observe_input().unwrap().scope, 0);
+            assert_eq!(host.observe_selbtn().unwrap().scope, 0);
+
+            press(&mut host, URGAL_POINTER_MOVE, down);
+            assert!(
+                host.observe_group(true).is_err(),
+                "pending move cannot be a fresh sample"
+            );
+            host.step(16_000).unwrap();
+            let visible = host.observe_group(true).unwrap();
+            assert_eq!(
+                (visible.hovered_valid, visible.hovered_number),
+                (1, if down < 100.0 { 7 } else { 43 })
+            );
+            press(&mut host, URGAL_POINTER_DOWN, down);
+            host.step(16_000).unwrap();
+            let held = host.observe_group(true).unwrap();
+            assert_eq!(
+                (held.scope, held.wait_sequence, held.held_number),
+                (
+                    URGAL_GROUP_SCOPE_HELD,
+                    initial.wait_sequence,
+                    visible.hovered_number
+                )
+            );
+            press(&mut host, URGAL_POINTER_MOVE, up);
+            press(&mut host, URGAL_POINTER_UP, up);
+            if case == "interrupted" {
+                // This raw normal release still drives gameplay, but later
+                // input makes it ineligible to attest the immediate pump.
+                press(&mut host, URGAL_POINTER_MOVE, up);
+            }
+            host.step(16_000).unwrap();
+            let release = host.observe_group(true).unwrap();
+            if let Some(number) = expected {
+                assert_eq!(
+                    (release.delivered_sequence, release.consumed_sequence),
+                    (initial.wait_sequence, initial.wait_sequence)
+                );
+                assert_eq!(
+                    (release.delivered_number, release.consumed_number),
+                    (number, number)
+                );
+                let hard = host.observe_input().unwrap();
+                assert_eq!((hard.scope, hard.offers), (1, u32::from(number == 7)));
+                host.step(16_000).unwrap();
+                assert_eq!(host.observe_group(true).unwrap().consumed_sequence, 0);
+            } else {
+                assert_eq!(
+                    (release.delivered_sequence, release.consumed_sequence),
+                    (0, 0)
+                );
+                assert_eq!(
+                    release.scope,
+                    if case == "cross" {
+                        URGAL_GROUP_SCOPE_OFFERS
+                    } else {
+                        URGAL_GROUP_SCOPE_UNOBSERVED
+                    }
+                );
+            }
+        }
+
+        let game = TempDir::new("group_overlap");
+        crate::fixture::write_siglus_group_startup_fixture(&game.0, false, true).unwrap();
+        let mut host = make_host(&game.0);
+        host.step(16_000).unwrap();
+        let overlap = host.observe_group(true).unwrap();
+        assert_eq!(overlap.scope, URGAL_GROUP_SCOPE_OFFERS);
+        assert!(
+            overlap.choice_count < 2,
+            "two distinct choices cannot own the same top hit"
+        );
+
+        let game = TempDir::new("group_halted");
+        write_siglus_fixture(&game.0, 320, 240).unwrap();
+        let mut host = make_host(&game.0);
+        let step = host.step(16_000).unwrap();
+        assert_ne!(step.flags & URGAL_STEP_FLAG_FRAME_DIRTY, 0);
+        let halted = host.observe_group(false).unwrap();
+        assert_eq!(
+            (halted.scope, halted.wait_sequence, halted.choice_count),
+            (URGAL_GROUP_SCOPE_HALTED, 0, 0)
+        );
     }
 
     #[test]
