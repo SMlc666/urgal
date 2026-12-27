@@ -267,6 +267,51 @@ class UncoalescedMoveTests(unittest.TestCase):
             before_press=before,recheck=True,expected_window=8,
             uncoalesced_move=True,sleep=lambda _:None)
 
+    class DragMotion(Motion):
+        def GetAsyncKeyState(self, vk):
+            return 0
+        def WindowFromPoint(self, p):
+            if (p.x,p.y)==(355,376):
+                return 50 if self.fault=="drag_other" else 9
+            return super().WindowFromPoint(p)
+
+    def drag(self,f,pressed,moved):
+        def hover():
+            self.assertEqual((f.point,f.flags),((301,376),[0xe001]))
+            return True
+        return action.tap_owned_client(33,size=(800,600),point=(401,336),api=f,
+            before_press=hover,recheck=True,expected_window=8,uncoalesced_move=True,
+            sleep=lambda _:None,before_release=pressed,drag_point=(455,336),after_drag=moved)
+
+    def test_one_held_motion_has_bounded_same_owner_phases_and_balanced_release(self):
+        f=self.DragMotion()
+        def pressed():
+            self.assertEqual((f.point,f.flags),((301,376),[0xe001,2]))
+            return True
+        def moved():
+            self.assertEqual((f.point,f.flags),((355,376),[0xe001,2,0xe001]))
+            return True
+        self.assertIsNone(self.drag(f,pressed,moved))
+        self.assertEqual(f.flags,[0xe001,2,0xe001,4])
+        self.assertEqual(f.moves,[])
+
+    def test_drag_refuses_stale_capture_or_endpoint_and_always_balances_local_down(self):
+        for fault in ("press_refused","lost_focus","drag_other","move_refused"):
+            with self.subTest(fault=fault):
+                f=self.DragMotion()
+                if fault=="drag_other": f.fault=fault
+                def pressed():
+                    if fault=="lost_focus": f.foreground=50
+                    return fault!="press_refused"
+                moved=Mock(return_value=False)
+                self.assertEqual(self.drag(f,pressed,moved),"native_input_release_unverified")
+                if fault=="move_refused":
+                    moved.assert_called_once()
+                    self.assertEqual(f.flags,[0xe001,2,0xe001,4])
+                else:
+                    moved.assert_not_called()
+                    self.assertEqual(f.flags,[0xe001,2,4])
+
     def test_move_on_negative_origin_enters_fresh_hover_before_any_down(self):
         f = self.Motion()
         def hover():

@@ -3453,6 +3453,39 @@ class HyPointerCatalogContractTests(unittest.TestCase):
         with self.assertRaises(Refused):
             port._admit_codes(state,["advance"])
 
+    def test_raw_control_drag_accepts_only_typed_value_window(self):
+        from adapters.hy_port import _control_drag_row
+        name = "tconfigmenu.speedslider"
+        valid = dict(kind="drag", before=37, down=75, move=25, maximum=100, inverse=True)
+        self.assertEqual(_control_drag_row(name, {"kind": "ordinary"}), ())
+        self.assertEqual(_control_drag_row(name, valid)[0]["fields"],
+                         dict(name=name, before=37, down=75, move=25, maximum=100, inverse=True))
+        # A real observed stationary or reversed stored value is a difference,
+        # not a malformed receipt or a value guessed from the requested x.
+        self.assertEqual(_control_drag_row(name, {**valid, "move": 75})[0]["fields"]["move"], 75)
+        self.assertEqual(_control_drag_row(name, {**valid, "move": 95})[0]["fields"]["move"], 95)
+        for defect in ({"down": 101}, {"maximum": 101}, {"inverse": 1},
+                       {"before": True}, {"move": -1}, {"unexpected": 0}, {"kind": "unknown"}):
+            with self.subTest(defect=defect), self.assertRaises(Refused):
+                _control_drag_row(name, {**valid, **defect})
+
+    def test_config_value_rows_preserve_missing_and_renamed_fields_as_unverified(self):
+        from adapters.hy_port import _config_value_rows, _config_value_vector
+        valid = {"name": "tconfigmenu.bgmvslider", "value": 37, "maximum": 100, "inverse": False}
+        rows = _config_value_rows("before", [valid])
+        self.assertEqual(len(rows), 9)
+        self.assertEqual(sum(r["fields"]["value"] == "unverified" for r in rows), 8)
+        known = next(r["fields"] for r in rows if r["fields"]["name"] == valid["name"])
+        self.assertEqual(known, {"name": valid["name"], "phase": "before", "value": "37",
+                                 "maximum": "100", "inverse": "no"})
+        renamed = _config_value_rows("after", [{**valid, "name": "tconfigmenu.renamedgain"}])
+        self.assertTrue(all(r["fields"]["value"] == "unverified" for r in renamed))
+        for value in ([valid, valid], [{**valid, "value": 101}], [{**valid, "value": True}],
+                      [{**valid, "maximum": 999}], [{**valid, "inverse": 1}],
+                      [{**valid, "name": "ttitlemenu.btnconfig"}], [{**valid, "unknown": 1}]):
+            with self.subTest(value=value), self.assertRaises(Refused):
+                _config_value_vector(value)
+
     def test_system_save_scope_only_adds_two_standard_files(self):
         from adapters.hy_port import _verify_hy_pointer_saves
         with tempfile.TemporaryDirectory() as folder:
@@ -3482,6 +3515,29 @@ class HyPointerCatalogContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(Refused, "^explore_state$"):
                     start_hy_authored_pointer_port(None, profile, None, port_tree="c" * 40, **options)
                 launch.assert_not_called()
+
+    def test_raw_audio_projection_admits_only_explicit_complete_start_rows(self):
+        from adapters import hy_port
+        import hy_title_explore as original
+        profile=original.title_profile("c"*40,control_identity=True,audio_starts=True)
+        with patch.object(hy_port,"_prepared_authored_port") as prepare:
+            for supplied, flag in ((profile,False),(original.title_profile("c"*40,control_identity=True),True)):
+                with self.assertRaises(Refused):
+                    hy_port.start_hy_authored_control_identity_port(None,supplied,None,port_tree="c"*40,
+                        dfm_source_sha="a"*64,audio_starts=flag)
+            prepare.assert_not_called()
+        row={"channel":"ui_se","source":"syssefixture","phase":"before"}
+        self.assertEqual(hy_port.hy_audio_start_rows([]),())
+        self.assertEqual(hy_port.hy_audio_window_rows({"status":"unverified"}),
+                         ({"event":"hy.audio.coverage","t_us":0,"fields":{"status":"unverified"}},))
+        with self.assertRaisesRegex(Refused,"^explore_media_coverage$"):
+            hy_port.hy_audio_window_rows({"status":"incomplete"})
+        with self.assertRaises(Refused):
+            hy_port.hy_audio_window_rows({"status":"unverified","starts":[row]})
+        for rows in ([{**row,"source":"song_sr01","channel":"bgm"}], [{**row,"phase":"after"},row],
+                     [{**row,"source":"unsafe/path"}], [row]*97):
+            with self.assertRaisesRegex(Refused,"^explore_action_receipt$"):
+                hy_port.hy_audio_start_rows(rows)
 
     def test_action_events_require_explicit_matching_scope_and_closed_packet(self):
         from adapters import hy_port
@@ -4087,16 +4143,168 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             port.verify_retained_close()
             self.assertEqual(port.proc.returncode, 0)
 
-    def _start_raw_identity_fixture(self, project, game, *, source_sha=None):
+    def _start_raw_identity_fixture(self, project, game, *, source_sha=None, control_drag=False, audio_starts=False):
         from hashlib import sha256
-        from adapters.hy_port import _HY_POINTER_EVENTS, HY_CONTROL_IDENTITY_ADAPTER, start_hy_authored_control_identity_port
+        from adapters.hy_port import (_HY_CONTROL_DRAG_EVENTS, _HY_POINTER_EVENTS, HY_CONTROL_IDENTITY_ADAPTER,
+                                      _HY_AUDIO_START_EVENTS, _HY_CONTROL_DRAG_AUDIO_EVENTS,
+                                      start_hy_authored_control_identity_port)
         tree = "c" * 40
         profile = {**self.profile, "right": {"adapter": HY_CONTROL_IDENTITY_ADAPTER, "fingerprint": tree},
-                   "events": _HY_POINTER_EVENTS}
+                   "events": (_HY_CONTROL_DRAG_AUDIO_EVENTS if control_drag and audio_starts else _HY_AUDIO_START_EVENTS
+                              if audio_starts else _HY_CONTROL_DRAG_EVENTS if control_drag else _HY_POINTER_EVENTS)}
         source_sha = source_sha if source_sha is not None else sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest()
         launch = partial(start_hy_authored_control_identity_port, self.godot, profile, game, port_tree=tree,
-                         dfm_source_sha=source_sha, project=project)
+                         dfm_source_sha=source_sha, project=project, audio_starts=audio_starts)
         return profile, launch
+
+    def test_raw_config_slider_and_audio_are_one_actual_owned_gesture(self):
+        with _stage_hy_fixture(self, system="identity_open") as (project, game):
+            self._generated_action_cues(game)
+            profile, launch = self._start_raw_identity_fixture(project, game, control_drag=True, audio_starts=True)
+            field = "tconfigmenu.bgmvslider"
+            actions = ("ttitlemenu.btnconfig", field, "tconfigmenu.btnexit")
+            with launch() as port:
+                for name in actions:
+                    with port.actions[name]() as window:
+                        rows = read_trace(profile, "right", window)
+                    self.assertEqual(rows[0], _accepted_action(name))
+                    self.assertEqual(rows[-1], port.observe()["state"])
+                    self.assertEqual([row["fields"] for row in rows if row["event"] == "hy.audio.coverage"],
+                                     [{"status":"observed"}], rows)
+                    if name == field:
+                        gesture = next(row["fields"] for row in rows if row["event"] == "hy.control.drag")
+                        before, after = ({row["fields"]["name"]: row["fields"]["value"] for row in rows
+                                          if row["event"] == "hy.config.value" and row["fields"]["phase"] == phase}
+                                         for phase in ("before","after"))
+                        self.assertEqual(len(before),9)
+                        self.assertEqual(before[field],str(gesture["before"]))
+                        self.assertEqual(after,{**before,field:str(gesture["move"])})
+                self.assertEqual(port.history,list(actions))
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode,0)
+
+    def test_raw_control_drag_all_nine_actual_value_windows(self):
+        from hashlib import sha256
+        from adapters.hy_port import (_HY_CONTROL_DRAG_EVENTS, HY_CONTROL_IDENTITY_ADAPTER,
+                                      start_hy_authored_control_identity_port)
+        tree = "c" * 40
+        profile = {**self.profile, "right": {"adapter": HY_CONTROL_IDENTITY_ADAPTER, "fingerprint": tree},
+                   "events": _HY_CONTROL_DRAG_EVENTS}
+        expected = {name: (25, 75, 100, False) for name in ("bgmvslider", "voicevslider", "sevslider",
+                    "rearvslider", "mesboxslider", "mainvslider", "keyvslider")}
+        expected.update(speedslider=(75, 25, 100, True), askipslider=(1250, 3750, 5000, False))
+        expected = {"tconfigmenu." + name: value for name, value in expected.items()}
+        with _stage_hy_fixture(self, system="identity_open") as (project, game):
+            source = sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest()
+            # Keep the existing eight-action lease limit; each fresh owned
+            # process independently offers all nine tracks.
+            entries = list(expected.items())
+            for batch in (entries[:5], entries[5:]):
+                with start_hy_authored_control_identity_port(self.godot, profile, game, port_tree=tree,
+                        dfm_source_sha=source, project=project) as port:
+                    with port.actions["ttitlemenu.btnconfig"]() as window:
+                        rows = read_trace(profile, "right", window)
+                    self.assertEqual([row["event"] for row in rows],
+                                     ["action.accepted"] + ["hy.config.value"] * 9 + ["scene.ready"])
+                    current = {row["fields"]["name"]: row["fields"]["value"] for row in rows[1:-1]}
+                    self.assertEqual(set(current), set(expected))
+                    self.assertNotIn("unverified", current.values())
+                    self.assertEqual({name for name in port.observe()["enabled"] if name.endswith("slider")}, set(expected))
+                    stale = port.actions[next(iter(expected))]
+                    for action, values in batch:
+                        with port.actions[action]() as window:
+                            rows = read_trace(profile, "right", window)
+                        self.assertEqual([row["event"] for row in rows], ["action.accepted"] + ["hy.config.value"] * 9
+                                         + ["hy.control.drag"] + ["hy.config.value"] * 9 + ["scene.ready"])
+                        fields = rows[10]["fields"]
+                        self.assertEqual(fields["name"], action)
+                        self.assertEqual(tuple(fields[key] for key in ("down", "move", "maximum", "inverse")), values)
+                        self.assertTrue(0 <= fields["before"] <= fields["maximum"])
+                        before = {row["fields"]["name"]: row["fields"]["value"] for row in rows[1:10]}
+                        after = {row["fields"]["name"]: row["fields"]["value"] for row in rows[11:20]}
+                        self.assertEqual(before, current)
+                        self.assertEqual(after, {**before, action: str(fields["move"])})
+                        current = after
+                        self.assertEqual(rows[-1]["fields"], {"scene": "config", "selection": "none"})
+                        self.assertFalse(port.observe()["catalog_complete"])
+                    with self.assertRaises(Refused), stale():
+                        pass
+                    with port.actions["tconfigmenu.btnexit"]() as window:
+                        self.assertEqual(read_trace(profile, "right", window)[-1]["fields"],
+                                         {"scene": "title", "selection": "none"})
+                port.verify_retained_close()
+                self.assertEqual(port.proc.returncode, 0)
+
+    def test_raw_config_value_projection_real_button_and_reset(self):
+        with _stage_hy_fixture(self, system="identity_open") as (project, game):
+            profile, launch = self._start_raw_identity_fixture(project, game, control_drag=True)
+            name = "tconfigmenu.bgmvslider"
+            def values(rows, phase):
+                return {r["fields"]["name"]: r["fields"]["value"] for r in rows
+                        if r["event"] == "hy.config.value" and r["fields"]["phase"] == phase}
+            with launch() as port:
+                with port.actions["ttitlemenu.btnconfig"]() as window:
+                    initial = values(read_trace(profile, "right", window), "after")
+                self.assertEqual(len(initial), 9)
+                self.assertEqual(initial[name], "70")
+                for button, expected in (("tconfigmenu.bgmvbtnl", "69"),
+                                         ("tconfigmenu.bgmvbtnr", "70"),
+                                         ("tconfigmenu.bgmvbtnl", "69"),
+                                         ("tconfigmenu.sysbtnnormalset", "70")):
+                    with port.actions[button]() as window:
+                        rows = read_trace(profile, "right", window)
+                    self.assertNotIn("hy.control.drag", [r["event"] for r in rows])
+                    before, after = values(rows, "before"), values(rows, "after")
+                    self.assertEqual(before, initial)
+                    self.assertEqual(after, {**before, name: expected})
+                    initial = after
+                with port.actions["tconfigmenu.btnexit"]() as window:
+                    rows = read_trace(profile, "right", window)
+                self.assertEqual(values(rows, "before"), initial)
+                self.assertEqual(values(rows, "after"), {})
+            port.verify_retained_close()
+
+    def test_raw_start_only_media_uses_same_config_field_and_semantic_wait(self):
+        from hashlib import sha256
+        from adapters.hy_port import _HY_AUDIO_START_EVENTS, HY_CONTROL_IDENTITY_ADAPTER, start_hy_authored_control_identity_port
+        tree="c"*40
+        profile={**self.profile,"right":{"adapter":HY_CONTROL_IDENTITY_ADAPTER,"fingerprint":tree},"events":_HY_AUDIO_START_EVENTS}
+        for variant, actions in (("identity_open",("ttitlemenu.btnconfig","tconfigmenu.bgmvbtnl","tconfigmenu.btnexit")),
+                                 ("identity_story",("ttitlemenu.btnstart","advance","advance"))):
+            with self.subTest(variant=variant), _stage_hy_fixture(self,system=variant) as (project,game):
+                self._generated_action_cues(game)
+                source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+                with start_hy_authored_control_identity_port(self.godot,profile,game,port_tree=tree,
+                        dfm_source_sha=source,project=project,audio_starts=True) as port:
+                    for name in actions:
+                        with port.actions[name]() as stream_rows:
+                            rows=read_trace(profile,"right",stream_rows)
+                        self.assertEqual(rows[0],_accepted_action(name))
+                        self.assertEqual(rows[-1],port.observe()["state"])
+                        self.assertEqual(rows[-2], {"event": "hy.audio.coverage", "fields": {"status": "observed"}, "t_us": 0})
+                        self.assertTrue(all(r["event"]=="hy.audio.started" and r["t_us"]==0 for r in rows[1:-2]))
+                    self.assertEqual(port.history,list(actions))
+                port.verify_retained_close()
+
+    def test_raw_audio_song_source_not_certified_as_empty_start_window(self):
+        from hashlib import sha256
+        from adapters.hy_port import _HY_AUDIO_START_EVENTS, HY_CONTROL_IDENTITY_ADAPTER, start_hy_authored_control_identity_port
+        tree="c"*40
+        profile={**self.profile,"right":{"adapter":HY_CONTROL_IDENTITY_ADAPTER,"fingerprint":tree},"events":_HY_AUDIO_START_EVENTS}
+        with _stage_hy_fixture(self,system="identity_full") as (project,game):
+            self._generated_action_cues(game)
+            source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+            with start_hy_authored_control_identity_port(self.godot,profile,game,port_tree=tree,
+                    dfm_source_sha=source,project=project,audio_starts=True) as port:
+                with port.actions["ttitlemenu.btnfreeplay"]() as rows:
+                    self.assertEqual(read_trace(profile,"right",rows)[0],_accepted_action("ttitlemenu.btnfreeplay"))
+                with port.actions["tsongselectmenu.btnplay"]() as window:
+                    rows = read_trace(profile, "right", window)
+                self.assertEqual(rows[0], _accepted_action("tsongselectmenu.btnplay"))
+                self.assertEqual(rows[-2], {"event": "hy.audio.coverage", "fields": {"status": "unverified"}, "t_us": 0})
+                self.assertNotIn("hy.audio.started", [row["event"] for row in rows])
+                self.assertEqual(rows[-1]["fields"]["scene"], "rhythm_ready")
+            port.verify_retained_close()
 
     def test_raw_identity_catalog_all_local_config_buttons(self):
         # Independent expected generated DFM fields, not dispatch opcodes.
@@ -4176,28 +4384,31 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
             port.verify_retained_close()
 
     def test_raw_story_requires_current_manual_wait_and_fresh_ordinary_advance(self):
-        with _stage_hy_fixture(self,system="identity_story") as (project,game):
-            profile, launch = self._start_raw_identity_fixture(project,game)
-            with launch() as port:
-                self.assertNotIn("advance",port.actions)  # A non-WAIT cannot offer it.
-                with port.actions["ttitlemenu.btnstart"]():
-                    self.assertEqual(port.observe()["enabled"],["advance"])
-                old=port.actions["advance"]
-                with old() as window:
-                    rows=read_trace(profile,"right",window)
-                self.assertEqual(rows,[_accepted_action("advance"),port.observe()["state"]])
-                self.assertEqual(rows[-1]["fields"],{"scene":"story_wait","selection":"none"})
-                self.assertEqual(port.observe()["enabled"],["advance"])
-                prior=port.history.copy()
-                with self.assertRaises(Refused), old():
-                    self.fail("stale manual WAIT retargeted new occurrence")
-                self.assertEqual(port.history,prior)
-                with port.actions["advance"]() as window:
-                    rows=read_trace(profile,"right",window)
-                self.assertEqual(rows,[_accepted_action("advance"),port.observe()["state"]])
-                self.assertEqual(port.history,["ttitlemenu.btnstart","advance","advance"])
-                self.assertFalse(port.observe()["catalog_complete"])
-            port.verify_retained_close()
+        for control_drag in (False, True):
+            with self.subTest(control_drag=control_drag):
+                with _stage_hy_fixture(self,system="identity_story") as (project,game):
+                    profile, launch = self._start_raw_identity_fixture(project,game,control_drag=control_drag)
+                    with launch() as port:
+                        self.assertNotIn("advance",port.actions)  # A non-WAIT cannot offer it.
+                        with port.actions["ttitlemenu.btnstart"]():
+                            self.assertEqual(port.observe()["enabled"],["advance"])
+                        old=port.actions["advance"]
+                        with old() as window:
+                            rows=read_trace(profile,"right",window)
+                        self.assertEqual(rows,[_accepted_action("advance"),port.observe()["state"]])
+                        self.assertEqual(rows[-1]["fields"],{"scene":"story_wait","selection":"none"})
+                        self.assertEqual(port.observe()["enabled"],["advance"])
+                        prior=port.history.copy()
+                        with self.assertRaises(Refused), old():
+                            self.fail("stale manual WAIT retargeted new occurrence")
+                        self.assertEqual(port.history,prior)
+                        with port.actions["advance"]() as window:
+                            rows=read_trace(profile,"right",window)
+                        self.assertEqual(rows,[_accepted_action("advance"),port.observe()["state"]])
+                        self.assertEqual(port.history,["ttitlemenu.btnstart","advance","advance"])
+                        self.assertFalse(port.observe()["catalog_complete"])
+                    port.verify_retained_close()
+
 
     def test_raw_identity_refuses_alias_guess_disabled_hidden_unknown_or_bad_art(self):
         for variant in ("identity_alias", "identity_disabled", "identity_collision", "identity_obscured", "identity_badart"):

@@ -1,7 +1,7 @@
 'use strict';
 
 // Pinned Hy adapter. No game method invocation or input. See HY_UI_PUMP_WIRE.md.
-function hySrControlCatalog() {
+function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
     const PANEL = 0x5c9d20, BUTTON = 0x5c9e94;
     const types = new Set([PANEL, BUTTON, 0x5ca008, 0x5ca484]);
     const code = (p, n = 1) => p >= 0x401000 && p + n <= 0x57c400;
@@ -11,9 +11,71 @@ function hySrControlCatalog() {
     let pointRefusal = null, clickRefusal = null;
     let pointerAvailable=false;
     const pointWait=hySrClosedWait(null),hitWait=hySrClosedWait(false);
+    const dragWait={pressed:hySrClosedWait(false),moved:hySrClosedWait(false)};
+    let sliderReadable=false, dragAvailable=false, audioAvailable=false;
     let rhythm = null;
     let story = null, advancing = null, nextStory = null, storyRevoked = false;
     const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
+    // Bounded START-only projection of this ordinary action. Coverage
+    // can fail independently; it never changes the semantic lease.
+    let audio = null, audioReceipt = null;
+    const transport = audioStarts && typeof hySrAudioTransport==='function'
+        ? hySrAudioTransport(thread=>{
+            if (!audio) return 0;
+            const v=audio.watch.view;
+            try {
+                if (thread===v.thread && scope(v.owner,v.hyp,thread)) {
+                    // Manager identity is private native evidence at each
+                    // admitted request/Play or closed arm/successor sample.
+                    const manager=u32(v.hyp+0x4d4);
+                    if (audio.seenManager===null) audio.seenManager=manager;
+                    else if (audio.seenManager!==manager) audio.bad=true;
+                    return v.hyp;
+                }
+            } catch (_) {}
+            audio.bad=true; return 0;
+        },row=>{
+            if (!audio) return;
+            if (row.channel==='unmapped' || ['ui_se','bgm'].includes(row.channel)) {
+                if (row.kind==='stop') return; // STOP is outside the common domain.
+                if (row.kind!=='play' || !/^(sysse[a-z0-9_]{1,19}|track(?:[0-9]{2}|1[0-9]{2}|2[0-4][0-9]|25[0-5]))$/.test(row.source)
+                    || (row.channel==='ui_se')!==row.source.startsWith('sysse') || audio.rows.length>=96) {
+                    audio.bad=true; return;
+                }
+                audio.rows.push({channel:row.channel,source:row.source,phase:audio.consumed?'after':'before'});
+            }
+        },true) : null;
+    function armAudio(w) {
+        if (!audio || audio.watch!==w) return;
+        // The actual arm closes on the owned native pump; use that
+        // independent boundary, not an arbitrary host-time manager read.
+        audio.manager=audioAvailable?transport.ownerProof(w.view.thread):null;
+        if (!audio.manager || !transport.idle()) audio.bad=true;
+    }
+    function consumeAudio(w) {
+        if (!audio) return;
+        if (audio.watch!==w || audio.consumed) audio.scopeBad=true;
+        else audio.consumed=true;
+    }
+    function closeAudio(p, closed, generation) {
+        if (!audio || p.request.prior) return;
+        const w=audio.watch, v=w.view;
+        const elapsed=Date.now()-audio.start;
+        // Only actual, uniquely consumed action plus its fresh closed
+        // successor authorizes a coverage marker. A missing media sample
+        // with those exact boundaries is distinct from an unclosed scope.
+        const qualified=audio.consumed && audio.successorRequested && !audio.scopeBad
+            && elapsed>=0 && elapsed<=60000
+            && p.ctx.owner===v.owner && p.ctx.hyp===v.hyp && p.ctx.thread===v.thread
+            && closed.owner===v.owner && closed.hyp===v.hyp && closed.thread===v.thread
+            && generation>v.generation;
+        const observed=qualified && !audio.bad && audioAvailable && transport.idle()
+            && transport.ownerCurrent(v.thread,audio.manager)
+            && (audio.seenManager===null || audio.seenManager===audio.manager.sound);
+        audioReceipt={generation:v.generation, successor_generation:generation,
+            ...(observed?{status:'observed',starts:audio.rows}:{status:qualified?'unverified':'incomplete'})};
+        audio=null;
+    }
     function abandonStory() {
         if (advancing || nextStory || watched?.target.story) { storyRevoked = true; result = null; }
         advancing = nextStory = null;
@@ -42,7 +104,9 @@ function hySrControlCatalog() {
             else clickRefusal=clickFailure(watched,reason);
             pointWait.finish(generation,pointRefusal?.generation===generation?pointRefusal:null);
             hitWait.finish(generation,false);
+            for (const wait of Object.values(dragWait)) wait.finish(generation,false);
         }
+        if (audio && audio.watch===watched) audio.scopeBad=true;
         if (watched?.target.story) abandonStory(); else watched=null;
     }
     function storyView(s) {
@@ -107,6 +171,7 @@ function hySrControlCatalog() {
                     if (!entry) { abandonStory(); return; }
                     this.advanceEntry={p,entry};
                     p.hit=true;
+                    consumeAudio(w);
                 } catch (_) { abandonStory(); }
             },
             onLeave() {
@@ -153,9 +218,13 @@ function hySrControlCatalog() {
         if (span < 0 || span > 256 || span % 4 || ((begin !== 0 || span) && !data(begin, span || 4))) fail();
         return [begin, end];
     }
-    function bindings(sender, cache) {
-        const callback = u32(sender + 0xb0), receiver = u32(sender + 0xb4);
-        if (!code(callback) || !data(receiver, 4)) return null;
+    function bindings(sender, cache, hyp) {
+        const kind=u32(sender), panel=sliderReadable && kind===PANEL;
+        if (!typed(sender,kind,panel ? 0x148 : 0x170)) return null;
+        const callback = u32(sender + (panel ? 0xe0 : 0xb0)), receiver = u32(sender + (panel ? 0xe4 : 0xb4));
+        const move=panel ? u32(sender+0xd8) : 0;
+        if (!code(callback) || !data(receiver, 4) || panel && (!code(move) || u32(sender+0xdc)!==receiver
+            || u32(sender+0xe8)!==0 || u32(sender+0xec)!==0 || u32(sender+0xb0)!==0)) return null;
         const ownerVmt = u32(receiver);
         // Published metadata is immutable on the pinned build. Decode only
         // the live receiver type, once per bounded sample, never a screen list.
@@ -186,7 +255,8 @@ function hySrControlCatalog() {
                     if (offset < 4 || offset % 4 || offset > size - 4 || typeIndex >= pointers.length
                         || fieldOffsets.has(offset) || fieldNames.has(field)) fail();
                     fieldOffsets.add(offset); fieldNames.add(field);
-                    if (pointers[typeIndex] === BUTTON) fields.set(offset, field);
+                    if (pointers[typeIndex] === BUTTON || sliderReadable && pointers[typeIndex] === PANEL)
+                        fields.set(offset, [field,pointers[typeIndex]]);
                     p += 6 + n;
                 }
                 methods = new Set();
@@ -205,11 +275,20 @@ function hySrControlCatalog() {
         }
         const cls = cache.get(ownerVmt);
         if (!cls || !cls.methods.has(callback) || !data(receiver, cls.size)) return null;
-        const matches = [...cls.fields].filter(([offset]) => u32(receiver + offset) === sender);
+        const matches = [...cls.fields].filter(([offset,[,type]]) => type===kind && u32(receiver + offset) === sender);
         if (matches.length !== 1) return null;
-        const [[offset, field]] = matches, id = `${cls.form}.${field}`;
+        const [[offset, [field]]] = matches, id = `${cls.form}.${field}`;
         if (id.length > 64) return null;
-        return {id, identity: [sender, ownerVmt, receiver, offset, callback, u32(sender + 0xc)]};
+        let slider=null;
+        if (panel) {
+            if (!cls.methods.has(move) || typeof hySrSliderBinding!=='function') return null;
+            slider=hySrSliderBinding(ownerVmt,offset,callback,move);
+            if (!slider) return null;
+            const value=hySrSliderValue(slider,hyp,sender);
+            if (value===null) return null;
+            slider={...slider,value};
+        }
+        return {id, identity: [sender, ownerVmt, receiver, offset, callback, u32(sender + 0xc)], slider};
     }
     function scope(owner, hyp, thread) {
         return typed(owner, OWNER_TYPE, 0x3c) && typed(hyp, 0x58369c, 0x508)
@@ -257,13 +336,23 @@ function hySrControlCatalog() {
             const [ox,oy,l,t,r,b] = clipped(p,originX,originY,clip,!depth);
             if (l >= r || t >= b) return;
             const chain = [...path, p];
-            if (type === BUTTON && mouse && yes(p + 0x148)) {
-                const binding = bindings(p, cache);
+            if (mouse && (type === BUTTON && yes(p + 0x148) || sliderReadable && type===PANEL)) {
+                const binding = bindings(p, cache, hyp);
                 if (binding) {
-                    const {id, identity} = binding;
-                    if (candidates.has(id)) { candidates.delete(id); duplicates.add(id); }
-                    if (!duplicates.has(id)) candidates.set(id, {identity, chain, chainTypes:chain.map(u32),
-                        point: [Math.floor((l + r) / 2), Math.floor((t + b) / 2)]});
+                    const {id, identity, slider} = binding;
+                    let point=[Math.floor((l+r)/2),Math.floor((t+b)/2)], finish=null;
+                    if (slider) {
+                        // Native projection has fixed 108px travel and 9px knob.
+                        const x=ox+4+Math.floor(slider.travel/4), end=ox+4+Math.floor(slider.travel*3/4);
+                        if (u32(p+0x70)===slider.travel+slider.knob && x>=l && end<r) {
+                            point=[x,point[1]]; finish=[end,point[1]];
+                        }
+                    }
+                    if (!slider || finish) {
+                        if (candidates.has(id)) { candidates.delete(id); duplicates.add(id); }
+                        if (!duplicates.has(id)) candidates.set(id, {identity, chain, chainTypes:chain.map(u32), point,
+                            ...(slider ? {slider,finish,origin:[ox,oy]} : {})});
+                    }
                 }
             }
             const [begin, end] = membership(p);
@@ -290,6 +379,8 @@ function hySrControlCatalog() {
         // Every full walk still validates the live tree and clips candidates.
         for (const [id,target] of [...view.candidates].sort(([a],[b])=>a<b?-1:a>b?1:0)) {
             witness.push(id,...target.identity,target.chain.length);
+            if (target.slider) witness.push(target.slider.move,target.slider.store,target.slider.maximum,
+                target.slider.inverse,target.slider.value);
             for (let i=0; i<target.chain.length; i++) witness.push(target.chain[i],target.chainTypes[i]);
         }
         return view;
@@ -314,17 +405,26 @@ function hySrControlCatalog() {
         // Only the selected pointer must keep its exact clipped point;
         // other controls can move. Story still requires its full private
         // VM/marker witness via fresh(), not this menu projection.
-        return !!selected && sameFields(selected.point,w.target.point);
+        return !!selected && sameFields(selected.point,w.target.point)
+            && (!w.target.slider || sameFields(selected.finish,w.target.finish));
     }
-    function bindingCurrent(expected, ctx, sender) {
+    function bindingCurrent(expected, ctx, sender, held=false) {
+        const slider=expected.slider;
         if (u32(ctx.hyp + 0x14c) !== ctx.window || expected.identity[0] !== sender
-            || !typed(sender, BUTTON, 0x170) || !yes(sender + 0x148)) return false;
+            || !typed(sender, slider ? PANEL : BUTTON, slider ? 0x148 : 0x170)
+            || !slider && !yes(sender + 0x148)) return false;
         // The arm's closed samples already established the published slot
         // and method. Recheck the live binding, not the whole static RTTI
         // table, on each hovered or release pump.
         const [, formVmt, receiver, offset, callback, tag] = expected.identity;
-        if (!typed(receiver, formVmt, offset + 4) || u32(receiver + offset) !== sender
-            || u32(sender + 0xb0) !== callback || u32(sender + 0xb4) !== receiver
+        if (!typed(receiver, formVmt, offset + 4) || u32(receiver + offset) !== sender) return false;
+        if (slider) {
+            if (u32(sender+0xe0)!==callback || u32(sender+0xe4)!==receiver
+                || u32(sender+0xd8)!==slider.move || u32(sender+0xdc)!==receiver
+                || u32(sender+0xe8)!==0 || u32(sender+0xec)!==0 || u32(sender+0xb0)!==0) return false;
+            const value=hySrSliderValue(slider,ctx.hyp,sender);
+            if (value===null || !held && (u32(sender+0xc)!==tag || value!==slider.value)) return false;
+        } else if (u32(sender + 0xb0) !== callback || u32(sender + 0xb4) !== receiver
             || u32(sender + 0xc) !== tag) return false;
         // This form's completion method is mutable independently of the
         // selected button. Keep its profile safety proof at callback entry.
@@ -350,7 +450,14 @@ function hySrControlCatalog() {
             }
         }
         // A previously armed candidate must not inherit a new center.
-        return sameFields(expected.point,[Math.floor((l+r)/2),Math.floor((t+b)/2)]);
+        const y=Math.floor((t+b)/2);
+        if (slider) {
+            const x=ox+4+Math.floor(slider.travel/4), end=ox+4+Math.floor(slider.travel*3/4);
+            return u32(sender+0x70)===slider.travel+slider.knob && x>=l && end<r
+                && sameFields(expected.point,[x,y]) && sameFields(expected.finish,[end,y])
+                && sameFields(expected.origin,[ox,oy]);
+        }
+        return sameFields(expected.point,[Math.floor((l+r)/2),y]);
     }
     function route(w,closed=true,selected=true) {
         const {view, target} = w;
@@ -391,11 +498,12 @@ function hySrControlCatalog() {
         if (pointRefusal?.generation===generation) return pointRefusal;
         if (pump || !w?.armed || !w.pointReady || w.view.generation!==generation || Date.now()>w.deadline) return null;
         w.pointDelivered=true;
-        return {generation,point:w.target.point,window:w.view.window};
+        return {generation,point:w.target.point,window:w.view.window,...(w.drag?{drag_point:w.target.finish}:{})};
     }
     function hitNow(generation) {
         return !pump && watched!==null && watched.view.generation===generation && watched.hit
-            && watched.idleHit && !watched.held && Date.now()<=watched.deadline;
+            && watched.idleHit && !watched.held && (!watched.drag || watched.drag.stage==='idle')
+            && Date.now()<=watched.deadline;
     }
     function finishPoint(w,thread) {
         if (!w || w.pointDelivered) return;
@@ -408,6 +516,107 @@ function hySrControlCatalog() {
         if (!freshWatch(w,thread)) { retireWatch('armed_binding_lost'); return; }
         w.pointReady=u32(w.view.hyp+0x388)===0;
         if (waiting && w.pointReady) pointWait.finish(w.view.generation,()=>pointNow(w.view.generation));
+    }
+    // The existing pump owns the complete gesture. A panel has no
+    // OnMouseUp binding here; its ordinary captured release wrapper and
+    // cleared state are the terminal, not an invented Click.
+    function dragCapture(w, held) {
+        const sender=w.target.identity[0];
+        return bindingCurrent(w.target,w.view,sender,true)
+            && w.target.chain.every(node=>u32(node+0x54)===(held ? sender : 0))
+            && u8(sender+0x51)===(held ? 1 : 0);
+    }
+    function dragValue(w) { return hySrSliderValue(w.target.slider,w.view.hyp,w.target.identity[0]); }
+    function dragPoint(w, phase) {
+        const point=phase==='down' ? w.target.point : w.target.finish;
+        return [point[0]-w.target.origin[0],point[1]-w.target.origin[1]];
+    }
+    function dragHook(site, caller, phase) {
+        return Interceptor.attach(ptr(site), {
+            onEnter() {
+                if (!dragAvailable) return;
+                const p=pump,w=p?.watch;
+                if (!w?.drag || !w.armed || p.bad) return;
+                const actualCaller=this.returnAddress.toUInt32();
+                // An idle move through the same bridge establishes hover,
+                // not a captured drag receipt.
+                if (phase==='move' && actualCaller===0x4d83f8 && w.drag.stage==='idle') return;
+                try {
+                    const sender=this.context.eax.toUInt32(), esp=this.context.esp.toUInt32();
+                    if (this.threadId!==w.view.thread || actualCaller!==caller || watched!==w
+                        || Date.now()>w.deadline || p.dragProof || sender!==w.target.identity[0]
+                        || !data(esp,phase==='move' ? 8 : 12)) { p.bad=true; return; }
+                    const shift=phase==='move' ? this.context.edx.toUInt32()&0xff : this.context.ecx.toUInt32()&0xff;
+                    const button=this.context.edx.toUInt32()&0xff;
+                    const x=phase==='move' ? this.context.ecx.toUInt32()|0 : u32(esp+8)|0;
+                    const y=u32(esp+4)|0;
+                    const prior=phase==='down' ? 'idle' : phase==='move' ? 'pressed' : 'moved';
+                    const previous=phase==='down' ? w.drag.before : phase==='move' ? w.drag.down : w.drag.move;
+                    if (w.drag.stage!==prior || !w.hit || !sameFields([x,y],dragPoint(w,phase))
+                        // The held callback must belong to the independently
+                        // observed ordinary queued root motion in this pump.
+                        || (phase==='move' ? !(shift&8) || p.move?.drag!==true : button!==0)
+                        || !dragCapture(w,phase!=='up') || dragValue(w)!==previous) { p.bad=true; return; }
+                    const proof={phase,returned:false,value:null};
+                    // The independently qualified captured Down is the
+                    // ordinary slider consume anchor; held Move/Up do not
+                    // manufacture another action or audio phase.
+                    if (phase==='down') consumeAudio(w);
+                    p.dragProof=proof;
+                    this.dragProof={p,w,proof};
+                } catch (_) { p.bad=true; }
+            },
+            onLeave() {
+                const joined=this.dragProof;
+                if (!joined) return;
+                const {p,w,proof}=joined;
+                if (p!==pump || w!==watched || p.bad || this.threadId!==w.view.thread
+                    || !dragCapture(w,proof.phase!=='up')) { p.bad=true; return; }
+                const value=dragValue(w);
+                if (value===null) { p.bad=true; return; }
+                proof.returned=true; proof.value=value;
+            }
+        });
+    }
+    function closeDrag(p,w,thread) {
+        if (thread!==w.view.thread || Date.now()>w.deadline || !scope(w.view.owner,w.view.hyp,thread)) {
+            retireWatch(Date.now()>w.deadline?'watch_expired':'scope_lost'); return;
+        }
+        const proof=p.dragProof;
+        if (p.move || u32(w.view.hyp+0x388)!==0) {retireWatch('pump_unclosed');return;}
+        if (!proof) {
+            if (!dragCapture(w,true) || dragValue(w)!==(w.drag.stage==='pressed' ? w.drag.down : w.drag.move))
+                retireWatch('armed_binding_lost');
+            else dragWait[w.drag.stage]?.finish(w.view.generation,true);
+            return;
+        }
+        const phase=proof.phase;
+        if (!proof.returned || (phase==='move' && !p.dragMoveClosed)
+            || !dragCapture(w,phase!=='up') || dragValue(w)!==proof.value) {
+            retireWatch('pump_unclosed'); return;
+        }
+        if (phase==='down') {
+            w.drag.stage='pressed'; w.drag.down=proof.value;
+            dragWait.pressed.finish(w.view.generation,true);
+        } else if (phase==='move') {
+            w.drag.stage='moved'; w.drag.move=proof.value;
+            dragWait.moved.finish(w.view.generation,true);
+        } else {
+            if (proof.value!==w.drag.move) {retireWatch('armed_binding_lost');return;}
+            watched=null;
+            result={id:w.id,generation:w.view.generation,status:'native_drag_observed',
+                host_attributed:false,successor:'unobserved',values:{kind:'drag',before:w.drag.before,
+                    down:w.drag.down,move:w.drag.move,maximum:w.target.slider.maximum,inverse:w.target.slider.inverse}};
+        }
+    }
+    // Retained empty Perform has no ordinary input offer. The entry
+    // sample only establishes ownership of an already closed generation;
+    // do not use its in-flight update or compose as a fresh observation.
+    function sameRetainedPassivePump() {
+        return !!(pump && !pump.bad && !pump.request && !pump.watch && !pump.advancing
+            && !nextStory && snapshot?.rhythm && snapshot.candidates.size===0 && pump.rhythmVisit?.sample
+            && sameFields(pump.rhythmVisit.sample.witness,snapshot.rhythm)
+            && pump.ctx.owner===snapshot.owner && pump.ctx.hyp===snapshot.hyp && pump.ctx.thread===snapshot.thread);
     }
     return {
         install(expectedPath) {
@@ -423,6 +632,29 @@ function hySrControlCatalog() {
                 // a successor; the ordinary control adapter remains usable.
                 if (!rhythm.install()) rhythm=null;
             }
+            sliderReadable=dragEnabled && typeof hySrSliderBinding==='function' && typeof hySrSliderValue==='function';
+            if (sliderReadable) {
+                // Typed readback is independent of executable drag hooks.
+                // Failed optional attachment must not veto ordinary buttons.
+                const attached=[];
+                try {
+                    if (![[0x4d87e0,0x48,0x4d4bf0],[0x4d8330,0x44,0x4d4bc0],
+                           [0x4d8899,0x4c,0x4d4c28]].every(([site,slot,bridge])=>
+                         matches(site,[0xff,0x53,slot]) && u32(PANEL+slot)===bridge))
+                        throw new Error('optional drag anchor unavailable');
+                    for (const [site,caller,phase] of [[0x4d4bf0,0x4d87e3,'down'],
+                         [0x4d4bc0,0x4d8333,'move'],[0x4d4c28,0x4d889c,'up']]) {
+                        const listener=dragHook(site,caller,phase);
+                        if (!listener) throw new Error('optional drag observer unavailable');
+                        attached.push(listener);
+                    }
+                    Interceptor.flush();
+                    dragAvailable=true;
+                } catch (_) {
+                    for (const listener of attached) {try {listener.detach();} catch (_) {}}
+                }
+            }
+            if (audioStarts && transport) audioAvailable=!!transport.install(expectedPath);
             return !!Interceptor.attach(ptr(0x4d4b20), {
                 onEnter() {
                     const p = pump, w = p?.watch;
@@ -442,6 +674,7 @@ function hySrControlCatalog() {
                     }
                     try {
                         if (this.returnAddress.toUInt32() !== 0x4dc0c3) return;
+                        if (w.drag) { p.bad=true; return; }
                         if (w.target.story) { abandonStory(); return; }
                         const esp = this.context.esp.toUInt32();
                         if (!data(esp, 8) || ![0x4d88d3,0x4d8d72].includes(u32(esp + 4))) return;
@@ -453,6 +686,7 @@ function hySrControlCatalog() {
                         this.proof = p;
                         w.trace.bridge='entered';
                         p.hit = true;
+                        consumeAudio(w);
                     } catch (_) { p.bad = true; }
                 },
                 onLeave() {
@@ -499,7 +733,8 @@ function hySrControlCatalog() {
                 if (arm?.refused) retireWatch(arm.refused);
                 const armView=arm?.view ?? null;
                 if (watched?.armed && !watched.target.story
-                    && !bindingCurrent(watched.target,watched.view,watched.target.identity[0]))
+                    && !bindingCurrent(watched.target,watched.view,watched.target.identity[0],
+                        !!watched.drag && watched.drag.stage!=='idle'))
                     retireWatch('armed_binding_lost');
                 // The native capture is still held when the queued up
                 // enters the pump; its normal release dispatch clears it
@@ -510,9 +745,17 @@ function hySrControlCatalog() {
                     watched.trace.capture='changed';
                     retireWatch('armed_binding_lost');
                 }
+                // The exact panel capture/value must still be current
+                // before a held move or release pump clears/closes it.
+                if (watched?.armed && watched.drag && watched.drag.stage!=='idle'
+                    && (!dragCapture(watched,true) || dragValue(watched)!==(watched.drag.stage==='pressed'
+                        ? watched.drag.down : watched.drag.move))) {
+                    watched.trace.capture='changed';
+                    retireWatch('armed_binding_lost');
+                }
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
                 return pump = {ctx,view,rhythmVisit, request:wanted, watch:watched, armView, move:null,moveSeen:false,
-                    advancing,storyEntry,hit:false, returned:false, bad:false};
+                    advancing,storyEntry,hit:false, returned:false, dragProof:null,dragMoveClosed:false,bad:false};
             } catch (_) { this.invalidate(); return null; }
         },
         invalidate() {
@@ -520,6 +763,7 @@ function hySrControlCatalog() {
             if (watched?.armed) retireWatch(pump?'pump_unclosed':'scope_lost');
             rhythm?.invalidate();
             abandonStory();
+            if (watched?.drag) watched=null;
             snapshot = null;
             if (wanted?.prior) wanted = null;
         },
@@ -555,6 +799,7 @@ function hySrControlCatalog() {
                     if (closed) {
                         // Candidate points come from the latest closed view.
                         snapshot = {...closed, generation: prior ? prior.generation : ++observation};
+                        closeAudio(p, closed, snapshot.generation);
                         wanted = null;
                         if (successor) nextStory=null;
                     } else if (successor) abandonStory();
@@ -563,7 +808,8 @@ function hySrControlCatalog() {
                     const ending=p.armView && thread===watched.view.thread
                         ? armSample(watched,p.armView,thread,'arm_close') : {refused:'scope_lost'};
                     const closed=ending.view, selected=ending.target, first=p.armView?.candidates.get(watched.id);
-                    if (first && selected && sameFields(first.point,selected.point)) {
+                    if (first && selected && sameFields(first.point,selected.point)
+                        && (!first.slider || sameFields(first.finish,selected.finish))) {
                         // Same generation, same semantic catalog, actual new
                         // center sealed in this pump. The stale center never
                         // reaches the host; any subsequent motion still
@@ -572,12 +818,18 @@ function hySrControlCatalog() {
                         watched.target=selected;
                         watched.armed=true;
                         watched.pointReady=true;
+                        armAudio(watched);
                         finishPoint(watched,thread);
                     } else retireWatch(ending.refused ?? 'arm_point_moved');
                     return;
                 }
                 if (p.watch && p.watch === watched && thread !== watched.view.thread) {
                     retireWatch('scope_lost');
+                    return;
+                }
+                if (p.watch && p.watch===watched && watched.drag
+                    && (p.dragProof || watched.drag.stage!=='idle')) {
+                    closeDrag(p,watched,thread);
                     return;
                 }
                 if (p.watch && p.watch === watched && !p.hit) {
@@ -597,6 +849,9 @@ function hySrControlCatalog() {
                     watched.idleHit=afterRoute===true && idle;
                     if (!idle || afterRoute===null) watched.pointReady=false;
                     if (afterRoute===null) {
+                        // A panel hold needs its own ordinary Down receipt;
+                        // no generic button-held lease may substitute for it.
+                        if (watched.drag) {retireWatch('armed_binding_lost');return;}
                         const shape=heldShape(watched);
                         if (!watched.target.story) capturePhase(watched,shape);
                         if (!shape || (watched.held && watched.held!==shape)) watched.hit=false;
@@ -652,13 +907,14 @@ function hySrControlCatalog() {
             // partial view. Queue ONLY a refresh of that already declared
             // exact empty generation while its same owned passive pump is
             // active; do not read or authorize from the torn live state.
-            const passiveRefresh=!!(pump && !pump.bad && !pump.request && !pump.watch && !pump.advancing
-                && !nextStory && expected!==null && snapshot?.rhythm && snapshot.generation===expected
-                && snapshot.candidates.size===0 && pump.rhythmVisit?.sample
-                && sameFields(pump.rhythmVisit.sample.witness,snapshot.rhythm)
-                && pump.ctx.owner===snapshot.owner && pump.ctx.hyp===snapshot.hyp && pump.ctx.thread===snapshot.thread);
+            const passiveRefresh=expected!==null && snapshot?.generation===expected && sameRetainedPassivePump();
             if ((pump && !passiveRefresh) || watched || wanted || advancing || storyRevoked
                 || (expected !== null && snapshot?.generation !== expected)) return false;
+            if (audio && expected===null) {
+                audio.successorRequested=result?.generation===audio.watch.view.generation && result.id===audio.watch.id
+                    && ['native_click_observed','native_drag_observed','native_advance_observed'].includes(result.status);
+                if (!audio.successorRequested) audio.scopeBad=true;
+            }
             wanted = {prior:expected === null ? null : snapshot, successor:expected===null ? nextStory : null,
                 ...(passiveRefresh?{queuedFrom:pump}:{})};
             rhythm?.beginRequest();
@@ -666,26 +922,49 @@ function hySrControlCatalog() {
             return true;
         },
         view(diagnose=false) {
-            if (!snapshot && diagnose===true) return rhythm?.progress() ?? 'rhythm_unavailable';
-            return snapshot && {generation:snapshot.generation, candidates:[...snapshot.candidates.keys()].sort(),
-                catalog_complete:false, ...(snapshot.state ? {state:snapshot.state} : {})};
+            if (!snapshot) return diagnose===true ? rhythm?.progress() ?? 'rhythm_unavailable' : null;
+            const tracks=[...snapshot.candidates].filter(([,c])=>!!c.slider).map(([id])=>id).sort();
+            const drags=dragAvailable?tracks:[];
+            const configValues=dragEnabled && snapshot.state?.scene==='config' ? tracks.map(name=>{
+                const {value,maximum,inverse}=snapshot.candidates.get(name).slider;
+                return {name,value,maximum,inverse};
+            }) : null;
+            return {generation:snapshot.generation, candidates:[...snapshot.candidates.keys()].sort(),
+                catalog_complete:false, ...(snapshot.state ? {state:snapshot.state} : {}),
+                ...(drags.length ? {drags} : {}), ...(configValues!==null ? {config_values:configValues} : {})};
         },
         watch(generation, id) {
             if (pump || watched || !snapshot || snapshot.generation !== generation || !snapshot.candidates.has(id)) return false;
             const view = snapshot, target = view.candidates.get(id);
+            if (target.slider && !dragAvailable) return false;
             snapshot = null; pointRefusal=clickRefusal=null;
             watched = {view, target, id, armed:false, hit:false,idleHit:false,held:null,
-                pointReady:false,pointDelivered:false, deadline:Date.now() + 4000,
+                pointReady:false,pointDelivered:false, deadline:Date.now()+(target.slider ? 6000 : 4000),
                 trace:{down:pointerAvailable?'not_seen':'unavailable',capture:'not_seen',
-                    up:pointerAvailable?'not_seen':'unavailable',bridge:'not_seen'}};
+                    up:pointerAvailable?'not_seen':'unavailable',bridge:target.slider?'not_applicable':'not_seen'},
+                ...(target.slider ? {drag:{stage:'idle',before:target.slider.value}} : {})};
+            if (audioStarts) {
+                audioReceipt=null;
+                audio={watch:watched,consumed:false,successorRequested:false,scopeBad:false,rows:[],
+                    bad:!audioAvailable || !transport.idle(),manager:null,seenManager:null,start:Date.now()};
+            }
             return true;
         },
         moveEnter(event) {
             const p=pump,w=p?.watch;
             if (!w?.armed || !w.pointDelivered || w!==watched || p.bad) return null;
-            w.hit=false;w.idleHit=false;p.moveSeen=false;
+            w.idleHit=false;p.moveSeen=false;
             if (p.move) {p.bad=true;return null;}
             try {
+                if (w.drag && w.drag.stage!=='idle') {
+                    if (w.drag.stage!=='pressed' || !w.hit || !event || event.thread!==w.view.thread
+                        || event.root!==w.view.root || !sameFields(event.point,w.target.finish)
+                        || Date.now()>w.deadline || !dragCapture(w,true) || dragValue(w)!==w.drag.down) {
+                        w.hit=false;p.bad=true;return null;
+                    }
+                    return p.move={p,w,drag:true};
+                }
+                w.hit=false;
                 if (!event || event.thread!==w.view.thread || event.root!==w.view.root
                     || !sameFields(event.point,w.target.point) || Date.now()>w.deadline
                     // A legitimate move starts before this route is
@@ -700,7 +979,13 @@ function hySrControlCatalog() {
             if (!p || p!==pump || p.move!==proof) return;
             p.move=null;
             try {
-                if (!p.bad && w===watched && thread===w.view.thread && consumed
+                if (proof.drag) {
+                    if (!p.bad && w===watched && thread===w.view.thread && consumed
+                        && p.dragProof?.phase==='move' && p.dragProof.returned
+                        && dragCapture(w,true) && dragValue(w)===p.dragProof.value)
+                        p.dragMoveClosed=true;
+                    else p.bad=true;
+                } else if (!p.bad && w===watched && thread===w.view.thread && consumed
                     && route(w,false)===true) p.moveSeen=true;
                 // The queue may still contain the remaining ordinary
                 // events here. Full catalog/VM idle qualification belongs
@@ -717,7 +1002,7 @@ function hySrControlCatalog() {
                 || !['down','up'].includes(kind)) return null;
             if (w.trace[kind]!=='not_seen') {w.trace[kind]='multiple';return null;}
             if (!event || event.thread!==w.view.thread || event.root!==w.view.root || event.button!==0
-                || !sameFields(event.point,w.target.point)) {
+                || !sameFields(event.point,w.drag&&kind==='up'?w.target.finish:w.target.point)) {
                 w.trace[kind]='mismatch';return null;
             }
             w.trace[kind]='entered';
@@ -741,6 +1026,26 @@ function hySrControlCatalog() {
             const immediate=hitNow(generation);
             if (immediate || waitMs===null || watched?.view.generation!==generation || !watched.pointDelivered) return immediate;
             return hitWait.wait(generation,waitMs);
+        },
+        dragPhase(generation,phase,waitMs=null) {
+            const w=watched;
+            if (!['pressed','moved'].includes(phase) || !w?.drag || w.view.generation!==generation || Date.now()>w.deadline)
+                return false;
+            if (!pump && w.drag.stage===phase) return true;
+            return waitMs===null ? false : dragWait[phase].wait(generation,waitMs);
+        },
+        audioResult(generation, successor) {
+            // Already closed START/coverage belongs to the prior action and
+            // fresh successor, not this passive update. Permit reading that
+            // immutable single-use packet while the same retained empty
+            // Perform pump runs; never credit its in-flight media or paint.
+            const passiveRead=sameRetainedPassivePump() && !pump.rhythmVisit.bad && !wanted && !watched
+                && !advancing && !audio && !storyRevoked && ['observed','unverified'].includes(audioReceipt?.status);
+            if ((pump && !passiveRead) || !snapshot || snapshot.generation!==successor || audioReceipt?.generation!==generation
+                || audioReceipt.successor_generation!==successor) return null;
+            const packet=audioReceipt;
+            audioReceipt=null; // Never reuse a prior completed media window.
+            return packet;
         },
         result: diagnose => result ?? (diagnose===true ?
             clickRefusal ?? (watched && Date.now()>watched.deadline

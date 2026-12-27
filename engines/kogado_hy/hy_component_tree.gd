@@ -99,8 +99,8 @@ func _visit(id: String, children: Dictionary) -> void:
 
 # Delphi's published field names are case-insensitive. This is the raw
 # authored component name, not its resource name or a guessed OnClick stem.
-func field_identity(id: String) -> String:
-	if not _nodes.has(id) or _nodes[id]["class"] != "THyRGBBtn" \
+func field_identity(id: String, kind := "THyRGBBtn") -> String:
+	if kind not in ["THyRGBBtn", "THyRGBPanel"] or not _nodes.has(id) or _nodes[id]["class"] != kind \
 			or _field_counts.get(id.to_lower(), 0) != 1 or not valid_identifier(form_class) or not valid_identifier(id):
 		return ""
 	var identity := form_class.to_lower() + "." + id.to_lower()

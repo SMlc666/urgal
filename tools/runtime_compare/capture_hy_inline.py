@@ -184,12 +184,12 @@ class ColdReplayIni:
 @contextmanager
 def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
                    pointer_title=False, title_census=False, adapted=False, voiced=False, natural=None,
-                   control_catalog=False, opening_skip=False):
+                   control_catalog=False, opening_skip=False, control_drag=False, audio_starts=False):
     """Reuse the same verified launch and cleanup in both Hy adapters."""
     if natural is not None and (not ui_only or not pointer_title or title_census or adapted or voiced):
         raise NativeLaunchRefused("inline_site_unavailable")
-    if (type(control_catalog) is not bool or type(opening_skip) is not bool
-            or opening_skip and not control_catalog):
+    if (any(type(v) is not bool for v in (control_catalog, opening_skip, control_drag, audio_starts))
+            or (opening_skip or control_drag or audio_starts) and not control_catalog):
         raise NativeLaunchRefused("inline_site_unavailable")
     if control_catalog:
         if not (ui_only and not (pointer_title or title_census or adapted or voiced or natural is not None)):
@@ -232,6 +232,8 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
                 for script_name in ("hy_sr_control_catalog.js", "hy_sr_semantic_profile.js",
                                     "hy_sr_story_wait.js", "hy_sr_dispatch.js", "hy_sr_rhythm_view.js"):
                     source += "\n" + ui.SCRIPT.with_name(script_name).read_text(encoding="utf-8")
+                if audio_starts:
+                    source += "\n" + ui.SCRIPT.with_name("hy_sr_audio_transport.js").read_text(encoding="utf-8")
             if opening_skip:
                 source += "\n" + ui.SCRIPT.with_name("hy_sr_opening_skip.js").read_text(encoding="utf-8")
             if pointer_title:
@@ -243,7 +245,11 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
             script.load()
             progress("install_" + name)
             if control_catalog:
-                installed = script.exports_sync.install_controls(str(exe))
+                if audio_starts:
+                    installed = script.exports_sync.install_controls(str(exe), control_drag, True)
+                else:
+                    installed = (script.exports_sync.install_controls(str(exe), True) if control_drag
+                                 else script.exports_sync.install_controls(str(exe)))
             elif provider is ui:
                 # Frida appends the binary payload to RPC arguments. Fill
                 # the optional chart and every UI mode flag explicitly.

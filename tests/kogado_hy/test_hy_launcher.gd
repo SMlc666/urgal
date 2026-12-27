@@ -30,7 +30,9 @@ var _title_discovery_exercised := false
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args == PackedStringArray(["--test-owned-ranking-fields"]):
+	if args == PackedStringArray(["--test-owned-slider-fields"]):
+		call_deferred("_run_owned_slider_fields")
+	elif args == PackedStringArray(["--test-owned-ranking-fields"]):
 		call_deferred("_run_owned_ranking_fields")
 	elif args.size() == 2 and args[0] == "--test-owned-rhythm-window":
 		call_deferred("_run_rhythm_window_fixture", args[1])
@@ -553,7 +555,7 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	if args.is_empty() or args.size() > 3 \
 			or (args.size() == 3 and (args[1] not in ["--generated-rhythm-ready", "--generated-rhythm-disabled"]
 				or args[2] not in ["--generated-album-open", "--generated-album-disabled"])) \
-			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled", "--generated-system-identity_open", "--generated-system-identity_disabled", "--generated-system-identity_alias", "--generated-system-identity_collision", "--generated-system-identity_obscured", "--generated-system-identity_badart", "--generated-system-identity_full", "--generated-system-identity_ranking", "--generated-system-identity_story"]):
+			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled", "--generated-system-identity_open", "--generated-system-identity_disabled", "--generated-system-identity_alias", "--generated-system-identity_collision", "--generated-system-identity_obscured", "--generated-system-identity_badart", "--generated-system-identity_full", "--generated-system-identity_ranking", "--generated-system-identity_story", "--generated-system-identity_story_audio"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -567,7 +569,8 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	var local_choices := args.size() == 2 and args[1] == "--generated-story-choices"
 	var album := args[-1].trim_prefix("--generated-album-") if args.size() >= 2 and args[-1].begins_with("--generated-album-") else ""
 	var system_menus := args[1].trim_prefix("--generated-system-") if args.size() == 2 and args[1].begins_with("--generated-system-") else ""
-	var identity_story := system_menus == "identity_story"
+	var identity_story_audio := system_menus == "identity_story_audio"
+	var identity_story := system_menus == "identity_story" or identity_story_audio
 	if identity_story:
 		system_menus = "identity_open"
 	if system_menus == "identity_full":
@@ -585,6 +588,12 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 		var prefix := PackedByteArray()
 		if args[1] == "--generated-story-event_budget":
 			text = "x".repeat(180)
+		elif identity_story_audio:
+			# A generated first manual WAIT, then ordinary numeric BGM
+			# submission and a fresh presented line. The test stages a
+			# non-musical PCM Track15 fixture separately or omits it.
+			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0,
+				1,0,15,0,0,0, 0x8a,0, 0x42,0])
 		elif identity_story or args[1] == "--generated-story-repeat":
 			# CLEAR; PUSH 1; TEXT; WAIT; relative jump to CLEAR.
 			prefix = PackedByteArray([0x42,0, 1,0,1,0,0,0, 0x40,0, 0x49,0, 3,0,0,0,0,0])
@@ -1383,6 +1392,75 @@ func _check_owned_pointer_continuation(host: UrgalLauncher) -> void:
 		"Different authored eligibility let the same walker discover different first successor edges")
 	if failures == before:
 		print("HY_OWNED_POINTER_CONTINUATION=PASS layouts=2")
+
+
+func _run_owned_slider_fields() -> void:
+	root.size = Vector2i(640, 480)
+	var temp := DirAccess.create_temp("urgal-generated-slider-fields")
+	if temp == null:
+		quit(2)
+		return
+	var folder := temp.get_current_dir()
+	var game := folder.path_join("game")
+	_make_title_offer_fixture(game, true, true, -1, false, true, "", "", -1, {}, "identity_open")
+	var host := LAUNCHER.instantiate() as UrgalLauncher
+	host.save_root = folder.path_join("saves")
+	root.add_child(host)
+	if not host.boot_game_dir(game).ok:
+		quit(2)
+		return
+	var source := FileAccess.get_sha256(game.path_join("FixtureRuntime.exe"))
+	var session := OwnedPointerSession.new(host, Callable(), 7000, false, false, false, false,
+		true, Callable(), Callable(), true, false, false, source, true)
+	var offer := {}
+	var deadline := Time.get_ticks_msec() + 5000
+	while Time.get_ticks_msec() < deadline:
+		offer = session.observe()
+		if not offer.is_empty():
+			break
+		await process_frame
+	var entered := await session.submit(offer.get("ticket"), "ttitlemenu.btnconfig")
+	_check(entered == {"kind": "action", "accepted": "ttitlemenu.btnconfig", "state": {"scene": "config"}},
+		"Generated ordinary Config entry before track discovery")
+	offer = session.observe()
+	var expected := {"tconfigmenu.bgmvslider": [25, 75, 100, false],
+		"tconfigmenu.voicevslider": [25, 75, 100, false], "tconfigmenu.sevslider": [25, 75, 100, false],
+		"tconfigmenu.rearvslider": [25, 75, 100, false], "tconfigmenu.speedslider": [75, 25, 100, true],
+		"tconfigmenu.mesboxslider": [25, 75, 100, false], "tconfigmenu.askipslider": [1250, 3750, 5000, false],
+		"tconfigmenu.mainvslider": [25, 75, 100, false], "tconfigmenu.keyvslider": [25, 75, 100, false]}
+	var offered := []
+	for action: String in offer.get("candidates", PackedStringArray()):
+		if action.ends_with("slider"):
+			offered.append(action)
+	_check(offered.size() == 9 and offered.all(func(name): return expected.has(name)), "All nine actual authored track identities")
+	var stale: RefCounted = offer.get("ticket")
+	offer = session.observe()
+	_check((await session.submit(stale, "tconfigmenu.bgmvslider")).is_empty(), "Stale panel lease cannot dispatch")
+	var count := 0
+	for action: String in offered:
+		if not offer.get("candidates", PackedStringArray()).has(action):
+			_check(false, "Real current track vanished")
+			break
+		var receipt := await session.submit(offer.ticket, action)
+		var value: Dictionary = receipt.get("control_value", {})
+		_check(receipt.get("kind") == "action" and receipt.get("accepted") == action \
+			and receipt.get("state") == {"scene": "config"} and [value.get("down"), value.get("move"),
+				value.get("maximum"), value.get("inverse")] == expected[action], "Actual owned track " + action)
+		if receipt.get("kind") != "action":
+			break
+		count += 1
+		offer = session.observe()
+	_check(count == 9, "Nine actual press/held motion/release receipts")
+	var exited := await session.submit(offer.get("ticket"), "tconfigmenu.btnexit")
+	_check(exited == {"kind": "action", "accepted": "tconfigmenu.btnexit", "state": {"scene": "title"}},
+		"Ordinary Exit still follows all tracks without a stuck capture")
+	host.stop_game()
+	host.free()
+	await process_frame
+	temp = null
+	if failures == 0:
+		print("HY_OWNED_SLIDER_FIELDS=PASS actions=9")
+	quit(0 if failures == 0 else 1)
 
 
 # Synthetic records are created only in this generated test, via the
