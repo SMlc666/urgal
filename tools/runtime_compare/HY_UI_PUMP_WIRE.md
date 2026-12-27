@@ -506,9 +506,13 @@ begin before its hit path is selected, but a changed sender/receiver
 or WAIT that restores the old value before return is not this
 generation's move. No artificial move or private method call. The
 queue may still contain other normal events during root dispatch.
-The private story move projection admits only that in-flight queue,
-retaining its full WAIT/binding/capture witness; the public view and
-enclosing closed pump still require empty-queue qualification.
+The private story move projection admits that in-flight queue,
+retaining its full WAIT/binding/no-capture witness; a new public
+view or hover still requires empty-queue closure. The same projection
+may privately recheck an already certified closed story hover through
+an ordinary pending count before its actual MouseDown. It cannot issue
+a new point/hit, ignore a changed selected route or WAIT, or replace
+the genuine native MouseDown/VM successor proof.
 
 Hypatia+32C/+330 are **drawn cursor origins**, not queued mouse
 coordinates: `419CDA` GetCursorPos, `419CEC` ScreenToClient and the

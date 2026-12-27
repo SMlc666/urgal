@@ -4191,6 +4191,49 @@ class HyStoryCatalogTests(unittest.TestCase):
                     _ctl_rpc('controlHit',2))
                 self.assertFalse(got['returns'][-1])
 
+    def test_previously_closed_story_hover_survives_only_same_pending_native_wait(self):
+        # A genuine native normal mouse-down/dispatch is still required.
+        # No pending record can establish a new public idle hit or resurrect
+        # a changed WAIT, even if the old fields are restored by Down.
+        p, avg, sub = _STORY_PANEL, _STORY_AVG, _STORY_SUB
+        changes = {
+            "valid": ((), ()),
+            "foreign_owner": (((avg+0x74,u32(0)),), ((avg+0x74,u32(sub)),)),
+            "window": (((HYP+0x14c,u32(445)),), ((HYP+0x14c,u32(444)),)),
+            "mode": (((avg+0x55,[2]),), ((avg+0x55,[3]),)),
+            "cursor": (((_STORY_SNAP+0xdac,u32(732)),), ((_STORY_SNAP+0xdac,u32(731)),)),
+            "receiver": (((p+0xe4,u32(0)),), ((p+0xe4,u32(sub)),)),
+            "route": (((_STORY_AVG_PANEL+0x58,u32(_STORY_MARKER)),), ((_STORY_AVG_PANEL+0x58,u32(p)),)),
+            "torn_route": ((), ((_STORY_AVG_PANEL+0x58,u32(p)),)),
+            "wrong_move": ((), ()),
+            "no_prior": (((ROOT+0x58,u32(_STORY_AVG_PANEL)),(_STORY_AVG_PANEL+0x58,u32(p))), ()),
+        }
+        for case,(bad,restore) in changes.items():
+            with self.subTest(case=case):
+                watch=self.watch_story()[:3] if case=="no_prior" else self.watch_story()
+                pending=_ctl_pump((HYP+0x388,u32(1)),*bad)
+                if case=="torn_route":
+                    # The second private WAIT read is after the first
+                    # selected-route check. A changed route at that closure
+                    # must revoke the prior hit, not survive an ABA.
+                    pending={**pending,"tear":{"at":sub+0x108,"n":2,
+                                  "rows":[(_STORY_AVG_PANEL+0x58,u32(_STORY_MARKER))]}}
+                if case=="wrong_move":
+                    pending=_ctl_pump(moves=(_ctl_move(253,318,before=((HYP+0x388,u32(2)),),
+                        between=((HYP+0x388,u32(1)),)),),between=((HYP+0x388,u32(1)),))
+                release={**self.release_dispatch(),"rows":restore}
+                got=self.run_catalog(*self.title_to_story(),_ctl_rpc("controlAudioResult",1,2),
+                    *watch,pending,_ctl_rpc("controlHit",2),_ctl_rpc("controlClickResult"),
+                    release,_ctl_rpc("controlClickResult"),_ctl_pump(),_ctl_rpc("controlClickResult"),
+                    audio_starts=True)
+                self.assertTrue(got["ready"],got)
+                receipt={"id":_STORY_ID,"generation":2,"status":"native_advance_observed",
+                         "host_attributed":False,"successor":"observed"}
+                # Pending maintains only the earlier private hit. Its public
+                # hit remains false, and actual closed successor is separate.
+                self.assertEqual(got["returns"][-5:-1],[False,None,None,None],got)
+                self.assertEqual(got["returns"][-1],receipt if case=="valid" else None,got)
+
     def test_audio_start_phase_anchors_actual_story_release_then_dispatch_successor(self):
         release=dict(self.release_dispatch(),audioBefore=[{}],audioAfter=[{"channel":"bgm"}])
         got=self.run_catalog(*self.title_to_story(),_ctl_rpc('controlAudioResult',1,2),
