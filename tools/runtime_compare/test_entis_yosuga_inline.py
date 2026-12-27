@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from native import windows_yosuga_inline as inline
-from native.windows_yosuga_cancel import _KeyInput, tap_owned_escape, tap_owned_story_key
+from native.windows_yosuga_cancel import (_KeyInput, tap_owned_escape, tap_owned_story_key,
+                                           tap_owned_navigation_key, navigation_virtual_key)
 from compare import compare, load_profile, normalize_state
 import ctypes as C
 import io
@@ -2035,6 +2036,47 @@ class YosugaInlineTests(unittest.TestCase):
         self.assertEqual(tap_owned_story_key(123, window=91, key="escape", before_press=lambda: True, api=api),
                          "native_input_key_refused")
         api.SendInput.assert_not_called()
+
+    def test_discovered_numeric_navigation_key_uses_exact_normal_input_pair(self):
+        for key, code in (("vk_51", 0x51), ("vk_5a", 0x5a), ("vk_28", 0x28)):
+            self.assertEqual(navigation_virtual_key(key), code)
+            for held in (None, code, 0x10, 0x11, 0x12, 0x5b):
+                with self.subTest(key=key, held=held):
+                    api = Mock()
+                    api.GetForegroundWindow.return_value = 91
+                    api.IsWindowVisible.return_value = 1
+                    api.GetAsyncKeyState.side_effect = lambda vk: -32768 if vk == held else 0
+                    sent = []
+
+                    def owner(_window, result):
+                        result._obj.value = 123
+                        return 1
+
+                    def rect(_window, result):
+                        result._obj.right, result._obj.bottom = 800, 600
+                        return 1
+
+                    def send(count, event, size):
+                        edge = C.cast(event, C.POINTER(_KeyInput)).contents
+                        self.assertEqual((count, size, edge.type, edge.payload.key.vk),
+                                         (1, C.sizeof(_KeyInput), 1, code))
+                        sent.append(edge.payload.key.flags)
+                        return 1
+
+                    api.GetWindowThreadProcessId.side_effect = owner
+                    api.GetClientRect.side_effect = rect
+                    api.SendInput.side_effect = send
+                    result = tap_owned_navigation_key(123, window=91, key=key, before_press=lambda: True,
+                                                       api=api, wait=lambda _: None)
+                    self.assertEqual(result, None if held is None else "native_input_key_held_refused")
+                    self.assertEqual(sent, [0, 2] if held is None else [])
+        for key in ("vk_10", "vk_12", "vk_5b", "vk_51+shift", "vk_1b", "vk_5A", "vk_00", "q", None):
+            api = Mock()
+            self.assertIsNone(navigation_virtual_key(key))
+            self.assertEqual(tap_owned_navigation_key(123, window=91, key=key,
+                                                       before_press=lambda: True, api=api),
+                             "native_input_key_refused")
+            api.SendInput.assert_not_called()
 
     def test_config_return_profile_keeps_return_separate_from_first_title(self):
         profile_path = inline.PROFILES / inline.ROUTES["config_return"][0]

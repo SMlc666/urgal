@@ -312,17 +312,21 @@ function fixture(opts={}) {
           EVENT=0x387000, INPUT=0x388000, RET_INT=0x389000, INDEX=5, SLOT=BANK+INDEX*4;
     function nativeFilter({alias=false,duplicate=false,wrongKey=false,wrongOwner=false,noMap=false,
         otherThread=false,lexical=false,distinct=false,storyInput=false,key="escape",bothKeys=false,
+        multipleSlots=false,nonEmptyKey=false,modifiedKey=false,
         deferred=false,mode=1,deferFault=''}={}) {
-        filterLexical=lexical;filterDistinct=distinct;filterStory=storyInput;filterVK={escape:0x1b,enter:0x0d,space:0x20}[key];
+        filterLexical=lexical;filterDistinct=distinct;filterStory=storyInput;
+        filterVK={escape:0x1b,enter:0x0d,space:0x20}[key]??parseInt(key.replace(/^vk_/,''),16);
         if(lexical&&!storyInput)lexicalModal([3,4,5],[6,6,7]);
         zero(FILTER,0x564);zero(RF,0x100);zero(BANK,0x90);
         word(FILTER,0x52b270);word(NF,0x52b248);word(NF+0x14,0x5296d8);
-        word(NF+0x18,MAP_ARRAY);word(NF+0x1c,duplicate||alias||bothKeys?2:1);word(NF+0x20,2);
-        word(MAP_ARRAY,KEY_ROW);word(MAP_ARRAY+4,alias?DEST:bothKeys?KEY_ROW+0x100:KEY_ROW);
+        word(NF+0x18,MAP_ARRAY);word(NF+0x1c,duplicate||alias||bothKeys||multipleSlots?2:1);word(NF+0x20,2);
+        word(MAP_ARRAY,KEY_ROW);word(MAP_ARRAY+4,alias?DEST:bothKeys||multipleSlots?KEY_ROW+0x100:KEY_ROW);
         function row(ptr,type,dev,code,out) {word(ptr,type);word(ptr+4,dev);word(ptr+8,code);
             word(ptr+0xc,0x529708);word(ptr+0x14,0);word(ptr+0x1c,out);}
-        row(KEY_ROW,0,0,wrongKey?0x10:filterVK,DEST);row(DEST,2,0,INDEX,0);
+        row(KEY_ROW,0,0,wrongKey?0x10:modifiedKey?(0x2000|filterVK):filterVK,DEST);row(DEST,2,0,INDEX,0);
+        if(nonEmptyKey)word(KEY_ROW+0x14,1);
         if(bothKeys)row(KEY_ROW+0x100,0,0,filterVK===0x0d?0x20:0x0d,DEST);
+        if(multipleSlots){row(KEY_ROW+0x100,0,0,0x58,DEST+0x100);row(DEST+0x100,2,0,INDEX+1,0);}
         word(NF+0x2c,BANK_ARRAY);word(NF+0x30,1);word(BANK_ARRAY,BANK);
         const load=enter(0x5fc0,{ecx:NF});
         // Actual complete map only qualifies after its detached load
@@ -370,15 +374,16 @@ function fixture(opts={}) {
         const call=Buffer.concat([Buffer.from([8,2]),asWord(2),asWord(name.length),encoded]);
         bytes(IMG+resume-call.length,call);word(CTX+0xbc,resume);word(CTX+0x64,filterStory?storyDepth-1:modalTop);word(CTX+0x34,queryDepth());
     }
-    function filterGet(count,{wrongIndex=false,wrongBranch=false,wrongValue=false,noPredicate=false,wrongOwner=false,retireAfterRead=false,foreignScope=false}={}) {
-        const pc=0x76543;filterPc('GetJoyButtonPushed',pc);
+    function filterGet(count,{wrongIndex=false,wrongBranch=false,wrongValue=false,noPredicate=false,wrongOwner=false,
+        retireAfterRead=false,foreignScope=false,otherSlot=false,otherResume=false}={}) {
+        const pc=otherSlot||otherResume?0x76643:0x76543;filterPc('GetJoyButtonPushed',pc);
         if(foreignScope&&filterStory) {
             const other=0x3e0000;word(other,0x52cc54);word(other+0x3c,25);
             wide(other+0x2c,'OtherNamedOverlay',other+0x100);
             word(FRAMES+(storyDepth-1)*4,other);word(CTX+0x64,storyDepth);
         }
         const callback=enter(0x51310,{ecx:wrongOwner?FILTER+4:FILTER},[CTX],0,2);
-        const get=enter(0x7950,{ecx:NF},[wrongIndex?INDEX+1:INDEX,0],B+0x5136e,2);
+        const get=enter(0x7950,{ecx:NF},[wrongIndex||otherSlot?INDEX+1:INDEX,0],B+0x5136e,2);
         leave(0x7950,get,count);
         word(VALUES+queryDepth()*4,RET_INT);word(RET_INT,0x529da0);word(RET_INT+4,4);word(RET_INT+0x1c,count);word(CTX+0x34,queryDepth()+1);
         leave(0x51310,callback,0);
@@ -1113,7 +1118,10 @@ function modalFilter(opts={}) {
     else {f.poll();f.msg(0xf);}
     assert.equal(f.rpc.controlsresult(gen),'accepted');
     if(!opts.deferred)f.nativeFilter(opts);
-    f.filterGet(0,opts);f.afterFilterPoll();return f;
+    f.filterGet(0,opts);
+    if(opts.twoQueries)f.filterGet(0,{otherSlot:true});
+    if(opts.twoCallers)f.filterGet(0,{otherResume:true});
+    f.afterFilterPoll();return f;
 }
 for(const lexical of [false,true])for(const action of ['config','continue'])for(const distinct of [false,true]) {
     const f=modalFilter({lexical,action,distinct}),view=f.snap();
@@ -1262,7 +1270,63 @@ for(const fault of ['wrongKey','alias','duplicate','noMap','wrongIndex','wrongBr
     const f=currentStoryFilter({lexical:true,[fault]:true});
     assert.deepEqual(f.snap().offers,[],fault);
 }
-assert.deepEqual(currentStoryFilter({key:'escape'}).snap().offers,[]);
+// No physical key is implicitly an advance or cancel. A discovered
+// ordinary mapping and the exact current getter/predicate establish a
+// request; only the real positive consumption and successor accept it.
+for(const key of ['vk_5a','vk_28','escape']){
+    const f=currentStoryFilter({key,lexical:true}),gen=beginAdvance(f,key);
+    issueAdvance(f,gen);
+    assert.equal(f.rpc.controlsresult(gen),'key_wait_retire_pending');
+    f.retireStoryFrame('AdvScreen::hitret');f.storyScene({lexical:true});
+    f.afterStoryPoll();f.storyReveal(1,12,12);f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'accepted');
+}
+for(const action of ['config','continue'])for(const key of ['vk_51','vk_25','enter']) {
+    const f=modalFilter({action,key,lexical:true}),view=f.snap();
+    assert.deepEqual(view.offers,[{name:'cancel_request',key}]);
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),true);
+    assert.equal(f.rpc.controlskeypermit(view.generation),true);
+    f.filterEvent(true);f.filterEvent(false);f.filterGet(1);f.filterFlush();
+    f.afterFilterPoll();
+    // A positive logical button doesn't itself prove modal navigation.
+    assert.notEqual(f.rpc.controlsresult(view.generation),'accepted');
+    f.filterClose();f.retireScript('modal');f.afterFilterPoll(false);
+    assert.equal(f.rpc.controlsresult(view.generation),'accepted');
+}
+for(const opts of [{multipleSlots:true,twoQueries:true},{twoCallers:true},
+    {nonEmptyKey:true},{modifiedKey:true},{key:'vk_5b'},{key:'vk_12'},{key:'vk_00'}]){
+    const f=modalFilter({key:'vk_51',...opts});
+    assert.deepEqual(f.snap().offers,[],JSON.stringify(opts));
+}
+{
+    const f=modalFilter({key:'vk_51',noPredicate:true});
+    assert.deepEqual(f.snap().offers,[]);
+    f.filterGet(0);f.msg(0xf);
+    // The fresh locked view alone cannot settle an open native query interval.
+    assert.deepEqual(f.snap().offers,[]);
+    f.afterFilterPoll();
+    assert.deepEqual(f.snap().offers,[{name:'cancel_request',key:'vk_51'}]);
+}
+{
+    const f=modalFilter({key:'vk_51',multipleSlots:true}),view=f.snap();
+    assert.deepEqual(view.offers,[{name:'cancel_request',key:'vk_51'}]);
+    f.filterGet(0);f.filterGet(0,{otherSlot:true});f.afterFilterPoll();
+    assert.deepEqual(f.snap().offers,[]);
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),false);
+    // A subsequently closed single-query interval may qualify anew.
+    f.filterGet(0,{otherSlot:true});f.afterFilterPoll();
+    assert.deepEqual(f.snap().offers,[{name:'cancel_request',key:'vk_58'}]);
+}
+{
+    const f=modalFilter({key:'vk_51',bothKeys:true}),view=f.snap();
+    // Multiple physical aliases of the same exact direct logical query
+    // are one request, deterministically choosing the smallest real VK.
+    assert.deepEqual(view.offers,[{name:'cancel_request',key:'enter'}]);
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),true);
+    assert.equal(f.rpc.controlskeypermit(view.generation),true);
+    f.filterEvent(true); // the alternative physical Q is *not* the lease
+    assert.equal(f.rpc.controlsresult(view.generation),'refused');
+}
 for(const fault of ['noRelease','wrongKey','wrongBranch','noClear','omitFlush','retireAfterRead',
                     'noWaitLeave','alreadyReady','retireStarting','retireNextWait']) {
     const f=currentStoryFilter({lexical:true}),gen=beginAdvance(f);issueAdvance(f,gen,{[fault]:true});
