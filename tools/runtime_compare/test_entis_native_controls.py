@@ -14,7 +14,8 @@ import os
 import importlib.util
 
 from compare import Refused, _stream, accepted_action
-from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _entis_named_modal_state
+from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _entis_named_modal_state,
+    EntisNamedModalPort, entis_modal_command_event)
 from compare_entis_owned import (_native_control_explore, _native_controls_allowed,
                                  _NATIVE_CONTROL_SCOPE, _NATIVE_CONTROL_OFF)
 from native.windows_entis_controls import NativeControls, IDENTITY, _snapshot, start_entis_original_controls
@@ -284,6 +285,69 @@ class EntisNativeControlsTests(unittest.TestCase):
                       "vk_5A", "vk_001", "vk_-1", "vk_+1", "q", 0x51, None):
             with self.subTest(token=token), self.assertRaises(Refused):
                 _snapshot(row | {"state": CONFIG, "offers": [{"name": "cancel_request", "key": token}]})
+
+    def test_dynamic_modal_button_requires_current_name_and_consumed_command_fields(self):
+        from hashlib import sha256
+        digest = sha256("ID_GENERATED_TOGGLE".encode("utf-16le")).hexdigest()
+        action = "b." + digest[:62]
+        fields = {"id_sha256": digest, "full_id_sha256": "a" * 64,
+                  "notification": 3, "parameter": -7}
+        row = RPC().controlssnapshot() | {"state": CONFIG,
+            "offers": [{"name": action, "x": 137, "y": 249}]}
+        self.assertEqual(_snapshot(row)[3], {action: (137, 249)})
+        for state in (TITLE, {"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"}):
+            with self.assertRaises(Refused):
+                _snapshot(row | {"state": state})
+        for change in ({"name": "b." + "f" * 63}, {"name": "b." + "Z" * 62},
+                       {"name": action, "x": 0}, {"name": "unknown"}):
+            with self.assertRaises(Refused):
+                _snapshot(row | {"offers": [row["offers"][0] | change]})
+        with self.assertRaises(Refused):
+            _snapshot(row | {"offers": row["offers"] * 2})
+        independent = object.__new__(EntisNamedModalPort)
+        self.assertEqual(independent._admit_codes(_entis_named_modal_state(CONFIG), [action]),
+                         {action: b"@00"})
+        self.assertEqual(independent._admit_codes(_entis_named_modal_state(CONFIG), [action, "cancel_request"]),
+                         {action: b"@00", "cancel_request": b"@01"})
+        combined = row | {"offers": row["offers"] + [{"name": "cancel_request", "key": "vk_51"}]}
+        self.assertEqual(_snapshot(combined)[3], {action: (137, 249), "cancel_request": "vk_51"})
+        for enabled in ([action, action], ["unknown"], ["cancel_request", action]):
+            with self.assertRaises(Refused):
+                independent._admit_codes(_entis_named_modal_state(CONFIG), enabled)
+        self.assertEqual(entis_modal_command_event(fields, action)["fields"], fields)
+        for change in ({"id_sha256": "0" * 64}, {"full_id_sha256": "raw ID"},
+                       {"notification": True}, {"parameter": 2**31}):
+            with self.assertRaises(Refused):
+                entis_modal_command_event(fields | change, action)
+
+        for fault in (None, "wrong_command", "no_command"):
+            class ModalRPC(RPC):
+                def __init__(self):
+                    super().__init__()
+                    self.state, self.enabled = CONFIG, [action]
+
+                def controlssnapshot(self):
+                    if self.enabled:
+                        return super().controlssnapshot() | {"offers": row["offers"]}
+                    return super().controlssnapshot()
+
+                def controlscommand(self, gen, next_gen):
+                    if gen != 1 or next_gen != 2 or fault == "no_command":
+                        return None
+                    return fields | {"id_sha256": "f" * 64} if fault == "wrong_command" else fields
+
+            rpc = ModalRPC()
+            session = native(rpc)
+            self.assertEqual(session.observe()["enabled"], [action])
+            if fault:
+                with self.assertRaises(Refused), session.actions[action]():
+                    self.fail("unqualified native dynamic command")
+            else:
+                with session.actions[action]() as wire:
+                    self.assertEqual([json.loads(line) for line in wire][1:4],
+                                     [accepted_action(action), entis_modal_command_event(fields, action),
+                                      _entis_named_modal_state(CONFIG)])
+            self.assertEqual(rpc.requests, [(1, action, 7)])
 
     def test_old_callback_cannot_click_new_generation(self):
         rpc = RPC()

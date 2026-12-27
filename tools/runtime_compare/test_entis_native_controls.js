@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const vm = require('vm');
 const path = require('path');
+const crypto = require('node:crypto');
 
 const B=0x400000, Q=0x100000, W=0x110000, S=W+0x118, PANEL=0x120000,
     A=0x130000, C=0x131000, CTX=0x140000, IMG=0x2000000, SP=0x160000,
@@ -489,11 +490,11 @@ function fixture(opts={}) {
             if(lock)msg(0xf,undefined,undefined,undefined,0,{q:ALT_Q,wrap:ALT_WRAP,mutex:ALT_MUTEX});
         } else {poll();if(lock)msg(0xf);}
     }
-    function record(addr,full,notification=0) {
+    function record(addr,full,notification=0,leaf=aliases[action],parameter=0) {
         zero(addr,0x2c);word(addr,B+0x12af20);
-        wide(addr+4,aliases[action],addr+0x80);
+        wide(addr+4,leaf,addr+0x80);
         wide(addr+0x14,full,addr+0x100);
-        word(addr+0x24,notification);word(addr+0x28,0);
+        word(addr+0x24,notification);word(addr+0x28,parameter);
     }
     record(REC,'ROOT/'+aliases[action],opts.notification??0);
     record(OUT,(opts.wrongFull?'OTHER/':'ROOT/')+aliases[action]);
@@ -504,6 +505,7 @@ function fixture(opts={}) {
             // Do not let the synthetic Gum fixture silently accept it.
             if (a===0x46c7c || opts.attachFailure===a) throw Error('generated private exception text');
             hooks.set(a,h);return{detach:()=>hooks.delete(a)};},flush(){}}};
+    if(opts.dynamicButtons)scope.Checksum={compute:(algorithm,buffer)=>crypto.createHash(algorithm).update(Buffer.from(buffer)).digest('hex')};
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'native','entis_yosuga_title.js'),'utf8')+'\n'+
         fs.readFileSync(path.join(__dirname,'native','entis_yosuga_controls.js'),'utf8'),scope);
     const rpc=scope.rpc.exports;
@@ -586,6 +588,50 @@ function fixture(opts={}) {
             if (!opts.noReleaseClose) leave(0xc6c00,h,opts.upReturn??1);
         });
     }
+    // Native modal buttons with generated technical IDs and their actual
+    // ordinary Win32/Sprite callback/command queue owners.
+    const modalTarget=distinct=>distinct?{q:ALT_Q,wrap:ALT_WRAP,mutex:ALT_MUTEX}:{q:Q,wrap:WRAP,mutex:MUTEX};
+    const modalPoll=(idle,distinct,options={})=>poll(idle,{q:distinct?ALT_Q:Q,w:distinct?ALT_W:W,...options});
+    function modalButtons(ids,distinct=false) {
+        const root=distinct?ALT_S:S,q=distinct?ALT_Q:Q;
+        sprite(root,0x12ad50,q,[PANEL]);
+        sprite(PANEL,0x12ad50,root,[A,C],{x:110,y:120});
+        for(const [n,i] of [[A,0],[C,1]]) {
+            sprite(n,0x12daa8,PANEL,[],{x:20,y:40+i*40});
+            wide(n+0x12c,ids[i],n+0x500);
+            word(n+0x20c,n+0x800);word(n+0x818,60);word(n+0x81c,20);
+        }
+    }
+    function modalMove(node,offer,distinct=false,actualHit=true) {
+        msg(0x200,offer.x,offer.y,()=>{
+            const h=enter(0xc6920,{ecx:node});leave(0xc6920,h,actualHit?1:0);
+            const move=enter(0xc6a30,{ecx:node});leave(0xc6a30,move);
+        },0,modalTarget(distinct));
+    }
+    function modalDown(node,offer,distinct=false) {
+        msg(0x201,offer.x,offer.y,()=>{
+            const h=enter(0xc6920,{ecx:node});leave(0xc6920,h,1);
+            const down=enter(0xc6b70,{ecx:node});
+            word(node+0x238,6);leave(0xc6b70,down,1);
+        },0,modalTarget(distinct));
+    }
+    function modalUp(node,offer,leaf,distinct=false,{parameter=0,notification=0,fault=''}={}) {
+        const full='MODAL/'+leaf+'/'+leaf, q=distinct?ALT_Q:Q;
+        record(REC,full,notification,fault==='wrongLeaf'?'WRONG_CONTROL':leaf,parameter);
+        record(OUT,fault==='wrongFull'?'OTHER/'+leaf:full,
+            fault==='wrongNotification'?notification+1:notification,leaf,
+            fault==='wrongParameter'?parameter+1:parameter);
+        msg(0x202,offer.x,offer.y,()=>{
+            const up=enter(0xc6c00,{ecx:node});
+            word(node+0x238,parameter!==0?3:1);
+            word(q+0x1a8,1);site(0x5b718,{esi:REC,edi:q});
+            if(fault!=='noReleaseClose')leave(0xc6c00,up,1);
+        },0,modalTarget(distinct));
+    }
+    function afterModal(distinct=false,lock=true) {
+        modalPoll(true,distinct);
+        if(lock)msg(0xf,undefined,undefined,undefined,0,modalTarget(distinct));
+    }
     const snap=()=>JSON.parse(JSON.stringify(rpc.controlssnapshot()));
     function ready() {poll();msg(0xf);return snap();}
     function accept() {
@@ -598,6 +644,7 @@ function fixture(opts={}) {
         return rpc.controlsresult(before.generation);
     }
     return {rpc,word,ready,move,down,up,accept,snap,msg,poll,scene,storyScene,storyReveal,
+        modalButtons,modalMove,modalDown,modalUp,modalPoll,afterModal,
         storyOutput,clearStoryOutput,hideStoryOutput,
         nativeFilter,completeDeferredFilter,filterGet,filterEvent,filterFlush,afterFilterPoll,afterStoryPoll,
         detachDeferredFilter:(direct)=>site(direct?0x5ca0:0x5a20,{ecx:NF}),
@@ -1189,6 +1236,121 @@ for (const fault of ['peek','noCopy','wrongFull']) {
     f.down();assert.equal(f.rpc.controlspermit(view.generation,'held'),true);
     f.up();f.poll(false);f.retireScript('title');f.storyScene();f.poll();f.storyReveal(1,12,12);f.poll();f.msg(0xf);
     assert.notEqual(f.rpc.controlsresult(view.generation),'accepted',fault);
+}
+const commandDigest=value=>crypto.createHash('sha256').update(Buffer.from(value,'utf16le')).digest('hex');
+const dynamicButton=value=>'b.'+commandDigest(value).slice(0,62);
+function openedDynamicModal({action='config',distinct=false,ids=['ID_GENERATED_TOGGLE','ID_GENERATED_RADIO'],...opts}={}) {
+    const f=fixture({action,dynamicButtons:true,...opts}),title=consumeTitle(f,action);
+    f.scene(true);if(distinct)f.newModalOwner();
+    f.modalButtons(ids,distinct);f.afterModal(distinct);
+    assert.equal(f.rpc.controlsresult(title),'accepted');
+    return f;
+}
+function pressDynamic(f,node,leaf,distinct=false,options={}) {
+    const view=f.snap(),name=dynamicButton(leaf),offer=view.offers.find(o=>o.name===name);
+    assert.ok(offer);
+    assert.equal(f.rpc.controlsbegin(view.generation,name,view.hwnd),true);
+    f.modalMove(node,offer,distinct);
+    assert.equal(f.rpc.controlspermit(view.generation,'hover'),true);
+    f.modalDown(node,offer,distinct);
+    assert.equal(f.rpc.controlspermit(view.generation,'held'),true);
+    f.modalUp(node,offer,leaf,distinct,options);
+    return view.generation;
+}
+for(const action of ['config','continue'])for(const distinct of [false,true]) {
+    const f=openedDynamicModal({action,distinct});
+    const ids=['ID_GENERATED_TOGGLE','ID_GENERATED_RADIO'];
+    assert.deepEqual(f.snap().offers.map(o=>o.name),ids.map(dynamicButton).sort());
+    // Two different ordinary modal command receivers, not a per-scene table.
+    for(const [node,leaf,notification,parameter] of [[A,ids[0],0,1],[C,ids[1],3,-7]]){
+        const gen=pressDynamic(f,node,leaf,distinct,{notification,parameter});
+        assert.equal(f.rpc.controlsresult(gen),'produced');
+        f.modalPoll(false,distinct);assert.equal(f.rpc.controlsresult(gen),'consumed');
+        assert.equal(f.rpc.controlscommand(gen,gen+1),null);
+        f.afterModal(distinct,false);
+        assert.equal(f.rpc.controlsresult(gen),'consumed');
+        f.afterModal(distinct);
+        assert.equal(f.rpc.controlsresult(gen),'accepted');
+        const next=f.snap();
+        assert.equal(next.state.scene,'front_modal');
+        assert.notEqual(next.generation,gen);
+        assert.deepEqual(JSON.parse(JSON.stringify(f.rpc.controlscommand(gen,next.generation))),{
+            id_sha256:commandDigest(leaf),full_id_sha256:commandDigest('MODAL/'+leaf+'/'+leaf),
+            notification,parameter});
+        assert.equal(f.rpc.controlscommand(gen,next.generation+1),null);
+    }
+}
+// One shared live modal can independently offer ordinary pointer controls
+// and a real queried physical key. A closed button command does not destroy
+// the retained Title ancestry or lend its receipt to the next key lease.
+for(const distinct of [false,true]){
+    const f=openedDynamicModal({filter:true,distinct}),leaf='ID_GENERATED_TOGGLE';
+    f.nativeFilter({key:'vk_51',distinct});f.filterGet(0);f.afterFilterPoll();
+    const initial=f.snap();
+    assert.deepEqual(initial.offers.map(o=>o.name),[dynamicButton(leaf),
+        dynamicButton('ID_GENERATED_RADIO'),'cancel_request'].sort());
+    assert.equal(initial.offers.find(o=>o.name==='cancel_request').key,'vk_51');
+    const gen=pressDynamic(f,A,leaf,distinct,{notification:3,parameter:1});
+    f.modalPoll(false,distinct);f.filterGet(0);f.afterFilterPoll();
+    assert.equal(f.rpc.controlsresult(gen),'accepted');
+    const next=f.snap();
+    assert.deepEqual(next.offers.map(o=>o.name),initial.offers.map(o=>o.name));
+    assert.deepEqual(JSON.parse(JSON.stringify(f.rpc.controlscommand(gen,next.generation))),{
+        id_sha256:commandDigest(leaf),full_id_sha256:commandDigest('MODAL/'+leaf+'/'+leaf),
+        notification:3,parameter:1});
+    assert.equal(f.rpc.controlsbegin(initial.generation,'cancel_request',next.hwnd),false);
+    assert.equal(f.rpc.controlsbegin(next.generation,'cancel_request',next.hwnd),true);
+    assert.equal(f.rpc.controlskeypermit(next.generation),true);
+    f.filterEvent(true);f.filterEvent(false);f.filterGet(1);f.filterFlush();
+    assert.equal(f.rpc.controlsresult(next.generation),'consumed');
+    f.filterClose();f.retireScript('modal');
+    // The generated modal shares Sprite storage with the title fixture.
+    // Recreate the actual title parent/IDs on normal modal Leave.
+    f.modalButtons([aliases.config,aliases.continue],false);
+    f.afterFilterPoll(false);
+    assert.equal(f.rpc.controlsresult(next.generation),'accepted');
+    assert.deepEqual(f.snap().state,{scene:'title',modal_depth:0,modal_kind:'none'});
+    assert.equal(f.rpc.controlscommand(gen,next.generation),null);
+}
+{
+    const f=openedDynamicModal({ids:['DUPLICATE','DUPLICATE']});
+    assert.deepEqual(f.snap().offers,[]);
+    assert.equal(f.snap().coverage.unmapped_buttons,2);
+}
+for(const fault of ['wrongLeaf','wrongFull','wrongNotification','wrongParameter','noReleaseClose','noCopy','retire','retireTitle']) {
+    const f=openedDynamicModal(),leaf='ID_GENERATED_TOGGLE';
+    const gen=pressDynamic(f,A,leaf,false,{fault});
+    if(fault==='retire')f.retireScript('modal');
+    if(fault==='retireTitle')f.retireScript('title');
+    f.modalPoll(false,false,{copy:fault!=='noCopy'});f.afterModal();
+    assert.notEqual(f.rpc.controlsresult(gen),'accepted',fault);
+    assert.equal(f.rpc.controlscommand(gen,gen+1),null);
+}
+{
+    const f=openedDynamicModal(),leaf='ID_GENERATED_TOGGLE',gen=pressDynamic(f,A,leaf);
+    f.modalPoll(false,false);
+    // Actual old modal Leave, then the retained Title, not a guessed exit.
+    f.retireScript('modal');f.scene(false);f.poll();f.msg(0xf);
+    assert.equal(f.rpc.controlsresult(gen),'accepted');
+    assert.deepEqual(f.snap().state,{scene:'title',modal_depth:0,modal_kind:'none'});
+}
+{
+    const f=openedDynamicModal(),leaf='ID_GENERATED_TOGGLE',gen=pressDynamic(f,A,leaf);
+    f.modalPoll(false,false);
+    f.retireScript('modal');f.afterModal();
+    // Recycled frame/root at identical addresses is not an accepted successor.
+    assert.notEqual(f.rpc.controlsresult(gen),'accepted');
+}
+{
+    const f=openedDynamicModal(),view=f.snap(),offer=view.offers.find(o=>o.name===dynamicButton('ID_GENERATED_TOGGLE'));
+    assert.equal(f.rpc.controlsbegin(view.generation,offer.name,view.hwnd),true);
+    f.modalMove(C,offer,false);
+    assert.equal(f.rpc.controlspermit(view.generation,'hover'),false);
+}
+{
+    const f=openedDynamicModal(),view=f.snap();
+    f.modalButtons(['CHANGED_CONTROL','OTHER_CONTROL']);f.mutate();f.afterModal();
+    assert.equal(f.rpc.controlsbegin(view.generation,view.offers[0].name,view.hwnd),false);
 }
 function modalFilter(opts={}) {
     const action=opts.action??'config';

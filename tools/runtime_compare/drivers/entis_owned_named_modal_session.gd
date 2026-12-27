@@ -4,6 +4,8 @@ extends "res://tools/runtime_compare/drivers/entis_owned_input_session.gd"
 const Yosuga := preload("res://engines/entis_gls/profiles/yosuga_hosted_player.gd")
 const MAX_NAMED_SURFACES := 16
 var _title_root_ref: WeakRef
+var _button_command := {}
+var dynamic_modal_buttons := false
 
 
 func _retained_title_root() -> Variant:
@@ -52,14 +54,126 @@ func _snapshot() -> Dictionary:
 	if kind.is_empty() or depth == 0:
 		return {}
 	if observed.is_empty():
-		# A verified named wait does not certify any action there.
-		return {"scope": &"named_modal", "owner": owner, "frame": Engine.get_process_frames(),
-			"names": PackedStringArray(), "modal_kind": kind, "modal_depth": depth}
-	if observed.get("scope") != &"cancel_request" or observed.owner != owner:
+		# A verified named wait does not itself certify any action.
+		observed = {"scope": &"named_modal", "owner": owner, "frame": Engine.get_process_frames(),
+			"names": PackedStringArray()}
+	elif observed.get("scope") != &"cancel_request" or observed.owner != owner:
 		return {}
 	observed["modal_kind"] = kind
 	observed["modal_depth"] = depth
+	if dynamic_modal_buttons:
+		var targets := _modal_buttons(owner)
+		observed["buttons"] = targets
+		var names: PackedStringArray = observed.names
+		names.append_array(PackedStringArray(targets.keys()))
+		names.sort()
+		observed["names"] = names
 	return observed
+
+
+static func _identifier_digest(value: String) -> String:
+	var data := value.to_utf16_buffer()
+	if data.is_empty() or data.size() > 256:
+		return ""
+	var digest := HashingContext.new()
+	if digest.start(HashingContext.HASH_SHA256) != OK or digest.update(data) != OK:
+		return ""
+	return digest.finish().hex_encode()
+
+
+func _modal_buttons(owner: Dictionary) -> Dictionary:
+	var window := _vm.native_ui_host_window()
+	var modal := _vm.front_native_modal_frame(false)
+	if window == null or modal == null or modal.get_instance_id() != owner.modal:
+		return {}
+	var read := Title.modal_control_targets(_player, window, _vm.native_modal_surfaces(modal, false))
+	if read.is_empty() or owner != _projected_owner():
+		return {}
+	var targets := {}
+	var seen := {}
+	for row: Dictionary in read.rows:
+		var digest := _identifier_digest(row.leaf)
+		if digest.is_empty():
+			continue
+		var name := "b." + digest.left(62)
+		if seen.has(name):
+			targets.erase(name)
+			continue
+		seen[name] = true
+		if not row.target.is_empty():
+			targets[name] = row
+	var names := targets.keys()
+	names.sort()
+	for i in range(95, names.size()):
+		targets.erase(names[i])
+	return targets
+
+
+func submit(ticket: RefCounted, action: String, on_consumed := Callable()) -> Dictionary:
+	_button_command.clear()
+	var prior: Dictionary = _offer.get("owner", {}).duplicate()
+	var result := await super.submit(ticket, action, on_consumed)
+	if action.begins_with("b.") and result.get("kind") == "action":
+		var next := _snapshot()
+		if _button_command.is_empty() or next.is_empty() or next.owner.frame == prior.get("frame"):
+			_button_command.clear()
+			return {"kind": "incomplete", "accepted": action, "reason": "successor_unobserved"}
+		result["command"] = _button_command.duplicate()
+	_button_command.clear()
+	return result
+
+
+func _arm_receipt(offer: Dictionary, action: String, receipt: Dictionary, on_consumed: Callable) -> Dictionary:
+	if not action.begins_with("b."):
+		return super._arm_receipt(offer, action, receipt, on_consumed)
+	var row: Dictionary = offer.get("buttons", {}).get(action, {})
+	if row.is_empty() or _snapshot() != offer:
+		return {}
+	var target: Array = row.target
+	var button := instance_from_id(target[0]) as TextureButton
+	var sprite := instance_from_id(target[1]) as Host.HostSprite
+	var window := _vm.native_ui_host_window()
+	var modal := _vm.front_native_modal_frame(false)
+	if button == null or sprite == null or window == null or modal == null \
+			or not _canvas.is_ancestor_of(button) or not _player._can_deliver_native_sprite_input(sprite) \
+			or modal.get_instance_id() != offer.owner.modal or window.get_instance_id() != offer.owner.window:
+		return {}
+	var hover := InputEventMouseMotion.new()
+	hover.position = target[2]
+	_viewport.push_input(hover, true)
+	if _viewport.gui_get_hovered_control() != button or _snapshot() != offer:
+		return {}
+	for pressed: bool in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.position = target[2]
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = pressed
+		_viewport.push_input(event, true)
+	var queued := _host.peek_command_for_window(offer.owner.window)
+	if _host.pending_command_count() != 1 or queued.get("window_id") != offer.owner.window \
+			or queued.get("scope_generation") != offer.owner.scope or queued.get("source_sprite_id") != target[1] \
+			or queued.get("id") != row.leaf or not queued.get("full_id") is String \
+			or not queued.get("notification") is int or not queued.get("parameter") is int \
+			or not queued.get("sequence") is int or queued.sequence <= 0:
+		return {}
+	var listener := func(owner: int, sequence: int, source: int, output: Object) -> void:
+		receipt.seen += 1
+		var record := output as Host.HostWndSpriteCmd
+		receipt.matched = receipt.seen == 1 and _same_session() and _vm.native_ui_host_window() == window \
+			and _vm.front_native_modal_frame(false) == modal and _vm.call_stack.size() >= 2 \
+			and _vm.call_stack[-1].get_instance_id() == offer.owner.frame and _vm.call_stack[-1].name == "GetCommand" \
+			and owner == offer.owner.window and sequence == queued.sequence and source == target[1] \
+			and _host.current_command_scope() == offer.owner.scope and record != null and record.host == _host \
+			and Title._matches_title_command_fields(record.fields, queued)
+		if receipt.matched:
+			var leaf := _identifier_digest(record.fields.strID)
+			var full := _identifier_digest(record.fields.strFullID)
+			receipt.matched = not leaf.is_empty() and not full.is_empty() and "b." + leaf.left(62) == action
+			if receipt.matched:
+				_button_command = {"id_sha256": leaf, "full_id_sha256": full,
+					"notification": record.fields.nNotification, "parameter": record.fields.nParameter}
+				_mark_consumed(receipt, on_consumed)
+	return {"signal": _host.native_command_consumed, "listener": listener}
 
 
 func _state(snapshot: Dictionary) -> Dictionary:

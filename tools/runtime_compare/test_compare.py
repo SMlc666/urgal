@@ -2595,6 +2595,121 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                                          {"scene": "front_modal", "modal_depth": 1, "modal_kind": kind})
 
     @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_named_modal_discovered_buttons_consume_actual_command_fields(self):
+        from hashlib import sha256
+        from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS,
+                                          entis_modal_command_event)
+        tree = "e" * 40
+        profile = load_profile(stream({
+            "schema": 1, "id": "entis_named_live_buttons_generated",
+            "left": {"adapter": "generated_native_buttons", "fingerprint": "technical-buttons"},
+            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+            "events": _ENTIS_NAMED_MODAL_EVENTS, "route": [{"expect": "scene.ready"}],
+        }))
+        ids = ("ID_GENERATED_TOGGLE", "ID_GENERATED_RADIO")
+        digests = {name: sha256(name.encode("utf-16le")).hexdigest() for name in ids}
+        names = {name: "b." + digest[:62] for name, digest in digests.items()}
+        for variant, first, kind in (
+                ("named-modals-dynamic", "config", "config"),
+                ("named-modals-dynamic-retained", "continue", "load")):
+            with self.subTest(variant=variant), _stage_entis_fixture(self, variant) as (project, game):
+                with start_entis_authored_input_port(self.godot, profile, game,
+                        port_tree=tree, project=project, named_modal=True) as port:
+                    with port.actions[first]():
+                        pass
+                    view = port.observe()
+                    self.assertEqual(set(view["enabled"]), set(names.values()), view)
+                    self.assertFalse(view["catalog_complete"])
+                    self.assertEqual(view["state"]["fields"], {"scene": "front_modal", "modal_depth": 1,
+                                                                 "modal_kind": kind})
+                    for id_ in ids:
+                        action = names[id_]
+                        with port.actions[action]() as wire:
+                            rows = [json.loads(line) for line in wire]
+                        self.assertIn(entis_modal_command_event({
+                            "id_sha256": digests[id_], "full_id_sha256": digests[id_],
+                            "notification": 0, "parameter": 0}, action), rows)
+                        self.assertEqual(set(port.observe()["enabled"]), set(names.values()))
+
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_named_modal_duplicate_technical_identity_is_not_a_pointer_offer(self):
+        from hashlib import sha256
+        from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS
+        tree = "e" * 40
+        profile = load_profile(stream({
+            "schema": 1, "id": "entis_named_duplicate_buttons_generated",
+            "left": {"adapter": "generated_native_buttons", "fingerprint": "technical-buttons"},
+            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+            "events": _ENTIS_NAMED_MODAL_EVENTS, "route": [{"expect": "scene.ready"}],
+        }))
+        unique = "b." + sha256("ID_GENERATED_RADIO".encode("utf-16le")).hexdigest()[:62]
+        duplicate = "b." + sha256("ID_GENERATED_TOGGLE".encode("utf-16le")).hexdigest()[:62]
+        with _stage_entis_fixture(self, "named-modals-dynamic-duplicate") as (project, game):
+            with start_entis_authored_input_port(self.godot, profile, game,
+                    port_tree=tree, project=project, named_modal=True) as port:
+                with port.actions["config"]():
+                    pass
+                self.assertEqual(port.observe()["enabled"], [unique])
+                self.assertNotIn(duplicate, port.actions)
+                with port.actions[unique]():
+                    pass
+
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_named_modal_command_difference_survives_shared_explorer(self):
+        from hashlib import sha256
+        from adapters.entis_port import (ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS,
+                                          _entis_named_modal_state, entis_modal_command_event)
+        tree = "e" * 40
+        profile = load_profile(stream({
+            "schema": 1, "id": "entis_named_command_difference_generated",
+            "left": {"adapter": "generated_native_buttons", "fingerprint": "technical-buttons"},
+            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+            "events": _ENTIS_NAMED_MODAL_EVENTS, "route": [{"expect": "scene.ready"}],
+        }))
+        digest = sha256("ID_GENERATED_TOGGLE".encode("utf-16le")).hexdigest()
+        action = "b." + digest[:62]
+        title = _entis_named_modal_state({"scene": "title", "modal_depth": 0, "modal_kind": "none"})
+        config = _entis_named_modal_state({"scene": "front_modal", "modal_depth": 1, "modal_kind": "config"})
+        # Independent generated reference intentionally models a different
+        # full command ID; the ordinary Godot right actually consumes its own.
+        command = entis_modal_command_event({"id_sha256": digest, "full_id_sha256": "b" * 64,
+                                              "notification": 0, "parameter": 0}, action)
+
+        class Reference:
+            header = {"schema": 1, **profile["left"], "status": "ready"}
+
+            def __init__(self):
+                self.state = title
+                self.actions = {"config": self.enter}
+
+            def observe(self):
+                return {"state": self.state, "enabled": sorted(self.actions),
+                        "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def enter(self):
+                self.state = config
+                self.actions = {action: self.button}
+                yield stream(self.header, _accepted_action("config"), config, {"end": True})
+
+            @contextmanager
+            def button(self):
+                yield stream(self.header, _accepted_action(action), command, config, {"end": True})
+
+        @contextmanager
+        def left():
+            yield Reference()
+
+        with _stage_entis_fixture(self, "named-modals-dynamic") as (project, game):
+            report = explore(profile, left, lambda: start_entis_authored_input_port(
+                self.godot, profile, game, port_tree=tree, project=project, named_modal=True),
+                max_depth=2, max_edges=2, prepare_right_first=True, report_extra_actions=True)
+            row = next(edge for edge in report["results"] if edge["path"] == ("config", action))
+            self.assertEqual(row["action_window_status"], "diff", report)
+            self.assertEqual(row["first"]["event"], "entis.command", report)
+            self.assertEqual(row["first"]["fields"], ["full_id_sha256"], report)
+
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
     def test_named_extra_real_scope_remains_a_depth_difference(self):
         from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS, _entis_named_modal_state
         tree = "e" * 40
@@ -2833,7 +2948,9 @@ class EntisGeneratedStorySuccessorTests(unittest.TestCase):
                     self.assertEqual(settled.state, story)
                     self.assertEqual(settled.proc.returncode, 0)
                 else:
-                    self.assertEqual(edge["first"], {"kind": "explore_action_receipt", "side": "right"}, report)
+                    # The dynamic protocol explicitly closes a typed consumed-but-
+                    # unobserved successor; it is not an unclosed transport.
+                    self.assertEqual(edge["first"], {"kind": "explore_settlement", "side": "right"}, report)
                     self.assertNotIn("action_window_status", edge)
 
     @staticmethod

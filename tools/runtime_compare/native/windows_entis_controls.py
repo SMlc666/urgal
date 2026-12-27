@@ -8,7 +8,8 @@ from threading import Event
 from time import monotonic, sleep
 
 from compare import Refused, _stream, accepted_action
-from adapters.entis_port import _entis_named_modal_state
+from adapters.entis_port import (_entis_named_modal_state, entis_modal_button_name,
+                                 entis_modal_command_event)
 from adapters.entis_yosuga_native import FINGERPRINT
 from native.windows_yosuga_inline import FRIDA_VERSION, SCRIPT, _verify
 from native.windows_game_input import _belongs, _user, foreground_owned_client, tap_owned_client
@@ -102,10 +103,11 @@ def _snapshot(row):
              and type(row["generation"]) is int and 0 < row["generation"] < 2**31
              and type(row["hwnd"]) is int and 0 < row["hwnd"] < 2**32)
     state = _entis_named_modal_state(row["state"])
-    _require(type(row["offers"]) is list and len(row["offers"]) <= len(_ACTIONS))
+    _require(type(row["offers"]) is list and len(row["offers"]) <= 96)
     offers = {}
     for offer in row["offers"]:
-        _require(type(offer) is dict and type(offer.get("name")) is str and offer["name"] in _ACTIONS
+        _require(type(offer) is dict and type(offer.get("name")) is str
+                 and (offer["name"] in _ACTIONS or entis_modal_button_name(offer["name"]))
                  and offer["name"] not in offers)
         if offer["name"] in _KEY_ACTIONS:
             scene = _KEY_ACTIONS[offer["name"]]
@@ -113,8 +115,9 @@ def _snapshot(row):
                      and state["fields"]["scene"] == scene)
             offers[offer["name"]] = offer["key"]
         else:
-            _require(offer.keys() == {"name", "x", "y"} and offer["name"] in _POINTER_ACTIONS
-                     and state["fields"]["scene"] == "title"
+            _require(offer.keys() == {"name", "x", "y"} and
+                     ((offer["name"] in _POINTER_ACTIONS and state["fields"]["scene"] == "title") or
+                      (entis_modal_button_name(offer["name"]) and state["fields"]["scene"] == "front_modal"))
                      and type(offer["x"]) is int and 0 < offer["x"] < SIZE[0]-1
                      and type(offer["y"]) is int and 0 < offer["y"] < SIZE[1]-1)
             offers[offer["name"]] = (offer["x"], offer["y"])
@@ -253,12 +256,14 @@ class NativeControls:
                        if type(v) is str else "native_wait_accepted_timeout")
             after, _, state, _, _ = self._view(3)
             _require(after != gen)
+            events = (entis_modal_command_event(self._rpc("controlscommand", gen, after), name),) \
+                if entis_modal_button_name(name) else ()
         except BaseException:
             # No retry after input may have happened. The context owner reaps
             # this one child; subsequent branches start independently.
             self.broken = True
             raise
-        yield _stream(self.header, accepted_action(name), state, {"end": True})
+        yield _stream(self.header, accepted_action(name), *events, state, {"end": True})
 
 
 @contextmanager

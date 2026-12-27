@@ -29,9 +29,54 @@ ENTIS_STORY_CONFIG_EVENTS = {
     "entis.story_menu_ready": {"fields": {"scene": "str", "modal_depth": "int"}},
     "action.accepted": {"fields": {"name": "str"}},
 }
-_ENTIS_NAMED_MODAL_EVENTS = {
+_ENTIS_NAMED_MODAL_RECORDING_EVENTS = {
     **_ENTIS_INPUT_EVENTS, "scene.ready": {"fields": {"scene": "str", "modal_depth": "int", "modal_kind": "str"}},
 }
+_ENTIS_NAMED_MODAL_EVENTS = {
+    **_ENTIS_NAMED_MODAL_RECORDING_EVENTS,
+    "entis.command": {"fields": {"id_sha256": "str", "full_id_sha256": "str",
+                                  "notification": "int", "parameter": "int"}},
+}
+
+
+def entis_modal_button_name(name):
+    return type(name) is str and re.fullmatch(r"b\.[0-9a-f]{62}", name) is not None
+
+
+def entis_modal_command_event(row, action):
+    _check(entis_modal_button_name(action) and type(row) is dict
+           and row.keys() == {"id_sha256", "full_id_sha256", "notification", "parameter"})
+    _check(all(type(row[key]) is str and re.fullmatch(r"[0-9a-f]{64}", row[key]) is not None
+               for key in ("id_sha256", "full_id_sha256"))
+           and action == "b." + row["id_sha256"][:62]
+           and all(type(row[key]) is int and -(2**31) <= row[key] < 2**31
+                   for key in ("notification", "parameter")))
+    return {"event": "entis.command", "t_us": 0, "fields": dict(row)}
+
+
+class EntisNamedModalPort(OwnedPort):
+    """Current independently discovered Entis modal command identities."""
+    MAX_RECORD_BYTES = 8192
+
+    def _admit_codes(self, state, enabled):
+        _check(type(enabled) is list and len(enabled) <= 96
+               and all(type(name) is str for name in enabled) and enabled == sorted(set(enabled)))
+        scene = state["fields"]["scene"]
+        if scene == "title":
+            _check(set(enabled) <= {"config", "continue", "new_game"})
+        elif scene == "story_wait":
+            _check(set(enabled) <= {"advance"})
+        else:
+            _check(scene == "front_modal" and all(name == "cancel_request" or entis_modal_button_name(name)
+                                                   for name in enabled))
+        return {name: f"@{i:02d}".encode("ascii") for i, name in enumerate(enabled)}
+
+    def _media_fields(self, action):
+        return {"post_action"} if entis_modal_button_name(action) else set()
+
+    def _window(self, state, row, action, media):
+        return (entis_modal_command_event(row["post_action"], action), state) if entis_modal_button_name(action) else (state,)
+
 _ENTIS_REFUSALS = {
     "offer": frozenset({"port_codec_not_loaded", "port_game_boot_unverified", "port_title_wait_unverified",
                         "port_title_poll_unverified", "port_title_return_unverified", "port_title_owner_unverified",
@@ -108,13 +153,17 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
         raise Refused("explore_state")
     adapter = ENTIS_NAMED_MODAL_ADAPTER if named_modal else ENTIS_INPUT_ADAPTER
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project, adapter)
-    if (profile.get("events") != (_ENTIS_NAMED_MODAL_EVENTS if named_modal else _ENTIS_INPUT_EVENTS)
+    named_dynamic = named_modal and profile.get("events") == _ENTIS_NAMED_MODAL_EVENTS
+    expected_events = (_ENTIS_NAMED_MODAL_EVENTS if named_dynamic else _ENTIS_NAMED_MODAL_RECORDING_EVENTS) \
+        if named_modal else _ENTIS_INPUT_EVENTS
+    if (profile.get("events") != expected_events
             or type(story_successor) is not bool or (story_successor and acceptance_timing)
             or type(extended_continuation) is not bool or (extended_continuation and not story_successor)):
         raise Refused("explore_state")
-    extras = ("--owned-named-modal",) if named_modal else ("--owned-story-successor",) if story_successor else ()
+    extras = ("--owned-named-modal", "--owned-dynamic-modal") if named_dynamic else \
+        ("--owned-named-modal",) if named_modal else ("--owned-story-successor",) if story_successor else ()
     args = (str(game), *extras)
-    codes = {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A"} if story_successor or named_modal else _ENTIS_INPUT_CODES
+    codes = {} if named_dynamic else {**_ENTIS_INPUT_CODES, "new_game": b"N", "advance": b"A"} if story_successor or named_modal else _ENTIS_INPUT_CODES
     parse = (_entis_named_modal_state if named_modal else
              partial(_entis_input_state, story_successor=True) if story_successor else _entis_input_state)
     return start_owned_port(godot, project, "tools/runtime_compare/drivers/entis_input_channel.gd",
@@ -122,7 +171,9 @@ def start_entis_authored_input_port(godot, profile, game, *, port_tree, project=
                             codes, parse, timeout=65,
                             action_limit=(EXTENDED_OWNED_CONTINUATION_ACTIONS if extended_continuation
                                           else OWNED_CONTINUATION_ACTIONS), progress=progress, acceptance_timing=acceptance_timing,
-                            **({"catalog_reason_validator": _entis_catalog_reason} if story_successor else {}))
+                            **({"catalog_reason_validator": _entis_catalog_reason} if story_successor else
+                               {"session_factory": partial(EntisNamedModalPort, settlement_incomplete_close=True)}
+                               if named_dynamic else {}))
 
 
 def _entis_story_config_state(state):

@@ -39,13 +39,36 @@
     function command(address) {
         if (!bounded(address, 0x2c) || !native(u32(address), 0x12af20)) throw Error();
         const leaf = descriptor(address + 4, true), full = descriptor(address + 0x14, true);
-        return {alias: ALIASES.get(leaf) ?? null,
+        return {alias: ALIASES.get(leaf) ?? null,leaf,full,
+                notification:i32(address+0x24),parameter:i32(address+0x28),
                 signature: [leaf, full, u32(address + 0x24), u32(address + 0x28)].join(':')};
+    }
+    function commandDigest(raw) {
+        // Only a bounded technical ESprite/WndSpriteCmd identifier, never
+        // game text, leaves the original profile as an opaque digest.
+        try{
+            const bytes=new Uint8Array(raw.length/2);
+            for(let i=0;i<bytes.length;++i)bytes[i]=parseInt(raw.slice(i*2,i*2+2),16);
+            const value=Checksum.compute('sha256',bytes.buffer);
+            return typeof value==='string'&&/^[0-9a-f]{64}$/.test(value)?value:null;
+        }catch(_){return null;}
+    }
+    function buttonIdentity(raw) {
+        const digest=raw&&commandDigest(raw);
+        // Existing shared action-name maximum is 64 characters.
+        return digest?'b.'+digest.slice(0,62):null;
+    }
+    function commandFields(row) {
+        const id=commandDigest(row.leaf),full=commandDigest(row.full);
+        return id&&full?{id_sha256:id,full_id_sha256:full,
+            notification:row.notification,parameter:row.parameter}:null;
     }
     function successorRefusal(ctx, reason) {
         const advancing=activeStoryAdvance();
         if(advancing?.waitRetired&&!advancing.failed&&advancing.binding.ctx===ctx)
             advancing.successorProblem=reason;
+        else if(modalAttempt?.consumed&&!modalAttempt.completed&&!modalAttempt.failed&&modalAttempt.ctx===ctx)
+            modalAttempt.successorProblem=reason;
         else if(attempt?.consumed&&!attempt.completed&&!attempt.failed&&attempt.ctx===ctx)
             attempt.successorProblem=reason;
         throw Error();
@@ -212,10 +235,15 @@
             const button = u32(node) === BUTTON;
             if (button) {
                 const units=u32(node+0x134);
-                // Unknown ID lengths do not need a memory read. All values
-                // remain internal, and an unmapped button is not a route.
+                // The retained named modal uses current typed EButton
+                // identities, not a hand-authored list of modal commands.
+                // The complete raw ID remains local to the profile.
+                let leaf=null;
+                if(state.scene==='front_modal'&&units>0&&units<=128&&native(u32(node+0x12c),0x129518)){
+                    try{leaf=descriptor(node+0x12c,true);}catch(_){}
+                }
                 let alias = state.scene==='title' && [8,9,11].includes(units)
-                    ? ALIASES.get(descriptor(node+0x12c)) : null;
+                    ? ALIASES.get(descriptor(node+0x12c)) : buttonIdentity(leaf);
                 // Do not make Start runnable without the independently
                 // retained owning Starting frame. Unknown Exit/other IDs
                 // remain in coverage rather than becoming guessed routes.
@@ -225,7 +253,7 @@
                     // nominate the click point. Only a real hit/dispatch
                     // can grant input; no opaque pixels are read here.
                     const point=buttonPoint(node,chain);
-                    const candidate=point ? {name:alias,node,chain,...point} : null;
+                    const candidate=point ? {name:alias,node,chain,leaf,...point} : null;
                     if (found.has(alias)) {
                         if (found.get(alias)) ++coverage.unmapped_buttons;
                         found.set(alias,null);
@@ -248,11 +276,14 @@
             }
         }
         visit(q,0,0,[]);
-        return {offers:[...found.values()].filter(Boolean).sort((a,b)=>a.name.localeCompare(b.name)),coverage};
+        const offers=[...found.values()].filter(Boolean).sort((a,b)=>a.name.localeCompare(b.name));
+        // Leave one slot for an independently discovered native key.
+        if(offers.length>95){coverage.unmapped_buttons+=offers.length-95;offers.length=95;}
+        return {offers,coverage};
     }
 
     let installed = [], lastPoll = null, snapshot = null, generation = 0, attempt = null, retired = false;
-    let keyAttempt=null, storyOutputObserverAvailable=false;
+    let keyAttempt=null, modalAttempt=null, storyOutputObserverAvailable=false;
     const messages = new Map(), callbacks = new Map(), polls = new Map(), waits = new Map();
     // The actual installer returns its own closed, fixed failure stage. No
     // exception strings, process paths, memory bytes or addresses leave it.
@@ -273,7 +304,13 @@
         installed.push(Interceptor.attach(ptr(BASE+rva), handler));
     };
     function invalidate() { snapshot = null; ++generation; }
-    function refuse() { invalidate(); if (attempt) attempt.failed = true; }
+    function pointerAttempt() {
+        // The Title action remains the semantic ancestry. An independent
+        // current modal pointer lease cannot overwrite that accepted owner.
+        return modalAttempt&&!modalAttempt.completed?modalAttempt:
+            attempt&&!attempt.completed?attempt:null;
+    }
+    function refuse() { invalidate(); const a=pointerAttempt()??attempt;if(a)a.failed=true; }
     function activeStoryAdvance(){
         return keyAttempt?.name==='advance'&&!keyAttempt.completed?keyAttempt:null;
     }
@@ -408,6 +445,9 @@
         for (const [thread,p] of polls)
             if (p.state?.w === w) polls.delete(thread);
         if (attempt?.successor?.w===w) attempt.successor.retired=true;
+        if(modalAttempt?.w===w&&!modalAttempt.completed){
+            modalAttempt.ownerRetired=true;if(!modalAttempt.consumed)modalAttempt.failed=true;
+        }
         const advancing=activeStoryAdvance();
         if(advancing?.w===w)advancing.ownerRetired=true;
         if(advancing?.successor?.w===w)advancing.successor.retired=true;
@@ -448,6 +488,15 @@
             }
             if(attempt?.ctx===ctx&&attempt.successor?.frames.includes(frame)) {
                 attempt.successor.retired=true;invalidate();
+            }
+            const modal=modalAttempt;
+            if(modal?.ctx===ctx&&!modal.completed){
+                if(Number(modal.titleKey.split(':')[1])===frame){
+                    attempt.titleFrameRetired=true;modal.failed=true;invalidate();
+                }
+                if(modal.modalFrame===frame){
+                    modal.modalRetired=true;if(!modal.consumed)modal.failed=true;invalidate();
+                }
             }
             const advancing=activeStoryAdvance();
             for(const target of [attempt,advancing]){
@@ -494,12 +543,13 @@
             snapshot.hwnd !== message.hwnd || snapshot.signature !== signature) ++generation;
         snapshot = {...lastPoll, hwnd:message.hwnd, offers, coverage, signature, generation,
                     empty:u32(message.q+0x1a8) === 0, time:Date.now()};
-        if (attempt && !attempt.produced && attempt.generation !== generation) refuse();
+        const a=pointerAttempt();
+        if (a && !a.produced && a.generation !== generation) refuse();
     }
     function active(invocation, msg) {
-        const m = messages.get(tid(invocation));
-        return m?.locked && m.msg === msg && attempt && !attempt.failed && !attempt.completed &&
-            m.q === attempt.q && m.hwnd === attempt.hwnd && m.x===attempt.x && m.y===attempt.y ? m : null;
+        const m = messages.get(tid(invocation)),a=pointerAttempt();
+        return m?.locked && m.msg === msg && a && !a.failed &&
+            m.q === a.q && m.hwnd === a.hwnd && m.x===a.x && m.y===a.y ? m : null;
     }
 
     // Actual native InputFilter is independent of the EButton dispatch.
@@ -1304,19 +1354,19 @@
                 try {
                     m.locked=true;
                     lockedSnapshot(m);
-                    if (attempt && !attempt.failed && !attempt.completed &&
-                        [0x200,0x201,0x202].includes(m.msg)) {
+                    const a=pointerAttempt();
+                    if (a && !a.failed && [0x200,0x201,0x202].includes(m.msg)) {
                         const s=current();
-                        if (!s || s.generation!==attempt.generation || m.q!==attempt.q ||
-                            m.hwnd!==attempt.hwnd || !s.empty) refuse();
+                        if (!s || s.generation!==a.generation || m.q!==a.q ||
+                            m.hwnd!==a.hwnd || !s.empty) refuse();
                     }
                 } catch (_) { refuse(); }
             });
             attach(0xc6920,{
                 onEnter() {
-                    const m=messages.get(tid(this));
-                    if (m?.locked && attempt && m.q===attempt.q && m.hwnd===attempt.hwnd &&
-                        reg(this,'ecx')===attempt.node) this.hitMessage=m;
+                    const m=messages.get(tid(this)),a=pointerAttempt();
+                    if (m?.locked && a && !a.failed && m.q===a.q && m.hwnd===a.hwnd &&
+                        reg(this,'ecx')===a.node) this.hitMessage=m;
                 },
                 onLeave(result) {
                     if (this.hitMessage && (result.toUInt32() & 255) !== 0)
@@ -1329,28 +1379,28 @@
                 [0xc6c00,0x202,'release_allowed','released',false]]) {
                 attach(rva,{
                     onEnter() {
-                        const m=active(this,msg);
-                        if (!m) return;
-                        if (reg(this,'ecx')!==attempt.node) { if (msg!==0x200) refuse(); return; }
-                        if (msg===0x200 && ['hover','press_allowed'].includes(attempt.phase) && m.hit) return;
-                        if (attempt.phase!==phase || needHit&&!m.hit) { refuse(); return; }
+                        const m=active(this,msg),a=pointerAttempt();
+                        if (!m||!a) return;
+                        if (reg(this,'ecx')!==a.node) { if (msg!==0x200) refuse(); return; }
+                        if (msg===0x200 && ['hover','press_allowed'].includes(a.phase) && m.hit) return;
+                        if (a.phase!==phase || needHit&&!m.hit) { refuse(); return; }
                         // An ordinary native release checks the committed
                         // enabled button state +0x238==6 before sending its
                         // command. A stale or interrupted hold is not a click.
                         if (msg===0x202) {
                             try {
-                                if (!byte(attempt.node+0x140) || u32(attempt.node+0x238)!==6 ||
-                                    qOwner(attempt.q)!==attempt.w) throw Error();
+                                if (!byte(a.node+0x140) || u32(a.node+0x238)!==6 ||
+                                    qOwner(a.q)!==a.w) throw Error();
                             } catch (_) { refuse(); return; }
                         }
-                        this.controlAttempt=attempt;
+                        this.controlAttempt=a;
                         this.controlMessage=m;
                         this.controlNode=reg(this,'ecx');
-                        attempt.phase=next;
+                        a.phase=next;
                     },
                     onLeave(result) {
                         const a=this.controlAttempt;
-                        if (!a || a!==attempt || a.failed || msg===0x200) return;
+                        if (!a || a!==pointerAttempt() || a.failed || msg===0x200) return;
                         try {
                             // c6b70 does not enter state six until its call
                             // to c76e0 commits the actual state at c779b.
@@ -1376,13 +1426,16 @@
             // EDI is Q. Its complete (including full ID) typed signature
             // stays in the process and must match the consumed result.
             attach(0x5b718,function () {
-                const m=active(this,0x202);
-                if (!m || reg(this,'edi')!==attempt.q) return;
+                const m=active(this,0x202),a=pointerAttempt();
+                if (!m || !a || reg(this,'edi')!==a.q) return;
                 try {
                     const row=command(reg(this,'esi'));
-                    if (attempt.phase!=='released' || attempt.produced || row.alias!==attempt.name ||
-                        !row.signature.endsWith(':0:0') || u32(attempt.q+0x1a8)!==1) throw Error();
-                    attempt.produced=row.signature;
+                    const identity=a===modalAttempt?
+                        row.leaf===a.leaf&&buttonIdentity(row.leaf)===a.name:
+                        row.alias===a.name&&row.signature.endsWith(':0:0');
+                    if (a.phase!=='released' || a.produced || !identity ||
+                        u32(a.q+0x1a8)!==1) throw Error();
+                    a.produced=row.signature;
                 } catch (_) { refuse(); }
             });
             // Scope native output and copyback to one actual Window.GetCommand
@@ -1402,9 +1455,11 @@
                     const c=this.callback;
                     if (!c || callbacks.get(tid(this))!==c) { refuse(); return; }
                     if (c.previous) callbacks.set(tid(this),c.previous); else callbacks.delete(tid(this));
-                    if (c.receipt && c.receipt===attempt && c.copyback && !attempt.failed &&
-                        !attempt.ownerRetired && c.w===attempt.w && c.ctx===attempt.ctx) {
-                        attempt.consumed=true;
+                    const a=pointerAttempt();
+                    if (c.receipt && c.receipt===a && c.copyback && !a.failed &&
+                        !a.ownerRetired && c.w===a.w && c.ctx===a.ctx) {
+                        a.consumed=true;
+                        if(a===modalAttempt)a.command=c.command;
                         invalidate(); lastPoll=null;
                     } else if (c.receipt) refuse();
                     // Never refresh an idle helper's old observation on
@@ -1445,15 +1500,20 @@
                         if (result.toInt32()===4 && !p.popped && !p.c.receipt) {
                             noteIdle(after); return;
                         }
-                        if (result.toInt32()!==0 || !attempt || attempt.failed || attempt.ownerRetired ||
-                            attempt.q!==p.q || attempt.w!==after.w || attempt.ctx!==p.ctx ||
-                            after.state.scene!=='title' || attempt.titleKey!==after.titleKey ||
-                            attempt.starter?.key!==after.starter?.key ||
-                            !p.consume || !p.popped ||
-                            !attempt.produced || command(p.output).signature!==attempt.produced)
-                            throw Error();
-                        if (attempt.consumed || p.c.receipt) throw Error();
-                        p.c.receipt=attempt;
+                        const a=pointerAttempt();
+                        if (result.toInt32()!==0 || !a || a.failed || a.ownerRetired ||
+                            a.q!==p.q || a.w!==after.w || a.ctx!==p.ctx || a.titleKey!==after.titleKey ||
+                            !p.consume || !p.popped || !a.produced || a.consumed || p.c.receipt)throw Error();
+                        const origin=a===modalAttempt?
+                            after.state.scene==='front_modal'&&after.key===a.originKey&&after.modalFrame===a.modalFrame:
+                            after.state.scene==='title'&&a.starter?.key===after.starter?.key;
+                        const row=command(p.output);
+                        if(!origin||row.signature!==a.produced)throw Error();
+                        if(a===modalAttempt){
+                            p.c.command=commandFields(row);
+                            if(!p.c.command)throw Error();
+                        }
+                        p.c.receipt=a;
                         // The successful queue result retires any older
                         // idle observation, but consumption is not closed
                         // until the outer copyback and callback return.
@@ -1466,9 +1526,9 @@
                 if (p && reg(this,'ebx')===p.q) p.popped=true;
             });
             attach(0x48663,function () {
-                const c=callbacks.get(tid(this));
-                if (c?.receipt && c.receipt===attempt && reg(this,'edi')===attempt.ctx &&
-                    c.w===attempt.w && c.ctx===attempt.ctx)
+                const c=callbacks.get(tid(this)),a=pointerAttempt();
+                if (c?.receipt && c.receipt===a && reg(this,'edi')===a.ctx &&
+                    c.w===a.w && c.ctx===a.ctx)
                     c.copyback=true;
             });
             // Real Window teardown entry (vtable +0xb4), not the two-byte
@@ -1489,7 +1549,8 @@
                     const subject=reg(this,'ecx'), s=snapshot;
                     if (s && (subject===s.q || subject===s.w ||
                         s.offers.some(o=>o.chain?.includes(subject)))) {
-                        if (attempt && !attempt.produced) refuse(); else invalidate();
+                        const a=pointerAttempt();
+                        if (a && !a.produced) refuse(); else invalidate();
                     }
                 });
             installStage='flush';
@@ -1511,7 +1572,8 @@
         controlsinstall: install,
         controlssnapshot() {
             const s=current();
-            if (!s || !s.empty || attempt && !attempt.failed && !attempt.completed ||
+            const a=pointerAttempt();
+            if (!s || !s.empty || a&&!a.failed ||
                 keyAttempt && !keyAttempt.failed && !keyAttempt.completed) return null;
             return {generation:s.generation, hwnd:s.hwnd, state:s.state, coverage:s.coverage,
                 offers:s.offers.map(({name,x,y,key})=>key?{name,key}:{name,x,y})};
@@ -1519,8 +1581,9 @@
         controlsbegin(gen,name,hwnd) {
             const s=current(), o=s?.offers.find(o=>o.name===name);
             if (!s || !s.empty || !o || gen!==s.generation || hwnd!==s.hwnd ||
-                attempt && !attempt.completed || keyAttempt && !keyAttempt.completed) return false;
+                pointerAttempt() || keyAttempt && !keyAttempt.completed) return false;
             if(o.key) {
+                modalAttempt=null;
                 const fresh=filterOffer(s);if(!fresh||JSON.stringify(keyOfferIdentity(fresh))!==JSON.stringify(keyOfferIdentity(o)))return false;
                 keyAttempt={...o,w:s.w,q:s.q,generation:gen,completed:false,failed:false,permitted:false,
                     down:false,downNative:false,up:false,predicate:false,flushed:false,
@@ -1528,8 +1591,19 @@
                     successor:null,reveal:null,successorProblem:null};
                 return true;
             }
+            if(s.state.scene==='front_modal'){
+                if(!o.leaf||!attempt?.completed||attempt.failed||attempt.titleFrameRetired||
+                    attempt.successor?.retired||attempt.successor?.key!==s.key||
+                    attempt.successor.q!==s.q||attempt.successor.w!==s.w)return false;
+                keyAttempt=null;
+                modalAttempt={...o,q:s.q,w:s.w,ctx:s.ctx,titleKey:s.titleKey,
+                    originKey:s.key,modalFrame:s.modalFrame,hwnd,generation:gen,phase:'moving',
+                    failed:false,completed:false,consumed:false,produced:null,releaseClosed:false,
+                    ownerRetired:false,modalRetired:false,command:null,successorProblem:null};
+                return true;
+            }
             if(s.state.scene!=='title')return false;
-            keyAttempt=null;
+            keyAttempt=null;modalAttempt=null;
             attempt={...o,q:s.q,w:s.w,ctx:s.ctx,titleKey:s.titleKey,titleViewKey:s.key,starter:s.starter,
                 hwnd,generation:gen,phase:'moving',failed:false,completed:false,
                 consumed:false,produced:null,releaseClosed:false,ownerRetired:false,titleFrameRetired:false,
@@ -1543,11 +1617,38 @@
             a.permitted=true;return true;
         },
         controlspermit(gen,phase) {
-            if (!attempt || attempt.failed || attempt.generation!==gen || current()?.generation!==gen ||
-                attempt.phase!==phase || !['hover','held'].includes(phase)) return false;
-            attempt.phase=phase==='hover'?'press_allowed':'release_allowed'; return true;
+            const a=pointerAttempt();
+            if (!a || a.failed || a.generation!==gen || current()?.generation!==gen ||
+                a.phase!==phase || !['hover','held'].includes(phase)) return false;
+            a.phase=phase==='hover'?'press_allowed':'release_allowed'; return true;
+        },
+        controlscommand(gen,nextGen) {
+            const a=modalAttempt,s=current();
+            return a?.completed&&!a.failed&&a.command&&a.generation===gen&&s?.empty&&
+                s.generation===nextGen&&a.nextGeneration===nextGen&&s.key===a.nextKey&&
+                s.ctx===a.ctx&&s.titleKey===a.titleKey?a.command:null;
         },
         controlsresult(gen) {
+            if(modalAttempt?.generation===gen){
+                const a=modalAttempt,s=current();
+                if(a.failed)return 'refused';
+                if(!a.completed&&a.consumed&&a.releaseClosed&&a.command&&s?.empty&&s.generation!==gen&&
+                    s.ctx===a.ctx&&s.titleKey===a.titleKey&&!attempt.titleFrameRetired){
+                    const same=s.state.scene==='front_modal'&&s.key===a.originKey&&
+                        s.w===a.w&&s.q===a.q&&!a.ownerRetired&&!a.modalRetired;
+                    const returned=s.state.scene==='title'&&a.modalRetired&&s.key!==a.originKey&&
+                        (s.w===attempt.w&&s.q===attempt.q&&!attempt.ownerRetired||
+                         s.w!==attempt.w&&s.q!==attempt.q);
+                    if(same||returned){a.completed=true;a.nextGeneration=s.generation;a.nextKey=s.key;}
+                }
+                if(a.completed)return 'accepted';
+                if(a.phase!=='released')return a.phase;
+                if(!a.releaseClosed)return 'release_open';
+                if(!a.produced)return 'release_closed';
+                if(!a.consumed)return 'produced';
+                if(a.successorProblem)return a.successorProblem;
+                return 'consumed';
+            }
             if(keyAttempt?.generation===gen){
                 const a=keyAttempt,s=current();if(a.failed)return 'refused';
                 if(a.name==='advance') {
