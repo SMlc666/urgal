@@ -2654,6 +2654,83 @@ class HyControlCatalogTests(unittest.TestCase):
                     'refused':'watch_expired','down':'unavailable','capture':'chain',
                     'up':'unavailable','bridge':'not_seen'},out)
 
+    def test_queued_down_after_previously_closed_hover_does_not_lose_native_binding(self):
+        # The GUI producer can enqueue the ordinary button Down after a
+        # worker's earlier queue drain. A genuine already-closed hover
+        # cannot become an idle hit while the record is pending, but the
+        # still-exact selected binding has not changed.
+        init,watch,hover,held,clear,down,up,_=self._held_title_episode('flat')
+        queued_down=((HYP+0x360,u32(RELEASE)),(HYP+0x388,u32(1)),(RELEASE,[1]),
+                     (RELEASE+4,u32(70)),(RELEASE+8,u32(51)))
+        pending=_ctl_pump(between=queued_down)
+        down=dict(down,controlEdges=[_ctl_edge('down',between=held)])
+        up=dict(up,controlEdges=[_ctl_edge('up',clicks=up['controlClicks'])],controlClicks=[])
+        got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),pending,_ctl_rpc('controlHit',1),
+                              down,up,_ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+        self.assertEqual(got[-3:-1],[True,False],got)
+        self.assertEqual(got[-1],{'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
+            'host_attributed':False,'successor':'unobserved'},got)
+
+    def test_queued_up_after_closed_down_does_not_change_the_exact_held_capture(self):
+        # Root Down really returned consumed and established a complete
+        # capture. The normal pending Up arrives before pump closure,
+        # but the capture/pressed/selected fields still agree exactly.
+        for shape in ('chain','flat'):
+            with self.subTest(shape=shape):
+                init,watch,hover,held,clear,down,up,_=self._held_title_episode(shape)
+                queued_up=((HYP+0x388,u32(1)),(RELEASE,[2]),(RELEASE+4,u32(70)),(RELEASE+8,u32(51)))
+                down=dict(down,controlEdges=[_ctl_edge('down',between=held)],between=held+queued_up)
+                up=dict(up,controlEdges=[_ctl_edge('up',clicks=up['controlClicks'])],controlClicks=[],
+                        between=tuple(up['between'])+((OWNER+0x34,[1]),))
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,_ctl_rpc('controlHit',1),
+                                      up,_ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+                self.assertEqual(got[-3:-1],[True,False],got)
+                self.assertEqual(got[-1],{'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
+                    'host_attributed':False,'successor':'unobserved'},got)
+
+    def test_pending_queue_never_qualifies_an_initial_hover_or_a_new_point(self):
+        init,watch,hover,held,clear,down,up,_=self._held_title_episode('flat')
+        pending=((HYP+0x388,u32(1)),(HYP+0x360,u32(RELEASE)),(RELEASE,[0]),
+                 (RELEASE+4,u32(70)),(RELEASE+8,u32(51)))
+        # No prior closed native hover. A real root move with a further
+        # queued record is not an idle hit, nor does becoming idle without
+        # another normal move confer a new public hit.
+        busy=dict(hover,between=pending)
+        idle=_ctl_pump(between=((HYP+0x388,u32(0)),))
+        out=self.run_controls(*watch,busy,_ctl_rpc('controlHit',1),idle,_ctl_rpc('controlHit',1),
+                              down,up,_ctl_rpc('controlClickResult'),rows=init,projection=True)['returns']
+        self.assertEqual(out[-3:],[False,False,None],out)
+        # An armed point not yet delivered stays pending until the same
+        # current menu/geometry is independently idle and closed again.
+        out=self.run_controls(*watch[:-1],_ctl_pump(between=pending),_ctl_rpc('controlPoint',1),
+            idle,_ctl_rpc('controlPoint',1),rows=init,projection=True)['returns']
+        self.assertEqual(out[-2:],[None,{'generation':1,'point':[70,51],'window':444}],out)
+
+    def test_pending_queue_does_not_mask_stale_catalog_or_incomplete_capture(self):
+        init,watch,hover,held,clear,down,up,_=self._held_title_episode('flat')
+        queued=((HYP+0x388,u32(1)),(HYP+0x360,u32(RELEASE)),(RELEASE,[2]),
+                (RELEASE+4,u32(70)),(RELEASE+8,u32(51)))
+        # Actual nonselected catalog member is no longer active; private
+        # full-catalog equality must still be checked even with a queue.
+        drift=_ctl_pump(between=queued+((FREE+0x24,[0]),))
+        restored=dict(down,rows=list(down['rows'])+[(FREE+0x24,[1])])
+        got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),drift,restored,up,
+            _ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+        self.assertEqual(got[-1]['refused'],'armed_binding_lost',got)
+        self.assertEqual(got[-1]['down'],'not_seen',got)
+        # A queued Up cannot excuse a foreign capture or a wrong selected
+        # route, even if the true release restores the old memory fields.
+        for foreign,restore in (((ROOT+0x54,u32(FREE)),()),
+                                 ((MENU+0x58,u32(FREE)),((MENU+0x58,u32(START)),))):
+            with self.subTest(foreign=foreign):
+                busy_down=dict(down,controlEdges=[_ctl_edge('down',between=held)],
+                               between=held+queued+(foreign,))
+                release=dict(up,controlEdges=[_ctl_edge('up',clicks=[_ctl_click(START,before=clear+restore)])],
+                             controlClicks=[])
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),busy_down,release,
+                    _ctl_rpc('controlClickResult'),rows=init,projection=True)['returns']
+                self.assertIsNone(got[-1],got)
+
     def test_wrong_sender_stack_thread_or_unclosed_receipt(self):
         for event in (
             _ctl_click(START), _ctl_click(thread=18), _ctl_click(caller=0x4d88d3),

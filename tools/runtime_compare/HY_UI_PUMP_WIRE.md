@@ -668,3 +668,36 @@ The selected Album page's own button is a native semantic no-op:
 release similarly returns no page action. These discovered same-page
 offers are not evidence of a missing navigation feature; press/hover
 visual equivalence remains unverified.
+
+### Pending ordinary input is not a changed native capture
+
+The stock expanded #702 run (52101046310) produced both
+`armed_binding_lost/not_seen/not_seen/not_seen/not_seen` and
+`armed_binding_lost/consumed/changed/consumed/lease_refused` across
+ordinary menus, while other occurrences of the same buttons settled.
+The worker's +388 count is the separately enqueued normal GUI record
+count, not a member of the native +54 capture or +51 pressed lifetime.
+Generated exact worker controls reproduce both terminal phases on the
+former production code: the queue acquires Down after the certified
+idle hover, or acquires Up after an authentic captured Down has returned
+but before the enclosing pump closes. The typed binding, capture and
+pressed fields did not change. A different input queue state alone
+must not invalidate that already proved private lease.
+
+The same owned worker still rechecks the exact full menu catalog and
+selected binding/point at its closed sample, even with pending records;
+this private check does not publish a view or a fresh idle hit. A
+not-yet-delivered point stays pending until a genuinely idle closed
+sample. An already certified hover can retain its private receipt
+through the queued normal gesture; public hit remains false while a
+record is pending or capture is held. The native captured shape must
+still be complete (chain or flat), pressed, and on the same selected
+route and owner at both its held sample and following pump entry.
+Only the already pinned ordinary bridge and actual callback/pump
+normal return can close the click. A new move still requires its own
+fresh idle proof; an incomplete capture, stale catalog or changed
+selected route is not repaired by restoration before the callback.
+The independently qualified story WAIT path remains strict. Generated
+negative controls distinguish these invalid cases from merely queued
+Down/Up. A further stock run must determine which of the observed
+#702 failures this explains; no original pass is inferred from a fixture.
