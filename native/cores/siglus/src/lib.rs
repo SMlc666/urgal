@@ -2547,6 +2547,102 @@ mod tests {
     }
 
     #[test]
+    fn siglus_returnmenu_vfs_sidecar_stays_inside_each_owned_save_root() {
+        use crate::abi::URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        use crate::fixture::write_siglus_returnmenu_fixture;
+        let dir = TempDir::new("generated-vfs-returnmenu-sidecar");
+        write_siglus_returnmenu_fixture(&dir.0, false).unwrap();
+        let generated = BTreeMap::from([
+            (
+                "Scene.pck".to_owned(),
+                fs::read(dir.0.join("Scene.pck")).unwrap(),
+            ),
+            (
+                "Gameexe.ini".to_owned(),
+                fs::read(dir.0.join("Gameexe.ini")).unwrap(),
+            ),
+        ]);
+        let mut a = MockVfsStore {
+            files: generated.clone(),
+            ..Default::default()
+        };
+        let mut b = MockVfsStore {
+            files: generated.clone(),
+            ..Default::default()
+        };
+        let mut no_save = MockVfsStore {
+            files: generated,
+            ..Default::default()
+        };
+        let a_table = make_mock_vfs(&mut a);
+        let b_table = make_mock_vfs(&mut b);
+        let no_save_table = make_mock_vfs(&mut no_save);
+        let a_game = CString::new("content://example.test/generated/a").unwrap();
+        let b_game = CString::new("content://example.test/generated/b").unwrap();
+        let no_save_game = CString::new("content://example.test/generated/no-save").unwrap();
+        let a_save = CString::new("generated-owned-a-save").unwrap();
+        let b_save = CString::new("generated-owned-b-save").unwrap();
+        let mut a_desc = make_create_desc(a_game.as_ptr());
+        a_desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        a_desc.save_root_utf8 = a_save.as_ptr();
+        a_desc.vfs = &a_table;
+        let mut b_desc = make_create_desc(b_game.as_ptr());
+        b_desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        b_desc.save_root_utf8 = b_save.as_ptr();
+        b_desc.vfs = &b_table;
+        let mut no_desc = make_create_desc(no_save_game.as_ptr());
+        no_desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        no_desc.save_root_utf8 = core::ptr::null();
+        no_desc.vfs = &no_save_table;
+        // SAFETY: Each generated VFS store and callback table outlives its own
+        // host; all VM operations stay on the creator thread.
+        let mut a_host = unsafe { EngineHost::create(&a_desc) }.unwrap();
+        let mut b_host = unsafe { EngineHost::create(&b_desc) }.unwrap();
+        let mut no_host = unsafe { EngineHost::create(&no_desc) }.unwrap();
+        const SIDECAR: &str = "@save/twitter_state.dat";
+        a_host.step(16_000).unwrap();
+        assert!(
+            a.files.contains_key("@save/global.sav"),
+            "normal RETURNMENU did not save"
+        );
+        assert!(
+            a.files.contains_key(SIDECAR),
+            "sidecar escaped the normal VFS save root"
+        );
+        assert!(!b.files.contains_key(SIDECAR) && !no_save.files.contains_key(SIDECAR));
+        for _ in 0..14 {
+            a_host.step(16_000).unwrap();
+            no_host.step(16_000).unwrap();
+        }
+        assert_eq!(a_host.siglus_test_position(), (Some("title"), 7, false));
+        assert_eq!(no_host.siglus_test_position(), (Some("title"), 7, false));
+        assert!(!no_save.files.keys().any(|p| p.starts_with("@save")));
+        b_host.step(16_000).unwrap();
+        assert!(b.files.contains_key("@save/global.sav") && b.files.contains_key(SIDECAR));
+        a_host.shutdown();
+        drop(a_host);
+        let reads_before = a
+            .read_paths
+            .iter()
+            .filter(|p| p.as_str() == SIDECAR)
+            .count();
+        let mut reopened = unsafe { EngineHost::create(&a_desc) }.unwrap();
+        // Observe the actual provider read; do not inspect or log sidecar bytes.
+        assert_eq!(
+            a.read_paths
+                .iter()
+                .filter(|p| p.as_str() == SIDECAR)
+                .count(),
+            reads_before + 1
+        );
+        assert!(!b.read_paths.iter().any(|p| p == SIDECAR));
+        assert!(!no_save.read_paths.iter().any(|p| p == SIDECAR));
+        reopened.shutdown();
+        b_host.shutdown();
+        no_host.shutdown();
+    }
+
+    #[test]
     fn siglus_normal_returnmenu_keeps_existing_owned_global_and_config_save() {
         use crate::fixture::write_siglus_returnmenu_fixture;
         use siglus_scene_vm::original_save::with_host_save_dir;
