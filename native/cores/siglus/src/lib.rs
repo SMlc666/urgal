@@ -2347,16 +2347,53 @@ mod tests {
     }
 
     #[test]
+    fn siglus_ordinary_empty_reveal_waits_complete_in_the_same_script_pump() {
+        use crate::abi::{
+            URGAL_INPUT_SCOPE_HARD_DECIDE, URGAL_INPUT_SCOPE_UNOBSERVED,
+            URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
+        };
+        use crate::fixture::write_siglus_empty_reveal_pump_fixture;
+        let dir = TempDir::new("ordinary-empty-reveal-pump");
+        write_siglus_empty_reveal_pump_fixture(&dir.0).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let mut desc = make_create_desc(root.as_ptr());
+        desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        let first = host
+            .step(16_000)
+            .unwrap_or_else(|e| panic!("generated VM step {e}: {:?}", host.last_error()));
+        assert_eq!(
+            host.siglus_test_position(),
+            (Some("entry"), 5, false),
+            "four already-completed reveal waits must not each consume a frame"
+        );
+        assert_eq!(
+            host.observe_input().unwrap().scope,
+            URGAL_INPUT_SCOPE_UNOBSERVED
+        );
+        let view = host.framebuffer_lease(first.frame_index).view;
+        let pixels = unsafe { core::slice::from_raw_parts(view.pixels, view.byte_len) };
+        let pos = 16 * view.stride_bytes as usize + 16 * 4;
+        assert_eq!(&pixels[pos..pos + 3], &[20, 160, 240]);
+        host.step(16_000).unwrap();
+        assert_eq!(host.siglus_test_position(), (Some("entry"), 6, false));
+        assert_eq!(
+            host.observe_input().unwrap().scope,
+            URGAL_INPUT_SCOPE_HARD_DECIDE
+        );
+    }
+
+    #[test]
     fn siglus_ordinary_returnmenu_fades_persists_and_restarts_authored_menu() {
         use crate::abi::{
             URGAL_INPUT_SCOPE_HARD_DECIDE, URGAL_INPUT_SCOPE_UNOBSERVED,
             URGAL_RENDER_MODE_CPU_FRAMEBUFFER,
         };
-        use crate::fixture::write_siglus_returnmenu_fixture;
-        for with_save in [false, true] {
+        use crate::fixture::write_siglus_returnmenu_layer_fixture;
+        for (with_save, layer) in [(false, 0), (true, 0), (false, -3), (true, 3)] {
             let dir = TempDir::new("ordinary-returnmenu");
             let save = TempDir::new("ordinary-returnmenu-save");
-            write_siglus_returnmenu_fixture(&dir.0, false).unwrap();
+            write_siglus_returnmenu_layer_fixture(&dir.0, false, layer).unwrap();
             let source = [
                 fs::read(dir.0.join("Scene.pck")).unwrap(),
                 fs::read(dir.0.join("Gameexe.ini")).unwrap(),
@@ -2453,7 +2490,7 @@ mod tests {
             assert!(progress.windows(2).any(|w| w[0] < w[1]));
             assert!(
                 wipe_pixels.windows(2).any(|w| w[0] != w[1]),
-                "actual submitted pixels did not fade"
+                "actual submitted pixels did not fade on authored layer {layer}"
             );
             assert!(restarted && ready);
             assert!(
