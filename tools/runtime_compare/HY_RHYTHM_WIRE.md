@@ -593,6 +593,14 @@ closed compose / closed pump / unavailable). It retains the strongest actual
 stage within that request; a new request resets it. Only a real successor
 timeout counts that stage alongside the existing timeout, and a successful
 view is unchanged. It neither opens an action nor extends its wait deadline.
+A retained state-only rhythm snapshot can keep the ordinary native pump
+continually active. Unlike an input request, an exact same-generation
+refresh of its empty passive catalog may therefore be queued during that
+same typed retained pump. The current pump's in-flight update/paint cannot
+satisfy the new request: require a later fully closed ordinary update and
+SheetP compose of the same witness. A failed/unclosed or replaced retained
+pump revokes the request, and a stale/new generation, active input/watch,
+foreign owner, recursive pump or overlapping request is still refused.
 No keyboard note action, scoring, frame equality or physical presentation
 is established. The existing right ordinary playing owner and actual CPU
 submission independently provide this successor. The generated route is

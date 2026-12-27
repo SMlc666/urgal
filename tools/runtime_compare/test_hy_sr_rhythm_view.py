@@ -80,16 +80,35 @@ if(fault.startsWith('catalog')) {
             returnAddress:ptr(caller),threadId:thread};
         const h=hooks.get(address);h.onEnter.call(c);return (rv=1)=>h.onLeave.call(c,ptr(rv));
     }
-    function closedPump(draw=true, fail=false, update=true, compose=true) {
-        const p=catalog.enter(owner,hyp,thread);
+    function completePump(p,draw=true,fail=false,update=true,compose=true,closeThread=thread) {
         if(update) hook(0x43e6c4,{eax:unit,edx:3},0x41b6ab)();
         if(draw) {
             const end=hook(0x4db194,{eax:root,edx:scratch,ebp:fp},0x41a223);
             hook(0x43f17c,{eax:unit,edx:sheet,ecx:scratch,esp:sp},0x4d4dfa)(fail?0:1);end(compose?1:0);
         }
-        catalog.leave(p,thread);
+        catalog.leave(p,closeThread);
     }
+    function closedPump(...args) { completePump(catalog.enter(owner,hyp,thread),...args); }
     const requested=catalog.request(null);
+    if(fault.startsWith('catalog_queued_refresh_')) {
+        const phase=fault.slice('catalog_queued_refresh_'.length);
+        bytes(unit+0x229,'53523031'); // Generated symbolic selector identity, no chart data.
+        closedPump(); const initial=catalog.view();
+        if(phase==='already_requested') catalog.request(1);
+        const p=catalog.enter(owner,hyp,phase==='foreign'?thread+1:thread);
+        if(phase==='reentered') catalog.enter(owner,hyp,thread);
+        const queued=catalog.request(phase==='stale'?2:phase==='new_generation'?null:1);
+        const during=catalog.view(), duplicate=catalog.request(1), watch=catalog.watch(1,'tmusicunit.synthetic_key');
+        if(phase==='torn') wd(unit+0xa8,panel);
+        completePump(p,true,phase==='failed_paint',true,true,phase==='unclosed'?thread+1:thread);
+        const afterCurrent=catalog.view();
+        if(phase==='torn') wd(unit+0xa8,sheet);
+        if(phase==='foreign_after_current') wd(owner+8,thread+1);
+        closedPump(false);const deferred=catalog.view();
+        if(phase==='foreign_after_current') wd(owner+8,thread);
+        closedPump(true);const same=catalog.view();
+        console.log(JSON.stringify({initial,queued,during,duplicate,watch,afterCurrent,deferred,same}));process.exit(0);
+    }
     if(fault.startsWith('catalog_progress_')) {
         const before=catalog.view(true), phase=fault.slice('catalog_progress_'.length);
         if(phase==='inactive') wb(unit+0x135,2);
@@ -211,6 +230,42 @@ class HyRhythmViewTests(unittest.TestCase):
                      state=dict(scene="rhythm_ready", selection="SR02"))
         self.assertEqual(self.run_fixture("catalog_progress_success"), dict(before="rhythm_no_pump",
             after=value, regular=value, watch=False, refresh=True, reset="rhythm_no_pump"))
+
+    def test_retained_passive_rhythm_refresh_waits_for_a_new_genuine_pump(self):
+        value=dict(generation=1,candidates=[],catalog_complete=False,
+                   state=dict(scene="rhythm_ready",selection="SR01"))
+        got=self.run_fixture("catalog_queued_refresh_valid")
+        self.assertEqual(got,dict(initial=value,queued=True,during=None,duplicate=False,
+            watch=False,afterCurrent=None,deferred=None,same=value))
+
+    def test_passive_refresh_does_not_reuse_torn_or_unclosed_native_window(self):
+        for phase in ("failed_paint","torn","unclosed","foreign_after_current"):
+            with self.subTest(phase=phase):
+                got=self.run_fixture("catalog_queued_refresh_"+phase)
+                self.assertTrue(got["queued"],got)
+                self.assertIsNone(got["during"],got)
+                self.assertIsNone(got["afterCurrent"],got)
+                self.assertIsNone(got["deferred"],got)
+                self.assertIsNone(got["same"],got)
+                self.assertFalse(got["watch"],got)
+        for phase in ("foreign","reentered","already_requested","stale","new_generation"):
+            with self.subTest(phase=phase):
+                got=self.run_fixture("catalog_queued_refresh_"+phase)
+                self.assertFalse(got["queued"],got)
+                self.assertFalse(got["watch"],got)
+                if phase in ("foreign","reentered","already_requested"):
+                    self.assertFalse(got["duplicate"],got)
+                if phase in ("foreign","reentered"):
+                    self.assertIsNone(got["same"],got)
+                if phase in ("stale","new_generation"):
+                    # Rejecting a wrong request must not retarget or consume
+                    # the existing generation. The subsequent correct one is
+                    # the only accepted queue and needs a new closed frame.
+                    self.assertEqual(got["during"],got["initial"],got)
+                    self.assertTrue(got["duplicate"],got)
+                    self.assertIsNone(got["afterCurrent"],got)
+                    self.assertIsNone(got["deferred"],got)
+                    self.assertEqual(got["same"],got["initial"],got)
 
     def test_failed_optional_install_disables_all_partial_hooks(self):
         for fault in ("attach_throw", "attach_null", "flush_throw", "detach_throw"):
