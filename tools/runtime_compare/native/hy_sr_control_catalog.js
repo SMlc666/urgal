@@ -86,8 +86,14 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
     }
     function clickFailure(w,reason) {
         if (!w?.pointDelivered || w.target.story) return null;
-        return {generation:w.view.generation,id:w.id,refused:reason,...w.trace};
+        return {generation:w.view.generation,id:w.id,refused:reason,...w.trace,
+            ...(w.drag?{drag_refusal:w.drag.refusal??'unclassified'}:{})};
     }
+    // A finite reason on the existing failed receipt, not a native log or
+    // raw state export. Keep the first actually refused drag gate.
+    function dragFailure(w,gate) { if (w?.drag && !w.drag.refusal) w.drag.refusal=gate; }
+    function badDrag(p,w,gate) { dragFailure(w,gate);p.bad=true; }
+    function refuseDrag(w,reason,gate) { dragFailure(w,gate);retireWatch(reason); }
     function capturePhase(w,shape) {
         if (w.trace.capture==='changed') return;
         if (w.trace.capture==='chain' || w.trace.capture==='flat') {
@@ -545,55 +551,74 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     const sender=this.context.eax.toUInt32(), esp=this.context.esp.toUInt32();
                     if (this.threadId!==w.view.thread || actualCaller!==caller || watched!==w
                         || Date.now()>w.deadline || p.dragProof || sender!==w.target.identity[0]
-                        || !data(esp,phase==='move' ? 8 : 12)) { p.bad=true; return; }
+                        || !data(esp,phase==='move' ? 8 : 12)) { badDrag(p,w,phase+'_entry_scope'); return; }
                     const shift=phase==='move' ? this.context.edx.toUInt32()&0xff : this.context.ecx.toUInt32()&0xff;
                     const button=this.context.edx.toUInt32()&0xff;
                     const x=phase==='move' ? this.context.ecx.toUInt32()|0 : u32(esp+8)|0;
                     const y=u32(esp+4)|0;
                     const prior=phase==='down' ? 'idle' : phase==='move' ? 'pressed' : 'moved';
                     const previous=phase==='down' ? w.drag.before : phase==='move' ? w.drag.down : w.drag.move;
-                    if (w.drag.stage!==prior || !w.hit || !sameFields([x,y],dragPoint(w,phase))
-                        // The held callback must belong to the independently
-                        // observed ordinary queued root motion in this pump.
-                        || (phase==='move' ? !(shift&8) || p.move?.drag!==true : button!==0)
-                        || !dragCapture(w,phase!=='up') || dragValue(w)!==previous) { p.bad=true; return; }
-                    const proof={phase,returned:false,value:null};
+                    if (w.drag.stage!==prior || !w.hit) {badDrag(p,w,phase+'_entry_lease');return;}
+                    // The held callback must belong to the independently
+                    // observed ordinary queued root motion in this pump.
+                    if (!sameFields([x,y],dragPoint(w,phase))
+                        || (phase==='move' ? !(shift&8) || p.move?.drag!==true : button!==0)) {
+                        badDrag(p,w,phase+'_entry_input');return;
+                    }
+                    if (!dragCapture(w,phase!=='up')) {badDrag(p,w,phase+'_entry_capture');return;}
+                    if (dragValue(w)!==previous) {badDrag(p,w,phase+'_entry_value');return;}
+                    const proof={phase,returned:false,value:null,
+                        ...(phase==='up'?{rootUp:p.dragRootUp}: {})};
                     // The independently qualified captured Down is the
                     // ordinary slider consume anchor; held Move/Up do not
                     // manufacture another action or audio phase.
                     if (phase==='down') consumeAudio(w);
                     p.dragProof=proof;
                     this.dragProof={p,w,proof};
-                } catch (_) { p.bad=true; }
+                } catch (_) { badDrag(p,w,phase+'_entry_read'); }
             },
             onLeave() {
                 const joined=this.dragProof;
                 if (!joined) return;
-                const {p,w,proof}=joined;
-                if (p!==pump || w!==watched || p.bad || this.threadId!==w.view.thread
-                    || !dragCapture(w,proof.phase!=='up')) { p.bad=true; return; }
-                const value=dragValue(w);
-                if (value===null) { p.bad=true; return; }
-                proof.returned=true; proof.value=value;
+                const {p,w,proof}=joined,phase=proof.phase;
+                try {
+                    if (p!==pump || w!==watched || p.bad || this.threadId!==w.view.thread) {
+                        badDrag(p,w,phase+'_return_scope');return;
+                    }
+                    if (!dragCapture(w,phase!=='up')) {badDrag(p,w,phase+'_return_capture');return;}
+                    const value=dragValue(w);
+                    if (value===null) {badDrag(p,w,phase+'_return_value');return;}
+                    proof.returned=true; proof.value=value;
+                } catch (_) {badDrag(p,w,phase+'_return_read');}
             }
         });
     }
     function closeDrag(p,w,thread) {
         if (thread!==w.view.thread || Date.now()>w.deadline || !scope(w.view.owner,w.view.hyp,thread)) {
-            retireWatch(Date.now()>w.deadline?'watch_expired':'scope_lost'); return;
+            refuseDrag(w,Date.now()>w.deadline?'watch_expired':'scope_lost','close_scope'); return;
         }
-        const proof=p.dragProof;
-        if (p.move || u32(w.view.hyp+0x388)!==0) {retireWatch('pump_unclosed');return;}
+        const proof=p.dragProof, pending=u32(w.view.hyp+0x388)!==0;
+        if (p.move) {refuseDrag(w,'pump_unclosed','close_move_unclosed');return;}
         if (!proof) {
-            if (!dragCapture(w,true) || dragValue(w)!==(w.drag.stage==='pressed' ? w.drag.down : w.drag.move))
-                retireWatch('armed_binding_lost');
+            if (pending) {refuseDrag(w,'pump_unclosed','close_pending_input');return;}
+            if (!dragCapture(w,true)) refuseDrag(w,'armed_binding_lost','hold_capture');
+            else if (dragValue(w)!==(w.drag.stage==='pressed' ? w.drag.down : w.drag.move))
+                refuseDrag(w,'armed_binding_lost','hold_value');
             else dragWait[w.drag.stage]?.finish(w.view.generation,true);
             return;
         }
         const phase=proof.phase;
-        if (!proof.returned || (phase==='move' && !p.dragMoveClosed)
-            || !dragCapture(w,phase!=='up') || dragValue(w)!==proof.value) {
-            retireWatch('pump_unclosed'); return;
+        if (!proof.returned) {refuseDrag(w,'pump_unclosed',phase+'_unclosed');return;}
+        if (phase==='move' && !p.dragMoveClosed) {refuseDrag(w,'pump_unclosed','root_move_unclosed');return;}
+        if (!dragCapture(w,phase!=='up')) {refuseDrag(w,'pump_unclosed',phase+'_close_capture');return;}
+        if (dragValue(w)!==proof.value) {refuseDrag(w,'pump_unclosed',phase+'_close_value');return;}
+        // A pending record does not change an independently returned
+        // terminal release. Only the exact same owned ordinary root Up
+        // (with the actual endpoint), nested selected leaf return and
+        // cleared capture can qualify here. Down/Move still need idle;
+        // the fresh successor's public view independently needs idle too.
+        if (pending && !(phase==='up' && p.dragRootUpClosed && w.trace.up==='consumed')) {
+            refuseDrag(w,'pump_unclosed','close_pending_input');return;
         }
         if (phase==='down') {
             w.drag.stage='pressed'; w.drag.down=proof.value;
@@ -602,7 +627,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             w.drag.stage='moved'; w.drag.move=proof.value;
             dragWait.moved.finish(w.view.generation,true);
         } else {
-            if (proof.value!==w.drag.move) {retireWatch('armed_binding_lost');return;}
+            if (proof.value!==w.drag.move) {refuseDrag(w,'armed_binding_lost','up_changed_value');return;}
             watched=null;
             result={id:w.id,generation:w.view.generation,status:'native_drag_observed',
                 host_attributed:false,successor:'unobserved',values:{kind:'drag',before:w.drag.before,
@@ -674,7 +699,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     }
                     try {
                         if (this.returnAddress.toUInt32() !== 0x4dc0c3) return;
-                        if (w.drag) { p.bad=true; return; }
+                        if (w.drag) { badDrag(p,w,'unexpected_click'); return; }
                         if (w.target.story) { abandonStory(); return; }
                         const esp = this.context.esp.toUInt32();
                         if (!data(esp, 8) || ![0x4d88d3,0x4d8d72].includes(u32(esp + 4))) return;
@@ -751,11 +776,12 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     && (!dragCapture(watched,true) || dragValue(watched)!==(watched.drag.stage==='pressed'
                         ? watched.drag.down : watched.drag.move))) {
                     watched.trace.capture='changed';
-                    retireWatch('armed_binding_lost');
+                    refuseDrag(watched,'armed_binding_lost','hold_entry');
                 }
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
                 return pump = {ctx,view,rhythmVisit, request:wanted, watch:watched, armView, move:null,moveSeen:false,
-                    advancing,storyEntry,hit:false, returned:false, dragProof:null,dragMoveClosed:false,bad:false};
+                    advancing,storyEntry,hit:false, returned:false, dragProof:null,dragMoveClosed:false,
+                    dragRootUp:null,dragRootUpClosed:false,bad:false};
             } catch (_) { this.invalidate(); return null; }
         },
         invalidate() {
@@ -772,7 +798,9 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             pump = null;
             try {
                 if (p.bad) {
-                    if (p.watch && p.watch === watched) retireWatch('pump_unclosed');
+                    if (p.watch && p.watch === watched) {
+                        dragFailure(watched,'pump_invalid');retireWatch('pump_unclosed');
+                    }
                     this.invalidate();
                     return;
                 }
@@ -960,7 +988,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     if (w.drag.stage!=='pressed' || !w.hit || !event || event.thread!==w.view.thread
                         || event.root!==w.view.root || !sameFields(event.point,w.target.finish)
                         || Date.now()>w.deadline || !dragCapture(w,true) || dragValue(w)!==w.drag.down) {
-                        w.hit=false;p.bad=true;return null;
+                        w.hit=false;badDrag(p,w,'root_move_entry');return null;
                     }
                     return p.move={p,w,drag:true};
                 }
@@ -984,7 +1012,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                         && p.dragProof?.phase==='move' && p.dragProof.returned
                         && dragCapture(w,true) && dragValue(w)===p.dragProof.value)
                         p.dragMoveClosed=true;
-                    else p.bad=true;
+                    else badDrag(p,w,'root_move_return');
                 } else if (!p.bad && w===watched && thread===w.view.thread && consumed
                     && route(w,false)===true) p.moveSeen=true;
                 // The queue may still contain the remaining ordinary
@@ -1006,7 +1034,9 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 w.trace[kind]='mismatch';return null;
             }
             w.trace[kind]='entered';
-            return {p,w,kind};
+            const proof={p,w,kind};
+            if (w.drag && kind==='up') p.dragRootUp=proof;
+            return proof;
         },
         pointerLeave(proof,thread,consumed) {
             const {p,w,kind}=proof??{};
@@ -1015,7 +1045,8 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             if (kind==='down') {
                 try { capturePhase(w,heldShape(w)); }
                 catch (_) { w.trace.capture='unverified'; }
-            }
+            } else if (w.drag && consumed && p.dragRootUp===proof && p.dragProof?.phase==='up'
+                && p.dragProof.rootUp===proof && p.dragProof.returned) p.dragRootUpClosed=true;
         },
         point(generation,waitMs=null) {
             const immediate=pointNow(generation);
