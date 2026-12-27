@@ -68,3 +68,33 @@ def tap_owned_story_key(pid, *, window, key, before_press, api=None, wait=sleep)
     return _tap_owned_key(pid, window=window, before_press=before_press,
                           vk={"enter": 0x0d, "space": 0x20}[key],
                           api=api, wait=wait, check_unheld=True)
+
+
+def navigation_virtual_key(key):
+    """Canonical local-only token for a verified ordinary numeric key."""
+    if type(key) is not str:
+        return None
+    legacy = {"enter": 0x0d, "escape": 0x1b, "space": 0x20}
+    if key in legacy:
+        return legacy[key]
+    if len(key) != 5 or not key.startswith("vk_"):
+        return None
+    try:
+        vk = int(key[3:], 16)
+    except ValueError:
+        return None
+    if key != f"vk_{vk:02x}" or vk in legacy.values():
+        return None
+    if (vk in (8, 9, 45, 46) or 0x21 <= vk <= 0x28
+            or 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5a or 0x70 <= vk <= 0x7b):
+        return vk
+    return None
+
+
+def tap_owned_navigation_key(pid, *, window, key, before_press, api=None, wait=sleep):
+    """Send only the exact native-discovered unmodified ordinary key."""
+    vk = navigation_virtual_key(key)
+    if vk is None:
+        return "native_input_key_refused"
+    return _tap_owned_key(pid, window=window, before_press=before_press,
+                          vk=vk, api=api, wait=wait, check_unheld=True)

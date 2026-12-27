@@ -394,6 +394,7 @@
             state.ctx!==lastPoll.ctx || state.key!==lastPoll.key ||
             state.starter?.key!==lastPoll.starter?.key)) invalidate();
         lastPoll={...state,proof,time:Date.now()};
+        settleFilterIdle(state);
     }
     function retireWindow(w) {
         // The complete Window teardown enters with ECX=W, before releasing
@@ -504,15 +505,19 @@
     // The normal Window wrapper calls its attached filter before Q. No
     // script command insertion, dynamic guest calls or fixed button index.
     const FVT=BASE+0x12b270, NVT=BASE+0x12b248, RVT=BASE+0x129664;
-    // The only host keyboard actions supported here. The live native
-    // filter map and real query determine whether either physical key
-    // actually drives the current semantic action.
-    const KEYS=[[0x1b,'escape','front_modal'],[0x0d,'enter','story_wait'],[0x20,'space','story_wait']];
+    // Admit ordinary, unmodified numeric physical keys only. Scene
+    // identity never specifies which key the original actually binds.
+    // The exact live terminal query and independent successor do that.
+    const ordinaryVK=vk=>[8,9,13,27,32,45,46].includes(vk)||
+        vk>=0x21&&vk<=0x28||vk>=0x30&&vk<=0x39||
+        vk>=0x41&&vk<=0x5a||vk>=0x70&&vk<=0x7b;
+    const keyToken=vk=>({13:'enter',27:'escape',32:'space'}[vk]??
+        'vk_'+vk.toString(16).padStart(2,'0'));
     const MAX_FILTERS=64;
     const filterMaps=new Map(), filterOwners=new Map(), filterReads=new Map(), mapEpochs=new Map(),
         filterLoads=new Map(), filterOuter=new Map(), keyEvents=new Map(), filterEvents=new Map(), flushes=new Map();
     const deferredFilters=new Map();
-    let filterIdle=null, filterEpoch=0, filterAvailable=false, deferredAvailable=false;
+    let filterIdle=null, filterPending=null, filterEpoch=0, filterAvailable=false, deferredAvailable=false;
     const sameFilter=(a,b)=>a && b && a.f===b.f && a.n===b.n && a.w===b.w && a.q===b.q &&
         a.r===b.r && a.hwnd===b.hwnd && a.ctx===b.ctx && a.epoch===b.epoch;
     function filterClass(n) {
@@ -578,21 +583,23 @@
         const same=(a,b)=>a.every((value,i)=>value===b[i]);
         const empty=r=>native(u32(r+0xc),0x129708) && u32(r+0x14)===0;
         const mappings=[];
-        for(const [vk,key,scene] of KEYS) {
-            const matched=rows.filter(x=>same(x.code,[0,0,vk]));
-            if(matched.length!==1)continue;
-            const row=matched[0].row,output=u32(row+0x1c);
+        for(const {row,code} of rows) {
+            const [type,device,vk]=code;
+            if(type!==0||device!==0||!ordinaryVK(vk)||
+                rows.filter(x=>same(x.code,code)).length!==1)continue;
+            const output=u32(row+0x1c);
             if(!bounded(output,0x1c)||!empty(row)||!empty(output))continue;
             const dest=[u32(output),u32(output+4),u32(output+8)];
             if(dest[0]!==2||dest[1]>=64||dest[2]>=36||rows.some(x=>same(x.code,dest)))continue;
-            mappings.push({vk,key,scene,bank:dest[1],index:dest[2]});
+            mappings.push({vk,key:keyToken(vk),bank:dest[1],index:dest[2]});
         }
-        return mappings.length?mappings:null;
+        return mappings.length?mappings.sort((a,b)=>a.vk-b.vk):null;
     }
     function retireFilter(n, dropMap=false) {
         filterOwners.delete(n);
         deferredFilters.delete(n);
         if (dropMap) {filterMaps.delete(n);if(mapEpochs.has(n)||mapEpochs.size<MAX_FILTERS)mapEpochs.set(n,++filterEpoch);}
+        if(filterPending&&[...filterPending.records.values()].some(i=>i.binding.n===n))filterPending=null;
         if (filterIdle?.binding.n===n) {filterIdle=null;invalidate();}
         // A closed source filter is not proof that the physical release or
         // the logical count were cleared. Only complete existing receipts
@@ -682,7 +689,9 @@
         for(const [thread,q] of filterOuter)if(q.b.ctx===ctx&&q.scope.frames.includes(frame))filterOuter.delete(thread);
         for(const [thread,f] of flushes)if(f.a.binding.ctx===ctx&&f.scope.frames.includes(frame))flushes.delete(thread);
         const i=filterIdle,a=keyAttempt;
-        if(i?.binding.ctx===ctx&&[i.scope.titleFrame,i.scope.modalFrame,i.scope.waitFrame,i.scope.starterFrame,i.scope.loopFrame].includes(frame)) {
+        const retired=i=>i.binding.ctx===ctx&&[i.scope.titleFrame,i.scope.modalFrame,i.scope.waitFrame,i.scope.starterFrame,i.scope.loopFrame].includes(frame);
+        if(filterPending&&[...filterPending.records.values()].some(retired))filterPending=null;
+        if(i&&retired(i)) {
             filterIdle=null;invalidate();
         }
         if(a?.binding.ctx===ctx&&!a.completed) {
@@ -716,11 +725,39 @@
         if (!native(u32(value),0x129da0) || u32(value+4)!==4 || u32(value+0x1c)!==expected) throw Error();
         return value;
     }
+    function filterIdleIdentity(i) {
+        return JSON.stringify([i.scope.key,i.binding.n,i.binding.epoch,
+            i.mapping.bank,i.mapping.index,i.mapping.vk,i.resume]);
+    }
+    function recordFilterIdle(q) {
+        // Only a closed zero getter and its exact immediate predicate
+        // contribute one logical navigation candidate. A later closed
+        // same-scope Window poll settles the complete observed interval.
+        const i={binding:q.b,mapping:q.mapping,scope:q.scope,resume:q.resume,time:Date.now()};
+        if(!filterPending||!validTime(filterPending)||filterPending.key!==i.scope.key)
+            filterPending={key:i.scope.key,records:new Map(),time:i.time};
+        const identity=filterIdleIdentity(i);
+        if(filterPending.records.size<2||filterPending.records.has(identity))filterPending.records.set(identity,i);
+        filterPending.time=i.time;
+        // Other queried slots, receivers or consuming branches are
+        // deliberately ambiguous. Never publish a heuristic last getter.
+        if(filterIdle&&(filterIdleIdentity(filterIdle)!==identity||filterPending.records.size>1)){
+            filterIdle=null;invalidate();
+        }
+    }
+    function settleFilterIdle(s) {
+        if(filterPending){
+            const pending=filterPending;filterPending=null;
+            if(pending.key===s.key&&validTime(pending))
+                filterIdle=pending.records.size===1?[...pending.records.values()][0]:null;
+        }
+        if(filterIdle?.scope.key!==s.key)filterIdle=null;
+    }
     function filterOffer(s) {
         try {
             const i=filterIdle;
             if (!filterAvailable || !validTime(i) || i.scope.key!==s.key || i.binding.hwnd!==s.hwnd ||
-                s.state.scene!==i.scope.scene || i.mapping.scene!==s.state.scene ||
+                s.state.scene!==i.scope.scene ||
                 !sameFilter(filterOwners.get(i.binding.n),i.binding) ||
                 u32(slot(i.binding,i.mapping.bank,i.mapping.index))!==0) return null;
             return {name:s.state.scene==='front_modal'?'cancel_request':'advance',key:i.mapping.key,
@@ -838,7 +875,7 @@
                     b=filterOwners.get(f+0x1c)??claimDeferredFilter(f,ctx);
                     if(!b || b.ctx!==ctx)return;const scope=inputScope(b), resume=methodCall(ctx,GET_PUSHED);
                     if(!scope||resume===null)return;
-                    const mappings=filterMaps.get(b.n)?.filter(m=>m.scene===scope.scene);
+                    const mappings=filterMaps.get(b.n);
                     if(!mappings?.length)return;
                     this.query={b,scope,resume,used:u32(ctx+0x34),mappings,mapping:null,count:null};
                     filterOuter.set(tid(this),this.query);
@@ -873,7 +910,7 @@
                     }catch(_){}},
                 onLeave(result){try {const x=this.branch;if(!x)return;const {q,next}=x,ctx=q.b.ctx,scope=inputScope(q.b);
                     if(result.toInt32()!==0||contextPc(ctx)!==next||u32(ctx+0x34)!==q.used||!scope||scope.key!==q.scope.key||scope.top!==q.scope.top||scope.boundary!==q.scope.boundary)return;
-                    if(q.count===0&&(!keyAttempt||keyAttempt.completed))filterIdle={binding:q.b,mapping:q.mapping,scope:q.scope,resume:q.resume,time:Date.now()};
+                    if(q.count===0&&(!keyAttempt||keyAttempt.completed))recordFilterIdle(q);
                     const a=keyAttempt;
                     if(q.count===1&&a&&!a.completed&&!a.failed&&a.downNative&&!a.predicate&&sameFilter(a.binding,q.b)&&
                         a.mapping.vk===q.mapping.vk&&a.scope.key===q.scope.key&&a.resume===q.resume)a.predicate=true;

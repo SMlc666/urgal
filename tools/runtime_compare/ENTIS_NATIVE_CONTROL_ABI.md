@@ -688,22 +688,40 @@ keypress count and typed positive predicate consumption, real
 script-driven flush or verified retirement, and a newly settled native
 successor (Title re-entry, actually classified different modal, or a
 fresh Story wait/frame/reveal generation). Do not map a native getter
-alone to a command, prescribe a destination or invent the Escape/Enter
-mapping. The existing normal owned Escape input can be reused only
-when the live mapping and query actually qualify. The source candidate uses this evidence to offer only a
-qualified modal Escape as `cancel_request`. It admits a unique
-direct numeric physical Escape mapping only after a real detached,
-successful mapping load and subsequent reciprocal filter open.
-A live map mutation, filter/window retirement, or an unsupported
-mapping alias makes the offer unavailable; it never invents the
-logical button number. Eligibility requires an actual same-modal
-zero getter and closed immediate typed conditional, then a fresh
-locked owned Window observation. The optional filter hook group
-is independent of the existing EButton path; installation failure
-leaves that action unknown.
+alone to a command, prescribe a destination or invent a physical
+key from the scene name. Original-led run 706 had no qualified modal
+keyboard offer; the prior profile restricted modal candidates to Esc
+and Story candidates to Enter/Space. Historical authored input
+evidence is not uniform (see [runtime UI audit](../../apps/entis/godot_port/docs/runtime-ui-differential-audit.md)
+and the independent port Story witness). The original profile now
+enumerates its own complete detached numeric map, not a per-scene
+physical-key list. Only unmodified ordinary numeric keyboard rows
+with empty descriptors and unique direct logical terminal bank/index
+qualify; modifier/system keys and non-direct alias chains remain
+unknown. Multiple physical keys targeting one exact terminal may
+nominate one ordinary key deterministically by numeric VK, not a
+different logical slot. A live map mutation, filter/window retirement,
+or unsupported mapping makes the corresponding offer unavailable.
 
-The host sends the existing ordinary owned Escape pair only for
-the exact generation lease, with no modifier or Escape already held.
+A current same-owner/same-modal zero getter and its closed immediate
+typed conditional nominate a navigation request. The next independently
+closed same-scope Window poll settles that observed interval; a locked
+view alone cannot promote a just-observed getter. Multiple distinct
+qualified slots, receivers or consuming branches in one interval
+remain ambiguous and yield no request. A later fresh closed interval
+can independently qualify again. Offer generation and ordinary
+physical receipt must both bind the chosen map, actual getter and
+native lifetime; the shared explorer sees only the semantic
+`cancel_request` or `advance`, never the physical key or live map.
+The optional filter hook group is independent of the existing EButton
+path; installation failure leaves that action unknown.
+
+The host sends the existing ordinary owned key pair only for
+the exact generation lease, with no modifier or selected key held.
+A canonical, bounded technical key token stays inside the original
+profile's process/host transport. The right profile maps its own
+independently observed semantic request and is not evidence of the
+original's physical mapping.
 The actual owned wrapper/filter callbacks must produce the matched
 logical count, close both down and up, and the same modal must read
 that positive count, immediately execute the selected conditional
@@ -727,12 +745,11 @@ Advance acceptance has yet been established.
 
 ### A subsequent Story wait requires a genuine new native lifetime
 
-The same source-bound InputFilter bridge now admits `advance` only
-when a *live* map contains a unique direct unmodified physical Enter
-or Space mapping, the current independently settled Story wait
-actually queries that exact logical bank/index, and a real zero
-getter's immediate typed conditional has closed. Neither key is
-assumed to be present in the original. The current Story getter must
+The same source-bound InputFilter bridge admits `advance` only
+when a *live* map and the independently settled Story wait qualify a
+unique direct ordinary keyboard request by the same real getter,
+closed immediate typed conditional, and completed Window poll
+interval. It does not presume an authored physical key. The current Story getter must
 retain the actual named Starting/ScenarioLoop/scenario/Hitret/
 AdvScreen::hitret identities and typed saved boundaries of the
 previous independently observed wait. Above that wait only native
@@ -743,7 +760,7 @@ input predicate. A physical alias mapping or keyboard-only input
 from an unrelated window cannot become an offer.
 
 The same ordinary owned host key-pair helper sends only the actual
-leased Enter or Space, with no held selected key or modifier. The
+leased physical key, with no held selected key or modifier. The
 actual matched wrapper/filter/translation must commit the native
 press counter and close down and up. The actual current script must
 read that positive count, consume the exact typed Int in its immediate
@@ -774,8 +791,9 @@ No subsequent key becomes eligible until another actual live zero
 query proves the new wait's offer.
 
 Generated production callbacks cover two consecutive complete Story
-advances on the same owned session, Enter and Space mappings, same
-or independent native receivers, native anonymous scope ancestry,
+advances on the same owned session, dynamically selected Enter,
+Space and other ordinary mappings (including generated letter/Q/Z
+and arrow examples), same or independent native receivers, native anonymous scope ancestry,
 identical recycled frame addresses with real wait retirement, real
 different and refused retired/recycled native Window pairs. They
 cover script consumption/Leave while the ordinary key is still held
@@ -785,8 +803,11 @@ release/flush/old Leave, retiring Starting or the new wait, and
 already-ready replacement. An actual generated Godot named-modal
 session independently follows the same common explorer through Start
 and two successive advances; these generated fixtures are not proof
-that the original runtime exposes either physical key or accepts a
-Story advance. Any missing mapping, scope, lifetime or successor
+that the original runtime exposes a particular physical key or accepts a
+Story advance. They reject multiple current slots/callsites, unclosed
+polls, duplicate/modified/descriptorful mappings, invalid host key
+tokens and a different physical input from the selected lease.
+Any missing mapping, scope, lifetime or successor
 in the actual original remains partial.
 
 
@@ -839,7 +860,7 @@ action, after the native callback and copyback close. A failure or
 unknown state cannot produce a completed action trace.
 
 The right named profile now qualifies the existing independently observed
-Start/Story wait. The prospective native modal Escape path above
+Start/Story wait. The prospective native modal keyboard path above
 and prospective native Story advance require all their independent
 receipt gates; Exit confirmation remains unqualified, so these are deliberately not guessed. Partial
 catalog observations from the closed original session separate
