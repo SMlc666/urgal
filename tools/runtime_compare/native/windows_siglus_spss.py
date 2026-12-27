@@ -33,6 +33,8 @@ SCRIPT = Path(__file__).with_name("siglus_spss_wait.js")
 SCOPES = frozenset(("hard_decide", "message_key_wait", "native_selbtn"))
 _MAX_SERIAL = 2**53 - 1
 _RPC_SECONDS = 2.0
+_PROC_TYPES = {"hard_decide": 19, "message_key_wait": 26, "native_selbtn": 15}
+_PROC_ORIGINS = frozenset(("known", "unmapped", "unwitnessed"))
 
 
 def _require(ok, reason="explore_view"):
@@ -50,7 +52,7 @@ def _keys(value, *names):
 
 def _snapshot(packet):
     """Closed numeric source wire; no pointer, text, or raw frame can enter traces."""
-    _require(_keys(packet, "view", "visit", "enter_gate") and _int(packet["visit"]))
+    _require(_keys(packet, "view", "visit", "enter_gate", "native_proc") and _int(packet["visit"]))
     v = packet["view"]
     _require(_keys(v, "schema", "scope", "generation", "native_receipt",
                    "native_enter_ready", "native_selection", "native_frame")
@@ -110,7 +112,18 @@ def _snapshot(packet):
     gate = packet["enter_gate"]
     _require(gate is None or (v["native_enter_ready"] and _keys(gate, "hwnd", "thread")
                               and _int(gate["hwnd"], 1, 0xffffffff) and _int(gate["thread"], 1, 0xffffffff)))
-    return v, visit, gate
+    proc = packet["native_proc"]
+    if proc is not None:
+        _require(_keys(proc, "type", "visit", "origin", "generation") and _int(proc["type"], 0, 0x34)
+                 and _int(proc["visit"], 1) and type(proc["origin"]) is str and proc["origin"] in _PROC_ORIGINS
+                 and _int(proc["generation"]) and (proc["generation"] == 0 or proc["origin"] == "known"
+                                                   and proc["type"] in _PROC_TYPES.values()))
+    # This extra source observation must never gate an independently
+    # proved portable scope. When present, it must agree exactly.
+    if scope in SCOPES and proc is not None:
+        _require(proc["type"] == _PROC_TYPES[scope] and proc["visit"] == visit
+                 and proc["origin"] == "known" and proc["generation"] == gen)
+    return v, visit, gate, proc
 
 
 def _client(pid):
@@ -150,10 +163,12 @@ class SiglusOriginal:
         self.actions = {}
         self.expected = None
         self._ready_attempted = False
+        self._proc_prior = None
         self.broken = self.closed = False
         self.summary = {"scope": "unobserved", "scope_settled": False, "enter_ready": False, "candidate_count": 0,
                         "unmapped_slot_count": 0, "hover_observed": False,
-                        "gpu_composite_observed": False, "host_enter_available": False, "host_actions": 0}
+                        "gpu_composite_observed": False, "host_enter_available": False, "host_actions": 0,
+                        "native_proc": None}
 
     def _rpc(self, name, *args, seconds=_RPC_SECONDS):
         if self.broken or self.failed.is_set() or not self.alive() or seconds <= 0:
@@ -172,7 +187,8 @@ class SiglusOriginal:
 
     def _read(self, seconds):
         try:
-            v, visit, gate = _snapshot(self._rpc("live_sample", seconds=min(seconds, _RPC_SECONDS)))
+            v, visit, gate, proc = _snapshot(self._rpc("live_sample", seconds=min(seconds, _RPC_SECONDS)))
+            self._observe_proc(proc)
         except Refused:
             self.broken = True
             raise
@@ -191,6 +207,21 @@ class SiglusOriginal:
         if v["native_frame"] is not None:
             self.summary["gpu_composite_observed"] = True
         return v, visit, gate
+
+    def _observe_proc(self, proc):
+        # Two independently closed visits of the same native type and
+        # provenance are useful even when no semantic action is admitted.
+        # For a known generation, require the actual same generation ID.
+        if proc is None:
+            return
+        key = proc["type"], proc["origin"], proc["generation"]
+        prior = self._proc_prior
+        if prior is not None:
+            _require(proc["visit"] > prior[1] or proc["visit"] == prior[1] and key == prior[0])
+            if key == prior[0] and proc["visit"] > prior[1]:
+                self.summary["native_proc"] = {"type": key[0], "origin": key[1],
+                                               "generation_observed": key[2] > 0}
+        self._proc_prior = key, proc["visit"]
 
     @staticmethod
     def _identity(v):

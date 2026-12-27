@@ -93,7 +93,7 @@ across reveal promotion, auto-advance and restored occurrence rejection.
 These are generated, production-runtime evidence only. No original or
 matched cross-engine behavior was measured.
 
-## Independent original SPSS profile (source-grounded, not yet live)
+## Independent original SPSS profile
 
 The original and port are different implementations. The passive
 `native/siglus_spss_wait.js` reader is specifically for the admitted
@@ -121,6 +121,24 @@ contents:
 | `685f06` → `6860e0`, return `685f0b`; `686191` → `64e820`, return `686196` | Live type 26 message receiver, then keyboard aggregate 40a (Enter/X), stack 2,2. |
 | `64e238` → `6c9590`, return `64e23d` | Actual stock consumer; exact mouse row input+10 or Enter row input+138+13*60. Requires active stock +c=2, bounded +4/+8, native AL=1 and all three cleared on return. |
 | `63af8a`, `685fa0` | Actual ordinary pop callsites. A skip/automatic pop or stock-only success does not qualify without the observed matching source and depth−1 restoration. |
+
+The normal Windows paired run #15 (52094995373) confirmed both original
+and port live, fixed Frida RPC dispatch, and observed the original's
+scaled GPU composite, but neither side supplied an admitted semantic
+scope. No action, visual or audio match was measured. The owned original
+live sample now also preserves the direct proc enum (0…52) from the
+**existing** closed same-owner scheduler, independently of an admitted
+semantic scope. The actual checked PUSH/COPY is marked `known` (admitted
+creation source), `unmapped` (real different source), or `unwitnessed`
+(no matching witnessed creation). A known native generation, if present,
+must match that same scheduler closure; no late-attach assumption is
+made from an unwitnessed push. Two distinct closed visits with the same
+type/provenance and, when known, same generation permit the bounded
+`proc_type/proc_origin/proc_gen` summary of the last such witnessed
+pair in that process; this is not continuous or current-scene proof.
+Without such a pair the summary is unobserved. This does not admit any
+new action, name a title, or identify an unsupported proc as an
+equivalent port scope.
 
 A generation is issued only for the actual observed creation/push and
 matching copy, on the original proc stack. Unknown pre-attached waits,

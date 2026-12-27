@@ -142,7 +142,7 @@
         [0x620724, 'b0018b4df4'],
     ];
     let listeners = [], installed = false, owner = 0, serial = 0;
-    let frames = new Map(), push = null, pendingPop = null, sched = null;
+    let frames = new Map(), creations = new Map(), push = null, pendingPop = null, sched = null;
     let last = null, receipt = null, visitSerial=0;
     let hostAttempt=null, lastArmedGeneration=0, armSerial=0, messageExtra=null;
     let enterEdge = null, windowVisit = null;
@@ -180,13 +180,14 @@
         return {owner: base, proc, input, type, flags: f, depth: (end - begin) / STRIDE, end};
     }
     function retire() {
-        owner = 0; frames.clear(); push = null; pendingPop = null;
+        owner = 0; frames.clear(); creations.clear(); push = null; pendingPop = null;
         if (sched) sched.bad = true;
         last = null; receipt = null; enterEdge=null; windowVisit=null; hostAttempt=null;
         selectionStart=null; selectionCycle=null; selectionCatalog=null;
     }
     function retireFrom(depth) {
         for (const key of frames.keys()) if (key >= depth) frames.delete(key);
+        for (const key of creations.keys()) if (key >= depth) creations.delete(key);
         if (enterEdge && enterEdge.scope.core.depth >= depth) enterEdge=null;
         // A qualifying synchronous POP keeps its consumed host attempt
         // until that enclosing native method returns.
@@ -245,6 +246,7 @@
                 if (!s.bad && c && c.owner === s.owner && visitSerial<Number.MAX_SAFE_INTEGER) {
                     const observed = a && s.observed === a ? a : null;
                     last = {time:Date.now(), core:c, scope:observed, thread:s.thread, enterRoute:s.enterRoute,
+                        procCreation:creations.get(c.depth),procGeneration:a?a.generation:0,
                         visit:++visitSerial};
                     if (s.completed) receipt = {time:last.time, value:s.completed};
                 }
@@ -273,7 +275,11 @@
                     !c.flags.every((v,i) => v === p.flags[i]) ||
                     u32(c.end - STRIDE) !== p.before.type) { retire(); return; }
             retireFrom(c.depth);
-            if (ORIGINS.get(p.caller) !== c.type || serial >= Number.MAX_SAFE_INTEGER) return;
+            // Record actual checked push/copy provenance even for an
+            // unsupported proc. Its type is not an action or scene name.
+            const admitted = ORIGINS.get(p.caller) === c.type;
+            creations.set(c.depth,{core:c,origin:admitted?'known':'unmapped'});
+            if (!admitted || serial >= Number.MAX_SAFE_INTEGER) return;
             if (c.type===15) {
                 const w=selectionStart, now=selectorOwner(c);
                 if (!w || !now || w.owner!==c.owner || w.selector!==now.selector ||
@@ -973,7 +979,7 @@
     function unknown() {
         return {schema:1, scope:'unobserved', generation:0, native_receipt:null,native_enter_ready:false,native_selection:null,native_frame:frameView()};
     }
-    function snapshot() {
+    function snapshot(procEvidence) {
             try {
                 if (!installed || sched || push || pendingPop || !last ||
                         Date.now() < last.time || Date.now()-last.time>1000) return unknown();
@@ -986,9 +992,20 @@
                         Date.now()<hostAttempt.time||Date.now()-hostAttempt.time>5000))hostAttempt=null;
                 const consume = receipt && Date.now() >= receipt.time &&
                     Date.now()-receipt.time <= 1000 ? receipt.value : null;
-                return {schema:1,scope:scope ? scope.scene : 'unobserved',
+                const view={schema:1,scope:scope ? scope.scene : 'unobserved',
                     generation:scope ? scope.generation : 0,native_receipt:consume,
                     native_enter_ready:routeReady(c,scope),native_selection:selectionView(c,scope),native_frame:frameView()};
+                // The existing closed scheduler and current same-owner
+                // stack prove the proc type even before a portable scope
+                // is admitted. Do not infer that an unwitnessed push
+                // was missed at attach; it may have another origin.
+                if(procEvidence) {
+                    const creation=creations.get(c.depth), generation=a?a.generation:0;
+                    if(creation===last.procCreation && generation===last.procGeneration)
+                        procEvidence.value={type:c.type,visit:last.visit,
+                            origin:creation&&same(creation.core,c)?creation.origin:'unwitnessed',generation};
+                }
+                return view;
             } catch (_) { retire(); return unknown(); }
         }
     // Frida Python exports_sync converts snake_case attributes to camelCase
@@ -1013,7 +1030,7 @@
         },
         sample(_data) { return snapshot(); },
         liveSample(_data) {
-            const view=snapshot();
+            const procEvidence={value:null}, view=snapshot(procEvidence);
             let enterGate=null;
             if (view.native_enter_ready) bindMessageExtra();
             if (messageExtra && view.native_enter_ready) {
@@ -1023,7 +1040,7 @@
                         enterGate={hwnd:w.hwnd,thread:last.thread};
                 }catch(_){enterGate=null;}
             }
-            return {view,visit:last&&view.scope!=='unobserved'?last.visit:0,enter_gate:enterGate};
+            return {view,visit:last&&view.scope!=='unobserved'?last.visit:0,enter_gate:enterGate,native_proc:procEvidence.value};
         },
         armEnter(generation,hwnd,downTag,upTag,_data) {
             try{return armEnter(generation,hwnd,downTag,upTag);}

@@ -32,15 +32,18 @@ def receipt(scope="hard_decide", generation=1, attempt=1, *, attribution="host_t
 
 
 def sample(scope="hard_decide", generation=1, visit=1, *, ready=None, gate=True,
-           consume=None, selector=None, frame=None):
+           consume=None, selector=None, frame=None, proc=None):
     if scope == "unobserved":
         generation = visit = 0
     if ready is None:
         ready = scope in ("hard_decide", "message_key_wait")
+    if proc is None and scope != "unobserved":
+        proc = {"type": {"hard_decide": 19, "message_key_wait": 26, "native_selbtn": 15}[scope],
+                "visit": visit, "origin": "known", "generation": generation}
     return {"view": {"schema": 1, "scope": scope, "generation": generation,
                      "native_receipt": consume, "native_enter_ready": ready,
                      "native_selection": selector, "native_frame": frame},
-            "visit": visit, "enter_gate": dict(GATE) if gate and ready else None}
+            "visit": visit, "enter_gate": dict(GATE) if gate and ready else None, "native_proc": proc}
 
 
 class Clock:
@@ -75,6 +78,7 @@ class GeneratedNative:
             if v["scope"] != "unobserved":
                 self.row = deepcopy(self.row)
                 self.row["visit"] += 1
+                self.row["native_proc"]["visit"] = self.row["visit"]
         return deepcopy(self.row)
 
     def arm_enter(self, *args):
@@ -107,7 +111,7 @@ class SourceWireTests(unittest.TestCase):
     def test_exact_native_shapes_and_bounded_incomplete_selection(self):
         for scope in ("hard_decide", "message_key_wait"):
             row = sample(scope)
-            v, visit, gate = original._snapshot(row)
+            v, visit, gate, proc = original._snapshot(row)
             self.assertEqual((v["scope"], visit, gate), (scope, 1, GATE))
         selector = {"generation": 2, "candidate_mask": 5, "hit_checked_mask": 5,
                     "actual_hit_slot": 2, "unmapped_slot_count": 1, "catalog_complete": False,
@@ -115,12 +119,33 @@ class SourceWireTests(unittest.TestCase):
                                    {"slot": 2, "rect": None, "hit_mode": "unavailable"}]}
         frame = {"sequence": 1, "layer": "gpu_backbuffer_composite", "scope": "scaled_final_composite",
                  "presentation": "unobserved"}
-        v, visit, gate = original._snapshot(sample("native_selbtn", 2, 9, consume=receipt(),
+        v, visit, gate, proc = original._snapshot(sample("native_selbtn", 2, 9, consume=receipt(),
                                                     selector=selector, frame=frame))
         self.assertEqual((v["native_frame"], v["native_selection"], visit, gate), (frame, selector, 9, None))
         original._snapshot(sample("unobserved", consume=receipt()))
         original._snapshot(sample(gate=False))
         original._snapshot(sample("message_key_wait", 2, consume=receipt(attribution="native_stock_only")))
+
+    def test_direct_native_proc_is_independent_of_admitted_scope(self):
+        row = sample("unobserved", proc={"type": 14, "visit": 2, "origin": "unmapped", "generation": 0})
+        v, visit, gate, proc = original._snapshot(row)
+        self.assertEqual((v["scope"], visit, gate, proc), ("unobserved", 0, None, row["native_proc"]))
+        for changed in ({"type": 53}, {"type": True}, {"visit": 0}, {"origin": "title"}, {"generation": 1}, {"ptr": 1}):
+            malformed = deepcopy(row)
+            malformed["native_proc"].update(changed)
+            with self.assertRaisesRegex(Refused, "^explore_view$"):
+                original._snapshot(malformed)
+        for changed in ({"type": 26}, {"visit": 2}, {"origin": "unwitnessed"}, {"generation": 0}):
+            malformed = sample()
+            malformed["native_proc"].update(changed)
+            with self.assertRaisesRegex(Refused, "^explore_view$"):
+                original._snapshot(malformed)
+
+    def test_optional_direct_proc_does_not_gate_existing_proven_scope(self):
+        row = sample()
+        row["native_proc"] = None
+        v, visit, gate, proc = original._snapshot(row)
+        self.assertEqual((v["scope"], visit, gate, proc), ("hard_decide", 1, GATE, None))
 
     def test_unknown_fields_types_or_unproved_receipts_refuse_closed_wire(self):
         changes = (
@@ -171,6 +196,43 @@ class SourceWireTests(unittest.TestCase):
 
 
 class OwnedWaitTests(unittest.TestCase):
+    def test_original_unmapped_proc_requires_two_distinct_closed_visits_without_actions(self):
+        def row(t, visit, origin="unmapped", gen=0):
+            return sample("unobserved", proc={"type": t, "visit": visit, "origin": origin, "generation": gen})
+        duplicate = row(14, 1)
+        src = GeneratedNative(duplicate)
+        owner = src.session()
+        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+            owner.initialize(.3)
+        self.assertIsNone(owner.summary["native_proc"])
+        src = GeneratedNative(duplicate)
+        src.queue = [row(14, 1), row(14, 2), row(19, 3, "unwitnessed")]
+        owner = src.session()
+        with self.assertRaisesRegex(Refused, "^adapter_unavailable$"):
+            owner.initialize(.5)
+        self.assertEqual(owner.summary["native_proc"],
+                         {"type": 14, "origin": "unmapped", "generation_observed": False})
+        self.assertEqual(owner.summary["scope"], "unobserved")
+        self.assertEqual(owner.actions, {})
+        self.assertEqual(src.host_calls, [])
+        self.assertEqual(src.arm_calls, [])
+
+
+    def test_optional_proc_missing_throughout_does_not_block_native_action(self):
+        src = GeneratedNative()
+        underlying = src.live_sample
+        src.live_sample = lambda: {**underlying(), "native_proc": None}
+        owner = src.session()
+        owner.prepare_ready()
+        self.assertIn("advance_key", owner.observe()["enabled"])
+        with owner.actions["advance_key"]() as stream:
+            rows = [json.loads(line) for line in stream]
+        self.assertEqual(rows, [owner.header, accepted_action("advance_key"),
+                                scene_state("message_key_wait"), {"end": True}])
+        self.assertEqual(owner.summary["host_actions"], 1)
+        self.assertTrue(owner.summary["scope_settled"])
+        self.assertIsNone(owner.summary["native_proc"])
+
     def test_only_independent_scheduler_visits_and_actual_host_tagged_successor(self):
         src = GeneratedNative()
         src.queue = [sample(visit=10), sample(visit=10), sample(visit=11)]

@@ -365,8 +365,35 @@ test('Frida Python exports_sync dispatches the actual camelCase RPC keys',()=>{
     // Python install/sample/close are unchanged; live_sample and arm_enter
     // enter the script as liveSample and armEnter in the pinned binding.
     assert.deepEqual(Object.keys(f.api).sort(),['armEnter','close','install','liveSample','sample']);
-    assert.deepEqual(f.live(),{view:unknown,visit:0,enter_gate:null});
+    assert.deepEqual(f.live(),{view:unknown,visit:0,enter_gate:null,native_proc:null});
     assert.equal(f.arm(1,HWND,123,456),null); // no observed and armed native wait
+});
+test('closed native proc reports actual unmapped creation and preattached wait without portable actions',()=>{
+    const f=fixture();assert(f.install());
+    let d=f.scheduler();f.nativePush(14,0x6645fc);d();
+    const first=f.live();assert.deepEqual(first.view,unknown);
+    assert.deepEqual(first.native_proc,{type:14,visit:1,origin:'unmapped',generation:0});
+    assert.deepEqual(f.live().native_proc,first.native_proc);
+    d=f.scheduler();d();
+    assert.deepEqual(f.live().native_proc,{type:14,visit:2,origin:'unmapped',generation:0});
+    assert.equal(f.arm(1,HWND,123,456),null);
+    // A replacement with the same native type/stack depth outside the
+    // closed scheduler cannot borrow the previous visit's provenance.
+    f.nativePop(0,{inline:true});f.nativePush(14,0x6645fc);
+    assert.equal(f.live().native_proc,null);
+    d=f.scheduler();d();assert.deepEqual(f.live().native_proc,{type:14,visit:3,origin:'unmapped',generation:0});
+    f.advance(1001);assert.equal(f.live().native_proc,null);
+    const attached=fixture();
+    attached.proc(19);attached.word(VECTOR,18);attached.word(PROC+0x15c,VECTOR+STRIDE);
+    assert(attached.install());d=attached.scheduler();attached.poll();d();
+    assert.deepEqual(attached.live().native_proc,{type:19,visit:1,origin:'unwitnessed',generation:0});
+    assert.deepEqual(attached.live().view,unknown);
+    const actual=fixture();assert(actual.install());hardReady(actual);
+    assert.deepEqual(actual.live().native_proc,{type:19,visit:1,origin:'known',generation:1});
+    actual.call(0x64eed0,0x6b1730,{ecx:BASE})();assert.equal(actual.live().native_proc,null);
+    const torn=fixture();assert(torn.install());d=torn.scheduler();
+    torn.nativePush(19,0x554168,{tornDepth:true});d();
+    assert.equal(torn.live().native_proc,null);
 });
 test('exact admission, reject wrong digest, path, architecture and source span; detach partial installation',()=>{
     const a=fixture();assert.equal(a.api.install(PATH,'0'.repeat(64),null),false);

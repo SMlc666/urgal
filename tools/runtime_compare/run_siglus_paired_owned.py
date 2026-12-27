@@ -24,6 +24,7 @@ from run_hy_paired_natural import GODOT_BINARIES, GODOT_CONSOLE
 # Same bounded ordinary continuation as the existing owned adapters.
 MAX_EDGES = 8
 SCOPES = frozenset({'hard_decide', 'message_key_wait', 'native_selbtn', 'unobserved'})
+_PROC_ORIGINS = frozenset({'known', 'unmapped', 'unwitnessed'})
 _REASON = EXPLORE_REASONS | {
     'none', 'adapter_error', 'state_mismatch', 'action_view_changed', 'unsupported_action',
     'action_missing', 'ambiguous_action', 'action_catalog_incomplete', 'action_catalog_ambiguous',
@@ -48,8 +49,9 @@ _RESULT = re.compile(r'semantic=(pass|diff|not_run) left=([a-z_]+) right=([a-z_]
                      r'frontier=([0-9]{1,3}) first=([a-z_]+) '
                      r'(?:native_report=not_observed|native_scope=([a-z_]+) settled=([01]) enter=([01]) '
                      r'host_enter=([01]) candidates=([0-9]{1,2}) unmapped=([0-9]{1,3}) '
-                     r'hover=([01]) gpu_submit=([01]) host_actions=([0-8])) '
-                     r'original_phase=([a-z_]+) port_phase=([a-z_]+) both_owned_live=([01]) visual=not_run audio=not_run')
+                     r'hover=([01]) gpu_submit=([01]) host_actions=([0-8]) '
+                     r'proc_type=(unobserved|[0-9]{1,2}) proc_origin=([a-z_]+) proc_gen=([01])) '
+                     r'original_phase=([a-z_]+) port_phase=([a-z_]+) both_owned_live=(?P<both_live>[01]) visual=not_run audio=not_run')
 
 
 def _reason(entry):
@@ -91,7 +93,7 @@ def valid_pair_result(value):
     match = _RESULT.fullmatch(value)
     if match is None:
         return False
-    status, left, right, edges, closed, matched, differing, frontier, first, native, settled, enter, host_enter, candidates, unmapped, hover, _, _, original_phase, port_phase, both_owned_live = match.groups()
+    status, left, right, edges, closed, matched, differing, frontier, first, native, settled, enter, host_enter, candidates, unmapped, hover, _, _, proc_type, proc_origin, proc_gen, original_phase, port_phase, both_owned_live = match.groups()
     edges, closed, matched, differing = map(int, (edges, closed, matched, differing))
     return (left in SCOPES and right in SCOPES and first in _REASON and
             closed == matched + differing <= edges <= MAX_EDGES and
@@ -102,7 +104,11 @@ def valid_pair_result(value):
             original_phase in _ORIGINAL_PHASES and port_phase in _PORT_PHASES and
             (native is None or native in SCOPES and int(candidates) <= 16 and int(unmapped) <= 256
              and (native != 'unobserved' or settled == '0') and (host_enter == '0' or enter == '1')
-             and (native == 'native_selbtn' or candidates == '0' and unmapped == '0' and hover == '0')))
+             and (native == 'native_selbtn' or candidates == '0' and unmapped == '0' and hover == '0')
+             and (proc_type == 'unobserved' and proc_origin == 'unobserved' and proc_gen == '0'
+                  or proc_type != 'unobserved' and str(int(proc_type)) == proc_type and 0 <= int(proc_type) <= 0x34
+                  and proc_origin in _PROC_ORIGINS
+                  and (proc_gen == '0' or proc_origin == 'known' and int(proc_type) in (15, 19, 26)))))
 
 
 def pair_observed(value):
@@ -112,7 +118,7 @@ def pair_observed(value):
     match = _RESULT.fullmatch(value)
     # Both root scopes actually witnessed, plus an independently closed action
     # or a proven differing initial semantic state.
-    return bool(match and match[21] == '1' and match[2] != 'unobserved' and match[3] != 'unobserved' and
+    return bool(match and match['both_live'] == '1' and match[2] != 'unobserved' and match[3] != 'unobserved' and
                 (int(match[5]) > 0 or match[1] == 'diff' and match[9] == 'state_mismatch' and
                  int(match[4]) == 0 and match[2] != match[3]))
 
@@ -120,17 +126,29 @@ def pair_observed(value):
 def _native_report(row):
     flags = ('scope_settled', 'enter_ready', 'host_enter_available', 'hover_observed', 'gpu_composite_observed')
     integers = {'candidate_count': 16, 'unmapped_slot_count': 256, 'host_actions': MAX_EDGES}
-    if (type(row) is not dict or row.keys() != {'scope', *flags, *integers} or type(row['scope']) is not str or row['scope'] not in SCOPES or
+    if (type(row) is not dict or row.keys() != {'scope', 'native_proc', *flags, *integers} or type(row['scope']) is not str or row['scope'] not in SCOPES or
             any(type(row[key]) is not bool for key in flags) or
             any(type(row[key]) is not int or not 0 <= row[key] <= limit for key, limit in integers.items()) or
             row['scope'] == 'unobserved' and row['scope_settled'] or
             row['host_enter_available'] and not row['enter_ready'] or
             row['scope'] != 'native_selbtn' and (row['candidate_count'] or row['unmapped_slot_count'] or row['hover_observed'])):
         raise Refused('explore_action_receipt')
+    proc = row['native_proc']
+    if proc is None:
+        proc_type, proc_origin, proc_gen = 'unobserved', 'unobserved', 0
+    else:
+        if (type(proc) is not dict or proc.keys() != {'type', 'origin', 'generation_observed'}
+                or type(proc['type']) is not int or not 0 <= proc['type'] <= 0x34
+                or type(proc['origin']) is not str or proc['origin'] not in _PROC_ORIGINS
+                or type(proc['generation_observed']) is not bool
+                or proc['generation_observed'] and (proc['origin'] != 'known' or proc['type'] not in (15, 19, 26))):
+            raise Refused('explore_action_receipt')
+        proc_type, proc_origin, proc_gen = proc['type'], proc['origin'], int(proc['generation_observed'])
     return (f"native_scope={row['scope']} settled={int(row['scope_settled'])} enter={int(row['enter_ready'])} "
             f"host_enter={int(row['host_enter_available'])} candidates={row['candidate_count']} "
             f"unmapped={row['unmapped_slot_count']} hover={int(row['hover_observed'])} "
-            f"gpu_submit={int(row['gpu_composite_observed'])} host_actions={row['host_actions']}")
+            f"gpu_submit={int(row['gpu_composite_observed'])} host_actions={row['host_actions']} "
+            f"proc_type={proc_type} proc_origin={proc_origin} proc_gen={proc_gen}")
 
 
 def _tree_size(root):

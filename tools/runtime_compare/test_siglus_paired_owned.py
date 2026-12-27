@@ -183,15 +183,35 @@ class PairControls(unittest.TestCase):
     def test_native_sidecar_is_explicit_independent_and_finite(self):
         report = {'scope': 'native_selbtn', 'scope_settled': True, 'enter_ready': False,
                   'host_enter_available': False, 'candidate_count': 3, 'unmapped_slot_count': 1,
-                  'hover_observed': False, 'gpu_composite_observed': True, 'host_actions': 0}
+                  'hover_observed': False, 'gpu_composite_observed': True, 'host_actions': 0,
+                  'native_proc': {'type': 15, 'origin': 'known', 'generation_observed': True}}
         scalar = _native_report(report)
         self.assertEqual(scalar, 'native_scope=native_selbtn settled=1 enter=0 host_enter=0 candidates=3 '
-                                'unmapped=1 hover=0 gpu_submit=1 host_actions=0')
+                                'unmapped=1 hover=0 gpu_submit=1 host_actions=0 proc_type=15 proc_origin=known proc_gen=1')
         value = ('semantic=not_run left=native_selbtn right=hard_decide edges=0 closed=0 matched=0 '
                  'differing=0 frontier=1 first=adapter_error ' + scalar + ' original_phase=siglus_native_scope_ready '
                  'port_phase=port_offer both_owned_live=1 visual=not_run audio=not_run')
         self.assertTrue(valid_pair_result(value))
         self.assertFalse(pair_observed(value))
+        for bad in (value.replace('proc_type=15', 'proc_type=53'), value.replace('proc_type=15', 'proc_type=015'),
+                    value.replace('proc_origin=known', 'proc_origin=title'),
+                    value.replace('proc_origin=known', 'proc_origin=unmapped'),
+                    value.replace('proc_type=15', 'proc_type=14')):
+            self.assertFalse(valid_pair_result(bad))
+        for bad_proc in ({'type': 14, 'origin': 'unmapped', 'generation_observed': True},
+                         {'type': 53, 'origin': 'unmapped', 'generation_observed': False},
+                         {'type': True, 'origin': 'known', 'generation_observed': False}):
+            with self.assertRaises(Refused):
+                _native_report({**report, 'native_proc': bad_proc})
+        for proc, suffix in ((None, 'proc_type=unobserved proc_origin=unobserved proc_gen=0'),
+                             ({'type': 14, 'origin': 'unmapped', 'generation_observed': False},
+                              'proc_type=14 proc_origin=unmapped proc_gen=0')):
+            scalar = _native_report({**report, 'scope': 'unobserved', 'scope_settled': False,
+                                     'candidate_count': 0, 'unmapped_slot_count': 0, 'native_proc': proc})
+            self.assertTrue(scalar.endswith(suffix))
+            unknown_value = value.replace(value[value.index('native_scope='):value.index(' original_phase=')], scalar)
+            self.assertTrue(valid_pair_result(unknown_value))
+            self.assertFalse(pair_observed(unknown_value))
         for bad in ({**report, 'candidate_count': 17}, {**report, 'host_actions': True},
                     {**report, 'scope': 'unknown'}, {**report, 'raw': 'forbidden'},
                     {**report, 'scope': 'hard_decide'}, {**report, 'host_enter_available': True}):
