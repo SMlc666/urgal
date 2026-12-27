@@ -97,7 +97,19 @@ prior stored value at root entry, leaf callback and actual root return.
 An isolated leaf MouseMove cannot substitute; the actual value is read
 back without interpreting the requested coordinate as acceptance. On
 release, require the expected captured path return,
-cleared capture/pressed state and a fresh closed owner pump. No
+cleared capture/pressed state and a fresh closed owner pump. A pending
+ordinary queue record at terminal close cannot alone erase a proven
+release: this exception requires the same actual root Up at the exact
+endpoint, the selected leaf bridge nested inside it, both genuine returns,
+cleared capture/pressed state and unchanged stored value. An earlier or
+unreturned root event, unrelated leaf, duplicate input or pending record
+alone proves nothing. Down/Move still need a closed idle pump and the
+next public successor independently needs a fresh idle view. The
+existing bounded failure receipt identifies only its first finite native
+drag gate (`drag_refusal`); no new hook, raw values, coordinates, addresses
+or arbitrary provider text. All nine generated exact nested root/leaf
+releases reproduce the old pending-queue failure class; that class alone
+does not establish the cause of any individual stock failure. No
 callback/address invocation, code patching, arbitrary method calls,
 or direct setting write is necessary.
 

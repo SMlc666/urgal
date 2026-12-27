@@ -258,6 +258,7 @@ if (out.ready) for (const call of sample.calls) {
         callback.onEnter.call(invocation);
         load(edge.between || []);
         for (const control of edge.clicks || []) controlClickEvent(control);
+        for (const event of edge.drags || []) dragEvent(event);
         if (!edge.unclosed) callback.onLeave.call(invocation,ptr(edge.consumed===false?0:1));
     }
     for (const control of call.controlClicks || []) controlClickEvent(control);
@@ -2559,6 +2560,100 @@ class HySliderCatalogTests(unittest.TestCase):
                 self.assertEqual(got['returns'][-1]['generation'],2)
                 after=next(row for row in got['returns'][-1]['config_values'] if row['name']==action)
                 self.assertEqual(after,dict(name=action,value=values['move'],maximum=maximum,inverse=inverse))
+
+    @classmethod
+    def root_drag_edge(cls,i,phase,*,pending=False,edge=None,event=None,outside=False,extra=()):
+        y=37+i*40
+        e=cls.event(i,phase) if event is None else event
+        ordinary=_ctl_edge(phase,x=71 if phase=='down' else 125,y=y,drags=[] if outside else [e])
+        if edge: ordinary.update(edge)
+        return dict(_ctl_pump((HYP+0x388,u32(1)),between=((HYP+0x388,u32(int(pending))),),
+            drags=[e] if outside else []),controlEdges=[ordinary,*extra])
+
+    def returned_pending_release(self,i,before=None,move_value=None):
+        _,_,_,_,store,maximum,inverse=_SLIDER_SPECS[i];sender=_SLIDER_CONTROLS[i]
+        initial=maximum//2 if before is None else before
+        rows=((store,u32(initial)),(sender+0xc,u32(maximum-initial if inverse else initial)))
+        move=self.event(i,'move')
+        if move_value is not None:
+            move={**move,'between':((store,u32(move_value)),(sender+0xc,u32(maximum-move_value if inverse else move_value)))}
+        return self.run_drag(*self.lease(i),self.root_drag_edge(i,'down'),_ctl_rpc('controlDragPhase',1,'pressed'),
+            self.drag_pump(i,'move',move),_ctl_rpc('controlDragPhase',1,'moved'),
+            self.root_drag_edge(i,'up',pending=True),_ctl_rpc('controlClickResult',True),
+            _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+            _ctl_pump((HYP+0x388,u32(0))),_ctl_rpc('controlView'),rows=rows)
+
+    def test_all_nine_returned_root_release_preserves_value_with_pending_native_record(self):
+        # A returned exact terminal Up is not invalidated by a later
+        # queued record. The fresh semantic successor still needs its
+        # own independently closed idle pump before publication.
+        for i,(_,field,_,_,_,maximum,inverse) in enumerate(_SLIDER_SPECS):
+            with self.subTest(field=field):
+                action='tconfigmenu.'+field.lower()
+                got=self.returned_pending_release(i)
+                self.assertTrue(got['ready'],got)
+                self.assertEqual(got['returns'][4:7],[True,True,True],got)
+                values=dict(kind='drag',before=maximum//2,down=maximum*3//4 if inverse else maximum//4,
+                            move=maximum//4 if inverse else maximum*3//4,maximum=maximum,inverse=inverse)
+                self.assertEqual(got['returns'][7],dict(id=action,generation=1,status='native_drag_observed',
+                    host_attributed=False,successor='unobserved',values=values),got)
+                self.assertEqual(got['returns'][-3:-1],[True,None],got)
+                settled=got['returns'][-1]
+                self.assertEqual(settled['generation'],2,got)
+                self.assertEqual(next(x for x in settled['config_values'] if x['name']==action)['value'],values['move'],got)
+
+    def test_pending_terminal_release_never_substitutes_for_same_root_and_leaf_return(self):
+        good=self.event(0,'up');sender=_SLIDER_CONTROLS[0];store=_SLIDER_SPECS[0][4]
+        cases={
+            'root_wrong_point':self.root_drag_edge(0,'up',pending=True,edge={'x':124}),
+            'root_foreign':self.root_drag_edge(0,'up',pending=True,edge={'root':_SLIDER_PANEL}),
+            'root_wrong_thread':self.root_drag_edge(0,'up',pending=True,edge={'thread':18}),
+            'root_unconsumed':self.root_drag_edge(0,'up',pending=True,edge={'consumed':False}),
+            'root_unreturned':self.root_drag_edge(0,'up',pending=True,edge={'unclosed':True}),
+            'leaf_outside_root':self.root_drag_edge(0,'up',pending=True,outside=True),
+            'root_duplicate':self.root_drag_edge(0,'up',pending=True,extra=(_ctl_edge('up',x=125,y=37),)),
+            'leaf_unreturned':self.root_drag_edge(0,'up',pending=True,event={**good,'unclosed':True}),
+            'leaf_wrong_point':self.root_drag_edge(0,'up',pending=True,event={**good,'before':(*good['before'],(STACK+8,u32(84)))}),
+            'leaf_capture_aba':self.root_drag_edge(0,'up',pending=True,event={**good,
+                 'before':(*good['before'],(ROOT+0x54,u32(sender))), 'between':((ROOT+0x54,u32(0)),)}),
+            'leaf_binding_aba':self.root_drag_edge(0,'up',pending=True,event={**good,
+                 'before':(*good['before'],(sender+0xb0,u32(0x421000))), 'between':((sender+0xb0,u32(0)),)}),
+            'leaf_value_changed':self.root_drag_edge(0,'up',pending=True,event={**good,
+                 'between':((store,u32(76)),(sender+0xc,u32(76)))}),
+            'leaf_wrong_caller':self.root_drag_edge(0,'up',pending=True,event={**good,'caller':0x4d8d38}),
+            'leaf_return_capture_aba':dict(self.root_drag_edge(0,'up',pending=True,event={**good,
+                 'between':((ROOT+0x54,u32(sender)),)}),between=((HYP+0x388,u32(1)),(ROOT+0x54,u32(0)))),
+            'close_capture_changed':dict(self.root_drag_edge(0,'up',pending=True),
+                 between=((HYP+0x388,u32(1)),(ROOT+0x54,u32(sender)))),
+            'close_value_changed':dict(self.root_drag_edge(0,'up',pending=True),
+                 between=((HYP+0x388,u32(1)),(store,u32(76)),(sender+0xc,u32(76)))),
+        }
+        reasons={'leaf_unreturned':'up_unclosed','leaf_wrong_point':'up_entry_input',
+            'leaf_capture_aba':'up_entry_capture','leaf_binding_aba':'up_entry_capture',
+            'leaf_value_changed':'up_changed_value','leaf_wrong_caller':'up_entry_scope',
+            'leaf_return_capture_aba':'up_return_capture','close_capture_changed':'up_close_capture',
+            'close_value_changed':'up_close_value'}
+        for label,release in cases.items():
+            with self.subTest(label=label):
+                got=self.run_drag(*self.lease(0),self.root_drag_edge(0,'down'),_ctl_rpc('controlDragPhase',1,'pressed'),
+                    self.drag_pump(0,'move',self.event(0,'move')),_ctl_rpc('controlDragPhase',1,'moved'),
+                    release,_ctl_rpc('controlClickResult',True))
+                self.assertTrue(got['ready'],got)
+                self.assertEqual(got['returns'][4:7],[True,True,True],got)
+                receipt=got['returns'][-1]
+                self.assertNotEqual((receipt or {}).get('status'),'native_drag_observed',got)
+                self.assertEqual(receipt['drag_refusal'],reasons.get(label,'close_pending_input'),got)
+        # Pending input after genuine Down/Move is still not an idle
+        # continuation gate; the terminal exception cannot grant them.
+        for phase in ('down','move'):
+            with self.subTest(phase=phase):
+                down=self.root_drag_edge(0,'down',pending=phase=='down')
+                move=self.drag_pump(0,'move',self.event(0,'move'))
+                if phase=='move':move=dict(move,between=((HYP+0x388,u32(1)),))
+                got=self.run_drag(*self.lease(0),down,_ctl_rpc('controlDragPhase',1,'pressed'),
+                    move,_ctl_rpc('controlDragPhase',1,'moved'),_ctl_rpc('controlClickResult',True))
+                self.assertIs(got['returns'][5 if phase=='down' else 6],False,got)
+                self.assertEqual(got['returns'][-1]['drag_refusal'],'close_pending_input',got)
 
     def test_slider_audio_anchors_actual_down_and_fresh_closed_config_successor(self):
         before = {"channel":"ui_se","source":"syssefixture","phase":"before"}

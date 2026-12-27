@@ -140,6 +140,14 @@ _CONTROL_EDGE_PHASES = frozenset(("unavailable", "not_seen", "entered", "consume
 _CONTROL_CAPTURE_PHASES = frozenset(("not_seen", "unverified", "chain", "flat", "changed"))
 _CONTROL_BRIDGE_PHASES = frozenset(("not_applicable", "not_seen", "entered", "returned", "lease_refused", "binding_refused", "multiple"))
 _CONTROL_CLICK_REFUSALS = frozenset(("scope_lost", "pump_unclosed", "armed_binding_lost", "watch_expired"))
+# Only a failed drag's finite first native gate, never coordinates, values,
+# addresses or untrusted provider text. Ordinary button receipts unchanged.
+_CONTROL_DRAG_REFUSALS = frozenset({f"{phase}_{gate}" for phase in ("down", "move", "up") for gate in (
+    "entry_scope", "entry_lease", "entry_input", "entry_capture", "entry_value", "entry_read",
+    "return_scope", "return_capture", "return_value", "return_read", "unclosed", "close_capture", "close_value")}
+    | {"close_scope", "close_move_unclosed", "close_pending_input", "hold_capture", "hold_value",
+       "root_move_unclosed", "up_changed_value", "unexpected_click", "hold_entry", "pump_invalid",
+       "root_move_entry", "root_move_return", "unclassified"})
 _CONTROL_PENDING_RHYTHM = frozenset(("rhythm_no_pump", "rhythm_perform_not_observed",
     "rhythm_perform_active", "rhythm_owned", "rhythm_update_closed", "rhythm_sheet_closed",
     "rhythm_compose_closed", "rhythm_pump_closed", "rhythm_unavailable"))
@@ -433,13 +441,15 @@ class OriginalControlCatalog:
         got = self._wait_rpc("control_click_result", *(() if story else (True,)),
                              timeout=WAIT_TIMEOUT if story else 4)
         if not story and type(got) is dict and "refused" in got:
-            if (got.keys() != {"id", "generation", "refused", "down", "capture", "up", "bridge"}
-                    or type(got["generation"]) is not int or got["generation"] != generation
+            keys = {"id", "generation", "refused", "down", "capture", "up", "bridge"} | ({"drag_refusal"} if drag else set())
+            phases = (("refused", _CONTROL_CLICK_REFUSALS), ("down", _CONTROL_EDGE_PHASES),
+                      ("up", _CONTROL_EDGE_PHASES), ("capture", _CONTROL_CAPTURE_PHASES),
+                      ("bridge", _CONTROL_BRIDGE_PHASES))
+            if drag:
+                phases += (("drag_refusal", _CONTROL_DRAG_REFUSALS),)
+            if (got.keys() != keys or type(got["generation"]) is not int or got["generation"] != generation
                     or got["id"] != identity
-                    or any(type(got[k]) is not str or got[k] not in allowed for k, allowed in (
-                        ("refused", _CONTROL_CLICK_REFUSALS), ("down", _CONTROL_EDGE_PHASES),
-                        ("up", _CONTROL_EDGE_PHASES), ("capture", _CONTROL_CAPTURE_PHASES),
-                        ("bridge", _CONTROL_BRIDGE_PHASES)))):
+                    or any(type(got[k]) is not str or got[k] not in allowed for k, allowed in phases)):
                 self._control_refused("control_click_result", "invalid", "explore_action_receipt")
             # A small count per real discovered identity and terminal phase,
             # not a stream of arbitrary target events or native addresses.
@@ -447,6 +457,11 @@ class OriginalControlCatalog:
             key = identity + ":" + "/".join(got[k] for k in ("refused","down","capture","up","bridge"))
             if key in failures or len(failures) < 96:
                 failures[key] = min(65535, failures.get(key, 0) + 1)
+            if drag:
+                gates = self.diagnostic.setdefault("control_drag_failures", {})
+                gate = identity + ":" + got["drag_refusal"]
+                if gate in gates or len(gates) < 96:
+                    gates[gate] = min(65535, gates.get(gate, 0) + 1)
             self._control_refused("control_click_result", got["refused"])
         keys={"id", "generation", "status", "host_attributed", "successor"} | ({"values"} if drag else set())
         if (type(got) is not dict or got.keys() != keys

@@ -2427,7 +2427,8 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
         with self.assertRaises(Refused):
             adapter.title_profile("1"*40,control_drag=True)
 
-    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"),"generated live Godot required")
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT") and shutil.which("node"),
+                         "generated live Godot and native callback fixture required")
     def test_raw_shared_drag_current_field_values_and_real_godot_difference(self):
         from hashlib import sha256
         from test_compare import _stage_hy_fixture
@@ -2435,20 +2436,32 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
         self.profile=adapter.title_profile("1"*40,control_identity=True,control_drag=True)
         initial={"bgmvslider":70,"voicevslider":100,"sevslider":100,"rearvslider":90,
                  "speedslider":100,"mesboxslider":25,"askipslider":2000,"mainvslider":100,"keyvslider":100}
-        values={}
-        for field,before in initial.items():
-            maximum=5000 if field=="askipslider" else 100
-            inverse=field=="speedslider"
-            down,move=(maximum*3//4,maximum//4) if inverse else (maximum//4,maximum*3//4)
-            values["tconfigmenu."+field]=dict(kind="drag",before=before,down=down,move=move,
-                                             maximum=maximum,inverse=inverse)
+        from test_hy_sr_ui_pump import HySliderCatalogTests, _SLIDER_SPECS
+        fixture=HySliderCatalogTests()
+        def native_values(i,field,move_value=None):
+            # Read the actual production native root/leaf callback result
+            # and fresh idle successor from generated memory/events. No
+            # guessed port coordinates, action values or idle fallback.
+            got=fixture.returned_pending_release(i,before=initial[field],move_value=move_value)
+            self.assertEqual(got['returns'][4:7],[True,True,True],got)
+            receipt=got['returns'][7]
+            identity="tconfigmenu."+field
+            self.assertEqual((receipt.get('status'),receipt.get('id')),("native_drag_observed",identity),got)
+            self.assertIsNone(got['returns'][-2],got)
+            settled=got['returns'][-1]
+            self.assertEqual(settled['generation'],2,got)
+            self.assertEqual(next(row['value'] for row in settled['config_values'] if row['name']==identity),
+                             receipt['values']['move'],got)
+            return receipt['values']
+        values={"tconfigmenu."+spec[1].lower():native_values(i,spec[1].lower())
+                for i,spec in enumerate(_SLIDER_SPECS)}
         opening="ttitlemenu.btnconfig"
         # First all nine ordinary authored panel gestures; then a genuine
         # differing native fixture readback (including direction/quantization)
         # must be detected, not rewritten to the port's expected value.
         for variant in ("all","different"):
-            current=values if variant=="all" else {"tconfigmenu.speedslider":
-                                                  {**values["tconfigmenu.speedslider"],"move":26}}
+            current=values if variant=="all" else {"tconfigmenu.speedslider":native_values(
+                next(i for i,spec in enumerate(_SLIDER_SPECS) if spec[1]=="SpeedSlider"),"speedslider",26)}
             seen=[]
             @contextmanager
             def left():
@@ -2806,6 +2819,31 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                         "ttitlemenu.btnalbum:watch_expired/consumed/flat/consumed/not_seen":1})
                 else:
                     self.assertNotIn("control_click_failures",diagnostic)
+
+    def test_drag_terminal_gate_is_finite_generation_bound_and_never_accepts_action(self):
+        self.profile=adapter.title_profile("1"*40,control_identity=True,control_drag=True)
+        field="tconfigmenu.bgmvslider"
+        values={field:dict(kind="drag",before=70,down=25,move=75,maximum=100,inverse=False)}
+        valid=dict(id=field,generation=2,refused="pump_unclosed",down="consumed",capture="flat",
+                   up="consumed",bridge="not_applicable",drag_refusal="up_entry_input")
+        bad=[{**valid,**mutation} for mutation in ({"generation":1},{"generation":True},
+            {"id":"tconfigmenu.keyvslider"},{"drag_refusal":"private/address/value"},
+            {"drag_refusal":[]},{"drag_refusal":"unknown"},{"value":75})]
+        bad.append({k:v for k,v in valid.items() if k!="drag_refusal"})
+        for index,reply in enumerate([valid,*bad]):
+            with self.subTest(reply=reply):
+                rpc,diagnostic=GeneratedDragRPC(values),{}
+                with self.session(rpc,diagnostic) as left:
+                    with left.actions["ttitlemenu.btnconfig"]() as stream:read_trace(self.profile,"left",stream)
+                    with patch.object(rpc,"control_click_result",side_effect=lambda diagnose=False:reply if diagnose else None):
+                        with self.assertRaisesRegex(Refused,"^"+("explore_view" if index==0 else "explore_action_receipt")+"$"), left.actions[field]():
+                            self.fail("failed native drag cannot become an action")
+                self.assertNotIn("native_drag_observed",diagnostic)
+                self.assertEqual(diagnostic.get("fresh_successor_observed"),1)
+                self.assertEqual(diagnostic["control_refusals"],{"control_click_result_"+("pump_unclosed" if index==0 else "invalid"):1})
+                if index==0:
+                    self.assertEqual(diagnostic["control_drag_failures"],{field+":up_entry_input":1})
+                else:self.assertNotIn("control_drag_failures",diagnostic)
 
     def test_wrong_receipt_hit_or_unprojected_successor_never_accept(self):
         for fault in ("hit", "sender", "receipt_generation", "unknown_successor", "stale_successor"):
