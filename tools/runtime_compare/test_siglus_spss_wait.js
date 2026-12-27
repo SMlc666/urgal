@@ -346,7 +346,7 @@ function fixture(options={}) {
     }
     return {api,hooks,word,byte,proc,call,scheduler,nativePush,nativePop,poll,message,nativeFrame,
         enterEvent,transfer,setRow,readRow,selectStart,selectSync,registerSelection,buttonUpdate,buttonPtr,hitRect,
-        sample:()=>plain(api.sample(null)),live:()=>plain(api.live_sample(null)),arm:(g,h,d,u)=>plain(api.arm_enter(g,h,d,u,null)),advance:n=>now+=n,install:()=>api.install(PATH,SHA,null)};
+        sample:()=>plain(api.sample(null)),live:()=>plain(api.liveSample(null)),arm:(g,h,d,u)=>plain(api.armEnter(g,h,d,u,null)),advance:n=>now+=n,install:()=>api.install(PATH,SHA,null)};
 }
 function hardReady(f,caller=0x554168) {
     const done=f.scheduler();f.nativePush(19,caller);f.poll();done();
@@ -360,6 +360,14 @@ function messageReady(f) {
 function receipt(scene,generation,source) {
     return {...unknown,native_receipt:{scene,generation,source,attribution:'native_stock_only'}};
 }
+test('Frida Python exports_sync dispatches the actual camelCase RPC keys',()=>{
+    const f=fixture();
+    // Python install/sample/close are unchanged; live_sample and arm_enter
+    // enter the script as liveSample and armEnter in the pinned binding.
+    assert.deepEqual(Object.keys(f.api).sort(),['armEnter','close','install','liveSample','sample']);
+    assert.deepEqual(f.live(),{view:unknown,visit:0,enter_gate:null});
+    assert.equal(f.arm(1,HWND,123,456),null); // no observed and armed native wait
+});
 test('exact admission, reject wrong digest, path, architecture and source span; detach partial installation',()=>{
     const a=fixture();assert.equal(a.api.install(PATH,'0'.repeat(64),null),false);
     assert.equal(a.api.install('C:\\other\\SiglusEngine.exe',SHA,null),false);

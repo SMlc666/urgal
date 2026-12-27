@@ -991,6 +991,8 @@
                     native_enter_ready:routeReady(c,scope),native_selection:selectionView(c,scope),native_frame:frameView()};
             } catch (_) { retire(); return unknown(); }
         }
+    // Frida Python exports_sync converts snake_case attributes to camelCase
+    // on the wire; the RPC keys must use those names.
     rpc.exports = {
         install(expectedPath, sha256, _data) {
             if (installed || listeners.length) return false;
@@ -1010,7 +1012,7 @@
             } catch (_) { detach(); return false; }
         },
         sample(_data) { return snapshot(); },
-        live_sample(_data) {
+        liveSample(_data) {
             const view=snapshot();
             let enterGate=null;
             if (view.native_enter_ready) bindMessageExtra();
@@ -1023,7 +1025,7 @@
             }
             return {view,visit:last&&view.scope!=='unobserved'?last.visit:0,enter_gate:enterGate};
         },
-        arm_enter(generation,hwnd,downTag,upTag,_data) {
+        armEnter(generation,hwnd,downTag,upTag,_data) {
             try{return armEnter(generation,hwnd,downTag,upTag);}
             catch(_){retire();return null;}
         },
