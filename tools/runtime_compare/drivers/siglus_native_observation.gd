@@ -1,7 +1,8 @@
 extends RefCounted
 ## Shared admission of actual native wait/selection records on a submitted
-## framebuffer. No fixture pixel identities, guessed control ordinals, or raw
-## image/text/media data. Both generated and ordinary owned sessions use it.
+## framebuffer. The optional activity tail also identifies a completed native
+## step independently, but can never qualify an action or visual result. No
+## fixture pixel identities, guessed control ordinals, or raw image/text/media data. Both generated and ordinary owned sessions use it.
 
 
 static func read_input(core: Object, frame: int) -> Dictionary:
@@ -9,14 +10,22 @@ static func read_input(core: Object, frame: int) -> Dictionary:
 	if encoded.is_empty():
 		return {}
 	var raw: Variant = JSON.parse_string(encoded)
-	if not raw is Dictionary or raw.size() != 7:
+	if not raw is Dictionary:
 		return {}
-	for key in ["schema", "frame", "scope", "offers", "consumed", "wait_sequence", "consumed_wait_sequence"]:
+	var fields := ["schema", "frame", "scope", "offers", "consumed", "wait_sequence", "consumed_wait_sequence"]
+	var extended: bool = raw.has("runtime_activity") or raw.has("proc_generation")
+	if extended:
+		fields.append_array(["runtime_activity", "proc_generation"])
+	if raw.size() != fields.size():
+		return {}
+	for key in fields:
 		var value: Variant = raw.get(key)
 		if (typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT) or not is_finite(float(value)) \
 				or value < 0 or value > 9007199254740991 or float(int(value)) != float(value):
 			return {}
 		raw[key] = int(value)
+	if extended and raw.runtime_activity > 23:
+		return {}
 	if raw.schema != 1 or raw.frame != frame or raw.scope not in [0, 1, 2] or raw.offers > 3 or raw.consumed not in [0, 1, 2] \
 			or ((raw.consumed == 0) != (raw.consumed_wait_sequence == 0)):
 		return {}

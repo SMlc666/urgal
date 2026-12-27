@@ -287,6 +287,34 @@ typedef struct UrgalCoreApiV1 {
 #define URGAL_INPUT_OFFER_ENTER           (1u << 0)
 #define URGAL_INPUT_OFFER_PRIMARY_POINTER (1u << 1)
 
+/* Optional V1 tail: positive native runtime activity, not an input offer.
+ * UNKNOWN/legacy/mixed values are never success or a terminal game state. */
+#define URGAL_INPUT_ACTIVITY_UNKNOWN 0u
+#define URGAL_INPUT_ACTIVITY_HALTED 1u
+#define URGAL_INPUT_ACTIVITY_HOST_RETURN_MENU 2u
+#define URGAL_INPUT_ACTIVITY_HOST_RESTART_SCENE 3u
+#define URGAL_INPUT_ACTIVITY_HOST_END_GAME 4u
+#define URGAL_INPUT_ACTIVITY_HOST_PENDING_OTHER 5u
+#define URGAL_INPUT_ACTIVITY_MODAL 6u
+#define URGAL_INPUT_ACTIVITY_MESSAGE_REVEAL 7u
+#define URGAL_INPUT_ACTIVITY_MESSAGE_KEY 8u
+#define URGAL_INPUT_ACTIVITY_KEY_WAIT 9u
+#define URGAL_INPUT_ACTIVITY_MWND_ANIMATION 10u
+#define URGAL_INPUT_ACTIVITY_TIME_WAIT 11u
+#define URGAL_INPUT_ACTIVITY_FRAME_WAIT 12u
+#define URGAL_INPUT_ACTIVITY_AUDIO_WAIT 13u
+#define URGAL_INPUT_ACTIVITY_EVENT_WAIT 14u
+#define URGAL_INPUT_ACTIVITY_MOVIE_WAIT 15u
+#define URGAL_INPUT_ACTIVITY_QUAKE_WAIT 16u
+#define URGAL_INPUT_ACTIVITY_WIPE_WAIT 17u
+#define URGAL_INPUT_ACTIVITY_OTHER_CONTINUOUS 18u
+#define URGAL_INPUT_ACTIVITY_OTHER_POLL 19u
+#define URGAL_INPUT_ACTIVITY_GROUP_WAIT 20u
+#define URGAL_INPUT_ACTIVITY_PENDING_RETURN 21u
+#define URGAL_INPUT_ACTIVITY_MIXED 22u
+#define URGAL_INPUT_ACTIVITY_HOST_RETURN_TRANSITION 23u
+#define URGAL_INPUT_ACTIVITY_MAX URGAL_INPUT_ACTIVITY_HOST_RETURN_TRANSITION
+
 typedef struct UrgalInputObservationV1 {
     uint32_t struct_size;
     uint32_t scope;
@@ -295,7 +323,11 @@ typedef struct UrgalInputObservationV1 {
     uint64_t frame_index;
     uint64_t wait_sequence;
     uint64_t consumed_wait_sequence;
+    uint32_t runtime_activity;
+    uint32_t runtime_reserved;
+    uint64_t proc_generation; /* instance-local native process generation */
 } UrgalInputObservationV1;
+#define URGAL_INPUT_OBSERVATION_V1_PREFIX_SIZE offsetof(UrgalInputObservationV1, runtime_activity)
 
 /* Existing V1 tables remain the same size. Check base.struct_size before
  * treating a table as having this optional first tail, then check the

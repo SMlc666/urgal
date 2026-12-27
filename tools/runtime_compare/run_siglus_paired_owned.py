@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 
 from compare import EXPLORE_REASONS, Refused, _discovery_view, _header, explore, load_profile
 from adapters.siglus_port import (SIGLUS_AUTHORED_ADAPTER, SIGLUS_SEMANTIC_EVENTS,
-                                  start_siglus_authored_port)
+                                  SIGLUS_RUNTIME_ACTIVITY_REFUSALS, start_siglus_authored_port)
 from native.normal_launch_bridge import _physical, _read_only_image, _image_identity, _already_owned_job
 from run_hy_paired_natural import GODOT_BINARIES, GODOT_CONSOLE
 
@@ -41,7 +41,7 @@ _PORT_PHASES = frozenset({'not_started', 'port_temp', 'port_spawn', 'port_offer'
                          'port_offer_render_mode_unadmitted', 'port_offer_native_snapshot_unverified',
                          'port_offer_scope_unstable', 'port_offer_scope_unobserved',
                          'port_offer_scope_unobserved_with_omissions', 'port_offer_vm_halted',
-                         'port_offer_group_unadmitted'})
+                         'port_offer_group_unadmitted'}) | SIGLUS_RUNTIME_ACTIVITY_REFUSALS
 _PAIR_REFUSALS = frozenset({'SIGLUS_PAIR_JOB_UNVERIFIED', 'SIGLUS_PAIR_IMAGE_UNVERIFIED',
                           'SIGLUS_PAIR_WORKER_UNAVAILABLE', 'SIGLUS_PAIR_CLEANUP_UNVERIFIED',
                           'SIGLUS_PAIR_WORKSPACE_SPACE'})

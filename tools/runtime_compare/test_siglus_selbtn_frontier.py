@@ -480,11 +480,12 @@ class AuthoredOwnedSelection(unittest.TestCase):
         self.assertTrue(port._closed and port.proc.returncode == 0)
 
     def test_real_ordinary_unobserved_initial_scope_has_finite_reason(self):
-        # Existing raster fixture has only normal timed script waits; there
-        # is real submitted CPU geometry but no supported input offer.
-        with self.assertRaisesRegex(OwnedPortFailure, "^port_offer_scope_unobserved$"):
-            with self.start("siglus_raster"):
-                self.fail("timed wait was mislabeled a ready native input scope")
+        # The same authored timed wait has a real CPU-omitted
+        # E-mote frame. Positive closed VM state still explains the refusal;
+        # neither missing visuals nor the wait can admit a scene or action.
+        with self.assertRaisesRegex(OwnedPortFailure, "^port_offer_runtime_time_wait$"):
+            with self.start("siglus_activity_omitted_wait"):
+                self.fail("timed wait or missing visuals became a ready native input scope")
 
     def test_normal_authored_time_and_resolution_in_retained_independent_pair(self):
         start = partial(self.start, "siglus_selbtn_authored_single")

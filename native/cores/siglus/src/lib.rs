@@ -264,8 +264,25 @@ unsafe extern "C" fn siglus_observe_input(
     // SAFETY: Caller owns the instance and output; only the size field is read.
     unsafe {
         owner_call(instance, |state| {
-            check_struct(out_observation)?;
-            out_observation.write(state.host.observe_input()?);
+            if out_observation.is_null() {
+                return Err(URGAL_CORE_ERR_INVALID_ARG);
+            }
+            let size = out_observation.cast::<u32>().read() as usize;
+            let prefix = abi::URGAL_INPUT_OBSERVATION_V1_PREFIX_SIZE;
+            if size == prefix {
+                // Old V1 caller owns only the original prefix; never write the
+                // optional activity tail beyond the caller's allocation.
+                let mut row = state.host.observe_input()?;
+                row.struct_size = prefix as u32;
+                core::ptr::copy_nonoverlapping(
+                    (&row as *const UrgalInputObservationV1).cast::<u8>(),
+                    out_observation.cast::<u8>(),
+                    prefix,
+                );
+            } else {
+                check_struct(out_observation)?;
+                out_observation.write(state.host.observe_input()?);
+            }
             Ok(())
         })
     }
@@ -922,6 +939,12 @@ mod tests {
             let step = host.step(16_000).unwrap();
             let unadmitted = host.observe_group(false).unwrap();
             assert_eq!(unadmitted.scope, URGAL_GROUP_SCOPE_UNADMITTED_WAIT);
+            let input = host.observe_input().unwrap();
+            assert_eq!(
+                input.runtime_activity,
+                crate::abi::URGAL_INPUT_ACTIVITY_GROUP_WAIT
+            );
+            assert_eq!(input.scope, crate::abi::URGAL_INPUT_SCOPE_UNOBSERVED);
             assert_eq!(unadmitted.choice_count, 0);
             let initial = host.observe_group(true).unwrap();
             assert_eq!(unadmitted.wait_sequence, initial.wait_sequence);
@@ -1019,6 +1042,10 @@ mod tests {
         );
         host.step(16_000).unwrap();
         let halted = host.observe_group(false).unwrap();
+        assert_eq!(
+            host.observe_input().unwrap().runtime_activity,
+            crate::abi::URGAL_INPUT_ACTIVITY_HALTED
+        );
         assert_eq!(
             (halted.scope, halted.wait_sequence, halted.choice_count),
             (URGAL_GROUP_SCOPE_HALTED, 0, 0)
@@ -2366,9 +2393,11 @@ mod tests {
                 None,
                 "old scene is presented before game-end wipe starts"
             );
+            let input = host.observe_input().unwrap();
+            assert_eq!(input.scope, URGAL_INPUT_SCOPE_UNOBSERVED);
             assert_eq!(
-                host.observe_input().unwrap().scope,
-                URGAL_INPUT_SCOPE_UNOBSERVED
+                input.runtime_activity,
+                crate::abi::URGAL_INPUT_ACTIVITY_HOST_RETURN_TRANSITION
             );
             assert_eq!(save.0.join("global.sav").exists(), with_save);
             assert_eq!(save.0.join("config.sav").exists(), with_save);
@@ -2390,9 +2419,11 @@ mod tests {
                     progress.push(amount);
                     wipe_pixels.push(pixel(&host, step.frame_index));
                     assert_eq!(pos, (Some("entry"), 1, false));
+                    let input = host.observe_input().unwrap();
+                    assert_eq!(input.scope, URGAL_INPUT_SCOPE_UNOBSERVED);
                     assert_eq!(
-                        host.observe_input().unwrap().scope,
-                        URGAL_INPUT_SCOPE_UNOBSERVED
+                        input.runtime_activity,
+                        crate::abi::URGAL_INPUT_ACTIVITY_HOST_RETURN_TRANSITION
                     );
                 }
                 if pos == (Some("title"), -1, false) {
@@ -2408,9 +2439,11 @@ mod tests {
                         "normal return must present a restart frame before menu script"
                     );
                     assert_eq!(pixel(&host, step.frame_index), [64, 32, 224]);
+                    let input = host.observe_input().unwrap();
+                    assert_eq!(input.scope, URGAL_INPUT_SCOPE_HARD_DECIDE);
                     assert_eq!(
-                        host.observe_input().unwrap().scope,
-                        URGAL_INPUT_SCOPE_HARD_DECIDE
+                        input.runtime_activity,
+                        crate::abi::URGAL_INPUT_ACTIVITY_KEY_WAIT
                     );
                     ready = true;
                     break;
@@ -2455,12 +2488,62 @@ mod tests {
                 Some((SyscomPendingProcKind::RestartScene, true))
             );
             assert_eq!(host.siglus_test_wipe(), None);
+            let input = host.observe_input().unwrap();
+            assert_eq!(input.scope, crate::abi::URGAL_INPUT_SCOPE_UNOBSERVED);
             assert_eq!(
-                host.observe_input().unwrap().scope,
-                crate::abi::URGAL_INPUT_SCOPE_UNOBSERVED
+                input.runtime_activity,
+                crate::abi::URGAL_INPUT_ACTIVITY_HOST_RESTART_SCENE
             );
         }
         assert!(!dir.0.join("savedata").exists());
+    }
+
+    #[test]
+    fn siglus_native_frame_boundary_progress_has_no_fake_input_scope() {
+        use crate::abi::{URGAL_INPUT_ACTIVITY_FRAME_WAIT, URGAL_INPUT_SCOPE_UNOBSERVED};
+        use crate::fixture::write_siglus_activity_progress_fixture;
+        let dir = TempDir::new("ordinary-native-progress");
+        write_siglus_activity_progress_fixture(&dir.0).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let desc = make_create_desc(root.as_ptr());
+        // SAFETY: Generated fixture path remains alive on the owner thread.
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        let mut previous = 0;
+        for _ in 0..5 {
+            let step = host.step(16_000).unwrap();
+            let input = host.observe_input().unwrap();
+            assert_eq!(input.frame_index, step.frame_index);
+            assert_eq!(input.scope, URGAL_INPUT_SCOPE_UNOBSERVED);
+            assert_eq!(input.runtime_activity, URGAL_INPUT_ACTIVITY_FRAME_WAIT);
+            assert_eq!(input.offers, 0);
+            assert!(input.proc_generation > previous);
+            previous = input.proc_generation;
+            assert!(!host.siglus_test_position().2);
+        }
+    }
+
+    #[test]
+    fn siglus_native_timed_wait_survives_unverified_cpu_visuals() {
+        use crate::abi::{
+            URGAL_INPUT_ACTIVITY_TIME_WAIT, URGAL_INPUT_SCOPE_UNOBSERVED,
+            URGAL_RENDER_MODE_CPU_FRAMEBUFFER, URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE,
+        };
+        let dir = TempDir::new("ordinary-native-omitted-activity");
+        crate::fixture::write_siglus_activity_omitted_wait_fixture(&dir.0).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let mut desc = make_create_desc(root.as_ptr());
+        desc.render_mode = URGAL_RENDER_MODE_CPU_FRAMEBUFFER;
+        // SAFETY: Generated fixture path is live on the owner thread.
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        for _ in 0..3 {
+            let step = host.step(16_000).unwrap();
+            assert_ne!(step.flags & URGAL_STEP_FLAG_CPU_FRAME_OMITS_EMOTE, 0);
+            let input = host.observe_input().unwrap();
+            assert_eq!(input.frame_index, step.frame_index);
+            assert_eq!(input.runtime_activity, URGAL_INPUT_ACTIVITY_TIME_WAIT);
+            assert_eq!(input.scope, URGAL_INPUT_SCOPE_UNOBSERVED);
+            assert_eq!(input.offers, 0);
+        }
     }
 
     #[test]

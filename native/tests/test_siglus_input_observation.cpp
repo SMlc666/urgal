@@ -91,9 +91,25 @@ void controls(const UrgalCoreApiV1* api, const char* game, bool short_route) {
     const auto canvas = rt.frame_bytes();
     CHECK(first.scope == URGAL_INPUT_SCOPE_HARD_DECIDE && first.wait_sequence &&
           first.offers == (URGAL_INPUT_OFFER_ENTER | URGAL_INPUT_OFFER_PRIMARY_POINTER) && !first.consumed);
+    CHECK(first.runtime_activity == URGAL_INPUT_ACTIVITY_KEY_WAIT);
+
+    // An actual old V1 caller has only the former prefix allocation, not the
+    // newer tail. The exact same successful event must fit without overwrite.
+    struct OldInput { uint32_t struct_size, scope, offers, consumed; uint64_t frame_index, wait_sequence, consumed_wait_sequence; };
+    struct OldGuard { OldInput row; uint64_t sentinel; };
+    static_assert(sizeof(OldInput) == URGAL_INPUT_OBSERVATION_V1_PREFIX_SIZE);
+    OldGuard legacy{};
+    legacy.row.struct_size = static_cast<uint32_t>(sizeof(legacy.row));
+    legacy.sentinel = UINT64_C(0x55aaddccbbaa9911);
+    CHECK(ext->observe_input(rt.instance, reinterpret_cast<UrgalInputObservationV1*>(&legacy.row)) == URGAL_CORE_OK);
+    CHECK(legacy.sentinel == UINT64_C(0x55aaddccbbaa9911) && legacy.row.struct_size == sizeof(OldInput));
+    CHECK(legacy.row.frame_index == first.frame_index && legacy.row.scope == first.scope &&
+          legacy.row.offers == first.offers && legacy.row.wait_sequence == first.wait_sequence &&
+          legacy.row.consumed == first.consumed && legacy.row.consumed_wait_sequence == first.consumed_wait_sequence);
 
     rt.tick();  // no input
     same_wait(rt, first);
+    CHECK(rt.observation().proc_generation == first.proc_generation);
     rt.key(0x0d, URGAL_KEY_UP);  // no down to consume
     CHECK(ext->observe_input(rt.instance, &receipt) == URGAL_CORE_ERR_NOT_FOUND);  // queued != consumed
     rt.tick();
@@ -117,6 +133,7 @@ void controls(const UrgalCoreApiV1* api, const char* game, bool short_route) {
     CHECK(rt.frame_bytes() == canvas);  // actual frames, never used to choose actions
     if (short_route) {
         CHECK(reached.scope == URGAL_INPUT_SCOPE_UNOBSERVED && !reached.offers && !reached.wait_sequence);
+        CHECK(reached.runtime_activity == URGAL_INPUT_ACTIVITY_TIME_WAIT && reached.proc_generation > first.proc_generation);
         return;
     }
 
@@ -124,6 +141,7 @@ void controls(const UrgalCoreApiV1* api, const char* game, bool short_route) {
     // gesture list. The generated program disabled Enter at this wait.
     CHECK(reached.scope == URGAL_INPUT_SCOPE_HARD_DECIDE &&
           reached.wait_sequence > first.wait_sequence && reached.offers == URGAL_INPUT_OFFER_PRIMARY_POINTER);
+    CHECK(reached.runtime_activity == URGAL_INPUT_ACTIVITY_KEY_WAIT && reached.proc_generation >= first.proc_generation);
     rt.key(0x0d, URGAL_KEY_DOWN);
     rt.tick();
     rt.key(0x0d, URGAL_KEY_UP);
@@ -138,8 +156,9 @@ void controls(const UrgalCoreApiV1* api, const char* game, bool short_route) {
     CHECK(end.scope == URGAL_INPUT_SCOPE_UNOBSERVED && !end.offers && !end.wait_sequence &&
           end.consumed == URGAL_INPUT_OFFER_PRIMARY_POINTER &&
           end.consumed_wait_sequence == reached.wait_sequence);
+    CHECK(end.runtime_activity == URGAL_INPUT_ACTIVITY_TIME_WAIT && end.proc_generation > reached.proc_generation);
     rt.tick();
-    CHECK(!rt.observation().consumed);
+    CHECK(!rt.observation().consumed && rt.observation().proc_generation == end.proc_generation);
 }
 void no_receipt(const UrgalInputObservationV1& value) {
     CHECK(!value.consumed && !value.consumed_wait_sequence);
