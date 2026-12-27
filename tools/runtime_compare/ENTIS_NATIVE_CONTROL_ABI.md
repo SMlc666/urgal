@@ -516,8 +516,46 @@ retirement discard the receipt even if objects reappear at the same
 numeric addresses. This admits no first already-raised latch without
 a separately witnessed output, zero glyph, hidden glyph/canvas, stale
 generation, or wrong receiver. It does not claim that pixels reached
-the screen. The historical empty original latch remains unqualified;
-this extension has no new original execution result.
+the screen. The historical empty original latch remains unqualified.
+
+Windows original-led run 700 still rejected Start with the collapsed
+`successor_story_unready` reason; the Config/Load windows independently
+matched, but no Story wait was accepted. That run did not determine
+whether the glyph vector was still empty or a positive new native
+output lacked a visibility witness. The existing receipt now retains
+the fixed cause of the last closed typed idle helper: empty latch
+(input header unreadable, empty, or nonempty), or a same-generation
+closed OutputMessage that grew the input header and still left the
+glyph vector empty before and after that callback. A positive fully
+revealed idle without a matching output witness, an unavailable
+optional output observer, and an unverified visible new glyph
+remain distinct refusals. These are existing native eligibility facts,
+not displayed pixels or additional capture hooks. Only the closed
+failure vocabulary leaves the process, no counts, text, object
+addresses or raw buffer bytes. A Clear, destruction or persistent
+frame retirement invalidates the input-growth witness just as it
+invalidates a positive page. No new reason accepts a dialogue.
+The empty-output receipt can also distinguish the actual embedded
+font producer from the later MessageSprite glyph conversion. The
+renderer at `MessageSprite+0x6d0` has vtable `0x52d100`; its
+slot `+0x10` calls `0x4b21f0` from the ordinary producer
+`0x4801d0` at `0x48025d`, returning to `0x480260`. The caller
+then reads the temporary candidate count through `0x4b3290`,
+consumes entries at `0x480283..0x4802d4` through `0x4b32a0`
+and `0x480300`, and clears the temporary vector with `0x4b32c0`.
+The closed producer on that exact embedded receiver may prove
+its initially empty typed vector (`renderer+0x0c`, vtable
+`0x52d0e8`) remained empty or became positive. Require the
+same native thread, exact caller, same live OutputMessage witness
+and vector identity, bounded headers, and a matching normal return.
+Do not read vector entries or character/glyph data. Empty producer
+output is distinguishable from positive temporary glyph candidates
+whose later conversion/retention left the MessageSprite empty.
+The invalid, unclosed, wrong-owner, stale or unavailable optional
+producer never replaces the generic empty-after-output refusal,
+and never vetoes an independently proven positive Story output.
+These are source-proven stages, not a claim that either failure
+occurred in the original run or that the font itself is absent.
 Existing modal title lineage checks remain independent; a live poll,
 not the selected action, classifies a Story or Config/Load successor.
 
