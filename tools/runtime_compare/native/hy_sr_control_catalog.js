@@ -11,6 +11,7 @@ function hySrControlCatalog() {
     let pointRefusal = null, clickRefusal = null;
     let pointerAvailable=false;
     const pointWait=hySrClosedWait(null),hitWait=hySrClosedWait(false);
+    let rhythm = null;
     let story = null, advancing = null, nextStory = null, storyRevoked = false;
     const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
     function abandonStory() {
@@ -223,13 +224,20 @@ function hySrControlCatalog() {
         return [ox,oy,Math.max(clip[0],ox),Math.max(clip[1],oy),
             Math.min(clip[2],ox+w),Math.min(clip[3],oy+h)];
     }
-    function read(owner, hyp, thread) {
+    function read(owner, hyp, thread, pendingRhythm=false) {
         if (!scope(owner, hyp, thread) || yes(owner + 0x34) || ![2, 4].includes(u8(hyp + 0x2d8))
             || u32(hyp + 0x388) !== 0) return null;
         const window = u32(hyp + 0x14c), root = u32(hyp + 0x4d8);
         if (!window || !typed(root, PANEL_TYPE, 0x78)) return null;
         const storyWait=story?.readWait(context(owner,hyp,thread));
         if (storyWait) return storyView(storyWait);
+        const performance=rhythm?.read(context(owner,hyp,thread),pendingRhythm);
+        if (performance) return {owner,hyp,thread,window,root,vector:membership(root),
+            witness:[...performance.witness,'rhythm_ready'],candidates:new Map(),
+            state:{scene:'rhythm_ready',selection:performance.selection},rhythm:performance.witness};
+        // A typed active MusicUnit with no closed paint yet is pending, not
+        // a generic clickable tree that could abort the in-flight witness.
+        if (rhythm?.qualifies(context(owner,hyp,thread))) return null;
         const cache = new Map(), seen = new Set(), candidates = new Map(), duplicates = new Set();
         const vector = membership(root);
         const witness = [owner, hyp, thread, window, u8(hyp + 0x2d8), root, ...vector];
@@ -395,6 +403,12 @@ function hySrControlCatalog() {
                 || !matches(0x4dc0b4, [0x8a,0x90,0x48,0x01,0,0,0x84,0xd2,0x74,0x05,0xe8,0x5d,0x8a,0xff,0xff])
                 || ![0x4d88d0,0x4d8d6f].every(p => matches(p,[0xff,0x52,0x30]))) return false;
             if (!installStory(expectedPath)) return false;
+            if (typeof hySrRhythmView==='function') {
+                rhythm=hySrRhythmView();
+                // Unsupported visual/semantic observation never fabricates
+                // a successor; the ordinary control adapter remains usable.
+                if (!rhythm.install()) rhythm=null;
+            }
             return !!Interceptor.attach(ptr(0x4d4b20), {
                 onEnter() {
                     const p = pump, w = p?.watch;
@@ -452,14 +466,16 @@ function hySrControlCatalog() {
                     const {root, window, vector} = snapshot;
                     if (snapshot.owner !== owner || snapshot.hyp !== hyp || snapshot.thread !== thread
                         || u32(hyp + 0x14c) !== window || u32(hyp + 0x4d8) !== root
-                        || !sameFields(membership(root), vector) || yes(owner + 0x34)) snapshot = null;
+                        || !sameFields(membership(root), vector) || yes(owner + 0x34)
+                        || (snapshot.rhythm && !rhythm?.current(ctx,snapshot.rhythm))) snapshot = null;
                 }
-                if (!wanted && !watched && !advancing) return null;
+                if (!wanted && !watched && !advancing && !snapshot?.rhythm) return null;
                 if (watched && (Date.now() > watched.deadline || owner !== watched.view.owner
                     || hyp !== watched.view.hyp || thread !== watched.view.thread)) {
                     retireWatch(Date.now()>watched.deadline ? 'watch_expired' : 'scope_lost');
                 }
-                const view = wanted ? read(owner, hyp, thread) : null;
+                const rhythmVisit=rhythm?.begin(ctx);
+                const view = wanted ? read(owner, hyp, thread,true) : null;
                 if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness))) wanted = null;
                 if (wanted?.successor && (!view || !sameFields(view.witness,wanted.successor.witness))) abandonStory();
                 // No pointer has been delivered yet. Observe the same
@@ -481,13 +497,14 @@ function hySrControlCatalog() {
                     retireWatch('armed_binding_lost');
                 }
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
-                return pump = {ctx,view, request:wanted, watch:watched, armView, move:null,moveSeen:false,
+                return pump = {ctx,view,rhythmVisit, request:wanted, watch:watched, armView, move:null,moveSeen:false,
                     advancing,storyEntry,hit:false, returned:false, bad:false};
             } catch (_) { this.invalidate(); return null; }
         },
         invalidate() {
             if (pump) pump.bad = true;
             if (watched?.armed) retireWatch(pump?'pump_unclosed':'scope_lost');
+            rhythm?.invalidate();
             abandonStory();
             snapshot = null;
             if (wanted?.prior) wanted = null;
@@ -501,11 +518,18 @@ function hySrControlCatalog() {
                     this.invalidate();
                     return;
                 }
+                const rhythmStable=rhythm?.close(p.rhythmVisit,thread);
+                if (snapshot?.rhythm && !rhythmStable) snapshot=null;
                 if (wanted && p.request === wanted && p.view) {
                     const prior = wanted.prior, successor=wanted.successor;
-                    if (prior || successor) wanted=null;
                     const closed = (prior || observation < 0xfffffffe) && p.view.thread === thread
                         ? fresh(p.view, thread) : null;
+                    // A normal idle pump can have no dirty paint. The parked
+                    // typed candidate has no public lease yet; await one real
+                    // closed update/Sheet compose within the existing bound.
+                    // A wrong/failed actual witness cannot retry as that lease.
+                    if (p.view.rhythm && !closed && rhythmStable) return;
+                    if (prior || successor || p.view.rhythm) wanted=null;
                     if (closed) {
                         // Candidate points come from the latest closed view.
                         snapshot = {...closed, generation: prior ? prior.generation : ++observation};

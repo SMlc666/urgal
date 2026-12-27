@@ -31,6 +31,14 @@ finally:
     sys.path.pop(0)
 
 SIZE = (320, 200)
+
+
+def _generated_pid_live(pid):
+    state = _proc(pid)
+    # A killed Linux task can pass from zombie to dead before procfs removes
+    # its row. Neither Z nor X/x owns a running executable. Other states,
+    # including a stopped or uninterruptible task, still require cleanup.
+    return state is not None and state[2] not in ("Z", "X", "x")
 LINUX_ENTRY = r"""
 #include <stdio.h>
 #include <stdlib.h>
@@ -534,13 +542,21 @@ class NormalStartBridge(unittest.TestCase):
             self.inst_entry.unlink()
         else:
             pids = [int(p.read_text()) for p in (self.parent_pid, self.inner_pid) if p.is_file()]
-            def live(pid):
-                state = _proc(pid)
-                return state is not None and state[2] != "Z"
             until = time.monotonic() + 3
-            while time.monotonic() < until and any(live(pid) for pid in pids):
+            while time.monotonic() < until and any(_generated_pid_live(pid) for pid in pids):
                 time.sleep(.02)
-            self.assertFalse(any(live(pid) for pid in pids))
+            self.assertFalse(any(_generated_pid_live(pid) for pid in pids))
+
+    def test_generated_linux_zombie_to_dead_is_terminal_but_running_is_not(self):
+        # The real generated PID can be briefly X after the poll saw Z.
+        # Its identity/start time stays the same across those two samples.
+        with patch(__name__ + "._proc", side_effect=[(1, 123, "Z"), (1, 123, "X"),
+                                                    (1, 123, "x"), None]):
+            for _ in range(4):
+                self.assertFalse(_generated_pid_live(47))
+        for state in ("R", "S", "D", "T", "t", "I"):
+            with self.subTest(state=state), patch(__name__ + "._proc", return_value=(1, 123, state)):
+                self.assertTrue(_generated_pid_live(47))
 
     @unittest.skipUnless(os.name == "nt", "Windows direct inner process")
     def test_actual_direct_inner_job_without_outer_start(self):

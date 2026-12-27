@@ -110,7 +110,7 @@ _CONTROL_NAMES = {
 _STORY_IDS = frozenset(("tsubwinunit.meswinmousedown", "tsubwinunit.novelwinmousedown"))
 _CONTROL_FORMS = {"title": "ttitlemenu.", "song_select": "tsongselectmenu.",
                   "album": "talbummenu.", "config": "tconfigmenu.", "story_wait": "tsubwinunit.",
-                  "ranking": "tsongrankingmenu.", "load": "tsavemenu."}
+                  "ranking": "tsongrankingmenu.", "load": "tsavemenu.", "rhythm_ready": "tmusicunit."}
 _CONTROL_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\Z")
 # Finite reasons from a retired, undelivered native control-point watch.
 # A pending null is still handled by the same existing bounded RPC wait.
@@ -153,17 +153,18 @@ def _control_offer(value):
             or type(value["generation"]) is not int or not 0 < value["generation"] < 2**32
             or value["catalog_complete"] is not False or type(value["state"]) is not dict
             or value["state"].keys() != {"scene", "selection"} or type(value["candidates"]) is not list
-            or not 1 <= len(value["candidates"]) <= 96
+            or not 0 <= len(value["candidates"]) <= 96
             or any(type(i) is not str or len(i) > 64 or not _CONTROL_ID.fullmatch(i) for i in value["candidates"])
             or value["candidates"] != sorted(set(value["candidates"]))):
         raise Refused("explore_view")
     scene, selection = value["state"]["scene"], value["state"]["selection"]
     if (type(scene) is not str or scene not in _CONTROL_FORMS or type(selection) is not str
+            or (not value["candidates"]) != (scene == "rhythm_ready")
             or any(not i.startswith(_CONTROL_FORMS[scene]) for i in value["candidates"])
             or (scene in ("title", "config", "story_wait", "load") and selection != "none")
             or (scene == "story_wait" and (len(value["candidates"]) != 1
                                            or value["candidates"][0] not in _STORY_IDS))
-            or (scene == "song_select" and not re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection))
+            or (scene in ("song_select", "rhythm_ready") and not re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection))
             or (scene == "album" and selection not in ("page_1", "page_2"))
             or (scene == "ranking" and not _ranking_selection(selection))):
         raise Refused("explore_view")
