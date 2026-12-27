@@ -350,6 +350,115 @@ class ExplorationTests(unittest.TestCase):
     def run_explorer(self, **limits):
         return explore(self.p, self.factory("left"), self.factory("right"), **limits)
 
+    def test_fair_breadth_visits_independent_parents_before_second_siblings(self):
+        self.graph = {
+            "shelf": {"a_parent": "attic", "b_parent": "workshop", "c_parent": "screen"},
+            "attic": {"a_one": "done", "a_two": "done", "a_three": "done"},
+            "workshop": {"b_one": "done", "b_two": "done"},
+            "screen": {"c_one": "done"}, "done": {},
+        }
+        plain = self.run_explorer(max_edges=6, max_depth=2)
+        self.assertEqual([row["path"] for row in plain["results"]][-3:],
+                         [("a_parent", "a_one"), ("a_parent", "a_three"), ("a_parent", "a_two")])
+        self.calls.clear()
+        self.closed.clear()
+        fair = self.run_explorer(max_edges=6, max_depth=2, fair_branches=True, continuous=True)
+        self.assertEqual(fair["status"], "not_run")
+        self.assertEqual([row["path"] for row in fair["results"]][-3:],
+                         [("a_parent", "a_one"), ("b_parent", "b_one"), ("c_parent", "c_one")])
+        self.assertEqual({row["path"] for row in fair["frontier"] if row["kind"] == "edge_limit"},
+                         {("a_parent", "a_two"), ("a_parent", "a_three"), ("b_parent", "b_two")})
+        self.assertEqual(self.closed, ["right", "left"] * 7)
+        # Every actual action is executed original first, including replay.
+        self.assertEqual(self.calls[::2], [("left", place, act) for _, place, act in self.calls[1::2]])
+        self.assertTrue(all(side == "right" for side, _, _ in self.calls[1::2]))
+
+    def test_frontier_hints_only_prioritize_rediscovered_paths_and_replay(self):
+        initial = self.run_explorer(max_edges=2, max_depth=2)
+        hints = tuple(tuple(row["path"]) for row in initial["frontier"] if row["kind"] == "edge_limit")
+        self.assertEqual(hints, (("enter_shop", "show_film"),))
+        self.calls.clear()
+        self.closed.clear()
+        opts = {"max_edges": 2, "max_depth": 2, "fair_branches": True,
+                "frontier_hints": (*hints, ("nonexistent", "unknown"))}
+        healthy = self.run_explorer(**opts)
+        self.assertEqual([row["path"] for row in healthy["results"]], [(), ("enter_shop",), hints[0]])
+        self.assertEqual(healthy["frontier"], [{"path": ("enter_attic",), "kind": "edge_limit"}])
+        self.assertEqual(healthy["status"], "not_run")
+        self.assertEqual(self.calls.count(("left", "shelf", "enter_shop")), 2)
+        self.assertEqual(self.calls.count(("left", "workshop", "show_film")), 1)
+        self.calls.clear()
+        self.faults.add(("left", "replayed_offer_drift"))
+        changed = self.run_explorer(**opts)
+        self.assertEqual(changed["results"][-1]["first"], {"kind": "replay_changed"})
+        self.assertFalse(any(act in ("show_film", "unknown", "nonexistent") for _, _, act in self.calls))
+        for bad in ([("enter_shop",)], ((),), (("bad uppercase",),), (("enter_shop",), ("enter_shop",)),
+                    (("a", "b", "c"),)):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Refused, "^explore_budget$"):
+                self.run_explorer(max_depth=2, frontier_hints=bad)
+
+    def test_time_budget_finishes_closed_segment_and_preserves_unvisited_frontier(self):
+        self.graph = {"shelf": {"go": "workshop"}, "workshop": {"next": "screen"}, "screen": {}}
+        now = [0]
+        source = self.factory("right")
+        @contextmanager
+        def right():
+            with source() as session:
+                go = session.actions["go"]
+                @contextmanager
+                def measured():
+                    with go() as receipt:
+                        yield receipt
+                    now[0] = 2
+                session.actions["go"] = measured
+                yield session
+        with patch("compare.monotonic", side_effect=lambda: now[0]):
+            result = explore(self.p, self.factory("left"), right,
+                             continuous=True, time_budget_seconds=2, fair_branches=True)
+        self.assertEqual([row["path"] for row in result["results"]], [(), ("go",)])
+        self.assertEqual(result["results"][-1]["status"], "pass")
+        self.assertEqual(result["frontier"], [{"path": ("go", "next"), "kind": "time_limit"}])
+        self.assertEqual(result["status"], "not_run")
+        self.assertEqual(self.closed, ["right", "left"])
+        self.assertFalse(any(act == "next" for _, _, act in self.calls))
+        for bad in (False, 0, -1, 1.5, 3601):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Refused, "^explore_budget$"):
+                self.run_explorer(time_budget_seconds=bad)
+        with self.assertRaisesRegex(Refused, "^explore_budget$"):
+            self.run_explorer(fair_branches=1)
+
+    def test_time_budget_during_replay_preserves_frontier_and_closed_prefix(self):
+        now, acknowledged = [0], []
+        source = self.factory("right")
+
+        @contextmanager
+        def right():
+            with source() as peer:
+                original = peer.actions["enter_shop"]
+
+                @contextmanager
+                def receipt():
+                    with original() as window:
+                        yield window
+                    if self.calls.count(("right", "shelf", "enter_shop")) == 2:
+                        now[0] = 2
+
+                peer.actions["enter_shop"] = receipt
+                peer.verify_retained_close = lambda: acknowledged.append(len(self.closed))
+                yield peer
+
+        with patch("compare.monotonic", side_effect=lambda: now[0]):
+            result = explore(self.p, self.factory("left"), right, continuous=True,
+                             time_budget_seconds=2, frontier_hints=(("enter_shop", "show_film"),))
+        self.assertEqual([row["path"] for row in result["results"]], [(), ("enter_shop",)])
+        self.assertEqual(result["results"][-1]["status"], "pass")
+        self.assertEqual(result["status"], "not_run")
+        self.assertEqual(set((row["path"], row["kind"]) for row in result["frontier"]),
+                         {(("enter_attic",), "time_limit"), (("enter_shop", "show_film"), "time_limit")})
+        self.assertEqual(self.closed, ["right", "left"] * 3)
+        self.assertEqual(acknowledged, [4, 6])
+        self.assertFalse(any(act == "show_film" for _, _, act in self.calls))
+
     def test_generated_unseen_route_is_discovered_and_scoped(self):
         r = self.run_explorer()
         self.assertEqual(r["status"], "pass")
@@ -4602,6 +4711,133 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
                 self.assertEqual(report["results"][1]["action_window_status"],"pass")
                 for port in children: port.verify_retained_close()
 
+
+    def test_fair_generated_hy_and_entis_visit_multiple_parents_with_known_difference(self):
+        from hashlib import sha256
+        from generated_explorer_pipe import generated_port
+        from canvas_phase_window import phase_events
+        from test_hy_title_explore import GeneratedControlRPC
+        import hy_title_explore as hy
+        import test_entis_generated_explorer as entis
+        from adapters.hy_port import start_hy_authored_control_identity_port
+
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        for fixture in ("hy", "entis"):
+            with self.subTest(fixture=fixture):
+                if fixture == "hy":
+                    base = hy.title_profile("1" * 40, control_identity=True)
+                    first = "ttitlemenu.btnconfig"
+                    max_edges, max_depth = 6, 2
+                else:
+                    base = load_profile(stream({"schema": 1, "id": "entis_fair_source",
+                        "left": {"adapter": "independent_generated_model", "fingerprint": "entis-fair-model"},
+                        "right": {"adapter": "actual_generated_child", "fingerprint": "entis-fair-fixture"},
+                        "events": {"window.ready": {"fields": {"page": "str"}},
+                                   "action.accepted": {"fields": {"name": "str"}}, **phase_events()},
+                        "route": [{"expect": "window.ready"}]}))
+                    first = "config"
+                    max_edges, max_depth = 4, 3
+                profile = {**base, "id": fixture + "_fair_frontier", "events": {**base["events"],
+                    "fixture.value": {"fields": {"name": "str", "value": "int"}},
+                    "fixture.audio_started": {"fields": {"cue": "str"}},
+                    "fixture.audio_coverage": {"fields": {"status": "str"}}}}
+                owned = []
+
+                class Measured:
+                    # Wrap only the already closed generated receipt; do not
+                    # replace advertised actions, owner lease, or port state.
+                    def __init__(self, peer, side):
+                        self.peer, self.side = peer, side
+                    def __getattr__(self, name):
+                        return getattr(self.peer, name)
+                    @property
+                    def actions(self):
+                        return {action: partial(self.measure, action, callback)
+                                for action, callback in self.peer.actions.items()}
+
+                    @contextmanager
+                    def measure(self, action, callback):
+                        with callback() as receipt:
+                            rows = read_trace(base, self.side, receipt)
+                            t = rows[-1]["t_us"]
+                            first_action = action == first
+                            more = []
+                            if first_action and self.side == "left":
+                                more.append({"event": "fixture.audio_started", "t_us": t, "fields": {"cue": "test"}})
+                            more.append({"event": "fixture.audio_coverage", "t_us": t, "fields": {
+                                "status": "unverified" if first_action and self.side == "right" else "observed"}})
+                            if first_action:
+                                more.append({"event": "fixture.value", "t_us": t, "fields": {
+                                    "name": "test", "value": 7 if self.side == "right" else 5}})
+                            yield stream(self.header, *rows[:-1], *more, rows[-1], {"end": True})
+
+                if fixture == "hy":
+                    title, album1, album2 = ("title", "none"), ("album", "page_1"), ("album", "page_2")
+                    config, song = ("config", "none"), ("song_select", "SR01")
+                    offers = {title: {"ttitlemenu.btnalbum": album1, first: config, "ttitlemenu.btnfreeplay": song},
+                        album1: {"talbummenu.exitbtn": title, "talbummenu.pagebtn2": album2},
+                        album2: {"talbummenu.exitbtn": title},
+                        config: {"tconfigmenu.advbtnnormalset": config, "tconfigmenu.animeoff": config,
+                                 "tconfigmenu.bgmvbtnl": config, "tconfigmenu.btnexit": title},
+                        song: {"tsongselectmenu.btnexit": title}}
+
+                    @contextmanager
+                    def left():
+                        rpc = GeneratedControlRPC(offers)
+                        with patch.object(hy, "foreground_owned_client", return_value=99), \
+                                patch.object(hy, "tap_owned_client", side_effect=rpc.tap), \
+                                patch.object(hy, "sleep"):
+                            waiter = hy.ClosedOfferWaiter()
+                            try:
+                                yield Measured(hy.OriginalControlCatalog(rpc.live(), base, waiter), "left")
+                            finally:
+                                self.assertTrue(waiter.reap_after_close())
+
+                    @contextmanager
+                    def right():
+                        with start_hy_authored_control_identity_port(self.godot, base, game, port_tree="1" * 40,
+                                dfm_source_sha=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest(),
+                                project=project) as peer:
+                            owned.append(peer)
+                            yield Measured(peer, "right")
+
+                    stage = _stage_hy_fixture(self, system="identity_full")
+                else:
+                    @contextmanager
+                    def left():
+                        yield Measured(entis._Reference(base, 1, False, phases=True), "left")
+
+                    @contextmanager
+                    def right():
+                        with generated_port("entis_phases", entis._parse_state, base, 6, []) as peer:
+                            owned.append(peer)
+                            yield Measured(peer, "right")
+
+                    stage = nullcontext((None, None))
+
+                with stage as (project, game):
+                    report = explore(profile, left, right, fair_branches=True, max_edges=max_edges,
+                                     max_depth=max_depth, continuous=True, prepare_right_first=True,
+                                     report_extra_actions=True, prune_unpaired_actions=True,
+                                     aligned_payload_keys={"fixture.value": ("name",)},
+                                     optional_event_domains={"fixture.audio_coverage": ("fixture.audio_started",)})
+                rows = {row["path"]: row for row in report["results"]}
+                self.assertEqual(report["status"], "diff", report)
+                self.assertEqual(len(rows), max_edges + 1, report)
+                self.assertEqual(rows[(first,)]["first"]["kind"], "wrong_payload", report)
+                self.assertEqual(rows[(first,)]["first"]["event"], "fixture.value", report)
+                self.assertEqual(rows[(first,)]["domain_coverage"], {"status": "partial", "entries": [{
+                    "event": "fixture.audio_coverage", "left": "observed", "right": "unverified"}]}, report)
+                self.assertTrue(any(row["kind"] == "edge_limit" for row in report["frontier"]), report)
+                if fixture == "hy":
+                    self.assertEqual({path[0] for path in rows if len(path) == 2}, set(offers[title]), report)
+                    self.assertEqual(len([path for path in rows if len(path) == 2]), 3, report)
+                else:
+                    self.assertEqual({path for path in rows if len(path) == 2},
+                                     {("config", "cancel_request"), ("continue", "cancel_request")}, report)
+                for port in owned:
+                    port.verify_retained_close()
+                    self.assertTrue(port._closed and port.proc.returncode == 0)
 
     def test_actual_generated_hy_and_entis_continue_past_unaligned_optional_fields(self):
         self._walk_generated_optional_fields("unaligned_only")

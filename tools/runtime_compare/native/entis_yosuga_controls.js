@@ -279,7 +279,56 @@
     }
     function keyScriptConsumed(a){return a.downNative&&a.predicate&&a.flushed;}
     function keyReceiptClosed(a){return a.down&&a.up&&keyScriptConsumed(a);}
+    function storyOutputTarget() {
+        const advancing=activeStoryAdvance();
+        if(advancing?.waitRetired&&keyScriptConsumed(advancing)&&!advancing.failed) return advancing;
+        return attempt?.consumed&&attempt.titleFrameRetired&&!attempt.starterRetired&&
+            !attempt.completed&&!attempt.failed ? attempt:null;
+    }
+    function visibleStoryGlyph(state, first) {
+        try {
+            const {sprite,total}=state.story, canvas=sprite+0x118;
+            if(first>=total||total>4096||!native(u32(canvas),0x12c498)||
+                !native(u32(sprite+0x730),0x12c664) || total>u32(sprite+0x73c))return false;
+            const visible=node=>bounded(node,0x58)&&native(u32(u32(node)+0x10),0xb4310)&&
+                !!byte(node+0xc)&&u32(node+0x48)<256;
+            const visited=new Set();
+            let node=canvas;
+            while(node!==state.q){
+                if(visited.size>=16||visited.has(node)||!visible(node))return false;
+                visited.add(node);node=u32(node+8);
+            }
+            if(qOwner(node)!==state.w||!visible(node))return false;
+            const glyphs=u32(sprite+0x734);
+            if(!bounded(glyphs,total*4))return false;
+            // The rendered glyph Sprite is not the input-buffer string.
+            // Inspect only its verified live facet/bitmap header, no pixels.
+            for(let i=first;i<Math.min(total,first+256);++i){
+                const glyph=u32(glyphs+i*4);
+                if(!bounded(glyph,0xc0)||!native(u32(glyph),0x12c434)||
+                   u32(glyph+8)!==canvas||!visible(glyph))continue;
+                const image=u32(glyph+0x14);
+                if(bounded(image,0x20)&&i32(image+0x18)>0&&i32(image+0x1c)>0)return true;
+            }
+            return false;
+        }catch(_){return false;}
+    }
+    function fullyRevealedOutput(state,page) {
+        const story=state.story;
+        return page && page.scope===story.messageGeneration && story.shown &&
+            story.total===page.total && story.revealed===page.total &&
+            page.units===dialogueInputUnits(story.sprite) && visibleStoryGlyph(state,page.first);
+    }
+    function discardStoryOutput(target) {
+        const page=target.page;
+        target.output=null;target.page=null;
+        if(page && target.reveal?.page===page) {
+            target.reveal.invalid=true;target.reveal.ready=false;
+            if(lastPoll?.proof?.page===page){lastPoll=null;invalidate();}
+        }
+    }
     function noteIdle(state) {
+        let proof=null;
         if (state.state.scene!=='title') {
             const advancing=state.story?activeStoryAdvance():null;
             const target=advancing?.waitRetired?advancing:attempt;
@@ -290,8 +339,8 @@
                     frames:state.story?.frames??[state.modalFrame]};
             if (state.story) {
                 // The prompt latch alone is not a new text generation.
-                // Require a real positive same-instance reveal progression
-                // within this wait, never a first already-raised/empty latch.
+                // Require positive same-instance pending -> reveal, or a
+                // closed native output proved before the first ready poll.
                 const {shown,total,revealed}=state.story, prior=target.reveal;
                 if (!total || revealed>total || (prior && (prior.invalid || total!==prior.total || revealed<prior.last ||
                     (shown && revealed!==total) || (prior.ready && !shown)))) {
@@ -301,21 +350,25 @@
                 }
                 if (!prior && !shown && revealed<total)
                     target.reveal={total,last:revealed,ready:false};
+                else if (!prior && fullyRevealedOutput(state,target.page))
+                    target.reveal={total,last:revealed,ready:true,page:target.page};
                 else if (prior) {
                     prior.last=revealed;
-                    prior.ready=shown && revealed===total;
+                    prior.ready=shown && revealed===total &&
+                        (!prior.page || prior.page===target.page&&fullyRevealedOutput(state,prior.page));
                 }
                 if (!target.reveal?.ready) {
                     lastPoll=null; invalidate();
                     target.successorProblem='successor_story_unready'; return;
                 }
+                if(target.reveal.page)proof={target,page:target.reveal.page};
             }
             target.successorProblem=null;
         }
         if (lastPoll && (state.q!==lastPoll.q || state.w!==lastPoll.w ||
             state.ctx!==lastPoll.ctx || state.key!==lastPoll.key ||
             state.starter?.key!==lastPoll.starter?.key)) invalidate();
-        lastPoll={...state,time:Date.now()};
+        lastPoll={...state,proof,time:Date.now()};
     }
     function retireWindow(w) {
         // The complete Window teardown enters with ECX=W, before releasing
@@ -369,6 +422,11 @@
                 attempt.successor.retired=true;invalidate();
             }
             const advancing=activeStoryAdvance();
+            for(const target of [attempt,advancing]){
+                if(target?.page?.ctx===ctx&&target.page.frames.includes(frame) ||
+                    target?.output?.ctx===ctx&&target.output.before.frames.includes(frame))
+                    discardStoryOutput(target);
+            }
             if(advancing?.binding.ctx===ctx&&advancing.successor?.frames.includes(frame)) {
                 advancing.successor.retired=true;invalidate();
             }
@@ -386,6 +444,18 @@
     }
     function lockedSnapshot(message) {
         if (!validTime(lastPoll) || lastPoll.q !== message.q || lastPoll.w !== qOwner(message.q)) return;
+        const proof=lastPoll.proof;
+        if(proof) {
+            // The retained script objects and emitted glyph must still
+            // be live when the fresh owned/locked window view is admitted.
+            const {story,ctx,q}=lastPoll;
+            let fresh=null;
+            try{fresh=dialogueWaitView(ctx,q,story.owner,story.scenario);}catch(_){}
+            if(proof.target.page!==proof.page || !fresh || fresh.key!==story.key ||
+                !fullyRevealedOutput({...lastPoll,story:{...story,...fresh}},proof.page)){
+                lastPoll=null;invalidate();return;
+            }
+        }
         const {offers,coverage} = tree(message.q,lastPoll.state,lastPoll.starter);
         const keyOffer=filterOffer({...lastPoll,hwnd:message.hwnd});
         if (keyOffer) offers.push(keyOffer);
@@ -783,6 +853,57 @@
         } catch (_) {let clean=true;for(const h of hooks)try{h.detach();}catch(_){clean=false;}
             filterAvailable=false;if(!clean)throw Error();}
     }
+    function installStoryOutput() {
+        const vt=BASE+0x12c5a8, hooks=[];
+        try {
+            if(!native(u32(vt+0xb0),0x7f560)||!native(u32(vt+0xb8),0x80fb0)||!native(u32(vt),0x83440)||
+               !matches(BASE+0x7f560,'6aff6839075000')||!matches(BASE+0x80fb0,'83ec105355')||
+               !matches(BASE+0x83440,'568bf1e8f8b9ffff')||!matches(BASE+0x8273b,'ff92b0000000'))return;
+            const listen=(rva,callback)=>hooks.push(Interceptor.attach(ptr(BASE+rva),callback));
+            listen(0x7f560,{
+                onEnter(){
+                    const target=storyOutputTarget();
+                    if(!target||this.returnAddress.toUInt32()!==BASE+0x82741)return;
+                    try{
+                        const ctx=reg(this,'edi'),sprite=reg(this,'ecx');
+                        if(ctx!==attempt.ctx)return;
+                        const before=storyOutputOwner(ctx,attempt.starter,sprite);
+                        if(!before)return;
+                        discardStoryOutput(target);
+                        if(before.shown)return;
+                        const units=dialogueInputUnits(sprite);
+                        if(units===null)return;
+                        target.output=this.submission={target,ctx,sprite,before,units};
+                    }catch(_){}
+                },
+                onLeave(){
+                    const a=this.submission;
+                    if(!a||a.target!==storyOutputTarget()||a.target.output!==a)return;
+                    a.target.output=null;
+                    try{
+                        const after=storyOutputOwner(a.ctx,attempt.starter,a.sprite),units=dialogueInputUnits(a.sprite);
+                        if(!after||after.shown||after.messageGeneration!==a.before.messageGeneration||
+                           units===null||units<=a.units||after.total<=a.before.total||after.total>4096||
+                           after.revealed>after.total)return;
+                        // Closed actual submission, not merely the script
+                        // calling OutputMessage or its text string growing.
+                        a.target.page={scope:after.messageGeneration,ctx:a.ctx,sprite:a.sprite,
+                            frames:after.frames,first:a.before.total,total:after.total,units};
+                    }catch(_){}
+                }
+            });
+            for(const rva of [0x80fb0,0x83440])listen(rva,function(){
+                const sprite=reg(this,'ecx');
+                for(const target of [attempt,activeStoryAdvance()]){
+                    if(target?.page?.sprite===sprite||target?.output?.sprite===sprite)discardStoryOutput(target);
+                }
+            });
+            Interceptor.flush();installed.push(...hooks);
+        }catch(_){
+            let clean=true;for(const hook of hooks)try{hook.detach();}catch(_){clean=false;}
+            if(!clean)throw Error();
+        }
+    }
     function install(path) {
         installStage = 'module';
         try {
@@ -1048,6 +1169,7 @@
             installStage='flush';
             Interceptor.flush();
             installInputFilter();
+            installStoryOutput();
             return 'ready';
         } catch (_) {
             let stage=installStage;
@@ -1108,7 +1230,7 @@
                         a.completed=true;
                         // Retain the independently verified replacement as
                         // the current wait for another ordinary lease.
-                        attempt.successor=next;attempt.storyEpoch=a.nextEpoch;attempt.reveal=a.reveal;
+                        attempt.successor=next;attempt.storyEpoch=a.nextEpoch;attempt.reveal=a.reveal;attempt.page=a.page;
                     }
                 } else if(keyReceiptClosed(a)&&a.modalRetired&&s?.empty&&s.generation!==gen&&s.state.scene==='title'&&
                     s.titleKey===a.scope.titleKey&&s.key!==a.scope.key&&

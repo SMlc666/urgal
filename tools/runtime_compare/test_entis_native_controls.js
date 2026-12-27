@@ -48,6 +48,12 @@ function fixture(opts={}) {
     vt(0x12ac08,{244:0x5c040});
     vt(0x12ad50);
     vt(0x12daa8,{112:0xc6920,132:0xc6b70,136:0xc6c00});
+    if(opts.storyOutput) {
+        vt(0x12c5a8,{0:0x83440,176:0x7f560,184:0x80fb0});
+        vt(0x12c498);vt(0x12c434);
+        for(const [site,hex] of [[0x7f560,'6aff6839075000'],[0x80fb0,'83ec105355'],
+            [0x83440,'568bf1e8f8b9ffff'],[0x8273b,'ff92b0000000']])bytes(B+site,Buffer.from(hex,'hex'));
+    }
     word(B+0x12abbc+0x1c,B+0x46240);
     if(opts.filter) {word(B+0x129664+0x10,B+0x42c0);word(B+0x12b248+0x10,B+0x4c90);word(B+0x129eb0+7*4,B+0x1c5d0);}
     const EXIT=0x132000;
@@ -223,6 +229,50 @@ function fixture(opts={}) {
     function storyReveal(blink,revealed,total) {
         word(0x333000+0x1c,blink?0xffffffff:0);word(0x332000+0x738,total);word(0x332000+0x74c,revealed);
     }
+    const MESSAGE_SPRITE=0x332000, CANVAS=MESSAGE_SPRITE+0x118, GLYPHS=0x342000,
+        FIRST_GLYPH=0x343000, EMITTED_GLYPH=0x344000, GLYPH_IMAGE=0x345000, OUTPUT_FRAME=0x346000;
+    function clearStoryOutput(destructor=false,sprite=MESSAGE_SPRITE) {
+        const hook=destructor?0x83440:0x80fb0;
+        if(hooks.has(hook))site(hook,{ecx:sprite},2);
+    }
+    // Before the idle poll, the native script is in a different wrapper
+    // below the same persistent wait, and the prompt latch is not set.
+    function storyOutput(fault='',q=Q) {
+        const total=fault==='zeroGlyphs'?0:2, before=fault==='onlyOldVisible'?1:0;
+        const header=MESSAGE_SPRITE+0x7d8;
+        const wrapper=storyIndices.get('GetCommand');
+        frame(wrapper,OUTPUT_FRAME,24,0x14502,'MessageFrame::output');
+        word(header,0x529518);
+        word(header+4,before?0x347000:0);
+        word(header+8,before?2:0);word(header+12,before?8:0);
+        storyReveal(fault==='latchAtEntry',before,before);
+        const output=0x7f560;
+        const inv=fault!=='noOutput'&&hooks.has(output)?
+            enter(output,{ecx:fault==='wrongReceiver'?0x349000:MESSAGE_SPRITE,
+                edi:fault==='wrongContext'?ALT_CTX:CTX},[],B+(fault==='wrongCaller'?0x82740:0x82741),2):null;
+        if(fault==='clearDuringOutput')clearStoryOutput();
+        if(fault==='differentWait')frame(storyIndices.get('AdvScreen::hitret'),0x348000,12,0x28345,'AdvScreen::hitret');
+        word(header+4,0x347000);word(header+8,fault==='noInputGrowth'?0:8);word(header+12,16);
+        storyReveal(0,before,total);
+        word(MESSAGE_SPRITE+0x730,0x52c664);word(MESSAGE_SPRITE+0x734,GLYPHS);
+        word(MESSAGE_SPRITE+0x73c,fault==='badVector'?1:8);
+        // Synthetic typed objects, not text or test bitmaps. Verify a
+        // newly emitted glyph, not a previous page's visible remainder.
+        sprite(CANVAS,0x12c498,q,[FIRST_GLYPH,EMITTED_GLYPH],{visible:fault==='hiddenCanvas'?0:1});
+        sprite(FIRST_GLYPH,0x12c434,CANVAS,[],{visible:fault==='onlyOldVisible'?1:0});
+        sprite(EMITTED_GLYPH,0x12c434,fault==='detachedGlyph'?0:CANVAS,[],
+            {visible:fault==='hiddenGlyph'||fault==='onlyOldVisible'?0:1});
+        word(CANVAS+0x48,0);word(FIRST_GLYPH+0x48,0);word(EMITTED_GLYPH+0x48,fault==='transparentGlyph'?256:0);
+        word(GLYPHS,FIRST_GLYPH);word(GLYPHS+4,EMITTED_GLYPH);
+        word(FIRST_GLYPH+0x14,GLYPH_IMAGE);word(EMITTED_GLYPH+0x14,GLYPH_IMAGE);
+        word(GLYPH_IMAGE+0x18,fault==='emptyBitmap'?0:9);word(GLYPH_IMAGE+0x1c,10);
+        if(inv&&fault!=='openOutput')leave(output,inv);
+        // Restore the actual independently closing GetCommand callback.
+        frame(wrapper,STORY_WRAP,24,0x14c9d,'GetCommand');
+        if(fault==='differentWait')word(FRAMES+storyIndices.get('AdvScreen::hitret')*4,WAIT);
+        storyReveal(1,total,total);
+    }
+    function hideStoryOutput(){word(EMITTED_GLYPH+0xc,0);}
     // Generated actual native filter objects and ordinary callback path.
     // No authored game input.xml is read by this fixture.
     const FILTER=0x380000, NF=FILTER+0x1c, RF=0x381000, BANK_ARRAY=0x382000,
@@ -422,6 +472,7 @@ function fixture(opts={}) {
         return rpc.controlsresult(before.generation);
     }
     return {rpc,word,ready,move,down,up,accept,snap,msg,poll,scene,storyScene,storyReveal,
+        storyOutput,clearStoryOutput,hideStoryOutput,
         nativeFilter,filterGet,filterEvent,filterFlush,afterFilterPoll,afterStoryPoll,
         mutateFilter:()=>site(0x6f10,{ecx:NF}),filterClose:()=>site(0x50b20,{ecx:FILTER}),
         openCallback,closeCallback,pollHelper,copyback,ALT_CTX,ALT_W,ALT_Q,ALT_HWND,
@@ -850,6 +901,40 @@ for (const fault of ['badStarting','badLoop','badHit','badWait','badCall','badOr
     assert.notEqual(f.rpc.controlsresult(gen),'accepted',fault);
     assert.equal(f.snap(),null,fault);
 }
+// A normal source-attested output may complete before the first empty
+// native poll. No synthetic pending sample is inserted before it.
+for(const lexical of [false,true])for(const distinct of [false,true]) {
+    const f=fixture({story:true,storyOutput:true,action:'new_game',titleLexical:lexical}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene({lexical,hitReturn:0x81234});
+    if(distinct)f.newModalOwner();
+    f.storyOutput('',distinct?f.ALT_Q:Q);
+    f.afterStoryPoll({distinct,lock:false});
+    assert.equal(f.rpc.controlsresult(gen),'successor_poll_only','closed fast native output');
+    assert.equal(f.snap(),null);
+    if(distinct)f.modalMessage();else f.msg(0xf);
+    assert.equal(f.rpc.controlsresult(gen),'accepted');
+    assert.deepEqual(f.snap().state,{scene:'story_wait',modal_depth:0,modal_kind:'none'});
+}
+for(const fault of ['noOutput','openOutput','zeroGlyphs','noInputGrowth','latchAtEntry','wrongCaller',
+    'wrongContext','wrongReceiver','differentWait','badVector','hiddenCanvas','hiddenGlyph','transparentGlyph',
+    'emptyBitmap','detachedGlyph','onlyOldVisible','clearDuringOutput','clearRecycled','destroyRecycled',
+    'waitRecycled','clearAfterPoll','hideAfterPoll','installUnavailable']){
+    const f=fixture({story:true,storyOutput:true,action:'new_game',
+        attachFailure:fault==='installUnavailable'?0x83440:undefined}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();
+    f.storyOutput(fault);
+    if(fault==='clearRecycled'||fault==='destroyRecycled')f.clearStoryOutput(fault==='destroyRecycled');
+    if(fault==='waitRecycled') {
+        f.retireStoryFrame('AdvScreen::hitret');
+        f.storyScene();f.storyReveal(1,2,2);
+    }
+    f.afterStoryPoll({lock:false});
+    if(fault==='clearAfterPoll')f.clearStoryOutput();
+    if(fault==='hideAfterPoll')f.hideStoryOutput();
+    f.msg(0xf);
+    assert.notEqual(f.rpc.controlsresult(gen),'accepted',fault);
+    assert.equal(f.snap(),null,fault);
+}
 for(const fault of ['noTitleLeave','retiredStarting','retiredWait','badLexical']) {
     const f=fixture({story:true,action:'new_game',titleLexical:true}),gen=consumeTitle(f,'new_game');
     if(fault!=='noTitleLeave')f.retireScript('title');
@@ -945,11 +1030,13 @@ for(const fault of ['wrongKey','wrongReceiver','wrongTranslation','noWrite','noC
     if(fault==='wrongTitle') {f.replaceTitle();f.poll();f.msg(0xf);}
     assert.notEqual(f.rpc.controlsresult(view.generation),'accepted',fault);
 }
-function currentStoryFilter({key='enter',lexical=false,distinct=false,...opts}={}) {
-    const f=fixture({story:true,filter:true,action:'new_game',titleLexical:lexical}),gen=consumeTitle(f,'new_game');
+function currentStoryFilter({key='enter',lexical=false,distinct=false,fastOutput=false,...opts}={}) {
+    const f=fixture({story:true,filter:true,storyOutput:fastOutput,action:'new_game',titleLexical:lexical}),gen=consumeTitle(f,'new_game');
     f.retireScript('title');f.storyScene({lexical});
     if(distinct)f.newModalOwner();
-    f.afterStoryPoll({distinct});f.storyReveal(1,12,12);f.afterStoryPoll({distinct});
+    if(fastOutput)f.storyOutput('',distinct?f.ALT_Q:Q);
+    else {f.afterStoryPoll({distinct});f.storyReveal(1,12,12);}
+    f.afterStoryPoll({distinct});
     assert.equal(f.rpc.controlsresult(gen),'accepted');
     f.nativeFilter({storyInput:true,key,lexical,distinct,...opts});
     f.filterGet(0,opts);f.afterStoryPoll();
@@ -987,6 +1074,27 @@ for(const key of ['enter','space'])for(const lexical of [false,true])for(const d
         assert.deepEqual(f.snap().offers,[]);
         f.filterGet(0);f.afterStoryPoll();
     }
+}
+// The fast output witness also follows ordinary Advance through two
+// genuinely retired native waits, even with identical frame addresses.
+for(const [key,distinct] of [['enter',false],['space',true]]) {
+    const f=currentStoryFilter({key,distinct,lexical:true,fastOutput:true});
+    for(let step=0;step<2;++step) {
+        const gen=beginAdvance(f,key);issueAdvance(f,gen);
+        f.retireStoryFrame('AdvScreen::hitret');f.storyScene({lexical:true});
+        f.storyOutput('',distinct?f.ALT_Q:Q);
+        f.afterStoryPoll({distinct,lock:false});
+        assert.equal(f.rpc.controlsresult(gen),'successor_poll_only');
+        f.afterStoryPoll({distinct});
+        assert.equal(f.rpc.controlsresult(gen),'accepted');
+        f.filterGet(0);f.afterStoryPoll({distinct});
+        assert.deepEqual(f.snap().offers,[{name:'advance',key}]);
+    }
+}
+{
+    const f=currentStoryFilter({fastOutput:true}),gen=beginAdvance(f);issueAdvance(f,gen);
+    f.storyScene();f.storyOutput();f.afterStoryPoll();
+    assert.notEqual(f.rpc.controlsresult(gen),'accepted','cannot replace old wait without its native Leave');
 }
 for(const fault of ['wrongKey','alias','duplicate','noMap','wrongIndex','wrongBranch','noPredicate','retireAfterRead','foreignScope']) {
     const f=currentStoryFilter({lexical:true,[fault]:true});

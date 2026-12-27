@@ -121,6 +121,7 @@ run_generated_lane entis_rhythm \
     test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_preserve_independent_known_payload \
     test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_keep_known_domain_with_wholly_unknown_peer \
     test_compare.ReplayTypedLiveGeneratedTests.test_actual_generated_hy_and_entis_keep_complete_repeated_ordered_domain_difference \
+    test_compare.ReplayTypedLiveGeneratedTests.test_fair_generated_hy_and_entis_visit_multiple_parents_with_known_difference \
     test_entis_generated_explorer.EntisGeneratedOwnedExplorerTests \
     test_entis_generated_explorer.EntisGeneratedVisualPacketTests \
     test_entis_generated_explorer.EntisGeneratedVisualExplorerTests \

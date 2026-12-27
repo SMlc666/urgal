@@ -19,7 +19,7 @@ from compare_hy_first_l_frames import (TraceError, analyze as analyze_canvas, bo
                                        compare as compare_canvas, validate as validate_canvas)
 from compare_hy_rhythm_receipts import _trace as receipt_trace, compare_receipts
 from compare import (
-    EXPLORE_REASONS, Refused, _discovery_view, _header, _read_action_trace, _state_key, explore,
+    EXPLORE_REASONS, MAX_EXPLORE_DEPTH, MAX_EXPLORE_EDGES, Refused, _discovery_view, _header, _read_action_trace, _state_key, explore,
     load_profile, accepted_action, leased_action, _stream,
 )
 from native.hy_sr_canvas import NATURAL_OPTICS_UNMATCHED
@@ -120,6 +120,12 @@ _CONTROL_POINT_REFUSALS = frozenset((
     "arm_point_moved", "scope_lost", "pump_unclosed", "armed_binding_lost",
     "watch_expired", "arm_close_read_error",
 ))
+# Finite, passive root queue and bridge phases. These are refusal
+# evidence only; they cannot make any action pass or imply physical input.
+_CONTROL_EDGE_PHASES = frozenset(("unavailable", "not_seen", "entered", "consumed", "unconsumed", "mismatch", "multiple"))
+_CONTROL_CAPTURE_PHASES = frozenset(("not_seen", "unverified", "chain", "flat", "changed"))
+_CONTROL_BRIDGE_PHASES = frozenset(("not_seen", "entered", "returned", "lease_refused", "binding_refused", "multiple"))
+_CONTROL_CLICK_REFUSALS = frozenset(("scope_lost", "pump_unclosed", "armed_binding_lost", "watch_expired"))
 # The raw native view already proves a published ordinary button, its
 # exact typed front form and a live callback binding. A separate safety
 # boundary excludes external ranking, quit and host display changes even
@@ -318,7 +324,24 @@ class OriginalControlCatalog:
         story = identity in _STORY_IDS
         status = "native_advance_observed" if story else "native_click_observed"
         successor = "observed" if story else "unobserved"
-        got = self._wait_rpc("control_click_result", timeout=WAIT_TIMEOUT if story else 4)
+        got = self._wait_rpc("control_click_result", *(() if story else (True,)),
+                             timeout=WAIT_TIMEOUT if story else 4)
+        if not story and type(got) is dict and "refused" in got:
+            if (got.keys() != {"id", "generation", "refused", "down", "capture", "up", "bridge"}
+                    or type(got["generation"]) is not int or got["generation"] != generation
+                    or got["id"] != identity
+                    or any(type(got[k]) is not str or got[k] not in allowed for k, allowed in (
+                        ("refused", _CONTROL_CLICK_REFUSALS), ("down", _CONTROL_EDGE_PHASES),
+                        ("up", _CONTROL_EDGE_PHASES), ("capture", _CONTROL_CAPTURE_PHASES),
+                        ("bridge", _CONTROL_BRIDGE_PHASES)))):
+                self._control_refused("control_click_result", "invalid", "explore_action_receipt")
+            # A small count per real discovered identity and terminal phase,
+            # not a stream of arbitrary target events or native addresses.
+            failures = self.diagnostic.setdefault("control_click_failures", {})
+            key = identity + ":" + "/".join(got[k] for k in ("refused","down","capture","up","bridge"))
+            if key in failures or len(failures) < 96:
+                failures[key] = min(65535, failures.get(key, 0) + 1)
+            self._control_refused("control_click_result", got["refused"])
         if (type(got) is not dict or got.keys() != {"id", "generation", "status", "host_attributed", "successor"}
                 or type(got["generation"]) is not int or got["generation"] != generation
                 or got["id"] != identity or got["status"] != status
@@ -1112,8 +1135,21 @@ def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         pair.clear()
 
 
+def _control_explore_budget(expanded):
+    if type(expanded) is not bool:
+        raise Refused("scope_unverified")
+    if not expanded:
+        return {"max_edges": 8, "max_depth": 3}
+    # Existing owner-only private Release job has 55 minutes. Stop starting
+    # pairs/replay/retained actions at 20 minutes of exploration, reserving
+    # ample time for independently bounded startup, an in-flight action,
+    # closure, collection, and the existing job setup.
+    return {"max_edges": MAX_EXPLORE_EDGES, "max_depth": MAX_EXPLORE_DEPTH,
+            "fair_branches": True, "time_budget_seconds": 20 * 60}
+
+
 def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, control_catalog=False, control_identity=False,
-            opening_skip=False):
+            opening_skip=False, expanded_exploration=False):
     installed = root / "native/bin/windows/urgal_native.dll"
     diagnostic = {"title_candidates": [], "unsupported_in_scope": [], "action": None,
                   "owned_close_completed": False}
@@ -1142,7 +1178,9 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
             raise Refused("unsupported_fingerprint")
         tree = receipt.strip().decode("ascii", errors="replace")
         control_catalog = control_catalog or control_identity
-        if opening_skip and not control_identity:
+        if (opening_skip and not control_identity
+                or type(expanded_exploration) is not bool
+                or expanded_exploration and not (control_identity and opening_skip)):
             raise Refused("scope_unverified")
         if control_catalog and natural_reference is not None:
             raise Refused("scope_unverified")
@@ -1191,11 +1229,12 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
                              partial(start_hy_authored_pointer_port, godot, profile, game,
                                      port_tree=tree, project=root, diagnostic=True,
                                      album_entry=True, rhythm_entry=True))
+            budget = _control_explore_budget(expanded_exploration)
+            if expanded_exploration:
+                diagnostic["exploration_budget"] = budget
             report = explore(profile, left_factory, partial(_guarded_port, right_factory, diagnostic, progress),
-                             # Initial 55-minute dispatch budget; the shared
-                             # explorer still chooses actions and reports its frontier.
-                             max_edges=8, max_depth=3, prepare_right_first=True, continuous=True,
-                             report_extra_actions=True, prune_unpaired_actions=True)
+                             prepare_right_first=True, continuous=True,
+                             report_extra_actions=True, prune_unpaired_actions=True, **budget)
             code = {"pass": 0, "diff": 1}.get(report["status"], 2)
         else:
             pair = {}
@@ -1256,13 +1295,18 @@ def main():
     modes.add_argument("--control-catalog", action="store_true")
     modes.add_argument("--control-identities", action="store_true")
     parser.add_argument("--dismiss-startup-opening", action="store_true")
+    parser.add_argument("--expanded-exploration", action="store_true",
+                        help="Opt in to fair original-led exploration within the existing private Release job budget")
     args = parser.parse_args()
     if args.dismiss_startup_opening and not args.control_identities:
         parser.error("--dismiss-startup-opening requires --control-identities")
+    if args.expanded_exploration and not (args.control_identities and args.dismiss_startup_opening):
+        parser.error("--expanded-exploration requires --control-identities and --dismiss-startup-opening")
     result, code = outcome(*(getattr(args, name) for name in ("game", "godot", "run", "codec")),
                            natural_reference=args.natural_reference_reader,
                            control_catalog=args.control_catalog, control_identity=args.control_identities,
-                           opening_skip=args.dismiss_startup_opening)
+                           opening_skip=args.dismiss_startup_opening,
+                           expanded_exploration=args.expanded_exploration)
     print(json.dumps(result, separators=(",", ":")), flush=True)
     # The dedicated Windows CLI owns and has closed its capture sessions;
     # Frida native provider shutdown is not a game cleanup witness.

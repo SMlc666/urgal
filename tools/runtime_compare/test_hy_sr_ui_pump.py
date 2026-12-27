@@ -22,6 +22,7 @@ const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]};
 let tear, hook, click, controlClick, controlMove, storyRelease, vmDispatch, timerId=0, clock=10000;
+const controlPointers={};
 const rhythmHooks=new Map();
 if (sample.traceReads) out.reads=[];
 const timers = new Map();
@@ -62,6 +63,12 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
             vmDispatch=callbacks;
         } else if (site===0x4d82e4) {
             controlMove=callbacks;
+        } else if (site===0x4d8408 || site===0x4d8800) {
+            const kind=site===0x4d8408?'down':'up';
+            if (sample.pointerAttach===kind+'_throw') throw Error('private pointer attach fault');
+            if (sample.pointerAttach===kind+'_missing') return null;
+            controlPointers[kind]=callbacks;
+            return {detach(){delete controlPointers[kind];(out.pointerDetached??=[]).push(kind);}};
         } else if (site===0x4d4b20) {
             controlClick=callbacks;
         } else if (site===0x443070) {
@@ -78,7 +85,8 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
     },flush(){
         if (sample.rhythmView && !controlClick && rhythmHooks.size && ['flush_throw','detach_throw'].includes(sample.rhythmFault))
             throw Error('private optional rhythm flush');
-        if ((sample.pumpFlushThrows && hook) || (sample.clickFlush && click)) throw Error('private flush error');
+        if ((sample.pumpFlushThrows && hook) || (sample.clickFlush && click)
+            || (sample.pointerFlush && Object.keys(controlPointers).length && !hook)) throw Error('private flush error');
     }},
     Process:{platform:sample.platform,arch:sample.arch,
              findRangeByAddress:()=>{
@@ -163,7 +171,7 @@ if (out.ready) for (const call of sample.calls) {
         load(move.between || []);
         if (!move.unclosed) controlMove.onLeave.call(invocation,ptr(move.consumed===false?0:1));
     }
-    for (const control of call.controlClicks || []) {
+    function controlClickEvent(control) {
         load(control.before || []);
         const invocation = {context:{eax:ptr(control.sender),esp:ptr(control.esp)},
             threadId:control.thread, returnAddress:ptr(control.caller)};
@@ -171,6 +179,19 @@ if (out.ready) for (const call of sample.calls) {
         load(control.between || []);
         if (!control.unclosed) controlClick.onLeave.call(invocation);
     }
+    for (const edge of call.controlEdges || []) {
+        load(edge.before || []);
+        const xy=Buffer.alloc(8);xy.writeInt32LE(edge.y,0);xy.writeInt32LE(edge.x,4);
+        load([[edge.esp+4,[...xy]]]);
+        const callback=controlPointers[edge.kind], invocation={
+            context:{eax:ptr(edge.root),edx:ptr(edge.button),esp:ptr(edge.esp)},
+            threadId:edge.thread,returnAddress:ptr(edge.caller)};
+        callback.onEnter.call(invocation);
+        load(edge.between || []);
+        for (const control of edge.clicks || []) controlClickEvent(control);
+        if (!edge.unclosed) callback.onLeave.call(invocation,ptr(edge.consumed===false?0:1));
+    }
+    for (const control of call.controlClicks || []) controlClickEvent(control);
     for (const [callbacks, occurrences] of [[storyRelease,call.storyReleases],[vmDispatch,call.dispatches]]) {
         for (const event of occurrences || []) {
             load(event.before || []);
@@ -2240,10 +2261,14 @@ class HyTitleActionHostTests(unittest.TestCase):
 
 # Two unrelated generated Delphi receiver types; the first has two fields
 # sharing an actual method address. No stock form or EXE enters this test.
-_CTL = (0x4d4b20, 0x4dc0b4, 0x4d88d0, 0x4d8d6f, 0x4d82e4, 0x416d55)
+_CTL = (0x4d4b20, 0x4dc0b4, 0x4d88d0, 0x4d8d6f, 0x4d82e4, 0x416d55,
+        0x4d8408, 0x4d8800, 0x416d72, 0x416d93)
 _CTL_BYTES = [bytes.fromhex(k) for k in (
     '536683b8b2000000007410', '8a904801000084d27405e85d8affff', 'ff5230', 'ff5230', '558bec83c4f0535657',
-    '8b55b8528b4dd88b81d80400008b4db48a55bce877150c00')]
+    '8b55b8528b4dd88b81d80400008b4db48a55bce877150c00',
+    '558bec81c434feffff535657','558bec81c42cfeffff535657',
+    '8b45b4508b55b8528b4dd88b81d80400008a4dbc8a55bde87a160c00',
+    '8b45b4508b55b8528b4dd88b81d80400008a4dbc8a55bde8511a0c00')]
 FORM_A, FORM_B, FORM_PANEL_B, CTRL_ON_B, FORM_B_MEMBERS = range(0x730000, 0x735000, 0x1000)
 VMT_A, VMT_B = 0x58d000, 0x58e000
 SHARED_HANDLER, OTHER_HANDLER = 0x421000, 0x421100
@@ -2301,6 +2326,11 @@ def _ctl_move(x, y, **overrides):
     return dict(dict(root=ROOT,x=x,y=y,esp=STACK+0x80,caller=0x416D6D,thread=17),**overrides)
 
 
+def _ctl_edge(kind, x=70, y=51, **overrides):
+    return dict(dict(kind=kind,root=ROOT,x=x,y=y,esp=STACK+0x100,button=0,
+                     caller={'down':0x416d8e,'up':0x416daf}[kind],thread=17),**overrides)
+
+
 def _ctl_pump(*rows, clicks=(), moves=None, during=(), afterClick=(), **knobs):
     if moves is None:
         # The historical fixture marked an intended move with two rendered
@@ -2337,7 +2367,7 @@ class HyControlCatalogTests(unittest.TestCase):
             _ctl_pump((STACK+4,u32(0x4d8d72)), clicks=(_ctl_click(CTRL_ON_B),)),
             _ctl_rpc('controlClickResult'))
         self.assertTrue(got['ready'])
-        self.assertEqual(got['sites'], [0x4d4b20,0x4d82e4,PUMP])
+        self.assertEqual(got['sites'], [0x4d4b20,0x4d82e4,0x4d8408,0x4d8800,PUMP])
         self.assertEqual(got['messages'], [])
         self.assertEqual(got['returns'], [True,
             {'generation':1,'candidates':['tfixturea.alpha','tfixturea.beta'],'catalog_complete':False},
@@ -2554,6 +2584,75 @@ class HyControlCatalogTests(unittest.TestCase):
                 got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,
                     altered,_ctl_rpc('controlClickResult'),rows=init,projection=True)
                 self.assertEqual(got['returns'][-2:],[True,None],got)
+
+    def test_closed_click_phase_is_passive_and_refusal_is_finite(self):
+        for shape in ('chain','flat'):
+            with self.subTest(shape=shape):
+                init,watch,hover,held,clear,down,up,_=self._held_title_episode(shape)
+                down=dict(down,controlEdges=[_ctl_edge('down',between=held)])
+                up=dict(up,controlEdges=[_ctl_edge('up',clicks=up['controlClicks'])],controlClicks=[])
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,up,
+                    _ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+                self.assertEqual(got[-1],{'id':'ttitlemenu.btnstart','generation':1,
+                    'status':'native_click_observed','host_attributed':False,'successor':'unobserved'})
+                # The ordinary native root Up actually returned but never
+                # called the bridge. This differs from a missing input edge.
+                no_bridge=dict(up,controlEdges=[_ctl_edge('up',between=clear)])
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,no_bridge,
+                    {'advance':4001},_ctl_pump(),_ctl_rpc('controlClickResult'),
+                    _ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+                expected={'id':'ttitlemenu.btnstart','generation':1,'refused':'watch_expired',
+                          'down':'consumed','capture':shape,'up':'consumed','bridge':'not_seen'}
+                self.assertEqual(got[-2:],[None,expected],got)
+                # Unrelated recursive/foreign path does not count as the
+                # ordinary root release; no successful receipt is invented.
+                mismatch=dict(no_bridge,controlEdges=[_ctl_edge('up',x=69,between=clear)])
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,mismatch,
+                    {'advance':4001},_ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+                self.assertEqual(got[-1],dict(expected,up='mismatch'),got)
+                recursive=dict(no_bridge,controlEdges=[_ctl_edge('up',caller=0x4d892d,between=clear)])
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,recursive,
+                    {'advance':4001},_ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+                self.assertEqual(got[-1],dict(expected,up='not_seen'),got)
+                foreign=dict(up,controlEdges=[_ctl_edge('up',clicks=[_ctl_click(FREE,before=clear)])])
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,foreign,
+                    _ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+                self.assertEqual(got[-1],dict(expected,refused='pump_unclosed',bridge='binding_refused'),got)
+                open_bridge=dict(up,controlEdges=[_ctl_edge('up',clicks=[_ctl_click(START,before=clear,unclosed=True)])])
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,open_bridge,
+                    _ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+                self.assertEqual(got[-1],dict(expected,refused='pump_unclosed',bridge='entered'),got)
+                # Invalid capture with no bridge is distinct from no down.
+                invalid=dict(down,controlEdges=[_ctl_edge('down',between=clear)],between=clear+((HYP+0x388,u32(0)),))
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),invalid,no_bridge,
+                    {'advance':4001},_ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+                self.assertEqual(got[-1],dict(expected,capture='unverified'),got)
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),
+                    {'advance':4001},_ctl_rpc('controlClickResult',True),rows=init,projection=True)['returns']
+                self.assertEqual(got[-1],dict(expected,down='not_seen',capture='not_seen',up='not_seen'),got)
+
+    def test_optional_pointer_attach_failure_leaves_original_bridge_usable(self):
+        init,watch,hover,held,clear,down,up,_=self._held_title_episode()
+        for settings,mutation,detached in (
+                ({},[(0x4d8408,[0])],[]), ({},[(0x416d93,[0])],[]),
+                ({'pointerAttach':'down_missing'},[],[]), ({'pointerAttach':'down_throw'},[],[]),
+                ({'pointerAttach':'up_missing'},[],['down']),({'pointerAttach':'up_throw'},[],['down']),
+                ({'pointerFlush':True},[],['down','up'])):
+            with self.subTest(settings=settings,mutation=mutation):
+                def sample(*steps):
+                    return run(*steps,controls=True,controlProjection=True,
+                               rows=_ctl_sample()+list(init)+mutation,**settings)
+                out=sample(*watch,hover,_ctl_rpc('controlHit',1),down,up,_ctl_rpc('controlClickResult',True))
+                self.assertTrue(out['ready'],out)
+                self.assertEqual(out.get('pointerDetached',[]),detached,out)
+                self.assertEqual(out['returns'][-1],{'id':'ttitlemenu.btnstart','generation':1,
+                    'status':'native_click_observed','host_attributed':False,'successor':'unobserved'})
+                no_bridge=dict(up,controlClicks=[],between=clear+((HYP+0x388,u32(0)),))
+                out=sample(*watch,hover,_ctl_rpc('controlHit',1),down,no_bridge,
+                           {'advance':4001},_ctl_rpc('controlClickResult',True))
+                self.assertEqual(out['returns'][-1],{'id':'ttitlemenu.btnstart','generation':1,
+                    'refused':'watch_expired','down':'unavailable','capture':'chain',
+                    'up':'unavailable','bridge':'not_seen'},out)
 
     def test_wrong_sender_stack_thread_or_unclosed_receipt(self):
         for event in (
@@ -3104,7 +3203,7 @@ class HyStoryCatalogTests(unittest.TestCase):
                 got=self.run_catalog(*self.title_to_story(),*self.watch_story(),self.release_dispatch(same_pc=same_pc),
                     _ctl_rpc('controlClickResult'),_ctl_pump(),_ctl_rpc('controlClickResult'),
                     _ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'))
-                self.assertEqual(got['sites'],[0x424b14,0x436acc,0x4d4b20,0x4d82e4,PUMP])
+                self.assertEqual(got['sites'],[0x424b14,0x436acc,0x4d4b20,0x4d82e4,0x4d8408,0x4d8800,PUMP])
                 self.assertEqual(got['messages'],[])
                 r=got['returns']
                 self.assertEqual(r[1]['state'],{'scene':'title','selection':'none'})

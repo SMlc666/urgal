@@ -1624,7 +1624,7 @@ class GeneratedControlRPC:
         assert wait_ms is None or 1 <= wait_ms <= 1500
         return self.fault != "hit" and self.armed is not None and self.armed[0] == generation
 
-    def control_click_result(self):
+    def control_click_result(self, diagnose=False):
         return self.clicked
 
     def tap(self, pid, *, size, point, expected_window, recheck, uncoalesced_move, before_press, before_release):
@@ -1671,6 +1671,13 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                 yield adapter.OriginalControlCatalog(rpc.live(), self.profile, waiter, diagnostic=diagnostic)
             finally:
                 self.assertTrue(waiter.reap_after_close())
+
+    def test_expanded_live_budget_is_opt_in_and_preserves_default(self):
+        self.assertEqual(adapter._control_explore_budget(False), {"max_edges": 8, "max_depth": 3})
+        self.assertEqual(adapter._control_explore_budget(True), {"max_edges": 64, "max_depth": 8,
+                         "fair_branches": True, "time_budget_seconds": 1200})
+        with self.assertRaises(Refused):
+            adapter._control_explore_budget(1)
 
     def test_raw_profile_is_explicit_and_rejects_unmatched_adapter_or_media(self):
         raw = adapter.title_profile("1" * 40, control_identity=True)
@@ -2203,6 +2210,31 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                 self.assertEqual(diagnostic["control_refusals"], {"control_point_" + label: 1})
                 self.assertEqual(rpc.clicks, [])
                 self.assertNotIn("native_click_observed", diagnostic)
+
+    def test_native_click_terminal_phases_are_generation_bound_and_never_count_as_click(self):
+        reply = dict(id="ttitlemenu.btnalbum", generation=1, refused="watch_expired",
+                     down="consumed",capture="flat",up="consumed",bridge="not_seen")
+        cases = [reply] + [dict(reply, **mutation) for mutation in (
+            {"generation": True},{"generation":2},{"id":"ttitlemenu.btnstart"},
+            {"down":"native address"},{"capture":[]},{"up":"unknown"},
+            {"bridge":"unknown"},{"refused":"other"},{"pointer":1234})]
+        for index,value in enumerate(cases):
+            with self.subTest(value=value):
+                rpc, diagnostic=GeneratedControlRPC(self.offers), {}
+                with self.session(rpc,diagnostic) as left, patch.object(
+                        rpc,"control_click_result",side_effect=lambda diagnose=False: value if diagnose else None):
+                    with self.assertRaisesRegex(Refused,"^"+("explore_view" if index==0 else "explore_action_receipt")+"$"), left.actions["album"]():
+                        self.fail("native phase must not count as success")
+                self.assertEqual(rpc.clicks,["ttitlemenu.btnalbum"])
+                self.assertNotIn("native_click_observed",diagnostic)
+                self.assertNotIn("fresh_successor_observed",diagnostic)
+                self.assertEqual(diagnostic["control_refusals"],
+                    {"control_click_result_"+("watch_expired" if index==0 else "invalid"):1})
+                if index==0:
+                    self.assertEqual(diagnostic["control_click_failures"],{
+                        "ttitlemenu.btnalbum:watch_expired/consumed/flat/consumed/not_seen":1})
+                else:
+                    self.assertNotIn("control_click_failures",diagnostic)
 
     def test_wrong_receipt_hit_or_unprojected_successor_never_accept(self):
         for fault in ("hit", "sender", "receipt_generation", "unknown_successor", "stale_successor"):

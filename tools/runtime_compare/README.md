@@ -98,6 +98,19 @@ are limited to admitted reference branches and declared signals, not all
 possible paths, renderer parity or real-time cadence. Port-only actions
 are not independently explored.
 
+The optional `fair_branches` scheduler keeps breadth-first depth but
+alternates already discovered parents, so one large control catalog
+cannot exhaust the run before other parents' children are visited. A
+bounded tuple of prior `frontier_hints` prioritizes only paths and
+prefixes freshly discovered by this run: it supplies no new offer,
+prior acceptance, command, state, or trusted replay checkpoint. Existing
+strict prefix replay and retained close checks still apply. An optional
+monotonic `time_budget_seconds` stops new pairs and ordinary replay or
+retained actions after the budget, finishing the current operation and
+teardown without certifying an interrupted replay. Unvisited paths are
+reported as `time_limit`, not pass. This is a start budget, not a process
+timeout; leave separate time for bounded adapter operations and cleanup.
+
 Trusted harnesses may opt in with `report_event_counts=True`. For a fully
 closed differing action with both sides independently ready at the same
 settled state, the additional `event_count_diffs` lists up to eight unequal
@@ -1177,7 +1190,7 @@ require one additional shared observer on that engine.
 
 ### Native Hy control exploration
 
-The existing `hy-sr-title-explore` Windows owner/main dispatch now uses the same shared `explore` interface for live Hy native controls and the retained Godot Album/selector/session catalog. The live catalog selects canonical raw control identities by default for the exact verified Hy private Release source; the prior exact-cache invocation retains its legacy reference-reader diagnostic. No Drive fallback; other title/census and measurement profiles retain their existing source restrictions. The initial dispatch uses an eight-edge, depth-three shared explorer budget (any remaining routes are reported as frontier), not a fixed route. The Hy-specific projector recognizes only currently attached typed front forms and independent state fields. Candidate IDs derive from the live native tree and published field bindings, not fixed coordinates or a chosen menu route. Each callback lease is current-generation only, requires fresh native hit and observed ordinary release/click, and closes on a fresh independently projected successor. Unpaired resolved field IDs remain explicitly unsupported on the frontier, while live buttons with unresolved or ambiguous native bindings are not individually enumerated yet; the catalog remains incomplete. Quit and external ranking are never automatically activated. An unknown successor is not a pass. The shared explorer compares semantic action and state only in this lane. Physical host attribution, media/timing and complete catalog parity remain unverified.
+The existing `hy-sr-title-explore` Windows owner/main dispatch now uses the same shared `explore` interface for live Hy native controls and the retained Godot Album/selector/session catalog. The live catalog selects canonical raw control identities by default for the exact verified Hy private Release source; the prior exact-cache invocation retains its legacy reference-reader diagnostic. No Drive fallback; other title/census and measurement profiles retain their existing source restrictions. The ordinary dispatch uses an eight-edge, depth-three shared explorer budget, not a fixed route. The same owner/main private Release lane may set the existing `owned_extended_continuation=true` switch to explore up to 64 edges and eight levels with fair parent breadth and a 20-minute exploration start budget inside the existing 55-minute job. Its default and earlier exact-cache Godot-only continuation mode are unchanged. All remaining routes stay explicit in the frontier; no selected game control or additional capture workflow is introduced. The Hy-specific projector recognizes only currently attached typed front forms and independent state fields. Candidate IDs derive from the live native tree and published field bindings, not fixed coordinates or a chosen menu route. Each callback lease is current-generation only, requires fresh native hit and observed ordinary release/click, and closes on a fresh independently projected successor. Unpaired resolved field IDs remain explicitly unsupported on the frontier, while live buttons with unresolved or ambiguous native bindings are not individually enumerated yet; the catalog remains incomplete. Quit and external ranking are never automatically activated. An unknown successor is not a pass. The shared explorer compares semantic action and state only in this lane. Physical host attribution, media/timing and complete catalog parity remain unverified.
 
 ### Actual Siglus paired semantic run
 
