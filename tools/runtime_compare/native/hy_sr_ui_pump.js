@@ -434,7 +434,7 @@ rpc.exports = {
         return includeProbe === true ? {...evidence, probe: observed.probe, hit: observed.hit} : evidence;
     },
     requestControlView(expected = null) { return controlCatalog?.request(expected) === true; },
-    controlView() { return controlCatalog?.view() ?? null; },
+    controlView(diagnose=false) { return controlCatalog?.view(diagnose) ?? null; },
     watchControlClick(generation, id) { return controlCatalog?.watch(generation, id) === true; },
     controlPoint(generation,waitMs=null) { return controlCatalog?.point(generation,waitMs) ?? null; },
     controlHit(generation,waitMs=null) { return controlCatalog?.confirmedHit(generation,waitMs) ?? false; },
