@@ -285,6 +285,44 @@ pub fn write_siglus_fixture(dir: &Path, width: u32, height: u32) -> io::Result<(
     Ok(())
 }
 
+/// Generated authored startup and menu, with independently selectable default names.
+pub fn write_siglus_boot_fixture(
+    dir: &Path,
+    start_name: &str,
+    menu_name: &str,
+    config: Option<&[u8]>,
+    start_wait: bool,
+) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut start = Code::default();
+    start.line(1);
+    if start_wait {
+        start.command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[]);
+    }
+    let wait = [codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE];
+    let mut menu = Code::default();
+    menu.line(7).command(&wait, &[]);
+    menu.0.push(cd::EOF);
+    let label_one = menu.0.len() as i32;
+    menu.line(9).command(&wait, &[]);
+    let mut menu_chunk = scene_chunk(&menu.eof(), &[]);
+    let labels = menu_chunk.len();
+    menu_chunk.extend([0_i32, label_one].into_iter().flat_map(i32::to_le_bytes));
+    put(&mut menu_chunk, 9, labels);
+    put(&mut menu_chunk, 10, 2);
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[
+            (menu_name, menu_chunk),
+            (start_name, scene_chunk(&start.eof(), &[])),
+        ]),
+    )?;
+    if let Some(config) = config {
+        fs::write(dir.join("Gameexe.ini"), config)?;
+    }
+    Ok(())
+}
+
 /// Ordinary front-stage GROUP.SEL, with two independent generated real buttons.
 /// No scripted driver or test hooks execute inside the compiled scene.
 pub fn write_siglus_group_startup_fixture(
@@ -389,10 +427,17 @@ pub fn write_siglus_audio_fixture(dir: &Path) -> io::Result<()> {
             &[codes::ELM_GLOBAL_SE, codes::ELM_SE_PLAY_BY_FILE_NAME],
             &[(codes::FM_STR, 0)],
         )
+        // Keep the authored scene alive while its cue plays. An exhausted
+        // startup scene would normally retire its scene-local sound at MENU.
+        .command(&[codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE], &[])
         .eof();
+    let menu = Code::default().line(7).eof();
     fs::write(
         dir.join("Scene.pck"),
-        scene_pack(&[("start", scene_chunk(&start, &[name]))]),
+        scene_pack(&[
+            ("start", scene_chunk(&start, &[name])),
+            ("menu", scene_chunk(&menu, &[])),
+        ]),
     )?;
     fs::create_dir_all(dir.join("wav"))?;
     fs::write(
@@ -623,6 +668,10 @@ pub fn write_siglus_observe_inputs_fixture(dir: &Path, short: bool) -> io::Resul
             )
             .command(&wait, &[]);
     }
+    // This fixture tests leaving the supported input scope on an unchanged
+    // canvas, not completing START_SCENE (which restarts the authored menu).
+    // Let the actual VM enter an ordinary non-admitted timed wait instead.
+    code.command(&[codes::ELM_GLOBAL_TIMEWAIT], &[60_000]);
     fs::write(
         dir.join("Scene.pck"),
         scene_pack(&[("start", scene_chunk(&code.eof(), &[]))]),
@@ -687,7 +736,9 @@ pub fn write_siglus_selbtn_fixture(dir: &Path, late: bool, wrong_index: bool) ->
     c.0.push(cd::POP);
     c.word(codes::FM_INT);
     let wait = [codes::ELM_GLOBAL_KEY, codes::ELM_KEYLIST_WAIT_FORCE];
-    c.line(100).command(&wait, &[]);
+    c.line(100)
+        .command(&wait, &[])
+        .command(&[codes::ELM_GLOBAL_TIMEWAIT], &[60_000]);
     c.0.push(cd::EOF);
     let second = c.0.len() as i32;
     c.line(200)
@@ -695,7 +746,8 @@ pub fn write_siglus_selbtn_fixture(dir: &Path, late: bool, wrong_index: bool) ->
             &[codes::ELM_GLOBAL_SCRIPT, codes::ELM_SCRIPT_SET_KEY_DISABLE],
             &[13],
         )
-        .command(&wait, &[]);
+        .command(&wait, &[])
+        .command(&[codes::ELM_GLOBAL_TIMEWAIT], &[60_000]);
     let mut body = scene_chunk(&c.eof(), &["row"]);
     let labels = body.len();
     for address in [0, zero, second] {
@@ -768,7 +820,11 @@ pub fn write_siglus_selbtn_authored_fixture(
     c.line(45);
     write_selbtn_command(&mut c, if single { [2, 0, 2, 1] } else { [1, 2, 0, 1] }, 2);
     require_selbtn_result(&mut c, &mut labels, if single { [3, 3] } else { [0, 3] });
-    c.line(46).command(&wait, &[]);
+    // Like the decide fixture's final unknown scope, keep the authored
+    // program alive after its last accepted input rather than return to MENU.
+    c.line(46)
+        .command(&wait, &[])
+        .command(&[codes::ELM_GLOBAL_TIMEWAIT], &[60_000]);
     let mut body = scene_chunk(&c.eof(), &["row"]);
     let label_base = body.len();
     for &address in &labels {
