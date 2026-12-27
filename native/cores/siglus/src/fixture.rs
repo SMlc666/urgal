@@ -326,6 +326,14 @@ pub fn write_siglus_boot_fixture(
 /// Generated ordinary GLOBAL.RETURNMENU command. Its following instruction is
 /// deliberately visible if a host ignores the native procedure boundary.
 pub fn write_siglus_returnmenu_fixture(dir: &Path, target_warning: bool) -> io::Result<()> {
+    write_siglus_returnmenu_layer_fixture(dir, target_warning, 0)
+}
+
+pub fn write_siglus_returnmenu_layer_fixture(
+    dir: &Path,
+    target_warning: bool,
+    layer: i32,
+) -> io::Result<()> {
     use codes::*;
     fs::create_dir_all(dir)?;
     let rect = [
@@ -340,6 +348,17 @@ pub fn write_siglus_returnmenu_fixture(dir: &Path, target_warning: bool) -> io::
     entry
         .line(1)
         .command(&rect, &[0, 0, 64, 64, 224, 32, 64, 255, 1]);
+    entry.typed_command_overload(
+        &[
+            ELM_GLOBAL_FRONT,
+            ELM_STAGE_OBJECT,
+            ELM_ARRAY,
+            0,
+            ELM_OBJECT_LAYER,
+        ],
+        1,
+        &[(FM_INT, layer)],
+    );
     if target_warning {
         entry.typed_command_overload(&[ELM_GLOBAL_RETURNMENU], 1, &[(FM_STR, 0)]);
     } else {
@@ -366,6 +385,48 @@ pub fn write_siglus_returnmenu_fixture(dir: &Path, target_warning: bool) -> io::
         ]),
     )?;
     fs::write(dir.join("Gameexe.ini"), b"#SCREEN_SIZE=160,120\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"title\",0\n#LOAD.WIPE=0,96\n")
+}
+
+/// Authored empty message-reveal waits complete before the next DISP.
+/// No time advances between these VM procedure boundaries.
+pub fn write_siglus_empty_reveal_pump_fixture(dir: &Path) -> io::Result<()> {
+    use codes::*;
+    fs::create_dir_all(dir)?;
+    let mut code = Code::default();
+    let wait_msg = [
+        ELM_GLOBAL_FRONT,
+        ELM_STAGE_MWND,
+        ELM_ARRAY,
+        0,
+        ELM_MWND_WAIT_MSG,
+    ];
+    let rect = [
+        ELM_GLOBAL_FRONT,
+        ELM_STAGE_OBJECT,
+        ELM_ARRAY,
+        0,
+        ELM_OBJECT_CREATE_RECT,
+    ];
+    code.line(1).command(
+        &[ELM_GLOBAL_STAGE, ELM_ARRAY, 1, ELM_STAGE_CREATE_MWND],
+        &[1],
+    );
+    for line in 1..=4 {
+        code.line(line).command(&wait_msg, &[]);
+    }
+    code.line(5)
+        .command(&rect, &[0, 0, 64, 64, 20, 160, 240, 255, 1])
+        .command(&[ELM_GLOBAL_DISP], &[])
+        .line(6)
+        .command(&[ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE], &[]);
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[("entry", scene_chunk(&code.eof(), &[]))]),
+    )?;
+    fs::write(
+        dir.join("Gameexe.ini"),
+        b"#SCREEN_SIZE=160,120\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"entry\",0\n",
+    )
 }
 
 /// Genuine authored DISP loop. Every submitted frame crosses a native proc

@@ -40,7 +40,7 @@ use siglus_scene_vm::runtime::forms::{codes, syscom};
 use siglus_scene_vm::runtime::globals::{SyscomPendingProcKind, WipeState};
 use siglus_scene_vm::runtime::input::{VmKey, VmMouseButton};
 use siglus_scene_vm::runtime::{
-    DecideAction, DecideScope, DecidedWait, PointerReceipt, SelectedChoice, SelectedGroup,
+    DecideAction, DecideScope, DecidedWait, PointerReceipt, ProcKind, SelectedChoice, SelectedGroup,
 };
 use siglus_scene_vm::scene_stream::SceneStream;
 use siglus_scene_vm::vm::{SceneVm, VmConfig};
@@ -552,8 +552,8 @@ impl SiglusRuntime {
             Vec::new(),
             i32::MIN,
             i32::MAX,
-            0,
-            0,
+            i32::MIN,
+            i32::MAX,
             false,
             0,
             0,
@@ -1618,6 +1618,7 @@ impl EngineHost {
                     }
                 };
                 if !host_frame {
+                    let mut proc_generation_before = rt.vm.proc_generation();
                     let script = match selector {
                         Some(PointerReceipt::Selection(choice)) => rt
                             .vm
@@ -1635,13 +1636,44 @@ impl EngineHost {
                             }),
                         Some(PointerReceipt::Decide(_)) | None => rt.vm.run_script_proc(),
                     };
-                    let running = match script {
+                    let mut running = match script {
                         Ok(running) => running,
                         Err(err) => {
                             self.set_error(&format!("Siglus run_script_proc error: {err:#}"));
                             return Err(URGAL_CORE_ERR_INTERNAL);
                         }
                     };
+                    // Match SiglusHost::pump_vm: completed script-side
+                    // waits can continue in the same frame_main_proc pass.
+                    // Keep the existing VM infinite-loop guard across that
+                    // pass, and never collapse a real presentation boundary,
+                    // pending host procedure or unowned SCRIPT stack change.
+                    while running
+                        && !rt.vm.is_halted()
+                        && rt.vm.ctx.globals.syscom.pending_proc.is_none()
+                        && rt.vm.proc_generation() != proc_generation_before
+                        && !matches!(
+                            rt.vm.last_proc_kind(),
+                            ProcKind::Disp | ProcKind::Frame | ProcKind::Script
+                        )
+                    {
+                        if rt.vm.is_blocked()
+                            || matches!(
+                                rt.vm.last_proc_kind(),
+                                ProcKind::Disp | ProcKind::Frame | ProcKind::Script
+                            )
+                        {
+                            break;
+                        }
+                        proc_generation_before = rt.vm.proc_generation();
+                        running = match rt.vm.run_script_proc_continue() {
+                            Ok(running) => running,
+                            Err(err) => {
+                                self.set_error(&format!("Siglus run_script_proc error: {err:#}"));
+                                return Err(URGAL_CORE_ERR_INTERNAL);
+                            }
+                        };
+                    }
                     let menu_result = if rt.vm.ctx.globals.syscom.pending_proc.is_some() {
                         rt.queue_menu_return(false)
                     } else {
