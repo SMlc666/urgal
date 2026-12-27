@@ -36,6 +36,8 @@ use siglus_scene_vm::resource::{
     load_scene_pck_decode_options, read_file_bytes,
 };
 use siglus_scene_vm::runtime::CommandContext;
+use siglus_scene_vm::runtime::forms::{codes, syscom};
+use siglus_scene_vm::runtime::globals::{SyscomPendingProcKind, WipeState};
 use siglus_scene_vm::runtime::input::{VmKey, VmMouseButton};
 use siglus_scene_vm::runtime::{
     DecideAction, DecideScope, DecidedWait, PointerReceipt, SelectedChoice, SelectedGroup,
@@ -253,10 +255,20 @@ fn boot_config_from(cfg: Option<&GameexeConfig>) -> SiglusBootConfig {
     }
 }
 
+#[derive(Clone, Copy)]
+enum MenuReturnPhase {
+    PresentBeforeWipe { leave_msgbk: bool },
+    StartWipe { leave_msgbk: bool },
+    Fading { leave_msgbk: bool },
+    Restart { leave_msgbk: bool },
+}
+
 struct SiglusRuntime {
     vm: SceneVm<'static>,
     boot: SiglusBootConfig,
     booted_menu: bool,
+    can_save: bool,
+    menu_return: Option<MenuReturnPhase>,
     render_cache: RenderFrameCache,
 }
 
@@ -265,6 +277,7 @@ impl SiglusRuntime {
         project_dir: &Path,
         fallback_size: (u32, u32),
         sample_rate: u32,
+        can_save: bool,
     ) -> Result<(Self, (u32, u32))> {
         #[cfg(not(feature = "configured-only-resources"))]
         let (initial_size, boot) = (
@@ -314,12 +327,21 @@ impl SiglusRuntime {
 
         let mut vm = SceneVm::with_config(VmConfig::from_env(), stream, ctx);
         vm.install_initial_scene_pck(pck, active_append);
+        // Normal upstream initialization loads global/read/config state before
+        // restarting local script state. Only use the explicit host save root
+        // already installed by with_runtime_io; never fall back to game files.
+        if can_save {
+            syscom::load_global_save(&mut vm.ctx)
+                .context("load global save during engine initialization")?;
+        }
         vm.restart_scene_name(&boot.start_scene, boot.start_z)?;
         Ok((
             Self {
                 vm,
                 boot,
                 booted_menu: false,
+                can_save,
+                menu_return: None,
                 render_cache: RenderFrameCache::default(),
             },
             initial_size,
@@ -332,17 +354,155 @@ impl SiglusRuntime {
             && self.vm.current_scene_name() == Some(self.boot.start_scene.as_str())
             && self.vm.ctx.globals.system.active_flag
         {
-            // Follow upstream host ReturnToMenu: restore the initial append,
-            // restart the configured menu, finish its wipe, and present the
-            // restart frame before running the new script on the next step.
-            self.vm.ctx.reset_active_append_to_initial();
-            self.vm
-                .restart_scene_name(&self.boot.menu_scene, self.boot.menu_z)?;
-            self.vm.ctx.globals.finish_wipe();
-            self.render_cache = RenderFrameCache::default();
-            self.booted_menu = true;
+            self.restart_menu(false)?;
         }
         Ok(())
+    }
+
+    fn restart_menu(&mut self, leave_msgbk: bool) -> Result<()> {
+        // Follow upstream host ReturnToMenu: restore the initial append,
+        // restart the configured menu, finish its wipe and present the restart
+        // frame before running the new script on the next step.
+        let saved_msgbk = leave_msgbk.then(|| self.vm.ctx.globals.msgbk_forms.clone());
+        self.vm.ctx.reset_active_append_to_initial();
+        self.vm
+            .restart_scene_name(&self.boot.menu_scene, self.boot.menu_z)?;
+        if let Some(msgbk) = saved_msgbk {
+            self.vm.ctx.globals.msgbk_forms = msgbk;
+        }
+        self.vm.ctx.globals.finish_wipe();
+        self.render_cache = RenderFrameCache::default();
+        self.booted_menu = true;
+        Ok(())
+    }
+
+    fn host_transition_active(&self) -> bool {
+        self.menu_return.is_some() || self.vm.ctx.globals.syscom.pending_proc.is_some()
+    }
+
+    fn queue_menu_return(&mut self, after_tick: bool) -> Result<()> {
+        let Some(request) = self.vm.ctx.globals.syscom.pending_proc.as_ref() else {
+            return Ok(());
+        };
+        // GLOBAL.RETURNMENU() is the ordinary no-warning/no-SE path. Target
+        // overloads request RestartScene with a warning; those and all other
+        // host procedures remain unadmitted and must not be bypassed by SCRIPT.
+        if request.kind != SyscomPendingProcKind::ReturnToMenu || request.warning || request.se_play
+        {
+            return Ok(());
+        }
+        if self.menu_return.is_some() {
+            return Ok(());
+        }
+        let request = self
+            .vm
+            .ctx
+            .globals
+            .syscom
+            .pending_proc
+            .take()
+            .expect("observed menu request");
+        self.vm.ctx.globals.syscom.menu_open = false;
+        self.vm.ctx.globals.syscom.menu_kind = None;
+        self.vm.ctx.globals.syscom.msg_back_open = false;
+        // Match host queue_return_to_menu_proc's persist-before-fade ordering
+        // only when an explicit writable save root is authorized.
+        if self.can_save {
+            syscom::write_global_save(&self.vm.ctx);
+        }
+        if request.fade_out {
+            // A request made during tick_frame is staged for the next pump's
+            // DISP; a script request has already reached that present boundary.
+            self.menu_return = Some(if after_tick {
+                MenuReturnPhase::PresentBeforeWipe {
+                    leave_msgbk: request.leave_msgbk,
+                }
+            } else {
+                MenuReturnPhase::StartWipe {
+                    leave_msgbk: request.leave_msgbk,
+                }
+            });
+        } else if after_tick {
+            self.menu_return = Some(MenuReturnPhase::Restart {
+                leave_msgbk: request.leave_msgbk,
+            });
+        } else {
+            self.restart_menu(request.leave_msgbk)?;
+        }
+        Ok(())
+    }
+
+    fn start_menu_return_wipe(&mut self) {
+        // Same LOAD.WIPE parsing and exact WipeState as upstream host
+        // start_game_end_wipe, including its genuine default.
+        let cfg = self.vm.ctx.tables.gameexe.as_ref();
+        let (wipe_type, wipe_time) = ["LOAD.WIPE", "LOAD . WIPE", "#LOAD.WIPE", "#LOAD . WIPE"]
+            .into_iter()
+            .find_map(|key| {
+                let raw = cfg.and_then(|c| c.get_value(key))?;
+                let mut nums = raw
+                    .split(|c: char| !(c == '-' || c.is_ascii_digit()))
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| s.parse::<i32>().ok());
+                Some((nums.next()?, nums.next()?))
+            })
+            .unwrap_or((0, 1000));
+        if self.vm.ctx.globals.wipe.is_some() {
+            self.vm.ctx.finish_wipe_runtime();
+        }
+        let stage_form_id = if self.vm.ctx.ids.form_global_stage != 0 {
+            self.vm.ctx.ids.form_global_stage
+        } else {
+            codes::FORM_GLOBAL_STAGE
+        };
+        self.vm.ctx.globals.start_wipe(WipeState::new(
+            stage_form_id,
+            None,
+            None,
+            wipe_type,
+            wipe_time,
+            0,
+            0,
+            Vec::new(),
+            i32::MIN,
+            i32::MAX,
+            0,
+            0,
+            false,
+            0,
+            0,
+        ));
+    }
+
+    /// Return true if the host, rather than SCRIPT, owns this ordinary frame.
+    fn service_host_menu_before_script(&mut self) -> Result<bool> {
+        if self.vm.ctx.globals.syscom.pending_proc.is_some() {
+            self.queue_menu_return(false)?;
+            // An unadmitted host procedure remains pending. Never execute the
+            // instruction after the command which transferred control to it.
+            return Ok(true);
+        }
+        let Some(phase) = self.menu_return.take() else {
+            return Ok(false);
+        };
+        match phase {
+            MenuReturnPhase::PresentBeforeWipe { leave_msgbk } => {
+                self.menu_return = Some(MenuReturnPhase::StartWipe { leave_msgbk });
+            }
+            MenuReturnPhase::StartWipe { leave_msgbk } => {
+                self.start_menu_return_wipe();
+                self.menu_return = Some(MenuReturnPhase::Fading { leave_msgbk });
+            }
+            MenuReturnPhase::Fading { leave_msgbk } => {
+                if self.vm.ctx.globals.wipe_done() {
+                    self.restart_menu(leave_msgbk)?;
+                } else {
+                    self.menu_return = Some(phase);
+                }
+            }
+            MenuReturnPhase::Restart { leave_msgbk } => self.restart_menu(leave_msgbk)?,
+        }
+        Ok(true)
     }
 }
 
@@ -643,7 +803,12 @@ impl EngineHost {
             with_runtime_io(&vm_clock, &vfs_adapter, runtime_save_dir.as_deref(), || {
                 let opened = match layout.kind {
                     EngineKind::Siglus => {
-                        match SiglusRuntime::open(&layout.root, fallback_size, sample_rate) {
+                        match SiglusRuntime::open(
+                            &layout.root,
+                            fallback_size,
+                            sample_rate,
+                            can_save,
+                        ) {
                             Ok((rt, sz)) => (ActiveRuntime::Siglus(Box::new(rt)), sz),
                             Err(err) => {
                                 host.log(
@@ -796,6 +961,48 @@ impl EngineHost {
             rt.vm.current_scene_name(),
             rt.vm.current_line_no(),
             rt.vm.is_halted(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn siglus_test_pending_return(&self) -> Option<(SyscomPendingProcKind, bool)> {
+        let ActiveRuntime::Siglus(rt) = &self.runtime else {
+            panic!("not a Siglus runtime");
+        };
+        rt.vm
+            .ctx
+            .globals
+            .syscom
+            .pending_proc
+            .as_ref()
+            .map(|p| (p.kind, p.warning))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn siglus_test_wipe(&self) -> Option<(i32, i32, f32)> {
+        let ActiveRuntime::Siglus(rt) = &self.runtime else {
+            panic!("not a Siglus runtime");
+        };
+        rt.vm
+            .ctx
+            .globals
+            .wipe
+            .as_ref()
+            .map(|w| (w.wipe_type, w.wipe_time_ms, w.progress()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn siglus_test_save_markers(&self) -> (i64, i64, i64) {
+        use siglus_scene_vm::runtime::forms::{codes, syscom};
+        let ActiveRuntime::Siglus(rt) = &self.runtime else {
+            panic!("not a Siglus runtime");
+        };
+        let ctx = &rt.vm.ctx;
+        let cfg = syscom::config_state_for_save(ctx);
+        (
+            ctx.globals.int_lists[&(codes::ELM_GLOBAL_G as u32)][7],
+            cfg.message_speed,
+            cfg.sound_user_volume[0],
         )
     }
 
@@ -1110,7 +1317,7 @@ impl EngineHost {
         let Some((frame_index, decided)) = self.input_frame else {
             return Err(URGAL_CORE_ERR_NOT_FOUND);
         };
-        let wait = (!rt.vm.is_halted())
+        let wait = (!rt.vm.is_halted() && !rt.host_transition_active())
             .then(|| rt.vm.ctx.observe_decide_wait())
             .flatten();
         let mut result = UrgalInputObservationV1 {
@@ -1175,7 +1382,7 @@ impl EngineHost {
             consumed_slot: consumed.map_or(0, |r| r.slot as u32),
             choices: [UrgalSelbtnChoiceV1::default(); URGAL_SELBTN_MAX_CHOICES],
         };
-        if !rt.vm.is_halted() {
+        if !rt.vm.is_halted() && !rt.host_transition_active() {
             if let Some(wait) = rt.vm.ctx.observe_selbtn_wait() {
                 if wait.choices.len() > URGAL_SELBTN_MAX_CHOICES {
                     return Err(URGAL_CORE_ERR_INTERNAL);
@@ -1237,6 +1444,9 @@ impl EngineHost {
             consumed_number: consumed.map_or(0, |r| r.number),
             choices: [UrgalGroupChoiceV1::default(); URGAL_GROUP_MAX_CHOICES],
         };
+        if rt.host_transition_active() {
+            return Ok(row);
+        }
         if rt.vm.is_halted() {
             row.scope = URGAL_GROUP_SCOPE_HALTED;
             return Ok(row);
@@ -1294,7 +1504,15 @@ impl EngineHost {
         self.input_frame = None;
         self.selbtn_frame = None;
         self.group_frame = None;
-        let (decided, selector) = self.drain_input_queue();
+        let host_transition =
+            matches!(&self.runtime, ActiveRuntime::Siglus(rt) if rt.host_transition_active());
+        let (mut decided, mut selector) = self.drain_input_queue();
+        if host_transition {
+            // Ordinary physical input still reaches the host, but an old
+            // script wait cannot supply an admitted receipt during host flow.
+            decided = None;
+            selector = None;
+        }
         let mut consumed = None;
         let mut group_consumed = None;
         let frame_index = self.clock.advance(dt_us);
@@ -1303,37 +1521,55 @@ impl EngineHost {
         match &mut self.runtime {
             ActiveRuntime::Siglus(rt) => {
                 advance_virtual_clock(Duration::from_millis(u64::from(dt_ms)));
-                let script = match selector {
-                    Some(PointerReceipt::Selection(choice)) => rt
-                        .vm
-                        .run_script_proc_observed_selection(choice)
-                        .map(|(running, receipt)| {
-                            consumed = receipt;
-                            running
-                        }),
-                    Some(PointerReceipt::Group(group)) => rt
-                        .vm
-                        .run_script_proc_observed_group(group)
-                        .map(|(running, receipt)| {
-                            group_consumed = receipt;
-                            running
-                        }),
-                    Some(PointerReceipt::Decide(_)) | None => rt.vm.run_script_proc(),
-                };
-                let running = match script {
-                    Ok(running) => running,
+                let host_frame = match rt.service_host_menu_before_script() {
+                    Ok(value) => value,
                     Err(err) => {
-                        self.set_error(&format!("Siglus run_script_proc error: {err:#}"));
+                        self.set_error(&format!("Siglus return-to-menu error: {err:#}"));
                         return Err(URGAL_CORE_ERR_INTERNAL);
                     }
                 };
-                if let Err(err) = rt.finish_boot_script(running) {
-                    self.set_error(&format!("Siglus startup menu error: {err:#}"));
-                    return Err(URGAL_CORE_ERR_INTERNAL);
+                if !host_frame {
+                    let script = match selector {
+                        Some(PointerReceipt::Selection(choice)) => rt
+                            .vm
+                            .run_script_proc_observed_selection(choice)
+                            .map(|(running, receipt)| {
+                                consumed = receipt;
+                                running
+                            }),
+                        Some(PointerReceipt::Group(group)) => rt
+                            .vm
+                            .run_script_proc_observed_group(group)
+                            .map(|(running, receipt)| {
+                                group_consumed = receipt;
+                                running
+                            }),
+                        Some(PointerReceipt::Decide(_)) | None => rt.vm.run_script_proc(),
+                    };
+                    let running = match script {
+                        Ok(running) => running,
+                        Err(err) => {
+                            self.set_error(&format!("Siglus run_script_proc error: {err:#}"));
+                            return Err(URGAL_CORE_ERR_INTERNAL);
+                        }
+                    };
+                    let menu_result = if rt.vm.ctx.globals.syscom.pending_proc.is_some() {
+                        rt.queue_menu_return(false)
+                    } else {
+                        rt.finish_boot_script(running)
+                    };
+                    if let Err(err) = menu_result {
+                        self.set_error(&format!("Siglus startup/menu error: {err:#}"));
+                        return Err(URGAL_CORE_ERR_INTERNAL);
+                    }
                 }
                 rt.vm.ctx.revalidate_decide_input_proofs();
                 if let Err(err) = rt.vm.tick_frame() {
                     self.set_error(&format!("Siglus tick_frame error: {err:#}"));
+                    return Err(URGAL_CORE_ERR_INTERNAL);
+                }
+                if let Err(err) = rt.queue_menu_return(true) {
+                    self.set_error(&format!("Siglus return-to-menu after frame error: {err:#}"));
                     return Err(URGAL_CORE_ERR_INTERNAL);
                 }
                 rt.vm.ctx.revalidate_decide_input_proofs();

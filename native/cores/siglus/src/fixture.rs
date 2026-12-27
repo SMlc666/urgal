@@ -323,6 +323,51 @@ pub fn write_siglus_boot_fixture(
     Ok(())
 }
 
+/// Generated ordinary GLOBAL.RETURNMENU command. Its following instruction is
+/// deliberately visible if a host ignores the native procedure boundary.
+pub fn write_siglus_returnmenu_fixture(dir: &Path, target_warning: bool) -> io::Result<()> {
+    use codes::*;
+    fs::create_dir_all(dir)?;
+    let rect = [
+        ELM_GLOBAL_FRONT,
+        ELM_STAGE_OBJECT,
+        ELM_ARRAY,
+        0,
+        ELM_OBJECT_CREATE_RECT,
+    ];
+    let wait = [ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE];
+    let mut entry = Code::default();
+    entry
+        .line(1)
+        .command(&rect, &[0, 0, 64, 64, 224, 32, 64, 255, 1]);
+    if target_warning {
+        entry.typed_command_overload(&[ELM_GLOBAL_RETURNMENU], 1, &[(FM_STR, 0)]);
+    } else {
+        entry.command(&[ELM_GLOBAL_RETURNMENU], &[]);
+    }
+    entry
+        .line(2)
+        .command(&rect, &[0, 0, 64, 64, 32, 224, 64, 255, 1])
+        // A host which ignores RETURNMENU must not accidentally look ready:
+        // only the actual authored MENU contains an admitted input wait.
+        .command(&[ELM_GLOBAL_TIMEWAIT], &[60_000]);
+    let menu = Code::default()
+        .line(7)
+        .command(&rect, &[0, 0, 64, 64, 64, 32, 224, 255, 1])
+        .command(&wait, &[])
+        .eof();
+    let target = Code::default().line(9).command(&wait, &[]).eof();
+    fs::write(
+        dir.join("Scene.pck"),
+        scene_pack(&[
+            ("entry", scene_chunk(&entry.eof(), &["other"])),
+            ("title", scene_chunk(&menu, &[])),
+            ("other", scene_chunk(&target, &[])),
+        ]),
+    )?;
+    fs::write(dir.join("Gameexe.ini"), b"#SCREEN_SIZE=160,120\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"title\",0\n#LOAD.WIPE=0,96\n")
+}
+
 /// Ordinary front-stage GROUP.SEL, with two independent generated real buttons.
 /// No scripted driver or test hooks execute inside the compiled scene.
 pub fn write_siglus_group_startup_fixture(

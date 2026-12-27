@@ -646,6 +646,17 @@ class AuthoredOwnedSelection(unittest.TestCase):
             self.assertEqual(port.history, [])
         self.assertTrue(port._closed and port.proc.returncode == 0)
 
+    def test_normal_authored_returnmenu_reaches_menu_wait(self):
+        # After RETURNMENU, the authored START has only a long timed wait.
+        # A ready hard-decision scope can arise solely from the true MENU.
+        with self.start("siglus_returnmenu_startup") as port:
+            ready = port.observe()
+            self.assertEqual(ready["state"]["fields"], {"scene": "hard_decide"})
+            self.assertIn("advance_key", ready["enabled"])
+            self.assertFalse(ready["terminal"] or ready["catalog_complete"])
+            self.assertEqual(port.history, [])
+        self.assertTrue(port._closed and port.proc.returncode == 0)
+
     def test_genuinely_halted_normal_vm_not_a_verified_offer_or_terminal(self):
         with self.assertRaisesRegex(OwnedPortFailure, "^port_offer_vm_halted$"):
             with self.start("siglus"):
