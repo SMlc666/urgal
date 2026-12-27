@@ -682,7 +682,7 @@ class SiglusNormalPreflightTests(unittest.TestCase):
                "GITHUB_TRIGGERING_ACTOR": "SMlc666", "RUNNER_TEMP": self.temp.name}
         client = v.Release(FIXTURE_TOKEN, connection=provider.connect)
         receipt = ('semantic=not_run left=hard_decide right=hard_decide edges=1 closed=1 '
-                   'matched=1 differing=0 frontier=0 first=action_catalog_incomplete native_report=not_observed original_phase=not_started port_phase=not_started visual=not_run audio=not_run')
+                   'matched=1 differing=0 frontier=0 first=action_catalog_incomplete native_report=not_observed original_phase=not_started port_phase=not_started both_owned_live=1 visual=not_run audio=not_run')
         def run(target, pin, workspace):
             self.assertEqual(workspace, self.workspace.resolve())
             self.assertTrue(target.is_file())

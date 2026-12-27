@@ -898,15 +898,27 @@ pub fn write_siglus_raster_fixture(dir: &Path) -> io::Result<()> {
 
 /// Ordinary VM create -> draw -> free using the generated plain E-mote PSB.
 pub fn write_siglus_emote_fixture(dir: &Path) -> io::Result<()> {
-    write_siglus_emote_fixture_variant(dir, false)
+    write_siglus_emote_fixture_variant(dir, false, false)
 }
 
 /// The same authored scene requesting stateful E-mote alpha hit readback.
 pub fn write_siglus_emote_hit_fixture(dir: &Path) -> io::Result<()> {
-    write_siglus_emote_fixture_variant(dir, true)
+    write_siglus_emote_fixture_variant(dir, true, false)
 }
 
-fn write_siglus_emote_fixture_variant(dir: &Path, hit_test: bool) -> io::Result<()> {
+/// Ordinary startup: real initial CPU frames, a short generated E-mote
+/// interval requesting unsupported stateful alpha hit readback, which the
+/// CPU compositor explicitly marks omitted, then a real input wait.
+/// The next admitted native scope must be rediscovered, not inferred from a gap.
+pub fn write_siglus_emote_startup_gap_fixture(dir: &Path) -> io::Result<()> {
+    write_siglus_emote_fixture_variant(dir, false, true)
+}
+
+fn write_siglus_emote_fixture_variant(
+    dir: &Path,
+    hit_test: bool,
+    startup_gap: bool,
+) -> io::Result<()> {
     use codes::*;
     let data = dir.join("dat");
     fs::create_dir_all(&data)?;
@@ -919,6 +931,9 @@ fn write_siglus_emote_fixture_variant(dir: &Path, hit_test: bool) -> io::Result<
         &[ELM_GLOBAL_STAGE, ELM_ARRAY, 1, ELM_STAGE_CREATE_OBJECT],
         &[1],
     );
+    if startup_gap {
+        code.command(&[ELM_GLOBAL_TIMEWAIT], &[120]);
+    }
     code.typed_command_overload(
         &[
             ELM_GLOBAL_FRONT,
@@ -937,7 +952,7 @@ fn write_siglus_emote_fixture_variant(dir: &Path, hit_test: bool) -> io::Result<
             (FM_INT, 24),
         ],
     );
-    if hit_test {
+    if hit_test || startup_gap {
         code.command(
             &[
                 ELM_GLOBAL_FRONT,
@@ -949,7 +964,10 @@ fn write_siglus_emote_fixture_variant(dir: &Path, hit_test: bool) -> io::Result<
             &[1],
         );
     }
-    code.command(&[ELM_GLOBAL_TIMEWAIT], &[48]);
+    code.command(
+        &[ELM_GLOBAL_TIMEWAIT],
+        &[if startup_gap { 120 } else { 48 }],
+    );
     code.command(
         &[
             ELM_GLOBAL_FRONT,
@@ -960,7 +978,11 @@ fn write_siglus_emote_fixture_variant(dir: &Path, hit_test: bool) -> io::Result<
         ],
         &[],
     );
-    code.command(&[ELM_GLOBAL_TIMEWAIT], &[10000]);
+    if startup_gap {
+        code.command(&[ELM_GLOBAL_KEY, ELM_KEYLIST_WAIT_FORCE], &[]);
+    } else {
+        code.command(&[ELM_GLOBAL_TIMEWAIT], &[10000]);
+    }
     fs::write(
         dir.join("Scene.pck"),
         scene_pack(&[("start", scene_chunk(&code.eof(), &["material"]))]),

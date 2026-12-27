@@ -125,6 +125,11 @@ fn run() -> Result<(), String> {
             .map_err(|err| format!("failed to write Siglus E-mote fixture: {err}"))?,
         "siglus_emote_hit" => urgal_siglus_core::fixture::write_siglus_emote_hit_fixture(&dir)
             .map_err(|err| format!("failed to write Siglus E-mote hit-test fixture: {err}"))?,
+        "siglus_emote_startup_gap" => {
+            urgal_siglus_core::fixture::write_siglus_emote_startup_gap_fixture(&dir).map_err(
+                |err| format!("failed to write Siglus E-mote startup gap fixture: {err}"),
+            )?
+        }
         "siglus_raster" => urgal_siglus_core::fixture::write_siglus_raster_fixture(&dir)
             .map_err(|err| format!("failed to write Siglus raster fixture: {err}"))?,
         "reallive" => write_synthetic_reallive_fixture(&dir)
@@ -136,7 +141,7 @@ fn run() -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]|_authored[_single]]|siglus_emote[_hit]|siglus_raster|reallive|avg32|uk2)"
+                "unsupported --engine value '{other}' (expected siglus|siglus_explore[_short|_silent|_wipe|_cut]|siglus_observe_inputs[_short]|siglus_selbtn[_late|_wrong_index|_continuous[_single]|_authored[_single]]|siglus_emote[_hit|_startup_gap]|siglus_raster|reallive|avg32|uk2)"
             ));
         }
     }

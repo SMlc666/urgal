@@ -149,6 +149,7 @@ class SiglusOriginal:
         self.header = {"schema": 1, **SIGLUS_ORIGINAL_IDENTITY, "status": "ready"}
         self.actions = {}
         self.expected = None
+        self._ready_attempted = False
         self.broken = self.closed = False
         self.summary = {"scope": "unobserved", "scope_settled": False, "enter_ready": False, "candidate_count": 0,
                         "unmapped_slot_count": 0, "hover_observed": False,
@@ -212,6 +213,28 @@ class SiglusOriginal:
         self.progress("siglus_native_scope_unobserved")
         raise Refused("adapter_unavailable")
 
+    def owned_live(self):
+        # The exact retained Popen creation/image identity, not a window
+        # title, native scope or Frida readiness. An owned process may
+        # legitimately be alive before its first admissible native wait.
+        try:
+            return not self.closed and self.alive() is True
+        except (OSError, ValueError):
+            return False
+
+    def prepare_ready(self):
+        """One independently bounded initial native-scope admission."""
+        if self.expected is not None:
+            _require(not self.broken and self.owned_live(), "adapter_unavailable")
+            return
+        _require(not self._ready_attempted and self.owned_live(), "adapter_unavailable")
+        self._ready_attempted = True
+        try:
+            self.initialize()
+        except BaseException:
+            self.broken = True
+            raise
+
     def _current(self, seconds=3):
         deadline = self.clock() + seconds
         while self.clock() < deadline:
@@ -225,6 +248,7 @@ class SiglusOriginal:
         raise Refused("explore_view")
 
     def observe(self):
+        _require(self.expected is not None and not self.broken, "adapter_unavailable")
         v, gate = self._current()
         # The selector candidates are genuinely native and useful local
         # evidence; no click/receipt is certified yet. Partial catalog
@@ -306,12 +330,13 @@ class SiglusOriginal:
 
 @contextmanager
 def start_siglus_original(profile, target, pin, *, job, progress=lambda _: None,
-                          report_native=lambda _: None):
+                          report_native=lambda _: None, defer_initialize=False):
     """Use the existing owner-admitted ordinary Windows Job launch boundary.
 
     The paired worker has already been assigned to its non-breakaway Job;
     so both its normal original Popen and ordinary Godot child inherit it.
     """
+    _require(type(defer_initialize) is bool, "adapter_unavailable")
     _require(type(profile) is dict and profile.get("left") == SIGLUS_ORIGINAL_IDENTITY and pin == EXE_SHA256
              and profile.get("events") == SIGLUS_ORIGINAL_EVENTS, "unsupported_fingerprint")
     _require(_already_owned_job(job), "adapter_unavailable")
@@ -371,7 +396,8 @@ def start_siglus_original(profile, target, pin, *, job, progress=lambda _: None,
                         progress("siglus_native_installed")
                         owner = SiglusOriginal(process.pid, script.exports_sync, alive, failed,
                                                waiter=waiter, progress=progress)
-                        owner.initialize()
+                        if not defer_initialize:
+                            owner.prepare_ready()
                         yield owner
                     finally:
                         # Kill only our retained Popen, then wait on the

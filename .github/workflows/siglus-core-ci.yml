@@ -780,7 +780,8 @@ jobs:
             test_siglus_selbtn_frontier.SelectionPacket test_siglus_selbtn_frontier.OwnedNativeSelection
           timeout --kill-after=10s 90s python3 -B -m unittest -v \
             test_siglus_selbtn_frontier.ContinuousOwnedSelection
-          timeout --kill-after=10s 90s python3 -B -m unittest -v \
+          # Ordinary startup now also exercises a full bounded no-offer wait.
+          timeout --kill-after=10s 120s python3 -B -m unittest -v \
             test_siglus_selbtn_frontier.AuthoredOwnedSelection
           timeout --kill-after=10s 120s python3 -B -m unittest -v test_siglus_paired_owned
           TMP_DIR="$(mktemp -d)"
