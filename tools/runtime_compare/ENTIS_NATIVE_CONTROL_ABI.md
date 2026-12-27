@@ -559,6 +559,46 @@ occurred in the original run or that the font itself is absent.
 Existing modal title lineage checks remain independent; a live poll,
 not the selected action, classifies a Story or Config/Load successor.
 
+Windows original-led run 715 (52111249409) proved that the named,
+closed Story OutputMessage increased its input-header length but both
+the temporary font-layout vector and final MessageSprite vector stayed
+empty: `successor_story_empty_font_layout`. The two ordinary modal
+action windows remained independently matched. This is not yet proof
+of the reason the font-layout function emitted nothing.
+
+The same verified native renderer selects `GetGlyphOutlineW/A` in
+the constructor (`0x4b1d69..0x4b1da1`, member `+0x50`).
+`0x4b2335` obtains the compatible DC; `0x4b2346` selects its font
+and `0x4b2360` calls `GetTextMetricsA`. Those two native return
+sites and the already-normalized length at `0x4b2387` provide
+bounded structural facts, not characters or font names. The ordinary
+per-unit gray size query at `0x4b23ed` or actual mono fallback at
+`0x4b2410` joins at `0x4b2413`. The separate terminator's query
+is not a text-unit measurement. The real layout loop admits rows at
+`0x4b24ed` only after the signed horizontal cursor/bottom comparison
+at `0x4b24d5` or vertical cursor-plus-step comparison at
+`0x4b24e7`. A rejected first row with zero consumption, closed
+cleanup, no buffer calls and a nonempty normalized length is a
+geometry-limit refusal, never a claim of a missing font.
+
+The actual buffered gray request (`0x4b280d`) falls back to
+monochrome on GDI_ERROR; the latter request (`0x4b295a`) skips
+the actual candidate insertion on its own GDI_ERROR. Observe their
+exact returns, not their glyph arguments or memory. The normal
+`0x4b2afe` virtual call enters `0x4b3260`, increasing the
+same temporary vector length by one; its closed return is an
+independent insertion witness. The existing producer return still
+owns the final typed vector. A closed empty producer may therefore
+distinguish empty normalized input, initial geometry limit, missing
+DC, failed font selection, failed text metrics, all observed buffered
+GDI requests failing, non-error requests without insertion, or only
+nonpositive size queries. Mixed, incomplete, stale, contradictory or
+unavailable optional evidence leaves the existing generic empty-layout
+refusal intact. The extra sites share the same OutputMessage/producer
+and thread/frame identity, and all must match the pinned code. No new
+acceptance criterion, font substitution, renderer modification,
+font-name, character, image or glyph capture is introduced.
+
 The existing named port profile includes its separately witnessed
 ordinary Start and current Story wait projection, and accepts those
 same bounded state fields. Its authored input-filter advance offer
