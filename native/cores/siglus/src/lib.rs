@@ -1011,6 +1011,13 @@ mod tests {
         let mut host = make_host(&game.0);
         let step = host.step(16_000).unwrap();
         assert_ne!(step.flags & URGAL_STEP_FLAG_FRAME_DIRTY, 0);
+        // The startup handoff first presents the menu restart; its ordinary
+        // EOF runs on the next step and only then is the VM actually halted.
+        assert_eq!(
+            host.observe_group(false).unwrap().scope,
+            URGAL_GROUP_SCOPE_UNOBSERVED
+        );
+        host.step(16_000).unwrap();
         let halted = host.observe_group(false).unwrap();
         assert_eq!(
             (halted.scope, halted.wait_sequence, halted.choice_count),
@@ -2229,6 +2236,167 @@ mod tests {
                 &switched[i] == expected,
                 "new glyphs did not match the selected face at step {i}"
             );
+        }
+    }
+
+    #[test]
+    fn siglus_normal_start_promotes_authored_menu() {
+        use crate::fixture::write_siglus_boot_fixture;
+        let config = b"#SCREEN_SIZE=320,240\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"title\",0\n";
+        for start_wait in [false, true] {
+            let dir = TempDir::new("normal-start-menu");
+            write_siglus_boot_fixture(&dir.0, "entry", "title", Some(config), start_wait).unwrap();
+            let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+            let desc = make_create_desc(root.as_ptr());
+            // SAFETY: `desc` borrows the live NUL-terminated fixture path.
+            let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+            assert_eq!(host.siglus_test_position(), (Some("entry"), -1, false));
+            host.step(16_000).unwrap();
+            let first = if start_wait {
+                (Some("entry"), 1, false)
+            } else {
+                (Some("title"), -1, false)
+            };
+            assert_eq!(
+                host.siglus_test_position(),
+                first,
+                "menu script cannot run before its restart frame"
+            );
+            for _ in 0..3 {
+                host.step(16_000).unwrap();
+            }
+            let expected = if start_wait {
+                (Some("entry"), 1, false)
+            } else {
+                (Some("title"), 7, false)
+            };
+            assert_eq!(
+                host.siglus_test_position(),
+                expected,
+                "start_wait={start_wait}"
+            );
+            if start_wait {
+                use crate::abi::{
+                    URGAL_INPUT_OFFER_ENTER, URGAL_INPUT_SCOPE_HARD_DECIDE,
+                    URGAL_INPUT_SCOPE_UNOBSERVED, URGAL_KEY_DOWN, URGAL_KEY_UP,
+                };
+                use crate::engine_host::InputEvent;
+                let offered = host.observe_input().unwrap();
+                assert_eq!(offered.scope, URGAL_INPUT_SCOPE_HARD_DECIDE);
+                let enter = |kind| InputEvent::Key {
+                    kind,
+                    keycode: 0x0d,
+                    scancode: 0,
+                    unicode_cp: 0,
+                    modifiers: 0,
+                };
+                host.push_input(enter(URGAL_KEY_DOWN)).unwrap();
+                host.step(16_000).unwrap();
+                assert_eq!(host.observe_input().unwrap().consumed, 0);
+                host.push_input(enter(URGAL_KEY_UP)).unwrap();
+                host.step(16_000).unwrap();
+                let consumed = host.observe_input().unwrap();
+                assert_eq!(
+                    (
+                        consumed.scope,
+                        consumed.consumed,
+                        consumed.consumed_wait_sequence
+                    ),
+                    (
+                        URGAL_INPUT_SCOPE_UNOBSERVED,
+                        URGAL_INPUT_OFFER_ENTER,
+                        offered.wait_sequence
+                    )
+                );
+                assert_eq!(host.siglus_test_position(), (Some("title"), -1, false));
+                host.step(16_000).unwrap();
+                let successor = host.observe_input().unwrap();
+                assert_eq!(successor.scope, URGAL_INPUT_SCOPE_HARD_DECIDE);
+                assert!(successor.wait_sequence > offered.wait_sequence);
+                assert_eq!(successor.consumed, 0);
+                assert_eq!(host.siglus_test_position(), (Some("title"), 7, false));
+            }
+        }
+    }
+
+    #[test]
+    fn siglus_normal_start_respects_authored_menu_label() {
+        use crate::fixture::write_siglus_boot_fixture;
+        let config = b"#SCREEN_SIZE=320,240\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"title\",1\n";
+        let dir = TempDir::new("normal-menu-label");
+        write_siglus_boot_fixture(&dir.0, "entry", "title", Some(config), false).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let desc = make_create_desc(root.as_ptr());
+        // SAFETY: `desc` borrows the live NUL-terminated fixture path.
+        let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+        host.step(16_000).unwrap();
+        assert_eq!(host.siglus_test_position(), (Some("title"), -1, false));
+        host.step(16_000).unwrap();
+        assert_eq!(host.siglus_test_position(), (Some("title"), 9, false));
+    }
+
+    #[test]
+    fn siglus_normal_start_refuses_absent_authored_target() {
+        use crate::fixture::write_siglus_boot_fixture;
+        let config = b"#SCREEN_SIZE=320,240\n#START_SCENE=\"absent\",0\n#MENU_SCENE=\"title\",0\n";
+        let dir = TempDir::new("normal-start-absent");
+        write_siglus_boot_fixture(&dir.0, "entry", "title", Some(config), true).unwrap();
+        let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+        let desc = make_create_desc(root.as_ptr());
+        // SAFETY: `desc` borrows the live NUL-terminated fixture path.
+        let opened = unsafe { EngineHost::create(&desc) };
+        assert!(
+            opened.is_err(),
+            "unmatched authored START_SCENE silently entered index zero"
+        );
+    }
+
+    #[test]
+    fn siglus_normal_absent_menu_refuses_only_at_real_start_completion() {
+        use crate::fixture::write_siglus_boot_fixture;
+        let config = b"#SCREEN_SIZE=320,240\n#START_SCENE=\"entry\",0\n#MENU_SCENE=\"absent\",0\n";
+        for start_wait in [false, true] {
+            let dir = TempDir::new("normal-menu-absent");
+            write_siglus_boot_fixture(&dir.0, "entry", "other", Some(config), start_wait).unwrap();
+            let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+            let desc = make_create_desc(root.as_ptr());
+            // SAFETY: `desc` borrows the live NUL-terminated fixture path.
+            let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+            if start_wait {
+                assert!(
+                    host.step(16_000).is_ok(),
+                    "live start must not require menu yet"
+                );
+                assert_eq!(host.siglus_test_position(), (Some("entry"), 1, false));
+            } else {
+                assert_eq!(
+                    host.step(16_000).unwrap_err(),
+                    crate::abi::URGAL_CORE_ERR_INTERNAL
+                );
+                assert!(
+                    host.last_error()
+                        .to_string_lossy()
+                        .contains("scene not found: absent")
+                );
+            }
+        }
+    }
+
+    #[cfg(not(feature = "configured-only-resources"))]
+    #[test]
+    fn siglus_normal_missing_or_unreadable_config_uses_named_defaults() {
+        use crate::fixture::write_siglus_boot_fixture;
+        for config in [None, Some(&b"\xff"[..])] {
+            let dir = TempDir::new("normal-defaults");
+            write_siglus_boot_fixture(&dir.0, "_start", "_menu", config, false).unwrap();
+            let root = CString::new(dir.0.to_str().unwrap()).unwrap();
+            let desc = make_create_desc(root.as_ptr());
+            // SAFETY: `desc` borrows the live NUL-terminated fixture path.
+            let mut host = unsafe { EngineHost::create(&desc) }.unwrap();
+            for _ in 0..4 {
+                host.step(16_000).unwrap();
+            }
+            assert_eq!(host.siglus_test_position(), (Some("_menu"), 7, false));
         }
     }
 

@@ -5,7 +5,12 @@
 function hySrRhythmView() {
     const UNIT = 0x589a78, PANEL = 0x5c9d20;
     const UPDATE = 0x43e6c4, COMPOSE = 0x4db194, SHEET = 0x43f17c;
-    let visit = null, last = null, ready = false;
+    let visit = null, last = null, ready = false, progress = 0;
+    // Strongest actually closed stage within the current view request. This
+    // is only a bounded pending receipt, never a semantic success or offer.
+    const stages=['rhythm_no_pump','rhythm_perform_not_observed','rhythm_perform_active',
+        'rhythm_owned','rhythm_update_closed','rhythm_sheet_closed','rhythm_compose_closed','rhythm_pump_closed'];
+    const note=n=>{progress=Math.max(progress,n);};
     const s32 = p => u32(p) | 0;
     const reg = (inv, name) => inv.context[name].toUInt32();
     const ret = inv => inv.returnAddress.toUInt32();
@@ -25,16 +30,20 @@ function hySrRhythmView() {
         }
         return result;
     }
+    function activeUnit(ctx) {
+        const {owner,hyp,thread}=ctx;
+        if (!typed(owner,OWNER_TYPE,0x3c) || owner!==boundGlobal(OWNER_SLOT,OWNER_GLOBAL)
+            || !typed(hyp,0x58369c,0x508) || hyp!==boundGlobal(HYP_SLOT,HYP_GLOBAL)
+            || !Number.isInteger(thread) || thread<=0 || u32(owner+8)!==thread || u8(owner+0xc)!==0
+            || u8(owner+0x34)!==0) return 0;
+        const unit=boundGlobal(0x5dc750,0x5882d0);
+        return typed(unit,UNIT,0x4d10) && u8(unit+0x135)===3 && u32(unit+0x238)===0 ? unit : 0;
+    }
     function sample(ctx) {
         try {
             const {owner,hyp,thread}=ctx;
-            if (!typed(owner,OWNER_TYPE,0x3c) || owner!==boundGlobal(OWNER_SLOT,OWNER_GLOBAL)
-                || !typed(hyp,0x58369c,0x508) || hyp!==boundGlobal(HYP_SLOT,HYP_GLOBAL)
-                || !Number.isInteger(thread) || thread<=0 || u32(owner+8)!==thread || u8(owner+0xc)!==0
-                || u8(owner+0x34)!==0 || ![2,4].includes(u8(hyp+0x2d8)) || u32(hyp+0x388)) return null;
-            const unit=boundGlobal(0x5dc750,0x5882d0), root=u32(hyp+0x4d8), window=u32(hyp+0x14c);
-            if (!window || !typed(unit,UNIT,0x4d10) || u8(unit+0x135)!==3 || u32(unit+0x238)!==0
-                || u32(hyp+0x480)!==UPDATE || u32(hyp+0x484)!==unit
+            const unit=activeUnit(ctx), root=u32(hyp+0x4d8), window=u32(hyp+0x14c);
+            if (!window || !unit || u32(hyp+0x480)!==UPDATE || u32(hyp+0x484)!==unit
                 || !typed(root,PANEL,0x148) || !active(root) || u32(root+0x2c)) return null;
             // The selected four-byte public song ID is the same selection
             // namespace as the ordinary selector. Never inspect the chart.
@@ -54,12 +63,14 @@ function hySrRhythmView() {
                 if (!data(parent,0x78) || !children(parent)?.includes(p)) return null;
                 p=parent;
             }
-            const scratch=u32(hyp+0x31c), backing=u32(sheet+0x5c);
-            if (!data(scratch,0x50) || !data(backing,0x50) || scratch===backing
-                || u8(backing+0x34)!==1 || !u32(backing+0x38) || !u32(backing+0x3c)
-                || !u32(sheet+0x70) || !u32(sheet+0x74)) return null;
+            // This is the custom OnDraw TMethod (4D4DF4), not a plain
+            // panel's +5C backing blit. The independently closed callback
+            // must target the actual owned compose scratch. Neither an idle
+            // mouse queue nor a conventional backing establishes that.
+            const scratch=u32(hyp+0x31c);
+            if (!data(scratch,0x50) || !u32(sheet+0x70) || !u32(sheet+0x74)) return null;
             return {root,window,unit,panel,sheet,scratch,selection,
-                witness:[owner,hyp,thread,window,root,panel,unit,sheet,backing,scratch,selection,...chain]};
+                witness:[owner,hyp,thread,window,root,panel,unit,sheet,scratch,selection,...chain]};
         } catch (_) { return null; }
     }
     const live = p => !!p && equal(p.sample?.witness,sample(p.ctx)?.witness);
@@ -80,7 +91,7 @@ function hySrRhythmView() {
         if (!p || p!==visit) return;
         p.updating=false;
         if (p.bad || this.threadId!==p.ctx.thread || !live(p)) { p.bad=true; return; }
-        p.update=true;
+        p.update=true; note(4);
     }
     function composeEnter() {
         const p=visit;
@@ -99,7 +110,7 @@ function hySrRhythmView() {
         if (p.compose!==proof || p.bad || proof.staff || this.threadId!==p.ctx.thread
             || (rv.toUInt32()&255)!==1 || !live(p)) { p.bad=true; return; }
         p.compose=null;
-        if (proof.done) p.draw=true;
+        if (proof.done) { p.draw=true; note(6); }
     }
     function sheetEnter() {
         const p=visit, c=p?.compose;
@@ -117,8 +128,8 @@ function hySrRhythmView() {
         const c=this.proof;
         if (!c || visit?.compose!==c) return;
         c.staff=false;
-        if (this.threadId!==c.p.ctx.thread || (rv.toUInt32()&255)!==1 || !live(c.p)) { c.p.bad=true; return; }
-        c.done=true;
+        if (c.p.bad || this.threadId!==c.p.ctx.thread || (rv.toUInt32()&255)!==1 || !live(c.p)) { c.p.bad=true; return; }
+        c.done=true; note(5);
     }
     return {
         install() {
@@ -149,12 +160,17 @@ function hySrRhythmView() {
                 return false;
             }
         },
+        beginRequest() { progress=0; },
+        progress() { return ready ? stages[progress] : 'rhythm_unavailable'; },
         begin(ctx) {
             if (!ready) return null;
             if (visit) invalidate();
             last=null;  // No preceding pump's paint can satisfy a new view.
+            note(1);
+            try { if (activeUnit(ctx)) note(2); } catch (_) { /* unobserved */ }
             const s=sample(ctx);
             if (!s) return null;
+            note(3);
             return visit={ctx,sample:s,bad:false,update:false,updating:false,compose:null,draw:false};
         },
         close(p,thread) {
@@ -163,6 +179,7 @@ function hySrRhythmView() {
             const current=sample(p.ctx), stable=!p.bad && p.ctx.thread===thread && !p.updating
                 && !p.compose && equal(p.sample.witness,current?.witness);
             last=stable && p.update && p.draw ? current : null;
+            if (last) note(7);
             return stable; // Missing dirty paint is pending; a failed actual receipt is not.
         },
         invalidate,

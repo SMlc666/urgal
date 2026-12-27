@@ -51,8 +51,10 @@ function fixture(opts={}) {
     if(opts.storyOutput) {
         vt(0x12c5a8,{0:0x83440,176:0x7f560,184:0x80fb0});
         vt(0x12c498);vt(0x12c434);
+        vt(0x12d100,{16:0xb21f0});
         for(const [site,hex] of [[0x7f560,'6aff6839075000'],[0x80fb0,'83ec105355'],
-            [0x83440,'568bf1e8f8b9ffff'],[0x8273b,'ff92b0000000']])bytes(B+site,Buffer.from(hex,'hex'));
+            [0x83440,'568bf1e8f8b9ffff'],[0x8273b,'ff92b0000000'],
+            [0xb21f0,'558bec6aff686d345000'],[0x8025d,'ff5210']])bytes(B+site,Buffer.from(hex,'hex'));
     }
     word(B+0x12abbc+0x1c,B+0x46240);
     if(opts.filter) {
@@ -244,7 +246,29 @@ function fixture(opts={}) {
     }
     // Before the idle poll, the native script is in a different wrapper
     // below the same persistent wait, and the prompt latch is not set.
-    function storyOutput(fault='',q=Q) {
+    function fontProducer(kind) {
+        const r=MESSAGE_SPRITE+0x6d0,v=0x34a000,other=0x34b000,ary=0x34c000;
+        word(r,0x52d100);word(r+0xc,v);
+        for(const node of [v,other]){
+            word(node,kind==='badVector'?0x52d0ec:0x52d0e8);
+            word(node+4,ary);word(node+8,kind==='oldEntries'?1:0);word(node+0xc,8);
+        }
+        const hook=0xb21f0;
+        const call=hooks.has(hook)?enter(hook,{ecx:kind==='foreignRenderer'?r+4:r},[],
+            B+(kind==='foreignCaller'?0x80265:0x80260),kind==='wrongThread'?3:2):null;
+        if(kind==='wrongGeneration'){
+            word(CTX+0x64,storyIndices.get('AdvScreen::hitret')+1);
+            site(0xa31a0,{ecx:CTX+0x10},2);word(CTX+0x64,storyDepth);
+        }
+        if(kind==='replacedVector')word(r+0xc,other);
+        word(v+8,kind==='empty'?0:2);
+        if(kind==='badCapacity')word(v+0xc,1);
+        if(call&&kind!=='unclosed')leave(hook,call);
+        // The actual MessageSprite path drains the temporary vector
+        // after converting it; no generated glyph payload is present.
+        word(v+8,0);word(other+8,0);
+    }
+    function storyOutput(fault='',q=Q,producers=[]) {
         const total=fault==='zeroGlyphs'?0:2, before=fault==='onlyOldVisible'?1:0;
         const header=MESSAGE_SPRITE+0x7d8;
         const wrapper=storyIndices.get('GetCommand');
@@ -257,6 +281,7 @@ function fixture(opts={}) {
         const inv=fault!=='noOutput'&&hooks.has(output)?
             enter(output,{ecx:fault==='wrongReceiver'?0x349000:MESSAGE_SPRITE,
                 edi:fault==='wrongContext'?ALT_CTX:CTX},[],B+(fault==='wrongCaller'?0x82740:0x82741),2):null;
+        for(const producer of producers)fontProducer(producer);
         if(fault==='clearDuringOutput')clearStoryOutput();
         if(fault==='differentWait')frame(storyIndices.get('AdvScreen::hitret'),0x348000,12,0x28345,'AdvScreen::hitret');
         word(header+4,0x347000);word(header+8,fault==='noInputGrowth'?0:8);word(header+12,16);
@@ -287,17 +312,21 @@ function fixture(opts={}) {
           EVENT=0x387000, INPUT=0x388000, RET_INT=0x389000, INDEX=5, SLOT=BANK+INDEX*4;
     function nativeFilter({alias=false,duplicate=false,wrongKey=false,wrongOwner=false,noMap=false,
         otherThread=false,lexical=false,distinct=false,storyInput=false,key="escape",bothKeys=false,
+        multipleSlots=false,nonEmptyKey=false,modifiedKey=false,
         deferred=false,mode=1,deferFault=''}={}) {
-        filterLexical=lexical;filterDistinct=distinct;filterStory=storyInput;filterVK={escape:0x1b,enter:0x0d,space:0x20}[key];
+        filterLexical=lexical;filterDistinct=distinct;filterStory=storyInput;
+        filterVK={escape:0x1b,enter:0x0d,space:0x20}[key]??parseInt(key.replace(/^vk_/,''),16);
         if(lexical&&!storyInput)lexicalModal([3,4,5],[6,6,7]);
         zero(FILTER,0x564);zero(RF,0x100);zero(BANK,0x90);
         word(FILTER,0x52b270);word(NF,0x52b248);word(NF+0x14,0x5296d8);
-        word(NF+0x18,MAP_ARRAY);word(NF+0x1c,duplicate||alias||bothKeys?2:1);word(NF+0x20,2);
-        word(MAP_ARRAY,KEY_ROW);word(MAP_ARRAY+4,alias?DEST:bothKeys?KEY_ROW+0x100:KEY_ROW);
+        word(NF+0x18,MAP_ARRAY);word(NF+0x1c,duplicate||alias||bothKeys||multipleSlots?2:1);word(NF+0x20,2);
+        word(MAP_ARRAY,KEY_ROW);word(MAP_ARRAY+4,alias?DEST:bothKeys||multipleSlots?KEY_ROW+0x100:KEY_ROW);
         function row(ptr,type,dev,code,out) {word(ptr,type);word(ptr+4,dev);word(ptr+8,code);
             word(ptr+0xc,0x529708);word(ptr+0x14,0);word(ptr+0x1c,out);}
-        row(KEY_ROW,0,0,wrongKey?0x10:filterVK,DEST);row(DEST,2,0,INDEX,0);
+        row(KEY_ROW,0,0,wrongKey?0x10:modifiedKey?(0x2000|filterVK):filterVK,DEST);row(DEST,2,0,INDEX,0);
+        if(nonEmptyKey)word(KEY_ROW+0x14,1);
         if(bothKeys)row(KEY_ROW+0x100,0,0,filterVK===0x0d?0x20:0x0d,DEST);
+        if(multipleSlots){row(KEY_ROW+0x100,0,0,0x58,DEST+0x100);row(DEST+0x100,2,0,INDEX+1,0);}
         word(NF+0x2c,BANK_ARRAY);word(NF+0x30,1);word(BANK_ARRAY,BANK);
         const load=enter(0x5fc0,{ecx:NF});
         // Actual complete map only qualifies after its detached load
@@ -345,15 +374,16 @@ function fixture(opts={}) {
         const call=Buffer.concat([Buffer.from([8,2]),asWord(2),asWord(name.length),encoded]);
         bytes(IMG+resume-call.length,call);word(CTX+0xbc,resume);word(CTX+0x64,filterStory?storyDepth-1:modalTop);word(CTX+0x34,queryDepth());
     }
-    function filterGet(count,{wrongIndex=false,wrongBranch=false,wrongValue=false,noPredicate=false,wrongOwner=false,retireAfterRead=false,foreignScope=false}={}) {
-        const pc=0x76543;filterPc('GetJoyButtonPushed',pc);
+    function filterGet(count,{wrongIndex=false,wrongBranch=false,wrongValue=false,noPredicate=false,wrongOwner=false,
+        retireAfterRead=false,foreignScope=false,otherSlot=false,otherResume=false}={}) {
+        const pc=otherSlot||otherResume?0x76643:0x76543;filterPc('GetJoyButtonPushed',pc);
         if(foreignScope&&filterStory) {
             const other=0x3e0000;word(other,0x52cc54);word(other+0x3c,25);
             wide(other+0x2c,'OtherNamedOverlay',other+0x100);
             word(FRAMES+(storyDepth-1)*4,other);word(CTX+0x64,storyDepth);
         }
         const callback=enter(0x51310,{ecx:wrongOwner?FILTER+4:FILTER},[CTX],0,2);
-        const get=enter(0x7950,{ecx:NF},[wrongIndex?INDEX+1:INDEX,0],B+0x5136e,2);
+        const get=enter(0x7950,{ecx:NF},[wrongIndex||otherSlot?INDEX+1:INDEX,0],B+0x5136e,2);
         leave(0x7950,get,count);
         word(VALUES+queryDepth()*4,RET_INT);word(RET_INT,0x529da0);word(RET_INT+4,4);word(RET_INT+0x1c,count);word(CTX+0x34,queryDepth()+1);
         leave(0x51310,callback,0);
@@ -973,6 +1003,69 @@ for(const fault of ['noOutput','openOutput','zeroGlyphs','noInputGrowth','latchA
     assert.notEqual(f.rpc.controlsresult(gen),'accepted',fault);
     assert.equal(f.snap(),null,fault);
 }
+// The same ongoing action receipt can distinguish what native Story
+// still lacks. None of these observations may produce an action trace.
+for(const [fault,reason] of [
+    ['zeroGlyphs','empty_after_output'],
+    ['noOutput','ready_unwitnessed'],
+    ['openOutput','ready_unwitnessed'],
+    ['hiddenGlyph','glyph_visibility_unverified'],
+    ['hiddenCanvas','glyph_visibility_unverified'],
+    ['detachedGlyph','glyph_visibility_unverified'],
+    ['onlyOldVisible','glyph_visibility_unverified'],
+    ['installUnavailable','output_observer_unavailable']
+]){
+    const f=fixture({story:true,storyOutput:true,action:'new_game',
+        attachFailure:fault==='installUnavailable'?0x83440:undefined}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyOutput(fault);f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_'+reason,'qualified native Story failure stage');
+    assert.equal(f.snap(),null);
+}
+for(const [units,reason] of [[null,'empty_latch'],[0,'empty_input'],[7,'empty_input_present']]) {
+    const f=fixture({story:true,storyOutput:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyReveal(1,0,0);
+    // Synthetic embedded descriptor only; do not construct any text.
+    if(units!==null){
+        f.word(0x332000+0x7d8,0x529518);f.word(0x332000+0x7dc,units?0x347000:0);
+        f.word(0x332000+0x7e0,units);f.word(0x332000+0x7e4,units?16:0);
+    }
+    f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_'+reason);
+    assert.equal(f.snap(),null);
+}
+for(const invalidation of ['clear','destroy','reuseWait']){
+    const f=fixture({story:true,storyOutput:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyOutput('zeroGlyphs');
+    if(invalidation==='reuseWait'){f.retireStoryFrame('AdvScreen::hitret');f.storyScene();f.storyReveal(1,0,0);}
+    else f.clearStoryOutput(invalidation==='destroy');
+    // Even identical later numeric input cannot revive the retired
+    // native output callback receipt.
+    f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_empty_input_present',invalidation);
+    assert.equal(f.snap(),null);
+}
+for(const [producers,reason] of [
+    [['empty'],'empty_font_layout'],[['positive'],'empty_after_font_glyphs'],
+    [['empty','empty'],'empty_font_layout'],[['empty','positive'],'empty_after_font_glyphs'],
+    [['positive','empty'],'empty_after_font_glyphs'],
+    ...['foreignCaller','foreignRenderer','wrongThread','oldEntries','badVector','replacedVector',
+        'badCapacity','unclosed'].map(kind=>[[kind],'empty_after_output']),
+    [['empty','oldEntries'],'empty_after_output'],
+    [['wrongGeneration'],'empty_input_present']
+]){
+    const f=fixture({story:true,storyOutput:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyOutput('zeroGlyphs',Q,producers);f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_'+reason,'same-generation font producer closure');
+    assert.equal(f.snap(),null);
+}
+// Losing the optional producer hook, or receiving malformed secondary
+// evidence, cannot veto an already qualified ordinary text submission.
+for(const fail of [false,true])for(const empty of [false,true]){
+    const f=fixture({story:true,storyOutput:true,action:'new_game',attachFailure:fail?0xb21f0:undefined}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyOutput(empty?'zeroGlyphs':'',Q,[fail?'positive':'badCapacity']);f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),empty?'successor_story_empty_after_output':'accepted');
+    assert.equal(!!f.snap(),!empty);
+}
 for(const fault of ['noTitleLeave','retiredStarting','retiredWait','badLexical']) {
     const f=fixture({story:true,action:'new_game',titleLexical:true}),gen=consumeTitle(f,'new_game');
     if(fault!=='noTitleLeave')f.retireScript('title');
@@ -1025,7 +1118,10 @@ function modalFilter(opts={}) {
     else {f.poll();f.msg(0xf);}
     assert.equal(f.rpc.controlsresult(gen),'accepted');
     if(!opts.deferred)f.nativeFilter(opts);
-    f.filterGet(0,opts);f.afterFilterPoll();return f;
+    f.filterGet(0,opts);
+    if(opts.twoQueries)f.filterGet(0,{otherSlot:true});
+    if(opts.twoCallers)f.filterGet(0,{otherResume:true});
+    f.afterFilterPoll();return f;
 }
 for(const lexical of [false,true])for(const action of ['config','continue'])for(const distinct of [false,true]) {
     const f=modalFilter({lexical,action,distinct}),view=f.snap();
@@ -1174,7 +1270,63 @@ for(const fault of ['wrongKey','alias','duplicate','noMap','wrongIndex','wrongBr
     const f=currentStoryFilter({lexical:true,[fault]:true});
     assert.deepEqual(f.snap().offers,[],fault);
 }
-assert.deepEqual(currentStoryFilter({key:'escape'}).snap().offers,[]);
+// No physical key is implicitly an advance or cancel. A discovered
+// ordinary mapping and the exact current getter/predicate establish a
+// request; only the real positive consumption and successor accept it.
+for(const key of ['vk_5a','vk_28','escape']){
+    const f=currentStoryFilter({key,lexical:true}),gen=beginAdvance(f,key);
+    issueAdvance(f,gen);
+    assert.equal(f.rpc.controlsresult(gen),'key_wait_retire_pending');
+    f.retireStoryFrame('AdvScreen::hitret');f.storyScene({lexical:true});
+    f.afterStoryPoll();f.storyReveal(1,12,12);f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'accepted');
+}
+for(const action of ['config','continue'])for(const key of ['vk_51','vk_25','enter']) {
+    const f=modalFilter({action,key,lexical:true}),view=f.snap();
+    assert.deepEqual(view.offers,[{name:'cancel_request',key}]);
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),true);
+    assert.equal(f.rpc.controlskeypermit(view.generation),true);
+    f.filterEvent(true);f.filterEvent(false);f.filterGet(1);f.filterFlush();
+    f.afterFilterPoll();
+    // A positive logical button doesn't itself prove modal navigation.
+    assert.notEqual(f.rpc.controlsresult(view.generation),'accepted');
+    f.filterClose();f.retireScript('modal');f.afterFilterPoll(false);
+    assert.equal(f.rpc.controlsresult(view.generation),'accepted');
+}
+for(const opts of [{multipleSlots:true,twoQueries:true},{twoCallers:true},
+    {nonEmptyKey:true},{modifiedKey:true},{key:'vk_5b'},{key:'vk_12'},{key:'vk_00'}]){
+    const f=modalFilter({key:'vk_51',...opts});
+    assert.deepEqual(f.snap().offers,[],JSON.stringify(opts));
+}
+{
+    const f=modalFilter({key:'vk_51',noPredicate:true});
+    assert.deepEqual(f.snap().offers,[]);
+    f.filterGet(0);f.msg(0xf);
+    // The fresh locked view alone cannot settle an open native query interval.
+    assert.deepEqual(f.snap().offers,[]);
+    f.afterFilterPoll();
+    assert.deepEqual(f.snap().offers,[{name:'cancel_request',key:'vk_51'}]);
+}
+{
+    const f=modalFilter({key:'vk_51',multipleSlots:true}),view=f.snap();
+    assert.deepEqual(view.offers,[{name:'cancel_request',key:'vk_51'}]);
+    f.filterGet(0);f.filterGet(0,{otherSlot:true});f.afterFilterPoll();
+    assert.deepEqual(f.snap().offers,[]);
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),false);
+    // A subsequently closed single-query interval may qualify anew.
+    f.filterGet(0,{otherSlot:true});f.afterFilterPoll();
+    assert.deepEqual(f.snap().offers,[{name:'cancel_request',key:'vk_58'}]);
+}
+{
+    const f=modalFilter({key:'vk_51',bothKeys:true}),view=f.snap();
+    // Multiple physical aliases of the same exact direct logical query
+    // are one request, deterministically choosing the smallest real VK.
+    assert.deepEqual(view.offers,[{name:'cancel_request',key:'enter'}]);
+    assert.equal(f.rpc.controlsbegin(view.generation,'cancel_request',view.hwnd),true);
+    assert.equal(f.rpc.controlskeypermit(view.generation),true);
+    f.filterEvent(true); // the alternative physical Q is *not* the lease
+    assert.equal(f.rpc.controlsresult(view.generation),'refused');
+}
 for(const fault of ['noRelease','wrongKey','wrongBranch','noClear','omitFlush','retireAfterRead',
                     'noWaitLeave','alreadyReady','retireStarting','retireNextWait']) {
     const f=currentStoryFilter({lexical:true}),gen=beginAdvance(f);issueAdvance(f,gen,{[fault]:true});

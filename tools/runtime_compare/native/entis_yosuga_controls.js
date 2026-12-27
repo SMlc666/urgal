@@ -252,7 +252,7 @@
     }
 
     let installed = [], lastPoll = null, snapshot = null, generation = 0, attempt = null, retired = false;
-    let keyAttempt=null;
+    let keyAttempt=null, storyOutputObserverAvailable=false;
     const messages = new Map(), callbacks = new Map(), polls = new Map(), waits = new Map();
     // The actual installer returns its own closed, fixed failure stage. No
     // exception strings, process paths, memory bytes or addresses leave it.
@@ -313,15 +313,40 @@
             return false;
         }catch(_){return false;}
     }
-    function fullyRevealedOutput(state,page) {
+    function matchingStoryOutput(state,page) {
         const story=state.story;
         return page && page.scope===story.messageGeneration && story.shown &&
             story.total===page.total && story.revealed===page.total &&
-            page.units===dialogueInputUnits(story.sprite) && visibleStoryGlyph(state,page.first);
+            page.units===dialogueInputUnits(story.sprite);
+    }
+    function fullyRevealedOutput(state,page) {
+        return matchingStoryOutput(state,page) && visibleStoryGlyph(state,page.first);
+    }
+    function storyUnreadyReason(state,target) {
+        const story=state.story;
+        // Only fixed distinctions of the already closed native wait.
+        // Neither a nonempty input header nor an output call is text,
+        // visible glyphs, or an accepted successor.
+        if(story.shown&&!story.total) {
+            const units=dialogueInputUnits(story.sprite);
+            if(units===null)return 'successor_story_empty_latch';
+            if(!units)return 'successor_story_empty_input';
+            if(target.emptyOutput?.scope===story.messageGeneration&&target.emptyOutput.units===units) {
+                if(target.emptyOutput.layout==='empty')return 'successor_story_empty_font_layout';
+                if(target.emptyOutput.layout==='positive')return 'successor_story_empty_after_font_glyphs';
+                return 'successor_story_empty_after_output';
+            }
+            return 'successor_story_empty_input_present';
+        }
+        if(story.shown&&story.total===story.revealed) {
+            if(matchingStoryOutput(state,target.page))return 'successor_story_glyph_visibility_unverified';
+            return storyOutputObserverAvailable?'successor_story_ready_unwitnessed':'successor_story_output_observer_unavailable';
+        }
+        return 'successor_story_unready';
     }
     function discardStoryOutput(target) {
         const page=target.page;
-        target.output=null;target.page=null;
+        target.output=null;target.page=null;target.emptyOutput=null;
         if(page && target.reveal?.page===page) {
             target.reveal.invalid=true;target.reveal.ready=false;
             if(lastPoll?.proof?.page===page){lastPoll=null;invalidate();}
@@ -346,7 +371,7 @@
                     (shown && revealed!==total) || (prior.ready && !shown)))) {
                     if (prior) {prior.invalid=true; prior.ready=false;}
                     lastPoll=null; invalidate();
-                    target.successorProblem='successor_story_unready'; return;
+                    target.successorProblem=!total&&shown?storyUnreadyReason(state,target):'successor_story_unready'; return;
                 }
                 if (!prior && !shown && revealed<total)
                     target.reveal={total,last:revealed,ready:false};
@@ -359,7 +384,7 @@
                 }
                 if (!target.reveal?.ready) {
                     lastPoll=null; invalidate();
-                    target.successorProblem='successor_story_unready'; return;
+                    target.successorProblem=!prior?storyUnreadyReason(state,target):'successor_story_unready'; return;
                 }
                 if(target.reveal.page)proof={target,page:target.reveal.page};
             }
@@ -369,6 +394,7 @@
             state.ctx!==lastPoll.ctx || state.key!==lastPoll.key ||
             state.starter?.key!==lastPoll.starter?.key)) invalidate();
         lastPoll={...state,proof,time:Date.now()};
+        settleFilterIdle(state);
     }
     function retireWindow(w) {
         // The complete Window teardown enters with ECX=W, before releasing
@@ -425,6 +451,7 @@
             const advancing=activeStoryAdvance();
             for(const target of [attempt,advancing]){
                 if(target?.page?.ctx===ctx&&target.page.frames.includes(frame) ||
+                    target?.emptyOutput?.ctx===ctx&&target.emptyOutput.frames.includes(frame) ||
                     target?.output?.ctx===ctx&&target.output.before.frames.includes(frame))
                     discardStoryOutput(target);
             }
@@ -478,15 +505,19 @@
     // The normal Window wrapper calls its attached filter before Q. No
     // script command insertion, dynamic guest calls or fixed button index.
     const FVT=BASE+0x12b270, NVT=BASE+0x12b248, RVT=BASE+0x129664;
-    // The only host keyboard actions supported here. The live native
-    // filter map and real query determine whether either physical key
-    // actually drives the current semantic action.
-    const KEYS=[[0x1b,'escape','front_modal'],[0x0d,'enter','story_wait'],[0x20,'space','story_wait']];
+    // Admit ordinary, unmodified numeric physical keys only. Scene
+    // identity never specifies which key the original actually binds.
+    // The exact live terminal query and independent successor do that.
+    const ordinaryVK=vk=>[8,9,13,27,32,45,46].includes(vk)||
+        vk>=0x21&&vk<=0x28||vk>=0x30&&vk<=0x39||
+        vk>=0x41&&vk<=0x5a||vk>=0x70&&vk<=0x7b;
+    const keyToken=vk=>({13:'enter',27:'escape',32:'space'}[vk]??
+        'vk_'+vk.toString(16).padStart(2,'0'));
     const MAX_FILTERS=64;
     const filterMaps=new Map(), filterOwners=new Map(), filterReads=new Map(), mapEpochs=new Map(),
         filterLoads=new Map(), filterOuter=new Map(), keyEvents=new Map(), filterEvents=new Map(), flushes=new Map();
     const deferredFilters=new Map();
-    let filterIdle=null, filterEpoch=0, filterAvailable=false, deferredAvailable=false;
+    let filterIdle=null, filterPending=null, filterEpoch=0, filterAvailable=false, deferredAvailable=false;
     const sameFilter=(a,b)=>a && b && a.f===b.f && a.n===b.n && a.w===b.w && a.q===b.q &&
         a.r===b.r && a.hwnd===b.hwnd && a.ctx===b.ctx && a.epoch===b.epoch;
     function filterClass(n) {
@@ -552,21 +583,23 @@
         const same=(a,b)=>a.every((value,i)=>value===b[i]);
         const empty=r=>native(u32(r+0xc),0x129708) && u32(r+0x14)===0;
         const mappings=[];
-        for(const [vk,key,scene] of KEYS) {
-            const matched=rows.filter(x=>same(x.code,[0,0,vk]));
-            if(matched.length!==1)continue;
-            const row=matched[0].row,output=u32(row+0x1c);
+        for(const {row,code} of rows) {
+            const [type,device,vk]=code;
+            if(type!==0||device!==0||!ordinaryVK(vk)||
+                rows.filter(x=>same(x.code,code)).length!==1)continue;
+            const output=u32(row+0x1c);
             if(!bounded(output,0x1c)||!empty(row)||!empty(output))continue;
             const dest=[u32(output),u32(output+4),u32(output+8)];
             if(dest[0]!==2||dest[1]>=64||dest[2]>=36||rows.some(x=>same(x.code,dest)))continue;
-            mappings.push({vk,key,scene,bank:dest[1],index:dest[2]});
+            mappings.push({vk,key:keyToken(vk),bank:dest[1],index:dest[2]});
         }
-        return mappings.length?mappings:null;
+        return mappings.length?mappings.sort((a,b)=>a.vk-b.vk):null;
     }
     function retireFilter(n, dropMap=false) {
         filterOwners.delete(n);
         deferredFilters.delete(n);
         if (dropMap) {filterMaps.delete(n);if(mapEpochs.has(n)||mapEpochs.size<MAX_FILTERS)mapEpochs.set(n,++filterEpoch);}
+        if(filterPending&&[...filterPending.records.values()].some(i=>i.binding.n===n))filterPending=null;
         if (filterIdle?.binding.n===n) {filterIdle=null;invalidate();}
         // A closed source filter is not proof that the physical release or
         // the logical count were cleared. Only complete existing receipts
@@ -656,7 +689,9 @@
         for(const [thread,q] of filterOuter)if(q.b.ctx===ctx&&q.scope.frames.includes(frame))filterOuter.delete(thread);
         for(const [thread,f] of flushes)if(f.a.binding.ctx===ctx&&f.scope.frames.includes(frame))flushes.delete(thread);
         const i=filterIdle,a=keyAttempt;
-        if(i?.binding.ctx===ctx&&[i.scope.titleFrame,i.scope.modalFrame,i.scope.waitFrame,i.scope.starterFrame,i.scope.loopFrame].includes(frame)) {
+        const retired=i=>i.binding.ctx===ctx&&[i.scope.titleFrame,i.scope.modalFrame,i.scope.waitFrame,i.scope.starterFrame,i.scope.loopFrame].includes(frame);
+        if(filterPending&&[...filterPending.records.values()].some(retired))filterPending=null;
+        if(i&&retired(i)) {
             filterIdle=null;invalidate();
         }
         if(a?.binding.ctx===ctx&&!a.completed) {
@@ -690,11 +725,39 @@
         if (!native(u32(value),0x129da0) || u32(value+4)!==4 || u32(value+0x1c)!==expected) throw Error();
         return value;
     }
+    function filterIdleIdentity(i) {
+        return JSON.stringify([i.scope.key,i.binding.n,i.binding.epoch,
+            i.mapping.bank,i.mapping.index,i.mapping.vk,i.resume]);
+    }
+    function recordFilterIdle(q) {
+        // Only a closed zero getter and its exact immediate predicate
+        // contribute one logical navigation candidate. A later closed
+        // same-scope Window poll settles the complete observed interval.
+        const i={binding:q.b,mapping:q.mapping,scope:q.scope,resume:q.resume,time:Date.now()};
+        if(!filterPending||!validTime(filterPending)||filterPending.key!==i.scope.key)
+            filterPending={key:i.scope.key,records:new Map(),time:i.time};
+        const identity=filterIdleIdentity(i);
+        if(filterPending.records.size<2||filterPending.records.has(identity))filterPending.records.set(identity,i);
+        filterPending.time=i.time;
+        // Other queried slots, receivers or consuming branches are
+        // deliberately ambiguous. Never publish a heuristic last getter.
+        if(filterIdle&&(filterIdleIdentity(filterIdle)!==identity||filterPending.records.size>1)){
+            filterIdle=null;invalidate();
+        }
+    }
+    function settleFilterIdle(s) {
+        if(filterPending){
+            const pending=filterPending;filterPending=null;
+            if(pending.key===s.key&&validTime(pending))
+                filterIdle=pending.records.size===1?[...pending.records.values()][0]:null;
+        }
+        if(filterIdle?.scope.key!==s.key)filterIdle=null;
+    }
     function filterOffer(s) {
         try {
             const i=filterIdle;
             if (!filterAvailable || !validTime(i) || i.scope.key!==s.key || i.binding.hwnd!==s.hwnd ||
-                s.state.scene!==i.scope.scene || i.mapping.scene!==s.state.scene ||
+                s.state.scene!==i.scope.scene ||
                 !sameFilter(filterOwners.get(i.binding.n),i.binding) ||
                 u32(slot(i.binding,i.mapping.bank,i.mapping.index))!==0) return null;
             return {name:s.state.scene==='front_modal'?'cancel_request':'advance',key:i.mapping.key,
@@ -812,7 +875,7 @@
                     b=filterOwners.get(f+0x1c)??claimDeferredFilter(f,ctx);
                     if(!b || b.ctx!==ctx)return;const scope=inputScope(b), resume=methodCall(ctx,GET_PUSHED);
                     if(!scope||resume===null)return;
-                    const mappings=filterMaps.get(b.n)?.filter(m=>m.scene===scope.scene);
+                    const mappings=filterMaps.get(b.n);
                     if(!mappings?.length)return;
                     this.query={b,scope,resume,used:u32(ctx+0x34),mappings,mapping:null,count:null};
                     filterOuter.set(tid(this),this.query);
@@ -847,7 +910,7 @@
                     }catch(_){}},
                 onLeave(result){try {const x=this.branch;if(!x)return;const {q,next}=x,ctx=q.b.ctx,scope=inputScope(q.b);
                     if(result.toInt32()!==0||contextPc(ctx)!==next||u32(ctx+0x34)!==q.used||!scope||scope.key!==q.scope.key||scope.top!==q.scope.top||scope.boundary!==q.scope.boundary)return;
-                    if(q.count===0&&(!keyAttempt||keyAttempt.completed))filterIdle={binding:q.b,mapping:q.mapping,scope:q.scope,resume:q.resume,time:Date.now()};
+                    if(q.count===0&&(!keyAttempt||keyAttempt.completed))recordFilterIdle(q);
                     const a=keyAttempt;
                     if(q.count===1&&a&&!a.completed&&!a.failed&&a.downNative&&!a.predicate&&sameFilter(a.binding,q.b)&&
                         a.mapping.vk===q.mapping.vk&&a.scope.key===q.scope.key&&a.resume===q.resume)a.predicate=true;
@@ -950,7 +1013,7 @@
                         if(before.shown)return;
                         const units=dialogueInputUnits(sprite);
                         if(units===null)return;
-                        target.output=this.submission={target,ctx,sprite,before,units};
+                        target.output=this.submission={target,ctx,sprite,before,units,thread:tid(this)};
                     }catch(_){}
                 },
                 onLeave(){
@@ -960,26 +1023,80 @@
                     try{
                         const after=storyOutputOwner(a.ctx,attempt.starter,a.sprite),units=dialogueInputUnits(a.sprite);
                         if(!after||after.shown||after.messageGeneration!==a.before.messageGeneration||
-                           units===null||units<=a.units||after.total<=a.before.total||after.total>4096||
-                           after.revealed>after.total)return;
+                           units===null||units<=a.units)return;
+                        const page={scope:after.messageGeneration,ctx:a.ctx,sprite:a.sprite,
+                            frames:after.frames,first:a.before.total,total:after.total,units};
+                        if(!a.before.total&&!after.total){
+                            // The actual closed OutputMessage appended input
+                            // yet left the vector empty. Not a display proof.
+                            a.target.emptyOutput={...page,layout:!a.layoutPending&&!a.layoutInvalid?a.layout:null};return;
+                        }
+                        if(after.total<=a.before.total||after.total>4096||after.revealed>after.total)return;
                         // Closed actual submission, not merely the script
                         // calling OutputMessage or its text string growing.
-                        a.target.page={scope:after.messageGeneration,ctx:a.ctx,sprite:a.sprite,
-                            frames:after.frames,first:a.before.total,total:after.total,units};
+                        a.target.page=page;
                     }catch(_){}
                 }
             });
             for(const rva of [0x80fb0,0x83440])listen(rva,function(){
                 const sprite=reg(this,'ecx');
                 for(const target of [attempt,activeStoryAdvance()]){
-                    if(target?.page?.sprite===sprite||target?.output?.sprite===sprite)discardStoryOutput(target);
+                    if(target?.page?.sprite===sprite||target?.emptyOutput?.sprite===sprite||
+                        target?.output?.sprite===sprite)discardStoryOutput(target);
                 }
             });
-            Interceptor.flush();installed.push(...hooks);
+            Interceptor.flush();installed.push(...hooks);storyOutputObserverAvailable=true;
         }catch(_){
             let clean=true;for(const hook of hooks)try{hook.detach();}catch(_){clean=false;}
             if(!clean)throw Error();
         }
+    }
+    function installStoryFontProducer() {
+        // One actual embedded font-layout receiver, called from the
+        // normal MessageSprite producer within the witnessed OutputMessage.
+        const rendererVT=BASE+0x12d100,vectorVT=BASE+0x12d0e8;
+        let hook;
+        try {
+            if(!storyOutputObserverAvailable||!native(u32(rendererVT+0x10),0xb21f0)||
+                !matches(BASE+0xb21f0,'558bec6aff686d345000')||!matches(BASE+0x8025d,'ff5210'))return;
+            const vectorView=renderer=>{
+                if(!bounded(renderer,0x10)||u32(renderer)!==rendererVT)throw Error();
+                const v=u32(renderer+0xc);
+                if(!bounded(v,0x14)||u32(v)!==vectorVT)throw Error();
+                const count=u32(v+8),capacity=u32(v+0xc);
+                if(count>4096||count>capacity||capacity>65536||
+                    (capacity&&!bounded(u32(v+4),capacity*4)))throw Error();
+                return {v,count};
+            };
+            hook=Interceptor.attach(ptr(BASE+0xb21f0),{
+                onEnter(){
+                    let a;
+                    try{
+                        a=storyOutputTarget()?.output;
+                        if(!a||a.thread!==tid(this)||!native(this.returnAddress.toUInt32(),0x80260)||
+                            reg(this,'ecx')!==a.sprite+0x6d0)return;
+                        if(a.layoutPending||a.layoutInvalid){a.layoutInvalid=true;return;}
+                        const renderer=reg(this,'ecx'),before=vectorView(renderer);
+                        if(before.count)throw Error(); // no old temporary entries
+                        a.layoutPending=this.layout={a,renderer,vector:before.v};
+                    }catch(_){if(a)a.layoutInvalid=true;}
+                },
+                onLeave(){
+                    const p=this.layout;
+                    if(!p||p.a!==storyOutputTarget()?.output||p.a.layoutPending!==p)return;
+                    const a=p.a;a.layoutPending=null;
+                    if(a.layoutInvalid)return;
+                    try{
+                        const after=vectorView(p.renderer);
+                        if(after.v!==p.vector)throw Error();
+                        // Temporary vector entries are consumed by the later
+                        // MessageSprite copy/conversion. No glyph is read.
+                        a.layout=after.count>0||a.layout==='positive'?'positive':'empty';
+                    }catch(_){a.layoutInvalid=true;}
+                }
+            });
+            Interceptor.flush();installed.push(hook);
+        }catch(_){if(hook)try{hook.detach();}catch(_){throw Error();}}
     }
     function install(path) {
         installStage = 'module';
@@ -1248,6 +1365,7 @@
             installInputFilter();
             installDeferredFilter();
             installStoryOutput();
+            installStoryFontProducer();
             return 'ready';
         } catch (_) {
             let stage=installStage;

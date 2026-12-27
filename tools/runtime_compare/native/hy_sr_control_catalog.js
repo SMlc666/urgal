@@ -225,11 +225,15 @@ function hySrControlCatalog() {
             Math.min(clip[2],ox+w),Math.min(clip[3],oy+h)];
     }
     function read(owner, hyp, thread, pendingRhythm=false, privatePending=false) {
-        if (!scope(owner, hyp, thread) || yes(owner + 0x34) || ![2, 4].includes(u8(hyp + 0x2d8))
-            || (!privatePending && u32(hyp + 0x388) !== 0)) return null;
+        if (!scope(owner, hyp, thread) || yes(owner + 0x34)) return null;
         const window = u32(hyp + 0x14c), root = u32(hyp + 0x4d8);
         if (!window || !typed(root, PANEL_TYPE, 0x78)) return null;
-        const storyWait=story?.readWait(context(owner,hyp,thread));
+        // Preserve ordinary menu/WAIT readiness and the private pending
+        // FIFO witness used only to validate an already issued pointer.
+        // Perform is state-only, with no input offers: independently prove
+        // the actual normal update and SheetP draw instead.
+        const ordinary=[2,4].includes(u8(hyp+0x2d8)) && (privatePending || u32(hyp+0x388)===0);
+        const storyWait=ordinary && story?.readWait(context(owner,hyp,thread));
         if (storyWait) return storyView(storyWait);
         const performance=rhythm?.read(context(owner,hyp,thread),pendingRhythm);
         if (performance) return {owner,hyp,thread,window,root,vector:membership(root),
@@ -237,7 +241,7 @@ function hySrControlCatalog() {
             state:{scene:'rhythm_ready',selection:performance.selection},rhythm:performance.witness};
         // A typed active MusicUnit with no closed paint yet is pending, not
         // a generic clickable tree that could abort the in-flight witness.
-        if (rhythm?.qualifies(context(owner,hyp,thread))) return null;
+        if (!ordinary || rhythm?.qualifies(context(owner,hyp,thread))) return null;
         const cache = new Map(), seen = new Set(), candidates = new Map(), duplicates = new Set();
         const vector = membership(root);
         const witness = [owner, hyp, thread, window, u8(hyp + 0x2d8), root, ...vector];
@@ -638,10 +642,12 @@ function hySrControlCatalog() {
             if (pump || watched || wanted || advancing || storyRevoked
                 || (expected !== null && snapshot?.generation !== expected)) return false;
             wanted = {prior:expected === null ? null : snapshot, successor:expected===null ? nextStory : null};
+            rhythm?.beginRequest();
             snapshot = null; result = null; pointRefusal=clickRefusal=null;
             return true;
         },
-        view() {
+        view(diagnose=false) {
+            if (!snapshot && diagnose===true) return rhythm?.progress() ?? 'rhythm_unavailable';
             return snapshot && {generation:snapshot.generation, candidates:[...snapshot.candidates.keys()].sort(),
                 catalog_complete:false, ...(snapshot.state ? {state:snapshot.state} : {})};
         },

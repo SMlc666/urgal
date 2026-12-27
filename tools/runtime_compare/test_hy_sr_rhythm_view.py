@@ -60,7 +60,13 @@ if(fault==='hidden_sheet') wb(sheet+0x25,0);
 if(fault==='unbound_sheet') wd(sheet+0x144,panel);
 if(fault==='detached_sheet') wd(panel+0x38,0x7a1000);
 if(fault==='modal_front') {wd(root+0x38,0x7a0008);wd(0x7a0004,0x7b0000);wd(0x7b0000+0x2c,root);wb(0x7b0000+0x24,1);wb(0x7b0000+0x25,1);}
-if(['catalog','catalog_no_draw','catalog_failed_draw'].includes(fault)) {
+// A Perform paint is independent of a selector's mouse-idle readiness. Use
+// a synthetic non-menu mode and queued ordinary input, not a claimed native
+// mode value. The actual update and SheetP callbacks must still close.
+if(['nonmenu','catalog_nonmenu','catalog_nonmenu_no_draw','catalog_nonmenu_failed_draw'].includes(fault)) wb(hyp+0x2d8,1);
+if(['pending','catalog_pending','catalog_pending_no_draw','catalog_pending_failed_draw'].includes(fault)) wd(hyp+0x388,3);
+if(['custom_draw','catalog_custom_draw','catalog_custom_draw_no_draw','catalog_custom_draw_failed_draw'].includes(fault)) wd(sheet+0x5c,0);
+if(fault.startsWith('catalog')) {
     bytes(0x4d4b20,'536683b8b2000000007410');bytes(0x4dc0b4,'8a904801000084d27405e85d8affff');
     bytes(0x4d88d0,'ff5230');bytes(0x4d8d6f,'ff5230');
     // Use the actual shared pump helper (including its closed wait RPC).
@@ -74,23 +80,32 @@ if(['catalog','catalog_no_draw','catalog_failed_draw'].includes(fault)) {
             returnAddress:ptr(caller),threadId:thread};
         const h=hooks.get(address);h.onEnter.call(c);return (rv=1)=>h.onLeave.call(c,ptr(rv));
     }
-    function closedPump(draw=true, fail=false) {
+    function closedPump(draw=true, fail=false, update=true, compose=true) {
         const p=catalog.enter(owner,hyp,thread);
-        hook(0x43e6c4,{eax:unit,edx:3},0x41b6ab)();
+        if(update) hook(0x43e6c4,{eax:unit,edx:3},0x41b6ab)();
         if(draw) {
             const end=hook(0x4db194,{eax:root,edx:scratch,ebp:fp},0x41a223);
-            hook(0x43f17c,{eax:unit,edx:sheet,ecx:scratch,esp:sp},0x4d4dfa)(fail?0:1);end();
+            hook(0x43f17c,{eax:unit,edx:sheet,ecx:scratch,esp:sp},0x4d4dfa)(fail?0:1);end(compose?1:0);
         }
         catalog.leave(p,thread);
     }
     const requested=catalog.request(null);
+    if(fault.startsWith('catalog_progress_')) {
+        const before=catalog.view(true), phase=fault.slice('catalog_progress_'.length);
+        if(phase==='inactive') wb(unit+0x135,2);
+        if(phase==='unowned') wd(sheet+0x144,panel);
+        closedPump(!['no_draw','inactive','unowned'].includes(phase),phase==='failed_sheet',phase!=='no_update',phase!=='failed_compose');
+        const after=catalog.view(true), regular=catalog.view(), watch=catalog.watch(1,'tmusicunit.synthetic_key');
+        const refresh=catalog.request(1), reset=catalog.view(true);
+        console.log(JSON.stringify({before,after,regular,watch,refresh,reset}));process.exit(0);
+    }
     // One clean no-dirty pump before the first true compose, rather than
     // requiring two consecutive full paintings.
-    closedPump(fault==='catalog_failed_draw',fault==='catalog_failed_draw'); const first=catalog.view();
-    closedPump(fault!=='catalog_no_draw'); const second=catalog.view();
+    closedPump(fault.endsWith('_failed_draw'),fault.endsWith('_failed_draw')); const first=catalog.view();
+    closedPump(!fault.endsWith('_no_draw')); const second=catalog.view();
     const watch=catalog.watch(1,'tmusicunit.synthetic_key');
     const refresh=catalog.request(1);closedPump(false);const deferred=catalog.view();
-    closedPump(fault!=='catalog_no_draw');const same=catalog.view();
+    closedPump(!fault.endsWith('_no_draw'));const same=catalog.view();
     catalog.invalidate();const retired=catalog.view();
     console.log(JSON.stringify({installed,requested,first,second,watch,refresh,deferred,same,retired}));process.exit(0);
 }
@@ -168,6 +183,34 @@ class HyRhythmViewTests(unittest.TestCase):
                          first=None, second=None, watch=False, refresh=False, deferred=None, same=None, retired=None))
         self.assertEqual(self.run_fixture("catalog_failed_draw"), dict(installed=True, requested=True,
                          first=None, second=None, watch=False, refresh=False, deferred=None, same=None, retired=None))
+
+    def test_perform_paint_is_not_a_mouse_idle_lease(self):
+        value = dict(generation=1, candidates=[], catalog_complete=False,
+                     state=dict(scene="rhythm_ready", selection="SR02"))
+        for state in ("nonmenu", "pending", "custom_draw"):
+            with self.subTest(state=state):
+                self.assertEqual(self.run_fixture(state), dict(ready=True, pre=False,
+                    after="SR02", again="SR02", stale=None))
+                self.assertEqual(self.run_fixture("catalog_" + state), dict(installed=True,
+                    requested=True, first=None, second=value, watch=False, refresh=True,
+                    deferred=None, same=value, retired=None))
+                for failure in ("_no_draw", "_failed_draw"):
+                    self.assertEqual(self.run_fixture("catalog_" + state + failure),
+                        dict(installed=True, requested=True, first=None, second=None,
+                             watch=False, refresh=False, deferred=None, same=None, retired=None))
+
+    def test_existing_successor_poll_only_reports_proven_pending_stage(self):
+        for phase, observed in (("inactive", "perform_not_observed"), ("unowned", "perform_active"),
+                ("no_update", "owned"), ("no_draw", "update_closed"), ("failed_sheet", "update_closed"),
+                ("failed_compose", "sheet_closed")):
+            with self.subTest(phase=phase):
+                got = self.run_fixture("catalog_progress_" + phase)
+                self.assertEqual(got, dict(before="rhythm_no_pump", after="rhythm_" + observed,
+                     regular=None, watch=False, refresh=False, reset="rhythm_" + observed))
+        value = dict(generation=1, candidates=[], catalog_complete=False,
+                     state=dict(scene="rhythm_ready", selection="SR02"))
+        self.assertEqual(self.run_fixture("catalog_progress_success"), dict(before="rhythm_no_pump",
+            after=value, regular=value, watch=False, refresh=True, reset="rhythm_no_pump"))
 
     def test_failed_optional_install_disables_all_partial_hooks(self):
         for fault in ("attach_throw", "attach_null", "flush_throw", "detach_throw"):

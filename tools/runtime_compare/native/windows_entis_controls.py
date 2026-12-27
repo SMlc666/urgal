@@ -12,15 +12,15 @@ from adapters.entis_port import _entis_named_modal_state
 from adapters.entis_yosuga_native import FINGERPRINT
 from native.windows_yosuga_inline import FRIDA_VERSION, SCRIPT, _verify
 from native.windows_game_input import _belongs, _user, foreground_owned_client, tap_owned_client
-from native.windows_yosuga_cancel import tap_owned_escape, tap_owned_story_key
+from native.windows_yosuga_cancel import (navigation_virtual_key, tap_owned_escape,
+                                           tap_owned_story_key, tap_owned_navigation_key)
 from native.hy_sr_title_pointer import ClosedOfferWaiter, TitleOfferHostDeadline
 
 ADAPTER = "entis_yosuga_controls_v1"
 IDENTITY = {"adapter": ADAPTER, "fingerprint": FINGERPRINT}
 CONTROL_SCRIPT = Path(__file__).with_name("entis_yosuga_controls.js")
 _POINTER_ACTIONS = frozenset({"config", "continue", "new_game"})
-_KEY_ACTIONS = {"cancel_request": ("front_modal", {"escape"}),
-                "advance": ("story_wait", {"enter", "space"})}
+_KEY_ACTIONS = {"cancel_request": "front_modal", "advance": "story_wait"}
 _ACTIONS = _POINTER_ACTIONS | _KEY_ACTIONS.keys()
 SIZE = (800, 600)
 RPC_SECONDS = 2.0
@@ -48,6 +48,15 @@ _ACCEPTED_TIMEOUT_PHASE = {
     "successor_modal_frame_unverified": "native_wait_successor_modal_frame_unverified_timeout",
     "successor_owner_unverified": "native_wait_successor_owner_unverified_timeout",
     "successor_story_unready": "native_wait_successor_story_unready_timeout",
+    "successor_story_empty_latch": "native_wait_successor_story_empty_latch_timeout",
+    "successor_story_empty_input": "native_wait_successor_story_empty_input_timeout",
+    "successor_story_empty_after_output": "native_wait_successor_story_empty_after_output_timeout",
+    "successor_story_empty_font_layout": "native_wait_successor_story_empty_font_layout_timeout",
+    "successor_story_empty_after_font_glyphs": "native_wait_successor_story_empty_after_font_glyphs_timeout",
+    "successor_story_empty_input_present": "native_wait_successor_story_empty_input_present_timeout",
+    "successor_story_glyph_visibility_unverified": "native_wait_successor_story_glyph_visibility_unverified_timeout",
+    "successor_story_ready_unwitnessed": "native_wait_successor_story_ready_unwitnessed_timeout",
+    "successor_story_output_observer_unavailable": "native_wait_successor_story_output_observer_unavailable_timeout",
     "key_receive_pending": "native_wait_key_receive_timeout",
     "key_release_pending": "native_wait_key_release_timeout",
     "key_predicate_pending": "native_wait_key_predicate_timeout",
@@ -91,8 +100,8 @@ def _snapshot(row):
         _require(type(offer) is dict and type(offer.get("name")) is str and offer["name"] in _ACTIONS
                  and offer["name"] not in offers)
         if offer["name"] in _KEY_ACTIONS:
-            scene, keys = _KEY_ACTIONS[offer["name"]]
-            _require(offer.keys() == {"name", "key"} and type(offer["key"]) is str and offer["key"] in keys
+            scene = _KEY_ACTIONS[offer["name"]]
+            _require(offer.keys() == {"name", "key"} and navigation_virtual_key(offer["key"]) is not None
                      and state["fields"]["scene"] == scene)
             offers[offer["name"]] = offer["key"]
         else:
@@ -111,10 +120,12 @@ def _snapshot(row):
 class NativeControls:
     def __init__(self, pid, rpc, failed, *, clock=monotonic, pause=sleep,
                  foreground=foreground_owned_client, owns=_owned_hwnd,
-                 tap=tap_owned_client, escape=tap_owned_escape, story_key=tap_owned_story_key, waiter=None, progress=lambda _: None):
+                 tap=tap_owned_client, escape=tap_owned_escape, story_key=tap_owned_story_key,
+                 navigation_key=tap_owned_navigation_key, waiter=None, progress=lambda _: None):
         self.pid, self.rpc, self.failed = pid, rpc, failed
         self.clock, self.pause, self.foreground, self.tap = clock, pause, foreground, tap
         self.owns, self.progress, self.escape, self.story_key = owns, progress, escape, story_key
+        self.navigation_key = navigation_key
         self.waiter = waiter if waiter is not None else ClosedOfferWaiter()
         self.header = {"schema": 1, **IDENTITY, "status": "ready"}
         self.actions, self.broken = {}, False
@@ -220,6 +231,9 @@ class NativeControls:
             elif point in ("enter", "space"):
                 refused = self.story_key(self.pid, window=hwnd, key=point,
                                          before_press=lambda: self._rpc("controlskeypermit", gen) is True)
+            elif type(point) is str:
+                refused = self.navigation_key(self.pid, window=hwnd, key=point,
+                                              before_press=lambda: self._rpc("controlskeypermit", gen) is True)
             else:
                 refused = self.tap(self.pid, size=SIZE, point=point, expected_window=hwnd,
                                    recheck=True, uncoalesced_move=True,

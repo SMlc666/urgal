@@ -58,8 +58,9 @@ class RoomProjection(Projection):
         stamp = self.read("actor", _audit=quality.append, _actor_reopen=reopen)
         return stamp, quality[0] if quality else None
 
-    def read(self, phase="prefix", *, _audit=None, _actor_reopen=None):
-        options = ({"audit":_audit,"distinguish_unlinked":True} if _audit is not None and phase=="actor"
+    def read(self, phase="prefix", *, _audit=None, _actor_reopen=None, _distinguish_unlinked=False):
+        options = ({"audit":_audit,"distinguish_unlinked":True}
+                   if _audit is not None and (phase=="actor" or _distinguish_unlinked)
                    else {"audit":_audit} if _audit is not None else {})
         if phase == "actor" and self.actor_motion and _actor_reopen is not None:
             options["actor_reopen"] = _actor_reopen

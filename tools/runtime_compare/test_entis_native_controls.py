@@ -171,7 +171,7 @@ class EntisNativeControlsTests(unittest.TestCase):
                                      [accepted_action("cancel_request"),_entis_named_modal_state(TITLE)])
                 self.assertEqual(requests,["escape"])
         row=RPC().controlssnapshot()
-        for bad in ({"name":"cancel_request","key":"enter"},{"name":"cancel_request","x":1,"y":1},
+        for bad in ({"name":"cancel_request","key":"vk_12"},{"name":"cancel_request","x":1,"y":1},
                     {"name":"config","key":"escape"}):
             with self.assertRaises(Refused):_snapshot(row|{"state":CONFIG,"offers":[bad]})
         with self.assertRaises(Refused):_snapshot(row|{"offers":[{"name":"cancel_request","key":"escape"}]})
@@ -220,10 +220,70 @@ class EntisNativeControlsTests(unittest.TestCase):
         row = RPC().controlssnapshot()
         for state, offer in ((TITLE, {"name": "advance", "key": "enter"}),
                              (CONFIG, {"name": "advance", "key": "space"}),
-                             (story, {"name": "advance", "key": "escape"}),
+                             (story, {"name": "advance", "key": "vk_1b"}),
                              (story, {"name": "advance", "x": 20, "y": 20})):
             with self.assertRaises(Refused):
                 _snapshot(row | {"state": state, "offers": [offer]})
+
+    def test_dynamic_navigation_key_is_local_and_remains_a_generation_lease(self):
+        story = {"scene": "story_wait", "modal_depth": 0, "modal_kind": "none"}
+        for state, name, key, successor in (
+            (CONFIG, "cancel_request", "vk_51", TITLE),
+            (story, "advance", "vk_5a", story),
+            (story, "advance", "vk_28", story),
+        ):
+            for failure in (None, "stale", "permit", "native_refusal", "successor"):
+                with self.subTest(name=name, key=key, failure=failure):
+                    class DynamicRPC(RPC):
+                        def __init__(self):
+                            super().__init__()
+                            self.state, self.enabled = state, [name]
+
+                        def controlssnapshot(self):
+                            row = super().controlssnapshot()
+                            if self.state == state:
+                                row["offers"] = [{"name": name, "key": key}]
+                            return row
+
+                        def controlskeypermit(self, gen):
+                            return self.gen == gen and failure != "permit"
+
+                    rpc = DynamicRPC()
+                    sent = []
+
+                    def ordinary(pid, *, window, key, before_press):
+                        self.assertEqual((pid, window), (12, 7))
+                        if not before_press():
+                            return "refused"
+                        sent.append(key)
+                        rpc.phase = "refused" if failure == "native_refusal" else "accepted"
+                        if failure != "successor":
+                            rpc.gen += 1
+                            rpc.state = successor
+                            if successor != state:
+                                rpc.enabled = ["config"]
+                        return None
+
+                    session = native(rpc)
+                    session.navigation_key = ordinary
+                    session.story_key = session.escape = session.tap = lambda *a, **k: self.fail("wrong physical route")
+                    self.assertEqual(session.observe()["enabled"], [name])
+                    action = session.actions[name]
+                    if failure == "stale":
+                        rpc.gen += 1
+                    if failure:
+                        with self.assertRaises(Refused), action():
+                            self.fail("unqualified dynamic input")
+                    else:
+                        with action() as wire:
+                            self.assertEqual([json.loads(line) for line in wire][1:3],
+                                             [accepted_action(name), _entis_named_modal_state(successor)])
+                    self.assertEqual(sent, [] if failure in ("stale", "permit") else [key])
+        row = RPC().controlssnapshot()
+        for token in ("vk_10", "vk_11", "vk_12", "vk_5b", "vk_1b", "vk_20", "vk_0d",
+                      "vk_5A", "vk_001", "vk_-1", "vk_+1", "q", 0x51, None):
+            with self.subTest(token=token), self.assertRaises(Refused):
+                _snapshot(row | {"state": CONFIG, "offers": [{"name": "cancel_request", "key": token}]})
 
     def test_old_callback_cannot_click_new_generation(self):
         rpc = RPC()
@@ -275,6 +335,16 @@ class EntisNativeControlsTests(unittest.TestCase):
             ("successor_modal_poll_unverified", "successor_modal_poll_unverified"),
             ("successor_modal_frame_unverified", "successor_modal_frame_unverified"),
             ("successor_owner_unverified", "successor_owner_unverified"),
+            ("successor_story_unready", "successor_story_unready"),
+            ("successor_story_empty_latch", "successor_story_empty_latch"),
+            ("successor_story_empty_input", "successor_story_empty_input"),
+            ("successor_story_empty_input_present", "successor_story_empty_input_present"),
+            ("successor_story_empty_after_output", "successor_story_empty_after_output"),
+            ("successor_story_empty_font_layout", "successor_story_empty_font_layout"),
+            ("successor_story_empty_after_font_glyphs", "successor_story_empty_after_font_glyphs"),
+            ("successor_story_ready_unwitnessed", "successor_story_ready_unwitnessed"),
+            ("successor_story_glyph_visibility_unverified", "successor_story_glyph_visibility_unverified"),
+            ("successor_story_output_observer_unavailable", "successor_story_output_observer_unavailable"),
             ("PRIVATE PROVIDER VALUE", "accepted"),
             ({"private": "value"}, "accepted"),
         ):
