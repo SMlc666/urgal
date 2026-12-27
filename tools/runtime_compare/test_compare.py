@@ -2626,8 +2626,12 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                         action = names[id_]
                         with port.actions[action]() as wire:
                             rows = [json.loads(line) for line in wire]
+                        # Independent fixture declaration: a page, then its attached
+                        # sender twice, following native Q's ordinary full-ID build.
+                        full_id = "\\".join(("ID_PAGE_" + kind.upper(), id_, id_))
                         self.assertIn(entis_modal_command_event({
-                            "id_sha256": digests[id_], "full_id_sha256": digests[id_],
+                            "id_sha256": digests[id_],
+                            "full_id_sha256": sha256(full_id.encode("utf-16le")).hexdigest(),
                             "notification": 0, "parameter": 0}, action), rows)
                         self.assertEqual(set(port.observe()["enabled"]), set(names.values()))
 
@@ -2670,10 +2674,12 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
         action = "b." + digest[:62]
         title = _entis_named_modal_state({"scene": "title", "modal_depth": 0, "modal_kind": "none"})
         config = _entis_named_modal_state({"scene": "front_modal", "modal_depth": 1, "modal_kind": "config"})
-        # Independent generated reference intentionally models a different
-        # full command ID; the ordinary Godot right actually consumes its own.
-        command = entis_modal_command_event({"id_sha256": digest, "full_id_sha256": "b" * 64,
-                                              "notification": 0, "parameter": 0}, action)
+        # The independent generated reference uses the fixture's authored
+        # page, then the native sender twice. Run both this exact value and
+        # a genuinely wrong full ID; the right consumes its own command.
+        full = "ID_PAGE_CONFIG\\ID_GENERATED_TOGGLE\\ID_GENERATED_TOGGLE"
+        exact_digest = sha256(full.encode("utf-16le")).hexdigest()
+        command = None
 
         class Reference:
             header = {"schema": 1, **profile["left"], "status": "ready"}
@@ -2700,14 +2706,18 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
         def left():
             yield Reference()
 
-        with _stage_entis_fixture(self, "named-modals-dynamic") as (project, game):
-            report = explore(profile, left, lambda: start_entis_authored_input_port(
-                self.godot, profile, game, port_tree=tree, project=project, named_modal=True),
-                max_depth=2, max_edges=2, prepare_right_first=True, report_extra_actions=True)
-            row = next(edge for edge in report["results"] if edge["path"] == ("config", action))
-            self.assertEqual(row["action_window_status"], "diff", report)
-            self.assertEqual(row["first"]["event"], "entis.command", report)
-            self.assertEqual(row["first"]["fields"], ["full_id_sha256"], report)
+        for full_digest, expected in ((exact_digest, "pass"), ("b" * 64, "diff")):
+            command = entis_modal_command_event({"id_sha256": digest,
+                "full_id_sha256": full_digest, "notification": 0, "parameter": 0}, action)
+            with self.subTest(expected=expected), _stage_entis_fixture(self, "named-modals-dynamic") as (project, game):
+                report = explore(profile, left, lambda: start_entis_authored_input_port(
+                    self.godot, profile, game, port_tree=tree, project=project, named_modal=True),
+                    max_depth=2, max_edges=2, prepare_right_first=True, report_extra_actions=True)
+                row = next(edge for edge in report["results"] if edge["path"] == ("config", action))
+                self.assertEqual(row["action_window_status"], expected, report)
+                if expected == "diff":
+                    self.assertEqual(row["first"]["event"], "entis.command", report)
+                    self.assertEqual(row["first"]["fields"], ["full_id_sha256"], report)
 
     @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
     def test_named_extra_real_scope_remains_a_depth_difference(self):

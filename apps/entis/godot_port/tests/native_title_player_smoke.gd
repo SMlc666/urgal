@@ -1,6 +1,7 @@
 extends SceneTree
 
 const CsxHostClass = preload("res://scripts/csx_host.gd")
+const HostWindowCommandOutput = preload("res://scripts/host_window_command_output.gd")
 const CsxVMClass = preload("res://scripts/csx_vm.gd")
 const TestSupport = preload("res://tests/test_support.gd")
 
@@ -456,9 +457,9 @@ func _run() -> void:
 	if not _require(native_rec_tab_button != null and not native_rec_tab_button.disabled, "Native recollection tab must render and accept its first authored command"): return
 	if not _require(rec_tab_sprite.full_btn_id == "ID_PAGE_TAG1\\\\ID_REC", "Nested Appreciation button must preserve its full CSX command path"): return
 	var rec_captures: Array = []
-	if not _require(player.vm._is_match_usage(rec_tab_sprite.full_btn_id, "&ID_PAGE_TAG&(<0-9>*)&\\\\ID_REC&", rec_captures) == "" and rec_captures == ["1"], "CSX IsMatchUsage must preserve digit captures as strings"): return
+	if not _require(player.vm._is_match_usage(HostWindowCommandOutput.sprite_command_ids(rec_tab_sprite).get("full_id", ""), "&ID_PAGE_TAG&(<0-9>*)&\\\\ID_REC&", rec_captures) == "" and rec_captures == ["1"], "CSX IsMatchUsage must preserve digit captures as strings"): return
 	var save_slot_captures: Array = []
-	var save_slot_usage: String = player.vm._is_match_usage("ID_PAGE_LOAD\\\\ID_SELECT04\\\\ID_SELECT", "&ID_PAGE_LOAD\\\\ID_SELECT&(<0-9>*)&\\\\ID_SELECT&", save_slot_captures)
+	var save_slot_usage: String = player.vm._is_match_usage("ID_PAGE_LOAD\\ID_SELECT04\\ID_SELECT\\ID_SELECT", "&ID_PAGE_LOAD\\\\ID_SELECT&(<0-9>*)&\\\\ID_SELECT&", save_slot_captures)
 	if not _require(save_slot_usage == "" and save_slot_captures == ["04"], "CSX IsMatchUsage must preserve zero-padded native save slot captures"): return
 	var appreciation_view = null
 	for app_frame: Variant in player.vm.call_stack:
