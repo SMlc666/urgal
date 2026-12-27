@@ -741,48 +741,53 @@ jobs:
           test -x "$URGAL_SIGLUS_EXPLORE_FIXTURE_GEN"
           test -r native/bin/linux/liburgal_native.so
           test -r native/bin/linux/liburgal_siglus_core.so
-          # Each group is bounded independently. Check that the partition covers
-          # the entire discovered suite so a future test class cannot be skipped.
+          # Keep every discovered case mandatory and independently bounded.
+          # Large generated process cohorts now exceed their original aggregate
+          # budget even when every child exits correctly. Split only these
+          # cohorts; preserve their existing 90s/120s caps and case deadlines.
           export PYTHONPATH="$PWD/tools/runtime_compare${PYTHONPATH:+:$PYTHONPATH}"
           python3 -B - <<'PYEOF'
+          import subprocess
+          import sys
           import unittest
-          import test_siglus_generated_frontier as suite
+          import test_siglus_generated_frontier as frontier
+          import test_siglus_selbtn_frontier as selection
+
           loader = unittest.TestLoader()
-          groups = (suite.NativeFrontier, suite.NativeOwnedWaits, suite.NativePacket, suite.Packet)
-          if loader.loadTestsFromModule(suite).countTestCases() != sum(
-              loader.loadTestsFromTestCase(group).countTestCases() for group in groups
-          ):
-              raise SystemExit("Generated Siglus test partition is incomplete")
-          PYEOF
-          timeout --kill-after=10s 90s python3 -B -m unittest -v \
-            test_siglus_generated_frontier.NativeFrontier
-          timeout --kill-after=10s 90s python3 -B -m unittest -v \
-            test_siglus_generated_frontier.NativeOwnedWaits \
-            test_siglus_generated_frontier.NativePacket test_siglus_generated_frontier.Packet
-          python3 -B - <<'PYEOF'
-          import unittest
-          import test_siglus_selbtn_frontier as suite
-          loader = unittest.TestLoader()
-          groups = (suite.SelectionPacket, suite.OwnedNativeSelection, suite.ContinuousOwnedSelection,
-                    suite.AuthoredOwnedSelection)
           def ids(tests):
               for test in tests:
                   if isinstance(test, unittest.TestSuite):
                       yield from ids(test)
                   else:
                       yield test.id()
-          all_ids = list(ids(loader.loadTestsFromModule(suite)))
-          grouped = [name for group in groups for name in ids(loader.loadTestsFromTestCase(group))]
-          if sorted(all_ids) != sorted(grouped) or len(grouped) != len(set(grouped)):
-              raise SystemExit("Generated SELBTN test partition is incomplete")
+
+          def cohorts(module, groups):
+              result = []
+              for seconds, width, classes in groups:
+                  items = [name for cls in classes
+                           for name in ids(loader.loadTestsFromTestCase(cls))]
+                  if not items:
+                      raise SystemExit(f"Generated Siglus test cohort empty: {module.__name__}")
+                  batch = width or len(items)
+                  result.extend((seconds, items[i:i + batch]) for i in range(0, len(items), batch))
+              all_ids = list(ids(loader.loadTestsFromModule(module)))
+              grouped = [name for _, group in result for name in group]
+              if sorted(all_ids) != sorted(grouped) or len(grouped) != len(set(grouped)):
+                  raise SystemExit(f"Generated Siglus test partition incomplete: {module.__name__}")
+              return result
+
+          planned = cohorts(frontier, (
+              (90, 4, (frontier.NativeFrontier,)),
+              (90, None, (frontier.NativeOwnedWaits, frontier.NativePacket, frontier.Packet)),
+          )) + cohorts(selection, (
+              (90, None, (selection.SelectionPacket, selection.OwnedNativeSelection)),
+              (90, None, (selection.ContinuousOwnedSelection,)),
+              (120, 8, (selection.AuthoredOwnedSelection,)),
+          ))
+          for seconds, test_ids in planned:
+              subprocess.run(["timeout", "--kill-after=10s", f"{seconds}s",
+                              sys.executable, "-B", "-m", "unittest", "-v", *test_ids], check=True)
           PYEOF
-          timeout --kill-after=10s 90s python3 -B -m unittest -v \
-            test_siglus_selbtn_frontier.SelectionPacket test_siglus_selbtn_frontier.OwnedNativeSelection
-          timeout --kill-after=10s 90s python3 -B -m unittest -v \
-            test_siglus_selbtn_frontier.ContinuousOwnedSelection
-          # Ordinary startup now also exercises a full bounded no-offer wait.
-          timeout --kill-after=10s 120s python3 -B -m unittest -v \
-            test_siglus_selbtn_frontier.AuthoredOwnedSelection
           timeout --kill-after=10s 120s python3 -B -m unittest -v test_siglus_paired_owned
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
