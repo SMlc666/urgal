@@ -12,12 +12,16 @@ from adapters.entis_port import _entis_named_modal_state
 from adapters.entis_yosuga_native import FINGERPRINT
 from native.windows_yosuga_inline import FRIDA_VERSION, SCRIPT, _verify
 from native.windows_game_input import _belongs, _user, foreground_owned_client, tap_owned_client
+from native.windows_yosuga_cancel import tap_owned_escape, tap_owned_story_key
 from native.hy_sr_title_pointer import ClosedOfferWaiter, TitleOfferHostDeadline
 
 ADAPTER = "entis_yosuga_controls_v1"
 IDENTITY = {"adapter": ADAPTER, "fingerprint": FINGERPRINT}
 CONTROL_SCRIPT = Path(__file__).with_name("entis_yosuga_controls.js")
-_ACTIONS = frozenset({"config", "continue"})
+_POINTER_ACTIONS = frozenset({"config", "continue", "new_game"})
+_KEY_ACTIONS = {"cancel_request": ("front_modal", {"escape"}),
+                "advance": ("story_wait", {"enter", "space"})}
+_ACTIONS = _POINTER_ACTIONS | _KEY_ACTIONS.keys()
 SIZE = (800, 600)
 RPC_SECONDS = 2.0
 _INSTALL_FAILURES = frozenset({
@@ -43,6 +47,12 @@ _ACCEPTED_TIMEOUT_PHASE = {
     "successor_modal_poll_unverified": "native_wait_successor_modal_poll_unverified_timeout",
     "successor_modal_frame_unverified": "native_wait_successor_modal_frame_unverified_timeout",
     "successor_owner_unverified": "native_wait_successor_owner_unverified_timeout",
+    "successor_story_unready": "native_wait_successor_story_unready_timeout",
+    "key_receive_pending": "native_wait_key_receive_timeout",
+    "key_release_pending": "native_wait_key_release_timeout",
+    "key_predicate_pending": "native_wait_key_predicate_timeout",
+    "key_flush_pending": "native_wait_key_flush_timeout",
+    "key_wait_retire_pending": "native_wait_key_wait_retire_timeout",
 }
 NATIVE_CONTROL_PHASES = frozenset({
     "native_verify_begin", "native_verified", "native_provider_begin", "native_provider_ready",
@@ -78,27 +88,33 @@ def _snapshot(row):
     _require(type(row["offers"]) is list and len(row["offers"]) <= len(_ACTIONS))
     offers = {}
     for offer in row["offers"]:
-        _require(type(offer) is dict and offer.keys() == {"name", "x", "y"}
-                 and type(offer["name"]) is str and offer["name"] in _ACTIONS
-                 and offer["name"] not in offers
-                 and type(offer["x"]) is int and 0 < offer["x"] < SIZE[0]-1
-                 and type(offer["y"]) is int and 0 < offer["y"] < SIZE[1]-1)
-        offers[offer["name"]] = (offer["x"], offer["y"])
-    _require(not offers or state["fields"]["scene"] == "title")
+        _require(type(offer) is dict and type(offer.get("name")) is str and offer["name"] in _ACTIONS
+                 and offer["name"] not in offers)
+        if offer["name"] in _KEY_ACTIONS:
+            scene, keys = _KEY_ACTIONS[offer["name"]]
+            _require(offer.keys() == {"name", "key"} and type(offer["key"]) is str and offer["key"] in keys
+                     and state["fields"]["scene"] == scene)
+            offers[offer["name"]] = offer["key"]
+        else:
+            _require(offer.keys() == {"name", "x", "y"} and offer["name"] in _POINTER_ACTIONS
+                     and state["fields"]["scene"] == "title"
+                     and type(offer["x"]) is int and 0 < offer["x"] < SIZE[0]-1
+                     and type(offer["y"]) is int and 0 < offer["y"] < SIZE[1]-1)
+            offers[offer["name"]] = (offer["x"], offer["y"])
     coverage = row["coverage"]
     _require(type(coverage) is dict and coverage.keys() == {"unmapped_buttons", "unverified_subtrees", "other_leaves"}
              and all(type(n) is int and 0 <= n <= 384 for n in coverage.values())
-             and sum(coverage.values()) + len(offers) <= 384)
+             and sum(coverage.values()) + sum(type(value) is tuple for value in offers.values()) <= 384)
     return row["generation"], row["hwnd"], state, offers, dict(coverage)
 
 
 class NativeControls:
     def __init__(self, pid, rpc, failed, *, clock=monotonic, pause=sleep,
                  foreground=foreground_owned_client, owns=_owned_hwnd,
-                 tap=tap_owned_client, waiter=None, progress=lambda _: None):
+                 tap=tap_owned_client, escape=tap_owned_escape, story_key=tap_owned_story_key, waiter=None, progress=lambda _: None):
         self.pid, self.rpc, self.failed = pid, rpc, failed
         self.clock, self.pause, self.foreground, self.tap = clock, pause, foreground, tap
-        self.owns, self.progress = owns, progress
+        self.owns, self.progress, self.escape, self.story_key = owns, progress, escape, story_key
         self.waiter = waiter if waiter is not None else ClosedOfferWaiter()
         self.header = {"schema": 1, **IDENTITY, "status": "ready"}
         self.actions, self.broken = {}, False
@@ -174,7 +190,7 @@ class NativeControls:
         gen, hwnd, state, offers, coverage = self._view(3)
         # Unknown counts are not action identities and cannot become queued
         # synthetic actions. Keep only scalar partial catalog observations.
-        scene = state["fields"]["modal_kind"] if state["fields"]["scene"] == "front_modal" else "title"
+        scene = state["fields"]["modal_kind"] if state["fields"]["scene"] == "front_modal" else state["fields"]["scene"]
         self.catalog[scene] = {"scene": scene, "known_offers": len(offers), **coverage}
         self.actions = {name: partial(self.act, name, gen, hwnd, point)
                         for name, point in offers.items()}
@@ -198,10 +214,17 @@ class NativeControls:
         _require(self.foreground(self.pid) == hwnd, "explore_action_receipt")
         _require(self._rpc("controlsbegin", gen, name, hwnd) is True)
         try:
-            refused = self.tap(self.pid, size=SIZE, point=point, expected_window=hwnd,
-                               recheck=True, uncoalesced_move=True,
-                               before_press=lambda: self._permit(gen, "hover"),
-                               before_release=lambda: self._permit(gen, "held"))
+            if point == "escape":
+                refused = self.escape(self.pid, window=hwnd, check_unheld=True,
+                                      before_press=lambda: self._rpc("controlskeypermit", gen) is True)
+            elif point in ("enter", "space"):
+                refused = self.story_key(self.pid, window=hwnd, key=point,
+                                         before_press=lambda: self._rpc("controlskeypermit", gen) is True)
+            else:
+                refused = self.tap(self.pid, size=SIZE, point=point, expected_window=hwnd,
+                                   recheck=True, uncoalesced_move=True,
+                                   before_press=lambda: self._permit(gen, "hover"),
+                                   before_release=lambda: self._permit(gen, "held"))
             _require(refused is None)
             self._wait("controlsresult", (gen,), 45, lambda v: v == "accepted",
                        lambda v: _ACCEPTED_TIMEOUT_PHASE.get(v, "native_wait_accepted_timeout")

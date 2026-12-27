@@ -367,7 +367,7 @@ def _port_input_only(game, godot, run, tree, *, acceptance_timing=False, extende
     return {"status": "not_run", "first": {"kind": "original_not_run"}, "original": "not_run", "right": right}, 3
 
 
-def _native_control_explore(game, godot, run, tree, *, max_edges=3):
+def _native_control_explore(game, godot, run, tree, *, max_edges=7):
     # This profile has no prescribed action route. Shared explore() chooses
     # only the independent original's currently eligible semantic bindings.
     from native.windows_entis_controls import IDENTITY, NATIVE_CONTROL_PHASES, start_entis_original_controls
@@ -399,10 +399,10 @@ def _native_control_explore(game, godot, run, tree, *, max_edges=3):
     result = explore(profile, start_left,
                      lambda: start_entis_authored_input_port(godot, profile, game,
                                                               port_tree=tree, named_modal=True),
-                     max_edges=max_edges, max_depth=1, prepare_right_first=True,
+                     max_edges=max_edges, max_depth=3, prepare_right_first=True,
                      report_extra_actions=True)
-    result["left_catalog"] = {"catalog_complete": False, "samples": catalog_samples[:9]}
-    result["left_lifecycle"] = [list(phases) for phases in left_lifecycle[:4]]
+    result["left_catalog"] = {"catalog_complete": False, "samples": catalog_samples[:24]}
+    result["left_lifecycle"] = [list(phases) for phases in left_lifecycle[:8]]
     return result, {"pass": 0, "diff": 1, "not_run": 3}[result["status"]]
 
 

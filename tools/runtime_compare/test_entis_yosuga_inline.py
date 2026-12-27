@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from native import windows_yosuga_inline as inline
-from native.windows_yosuga_cancel import _KeyInput, tap_owned_escape
+from native.windows_yosuga_cancel import _KeyInput, tap_owned_escape, tap_owned_story_key
 from compare import compare, load_profile, normalize_state
 import ctypes as C
 import io
@@ -1947,7 +1947,8 @@ class YosugaInlineTests(unittest.TestCase):
                         ("setting.submitted", {"name": "bgm", "step": payload["step"]})])
 
     def test_escape_submits_only_the_fixed_pair_and_releases_after_focus_loss(self):
-        for mode in ("normal", "focus_lost", "arm_refused", "moved_before_press", "wrong_dimensions"):
+        for mode in ("normal", "focus_lost", "arm_refused", "moved_before_press", "wrong_dimensions",
+                     "held_escape", "held_shift", "late_ctrl", "guarded_normal"):
             with self.subTest(mode=mode):
                 api = Mock()
                 api.GetForegroundWindow.return_value = 91
@@ -1970,9 +1971,14 @@ class YosugaInlineTests(unittest.TestCase):
                     seen.append(key.payload.key.flags)
                     return 1
 
+                held = {0x1b} if mode == "held_escape" else {0x10} if mode == "held_shift" else set()
+                api.GetAsyncKeyState.side_effect = lambda key: -32768 if key in held else 0
+
                 def arm():
                     if mode == "moved_before_press":
                         api.GetForegroundWindow.return_value = 17
+                    if mode == "late_ctrl":
+                        held.add(0x11)
                     return mode != "arm_refused"
 
                 def wait(_seconds):
@@ -1982,13 +1988,53 @@ class YosugaInlineTests(unittest.TestCase):
                 api.GetWindowThreadProcessId.side_effect = owner
                 api.GetClientRect.side_effect = rect
                 api.SendInput.side_effect = send
-                self.assertEqual(tap_owned_escape(123, window=91, before_press=arm, api=api, wait=wait), {
-                    "normal": None, "focus_lost": "native_input_up_unverified",
+                guarded = mode in ("held_escape", "held_shift", "late_ctrl", "guarded_normal")
+                self.assertEqual(tap_owned_escape(123, window=91, before_press=arm, api=api, wait=wait,
+                                                  check_unheld=guarded), {
+                    "normal": None, "guarded_normal": None, "focus_lost": "native_input_up_unverified",
+                    "held_escape": "native_input_key_held_refused", "held_shift": "native_input_key_held_refused",
+                    "late_ctrl": "native_input_key_held_refused",
                     "arm_refused": "native_input_unexpected_prior_event",
                     "moved_before_press": "native_input_foreground_refused",
                     "wrong_dimensions": "native_input_foreground_refused",
                 }[mode])
-                self.assertEqual(seen, [0, 2] if mode in ("normal", "focus_lost") else [])
+                self.assertEqual(seen, [0, 2] if mode in ("normal", "focus_lost", "guarded_normal") else [])
+
+    def test_story_key_requires_exact_ordinary_pair_and_unheld_state(self):
+        for key, code in (("enter", 0x0d), ("space", 0x20)):
+            for held in (None, code, 0x11):
+                api = Mock()
+                api.GetForegroundWindow.return_value = 91
+                api.IsWindowVisible.return_value = 1
+                api.GetAsyncKeyState.side_effect = lambda vk: -32768 if vk == held else 0
+                seen = []
+
+                def owner(_window, result):
+                    result._obj.value = 123
+                    return 1
+
+                def rect(_window, result):
+                    result._obj.right, result._obj.bottom = 800, 600
+                    return 1
+
+                def send(count, event, size):
+                    physical = C.cast(event, C.POINTER(_KeyInput)).contents
+                    self.assertEqual((count, size, physical.payload.key.vk),
+                                     (1, C.sizeof(_KeyInput), code))
+                    seen.append(physical.payload.key.flags)
+                    return 1
+
+                api.GetWindowThreadProcessId.side_effect = owner
+                api.GetClientRect.side_effect = rect
+                api.SendInput.side_effect = send
+                result = tap_owned_story_key(123, window=91, key=key, before_press=lambda: True,
+                                             api=api, wait=lambda _: None)
+                self.assertEqual(result, None if held is None else "native_input_key_held_refused")
+                self.assertEqual(seen, [0, 2] if held is None else [])
+        api = Mock()
+        self.assertEqual(tap_owned_story_key(123, window=91, key="escape", before_press=lambda: True, api=api),
+                         "native_input_key_refused")
+        api.SendInput.assert_not_called()
 
     def test_config_return_profile_keeps_return_separate_from_first_title(self):
         profile_path = inline.PROFILES / inline.ROUTES["config_return"][0]

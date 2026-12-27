@@ -23,13 +23,14 @@ const TITLE_LOAD_CREATE = '020004ffffffff080202000000060000006300720065006100740
 const TITLE_LOAD_RUN = '0201040a00000008020100000003000000720075006e00';
 const TITLE_LOAD_RETURN = 0x27233;
 const LOAD_POLL_RETURN = 0x33cba;
-const FIRST_DIALOGUE_POLL = 0x14c9d;
+const DIALOGUE_POLL_CONTINUATION = 0x14c9d;
+const HITRET_CALL = '08050100000006000000480069007400720065007400';
 // Only the direct commits from the fixed first-page caller; nested calls do not count.
 const FIRST_PAGE_CALLS = [
     [0x28234, 0xbb5515, '08050200000004000000540061006c006b00', [true, false]],
     [0x28290, 0xbb5569, '080501000000040000004d00650073007300', [true]],
     [0x28290, 0xbb5585, '080501000000040000004d00650073007300', [true]],
-    [0x282d6, 0xbb55aa, '08050100000006000000480069007400720065007400', null]
+    [0x282d6, 0xbb55aa, HITRET_CALL, null]
 ];
 const FIRST_PAGE_PREAMBLE = [0xbb547c, 0xbb54bc, 0xbb54ee];
 const START_CALL = '0805010000000c0000005300630065006e006100720069006f004c006f006f007000';
@@ -190,6 +191,10 @@ function firstDialoguePoll(ctx, window, where) {
         owner.push([frame, boundary, limit]);
         limit = boundary;
     }
+    return dialogueWaitView(ctx, window, owner, owner[2].slice(0, 2).join(':'));
+}
+
+function dialogueWaitView(ctx, window, owner, scenario) {
     const [frame, boundary, next] = owner[0];
     if (boundary + 3 >= next || u32(frame + 8) < 3 || wideCompare(u32(u32(frame + 4)), 'this')) throw new Error();
     const adv = objectReference(u32(u32(ctx + 0x30) + boundary * 4), 0x52cb58, 0x60);
@@ -206,7 +211,7 @@ function firstDialoguePoll(ctx, window, where) {
     // poll. Validate its boundary above, but do not use its allocation address
     // as the identity of the persistent dialogue wait.
     return { key: [ctx, window, ...owner.flat(), adv, message, sprite].join(':'),
-             scenario: owner[2].slice(0, 2).join(':'), sprite, shown: shown !== 0, total, revealed };
+             scenario, sprite, shown: shown !== 0, total, revealed };
 }
 
 // This descriptor is embedded in that same typed MessageSprite (47ed3c..47ed59).
@@ -249,6 +254,64 @@ function titleFrameOwner(ctx, nested = false) {
         wideCompare(title + 0x2c, 'Title') || typedContinuation(ctx, boundary) !== TITLE_RETURN_TO_STARTING)
         throw new Error();
     return {ctx,title,boundary};
+}
+
+// Independent original-led semantic identity uses genuine native
+// lexical frames, not the port's collapsed logical call stack.
+function nativeTitleFrame(ctx) {
+    const depth=u32(ctx+0x64),frames=u32(ctx+0x60);
+    const wrapper=namedObject(u32(frames+(depth-1)*4),0x52cc54,0x40);
+    const title=nativeNamedParent(ctx,depth-1,u32(wrapper+0x3c),new Set([wrapper]));
+    if(wideCompare(title.frame+0x2c,'Title')||typedContinuation(ctx,title.boundary)!==TITLE_RETURN_TO_STARTING)throw Error();
+    return title;
+}
+
+function titleStarting(ctx,title) {
+    try {
+        const root=nativeNamedParent(ctx,title.index,title.boundary,new Set([title.frame]));
+        if(wideCompare(root.frame+0x2c,'Starting'))return null;
+        const resume=typedContinuation(ctx,root.boundary);
+        return {...root,resume,key:[ctx,root.index,root.frame,root.boundary,resume].join(':')};
+    } catch (_) {return null;}
+}
+
+// Only the compiled native method and its reusable wrapper are fixed.
+// The retained Starting frame and fresh native ScenarioLoop are proved
+// across actual anonymous lexical scopes. Named scenario/helper frames
+// may intervene; only their typed boundaries and return identities are
+// read, never their text or unrelated data.
+function storyWaitPoll(ctx,window,starting) {
+    if(!windowPoll(ctx,{continuation:DIALOGUE_POLL_CONTINUATION})||!starting)return null;
+    const depth=u32(ctx+0x64),frames=u32(ctx+0x60),image=scriptImage(ctx);
+    const wrapper=namedObject(u32(frames+(depth-1)*4),0x52cc54,0x40),wb=u32(wrapper+0x3c);
+    const seen=new Set([wrapper]);
+    const wait=nativeNamedParent(ctx,depth-1,wb,seen),
+          hit=nativeNamedParent(ctx,wait.index,wait.boundary,seen);
+    if(wideCompare(wait.frame+0x2c,'AdvScreen::hitret')||wideCompare(hit.frame+0x2c,'Hitret')||
+        typedContinuation(ctx,wait.boundary)!==0x28345)return null;
+    const hitReturn=typedContinuation(ctx,hit.boundary);
+    if(hitReturn<HITRET_CALL.length/2||!matches(image+hitReturn-HITRET_CALL.length/2,HITRET_CALL))return null;
+    let child=hit;
+    const lineage=[];
+    while(child.index>starting.index) {
+        child=nativeNamedParent(ctx,child.index,child.boundary,seen);
+        if(child.index>starting.index)
+            lineage.push({...child,resume:typedContinuation(ctx,child.boundary)});
+    }
+    if(child.index!==starting.index||child.frame!==starting.frame||child.boundary!==starting.boundary||
+        typedContinuation(ctx,child.boundary)!==starting.resume||wideCompare(child.frame+0x2c,'Starting')||
+        lineage.length<2)return null;
+    const loop=lineage.pop();
+    if(wideCompare(loop.frame+0x2c,'ScenarioLoop')||loop.resume!==0x251eb||
+        !matches(image+0x251eb-START_CALL.length/2,START_CALL))return null;
+    const ancestry=lineage.reverse();
+    const owner=[[wait.frame,wait.boundary,wb],[hit.frame,hit.boundary,wait.boundary],
+        [loop.frame,loop.boundary,hit.boundary]];
+    const view=dialogueWaitView(ctx,window,owner,[starting.key,loop.frame,loop.boundary,hitReturn,
+        ...ancestry.flatMap(a=>[a.frame,a.boundary,a.resume])].join(':'));
+    const persistentLineage=[starting,loop,...ancestry,{...hit,resume:hitReturn},{...wait,resume:0x28345}];
+    return {...view,owner,lineage:persistentLineage,frames:persistentLineage.map(f=>f.frame),
+        starterFrame:starting.frame,loopFrame:loop.frame,waitFrame:wait.frame};
 }
 
 function titleFrameKey(ctx, nested = false) {
@@ -451,7 +514,7 @@ function validRules(rules) {
         markers.add(rule.marker);
         if (rule.family === 'window.poll') {
             if (keys(rule.where, 'continuation,value')) {
-                return rule.where.value === 'dialogue_ready' && rule.where.continuation === FIRST_DIALOGUE_POLL;
+                return rule.where.value === 'dialogue_ready' && rule.where.continuation === DIALOGUE_POLL_CONTINUATION;
             }
             if (keys(rule.where, 'continuation,parent_continuation')) {
                 return rule.where.continuation === LOAD_POLL_RETURN &&
