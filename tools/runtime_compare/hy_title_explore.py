@@ -147,7 +147,15 @@ _CONTROL_DRAG_REFUSALS = frozenset({f"{phase}_{gate}" for phase in ("down", "mov
     "return_scope", "return_capture", "return_value", "return_read", "unclosed", "close_capture", "close_value")}
     | {"close_scope", "close_move_unclosed", "close_pending_input", "hold_capture", "hold_value",
        "root_move_unclosed", "up_changed_value", "unexpected_click", "hold_entry", "pump_invalid",
-       "root_move_entry", "root_move_return", "unclassified"})
+       "root_move_entry", "root_move_return", "unclassified"}
+    | {"move_entry_"+gate for gate in ("thread", "hover_caller", "caller", "watch", "deadline",
+        "sender", "stack", "prior_unknown")}
+    | {f"move_entry_prior_{phase}_{closure}" for phase in ("down", "move", "up")
+       for closure in ("active", "returned")}
+    | {f"move_entry_{kind}_{phase}{sender}" for kind in ("hover", "prior")
+       for phase in ("during_leaf_up", "after_leaf_up", "after_root_up", "up_unqualified")
+       for sender in ("", "_other_sender")}
+    | {"move_entry_hover_caller_other_sender"})
 _CONTROL_PENDING_RHYTHM = frozenset(("rhythm_no_pump", "rhythm_perform_not_observed",
     "rhythm_perform_active", "rhythm_owned", "rhythm_update_closed", "rhythm_sheet_closed",
     "rhythm_compose_closed", "rhythm_pump_closed", "rhythm_unavailable"))

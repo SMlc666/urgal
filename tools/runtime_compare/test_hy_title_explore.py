@@ -2826,23 +2826,30 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
         values={field:dict(kind="drag",before=70,down=25,move=75,maximum=100,inverse=False)}
         valid=dict(id=field,generation=2,refused="pump_unclosed",down="consumed",capture="flat",
                    up="consumed",bridge="not_applicable",drag_refusal="up_entry_input")
+        valids=[valid, *({**valid,"drag_refusal":gate} for gate in (
+            "move_entry_hover_caller", "move_entry_prior_up_returned",
+            "move_entry_hover_after_leaf_up", "move_entry_hover_after_root_up",
+            "move_entry_hover_during_leaf_up", "move_entry_hover_up_unqualified",
+            "move_entry_prior_after_leaf_up_other_sender"))]
         bad=[{**valid,**mutation} for mutation in ({"generation":1},{"generation":True},
             {"id":"tconfigmenu.keyvslider"},{"drag_refusal":"private/address/value"},
-            {"drag_refusal":[]},{"drag_refusal":"unknown"},{"value":75})]
+            {"drag_refusal":[]},{"drag_refusal":"unknown"},{"value":75},
+            {"drag_refusal":"move_entry_4d83f8"},{"drag_refusal":"move_entry_prior_foreign_returned"},
+            {"drag_refusal":"move_entry_hover_after_root_up_0x700000"})]
         bad.append({k:v for k,v in valid.items() if k!="drag_refusal"})
-        for index,reply in enumerate([valid,*bad]):
+        for index,reply in enumerate([*valids,*bad]):
             with self.subTest(reply=reply):
                 rpc,diagnostic=GeneratedDragRPC(values),{}
                 with self.session(rpc,diagnostic) as left:
                     with left.actions["ttitlemenu.btnconfig"]() as stream:read_trace(self.profile,"left",stream)
                     with patch.object(rpc,"control_click_result",side_effect=lambda diagnose=False:reply if diagnose else None):
-                        with self.assertRaisesRegex(Refused,"^"+("explore_view" if index==0 else "explore_action_receipt")+"$"), left.actions[field]():
+                        with self.assertRaisesRegex(Refused,"^"+("explore_view" if index<len(valids) else "explore_action_receipt")+"$"), left.actions[field]():
                             self.fail("failed native drag cannot become an action")
                 self.assertNotIn("native_drag_observed",diagnostic)
                 self.assertEqual(diagnostic.get("fresh_successor_observed"),1)
-                self.assertEqual(diagnostic["control_refusals"],{"control_click_result_"+("pump_unclosed" if index==0 else "invalid"):1})
-                if index==0:
-                    self.assertEqual(diagnostic["control_drag_failures"],{field+":up_entry_input":1})
+                self.assertEqual(diagnostic["control_refusals"],{"control_click_result_"+("pump_unclosed" if index<len(valids) else "invalid"):1})
+                if index<len(valids):
+                    self.assertEqual(diagnostic["control_drag_failures"],{field+":"+reply["drag_refusal"]:1})
                 else:self.assertNotIn("control_drag_failures",diagnostic)
 
     def test_wrong_receipt_hit_or_unprojected_successor_never_accept(self):
