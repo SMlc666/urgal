@@ -2,6 +2,7 @@ extends SceneTree
 
 const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
+const HostWindowCommandOutput = preload("res://scripts/host_window_command_output.gd")
 const TestSupport = preload("res://tests/test_support.gd")
 
 var _owned_player: Node = null
@@ -286,7 +287,7 @@ func _run() -> void:
 		await _finish(1)
 		return
 	var native_slot_captures: Array = []
-	var native_slot_usage: String = player.vm._is_match_usage(native_slot_button_sprite.full_btn_id, "%s&\\\\ID_SELECT&(<0-9>*)&\\\\ID_SELECT&", native_slot_captures)
+	var native_slot_usage: String = player.vm._is_match_usage(HostWindowCommandOutput.sprite_command_ids(native_slot_button_sprite).get("full_id", ""), "%s&\\\\ID_SELECT&(<0-9>*)&\\\\ID_SELECT&", native_slot_captures)
 	if native_slot_usage != "" or native_slot_captures != ["04"]:
 		printerr("FAIL Original LoadSaveWindow selector must preserve its zero-padded slot capture: usage='%s' captures=%s" % [native_slot_usage, str(native_slot_captures)])
 		await _finish(1)

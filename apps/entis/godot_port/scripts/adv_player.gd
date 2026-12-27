@@ -14,6 +14,7 @@ const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.g
 
 const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
+const HostWindowCommandOutput = preload("res://scripts/host_window_command_output.gd")
 const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
 const NativeScrollView = preload("res://scripts/native_scroll_view.gd")
 const NativeGroupMask = preload("res://scripts/native_group_mask.gd")
@@ -4809,8 +4810,11 @@ func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2
 			ancestor = ancestor.parent_sprite
 	if host == null or not _can_deliver_native_sprite_input(sprite):
 		return false
+	var command := HostWindowCommandOutput.sprite_command_ids(sprite)
+	if command.is_empty():
+		return false
 	var queued := runtime_kernel.submit_command(
-		host, sprite.btn_id, sprite.full_btn_id, 0, 0, cursor,
+		host, command.id, command.full_id, 0, 0, cursor,
 		sprite.get_root_window(), host.current_command_scope(), "", sprite
 	)
 	if queued and not sprite.apply_form_button_activation():

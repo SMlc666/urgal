@@ -1,5 +1,49 @@
 extends RefCounted
 
+## The ordinary native Q command producer (45b580) seeds the full
+## string from the sender's own Sprite ID, then prefixes each nonempty
+## ID starting at the sender itself, ending just before Q. A nested
+## authored form item ID is the attached instance ID; the template's
+## page ID is not another Sprite in that chain.
+static func sprite_command_ids(sender: Variant) -> Dictionary:
+	var sender_id := _authored_sprite_id(sender)
+	if sender_id.is_empty():
+		return {}
+	var full_id := sender_id
+	var seen := {}
+	var node: Variant = sender
+	while node != null:
+		var id: int = node.get_instance_id()
+		if node.host != sender.host or seen.has(id) or seen.size() >= 384:
+			return {}
+		seen[id] = true
+		var component := _authored_sprite_id(node)
+		if not component.is_empty():
+			full_id = component + "\\" + full_id
+		if node.root_window != null:
+			var window: Variant = node.root_window
+			if node.parent_sprite != null or not window is Object or not window.has_method("has_sprite_attachment") \
+				or window.host != sender.host or not window.has_sprite_attachment(node):
+				return {}
+			# 45c890 returns the component after the final slash or
+			# backslash. The full string itself is not normalized.
+			var start := maxi(full_id.rfind("\\"), full_id.rfind("/")) + 1
+			var leaf := full_id.substr(start)
+			return {"id": leaf, "full_id": full_id} if not leaf.is_empty() else {}
+		var parent: Variant = node.parent_sprite
+		if parent == null or not parent.children.has(node):
+			return {}
+		node = parent
+	return {}
+
+
+static func _authored_sprite_id(sprite: Variant) -> String:
+	if not sprite.btn_id.is_empty():
+		return sprite.btn_id
+	var item := str(sprite.fields.get("form_item_id", ""))
+	return item if not item.is_empty() else str(sprite.fields.get("form_page_id", ""))
+
+
 ## Copy a selected native Window command and its cursor to the existing script receiver.
 ## Only a complete typed copy-back is observable. The caller recognizes
 ## its native WndSpriteCmd; arbitrary bags still use the legacy writes.

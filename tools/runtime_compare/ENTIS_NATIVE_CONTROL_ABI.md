@@ -191,6 +191,78 @@ on its +0x198 state, or builds leaf ID and ancestor-qualified ID
 (`0x5b6c1–0x5b729`). Confirm actual queue/owner:
 forwarded, filtered, held or canceled input is not acceptance.
 
+The exact ordinary command string construction is more specific than
+a generic qualified name. The actual original-led [#742 run](https://github.com/SMlc666/urgal/actions/runs/52135640707)
+independently consumed two ordinary Config button commands on both
+engines and reported `entis.command` mismatches solely on
+`full_id_sha256`. This motivates the product correction below, not
+a comparison rule that treats mismatched hashes as equivalent.
+The corrected product has not yet been accepted by another commercial
+original run. In the verified executable, Q first copies
+the sender's `+0x12c` descriptor through `0x45b5c1` / `0x40bc10`.
+The walk starts at that **same sender**, not the parent. For each
+nonempty descriptor before Q, `0x45b5fe` calls `0x45ca50`
+to append one UTF16 backslash (literal `0x549c78`), then
+`0x45b614` / `0x45c8e0` concatenates the current full string
+and `0x45b623` / `0x413560` assigns it. The sender ID thus
+appears twice. The normal parent traversal is `0x45b673`; Q
+itself is not a path component. `0x45b6e9` calls
+`0x45c890`, deriving strID after the last slash or backslash
+without normalizing strFullID.
+
+The IDs used by this algorithm are the live authored instance IDs.
+In the native form constructor `0x4beda0`, the XML `id`
+attribute (`0x552608`) is applied to the page's Sprite at
+`0x4bee12` / `0x4586c0`. The ordinary child creation
+`0x4bf100` reads its own XML `id` (`0x5526b8`) at
+`0x4bf26d` and `0x4bf27e` calls `0x45a060`, assigning
+the child's `+0x12c` and attaching the actual child to the parent.
+A nested instance's item ID therefore supersedes its template page ID.
+
+The port's ordinary named-button command uses its own live reciprocal
+HostSprite ancestry and actual attached HostWindow to build both
+fields, instead of treating a preassigned page-specific alias as
+strFullID. An incomplete parent chain is not a native command.
+The legacy alias metadata and direct explicit command submission
+are not changed by this ordinary pointer path. A generated actual
+Godot viewport click on a nested form and on a separate ordinary
+page reproduced two old failures; with this construction their
+exact sender ancestry, duplicate sender, basename and zero ordinary
+notification/parameter are correct, and the hosted suite stays
+successful. This is a source-backed product correction with a
+generated input receipt, not live commercial-title acceptance.
+No normalization is applied to compare two independently received
+command strings.
+
+The actual ECSString `IsMatchUsage` entry is selected by the native
+method table (`0x499fb0`, slot 18, `0x52c938`), entering `0x49c090`.
+It calls `0x425ba0`, which compiles pattern nodes via `0x427850`,
+then matches via `0x426f20`. A successful node reaches `0x427513`;
+after advancing the last node at `0x42752a`, `0x427534`/`0x42753a`
+finishes without comparing the subject cursor against the end of the
+subject. The scanner consumes a prefix from the current position.
+The original wrapper also has an optional consumed-position output
+at `0x49c32b` / `0x49c32f`, which the port does not implement here.
+The ordinary escape branch `0x427c19` consumes the next pattern
+unit; quoted literals do the same at `0x427fd2`--`0x427fe9`,
+including an escaped quote delimiter or backslash. This explains
+how original consumers match a prefix containing the first sender
+ID without demanding that the repeated sender be absent. A doubled
+backslash in usage syntax matches one actual backslash, not two.
+
+The port keeps the existing narrow digit-capture / `%s` subset and
+literal matching, without a fake end-of-input anchor. A generated
+actual Godot pointer command, consumed through the typed WndSpriteCmd,
+now exercises both an anchored-owner prefix and the existing wildcard
+prefix with a zero-padded authored numeric slot. Wrong owner, path
+separator, doubled raw separator, and nonnumeric slot are rejected;
+escaped quote and ordinary escape are verified separately. The old
+matcher fails four of these checks. The generated hosted suite passes
+with the correction. This is not a full native usage grammar (other
+syntax and consumed-position output are unimplemented) or actual
+commercial Save/Load/Appreciation acceptance; the latter still needs
+independent runtime verification.
+
 WndSpriteCmd vtable is `0x12af20`. It contains two embedded
 wide-string descriptors at +4 and +0x14 (data pointers +8/+0x18,
 lengths +0xc/+0x1c, capacities +0x10/+0x20), notification +0x24,

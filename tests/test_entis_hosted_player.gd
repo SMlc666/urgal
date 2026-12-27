@@ -1035,6 +1035,16 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 				and p.host.pending_command_count() == 0 and blocker_presses.is_empty(), \
 				"An overlapping widget refuses dispatch before mouse down")
 			blocker.free()
+			# A generated nested form instance takes its own authored item
+			# ID, not its template page ID, in the actual Sprite parent chain.
+			var source_form: CSX_HOST.HostSprite = p.vm.data_by_name["form"]
+			var source_button := source_form.find_form_item("ID_CONFIG")
+			var nested: CSX_HOST.HostSprite = _discovery_sprite(p.vm, Vector2i.ZERO, Color.TRANSPARENT)
+			nested.fields["form_page_id"] = "GENERATED_TEMPLATE"
+			nested.fields["form_item_id"] = "GENERATED_NESTED04"
+			source_form.add_sprite(3, nested)
+			nested.add_sprite(1, source_button)
+			p._sync_host_window_canvas()
 			offer = ENTIS_COMPARE.observe_title_actions(p)
 		retired = ENTIS_COMPARE.observe_title_actions(p)
 		var queued := ENTIS_COMPARE.submit_title_action(p, offer, branch)
@@ -1049,6 +1059,13 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 		var window: int = offer.owner[2]
 		var source: int = offer.targets[branch][1]
 		var pending: Dictionary = p.host.peek_command_for_window(window)
+		if trial == 0 or trial == 1:
+			var expected_leaf: String = "ID_CONFIG" if trial == 0 else "ID_CONTINUE"
+			var prefix := "generated_form\\GENERATED_NESTED04" if trial == 0 else "generated_form"
+			var expected_full := prefix + "\\" + expected_leaf + "\\" + expected_leaf
+			_check(pending.id == expected_leaf and pending.full_id == expected_full \
+				and pending.notification == 0 and pending.parameter == 0,
+				"Normal projected pointer must queue exact native 45b580 sender ancestry, duplicated sender and leaf")
 		var seq: int = pending.sequence
 		if trial == 0 or trial == 4:
 			var correct: Variant = p.vm.create_object("WndSpriteCmd")
@@ -1070,6 +1087,8 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 		_check(ENTIS_COMPARE._matches_title_command_fields(receipt.fields, pending) and p.host.pending_command_count() == 0 \
 			and watch.state.seen == 1 and watch.state.name == branch,
 			"Only CSX GetCommand consumes the scoped viewport command and fills its factory WndSpriteCmd")
+		if trial == 0:
+			_exercise_native_usage_consumer(p.vm, receipt.fields.strFullID)
 		var sealed := ENTIS_COMPARE.seal_title_action(watch, settled.get("scene", ""))
 		if trial == 3:
 			_check(settled.is_empty() and sealed.is_empty(),
@@ -1084,6 +1103,30 @@ func _exercise_title_discovery(launcher: Variant, game: String, path: String) ->
 	await _exercise_title_projection_refusals(launcher, game, path, retired)
 	if failures == 0:
 		print("PASS generated Entis title discovery: two live offers, viewport queue, CSX acceptance, two independent ready branches; retired and missing offers refuse")
+
+
+func _exercise_native_usage_consumer(vm: CSX_VM, full_id: String) -> void:
+	var prefix_pattern := "&generated_form\\\\GENERATED_NESTED&(<0-9>*)&\\\\ID_CONFIG&"
+	var captures: Array = []
+	_check(vm._dispatch_string_method(full_id, "IsMatchUsage", [prefix_pattern, captures]) == ""
+		and captures == ["04"], "The actual native-form command prefix captures the authored slot including zero padding")
+	var wildcard_pattern := "%s&\\\\GENERATED_NESTED&(<0-9>*)&\\\\ID_CONFIG&"
+	_check(vm._dispatch_string_method(full_id, "IsMatchUsage", [wildcard_pattern, captures]) == ""
+		and captures == ["04"], "Current wildcard-plus-quoted-prefix consumer accepts the actual repeated sender ancestry")
+	for invalid in ["other_" + full_id, full_id.replace("04", "A4"),
+			full_id.replace("GENERATED_NESTED", "WRONG_NESTED"), full_id.replace("\\", "\\\\"),
+			full_id.replace("\\ID_CONFIG", "ID_CONFIG")]:
+		captures.assign(["untouched"])
+		_check(vm._dispatch_string_method(invalid, "IsMatchUsage", [prefix_pattern, captures]) != ""
+			and captures == ["untouched"], "A native pattern rejects wrong owner ancestry, separators or nonnumeric slots")
+	_check(vm._dispatch_string_method("A\\B&CD-tail", "IsMatchUsage", ["&A\\\\B\\&C&D", captures]) == "",
+		"Quoted syntax consumes escaped slash and delimiter; ordinary literal follows it")
+	_check(vm._dispatch_string_method("A\\B-tail", "IsMatchUsage", ["A\\\\B", captures]) == "",
+		"Unquoted backslash consumes one literal escaped character")
+	_check(vm._dispatch_string_method("A/B-tail", "IsMatchUsage", ["A\\\\B", captures]) != "",
+		"Native consumption does not normalize forward and backward slashes")
+	_check(vm._dispatch_string_method("A-tail", "IsMatchUsage", ["A\\", captures]) != "",
+		"A trailing unquoted escape is not a successful native pattern")
 
 
 func _exercise_title_command_refusals(p: Variant, offer: Dictionary, branch: String, binding: Array, correct: CSX_HOST.HostWndSpriteCmd) -> void:

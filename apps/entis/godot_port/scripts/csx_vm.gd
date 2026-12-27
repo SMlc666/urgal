@@ -5,6 +5,7 @@ const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
 const CsxIndexReader = preload("res://scripts/csx_index.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxBytecodeReader = preload("res://scripts/csx_bytecode.gd")
+const CsxUsageMatcher = preload("res://scripts/csx_usage_matcher.gd")
 
 # Typed input observations reflect authored poll results, not queue insertion.
 signal scoped_filter_press_returned(window: CsxHostClass.HostWindow, scope: int, frame: StackFrame,
@@ -1992,56 +1993,7 @@ func _dispatch_string_method(s: String, method: String, args: Array) -> Variant:
 
 
 func _is_match_usage(value: String, usage: String, captures: Variant) -> String:
-	var regex_source := "^"
-	var cursor := 0
-	var capture_count := 0
-	var digit_capture := "(<0-9>*)"
-	while cursor < usage.length():
-		if usage.substr(cursor, digit_capture.length()) == digit_capture:
-			regex_source += "([0-9]*)"
-			capture_count += 1
-			cursor += digit_capture.length()
-		elif usage.substr(cursor, 2) == "%s":
-			regex_source += ".*?"
-			cursor += 2
-		elif usage.substr(cursor, 1) == "&":
-			var close_at := usage.find("&", cursor + 1)
-			if close_at < 0:
-				regex_source += _escape_regex_literal("&")
-				cursor += 1
-			else:
-				var literal := usage.substr(cursor + 1, close_at - cursor - 1)
-				regex_source += _escape_regex_literal(literal)
-				cursor = close_at + 1
-		else:
-			regex_source += _escape_regex_literal(usage.substr(cursor, 1))
-			cursor += 1
-	regex_source += "$"
-
-	var regex := RegEx.new()
-	if regex.compile(regex_source) != OK:
-		return "!"
-	var result := regex.search(value)
-	if result == null:
-		return "!"
-	if captures is Array:
-		captures.clear()
-		for index in range(capture_count):
-			# The original CSX callers compare captures against string constants;
-			# keep the matched text verbatim, including zero padding and empties.
-			captures.append(result.get_string(index + 1))
-	# CSX callers use `IsMatchUsage(...) == ""` as their match test.
-	return ""
-
-
-func _escape_regex_literal(value: String) -> String:
-	var escaped := ""
-	for index in range(value.length()):
-		var character := value.substr(index, 1)
-		if "\\.^$|?*+()[]{}".contains(character):
-			escaped += "\\"
-		escaped += character
-	return escaped
+	return CsxUsageMatcher.match_usage(value, usage, captures)
 
 
 func _dispatch_array_method(arr: Array, method: String, args: Array) -> Variant:
