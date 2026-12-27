@@ -15,6 +15,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
     let sliderReadable=false, dragAvailable=false, audioAvailable=false;
     let rhythm = null;
     let story = null, advancing = null, nextStory = null, storyRevoked = false;
+    let motion=null, motionRequest=null, motionPump=null, motionResult=null, motionCanvasReady=false;
     const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
     // Bounded START-only projection of this ordinary action. Coverage
     // can fail independently; it never changes the semantic lease.
@@ -109,12 +110,33 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         if (audio && audio.watch===watched) audio.scopeBad=true;
         if (watched?.target.story) abandonStory(); else watched=null;
     }
-    function storyView(s) {
-        const root=u32(s.hyp+0x4d8), id=s.novel ? 'tsubwinunit.novelwinmousedown' : 'tsubwinunit.meswinmousedown';
-        const target={story:s, chain:[root,u32(s.avg+0x50),s.panel], point:s.point};
+    function storyView(s, discovered=null) {
+        const root=u32(s.hyp+0x4d8), avgPanel=u32(s.avg+0x50);
+        const id=s.novel ? 'tsubwinunit.novelwinmousedown' : 'tsubwinunit.meswinmousedown';
+        const target={story:s, chain:[root,avgPanel,s.panel], point:s.point};
+        const candidates=new Map([[id,target]]), hudWitness=[discovered===null?'unknown':'observed'];
+        if (discovered) {
+            // The ordinary generic RTTI walk found these real visible
+            // enabled button bindings. Only the actual front SubWin of
+            // this strict manual WAIT may enter its read-only catalog.
+            // They do not yet have independent action/successor proof.
+            for (const [name,button] of [...discovered].sort(([a],[b])=>a<b?-1:a>b?1:0)) {
+                if (name==='tsubwinunit.meswinmousedown' || name==='tsubwinunit.novelwinmousedown'
+                    || !name.startsWith('tsubwinunit.') || button.identity[1]!==0x5875ec || button.identity[2]!==s.sub
+                    || button.chainTypes[button.chainTypes.length-1]!==BUTTON || button.slider
+                    || button.chain[0]!==root || button.chain[1]!==avgPanel) continue;
+                candidates.set(name,{...button,observeOnly:true});
+                hudWitness.push(name,...button.identity,button.chain.length);
+                for (let i=0;i<button.chain.length;i++) hudWitness.push(button.chain[i],button.chainTypes[i]);
+            }
+        }
+        if (candidates.size>96) return storyView(s); // Keep the proved manual offer only.
         return {owner:s.owner,hyp:s.hyp,thread:s.thread,window:s.window,root,vector:membership(root),
-            witness:[...s.witness,'story_wait','none',id], candidates:new Map([[id,target]]),
+            witness:[...s.witness,'story_wait','none',id], hudWitness, candidates,
             state:{scene:'story_wait',selection:'none'}, story:s};
+    }
+    function sameHud(a,b) {
+        return sameFields(a.hudWitness??[],b.hudWitness??[]);
     }
     // The private dispatcher path has one occurrence lease; it cannot
     // skip an unclosed or competing dispatch to find a convenient successor.
@@ -190,6 +212,76 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     deadline:Date.now()+100000};
             }
         });
+    }
+    function clearMotion() {
+        motion?.invalidate(); motionRequest=motionPump=motionResult=null;
+    }
+    function finishMotion(r) {
+        motionRequest=null;
+        if (r.sample)motionResult={generation:r.generation,view:r.view,sample:r.sample};
+    }
+    function installMotionPaint() {
+        if (typeof hySrCanvas!=='function' || typeof hySrClockPaint!=='function') return;
+        let observer=null, hooks=[];
+        try {
+            const scopeFor=draw=>{
+                const p=motionPump;
+                if (!motionCanvasReady || !p || draw.form!==p.ctx.hyp || draw.thread!==p.ctx.thread)return null;
+                return motion.paintScope(p.token,p.ctx);
+            };
+            observer=hySrClockPaint({u8,u32,data},scopeFor,(scope,frame)=>{
+                const p=motionPump, now=p&&motion.paintScope(p.token,p.ctx);
+                if (p&&now&&sameFields(now.id,scope.id)&&now.phase===scope.phase&&now.visible===scope.visible)
+                    p.paintFrame=frame;
+            });
+            // Existing dirty-render/complete-copy/last-unlock/handoff only.
+            // The dynamic ROI is owned by the clock probe, not by a route,
+            // and the queue deliberately has no remote transport.
+            hooks=hySrCanvas(()=>0,thread=>motionCanvasReady&&motionPump?.ctx.thread===thread,
+                ()=>{},()=>{},observer,observer.region)();
+            Interceptor.flush();
+            if (!observer.ready()) throw new Error();
+            motionCanvasReady=true;
+        } catch (_) {
+            motionCanvasReady=false;observer?.disable();
+            for (const h of hooks) {try{h.detach();}catch(_){}}
+        }
+    }
+    function installMotion() {
+        if (motion || !story || typeof hySrMotionProfile!=='function') return false;
+        let candidate=null, listener=null, armed=false;
+        try {
+            candidate=hySrMotionProfile({u8,u32},story);
+            if (!candidate.codeMatches()) return false;
+            listener=Interceptor.attach(ptr(0x4359b8), {
+                onEnter() {
+                    if (!armed) return;
+                    const p=motionPump;
+                    if (!p || this.threadId!==p.ctx.thread) return;
+                    try {
+                        if (candidate.enterUpdate(p.token,{...p.ctx,receiver:this.context.eax.toUInt32(),
+                            elapsedTicks:this.context.edx.toUInt32(),caller:this.returnAddress.toUInt32()}))this.motionProof=p;
+                    } catch (_) { clearMotion(); }
+                },
+                onLeave() {
+                    if (!armed) return;
+                    const p=this.motionProof;
+                    if (p && p===motionPump && this.threadId===p.ctx.thread) candidate.leaveUpdate(p.token,p.ctx);
+                    else if(p)clearMotion();
+                }
+            });
+            if (!listener) throw Error();
+            Interceptor.flush();
+            motion=candidate; armed=true;
+            installMotionPaint();
+            return true;
+        } catch (_) {
+            // Optional motion must not block the already-proven native
+            // semantic catalog, even if a late callback cannot detach.
+            armed=false; candidate?.invalidate();
+            try { listener?.detach(); } catch (_) { /* disabled */ }
+            return false;
+        }
     }
     const fail = () => { throw new Error('control_catalog_unverified'); };
     const yes = p => flag(p) === 1;
@@ -312,15 +404,23 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         // Perform is state-only, with no input offers: independently prove
         // the actual normal update and SheetP draw instead.
         const ordinary=[2,4].includes(u8(hyp+0x2d8)) && (privatePending || u32(hyp+0x388)===0);
-        const storyWait=ordinary && story?.readWait(context(owner,hyp,thread));
-        if (storyWait) return storyView(storyWait);
-        const performance=rhythm?.read(context(owner,hyp,thread),pendingRhythm);
-        if (performance) return {owner,hyp,thread,window,root,vector:membership(root),
-            witness:[...performance.witness,'rhythm_ready'],candidates:new Map(),
-            state:{scene:'rhythm_ready',selection:performance.selection},rhythm:performance.witness};
-        // A typed active MusicUnit with no closed paint yet is pending, not
-        // a generic clickable tree that could abort the in-flight witness.
-        if (!ordinary || rhythm?.qualifies(context(owner,hyp,thread))) return null;
+        const ctx=context(owner,hyp,thread), storyWait=ordinary && story?.readWait(ctx);
+        if (!storyWait) {
+            const performance=rhythm?.read(ctx,pendingRhythm);
+            if (performance) return {owner,hyp,thread,window,root,vector:membership(root),
+                witness:[...performance.witness,'rhythm_ready'],candidates:new Map(),
+                state:{scene:'rhythm_ready',selection:performance.selection},rhythm:performance.witness};
+            // A typed active MusicUnit with no closed paint yet is pending,
+            // not a generic clickable tree that could abort its witness.
+            if (!ordinary || rhythm?.qualifies(ctx)) return null;
+        }
+        // Recheck the same true manual WAIT after optional generic walking;
+        // a failed/unknown tree cannot fabricate a HUD identity or veto an
+        // otherwise independently valid manual advance.
+        function storyFinish(discovered=null) {
+            const current=story?.readWait(ctx);
+            return current && sameFields(current.witness,storyWait.witness) ? storyView(current,discovered) : null;
+        }
         const cache = new Map(), seen = new Set(), candidates = new Map(), duplicates = new Set();
         const vector = membership(root);
         const witness = [owner, hyp, thread, window, u8(hyp + 0x2d8), root, ...vector];
@@ -358,10 +458,16 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             const [begin, end] = membership(p);
             for (let i = end - 4; i >= begin; i -= 4) walk(u32(i), p, depth + 1, ox, oy, [l,t,r,b], chain);
         }
-        walk(root, 0, 0, 0, 0, [0, 0, 640, 480], []);
-        if (!seen.size || candidates.size > 96) return null;
+        try {
+            walk(root, 0, 0, 0, 0, [0, 0, 640, 480], []);
+        } catch (error) {
+            if (storyWait) return storyFinish();
+            throw error;
+        }
+        if (!seen.size || candidates.size > 96) return storyWait ? storyFinish() : null;
         // Keep the root vector identity stable during this traversal.
         if (!sameFields(vector,membership(root))) return null;
+        if (storyWait) return storyFinish(candidates);
         const view = {owner, hyp, thread, window, root, vector, witness, candidates};
         if (typeof hySrSemanticState === 'function') {
             const state = hySrSemanticState(view);
@@ -385,9 +491,9 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         }
         return view;
     }
-    function fresh(view, thread, privatePending=false) {
+    function fresh(view, thread, privatePending=false, catalog=true) {
         const current = read(view.owner, view.hyp, thread, false, privatePending);
-        return current && sameFields(current.witness, view.witness) ? current : null;
+        return current && sameFields(current.witness, view.witness) && (!catalog || sameHud(current,view)) ? current : null;
     }
     function armSample(w, previous, thread, phase) {
         const current=read(previous.owner,previous.hyp,thread);
@@ -401,7 +507,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         // On the same owned worker, a pending normal GUI record does
         // not change this privately rechecked menu catalog/binding.
         // No public view or initial move certificate is obtained here.
-        const current=fresh(w.view,thread,!w.target.story), selected=current?.candidates.get(w.id);
+        const current=fresh(w.view,thread,!w.target.story,!w.target.story), selected=current?.candidates.get(w.id);
         // Only the selected pointer must keep its exact clipped point;
         // other controls can move. Story still requires its full private
         // VM/marker witness via fresh(), not this menu projection.
@@ -619,6 +725,65 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             && pump.ctx.owner===snapshot.owner && pump.ctx.hyp===snapshot.hyp && pump.ctx.thread===snapshot.thread);
     }
     return {
+        enableMotion: installMotion,
+        requestMotion(generation) {
+            if(!motion || motionRequest || motionPump || motionResult || pump || wanted || watched || advancing
+                || !snapshot?.story || snapshot.generation!==generation)return false;
+            motionRequest={generation,view:snapshot,deadline:Date.now()+(motionCanvasReady?1200:1500),
+                sample:null,previousFrame:null};
+            return true;
+        },
+        motionResult(generation) {
+            // A closed valid logical update need not disappear just because
+            // no further paint-producing pump arrives before the deadline.
+            const pending=motionRequest;
+            if(motionCanvasReady&&pending?.generation===generation&&pending.view===snapshot
+                && !motionPump && !pump && Date.now()>=pending.deadline)finishMotion(pending);
+            if(motionResult?.generation!==generation)return null;
+            const r=motionResult; motionResult=null;
+            return snapshot?.generation===generation && snapshot===r.view ? {generation,sample:r.sample}:null;
+        },
+        enterMotion(owner,hyp,thread) {
+            const r=motionRequest;
+            if(!r)return null;
+            if(motionPump || r.view!==snapshot || owner!==r.view.owner || hyp!==r.view.hyp
+                || thread!==r.view.thread) {clearMotion();return null;}
+            const ctx=context(owner,hyp,thread),current=story.readWait(ctx);
+            if(!current || !sameFields(current.witness,r.view.story.witness)){clearMotion();return null;}
+            if(Date.now()>=r.deadline){finishMotion(r);return null;}
+            const token=motion.beginPump(ctx);
+            if(!token){r.previousFrame=null;return null;}
+            return motionPump={r,ctx,token};
+        },
+        leaveMotion(p,thread) {
+            if(!p)return;
+            if(p!==motionPump || p.ctx.thread!==thread || p.r!==motionRequest
+                || p.r.view!==snapshot){clearMotion();return;}
+            motionPump=null;
+            const paintScope=motionCanvasReady&&motion.paintScope(p.token,p.ctx);
+            const sample=motion.closePump(p.token,p.ctx);
+            const r=p.r;
+            if(!sample) {r.previousFrame=null;return;} // no closed logical update to bind paint
+            const current=story.readWait(p.ctx);
+            if(!current||!sameFields(current.witness,r.view.story.witness)){clearMotion();return;}
+            if(!r.sample)r.sample=sample;
+            const frame=p.paintFrame;
+            if (paintScope&&frame&&sameFields(frame.id,paintScope.id)&&frame.visible===paintScope.visible
+                &&sample.clock.status==='observed'&&sample.clock.after[1]===+frame.visible) {
+                frame.generation=sample.generation;
+                const change=hySrClockPaintPair(r.previousFrame,frame);
+                if(change==='changed')r.sample={...r.sample,paint:change};
+                r.previousFrame=frame;
+            }
+            // No current proved clock painter, unavailable optional native
+            // canvas, or exhausted window: keep the independently closed
+            // logical result; do not invent an absent paint.
+            if(r.sample.paint!=='changed'&&paintScope&&sample.clock.status==='observed'&&Date.now()<r.deadline)return;
+            finishMotion(r);
+        },
+        cancelMotion(generation) {
+            if(motionRequest?.generation===generation || motionResult?.generation===generation)clearMotion();
+        },
         install(expectedPath) {
             // Only the common TMethod bridge is hooked for buttons. Its exact wrapper
             // wrapper never changes ESP, so the outer return is inspectable.
@@ -724,7 +889,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 }
                 const rhythmVisit=rhythm?.begin(ctx);
                 const view = wanted ? read(owner, hyp, thread,true) : null;
-                if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness))) wanted = null;
+                if (wanted?.prior && (!view || !sameFields(view.witness, wanted.prior.witness) || !sameHud(view,wanted.prior))) wanted = null;
                 if (wanted?.successor && (!view || !sameFields(view.witness,wanted.successor.witness))) abandonStory();
                 // No pointer has been delivered yet. Observe the same
                 // semantic lease afresh at arm entry rather than reusing
@@ -759,6 +924,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             } catch (_) { this.invalidate(); return null; }
         },
         invalidate() {
+            clearMotion();
             if (pump) pump.bad = true;
             if (watched?.armed) retireWatch(pump?'pump_unclosed':'scope_lost');
             rhythm?.invalidate();
@@ -915,6 +1081,7 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                     && ['native_click_observed','native_drag_observed','native_advance_observed'].includes(result.status);
                 if (!audio.successorRequested) audio.scopeBad=true;
             }
+            clearMotion();
             wanted = {prior:expected === null ? null : snapshot, successor:expected===null ? nextStory : null,
                 ...(passiveRefresh?{queuedFrom:pump}:{})};
             rhythm?.beginRequest();
@@ -937,6 +1104,8 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
             if (pump || watched || !snapshot || snapshot.generation !== generation || !snapshot.candidates.has(id)) return false;
             const view = snapshot, target = view.candidates.get(id);
             if (target.slider && !dragAvailable) return false;
+            if (target.observeOnly) return false; // Never arm or revoke motion for a merely discovered story HUD.
+            clearMotion();
             snapshot = null; pointRefusal=clickRefusal=null;
             watched = {view, target, id, armed:false, hit:false,idleHit:false,held:null,
                 pointReady:false,pointDelivered:false, deadline:Date.now()+(target.slider ? 6000 : 4000),

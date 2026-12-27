@@ -1272,7 +1272,7 @@ jobs:
                   $hyExploreOptions = @('--control-identities', '--dismiss-startup-opening')
                   if ($hyLiveExpanded) {
                     $hyExploreOptions[0] = '--control-identities-audio'
-                    $hyExploreOptions += @('--control-drags', '--expanded-exploration')
+                    $hyExploreOptions += @('--control-drags', '--expanded-exploration', '--logical-motion')
                   }
                   & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec" @hyExploreOptions
                   exit $LASTEXITCODE

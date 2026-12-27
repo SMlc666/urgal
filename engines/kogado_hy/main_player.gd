@@ -1440,12 +1440,17 @@ func _process(delta: float) -> void:
 	# the menu/AppState guards but before presenting the current stage.
 	var stage_actors := surface_renderer.stage_actors
 	var was_actor_motion := stage_actors.motion_active()
-	if stage_actors.advance(delta, config_state.effect_mode == 0, skipping):
+	var motion_delivery: Variant = null
+	var logical_motion_observer := surface_renderer.logical_motion_observer
+	if logical_motion_observer.is_valid() and not manual_mes and not skipping:
+		motion_delivery = {"actor": 0, "rain": 0, "clock": 0, "delta": delta}
+		logical_motion_observer.call("before", self, motion_delivery)
+	if stage_actors.advance(delta, config_state.effect_mode == 0, skipping, motion_delivery):
 		avg_dirty = true
 
 	# 42CA28 advances bank 0 and retained bank 1 before the transition
 	# switches back to the live stage, including the terminal delivery.
-	if surface_renderer.advance_window_weather(delta, config_state.effect_mode != 0):
+	if surface_renderer.advance_window_weather(delta, config_state.effect_mode != 0, motion_delivery):
 		avg_dirty = true
 
 	var draw_stage_terminal := was_actor_motion and not stage_actors.motion_active()
@@ -1478,8 +1483,10 @@ func _process(delta: float) -> void:
 			or draw_stage_terminal or _budget_resume_id != 0 or not surface_renderer.can_step_unpainted_rain(
 				engine.vm, _presented_avg, _last_committed_stage_state, avg_visible_chars, config_state.effect_mode)
 	# The manual crop masks the HUD, not its clocks.
-	if surface_renderer.tick_time_separator(delta) and not manual_mes:
+	if surface_renderer.tick_time_separator(delta, motion_delivery) and not manual_mes:
 		avg_dirty = true
+	if motion_delivery != null and surface_renderer.logical_motion_observer == logical_motion_observer:
+		logical_motion_observer.call("after", self, motion_delivery)
 	# A visible 0x46 cut settles both owners in _advance_script_pause.
 	# A carried calendar fraction can reach a tick before the VM phase does.
 	var calendar_skip := skipping and engine.vm.pause_phase != SR01ScriptVM.Pause.MODE_SWITCH

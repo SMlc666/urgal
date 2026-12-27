@@ -10,6 +10,16 @@ const TitleDriver := preload("res://tools/runtime_compare/drivers/hy_start_wait.
 const TitleChannel := preload("res://tools/runtime_compare/drivers/hy_title_channel.gd")
 const RhythmWindow := preload("res://tools/runtime_compare/drivers/hy_owned_rhythm_window.gd")
 const OwnedPointerSession := preload("res://tools/runtime_compare/drivers/hy_owned_pointer_session.gd")
+
+class IndependentMotionDelivery extends "res://tools/runtime_compare/drivers/hy_logical_motion.gd":
+	var fixture_state := {}
+
+	func _state(_player: KogadoHyMainPlayer) -> Dictionary:
+		return fixture_state.duplicate(true)
+
+	func _clock_shape() -> Dictionary:
+		return {} # This generated control is logical, never a paint receipt.
+
 const DialogueWitness := preload("res://tools/runtime_compare/drivers/hy_dialogue_witness.gd")
 const StartWitness := preload("res://tests/kogado_hy/hy_start_phase_witness.gd")
 const OwnedWire := preload("res://tests/generated_explorer_wire.gd")
@@ -30,7 +40,9 @@ var _title_discovery_exercised := false
 
 func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args == PackedStringArray(["--test-owned-slider-fields"]):
+	if args == PackedStringArray(["--test-owned-motion-delivery"]):
+		call_deferred("_run_owned_motion_delivery")
+	elif args == PackedStringArray(["--test-owned-slider-fields"]):
 		call_deferred("_run_owned_slider_fields")
 	elif args == PackedStringArray(["--test-owned-ranking-fields"]):
 		call_deferred("_run_owned_ranking_fields")
@@ -48,6 +60,84 @@ func _initialize() -> void:
 		call_deferred("_stage_title_fixture", args.slice(1))
 	else:
 		call_deferred("_run")
+
+
+func _run_owned_motion_delivery() -> void:
+	# Independent generated accumulator deliveries exercise the actual
+	# production observer. Never change a live game/VM clock or stage.
+	var player: KogadoHyMainPlayer = null # No live VM in this generated observer-only fixture.
+	for replaced in [false, true]:
+		var reader := IndependentMotionDelivery.new(player, func() -> bool: return true)
+		reader.fixture_state = {
+			"clock": {"id": [1], "values": [3, 1]},
+			"rain5": {"id": [2], "values": [1]},
+			"eye1": {"id": [3], "values": [8, 1]},
+			"feather1": {"id": [4], "values": [7, 1]}}
+		var first := {"clock": 1, "rain": 0, "actor": 1}
+		reader.observe("before", player, first)
+		reader.fixture_state.clock.values = [4, 1]
+		reader.fixture_state.eye1.values = [7, 1]
+		reader.fixture_state.feather1.values = [0, 0]
+		reader.observe("after", player, first)
+		_check(not reader.done and reader.samples.keys().size() == 3 and not reader.samples.has("rain5"),
+			"closed clock/actor delivery must not retire a still qualified rain owner")
+		var original_clock: Variant = reader.samples.get("clock")
+		var second := {"clock": 1, "rain": 1, "actor": 0}
+		reader.observe("before", player, second)
+		reader.fixture_state.clock.values = [5, 1]
+		reader.fixture_state.rain5.values = [0]
+		if replaced:
+			reader.fixture_state.rain5.id = [5]
+		reader.observe("after", player, second)
+		_check(reader.done and reader.samples.get("clock") == original_clock,
+			"the later delivery must never replace the first closed clock receipt")
+		_check(reader.samples.has("rain5") != replaced,
+			"only the same qualified rain owner may supply the later closed delivery")
+	# Direct generated ordinary scheduler controls. No game time,
+	# actual product state or visibility flags are changed.
+	for facet: String in ["clock", "rain5", "eye1", "feather1"]:
+		var reader := IndependentMotionDelivery.new(player, func() -> bool: return true)
+		reader.fixture_state[facet] = {"id": [1], "values": [0] if facet == "rain5" else [3, 1], "fraction": 0.0}
+		var delta := {"clock": 0, "rain": 0, "actor": 0, "delta": 1.0 / 60.0}
+		for _visit in 3:
+			reader.observe("before", player, delta)
+			reader.observe("after", player, delta)
+		_check(not reader.done and not reader.samples.has(facet), "a single/short missing scheduler window is unknown")
+		reader.observe("before", player, delta)
+		reader.observe("after", player, delta)
+		_check(reader.done and reader.samples.get(facet) == {"delivery": "omitted"},
+			"qualified unchanged owner/fraction missed two ordinary tick periods")
+	for variation: String in ["fractional", "ambiguous", "replaced", "hidden", "unclosed", "lost", "long"]:
+		var lifetime := {"active": true}
+		var reader := IndependentMotionDelivery.new(player, func() -> bool: return lifetime.active)
+		reader.fixture_state.rain5 = {"id": [1], "values": [0], "fraction": 0.0}
+		var delta := {"clock": 0, "rain": 0, "actor": 0, "delta": 1.0 / 60.0}
+		for visit in 5:
+			if variation == "ambiguous":
+				delta.delta = 2.0 / 30.0 # A real regeneration may retain counter and fraction zero.
+			elif variation == "long":
+				delta.delta = 0.5 # No short ordinary scheduler evidence.
+			reader.observe("before", player, delta)
+			if variation == "fractional":
+				delta.rain = 0 if visit == 0 else 1
+				reader.fixture_state.rain5.fraction = 0.5 if visit == 0 else 0.0
+				reader.fixture_state.rain5.values = [0] if visit == 0 else [1]
+			elif variation == "replaced" and visit == 2:
+				reader.fixture_state.rain5.id = [2]
+			elif variation == "hidden" and visit == 2:
+				reader.fixture_state.clear()
+			elif variation == "lost" and visit == 2:
+				lifetime.active = false
+			if variation != "unclosed":
+				reader.observe("after", player, delta)
+		if variation == "fractional":
+			_check(reader.samples.get("rain5") == {"ticks": 1, "before": [0], "after": [1]},
+				"legitimate fractional accumulation must retain actual later consumed ticks")
+		else:
+			_check(not reader.samples.has("rain5"),
+				"ambiguous regeneration, replacement, hidden layer, unclosed/lost/long scope remain unknown")
+	print("HY_GENERATED_MOTION_DELIVERY=" + ("PASS" if failures == 0 else "FAIL"))
+	quit(0 if failures == 0 else 1)
 
 
 func _check(ok: bool, message: String) -> void:
@@ -555,7 +645,7 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	if args.is_empty() or args.size() > 3 \
 			or (args.size() == 3 and (args[1] not in ["--generated-rhythm-ready", "--generated-rhythm-disabled"]
 				or args[2] not in ["--generated-album-open", "--generated-album-disabled"])) \
-			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled", "--generated-system-identity_open", "--generated-system-identity_disabled", "--generated-system-identity_alias", "--generated-system-identity_collision", "--generated-system-identity_obscured", "--generated-system-identity_badart", "--generated-system-identity_full", "--generated-system-identity_ranking", "--generated-system-identity_story", "--generated-system-identity_story_audio"]):
+			or (args.size() == 2 and args[1] not in ["--generated-authored-read", "--generated-story-repeat", "--generated-story-event_budget", "--generated-story-reload", "--generated-story-paced", "--generated-story-voice", "--generated-story-timer", "--generated-story-choices", "--generated-rhythm-ready", "--generated-rhythm-disabled", "--generated-rhythm-no_audio", "--generated-rhythm-live", "--generated-rhythm-live_long", "--generated-rhythm-live_overlap", "--generated-rhythm-live_post_late_miss", "--generated-rhythm-live_post_early_miss", "--generated-album-open", "--generated-album-disabled", "--generated-system-open", "--generated-system-disabled", "--generated-system-identity_open", "--generated-system-identity_disabled", "--generated-system-identity_alias", "--generated-system-identity_collision", "--generated-system-identity_obscured", "--generated-system-identity_badart", "--generated-system-identity_full", "--generated-system-identity_ranking", "--generated-system-identity_story", "--generated-system-identity_story_audio", "--generated-system-identity_motion"]):
 		quit(2)
 		return
 	var folder := args[0]
@@ -571,13 +661,44 @@ func _stage_title_fixture(args: PackedStringArray) -> void:
 	var system_menus := args[1].trim_prefix("--generated-system-") if args.size() == 2 and args[1].begins_with("--generated-system-") else ""
 	var identity_story_audio := system_menus == "identity_story_audio"
 	var identity_story := system_menus == "identity_story" or identity_story_audio
-	if identity_story:
+	var identity_motion := system_menus == "identity_motion"
+	if identity_story or identity_motion:
 		system_menus = "identity_open"
 	if system_menus == "identity_full":
 		rhythm = "ready"
 		album = "open"
-	_make_title_offer_fixture(game, true, not local_choices, 0, false, true, rhythm, album, -1, {}, system_menus)
-	if local_choices:
+	var extra_art := {}
+	if identity_motion:
+		extra_art["CalColon"] = UrgalSurface.new(11, 21, Color.YELLOW).image.save_png_to_buffer()
+		extra_art["CalTimeNum"] = UrgalSurface.new(22, 260, Color.CRIMSON).image.save_png_to_buffer()
+	_make_title_offer_fixture(game, true, not local_choices, 0, false, true, rhythm, album, -1, extra_art, system_menus)
+	if identity_motion:
+		# Generated-only authored normal date/time, wet room, actor, text.
+		# Real title and manual advance through the product VM; no clock/VM
+		# mutation or synthetic frame submission.
+		var body := "01000100000040004900010026070000720001000200000076000100ec0400000100ffffffff6200".hex_decode()
+		body.append_array(("01003a0100000100010000000100000000006500" +
+			"4200010002000000400049000f00").hex_decode())
+		_write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture._script_image(body,
+			["An ordinary dialogue.", "The actor waits here."]))
+		var room := UrgalSurface.new(640, 480, Color(0.2, 0.3, 0.4, 0.0))
+		room.image.fill_rect(Rect2i(34, 38, 150, 100), Color(0.2, 0.3, 0.4, .5))
+		_write_pack(game.path_join("EvBG.pak"), "srbg265", room.image.save_png_to_buffer())
+		var eye := UrgalSurface.new(2, 3, Color.YELLOW)
+		var wing := UrgalSurface.new(2, 3, Color.GREEN)
+		for i in 3:
+			eye.image.fill_rect(Rect2i(0, i, 2, 1), [Color.YELLOW, Color.ORANGE, Color.RED][i])
+			wing.image.fill_rect(Rect2i(0, i, 2, 1), [Color.GREEN, Color.BLUE, Color.WHITE][i])
+		_write_pack_entries(game.path_join("EvCG.pak"), {
+			"srchr314": UrgalSurface.new(24, 24, Color.PURPLE).image.save_png_to_buffer(),
+			"sreye314.png": eye.image.save_png_to_buffer(), "srfea314.png": wing.image.save_png_to_buffer(),
+			"EyeAnime.csv": "#,314,4,4,\n".to_utf8_buffer(),
+			"FeaAnime.csv": "#,314,8,10,\n".to_utf8_buffer()})
+		_append_authored_choice_form(game)
+		var ini := FileAccess.open(game.path_join("SR.ini"), FileAccess.WRITE)
+		ini.store_string("[SR]\nUserTextSpeed=0\n")
+		ini.close()
+	elif local_choices:
 		_write_pack(game.path_join("Script.pak"), "a01", ChoiceFixture.local_image())
 		_append_authored_choice_form(game)
 		var ini := FileAccess.open(game.path_join("SR.ini"), FileAccess.WRITE)

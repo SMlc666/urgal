@@ -246,7 +246,7 @@ func tick_calendar(delta: float, skip: bool) -> bool:
 	return true
 
 
-func tick_time_separator(delta: float) -> bool:
+func tick_time_separator(delta: float, delivery: Variant = null) -> bool:
 	# 4195A0 derives 30 AVG ticks/sec; 435A86 passes that positive delta
 	# to 4329B0. 432BE4..432C23 toggles TimeSep alone at ticks 15 and 30.
 	# This phase is neither narrative time nor the calendar slide lifetime.
@@ -256,6 +256,8 @@ func tick_time_separator(delta: float) -> bool:
 	if ticks == 0:
 		return false
 	_separator_fraction -= ticks
+	if delivery != null and delivery.has("clock"):
+		delivery.clock = ticks
 	_separator_phase = (_separator_phase + ticks) % 30
 	return was_visible != time_separator_visible() and tree.visible("TimeWin")
 
@@ -273,7 +275,7 @@ func _position_calendar(id: String, enabled: bool) -> void:
 	tree.set_state(id, {"visible": level > 0})
 
 
-func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
+func draw_calendar(dst: UrgalSurface, state: Dictionary, clock_paint: Callable = Callable()) -> void:
 	var allow := _calendar_allowed(state)
 	if not allow and not _calendar_mode_delivery:
 		reset_calendar()
@@ -297,8 +299,12 @@ func draw_calendar(dst: UrgalSurface, state: Dictionary) -> void:
 		_paint("Hour2", dst, hour % 10)
 		_paint("Min1", dst, int(minute / 10) % 10)
 		_paint("Min2", dst, minute % 10)
+		if clock_paint.is_valid():
+			clock_paint.call("before", self, dst, state)
 		if bool(state.get("time_separator_visible", true)):
 			_paint("TimeSep", dst)
+		if clock_paint.is_valid():
+			clock_paint.call("after", self, dst, state)
 
 
 func draw_place(dst: UrgalSurface, asset: String, tick: int) -> void:

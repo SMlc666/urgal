@@ -21,12 +21,12 @@ _FIXTURE = r"""
 const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]}, audioHooks = new Map();
-let tear, hook, click, controlClick, controlMove, storyRelease, vmDispatch, timerId=0, clock=10000;
+let tear, hook, click, controlClick, controlMove, storyRelease, vmDispatch, motionUpdate, timerId=0, clock=10000;
 const controlPointers={};
 const rhythmHooks=new Map();
 const dragHooks={};
 if (sample.traceReads) out.reads=[];
-const timers = new Map();
+const timers = new Map(), canvasHooks=new Map();
 function load(rows) {
     for (const [at, bytes] of rows) bytes.forEach((b, i) => cells.set(at+i, b));
 }
@@ -50,7 +50,7 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
     Interceptor:{attach(at, callbacks){
         const site=at.toUInt32();
         out.sites.push(site);
-        if ([0x43e6c4,0x4db194,0x43f17c].includes(site) && sample.rhythmView) {
+        if ([0x43e6c4,0x4db194,0x43f17c].includes(site) && sample.rhythmView && !controlClick) {
             if (sample.rhythmFault==='attach_throw' && site===0x4db194) throw Error('private optional rhythm attach');
             if (sample.rhythmFault==='attach_null' && site===0x43f17c) return null;
             rhythmHooks.set(site,callbacks);
@@ -63,6 +63,21 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
             if (sample.audioAttach==='throw' && site===0x4173b4) throw Error('private audio attach');
             audioHooks.set(site,callbacks);
             return {detach(){audioHooks.delete(site);(out.audioDetached??=[]).push(site);}};
+        } else if (sample.clockPaint&&[0x419eac,0x4cd314,0x4abda8,0x4aea48,0x4db194,0x4da13c].includes(site)) {
+            if (sample.canvasAttach?.[0]===site) {
+                if (sample.canvasAttach[1]==='throw') throw Error('private canvas attach error');
+                if (sample.canvasAttach[1]==='missing') return null;
+            }
+            canvasHooks.set(site,callbacks);
+            return {detach:()=>{
+                if (sample.canvasDetachThrows)throw Error('private canvas detach error');
+                canvasHooks.delete(site);
+            }};
+        } else if (site===0x4359b8) {
+            if(sample.motionFault==='attach_throw') throw Error('private motion attach');
+            if(sample.motionFault==='attach_null') return null;
+            motionUpdate=callbacks;
+            return {detach(){if(sample.motionFault==='detach_throw')throw Error('private motion detach');motionUpdate=null;}};
         } else if (site===0x436acc) {
             storyRelease=callbacks;
         } else if (site===0x424b14) {
@@ -96,10 +111,12 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
     },flush(){
         if (!controlClick && ((sample.dragFlush && Object.keys(dragHooks).length) || (sample.audioFlush && audioHooks.size)))
             throw Error('private optional media flush');
+        if(motionUpdate && ['flush_throw','detach_throw'].includes(sample.motionFault))throw Error('private motion flush');
         if (sample.rhythmView && !controlClick && rhythmHooks.size && ['flush_throw','detach_throw'].includes(sample.rhythmFault))
             throw Error('private optional rhythm flush');
         if ((sample.pumpFlushThrows && hook) || (sample.clickFlush && click)
-            || (sample.pointerFlush && Object.keys(controlPointers).length && !hook)) throw Error('private flush error');
+            || (sample.pointerFlush && Object.keys(controlPointers).length && !hook)
+            || (sample.canvasFlushThrows && canvasHooks.size)) throw Error('private flush error');
     }},
     Process:{platform:sample.platform,arch:sample.arch,
              findRangeByAddress:()=>{
@@ -119,7 +136,9 @@ vm.runInNewContext((sample.pairedInstall && !sample.missingProbe ? probe() + '\n
     + (sample.controlProjection ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_semantic_profile.js'),'utf8') : '')
     + (sample.rhythmView ? '\n'+fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_rhythm_view.js'),'utf8') : '')
     + (sample.story ? ['hy_sr_story_wait.js','hy_sr_dispatch.js'].map(name=>'\n'+fs.readFileSync(
-        process.argv[1].replace('hy_sr_ui_pump.js',name),'utf8')).join('') : ''), scope);
+        process.argv[1].replace('hy_sr_ui_pump.js',name),'utf8')).join('') : '')
+    + (sample.motion ? '\n'+fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_motion.js'),'utf8') : '')
+    + (sample.clockPaint ? '\n'+fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_canvas.js'),'utf8') : ''), scope);
 if (sample.missingSelectorKey) vm.runInNewContext('hySrSelectorKeyWitness = undefined', scope);
 const executable = sample.wrongPath ? 'C:\\Other\\SR.exe' : '\\\\?\\'+path;
 try {
@@ -138,6 +157,7 @@ try {
     out.ready = false;
 }
 if (sample.installDiagnostic) out.installStatus = scope.rpc.exports.installStatus();
+if (out.ready && sample.motion) out.motionReady = scope.rpc.exports.enableControlMotion();
 if (sample.pointer || sample.controls) out.returns = [];
 function invoke(request) {
     load(request.rows || []);
@@ -253,6 +273,14 @@ if (out.ready) for (const call of sample.calls) {
         }
     }
     for (const event of call.audioAfter || []) audioCall(event);
+    for (const event of call.motionUpdates || []) {
+        load(event.before || []);
+        const invocation={context:{eax:ptr(event.receiver),edx:ptr(event.ticks)},
+            returnAddress:ptr(event.caller),threadId:event.thread};
+        motionUpdate.onEnter.call(invocation);
+        load(event.between || []);
+        if (!event.unclosed) motionUpdate.onLeave.call(invocation);
+    }
     if (call.rhythmPaint) {
         // The same generated native callbacks used by the independently
         // closed rhythm fixture; no chart/audio data and no fake paint result.
@@ -265,6 +293,20 @@ if (out.ready) for (const call of sample.calls) {
         const compose=invoke(0x4db194,{eax:0x704000,edx:0x768000,ebp:0x76a100},0x41a223);
         invoke(0x43f17c,{eax:0x760000,edx:0x767000,ecx:0x768000,esp:0x76b100},0x4d4dfa)();
         compose(call.rhythmPaint==='failed_compose'?0:1);
+    }
+    const canvasCalls=new Map();
+    for(const event of call.canvasEvents || []) {
+        load(event.rows || []);
+        const h=canvasHooks.get(event.site);
+        if(!h)throw Error('missing generated canvas callback');
+        if(event.kind==='enter'){
+            const c={context:Object.fromEntries(Object.entries(event.regs||{}).map(([k,v])=>[k,ptr(v)])),
+                returnAddress:ptr(event.caller),threadId:event.thread??17};
+            canvasCalls.set(event.name,c);h.onEnter.call(c);
+        }else{
+            const c=canvasCalls.get(event.name);h.onLeave?.call(c,ptr(event.value??1));
+            canvasCalls.delete(event.name);
+        }
     }
     for (const request of call.afterClick || []) invoke(request);
     load(call.between || []);
@@ -3705,15 +3747,15 @@ def _story_memory():
 @unittest.skipUnless(shutil.which('node'), 'Node is required for generated Hy story catalog controls')
 class HyStoryCatalogTests(unittest.TestCase):
     title_id='ttitlemenu.btnstart'
-    def run_catalog(self,*steps,rows=(),audio_starts=False):
+    def run_catalog(self,*steps,rows=(),audio_starts=False,motion=False,**settings):
         title = census_memory() + _ctl_rtti(TITLE,0x58a4e4,'TTitleMenu',
                 ((0x58,'BtnStart'),(0x68,'BtnFreePlay')),SHARED_HANDLER) + [
             (MENU+0x28,[0]),(MENU+0x58,u32(0)),(RANK+0x28,[0]),(RANK+0x34,u32(0)),(RANK+0x38,u32(0)),
             (START+0xb0,u32(SHARED_HANDLER)),(FREE+0xb0,u32(SHARED_HANDLER)),
         ]
-        return run(*steps,controls=True,controlProjection=True,story=True,audioStarts=audio_starts,
+        return run(*steps,controls=True,controlProjection=True,story=True,audioStarts=audio_starts,motion=motion,
                    rows=_ctl_sample()+title+[(p,list(bytes.fromhex(h))) for p,h in _STORY_PINS]
-                   +(_audio_control_memory() if audio_starts else [])+list(rows))
+                   +(_audio_control_memory() if audio_starts else [])+list(rows),**settings)
 
     def title_to_story(self,*rows):
         return (_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
@@ -3748,6 +3790,208 @@ class HyStoryCatalogTests(unittest.TestCase):
             storyReleases=[release], dispatches=[] if no_dispatch else [dispatch,barrier],
             afterClick=[_ctl_rpc('controlClickResult')])
 
+    def test_motion_installed_on_same_owned_story_offer_and_closed_avg_callback(self):
+        # Reuse the same exact-build native anchors and independent fake
+        # heap, while driving the real UI-pump/catalog/AVG hook wiring.
+        import re
+        from test_hy_sr_motion import _NODE
+        pins=[(int(p,16),list(bytes.fromhex(h))) for p,h in
+              re.findall(r"\[(0x[0-9a-f]+),'([0-9a-f]+)'\]",_NODE.split("const [owner")[0])]
+        stage,time,sep=0x770000,0x771000,0x772000
+        avg,sub=_STORY_AVG,_STORY_SUB
+        motion_state=[(avg+0x6c,u32(stage)),(stage,u32(0x5868a0)),
+                      (avg+0xac,u32(0x7fffffff)),(sub+0xcc,u32(time)),(sub+0xd8,u32(sep)),
+                      (sub+0x5d9,[1]),(sub+0x5ec,u32(14)),(0x5fd114,[1])]
+        motion_state += component(_STORY_AVG_PANEL,0x5c9d20,ROOT,(0,0,640,480),
+            children=(0x760100,_STORY_PANEL,_STORY_MARKER,time))
+        motion_state += component(time,0x5c9d20,_STORY_AVG_PANEL,(500,3,100,26),children=(0x773000,sep))
+        motion_state += component(sep,0x5c9d20,time,(35,2,11,21),children=(0x773100,))
+        event=dict(receiver=avg,ticks=2,caller=0x41b6ab,thread=17,
+                   between=[(sub+0x5ec,u32(16)),(sep+0x25,[0])])
+        for fault in (None,"unclosed","wrong_caller","wrong_thread","pump_unclosed"):
+            with self.subTest(fault=fault):
+                e=dict(event)
+                if fault=="unclosed":e["unclosed"]=True
+                if fault=="wrong_caller":e["caller"]=0x435a67
+                if fault=="wrong_thread":e["thread"]=18
+                pump_call=dict(_ctl_pump(),motionUpdates=[e],unclosed=fault=="pump_unclosed")
+                result=self.run_catalog(*self.title_to_story(*motion_state),
+                    _ctl_rpc("requestControlMotion",1),_ctl_rpc("requestControlMotion",2),
+                    pump_call,_ctl_rpc("controlMotionResult",2),_ctl_rpc("controlMotionResult",2),
+                    rows=pins,motion=True)
+                self.assertTrue(result["motionReady"],result)
+                self.assertEqual(result["returns"][-4:-2],[False,True],result)
+                got=result["returns"][-2]
+                self.assertIsNone(result["returns"][-1])
+                if fault:
+                    self.assertIsNone(got,result)
+                else:
+                    self.assertEqual(got["generation"],2)
+                    self.assertEqual(got["sample"]["clock"],
+                        {"status":"observed","before":[14,1],"after":[16,0]})
+                    self.assertEqual(got["sample"]["rain"],{"status":"unverified"})
+
+    def test_rejected_read_only_story_hud_does_not_interrupt_same_wait_motion(self):
+        import re
+        from test_hy_sr_motion import _NODE
+        pins=[(int(p,16),list(bytes.fromhex(h))) for p,h in
+              re.findall(r"\[(0x[0-9a-f]+),'([0-9a-f]+)'\]",_NODE.split("const [owner")[0])]
+        stage,time,sep=0x770000,0x771000,0x772000
+        avg,sub=_STORY_AVG,_STORY_SUB
+        state=[(avg+0x6c,u32(stage)),(stage,u32(0x5868a0)),(avg+0xac,u32(0x7fffffff)),
+               (sub+0xcc,u32(time)),(sub+0xd8,u32(sep)),(sub+0x5d9,[1]),(sub+0x5ec,u32(14)),(0x5fd114,[1])]
+        state+=component(_STORY_AVG_PANEL,0x5c9d20,ROOT,(0,0,640,480),
+            children=(0x760100,_STORY_PANEL,_STORY_MARKER,time))
+        state+=component(time,0x5c9d20,_STORY_AVG_PANEL,(500,3,100,26),children=(0x773000,sep))
+        state+=component(sep,0x5c9d20,time,(35,2,11,21),children=(0x773100,))
+        state += [(node+0x28,[0]) for node in (time,sep)]
+        update=dict(_ctl_pump(),motionUpdates=[dict(receiver=avg,ticks=2,caller=0x41b6ab,thread=17,
+                            between=[(sub+0x5ec,u32(16)),(sep+0x25,[0])])])
+        result=self.run_catalog(*self.title_to_story(*self.story_hud_rows(),*state),
+            _ctl_rpc("requestControlMotion",2),_ctl_rpc("watchControlClick",2,"tsubwinunit.auxiliaryone"),
+            update,_ctl_rpc("controlMotionResult",2),rows=pins,motion=True)
+        self.assertIn("tsubwinunit.auxiliaryone",result["returns"][7]["candidates"],result)
+        self.assertEqual(result["returns"][-3:-1],[True,False],result)
+        self.assertEqual(result["returns"][-1]["sample"]["clock"],
+                         {"status":"observed","before":[14,1],"after":[16,0]},result)
+
+    def test_optional_motion_attach_failure_keeps_real_story_offer(self):
+        import re
+        from test_hy_sr_motion import _NODE
+        pins=[(int(p,16),list(bytes.fromhex(h))) for p,h in
+              re.findall(r"\[(0x[0-9a-f]+),'([0-9a-f]+)'\]",_NODE.split("const [owner")[0])]
+        for fault in ("attach_throw","attach_null","flush_throw","detach_throw"):
+            with self.subTest(fault=fault):
+                steps=self.title_to_story()
+                late=[dict(_ctl_pump(),motionUpdates=[dict(receiver=_STORY_AVG,ticks=2,
+                    caller=0x41b6ab,thread=17)])] if fault=="detach_throw" else []
+                result=self.run_catalog(*steps,_ctl_rpc("requestControlMotion",2),*late,
+                        _ctl_rpc("controlMotionResult",2),_ctl_rpc("controlView"),
+                        rows=pins,motion=True,motionFault=fault)
+                self.assertTrue(result["ready"],result)
+                self.assertFalse(result["motionReady"],result)
+                self.assertEqual(result["returns"][-3:-1],[False,None],result)
+                self.assertEqual(result["returns"][-1]["state"]["scene"],"story_wait")
+
+    def actual_clock_panel_and_canvas_handoff(self, fault=None, install_failure=None):
+        # Real source hooks on one generated normal owned pump, not a
+        # simulated native receipt. The retained source crop never leaves JS.
+        import re
+        from test_hy_sr_motion import _NODE
+        pins = [(int(p,16),list(bytes.fromhex(h))) for p,h in
+                re.findall(r"\[(0x[0-9a-f]+),'([0-9a-f]+)'\]", _NODE.split("const [owner")[0])]
+        stage,time,sep,backing=0x770000,0x771000,0x772000,0x774000
+        avg,sub=_STORY_AVG,_STORY_SUB
+        fp,sp,driver,target,scratch=0x7b0100,0x7afe00,0x7c0000,0x7d0000,0x7e0000
+        raster,sraster,VEC=0x2000000,0x2100000,0x7f0000
+        pitch=1296
+        x,y,w,h=535,5,11,21
+        motion_state=[(avg+0x6c,u32(stage)),(stage,u32(0x5868a0)),(avg+0xac,u32(0x7fffffff)),
+                      (sub+0xcc,u32(time)),(sub+0xd8,u32(sep)),(sub+0x5d9,[1]),(sub+0x5ec,u32(14)),
+                      (0x5fd114,[1]),(sep+0x140,u32(0)),(sep+0x5c,u32(backing)),
+                      (backing+0x34,[1]),(backing+0x38,u32(w)),(backing+0x3c,u32(h))]
+        motion_state += component(_STORY_AVG_PANEL,0x5c9d20,ROOT,(0,0,640,480),
+                                  children=(0x760100,_STORY_PANEL,_STORY_MARKER,time))
+        motion_state += component(time,0x5c9d20,_STORY_AVG_PANEL,(500,3,100,26),children=(0x773000,sep))
+        motion_state += component(sep,0x5c9d20,time,(35,2,w,h),children=(0x773100,))
+        DRAW,COPY,UNLOCK,HANDOFF,COMPOSE,PANEL_DRAW=0x419eac,0x4cd314,0x4abda8,0x4aea48,0x4db194,0x4da13c
+        pins += [(p,list(bytes.fromhex(code))) for p,code in (
+            (DRAW,'558bec81c44cfdffff'),(COPY,'558bec83c4b8535657'),(UNLOCK,'538bd88a433484c0'),
+            (HANDOFF,'558bec83c4cc5356'),(0x41ab53,'ff524c'),(COMPOSE,'558bec81c404feffff5356578955908bd8'))]
+        for ret,site in ((0x4168f4,DRAW),(0x41ab10,COPY),(0x41aca4,HANDOFF),
+                         (0x41a223,COMPOSE),(0x4db118,PANEL_DRAW),(0x4db50c,PANEL_DRAW)):
+            pins += [(ret-5,[0xe8]),(ret-4,u32((site-ret)&0xffffffff))]
+        pins += [(p,u32(v)) for p,v in (
+            (0x5c2480+0x48,0x4abc88),(0x5c2480+0x4c,UNLOCK),(HYP+0x4d0,driver),(HYP+0x31c,scratch),
+            (driver,0x5c23fc),(driver+0x24,HYP),(driver+0x5c,target),(driver+0x58,target),
+            (target,0x5c2480),(target+0x38,640),(target+0x3c,480),(target+0x7c,0x7d1000),
+            (target+0x48,raster),(target+0x4c,pitch),(scratch+0x38,640),(scratch+0x3c,480),
+            (scratch+0x48,sraster),(scratch+0x4c,pitch),(fp-0x98,HYP),(fp-0xa4,scratch),
+            (fp-0x1c,VEC),(fp-0x18,VEC+16))]
+        pins += [(p,[v]) for p,v in (
+            (0x57dd6b,1),(driver+0x33,1),(driver+0x48,1),(driver+0x6c,0),
+            (target+0x34,1),(target+0x40,2),(target+0x41,1),
+            (scratch+0x34,1),(scratch+0x40,2),(scratch+0x41,1),(scratch+0x42,0))]
+        def paint_rows(base,show=False):
+            pixels=[base&255,base>>8]*w
+            return [(sraster+(y+i)*pitch+x*2,([0x5d]+pixels[1:] if show and i==0 else pixels)) for i in range(h)]
+        def target_rows(base,show=False,overlay=False):
+            rows=paint_rows(base,show)
+            return [(r-sraster+raster,([0x44]+data[1:] if overlay and i==0 else data))
+                    for i,(r,data) in enumerate(rows)]
+        def enter(name,site,caller,rows=(),**regs):
+            return dict(kind='enter',name=name,site=site,caller=caller,regs=regs,rows=list(rows))
+        def leave(name,site,rows=()):
+            return dict(kind='leave',name=name,site=site,rows=list(rows))
+        def canvas(visible,fault=None):
+            right=x+w-(1 if fault=='partial' else 0)
+            events=[enter('draw',DRAW,0x4168f4,eax=HYP,esp=fp+4),
+                    enter('compose',COMPOSE,0x41a223,
+                        rows=paint_rows(0x1234)+[(scratch+0x43,[1]),(scratch+0x44,u32(1))],
+                        eax=ROOT,edx=scratch,ebp=fp)]
+            if visible:
+                events += [enter('panel',PANEL_DRAW,0x4db119 if fault=='wrong_caller' else 0x4db118,
+                                 eax=sep,edx=scratch),
+                           leave('panel',PANEL_DRAW,paint_rows(0x1234,True))]
+            events += [leave('compose',COMPOSE),
+                enter('copy',COPY,0x41ab10,
+                      rows=[(target+0x43,[1]),(target+0x44,u32(1))]+[(p,u32(v)) for p,v in
+                           ((fp-0x184,x),(fp-0x180,y),(fp-0x17c,right),(fp-0x178,y+h),
+                            (sp+4,h),(sp+8,right-x),(sp+12,y),(sp+16,x),(sp+20,scratch))],
+                      eax=target,edx=x,ecx=y,ebx=0,ebp=fp,esp=sp),
+                leave('copy',COPY,target_rows(0x1234,visible,overlay=fault=='overlay')),
+                enter('unlock',UNLOCK,0x41ab56,eax=target,ebp=fp),
+                leave('unlock',UNLOCK,[(target+0x43,[0]),(target+0x44,u32(0))]),
+                enter('handoff',HANDOFF,0x41aca4,eax=driver,ebp=fp),
+                leave('handoff',HANDOFF),leave('draw',DRAW,[(scratch+0x43,[0]),(scratch+0x44,u32(0))])]
+            return events
+        def pulse(ticks,phase,visible,events=()):
+            return dict(_ctl_pump(),motionUpdates=[dict(receiver=avg,ticks=ticks,caller=0x41b6ab,thread=17,
+                between=[(sub+0x5ec,u32(phase)),(sep+0x25,[int(visible)])])],canvasEvents=list(events))
+        handoffs = install_failure is None
+        first = pulse(2,16,False,canvas(False) if handoffs else [])
+        later = []
+        if handoffs and fault!='idle':
+            later += [pulse(15,1,True,canvas(True,'overlay' if fault=='late_pump' else fault))]
+        if handoffs and fault:
+            later += [{'advance':1250}]
+        if fault=='late_pump':
+            later += [pulse(1,2,True)]
+        got=self.run_catalog(*self.title_to_story(*motion_state),_ctl_rpc('requestControlMotion',2),
+            first,_ctl_rpc('controlMotionResult',2),*later,
+            _ctl_rpc('controlMotionResult',2),rows=pins,motion=True,clockPaint=True,
+            **(install_failure or {}))
+        self.assertTrue(got['motionReady'],got)
+        self.assertEqual(got['messages'],[],got)
+        self.assertTrue(got['returns'][4]) # normal title-to-story bridge remains available
+        self.assertTrue(any(isinstance(r,dict) and r.get('state')=={'scene':'story_wait','selection':'none'} for r in got['returns']))
+        self.assertTrue(got['returns'][-3])
+        if handoffs:
+            self.assertTrue(all(site in got['sites'] for site in (DRAW,COPY,UNLOCK,HANDOFF,COMPOSE,PANEL_DRAW)),got)
+            self.assertIsNone(got['returns'][-2])
+            result=got['returns'][-1]
+        else:
+            result=got['returns'][-2]
+            self.assertIsNone(got['returns'][-1])
+        self.assertEqual(result['generation'],2)
+        self.assertEqual(result['sample']['paint'],'unverified' if fault or not handoffs else 'changed')
+        self.assertEqual(result['sample']['clock'], {'status':'observed','before':[14,1],'after':[16,0]})
+        return result
+
+    def test_same_owned_motion_request_observes_actual_clock_panel_and_canvas_handoff(self):
+        for fault in (None,'partial','wrong_caller','overlay','idle','late_pump'):
+            with self.subTest(fault=fault):
+                self.actual_clock_panel_and_canvas_handoff(fault=fault)
+
+    def test_optional_canvas_failure_preserves_menu_and_closed_logical_receipt(self):
+        for at in (0x419eac,0x4cd314,0x4abda8,0x4aea48,0x4db194,0x4da13c):
+            for mode in ('throw','missing'):
+                with self.subTest(at=at,mode=mode):
+                    self.actual_clock_panel_and_canvas_handoff(
+                        install_failure={'canvasAttach':[at,mode], 'canvasDetachThrows':True})
+        self.actual_clock_panel_and_canvas_handoff(
+            install_failure={'canvasFlushThrows':True,'canvasDetachThrows':True})
+
     def test_title_story_and_fresh_native_dispatch_in_same_catalog(self):
         for same_pc in (False,True):
             with self.subTest(same_pc=same_pc):
@@ -3768,6 +4012,79 @@ class HyStoryCatalogTests(unittest.TestCase):
                 self.assertEqual(r[13],{'id':_STORY_ID,'generation':2,'status':'native_advance_observed',
                     'host_attributed':False,'successor':'observed'})
                 self.assertEqual(r[14:],[True,dict(story,generation=3)])
+
+    def story_hud_rows(self):
+        # Same live front AVG/SubWin typed owner. The generated DFM field
+        # names are unrelated, not a stock route or button-name allowlist.
+        hud_a,hud_b,hud_hidden,hud_disabled,hud_foreign=range(0x75a000,0x75f000,0x1000)
+        sub,panel=_STORY_SUB,_STORY_PANEL
+        fields=((0x90,"AuxiliaryOne"),(0x94,"AuxiliaryTwo"),(0x98,"Hidden"),
+                (0x9c,"Disabled"),(0xa0,"Foreign"))
+        rows=_ctl_rtti(sub,0x5875ec,"TSubWinUnit",fields,OTHER_HANDLER)+[(0x5875ec-0x28,u32(0x738))]
+        rows += [(sub+off,u32(node)) for (off,_),node in zip(fields,(hud_a,hud_b,hud_hidden,hud_disabled,hud_foreign))]
+        # The old WAIT fixture's marker is decorative, not a click.
+        rows += [(_STORY_MARKER+0x148,[0])]
+        rows += component(panel,0x5c9d20,_STORY_AVG_PANEL,(35,20,530,450),
+                          children=(0x760200,_STORY_BACK,hud_a,hud_b,hud_hidden,hud_disabled,hud_foreign))
+        for i,node in enumerate((hud_a,hud_b,hud_hidden,hud_disabled,hud_foreign)):
+            rows += component(node,0x5c9e94,panel,(410,40+i*30,25,25),callback=OTHER_HANDLER,
+                              children=(0x77a000+i*0x100,)) + [(node+0xc,u32(100+i)),(node+0x28,[0]),
+                              (node+0xb4,u32(sub)),(node+0x58,u32(0))]
+        rows += [(hud_hidden+0x25,[0]),(hud_disabled+0x24,[0])]
+        # A real foreign bound receiver of exactly the same published
+        # class must not be projected as this live SubWin's control.
+        other=0x75f000
+        rows += [(other,u32(0x5875ec)),(other+0xa0,u32(hud_foreign)),(hud_foreign+0xb4,u32(other))]
+        rows += [(other+off,u32(0)) for off in (0x90,0x94,0x98,0x9c)]
+        return rows
+
+    def test_story_generic_hud_discovery_preserves_only_manual_advance_lease(self):
+        expected=sorted(["tsubwinunit.auxiliaryone","tsubwinunit.auxiliarytwo",_STORY_ID])
+        got=self.run_catalog(*self.title_to_story(*self.story_hud_rows()),
+            _ctl_rpc("watchControlClick",2,"tsubwinunit.auxiliaryone"),_ctl_rpc("controlView"),
+            *self.watch_story(),self.release_dispatch(),_ctl_rpc("controlClickResult"),
+            _ctl_pump(),_ctl_rpc("controlClickResult"),_ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"))
+        r=got["returns"]
+        self.assertEqual(r[7]["candidates"],expected,got)
+        self.assertFalse(r[8],got) # Discovery never grants native HUD input.
+        self.assertEqual(r[9],r[7],got) # No consumed/rebound lease.
+        self.assertEqual(r[-1]["candidates"],expected,got)
+        self.assertEqual(r[-3]["status"],"native_advance_observed",got)
+
+    def test_story_hud_read_only_identity_must_close_but_cannot_veto_manual_advance(self):
+        hud=0x75a000
+        # A changed optional binding within a refresh is not a newly
+        # closed generation even when the strict manual WAIT is unchanged.
+        got=self.run_catalog(*self.title_to_story(*self.story_hud_rows()),
+            _ctl_rpc("requestControlView",2),_ctl_pump(between=((hud+0xb0,u32(0)),)),_ctl_rpc("controlView"))
+        self.assertIsNone(got["returns"][-1],got)
+        # A separately armed ordinary manual advance depends on its
+        # existing strict WAIT proof, not on unrelated observed-only HUD
+        # callback identity or paint geometry.
+        watch=list(self.watch_story())
+        watch[1]=_ctl_pump(between=((hud+0xb0,u32(0)),))
+        got=self.run_catalog(*self.title_to_story(*self.story_hud_rows()),*watch,
+            self.release_dispatch(),_ctl_rpc("controlClickResult"),_ctl_pump(),_ctl_rpc("controlClickResult"),
+            _ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"))
+        self.assertEqual(got["returns"][-3]["status"],"native_advance_observed",got)
+        self.assertEqual(got["returns"][-1]["candidates"],sorted(["tsubwinunit.auxiliarytwo",_STORY_ID]),got)
+
+    def test_story_hud_clipping_is_actual_generic_geometry(self):
+        rows=self.story_hud_rows()+[(0x75a000+0x68,u32(1000))]
+        got=self.run_catalog(*self.title_to_story(*rows))
+        self.assertEqual(got["returns"][-1]["candidates"],sorted(["tsubwinunit.auxiliarytwo",_STORY_ID]),got)
+
+    def test_story_unknown_generic_subtree_does_not_fabricate_or_veto_wait(self):
+        # Unknown visible generated control type: generic tree cannot
+        # complete. Preserve the separately proved manual WAIT only.
+        rows=self.story_hud_rows()+[(0x75a000,u32(0x5ca999))]
+        got=self.run_catalog(*self.title_to_story(*rows),*self.watch_story(),self.release_dispatch(),
+            _ctl_rpc("controlClickResult"),_ctl_pump(),_ctl_rpc("controlClickResult"),
+            _ctl_rpc("requestControlView"),_ctl_pump(),_ctl_rpc("controlView"))
+        self.assertEqual(got["returns"][7]["candidates"],[_STORY_ID],got)
+        self.assertFalse(got["returns"][7]["catalog_complete"],got)
+        self.assertEqual(got["returns"][-3]["status"],"native_advance_observed",got)
+        self.assertEqual(got["returns"][-1]["candidates"],[_STORY_ID],got)
 
     def test_story_move_entry_must_be_same_wait_even_if_restored_before_return(self):
         for at,bad,good in ((_STORY_AVG+0x55,[2],[3]),(_STORY_AVG+0x81,[1],[0])):

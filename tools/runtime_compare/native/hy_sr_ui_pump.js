@@ -439,6 +439,11 @@ rpc.exports = {
     controlPoint(generation,waitMs=null) { return controlCatalog?.point(generation,waitMs) ?? null; },
     controlHit(generation,waitMs=null) { return controlCatalog?.confirmedHit(generation,waitMs) ?? false; },
     controlClickResult(diagnose=false) { return controlCatalog?.result(diagnose) ?? null; },
+    enableControlMotion() { return controlCatalog?.enableMotion()===true; },
+    requestControlMotion(generation) {return controlCatalog?.requestMotion(generation)===true;},
+    controlMotionResult(generation) {return controlCatalog?.motionResult(generation)??null;},
+    cancelControlMotion(generation) {controlCatalog?.cancelMotion(generation);},
+
     controlDragPhase(generation,phase,waitMs=null) { return controlCatalog?.dragPhase(generation,phase,waitMs) ?? false; },
     controlAudioResult(generation, successor) { return controlCatalog?.audioResult(generation, successor) ?? null; },
     installControls(expectedPath, dragMode = false, audioStarts = false) {
@@ -552,6 +557,7 @@ rpc.exports = {
                     reached(3);
                     if (controlCatalog) {
                         this.controlPump = controlCatalog.enter(owner, hyp, this.threadId);
+                        this.motionPump = controlCatalog.enterMotion(owner,hyp,this.threadId);
                         return;
                     }
                     if (pointerTitle) {
@@ -641,6 +647,7 @@ rpc.exports = {
             onLeave() {
                 if (controlCatalog) {
                     controlCatalog.leave(this.controlPump, this.threadId);
+                    controlCatalog.leaveMotion(this.motionPump,this.threadId);
                     return;
                 }
                 if (pointerTitle) {

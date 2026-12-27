@@ -39,6 +39,10 @@ var _last_bg_surface: UrgalSurface = null
 var _stage_base_source: Image = null
 var _stage_base_color: Image = null
 var stage_actors := StageActors.new()
+# Optional owned passive observation of the actual renderer's logical
+# update fields. MainPlayer only borrows this callback for one delivery.
+var logical_motion_observer := Callable()
+var logical_clock_paint_observer := Callable()
 var _window_weather: HyRainEffect
 var _window_weather_asset := -1
 var _window_weather_source: Image
@@ -630,7 +634,7 @@ static func _window_mask_bounds_with_ink(source: Image) -> Rect2i:
 	return Rect2i()
 
 
-func advance_window_weather(delta: float, simple: bool) -> bool:
+func advance_window_weather(delta: float, simple: bool, delivery: Variant = null) -> bool:
 	# 42CA28 updates bank 0, then enabled bank 1 only while retained.
 	# Simple mode does not advance either field.
 	var bank0 := _window_weather_mask != null or _window_weather_unmasked
@@ -641,6 +645,9 @@ func advance_window_weather(delta: float, simple: bool) -> bool:
 	_window_weather_fraction -= ticks
 	if ticks <= 0:
 		return false
+	# Record the actual consumed delivery only in the optional owned observer.
+	if delivery != null and delivery.has("rain") and bank0:
+		delivery.rain = ticks
 	# 42C5C2 regenerates once for a delivered delta >= the remaining ticks.
 	var changed := bank0 and _window_weather.advance_ticks(ticks) \
 		and (_window_weather_mask != null or _window_weather_unmasked_ink)
@@ -861,7 +868,7 @@ func render_avg_frame(state: Dictionary, publish: bool = true) -> bool:
 
 	var ui := _avg_panels()
 	if int(state.get("manual_mes_cut", -1)) < 0:
-		ui.draw_calendar(framebuffer.surface, state)
+		ui.draw_calendar(framebuffer.surface, state, logical_clock_paint_observer if publish else Callable())
 		var tick := int(state.get("place_tick", -1))
 		if tick >= 0 and tick < PLACE_HIDE_TICK:
 			ui.draw_place(framebuffer.surface, place_path(int(state.get("place_label_id", 0))), tick)
@@ -943,8 +950,8 @@ func tick_calendar(delta: float, skip: bool) -> bool:
 	return _subwin != null and _subwin.tick_calendar(delta, skip)
 
 
-func tick_time_separator(delta: float) -> bool:
-	return _avg_panels().tick_time_separator(delta)
+func tick_time_separator(delta: float, delivery: Variant = null) -> bool:
+	return _avg_panels().tick_time_separator(delta, delivery)
 
 
 func time_separator_visible() -> bool:

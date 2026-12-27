@@ -37,6 +37,7 @@ from adapters.hy_port import (HY_CONTROL_IDENTITY_ADAPTER, HY_POINTER_ADAPTER, H
                               _HY_AUDIO_START_EVENTS, _HY_CONTROL_DRAG_AUDIO_EVENTS, hy_audio_window_rows,
                               _HY_CONTROL_VALUE_COMPARE, _HY_AUDIO_COVERAGE_COMPARE, raw_control_events,
                               start_hy_authored_control_identity_port, start_hy_authored_pointer_port)
+from hy_motion_wire import MOTION_KEYS, MOTION_UNKNOWN, native_rows as native_motion_rows
 
 LEFT = {"adapter": "hy_original_title", "fingerprint": FINGERPRINT}
 CONTROL_LEFT = {"adapter": "hy_original_control_catalog", "fingerprint": FINGERPRINT}
@@ -78,20 +79,24 @@ def _failure(phase, error=None, reason=None):
     return {"phase": phase, "reason": reason, "exception": kind}
 
 
-def title_profile(tree, *, control_catalog=False, control_identity=False, control_drag=False, audio_starts=False):
-    if (any(type(v) is not bool for v in (control_drag, audio_starts))
-            or (control_drag or audio_starts) and not control_identity):
+def title_profile(tree, *, control_catalog=False, control_identity=False, control_drag=False, audio_starts=False, logical_motion=False):
+    if (any(type(v) is not bool for v in (control_drag, audio_starts, logical_motion))
+            or (control_drag or audio_starts or logical_motion) and not control_identity):
         raise Refused("adapter_unavailable")
     if type(tree) is not str or re.fullmatch(r"[0-9a-f]{40}", tree) is None:
         raise Refused("unsupported_fingerprint")
-    raw = {"schema": 1, "id": ("hy_live_control_drag_and_audio_starts" if control_drag and audio_starts else
+    raw = {"schema": 1, "id": ("hy_live_control_identity_motion" if logical_motion and not (control_drag or audio_starts) else
+                              "hy_live_control_drag_audio_motion" if logical_motion and control_drag and audio_starts else
+                              "hy_live_control_audio_motion" if logical_motion and audio_starts else
+                              "hy_live_control_drag_motion" if logical_motion and control_drag else
+                              "hy_live_control_drag_and_audio_starts" if control_drag and audio_starts else
                               "hy_live_control_identity_audio_start_exploration" if audio_starts else
                               "hy_live_control_drag_exploration" if control_drag else
                               "hy_live_control_identity_exploration" if control_identity else
                               "hy_live_control_exploration" if control_catalog else "hy_authored_title_native_observation_retained"),
            "left": CONTROL_IDENTITY_LEFT if control_identity else CONTROL_LEFT if control_catalog else LEFT,
            "right": {"adapter": HY_CONTROL_IDENTITY_ADAPTER if control_identity else HY_POINTER_ADAPTER, "fingerprint": tree},
-           "events": raw_control_events(control_drag, audio_starts),
+           "events": raw_control_events(control_drag, audio_starts, logical_motion),
            "route": [{"expect": "scene.ready"}]}  # Required v1 shape; explore never drives this.
     return load_profile(BytesIO(json.dumps(raw).encode("ascii")))
 
@@ -153,7 +158,7 @@ _RAW_DENIED = frozenset(("ttitlemenu.btnexit", "ttitlemenu.btnnetranking",
 def _raw_local_control(view, identity):
     scene = view["state"]["scene"]
     if scene == "story_wait":
-        return identity in _STORY_IDS  # _control_offer has already bound a singleton manual WAIT.
+        return identity in _STORY_IDS  # Only the independently proven ordinary manual WAIT is executable.
     if scene == "load":
         return identity == "tsavemenu.closebutton"  # No slot choice, save/load, scroll or unknown method.
     if scene == "config" and identity in _HY_CONFIG_TRACK_FIELDS:
@@ -190,8 +195,7 @@ def _control_offer(value):
             or (not value["candidates"]) != (scene == "rhythm_ready")
             or any(not i.startswith(_CONTROL_FORMS[scene]) for i in value["candidates"])
             or (scene in ("title", "config", "story_wait", "load") and selection != "none")
-            or (scene == "story_wait" and (len(value["candidates"]) != 1
-                                           or value["candidates"][0] not in _STORY_IDS))
+            or (scene == "story_wait" and len(set(value["candidates"]) & _STORY_IDS) != 1)
             or (scene in ("song_select", "rhythm_ready") and not re.fullmatch(r"SR(?:0[1-9]|1[0-9]|20)", selection))
             or (scene == "album" and selection not in ("page_1", "page_2"))
             or (scene == "ranking" and not _ranking_selection(selection))):
@@ -209,7 +213,8 @@ class OriginalControlCatalog:
         events = profile.get("events")
         self.control_drag = self.raw_identity and type(events) is dict and "hy.control.drag" in events
         self.audio_starts = self.raw_identity and type(events) is dict and "hy.audio.coverage" in events
-        if (events != raw_control_events(self.control_drag, self.audio_starts)
+        self.logical_motion = self.raw_identity and type(events) is dict and "hy.motion.effect" in events
+        if (events != raw_control_events(self.control_drag, self.audio_starts, self.logical_motion)
                 or self.raw_identity and profile.get("right", {}).get("adapter") != HY_CONTROL_IDENTITY_ADAPTER):
             raise Refused("adapter_unavailable")
         self.spent = True
@@ -326,6 +331,39 @@ class OriginalControlCatalog:
             self._control_refused("refresh_view", "changed")
         state = {"event": "scene.ready", "t_us": 0, "fields": dict(self.bound["state"])}
         return {"state": state, "enabled": sorted(self.names), "terminal": False, "catalog_complete": False}
+
+    def _motion_rows(self, generation):
+        # Single actual settled-WAIT observation, not another input. An
+        # unavailable passive sample must not poison the semantic action.
+        # An outstanding RPC or lost owner still refuses the entire session.
+        try:
+            if not self._alive():
+                raise Refused("explore_view")
+            admitted = self.waiter.request_call(self.api.request_control_motion, generation, seconds=.5)
+            if admitted is False:
+                return native_motion_rows(None, generation)
+            if admitted is not True:
+                raise Refused("explore_view")
+            deadline = monotonic() + 1.5
+            while self._alive():
+                remaining = deadline-monotonic()
+                if remaining <= 0:
+                    break
+                value = self.waiter.request_call(self.api.control_motion_result, generation,
+                                                 seconds=min(.5, remaining))
+                if monotonic() >= deadline:
+                    break  # A late positive does not close this observation window.
+                if value is not None:
+                    return native_motion_rows(value, generation)
+                sleep(min(.02, max(0., deadline-monotonic())))
+            if not self._alive() or self.waiter.thread is not None:
+                raise Refused("explore_view")
+            self.waiter.request_call(self.api.cancel_control_motion, generation, seconds=.5)
+            return native_motion_rows(None, generation)
+        except Refused:
+            raise
+        except Exception:
+            raise Refused("explore_view") from None
 
     @contextmanager
     def _action(self, name):
@@ -451,7 +489,12 @@ class OriginalControlCatalog:
             self.diagnostic[key] = self.diagnostic.get(key, 0) + 1
             if s == "observed":
                 self.diagnostic["audio_start_max"] = max(self.diagnostic.get("audio_start_max", 0), len(audio) - 1)
-        yield _stream(self.header, accepted_action(name), *before, *values, *audio, *after, reached, {"end": True})
+        motion = ()
+        if self.logical_motion and reached["fields"]["scene"] == "story_wait":
+            motion = self._motion_rows(view["generation"])
+            if self.observe()["state"] != reached:
+                raise Refused("explore_settlement")
+        yield _stream(self.header, accepted_action(name), *before, *values, *audio, *after, *motion, reached, {"end": True})
 
 
 def _dismiss_startup_opening(live, waiter, *, offer_seconds=15, diagnostic=None):
@@ -573,18 +616,18 @@ def _dismiss_startup_opening(live, waiter, *, offer_seconds=15, diagnostic=None)
 
 @contextmanager
 def start_hy_original_control(game, profile, progress, diagnostic=None, *, control_identity=False, opening_skip=False,
-                              audio_starts=False, cold_ini=None):
+                              audio_starts=False, logical_motion=False, cold_ini=None):
     if profile.get("left") != (CONTROL_IDENTITY_LEFT if control_identity else CONTROL_LEFT):
         raise Refused("unsupported_fingerprint")
-    if opening_skip and not control_identity:
+    if (opening_skip or logical_motion) and not control_identity:
         raise Refused("adapter_unavailable")
     if control_identity and profile.get("right", {}).get("adapter") != HY_CONTROL_IDENTITY_ADAPTER:
         raise Refused("adapter_unavailable")
     events = profile.get("events")
     control_drag = control_identity and type(events) is dict and "hy.control.drag" in events
-    if (type(audio_starts) is not bool
-            or audio_starts and not control_identity
-            or events != raw_control_events(control_drag, audio_starts)):
+    if (any(type(v) is not bool for v in (audio_starts, logical_motion))
+            or (audio_starts or logical_motion) and not control_identity
+            or events != raw_control_events(control_drag, audio_starts, logical_motion)):
         raise Refused("adapter_unavailable")
     waiter = ClosedOfferWaiter()
     body_error = None
@@ -609,7 +652,8 @@ def start_hy_original_control(game, profile, progress, diagnostic=None, *, contr
         with owned_hy_child(device, cwd, exe, already_exited, progress=advance,
                             ui_only=True, control_catalog=True, **({"opening_skip": True} if opening_skip else {}),
                             **({"control_drag": True} if control_drag else {}),
-                            **({"audio_starts": True} if audio_starts else {})) as live:
+                            **({"audio_starts": True} if audio_starts else {}),
+                            **({"logical_motion": True} if logical_motion else {})) as live:
             try:
                 dismissed = _dismiss_startup_opening(live, waiter, diagnostic=diagnostic) if opening_skip else False
                 session = OriginalControlCatalog(live, profile, waiter, diagnostic=diagnostic)
@@ -1281,7 +1325,7 @@ def _control_explore_budget(expanded):
 
 
 def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, control_catalog=False, control_identity=False,
-            opening_skip=False, control_drag=False, audio_starts=False, expanded_exploration=False):
+            opening_skip=False, control_drag=False, audio_starts=False, expanded_exploration=False, logical_motion=False):
     installed = root / "native/bin/windows/urgal_native.dll"
     diagnostic = {"title_candidates": [], "unsupported_in_scope": [], "action": None,
                   "owned_close_completed": False}
@@ -1310,14 +1354,14 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
             raise Refused("unsupported_fingerprint")
         tree = receipt.strip().decode("ascii", errors="replace")
         control_catalog = control_catalog or control_identity
-        if ((opening_skip or control_drag or audio_starts) and not control_identity
+        if ((opening_skip or control_drag or audio_starts or logical_motion) and not control_identity
                 or type(expanded_exploration) is not bool
                 or expanded_exploration and not (control_identity and opening_skip)):
             raise Refused("scope_unverified")
         if control_catalog and natural_reference is not None:
             raise Refused("scope_unverified")
         profile = title_profile(tree, control_catalog=control_catalog, control_identity=control_identity,
-                                control_drag=control_drag, audio_starts=audio_starts)
+                                control_drag=control_drag, audio_starts=audio_starts, logical_motion=logical_motion)
         natural = None
         if natural_reference is not None:
             phase = "bootstrap_natural"
@@ -1350,20 +1394,29 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
             # the same explorer. No chosen title action or scripted route.
             diagnostic = {"admission": "live_control_identity" if control_identity else "live_control_catalog",
                           "catalog_complete": False,
-                          "scope": ("semantic_state_nine_config_tracks_and_audio_starts" if control_drag and audio_starts else
+                          "scope": ("semantic_state_nine_config_tracks_audio_starts_and_logical_motion" if logical_motion and control_drag and audio_starts else
+                                    "semantic_state_and_nine_config_tracks_and_logical_motion" if logical_motion and control_drag else
+                                    "semantic_state_audio_starts_and_logical_motion" if logical_motion and audio_starts else
+                                    "semantic_state_and_logical_motion" if logical_motion else
+                                    "semantic_state_nine_config_tracks_and_audio_starts" if control_drag and audio_starts else
                                     "semantic_state_and_nine_config_track_values_only" if control_drag else
                                     "semantic_and_audio_starts" if audio_starts else "semantic_state_only"),
-                          "physical_host_attribution": "not_run", "media_comparison": "audio_starts_only" if audio_starts else "not_run",
+                          "physical_host_attribution": "not_run",
+                          "media_comparison": ("audio_starts_and_clock_roi_change_only" if audio_starts and logical_motion else
+                                               "clock_roi_change_only" if logical_motion else
+                                               "audio_starts_only" if audio_starts else "not_run"),
                           "catalog_max_candidates": 0, "catalog_max_unmapped": 0,
                           "native_click_observed": 0, "fresh_successor_observed": 0}
             cold_ini = ColdReplayIni(game, run)
             left_factory = partial(start_hy_original_control, game, profile, progress, diagnostic, cold_ini=cold_ini,
                                    **({"control_identity": True} if control_identity else {}),
                                    **({"opening_skip": True} if opening_skip else {}),
-                                   **({"audio_starts": True} if audio_starts else {}))
+                                   **({"audio_starts": True} if audio_starts else {}),
+                                   **({"logical_motion": True} if logical_motion else {}))
             right_factory = (partial(start_hy_authored_control_identity_port, godot, profile, game,
                                      port_tree=tree, dfm_source_sha=EXE_SHA256, project=root,
-                                     **({"audio_starts": True} if audio_starts else {}))
+                                     **({"audio_starts": True} if audio_starts else {}),
+                                   **({"logical_motion": True} if logical_motion else {}))
                              if control_identity else
                              partial(start_hy_authored_pointer_port, godot, profile, game,
                                      port_tree=tree, project=root, diagnostic=True,
@@ -1380,6 +1433,11 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
                 if control_drag:
                     compare_options["aligned_payload_keys"] = {
                         **compare_options.get("aligned_payload_keys", {}), "hy.audio.started": ("phase", "channel")}
+            if logical_motion:
+                compare_options["aligned_payload_keys"] = {
+                    **compare_options.get("aligned_payload_keys", {}), **MOTION_KEYS}
+                compare_options["unverified_payload_fields"] = {
+                    **compare_options.get("unverified_payload_fields", {}), **MOTION_UNKNOWN}
             budget = _control_explore_budget(expanded_exploration)
             if expanded_exploration:
                 diagnostic["exploration_budget"] = budget
@@ -1450,8 +1508,11 @@ def main():
     parser.add_argument("--control-drags", action="store_true")
     parser.add_argument("--expanded-exploration", action="store_true",
                         help="Opt in to fair original-led exploration within the existing private Release job budget")
+    parser.add_argument("--logical-motion", action="store_true", help="Compare independently observed logical motion after raw story waits")
     args = parser.parse_args()
     raw = args.control_identities or args.control_identities_audio
+    if args.logical_motion and not raw:
+        parser.error("--logical-motion requires --control-identities")
     if args.dismiss_startup_opening and not raw:
         parser.error("--dismiss-startup-opening requires --control-identities")
     if args.control_drags and not raw:
@@ -1462,7 +1523,7 @@ def main():
                            natural_reference=args.natural_reference_reader,
                            control_catalog=args.control_catalog, control_identity=raw,
                            opening_skip=args.dismiss_startup_opening, control_drag=args.control_drags,
-                           audio_starts=args.control_identities_audio,
+                           audio_starts=args.control_identities_audio, logical_motion=args.logical_motion,
                            expanded_exploration=args.expanded_exploration)
     print(json.dumps(result, separators=(",", ":")), flush=True)
     # The dedicated Windows CLI owns and has closed its capture sessions;
