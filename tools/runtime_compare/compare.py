@@ -494,13 +494,66 @@ def _payload_coverage(traces, declarations):
     return tuple((i, name, fields.get("left", ()), fields.get("right", ())) for (i, name), fields in sorted(gaps.items()))
 
 
-def _window_proof(profile, first, traces, aligned_payload_keys, excluded_payload, coverage):
+def _optional_domain_projection(traces, domains, ordered_markers=()):
+    if domains is None:
+        return traces, (), None
+    omitted = set(domains)
+    unknown = []
+    for marker, members in sorted(domains.items()):
+        status = {}
+        for side in SIDES:
+            rows = traces[side]
+            names = [row["event"] for row in rows]
+            marks = [i for i, name in enumerate(names) if name == marker]
+            events = [i for i, name in enumerate(names) if name in members]
+            # Metadata must close an independent, bounded interior domain.
+            # It can never mask an action receipt or settled state.
+            if (len(marks) != 1 or not 0 < marks[0] < len(rows) - 1
+                    or any(i == 0 or i >= marks[0] for i in events)):
+                return None, (), side
+            observed = rows[marks[0]]["fields"]["status"]
+            if observed not in ("observed", "unverified") or observed == "unverified" and events:
+                return None, (), side
+            if marker in ordered_markers and any("unverified" in rows[i]["fields"].values() for i in events):
+                # An explicitly complete symbolic sequence must signal a
+                # missing value with its whole-domain marker, not an
+                # apparently observed unknown member.
+                return None, (), side
+            status[side] = observed
+        if "unverified" in status.values():
+            omitted.update(members)
+            unknown.append((marker, status["left"], status["right"]))
+    return ({side: [row for row in traces[side] if row["event"] not in omitted] for side in SIDES},
+            tuple(unknown), None)
+
+
+def _ordered_domain_difference(traces, domains, ordered_markers, domain_coverage):
+    # An opt-in complete symbolic sequence can differ even when repeated
+    # event identities cannot be aligned. Compare the sequence itself,
+    # not any purported corresponding occurrence or clock.
+    unknown_markers = {marker for marker, _, _ in domain_coverage}
+    for marker in ordered_markers:
+        if marker in unknown_markers:
+            continue
+        members = domains[marker]
+        left, right = (tuple(_state_key(row) for row in traces[side] if row["event"] in members)
+                       for side in SIDES)
+        if left != right:
+            return {"kind": "domain_sequence_mismatch", "event": marker}
+    return None
+
+
+def _window_proof(profile, first, traces, aligned_payload_keys, excluded_payload, coverage, *,
+                  raw_traces=None, domain_coverage=()):
     # Replay the same ordered typed evidence, even for a matching window.
     # Keep the verdict, including timing class/side, but not raw time values.
     # The comparison itself still enforces the declared timing tolerances.
     signature = {key: value for key, value in (first or {}).items() if key != "delta_us"}
     ordered = [[(row["event"], row["fields"]) for row in traces[side]] for side in SIDES]
-    digest = hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode()).digest()
+    # The projection only limits comparison, never the replay checkpoint.
+    evidence = ([[(row["event"], row["fields"]) for row in raw_traces[side]] for side in SIDES]
+                if raw_traces is not None else ordered)
+    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).digest()
     # If the typed sequences agree, every timed occurrence is independently
     # aligned by its position. Preserve all tolerance classifications, not just
     # the first difference: a later timing regression cannot silently drift
@@ -514,7 +567,7 @@ def _window_proof(profile, first, traces, aligned_payload_keys, excluded_payload
                        and abs(delta := b["t_us"] - a["t_us"]) > limit)
     payload = _aligned_payload_positions(traces, aligned_payload_keys, excluded_payload) \
         if first and aligned_payload_keys is not None else ()
-    return signature, digest, timing, payload, coverage
+    return signature, digest, timing, payload, coverage, domain_coverage
 
 
 def _event_count_diffs(traces):
@@ -538,7 +591,8 @@ def _read_action_trace(profile, side, callback):
 
 
 def _explore_action(profile, sessions, views, action, *, observe, event_counts=None, report_extra_actions=False,
-                    aligned_payload_keys=None, unverified_payload_fields=None):
+                    aligned_payload_keys=None, unverified_payload_fields=None, optional_event_domains=None,
+                    ordered_event_domains=()):
     callbacks = {side: sessions[side].actions.get(action) for side in SIDES}
     for side, fn in callbacks.items():
         if not callable(fn):
@@ -571,18 +625,30 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
         except (Refused, OSError) as err:
             return "not_run", {"kind": _explore_error(err), "side": side}, None
 
+    raw_traces = traces
+    traces, domain_coverage, bad_side = _optional_domain_projection(traces, optional_event_domains, ordered_event_domains)
+    if bad_side is not None:
+        return "not_run", {"kind": "explore_media_coverage", "side": bad_side}, None
     coverage = _payload_coverage(traces, unverified_payload_fields)
     excluded = ()
     structure_only = False
-    if coverage:
+    if coverage or domain_coverage:
         # Never mask fields across unmatched occurrences or different
         # settlements. The accepted/settled boundaries are always strict.
         if not _same_settlement(reached, compare_terminal=not report_extra_actions):
             return "diff", {"kind": "state_mismatch"}, None
         if not _same_settlement(reached):
+            # An optional domain cannot erase an independently verified
+            # terminal disagreement. Unverified terminal claims still block.
+            if domain_coverage and report_extra_actions:
+                changed = _recheck_views(observe, sessions, reached)
+                if changed is not None:
+                    return "not_run", changed, None
+                if _extra_action_check(sessions, reached) is None:
+                    return "diff", {"kind": "state_mismatch"}, None
             return "not_run", {"kind": "explore_media_coverage"}, None
         excluded = {(i, field) for i, _, left, right in coverage for field in (*left, *right)}
-        if _aligned_payload_pairs(traces, aligned_payload_keys) is None:
+        if coverage and _aligned_payload_pairs(traces, aligned_payload_keys) is None:
             # Both streams still attest actual event presence and order.
             # Compare that structure first; only explicitly keyed, wholly
             # matched groups can prove an independent payload difference.
@@ -600,7 +666,13 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
         if independent:
             i, name, wrong = independent[0]
             status, first = "diff", {"kind": "wrong_payload", "step": i, "event": name, "fields": list(wrong)}
-    if (structure_only or coverage) and status == "pass":
+        elif ordered_event_domains:
+            # Keep the other unaligned groups unknown; report only a
+            # verified complete domain sequence mismatch.
+            first = _ordered_domain_difference(traces, optional_event_domains, ordered_event_domains, domain_coverage)
+            if first is not None:
+                status = "diff"
+    if (structure_only or coverage or domain_coverage) and status == "pass":
         # Optional occurrence identity may remain unaligned even when the
         # accepted action and independently observed semantic successor
         # agree. Keep the unavailable observation explicit, but do not
@@ -608,7 +680,7 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
         status, first = "not_run", {"kind": "explore_media_coverage"}
     if not _same_settlement(reached, compare_terminal=not report_extra_actions):
         return "diff", first or {"kind": "state_mismatch"}, None
-    if status == "diff" or structure_only or coverage or report_extra_actions:
+    if status == "diff" or structure_only or coverage or domain_coverage or report_extra_actions:
         # The left may have moved while the right was settling. Keep any
         # already observed window diff, but don't use a stale successor.
         changed = _recheck_views(observe, sessions, reached)
@@ -623,7 +695,8 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
     # Legacy catalog mode can preserve a single closed-window discrepancy
     # when one terminal claim is unverified; do not expand it into a list.
     keys = aligned_payload_keys if not structure_only and _same_settlement(reached) else None
-    checkpoint = (reached, _window_proof(profile, first, traces, keys, excluded, coverage))
+    checkpoint = (reached, _window_proof(profile, first, traces, keys, excluded, coverage,
+                                          raw_traces=raw_traces, domain_coverage=domain_coverage))
     if report_extra_actions:
         checkpoint += (catalog,)
     return status, first, checkpoint
@@ -631,7 +704,8 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
 
 def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
             prepare_right_first=False, report_event_counts=False, report_extra_actions=False,
-            continuous=False, aligned_payload_keys=None, unverified_payload_fields=None, prune_unpaired_actions=False):
+            continuous=False, aligned_payload_keys=None, unverified_payload_fields=None, prune_unpaired_actions=False,
+            optional_event_domains=None, ordered_event_domains=()):
     """Discover and compare a bounded original-led action tree.
 
     Only a trusted local harness calls this API. The factories return context
@@ -697,6 +771,28 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     observation remains not_run and its actual typed evidence is replayed.
     This never aligns clocks or replays a manufactured value.
 
+    A trusted caller may separately declare optional_event_domains, a
+    dictionary of untimed coverage-event names to non-overlapping, untimed
+    domain event types. Each closed action must carry exactly one interior
+    marker per declared domain, after its domain events, with fields
+    {"status": "observed"|"unverified"}. Observed may mean a known empty
+    domain; unverified must carry no event in that domain on that side.
+    Metadata never participates in event comparison. When either side is
+    unverified, that domain alone is not_run and omitted from both comparison
+    projections; all other events remain strict. The complete raw typed
+    evidence is still hashed into replay proof. No marker can stand in for
+    ordinary receipt/settlement, an observed event, or unknown-as-absence.
+
+    An explicit ordered_event_domains tuple may select those optional
+    coverage markers for which the caller attests a complete, untimed,
+    ordered symbolic sequence of fully known rows on both sides. These
+    domains cannot declare separately unverified member fields or emit
+    the reserved unverified value under an observed marker; use their
+    whole-domain marker instead. When another domain leaves occurrence
+    alignment unavailable, unequal complete sequences can prove a domain
+    discrepancy even with repeated identity keys. No individual
+    occurrence, relative timing, or unverified-domain equality is inferred.
+
     With `report_extra_actions`, `catalog_complete: True` attests the whole
     enabled catalog and the meaning of `terminal` for the compared flow,
     not just known candidates or an ended measurement window. Both catalogs
@@ -747,6 +843,29 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         "explore_media_coverage")
     if unverified_payload_fields is not None:
         unverified_payload_fields = dict(unverified_payload_fields)
+    if optional_event_domains is not None:
+        _require(type(optional_event_domains) is dict
+                 and 0 < len(optional_event_domains) <= MAX_EVENT_COUNT_DIFFS and all(
+            marker in profile["events"] and profile["events"][marker]["fields"] == {"status": "str"}
+            and "max_delta_us" not in profile["events"][marker]
+            and marker not in ("action.accepted", "scene.ready")
+            and type(members) is tuple and bool(members)
+            and all(type(event) is str and event in profile["events"]
+                    and "max_delta_us" not in profile["events"][event]
+                    and event not in ("action.accepted", "scene.ready")
+                    for event in members)
+            for marker, members in optional_event_domains.items()), "explore_media_coverage")
+        members = tuple(event for group in optional_event_domains.values() for event in group)
+        _require(len(set(members)) == len(members) and not set(members).intersection(optional_event_domains)
+                 and not set(optional_event_domains).intersection(aligned_payload_keys or ()),
+                 "explore_media_coverage")
+        optional_event_domains = dict(optional_event_domains)
+    _require(type(ordered_event_domains) is tuple
+             and len(ordered_event_domains) <= MAX_EVENT_COUNT_DIFFS
+             and all(type(marker) is str and marker in (optional_event_domains or ())
+                     and not set(optional_event_domains[marker]).intersection(unverified_payload_fields or ())
+                     for marker in ordered_event_domains)
+             and len(set(ordered_event_domains)) == len(ordered_event_domains), "explore_media_coverage")
     factories = {"left": start_left, "right": start_right}
     open_order = SIDES[::-1] if prepare_right_first else SIDES
 
@@ -810,7 +929,8 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             status, reason, checkpoint = _explore_action(
                 profile, sessions, views, action, observe=observe, event_counts=counts,
                 report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys,
-                unverified_payload_fields=unverified_payload_fields)
+                unverified_payload_fields=unverified_payload_fields, optional_event_domains=optional_event_domains,
+                ordered_event_domains=ordered_event_domains)
             checkpoint = bind_plan(sessions, checkpoint)
             if checkpoint is None:
                 # No new proof is not a changed proof. Preserve the typed
@@ -861,7 +981,8 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                         status, reason, checkpoint = _explore_action(
                             profile, sessions, views, action, observe=observe, event_counts=event_counts,
                             report_extra_actions=report_extra_actions, aligned_payload_keys=aligned_payload_keys,
-                            unverified_payload_fields=unverified_payload_fields)
+                            unverified_payload_fields=unverified_payload_fields, optional_event_domains=optional_event_domains,
+                            ordered_event_domains=ordered_event_domains)
                         checkpoint = bind_plan(sessions, checkpoint)
                         if checkpoint is None and status in ("not_run", "diff"):
                             # A current, independently observed action verdict,
@@ -909,7 +1030,11 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         if checkpoint is not None and event_counts:
             result["event_count_diffs"] = event_counts
         if checkpoint is not None and path:
-            _, _, timing, payload, coverage = checkpoint[1]
+            _, _, timing, payload, coverage, domain_coverage = checkpoint[1]
+            if domain_coverage:
+                result["domain_coverage"] = {"status": "partial", "entries": [
+                    {"event": marker, "left": left, "right": right}
+                    for marker, left, right in domain_coverage]}
             if coverage is None:
                 result["payload_coverage"] = {"status": "not_run", "reason": "unaligned_occurrences"}
             elif coverage:

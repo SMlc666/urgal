@@ -1291,6 +1291,326 @@ class ExplorationTests(unittest.TestCase):
                     "path": ("enter_shop", "show_film", "finish"), "status": "pass", "first": None})
                 self.assertEqual(self.calls.count(("left", "shelf", "enter_shop")), 1)
 
+    def test_explicit_optional_domain_coverage_preserves_other_independent_differences(self):
+        self.p["events"].update({
+            "audio.coverage": {"fields": {"status": "str"}},
+            "audio.start": {"fields": {"cue": "str"}},
+            "config.coverage": {"fields": {"status": "str"}},
+            "config.value": {"fields": {"value": "str"}},
+        })
+        self.graph["screen"]["finish"] = "attic"
+        domains = {"audio.coverage": ("audio.start",), "config.coverage": ("config.value",)}
+
+        @contextmanager
+        def factory(side):
+            with self.factory(side)() as session:
+                @contextmanager
+                def measure(name, original):
+                    with original() as receipt:
+                        rows = read_trace(self.p, side, receipt)
+                        if name != "show_film":
+                            # This authored model has no events in either
+                            # scoped domain for these other closed actions.
+                            observed = [self.event(marker, rows[-1]["t_us"], status="observed")
+                                        for marker in domains]
+                            yield stream(session.header, *rows[:-1], *observed, rows[-1], {"end": True})
+                            return
+                        right = side == "right"
+                        unknown_audio = (case in ("unknown_audio", "config_diff", "invalid_rows") and right
+                                         or case == "both_unknown")
+                        unknown_config = case in ("unknown_config", "audio_diff") and right
+                        observed = []
+                        if (not unknown_audio and not (case == "missing_actual_audio" and right)
+                                or case == "invalid_rows" and right):
+                            cue = "other" if case == "audio_diff" and right else "activation"
+                            observed.append(self.event("audio.start", 950, cue=cue))
+                        marker = self.event("audio.coverage", 950, status="unverified" if unknown_audio else "observed")
+                        if not (case == "missing_marker" and right):
+                            observed.append(marker)
+                        if case == "duplicate_marker" and right:
+                            observed.append(marker)
+                        if case == "after_marker" and right:
+                            observed.append(self.event("audio.start", 950, cue="late"))
+                        if case == "bad_marker" and right:
+                            marker["fields"]["status"] = "unknown"
+                        if not unknown_config:
+                            observed.append(self.event("config.value", 950,
+                                                       value="7" if case == "config_diff" and right else "5"))
+                        observed.append(self.event("config.coverage", 950,
+                                                   status="unverified" if unknown_config else "observed"))
+                        yield stream(session.header, *rows[:-1], *observed, rows[-1], {"end": True})
+
+                for name, callback in tuple(session.actions.items()):
+                    session.actions[name] = partial(measure, name, callback)
+                yield session
+
+        target = ("enter_shop", "show_film")
+        # Without the trusted declaration, the normal event comparison would
+        # treat the absent right START as a missing event, not failed sampling.
+        case = "unknown_audio"
+        legacy = explore(self.p, partial(factory, "left"), partial(factory, "right"),
+                         continuous=True, report_event_counts=True)
+        self.assertEqual(next(row for row in legacy["results"] if row["path"] == target)["first"]["kind"],
+                         "missing_event", legacy)
+
+        cases = (("observed", "pass", None), ("missing_actual_audio", "diff", "missing_event"),
+                 ("unknown_audio", "not_run", "explore_media_coverage"),
+                 ("both_unknown", "not_run", "explore_media_coverage"),
+                 ("config_diff", "diff", "wrong_payload"),
+                 ("unknown_config", "not_run", "explore_media_coverage"),
+                 ("audio_diff", "diff", "wrong_payload"),
+                 *((fault, "not_run", "explore_media_coverage") for fault in
+                    ("invalid_rows", "missing_marker", "duplicate_marker", "after_marker", "bad_marker")))
+        for case, status, kind in cases:
+            with self.subTest(case=case):
+                self.calls.clear()
+                report = explore(self.p, partial(factory, "left"), partial(factory, "right"),
+                                 continuous=True, report_event_counts=True, optional_event_domains=domains)
+                rows = {row["path"]: row for row in report["results"]}
+                edge = rows[target]
+                self.assertEqual((report["status"], edge["status"]), (status, status), report)
+                self.assertEqual(None if edge["first"] is None else edge["first"]["kind"], kind, report)
+                if case in ("invalid_rows", "missing_marker", "duplicate_marker", "after_marker", "bad_marker"):
+                    self.assertEqual(edge["first"], {"kind": "explore_media_coverage", "side": "right"})
+                    self.assertNotIn((*target, "finish"), rows)
+                    self.assertNotIn("domain_coverage", edge)
+                    self.assertFalse(any(name == "finish" for _, _, name in self.calls))
+                    continue
+                self.assertEqual(rows[(*target, "finish")]["status"], "pass", report)
+                self.assertEqual(self.calls.count(("left", "shelf", "enter_shop")), 1)
+                if case in ("observed", "missing_actual_audio"):
+                    self.assertNotIn("domain_coverage", edge)
+                    if case == "missing_actual_audio":
+                        self.assertEqual(edge["event_count_diffs"], {
+                            "entries": [{"event": "audio.start", "left": 1, "right": 0}], "omitted_event_types": 0})
+                else:
+                    marker = "config.coverage" if case in ("unknown_config", "audio_diff") else "audio.coverage"
+                    self.assertEqual(edge["domain_coverage"], {
+                        "status": "partial", "entries": [{"event": marker,
+                            "left": "unverified" if case == "both_unknown" else "observed", "right": "unverified"}]})
+                    self.assertNotIn("event_count_diffs", edge)
+                if case in ("config_diff", "audio_diff"):
+                    self.assertEqual(edge["first"]["event"], "config.value" if case == "config_diff" else "audio.start")
+                    self.assertEqual(edge["first"]["fields"], ["value"] if case == "config_diff" else ["cue"])
+
+    def test_optional_unknown_domain_does_not_hide_a_fresh_complete_terminal_difference(self):
+        self.p["events"]["sample.coverage"] = {"fields": {"status": "str"}}
+        self.p["events"]["sample.start"] = {"fields": {"cue": "str"}}
+        self.catalogs = {(side, place): True for side in ("left", "right") for place in self.graph}
+
+        @contextmanager
+        def factory(side):
+            with self.factory(side)() as session:
+                original_view = session.observe
+
+                def view():
+                    ready = original_view()
+                    if session.place == "workshop":
+                        if side == "right":
+                            ready.update(enabled=[], terminal=True, catalog_complete=fault != "partial")
+                        elif fault == "stale" and ("right", "shelf", "enter_shop") in self.calls:
+                            ready.update(enabled=[], terminal=True)
+                    return ready
+
+                @contextmanager
+                def measure(name, original):
+                    with original() as receipt:
+                        rows = read_trace(self.p, side, receipt)
+                        stamp = rows[-1]["t_us"]
+                        unknown = side == "right" and name == "enter_shop"
+                        observed = []
+                        if side == "left" and name == "enter_shop":
+                            observed.append(self.event("sample.start", stamp, cue="activation"))
+                        observed.append(self.event("sample.coverage", stamp,
+                                                   status="unverified" if unknown else "observed"))
+                        yield stream(session.header, *rows[:-1], *observed, rows[-1], {"end": True})
+
+                session.observe = view
+                for name, callback in tuple(session.actions.items()):
+                    session.actions[name] = partial(measure, name, callback)
+                yield session
+
+        cases = ((None, "diff", {"kind": "state_mismatch"}),
+                 ("partial", "not_run", {"kind": "explore_media_coverage"}),
+                 ("stale", "not_run", {"kind": "action_view_changed", "side": "left"}))
+        for fault, status, first in cases:
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                report = explore(self.p, partial(factory, "left"), partial(factory, "right"),
+                                 report_extra_actions=True, continuous=True,
+                                 optional_event_domains={"sample.coverage": ("sample.start",)})
+                self.assertEqual(report["status"], status, report)
+                self.assertEqual(report["results"][-1], {
+                    "path": ("enter_shop",), "status": status, "first": first}, report)
+                self.assertIn({"at": ("enter_shop",), "kind": "blocked_branch"}, report["frontier"])
+                self.assertFalse(any(name == "show_film" for _, _, name in self.calls))
+
+    def test_optional_domains_reject_invalid_or_overlapping_declarations_before_open(self):
+        self.p["events"]["audio.coverage"] = {"fields": {"status": "str"}}
+        self.p["events"]["config.coverage"] = {"fields": {"status": "str"}}
+        for value in (True, {}, {"unknown.coverage": ("audio.on",)},
+                      {"audio.coverage": []}, {"audio.coverage": ("audio.on", "audio.on")},
+                      {"audio.coverage": ("action.accepted",)},
+                      {"audio.coverage": ("visual.begin",)},  # timed
+                      {"audio.coverage": ("audio.coverage",)},
+                      {"audio.coverage": ("config.coverage",), "config.coverage": ("audio.on",)},
+                      {"audio.coverage": ("audio.on",), "config.coverage": ("audio.on",)}):
+            with self.subTest(value=value), self.assertRaisesRegex(Refused, "^explore_media_coverage$"):
+                self.run_explorer(optional_event_domains=value)
+        with self.assertRaisesRegex(Refused, "^explore_media_coverage$"):
+            self.run_explorer(optional_event_domains={"audio.coverage": ("audio.on",)},
+                              aligned_payload_keys={"audio.coverage": ("status",)})
+        self.assertFalse(self.calls or self.closed)
+
+    def test_ordered_domain_declaration_rejects_unknown_duplicate_or_partial_member(self):
+        self.p["events"].update({
+            "sample.coverage": {"fields": {"status": "str"}},
+            "sample.start": {"fields": {"identity": "str", "source": "str"}},
+        })
+        domains = {"sample.coverage": ("sample.start",)}
+        for ordered in (["sample.coverage"], ("sample.other",), ("sample.coverage",) * 2, (True,)):
+            with self.subTest(ordered=ordered), self.assertRaisesRegex(Refused, "^explore_media_coverage$"):
+                self.run_explorer(optional_event_domains=domains, ordered_event_domains=ordered)
+        with self.assertRaisesRegex(Refused, "^explore_media_coverage$"):
+            self.run_explorer(ordered_event_domains=("sample.coverage",))
+        with self.assertRaisesRegex(Refused, "^explore_media_coverage$"):
+            self.run_explorer(optional_event_domains=domains, ordered_event_domains=("sample.coverage",),
+                              aligned_payload_keys={"sample.start": ("identity",)},
+                              unverified_payload_fields={"sample.start": ("source",)})
+        self.assertFalse(self.calls or self.closed)
+
+    def test_ordered_domain_sequence_proof_keeps_replay_and_owned_teardown_strict(self):
+        self.p["events"].update({
+            "sample.coverage": {"fields": {"status": "str"}},
+            "sample.start": {"fields": {"channel": "str", "source": "str"}},
+            "setting.value": {"fields": {"name": "str", "value": "str"}},
+        })
+        self.graph["screen"].update(finish="attic", leave="attic")
+        target = ("enter_shop", "show_film")
+
+        @contextmanager
+        def factory(side):
+            with self.factory(side)() as session:
+                @contextmanager
+                def measure(name, original):
+                    with original() as receipt:
+                        rows = read_trace(self.p, side, receipt)
+                        stamp = rows[-1]["t_us"]
+                        observed = []
+                        if name == "show_film":
+                            drift = fault == "drift" and self.calls.count(("left", "workshop", "show_film")) > 1
+                            right = side == "right"
+                            for source in ("first", "other" if right else "changed" if drift else "second"):
+                                observed.append(self.event("sample.start", stamp, channel="ui", source=source))
+                            observed.append(self.event("setting.value", stamp, name="volume",
+                                                       value="unverified" if right else "5"))
+                        observed.append(self.event("sample.coverage", stamp, status="observed"))
+                        yield stream(session.header, *rows[:-1], *observed, rows[-1], {"end": True})
+
+                for name, callback in tuple(session.actions.items()):
+                    session.actions[name] = partial(measure, name, callback)
+                if side == "right":
+                    def close_ack():
+                        if fault == "close" and session.place == "screen":
+                            raise Refused("explore_action_receipt")
+                    session.verify_retained_close = close_ack
+                yield session
+
+        for fault in (None, "drift", "close"):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                report = explore(self.p, partial(factory, "left"), partial(factory, "right"),
+                                 continuous=True,
+                                 optional_event_domains={"sample.coverage": ("sample.start",)},
+                                 ordered_event_domains=("sample.coverage",),
+                                 aligned_payload_keys={"sample.start": ("channel",), "setting.value": ("name",)},
+                                 unverified_payload_fields={"setting.value": ("value",)})
+                rows = {row["path"]: row for row in report["results"]}
+                if fault == "close":
+                    self.assertEqual(report["status"], "not_run", report)
+                    self.assertEqual(rows[("enter_shop",)]["first"], {"kind": "explore_action_receipt"}, report)
+                    self.assertNotIn(target, rows, report)
+                else:
+                    self.assertEqual(report["status"], "diff", report)
+                    self.assertEqual(rows[target]["first"], {"kind": "domain_sequence_mismatch", "event": "sample.coverage"}, report)
+                    self.assertEqual(rows[target]["payload_coverage"],
+                                     {"status": "not_run", "reason": "unaligned_occurrences"}, report)
+                    for name in ("finish", "leave"):
+                        row = rows[(*target, name)]
+                        if fault == "drift":
+                            self.assertEqual(row["first"], {"kind": "replay_changed"}, report)
+                        else:
+                            self.assertEqual(row["status"], "pass", report)
+                if fault:
+                    self.assertFalse(any(name in ("finish", "leave") for _, _, name in self.calls), report)
+
+    def test_optional_domain_projection_does_not_weaken_replay_and_cleanup(self):
+        self.p["events"]["sample.coverage"] = {"fields": {"status": "str"}}
+        self.p["events"]["sample.start"] = {"fields": {"cue": "str"}}
+        self.graph["screen"].update(finish="attic", leave="attic")
+        target = ("enter_shop", "show_film")
+
+        @contextmanager
+        def factory(side):
+            with self.factory(side)() as session:
+                @contextmanager
+                def measure(name, original):
+                    with original() as receipt:
+                        rows = read_trace(self.p, side, receipt)
+                        stamp = rows[-1]["t_us"]
+                        observed = []
+                        unknown = side == "right" and name == "show_film"
+                        if name == "show_film" and not unknown:
+                            cue = ("changed" if fault == "drift"
+                                   and self.calls.count(("left", "workshop", "show_film")) > 1 else "initial")
+                            observed.append(self.event("sample.start", stamp, cue=cue))
+                        observed.append(self.event("sample.coverage", stamp,
+                                                   status="unverified" if unknown else "observed"))
+                        yield stream(session.header, *rows[:-1], *observed, rows[-1], {"end": True})
+
+                for name, callback in tuple(session.actions.items()):
+                    session.actions[name] = partial(measure, name, callback)
+                if side == "left":
+                    original_view = session.observe
+
+                    def stale():
+                        view = original_view()
+                        if fault == "stale" and session.place == "screen" and ("right", "workshop", "show_film") in self.calls:
+                            view["state"]["fields"]["place"] = "elsewhere"
+                        return view
+
+                    session.observe = stale
+                if side == "right":
+                    def close_ack():
+                        if fault == "close" and session.place == "screen":
+                            raise Refused("explore_action_receipt")
+                    session.verify_retained_close = close_ack
+                yield session
+
+        for fault in (None, "drift", "stale", "close"):
+            with self.subTest(fault=fault):
+                self.calls.clear()
+                report = explore(self.p, partial(factory, "left"), partial(factory, "right"),
+                                 continuous=True, optional_event_domains={"sample.coverage": ("sample.start",)})
+                rows = {row["path"]: row for row in report["results"]}
+                self.assertEqual(report["status"], "not_run", report)
+                if fault == "close":
+                    self.assertEqual(rows[("enter_shop",)]["first"], {"kind": "explore_action_receipt"})
+                    self.assertNotIn(target, rows)
+                elif fault == "stale":
+                    self.assertEqual(rows[target]["first"], {"kind": "action_view_changed", "side": "left"})
+                    self.assertNotIn("domain_coverage", rows[target])
+                else:
+                    self.assertEqual(rows[target]["domain_coverage"]["status"], "partial")
+                    for name in ("finish", "leave"):
+                        row = rows[(*target, name)]
+                        if fault == "drift":
+                            self.assertEqual(row["first"], {"kind": "replay_changed"})
+                        else:
+                            self.assertEqual(row["status"], "pass")
+                if fault:
+                    self.assertFalse(any(name in ("finish", "leave") for _, _, name in self.calls))
+
     def test_unaligned_optional_fields_still_report_proven_type_order_and_count(self):
         for fault, kind in (("omit_audio", "missing_event"), ("reorder_effects", "wrong_order")):
             with self.subTest(fault=fault):
@@ -4217,6 +4537,17 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
             with self.subTest(test_case=test_case):
                 self._walk_generated_optional_fields(test_case)
 
+    def test_actual_generated_hy_and_entis_keep_known_domain_with_wholly_unknown_peer(self):
+        for test_case in ("whole_config_diff", "whole_audio_unknown", "whole_audio_diff", "whole_invalid"):
+            with self.subTest(test_case=test_case):
+                self._walk_generated_optional_fields(test_case)
+
+    def test_actual_generated_hy_and_entis_keep_complete_repeated_ordered_domain_difference(self):
+        for test_case in ("ordered_diff", "ordered_reordered", "ordered_same", "ordered_unknown",
+                          "ordered_invalid", "ordered_unknown_member", "ordered_legacy"):
+            with self.subTest(test_case=test_case):
+                self._walk_generated_optional_fields(test_case)
+
     def _walk_generated_optional_fields(self, test_case):
         from generated_explorer_pipe import generated_port
         from hy_choice_generated import choice_profile, _ready as hy_ready
@@ -4236,15 +4567,56 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
                     "right": {"adapter": "actual_generated_child", "fingerprint": fixture + "-fixture"},
                     "events": {event: {"fields": fields}, "action.accepted": {"fields": {"name": "str"}},
                                "fixture.measurement": {"fields": {"identity": "str", "sample": "str"}},
-                               "fixture.config_value": {"fields": {"phase": "str", "name": "str", "value": "str"}}},
+                               "fixture.config_value": {"fields": {"phase": "str", "name": "str", "value": "str"}},
+                               "fixture.audio_start": {"fields": {"cue": "str"}},
+                               "fixture.ordered_start": {"fields": {"phase": "str", "channel": "str", "cue": "str"}},
+                               "fixture.audio_coverage": {"fields": {"status": "str"}},
+                               "fixture.config_coverage": {"fields": {"status": "str"}}},
                     "route": [{"expect": event}],
                 }))
                 sessions, children = {"left": [], "right": []}, {"left": [], "right": []}
 
-                def markers(side, stamp):
+                ordered = test_case.startswith("ordered_")
+                whole = ordered or test_case.startswith("whole_")
+
+                def markers(side, stamp, first_action):
                     # These are authored test scalars, deliberately independent
                     # of the actual UI receipts; not real audio/Config samples.
                     right = side == "right"
+                    if ordered:
+                        unknown = first_action and right and test_case in ("ordered_unknown", "ordered_invalid")
+                        if first_action and (not unknown or test_case == "ordered_invalid"):
+                            cues = ("first", "second")
+                            if right and test_case in ("ordered_diff", "ordered_legacy"):
+                                cues = ("first", "other")
+                            elif right and test_case == "ordered_reordered":
+                                cues = tuple(reversed(cues))
+                            elif right and test_case == "ordered_unknown_member":
+                                cues = ("first", "unverified")
+                            for cue in cues:
+                                yield {"event": "fixture.ordered_start", "t_us": stamp,
+                                       "fields": {"phase": "before", "channel": "ui_se", "cue": cue}}
+                        yield {"event": "fixture.audio_coverage", "t_us": stamp,
+                               "fields": {"status": "unverified" if unknown else "observed"}}
+                        if first_action:
+                            yield {"event": "fixture.config_value", "t_us": stamp,
+                                   "fields": {"phase": "after", "name": "volume", "value": "unverified" if right else "5"}}
+                        yield {"event": "fixture.config_coverage", "t_us": stamp, "fields": {"status": "observed"}}
+                        return
+                    if whole:
+                        audio_unknown = first_action and right and test_case != "whole_audio_diff"
+                        config_unknown = first_action and right and test_case == "whole_audio_diff"
+                        if first_action and (not audio_unknown or test_case == "whole_invalid"):
+                            cue = "other" if test_case == "whole_audio_diff" and right else "activation"
+                            yield {"event": "fixture.audio_start", "t_us": stamp, "fields": {"cue": cue}}
+                        yield {"event": "fixture.audio_coverage", "t_us": stamp,
+                               "fields": {"status": "unverified" if audio_unknown else "observed"}}
+                        if first_action and not config_unknown:
+                            yield {"event": "fixture.config_value", "t_us": stamp, "fields": {
+                                "phase": "after", "name": "volume", "value": "7" if right and test_case == "whole_config_diff" else "5"}}
+                        yield {"event": "fixture.config_coverage", "t_us": stamp,
+                               "fields": {"status": "unverified" if config_unknown else "observed"}}
+                        return
                     media = {"identity": side + "-scope", "sample": "unverified" if right else "known"}
                     if test_case == "inverse":
                         media = {"identity": "same-scope", "sample": "known"}
@@ -4266,8 +4638,8 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
 
                         def observed(state, row, action, media):
                             rows = window(state, row, action, media)
-                            if action == first:
-                                return (*rows[:-1], *markers(side, rows[-1]["t_us"]), rows[-1])
+                            if whole or action == first:
+                                return (*rows[:-1], *markers(side, rows[-1]["t_us"], action == first), rows[-1])
                             return rows
 
                         port._window = observed
@@ -4276,16 +4648,16 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
                 @contextmanager
                 def model():
                     source = entis._Reference(profile, 0, False)
-                    original = source.actions[first]
-
                     @contextmanager
-                    def observed():
+                    def observed(action, original):
                         with original() as receipt:
                             rows = read_trace(profile, "left", receipt)
-                            yield stream(source.header, *rows[:-1], *markers("left", rows[-1]["t_us"]),
+                            yield stream(source.header, *rows[:-1], *markers("left", rows[-1]["t_us"], action == first),
                                          rows[-1], {"end": True})
 
-                    source.actions[first] = observed
+                    for action, callback in tuple(source.actions.items()):
+                        if whole or action == first:
+                            source.actions[action] = partial(observed, action, callback)
                     yield source
 
                 left = partial(real, "left", 3) if fixture == "hy_choice" else model
@@ -4293,28 +4665,66 @@ class ReplayTypedLiveGeneratedTests(unittest.TestCase):
                                  max_edges=2, max_depth=2, continuous=True, report_extra_actions=True,
                                  prune_unpaired_actions=True,
                                  aligned_payload_keys={"fixture.measurement": ("identity",),
-                                                       "fixture.config_value": ("phase", "name")},
+                                                       "fixture.config_value": ("phase", "name"),
+                                                       "fixture.ordered_start": ("phase", "channel")},
                                  unverified_payload_fields={"fixture.measurement": ("sample",),
-                                                            "fixture.config_value": ("value",)})
-                self.assertEqual(report["status"], "diff" if test_case == "known_config" else "not_run", report)
+                                                            "fixture.config_value": ("value",)},
+                                 optional_event_domains={"fixture.audio_coverage": ("fixture.ordered_start" if ordered else "fixture.audio_start",),
+                                                         "fixture.config_coverage": ("fixture.config_value",)} if whole else None,
+                                 ordered_event_domains=("fixture.audio_coverage",) if ordered and test_case != "ordered_legacy" else ())
+                diff_case = test_case in ("known_config", "whole_config_diff", "whole_audio_diff",
+                                          "ordered_diff", "ordered_reordered")
+                self.assertEqual(report["status"], "diff" if diff_case else "not_run", report)
                 rows = {row["path"]: row for row in report["results"]}
                 prefix = rows[(first,)]
-                if test_case == "known_config":
-                    self.assertEqual(prefix["first"], {"kind": "wrong_payload", "step": 2,
-                                                      "event": "fixture.config_value", "fields": ["value"]}, report)
+                if ordered:
+                    if test_case in ("ordered_invalid", "ordered_unknown_member"):
+                        self.assertEqual(prefix["first"], {"kind": "explore_media_coverage", "side": "right"}, report)
+                        self.assertNotIn((first, follow), rows)
+                    elif test_case == "ordered_unknown":
+                        self.assertEqual(prefix["first"], {"kind": "explore_media_coverage"}, report)
+                        self.assertEqual(prefix["domain_coverage"], {"status": "partial", "entries": [{
+                            "event": "fixture.audio_coverage", "left": "observed", "right": "unverified"}]}, report)
+                        self.assertEqual(prefix["payload_coverage"]["status"], "partial", report)
+                    else:
+                        first_diff = {"kind": "domain_sequence_mismatch", "event": "fixture.audio_coverage"}
+                        self.assertEqual(prefix["first"], first_diff if diff_case else {"kind": "explore_media_coverage"}, report)
+                        self.assertEqual(prefix["payload_coverage"], {"status": "not_run", "reason": "unaligned_occurrences"}, report)
+                        self.assertNotIn("domain_coverage", prefix)
+                elif whole:
+                    if test_case == "whole_invalid":
+                        self.assertEqual(prefix["first"], {"kind": "explore_media_coverage", "side": "right"}, report)
+                        self.assertNotIn((first, follow), rows)
+                        self.assertNotIn("domain_coverage", prefix)
+                    else:
+                        if diff_case:
+                            audio_diff = test_case == "whole_audio_diff"
+                            self.assertEqual(prefix["first"], {"kind": "wrong_payload", "step": 1,
+                                "event": "fixture.audio_start" if audio_diff else "fixture.config_value",
+                                "fields": ["cue" if audio_diff else "value"]}, report)
+                        else:
+                            self.assertEqual(prefix["first"], {"kind": "explore_media_coverage"}, report)
+                        self.assertEqual(prefix["domain_coverage"], {"status": "partial", "entries": [{
+                            "event": "fixture.config_coverage" if test_case == "whole_audio_diff" else "fixture.audio_coverage",
+                            "left": "observed", "right": "unverified"}]})
                 else:
-                    self.assertEqual(prefix["first"], {"kind": "explore_media_coverage"}, report)
-                self.assertEqual(prefix["payload_coverage"], {
-                    "status": "not_run", "reason": "unaligned_occurrences"})
+                    if test_case == "known_config":
+                        self.assertEqual(prefix["first"], {"kind": "wrong_payload", "step": 2,
+                                                          "event": "fixture.config_value", "fields": ["value"]}, report)
+                    else:
+                        self.assertEqual(prefix["first"], {"kind": "explore_media_coverage"}, report)
+                    self.assertEqual(prefix["payload_coverage"], {
+                        "status": "not_run", "reason": "unaligned_occurrences"})
                 self.assertNotIn("aligned_payload_diffs", prefix)
-                self.assertEqual(rows[(first, follow)]["action_window_status"], "pass", report)
+                if test_case not in ("whole_invalid", "ordered_invalid", "ordered_unknown_member"):
+                    self.assertEqual(rows[(first, follow)]["action_window_status"], "pass", report)
                 self.assertTrue(children["right"], report)
                 for side in ("left", "right"):
                     if fixture == "entis" and side == "left":
                         continue
                     self.assertEqual(len(children[side]), 1, (side, report))
                     child, = children[side]
-                    self.assertEqual(child.history, [first, follow], (side, report))
+                    self.assertEqual(child.history, [first] if test_case in ("whole_invalid", "ordered_invalid", "ordered_unknown_member") else [first, follow], (side, report))
                     child.verify_retained_close()
                     self.assertTrue(child._closed and child.proc.returncode == 0)
 
