@@ -120,6 +120,12 @@ _CONTROL_POINT_REFUSALS = frozenset((
     "arm_point_moved", "scope_lost", "pump_unclosed", "armed_binding_lost",
     "watch_expired", "arm_close_read_error",
 ))
+# Finite, passive root queue and bridge phases. These are refusal
+# evidence only; they cannot make any action pass or imply physical input.
+_CONTROL_EDGE_PHASES = frozenset(("unavailable", "not_seen", "entered", "consumed", "unconsumed", "mismatch", "multiple"))
+_CONTROL_CAPTURE_PHASES = frozenset(("not_seen", "unverified", "chain", "flat", "changed"))
+_CONTROL_BRIDGE_PHASES = frozenset(("not_seen", "entered", "returned", "lease_refused", "binding_refused", "multiple"))
+_CONTROL_CLICK_REFUSALS = frozenset(("scope_lost", "pump_unclosed", "armed_binding_lost", "watch_expired"))
 # The raw native view already proves a published ordinary button, its
 # exact typed front form and a live callback binding. A separate safety
 # boundary excludes external ranking, quit and host display changes even
@@ -317,7 +323,24 @@ class OriginalControlCatalog:
         story = identity in _STORY_IDS
         status = "native_advance_observed" if story else "native_click_observed"
         successor = "observed" if story else "unobserved"
-        got = self._wait_rpc("control_click_result", timeout=WAIT_TIMEOUT if story else 4)
+        got = self._wait_rpc("control_click_result", *(() if story else (True,)),
+                             timeout=WAIT_TIMEOUT if story else 4)
+        if not story and type(got) is dict and "refused" in got:
+            if (got.keys() != {"id", "generation", "refused", "down", "capture", "up", "bridge"}
+                    or type(got["generation"]) is not int or got["generation"] != generation
+                    or got["id"] != identity
+                    or any(type(got[k]) is not str or got[k] not in allowed for k, allowed in (
+                        ("refused", _CONTROL_CLICK_REFUSALS), ("down", _CONTROL_EDGE_PHASES),
+                        ("up", _CONTROL_EDGE_PHASES), ("capture", _CONTROL_CAPTURE_PHASES),
+                        ("bridge", _CONTROL_BRIDGE_PHASES)))):
+                self._control_refused("control_click_result", "invalid", "explore_action_receipt")
+            # A small count per real discovered identity and terminal phase,
+            # not a stream of arbitrary target events or native addresses.
+            failures = self.diagnostic.setdefault("control_click_failures", {})
+            key = identity + ":" + "/".join(got[k] for k in ("refused","down","capture","up","bridge"))
+            if key in failures or len(failures) < 96:
+                failures[key] = min(65535, failures.get(key, 0) + 1)
+            self._control_refused("control_click_result", got["refused"])
         if (type(got) is not dict or got.keys() != {"id", "generation", "status", "host_attributed", "successor"}
                 or type(got["generation"]) is not int or got["generation"] != generation
                 or got["id"] != identity or got["status"] != status

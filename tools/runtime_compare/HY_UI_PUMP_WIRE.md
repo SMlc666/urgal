@@ -625,3 +625,46 @@ and `442E9C` update the form's focus tag at `+d0`, not the geometry.
 This evidence supports runtime geometry and the closed native hit,
 rather than guessed title coordinates or a claim that stock controls
 are known to move at the observed timeout.
+
+### Closing an ordinary control refusal at the original input source
+
+The fresh closed-capture correction was supported by the stock #693 run
+(52094236386): eight native button receipts and fresh successors, but the
+title's Start and Load windows still timed out waiting for a click. The
+pinned executable's published Start slot `+58 -> 442EA8` and Load slot
+`+5c -> 442F38` are ordinary buttons using the same method bridge as the
+successful title controls. Start posts supervisor event 0 or 3 (based on
+the ordinary flag check); Load posts 1. Both return through the same
+`41EEC0 -> 41F204` event latch. A timeout alone does not establish that
+either published method was called or requires its own hook.
+
+The same native worker drains type 1 (Down) at `416D89 -> 4D8408`
+and type 2 (Up) at `416DAA -> 4D8800`. For those two root calls,
+EAX is the owned root, DL the mouse button (0 left), `[ESP+8]` the
+client X and `[ESP+4]` the client Y. Exact immediate returns
+`416D8E/416DAF` distinguish them from recursion. Down sets the leaf
+`+51` and actual capture through `4D87C8 -> 4D7884`. Up clears the
+capture/pressed latch and checks bounds before the existing Click bridge.
+The routine returning AL=1 is consumption, not proof of the selected
+callback.
+
+The existing control result optionally reports one fixed, generation- and
+identity-bound refused input phase: terminal reason, root Down, captured
+shape, root Up, matching ordinary bridge. It never publishes coordinates,
+memory, or arbitrary target strings, and the host keeps at most 96 distinct
+refusal counts. The phase is not a new click acceptance condition: only
+the existing exact Sender/binding normal-return and closed-pump proof
+can produce a receipt. If either optional root hook cannot be attached or
+its anchor does not match, both root phases remain explicitly unavailable;
+the existing common bridge and its receipt remain unchanged. Story WAIT uses its existing separate source.
+The generated native input control distinguishes a missing Up from an Up
+that returned without Click, wrong or recursive root calls, foreign
+Sender, and an unreturned bridge. A later stock run is required to
+determine which explains the two residual title failures.
+
+The selected Album page's own button is a native semantic no-op:
+`452F50` (PageBtn1) returns without calling `452D28` when `+6c8=0`;
+`452F64` (PageBtn2) does so when `+6c8=1`. The port's selected-page
+release similarly returns no page action. These discovered same-page
+offers are not evidence of a missing navigation feature; press/hover
+visual equivalence remains unverified.
