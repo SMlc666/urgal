@@ -509,7 +509,23 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         if (!sameFields(current.witness,previous.witness)) return {refused:phase+'_changed'};
         return {view:current,target};
     }
+    function retainedStoryWait(w,thread) {
+        // Story's normal queued MouseDown is not the button release ABI.
+        // A previously closed real hover may survive an intervening pending
+        // record only in the exact same manual WAIT and clipped route.
+        // readMoveWait retains every native WAIT/owner/marker/cursor check
+        // except the in-flight queue count, and still forbids capture.
+        if (!w.target.story || !w.armed || !w.pointDelivered || !w.hit
+            || w.view.thread!==thread || u32(w.view.hyp+0x388)===0) return null;
+        const s=story?.readMoveWait(context(w.view.owner,w.view.hyp,thread));
+        const chain=w.target.chain;
+        return s && sameFields(s.witness,w.target.story.witness)
+            && sameFields(s.point,w.target.point)
+            && u32(s.panel+0x58)===0
+            && chain.slice(0,-1).every((p,i)=>u32(p+0x58)===chain[i+1]) ? s : null;
+    }
     function freshWatch(w,thread) {
+        if (w.target.story && u32(w.view.hyp+0x388)!==0) return retainedStoryWait(w,thread)!==null;
         // On the same owned worker, a pending normal GUI record does
         // not change this privately rechecked menu catalog/binding.
         // No public view or initial move certificate is obtained here.
@@ -579,7 +595,8 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         if (target.story) {
             if (chain.some(p=>u32(p+0x54)!==0)) return null;
             const ctx=context(view.owner,view.hyp,view.thread);
-            const seen=closed ? story?.readWait(ctx) : story?.readMoveWait(ctx);
+            const seen=closed ? (story?.readWait(ctx) || retainedStoryWait(w,view.thread))
+                : story?.readMoveWait(ctx);
             if (!seen || !sameFields(seen.witness,target.story.witness)) return false;
             if (selected && u32(seen.panel+0x58)!==0) return false;
         } else {

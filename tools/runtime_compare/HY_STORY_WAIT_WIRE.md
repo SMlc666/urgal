@@ -126,6 +126,16 @@ is the existing exact disk executable and owned Windows x86 module, plus
   The ordinary host must separately confirm the native hit route and own
   foreground client before placing its input. A transparent center may
   remain unknown; do not guess an alternate route or claim absence.
+  An already delivered point and independently certified closed native
+  hover may survive an ordinary pending GUI queue count before its real
+  MouseDown, only while the same complete manual WAIT, owner, cursor,
+  marker, clipped point and selected route still validate through the
+  existing private no-capture `readMoveWait` projection. This merely
+  retains the earlier private hit; the pending pump cannot create a
+  hit or return a public idle grant. A wrong move, changed owner/WAIT
+  or capture revokes it even if restored before the actual callback.
+  The subsequent `436ACC` and fresh dispatch/closed successor proof
+  remain mandatory.
 - `releaseEntry`/`releaseExit`: one pending same-occurrence native action
   bracket on `436ACC` using the stack above, exact sender, receiver and
   pressed byte. The existing owned parent must close the enclosing UI
