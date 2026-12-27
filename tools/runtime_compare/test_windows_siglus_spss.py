@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -161,6 +162,18 @@ class SourceWireTests(unittest.TestCase):
                 original._snapshot(sample("unobserved", proc=proc, proc1=bad))
         with self.assertRaisesRegex(Refused, "^explore_view$"):
             original._snapshot(sample(proc1=proc1_source()))
+
+    def test_type_one_source_unavailability_is_zero_address_and_never_an_offer(self):
+        proc = {"type": 1, "visit": 1, "origin": "unwitnessed", "generation": 0}
+        for reason in ("source_api", "source_section", "source_decode"):
+            source = dict(load=0, branch=0, handler=0, site=0, target=0, reason=reason, hit=False)
+            v, _, gate, raw, flow = original._snapshot(sample("unobserved", proc=proc, proc1=source))
+            self.assertEqual((v["scope"], gate, raw, flow), ("unobserved", None, proc, source))
+            for changed in ({"load": 0x63a4be}, {"site": 0x63a4b9}, {"hit": True}):
+                with self.assertRaisesRegex(Refused, "^explore_view$"):
+                    original._snapshot(sample("unobserved", proc=proc, proc1={**source, **changed}))
+            with self.assertRaisesRegex(Refused, "^explore_view$"):
+                original._snapshot(sample("unobserved", proc={**proc, "type": 2}, proc1=source))
 
     def test_optional_direct_proc_does_not_gate_existing_proven_scope(self):
         row = sample()
@@ -456,6 +469,64 @@ class OwnedWaitTests(unittest.TestCase):
         self.assertNotIn('"hwnd"', json.dumps(result))
 
 
+class SchedulerSourceTests(unittest.TestCase):
+    def test_held_pe_reads_only_headers_and_exact_nonwritable_scheduler_window(self):
+        image_base, start, end = 0x400000, 0x63a470, 0x63b657
+        text_start, raw_at, raw_size = start - 0x1000, 0x400, 0x5000
+        pe, opt, count = 0x80, 0xe0, 2
+        section_at = pe + 24 + opt
+        raw = bytearray(0x7000)
+        raw[:2] = b"MZ"
+        struct.pack_into("<I", raw, 0x3c, pe)
+        raw[pe:pe + 4] = b"PE\0\0"
+        struct.pack_into("<HH", raw, pe + 4, 0x14c, count)
+        struct.pack_into("<H", raw, pe + 20, opt)
+        struct.pack_into("<H", raw, pe + 24, 0x10b)
+        struct.pack_into("<I", raw, pe + 24 + 28, image_base)
+        struct.pack_into("<II", raw, pe + 24 + 56, 0x4c11000, 0x400)
+        raw[section_at:section_at + 8] = b".text\0\0\0"
+        struct.pack_into("<IIII", raw, section_at + 8, raw_size, text_start - image_base, raw_size, raw_at)
+        struct.pack_into("<I", raw, section_at + 36, 0x60000020)
+        raw[section_at + 40:section_at + 48] = b".rsrc\0\0\0"
+        file_start = raw_at + start - text_start
+        generated = bytes((i * 13 + 1) & 255 for i in range(end - start))
+        raw[file_start:file_start + len(generated)] = generated
+
+        class Spy(io.BytesIO):
+            def __init__(self, data):
+                super().__init__(data)
+                self.reads = []
+
+            def read(self, n=-1):
+                self.reads.append((self.tell(), n))
+                return super().read(n)
+
+        image = Spy(raw)
+        got = original.read_scheduler_source(image, len(raw))
+        self.assertEqual(got, {"start": text_start, "end": text_start + raw_size,
+                               "code": list(generated)})
+        self.assertEqual(image.reads, [(0, 64), (pe, 24), (pe + 24, opt),
+                                       (section_at, count * 40), (file_start, len(generated))])
+        for at, value in ((section_at + 36, 0xe0000020), (section_at + 8, 0x1000),
+                          (section_at + 16, 0x1000), (section_at + 20, 0x40),
+                          (pe + 24 + 28, 0x100000), (pe + 24 + 56, 0x100000)):
+            bad = bytearray(raw)
+            struct.pack_into("<I", bad, at, value)
+            image = Spy(bad)
+            self.assertIsNone(original.read_scheduler_source(image, len(bad)))
+            self.assertTrue(all(a+n <= 0x400 for a,n in image.reads))
+        bad = bytearray(raw)
+        bad[section_at + 40:section_at + 48] = b".text\0\0\0"
+        self.assertIsNone(original.read_scheduler_source(Spy(bad), len(bad)))
+        for at, values in ((section_at + 40 + 8, (0x1000, text_start - image_base)),
+                           (section_at + 40 + 16, (0x200, raw_at))):
+            bad = bytearray(raw)
+            struct.pack_into("<II", bad, at, *values)
+            image = Spy(bad)
+            self.assertIsNone(original.read_scheduler_source(image, len(bad)))
+            self.assertTrue(all(a+n <= 0x400 for a,n in image.reads))
+
+
 class FactoryOwnershipTests(unittest.TestCase):
     """Generated image/launch identities; tests exercise the production cleanup."""
     def test_exact_pin_normal_cwd_parent_job_and_cleanup(self):
@@ -511,8 +582,9 @@ class FactoryOwnershipTests(unittest.TestCase):
                     actions.append("close_handle")
             source.retain_job_member = retain
             rpc = GeneratedNative(sample() if scope_ready else sample("unobserved"))
-            def setup(path, sha):
+            def setup(path, sha, window):
                 self.assertEqual((path, sha), (str(target), pin))
+                self.assertIsNone(window)  # generated process identity is not a PE
                 return install
             rpc.install = setup
             callbacks = {}

@@ -149,25 +149,39 @@ Neither identifies that type as a particular script/display/selection
 proc. The port's abstract Rust enums do not encode the original proc
 numbers.
 
-The optional type-1 source reverse reads only decoded instructions in
-the exactly admitted executable's verified non-writable `.text`
-scheduler interval 63a470…63b656. It starts at 63a4b9, the independently
-pinned native scheduler loop target. At most 384 decoded instructions
-are cached before inline patching; the finite source walk isolates
-type 1 only after loading the actual proc type through global aeca94
-or an actual native owner/proc pointer. It follows known conditional
-outcomes for the 0…52 proc enum and never dereferences an indirect
-target or reads game data. An isolated direct branch and first
-direct .text callee have a passive inline marker, witnessed in the
-same ordinary source-owned closed type-1 scheduler visit. A loop
-marker is needed only if a live owner/proc pointer seed is necessary.
+Actual #20 (52123182270) independently repeated the type-1 raw proc
+and the GPU composite, but returned `proc1_flow=none`. Previously both
+a missing decoder/section and a decoded but unexecuted inner-loop
+marker could erase the source result. The source reverse now uses the
+already hash/identity-verified read-only executable lease and reads only
+PE technical headers plus exactly the raw-backed, non-writable
+`.text` interval 63a470…63b656 (4583 bytes). Frida decodes those bytes
+in readable scratch without executing them, verifies the escaped
+relative branch target against the actual signed x86 displacement,
+and translates scratch addresses to original image addresses. The
+pinned Frida decoder requires a 16-byte input lookahead (even for a
+15-byte x86 instruction), which stays within the approved window. This
+source stays within the owned runner; no raw code bytes, resources,
+or live arbitrary memory values are emitted.
+
+The finite source walk starts at 63a4b9, the independently pinned
+scheduler loop target. At most 384 decoded instructions are cached;
+type 1 is isolated only after loading the actual proc type through
+global aeca94 or an actual native owner/proc pointer. No indirect
+target is dereferenced. A marker is permitted for a file-derived
+route only when the entire live non-writable `.text` window matches
+the held file's bytes, before hooks modify them. The existing live
+decoder remains an optional fallback. The static source survives a
+missing inner-loop callback or a native type change during the
+scheduler visit, with hit=false. Only the separately executed
+same-owner/thread, closed native marker can set hit=true.
+
 The single bounded `proc1_flow` wire gives load, discriminating
 branch, isolated handler, stopping instruction, direct callee,
-actual marker bit and finite stop reason. Missing source is optional;
-an unresolved path or unexecuted marker is not a native action,
-script/result interpretation, or portable scene. No protected
-content, raw code bytes or live arbitrary memory values leave the
-original observer.
+actual marker bit and finite stop reason. If source remains absent,
+API/section/decode reasons contain zero addresses and no marker.
+An unresolved path or static source is not a native action,
+script/result interpretation, or portable scene.
 
 A generation is issued only for the actual observed creation/push and
 matching copy, on the original proc stack. Unknown pre-attached waits,

@@ -233,23 +233,37 @@
     // Capture bounded original scheduler instructions before inline hooks
     // modify them, then seed pointer identity at its actual dispatch loop.
     // An independently executed marker confirms the isolated type-1 path.
-    function prepareProcOne(m) {
+    function prepareProcOne(m,diskWindow) {
+        // Keep absence distinct from a decoded but not yet executed source
+        // route. All failure facts have zero addresses, never inferred code.
+        const unavailable=reason=>({staticFlow:{load:0,branch:0,handler:0,site:0,target:0,reason}});
         try {
-            if(typeof SiglusProcOneSource==='undefined'||typeof Instruction==='undefined')return null;
-            const p=SiglusProcOneSource, text=p.textSection(m);
-            if(!text)return null;
+            if(typeof SiglusProcOneSource==='undefined'||typeof Instruction==='undefined')
+                return unavailable('source_api');
+            const p=SiglusProcOneSource;
+            // The exact held PE source is independent of native callback
+            // scheduling and executable page admission. Keep the existing
+            // live text decoder as a fallback, not as a scope gate.
+            const disk=p.fileDecoder(diskWindow,m);
+            if(disk){
+                const map=p.capture(disk.decode);
+                if(map.has(p.LOOP))return {p,map,targetInText:disk.targetInText,
+                    markerAllowed:disk.markerAllowed,staticFlow:p.resolve(map,{},disk.targetInText)};
+            }
+            const text=p.textSection(m);
+            if(!text)return unavailable('source_section');
             const decode=a=>{
-                if(!p.inCode(a)||a+15>p.END)return null;
+                if(!p.inCode(a)||a+16>p.END)return null;
                 const r=Process.findRangeByAddress(ptr(a));
-                if(!r||r.protection!=='r-x'||a+15>r.base.toUInt32()+r.size)return null;
+                if(!r||r.protection!=='r-x'||a+16>r.base.toUInt32()+r.size)return null;
                 const i=Instruction.parse(ptr(a));
                 return {address:i.address.toUInt32(),next:i.next.toUInt32(),mnemonic:i.mnemonic,operands:i.operands};
             };
             const map=p.capture(decode);
-            if(!map.has(p.LOOP))return null;
+            if(!map.has(p.LOOP))return unavailable('source_decode');
             const targetInText=a=>a>=text.start&&a<text.end;
-            return {p,map,targetInText,staticFlow:p.resolve(map,{},targetInText)};
-        }catch(_){return null;}
+            return {p,map,targetInText,markerAllowed:true,staticFlow:p.resolve(map,{},targetInText)};
+        }catch(_){return unavailable('source_decode');}
     }
     function markProcOne(plan,flow,flush=false) {
         const marker=flow.target?flow.site:flow.handler;
@@ -269,17 +283,21 @@
     function installProcOne(plan) {
         if(!plan)return;
         const {p,map,targetInText,staticFlow}=plan;
+        // Even a partial static decode is useful independent of whether a
+        // later actual loop callback executes. It can never infer a hit.
+        procOneStatic=staticFlow;
+        if(!p||!plan.markerAllowed)return;
         if(staticFlow.handler) {
             // Prefer an independent source load: it needs only the existing
             // scheduler entry and one actual code marker, not a loop hook.
-            procOneStatic=staticFlow;markProcOne(plan,staticFlow);return;
+            markProcOne(plan,staticFlow);return;
         }
         try {
             listeners.push(Interceptor.attach(ptr(p.LOOP),function () {
                 try {
                     if(!sched||sched.bad||sched.thread!==this.threadId||push||pendingPop)return;
                     const c=core();
-                    if(!currentScheduler(this,c)||c.type!==1||sched.procOne)return;
+                    if(!currentScheduler(this,c)||c.type!==1||sched.procOne&&sched.procOne.refined)return;
                     // Only equality with the already verified native
                     // owner/proc pointers may seed abstract registers.
                     // No raw register value is retained or exported.
@@ -300,7 +318,7 @@
                         procOneFlow=p.resolve(map,seeds,targetInText);
                         markProcOne(plan,procOneFlow,true);
                     }
-                    sched.procOne={core:c,flow:procOneFlow,hit:false};
+                    sched.procOne={core:c,flow:procOneFlow,hit:false,refined:true};
                     // A later genuine visit may supply a missing live seed.
                     if(!procOneFlow.handler&&procOneSeedCount<3)procOneFlow=null;
                 }catch(_){}
@@ -317,7 +335,8 @@
             if (!c || ret(this) !== 0x639934 || reg(this, 'ecx') !== c.owner) { retire(); return; }
             this.s = sched = {owner:c.owner, thread:this.threadId, bad:false, observed:null,
                 poll:null, message:null, candidate:null, completed:null, enterRoute:null};
-            if(c.type===1&&procOneStatic)sched.procOne={core:c,flow:procOneStatic,hit:false};
+            if(c.type===1&&procOneStatic)sched.procOne={core:c,flow:procOneStatic,hit:false,
+                refined:!!procOneStatic.handler};
         }, function () {
             const s = this.s;
             if (!s || sched !== s) return;
@@ -328,7 +347,8 @@
                     last = {time:Date.now(), core:c, scope:observed, thread:s.thread, enterRoute:s.enterRoute,
                         procCreation:creations.get(c.depth),procGeneration:a?a.generation:0,
                         procOne:s.procOne&&same(s.procOne.core,c)&&s.procOne.core.end===c.end?
-                            {...s.procOne.flow,hit:s.procOne.hit}:null,
+                            {...s.procOne.flow,hit:s.procOne.hit}:
+                            (c.type===1&&procOneStatic?{...procOneStatic,hit:false}:null),
                         visit:++visitSerial};
                     if (s.completed) receipt = {time:last.time, value:s.completed};
                 }
@@ -1095,7 +1115,7 @@
     // Frida Python exports_sync converts snake_case attributes to camelCase
     // on the wire; the RPC keys must use those names.
     rpc.exports = {
-        install(expectedPath, sha256, _data) {
+        install(expectedPath, sha256, diskWindow, _data) {
             if (installed || listeners.length) return false;
             try {
                 const m = Process.mainModule;
@@ -1108,7 +1128,7 @@
                 // Optional documented Win32 message metadata, only used
                 // for a separately armed ordinary host injection.
                 bindMessageExtra();
-                const procOnePlan=prepareProcOne(m);
+                const procOnePlan=prepareProcOne(m,diskWindow);
                 installHooks(); installEnterHooks(); installSelectorHooks(); installRenderHooks(); installProcOne(procOnePlan);
                 Interceptor.flush(); installed = true; return true;
             } catch (_) { detach(); return false; }

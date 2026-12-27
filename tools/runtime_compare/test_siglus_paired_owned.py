@@ -237,6 +237,17 @@ class PairControls(unittest.TestCase):
         for bad_flow in (flow_value.replace('63a4be', '63a46f'), flow_value.replace('650010', '1'),
                          flow_value.replace('_1_call', '_1_title'), flow_value.replace('proc_type=1 ', 'proc_type=14 ')):
             self.assertFalse(valid_pair_result(bad_flow))
+        for reason in ('source_api', 'source_section', 'source_decode'):
+            absent = dict(load=0, branch=0, handler=0, site=0, target=0, hit=False, reason=reason)
+            scalar = _native_report({**report, 'scope': 'unobserved', 'scope_settled': False,
+                                     'candidate_count': 0, 'unmapped_slot_count': 0, 'native_proc': raw,
+                                     'native_proc1': absent})
+            self.assertTrue(scalar.endswith(f'proc1_flow=0_0_0_0_0_0_{reason}'))
+            absent_value = value.replace(value[value.index('native_scope='):value.index(' original_phase=')], scalar)
+            self.assertTrue(valid_pair_result(absent_value))
+            self.assertFalse(pair_observed(absent_value))
+            self.assertFalse(valid_pair_result(absent_value.replace('proc1_flow=0_', 'proc1_flow=63a4be_')))
+            self.assertFalse(valid_pair_result(absent_value.replace('_0_'+reason, '_1_'+reason)))
         for bad in ({**report, 'candidate_count': 17}, {**report, 'host_actions': True},
                     {**report, 'scope': 'unknown'}, {**report, 'raw': 'forbidden'},
                     {**report, 'scope': 'hard_decide'}, {**report, 'host_enter_available': True}):
