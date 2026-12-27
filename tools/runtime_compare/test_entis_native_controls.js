@@ -37,6 +37,11 @@ function fixture(opts={}) {
         word(a,0x529518);word(a+4,data);word(a+8,text.length);word(a+12,text.length+1);
         bytes(data,encoded);
     }
+    function spriteID(a,text,data) {
+        // Real EButton construction 4c6410 -> 4b80f0 -> 458490
+        // initializes Sprite+0x12c as 529708, unlike lexical strings.
+        wide(a,text,data);word(a,B+0x129708);
+    }
     function vt(rva, extra={}) {
         for (const [slot,fn] of Object.entries({16:0xb4310,96:0x58780,232:0x59650,...extra}))
             word(B+rva+Number(slot),B+fn);
@@ -105,7 +110,7 @@ function fixture(opts={}) {
         [C,opts.duplicate?aliases.config:aliases.continue,20,80,80,100]];
     if(opts.story) rows.push([EXIT,'ID_EXITGAME',20,120,80,140]);
     rows.forEach(([n,id,l,t,r,b])=>{
-            wide(n+0x12c,id,n+0x500);
+            spriteID(n+0x12c,id,n+0x500);
             // A cached rectangle may be unrelated to the chosen hit mask.
             word(n+0x54,l+(opts.badCachedRect?300:0));word(n+0x58,t);
             word(n+0x5c,r+(opts.badCachedRect?300:0));word(n+0x60,b);
@@ -598,7 +603,8 @@ function fixture(opts={}) {
         sprite(PANEL,0x12ad50,root,[A,C],{x:110,y:120});
         for(const [n,i] of [[A,0],[C,1]]) {
             sprite(n,0x12daa8,PANEL,[],{x:20,y:40+i*40});
-            wide(n+0x12c,ids[i],n+0x500);
+            spriteID(n+0x12c,ids[i],n+0x500);
+            if(i===0&&opts.wrongSpriteDescriptor)word(n+0x12c,B+opts.wrongSpriteDescriptor);
             word(n+0x20c,n+0x800);word(n+0x818,60);word(n+0x81c,20);
         }
     }
@@ -1279,6 +1285,15 @@ for(const action of ['config','continue'])for(const distinct of [false,true]) {
             notification,parameter});
         assert.equal(f.rpc.controlscommand(gen,next.generation+1),null);
     }
+}
+// The native Sprite descriptor is owned 129708. Lexical temporary
+// 129518 and destructor/base 1294e8 must not become live offers.
+for (const wrongSpriteDescriptor of [0x129518,0x1294e8]) {
+    const f=openedDynamicModal({wrongSpriteDescriptor});
+    const view=f.snap();
+    assert.deepEqual(view.offers.map(o=>o.name),[dynamicButton('ID_GENERATED_RADIO')]);
+    assert.equal(view.coverage.unmapped_buttons,1);
+    assert.equal(f.rpc.controlsbegin(view.generation,dynamicButton('ID_GENERATED_TOGGLE'),view.hwnd),false);
 }
 // One shared live modal can independently offer ordinary pointer controls
 // and a real queried physical key. A closed button command does not destroy
