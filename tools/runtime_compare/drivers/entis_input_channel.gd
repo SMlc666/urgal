@@ -17,7 +17,17 @@ func _initialize() -> void:
 # Frame identities stay in the leased session; depth is the number of
 # attached native modal scopes, not proof of identical form contents.
 static func _named_state(state: Dictionary, session: OWNED_INPUT) -> Dictionary:
-	var ready := _state(state, session)
+	# The independent named profile binds actual relative modal depth to
+	# its same observed title lineage and owned successor. The generic
+	# frame count remains appropriate for other, non-title-relative paths.
+	var ready: Dictionary
+	if state.get("scene") == "front_modal":
+		var depth: Variant = state.get("modal_depth")
+		if not depth is int or depth not in range(1, 65):
+			return {}
+		ready = {"scene": "front_modal", "modal_depth": depth}
+	else:
+		ready = _state(state, session)
 	return ready.merged({"modal_kind": state.modal_kind}) if not ready.is_empty() and state.has("modal_kind") else {}
 
 

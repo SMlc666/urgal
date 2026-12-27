@@ -1968,6 +1968,81 @@ class EntisGeneratedPortChannelTests(unittest.TestCase):
                         self.assertEqual(rows[-1]["action_window_status"], "pass", report)
                         self.assertEqual(rows[-1]["first"]["kind"], "action_catalog_incomplete", report)
     @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_named_modal_depth_relative_to_retained_title(self):
+        from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS
+        tree = "e" * 40
+        profile = load_profile(stream({
+            "schema": 1, "id": "entis_named_depth_generated",
+            "left": {"adapter": "generated_native_depth", "fingerprint": "checked-title-root"},
+            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+            "events": _ENTIS_NAMED_MODAL_EVENTS, "route": [{"expect": "scene.ready"}],
+        }))
+        for layout in ("named-modals", "named-modals-retained-title"):
+            for action, kind in (("config", "config"), ("continue", "load")):
+                with self.subTest(layout=layout, action=action), _stage_entis_fixture(self, layout) as (project, game):
+                    with start_entis_authored_input_port(self.godot, profile, game,
+                            port_tree=tree, project=project, named_modal=True) as port:
+                        self.assertEqual(port.observe()["state"]["fields"],
+                                         {"scene": "title", "modal_depth": 0, "modal_kind": "none"})
+                        with port.actions[action]():
+                            pass
+                        self.assertEqual(port.observe()["state"]["fields"],
+                                         {"scene": "front_modal", "modal_depth": 1, "modal_kind": kind})
+
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
+    def test_named_extra_real_scope_remains_a_depth_difference(self):
+        from adapters.entis_port import ENTIS_NAMED_MODAL_ADAPTER, _ENTIS_NAMED_MODAL_EVENTS, _entis_named_modal_state
+        tree = "e" * 40
+        profile = load_profile(stream({
+            "schema": 1, "id": "entis_named_extra_depth_generated",
+            "left": {"adapter": "generated_native_depth", "fingerprint": "checked-title-root"},
+            "right": {"adapter": ENTIS_NAMED_MODAL_ADAPTER, "fingerprint": tree},
+            "events": _ENTIS_NAMED_MODAL_EVENTS, "route": [{"expect": "scene.ready"}],
+        }))
+        title = _entis_named_modal_state({"scene": "title", "modal_depth": 0, "modal_kind": "none"})
+        config = _entis_named_modal_state({"scene": "front_modal", "modal_depth": 1, "modal_kind": "config"})
+
+        class Reference:
+            header = {"schema": 1, **profile["left"], "status": "ready"}
+            state = title
+
+            def __init__(self):
+                self.actions = {"config": self.act}
+
+            def observe(self):
+                return {"state": self.state, "enabled": sorted(self.actions),
+                        "terminal": False, "catalog_complete": False}
+
+            @contextmanager
+            def act(self):
+                self.state = config
+                self.actions = {}
+                yield stream(self.header, _accepted_action("config"), self.state, {"end": True})
+
+        @contextmanager
+        def left():
+            yield Reference()
+
+        with _stage_entis_fixture(self, "named-modals-nested-config") as (project, game):
+            children = []
+
+            @contextmanager
+            def right():
+                with start_entis_authored_input_port(self.godot, profile, game,
+                        port_tree=tree, project=project, named_modal=True) as port:
+                    children.append(port)
+                    yield port
+
+            result = explore(profile, left, right, max_edges=1, max_depth=1, report_extra_actions=True)
+        self.assertEqual(result["status"], "diff", result)
+        self.assertEqual(result["results"][-1]["path"], ("config",))
+        self.assertEqual(result["results"][-1]["first"],
+                         {"kind": "wrong_payload", "event": "scene.ready", "fields": ["modal_depth"], "step": 1}, result)
+        actual, = [child for child in children if child.history == ["config"]]
+        self.assertEqual(actual.state["fields"], {"scene": "front_modal", "modal_depth": 2, "modal_kind": "config"})
+        self.assertEqual(actual.proc.returncode, 0)
+
+    @unittest.skipUnless(os.environ.get("URGAL_ENTIS_INPUT_CODEC") == "1", "requires staged real Entis codec")
     def test_recorded_named_modal_scope(self):
         from hashlib import sha256
         from reference_replay import replay_owned_semantic_reference

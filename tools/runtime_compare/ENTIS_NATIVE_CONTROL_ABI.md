@@ -398,6 +398,53 @@ and generated checks do not prove that the anonymous frame shape was
 the exact reason for #676's actual timeout; that requires a corrected
 ordinary original-led run.
 
+## Real paired modal depth distinguishes the Title base from live scopes
+
+Actual owner/main [#682](https://github.com/SMlc666/urgal/actions/runs/51991260019)
+authenticated the private fixture and independently closed both original
+Config and Continue commands, the new native Config/Load polls and fresh
+locked empty owned views. The common explorer reported a real compared
+`scene.ready.modal_depth` payload difference on both edges rather than
+the earlier unqualified native successor. The original catalogs also
+observed Config 32 unmapped buttons / 11 other leaves / 7 unverified
+subtrees and Load 6 / 32 / 1. They are not complete action catalogs.
+
+The two profile depth definitions were different. The original direct
+named modal is one layer above its actual Title base, which is always
+reported as depth zero. The Godot named input wire formerly reused the
+generic whole-interpreter `native_modal_frames(false).size()`.
+The engine method skips only the first frame of the entire stack and
+counts each genuine new attached form scope. Its own title observer
+explicitly allows a nested Title frame to own an actual attached form.
+Consequently an attached Title beneath Config or Load is included in
+the whole-stack count even though it was depth zero in the named
+semantic profile. Earlier generated fixtures detached all Title sprites
+before opening either modal, hiding this difference.
+
+An independently generated Godot 4.7 regression keeps that actual Title
+form attached beneath each normal Config and Load successor. Before the
+fix both ordinary consumed actions produced a real named front modal
+with depth **2**, whereas the original profile's relative depth is 1;
+both old detached-Title controls produced 1. This is a measurement
+definition mismatch, not yet evidence of an extra original-vs-port
+modal UI. The independent named Godot profile now remembers its actual
+previously observed Title frame identity, verifies that frame is still
+live in the current stack under the independently verified front modal,
+and counts the actual ordered, attached native modal scopes strictly
+above that frame. It does not hard-code 1 or blindly subtract a number.
+It also carries this relative depth in its same leased successor view;
+the generic whole-stack depth for other profiles is unchanged.
+
+The generated additional ConfigOverlay scope really attaches its own
+separate form above the retained Title and underneath the verified
+front ConfigWindow. It must still produce relative depth 2, and the
+same original-led explorer must identify the precise depth payload
+difference from the independent generated direct Config reference.
+A lost Title lineage, unverified front type or unsupported nested
+return remains unqualified, not silently flattened. The corrected
+actual original/port run remains required before declaring either real
+edge equal.
+
 ## Use the common original-led explorer without a common engine ABI
 
 The independent Entis profile can implement the existing generic
