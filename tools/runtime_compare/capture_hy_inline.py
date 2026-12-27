@@ -65,6 +65,7 @@ class ColdReplayIni:
         self.ini = self.game / "SR.ini"
         self._dirs = tuple(self._directory(p) for p in (self.run, self.game))
         self._retired = self._active = False
+        self._code_reviewed = False
         self._exe_stamp = None
         self._verify_exe()
         self._baseline, _ = self._read_ini()
@@ -126,6 +127,33 @@ class ColdReplayIni:
         if len(content) != info.st_size or self._stamp(self._plain(self.ini, stat.S_IFREG)) != stamp:
             raise NativeLaunchRefused("scope_unverified")
         return content, stamp
+
+    def review_musicu_paint_code(self):
+        # Only the already authenticated stage before any pair has opened.
+        # No resource extraction, file change or new launch. The code
+        # reader reopens that exact regular executable and checks its stamp.
+        unavailable = {"status": "unavailable"}
+        if self._retired or self._active or self._code_reviewed or self._exe_stamp is None:
+            return unavailable
+        self._code_reviewed = True
+        try:
+            from inspect_hy_metadata_static import inspect_rhythm_paint_code, rhythm_paint_decoder
+            self._check_dirs()
+            exe = self.game / "SR.exe"
+            stamp = self._stamp(self._plain(exe, stat.S_IFREG))
+            if stamp != self._exe_stamp:
+                return unavailable
+            with exe.open("rb") as stream:
+                if self._stamp(os.fstat(stream.fileno())) != stamp:
+                    return unavailable
+                result = inspect_rhythm_paint_code(stream, stamp[2], rhythm_paint_decoder(exe))
+                if self._stamp(os.fstat(stream.fileno())) != stamp:
+                    return unavailable
+            self._check_dirs()
+            return result if self._stamp(self._plain(exe, stat.S_IFREG)) == stamp else unavailable
+        except Exception:
+            # This optional source review is not the live admission gate.
+            return unavailable
 
     def ready(self):
         if self._retired or self._active:

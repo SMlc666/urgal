@@ -1423,6 +1423,11 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
                           "catalog_max_candidates": 0, "catalog_max_unmapped": 0,
                           "native_click_observed": 0, "fresh_successor_observed": 0}
             cold_ini = ColdReplayIni(game, run)
+            if expanded_exploration and logical_motion:
+                # Once per existing owner-expanded run, from its already
+                # verified staged executable. Technical code anchors only;
+                # not a second run, action, raw resource, or paint verdict.
+                diagnostic["rhythm_paint_code"] = cold_ini.review_musicu_paint_code()
             left_factory = partial(start_hy_original_control, game, profile, progress, diagnostic, cold_ini=cold_ini,
                                    **({"control_identity": True} if control_identity else {}),
                                    **({"opening_skip": True} if opening_skip else {}),

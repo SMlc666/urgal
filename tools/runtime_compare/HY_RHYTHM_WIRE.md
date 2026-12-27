@@ -631,3 +631,24 @@ upper-plane BGPIC/BGANIM/CHAR semantics: `44007C` advances current/outgoing
 records and +24C4 fade-step/+24C8 elapsed, alpha 8*floor(elapsed/step) to
 128, terminal copy/retirement. `44028C` copies BGPanel+5C at `440317`.
 The pinned corpus's inactive timed top-plane behavior remains unverified.
+
+### Code-only next render-anchor review
+
+The existing owner-expanded logical-motion run may collect one optional
+technical source receipt before opening its first pair, from the already
+authenticated staged `SR.exe`. The existing cold owner verifies the
+same regular executable identity before and after review. The worker
+reads only its PE header and the documented short executable-code spans
+around BGPanelDraw/copy (`44028C..44032C`), natural clef reaction
+(`4414B2..4414F2`), tick gate (`43EE37..43EE74`) and generic keyed
+panel draw (`4DA7C5..4DA828`), plus 16-byte known function entry
+fingerprints. It reuses the installed bounded LLVM disassembly, checks
+each decoded direct call against its exact raw E8, width, target and
+actual next instruction, and emits only the technical entry/call/return
+SHA-256 fingerprints, fixed-code addresses and already known callee ABI
+category. It never opens the DFM/resource section, emits source bytes or
+decoder text, changes a game file, or launches another game or gameplay route. A short/incompatible/unrecognized span or decoder stays unknown;
+an observed direct call identifies its callee, not its actual caller
+arguments or runtime execution. The result is always an unverified
+paint receipt. It is intended to pin the next native caller and release
+anchored visual observation, not to claim the artwork or clef is drawn.

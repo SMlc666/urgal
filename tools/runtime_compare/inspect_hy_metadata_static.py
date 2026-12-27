@@ -1,7 +1,8 @@
 """Pinned SR title metadata and documented rhythm landmarks, no process launch.
 
 This is a diagnostic of compiler metadata, never a live action catalog or a
-row/paint join. All source addresses, strings and bytes remain local.
+row/paint join. Metadata names/bytes remain local. The independent code-only
+review emits only its fixed technical addresses, fingerprints and ABI labels.
 """
 from collections import Counter
 import hashlib
@@ -9,7 +10,7 @@ import re
 import struct
 
 from native.hy_sr_dispatch import EXE_SHA256
-from inspect_hy_release_static import _BASE, _HEADERS, _MAX_FILE, _mapped_sections, _need, _Refused
+from inspect_hy_release_static import _BASE, _HEADERS, _MAX_FILE, _mapped_sections, _need, _Refused, _ROW, _TARGET
 
 # Repository HY_UI_PUMP_WIRE.md and HY_ENGINE_EVIDENCE_DOSSIER.md anchors.
 _TITLE = 0x58A4E4
@@ -104,6 +105,124 @@ class Image:
                                    or op == 0x81 and raw[6:10] == b"\x01\0\0\0")
         except _Refused:
             return False
+
+
+# Source review for the existing ordinary Musicu callbacks. These are all
+# previously documented function/branch boundaries, never search addresses.
+# See HY_RHYTHM_WIRE.md and HY_MUSICU_BACKDROP_EVIDENCE.md.
+_PAINT_ENTRIES = {
+    "bg_draw": 0x44028C, "clef_reaction": 0x43F108, "clef_update": 0x43F128,
+    "clef_backing": 0x43EE74, "panel_draw": 0x4DA13C,
+}
+_PAINT_SPANS = {
+    "bg": (0x44028C, 0x44032C), "natural": (0x4414B2, 0x4414F2),
+    "tick_gate": (0x43EE37, 0x43EE74), "panel": (0x4DA7C5, 0x4DA828),
+}
+# Only already observed callee layouts from hy_sr_canvas.js. Knowing
+# a target identifies this ABI, not the new caller's actual arguments.
+_BLIT_ABI = {0x4CD314: "copy_xy_rect_stack4", 0x4CCB54: "keyed_xy_rect_stack4",
+             0x4CC9A8: "overlay_xy_rect_stack8"}
+
+
+class _CodeImage:
+    """Header and executable code only; the stage owner authenticated the file."""
+    offset = Image.offset
+
+    def __init__(self, stream, size):
+        self.stream = stream
+        _need(type(size) is int and _HEADERS <= size <= _MAX_FILE, "pe_layout_unverified")
+        stream.seek(0)
+        header = stream.read(_HEADERS)
+        _need(len(header) == _HEADERS, "pe_layout_unverified")
+        self.sections = _mapped_sections(header, file_size=size)
+
+    def read(self, address, size):
+        _need(0 < size <= 0x240, "mapping_unverified")
+        self.stream.seek(self.offset(address, size, code=True))
+        raw = self.stream.read(size)
+        _need(len(raw) == size, "mapping_unverified")
+        return raw
+
+
+def _paint_direct_calls(pe, start, stop, decode):
+    """Decoded instruction boundaries cross-check each actual relative E8."""
+    try:
+        raw = pe.read(start, stop - start)
+        output = decode(start, stop)
+        _need(type(output) is str and 0 < len(output) <= 0x10000, "decoder_unverified")
+        rows = []
+        for line in output.splitlines():
+            match = _ROW.fullmatch(line)
+            if not match:
+                continue
+            pc, op, operand = int(match[1], 16), match[2].lower(), match[3].lower()
+            _need(start <= pc < stop and (not rows or 0 < pc - rows[-1][0] <= 15)
+                  and op not in ("<unknown>", "(bad)"), "decoder_unverified")
+            rows.append((pc, op, operand))
+        _need(rows and rows[0][0] == start and len(rows) <= stop-start, "decoder_unverified")
+        result = []
+        for i, (pc, op, operand) in enumerate(rows):
+            offset = pc-start
+            match = _TARGET.fullmatch(operand) if op == "call" else None
+            if raw[offset] != 0xE8 and match is None:
+                continue  # No direct near call established here.
+            _need(raw[offset] == 0xE8 and match is not None and offset+5 <= len(raw)
+                  and i+1 < len(rows) and rows[i+1][0] == pc+5, "decoder_unverified")
+            target = pc+5+struct.unpack_from("<i", raw, offset+1)[0]
+            _need(target == int(match[1], 16), "decoder_unverified")
+            pe.offset(target, 1, code=True)
+            def fingerprint(at):
+                # Both are within this already read fixed code slice. A
+                # short tail cannot establish a usable boundary anchor.
+                return hashlib.sha256(raw[at:at+16]).hexdigest() if at+16 <= len(raw) else None
+            result.append({"site": pc, "return": pc+5, "target": target,
+                           "site_sha256": fingerprint(offset), "return_sha256": fingerprint(offset+5),
+                           "callee_abi": _BLIT_ABI.get(target, "unverified")})
+        _need(len(result) <= 8, "decoder_unverified")
+        return result
+    except (OSError, ValueError, TypeError, _Refused):
+        return None
+
+
+def inspect_rhythm_paint_code(stream, size, decode):
+    """Small source-only receipt; never emit bytes, decoder text or media."""
+    try:
+        pe = _CodeImage(stream, size)
+        heads = {name: hashlib.sha256(pe.read(address, 16)).hexdigest()
+                 for name, address in _PAINT_ENTRIES.items()}
+    except (OSError, ValueError, struct.error, _Refused):
+        return {"status": "unavailable"}
+    calls = {name: _paint_direct_calls(pe, *span, decode) for name, span in _PAINT_SPANS.items()}
+
+    def unique(group, field, value):
+        rows = [row for row in calls[group] or () if row[field] == value]
+        return rows[0] if len(rows) == 1 else None
+    return {"status": "static_review", "entry_sha256": heads,
+            "bg_copy": unique("bg", "site", 0x440317),
+            "natural_clef": unique("natural", "target", 0x43F108),
+            "clef_tick": unique("tick_gate", "target", 0x43F128),
+            "panel_direct_calls": calls["panel"], "paint": "unverified"}
+
+
+def rhythm_paint_decoder(path):
+    """Reuse the installed Windows LLVM decoder, only the four short spans."""
+    import os
+    from pathlib import Path
+    import subprocess
+    tool = Path(r"C:\Program Files\LLVM\bin\llvm-objdump.exe")
+
+    def decode(start, stop):
+        _need(os.name == "nt" and tool.is_file() and (start, stop) in _PAINT_SPANS.values(),
+              "decoder_unverified")
+        try:
+            output = subprocess.run([str(tool), "-d", "-M", "intel", "--print-imm-hex", "--no-show-raw-insn",
+                                     f"--start-address=0x{start:x}", f"--stop-address=0x{stop:x}", str(path)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=3).stdout
+            _need(0 < len(output) <= 0x10000, "decoder_unverified")
+            return output.decode("utf-8", "strict")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise _Refused("decoder_unverified") from None
+    return decode
 
 
 def _title_fields(pe, instance_size):
