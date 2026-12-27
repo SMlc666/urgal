@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 from queue import Empty, Full, Queue
 import struct
+import stat
+import tempfile
 import sys
 from threading import Event
 from time import monotonic, monotonic_ns
@@ -45,6 +47,138 @@ def verified_game(game, *, adapted=False):
 
 class NativeLaunchRefused(RuntimeError):
     """Fixed failure from the owned child bootstrap, not a child log."""
+
+
+class ColdReplayIni:
+    """Restore ONLY the exact staged SR.ini between closed cold pairs.
+
+    Construct inside the existing owned RUNNER_TEMP/run/game scope. Native
+    setting changes remain real throughout a pair. The next independently
+    launched pair receives the same original staging pin, not a synthetic
+    or relaxed config. No save, EXE, manifest or resource is changed.
+    """
+    def __init__(self, game, run):
+        temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        self.run, self.game = Path(run), Path(game)
+        if self.run.parent != temp or self.game != self.run / "game":
+            raise NativeLaunchRefused("scope_unverified")
+        self.ini = self.game / "SR.ini"
+        self._dirs = tuple(self._directory(p) for p in (self.run, self.game))
+        self._retired = self._active = False
+        self._exe_stamp = None
+        self._verify_exe()
+        self._baseline, _ = self._read_ini()
+        if hashlib.sha256(self._baseline).hexdigest() != STAGED_CONFIG:
+            raise NativeLaunchRefused("unsupported_native_build")
+
+    @staticmethod
+    def _plain(path, kind):
+        info = path.lstat()
+        if (stat.S_IFMT(info.st_mode) != kind or not info.st_ino
+                or getattr(info, "st_file_attributes", 0) & 0x400
+                or path.resolve(strict=True) != path
+                or kind == stat.S_IFREG and info.st_nlink != 1):
+            raise NativeLaunchRefused("scope_unverified")
+        return info
+
+    @classmethod
+    def _directory(cls, path):
+        info = cls._plain(path, stat.S_IFDIR)
+        return info.st_dev, info.st_ino
+
+    @staticmethod
+    def _stamp(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    def _check_dirs(self):
+        if tuple(self._directory(p) for p in (self.run, self.game)) != self._dirs:
+            raise NativeLaunchRefused("scope_unverified")
+
+    def _verify_exe(self):
+        self._check_dirs()
+        exe = self.game / "SR.exe"
+        stamp = self._stamp(self._plain(exe, stat.S_IFREG))
+        if self._exe_stamp is not None and stamp != self._exe_stamp:
+            raise NativeLaunchRefused("scope_unverified")
+        with exe.open("rb") as stream:
+            if self._stamp(os.fstat(stream.fileno())) != stamp:
+                raise NativeLaunchRefused("scope_unverified")
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if self._stamp(os.fstat(stream.fileno())) != stamp:
+                raise NativeLaunchRefused("scope_unverified")
+        if (self._stamp(self._plain(exe, stat.S_IFREG)) != stamp
+                or digest != vm.EXE_SHA256 or not cp.verify_manifest(self.game, False)):
+            raise NativeLaunchRefused("unsupported_native_build")
+        self._exe_stamp = stamp
+
+    def _read_ini(self):
+        self._check_dirs()
+        info = self._plain(self.ini, stat.S_IFREG)
+        stamp = self._stamp(info)
+        if info.st_size > 4096:
+            raise NativeLaunchRefused("scope_unverified")
+        with self.ini.open("rb") as stream:
+            if self._stamp(os.fstat(stream.fileno())) != stamp:
+                raise NativeLaunchRefused("scope_unverified")
+            content = stream.read(4097)
+            if self._stamp(os.fstat(stream.fileno())) != stamp:
+                raise NativeLaunchRefused("scope_unverified")
+        if len(content) != info.st_size or self._stamp(self._plain(self.ini, stat.S_IFREG)) != stamp:
+            raise NativeLaunchRefused("scope_unverified")
+        return content, stamp
+
+    def ready(self):
+        if self._retired or self._active:
+            raise NativeLaunchRefused("scope_unverified")
+        try:
+            self._verify_exe()
+            if self._read_ini()[0] != self._baseline:
+                raise NativeLaunchRefused("unsupported_native_build")
+        except (OSError, NativeLaunchRefused):
+            self._retired = True
+            raise
+
+    def begin(self):
+        self.ready()
+        self._active = True
+
+    def finish(self, closed):
+        if not self._active or self._retired:
+            raise NativeLaunchRefused("scope_unverified")
+        self._active = False
+        if closed is not True:
+            self._retired = True
+            return "not_closed"
+        try:
+            self._verify_exe()
+            current, stamp = self._read_ini()
+            if current == self._baseline:
+                return "unchanged"
+            # Atomic replacement on the same owned directory; treat a
+            # disappearing/relinked/replaced input as a refusal, not a
+            # reason to create a different game config. The stock may
+            # itself have atomically replaced its regular INI during play.
+            self._check_dirs()
+            fd, temp_name = tempfile.mkstemp(prefix=".urgal-cold-ini-", dir=self.game)
+            temp = Path(temp_name)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(self._baseline)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                self._check_dirs()
+                if self._stamp(self._plain(self.ini, stat.S_IFREG)) != stamp:
+                    raise NativeLaunchRefused("scope_unverified")
+                os.replace(temp, self.ini)
+            finally:
+                temp.unlink(missing_ok=True)
+            self._verify_exe()
+            if self._read_ini()[0] != self._baseline:
+                raise NativeLaunchRefused("unsupported_native_build")
+            return "restored"
+        except (OSError, NativeLaunchRefused):
+            self._retired = True
+            raise
 
 
 @contextmanager
