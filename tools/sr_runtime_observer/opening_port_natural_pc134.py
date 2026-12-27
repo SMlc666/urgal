@@ -86,16 +86,30 @@ class PortNaturalFirstPause:
              "natural_pc134_directory")
 
     def _wait(self,projection):
-        self._directory()
-        before=packet_stamp(self._path)
-        rejected=[]
-        result=projection.read("prefix",_audit=rejected.append)
-        after=packet_stamp(self._path)
-        self._directory()
-        need(not rejected and before==after and projection.previous_mtime==before[3],
-             "natural_pc134_projection")
-        need(type(result) is State and result==MARKER,"natural_pc134_wait")
-        return result,projection.previous
+        successor=None
+        for attempt in range(2):
+            self._directory()
+            before=packet_stamp(self._path)
+            need(successor is None or before==successor,"natural_pc134_projection")
+            rejected=[]
+            result=projection.read("prefix",_audit=rejected.append,_distinguish_unlinked=True)
+            after=packet_stamp(self._path)
+            self._directory()
+            if not rejected and before==after and projection.previous_mtime==before[3]:
+                need(type(result) is State and result==MARKER,"natural_pc134_wait")
+                return result,projection.previous
+            # The producer atomically publishes a new generation. Discard a
+            # raced read (including an opened but never read, unlinked fd),
+            # not a malformed, stale, or in-place modified packet. Require one
+            # independently valid and stable read of that exact successor.
+            need(attempt==0 and before[0]==after[0] and before[1]!=after[1]
+                 and before[3]<after[3] and (
+                     rejected==["unlinked_inode"] and result is None
+                     or not rejected and type(result) is State and result==MARKER
+                     and projection.previous_mtime in (before[3],after[3])),
+                 "natural_pc134_projection")
+            successor=after
+        raise Unobserved("natural_pc134_projection")
 
     def _observe(self,proof,checkpoint,*,clock,sleep,wall):
         need(not self._used,"natural_pc134_consumed")
