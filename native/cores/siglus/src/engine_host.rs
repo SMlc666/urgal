@@ -315,10 +315,10 @@ impl SiglusRuntime {
             SceneStream::new_shared_range_with_string_codec(owner, range, pck.string_codec)?;
         stream.jump_to_z_label(boot.start_z.max(0) as usize)?;
 
-        let mut ctx = CommandContext::new(project_dir.to_path_buf());
-        if sample_rate != ctx.audio.sample_rate() {
-            ctx.audio = AudioHub::new_with_sample_rate(sample_rate);
-        }
+        let mut ctx = CommandContext::with_audio(
+            project_dir.to_path_buf(),
+            AudioHub::new_with_sample_rate(sample_rate),
+        );
         anyhow::ensure!(ctx.audio.is_enabled(), "upstream audio output unavailable");
         let active_append = ctx.globals.append_dir.clone();
         ctx.install_scene_metadata(&active_append, &pck)?;
