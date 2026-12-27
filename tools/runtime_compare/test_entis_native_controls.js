@@ -51,8 +51,10 @@ function fixture(opts={}) {
     if(opts.storyOutput) {
         vt(0x12c5a8,{0:0x83440,176:0x7f560,184:0x80fb0});
         vt(0x12c498);vt(0x12c434);
+        vt(0x12d100,{16:0xb21f0});
         for(const [site,hex] of [[0x7f560,'6aff6839075000'],[0x80fb0,'83ec105355'],
-            [0x83440,'568bf1e8f8b9ffff'],[0x8273b,'ff92b0000000']])bytes(B+site,Buffer.from(hex,'hex'));
+            [0x83440,'568bf1e8f8b9ffff'],[0x8273b,'ff92b0000000'],
+            [0xb21f0,'558bec6aff686d345000'],[0x8025d,'ff5210']])bytes(B+site,Buffer.from(hex,'hex'));
     }
     word(B+0x12abbc+0x1c,B+0x46240);
     if(opts.filter) {
@@ -244,7 +246,29 @@ function fixture(opts={}) {
     }
     // Before the idle poll, the native script is in a different wrapper
     // below the same persistent wait, and the prompt latch is not set.
-    function storyOutput(fault='',q=Q) {
+    function fontProducer(kind) {
+        const r=MESSAGE_SPRITE+0x6d0,v=0x34a000,other=0x34b000,ary=0x34c000;
+        word(r,0x52d100);word(r+0xc,v);
+        for(const node of [v,other]){
+            word(node,kind==='badVector'?0x52d0ec:0x52d0e8);
+            word(node+4,ary);word(node+8,kind==='oldEntries'?1:0);word(node+0xc,8);
+        }
+        const hook=0xb21f0;
+        const call=hooks.has(hook)?enter(hook,{ecx:kind==='foreignRenderer'?r+4:r},[],
+            B+(kind==='foreignCaller'?0x80265:0x80260),kind==='wrongThread'?3:2):null;
+        if(kind==='wrongGeneration'){
+            word(CTX+0x64,storyIndices.get('AdvScreen::hitret')+1);
+            site(0xa31a0,{ecx:CTX+0x10},2);word(CTX+0x64,storyDepth);
+        }
+        if(kind==='replacedVector')word(r+0xc,other);
+        word(v+8,kind==='empty'?0:2);
+        if(kind==='badCapacity')word(v+0xc,1);
+        if(call&&kind!=='unclosed')leave(hook,call);
+        // The actual MessageSprite path drains the temporary vector
+        // after converting it; no generated glyph payload is present.
+        word(v+8,0);word(other+8,0);
+    }
+    function storyOutput(fault='',q=Q,producers=[]) {
         const total=fault==='zeroGlyphs'?0:2, before=fault==='onlyOldVisible'?1:0;
         const header=MESSAGE_SPRITE+0x7d8;
         const wrapper=storyIndices.get('GetCommand');
@@ -257,6 +281,7 @@ function fixture(opts={}) {
         const inv=fault!=='noOutput'&&hooks.has(output)?
             enter(output,{ecx:fault==='wrongReceiver'?0x349000:MESSAGE_SPRITE,
                 edi:fault==='wrongContext'?ALT_CTX:CTX},[],B+(fault==='wrongCaller'?0x82740:0x82741),2):null;
+        for(const producer of producers)fontProducer(producer);
         if(fault==='clearDuringOutput')clearStoryOutput();
         if(fault==='differentWait')frame(storyIndices.get('AdvScreen::hitret'),0x348000,12,0x28345,'AdvScreen::hitret');
         word(header+4,0x347000);word(header+8,fault==='noInputGrowth'?0:8);word(header+12,16);
@@ -972,6 +997,69 @@ for(const fault of ['noOutput','openOutput','zeroGlyphs','noInputGrowth','latchA
     f.msg(0xf);
     assert.notEqual(f.rpc.controlsresult(gen),'accepted',fault);
     assert.equal(f.snap(),null,fault);
+}
+// The same ongoing action receipt can distinguish what native Story
+// still lacks. None of these observations may produce an action trace.
+for(const [fault,reason] of [
+    ['zeroGlyphs','empty_after_output'],
+    ['noOutput','ready_unwitnessed'],
+    ['openOutput','ready_unwitnessed'],
+    ['hiddenGlyph','glyph_visibility_unverified'],
+    ['hiddenCanvas','glyph_visibility_unverified'],
+    ['detachedGlyph','glyph_visibility_unverified'],
+    ['onlyOldVisible','glyph_visibility_unverified'],
+    ['installUnavailable','output_observer_unavailable']
+]){
+    const f=fixture({story:true,storyOutput:true,action:'new_game',
+        attachFailure:fault==='installUnavailable'?0x83440:undefined}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyOutput(fault);f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_'+reason,'qualified native Story failure stage');
+    assert.equal(f.snap(),null);
+}
+for(const [units,reason] of [[null,'empty_latch'],[0,'empty_input'],[7,'empty_input_present']]) {
+    const f=fixture({story:true,storyOutput:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyReveal(1,0,0);
+    // Synthetic embedded descriptor only; do not construct any text.
+    if(units!==null){
+        f.word(0x332000+0x7d8,0x529518);f.word(0x332000+0x7dc,units?0x347000:0);
+        f.word(0x332000+0x7e0,units);f.word(0x332000+0x7e4,units?16:0);
+    }
+    f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_'+reason);
+    assert.equal(f.snap(),null);
+}
+for(const invalidation of ['clear','destroy','reuseWait']){
+    const f=fixture({story:true,storyOutput:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyOutput('zeroGlyphs');
+    if(invalidation==='reuseWait'){f.retireStoryFrame('AdvScreen::hitret');f.storyScene();f.storyReveal(1,0,0);}
+    else f.clearStoryOutput(invalidation==='destroy');
+    // Even identical later numeric input cannot revive the retired
+    // native output callback receipt.
+    f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_empty_input_present',invalidation);
+    assert.equal(f.snap(),null);
+}
+for(const [producers,reason] of [
+    [['empty'],'empty_font_layout'],[['positive'],'empty_after_font_glyphs'],
+    [['empty','empty'],'empty_font_layout'],[['empty','positive'],'empty_after_font_glyphs'],
+    [['positive','empty'],'empty_after_font_glyphs'],
+    ...['foreignCaller','foreignRenderer','wrongThread','oldEntries','badVector','replacedVector',
+        'badCapacity','unclosed'].map(kind=>[[kind],'empty_after_output']),
+    [['empty','oldEntries'],'empty_after_output'],
+    [['wrongGeneration'],'empty_input_present']
+]){
+    const f=fixture({story:true,storyOutput:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyOutput('zeroGlyphs',Q,producers);f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_'+reason,'same-generation font producer closure');
+    assert.equal(f.snap(),null);
+}
+// Losing the optional producer hook, or receiving malformed secondary
+// evidence, cannot veto an already qualified ordinary text submission.
+for(const fail of [false,true])for(const empty of [false,true]){
+    const f=fixture({story:true,storyOutput:true,action:'new_game',attachFailure:fail?0xb21f0:undefined}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyOutput(empty?'zeroGlyphs':'',Q,[fail?'positive':'badCapacity']);f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),empty?'successor_story_empty_after_output':'accepted');
+    assert.equal(!!f.snap(),!empty);
 }
 for(const fault of ['noTitleLeave','retiredStarting','retiredWait','badLexical']) {
     const f=fixture({story:true,action:'new_game',titleLexical:true}),gen=consumeTitle(f,'new_game');

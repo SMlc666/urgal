@@ -252,7 +252,7 @@
     }
 
     let installed = [], lastPoll = null, snapshot = null, generation = 0, attempt = null, retired = false;
-    let keyAttempt=null;
+    let keyAttempt=null, storyOutputObserverAvailable=false;
     const messages = new Map(), callbacks = new Map(), polls = new Map(), waits = new Map();
     // The actual installer returns its own closed, fixed failure stage. No
     // exception strings, process paths, memory bytes or addresses leave it.
@@ -313,15 +313,40 @@
             return false;
         }catch(_){return false;}
     }
-    function fullyRevealedOutput(state,page) {
+    function matchingStoryOutput(state,page) {
         const story=state.story;
         return page && page.scope===story.messageGeneration && story.shown &&
             story.total===page.total && story.revealed===page.total &&
-            page.units===dialogueInputUnits(story.sprite) && visibleStoryGlyph(state,page.first);
+            page.units===dialogueInputUnits(story.sprite);
+    }
+    function fullyRevealedOutput(state,page) {
+        return matchingStoryOutput(state,page) && visibleStoryGlyph(state,page.first);
+    }
+    function storyUnreadyReason(state,target) {
+        const story=state.story;
+        // Only fixed distinctions of the already closed native wait.
+        // Neither a nonempty input header nor an output call is text,
+        // visible glyphs, or an accepted successor.
+        if(story.shown&&!story.total) {
+            const units=dialogueInputUnits(story.sprite);
+            if(units===null)return 'successor_story_empty_latch';
+            if(!units)return 'successor_story_empty_input';
+            if(target.emptyOutput?.scope===story.messageGeneration&&target.emptyOutput.units===units) {
+                if(target.emptyOutput.layout==='empty')return 'successor_story_empty_font_layout';
+                if(target.emptyOutput.layout==='positive')return 'successor_story_empty_after_font_glyphs';
+                return 'successor_story_empty_after_output';
+            }
+            return 'successor_story_empty_input_present';
+        }
+        if(story.shown&&story.total===story.revealed) {
+            if(matchingStoryOutput(state,target.page))return 'successor_story_glyph_visibility_unverified';
+            return storyOutputObserverAvailable?'successor_story_ready_unwitnessed':'successor_story_output_observer_unavailable';
+        }
+        return 'successor_story_unready';
     }
     function discardStoryOutput(target) {
         const page=target.page;
-        target.output=null;target.page=null;
+        target.output=null;target.page=null;target.emptyOutput=null;
         if(page && target.reveal?.page===page) {
             target.reveal.invalid=true;target.reveal.ready=false;
             if(lastPoll?.proof?.page===page){lastPoll=null;invalidate();}
@@ -346,7 +371,7 @@
                     (shown && revealed!==total) || (prior.ready && !shown)))) {
                     if (prior) {prior.invalid=true; prior.ready=false;}
                     lastPoll=null; invalidate();
-                    target.successorProblem='successor_story_unready'; return;
+                    target.successorProblem=!total&&shown?storyUnreadyReason(state,target):'successor_story_unready'; return;
                 }
                 if (!prior && !shown && revealed<total)
                     target.reveal={total,last:revealed,ready:false};
@@ -359,7 +384,7 @@
                 }
                 if (!target.reveal?.ready) {
                     lastPoll=null; invalidate();
-                    target.successorProblem='successor_story_unready'; return;
+                    target.successorProblem=!prior?storyUnreadyReason(state,target):'successor_story_unready'; return;
                 }
                 if(target.reveal.page)proof={target,page:target.reveal.page};
             }
@@ -425,6 +450,7 @@
             const advancing=activeStoryAdvance();
             for(const target of [attempt,advancing]){
                 if(target?.page?.ctx===ctx&&target.page.frames.includes(frame) ||
+                    target?.emptyOutput?.ctx===ctx&&target.emptyOutput.frames.includes(frame) ||
                     target?.output?.ctx===ctx&&target.output.before.frames.includes(frame))
                     discardStoryOutput(target);
             }
@@ -950,7 +976,7 @@
                         if(before.shown)return;
                         const units=dialogueInputUnits(sprite);
                         if(units===null)return;
-                        target.output=this.submission={target,ctx,sprite,before,units};
+                        target.output=this.submission={target,ctx,sprite,before,units,thread:tid(this)};
                     }catch(_){}
                 },
                 onLeave(){
@@ -960,26 +986,80 @@
                     try{
                         const after=storyOutputOwner(a.ctx,attempt.starter,a.sprite),units=dialogueInputUnits(a.sprite);
                         if(!after||after.shown||after.messageGeneration!==a.before.messageGeneration||
-                           units===null||units<=a.units||after.total<=a.before.total||after.total>4096||
-                           after.revealed>after.total)return;
+                           units===null||units<=a.units)return;
+                        const page={scope:after.messageGeneration,ctx:a.ctx,sprite:a.sprite,
+                            frames:after.frames,first:a.before.total,total:after.total,units};
+                        if(!a.before.total&&!after.total){
+                            // The actual closed OutputMessage appended input
+                            // yet left the vector empty. Not a display proof.
+                            a.target.emptyOutput={...page,layout:!a.layoutPending&&!a.layoutInvalid?a.layout:null};return;
+                        }
+                        if(after.total<=a.before.total||after.total>4096||after.revealed>after.total)return;
                         // Closed actual submission, not merely the script
                         // calling OutputMessage or its text string growing.
-                        a.target.page={scope:after.messageGeneration,ctx:a.ctx,sprite:a.sprite,
-                            frames:after.frames,first:a.before.total,total:after.total,units};
+                        a.target.page=page;
                     }catch(_){}
                 }
             });
             for(const rva of [0x80fb0,0x83440])listen(rva,function(){
                 const sprite=reg(this,'ecx');
                 for(const target of [attempt,activeStoryAdvance()]){
-                    if(target?.page?.sprite===sprite||target?.output?.sprite===sprite)discardStoryOutput(target);
+                    if(target?.page?.sprite===sprite||target?.emptyOutput?.sprite===sprite||
+                        target?.output?.sprite===sprite)discardStoryOutput(target);
                 }
             });
-            Interceptor.flush();installed.push(...hooks);
+            Interceptor.flush();installed.push(...hooks);storyOutputObserverAvailable=true;
         }catch(_){
             let clean=true;for(const hook of hooks)try{hook.detach();}catch(_){clean=false;}
             if(!clean)throw Error();
         }
+    }
+    function installStoryFontProducer() {
+        // One actual embedded font-layout receiver, called from the
+        // normal MessageSprite producer within the witnessed OutputMessage.
+        const rendererVT=BASE+0x12d100,vectorVT=BASE+0x12d0e8;
+        let hook;
+        try {
+            if(!storyOutputObserverAvailable||!native(u32(rendererVT+0x10),0xb21f0)||
+                !matches(BASE+0xb21f0,'558bec6aff686d345000')||!matches(BASE+0x8025d,'ff5210'))return;
+            const vectorView=renderer=>{
+                if(!bounded(renderer,0x10)||u32(renderer)!==rendererVT)throw Error();
+                const v=u32(renderer+0xc);
+                if(!bounded(v,0x14)||u32(v)!==vectorVT)throw Error();
+                const count=u32(v+8),capacity=u32(v+0xc);
+                if(count>4096||count>capacity||capacity>65536||
+                    (capacity&&!bounded(u32(v+4),capacity*4)))throw Error();
+                return {v,count};
+            };
+            hook=Interceptor.attach(ptr(BASE+0xb21f0),{
+                onEnter(){
+                    let a;
+                    try{
+                        a=storyOutputTarget()?.output;
+                        if(!a||a.thread!==tid(this)||!native(this.returnAddress.toUInt32(),0x80260)||
+                            reg(this,'ecx')!==a.sprite+0x6d0)return;
+                        if(a.layoutPending||a.layoutInvalid){a.layoutInvalid=true;return;}
+                        const renderer=reg(this,'ecx'),before=vectorView(renderer);
+                        if(before.count)throw Error(); // no old temporary entries
+                        a.layoutPending=this.layout={a,renderer,vector:before.v};
+                    }catch(_){if(a)a.layoutInvalid=true;}
+                },
+                onLeave(){
+                    const p=this.layout;
+                    if(!p||p.a!==storyOutputTarget()?.output||p.a.layoutPending!==p)return;
+                    const a=p.a;a.layoutPending=null;
+                    if(a.layoutInvalid)return;
+                    try{
+                        const after=vectorView(p.renderer);
+                        if(after.v!==p.vector)throw Error();
+                        // Temporary vector entries are consumed by the later
+                        // MessageSprite copy/conversion. No glyph is read.
+                        a.layout=after.count>0||a.layout==='positive'?'positive':'empty';
+                    }catch(_){a.layoutInvalid=true;}
+                }
+            });
+            Interceptor.flush();installed.push(hook);
+        }catch(_){if(hook)try{hook.detach();}catch(_){throw Error();}}
     }
     function install(path) {
         installStage = 'module';
@@ -1248,6 +1328,7 @@
             installInputFilter();
             installDeferredFilter();
             installStoryOutput();
+            installStoryFontProducer();
             return 'ready';
         } catch (_) {
             let stage=installStage;
