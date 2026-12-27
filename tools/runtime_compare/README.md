@@ -113,7 +113,17 @@ own strict replay, action comparison, and teardown. A bounded tuple of
 prior `frontier_hints` prioritizes only paths and prefixes freshly
 discovered by this run: it supplies no new offer, prior acceptance,
 command, state, or trusted replay checkpoint. Existing
-strict prefix replay and retained close checks still apply. An optional
+strict prefix replay and retained close checks still apply. The existing
+owner-only main `hy-sr-title-explore` private-Release expanded dispatch
+can supply a completed prior public scalar run ID through
+`hy_sealed_logs_run_id` (default 0 is fresh exploration). The original
+sealed evidence reader keeps that input's previous meaning in its own lane.
+The helper selects up to sixteen previously unvisited bounded paths from
+that run's typed frontier; new action identities are favored, then diverse
+contexts. Prior blocked, unsupported, unqualified, invalid or out-of-depth
+entries are not promoted to hints. It does not fetch sealed evidence,
+game resources, or change the comparison budget. Each selected path still
+must be newly offered, replayed and independently closed. An optional
 monotonic `time_budget_seconds` stops new pairs and ordinary replay or
 retained actions after the budget, finishing the current operation and
 teardown without certifying an interrupted replay. Unvisited paths are

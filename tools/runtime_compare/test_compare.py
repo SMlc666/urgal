@@ -3754,6 +3754,70 @@ class HyGeneratedPortChannelTests(unittest.TestCase):
         self.assertEqual(children[-1].history, list(novel))
         children[-1].verify_retained_close()
 
+    def test_prior_scalar_frontier_restarts_real_hy_instead_of_repeating_shallow_branch(self):
+        from hashlib import sha256
+        from adapters.hy_port import start_hy_authored_control_identity_port
+        import hy_title_explore as hy
+        from test_hy_title_explore import GeneratedControlRPC
+        from frontier_hints import parse_hints, encode_hints, from_log
+        from test_frontier_hints import envelope, report_log
+
+        profile=hy.title_profile("1"*40,control_identity=True)
+        title, album1, album2=("title","none"),("album","page_1"),("album","page_2")
+        song=("song_select","SR01")
+        album, free_play="ttitlemenu.btnalbum","ttitlemenu.btnfreeplay"
+        album_exit, page_two, free_exit="talbummenu.exitbtn","talbummenu.pagebtn2","tsongselectmenu.btnexit"
+        offers={title:{album:album1,free_play:song},album1:{album_exit:title,page_two:album2},
+                album2:{album_exit:title},song:{free_exit:title}}
+        original_sessions, port_sessions=[],[]
+
+        @contextmanager
+        def left():
+            rpc=GeneratedControlRPC(offers)
+            original_sessions.append(rpc)
+            with (patch.object(hy,"foreground_owned_client",return_value=99),
+                  patch.object(hy,"tap_owned_client",side_effect=rpc.tap), patch.object(hy,"sleep")):
+                waiter=hy.ClosedOfferWaiter()
+                try:
+                    yield hy.OriginalControlCatalog(rpc.live(),profile,waiter)
+                finally:
+                    self.assertTrue(waiter.reap_after_close())
+
+        with _stage_hy_fixture(self,system="identity_full") as (project,game):
+            @contextmanager
+            def right():
+                with start_hy_authored_control_identity_port(self.godot,profile,game,port_tree="1"*40,
+                        dfm_source_sha=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest(),
+                        project=project) as port:
+                    port_sessions.append(port)
+                    yield port
+
+            options={"max_edges":3,"max_depth":3,"fair_branches":True,"continuous":True,
+                     "report_extra_actions":True,"prune_unpaired_actions":True}
+            prior=explore(profile,left,right,**options)
+            old_paths={r["path"] for r in prior["results"]}
+            repeated=explore(profile,left,right,**options)
+            self.assertEqual({row["path"] for row in repeated["results"]},old_paths,repeated)
+            hints=from_log(report_log(envelope(prior)))  # Generated owner-shaped scalar only.
+            self.assertTrue(hints)
+            self.assertTrue(all(path not in old_paths for path in hints))
+            # Same CLI transport and owner budget binding, only a smaller
+            # test edge budget to demonstrate which true target is reached.
+            fresh_budget=hy._control_explore_budget(True,parse_hints(encode_hints(hints)))
+            old_original,old_port=len(original_sessions),len(port_sessions)
+            resumed=explore(profile,left,right,**{**fresh_budget,**options})
+        new_edges=[r for r in resumed["results"] if r["path"] not in old_paths]
+        self.assertTrue(new_edges,resumed)
+        self.assertIn(new_edges[0]["path"],hints)
+        self.assertEqual(new_edges[0].get("action_window_status"),"pass",resumed)
+        self.assertFalse(resumed["status"]=="pass") # Unknown catalog remains unknown.
+        target=list(new_edges[0]["path"])
+        self.assertTrue(any(rpc.clicks==target for rpc in original_sessions[old_original:]))
+        self.assertTrue(any(port.history==target for port in port_sessions[old_port:]))
+        self.assertTrue(all(port.proc.returncode==0 for port in port_sessions))
+        for port in port_sessions[old_port:]:
+            port.verify_retained_close()
+
     def setUp(self):
         self.profile = _hy_generated_profile()
         self.godot = Path(_CHANNEL_GODOT).resolve(strict=True)
