@@ -498,9 +498,15 @@ jobs:
           export VK_ICD_FILENAMES="$LVP_ICD"
           export VK_DRIVER_FILES="$LVP_ICD"
           export LIBGL_ALWAYS_SOFTWARE=1
+          # Exercise upstream's actual embedded host contract on the same
+          # Vulkan adapter, without a display or audio device. The test builds
+          # its own authored source-only fixtures, separate providers and saves.
+          env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan CARGO_PROFILE_DEV_DEBUG=0 \
+            cargo test --locked --manifest-path third_party/siglus_rs/Cargo.toml \
+            -p siglus_scene_vm --no-default-features --features embedded --test embedded
           xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
             vulkaninfo --summary || true
-          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+          timeout 120 env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan \
             "$ORACLE_BIN" --out "$TMP_DIR/wgpu_oracle"
           cat "$TMP_DIR/wgpu_oracle/manifest.json"
           timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
@@ -516,7 +522,7 @@ jobs:
           for SIZE in 1280x720 1920x1080; do
             REF="$TMP_DIR/clip_reference_$SIZE"
             OUT="$TMP_DIR/clip_godot_$SIZE"
-            timeout 120 xvfb-run -a -s "-screen 0 ${SIZE}x24 +extension GLX +render -noreset" \
+            timeout 120 env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan \
               "$ORACLE_BIN" --out "$REF" --clip-controls "$SIZE"
             timeout 120 xvfb-run -a -s "-screen 0 ${SIZE}x24 +extension GLX +render -noreset" \
               "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
@@ -531,7 +537,7 @@ jobs:
           # No sampler-dependent tolerance or expected-failure allowance.
           ALPHA_REF="$TMP_DIR/stencil_alpha_reference"
           ALPHA_OUT="$TMP_DIR/stencil_alpha_godot"
-          timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+          timeout 120 env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan \
             "$ORACLE_BIN" --out "$ALPHA_REF" --stencil-alpha-controls
           timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
             "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
@@ -548,7 +554,7 @@ jobs:
           for SIZE in 64x48 65x49; do
             REF="$TMP_DIR/global_wipe_reference_$SIZE"
             OUT="$TMP_DIR/global_wipe_godot_$SIZE"
-            timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            timeout 120 env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan \
               "$ORACLE_BIN" --out "$REF" --global-wipe-controls "$SIZE"
             timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
               "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \
@@ -557,7 +563,7 @@ jobs:
             python3 -B tools/runtime_compare/verify_siglus_global_wipe_controls.py "$REF" "$OUT"
             LIFE_REF="$TMP_DIR/global_wipe_lifecycle_reference_$SIZE"
             LIFE_OUT="$TMP_DIR/global_wipe_lifecycle_godot_$SIZE"
-            timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
+            timeout 120 env -u DISPLAY -u WAYLAND_DISPLAY WGPU_BACKEND=vulkan \
               "$ORACLE_BIN" --out "$LIFE_REF" --global-wipe-lifecycle "$SIZE"
             timeout 120 xvfb-run -a -s "-screen 0 640x480x24 +extension GLX +render -noreset" \
               "$GODOT_BIN" --rendering-driver vulkan --audio-driver Dummy --path . \

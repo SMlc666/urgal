@@ -5,7 +5,7 @@
 //! Real upstream `siglus_scene_vm::render::Renderer` (wgpu) pixel oracle.
 //!
 //! Instantiates unmodified upstream `siglus_scene_vm::render::Renderer` on a
-//! `winit` window (e.g., under `xvfb-run` + Vulkan lavapipe in CI), renders a
+//! host-owned non-sRGB offscreen wgpu target (Vulkan lavapipe in CI), renders a
 //! deterministic 11-frame suite covering:
 //!   - Frame 0: Opaque BG + Alpha FG + `ClipRect` (`dst_clip`)
 //!   - Frame 1: `Add`, `Sub`, `Mul`, `Screen` blend modes
@@ -19,7 +19,6 @@
 //!   - Frame 9: Hard-edge mask wipe (`wipe_type = 900`, `option = [0]`, `progress = 0.35`)
 //!   - Frame 10: Fixed FRONT wipe (`wipe_type = 1`) + `wipe.over` overlay
 
-use std::cell::RefCell;
 #[path = "support/emote_clip_cases.rs"]
 mod emote_clip_cases;
 #[path = "support/global_wipe_cases.rs"]
@@ -30,7 +29,6 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::rc::Rc;
 use texture_export::TextureExporter;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -48,11 +46,6 @@ use urgal_siglus_core::render_backend::RenderFrameCache;
 use urgal_siglus_core::synthetic_psb::{
     build_emote_feature_matrix_packets, build_synthetic_emote_psb_mdf,
 };
-use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -1214,26 +1207,51 @@ impl OracleSuite {
 struct OracleApp {
     out_dir: PathBuf,
     suite: OracleSuite,
-    result: Rc<RefCell<Option<Result<()>>>>,
 }
 
 impl OracleApp {
-    fn execute_render(&self, elwt: &dyn ActiveEventLoop) -> Result<()> {
+    fn execute_render(&self) -> Result<()> {
         fs::create_dir_all(&self.out_dir)
             .with_context(|| format!("create output dir {}", self.out_dir.display()))?;
 
         let (width, height) = self.suite.dimensions();
-        let window: &'static dyn Window = Box::leak(
-            elwt.create_window(
-                WindowAttributes::default()
-                    .with_title("siglus-wgpu-oracle")
-                    .with_surface_size(PhysicalSize::new(width, height)),
-            )
-            .context("create winit window")?,
-        );
-
-        let mut renderer =
-            pollster::block_on(Renderer::new(window)).context("initialize upstream Renderer")?;
+        // Use upstream's real embedded renderer with an owned attachment.
+        // No window, display server, leaked surface or alternative renderer.
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .context("initialize upstream wgpu adapter")?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        }))
+        .context("initialize upstream wgpu device")?;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("siglus oracle host target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut renderer = Renderer::for_host(
+            &instance, &adapter, &device, &queue, &view, format, width, height,
+        )
+        .context("initialize upstream embedded Renderer")?;
         let adapter_name = renderer.adapter_name();
         renderer
             .resize_with_logical_viewport(width, height, 1.0, width, height, 0, 0, width, height);
@@ -1352,17 +1370,6 @@ impl OracleApp {
     }
 }
 
-impl ApplicationHandler for OracleApp {
-    fn can_create_surfaces(&mut self, elwt: &dyn ActiveEventLoop) {
-        if self.result.borrow().is_none() {
-            *self.result.borrow_mut() = Some(self.execute_render(elwt));
-            elwt.exit();
-        }
-    }
-
-    fn window_event(&mut self, _elwt: &dyn ActiveEventLoop, _id: WindowId, _event: WindowEvent) {}
-}
-
 fn parse_args() -> Result<(PathBuf, OracleSuite)> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut out_dir: Option<PathBuf> = None;
@@ -1439,32 +1446,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let event_loop = match EventLoop::new() {
-        Ok(el) => el,
-        Err(err) => {
-            eprintln!("[FAIL] siglus_wgpu_oracle: EventLoop::new failed: {err:#}");
-            return ExitCode::from(2);
-        }
-    };
-    let result = Rc::new(RefCell::new(None));
-    let app = OracleApp {
-        out_dir,
-        suite,
-        result: Rc::clone(&result),
-    };
-    if let Err(err) = event_loop.run_app(app) {
-        eprintln!("[FAIL] siglus_wgpu_oracle: event loop error: {err:#}");
-        return ExitCode::from(2);
-    }
-    let outcome = result.borrow_mut().take();
+    let app = OracleApp { out_dir, suite };
+    let outcome = app.execute_render();
     match outcome {
-        Some(Ok(())) => ExitCode::SUCCESS,
-        Some(Err(err)) => {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
             eprintln!("[FAIL] siglus_wgpu_oracle: {err:#}");
-            ExitCode::from(2)
-        }
-        None => {
-            eprintln!("[FAIL] siglus_wgpu_oracle: can_create_surfaces never fired");
             ExitCode::from(2)
         }
     }
