@@ -1,14 +1,36 @@
 // Opt-in Hy windowed software canvas, before DirectDraw presentation.
 // Load alongside the owned SR.exe rhythm observer. Not a stand-alone RPC.
 'use strict';
-function hySrCanvas(nowUs, enabled, queue, installStage = () => {}, rowPaint = null) {
+function hySrDirtyUnionCovers(rects, bounds) {
+    if (!Array.isArray(rects) || !Array.isArray(bounds) || bounds.length!==4) return false;
+    const [x,y,r,b]=bounds, ordered=rects.slice().sort((a,b)=>a[0]-b[0]);
+    if (![x,y,r,b].every(Number.isInteger) || x<0 || y<0 || r>640 || b>480 || r<=x || b<=y) return false;
+    for (let yy=y; yy<b; yy++) {
+        let edge=x;
+        for (const q of ordered) {
+            if (q[0]>edge) break;
+            if (q[1]<=yy && yy<q[3]) edge=Math.max(edge,q[2]);
+            if (edge>=r) break;
+        }
+        if (edge<r) return false;
+    }
+    return true;
+}
+
+function hySrCanvas(nowUs, enabled, queue, installStage = () => {}, rowPaint = null, dynamicRegion = null) {
     const DRAW = 0x419eac, COPY = 0x4cd314, UNLOCK = 0x4abda8, HANDOFF = 0x4aea48;
     const COPY_RETURN = 0x41ab10, UNLOCK_RETURN = 0x41ab56, HANDOFF_RETURN = 0x41aca4;
     const FORMAT = {
         1: [2, 'rgb565le'], 2: [2, 'rgb555le'], 3: [2, 'rgb555le'],
         5: [3, 'bgr24'], 6: [4, 'bgrx32'], 7: [4, 'bgrx32']
     };
-    const x = 190, y = 345, w = 118, h = 82;
+    const fixedRegion = [190,345,118,82];
+    if (dynamicRegion!==null && (typeof dynamicRegion!=='function' || !rowPaint)) throw new Error('hy_canvas_region');
+    function regionOk(region) {
+        if (!Array.isArray(region) || region.length!==4 || !region.every(Number.isInteger)) return false;
+        const [x,y,w,h]=region;
+        return x>=0 && y>=0 && w>0 && h>0 && x+w<=640 && y+h<=480 && (dynamicRegion===null || w<=64 && h<=64);
+    }
     const u8 = p => ptr(p).readU8(), u32 = p => ptr(p).readU32(), i32 = p => ptr(p).readS32();
     const reg = (c, name) => c[name].toUInt32();
     const block = (p, n) => p >= 0x10000 && p <= 0x80000000 - n
@@ -55,8 +77,11 @@ function hySrCanvas(nowUs, enabled, queue, installStage = () => {}, rowPaint = n
     function locked(target) {
         return u8(target + 0x43) === 1 && u32(target + 0x44) === 1;
     }
-    function pixels(target) {
-        if (!locked(target)) return null;
+    function pixels(target, region=fixedRegion, scratch=false) {
+        if (!regionOk(region)) return null;
+        const depth=u32(target+0x44);
+        if (!scratch ? !locked(target) : u8(target+0x43)!==1 || depth<1 || depth>32) return null;
+        const [x,y,w,h]=region;
         const [bpp, format] = FORMAT[u8(target + 0x41)] || [];
         const data = u32(target + 0x48), pitch = i32(target + 0x4c);
         if (!bpp || u8(target + 0x40) !== bpp || pitch < 640 * bpp || pitch > 16384
@@ -67,7 +92,9 @@ function hySrCanvas(nowUs, enabled, queue, installStage = () => {}, rowPaint = n
             if (bytes === null || bytes.byteLength !== w * bpp) return null;
             result.set(new Uint8Array(bytes), row * w * bpp);
         }
-        if (!locked(target) || u32(target + 0x48) !== data || i32(target + 0x4c) !== pitch) return null;
+        if (u8(target+0x43)!==1 || u32(target+0x44)!==depth || u32(target + 0x48) !== data
+            || i32(target + 0x4c) !== pitch || FORMAT[u8(target+0x41)]?.[1]!==format
+            || u8(target+0x40)!==bpp) return null;
         return {format, bytes: result.buffer};
     }
     // Read only the current caller's copy, not every use of the shared blitter.
@@ -109,7 +136,17 @@ function hySrCanvas(nowUs, enabled, queue, installStage = () => {}, rowPaint = n
         const [, , , target] = visit;
         if (reg(this.context, 'eax') !== target) { batch.valid = false; return; }
         this.batch = batch;
-        batch.crop = pixels(target);
+        if (dynamicRegion===null) batch.crop=pixels(target);
+        else {
+            const region=dynamicRegion(draw);
+            if (regionOk(region)) {
+                const [x,y,w,h]=region;
+                // Dynamic witnesses require a new successful dirty-copy
+                // union covering the entire ROI. A retained pixel read
+                // cannot qualify the actual update's paint.
+                if (hySrDirtyUnionCovers(batch.rects,[x,y,x+w,y+h])) batch.crop=pixels(target,region);
+            }
+        }
     }
     function unlockLeave(retval) {
         if (this.batch && this.batch === batch)
@@ -126,10 +163,12 @@ function hySrCanvas(nowUs, enabled, queue, installStage = () => {}, rowPaint = n
             && u8(target + 0x43) === 0 && u32(target + 0x44) === 0 ? prior.crop : null;
         const record = {kind: 'frame', seq: seq++, t_us};
         if (rowPaint && crop) {
-            const witness = rowPaint.handoff(draw, visit[4], prior.rects);
-            if (witness) record.row_paint = witness;
+            const witness = rowPaint.handoff(draw, visit[4], prior.rects, crop);
+            if (witness && dynamicRegion===null) record.row_paint = witness;
         }
-        queue(record, crop || null, this.threadId);
+        // Dynamic paint evidence is process-local only. Existing rhythm
+        // fixed-crop transport remains unchanged.
+        queue(record, dynamicRegion===null ? crop || null : null, this.threadId);
     }
     const guard = f => function(arg) {
         try { f.call(this, arg); } catch (_) { batch = null; }
@@ -158,13 +197,15 @@ function hySrCanvas(nowUs, enabled, queue, installStage = () => {}, rowPaint = n
             ]) {
                 const callbacks = {onEnter: guard(onEnter)};
                 if (onLeave) callbacks.onLeave = guard(onLeave);
-                result.push(Interceptor.attach(ptr(address), callbacks));
+                const listener=Interceptor.attach(ptr(address), callbacks);
+                if (!listener) throw new Error('hy_canvas_attach');
+                result.push(listener);
             }
             // Optional row witness: a refused site never changes the old canvas lane.
-            if (rowPaint) result.push(...rowPaint.install());
+            if (rowPaint) result.push(...rowPaint.install((target,region)=>pixels(target,region,true)));
             return result;
         } catch (error) {
-            for (const listener of result) listener.detach();
+            for (const listener of result) {try{listener.detach();}catch(_){}}
             throw error;
         }
     };
@@ -337,16 +378,7 @@ function hySrRowPaint(scopeFor, sameLive) {
         if (!painting || painting.draw !== draw || !painting.done || !painting.candidate || compose || staff) return null;
         try {
             need(validSeal(painting.seal,true) && scratch === u32(draw.form+0x31c) && Array.isArray(rects));
-            const [x,y,r,b] = painting.candidate, ordered = rects.slice().sort((a,b) => a[0]-b[0]);
-            for (let yy=y; yy<b; yy++) {
-                let edge=x;
-                for (const q of ordered) {
-                    if (q[0]>edge) break;
-                    if (q[1]<=yy && yy<q[3]) edge=Math.max(edge,q[2]);
-                    if (edge>=r) break;
-                }
-                if (edge<r) return null;
-            }
+            if (!hySrDirtyUnionCovers(rects,painting.candidate)) return null;
             return [painting.seal.s.ordinal,painting.seal.target.state];
         } catch (_) { return null; }
     }

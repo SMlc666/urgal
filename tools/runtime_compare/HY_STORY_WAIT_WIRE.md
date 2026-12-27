@@ -91,6 +91,24 @@ cursor, owned binding, marker cleared, and mode 1/2/4 qualifies the
 **native** consumption of that wait. It is not a subsequent line, first
 ink, or physical delivery from the test host.
 
+## Current read-only HUD discovery
+
+A strict normal story WAIT is still the sole admitted manual-advance
+action. The same generic native RTTI control-tree walker also checks the
+actual live front and published Sender/receiver of visible enabled
+ordinary buttons. Only fields bound to this exact SubWin instance under
+the current AVGPanel are identified as read-only HUD candidates. Unknown
+or foreign controls, clipped/hidden/disabled fields and incomplete
+generic trees are not fabricated into actions. The closed HUD receipt is
+checked for stable identities on the same offer/refresh, independently
+from the already established manual WAIT/dispatcher lease. An optional
+unverified HUD subtree preserves the strict manual offer and leaves the
+catalog incomplete. The ordinary native watch explicitly rejects a
+HUD-only candidate; the host exposes it only as unsupported in the
+same original-led frontier until a genuine action and independently
+verified successor exist. No button-name route or new input mechanism
+is introduced, and this is not yet a hide/Auto/Skip/overlay acceptance.
+
 ## Independent profile primitive
 
 `native/hy_sr_story_wait.js` is a candidate for the existing owned native

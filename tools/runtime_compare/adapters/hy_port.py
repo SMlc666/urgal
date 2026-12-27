@@ -13,6 +13,7 @@ from owned_explorer_pipe import (
     _read_bounded_records, _save_scope_entry, start_owned_port,
 )
 from title_channel import TitleChannel, _start_authored_title_port
+from hy_motion_wire import MOTION_EVENTS, rows as motion_rows, paint_rows as motion_paint_rows
 
 
 HY_PREFIX = b"HY_TITLE_CHANNEL_V1 "
@@ -64,11 +65,11 @@ _HY_AUDIO_COVERAGE_COMPARE = {"optional_event_domains": {"hy.audio.coverage": ("
                               "ordered_event_domains": ("hy.audio.coverage",)}
 
 
-def raw_control_events(control_drag=False, audio_starts=False):
+def raw_control_events(control_drag=False, audio_starts=False, logical_motion=False):
     # One raw identity profile with independently selected evidence domains.
     events = (_HY_CONTROL_DRAG_AUDIO_EVENTS if control_drag and audio_starts else
               _HY_AUDIO_START_EVENTS if audio_starts else _HY_CONTROL_DRAG_EVENTS if control_drag else _HY_POINTER_EVENTS)
-    return events
+    return {**events, **MOTION_EVENTS} if logical_motion else events
 
 HY_POINTER_REFUSALS = {
     "offer": frozenset({"port_boot", "port_offer", "port_game_close"}),
@@ -530,23 +531,23 @@ class HyControlIdentityPort(OwnedPort):
     """Current raw DFM field names, not a registry of global action opcodes."""
     MAX_RECORD_BYTES = 8192
 
-    def __init__(self, *args, control_drag=False, audio_starts=False, **kwargs):
-        _check(all(type(v) is bool for v in (control_drag, audio_starts)))
-        self.control_drag, self.audio_starts = control_drag, audio_starts
-        self.MAX_RECORD_BYTES = 32 * 1024 if audio_starts else type(self).MAX_RECORD_BYTES
+    def __init__(self, *args, control_drag=False, audio_starts=False, logical_motion=False, **kwargs):
+        _check(all(type(v) is bool for v in (control_drag, audio_starts, logical_motion)))
+        self.control_drag, self.audio_starts, self.logical_motion = control_drag, audio_starts, logical_motion
+        self.MAX_RECORD_BYTES = 32 * 1024 if audio_starts else 16 * 1024 if logical_motion else type(self).MAX_RECORD_BYTES
         self._prior_scene = None
         super().__init__(*args, **kwargs)
 
     def _media_fields(self, action):
-        return {"post_action"} if (self.control_drag or self.audio_starts) and action is not None else set()
+        return {"post_action"} if (self.control_drag or self.audio_starts or self.logical_motion) and action is not None else set()
 
     def _window(self, state, row, action, media):
         scene, prior = state["fields"]["scene"], self._prior_scene
         self._prior_scene = scene
-        if not (self.control_drag or self.audio_starts) or action is None:
+        if not (self.control_drag or self.audio_starts or self.logical_motion) or action is None:
             return (state,)
         packet = row["post_action"]
-        keys = {"audio"} if self.audio_starts else set()
+        keys = ({"audio"} if self.audio_starts else set()) | ({"motion"} if self.logical_motion else set())
         if self.control_drag:
             keys |= {"gesture"} | ({"config_before"} if prior == "config" else set()) \
                                 | ({"config_after"} if scene == "config" else set())
@@ -555,7 +556,16 @@ class HyControlIdentityPort(OwnedPort):
         after = _config_value_rows("after", packet["config_after"]) if "config_after" in keys else ()
         gesture = _control_drag_row(action, packet["gesture"]) if self.control_drag else ()
         audio = hy_audio_window_rows(packet["audio"]) if self.audio_starts else ()
-        return (*before, *gesture, *audio, *after, state)
+        motion = ()
+        if self.logical_motion:
+            sample = packet["motion"]
+            if scene != "story_wait":
+                _check(sample == {"status": "not_applicable"})
+            else:
+                _check(type(sample) is dict and sample.keys() == {"status", "samples", "paint"}
+                       and sample["status"] == "observed" and type(sample["samples"]) is dict)
+                motion = (*motion_rows(sample["samples"]), *motion_paint_rows(sample["paint"]))
+        return (*before, *gesture, *audio, *after, *motion, state)
 
     _FORMS = {"title": "ttitlemenu", "album": "talbummenu", "song_select": "tsongselectmenu",
               "config": "tconfigmenu", "load": "tsavemenu", "ranking": "tsongrankingmenu"}
@@ -580,26 +590,27 @@ class HyControlIdentityPort(OwnedPort):
 
 
 def start_hy_authored_control_identity_port(godot, profile, game, *, port_tree, dfm_source_sha,
-                                           project=PROJECT, progress=lambda _: None, audio_starts=False):
+                                           project=PROJECT, progress=lambda _: None, audio_starts=False, logical_motion=False):
     """Raw DFM class.field actions in the ordinary mixed owned session.
 
     Trusted caller pins the precise executable providing the component tree;
     no action name, native pointer, or guessed alias selects that source.
     """
     _check(type(dfm_source_sha) is str and re.fullmatch(r"[0-9a-f]{64}", dfm_source_sha)
-           and type(audio_starts) is bool)
+           and type(audio_starts) is bool and type(logical_motion) is bool)
     events = profile.get("events")
     control_drag = type(events) is dict and "hy.control.drag" in events
-    _check(events == raw_control_events(control_drag, audio_starts))
+    _check(events == raw_control_events(control_drag, audio_starts, logical_motion))
     godot, project, game, header = _prepared_authored_port(godot, profile, game, port_tree, project,
                                                            HY_CONTROL_IDENTITY_ADAPTER)
     return start_owned_port(godot, project, _HY_AUTHORED.script, "--hy-pointer-catalog-diagnostic-v1",
                             (str(game), "--owned-control-identities", dfm_source_sha)
                             + (("--owned-control-drag",) if control_drag else ())
-                            + (("--owned-audio-starts",) if audio_starts else ()),
+                            + (("--owned-audio-starts",) if audio_starts else ())
+                            + (("--owned-logical-motion",) if logical_motion else ()),
                             header, b"HY_POINTER_CHANNEL_V1 ", {},
                             partial(_hy_pointer_state, rhythm_entry=True, album_entry=True, control_identity=True),
-                            session_factory=partial(HyControlIdentityPort, control_drag=control_drag, audio_starts=audio_starts,
+                            session_factory=partial(HyControlIdentityPort, control_drag=control_drag, audio_starts=audio_starts, logical_motion=logical_motion,
                                                     closed_refusals=HY_POINTER_REFUSALS),
                             timeout=65, action_limit=OWNED_CONTINUATION_ACTIONS, progress=progress,
                             verify_saves=partial(_verify_hy_pointer_saves, system_menus=True))

@@ -8,6 +8,7 @@ const CanvasWindow := preload("res://tools/runtime_compare/drivers/owned_canvas_
 const StartWitness := preload("res://tools/runtime_compare/drivers/hy_start_phase_witness.gd")
 const DialogueWitness := preload("res://tools/runtime_compare/drivers/hy_dialogue_witness.gd")
 const ActionEvents := preload("res://tools/runtime_compare/drivers/hy_action_events.gd")
+const LogicalMotion := preload("res://tools/runtime_compare/drivers/hy_logical_motion.gd")
 const SONG_ACTIONS := ["back", "next", "exit"]
 const CHOICE_ACTIONS := ["choose_0", "choose_1", "choose_2", "choose_3"]
 const SETTLE_MS := 5000
@@ -44,12 +45,13 @@ var _identity_drag := false
 var _audio_starts: bool
 var _identity_source_sha := ""
 var _identity_sources := {}
+var _logical_motion := false
 
 
 func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms := SETTLE_MS,
 		acceptance_timing := false, start_phase_timing := false, story_enabled := false, story_timing := false,
 		rhythm_enabled := false, choice_scope := Callable(), capture_rhythm := Callable(),
-		album_enabled := false, natural_return := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false) -> void:
+		album_enabled := false, natural_return := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false, logical_motion := false) -> void:
 	_host = host
 	_title_canvas_identity = title_canvas_identity
 	_settle_ms = settle_ms
@@ -67,6 +69,7 @@ func _init(host: UrgalLauncher, title_canvas_identity := Callable(), settle_ms :
 	_identity_source_sha = identity_source_sha if _system_enabled else ""
 	_identity_drag = identity_drag and not _identity_source_sha.is_empty()
 	_audio_starts = audio_starts and not _identity_source_sha.is_empty() and not _action_events
+	_logical_motion = logical_motion and not _identity_source_sha.is_empty()
 	# In-process trusted consumer only. No wire request selects this.
 	if _rhythm_enabled and not _acceptance_timing and not _story_timing:
 		_capture_rhythm = capture_rhythm
@@ -558,6 +561,8 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 							result["config_after"] = _control_config_values(_system_offer(&"config", true))
 					if event_window != null:
 						result["action_events"] = event_window.finish(cpu.seq)
+						event_window.detach()
+						event_window = null
 					if _acceptance_timing and receiver[0][3] >= 0:
 						# Only the separately verified release and settled CPU owner bound the span.
 						var ready_us := Time.get_ticks_usec()
@@ -586,6 +591,12 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 			result = {"kind": "incomplete", "accepted": accepted_name, "reason": "successor_unobserved"}
 		else:
 			result.merge(returned, true)
+	if _logical_motion and result.get("kind") == "action":
+		result["logical_motion"] = {"status": "not_applicable"}
+		if result.state.get("scene") == "story_wait":
+			result["logical_motion"] = await _capture_logical_motion()
+			if _settled_state() != result.state:
+				result = {"kind": "incomplete", "accepted": accepted_name, "reason": "successor_unobserved"}
 	if offer.scope == &"story" and _vm.dialogue_emitted.is_connected(on_text):
 		_vm.dialogue_emitted.disconnect(on_text)
 	if dialogue_witness != null:
@@ -604,6 +615,38 @@ func submit(ticket: RefCounted, action: String) -> Dictionary:
 		event_window.detach()
 	_busy = false
 	return result
+
+
+func _capture_logical_motion() -> Dictionary:
+	var evidence := {"status": "observed", "samples": {}, "paint": "unverified"}
+	if not _story_ready() or _story_renderer.logical_motion_observer.is_valid() \
+			or _story_renderer.logical_clock_paint_observer.is_valid():
+		return evidence
+	var epoch := _vm.click_wait_epoch
+	var eligible := func() -> bool: return _story_vm_ready() and _vm.click_wait_epoch == epoch
+	var reader := LogicalMotion.new(_player, eligible)
+	_story_renderer.logical_motion_observer = reader.observe
+	_story_renderer.logical_clock_paint_observer = reader.observe_clock_paint
+	_fb.canvas_submitted.connect(reader.submitted_canvas)
+	_story_renderer.avg_cpu_submitted.connect(reader.submitted_avg)
+	# Opposite phases occur every 15 delivered AVG ticks. Wait on the
+	# ordinary loop, not an artificial clock, paint, or interaction.
+	var deadline := Time.get_ticks_msec() + 1400
+	while eligible.call() and not reader.done and Time.get_ticks_msec() < deadline:
+		await _host.get_tree().process_frame
+	if is_instance_valid(_story_renderer):
+		if _story_renderer.logical_motion_observer == reader.observe:
+			_story_renderer.logical_motion_observer = Callable()
+		if _story_renderer.logical_clock_paint_observer == reader.observe_clock_paint:
+			_story_renderer.logical_clock_paint_observer = Callable()
+		if _story_renderer.avg_cpu_submitted.is_connected(reader.submitted_avg):
+			_story_renderer.avg_cpu_submitted.disconnect(reader.submitted_avg)
+	if is_instance_valid(_fb) and _fb.canvas_submitted.is_connected(reader.submitted_canvas):
+		_fb.canvas_submitted.disconnect(reader.submitted_canvas)
+	if eligible.call() and reader.observed:
+		evidence.samples = reader.samples
+		evidence.paint = reader.paint
+	return evidence
 
 
 # An opt-in generated observation inside Play, never a new action. Keep

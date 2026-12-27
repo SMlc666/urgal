@@ -38,16 +38,18 @@ func _run() -> void:
 	var identity_source_sha := ""
 	var identity_drag := false
 	var audio_starts := false
-	if catalog and options.size() in [2, 3, 4] and options[0] == "--owned-control-identities" and _valid_sha256(options[1]):
+	var logical_motion := false
+	if catalog and options.size() in [2, 3, 4, 5] and options[0] == "--owned-control-identities" and _valid_sha256(options[1]):
 		var suffix := options.slice(2)
 		var canonical := PackedStringArray()
-		for flag: String in ["--owned-control-drag", "--owned-audio-starts"]:
+		for flag: String in ["--owned-control-drag", "--owned-audio-starts", "--owned-logical-motion"]:
 			if flag in suffix:
 				canonical.append(flag)
 		if suffix == canonical:
 			identity_source_sha = options[1]
 			identity_drag = "--owned-control-drag" in suffix
 			audio_starts = "--owned-audio-starts" in suffix
+			logical_motion = "--owned-logical-motion" in suffix
 			options.clear()
 	var extended := dialogue_timing and options == PackedStringArray([
 		OwnedWire.EXTENDED_CONTINUATION_FLAG, OwnedWire.ACCEPTANCE_TIMING_FLAG])
@@ -60,7 +62,7 @@ func _run() -> void:
 	var diagnostic := {"step": 0, "phase": "port_boot"} if mode == "--hy-pointer-diagnostic-v1" or dialogue_timing or rhythm or local_choice or album else {}
 	var result := await serve(self, args[2], args[1], continuous, diagnostic, timing and not dialogue_timing,
 		dialogue_timing, OwnedWire.EXTENDED_CONTINUATION_ACTIONS if extended else OwnedWire.CONTINUATION_ACTIONS,
-		rhythm, local_choice, rhythm_window, album, natural_window, action_events, identity_source_sha, identity_drag, audio_starts)
+		rhythm, local_choice, rhythm_window, album, natural_window, action_events, identity_source_sha, identity_drag, audio_starts, logical_motion)
 	if result.is_empty() and not diagnostic.is_empty() and OwnedWire.is_nonce(args[1]):
 		print(POINTER_PREFIX + JSON.stringify({"kind": "refused", "nonce": args[1],
 			"step": diagnostic.step, "phase": diagnostic.phase}))
@@ -83,8 +85,8 @@ static func _valid_sha256(value: String) -> bool:
 static func serve(tree: SceneTree, game: String, nonce: String, continuous := false, diagnostic := {},
 		timing := false, dialogue_timing := false, action_limit := OwnedWire.CONTINUATION_ACTIONS,
 		rhythm := false, local_choice := false, rhythm_window := false, album := false,
-		natural_window := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false) -> Dictionary:
-	if (identity_drag or audio_starts) and identity_source_sha.is_empty():
+		natural_window := false, action_events := false, identity_source_sha := "", identity_drag := false, audio_starts := false, logical_motion := false) -> Dictionary:
+	if (identity_drag or audio_starts or logical_motion) and identity_source_sha.is_empty():
 		return {}
 	if not identity_source_sha.is_empty() and (not _valid_sha256(identity_source_sha) or not album or not rhythm
 			or natural_window or rhythm_window or action_events or timing or dialogue_timing or local_choice):
@@ -152,7 +154,7 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var natural: NaturalWindow = NaturalWindow.new(game) if natural_window else null
 					var capture_rhythm := window.capture if window != null else (natural.capture if natural != null else Callable())
 					var session := OwnedPointerSession.new(host, Callable(), 55000, timing, stage_timing, story,
-						dialogue_timing, rhythm, choice_scope, capture_rhythm, album, false, action_events, identity_source_sha, identity_drag, audio_starts)
+						dialogue_timing, rhythm, choice_scope, capture_rhythm, album, false, action_events, identity_source_sha, identity_drag, audio_starts, logical_motion)
 					var codes := {}
 					# Legacy profiles retain their fixed wire; raw identity mode
 					# uses only the current independently discovered offer.
@@ -171,7 +173,7 @@ static func serve(tree: SceneTree, game: String, nonce: String, continuous := fa
 					var step := await OwnedWire.serve(session, nonce, POINTER_PREFIX, codes,
 						state_map, Callable(), Callable(), PackedStringArray(), action_limit, diagnostic, timing or dialogue_timing,
 						_project_start_timing if stage_timing else (_project_dialogue_timing if dialogue_timing else Callable()),
-						_project_rhythm_window if rhythm_window else (_project_natural_window if natural_window else (_project_action_events if action_events else (_project_control_media.bind(identity_drag, audio_starts) if identity_drag or audio_starts else Callable()))),
+						_project_rhythm_window if rhythm_window else (_project_natural_window if natural_window else (_project_action_events if action_events else (_project_control_media.bind(identity_drag, audio_starts, logical_motion) if identity_drag or audio_starts or logical_motion else Callable()))),
 						false, natural.bind_wire if natural != null else Callable(), not identity_source_sha.is_empty())
 					session.detach_story()
 					result = {"step": step} if step >= 0 else {}
@@ -239,6 +241,10 @@ static func _project_natural_window(receipt: Dictionary, view: Dictionary) -> Va
 	return canonical if not canonical.is_empty() else null
 
 
+static func _project_logical_motion(receipt: Dictionary, _view: Dictionary) -> Dictionary:
+	return receipt.get("logical_motion", {"status": "not_applicable"})
+
+
 static func _project_action_events(receipt: Dictionary, _view: Dictionary) -> Dictionary:
 	return receipt.get("action_events", {"status": "incomplete"})
 
@@ -258,7 +264,7 @@ static func _project_control_drag(receipt: Dictionary, _view: Dictionary) -> Var
 
 
 # Same closed raw receipt, with orthogonal Config and audio observations.
-static func _project_control_media(receipt: Dictionary, view: Dictionary, drag: bool, starts: bool) -> Variant:
+static func _project_control_media(receipt: Dictionary, view: Dictionary, drag: bool, starts: bool, motion: bool) -> Variant:
 	var packet := {}
 	if drag:
 		var values: Variant = _project_control_drag(receipt, view)
@@ -270,6 +276,11 @@ static func _project_control_media(receipt: Dictionary, view: Dictionary, drag: 
 		if not audio is Dictionary or audio.is_empty():
 			return null
 		packet["audio"] = audio
+	if motion:
+		var samples: Variant = _project_logical_motion(receipt, view)
+		if not samples is Dictionary or samples.is_empty():
+			return null
+		packet["motion"] = samples
 	return packet
 
 

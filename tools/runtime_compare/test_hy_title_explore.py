@@ -1960,6 +1960,28 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                                       "tconfigmenu.voicevbtnr", "tconfigmenu.btnexit", "ttitlemenu.btnstart",
                                       "tsubwinunit.meswinmousedown"])
 
+    def test_story_discovered_hud_is_visible_but_never_executable(self):
+        self.profile=adapter.title_profile("1"*40,control_identity=True)
+        wait=("story_wait","none")
+        hud=("tsubwinunit.auxiliaryone","tsubwinunit.auxiliarytwo")
+        manual="tsubwinunit.meswinmousedown"
+        rpc=GeneratedControlRPC({wait:{manual:wait,**{k:wait for k in hud}}})
+        rpc.state=wait
+        diag={}
+        with self.session(rpc,diag) as session:
+            self.assertEqual(session.observe()["enabled"],sorted(["advance",*hud]))
+            self.assertEqual(set(session.actions),{"advance"})
+            with session.actions["advance"]():
+                self.assertEqual(session.observe()["enabled"],sorted(["advance",*hud]))
+        self.assertEqual(rpc.clicks,[manual])
+        self.assertEqual(diag["catalog_max_unmapped"],2)
+        # Two native advance aliases or no authentic manual offer still refuse.
+        for ids in (list(hud),sorted([*hud,*adapter._STORY_IDS]),
+                    sorted([manual,"ttitlemenu.btnstart"])):
+            with self.assertRaises(Refused):
+                adapter._control_offer(dict(generation=1,candidates=ids,catalog_complete=False,
+                    state=dict(scene="story_wait",selection="none")))
+
     def test_raw_semantic_wait_advance_uses_both_native_handlers_and_requires_fresh_receipt(self):
         self.profile = adapter.title_profile("1" * 40, control_identity=True)
         story = ("story_wait", "none")
@@ -2859,6 +2881,37 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             with self.assertRaises(Refused):
                 adapter._control_offer(dict(generation=1,candidates=ids,catalog_complete=False,
                     state=dict(scene="story_wait",selection="none")))
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_actual_generated_story_explorer_reports_discovered_hud_unverified_without_input(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot=Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile=adapter.title_profile("1"*40,control_identity=True)
+        wait=("story_wait","none")
+        hud=("tsubwinunit.auxiliaryone","tsubwinunit.auxiliarytwo")
+        manual="tsubwinunit.meswinmousedown"
+        offers={("title","none"):{"ttitlemenu.btnstart":wait},wait:{manual:wait,**{k:wait for k in hud}}}
+        seen=[]
+        @contextmanager
+        def left():
+            rpc=GeneratedControlRPC(offers);seen.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self,system="identity_story") as (project,game):
+            source=sha256((game/"FixtureRuntime.exe").read_bytes()).hexdigest()
+            right=partial(hy_port.start_hy_authored_control_identity_port,self.godot,self.profile,game,
+                          port_tree="1"*40,dfm_source_sha=source,project=project)
+            report=explore(self.profile,left,right,max_depth=3,max_edges=3,prepare_right_first=True,
+                           continuous=True,report_extra_actions=True,prune_unpaired_actions=True)
+        start=("ttitlemenu.btnstart",)
+        self.assertEqual({r["path"] for r in report["results"] if r.get("action_window_status")=="pass"},
+                         {start,start+("advance",),start+("advance","advance")},report)
+        self.assertEqual(report["status"],"not_run",report)
+        self.assertTrue(any(row.get("at")==start and row.get("kind")=="unsupported_action"
+                            and row.get("count",0)>=2 for row in report["frontier"]),report)
+        self.assertTrue(any(rpc.clicks==["ttitlemenu.btnstart",manual,manual] for rpc in seen),report)
+        self.assertTrue(all(not any(name in hud for name in rpc.clicks) for rpc in seen),report)
 
     @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
     def test_story_successor_explored_without_authored_route_on_actual_generated_port(self):

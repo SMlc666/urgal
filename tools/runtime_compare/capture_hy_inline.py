@@ -184,12 +184,12 @@ class ColdReplayIni:
 @contextmanager
 def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
                    pointer_title=False, title_census=False, adapted=False, voiced=False, natural=None,
-                   control_catalog=False, opening_skip=False, control_drag=False, audio_starts=False):
+                   control_catalog=False, opening_skip=False, control_drag=False, audio_starts=False, logical_motion=False):
     """Reuse the same verified launch and cleanup in both Hy adapters."""
     if natural is not None and (not ui_only or not pointer_title or title_census or adapted or voiced):
         raise NativeLaunchRefused("inline_site_unavailable")
-    if (any(type(v) is not bool for v in (control_catalog, opening_skip, control_drag, audio_starts))
-            or (opening_skip or control_drag or audio_starts) and not control_catalog):
+    if (any(type(v) is not bool for v in (control_catalog, opening_skip, control_drag, audio_starts, logical_motion))
+            or (opening_skip or control_drag or audio_starts or logical_motion) and not control_catalog):
         raise NativeLaunchRefused("inline_site_unavailable")
     if control_catalog:
         if not (ui_only and not (pointer_title or title_census or adapted or voiced or natural is not None)):
@@ -236,6 +236,9 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
                     source += "\n" + ui.SCRIPT.with_name("hy_sr_audio_transport.js").read_text(encoding="utf-8")
             if opening_skip:
                 source += "\n" + ui.SCRIPT.with_name("hy_sr_opening_skip.js").read_text(encoding="utf-8")
+            if logical_motion:
+                for script_name in ("hy_sr_canvas.js", "hy_sr_motion.js"):
+                    source += "\n" + ui.SCRIPT.with_name(script_name).read_text(encoding="utf-8")
             if pointer_title:
                 source += "\n" + ui.SCRIPT.with_name("hy_sr_title_pointer.js").read_text(encoding="utf-8")
                 if natural is not None:
@@ -261,6 +264,12 @@ def owned_hy_child(device, cwd, exe, already_exited, *, progress, ui_only=False,
                 raise NativeLaunchRefused("inline_site_unavailable")
             if opening_skip and script.exports_sync.install_opening_skip() is not True:
                 raise NativeLaunchRefused("inline_site_unavailable")
+            if logical_motion:
+                # A missing independent logical observer cannot veto the
+                # existing semantic action path; requests remain unverified.
+                available=script.exports_sync.enable_control_motion()
+                if type(available) is not bool:
+                    raise NativeLaunchRefused("inline_site_unavailable")
             scripts.append(script)
         if natural is not None:
             progress("install_rhythm")

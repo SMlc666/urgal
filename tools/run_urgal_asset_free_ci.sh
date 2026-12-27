@@ -107,6 +107,7 @@ run_generated_lane hy \
     test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_title_origin_load_close_no_slot_action \
     test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_prepared_peer_refusal_closes_real_wrapped_godot \
     test_hy_title_explore.HyLiveControlAdmissionTests.test_raw_shared_explorer_ordinary_play_reaches_partial_rhythm \
+    test_hy_motion_wire.HyMotionGeneratedPairTests \
     test_hy_generated_explorer.HyGeneratedAudioPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualPacketTests \
     test_hy_generated_explorer.HyGeneratedVisualExplorerTests \

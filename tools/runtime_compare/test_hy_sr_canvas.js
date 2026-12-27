@@ -6,13 +6,14 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, 'native/hy_sr_canvas.js'), 'utf8');
+const motionSource = readFileSync(join(__dirname, 'native/hy_sr_motion.js'), 'utf8');
 const DRAW = 0x419eac, COPY = 0x4cd314, UNLOCK = 0x4abda8, HANDOFF = 0x4aea48;
 const FORM = 0x1010000, DRIVER = 0x1011000, TARGET = 0x1012000, SCRATCH = 0x1013000;
 const FP = 0x1014000, SP = FP - 0x300, RASTER = 0x2000000, VEC = 0x1020000;
 
-function fixture({format = 1, bpp = 2, badSite = false, rowWitness = false} = {}) {
+function fixture({format = 1, bpp = 2, badSite = false, rowWitness = false, dynamic = null, clockWitness=false} = {}) {
     const hooks = new Map(), reads = [], rows = [], memory = new Map(), pitch = 640 * bpp + 16;
-    const raster = new Uint8Array(pitch * 480);
+    const raster = new Uint8Array(pitch * 480), scratchRaster = new Uint8Array(pitch * 480), RASTER2=0x2100000;
     const byte = (p, v) => { memory.set(p, v & 255); };
     const word = (p, v) => { for (let i = 0; i < 4; i++) byte(p + i, v >> (8*i)); };
     const read = p => { assert(memory.has(p), 'unwritten cell ' + p); return memory.get(p); };
@@ -26,6 +27,10 @@ function fixture({format = 1, bpp = 2, badSite = false, rowWitness = false} = {}
                 assert.equal(dword(TARGET+0x44), 1);
                 reads.push([p - RASTER, n]);
                 return raster.slice(p - RASTER, p - RASTER + n).buffer;
+            }
+            if(clockWitness&&p>=RASTER2&&p+n<=RASTER2+scratchRaster.length) {
+                assert.equal(read(SCRATCH+0x43),1);assert(dword(SCRATCH+0x44)>0);
+                return scratchRaster.slice(p-RASTER2,p-RASTER2+n).buffer;
             }
             return Uint8Array.from({length:n}, (_, i) => read(p+i)).buffer;
         }
@@ -103,8 +108,29 @@ function fixture({format = 1, bpp = 2, badSite = false, rowWitness = false} = {}
         const create = vm.runInNewContext(source+'\nhySrRowPaint',context);
         witness = create(tid=>tid===9 ? nativeScope : null,s=>live && s.unit===U && s.chart===CH);
     }
+    const local=[],clockFrames=[];
+    let clock=null,clockScope=null,clockPair=null,clockOrdinal=0;
+    if(clockWitness) {
+        const create=vm.runInNewContext(source+'\n'+motionSource+'\nhySrClockPaint',context);
+        clockPair=vm.runInNewContext(motionSource+'\nhySrClockPaintPair',context);
+        const code='558bec81c404feffff5356578955908bd8';
+        for(let i=0;i<code.length;i+=2)byte(COMPOSE+i/2,parseInt(code.slice(i,i+2),16));
+        for(const [ret,at] of [[0x41a223,COMPOSE],[0x4db118,0x4da13c],[0x4db50c,0x4da13c]]) {
+            byte(ret-5,0xe8);word(ret-4,at-ret);
+        }
+        for(const [p,v] of [[FP-0xa4,SCRATCH],[FORM+0x4d8,ROOT],[SCRATCH+0x48,RASTER2],[SCRATCH+0x4c,pitch]]) word(p,v);
+        for(const [p,v] of [[SCRATCH+0x34,1],[SCRATCH+0x40,bpp],[SCRATCH+0x41,format],[SCRATCH+0x42,0]])byte(p,v);
+        clock=create({u8:read,u32:p=>dword(p)>>>0,data:(p,n)=>p>=0x10000&&p<=0x80000000-n},
+            draw=>draw.form===FORM&&draw.thread===9?clockScope:null,
+            (shape,frame)=>clockFrames.push({...frame,generation:++clockOrdinal}));
+    }
+    const dynamicWitness=dynamic!==null? {
+        install(){return [];},drawEnter(){},drawLeave(){},
+        handoff(draw,scratch,rects,crop){local.push({format:crop.format,bytes:Array.from(new Uint8Array(crop.bytes))});}
+    }:null;
     const install = make(() => (t += 33333), tid => tid === 9,
-        (row, crop) => rows.push({row:{...row}, crop}), phase => stages.push(phase), witness);
+        (row, crop) => rows.push({row:{...row}, crop}), phase => stages.push(phase), witness||dynamicWitness||clock,
+        dynamic!==null?()=>dynamic:clock?clock.region:null);
     function perform({ordinal=0,state=5,ticks=0,skipCommit=false,wrongRow=false,lane=6,
             wrongSlot=false,duplicate=false,missingClear=false,overlap=false,foreignFrame=false,
             capSkip=false,tear=false,skipFinish=false,foreignThread=false,noIncrement=false,noReset=false}={}) {
@@ -216,7 +242,41 @@ function fixture({format = 1, bpp = 2, badSite = false, rowWitness = false} = {}
         if (!abandoned) enter(HANDOFF,wrongHandoff?0x419dd5:0x41aca4,{eax:DRIVER,ebp:FP})();
         endDraw();
     }
-    return {install,paint,reads,rows,word,byte,stages,perform,paintRow,hooks,retire:()=>{live=false;}};
+    function paintClock({visible=true, base=0x1234, skipPanel=false, noPixelChange=false, laterOverlay=false,
+            cursorOverlay=false, wrongPanel=false, wrongScratch=false, wrongPanelCaller=false,
+            unclosedPanel=false, unclosedCompose=false, failedCompose=false, partialCopy=false, changedScope=false}={}) {
+        assert(clock);clockScope={id:[FORM,ROOT,P,1],roi:[200,360,5,5],visible,phase:visible?14:16,root:ROOT,panel:P};
+        const finishDraw=enter(DRAW,0x4168f4,{eax:FORM,esp:FP+4});
+        byte(SCRATCH+0x43,1);word(SCRATCH+0x44,1);
+        for(let y=360;y<365;y++)for(let x=200;x<205;x++)for(let j=0;j<bpp;j++)
+            scratchRaster[y*pitch+x*bpp+j]=base>>(8*j);
+        const finishCompose=enter(COMPOSE,0x41a223,{eam:0,eax:ROOT,edx:SCRATCH,ebp:FP});
+        if(visible&&!skipPanel) {
+            const finishPanel=enter(0x4da13c,wrongPanelCaller?0x4db119:0x4db118,
+                {eax:wrongPanel?P+4:P,edx:wrongScratch?SCRATCH+4:SCRATCH});
+            if(!noPixelChange) scratchRaster[360*pitch+200*bpp]=0x5d;
+            if(changedScope)clockScope={...clockScope,id:[FORM,ROOT,P,2]};
+            if(!unclosedPanel)finishPanel(1);
+        }
+        if(laterOverlay)scratchRaster[360*pitch+200*bpp]=0x37;
+        if(!unclosedCompose)finishCompose(failedCompose?0:1);
+        // Same actual complete native COPY, unlock and handoff fixture; no
+        // manual screenshot or private expected color fed to the witness.
+        byte(TARGET+0x43,1);word(TARGET+0x44,1);word(FP-0x18,VEC+16);
+        const right=partialCopy?204:205;
+        for (const [p,v] of [[FP-0x184,200],[FP-0x180,360],[FP-0x17c,right],[FP-0x178,365],
+            [SP+4,5],[SP+8,right-200],[SP+12,360],[SP+16,200],[SP+20,SCRATCH]])word(p,v);
+        const finishCopy=enter(COPY,0x41ab10,{eax:TARGET,edx:200,ecx:360,ebx:0,ebp:FP,esp:SP});
+        for(let y=360;y<365;y++)raster.set(scratchRaster.slice(y*pitch+200*bpp,y*pitch+right*bpp), y*pitch+200*bpp);
+        if(cursorOverlay)raster[360*pitch+200*bpp]=0x44;
+        finishCopy(1);
+        const finishUnlock=enter(UNLOCK,0x41ab56,{eax:TARGET,ebp:FP});
+        byte(TARGET+0x43,0);word(TARGET+0x44,0);finishUnlock(1);
+        enter(HANDOFF,0x41aca4,{eax:DRIVER,ebp:FP})();finishDraw();
+        byte(SCRATCH+0x43,0);word(SCRATCH+0x44,0);
+    }
+    return {install,paint,reads,rows,local,word,byte,stages,perform,paintRow,hooks,paintClock,clockFrames,clockPair,retire:()=>{live=false;}};
+
 }
 
 test('same actual clear/slot, full stem+letter, and covered scratch handoff qualify only generated row scalar',()=>{
@@ -290,6 +350,39 @@ test('one changed pitched RGB565 frame is neither stale nor the following frame'
     assert.equal(f.rows[1].crop.format,'rgb565le');
     assert.deepEqual(f.reads[0],[345*(1280+16)+190*2,118*2]);
     assert.deepEqual(f.reads[1],[346*(1280+16)+190*2,118*2]);
+});
+
+test('selected real clock panel paint survives compose and full handoff; opposite underlay restores without exporting pixels',()=>{
+    for(const order of [[true,false],[false,true]]){
+        const f=fixture({clockWitness:true});f.install();
+        for(const visible of order)f.paintClock({visible});
+        assert.equal(f.clockFrames.length,2);assert.equal(f.clockPair(...f.clockFrames),'changed');
+        assert(f.rows.every(row=>row.crop===null));
+        assert.equal(f.clockPair(f.clockFrames[1],f.clockFrames[0]),'unverified');
+    }
+    for(const fault of [{skipPanel:true},{noPixelChange:true},{laterOverlay:true},{cursorOverlay:true},{wrongPanel:true},
+            {wrongScratch:true},{wrongPanelCaller:true},{unclosedPanel:true},{unclosedCompose:true},
+            {failedCompose:true},{partialCopy:true},{changedScope:true}]){
+        const f=fixture({clockWitness:true});f.install();
+        f.paintClock(fault);f.paintClock({visible:false});
+        assert.equal(f.clockFrames.length,1,JSON.stringify(fault));assert(f.rows.every(row=>row.crop===null));
+    }
+    const torn=fixture({clockWitness:true});torn.install();
+    torn.paintClock();torn.paintClock({visible:false,base:0x4321});
+    assert.equal(torn.clockFrames.length,2);assert.equal(torn.clockPair(...torn.clockFrames),'unverified');
+});
+
+test('dynamic fully covered dirty region reaches only local observer; never transports raw pixels',()=>{
+    const f=fixture({dynamic:[200,360,5,5]});f.install();
+    f.paint(0xf800);f.paint(0x001f,{besideRoi:true});f.paint(0x001f,{failCopy:true});
+    f.paint(0x001f,{badLock:true});f.paint(0x001f,{wrongUnlock:true});f.paint(0x001f);
+    assert.equal(f.local.length,2);assert.equal(f.reads.length,10);
+    assert.equal(f.local[0].bytes[1],0xf8);assert.equal(f.local[1].bytes[0],0x1f);
+    assert(f.rows.every(row=>row.crop===null));
+    for(const roi of [[200,360,6,5],[639,479,2,1],[-1,0,1,1],[200,360,0,5],[200,360,65,5]]){
+        const z=fixture({dynamic:roi});z.install();z.paint(0xf800);
+        assert.equal(z.local.length,0);assert.equal(z.reads.length,0);assert.equal(z.rows[0].crop,null);
+    }
 });
 
 test('a successful handoff with a dirty write beside the ROI retains the previous marker', () => {

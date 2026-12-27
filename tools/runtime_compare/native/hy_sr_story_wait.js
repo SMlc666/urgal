@@ -140,7 +140,7 @@ function hySrStoryWaitProfile(m) {
         return {action:'advance',state:{scene:'story_wait',selection:'none'},native_advance_observed:true,
             host_attributed:false,dialogue_emitted:'unverified'};
     }
-    return {codeMatches:guard(codeMatches), readWait:guard(read),
+    return {codeMatches:guard(codeMatches), readScope:guard(scope), readWait:guard(read),
         // Only the exact native queued root move calls this private
         // projection. Permit its in-flight queue, not capture or WAIT
         // changes. The enclosing closed pump still uses readWait.

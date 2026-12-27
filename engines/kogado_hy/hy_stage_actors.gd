@@ -30,6 +30,7 @@ class Slot:
 	# Unknown placement is conservative until a live resting paint.
 	var eye_outside := false
 	var feather_outside := false
+	var resting_paint_seen := false # actual live resting painter established the clip
 
 
 var _slots: Array[Slot] = [Slot.new(), Slot.new(), Slot.new()]
@@ -128,6 +129,7 @@ func _transfer_bank(chars: Array, lead: int) -> void:
 static func _forget_rest_clip(slot: Slot) -> void:
 	slot.eye_outside = false
 	slot.feather_outside = false
+	slot.resting_paint_seen = false
 
 
 func motion_active() -> bool:
@@ -205,7 +207,7 @@ static func _bind(table: Dictionary, stem: String, aid: int, load_surface: Calla
 	return atlas
 
 
-func advance(delta: float, enabled: bool, force_motion: bool = false) -> bool:
+func advance(delta: float, enabled: bool, force_motion: bool = false, delivery: Variant = null) -> bool:
 	if (not enabled and not motion_active()) or not is_finite(delta) or delta <= 0.0:
 		return false
 	_fraction += delta * TICKS_PER_SECOND
@@ -213,6 +215,8 @@ func advance(delta: float, enabled: bool, force_motion: bool = false) -> bool:
 	if elapsed <= 0:
 		return false
 	_fraction = maxf(0.0, _fraction - elapsed)
+	if delivery != null and delivery.has("actor"):
+		delivery.actor = elapsed
 	var changed := false
 	# 4359B8 -> 42CA28 checks elapsed ticks != 0; 42C844 and 42C9A4
 	# each step once per Stage update, even when the elapsed delta is > 1.
@@ -278,6 +282,7 @@ func paint(target: UrgalSurface, slot_index: int, aid: int, actor_origin: Vector
 		var canvas := Rect2i(Vector2i.ZERO, target.image.get_size())
 		slot.eye_outside = _outside(slot.eye, actor_origin, canvas)
 		slot.feather_outside = _outside(slot.feather, actor_origin, canvas)
+		slot.resting_paint_seen = true
 	# 42D550: base actor first, then eye, then feather. Draw each actor's
 	# patches before the subsequent slot so occlusion matches the base order.
 	_paint_slot(target, slot, actor_origin, 128)
