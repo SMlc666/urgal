@@ -211,32 +211,37 @@ function dialogueWaitView(ctx, window, owner, scenario) {
     // poll. Validate its boundary above, but do not use its allocation address
     // as the identity of the persistent dialogue wait.
     return { key: [ctx, window, ...owner.flat(), adv, message, sprite].join(':'),
-             scenario, sprite, shown: shown !== 0, total, revealed };
+             scenario, adv, message, sprite, shown: shown !== 0, total, revealed };
 }
 
 // This descriptor is embedded in that same typed MessageSprite (47ed3c..47ed59).
-// Only inspect it on the retiring empty-latch poll. Never read the UTF-16
-// allocation: the header does not prove its contents or rendered output.
-function dialogueInputBuffer(sprite) {
+// Never read the UTF-16 allocation: the header does not prove its
+// contents, glyph creation or rendered output.
+function dialogueInputUnits(sprite) {
     const header = sprite + 0x7d8;
     try {
-        if (!bounded(header, 0x10)) return 'unverified';
+        if (!bounded(header, 0x10)) return null;
         const bytes = new Uint8Array(ptr(header).readByteArray(0x10));
-        if (bytes.byteLength !== 0x10) return 'unverified';
+        if (bytes.byteLength !== 0x10) return null;
         const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        if (words.getUint32(0, true) !== 0x529518) return 'unverified';
+        if (words.getUint32(0, true) !== 0x529518) return null;
         const data = words.getUint32(4, true), units = words.getUint32(8, true);
         const capacity = words.getUint32(12, true);
         // Cap the descriptor's plausible extent for this diagnostic only.
         // The arithmetic checks do not attest allocation ownership or bytes.
         if (units > capacity || capacity > 0x10000 ||
             (data ? ((data & 1) !== 0 || !bounded(data, Math.max(2, capacity * 2))) : capacity !== 0)) {
-            return 'unverified';
+            return null;
         }
-        return units ? 'present' : 'empty';
+        return units;
     } catch (_) {
-        return 'unverified';
+        return null;
     }
+}
+
+function dialogueInputBuffer(sprite) {
+    const units=dialogueInputUnits(sprite);
+    return units===null?'unverified':units?'present':'empty';
 }
 
 // Take a stronger owner sample only for the opt-in diagnostic. The shared
@@ -282,11 +287,15 @@ function titleStarting(ctx,title) {
 // read, never their text or unrelated data.
 function storyWaitPoll(ctx,window,starting) {
     if(!windowPoll(ctx,{continuation:DIALOGUE_POLL_CONTINUATION})||!starting)return null;
-    const depth=u32(ctx+0x64),frames=u32(ctx+0x60),image=scriptImage(ctx);
+    const depth=u32(ctx+0x64),frames=u32(ctx+0x60);
     const wrapper=namedObject(u32(frames+(depth-1)*4),0x52cc54,0x40),wb=u32(wrapper+0x3c);
     const seen=new Set([wrapper]);
-    const wait=nativeNamedParent(ctx,depth-1,wb,seen),
-          hit=nativeNamedParent(ctx,wait.index,wait.boundary,seen);
+    const wait=nativeNamedParent(ctx,depth-1,wb,seen);
+    return storyWaitContext(ctx,window,starting,wait,wb,seen);
+}
+
+function storyWaitContext(ctx,window,starting,wait,wb,seen) {
+    const image=scriptImage(ctx),hit=nativeNamedParent(ctx,wait.index,wait.boundary,seen);
     if(wideCompare(wait.frame+0x2c,'AdvScreen::hitret')||wideCompare(hit.frame+0x2c,'Hitret')||
         typedContinuation(ctx,wait.boundary)!==0x28345)return null;
     const hitReturn=typedContinuation(ctx,hit.boundary);
@@ -310,8 +319,32 @@ function storyWaitPoll(ctx,window,starting) {
     const view=dialogueWaitView(ctx,window,owner,[starting.key,loop.frame,loop.boundary,hitReturn,
         ...ancestry.flatMap(a=>[a.frame,a.boundary,a.resume])].join(':'));
     const persistentLineage=[starting,loop,...ancestry,{...hit,resume:hitReturn},{...wait,resume:0x28345}];
-    return {...view,owner,lineage:persistentLineage,frames:persistentLineage.map(f=>f.frame),
+    // Output happens before the temporary Window.GetCommand is entered.
+    // This stamp depends on the same named native owner/receiver, not
+    // on that later poll's stack boundary or window pointer.
+    const messageGeneration=[ctx,...persistentLineage.flatMap(f=>[f.frame,f.boundary,f.resume]),
+        view.adv,view.message,view.sprite].join(':');
+    return {...view,owner,lineage:persistentLineage,frames:persistentLineage.map(f=>f.frame),messageGeneration,
         starterFrame:starting.frame,loopFrame:loop.frame,waitFrame:wait.frame};
+}
+
+function storyOutputOwner(ctx,starting,sprite) {
+    // OutputMessage can run inside native empty scopes or independent
+    // named helpers, before the retained wait's GetCommand wrapper.
+    const depth=u32(ctx+0x64),frames=u32(ctx+0x60),used=u32(ctx+0x34);
+    if(!starting||depth<3||depth>128||!bounded(frames,depth*4)||used<1||used>4096)return null;
+    const seen=new Set();
+    let at=depth,above=used+1;
+    while(at>starting.index+1) {
+        const f=nativeNamedParent(ctx,at,above,seen);
+        if(!wideCompare(f.frame+0x2c,'AdvScreen::hitret')) {
+            const view=storyWaitContext(ctx,0,starting,f,above,seen);
+            return view?.sprite===sprite?view:null;
+        }
+        typedContinuation(ctx,f.boundary);
+        at=f.index;above=f.boundary;
+    }
+    return null;
 }
 
 function titleFrameKey(ctx, nested = false) {

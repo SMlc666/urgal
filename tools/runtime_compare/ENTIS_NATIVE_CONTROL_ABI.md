@@ -494,15 +494,30 @@ No scenario arguments or dialogue buffer are read or published.
 Reuse the actual same-`AdvScreen`/`MessageFrame`/`MessageSprite` ownership
 and the native reveal-vector counters +0x738/+0x74c from
 [the compiled source relation](ENTIS_NATIVE_ANCHOR.md#candidate-first-authored-manual-dialogue-wait),
-not a screenshot or wall-clock delay. After the fully consumed title
-command, accept `story_wait` only on closed idle-helper observations of
-same-instance positive pending→fully revealed with prompt active,
-monotonically and without generation/owner change. The fresh locked
-empty view must match the independently qualified native W/Q and actual
-callback receiver, with old mixed/recycled or replaced owners rejected.
-An empty, already-raised, early-raised, stale or changed reveal cannot
-certify readiness. The prior observed empty original latch is still
-unqualified; this extension does not assume it has been solved.
+not a screenshot or wall-clock delay. Same-instance positive
+pending→fully revealed on closed idle helpers remains a proof.
+Alternatively, a *fresh native output* may finish before the first
+closed empty idle helper. The normal `OutputMessage` wrapper calls
+MessageSprite vtable +0xb0 (`0x48273b` → `0x47f560`) with the real VM and
+receiver. Its call and return must see the same typed active Story
+owner, independent of the temporary GetCommand wrapper, before the
+prompt is raised. The callback must both grow the input descriptor
+header (`0x4800ae`) and add positive glyph-vector entries (`0x4802ab`),
+without exposing text. This is not merely a request to output.
+
+The later closed empty idle helper must show that same positive output
+as fully revealed with the prompt raised. Verify at least one *new*
+visible typed glyph with nonempty backing-image dimensions, attached to
+the actual Sprite canvas (`MessageSprite+0x118` at `0x480071`) under the
+reciprocally owned native W/Q. Recheck the page and its visibility on
+the independently fresh mutex-locked empty view. `ClearMessage`
+(`0x480fb0`), native destruction (`0x483440`) or a persistent frame
+retirement discard the receipt even if objects reappear at the same
+numeric addresses. This admits no first already-raised latch without
+a separately witnessed output, zero glyph, hidden glyph/canvas, stale
+generation, or wrong receiver. It does not claim that pixels reached
+the screen. The historical empty original latch remains unqualified;
+this extension has no new original execution result.
 Existing modal title lineage checks remain independent; a live poll,
 not the selected action, classifies a Story or Config/Load successor.
 
