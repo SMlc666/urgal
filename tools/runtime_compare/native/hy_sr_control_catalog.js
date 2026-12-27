@@ -341,6 +341,21 @@ function hySrControlCatalog() {
         }
         return !selected || chain.slice(0,-1).every((p, i) => u32(p + 0x58) === chain[i+1]);
     }
+    // The normal down can close several pumps before the ordinary up.
+    // Preserve only a previously certified hit on its complete unchanged
+    // capture path; the two whole layouts are also checked by the pinned
+    // title producer. A held capture is never a new hover or public hit.
+    function heldShape(w,closed=true) {
+        const {view,target}=w, chain=target.chain, leaf=chain[chain.length-1];
+        // The separate story WAIT has an ordinary MouseDown/VM receipt,
+        // not this button-release ABI. Its established qualification is
+        // unchanged; do not infer a new story gesture from held fields.
+        if (target.story || (closed && u32(view.hyp+0x388)!==0) || u8(leaf+0x51)!==1
+            || !chain.slice(0,-1).every((p,i)=>u32(p+0x58)===chain[i+1])) return null;
+        if (chain.every((p,i)=>u32(p+0x54)===(chain[i+1]||0))) return 'chain';
+        if (chain.every(p=>u32(p+0x54)===leaf)) return 'flat';
+        return null;
+    }
     function pointNow(generation) {
         const w=watched;
         if (pointRefusal?.generation===generation) return pointRefusal;
@@ -349,7 +364,8 @@ function hySrControlCatalog() {
         return {generation,point:w.target.point,window:w.view.window};
     }
     function hitNow(generation) {
-        return !pump && watched!==null && watched.view.generation===generation && watched.hit && Date.now()<=watched.deadline;
+        return !pump && watched!==null && watched.view.generation===generation && watched.hit
+            && !watched.held && Date.now()<=watched.deadline;
     }
     function finishPoint(w,thread) {
         if (!w || !pointWait.has(w.view.generation)) return;
@@ -422,6 +438,13 @@ function hySrControlCatalog() {
                 if (watched?.armed && !watched.target.story
                     && !bindingCurrent(watched.target,watched.view,watched.target.identity[0]))
                     retireWatch('armed_binding_lost');
+                // The native capture is still held when the queued up
+                // enters the pump; its normal release dispatch clears it
+                // before the bridge. Recheck that same prior held shape
+                // here (pending input is normal), not at OnClick. A foreign
+                // capture restored inside the release must not keep it.
+                if (watched?.armed && watched.held && heldShape(watched,false)!==watched.held)
+                    retireWatch('armed_binding_lost');
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
                 return pump = {ctx,view, request:wanted, watch:watched, armView, move:null,moveSeen:false,
                     advancing,storyEntry,hit:false, returned:false, bad:false};
@@ -485,12 +508,21 @@ function hySrControlCatalog() {
                     if (afterRoute===true && !freshWatch(watched,thread)) {
                         retireWatch('armed_binding_lost'); return;
                     }
-                    if (afterRoute!==true) watched.hit=false;
-                    // Only an ordinary queued root move in this generation,
-                    // closed in this pump, may establish a fresh idle hit.
-                    // Earlier closed moves survive an empty queue only while
-                    // the typed route/point remains the same.
-                    else if (p.moveSeen) watched.hit=true;
+                    if (afterRoute===null) {
+                        const shape=heldShape(watched);
+                        if (!shape || (watched.held && watched.held!==shape)) watched.hit=false;
+                        // This internal lease can survive a normal held pump
+                        // until the exact release bridge; it cannot empower
+                        // another press or manufacture an unobserved move.
+                        watched.held=shape;
+                    } else {
+                        if (afterRoute!==true || watched.held) watched.hit=false;
+                        watched.held=null;
+                        // Only an ordinary queued root move in this generation,
+                        // closed in this pump, may establish a fresh idle hit.
+                        // An ended hold without its bridge cannot carry a hit.
+                        if (afterRoute===true && p.moveSeen) watched.hit=true;
+                    }
                     finishPoint(watched,thread);
                     if (watched && hitNow(watched.view.generation)) hitWait.finish(watched.view.generation,true);
                 }
@@ -539,7 +571,7 @@ function hySrControlCatalog() {
             if (pump || watched || !snapshot || snapshot.generation !== generation || !snapshot.candidates.has(id)) return false;
             const view = snapshot, target = view.candidates.get(id);
             snapshot = null; pointRefusal=null;
-            watched = {view, target, id, armed:false, hit:false, pointDelivered:false, deadline:Date.now() + 4000};
+            watched = {view, target, id, armed:false, hit:false, held:null, pointDelivered:false, deadline:Date.now() + 4000};
             return true;
         },
         moveEnter(event) {
