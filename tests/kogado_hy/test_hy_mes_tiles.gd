@@ -195,7 +195,8 @@ func _gestures(p: KogadoHyMainPlayer) -> void:
 	for i in 6:
 		p._process(1.0 / 30.0)
 	_button(p, text, true)
-	check(p.avg_visible_chars == vm.message_buffer.length(), "ordinary text advances on down")
+	check(p.avg_visible_chars == vm.message_buffer.length() and not p.avg_auto_mode,
+		"ordinary text advances on down and retires Auto")
 	_button(p, text, false)
 	_button(p, skip, true)
 	vm.waiting_click = true
@@ -209,6 +210,10 @@ func _gestures(p: KogadoHyMainPlayer) -> void:
 	_button(p, row.get_center(), true)
 	check(not vm.waiting_choice and vm.stack == [0], "SelText still answers on down")
 	_button(p, row.get_center(), false)
+	# Select it again after the ordinary text press above cancelled it.
+	_button(p, auto, true)
+	_button(p, auto, false)
+	check(p.avg_auto_mode, "fresh Auto selection before MenuWin capture")
 	_button(p, auto, true)
 	_button(p, text, true, MOUSE_BUTTON_RIGHT)
 	check(p.avg_menu_open, "MenuWin takes input")

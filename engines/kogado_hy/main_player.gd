@@ -1587,12 +1587,15 @@ func _process(delta: float) -> void:
 			avg_skip_accum += delta
 			if avg_skip_accum >= SKIP_ADVANCE_DELAY:
 				avg_skip_accum = 0.0
-				advance_or_confirm()
+				_confirm_avg(false)
+		# 435FF7..436031: check the actual voice slot (418034) before
+		# charging Auto time. Preserve the remaining count while it plays.
 		elif avg_auto_mode and avg_visible_chars >= float(total_chars) \
+				and (audio_mgr.voice_player == null or not audio_mgr.voice_player.playing) \
 				and _auto_clock.click_wait.advance(delta, config_state.get_auto_advance_ticks()):
 			avg_dirty = avg_dirty or script_rain # Preserve the ordinary paint path on dispatch, not just a rain tick.
 			avg_auto_accum = 0.0
-			advance_or_confirm()
+			_confirm_avg(false)
 	if script_rain and not avg_dirty:
 		avg_dirty = surface_renderer.advance_unpainted_rain(avg_rain_time, _presented_avg)
 	if avg_dirty:
@@ -1689,22 +1692,36 @@ func _finish_text_reveal(defer_dispatch := false) -> void:
 
 
 func advance_or_confirm() -> void:
+	_confirm_avg(true)
+
+
+func _clear_avg_advance_modes() -> void:
+	# 4369C4 retires the two persistent modes, not the Ctrl hold (+84).
+	avg_dirty = avg_dirty or avg_skip_mode or avg_auto_mode
+	avg_skip_mode = false
+	avg_auto_mode = false
+
+
+func _confirm_avg(manual: bool) -> void:
 	if app_state != AppState.AVG or engine.vm == null or avg_menu_open or manual_mes_owns_input():
 		return
 	if mode_switch_owns_input():
-		# 4369C4 clears persistent Skip/Auto; 4369B0 latches state 5,
-		# not released state 1. Neither input can consume the next wait.
-		avg_dirty = avg_dirty or avg_skip_mode or avg_auto_mode
-		avg_skip_mode = false
-		avg_auto_mode = false
-		if engine.vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH:
-			engine.vm.mode_switch_advance = true
+		if manual:
+			_clear_avg_advance_modes()
+			# 4369B0 latches state 5, not released state 1.
+			if engine.vm.pause_phase == SR01ScriptVM.Pause.MODE_SWITCH:
+				engine.vm.mode_switch_advance = true
 		return
 	if engine.vm.waiting_choice:
-		engine.vm.submit_choice(avg_selected_choice)
-		_step_vm_until_pause(256)
-		_render_current_state()
+		if manual:
+			engine.vm.submit_choice(avg_selected_choice)
+			_step_vm_until_pause(256)
+			_render_current_state()
 		return
+	# Ordinary input enters 4369C4 in wait/reveal mode, unlike a
+	# scheduled Auto/Skip release which reaches 436ACC independently.
+	if manual and (engine.vm.waiting_click or engine.vm.revealing_text):
+		_clear_avg_advance_modes()
 	if engine.vm.revealing_text:
 		if engine.vm.pause_phase == SR01ScriptVM.Pause.RELEASED:
 			return # Already painted; do not turn this into the next click wait.

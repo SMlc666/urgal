@@ -93,8 +93,11 @@ func _initialize() -> void:
 	blob = p.saves.read_bytes("SR01.sav")
 	raw = p.engine.codec.call("range_decode", HySaveFormat.unpack_checkpoint(blob).native_slot.slice(4), HySaveFormat.SLOT_RAW_SIZE)
 	check(raw[0x13e5] == 0, "reset reflected in native snapshot")
-	p.advance_or_confirm()
-	check(spy.played == [7, 8] and vm.pc == 50, "ordinary skip suppresses both plays")
+	# Observe the real scheduled Skip release at its normal delivery;
+	# a user's ordinary confirmation intentionally cancels the button.
+	p._process(p.SKIP_ADVANCE_DELAY)
+	check(spy.played == [7, 8] and vm.pc == 50 and vm.waiting_click and p.avg_skip_mode,
+		"scheduled Skip suppresses both plays without cancelling the selected mode")
 	p.avg_skip_mode = false
 	p._on_vm_audio("VOICE_PLAY", [9])
 	check(spy.played == [7, 8, 9], "ordinary playback resumes after skip")

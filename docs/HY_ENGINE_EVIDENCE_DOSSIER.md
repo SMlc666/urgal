@@ -487,6 +487,25 @@ mapped both 2,000 and 5,000 to 4.5 seconds. Untagged old JSON values
 are preserved as literal milliseconds; there is no way to infer whether
 a previous build already overwrote an intended value.
 
+In the pinned original AVG update (`435FF7..436031`), the mode-3 Auto
+branch checks `418034` before decrementing the counter at AVG `+AC`.
+That helper tests the actual voice slot (`Hypatia+3C8`) through
+`4B1438` / DirectSound `GetStatus`, not a voice resource name or a
+countdown inferred from its duration. Time spent playing in that slot
+does not consume the remaining Auto budget. An ordinary input enters
+`4369C4`: at zero modal depth in normal wait (3) and reveal (5) modes
+it clears persistent Skip (`+82`) and Auto (`+83`), but not held Ctrl
+(`+84`). A scheduled release can call `436ACC` from `436039` without
+that ordinary-confirm path. This distinction is separate from the exact
+native countdown terminal/update boundary.
+
+Generated Godot controls run ordinary mouse and Enter through the
+actual viewport, and use silent real playback transports with both
+natural completion and explicit stop. They check that an ordinary
+confirm retires the modes without crossing the next wait, active voice
+holds only the Auto countdown, and independent SE does not. This does
+not establish stock playback or absolute timing parity.
+
 ### Character-slot full-stage selector (0x65/0x66)
 
 The shared dispatch at 42792C maps operand 0 to the full-stage commit
