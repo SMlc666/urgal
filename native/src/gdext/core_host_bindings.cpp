@@ -496,6 +496,63 @@ void call_core_host_observe_selbtn(void*, GDExtensionClassInstancePtr instance, 
     set_return_string(r_ret, value);
 }
 
+void call_core_host_observe_group(void*, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr* args,
+                                  GDExtensionInt, GDExtensionVariantPtr r_ret, GDExtensionCallError*) {
+    const auto* inst = static_cast<const UrgalCoreHostInstance*>(instance);
+    const auto* ext = (inst && can_enter_core(*inst)) ? group_observation_api(inst->api) : nullptr;
+    if (!ext || !inst->core_instance) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    UrgalGroupObservationV1 row{};
+    row.struct_size = static_cast<uint32_t>(sizeof(row));
+    constexpr auto exact = (uint64_t{1} << 53) - 1;
+    const auto include_choices = variant_to_int64(args[0]);
+    if (include_choices < 0 || include_choices > 1 ||
+        ext->observe_group(inst->core_instance, static_cast<uint32_t>(include_choices), &row) != URGAL_CORE_OK ||
+        row.struct_size != sizeof(row) || row.frame_index == 0 || row.frame_index != inst->frame_index ||
+        row.frame_index > exact || row.wait_sequence > exact ||
+        row.delivered_sequence > exact || row.consumed_sequence > exact ||
+        row.scope > URGAL_GROUP_SCOPE_UNADMITTED_WAIT || row.choice_count > URGAL_GROUP_MAX_CHOICES ||
+        (row.scope == URGAL_GROUP_SCOPE_OFFERS || row.scope == URGAL_GROUP_SCOPE_HELD ||
+         row.scope == URGAL_GROUP_SCOPE_UNADMITTED_WAIT) != bool(row.wait_sequence) ||
+        (row.scope != URGAL_GROUP_SCOPE_OFFERS && (row.choice_count || row.hovered_valid)) ||
+        row.hovered_valid > 1 || (row.hovered_valid ? row.hovered_number < 0 : row.hovered_number != 0) ||
+        (row.scope == URGAL_GROUP_SCOPE_HELD ? row.held_number < 0 : row.held_number != 0) ||
+        (row.delivered_sequence ? row.delivered_number < 0 : row.delivered_number != 0) ||
+        (row.consumed_sequence ? (row.consumed_sequence != row.delivered_sequence ||
+                                 row.consumed_number != row.delivered_number) : row.consumed_number != 0)) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    int32_t previous = -1;
+    bool hovered = false;
+    std::string choices = "[";
+    for (uint32_t i = 0; i < row.choice_count; ++i) {
+        const auto& choice = row.choices[i];
+        if (choice.number <= previous || choice.x < 0 || choice.y < 0 ||
+            choice.x >= int32_t(kMaxFramebufferDim) || choice.y >= int32_t(kMaxFramebufferDim)) {
+            set_return_string(r_ret, "");
+            return;
+        }
+        previous = choice.number;
+        hovered |= choice.number == row.hovered_number;
+        if (i) choices += ",";
+        choices += "[" + std::to_string(choice.number) + "," + std::to_string(choice.x) +
+            "," + std::to_string(choice.y) + "]";
+    }
+    if (row.hovered_valid && !hovered) {
+        set_return_string(r_ret, "");
+        return;
+    }
+    set_return_string(r_ret, "{\"schema\":1,\"frame\":" + std::to_string(row.frame_index) +
+        ",\"scope\":" + std::to_string(row.scope) + ",\"wait_sequence\":" + std::to_string(row.wait_sequence) +
+        ",\"hovered_valid\":" + std::to_string(row.hovered_valid) + ",\"hovered_number\":" + std::to_string(row.hovered_number) +
+        ",\"held_number\":" + std::to_string(row.held_number) + ",\"delivered_sequence\":" + std::to_string(row.delivered_sequence) +
+        ",\"delivered_number\":" + std::to_string(row.delivered_number) + ",\"consumed_sequence\":" + std::to_string(row.consumed_sequence) +
+        ",\"consumed_number\":" + std::to_string(row.consumed_number) + ",\"choices\":" + choices + "]}");
+}
+
 // push_input_event(kind, code, x, y, pressed):
 //   kind 0: pointer move   (x, y, button=code)
 //   kind 1: pointer button (pressed ? DOWN : UP, x, y, button=code)
@@ -911,6 +968,8 @@ void register_core_host_bindings() {
         register_method(cls, "get_frame_index", call_core_host_get_frame_index, GDEXTENSION_VARIANT_TYPE_INT, {});
         register_method(cls, "observe_input_json", call_core_host_observe_input, GDEXTENSION_VARIANT_TYPE_STRING, {});
         register_method(cls, "observe_selbtn_json", call_core_host_observe_selbtn, GDEXTENSION_VARIANT_TYPE_STRING, {});
+        register_method(cls, "observe_group_json", call_core_host_observe_group, GDEXTENSION_VARIANT_TYPE_STRING,
+            {{"include_choices", GDEXTENSION_VARIANT_TYPE_INT}});
         register_method(cls, "push_input_event", call_core_host_push_input_event, GDEXTENSION_VARIANT_TYPE_BOOL,
             {{"kind", GDEXTENSION_VARIANT_TYPE_INT}, {"code", GDEXTENSION_VARIANT_TYPE_INT},
              {"x", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"y", GDEXTENSION_VARIANT_TYPE_FLOAT},

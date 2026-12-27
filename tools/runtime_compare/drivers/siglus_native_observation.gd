@@ -66,12 +66,58 @@ static func read_selection(core: Object, frame: int, size: Vector2i) -> Dictiona
 	return raw
 
 
+static func read_group(core: Object, frame: int, size: Vector2i, include_choices: bool) -> Dictionary:
+	if not core.has_method("observe_group_json"):
+		return {}
+	var encoded := String(core.call("observe_group_json", int(include_choices)))
+	if encoded.is_empty():
+		return {}
+	var raw: Variant = JSON.parse_string(encoded)
+	if not raw is Dictionary or raw.size() != 12 or not raw.get("choices") is Array:
+		return {}
+	for key in ["schema", "frame", "scope", "wait_sequence", "hovered_valid", "hovered_number", "held_number",
+			"delivered_sequence", "delivered_number", "consumed_sequence", "consumed_number"]:
+		var value: Variant = raw.get(key)
+		var limit := 2147483647 if key.ends_with("_number") else 9007199254740991
+		if typeof(value) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(float(value)) \
+				or value < 0 or value > limit or float(int(value)) != float(value):
+			return {}
+		raw[key] = int(value)
+	if raw.schema != 1 or raw.frame != frame or raw.scope not in [0, 1, 2, 3, 4] \
+			or (raw.scope in [1, 2, 4]) != (raw.wait_sequence > 0) or raw.choices.size() > 128 \
+			or (raw.scope != 1 and (not raw.choices.is_empty() or raw.hovered_valid != 0)) \
+			or raw.hovered_valid not in [0, 1] or (raw.hovered_valid == 0 and raw.hovered_number != 0) \
+			or (raw.scope != 2 and raw.held_number != 0) or (raw.delivered_sequence == 0 and raw.delivered_number != 0) \
+			or (raw.consumed_sequence == 0 and raw.consumed_number != 0) \
+			or (raw.consumed_sequence > 0 and (raw.consumed_sequence != raw.delivered_sequence or raw.consumed_number != raw.delivered_number)):
+		return {}
+	var previous := -1
+	var hovered := false
+	for choice: Variant in raw.choices:
+		if not choice is Array or choice.size() != 3:
+			return {}
+		for i in range(3):
+			var limit := 2147483647 if i == 0 else (size.x if i == 1 else size.y) - 1
+			if typeof(choice[i]) not in [TYPE_FLOAT, TYPE_INT] or not is_finite(float(choice[i])) \
+					or choice[i] < 0 or choice[i] > limit or float(int(choice[i])) != float(choice[i]):
+				return {}
+			choice[i] = int(choice[i])
+		if choice[0] <= previous:
+			return {}
+		previous = choice[0]
+		hovered = hovered or choice[0] == raw.hovered_number
+	return raw if raw.hovered_valid == 0 or hovered else {}
+
+
 static func choice_position(fb: UrgalFramebuffer, row: Array) -> Variant:
+	# Native logical row bounds, mapped through the actual letterboxed viewport.
+	return point_position(fb, Vector2i(floori((row[1] + row[3]) * 0.5), floori((row[2] + row[4]) * 0.5)))
+
+
+static func point_position(fb: UrgalFramebuffer, center: Vector2i) -> Variant:
 	var rect := fb.get_global_rect()
 	if rect.size.x <= 0.0 or rect.size.y <= 0.0:
 		return null
-	# Native logical row bounds, mapped through the actual letterboxed viewport.
-	var center := Vector2i(floori((row[1] + row[3]) * 0.5), floori((row[2] + row[4]) * 0.5))
 	var logical := Vector2(fb.logical_size)
 	var scale_factor := minf(rect.size.x / logical.x, rect.size.y / logical.y)
 	var offset := rect.position + (rect.size - logical * scale_factor) * 0.5
