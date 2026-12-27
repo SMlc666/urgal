@@ -534,6 +534,14 @@ function hySrControlCatalog() {
                 }
                 const rhythmStable=rhythm?.close(p.rhythmVisit,thread);
                 if (snapshot?.rhythm && !rhythmStable) snapshot=null;
+                if (wanted?.queuedFrom===p) {
+                    // The request arrived after this retained pump entered.
+                    // Its own already in-flight update/paint is NOT a fresh
+                    // post-request observation. A bad bracket revokes the
+                    // queued lease; a stable one only permits the next pump.
+                    if (!rhythmStable) wanted=null;
+                    else wanted.queuedFrom=null;
+                }
                 if (wanted && p.request === wanted && p.view) {
                     const prior = wanted.prior, successor=wanted.successor;
                     const closed = (prior || observation < 0xfffffffe) && p.view.thread === thread
@@ -639,9 +647,20 @@ function hySrControlCatalog() {
             }
         },
         request(expected = null) {
-            if (pump || watched || wanted || advancing || storyRevoked
+            // A retained Perform view may drive its own native pump almost
+            // continuously. There is no pointer/keyboard affordance in this
+            // partial view. Queue ONLY a refresh of that already declared
+            // exact empty generation while its same owned passive pump is
+            // active; do not read or authorize from the torn live state.
+            const passiveRefresh=!!(pump && !pump.bad && !pump.request && !pump.watch && !pump.advancing
+                && !nextStory && expected!==null && snapshot?.rhythm && snapshot.generation===expected
+                && snapshot.candidates.size===0 && pump.rhythmVisit?.sample
+                && sameFields(pump.rhythmVisit.sample.witness,snapshot.rhythm)
+                && pump.ctx.owner===snapshot.owner && pump.ctx.hyp===snapshot.hyp && pump.ctx.thread===snapshot.thread);
+            if ((pump && !passiveRefresh) || watched || wanted || advancing || storyRevoked
                 || (expected !== null && snapshot?.generation !== expected)) return false;
-            wanted = {prior:expected === null ? null : snapshot, successor:expected===null ? nextStory : null};
+            wanted = {prior:expected === null ? null : snapshot, successor:expected===null ? nextStory : null,
+                ...(passiveRefresh?{queuedFrom:pump}:{})};
             rhythm?.beginRequest();
             snapshot = null; result = null; pointRefusal=clickRefusal=null;
             return true;

@@ -4,6 +4,7 @@ from functools import partial
 from pathlib import Path
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from queue import Queue
@@ -1850,7 +1851,8 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(Refused):
                 adapter._control_offer(bad)
 
-    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT") and shutil.which("node"),
+                         "generated live Godot and native callback fixture required")
     def test_raw_shared_explorer_ordinary_play_reaches_partial_rhythm(self):
         from hashlib import sha256
         from test_compare import _stage_hy_fixture
@@ -1861,12 +1863,36 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
         # Generated native wire fixture, independent of the actual Godot
         # player's ordinary pointer, synthetic chart/audio and CPU submission.
         offers = {title: {free: selector}, selector: {play: playing}, playing: {}}
-        native, ports = [], []
+        native, ports, diagnostics = [], [], []
+        from test_hy_sr_rhythm_view import HyRhythmViewTests
+        wire=HyRhythmViewTests('test_retained_passive_rhythm_refresh_waits_for_a_new_genuine_pump').run_fixture(
+            'catalog_queued_refresh_valid')
+        class GeneratedRetainedRhythmRPC(GeneratedControlRPC):
+            pending = ()
+            refreshes = 0
+            def request_control_view(self, generation):
+                if self.state == playing and generation is not None:
+                    if generation != self.generation or not wire['queued'] or self.pending:
+                        return False
+                    self.refreshes += 1
+                    self.pending = (wire['during'],wire['afterCurrent'],wire['deferred'],wire['same'])
+                    return True
+                return super().request_control_view(generation)
+            def control_view(self, diagnose=False):
+                if self.state != playing:
+                    return super().control_view(diagnose)
+                if self.pending:
+                    value,*rest=self.pending
+                    self.pending=tuple(rest)
+                else:
+                    value=wire['initial']
+                return {**value,'generation':self.generation} if value is not None else None
         @contextmanager
         def left():
-            rpc = GeneratedControlRPC(offers)
+            rpc = GeneratedRetainedRhythmRPC(offers)
             native.append(rpc)
-            with self.session(rpc) as session:
+            diagnostic={}; diagnostics.append(diagnostic)
+            with self.session(rpc,diagnostic) as session:
                 yield session
         with _stage_hy_fixture(self, system="identity_full") as (project, game):
             source = sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest()
@@ -1880,9 +1906,11 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                              prepare_right_first=True, continuous=True, report_extra_actions=True,
                              prune_unpaired_actions=True)
         self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"},
-                         {(free,), (free,play)}, report)
+                         {(free,), (free,play)}, (report,diagnostics))
         self.assertEqual(report["status"], "not_run", report)  # No playable-note catalog or visual parity assertion.
         self.assertIn([free,play], [rpc.clicks for rpc in native])
+        self.assertTrue(any(rpc.refreshes >= 1 for rpc in native))
+        self.assertFalse(any("control_refusals" in d for d in diagnostics),diagnostics)
         for port in ports:
             port.verify_retained_close()
             self.assertEqual(port.proc.returncode,0)

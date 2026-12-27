@@ -2760,6 +2760,11 @@ class HyControlCatalogTests(unittest.TestCase):
             _ctl_rpc('requestControlView',1), _ctl_rpc('controlView'))['returns']
         self.assertEqual(got[-2:],[False,None])
 
+    def test_active_ordinary_input_pump_cannot_queue_a_passive_rhythm_refresh(self):
+        got=self.run_controls(*self.watch(),_ctl_pump(during=(_ctl_rpc('requestControlView',1),)),
+            _ctl_rpc('controlView'),_ctl_rpc('controlClickResult'))['returns']
+        self.assertEqual(got[-3:],[False,None,None])
+
     def test_ordinary_control_catalog_still_requires_mouse_idle(self):
         for row in ((HYP+0x2d8,[1]),(HYP+0x388,u32(3))):
             with self.subTest(row=row):
