@@ -1,5 +1,6 @@
 """Generated PE/TPF0 identity and RTTI metadata, no stock file or process."""
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -186,6 +187,94 @@ def inspect(image):
     data = bytes(image)
     with patch.object(meta, "EXE_SHA256", hashlib.sha256(data).hexdigest()):
         return meta.inspect_metadata(data)
+
+
+class RhythmPaintCodeTests(unittest.TestCase):
+    @staticmethod
+    def generated():
+        image = fixture()[0]
+        direct = {0x440317: 0x4CD314, 0x4414B8: 0x43F108, 0x43EE40: 0x43F128,
+                  0x4DA7D0: 0x4CCB54, 0x4DA7E0: 0x4CC9A8, 0x4DA7F0: 0x43F108}
+        for start, stop in meta._PAINT_SPANS.values():
+            put(image, start, b"\x90" * (stop-start))
+        for site, target in direct.items():
+            put(image, site, b"\xe8" + struct.pack("<i", target-site-5))
+
+        def decode(start, stop):
+            rows, pc = [], start
+            while pc < stop:
+                if pc in direct:
+                    rows.append(f"{pc:x}: call 0x{direct[pc]:x}")
+                    pc += 5
+                else:
+                    rows.append(f"{pc:x}: nop")
+                    pc += 1
+            return "\n".join(rows)
+        return bytes(image), direct, decode
+
+    class Reader(io.BytesIO):
+        def __init__(self, image):
+            super().__init__(image)
+            self.reads = []
+        def read(self, n=-1):
+            self.reads.append((self.tell(), n))
+            return super().read(n)
+
+    def test_only_headers_and_fixed_code_read_no_resource_or_raw_output(self):
+        image, direct, decode = self.generated()
+        reader = self.Reader(image)
+        result = meta.inspect_rhythm_paint_code(reader, len(image), decode)
+        expected_reads = [(0,meta._HEADERS)] + [(offset(a),16) for a in meta._PAINT_ENTRIES.values()]
+        expected_reads += [(offset(a),b-a) for a,b in meta._PAINT_SPANS.values()]
+        self.assertEqual(reader.reads, expected_reads)  # Never read RTTI/DFM/.rsrc.
+        self.assertEqual(result["status"], "static_review")
+        self.assertEqual(result["paint"], "unverified")
+        self.assertEqual(result["entry_sha256"], {name: hashlib.sha256(
+            image[offset(a):offset(a)+16]).hexdigest() for name,a in meta._PAINT_ENTRIES.items()})
+        def fingerprint(address):
+            return hashlib.sha256(image[offset(address):offset(address)+16]).hexdigest()
+        self.assertEqual(result["bg_copy"], {"site":0x440317,"return":0x44031C,"target":0x4CD314,
+                         "site_sha256":fingerprint(0x440317),"return_sha256":fingerprint(0x44031C),
+                         "callee_abi":"copy_xy_rect_stack4"})
+        self.assertEqual(result["natural_clef"], {"site":0x4414B8,"return":0x4414BD,
+                         "target":0x43F108,"site_sha256":fingerprint(0x4414B8),
+                         "return_sha256":fingerprint(0x4414BD),"callee_abi":"unverified"})
+        self.assertEqual(result["clef_tick"]["target"], 0x43F128)
+        self.assertEqual([r["callee_abi"] for r in result["panel_direct_calls"]],
+                         ["keyed_xy_rect_stack4","overlay_xy_rect_stack8","unverified"])
+        self.assertNotIn("nop",json.dumps(result))
+        self.assertNotIn("TPF0",json.dumps(result))
+
+    def test_wrong_decoder_call_or_noncode_target_is_independent_unknown(self):
+        image, direct, decode = self.generated()
+        bg = meta._PAINT_SPANS["bg"]
+        faults = (
+            lambda a,b: decode(a,b).replace("call 0x4cd314","call 0x4cc9a8") if (a,b)==bg else decode(a,b),
+            lambda a,b: decode(a,b).replace("44031c: nop","44031d: nop") if (a,b)==bg else decode(a,b),
+            lambda a,b: "" if (a,b)==bg else decode(a,b),
+        )
+        for decoder in faults:
+            with self.subTest(decoder=decoder):
+                result = meta.inspect_rhythm_paint_code(self.Reader(image),len(image),decoder)
+                self.assertIsNone(result["bg_copy"])
+                self.assertEqual(result["natural_clef"]["target"],0x43F108)
+                self.assertEqual(result["paint"],"unverified")
+        # A decoded direct call to an actual data section is not a code site.
+        raw=bytearray(image); bad=meta._BASE+_RTTI
+        put(raw,0x440317,b"\xe8"+struct.pack("<i",bad-0x44031C))
+        result=meta.inspect_rhythm_paint_code(self.Reader(bytes(raw)),len(raw),
+               lambda a,b:decode(a,b).replace("call 0x4cd314",f"call 0x{bad:x}"))
+        self.assertIsNone(result["bg_copy"])
+        self.assertEqual(result["natural_clef"]["target"],0x43F108)
+
+    def test_unknown_entry_mapping_never_reads_noncode_resource(self):
+        image=bytearray(self.generated()[0])
+        # Remove executable flag from the generated .text section.
+        struct.pack_into("<I",image,0x218+0xE0+36,0x40000040)
+        reader=self.Reader(bytes(image))
+        self.assertEqual(meta.inspect_rhythm_paint_code(reader,len(image),lambda *_:self.fail("decoded noncode")),
+                         {"status":"unavailable"})
+        self.assertEqual(reader.reads,[(0,meta._HEADERS)])
 
 
 class MetadataTests(unittest.TestCase):

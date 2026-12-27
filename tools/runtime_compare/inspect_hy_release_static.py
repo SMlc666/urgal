@@ -26,8 +26,10 @@ def _need(condition, reason):
         raise _Refused(reason)
 
 
-def _mapped_sections(image):
+def _mapped_sections(image, *, file_size=None):
     invalid = "pe_layout_unverified"
+    bound = len(image) if file_size is None else file_size
+    _need(type(bound) is int and _HEADERS <= len(image) <= bound <= _MAX_FILE, invalid)
     _need(image[:2] == b"MZ" and struct.unpack_from("<I", image, 0x3C)[0] == 0x200, invalid)
     sig, machine, count, _, _, _, opt, flags = _COFF.unpack_from(image, 0x200)
     _need(sig == b"PE\0\0" and machine == 0x14C and count == 8 and opt == 0xE0
@@ -45,7 +47,7 @@ def _mapped_sections(image):
         loaded.append((rva, rva + virtual))
         if not size:
             continue
-        _need(_HEADERS <= offset < offset + size <= len(image), invalid)
+        _need(_HEADERS <= offset < offset + size <= bound, invalid)
         raw.append((offset, offset + size))
         end = rva + min(virtual, size)
         sections.append((rva, end, offset, flags))

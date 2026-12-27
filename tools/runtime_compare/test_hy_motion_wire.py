@@ -57,6 +57,7 @@ class HyMotionWireTests(unittest.TestCase):
         from test_hy_title_explore import HyExplorerBootstrapTests
         test=HyExplorerBootstrapTests("test_expanded_config_audio_preserves_cold_pair_guard_and_independent_media_domains")
         ini=Mock()
+        ini.review_musicu_paint_code.return_value={"status":"unavailable"}
         opened=[]
         def right_factory(*args,**kwargs):
             self.assertEqual(ini.ready.call_count,len(opened)+1)
@@ -88,6 +89,8 @@ class HyMotionWireTests(unittest.TestCase):
                        opening_skip=True,control_drag=True,audio_starts=True,logical_motion=True,expanded_exploration=True)
         self.assertNotIn("failure",result)
         self.assertEqual(result["native"]["media_comparison"],"audio_starts_and_clock_roi_change_only")
+        self.assertEqual(result["native"]["rhythm_paint_code"],{"status":"unavailable"})
+        ini.review_musicu_paint_code.assert_called_once_with()
         self.assertEqual(code,2)
 
     @unittest.skipUnless(shutil.which("node"), "generated native hook controls need Node")

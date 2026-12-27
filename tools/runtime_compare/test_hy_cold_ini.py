@@ -54,6 +54,51 @@ class ColdReplayIniTests(unittest.TestCase):
         self.assertEqual(scope.finish(True), "unchanged")
         self.assertFalse(list(self.game.glob(".urgal-cold-ini-*")))
 
+    def test_code_review_only_existing_verified_stage_before_pair(self):
+        import inspect_hy_metadata_static as metadata
+        scope=self.scoped()
+        result={"status":"static_review","paint":"unverified"}
+        decoder=lambda *_: ""
+        def review(stream,size,seen_decoder):
+            self.assertEqual(Path(stream.name),self.exe)
+            self.assertEqual(stream.mode,"rb")
+            self.assertEqual(size,len(UNRELATED))
+            self.assertIs(seen_decoder,decoder)
+            return result
+        with patch.object(metadata,"rhythm_paint_decoder",return_value=decoder) as factory, \
+             patch.object(metadata,"inspect_rhythm_paint_code",side_effect=review) as worker:
+            self.assertEqual(scope.review_musicu_paint_code(),result)
+            factory.assert_called_once_with(self.exe)
+            self.assertEqual(scope.review_musicu_paint_code(),{"status":"unavailable"})
+            self.assertEqual(worker.call_count,1)
+            scope.begin()
+            self.assertEqual(scope.review_musicu_paint_code(),{"status":"unavailable"})
+            self.assertEqual(worker.call_count,1)
+            scope.finish(True)
+            scope=self.scoped()
+            changed=self.game/"changed"
+            changed.write_bytes(UNRELATED);os.replace(changed,self.exe)
+            self.assertEqual(scope.review_musicu_paint_code(),{"status":"unavailable"})
+            self.assertEqual(worker.call_count,1)
+        self.assertEqual(self.ini.read_bytes(),FULL)
+
+    def test_changed_technical_file_during_review_refuses_scalar(self):
+        import inspect_hy_metadata_static as metadata
+        scope=self.scoped()
+        def mutate(*_):
+            self.exe.write_bytes(UNRELATED+b"gen")
+            return {"status":"static_review","paint":"unverified"}
+        with patch.object(metadata,"inspect_rhythm_paint_code",side_effect=mutate):
+            self.assertEqual(scope.review_musicu_paint_code(),{"status":"unavailable"})
+
+    def test_optional_technical_worker_failure_never_poisons_valid_pair(self):
+        import inspect_hy_metadata_static as metadata
+        scope=self.scoped()
+        with patch.object(metadata,"inspect_rhythm_paint_code",side_effect=RuntimeError("private decoder error")):
+            self.assertEqual(scope.review_musicu_paint_code(),{"status":"unavailable"})
+        scope.begin()
+        self.assertEqual(scope.finish(True),"unchanged")
+
     def test_actual_scope_wrapper_resets_only_after_owned_close(self):
         scope = self.scoped()
         profile = explorer.title_profile("1" * 40, control_identity=True)
