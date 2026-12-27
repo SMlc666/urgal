@@ -1832,6 +1832,53 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                             sessions[0].receiver.join(timeout=3)
                             if not proc.stdin.closed:proc.stdin.close()
                             if not proc.stdout.closed:proc.stdout.close()
+    def test_native_rhythm_view_only_empty_partial_catalog(self):
+        ready = {"scene": "rhythm_ready", "selection": "SR02"}
+        payload = dict(generation=2, candidates=[], catalog_complete=False, state=ready)
+        self.assertEqual(adapter._control_offer(payload), payload)
+        for bad in ({**payload, "catalog_complete": True},
+                    {**payload, "candidates": ["tmusicunit.synthetic_key"]},
+                    {**payload, "state": {"scene": "rhythm_ready", "selection": "none"}},
+                    {**payload, "state": {"scene": "title", "selection": "none"}}):
+            with self.subTest(bad=bad), self.assertRaises(Refused):
+                adapter._control_offer(bad)
+
+    @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
+    def test_raw_shared_explorer_ordinary_play_reaches_partial_rhythm(self):
+        from hashlib import sha256
+        from test_compare import _stage_hy_fixture
+        self.godot = Path(os.environ["URGAL_GENERATED_CHANNEL_GODOT"]).resolve(strict=True)
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        title, selector, playing = ("title", "none"), ("song_select", "SR01"), ("rhythm_ready", "SR01")
+        free, play = "ttitlemenu.btnfreeplay", "tsongselectmenu.btnplay"
+        # Generated native wire fixture, independent of the actual Godot
+        # player's ordinary pointer, synthetic chart/audio and CPU submission.
+        offers = {title: {free: selector}, selector: {play: playing}, playing: {}}
+        native, ports = [], []
+        @contextmanager
+        def left():
+            rpc = GeneratedControlRPC(offers)
+            native.append(rpc)
+            with self.session(rpc) as session:
+                yield session
+        with _stage_hy_fixture(self, system="identity_full") as (project, game):
+            source = sha256((game / "FixtureRuntime.exe").read_bytes()).hexdigest()
+            @contextmanager
+            def right():
+                with hy_port.start_hy_authored_control_identity_port(self.godot, self.profile, game,
+                        port_tree=self.profile["right"]["fingerprint"], dfm_source_sha=source, project=project) as port:
+                    ports.append(port)
+                    yield port
+            report = explore(self.profile, left, right, max_depth=2, max_edges=2,
+                             prepare_right_first=True, continuous=True, report_extra_actions=True,
+                             prune_unpaired_actions=True)
+        self.assertEqual({edge["path"] for edge in report["results"] if edge.get("action_window_status") == "pass"},
+                         {(free,), (free,play)}, report)
+        self.assertEqual(report["status"], "not_run", report)  # No playable-note catalog or visual parity assertion.
+        self.assertIn([free,play], [rpc.clicks for rpc in native])
+        for port in ports:
+            port.verify_retained_close()
+            self.assertEqual(port.proc.returncode,0)
 
     @unittest.skipUnless(os.environ.get("URGAL_GENERATED_CHANNEL_GODOT"), "generated live Godot required")
     def test_raw_shared_explorer_native_contract_all_local_config_controls(self):

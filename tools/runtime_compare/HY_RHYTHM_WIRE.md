@@ -552,3 +552,59 @@ class/handler anchors, orphan/truncated DFM, explicit parent and method
 aliases, unrelated embedded strings, unknown/malformed values, and
 incorrect opcode/target or count-write shape before any authorized stock
 run.
+
+### Live raw-catalog rhythm successor (partial)
+
+Exact PE SHA-256 `2acc9a82f7b766919f6416f69665be12a43723286696c76fc9cb13be8b64337f`.
+TMusicUnit VMT `589A78`, size `4D10`, published RTTI fields `MusicPanel` +50,
+`BGPanel` +54, `SheetP` +A8, `GClef` +118 all THyRGBPanel VMT `5C9D20`;
+published `SheetPDraw` `43F17C`, `BGPanelDraw` `44028C`. `421DD1..421DEA`
+registers normal update `43E6C4` with actual unit; `41B6A5` invokes the
+supervisor's code/data pair +480/+484, delivered ticks in EDX. Active
+Perform is +135=3; +238=0 is the native Free Play archive role, and
+`438718..438761` copies the ordinary selector's four-byte public song ID
+at +229. No note or chart data is required to recognize this state.
+
+The original raw adapter may expose `rhythm_ready` only for the same live
+front typed owner, active MusicPanel and an active SheetP member of that
+panel, continuously belonging to its owned ordinary pump. The closed
+normal update precedes the actual canvas compose `41A21E -> 4DB194` into
+Hypatia's same locked 640x480 scratch at +31C, and the ordinary published
+SheetPDraw TMethod is called through `4D4DF4` (return `4D4DFA`, EAX owner,
+EDX Sender, ECX same scratch); these nested callbacks and the compose must
+return successfully. A fresh stable view requires one closed update/paint
+witness from the same ordinary pump as its private entry candidate. A
+normal no-dirty pump remains pending within the existing host deadline;
+wrong lifetime, phase, modal, receiver, failed/unclosed paint or changed
+owner cannot satisfy it. No two consecutive dirty paints are required. Empty candidates are permitted only in
+this demonstrated rhythm state and remain **catalog_complete:false**.
+No keyboard note action, scoring, frame equality or physical presentation
+is established. The existing right ordinary playing owner and actual CPU
+submission independently provide this successor. The generated route is
+an input/control test, not a real original run.
+
+All optional rhythm update/compose/SheetP observers must attach and flush
+before the partial view can be admitted. Anchor, attachment or flush failure
+disables all of them and attempts to detach partial listeners; even a failed
+detach remains inert. The ordinary menu catalog and its existing proven
+callback acceptance remain unchanged. Generated controls exercise the real
+ordinary button bridge with every optional installation failure, and explicitly
+reject a stale partial rhythm callback.
+
+Additional exact static visual distinctions (not asserted by this
+semantic successor): `43F108` maps judgment to phase = 2*tier, resets
++1C08 only on phase change; `43F128` consumes each delivered logical tick
+and moves +200 one phase toward 2 each four ticks. `43EE74` compares
++200 desired with +204 prepared; writes GClef backing (+118->+5C) only
+when phase changed using +1FC input and centered 48+8p by 120+20p scaling;
+invalidates via `4D63A4` before assigning +204. Its actual generic render
+continues through `4DA13C`, which calls the panel virtual +78 at `4DA5E2`;
+for ordinary non-OnDraw color-key backing, `4DA7C5..4DA828` uses panel+5C
+and the actual keyed blitter. This is not proof of a particular painted
+clef pose. Native `441792` draw-list commit precedes +18 draw-state decrement
+and may differ from post-Perform state; never infer paint from updated
+logical phase alone. See HY_MUSICU_BACKDROP_EVIDENCE.md for distinct
+upper-plane BGPIC/BGANIM/CHAR semantics: `44007C` advances current/outgoing
+records and +24C4 fade-step/+24C8 elapsed, alpha 8*floor(elapsed/step) to
+128, terminal copy/retirement. `44028C` copies BGPanel+5C at `440317`.
+The pinned corpus's inactive timed top-plane behavior remains unverified.

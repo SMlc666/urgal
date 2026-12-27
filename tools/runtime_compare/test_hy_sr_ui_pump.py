@@ -22,6 +22,7 @@ const fs = require('fs'), vm = require('vm');
 const sample = JSON.parse(fs.readFileSync(0, 'utf8'));
 const cells = new Map(), out = {sites:[], messages:[]};
 let tear, hook, click, controlClick, controlMove, storyRelease, vmDispatch, timerId=0, clock=10000;
+const rhythmHooks=new Map();
 if (sample.traceReads) out.reads=[];
 const timers = new Map();
 function load(rows) {
@@ -47,7 +48,15 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
     Interceptor:{attach(at, callbacks){
         const site=at.toUInt32();
         out.sites.push(site);
-        if (site===0x436acc) {
+        if ([0x43e6c4,0x4db194,0x43f17c].includes(site) && sample.rhythmView) {
+            if (sample.rhythmFault==='attach_throw' && site===0x4db194) throw Error('private optional rhythm attach');
+            if (sample.rhythmFault==='attach_null' && site===0x43f17c) return null;
+            rhythmHooks.set(site,callbacks);
+            return {detach(){
+                if(sample.rhythmFault==='detach_throw' && site===0x43e6c4) throw Error('private optional rhythm detach');
+                rhythmHooks.delete(site);
+            }};
+        } else if (site===0x436acc) {
             storyRelease=callbacks;
         } else if (site===0x424b14) {
             vmDispatch=callbacks;
@@ -67,6 +76,8 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
         }
         return {};
     },flush(){
+        if (sample.rhythmView && !controlClick && rhythmHooks.size && ['flush_throw','detach_throw'].includes(sample.rhythmFault))
+            throw Error('private optional rhythm flush');
         if ((sample.pumpFlushThrows && hook) || (sample.clickFlush && click)) throw Error('private flush error');
     }},
     Process:{platform:sample.platform,arch:sample.arch,
@@ -84,6 +95,7 @@ vm.runInNewContext((sample.pairedInstall && !sample.missingProbe ? probe() + '\n
     + (sample.retainedNatural ? '\n' + probe() : '')
     + (sample.controls ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_control_catalog.js'),'utf8') : '')
     + (sample.controlProjection ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_semantic_profile.js'),'utf8') : '')
+    + (sample.rhythmView ? '\n'+fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_rhythm_view.js'),'utf8') : '')
     + (sample.story ? ['hy_sr_story_wait.js','hy_sr_dispatch.js'].map(name=>'\n'+fs.readFileSync(
         process.argv[1].replace('hy_sr_ui_pump.js',name),'utf8')).join('') : ''), scope);
 if (sample.missingSelectorKey) vm.runInNewContext('hySrSelectorKeyWitness = undefined', scope);
@@ -2308,8 +2320,8 @@ class HyControlCatalogTests(unittest.TestCase):
     _third_hit = ((ROOT+0x58,u32(FORM_PANEL_B)), (FORM_PANEL_B+0x58,u32(CTRL_ON_B)),
                   (HYP+0x32c,u32(51)), (HYP+0x330,u32(48)))
 
-    def run_controls(self, *steps, rows=(), projection=False):
-        return run(*steps, controls=True, controlProjection=projection, rows=_ctl_sample()+list(rows))
+    def run_controls(self, *steps, rows=(), projection=False, **settings):
+        return run(*steps, controls=True, controlProjection=projection, rows=_ctl_sample()+list(rows), **settings)
 
     def watch(self, *, id='tfixturea.beta'):
         return (_ctl_rpc('requestControlView'), _ctl_pump(), _ctl_rpc('controlView'),
@@ -2482,6 +2494,23 @@ class HyControlCatalogTests(unittest.TestCase):
                     {'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
                      'host_attributed':False,'successor':'unobserved'}],got)
                 self.assertEqual(got['messages'],[])
+
+    def test_optional_rhythm_install_failure_preserves_existing_native_menu_receipt(self):
+        init,watch,hover,held,clear,down,up,_=self._held_title_episode("chain")
+        pins=[(address,list(bytes.fromhex(code))) for address,code in (
+            (0x43e6c4,'558bec83c4c45356578bfa8bd8'),
+            (0x4db194,'558bec81c404feffff5356578955908bd8'),
+            (0x43f17c,'558bec81c45cffffff535657894df48955f8'),
+            (0x41b6a5,'ff9380040000'),(0x41a21e,'e8710f0c00'),(0x4d4df4,'ff9340010000'))]
+        pins.append((0x5c9d20+0x78,u32(0x4d4dc4)))
+        for fault in ("wrong_anchor","attach_throw","attach_null","flush_throw","detach_throw"):
+            with self.subTest(fault=fault):
+                rows=init+pins+([(0x41a21e,[0])] if fault=="wrong_anchor" else [])
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,up,
+                    _ctl_rpc('controlClickResult'),rows=rows,projection=True,rhythmView=True,rhythmFault=fault)
+                self.assertTrue(got['ready'],got)
+                self.assertEqual(got['returns'][-1],{'id':'ttitlemenu.btnstart','generation':1,
+                    'status':'native_click_observed','host_attributed':False,'successor':'unobserved'},got)
 
     def test_held_pumps_cannot_create_or_retain_a_stale_or_foreign_hover(self):
         init,watch,hover,held,clear,down,up,input_pump=self._held_title_episode()

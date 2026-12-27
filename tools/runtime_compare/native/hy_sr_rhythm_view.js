@@ -1,0 +1,181 @@
+'use strict';
+
+// A partial semantic successor, not a score, chart, input, or pixel oracle.
+// Only the ordinary owned pump can close a live TMusicUnit update/compose.
+function hySrRhythmView() {
+    const UNIT = 0x589a78, PANEL = 0x5c9d20;
+    const UPDATE = 0x43e6c4, COMPOSE = 0x4db194, SHEET = 0x43f17c;
+    let visit = null, last = null, ready = false;
+    const s32 = p => u32(p) | 0;
+    const reg = (inv, name) => inv.context[name].toUInt32();
+    const ret = inv => inv.returnAddress.toUInt32();
+    const equal = (a,b) => !!a && !!b && a.length === b.length && a.every((x,i)=>x===b[i]);
+    const exact = (p,hex) => {
+        const v = new Uint8Array(ptr(p).readByteArray(hex.length/2));
+        return v.length === hex.length/2 && v.every((b,i)=>b===parseInt(hex.slice(i*2,i*2+2),16));
+    };
+    function children(parent) {
+        const begin=u32(parent+0x34), end=u32(parent+0x38), n=end-begin;
+        if (n<0 || n>768 || n%4 || (n && !data(begin,n))) return null;
+        const result=[];
+        for (let p=begin;p<end;p+=4) {
+            const child=u32(p);
+            if (!data(child,0x30) || u32(child+0x2c)!==parent || child===parent || result.includes(child)) return null;
+            result.push(child);
+        }
+        return result;
+    }
+    function sample(ctx) {
+        try {
+            const {owner,hyp,thread}=ctx;
+            if (!typed(owner,OWNER_TYPE,0x3c) || owner!==boundGlobal(OWNER_SLOT,OWNER_GLOBAL)
+                || !typed(hyp,0x58369c,0x508) || hyp!==boundGlobal(HYP_SLOT,HYP_GLOBAL)
+                || !Number.isInteger(thread) || thread<=0 || u32(owner+8)!==thread || u8(owner+0xc)!==0
+                || u8(owner+0x34)!==0 || ![2,4].includes(u8(hyp+0x2d8)) || u32(hyp+0x388)) return null;
+            const unit=boundGlobal(0x5dc750,0x5882d0), root=u32(hyp+0x4d8), window=u32(hyp+0x14c);
+            if (!window || !typed(unit,UNIT,0x4d10) || u8(unit+0x135)!==3 || u32(unit+0x238)!==0
+                || u32(hyp+0x480)!==UPDATE || u32(hyp+0x484)!==unit
+                || !typed(root,PANEL,0x148) || !active(root) || u32(root+0x2c)) return null;
+            // The selected four-byte public song ID is the same selection
+            // namespace as the ordinary selector. Never inspect the chart.
+            const selection=String.fromCharCode(...Array.from({length:4},(_,i)=>u8(unit+0x229+i)));
+            if (!/^SR(?:0[1-9]|1[0-9]|20)$/.test(selection)) return null;
+            const members=children(root), panel=u32(unit+0x50), sheet=u32(unit+0xa8);
+            if (!members || !typed(panel,PANEL,0x148) || !active(panel) || !members.includes(panel)
+                || members.slice(members.indexOf(panel)+1).some(p=>u8(p+0x24)!==0 && u8(p+0x25)!==0)
+                || !typed(sheet,PANEL,0x148) || sheet===panel || u32(sheet+0x140)!==SHEET || u32(sheet+0x144)!==unit) return null;
+            // Validate active membership up the actual live parent chain;
+            // a detached/stale SheetP with the right RTTI is not a view.
+            const chain=[];
+            for (let p=sheet;p!==panel;) {
+                if (chain.length>=12 || !data(p,0x78) || !active(p) || chain.includes(p)) return null;
+                chain.push(p);
+                const parent=u32(p+0x2c);
+                if (!data(parent,0x78) || !children(parent)?.includes(p)) return null;
+                p=parent;
+            }
+            const scratch=u32(hyp+0x31c), backing=u32(sheet+0x5c);
+            if (!data(scratch,0x50) || !data(backing,0x50) || scratch===backing
+                || u8(backing+0x34)!==1 || !u32(backing+0x38) || !u32(backing+0x3c)
+                || !u32(sheet+0x70) || !u32(sheet+0x74)) return null;
+            return {root,window,unit,panel,sheet,scratch,selection,
+                witness:[owner,hyp,thread,window,root,panel,unit,sheet,backing,scratch,selection,...chain]};
+        } catch (_) { return null; }
+    }
+    const live = p => !!p && equal(p.sample?.witness,sample(p.ctx)?.witness);
+    const invalidate = () => { visit=null; last=null; };
+    function guard(f) { return function(value) {
+        if (!ready) return;
+        try { f.call(this,value); } catch (_) { if (visit) visit.bad=true; }
+    }; }
+    function updateEnter() {
+        const p=visit;
+        if (!p?.sample) return;
+        if (p.bad || p.update || p.updating || ret(this)!==0x41b6ab || this.threadId!==p.ctx.thread
+            || reg(this,'eax')!==p.sample.unit || reg(this,'edx')>0x7fffffff || !live(p)) { p.bad=true; return; }
+        this.proof=p; p.updating=true;
+    }
+    function updateLeave() {
+        const p=this.proof;
+        if (!p || p!==visit) return;
+        p.updating=false;
+        if (p.bad || this.threadId!==p.ctx.thread || !live(p)) { p.bad=true; return; }
+        p.update=true;
+    }
+    function composeEnter() {
+        const p=visit;
+        if (!p?.sample || ret(this)!==0x41a223 || !p.update) return;
+        const {hyp,thread}=p.ctx, {root,scratch}=p.sample, fp=reg(this,'ebp');
+        if (p.bad || p.compose || this.threadId!==thread || !live(p) || reg(this,'eax')!==root
+            || reg(this,'edx')!==scratch || !data(fp-0xa4,0xa8) || u32(fp-0x98)!==hyp
+            || u32(fp-0xa4)!==scratch || u8(scratch+0x34)!==1 || u8(scratch+0x42)===1
+            || u8(scratch+0x43)!==1 || !u32(scratch+0x44)
+            || u32(scratch+0x38)!==640 || u32(scratch+0x3c)!==480) { p.bad=true; return; }
+        this.proof={p,done:false}; p.compose=this.proof;
+    }
+    function composeLeave(rv) {
+        const proof=this.proof, p=proof?.p;
+        if (!p || p!==visit) return;
+        if (p.compose!==proof || p.bad || proof.staff || this.threadId!==p.ctx.thread
+            || (rv.toUInt32()&255)!==1 || !live(p)) { p.bad=true; return; }
+        p.compose=null;
+        if (proof.done) p.draw=true;
+    }
+    function sheetEnter() {
+        const p=visit, c=p?.compose;
+        if (!c) return;
+        const {unit,sheet,scratch}=p.sample, sp=reg(this,'esp');
+        if (p.bad || c.staff || this.threadId!==p.ctx.thread || ret(this)!==0x4d4dfa
+            || reg(this,'eax')!==unit || reg(this,'edx')!==sheet || reg(this,'ecx')!==scratch
+            || !live(p) || !data(sp,28)) { p.bad=true; return; }
+        const [h,w,sy,sx,dy,dx]=Array.from({length:6},(_,i)=>s32(sp+4+4*i));
+        if (w<1 || w>640 || h<1 || h>480 || [sx,sy,dx,dy].some(v=>Math.abs(v)>640)
+            || sx>=u32(sheet+0x70) || sy>=u32(sheet+0x74) || sx+w<=0 || sy+h<=0) { p.bad=true; return; }
+        this.proof=c; c.staff=true;
+    }
+    function sheetLeave(rv) {
+        const c=this.proof;
+        if (!c || visit?.compose!==c) return;
+        c.staff=false;
+        if (this.threadId!==c.p.ctx.thread || (rv.toUInt32()&255)!==1 || !live(c.p)) { c.p.bad=true; return; }
+        c.done=true;
+    }
+    return {
+        install() {
+            if (ready) return false;
+            const hooks=[];
+            try {
+                if (!exact(UPDATE,'558bec83c4c45356578bfa8bd8')
+                    || !exact(COMPOSE,'558bec81c404feffff5356578955908bd8')
+                    || !exact(SHEET,'558bec81c45cffffff535657894df48955f8')
+                    || !exact(0x41b6a5,'ff9380040000') || !exact(0x41a21e,'e8710f0c00')
+                    || !exact(0x4d4df4,'ff9340010000') || u32(PANEL+0x78)!==0x4d4dc4) return false;
+                for (const [address,enter,leave] of [[UPDATE,updateEnter,updateLeave],[COMPOSE,composeEnter,composeLeave],[SHEET,sheetEnter,sheetLeave]]) {
+                    const listener=Interceptor.attach(ptr(address),{onEnter:guard(enter),onLeave:guard(leave)});
+                    if (!listener) throw Error();
+                    hooks.push(listener);
+                }
+                Interceptor.flush();
+                ready=true;
+                return true;
+            } catch (_) {
+                // Optional observation never blocks the previously working
+                // menu catalog. A partially installed callback remains
+                // inert even if its cleanup itself cannot detach.
+                ready=false; invalidate();
+                for (const hook of hooks) {
+                    try { hook.detach(); } catch (_) { /* disabled */ }
+                }
+                return false;
+            }
+        },
+        begin(ctx) {
+            if (!ready) return null;
+            if (visit) invalidate();
+            last=null;  // No preceding pump's paint can satisfy a new view.
+            const s=sample(ctx);
+            if (!s) return null;
+            return visit={ctx,sample:s,bad:false,update:false,updating:false,compose:null,draw:false};
+        },
+        close(p,thread) {
+            if (!ready || !p || p!==visit) { invalidate(); return false; }
+            visit=null;
+            const current=sample(p.ctx), stable=!p.bad && p.ctx.thread===thread && !p.updating
+                && !p.compose && equal(p.sample.witness,current?.witness);
+            last=stable && p.update && p.draw ? current : null;
+            return stable; // Missing dirty paint is pending; a failed actual receipt is not.
+        },
+        invalidate,
+        qualifies(ctx) { return ready && !!sample(ctx); },
+        current(ctx,witness) {
+            const s=ready && sample(ctx);
+            return !!s && equal(s.witness,witness);
+        },
+        read(ctx, pending=false) {
+            if (!ready) return null;
+            const s=sample(ctx), proof=pending && visit && !visit.bad ? visit.sample : last;
+            if (!equal(proof?.witness,s?.witness)) return null;
+            return s;
+        }
+    };
+}
