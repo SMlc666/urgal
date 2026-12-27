@@ -2444,6 +2444,88 @@ class HyControlCatalogTests(unittest.TestCase):
             _ctl_rpc('controlHit',1), _ctl_pump(clicks=(_ctl_click(),)), _ctl_rpc('controlClickResult'))
         self.assertEqual(got['returns'][-2:],[False,None])
 
+    def _held_title_episode(self, shape='chain'):
+        _, init = self.animated_title()
+        path=(ROOT,PANEL,MENU,START)
+        route=tuple((p+0x58,u32(child)) for p,child in zip(path,path[1:]))
+        capture=tuple((p+0x54,u32(child)) for p,child in zip(path,path[1:]+(0,))) if shape=='chain' else tuple(
+            (p+0x54,u32(START)) for p in path+(FREE,))
+        held=capture+((START+0x51,[1]),)
+        clear=tuple((p+0x54,u32(0)) for p in path+(FREE,))+((START+0x51,[0]),)
+        watch=(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),
+               _ctl_rpc('watchControlClick',1,'ttitlemenu.btnstart'),_ctl_pump(),_ctl_rpc('controlPoint',1))
+        hover=_ctl_pump(moves=(_ctl_move(70,51,between=route),))
+        def input_pump(kind, *, between=(), clicks=(), moves=()):
+            # Ordinary event queue record; the generated fixture runs the
+            # actual pinned pump observer at entry and at closed return.
+            return _ctl_pump((HYP+0x360,u32(RELEASE)),(HYP+0x388,u32(1)),
+                (RELEASE,[kind]),(RELEASE+4,u32(70)),(RELEASE+8,u32(51)),
+                between=between+((HYP+0x388,u32(0)),),clicks=clicks,moves=moves)
+        down=input_pump(1,between=held)
+        # Ordinary release clears capture and pressed state before the actual
+        # native button Click wrapper calls the common bridge.
+        up=input_pump(2,clicks=(_ctl_click(START,before=clear),))
+        return init,watch,hover,held,clear,down,up,input_pump
+
+    def test_fresh_native_hover_survives_separate_down_and_held_pumps_until_release(self):
+        # Pinned native closure is the observed receipt, not a host claim.
+        # Reproduce #687's ordinary held interval (the host waits 35ms).
+        # Both full native capture layouts are already documented by the
+        # independent title receipt producer; neither is a new hover.
+        for shape in ('chain','flat'):
+            with self.subTest(shape=shape):
+                init,watch,hover,held,clear,down,up,_ = self._held_title_episode(shape)
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,
+                    _ctl_rpc('controlHit',1),_ctl_rpc('controlClickResult'),_ctl_pump(),{'advance':35},_ctl_pump(),
+                    _ctl_rpc('controlHit',1),up,_ctl_rpc('controlClickResult'),rows=init,projection=True)
+                self.assertEqual(got['returns'][-5:],[True,False,None,False,
+                    {'id':'ttitlemenu.btnstart','generation':1,'status':'native_click_observed',
+                     'host_attributed':False,'successor':'unobserved'}],got)
+                self.assertEqual(got['messages'],[])
+
+    def test_held_pumps_cannot_create_or_retain_a_stale_or_foreign_hover(self):
+        init,watch,hover,held,clear,down,up,input_pump=self._held_title_episode()
+        # Even an exact held path, pressed flag and selected hit fields
+        # do not create an ordinary generation-scoped queued move receipt.
+        stale=((ROOT+0x58,u32(PANEL)),(PANEL+0x58,u32(MENU)),(MENU+0x58,u32(START)))
+        no_move=self.run_controls(*watch,_ctl_pump(between=stale),down,
+            _ctl_rpc('controlHit',1),up,_ctl_rpc('controlClickResult'),rows=init,projection=True)
+        self.assertEqual(no_move['returns'][-2:],[False,None],no_move)
+        # A stale selected +58 route is never enough for a foreign capture,
+        # a partial or mixed capture, a missing down flag or changed hover.
+        cases=(('foreign_capture',((ROOT+0x54,u32(FREE)),)),
+               ('partial_capture',((MENU+0x54,u32(0)),)),
+               ('mixed_capture',((ROOT+0x54,u32(START)),)),
+               ('missing_down',((START+0x51,[0]),)),
+               ('changed_route',((MENU+0x58,u32(FREE)),)))
+        for label,change in cases:
+            with self.subTest(label=label):
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),
+                    input_pump(1,between=held+change),_ctl_rpc('controlHit',1),
+                    up,_ctl_rpc('controlClickResult'),rows=init,projection=True)
+                self.assertEqual(got['returns'][-3:],[True,False,None],got)
+        # Any later different root move revokes the existing grant even
+        # when the selected button is still held. A captured input that
+        # ends without a real bridge cannot license a later bridge either.
+        flat=tuple((p+0x54,u32(START)) for p in (ROOT,PANEL,MENU,START,FREE))
+        for intermediate in (_ctl_pump(moves=(_ctl_move(69,51),)),_ctl_pump(between=clear),
+                             _ctl_pump(between=flat),
+                             _ctl_pump(between=((START+0xc,u32(99)),))):
+            with self.subTest(intermediate=intermediate):
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,
+                    intermediate,up,_ctl_rpc('controlClickResult'),rows=init,projection=True)
+                self.assertEqual(got['returns'][-2:],[True,None],got)
+        # A foreign capture or selected route at actual release-pump entry
+        # must revoke the lease even if restored before the bridge itself.
+        for change,restore in (((ROOT+0x54,u32(FREE)),()),
+                               ((MENU+0x58,u32(FREE)),((MENU+0x58,u32(START)),))):
+            with self.subTest(release_entry=change):
+                altered=dict(up,rows=list(up['rows'])+[change],controlClicks=[
+                    _ctl_click(START,before=clear+restore)])
+                got=self.run_controls(*watch,hover,_ctl_rpc('controlHit',1),down,
+                    altered,_ctl_rpc('controlClickResult'),rows=init,projection=True)
+                self.assertEqual(got['returns'][-2:],[True,None],got)
+
     def test_wrong_sender_stack_thread_or_unclosed_receipt(self):
         for event in (
             _ctl_click(START), _ctl_click(thread=18), _ctl_click(caller=0x4d88d3),

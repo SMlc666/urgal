@@ -419,6 +419,29 @@ or input submitted by this producer. Only the requested distinct
 Sender/receiver/field/method on the ordinary release stack with closed
 bridge and pump yields `native_click_observed`.
 
+A real down and its unretried up can occur in distinct native pumps. A
+closed held pump is neither a fresh hover nor an idle miss. Preserve only
+an already certified same-generation hover internally while its selected
+path remains complete: either the established child-by-child `+54`
+capture with empty leaf, or the established all-selected-path-links-to-
+leaf flat capture, with the actual leaf's pressed byte `+51` set, the
+same `+58` selected path and typed binding. The separate story WAIT's
+ordinary MouseDown/VM receipt is unchanged. A partial, mixed, foreign,
+changed or ended capture without its release
+bridge revokes the internal hit. A later differing root move still
+revokes it. `controlHit` remains false during the hold; a hold cannot
+create a new hit or authorize another press. Recheck an observed held
+shape at the next pump entry, permitting the pending up record; a foreign
+shape restored before the bridge is not admitted. Normal release can clear
+the pressed/capture fields before entering the existing exact native click
+bridge; its entry, return, selected sender and enclosing close remain
+mandatory. The real #687 run skipped all seven openings but reported six
+button receipt timeouts. The former clearing of an established hover
+when the route returned the held (`null`) sentinel reproduces this
+failure in the generated native pump harness with a separately closed
+Down, held pumps, and a normal later Release in both capture layouts.
+The actual game requires a fresh rerun of this correction.
+
 The **existing** `controlPoint(generation[,waitMs])` returns null while the current
 arm is pending, the unchanged point/window grant on a closed valid arm,
 or just `{generation, refused}` if the native gate **retired that exact
