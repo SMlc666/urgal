@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import sys
+from time import monotonic
 
 MAX_BYTES = 8192
 MAX_STEPS = 1024
@@ -705,7 +706,8 @@ def _explore_action(profile, sessions, views, action, *, observe, event_counts=N
 def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, max_depth=MAX_EXPLORE_DEPTH,
             prepare_right_first=False, report_event_counts=False, report_extra_actions=False,
             continuous=False, aligned_payload_keys=None, unverified_payload_fields=None, prune_unpaired_actions=False,
-            optional_event_domains=None, ordered_event_domains=()):
+            optional_event_domains=None, ordered_event_domains=(), fair_branches=False,
+            time_budget_seconds=None, frontier_hints=()):
     """Discover and compare a bounded original-led action tree.
 
     Only a trusted local harness calls this API. The factories return context
@@ -815,9 +817,32 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
     Pruned paths do not consume execution budget and may leave a sole
     retained successor. New frontier evidence requires successful teardown.
 
+    With fair_branches, visit one child of each independently observed
+    parent at a given depth before spending further sibling attempts on
+    any one parent. The default retains historical FIFO order. The
+    optional frontier_hints tuple may contain paths from a prior observed
+    continuation frontier. Hints only change the priority of already
+    freshly discovered entries (their prefixes too); they neither supply
+    an action nor establish a prior checkpoint or a certified result.
+    Every prefix retains the identical ordinary live replay proof.
+
+    time_budget_seconds is an optional bounded monotonic start budget,
+    not a process timeout: stop before opening the next pair or issuing
+    another replay/retained action when it expires. Finish the in-flight
+    action and its required teardown; an interrupted prefix replay has
+    no new result or checkpoint. Unvisited queued paths become
+    time_limit frontier. The caller reserves separate time for its
+    independently bounded adapter operations and cleanup.
     """
     _require(type(max_edges) is int and 0 <= max_edges <= MAX_EXPLORE_EDGES
-             and type(max_depth) is int and 0 <= max_depth <= MAX_EXPLORE_DEPTH, "explore_budget")
+             and type(max_depth) is int and 0 <= max_depth <= MAX_EXPLORE_DEPTH
+             and type(fair_branches) is bool
+             and (time_budget_seconds is None or
+                  type(time_budget_seconds) is int and 1 <= time_budget_seconds <= 3600)
+             and type(frontier_hints) is tuple and len(frontier_hints) <= MAX_EXPLORE_EDGES
+             and all(type(path) is tuple and 0 < len(path) <= max_depth
+                     and all(_match(NAME, name) for name in path) for path in frontier_hints)
+             and len(set(frontier_hints)) == len(frontier_hints), "explore_budget")
     _require(profile["events"].get("action.accepted", {}).get("fields") == {"name": "str"},
              "explore_receipt_schema")
     _require(type(prepare_right_first) is bool, "explore_open_order")
@@ -868,6 +893,10 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
              and len(set(ordered_event_domains)) == len(ordered_event_domains), "explore_media_coverage")
     factories = {"left": start_left, "right": start_right}
     open_order = SIDES[::-1] if prepare_right_first else SIDES
+    deadline = monotonic() + time_budget_seconds if time_budget_seconds is not None else None
+
+    def expired():
+        return deadline is not None and monotonic() >= deadline
 
     def observe(session):
         return _discovery_view(profile, session, include_catalog=report_extra_actions)
@@ -924,6 +953,10 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             if path and checkpoint != checkpoints[()]:
                 return "not_run", {"kind": "replay_changed"}, None
         for step, action in enumerate(path, 1):
+            # A timed-out replay prefix does not fail or certify the queued
+            # descendant. Its original checkpoint was already closed.
+            if expired():
+                return None, None, None
             # The replay prefix remains a proof check, not a new finding.
             counts = event_counts if step == len(path) else None
             status, reason, checkpoint = _explore_action(
@@ -950,6 +983,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
         outcomes = []
         retained_terminal = None
         completed = False
+        stopped_replay = False
         try:
             with ExitStack() as children:
                 sessions = {}
@@ -962,10 +996,11 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     _require(type(session.actions) is dict, "explore_action_registry")
                 event_counts = {} if report_event_counts else None
                 status, reason, checkpoint = fresh_attempt(sessions, path, event_counts)
-                for step in range(extra_edges + 1):
+                stopped_replay = status is None
+                for step in range(0 if stopped_replay else extra_edges + 1):
                     actions = successors(sessions, checkpoint)
                     outcomes.append((path, event_counts, status, reason, checkpoint, actions))
-                    if step == extra_edges or len(path) == max_depth or len(actions[0]) != 1:
+                    if step == extra_edges or len(path) == max_depth or len(actions[0]) != 1 or expired():
                         break
                     action, = actions[0]
                     path += (action,)
@@ -993,7 +1028,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             # A fresh single outcome may only report a terminal refusal after
             # replaying an already sealed prefix; that is not a new checkpoint.
             # Check the actual retained evidence after both contexts have exited.
-            if ((continuous and any(path and checkpoint is not None for path, _, _, _, checkpoint, _ in outcomes))
+            if (stopped_replay or (continuous and any(path and checkpoint is not None for path, _, _, _, checkpoint, _ in outcomes))
                     or (prune_unpaired_actions and any(checkpoint is not None and actions[2]
                                                        for _, _, _, _, checkpoint, actions in outcomes))):
                 try:
@@ -1009,7 +1044,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
                     if retained_terminal is not None:
                         blocked.append(retained_terminal)
                     return blocked
-            return outcomes
+            return None if stopped_replay else outcomes
         except (Refused, OSError) as err:
             reason = {"kind": _explore_error(err)}
             if right_preparation_pending:
@@ -1018,13 +1053,33 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             return [(start_path, None, "not_run", reason, None, ((), 0, ()))]
 
     queue, results, frontier, checkpoints = [()], [], [], {}
+    attempted_parents = Counter()
+    stopped_for_time = False
+
+    def priority(path):
+        # Hints cannot add queue entries. Fair parent counts are only
+        # attempts, not evidence, and do not change attested checkpoints.
+        preferred = any(hint[:len(path)] == path for hint in frontier_hints)
+        return (not preferred, len(path), attempted_parents[path[:-1]] if fair_branches else 0)
+
     segment = []
     while segment or (queue and len(results) <= max_edges):
         if not segment:
-            path = queue.pop(0)
+            if expired():
+                stopped_for_time = True
+                break
+            index = min(range(len(queue)), key=lambda i: priority(queue[i])) if fair_branches or frontier_hints else 0
+            path = queue.pop(index)
             extra_edges = max_edges - len(results) if continuous and not queue else 0
             segment = attempt_segment(path, extra_edges)
+            if segment is None:
+                # We deliberately stopped replay, with no new action
+                # result. Retain the same discovered target in the frontier.
+                queue.insert(index, path)
+                stopped_for_time = True
+                break
         path, event_counts, status, reason, checkpoint, actions = segment.pop(0)
+        attempted_parents[path[:-1]] += 1
         result = {"path": path, "status": status, "first": reason}
         # The owned context managers must also have closed successfully.
         if checkpoint is not None and event_counts:
@@ -1083,7 +1138,7 @@ def explore(profile, start_left, start_right, *, max_edges=MAX_EXPLORE_EDGES, ma
             frontier.extend({"path": child, "kind": "depth_limit"} for child in children)
         elif not segment:
             queue.extend(children)
-    frontier.extend({"path": path, "kind": "edge_limit"} for path in queue)
+    frontier.extend({"path": path, "kind": "time_limit" if stopped_for_time else "edge_limit"} for path in queue)
     statuses = {r["status"] for r in results}
     status = "diff" if "diff" in statuses else "not_run" if frontier or "not_run" in statuses else "pass"
     return {"profile": profile["id"], "status": status, "results": results, "frontier": frontier}

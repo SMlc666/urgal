@@ -105,7 +105,7 @@ on:
         type: boolean
         default: false
       owned_extended_continuation:
-        description: Verify up to sixteen actions in an exact-cache Godot-only story session
+        description: Verify up to sixteen actions in exact-cache Godot-only story, or expand owner-only private-release Hy original-led exploration
         type: boolean
         default: false
       owned_acceptance_timing:
@@ -408,14 +408,16 @@ jobs:
       ((((inputs.profile == 'hy-sr-paired-natural' || inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-title-explore') && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive') ||
       ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-first-dialogue' || inputs.profile == 'entis-yosuga-original-led') && inputs.entis_config_source == 'private-release' && inputs.hy_rhythm_source == 'third')) &&
       inputs.hy_sealed_logs_run_id == 0 && !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace &&
-      !inputs.hy_port_continuous && !inputs.hy_port_rhythm_entry && !inputs.entis_port_continuous && !inputs.owned_acceptance_timing && !inputs.owned_extended_continuation &&
+      !inputs.hy_port_continuous && !inputs.hy_port_rhythm_entry && !inputs.entis_port_continuous && !inputs.owned_acceptance_timing &&
+      (!inputs.owned_extended_continuation || (inputs.profile == 'hy-sr-title-explore' && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive')) &&
       !inputs.hy_title_release_static && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.entis_title_window_entry && !inputs.entis_title_accessibility &&
       (!inputs.entis_title_window_locator || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'private-release' && inputs.hy_rhythm_source == 'third')) &&
       !inputs.entis_compare_continue && !inputs.entis_compare_new_game && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
       (!inputs.hy_port_rhythm_entry || (inputs.hy_port_continuous && !inputs.owned_acceptance_timing && !inputs.owned_extended_continuation)) &&
       (!inputs.owned_acceptance_timing || ((inputs.hy_port_continuous && !inputs.entis_port_continuous) || (inputs.entis_port_continuous && !inputs.hy_port_continuous))) &&
-      (!inputs.owned_extended_continuation || (!inputs.owned_acceptance_timing && ((inputs.hy_port_continuous && !inputs.entis_port_continuous) || (inputs.entis_port_continuous && !inputs.hy_port_continuous)))) &&
+      (!inputs.owned_extended_continuation || (!inputs.owned_acceptance_timing && ((inputs.hy_port_continuous && !inputs.entis_port_continuous) || (inputs.entis_port_continuous && !inputs.hy_port_continuous) ||
+      (inputs.profile == 'hy-sr-title-explore' && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive')))) &&
       (!inputs.entis_port_continuous || inputs.profile == 'entis-yosuga-port-title') &&
       (!inputs.hy_port_continuous || (inputs.profile == 'hy-sr-port-authored-smoke' && inputs.hy_rhythm_source == 'cache' && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
       !inputs.entis_port_continuous && !inputs.hy_title_release_static && !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace &&
@@ -771,11 +773,12 @@ jobs:
             exit 2
           }
           $ownedExtended = $env:OWNED_EXTENDED_CONTINUATION -ceq 'true'
+          $hyLiveExpanded = $ownedExtended -and $hyTitleExplore -and $privateHy -and !$privateEntis -and $env:ENTIS_CONFIG_SOURCE -ceq 'drive'
           if ((![string]::IsNullOrEmpty($env:OWNED_EXTENDED_CONTINUATION) -and $env:OWNED_EXTENDED_CONTINUATION -cnotin @('false', 'true')) -or
               ($ownedExtended -and ($ownedAcceptanceTiming -or
                 !(($hyPortContinuous -and !$entisPortContinuous -and $hyPortSmoke -and $env:HY_PORT_CONTINUOUS_CACHE_EXACT -ceq 'true') -or
-                  ($entisPortContinuous -and !$hyPortContinuous -and $entisPortTitle -and $env:ENTIS_PORT_TITLE_CACHE_EXACT -ceq 'true'))))) {
-            Write-Output 'OWNED_EXTENDED_CONTINUATION=EXACT_CACHE_STORY_ONLY'
+                  ($entisPortContinuous -and !$hyPortContinuous -and $entisPortTitle -and $env:ENTIS_PORT_TITLE_CACHE_EXACT -ceq 'true') -or $hyLiveExpanded)))) {
+            Write-Output 'OWNED_EXTENDED_CONTINUATION=EXACT_CACHE_STORY_OR_PRIVATE_HY_EXPLORER_ONLY'
             exit 2
           }
           $hyPortRhythmEntry = $env:HY_PORT_RHYTHM_ENTRY -ceq 'true'
@@ -784,10 +787,10 @@ jobs:
             Write-Output 'HY_PORT_RHYTHM_ENTRY=EXACT_CACHE_PORT_ONLY'
             exit 2
           }
-          $ownedActionLimit = if ($ownedExtended) { 16 } else { 8 }
+          $ownedActionLimit = if ($ownedExtended -and !$hyLiveExpanded) { 16 } else { 8 }
           $ownedOptions = @()
           if ($ownedAcceptanceTiming) { $ownedOptions += '--owned-acceptance-timing' }
-          if ($ownedExtended) { $ownedOptions += '--owned-extended-continuation' }
+          if ($ownedExtended -and !$hyLiveExpanded) { $ownedOptions += '--owned-extended-continuation' }
           if ($hyPortRhythmEntry) { $ownedOptions += '--owned-rhythm-entry' }
           $entisFromCache = ($firstDialogue -or $entisTitleStatic -or $entisPortTitle -or $env:GAME_PROFILE -ceq 'entis-yosuga-config') -and $env:ENTIS_CONFIG_SOURCE -ceq 'cache'
           $returnFromConfig = $env:ENTIS_RETURN_FROM_CONFIG -ceq 'true'
@@ -1266,7 +1269,9 @@ jobs:
               }
               if ($hyTitleExplore) {
                 if ($privateHy) {
-                  & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec" --control-identities --dismiss-startup-opening
+                  $hyExploreOptions = @('--control-identities', '--dismiss-startup-opening')
+                  if ($hyLiveExpanded) { $hyExploreOptions += '--expanded-exploration' }
+                  & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec" @hyExploreOptions
                   exit $LASTEXITCODE
                 }
                 $references = Join-Path $build 'Release/urgal_hy_first_l_refs.dll'
