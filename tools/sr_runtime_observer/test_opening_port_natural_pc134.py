@@ -201,6 +201,144 @@ class PC134Tests(unittest.TestCase):
                 with self.assertRaisesRegex(Unobserved,f"^{reason}$"):
                     f.observe(proof)
 
+    def test_one_forward_atomic_replacement_needs_an_independent_settled_read(self):
+        # The live 38ms writer is free to rename while the observer is between
+        # its two stats. Force both boundaries using real files and the same
+        # reader; no mocked packet, nonce, sequence, or age.
+        for boundary in ("before_read", "after_read", "opened"):
+            with self.subTest(boundary=boundary), ExitStack() as st:
+                f=GeneratedPause(st)
+                f.write()
+                projection=gate.RoomProjection(f.path,NONCE,wall=f.wall)
+                self.assertEqual(f.gate._wait(projection),(gate.MARKER,4))
+                f.seq+=1
+                f.clock_ms+=1
+                f.write()
+                read=gate.RoomProjection.read
+                calls=0
+
+                def advance():
+                    f.seq+=1
+                    f.clock_ms+=1
+                    f.write()
+
+                def read_during_replace(instance,*args,**kwargs):
+                    nonlocal calls
+                    calls+=1
+                    if calls==1 and boundary=="before_read":
+                        advance()
+                    result=read(instance,*args,**kwargs)
+                    if calls==1 and boundary=="after_read":
+                        advance()
+                    return result
+
+                real_fstat=os.fstat
+                opened_inode=f.path.stat().st_ino
+                collided=False
+
+                def fstat_during_replace(fd):
+                    nonlocal collided
+                    node=real_fstat(fd)
+                    if boundary=="opened" and calls==1 and not collided and node.st_ino==opened_inode:
+                        collided=True
+                        advance()
+                        node=real_fstat(fd)
+                        self.assertEqual(node.st_nlink,0)
+                    return node
+
+                with (patch.object(gate.RoomProjection,"read",read_during_replace),
+                      patch.object(os,"fstat",fstat_during_replace)):
+                    self.assertEqual(f.gate._wait(projection),(gate.MARKER,6))
+                self.assertEqual(calls,2)
+                self.assertEqual(collided,boundary=="opened")
+
+    def test_replacement_does_not_grant_a_malformed_or_unstable_successor(self):
+        # A new inode or newer timestamp alone is not evidence. A valid
+        # independently decoded future state and a stable snapshot are needed.
+        for fault in ("foreign","stale","same_sequence","regressed_sequence",
+                      "different_state","same_inode","continuous"):
+            with self.subTest(fault=fault), ExitStack() as st:
+                f=GeneratedPause(st)
+                f.write()
+                projection=gate.RoomProjection(f.path,NONCE,wall=f.wall)
+                self.assertEqual(f.gate._wait(projection),(gate.MARKER,4))
+                f.seq+=1
+                f.clock_ms+=1
+                f.write()
+                read=gate.RoomProjection.read
+                calls=0
+
+                def replaced(instance,*args,**kwargs):
+                    nonlocal calls
+                    calls+=1
+                    result=read(instance,*args,**kwargs)
+                    if calls==1 or fault=="continuous":
+                        f.seq+=1
+                        f.clock_ms+=1
+                        if fault=="same_inode":
+                            f.path.write_bytes(f"{NONCE} {f.seq} {ROW}".encode())
+                            now=f.wall()
+                            os.utime(f.path,ns=(now,now))
+                        else:
+                            if fault=="same_sequence":
+                                f.seq-=1
+                            elif fault=="regressed_sequence":
+                                f.seq-=2
+                            f.write("wait 210 420 48" if fault=="different_state" else ROW,
+                                    nonce="e"*32 if fault=="foreign" else NONCE,
+                                    age=73 if fault=="stale" else 0)
+                    return result
+
+                with patch.object(gate.RoomProjection,"read",replaced):
+                    with self.assertRaisesRegex(Unobserved,"^natural_pc134_(projection|wait)$"):
+                        f.gate._wait(projection)
+                self.assertEqual(calls,1 if fault in ("same_inode","stale") else 2)
+
+    def test_unlinked_recovery_neither_credits_bad_successor_nor_other_rejected_file(self):
+        for fault in ("foreign","same_sequence","hardlinked"):
+            with self.subTest(fault=fault), ExitStack() as st:
+                f=GeneratedPause(st)
+                f.write()
+                projection=gate.RoomProjection(f.path,NONCE,wall=f.wall)
+                self.assertEqual(f.gate._wait(projection),(gate.MARKER,4))
+                f.seq+=1
+                f.clock_ms+=1
+                f.write()
+                real_fstat=os.fstat
+                opened_inode=f.path.stat().st_ino
+                collided=False
+                read=gate.RoomProjection.read
+                calls=0
+
+                def counted(instance,*args,**kwargs):
+                    nonlocal calls
+                    calls+=1
+                    return read(instance,*args,**kwargs)
+
+                def fstat_during_replace(fd):
+                    nonlocal collided
+                    node=real_fstat(fd)
+                    if not collided and node.st_ino==opened_inode:
+                        collided=True
+                        if fault=="hardlinked":
+                            os.link(f.path,f.run/"hardlink")
+                            node=real_fstat(fd)
+                            self.assertEqual(node.st_nlink,2)
+                        f.seq=4 if fault=="same_sequence" else 6
+                        f.clock_ms+=1
+                        f.write(nonce="e"*32 if fault=="foreign" else NONCE)
+                        if fault!="hardlinked":
+                            node=real_fstat(fd)
+                            self.assertEqual(node.st_nlink,0)
+                    return node
+
+                with (patch.object(gate.RoomProjection,"read",counted),
+                      patch.object(os,"fstat",fstat_during_replace)):
+                    with self.assertRaisesRegex(Unobserved,"^natural_pc134_projection$"):
+                        f.gate._wait(projection)
+                self.assertTrue(collided)
+                self.assertEqual(calls,1 if fault=="hardlinked" else 2)
+
     def test_start_proof_is_exact_one_use_and_not_available_before_end_or_from_direct_take(self):
         for fault in ("before_end","direct_take","spoofed","unbound"):
             with self.subTest(fault=fault), ExitStack() as st:
