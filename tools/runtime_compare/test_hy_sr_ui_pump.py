@@ -24,6 +24,7 @@ const cells = new Map(), out = {sites:[], messages:[]}, audioHooks = new Map();
 let tear, hook, click, controlClick, controlMove, storyRelease, vmDispatch, motionUpdate, timerId=0, clock=10000;
 const controlPointers={};
 const rhythmHooks=new Map();
+let composePatched=false;
 const dragHooks={};
 if (sample.traceReads) out.reads=[];
 const timers = new Map(), canvasHooks=new Map();
@@ -117,6 +118,12 @@ const scope = {ptr, send: p=>out.messages.push(p), rpc:{}, Date:{now:()=>clock},
         if ((sample.pumpFlushThrows && hook) || (sample.clickFlush && click)
             || (sample.pointerFlush && Object.keys(controlPointers).length && !hook)
             || (sample.canvasFlushThrows && canvasHooks.size)) throw Error('private flush error');
+        // Actual pinned Frida's x86 inline trampoline rewrites the target
+        // entry on activation; the test harness must not keep a magic
+        // pristine prologue for a second independent observer.
+        if(sample.patchCompose&&!composePatched&&(rhythmHooks.has(0x4db194)||canvasHooks.has(0x4db194))) {
+            composePatched=true;load([[0x4db194,[0xe9,0x12,0x34,0x56,0x78]]]);
+        }
     }},
     Process:{platform:sample.platform,arch:sample.arch,
              findRangeByAddress:()=>{
@@ -134,7 +141,7 @@ vm.runInNewContext((sample.pairedInstall && !sample.missingProbe ? probe() + '\n
     + (sample.controls ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_control_catalog.js'),'utf8') : '')
     + (sample.audioStarts ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_audio_transport.js'),'utf8') : '')
     + (sample.controlProjection ? '\n' + fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_semantic_profile.js'),'utf8') : '')
-    + (sample.rhythmView ? '\n'+fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_rhythm_view.js'),'utf8') : '')
+    + (sample.rhythmView||sample.clockPaint ? '\n'+fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_rhythm_view.js'),'utf8') : '')
     + (sample.story ? ['hy_sr_story_wait.js','hy_sr_dispatch.js'].map(name=>'\n'+fs.readFileSync(
         process.argv[1].replace('hy_sr_ui_pump.js',name),'utf8')).join('') : '')
     + (sample.motion ? '\n'+fs.readFileSync(process.argv[1].replace('hy_sr_ui_pump.js','hy_sr_motion.js'),'utf8') : '')
@@ -299,7 +306,8 @@ if (out.ready) for (const call of sample.calls) {
     const canvasCalls=new Map();
     for(const event of call.canvasEvents || []) {
         load(event.rows || []);
-        const h=canvasHooks.get(event.site);
+        const h=canvasHooks.get(event.site)||(event.site===0x4db194?rhythmHooks.get(event.site):null);
+        if(!h&&sample.patchCompose)continue; // optional absent hook is not invoked in a real process
         if(!h)throw Error('missing generated canvas callback');
         if(event.kind==='enter'){
             const c={context:Object.fromEntries(Object.entries(event.regs||{}).map(([k,v])=>[k,ptr(v)])),
@@ -2944,7 +2952,7 @@ class HyControlCatalogTests(unittest.TestCase):
                 else: expected.update(status="unverified")
                 self.assertEqual(got, [None,expected,None] if case=="stale" else [expected,None,None],result)
 
-    def audio_passive_rhythm_episode(self, case="valid"):
+    def audio_passive_rhythm_episode(self, case="valid", shared_motion=None):
         pins,active=_audio_rhythm_fixture()
         # Close an ordinary actual callback, then a separately proven native
         # Perform paint. Refresh the retained empty generation on its next
@@ -2973,8 +2981,39 @@ class HyControlCatalogTests(unittest.TestCase):
         elif case=='new_generation':
             steps += [_ctl_rpc('requestControlView'),paint(during=(result,)),_ctl_rpc('controlView'),result]
         else: raise AssertionError(case)
+        options={}
+        if shared_motion is not None:
+            import re
+            from test_hy_sr_motion import _NODE
+            pins += [(int(p,16),list(bytes.fromhex(h))) for p,h in
+                     re.findall(r"\[(0x[0-9a-f]+),'([0-9a-f]+)'\]",_NODE.split("const [owner")[0])]
+            pins += [(p,list(bytes.fromhex(h))) for p,h in _STORY_PINS]
+            pins += [(p,list(bytes.fromhex(h))) for p,h in (
+                (0x419eac,'558bec81c44cfdffff'),(0x4cd314,'558bec83c4b8535657'),
+                (0x4abda8,'538bd88a433484c0'),(0x4aea48,'558bec83c4cc5356'),(0x41ab53,'ff524c'))]
+            for ret,site in ((0x4168f4,0x419eac),(0x41ab10,0x4cd314),(0x41aca4,0x4aea48),
+                             (0x4db118,0x4da13c),(0x4db50c,0x4da13c)):
+                pins += [(ret-5,[0xe8]),(ret-4,u32((site-ret)&0xffffffff))]
+            pins += [(0x5c2480+0x48,u32(0x4abc88)),(0x5c2480+0x4c,u32(0x4abda8))]
+            options={"story":True,"motion":True,"clockPaint":True,"patchCompose":True,**shared_motion}
         return run(*steps,controls=True,controlDrag=True,audioStarts=True,rhythmView=True,
-                   rows=_ctl_sample()+_audio_control_memory()+pins)
+                   rows=_ctl_sample()+_audio_control_memory()+pins,**options)
+
+    def test_partial_clock_observer_keeps_actual_retained_rhythm_compose(self):
+        expected=dict(generation=1,successor_generation=2,status='observed',starts=[
+            {'channel':'ui_se','source':'syssefixture','phase':'before'},
+            {'channel':'bgm','source':'track14','phase':'after'}])
+        state=dict(generation=2,candidates=[],catalog_complete=False,state=dict(scene='rhythm_ready',selection='SR01'))
+        failures=[{},{"canvasFlushThrows":True,"canvasDetachThrows":True}]
+        failures += [{"canvasAttach":[site,mode],"canvasDetachThrows":True}
+                     for site in (0x419eac,0x4cd314,0x4abda8,0x4aea48,0x4da13c) for mode in ("throw","missing")]
+        for failure in failures:
+            with self.subTest(failure=failure):
+                out=self.audio_passive_rhythm_episode("valid",shared_motion=failure)
+                self.assertTrue(out["ready"] and out["motionReady"],out)
+                self.assertEqual(out["sites"].count(0x4db194),1,out)
+                self.assertIn(state,out["returns"],out)
+                self.assertEqual(out["returns"][-4:],[None,expected,None,None],out)
 
     def test_immutable_audio_receipt_is_not_starved_by_retained_passive_rhythm(self):
         expected=dict(generation=1,successor_generation=2,status='observed',starts=[
@@ -4081,7 +4120,8 @@ class HyStoryCatalogTests(unittest.TestCase):
                 self.assertEqual(result["returns"][-3:-1],[False,None],result)
                 self.assertEqual(result["returns"][-1]["state"]["scene"],"story_wait")
 
-    def actual_clock_panel_and_canvas_handoff(self, fault=None, install_failure=None):
+    def actual_clock_panel_and_canvas_handoff(self, fault=None, install_failure=None, shared=False,
+                                              foreign=False, rhythm_fault=None):
         # Real source hooks on one generated normal owned pump, not a
         # simulated native receipt. The retained source crop never leaves JS.
         import re
@@ -4137,6 +4177,9 @@ class HyStoryCatalogTests(unittest.TestCase):
                     enter('compose',COMPOSE,0x41a223,
                         rows=paint_rows(0x1234)+[(scratch+0x43,[1]),(scratch+0x44,u32(1))],
                         eax=ROOT,edx=scratch,ebp=fp)]
+            if fault in ('nested_foreign','nested_owned'):
+                events += [enter('nested',COMPOSE,0x41a224 if fault=='nested_foreign' else 0x41a223,
+                    eax=ROOT,edx=scratch,ebp=fp),leave('nested',COMPOSE)]
             if visible:
                 events += [enter('panel',PANEL_DRAW,0x4db119 if fault=='wrong_caller' else 0x4db118,
                                  eax=sep,edx=scratch),
@@ -4156,20 +4199,29 @@ class HyStoryCatalogTests(unittest.TestCase):
         def pulse(ticks,phase,visible,events=()):
             return dict(_ctl_pump(),motionUpdates=[dict(receiver=avg,ticks=ticks,caller=0x41b6ab,thread=17,
                 between=[(sub+0x5ec,u32(phase)),(sep+0x25,[int(visible)])])],canvasEvents=list(events))
-        handoffs = install_failure is None
+        if shared:
+            # The ordinary raw catalog installs its independent rhythm
+            # observer before optionally enabling clock paint.
+            pins += _audio_rhythm_fixture()[0]
+        if foreign:
+            pins += [(COMPOSE,[0xe9])]
+        handoffs = install_failure is None and not foreign
         first = pulse(2,16,False,canvas(False) if handoffs else [])
         later = []
         if handoffs and fault!='idle':
             later += [pulse(15,1,True,canvas(True,'overlay' if fault=='late_pump' else fault))]
-        if handoffs and fault:
+        if handoffs and fault and fault!='nested_foreign':
             later += [{'advance':1250}]
         if fault=='late_pump':
             later += [pulse(1,2,True)]
         got=self.run_catalog(*self.title_to_story(*motion_state),_ctl_rpc('requestControlMotion',2),
             first,_ctl_rpc('controlMotionResult',2),*later,
             _ctl_rpc('controlMotionResult',2),rows=pins,motion=True,clockPaint=True,
+            **({'rhythmView':True,'patchCompose':True,'rhythmFault':rhythm_fault} if shared else {}),
             **(install_failure or {}))
         self.assertTrue(got['motionReady'],got)
+        if shared:
+            self.assertEqual(got['sites'].count(COMPOSE),0 if foreign else 1,got)
         self.assertEqual(got['messages'],[],got)
         self.assertTrue(got['returns'][4]) # normal title-to-story bridge remains available
         self.assertTrue(any(isinstance(r,dict) and r.get('state')=={'scene':'story_wait','selection':'none'} for r in got['returns']))
@@ -4182,9 +4234,18 @@ class HyStoryCatalogTests(unittest.TestCase):
             result=got['returns'][-2]
             self.assertIsNone(got['returns'][-1])
         self.assertEqual(result['generation'],2)
-        self.assertEqual(result['sample']['paint'],'unverified' if fault or not handoffs else 'changed')
+        self.assertEqual(result['sample']['paint'],'unverified' if fault and fault!='nested_foreign' or not handoffs else 'changed')
         self.assertEqual(result['sample']['clock'], {'status':'observed','before':[14,1],'after':[16,0]})
         return result
+
+    def test_shared_compose_observer_survives_actual_inline_prologue_rewrite(self):
+        self.actual_clock_panel_and_canvas_handoff(shared=True)
+        # Rhythm's unrelated optional Sheet attachment can fail after the
+        # compose hook was already activated; clock remains independent.
+        self.actual_clock_panel_and_canvas_handoff(shared=True,rhythm_fault='attach_null')
+        self.actual_clock_panel_and_canvas_handoff(shared=True,foreign=True)
+        self.actual_clock_panel_and_canvas_handoff(shared=True,fault='nested_foreign')
+        self.actual_clock_panel_and_canvas_handoff(shared=True,fault='nested_owned')
 
     def test_same_owned_motion_request_observes_actual_clock_panel_and_canvas_handoff(self):
         for fault in (None,'partial','wrong_caller','overlay','idle','late_pump'):

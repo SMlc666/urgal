@@ -607,7 +607,23 @@ submission independently provide this successor. The generated route is
 an input/control test, not a real original run.
 
 All optional rhythm update/compose/SheetP observers must attach and flush
-before the partial view can be admitted. Anchor, attachment or flush failure
+before the partial view can be admitted. The raw profile's rhythm view and
+optional TimeSep paint independently subscribe to **one** owned
+`4DB194` compose inline entry. The original 16-byte prologue is checked
+before its own activation, not reread as original bytes after a separate
+observer already instrumented it. This matters on the pinned
+[Frida 17.25.2 x86 backend](https://github.com/frida/frida-gum/blob/17.25.2/gum/backend-x86/guminterceptor-x86.c):
+trampoline activation redirects that actual function entry. Each observer
+receives its own per-invocation state and current native registers/return;
+nested or detached callbacks cannot reuse one another's proofs. A failed
+optional subscription is inert and never removes the other observer's
+single hook. A foreign original entry still refuses all compose
+subscriptions. Generated native tests model the actual inline prologue
+rewrite and exercise both independently closed rhythm/clock domains,
+optional attach/flush/detach failures and nested/foreign callbacks; this
+is not a new stock-runtime measurement.
+
+Anchor, attachment or flush failure
 disables all of them and attempts to detach partial listeners; even a failed
 detach remains inert. The ordinary menu catalog and its existing proven
 callback acceptance remain unchanged. Generated controls exercise the real

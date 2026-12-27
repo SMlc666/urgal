@@ -244,7 +244,7 @@ function hySrMotionProfile(m, story) {
 // owns the draw/copy/last-unlock/final handoff; only the exact ordinary
 // composition and selected TimeSep panel's own recursive renderer are new
 // boundaries here. No raw dynamic ROI ever leaves this script.
-function hySrClockPaint(m,scopeFor,acceptFrame) {
+function hySrClockPaint(m,scopeFor,acceptFrame,composeOwner) {
     const {u8,u32,data}=m;
     const COMPOSE=0x4db194, PANEL_DRAW=0x4da13c;
     let draw=null,compose=null,ready=false,read=null;
@@ -255,7 +255,6 @@ function hySrClockPaint(m,scopeFor,acceptFrame) {
         const x=new Uint8Array(a.bytes),y=new Uint8Array(b.bytes);
         return x.every((v,i)=>v===y[i]);
     };
-    const exact=(p,hex)=>hex.match(/../g).every((v,i)=>u8(p+i)===parseInt(v,16));
     const call=(r,callee)=>u8(r-5)===0xe8&&(u32(r-4)|0)===callee-r;
     const clear=()=>{draw=compose=null;};
     const guard=f=>function(rv) {
@@ -338,10 +337,12 @@ function hySrClockPaint(m,scopeFor,acceptFrame) {
     function install(readScratch) {
         const listeners=[];
         try {
-            if(typeof readScratch!=='function'||!exact(COMPOSE,'558bec81c404feffff5356578955908bd8')
+            if(typeof readScratch!=='function'||!composeOwner?.verify()
                 ||!call(0x41a223,COMPOSE)||!call(0x4db118,PANEL_DRAW)||!call(0x4db50c,PANEL_DRAW))return [];
             for(const [at,enter,leave] of [[COMPOSE,composeEnter,composeLeave],[PANEL_DRAW,panelEnter,panelLeave]]) {
-                const h=Interceptor.attach(ptr(at),{onEnter:guard(enter),onLeave:guard(leave)});
+                const h=at===COMPOSE
+                    ? composeOwner.subscribe('clock',guard(enter),guard(leave),()=>{if(draw)draw.bad=true;},()=>ready&&!!draw)
+                    : Interceptor.attach(ptr(at),{onEnter:guard(enter),onLeave:guard(leave)});
                 if(!h)throw new Error();listeners.push(h);
             }
             read=readScratch;ready=true;return listeners;

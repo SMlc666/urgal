@@ -1,8 +1,83 @@
 'use strict';
 
+// One owned inline COMPOSE entry, independently subscribed by the
+// ordinary rhythm view and optional clock paint. Frida/x86 rewrites the
+// verified prologue when its trampoline becomes active, so a later
+// observer must not re-pin its own already installed hook or install a
+// competing entry. Each invocation/observer gets distinct private state.
+function hySrComposeOwner() {
+    const SITE=0x4db194, HEX='558bec81c404feffff5356578955908bd8';
+    const subscribers=new Map();
+    let ready=false,rejected=false,hook=null;
+    function verify() {
+        if(rejected)return false;
+        if(ready)return true;
+        try {
+            const raw=new Uint8Array(ptr(SITE).readByteArray(HEX.length/2));
+            if(raw.length===HEX.length/2&&raw.every((b,i)=>b===parseInt(HEX.slice(i*2,i*2+2),16)))return true;
+        } catch (_) {}
+        rejected=true;return false;
+    }
+    function notifyFault(entry) { try{entry.fault();}catch(_){} }
+    function notify(entry,kind,scope,native,value) {
+        try {
+            scope.threadId=native.threadId;
+            scope.returnAddress=native.returnAddress;
+            scope.context=native.context;
+            entry[kind].call(scope,value);
+            return true;
+        }catch(_){notifyFault(entry);return false;}
+        finally{scope.context=null;scope.returnAddress=null;}
+    }
+    function install() {
+        if(!verify())return false;
+        if(ready)return true;
+        try {
+            hook=Interceptor.attach(ptr(SITE),{
+                onEnter() {
+                    if(!ready)return;
+                    let visits=null;
+                    for(const [name,entry] of [...subscribers]) {
+                        if(subscribers.get(name)!==entry)continue;
+                        try {if(!entry.interested())continue;}
+                        catch (_) {notifyFault(entry);continue;}
+                        const scope={};
+                        if(notify(entry,'enter',scope,this))(visits??=[]).push({name,entry,scope});
+                    }
+                    this.sharedComposeVisits=visits;
+                },
+                onLeave(value) {
+                    const visits=this.sharedComposeVisits;
+                    this.sharedComposeVisits=null;
+                    if(!ready||!visits)return;
+                    for(const {name,entry,scope} of visits)
+                        if(subscribers.get(name)===entry)notify(entry,'leave',scope,this,value);
+                }
+            });
+            if(!hook)throw Error('optional shared compose hook unavailable');
+            Interceptor.flush();
+            ready=true;return true;
+        }catch(_){
+            rejected=true;ready=false;
+            try{hook?.detach();}catch(_){/* inactive even if still patched */}
+            return false;
+        }
+    }
+    function subscribe(name,enter,leave,fault,interested=()=>true) {
+        if(!['rhythm','clock'].includes(name)||subscribers.has(name)
+            ||[enter,leave,fault,interested].some(f=>typeof f!=='function')||!install())return null;
+        const entry={enter,leave,fault,interested};
+        subscribers.set(name,entry);
+        // This is only a private subscription, not a second native hook.
+        // The owner lasts exactly as long as the existing owned process.
+        return {detach(){if(subscribers.get(name)===entry)subscribers.delete(name);}};
+    }
+    return {verify,subscribe};
+}
+
 // A partial semantic successor, not a score, chart, input, or pixel oracle.
 // Only the ordinary owned pump can close a live TMusicUnit update/compose.
-function hySrRhythmView() {
+function hySrRhythmView(composeOwner=hySrComposeOwner()) {
     const UNIT = 0x589a78, PANEL = 0x5c9d20;
     const UPDATE = 0x43e6c4, COMPOSE = 0x4db194, SHEET = 0x43f17c;
     let visit = null, last = null, ready = false, progress = 0;
@@ -137,12 +212,15 @@ function hySrRhythmView() {
             const hooks=[];
             try {
                 if (!exact(UPDATE,'558bec83c4c45356578bfa8bd8')
-                    || !exact(COMPOSE,'558bec81c404feffff5356578955908bd8')
+                    || !composeOwner?.verify()
                     || !exact(SHEET,'558bec81c45cffffff535657894df48955f8')
                     || !exact(0x41b6a5,'ff9380040000') || !exact(0x41a21e,'e8710f0c00')
                     || !exact(0x4d4df4,'ff9340010000') || u32(PANEL+0x78)!==0x4d4dc4) return false;
                 for (const [address,enter,leave] of [[UPDATE,updateEnter,updateLeave],[COMPOSE,composeEnter,composeLeave],[SHEET,sheetEnter,sheetLeave]]) {
-                    const listener=Interceptor.attach(ptr(address),{onEnter:guard(enter),onLeave:guard(leave)});
+                    const listener=address===COMPOSE
+                        ? composeOwner.subscribe('rhythm',guard(enter),guard(leave),()=>{if(visit)visit.bad=true;},
+                            ()=>ready&&!!visit?.sample)
+                        : Interceptor.attach(ptr(address),{onEnter:guard(enter),onLeave:guard(leave)});
                     if (!listener) throw Error();
                     hooks.push(listener);
                 }
