@@ -13,7 +13,7 @@ import sys
 from time import monotonic, sleep
 
 from capture_hy_inline import (TITLE_TIMEOUT, WAIT_TIMEOUT, NativeLaunchRefused, owned_hy_child,
-                               verified_runtime)
+                               verified_runtime, ColdReplayIni)
 from capture_hy_rhythm_natural import RetainedNatural
 from compare_hy_first_l_frames import (TraceError, analyze as analyze_canvas, bounded_natural_optics,
                                        compare as compare_canvas, validate as validate_canvas)
@@ -497,7 +497,8 @@ def _dismiss_startup_opening(live, waiter, *, offer_seconds=15, diagnostic=None)
 
 
 @contextmanager
-def start_hy_original_control(game, profile, progress, diagnostic=None, *, control_identity=False, opening_skip=False):
+def start_hy_original_control(game, profile, progress, diagnostic=None, *, control_identity=False, opening_skip=False,
+                              cold_ini=None):
     if profile.get("left") != (CONTROL_IDENTITY_LEFT if control_identity else CONTROL_LEFT):
         raise Refused("unsupported_fingerprint")
     if opening_skip and not control_identity:
@@ -508,9 +509,25 @@ def start_hy_original_control(game, profile, progress, diagnostic=None, *, contr
         raise Refused("adapter_unavailable")  # Native media projection is not yet admitted.
     waiter = ClosedOfferWaiter()
     body_error = None
+    begun = closed = False
+
+    def advance(label):
+        nonlocal closed
+        if label == "closed":
+            closed = True  # Only the existing successful owned-child cleanup.
+        progress(label)
+
+    def count_ini(label):
+        if diagnostic is not None:
+            counts = diagnostic.setdefault("cold_ini_outcomes", {})
+            counts[label] = min(65535, counts.get(label, 0) + 1)
+
     try:
-        device, cwd, exe, already_exited = verified_runtime(game, progress=progress)
-        with owned_hy_child(device, cwd, exe, already_exited, progress=progress,
+        if cold_ini is not None:
+            cold_ini.begin()
+            begun = True
+        device, cwd, exe, already_exited = verified_runtime(game, progress=advance)
+        with owned_hy_child(device, cwd, exe, already_exited, progress=advance,
                             ui_only=True, control_catalog=True, **({"opening_skip": True} if opening_skip else {})) as live:
             try:
                 dismissed = _dismiss_startup_opening(live, waiter, diagnostic=diagnostic) if opening_skip else False
@@ -537,7 +554,22 @@ def start_hy_original_control(game, profile, progress, diagnostic=None, *, contr
             raise
         raise Refused("adapter_unavailable") from None
     finally:
-        if not waiter.reap_after_close():
+        reaped = waiter.reap_after_close()
+        if begun:
+            try:
+                ini_outcome = cold_ini.finish(closed and reaped)
+                count_ini(ini_outcome)
+            except (OSError, NativeLaunchRefused) as exc:
+                count_ini("refused")
+                if diagnostic is not None:
+                    diagnostic["original_cleanup_failure"] = _failure("original_ini_cleanup", exc)
+                raise Refused("scope_unverified") from None
+            if ini_outcome == "not_closed":
+                if diagnostic is not None:
+                    diagnostic["original_cleanup_failure"] = _failure("original_ini_cleanup", reason="explore_action_receipt")
+                if body_error is None:
+                    raise Refused("explore_action_receipt")
+        if not reaped:
             if diagnostic is not None:
                 diagnostic["original_cleanup_failure"] = _failure("original_rpc_cleanup", reason="explore_action_receipt")
             if body_error is None:
@@ -1239,7 +1271,8 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
                           "physical_host_attribution": "not_run", "media_comparison": "not_run",
                           "catalog_max_candidates": 0, "catalog_max_unmapped": 0,
                           "native_click_observed": 0, "fresh_successor_observed": 0}
-            left_factory = partial(start_hy_original_control, game, profile, progress, diagnostic,
+            cold_ini = ColdReplayIni(game, run)
+            left_factory = partial(start_hy_original_control, game, profile, progress, diagnostic, cold_ini=cold_ini,
                                    **({"control_identity": True} if control_identity else {}),
                                    **({"opening_skip": True} if opening_skip else {}))
             right_factory = (partial(start_hy_authored_control_identity_port, godot, profile, game,
@@ -1248,10 +1281,16 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
                              partial(start_hy_authored_pointer_port, godot, profile, game,
                                      port_tree=tree, project=root, diagnostic=True,
                                      album_entry=True, rhythm_entry=True))
+            # The right is prepared first. It must not open against settings
+            # left behind by an unclosed or refused previous original pair.
+            def fresh_right(*, progress):
+                cold_ini.ready()
+                return right_factory(progress=progress)
+
             budget = _control_explore_budget(expanded_exploration)
             if expanded_exploration:
                 diagnostic["exploration_budget"] = budget
-            report = explore(profile, left_factory, partial(_guarded_port, right_factory, diagnostic, progress),
+            report = explore(profile, left_factory, partial(_guarded_port, fresh_right, diagnostic, progress),
                              prepare_right_first=True, continuous=True,
                              report_extra_actions=True, prune_unpaired_actions=True, **budget)
             code = {"pass": 0, "diff": 1}.get(report["status"], 2)

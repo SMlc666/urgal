@@ -107,6 +107,32 @@ timestamps cannot substitute. No audio, frame, timing equivalence or route
 completeness is claimed.
 No new protected run is enabled by this adapter.
 
+## Cold original replay settings
+
+The raw explorer uses the existing verified disposable `RUNNER_TEMP/run/game`
+original. Each fresh pair must start with exactly the staged `SR.ini` bytes
+and the pinned executable/manifest; the original is allowed to change its
+settings normally during the pair. The ordinary Config repertoire includes
+persisted frame-mode writes (`FPSMode=Full`, `30`, or `NoSync`). A later
+cold-pair verification of a reused changed INI would otherwise reject the
+same original as an unsupported build. The earlier expanded real run #712
+reached the FPS30 control and then failed its pre-provider verification for
+remaining pairs; the actual changed file was not reported in that run.
+
+Retain the exact authenticated initial INI in memory. Only after the
+existing owned original child reports successful closure and its RPC waiter
+is reaped, recheck the owned directory identities, regular single-link
+bounded INI, unchanged regular executable identity and digest, and manifest.
+If the INI changed, atomically replace that one file with the exact staged
+bytes and re-verify. The next pair's right and left admissions both require
+the original baseline. An unclosed child or refused ownership/integrity
+check retires this replay scope; it cannot trigger another launch or a reset
+of foreign paths. No system/save file, other setting source, original media,
+or executable is reset. The scalar `cold_ini_outcomes` records only bounded
+unchanged/restored/refused/not-closed counts. Generated FPS writes reproduce
+the previous strict-pin refusal and verify the closed restore, but the stock
+cause is not confirmed until the next actual original run.
+
 ## Owner-only live original-led diagnostic
 
 Select `hy-sr-title-explore` and `hy_rhythm_source=cache` in the existing
