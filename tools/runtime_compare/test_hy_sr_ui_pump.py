@@ -223,6 +223,7 @@ if (out.ready) for (const call of sample.calls) {
     for (const event of call.audioBefore || []) audioCall(event);
     function dragEvent(event) {
         load(event.before || []);
+        clock += event.advance || 0; // Test-only elapsed time between root and leaf.
         const callbacks=dragHooks[event.site], invocation={context:{eax:ptr(event.sender),esp:ptr(event.esp),
             edx:ptr(event.edx),ecx:ptr(event.ecx)},returnAddress:ptr(event.caller),threadId:event.thread};
         callbacks.onEnter.call(invocation);
@@ -2732,6 +2733,118 @@ class HySliderCatalogTests(unittest.TestCase):
             got=self.run_drag(_ctl_rpc('requestControlView'),_ctl_pump(),_ctl_rpc('controlView'),rows=update)
             self.assertNotIn('tconfigmenu.bgmvslider',got['returns'][-1]['candidates'])
 
+
+    def test_terminal_release_followed_by_native_move_distinguishes_actual_first_failed_scope(self):
+        # #741 reaches this terminal phase: the host reads the detailed
+        # refusal only after a successful closed pressed + moved gate and
+        # an actual ordinary Up. Neither extra callback earns a receipt.
+        for i in range(len(_SLIDER_SPECS)):
+            for where in ("inside_up","after_up"):
+                stage="after_leaf_up" if where=="inside_up" else "after_root_up"
+                for caller,gate in ((0x4d83f8,"move_entry_hover_"+stage),
+                                    (0x4d8333,"move_entry_prior_"+stage)):
+                    with self.subTest(field=_SLIDER_SPECS[i][1],where=where,caller=caller):
+                        release=self.root_drag_edge(i,"up")
+                        # Generated ordinary idle bridge at the exact endpoint
+                        # after the selected captured Up clears pressed/capture.
+                        # The alternative held caller is invalid in this scope.
+                        extra=self.event(i,"move",caller=caller,edx=0,
+                            before=self.event(i,"up")["before"],between=())
+                        if where=="inside_up":
+                            release["controlEdges"][0]["drags"].append(extra)
+                        else:
+                            release["drags"]=[extra]
+                        got=self.run_drag(*self.lease(i),self.root_drag_edge(i,"down"),
+                            _ctl_rpc("controlDragPhase",1,"pressed"),
+                            self.drag_pump(i,"move",self.event(i,"move")),
+                            _ctl_rpc("controlDragPhase",1,"moved"),release,
+                            _ctl_rpc("controlClickResult",True))
+                        self.assertEqual(got["returns"][4:7],[True,True,True],got)
+                        receipt=got["returns"][-1]
+                        self.assertEqual({k:receipt[k] for k in ("refused","down","capture","up","bridge")},
+                            dict(refused="pump_unclosed",down="consumed",capture="flat",up="consumed",bridge="not_applicable"),got)
+                        self.assertEqual(receipt["drag_refusal"],gate,got)
+                        self.assertNotIn("values",receipt)
+        # The finite caller classification does not grant the same-window
+        # sibling's hover, or any callback from a foreign thread.
+        for mutation,gate in (({"sender":_SLIDER_CONTROLS[1]},"move_entry_hover_after_leaf_up_other_sender"),
+                              ({"thread":18},"move_entry_thread")):
+            with self.subTest(mutation=mutation):
+                release=self.root_drag_edge(0,"up")
+                release["controlEdges"][0]["drags"].append(dict(self.event(0,"move",caller=0x4d83f8,edx=0,
+                    before=self.event(0,"up")["before"],between=()),**mutation))
+                got=self.run_drag(*self.lease(0),self.root_drag_edge(0,"down"),
+                    _ctl_rpc("controlDragPhase",1,"pressed"),self.drag_pump(0,"move",self.event(0,"move")),
+                    _ctl_rpc("controlDragPhase",1,"moved"),release,_ctl_rpc("controlClickResult",True))
+                self.assertEqual(got["returns"][4:7],[True,True,True],got)
+                self.assertEqual(got["returns"][-1]["drag_refusal"],gate,got)
+                self.assertNotIn("values",got["returns"][-1])
+
+    def test_terminal_move_scope_keeps_unjoined_unreturned_or_unconsumed_up_distinct(self):
+        up=self.event(0,"up")
+        hover=self.event(0,"move",caller=0x4d83f8,edx=0,before=up["before"],between=())
+        held={**hover,"caller":0x4d8333}
+        for case,extra,inside,gate in (
+            ("active_leaf",hover,True,"move_entry_hover_during_leaf_up"),
+            ("active_leaf",held,True,"move_entry_prior_during_leaf_up"),
+            ("wrong_root",hover,True,"move_entry_hover_caller"),
+            ("unconsumed_root",hover,False,"move_entry_hover_up_unqualified"),
+            ("unconsumed_root",held,False,"move_entry_prior_up_unqualified"),
+            ("no_root",hover,False,"move_entry_hover_caller"),
+            ("leaf_outside_root",hover,False,"move_entry_hover_up_unqualified"),
+            ("unreturned_root",hover,False,"move_entry_hover_after_leaf_up"),
+            ("duplicate_root",hover,False,"move_entry_hover_up_unqualified"),
+            ("foreign_sender",{**held,"sender":_SLIDER_CONTROLS[1]},True,
+                "move_entry_prior_after_leaf_up_other_sender")):
+            with self.subTest(case=case,gate=gate):
+                edge={
+                    "wrong_root":{"root":_SLIDER_PANEL},
+                    "unconsumed_root":{"consumed":False},
+                    "unreturned_root":{"unclosed":True},
+                }.get(case)
+                release=self.root_drag_edge(0,"up",edge=edge,
+                    event={**up,"unclosed":True} if case=="active_leaf" else up,
+                    outside=case=="leaf_outside_root",
+                    extra=(_ctl_edge("up",x=125,y=37),) if case=="duplicate_root" else ())
+                if case=="no_root":
+                    release=_ctl_pump(drags=[up,extra])
+                elif inside:
+                    release["controlEdges"][0]["drags"].append(extra)
+                else:
+                    release.setdefault("drags",[]).append(extra)
+                got=self.run_drag(*self.lease(0),self.root_drag_edge(0,"down"),
+                    _ctl_rpc("controlDragPhase",1,"pressed"),self.drag_pump(0,"move",self.event(0,"move")),
+                    _ctl_rpc("controlDragPhase",1,"moved"),release,_ctl_rpc("controlClickResult",True))
+                self.assertEqual(got["returns"][4:7],[True,True,True],got)
+                self.assertEqual(got["returns"][-1]["drag_refusal"],gate,got)
+                self.assertNotIn("values",got["returns"][-1])
+
+    def test_move_scope_detail_keeps_other_native_entry_failures_refused(self):
+        for mutation,gate in (({"thread":18},"move_entry_thread"),
+                              ({"caller":0x4d889c},"move_entry_caller"),
+                              ({"advance":6001},"move_entry_deadline"),
+                              ({"sender":_SLIDER_CONTROLS[1]},"move_entry_sender"),
+                              ({"esp":0x10},"move_entry_stack")):
+            with self.subTest(gate=gate):
+                got=self.run_drag(*self.lease(0),self.root_drag_edge(0,"down"),
+                    _ctl_rpc("controlDragPhase",1,"pressed"),
+                    self.drag_pump(0,"move",self.event(0,"move",**mutation)),
+                    _ctl_rpc("controlDragPhase",1,"moved"),_ctl_rpc("controlClickResult",True))
+                self.assertEqual(got["returns"][-2],False,got)
+                self.assertEqual(got["returns"][-1]["drag_refusal"],gate,got)
+                self.assertNotIn("values",got["returns"][-1])
+        for returned in (True,False):
+            with self.subTest(previous_returned=returned):
+                first=self.event(0,"move",unclosed=not returned)
+                duplicate=self.event(0,"move")
+                got=self.run_drag(*self.lease(0),self.root_drag_edge(0,"down"),
+                    _ctl_rpc("controlDragPhase",1,"pressed"),
+                    _ctl_pump(moves=(_ctl_move(125,37,drags=[first,duplicate]),)),
+                    _ctl_rpc("controlDragPhase",1,"moved"),_ctl_rpc("controlClickResult",True))
+                self.assertEqual(got["returns"][-2],False,got)
+                self.assertEqual(got["returns"][-1]["drag_refusal"],
+                    "move_entry_prior_move_"+("returned" if returned else "active"),got)
+                self.assertNotIn("values",got["returns"][-1])
 
     def test_drag_closed_stationary_readback_is_an_observable_difference(self):
         # Never replace a valid readback by the requested pointer value.

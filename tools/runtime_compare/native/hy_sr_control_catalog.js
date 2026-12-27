@@ -660,6 +660,16 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
         const point=phase==='down' ? w.target.point : w.target.finish;
         return [point[0]-w.target.origin[0],point[1]-w.target.origin[1]];
     }
+    function terminalMovePhase(p,w) {
+        const proof=p.dragProof;
+        // Already observed code-owned join only; no extra native read or
+        // pointer acceptance. An unrelated or duplicated root cannot
+        // promote an earlier leaf to a consumed terminal root.
+        if (!p.dragRootUp || proof?.phase!=='up' || proof.rootUp!==p.dragRootUp) return null;
+        if (w.trace.up==='entered') return proof.returned?'after_leaf_up':'during_leaf_up';
+        if (w.trace.up==='consumed' && proof.returned && p.dragRootUpClosed) return 'after_root_up';
+        return 'up_unqualified';
+    }
     function dragHook(site, caller, phase) {
         return Interceptor.attach(ptr(site), {
             onEnter() {
@@ -672,9 +682,27 @@ function hySrControlCatalog(dragEnabled = false, audioStarts = false) {
                 if (phase==='move' && actualCaller===0x4d83f8 && w.drag.stage==='idle') return;
                 try {
                     const sender=this.context.eax.toUInt32(), esp=this.context.esp.toUInt32();
-                    if (this.threadId!==w.view.thread || actualCaller!==caller || watched!==w
-                        || Date.now()>w.deadline || p.dragProof || sender!==w.target.identity[0]
-                        || !data(esp,phase==='move' ? 8 : 12)) { badDrag(p,w,phase+'_entry_scope'); return; }
+                    // Preserve the exact old rejection order. The existing
+                    // terminal failure receipt can distinguish the pinned idle
+                    // hover caller and an earlier code-owned proof from the
+                    // remaining scope checks without exporting raw registers.
+                    const senderScope=sender===w.target.identity[0]?'':'_other_sender';
+                    const callerGate=()=>actualCaller===0x4d83f8
+                        ? 'hover_'+(terminalMovePhase(p,w)??'caller')+senderScope : 'caller';
+                    const priorGate=()=>{
+                        const terminal=terminalMovePhase(p,w);
+                        if (terminal) return 'prior_'+terminal+senderScope;
+                        return ['down','move','up'].includes(p.dragProof.phase)
+                            ? 'prior_'+p.dragProof.phase+(p.dragProof.returned?'_returned':'_active') : 'prior_unknown';
+                    };
+                    const gate=this.threadId!==w.view.thread ? 'thread'
+                        : actualCaller!==caller ? callerGate()
+                        : watched!==w ? 'watch'
+                        : Date.now()>w.deadline ? 'deadline'
+                        : p.dragProof ? priorGate()
+                        : sender!==w.target.identity[0] ? 'sender'
+                        : !data(esp,phase==='move' ? 8 : 12) ? 'stack' : null;
+                    if (gate) {badDrag(p,w,phase==='move'?'move_entry_'+gate:phase+'_entry_scope');return;}
                     const shift=phase==='move' ? this.context.edx.toUInt32()&0xff : this.context.ecx.toUInt32()&0xff;
                     const button=this.context.edx.toUInt32()&0xff;
                     const x=phase==='move' ? this.context.ecx.toUInt32()|0 : u32(esp+8)|0;

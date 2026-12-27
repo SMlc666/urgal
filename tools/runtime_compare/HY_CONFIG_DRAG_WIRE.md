@@ -107,8 +107,31 @@ alone proves nothing. Down/Move still need a closed idle pump and the
 next public successor independently needs a fresh idle view. The
 existing bounded failure receipt identifies only its first finite native
 drag gate (`drag_refusal`); no new hook, raw values, coordinates, addresses
-or arbitrary provider text. All nine generated exact nested root/leaf
-releases reproduce the old pending-queue failure class; that class alone
+or arbitrary provider text. The Move entry scope now preserves its
+existing first-failure order but distinguishes the pinned idle-hover
+caller, another caller, thread, watch, deadline, an earlier active or
+returned code-owned Down/Move/Up bridge, Sender, and stack validity.
+For the idle caller or an earlier selected Up bridge, the existing
+same-root join distinguishes a still-active leaf, a returned leaf inside
+the root Up, a genuinely consumed root with its nested leaf returned,
+and an unqualified/duplicated root. The existing Sender comparison marks
+an additional `other_sender` suffix for those terminal categories. No
+new target read is required. These are refusal categories only; neither
+an extra callback nor a prior code-owned proof becomes a new receipt.
+
+The original expanded run #741 reported all nine slider failures as
+`pump_unclosed/consumed/flat/consumed/not_applicable` with the aggregate
+`move_entry_scope`. The owned input driver only reads that detailed
+receipt after its genuine closed pressed and moved gates and successful
+release submission. The root Up in the receipt was consumed. Thus the
+first held Move had already closed; the missing evidence is an auxiliary
+Move callback in the terminal phase. A generated exact Up with a later
+idle-hover or held-bridge entry reproduces the same old aggregate,
+whether it occurs inside the root Up or after its return. This does not
+identify the stock caller by itself. No acceptance gate is relaxed:
+classify the actual finite failing condition on the next run.
+
+All nine generated exact nested root/leaf releases reproduce the old pending-queue failure class; that class alone
 does not establish the cause of any individual stock failure. No
 callback/address invocation, code patching, arbitrary method calls,
 or direct setting write is necessary.
