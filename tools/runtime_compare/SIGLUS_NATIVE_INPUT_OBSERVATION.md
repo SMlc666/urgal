@@ -140,6 +140,33 @@ Without such a pair the summary is unobserved. This does not admit any
 new action, name a title, or identify an unsupported proc as an
 equivalent port scope.
 
+The actual paired Windows runs #16 (52102378043) and #17 (52104186723)
+then both observed original proc type 1, with an unwitnessed creation and
+no admitted scope, while the real original GPU composite was present.
+Neither identifies that type as a particular script/display/selection
+proc. The port's abstract Rust enums do not encode the original proc
+numbers.
+
+The optional type-1 source reverse reads only decoded instructions in
+the exactly admitted executable's verified non-writable `.text`
+scheduler interval 63a470…63b656. It starts at 63a4b9, the independently
+pinned native scheduler loop target. At most 384 decoded instructions
+are cached before inline patching; the finite source walk isolates
+type 1 only after loading the actual proc type through global aeca94
+or an actual native owner/proc pointer. It follows known conditional
+outcomes for the 0…52 proc enum and never dereferences an indirect
+target or reads game data. An isolated direct branch and first
+direct .text callee have a passive inline marker, witnessed in the
+same ordinary source-owned closed type-1 scheduler visit. A loop
+marker is needed only if a live owner/proc pointer seed is necessary.
+The single bounded `proc1_flow` wire gives load, discriminating
+branch, isolated handler, stopping instruction, direct callee,
+actual marker bit and finite stop reason. Missing source is optional;
+an unresolved path or unexecuted marker is not a native action,
+script/result interpretation, or portable scene. No protected
+content, raw code bytes or live arbitrary memory values leave the
+original observer.
+
 A generation is issued only for the actual observed creation/push and
 matching copy, on the original proc stack. Unknown pre-attached waits,
 malformed/unbounded vector, unrelated restore, unsupported aliases,

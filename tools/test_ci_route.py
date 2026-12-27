@@ -212,19 +212,36 @@ class CiBoundaries(unittest.TestCase):
             base = git("rev-parse", "HEAD")
 
             (root / "tools/ad_hoc.py").touch()
+            (root / "tools/runtime_compare/native").mkdir(parents=True)
+            nested_js = "tools/runtime_compare/native/observer.js"
+            nested_py = "tools/runtime_compare/native/source_contract.py"
+            for path in (nested_js, nested_py):
+                (root / path).touch()
             (root / "tools/notes.md").touch()
             (root / "tools/existing.py").write_text("# maintained edit\n")
             git("add", ".")
             git("commit", "-qm", "added tool")
             errors = new_tool_errors(root, base)
-            self.assertEqual(len(errors), 1)
-            self.assertIn("tools/ad_hoc.py", errors[0])
+            self.assertEqual(len(errors), 3)
+            for path in ("tools/ad_hoc.py", nested_js, nested_py):
+                self.assertTrue(any(e.startswith(f"{path}:") for e in errors))
             self.assertIn("cannot verify", new_tool_errors(root, "1" * 40)[0])
 
             guide.write_text("# CI notes\n\n## Durable tool admissions\n\n"
-                             "- `tools/ad_hoc.py`: registered maintained fixture.\n")
+                             "- `tools/ad_hoc.py`: registered maintained fixture.\n"
+                             f"- `{nested_js}`: maintained asset-free observer fixture.\n"
+                             "\n## Other notes\n"
+                             f"- `{nested_py}`: mention outside admission section.\n")
             git("add", ".")
-            git("commit", "-qm", "admit reviewed tool")
+            git("commit", "-qm", "admit only the reviewed tool and observer")
+            remaining = new_tool_errors(root, base)
+            self.assertEqual(len(remaining), 1)
+            self.assertTrue(remaining[0].startswith(f"{nested_py}:"))
+
+            guide.write_text(guide.read_text().replace(
+                "\n## Other notes", f"- `{nested_py}`: reviewed source contract.\n\n## Other notes"))
+            git("add", ".")
+            git("commit", "-qm", "admit the independently reviewed contract")
             self.assertEqual(new_tool_errors(root, base), [])
 
     def test_generic_identifiers_and_production_fixture_leaks_are_rejected(self):

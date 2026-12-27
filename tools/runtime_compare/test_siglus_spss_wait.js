@@ -7,7 +7,8 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const vm = require('node:vm');
-const SOURCE = readFileSync(join(__dirname,'native/siglus_spss_wait.js'),'utf8');
+const SOURCE = readFileSync(join(__dirname,'native/siglus_proc1_source.js'),'utf8')+'\n'+
+    readFileSync(join(__dirname,'native/siglus_spss_wait.js'),'utf8');
 const SHA = '0d67787ca9abbadbdd8133a2e991e8d7f68d52d0311faa2ac2454cb4ceda8208';
 const PATH = 'C:\\test\\SiglusEngine.exe';
 const BASE=0x10000000, PROC=BASE+0x67470, INPUT=BASE+0x369c0;
@@ -122,6 +123,14 @@ function fixture(options={}) {
         readByteArray:n=>Uint8Array.from(read(a,n)).buffer};}
     for(const [a,h] of Object.entries(CODE)) bytes(+a,Buffer.from(h,'hex'));
     if(options.badSite) byte(options.badSite,0);
+    if(options.procOne){
+        const base=0x400000,pe=base+0x80,section=pe+24+0xe0;
+        word(base,0x5a4d);word(base+0x3c,0x80);word(pe,0x4550);
+        word(pe+4,0x0001014c);word(pe+20,0xe0);word(pe+24,0x10b);
+        bytes(section,Buffer.from([46,116,101,120,116,0,0,0]));
+        word(section+8,0x300000);word(section+12,0x1000);
+        word(section+36,options.writableText?0xe0000020:0x60000020);
+    }
     word(0xaeca94,PROC);word(0xaecaac,INPUT);
     word(0xaeca70,WINDOW);word(0xaeca44,SYSTEM);word(0x4e35ca0,DEVICE);
     word(0xaecaa0,MODE_A);word(0xaec9f0,MODE_B);word(WINDOW,0xa7bb4c);word(WINDOW+4,HWND);
@@ -166,10 +175,11 @@ function fixture(options={}) {
     const ranges=[[BASE,0x90000],[VECTOR,16*STRIDE],[ARG,0x2000],[SP,0x2000],[WIN,0x1000],
         [DEVICE,0x1000],[SURFACE,0x1000],[QUEUE,0x1000],[OUT,0x1000],[EBP-0x100,0x1000],[KEY_IDS,0x1000],
         [STAGES,0x8fc*4],[CHOICES,0x588*256],[REGISTERED,0x1000],[OTHER_BUTTON,0x1000]];
+    if(options.procOne)ranges.push([0x401000,0x300000,options.writableText?'rwx':'r-x']);
     const Process={platform:'windows',arch:'ia32',pointerSize:4,
         mainModule:{base:ptr(0x400000),size:0x4c11000,path:PATH},
         findRangeByAddress:a=>{const n=a.toUInt32(),r=ranges.find(([p,s])=>p<=n&&n<p+s);
-            return r ? {base:ptr(r[0]),size:r[1],protection:'rw-'}:null;}};
+            return r ? {base:ptr(r[0]),size:r[1],protection:r[2]||'rw-'}:null;}};
     if(!options.noTagApi)Process.getModuleByName=name=>{
         assert.equal(name,'user32.dll');return {getExportByName:fn=>{
             assert.equal(fn,'GetMessageExtraInfo');return ptr(0x30000000);
@@ -185,13 +195,42 @@ function fixture(options={}) {
         Interceptor:{attach(p,f){const a=p.toUInt32();hooks.set(a,f);
             if(options.failAttach===a) {hooks.delete(a);throw Error('generated attach failure');}
             return {detach:()=>hooks.delete(a)};},flush(){}}};
+    if(options.procOne) {
+        const map=new Map(),reg=x=>({type:'reg',size:4,value:x}),
+            imm=n=>({type:'imm',size:4,value:{toNumber:()=>n}}),
+            mem=(disp,base)=>({type:'mem',size:4,value:{disp,base}}),
+            add=(a,len,mnemonic,...operands)=>map.set(a,{address:ptr(a),next:ptr(a+len),mnemonic,operands});
+        // Independent generated x86 source. Only the loader rooted in
+        // the verified proc pointer may isolate numeric type 1.
+        if(options.noTypeLoad){
+            add(0x63a4b9,5,'mov',reg('eax'),imm(1));
+            add(0x63a4be,2,'nop');
+        }else if(options.liveSeed){
+            add(0x63a4b9,5,'nop');
+            add(0x63a4be,2,'mov',reg('eax'),mem(0,'eax'));
+        }else{
+            add(0x63a4b9,5,'mov',reg('eax'),mem(0xaeca94));
+            add(0x63a4be,2,'mov',reg('eax'),mem(0,'eax'));
+        }
+        add(0x63a4c0,2,'test',reg('eax'),reg('eax'));
+        add(0x63a4c2,2,'je',imm(0x63a4f0));
+        add(0x63a4c4,3,'cmp',reg('eax'),imm(1));
+        add(0x63a4c7,2,'jne',imm(0x63a4e0));
+        add(0x63a4c9,1,'push',reg('ebx'));
+        add(0x63a4ca,5,'call',imm(options.nonTextTarget?0x401:0x650010));
+        add(0x63a4cf,1,'ret');add(0x63a4e0,1,'ret');add(0x63a4f0,1,'ret');
+        v.Instruction={parse:p=>{
+            const a=p.toUInt32();assert(a>=0x63a470&&a+15<=0x63b657);
+            const i=map.get(a);if(!i)throw Error('generated undecoded source');return i;
+        }};
+    }
     vm.createContext(v);vm.runInContext(SOURCE,v);
     const api=v.rpc.exports;
     const plain=o=>JSON.parse(JSON.stringify(o));
     function call(at,r,regs={},thread=11) {
         const h=hooks.get(at);assert(h);
         const inv={threadId:thread,returnAddress:ptr(r),context:Object.fromEntries(
-            Object.entries({ecx:0,edx:0,esp:SP,...regs}).map(([k,n])=>[k,ptr(n)]))};
+            Object.entries({eax:0,ebx:0,ecx:0,edx:0,esi:0,edi:0,ebp:0,esp:SP,...regs}).map(([k,n])=>[k,ptr(n)]))};
         if(typeof h==='function'){h.call(inv);return ()=>{};}
         h.onEnter.call(inv);return (value=0)=>h.onLeave.call(inv,ptr(value));
     }
@@ -365,7 +404,7 @@ test('Frida Python exports_sync dispatches the actual camelCase RPC keys',()=>{
     // Python install/sample/close are unchanged; live_sample and arm_enter
     // enter the script as liveSample and armEnter in the pinned binding.
     assert.deepEqual(Object.keys(f.api).sort(),['armEnter','close','install','liveSample','sample']);
-    assert.deepEqual(f.live(),{view:unknown,visit:0,enter_gate:null,native_proc:null});
+    assert.deepEqual(f.live(),{view:unknown,visit:0,enter_gate:null,native_proc:null,native_proc1:null});
     assert.equal(f.arm(1,HWND,123,456),null); // no observed and armed native wait
 });
 test('closed native proc reports actual unmapped creation and preattached wait without portable actions',()=>{
@@ -394,6 +433,42 @@ test('closed native proc reports actual unmapped creation and preattached wait w
     const torn=fixture();assert(torn.install());d=torn.scheduler();
     torn.nativePush(19,0x554168,{tornDepth:true});d();
     assert.equal(torn.live().native_proc,null);
+});
+test('type-1 native source is isolated by actual proc-type loads and witnessed in the closed scheduler',()=>{
+    const f=fixture({procOne:true});assert(f.install());assert(!f.hooks.has(0x63a4b9));
+    // A preattached, unrecognized native proc remains non-actionable.
+    // The generated source uses a real type load and two comparisons;
+    // native marker execution is supplied independently.
+    f.proc(1);
+    let done=f.scheduler();
+    assert(f.hooks.has(0x63a4ca));f.call(0x63a4ca,0,{},12)();done();
+    const first=f.live();assert.deepEqual(first.view,unknown);
+    assert.deepEqual(first.native_proc1,{load:0x63a4be,branch:0x63a4c7,handler:0x63a4c9,
+        site:0x63a4ca,target:0x650010,reason:'call',hit:false});
+    done=f.scheduler();f.call(0x63a4ca,0)();done();
+    assert.deepEqual(f.live().native_proc1,{...first.native_proc1,hit:true});
+    assert.equal(f.live().native_proc.type,1);
+    assert.equal(f.arm(1,HWND,123,456),null);
+    f.advance(1001);assert.equal(f.live().native_proc1,null);
+});
+test('type-1 probe refuses constant guesses, non-text targets, wrong proc and writable source',()=>{
+    const f=fixture({procOne:true,noTypeLoad:true});assert(f.install());f.proc(1);
+    let done=f.scheduler();f.call(0x63a4b9,0)();done();
+    assert.equal(f.live().native_proc1.handler,0);
+    assert.equal(f.live().native_proc1.reason,'call_before');assert(!f.hooks.has(0x63a4ca));
+    const other=fixture({procOne:true});assert(other.install());other.proc(2);
+    done=other.scheduler();other.call(0x63a4ca,0)();done();assert.equal(other.live().native_proc1,null);
+    const writable=fixture({procOne:true,writableText:true});assert(writable.install());
+    assert(!writable.hooks.has(0x63a4b9));
+    const target=fixture({procOne:true,nonTextTarget:true});assert(target.install());target.proc(1);
+    done=target.scheduler();
+    assert(!target.hooks.has(0x63a4ca));target.call(0x63a4c9,0)();done();
+    const r=target.live().native_proc1;
+    assert.equal(r.target,0);assert.equal(r.reason,'indirect');assert.equal(r.hit,true);
+    const live=fixture({procOne:true,liveSeed:true});assert(live.install());live.proc(1);
+    assert(live.hooks.has(0x63a4b9));done=live.scheduler();
+    live.call(0x63a4b9,0,{eax:PROC})();live.call(0x63a4ca,0)();done();
+    assert.equal(live.live().native_proc1.hit,true); // exact live proc pointer seed
 });
 test('exact admission, reject wrong digest, path, architecture and source span; detach partial installation',()=>{
     const a=fixture();assert.equal(a.api.install(PATH,'0'.repeat(64),null),false);
