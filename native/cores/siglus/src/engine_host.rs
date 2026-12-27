@@ -182,6 +182,8 @@ impl HostCallbackSink {
 struct SiglusBootConfig {
     start_scene: String,
     start_z: i32,
+    menu_scene: String,
+    menu_z: i32,
 }
 
 fn load_gameexe(project_dir: &Path) -> Result<GameexeConfig> {
@@ -240,14 +242,21 @@ fn boot_config_from(cfg: Option<&GameexeConfig>) -> SiglusBootConfig {
     let (start_scene, start_z) = cfg
         .and_then(|c| gameexe_scene_entry(c, "START_SCENE"))
         .unwrap_or_else(|| ("_start".to_string(), 0));
+    let (menu_scene, menu_z) = cfg
+        .and_then(|c| gameexe_scene_entry(c, "MENU_SCENE"))
+        .unwrap_or_else(|| ("_menu".to_string(), 0));
     SiglusBootConfig {
         start_scene,
         start_z,
+        menu_scene,
+        menu_z,
     }
 }
 
 struct SiglusRuntime {
     vm: SceneVm<'static>,
+    boot: SiglusBootConfig,
+    booted_menu: bool,
     render_cache: RenderFrameCache,
 }
 
@@ -282,8 +291,10 @@ impl SiglusRuntime {
         let pck = ScenePck::load_lazy(&pck_path, &opt)
             .with_context(|| format!("open Scene.pck: {}", pck_path.display()))?;
 
-        let matched_start = pck.find_scene_no(&boot.start_scene);
-        let scene_no = matched_start.unwrap_or(0);
+        // Match upstream's initial stream bootstrap. The authoritative named
+        // restart below must still resolve the start in the active append;
+        // scene zero is never a substitute for a missing authored start.
+        let scene_no = pck.find_scene_no(&boot.start_scene).unwrap_or(0);
         let (owner, range) = pck
             .scn_data_shared(scene_no)
             .with_context(|| format!("scene_no out of range: {scene_no}"))?;
@@ -303,16 +314,35 @@ impl SiglusRuntime {
 
         let mut vm = SceneVm::with_config(VmConfig::from_env(), stream, ctx);
         vm.install_initial_scene_pck(pck, active_append);
-        if matched_start.is_some() {
-            vm.restart_scene_name(&boot.start_scene, boot.start_z)?;
-        }
+        vm.restart_scene_name(&boot.start_scene, boot.start_z)?;
         Ok((
             Self {
                 vm,
+                boot,
+                booted_menu: false,
                 render_cache: RenderFrameCache::default(),
             },
             initial_size,
         ))
+    }
+
+    fn finish_boot_script(&mut self, running: bool) -> Result<()> {
+        if !self.booted_menu
+            && (!running || self.vm.is_halted())
+            && self.vm.current_scene_name() == Some(self.boot.start_scene.as_str())
+            && self.vm.ctx.globals.system.active_flag
+        {
+            // Follow upstream host ReturnToMenu: restore the initial append,
+            // restart the configured menu, finish its wipe, and present the
+            // restart frame before running the new script on the next step.
+            self.vm.ctx.reset_active_append_to_initial();
+            self.vm
+                .restart_scene_name(&self.boot.menu_scene, self.boot.menu_z)?;
+            self.vm.ctx.globals.finish_wipe();
+            self.render_cache = RenderFrameCache::default();
+            self.booted_menu = true;
+        }
+        Ok(())
     }
 }
 
@@ -755,6 +785,18 @@ impl EngineHost {
             ),
         );
         Ok(instance)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn siglus_test_position(&self) -> (Option<&str>, i32, bool) {
+        let ActiveRuntime::Siglus(rt) = &self.runtime else {
+            panic!("not a Siglus runtime");
+        };
+        (
+            rt.vm.current_scene_name(),
+            rt.vm.current_line_no(),
+            rt.vm.is_halted(),
+        )
     }
 
     pub fn detected_engine(&self) -> EngineKind {
@@ -1265,19 +1307,29 @@ impl EngineHost {
                     Some(PointerReceipt::Selection(choice)) => rt
                         .vm
                         .run_script_proc_observed_selection(choice)
-                        .map(|(_, receipt)| consumed = receipt),
+                        .map(|(running, receipt)| {
+                            consumed = receipt;
+                            running
+                        }),
                     Some(PointerReceipt::Group(group)) => rt
                         .vm
                         .run_script_proc_observed_group(group)
-                        .map(|(_, receipt)| group_consumed = receipt),
-                    Some(PointerReceipt::Decide(_)) | None => rt.vm.run_script_proc().map(|_| ()),
+                        .map(|(running, receipt)| {
+                            group_consumed = receipt;
+                            running
+                        }),
+                    Some(PointerReceipt::Decide(_)) | None => rt.vm.run_script_proc(),
                 };
-                match script {
-                    Ok(()) => {}
+                let running = match script {
+                    Ok(running) => running,
                     Err(err) => {
                         self.set_error(&format!("Siglus run_script_proc error: {err:#}"));
                         return Err(URGAL_CORE_ERR_INTERNAL);
                     }
+                };
+                if let Err(err) = rt.finish_boot_script(running) {
+                    self.set_error(&format!("Siglus startup menu error: {err:#}"));
+                    return Err(URGAL_CORE_ERR_INTERNAL);
                 }
                 rt.vm.ctx.revalidate_decide_input_proofs();
                 if let Err(err) = rt.vm.tick_frame() {

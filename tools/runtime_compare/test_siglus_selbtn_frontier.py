@@ -635,6 +635,17 @@ class AuthoredOwnedSelection(unittest.TestCase):
             with self.start("siglus_group_startup"):
                 self.fail("default profile admitted another native scope's inputs")
 
+    def test_normal_completed_start_reaches_authored_menu_wait(self):
+        # The compiled START scene contains only EOF. Only the authored MENU
+        # scene contains a hard wait; the product must enter it without input.
+        with self.start("siglus_boot_menu") as port:
+            ready = port.observe()
+            self.assertEqual(ready["state"]["fields"], {"scene": "hard_decide"})
+            self.assertEqual(ready["enabled"], ["advance_key"])
+            self.assertFalse(ready["terminal"] or ready["catalog_complete"])
+            self.assertEqual(port.history, [])
+        self.assertTrue(port._closed and port.proc.returncode == 0)
+
     def test_genuinely_halted_normal_vm_not_a_verified_offer_or_terminal(self):
         with self.assertRaisesRegex(OwnedPortFailure, "^port_offer_vm_halted$"):
             with self.start("siglus"):
