@@ -2181,16 +2181,46 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
                 self.assertTrue(all(c.args == (True,) for c in poll.call_args_list))
             self.assertEqual(diagnostic["control_refusals"], {"successor_view_timeout": 1,
                 "successor_view_rhythm_update_closed": 1})
+        # A real host deadline may leave the last RPC thread pending. A
+        # successful new request belongs to a separately closed/reaped
+        # owner scope, not that same timed-out worker.
+        rpc, diagnostic = GeneratedControlRPC(self.offers), {}
+        next_view = dict(generation=2, candidates=[], catalog_complete=False,
+                         state=dict(scene="rhythm_ready", selection="SR01"))
+        with self.session(rpc, diagnostic) as left:
             diagnostic.clear()
-            next_view = dict(generation=2, candidates=[], catalog_complete=False,
-                             state=dict(scene="rhythm_ready", selection="SR01"))
             with patch.object(rpc, "control_view", side_effect=["rhythm_owned", "rhythm_sheet_closed", next_view]):
                 self.assertEqual(left._read_offer(None, 1, successor=True), next_view)
             self.assertEqual(diagnostic, {})
+        rpc, diagnostic = GeneratedControlRPC(self.offers), {}
+        with self.session(rpc, diagnostic) as left:
             with patch.object(rpc, "control_view", return_value="untrusted stage string"):
                 with self.assertRaisesRegex(Refused, "^explore_view$"):
                     left._read_offer(None, 1, successor=True)
             self.assertEqual(diagnostic["control_refusals"], {"successor_view_invalid": 1})
+        # Make the unsafe old test continuation deterministic: keep the
+        # native RPC in flight past its host deadline, and prove a second
+        # request is refused without invoking its provider. Session close
+        # then releases and reaps the worker; no deadline is lengthened.
+        rpc, diagnostic = GeneratedControlRPC(self.offers), {}
+        entered, release = Event(), Event()
+        def pending(*args):
+            entered.set(); release.wait(2)
+            return next_view
+        with self.session(rpc, diagnostic) as left:
+            try:
+                with patch.object(rpc, "control_view", side_effect=pending):
+                    with self.assertRaisesRegex(Refused, "^explore_view$"):
+                        left._wait_rpc("control_view", True, timeout=.1, operation="successor_view")
+                    self.assertTrue(entered.wait(1))
+                    with patch.object(rpc, "request_control_view", wraps=rpc.request_control_view) as request:
+                        with self.assertRaisesRegex(Refused, "^explore_view$"):
+                            left._read_offer(None, 1, successor=True)
+                        request.assert_not_called()
+            finally:
+                release.set()
+            self.assertEqual(diagnostic["control_refusals"], {"successor_view_timeout": 1,
+                "successor_request_timeout": 1})
 
     def test_pre_click_timeout_counts_identify_only_the_failed_operation(self):
         for operation, method, refused in (("refresh_request", "request_control_view", False),

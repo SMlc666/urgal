@@ -55,6 +55,19 @@ function fixture(opts={}) {
         for(const [site,hex] of [[0x7f560,'6aff6839075000'],[0x80fb0,'83ec105355'],
             [0x83440,'568bf1e8f8b9ffff'],[0x8273b,'ff92b0000000'],
             [0xb21f0,'558bec6aff686d345000'],[0x8025d,'ff5210']])bytes(B+site,Buffer.from(hex,'hex'));
+        if(opts.fontStages){
+            vt(0x12d100,{16:0xb21f0,28:0xb3260});
+            for(const [rva,hex] of [
+                [0xb2346,'ff15a0905200'],[0xb234c,'8b4e04898548ffffff'],
+                [0xb2360,'ff1584905200'],[0xb2366,'85c074098b9578feff'],
+                [0xb2387,'8b45e08d0cc5000000'],[0xb2413,'3b45cc7e038945cc8b'],
+                [0xb24c8,'8a464c84c075108b56'],[0xb24ed,'8b55ec84c08b462c89'],
+                [0xb280d,'ff5650'],[0xb2810,'83f8ff0f8423010000'],
+                [0xb295a,'ff5650'],[0xb295d,'83f8ff0f84a1010000'],
+                [0xb3260,'568b710c576a008b7e'],[0xb2afe,'ff521c'],
+                [0xb2bf7,'8b55c433ff575257e8']])bytes(B+rva,Buffer.from(hex,'hex'));
+            if(opts.badFontStage)bytes(B+0xb280d,[0xcc]);
+        }
     }
     word(B+0x12abbc+0x1c,B+0x46240);
     if(opts.filter) {
@@ -261,12 +274,58 @@ function fixture(opts={}) {
             site(0xa31a0,{ecx:CTX+0x10},2);word(CTX+0x64,storyDepth);
         }
         if(kind==='replacedVector')word(r+0xc,other);
-        word(v+8,kind==='empty'?0:2);
+        let consumed=0;
+        if(kind.startsWith('stages_'))consumed=fontStages(kind.slice(7),r,v);
+        else word(v+8,kind==='empty'?0:2);
         if(kind==='badCapacity')word(v+0xc,1);
-        if(call&&kind!=='unclosed')leave(hook,call);
+        if(call&&kind!=='unclosed')leave(hook,call,consumed);
         // The actual MessageSprite path drains the temporary vector
         // after converting it; no generated glyph payload is present.
         word(v+8,0);word(other+8,0);
+    }
+    function fontStages(kind,r,v) {
+        // Only generated structural values and genuine API return categories.
+        // No source sentence, codepoint, glyph or pixel is constructed.
+        const frame=0x34d000, units=kind==='input_empty'?0:kind==='input_large'?4097:2;
+        const blocked=['geometry_h','geometry_v','geometry_mismatch'].includes(kind);
+        const vertical=kind==='geometry_v';
+        word(r+4,kind==='dc_missing'?0:88);
+        word(r+8,kind==='font_missing'?0:89);
+        word(r+0x28,vertical?-20:0);
+        word(r+0x2c,blocked&&!vertical?481:0);word(r+0x1c,480);
+        word(r+0x30,16);word(r+0x4c,vertical?1:0);
+        word(frame-0x20,units);
+        const step=(site_,eax=0,extra={})=>{
+            if(hooks.has(site_))site(site_,{esi:kind==='foreign_renderer'?r+4:r,
+                ebp:frame,eax,...extra},kind==='foreign_thread'?3:2);
+        };
+        step(0xb234c,['dc_missing','select_failed','font_missing'].includes(kind)?0:90);
+        step(0xb2366,kind==='metrics_failed'?0:1,kind==='bad_frame'?{ebp:frame+4}:{});
+        step(0xb2387,units);
+        const query=kind==='query_zero'?0:kind==='query_error'?0xffffffff:16;
+        for(let i=0;i<(kind==='query_extra'?3:Math.min(units,2));++i)step(0xb2413,query);
+        if(units&&kind!=='input_large'){
+            step(0xb24c8);
+            if(!blocked||kind==='geometry_mismatch'){
+                if(kind!=='geometry_missing_body')step(0xb24ed);
+                if(!['query_zero','query_error','geometry_missing_body'].includes(kind)){
+                    for(let i=0;i<2;++i){
+                        const mono=['mono_error','mono_zero'].includes(kind);
+                        const success=['bitmap_success','append','append_open','append_bad'].includes(kind)||
+                            kind==='mixed_bitmap'&&i===0;
+                        if(!mono)step(0xb2810,success?16:0xffffffff);
+                        if(!success&&kind!=='missing_mono')step(0xb295d,kind==='mono_zero'?0:0xffffffff);
+                        if(['append','append_open','append_bad'].includes(kind)&&hooks.has(0xb3260)){
+                            const append=enter(0xb3260,{ecx:r},[],B+0xb2b01,2);
+                            if(kind==='append')word(v+8,i+1);
+                            if(kind!=='append_open')leave(0xb3260,append);
+                        }
+                    }
+                }
+            }
+        }
+        if(kind!=='missing_cleanup')step(0xb2bf7);
+        return blocked||kind==='input_empty'||kind==='input_large'?0:units;
     }
     function storyOutput(fault='',q=Q,producers=[]) {
         const total=fault==='zeroGlyphs'?0:2, before=fault==='onlyOldVisible'?1:0;
@@ -1057,6 +1116,33 @@ for(const [producers,reason] of [
     f.retireScript('title');f.storyScene();f.storyOutput('zeroGlyphs',Q,producers);f.afterStoryPoll();
     assert.equal(f.rpc.controlsresult(gen),'successor_story_'+reason,'same-generation font producer closure');
     assert.equal(f.snap(),null);
+}
+for(const [producers,reason] of [
+    [['input_empty'],'font_input_empty'],[['geometry_h'],'font_geometry_limit'],
+    [['geometry_v'],'font_geometry_limit'],[['dc_missing'],'font_gdi_dc_unavailable'],
+    [['font_missing'],'font_gdi_select_failed'],[['select_failed'],'font_gdi_select_failed'],
+    [['metrics_failed'],'font_gdi_metrics_failed'],[['bitmap_error'],'font_bitmap_gdi_error'],
+    [['mono_error'],'font_bitmap_gdi_error'],[['bitmap_success'],'font_bitmap_not_inserted'],
+    [['mono_zero'],'font_bitmap_not_inserted'],[['query_zero'],'font_query_nonpositive'],
+    [['query_error'],'font_query_nonpositive'],[['append'],'empty_after_font_glyphs'],
+    [['bitmap_error','mono_error'],'font_bitmap_gdi_error'],
+    [['bitmap_error','geometry_h'],'empty_font_layout'],
+    ...['input_large','bad_frame','foreign_renderer','foreign_thread','query_extra','geometry_mismatch',
+        'geometry_missing_body','mixed_bitmap','missing_mono','missing_cleanup','append_open',
+        'append_bad'].map(kind=>[[kind],'empty_font_layout'])
+]){
+    const f=fixture({story:true,storyOutput:true,fontStages:true,action:'new_game'}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();f.storyOutput('zeroGlyphs',Q,producers.map(kind=>'stages_'+kind));
+    f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),'successor_story_'+reason,'closed same-producer native font stage: '+producers);
+    assert.equal(f.snap(),null);
+}
+for(const opts of [{attachFailure:0xb2810},{badFontStage:true},{}])for(const visible of [false,true]){
+    const f=fixture({story:true,storyOutput:true,fontStages:true,action:'new_game',...opts}),gen=consumeTitle(f,'new_game');
+    f.retireScript('title');f.storyScene();
+    f.storyOutput(visible?'':'zeroGlyphs',Q,['stages_missing_cleanup']);f.afterStoryPoll();
+    assert.equal(f.rpc.controlsresult(gen),visible?'accepted':'successor_story_empty_font_layout');
+    assert.equal(!!f.snap(),visible);
 }
 // Losing the optional producer hook, or receiving malformed secondary
 // evidence, cannot veto an already qualified ordinary text submission.

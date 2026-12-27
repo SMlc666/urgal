@@ -332,7 +332,8 @@
             if(units===null)return 'successor_story_empty_latch';
             if(!units)return 'successor_story_empty_input';
             if(target.emptyOutput?.scope===story.messageGeneration&&target.emptyOutput.units===units) {
-                if(target.emptyOutput.layout==='empty')return 'successor_story_empty_font_layout';
+                if(target.emptyOutput.layout==='empty')return target.emptyOutput.layoutReason?
+                    'successor_story_'+target.emptyOutput.layoutReason:'successor_story_empty_font_layout';
                 if(target.emptyOutput.layout==='positive')return 'successor_story_empty_after_font_glyphs';
                 return 'successor_story_empty_after_output';
             }
@@ -1029,7 +1030,8 @@
                         if(!a.before.total&&!after.total){
                             // The actual closed OutputMessage appended input
                             // yet left the vector empty. Not a display proof.
-                            a.target.emptyOutput={...page,layout:!a.layoutPending&&!a.layoutInvalid?a.layout:null};return;
+                            a.target.emptyOutput={...page,layout:!a.layoutPending&&!a.layoutInvalid?a.layout:null,
+                                layoutReason:!a.layoutPending&&!a.layoutInvalid?a.layoutReason:null};return;
                         }
                         if(after.total<=a.before.total||after.total>4096||after.revealed>after.total)return;
                         // Closed actual submission, not merely the script
@@ -1055,7 +1057,24 @@
         // One actual embedded font-layout receiver, called from the
         // normal MessageSprite producer within the witnessed OutputMessage.
         const rendererVT=BASE+0x12d100,vectorVT=BASE+0x12d0e8;
-        let hook;
+        let hook, stagesAvailable=false;
+        const fontStageReason=(p,consumed,count)=>{
+            const s=p.stages;
+            if(!s||s.invalid||!s.done||s.select===null||s.metrics===null||s.units===null||
+                s.queryCount!==s.units||consumed<0||consumed>s.units||
+                s.grayPending||s.appendPending||s.geometry!==null||s.appends!==count||count)return null;
+            // These are conservative observed native distinctions, not a
+            // substitute for glyph output or a claim about missing fonts.
+            if(!s.units&&!consumed&&!s.rows&&!s.images&&!s.blocked)return 'font_input_empty';
+            if(s.blocked&&!s.rows&&!s.images&&!consumed)return 'font_geometry_limit';
+            if(!s.dc)return 'font_gdi_dc_unavailable';
+            if(!s.font||!s.select)return 'font_gdi_select_failed';
+            if(!s.metrics)return 'font_gdi_metrics_failed';
+            if(s.images&&!s.imageOK)return 'font_bitmap_gdi_error';
+            if(s.images===s.imageOK&&s.imageOK&&!s.appends)return 'font_bitmap_not_inserted';
+            if(s.units&&!s.positiveQueries&&!s.images&&consumed===s.units)return 'font_query_nonpositive';
+            return null;
+        };
         try {
             if(!storyOutputObserverAvailable||!native(u32(rendererVT+0x10),0xb21f0)||
                 !matches(BASE+0xb21f0,'558bec6aff686d345000')||!matches(BASE+0x8025d,'ff5210'))return;
@@ -1079,9 +1098,12 @@
                         const renderer=reg(this,'ecx'),before=vectorView(renderer);
                         if(before.count)throw Error(); // no old temporary entries
                         a.layoutPending=this.layout={a,renderer,vector:before.v};
+                        if(stagesAvailable)this.layout.stages={frame:null,select:null,metrics:null,units:null,
+                            queryCount:0,positiveQueries:0,geometry:null,rows:0,blocked:false,
+                            grayPending:false,images:0,imageOK:0,appends:0,appendPending:null,done:false};
                     }catch(_){if(a)a.layoutInvalid=true;}
                 },
-                onLeave(){
+                onLeave(result){
                     const p=this.layout;
                     if(!p||p.a!==storyOutputTarget()?.output||p.a.layoutPending!==p)return;
                     const a=p.a;a.layoutPending=null;
@@ -1092,10 +1114,120 @@
                         // Temporary vector entries are consumed by the later
                         // MessageSprite copy/conversion. No glyph is read.
                         a.layout=after.count>0||a.layout==='positive'?'positive':'empty';
+                        const reason=fontStageReason(p,result.toInt32(),after.count);
+                        a.layoutReason=a.layoutReasonSeen?(a.layoutReason===reason?reason:null):reason;
+                        a.layoutReasonSeen=true;
                     }catch(_){a.layoutInvalid=true;}
                 }
             });
             Interceptor.flush();installed.push(hook);
+            // Optional, exact call-return/geometry evidence for this same
+            // producer; losing it must not veto the qualified layout result.
+            const more=[];
+            try{
+                const sites=[
+                    [0xb234c,'8b4e04898548ffffff'],[0xb2366,'85c074098b9578feff'],
+                    [0xb2387,'8b45e08d0cc5000000'],[0xb2413,'3b45cc7e038945cc8b'],
+                    [0xb24c8,'8a464c84c075108b56'],[0xb24ed,'8b55ec84c08b462c89'],
+                    [0xb2810,'83f8ff0f8423010000'],[0xb295d,'83f8ff0f84a1010000'],
+                    [0xb2bf7,'8b55c433ff575257e8']
+                ];
+                const calls=[[0xb2346,'ff15a0905200'],[0xb2360,'ff1584905200'],
+                    [0xb280d,'ff5650'],[0xb295a,'ff5650'],[0xb2afe,'ff521c']];
+                if(!native(u32(rendererVT+0x1c),0xb3260)||!matches(BASE+0xb3260,'568b710c576a008b7e')||
+                    !sites.concat(calls).every(([rva,hex])=>matches(BASE+rva,hex)))return;
+                const current=inv=>{
+                    const p=storyOutputTarget()?.output?.layoutPending;
+                    if(!p||p.a.thread!==tid(inv)||!p.stages||p.stages.invalid||p.stages.done)return null;
+                    return p;
+                };
+                const listen=(rva,fn)=>more.push(Interceptor.attach(ptr(BASE+rva),function(){
+                    const p=current(this);
+                    if(!p)return;
+                    const s=p.stages;
+                    try{
+                        if(reg(this,'esi')!==p.renderer)return;
+                        const frame=reg(this,'ebp');
+                        if(s.frame!==null&&s.frame!==frame)throw Error();
+                        fn(s,p,this,frame);
+                    }catch(_){s.invalid=true;}
+                }));
+                listen(0xb234c,(s,p,inv,frame)=>{
+                    if(s.frame!==null||!bounded(p.renderer,0x5c))throw Error();
+                    s.frame=frame;
+                    const previous=reg(inv,'eax');
+                    s.dc=!!u32(p.renderer+4);s.font=!!u32(p.renderer+8);
+                    s.select=previous!==0&&previous!==0xffffffff;
+                });
+                listen(0xb2366,(s,p,inv)=>{
+                    if(s.select===null||s.metrics!==null)throw Error();
+                    s.metrics=reg(inv,'eax')!==0;
+                });
+                listen(0xb2387,(s,p,inv,frame)=>{
+                    if(s.metrics===null||s.units!==null||!bounded(frame-0x20,4))throw Error();
+                    s.units=u32(frame-0x20);
+                    if(s.units>4096||reg(inv,'eax')!==s.units)throw Error();
+                });
+                // Actual combined return from the ordinary gray size
+                // query, or its mono fallback; not the terminator query.
+                listen(0xb2413,(s,p,inv)=>{
+                    if(s.units===null||++s.queryCount>s.units||s.geometry!==null||s.rows)throw Error();
+                    if((reg(inv,'eax')|0)>0)++s.positiveQueries;
+                });
+                listen(0xb24c8,(s,p)=>{
+                    if(!s.units||s.queryCount!==s.units||s.geometry!==null||s.blocked)throw Error();
+                    // Exact signed branch operands in 0x4b24cf..24e7;
+                    // positive admission is confirmed at the real body.
+                    const r=p.renderer,vertical=!!byte(r+0x4c);
+                    const blocks=vertical?((i32(r+0x28)+i32(r+0x30))|0)<0:i32(r+0x2c)>i32(r+0x1c);
+                    s.geometry=blocks?'blocked':'pass';
+                });
+                listen(0xb24ed,s=>{
+                    if(s.geometry!=='pass'||s.rows>=4096)throw Error();
+                    s.geometry=null;++s.rows;
+                });
+                const bitmap=(gray)=>(s,p,inv)=>{
+                    if(!s.rows||s.geometry!==null||s.appendPending||s.blocked||s.images>=4096)throw Error();
+                    const failed=reg(inv,'eax')===0xffffffff;
+                    if(gray){
+                        if(s.grayPending)throw Error();
+                        if(failed){s.grayPending=true;return;}
+                    }else s.grayPending=false;
+                    ++s.images;if(!failed)++s.imageOK;
+                };
+                listen(0xb2810,bitmap(true));listen(0xb295d,bitmap(false));
+                // 0x4b3260 increments this exact temporary vector by one.
+                // The native append's normal return is sufficient; never
+                // inspect its entry argument, glyph or bitmap memory.
+                more.push(Interceptor.attach(ptr(BASE+0xb3260),{
+                    onEnter(){const p=current(this);
+                        if(!p||!native(this.returnAddress.toUInt32(),0xb2b01)||reg(this,'ecx')!==p.renderer)return;
+                        const s=p.stages;
+                        try{
+                            const before=vectorView(p.renderer);
+                            if(s.grayPending||s.appendPending||s.appends>=s.imageOK||
+                                before.v!==p.vector||before.count!==s.appends)throw Error();
+                            s.appendPending=this.append={p,count:before.count};
+                        }catch(_){s.invalid=true;}
+                    },
+                    onLeave(){const a=this.append,p=current(this);
+                        if(!a||p!==a.p||p.stages.appendPending!==a)return;
+                        const s=p.stages;s.appendPending=null;
+                        try{
+                            const after=vectorView(p.renderer);
+                            if(after.v!==p.vector||after.count!==a.count+1)throw Error();
+                            ++s.appends;
+                        }catch(_){s.invalid=true;}
+                    }
+                }));
+                listen(0xb2bf7,s=>{
+                    if(s.units===null||s.queryCount!==s.units||s.grayPending||s.appendPending)throw Error();
+                    if(s.geometry==='pass')throw Error();
+                    s.blocked=s.geometry==='blocked';s.geometry=null;s.done=true;
+                });
+                Interceptor.flush();installed.push(...more);stagesAvailable=true;
+            }catch(_){let clean=true;for(const h of more)try{h.detach();}catch(_){clean=false;}
+                if(!clean)throw Error();}
         }catch(_){if(hook)try{hook.detach();}catch(_){throw Error();}}
     }
     function install(path) {
