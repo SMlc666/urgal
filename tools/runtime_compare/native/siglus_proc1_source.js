@@ -42,6 +42,64 @@ const SiglusProcOneSource=(()=>{
         }catch(_){}
         return null;
     }
+    // The held exact PE file provides the one approved .text window.
+    // Decode its bytes in ordinary writable scratch, never execute them.
+    // Capstone reports relative branch targets at the scratch VA; translate
+    // only genuine x86 relative direct-control opcodes, not absolute
+    // immediates or any memory operands, back to their original image VA.
+    function fileDecoder(source,m) {
+        try {
+            if(!source||Object.keys(source).sort().join(',')!=='code,end,start'||
+                    !Number.isInteger(source.start)||!Number.isInteger(source.end)||
+                    source.start<m.base.toUInt32()||source.start>START||
+                    source.end<END||source.end>m.base.toUInt32()+m.size||
+                    !Array.isArray(source.code)||source.code.length!==END-START||
+                    source.code.some(x=>!Number.isInteger(x)||x<0||x>255))return null;
+            const scratch=Memory.alloc(source.code.length);
+            scratch.writeByteArray(source.code);
+            const base=scratch.toUInt32();
+            if(base+source.code.length>0x100000000)return null;
+            const decode=a=>{
+                // Pinned Frida Instruction.parse supplies 16 bytes to Capstone
+                // even though x86's decoded width is at most 15.
+                if(!inCode(a)||a+16>END)return null;
+                const off=a-START, at=scratch.toUInt32()+off, i=Instruction.parse(ptr(at));
+                const next=i.next.toUInt32()-at;
+                if(i.address.toUInt32()!==at||next<1||next>15||a+next>END)return null;
+                let operands=i.operands;
+                const o=operands[0];
+                if(o&&o.type==='imm'&&(conditional(i.mnemonic)||i.mnemonic==='jmp'||i.mnemonic==='call')){
+                    const b=source.code[off], b2=source.code[off+1];
+                    const short=i.mnemonic==='jmp'?b===0xeb:
+                        (conditional(i.mnemonic)&&b>=0x70&&b<=0x7f);
+                    const near=i.mnemonic==='call'?b===0xe8:(i.mnemonic==='jmp'?b===0xe9:
+                        conditional(i.mnemonic)&&b===0x0f&&b2>=0x80&&b2<=0x8f);
+                    const prefix=conditional(i.mnemonic)&&near?2:1, n=num(o.value);
+                    if(!Number.isSafeInteger(n)||(!short&&!near)||next!==(short?2:prefix+4))return null;
+                    // Verify the signed displacement directly, independently
+                    // of the decoder's relocated absolute branch target.
+                    const d=off+prefix, rel=short?(source.code[d]<<24)>>24:
+                        (source.code[d]|source.code[d+1]<<8|source.code[d+2]<<16|source.code[d+3]<<24);
+                    const target=(a+next+rel)>>>0;
+                    if(target!==((n>>>0)-base+START)>>>0)return null;
+                    operands=[{...o,value:target},...operands.slice(1)];
+                }
+                return {address:a,next:a+next,mnemonic:i.mnemonic,operands};
+            };
+            // A file-derived route is independent static source only. A
+            // native marker is permitted only if the live exact nonwritable
+            // .text section and all approved scheduler bytes also agree.
+            let markerAllowed=false;
+            const text=textSection(m);
+            if(text&&source.start===text.start&&source.end===text.end){
+                try {
+                    const live=new Uint8Array(ptr(START).readByteArray(END-START));
+                    markerAllowed=live.length===source.code.length&&live.every((v,i)=>v===source.code[i]);
+                }catch(_){}
+            }
+            return {decode,targetInText:a=>a>=source.start&&a<source.end,markerAllowed};
+        }catch(_){return null;}
+    }
     // Cache original instructions before the dispatch-loop inline marker
     // can replace any bytes. Follow only static branches *within* the fixed
     // scheduler; no callee is followed, no indirect target is dereferenced.
@@ -162,5 +220,5 @@ const SiglusProcOneSource=(()=>{
         }
         return {load,branch,handler,site:inCode(site)?site:0,target,reason};
     }
-    return {START,LOOP,END,REGS,inCode,textSection,capture,resolve};
+    return {START,LOOP,END,REGS,inCode,textSection,fileDecoder,capture,resolve};
 })();

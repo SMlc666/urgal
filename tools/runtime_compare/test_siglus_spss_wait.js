@@ -111,7 +111,7 @@ const CODE = {
 };
 const unknown = {schema:1,scope:'unobserved',generation:0,native_receipt:null,native_enter_ready:false,native_selection:null,native_frame:null};
 function fixture(options={}) {
-    const mem=new Map(), hooks=new Map(); let now=1000,extraInfo=0;
+    const mem=new Map(), hooks=new Map(); let now=1000,extraInfo=0,diskWindow=null,pastSourceBound=0;
     function bytes(a,buf){Buffer.from(buf).forEach((v,i)=>mem.set(a+i,v));}
     const byte=(a,v)=>mem.set(a,v&255);
     const word=(a,v)=>{const b=Buffer.alloc(4);b.writeUInt32LE(v>>>0);bytes(a,b);};
@@ -195,7 +195,7 @@ function fixture(options={}) {
         Interceptor:{attach(p,f){const a=p.toUInt32();hooks.set(a,f);
             if(options.failAttach===a) {hooks.delete(a);throw Error('generated attach failure');}
             return {detach:()=>hooks.delete(a)};},flush(){}}};
-    if(options.procOne) {
+    if(options.procOne&&!options.noInstructionAPI) {
         const map=new Map(),reg=x=>({type:'reg',size:4,value:x}),
             imm=n=>({type:'imm',size:4,value:{toNumber:()=>n}}),
             mem=(disp,base)=>({type:'mem',size:4,value:{disp,base}}),
@@ -219,9 +219,50 @@ function fixture(options={}) {
         add(0x63a4c9,1,'push',reg('ebx'));
         add(0x63a4ca,5,'call',imm(options.nonTextTarget?0x401:0x650010));
         add(0x63a4cf,1,'ret');add(0x63a4e0,1,'ret');add(0x63a4f0,1,'ret');
+        if(options.nearSourceEnd){
+            add(0x63a4b9,5,'jmp',imm(0x63b648));
+            add(0x63b648,1,'ret');
+        }
+        const scratchBase=0x31000000, originalBase=0x63a470, originalEnd=0x63b657;
+        if(options.diskSource){
+            const code=new Array(originalEnd-originalBase).fill(0x90);
+            for(const [at,h] of Object.entries(CODE)){
+                if(+at>=originalBase&&+at+h.length/2<=originalEnd)
+                    Buffer.from(h,'hex').forEach((x,j)=>code[+at-originalBase+j]=x);
+            }
+            for(const [a,b,target,len] of [[0x63a4c2,0x74,0x63a4f0,2],[0x63a4c7,0x75,0x63a4e0,2],
+                                         [0x63a4ca,0xe8,options.nonTextTarget?0x401:0x650010,5]]){
+                const disp=target-a-len;
+                code[a-originalBase]=b;
+                for(let j=1;j<len;j++)code[a-originalBase+j]=(disp>>>(8*(j-1)))&255;
+            }
+            if(options.diskWrongRel)code[0x63a4c2-originalBase+1]^=1;
+            if(options.nearSourceEnd){
+                const disp=0x63b648-0x63a4b9-5;
+                code[0x63a4b9-originalBase]=0xe9;
+                for(let j=1;j<5;j++)code[0x63a4b9-originalBase+j]=(disp>>>(8*(j-1)))&255;
+            }
+            bytes(originalBase,code);
+            if(options.diskMismatch)byte(0x63a4ca,0x90);
+            diskWindow={start:0x401000,end:0x701000,code};
+            if(options.diskBadRange)diskWindow.end=0x63a470;
+            v.Memory={alloc:n=>{
+                assert.equal(n,code.length);
+                return {toUInt32:()=>scratchBase,writeByteArray:data=>assert.deepEqual(Array.from(data),code)};
+            }};
+        }
         v.Instruction={parse:p=>{
-            const a=p.toUInt32();assert(a>=0x63a470&&a+15<=0x63b657);
-            const i=map.get(a);if(!i)throw Error('generated undecoded source');return i;
+            const at=p.toUInt32(), disk=at>=scratchBase&&at<scratchBase+originalEnd-originalBase,
+                a=disk?at-scratchBase+originalBase:at;
+            if(a<originalBase||a+16>originalEnd){pastSourceBound++;throw Error('outside decoder input');}
+            const i=map.get(a);if(!i||options.noSourceDecode&&!disk)throw Error('generated undecoded source');
+            if(!disk)return i;
+            const relocated=i.operands.map(o=>({...o}));
+            if(['je','jne','jmp','call'].includes(i.mnemonic)&&relocated[0].type==='imm'){
+                const target=relocated[0].value.toNumber()-originalBase+scratchBase;
+                relocated[0]={...relocated[0],value:{toNumber:()=>target>>>0}};
+            }
+            return {...i,address:ptr(at),next:ptr(at+i.next.toUInt32()-a),operands:relocated};
         }};
     }
     vm.createContext(v);vm.runInContext(SOURCE,v);
@@ -385,7 +426,7 @@ function fixture(options={}) {
     }
     return {api,hooks,word,byte,proc,call,scheduler,nativePush,nativePop,poll,message,nativeFrame,
         enterEvent,transfer,setRow,readRow,selectStart,selectSync,registerSelection,buttonUpdate,buttonPtr,hitRect,
-        sample:()=>plain(api.sample(null)),live:()=>plain(api.liveSample(null)),arm:(g,h,d,u)=>plain(api.armEnter(g,h,d,u,null)),advance:n=>now+=n,install:()=>api.install(PATH,SHA,null)};
+        sample:()=>plain(api.sample(null)),live:()=>plain(api.liveSample(null)),arm:(g,h,d,u)=>plain(api.armEnter(g,h,d,u,null)),advance:n=>now+=n,install:()=>api.install(PATH,SHA,diskWindow),pastSourceBound:()=>pastSourceBound};
 }
 function hardReady(f,caller=0x554168) {
     const done=f.scheduler();f.nativePush(19,caller);f.poll();done();
@@ -469,6 +510,72 @@ test('type-1 probe refuses constant guesses, non-text targets, wrong proc and wr
     assert(live.hooks.has(0x63a4b9));done=live.scheduler();
     live.call(0x63a4b9,0,{eax:PROC})();live.call(0x63a4ca,0)();done();
     assert.equal(live.live().native_proc1.hit,true); // exact live proc pointer seed
+});
+test('a closed actual type 1 retains static source even without an inner-loop callback, never a fabricated hit',()=>{
+    const expected=(reason)=>({load:0,branch:0,handler:0,site:0,target:0,reason,hit:false});
+    for(const [options,reason] of [
+        [{procOne:true,noInstructionAPI:true},'source_api'],
+        [{procOne:true,writableText:true},'source_section'],
+        [{procOne:true,noSourceDecode:true},'source_decode']
+    ]){
+        const f=fixture(options);assert(f.install());assert(!f.hooks.has(0x63a4b9));f.proc(1);
+        f.scheduler()();assert.deepEqual(f.live().native_proc1,expected(reason));
+        assert.equal(f.live().native_proc.type,1);assert.deepEqual(f.live().view,unknown);
+        assert.equal(f.arm(1,HWND,123,456),null);
+        f.proc(2);f.scheduler()();assert.equal(f.live().native_proc1,null);
+    }
+    const partial=fixture({procOne:true,noTypeLoad:true});
+    assert(partial.install());partial.proc(1);partial.scheduler()();
+    assert.equal(partial.live().native_proc1.reason,'call_before');
+    assert.equal(partial.live().native_proc1.handler,0);
+    assert.equal(partial.live().native_proc1.hit,false);
+
+    const live=fixture({procOne:true,liveSeed:true});assert(live.install());live.proc(1);
+    live.scheduler()();assert.equal(live.live().native_proc1.reason,'condition');
+    assert.equal(live.live().native_proc1.hit,false);
+    const done=live.scheduler();live.call(0x63a4b9,0,{eax:PROC})();live.call(0x63a4ca,0)();done();
+    assert.equal(live.live().native_proc1.hit,true);
+
+    // Entry and final closed native type can differ. Static facts are
+    // independent of that runtime transition and cannot borrow its hit.
+    const late=fixture({procOne:true});assert(late.install());late.proc(2);
+    const ended=late.scheduler();late.proc(1);ended();
+    assert.equal(late.live().native_proc1.reason,'call');
+    assert.equal(late.live().native_proc1.hit,false);
+});
+test('held exact file source relocates direct branches independently, and only equal RX live text permits a marker',()=>{
+    const expected={load:0x63a4be,branch:0x63a4c7,handler:0x63a4c9,
+        site:0x63a4ca,target:0x650010,reason:'call',hit:false};
+    for(const options of [{writableText:true},{diskMismatch:true}]){
+        const f=fixture({procOne:true,diskSource:true,noSourceDecode:true,...options});
+        assert(f.install());f.proc(1);f.scheduler()();
+        assert.deepEqual(f.live().native_proc1,expected);
+        assert(!f.hooks.has(0x63a4ca));assert.deepEqual(f.live().view,unknown);
+        assert.equal(f.arm(1,HWND,123,456),null);
+    }
+    const exact=fixture({procOne:true,diskSource:true,noSourceDecode:true});assert(exact.install());
+    exact.proc(1);let done=exact.scheduler();exact.call(0x63a4ca,0,{},12)();done();
+    assert.deepEqual(exact.live().native_proc1,expected);
+    done=exact.scheduler();exact.call(0x63a4ca,0)();done();
+    assert.deepEqual(exact.live().native_proc1,{...expected,hit:true});
+    const malformed=fixture({procOne:true,diskSource:true,diskBadRange:true,noSourceDecode:true});
+    assert(malformed.install());malformed.proc(1);malformed.scheduler()();
+    assert.equal(malformed.live().native_proc1.reason,'source_decode');
+    assert(!malformed.hooks.has(0x63a4ca));
+    const wrong=fixture({procOne:true,diskSource:true,diskWrongRel:true,noSourceDecode:true});
+    assert(wrong.install());wrong.proc(1);wrong.scheduler()();
+    assert.equal(wrong.live().native_proc1.reason,'decode');
+    assert.equal(wrong.live().native_proc1.handler,0);
+    assert(!wrong.hooks.has(0x63a4ca));
+});
+test('the pinned decoder never receives its sixteen-byte lookahead beyond the approved source window',()=>{
+    for(const diskSource of [false,true]){
+        const f=fixture({procOne:true,diskSource,nearSourceEnd:true});assert(f.install());
+        f.proc(1);f.scheduler()();
+        assert.equal(f.pastSourceBound(),0);
+        assert.equal(f.live().native_proc1.reason,'decode');
+        assert.equal(f.live().native_proc1.handler,0);assert.equal(f.live().native_proc1.hit,false);
+    }
 });
 test('exact admission, reject wrong digest, path, architecture and source span; detach partial installation',()=>{
     const a=fixture();assert.equal(a.api.install(PATH,'0'.repeat(64),null),false);

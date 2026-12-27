@@ -20,7 +20,7 @@ from compare import Refused, _stream, accepted_action, scene_state
 from native.hy_sr_title_pointer import ClosedOfferWaiter, TitleOfferHostDeadline
 from native.normal_launch_bridge import _ENV, _already_owned_job, _physical, _read_only_image, _image_identity
 from native.siglus_normal_launch import WindowsMetadata, _image
-from native.siglus_proc1_contract import valid_source
+from native.siglus_proc1_contract import read_scheduler_source, valid_source
 from native.windows_game_input import DWORD, _Rect, _user, foreground_owned_client, press_owned_siglus_enter
 from native.windows_yosuga_inline import FRIDA_VERSION
 from owned_explorer_pipe import _isolated_env
@@ -407,6 +407,8 @@ def start_siglus_original(profile, target, pin, *, job, progress=lambda _: None,
             _require(hashlib.file_digest(image, "sha256").hexdigest() == pin and
                      _image_identity(target, image) == before and _already_owned_job(job),
                      "unsupported_fingerprint")
+            scheduler_source = read_scheduler_source(image, EXE_BYTES)
+            _require(_image_identity(target, image) == before, "unsupported_fingerprint")
             source = WindowsMetadata()
             device = frida.get_local_device()
             progress("siglus_native_spawn")
@@ -438,7 +440,7 @@ def start_siglus_original(profile, target, pin, *, job, progress=lambda _: None,
                         script.load()
                         _require(not failed.is_set() and alive(), "adapter_unavailable")
                         _require(waiter.request_call(script.exports_sync.install, str(target), pin,
-                                                     seconds=10) is True, "adapter_unavailable")
+                                                     scheduler_source, seconds=10) is True, "adapter_unavailable")
                         progress("siglus_native_installed")
                         owner = SiglusOriginal(process.pid, script.exports_sync, alive, failed,
                                                waiter=waiter, progress=progress)
