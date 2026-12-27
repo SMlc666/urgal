@@ -3,6 +3,7 @@ extends SceneTree
 ## Synthetic Cotopha container, not an injected vm.image. Exercise the actual
 ## launcher, file loader, prologues, main entry, cooperative wait and teardown.
 const LAUNCHER := preload("res://scenes/urgal_main.tscn")
+const DIALOGUE := preload("res://apps/entis/godot_port/tests/urgal_dialogue_fixture.gd")
 const CSX_VM := preload("res://engines/entis_gls/generated/scripts/csx_vm.gd")
 const CSX_HOST := preload("res://engines/entis_gls/generated/scripts/csx_host.gd")
 const ENTIS_COMPARE := preload("res://tools/runtime_compare/drivers/entis_config.gd")
@@ -54,6 +55,8 @@ func _initialize() -> void:
 		call_deferred("_run_story_fade", args.slice(1))
 	elif args == PackedStringArray(["--generated-entis-story-bgm-pcm"]):
 		call_deferred("_run_staged_bgm_pcm")
+	elif args == PackedStringArray(["--native-mouse-code-smoke"]):
+		call_deferred("_run_native_mouse_code_smoke")
 	elif not args.is_empty() and args[0] == "--stage-entis-input-fixture":
 		call_deferred("_stage_entis_input_fixture", args.slice(1))
 	else:
@@ -2825,6 +2828,100 @@ func _exercise_first_dialogue_trace(player: Variant, path: String) -> void:
 	DirAccess.remove_absolute(path)
 
 
+# The actual file-backed Story consumes the XML's native mouse code through
+# its normal Window.GetJoyButtonPushed and FlushJoyButtonPushed. No driver
+# injects a command or a logical edge. Code 4 is the native middle button,
+# not Godot's enumeration value 4 (wheel up).
+func _exercise_native_mouse_code(code: String, positive: int, negatives: Array[int]) -> void:
+	var temp := DirAccess.create_temp("urgal-entis-mouse-code")
+	if temp == null:
+		_check(false, "A generated mouse input fixture needs a temporary directory")
+		return
+	var game := temp.get_current_dir().path_join("game")
+	var xml := '<filter><key_assign><input device="mouse" key="code:%s"/><output device="joystick" key="down"/></key_assign></filter>' % code
+	if not DIALOGUE.write(game) or not _write_fixture_bytes(game.path_join("system/story.xml"), xml.to_utf8_buffer()):
+		_check(false, "Generated native mouse XML and CSX must load from disk")
+		return
+	var view := SubViewport.new()
+	view.size = Vector2i(800, 600)
+	root.add_child(view)
+	var launcher := LAUNCHER.instantiate() as UrgalLauncher
+	launcher.save_root = temp.get_current_dir().path_join("saves")
+	view.add_child(launcher)
+	if not launcher.boot_game_dir(game).ok:
+		_check(false, "Generated native mouse CSX must start via the launcher")
+		view.free()
+		return
+	var player: Variant = launcher.active_player
+	for i in range(12):
+		await process_frame
+		if player.vm != null and player.vm.cooperative_yield_requested:
+			break
+	var vm := player.vm as CSX_VM
+	player.set_process(false)
+	var now := vm.cooperative_sleep_deadline_usec + 1
+	player.run_runtime_frame(0.0, now)
+	player.run_runtime_frame(0.0, now)
+	await process_frame
+	var window := vm.native_ui_host_window()
+	var sprite := vm.data_by_name.get("text") as CSX_HOST.HostSprite
+	var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id()) if sprite != null else null
+	if window == null or wrapper == null or not player.host.is_waiting_input or not sprite.message_pending:
+		_check(false, "Generated native mouse CSX must render its actual first pending wait")
+		launcher.stop_game()
+		view.free()
+		return
+	var source := {"positive": 0}
+	vm.owned_story_input_sample.connect(func(phase: StringName, receiver: RefCounted, key: int, device: int, value: int) -> void:
+		if phase == &"returned" and receiver == window and key == 1 and device == 0 and value > 0:
+			source.positive += value)
+	var revision := sprite.message_paint_revision
+	var point := wrapper.get_global_transform_with_canvas() * (wrapper.size * 0.5)
+	var pointer := func(button: int, pressed: bool) -> void:
+		var event := InputEventMouseButton.new()
+		event.position = point
+		event.global_position = point
+		event.button_index = button
+		event.pressed = pressed
+		view.push_input(event, true)
+	for button: int in negatives:
+		pointer.call(button, true)
+		pointer.call(button, false)
+		player.run_runtime_frame(0.0, now)
+		_check(source.positive == 0 and sprite.message_pending and sprite.message_paint_revision == revision,
+			"Native mouse code %s must not consume Godot button %d" % [code, button])
+	if positive > 0:
+		pointer.call(positive, true)
+		pointer.call(positive, false)
+		player.run_runtime_frame(0.0, now)
+		_check(source.positive == 1 and not sprite.message_pending and sprite.message_paint_revision == revision,
+			"Native mouse code %s must consume exactly one ordinary mapped press and fill the old line" % code)
+		pointer.call(positive, true)
+		pointer.call(positive, false)
+		player.run_runtime_frame(0.0, now)
+		_check(source.positive == 2 and sprite.message_paint_revision == revision + 1 and player.host.is_waiting_input,
+			"Native mouse code %s must consume a second independent press and reach the next authored wait" % code)
+	launcher.stop_game()
+	view.free()
+
+
+func _exercise_native_mouse_codes() -> void:
+	await _exercise_native_mouse_code("1", MOUSE_BUTTON_LEFT, [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_WHEEL_UP])
+	await _exercise_native_mouse_code("2", MOUSE_BUTTON_RIGHT, [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_WHEEL_UP])
+	await _exercise_native_mouse_code("4", MOUSE_BUTTON_MIDDLE,
+		[MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_LEFT])
+	await _exercise_native_mouse_code("3", 0, [MOUSE_BUTTON_MIDDLE])
+	await _exercise_native_mouse_code("38", MOUSE_BUTTON_WHEEL_DOWN, [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_WHEEL_UP])
+	await _exercise_native_mouse_code("28H", MOUSE_BUTTON_WHEEL_UP, [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_WHEEL_DOWN])
+
+
+func _run_native_mouse_code_smoke() -> void:
+	await _exercise_native_mouse_codes()
+	if failures == 0:
+		print("PASS Entis native mouse codes: real XML, ordinary presses, original middle/wheel distinction and fresh wait")
+	quit(1 if failures else 0)
+
+
 func _run() -> void:
 	var game := OS.get_cache_dir().path_join("entis-frame-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
 	var system := game.path_join("system")
@@ -2984,6 +3081,7 @@ func _run() -> void:
 	DirAccess.remove_absolute(empty)
 	DirAccess.remove_absolute(system)
 	DirAccess.remove_absolute(game)
+	await _exercise_native_mouse_codes()
 	if failures == 0:
 		print("PASS hosted native window: bitmap, viewport click, command object save/relaunch")
 		print("PASS entis_hosted_player: main, 4 instructions, PC 51, Sleep and teardown")
