@@ -14,9 +14,9 @@ const SiglusProcOneSource=(()=>{
         return Number.isSafeInteger(n)&&n>=0&&n<0x100000000?n:0;
     };
     const conditional=n=>/^(j(e|z|ne|nz|a|nbe|ae|nb|nc|b|c|nae|be|na|g|nle|ge|nl|l|nge|le|ng|s|ns|o|no))$/.test(n);
-    // Check only technical PE section metadata. The complete original
-    // scheduler interval must lie in the exact non-writable executable
-    // .text mapping. Never inspect any other section or game payload.
+    // Check only technical PE section metadata. The exact scheduler
+    // interval must lie in one non-overlapping raw-backed non-writable
+    // executable code section. A section's arbitrary name is not identity.
     function textSection(m) {
         try {
             const base=m.base.toUInt32(), u8=a=>ptr(a).readU8(), u16=a=>u8(a)|u8(a+1)<<8,
@@ -24,21 +24,35 @@ const SiglusProcOneSource=(()=>{
             if(base!==0x400000||u16(base)!==0x5a4d)return null;
             const off=u32(base+0x3c);
             if(off<0x40||off>0x1000)return null;
-            const pe=base+off,n=u16(pe+6),opt=u16(pe+20),table=pe+24+opt;
-            if(u32(pe)!==0x4550||u16(pe+4)!==0x14c||u16(pe+24)!==0x10b||
-                    n<1||n>32||opt<0x70||opt>0x1000||table+n*40>base+0x10000)return null;
+            const pe=base+off,n=u16(pe+6),opt=u16(pe+20),optional=pe+24,table=optional+opt;
+            if(u32(pe)!==0x4550||u16(pe+4)!==0x14c||u16(optional)!==0x10b||
+                    n<1||n>32||opt<0x70||opt>0x1000||table+n*40>base+0x10000||
+                    u32(optional+28)!==base||u32(optional+56)!==m.size)return null;
+            const headers=u32(optional+60),sections=[];
+            if(headers<table+n*40-base||headers>9033216)return null;
             for(let i=0;i<n;i++){
-                const p=table+i*40;
-                if([46,116,101,120,116,0,0,0].some((ch,j)=>u8(p+j)!==ch))continue;
-                const start=base+u32(p+12),end=start+u32(p+8),flags=u32(p+36);
-                if(start<base||end>base+m.size||start>START||end<END||
-                        !(flags&0x20)||!(flags&0x20000000)||!(flags&0x40000000)||(flags&0x80000000))return null;
-                const executable=a=>{
-                    const r=Process.findRangeByAddress(ptr(a));
-                    return !!r&&r.protection==='r-x'&&a>=r.base.toUInt32()&&a<r.base.toUInt32()+r.size;
-                };
-                return executable(START)&&executable(END-1)?{start,end}:null;
+                const p=table+i*40,rva=u32(p+12),vsize=u32(p+8),rawSize=u32(p+16),rawAt=u32(p+20);
+                sections.push({start:base+rva,end:base+rva+vsize,rawSize,rawAt,flags:u32(p+36)});
             }
+            const code=sections.filter(s=>s.start<=START&&s.end>=END);
+            if(code.length!==1)return null;
+            const s=code[0],{start,end,rawSize,rawAt,flags}=s;
+            if(start<base+headers||end>base+m.size||!(flags&0x20)||!(flags&0x20000000)||
+                    !(flags&0x40000000)||(flags&0x80000000)||rawAt<headers||rawAt+rawSize>9033216||
+                    END-start>rawSize)return null;
+            if(sections.some(o=>o!==s&&((o.end>o.start&&o.start<end&&start<o.end)||
+                       (o.rawSize&&o.rawAt<rawAt+rawSize&&rawAt<o.rawAt+o.rawSize))))return null;
+            // Verify continuous RX coverage of the entire source window,
+            // not merely its endpoints. A writable/gapped live fragment
+            // cannot authorize an optional inline marker.
+            for(let at=START;at<END;){
+                const r=Process.findRangeByAddress(ptr(at));
+                if(!r||r.protection!=='r-x')return null;
+                const b=r.base.toUInt32(),limit=b+r.size;
+                if(!Number.isSafeInteger(limit)||b>at||limit<=at||limit>0x100000000)return null;
+                at=Math.min(limit,END);
+            }
+            return {start,end};
         }catch(_){}
         return null;
     }
@@ -47,18 +61,36 @@ const SiglusProcOneSource=(()=>{
     // Capstone reports relative branch targets at the scratch VA; translate
     // only genuine x86 relative direct-control opcodes, not absolute
     // immediates or any memory operands, back to their original image VA.
-    function fileDecoder(source,m) {
+    function fileDecoder(source,m,pins) {
+        const refusal=reason=>({reason});
         try {
-            if(!source||Object.keys(source).sort().join(',')!=='code,end,start'||
+            if(source&&Object.keys(source).join(',')==='reason'&&
+                    ['source_header','source_image','source_section','source_raw'].includes(source.reason))
+                return refusal(source.reason);
+            if(!source)return null;
+            if(Object.keys(source).sort().join(',')!=='code,end,start'||
                     !Number.isInteger(source.start)||!Number.isInteger(source.end)||
                     source.start<m.base.toUInt32()||source.start>START||
                     source.end<END||source.end>m.base.toUInt32()+m.size||
                     !Array.isArray(source.code)||source.code.length!==END-START||
-                    source.code.some(x=>!Number.isInteger(x)||x<0||x>255))return null;
+                    source.code.some(x=>!Number.isInteger(x)||x<0||x>255))return refusal('source_raw');
+            // The held raw source must agree with the independent exact
+            // scheduler prologue and type 19/26/15 branch pins. The caller
+            // supplies the existing verified SITES, not newly guessed bytes.
+            const anchors=[0x63a470,0x63aa70,0x63ac59,0x63b368];
+            if(!Array.isArray(pins)||!anchors.every(a=>pins.some(([at])=>at===a))||
+                    pins.some(([at,hex])=>{
+                        const off=at-START;
+                        if(typeof hex!=='string'||!(/^(?:[0-9a-f]{2})+$/).test(hex)||
+                           off<0||off+hex.length/2>source.code.length)return true;
+                        for(let i=0;i<hex.length;i+=2)
+                            if(source.code[off+i/2]!==parseInt(hex.slice(i,i+2),16))return true;
+                        return false;
+                    }))return refusal('source_pin');
             const scratch=Memory.alloc(source.code.length);
             scratch.writeByteArray(source.code);
             const base=scratch.toUInt32();
-            if(base+source.code.length>0x100000000)return null;
+            if(base+source.code.length>0x100000000)return refusal('source_decode');
             const decode=a=>{
                 // Pinned Frida Instruction.parse supplies 16 bytes to Capstone
                 // even though x86's decoded width is at most 15.
@@ -98,7 +130,7 @@ const SiglusProcOneSource=(()=>{
                 }catch(_){}
             }
             return {decode,targetInText:a=>a>=source.start&&a<source.end,markerAllowed};
-        }catch(_){return null;}
+        }catch(_){return refusal('source_decode');}
     }
     // Cache original instructions before the dispatch-loop inline marker
     // can replace any bytes. Follow only static branches *within* the fixed

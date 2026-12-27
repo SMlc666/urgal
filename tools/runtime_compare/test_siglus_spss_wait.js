@@ -111,7 +111,7 @@ const CODE = {
 };
 const unknown = {schema:1,scope:'unobserved',generation:0,native_receipt:null,native_enter_ready:false,native_selection:null,native_frame:null};
 function fixture(options={}) {
-    const mem=new Map(), hooks=new Map(); let now=1000,extraInfo=0,diskWindow=null,pastSourceBound=0;
+    const mem=new Map(), hooks=new Map(); let now=1000,extraInfo=0,diskWindow=null,pastSourceBound=0,flushes=0;
     function bytes(a,buf){Buffer.from(buf).forEach((v,i)=>mem.set(a+i,v));}
     const byte=(a,v)=>mem.set(a,v&255);
     const word=(a,v)=>{const b=Buffer.alloc(4);b.writeUInt32LE(v>>>0);bytes(a,b);};
@@ -127,8 +127,10 @@ function fixture(options={}) {
         const base=0x400000,pe=base+0x80,section=pe+24+0xe0;
         word(base,0x5a4d);word(base+0x3c,0x80);word(pe,0x4550);
         word(pe+4,0x0001014c);word(pe+20,0xe0);word(pe+24,0x10b);
-        bytes(section,Buffer.from([46,116,101,120,116,0,0,0]));
+        word(pe+24+28,base);word(pe+24+56,0x4c11000);word(pe+24+60,0x400);
+        bytes(section,Buffer.from(options.renamedCode?[67,79,68,69,0,0,0,0]:[46,116,101,120,116,0,0,0]));
         word(section+8,0x300000);word(section+12,0x1000);
+        word(section+16,0x300000);word(section+20,options.badLiveRaw?0x40:0x400);
         word(section+36,options.writableText?0xe0000020:0x60000020);
     }
     word(0xaeca94,PROC);word(0xaecaac,INPUT);
@@ -175,7 +177,13 @@ function fixture(options={}) {
     const ranges=[[BASE,0x90000],[VECTOR,16*STRIDE],[ARG,0x2000],[SP,0x2000],[WIN,0x1000],
         [DEVICE,0x1000],[SURFACE,0x1000],[QUEUE,0x1000],[OUT,0x1000],[EBP-0x100,0x1000],[KEY_IDS,0x1000],
         [STAGES,0x8fc*4],[CHOICES,0x588*256],[REGISTERED,0x1000],[OTHER_BUTTON,0x1000]];
-    if(options.procOne)ranges.push([0x401000,0x300000,options.writableText?'rwx':'r-x']);
+    if(options.procOne){
+        if(options.tornRx||options.gappedRx){
+            ranges.push([0x401000,0x63ac00-0x401000,'r-x'],
+                        [0x63ad00,0x701000-0x63ad00,'r-x']);
+            if(options.tornRx)ranges.push([0x63ac00,0x100,'rwx']);
+        }else ranges.push([0x401000,0x300000,options.writableText?'rwx':'r-x']);
+    }
     const Process={platform:'windows',arch:'ia32',pointerSize:4,
         mainModule:{base:ptr(0x400000),size:0x4c11000,path:PATH},
         findRangeByAddress:a=>{const n=a.toUInt32(),r=ranges.find(([p,s])=>p<=n&&n<p+s);
@@ -194,7 +202,11 @@ function fixture(options={}) {
         },
         Interceptor:{attach(p,f){const a=p.toUInt32();hooks.set(a,f);
             if(options.failAttach===a) {hooks.delete(a);throw Error('generated attach failure');}
-            return {detach:()=>hooks.delete(a)};},flush(){}}};
+            return {detach:()=>hooks.delete(a)};},flush(){
+                ++flushes;
+                if((options.optionalFlushFailure&&hooks.size>25)||flushes===options.optionalFlushFailureAt)
+                    throw Error('generated optional flush failure');
+            }}};
     if(options.procOne&&!options.noInstructionAPI) {
         const map=new Map(),reg=x=>({type:'reg',size:4,value:x}),
             imm=n=>({type:'imm',size:4,value:{toNumber:()=>n}}),
@@ -246,6 +258,8 @@ function fixture(options={}) {
             if(options.diskMismatch)byte(0x63a4ca,0x90);
             diskWindow={start:0x401000,end:0x701000,code};
             if(options.diskBadRange)diskWindow.end=0x63a470;
+            if(options.diskBadPin)diskWindow.code=code.map((b,i)=>i===options.diskBadPin-originalBase?b^1:b);
+            if(options.diskFailure)diskWindow={reason:options.diskFailure};
             v.Memory={alloc:n=>{
                 assert.equal(n,code.length);
                 return {toUInt32:()=>scratchBase,writeByteArray:data=>assert.deepEqual(Array.from(data),code)};
@@ -546,7 +560,7 @@ test('a closed actual type 1 retains static source even without an inner-loop ca
 test('held exact file source relocates direct branches independently, and only equal RX live text permits a marker',()=>{
     const expected={load:0x63a4be,branch:0x63a4c7,handler:0x63a4c9,
         site:0x63a4ca,target:0x650010,reason:'call',hit:false};
-    for(const options of [{writableText:true},{diskMismatch:true}]){
+    for(const options of [{writableText:true},{diskMismatch:true},{tornRx:true},{gappedRx:true}]){
         const f=fixture({procOne:true,diskSource:true,noSourceDecode:true,...options});
         assert(f.install());f.proc(1);f.scheduler()();
         assert.deepEqual(f.live().native_proc1,expected);
@@ -560,13 +574,63 @@ test('held exact file source relocates direct branches independently, and only e
     assert.deepEqual(exact.live().native_proc1,{...expected,hit:true});
     const malformed=fixture({procOne:true,diskSource:true,diskBadRange:true,noSourceDecode:true});
     assert(malformed.install());malformed.proc(1);malformed.scheduler()();
-    assert.equal(malformed.live().native_proc1.reason,'source_decode');
+    assert.equal(malformed.live().native_proc1.reason,'source_raw');
     assert(!malformed.hooks.has(0x63a4ca));
     const wrong=fixture({procOne:true,diskSource:true,diskWrongRel:true,noSourceDecode:true});
     assert(wrong.install());wrong.proc(1);wrong.scheduler()();
     assert.equal(wrong.live().native_proc1.reason,'decode');
     assert.equal(wrong.live().native_proc1.handler,0);
     assert(!wrong.hooks.has(0x63a4ca));
+});
+test('renamed unique code section and existing independent source pins identify the same bounded scheduler',()=>{
+    for(const diskSource of [false,true]){
+        const f=fixture({procOne:true,renamedCode:true,diskSource,noSourceDecode:diskSource});
+        assert(f.install());f.proc(1);let done=f.scheduler();
+        assert(f.hooks.has(0x63a4ca));f.call(0x63a4ca,0)();done();
+        assert.equal(f.live().native_proc1.handler,0x63a4c9);
+        assert.equal(f.live().native_proc1.target,0x650010);
+        assert.equal(f.live().native_proc1.hit,true);
+    }
+    // Every known source span within the approved scheduler window must
+    // agree independently; a valid technical file section is not enough.
+    for(const at of Object.keys(CODE).map(Number).filter(a=>a>=0x63a470&&a+CODE[a].length/2<=0x63b657)){
+        const bad=fixture({procOne:true,diskSource:true,diskBadPin:at,noSourceDecode:true});
+        assert(bad.install());bad.proc(1);bad.scheduler()();
+        assert.equal(bad.live().native_proc1.reason,'source_pin');
+        assert.equal(bad.live().native_proc1.handler,0);assert.equal(bad.live().native_proc1.hit,false);
+        assert(!bad.hooks.has(0x63a4ca));
+    }
+    for(const reason of ['source_header','source_image','source_section','source_raw']){
+        const refused=fixture({procOne:true,diskSource:true,diskFailure:reason,noSourceDecode:true});
+        assert(refused.install());refused.proc(1);refused.scheduler()();
+        assert.deepEqual(refused.live().native_proc1,{load:0,branch:0,handler:0,site:0,target:0,reason,hit:false});
+        assert.deepEqual(refused.live().view,unknown);
+    }
+    const liveBad=fixture({procOne:true,renamedCode:true,badLiveRaw:true});
+    assert(liveBad.install());liveBad.proc(1);liveBad.scheduler()();
+    assert.equal(liveBad.live().native_proc1.reason,'source_section');
+    assert(!liveBad.hooks.has(0x63a4ca));
+});
+test('optional source marker attachment or final flush failure preserves all twenty-five ordinary hooks',()=>{
+    for(const options of [
+        {failAttach:0x63a4ca},
+        {optionalFlushFailure:true},
+        {liveSeed:true,failAttach:0x63a4b9},
+    ]){
+        const f=fixture({procOne:true,diskSource:true,...options});
+        assert(f.install());assert.equal(f.hooks.size,25);
+        f.proc(1);f.scheduler()();
+        assert.equal(f.live().native_proc1.reason,options.liveSeed?'condition':'call');
+        assert.equal(f.live().native_proc1.hit,false);
+        assert.deepEqual(f.live().view,unknown);
+        assert.equal(f.arm(1,HWND,123,456),null);
+    }
+    const later=fixture({procOne:true,diskSource:true,liveSeed:true,optionalFlushFailureAt:3});
+    assert(later.install());assert.equal(later.hooks.size,26);later.proc(1);
+    const done=later.scheduler();later.call(0x63a4b9,0,{eax:PROC})();done();
+    assert.equal(later.hooks.size,26);assert(!later.hooks.has(0x63a4ca));
+    assert.equal(later.live().native_proc1.reason,'call');
+    assert.equal(later.live().native_proc1.hit,false);assert.deepEqual(later.live().view,unknown);
 });
 test('the pinned decoder never receives its sixteen-byte lookahead beyond the approved source window',()=>{
     for(const diskSource of [false,true]){

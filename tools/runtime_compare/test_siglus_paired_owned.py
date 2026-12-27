@@ -237,7 +237,8 @@ class PairControls(unittest.TestCase):
         for bad_flow in (flow_value.replace('63a4be', '63a46f'), flow_value.replace('650010', '1'),
                          flow_value.replace('_1_call', '_1_title'), flow_value.replace('proc_type=1 ', 'proc_type=14 ')):
             self.assertFalse(valid_pair_result(bad_flow))
-        for reason in ('source_api', 'source_section', 'source_decode'):
+        for reason in ('source_api', 'source_header', 'source_image', 'source_section',
+                       'source_raw', 'source_pin', 'source_decode'):
             absent = dict(load=0, branch=0, handler=0, site=0, target=0, hit=False, reason=reason)
             scalar = _native_report({**report, 'scope': 'unobserved', 'scope_settled': False,
                                      'candidate_count': 0, 'unmapped_slot_count': 0, 'native_proc': raw,

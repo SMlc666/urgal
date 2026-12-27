@@ -165,7 +165,8 @@ class SourceWireTests(unittest.TestCase):
 
     def test_type_one_source_unavailability_is_zero_address_and_never_an_offer(self):
         proc = {"type": 1, "visit": 1, "origin": "unwitnessed", "generation": 0}
-        for reason in ("source_api", "source_section", "source_decode"):
+        for reason in ("source_api", "source_header", "source_image", "source_section",
+                       "source_raw", "source_pin", "source_decode"):
             source = dict(load=0, branch=0, handler=0, site=0, target=0, reason=reason, hit=False)
             v, _, gate, raw, flow = original._snapshot(sample("unobserved", proc=proc, proc1=source))
             self.assertEqual((v["scope"], gate, raw, flow), ("unobserved", None, proc, source))
@@ -484,7 +485,8 @@ class SchedulerSourceTests(unittest.TestCase):
         struct.pack_into("<H", raw, pe + 24, 0x10b)
         struct.pack_into("<I", raw, pe + 24 + 28, image_base)
         struct.pack_into("<II", raw, pe + 24 + 56, 0x4c11000, 0x400)
-        raw[section_at:section_at + 8] = b".text\0\0\0"
+        # A PE section's arbitrary name is not its actual code identity.
+        raw[section_at:section_at + 8] = b"CODE\0\0\0\0"
         struct.pack_into("<IIII", raw, section_at + 8, raw_size, text_start - image_base, raw_size, raw_at)
         struct.pack_into("<I", raw, section_at + 36, 0x60000020)
         raw[section_at + 40:section_at + 48] = b".rsrc\0\0\0"
@@ -507,23 +509,32 @@ class SchedulerSourceTests(unittest.TestCase):
                                "code": list(generated)})
         self.assertEqual(image.reads, [(0, 64), (pe, 24), (pe + 24, opt),
                                        (section_at, count * 40), (file_start, len(generated))])
-        for at, value in ((section_at + 36, 0xe0000020), (section_at + 8, 0x1000),
-                          (section_at + 16, 0x1000), (section_at + 20, 0x40),
-                          (pe + 24 + 28, 0x100000), (pe + 24 + 56, 0x100000)):
+        for at, value, reason in ((section_at + 36, 0xe0000020, "source_section"),
+                                  (section_at + 36, 0x40000020, "source_section"),
+                                  (section_at + 36, 0x60000000, "source_section"),
+                                  (section_at + 8, 0x1000, "source_section"),
+                                  (section_at + 16, 0x1000, "source_raw"),
+                                  (section_at + 20, 0x40, "source_raw"),
+                                  (pe + 24 + 28, 0x100000, "source_image"),
+                                  (pe + 24 + 56, 0x100000, "source_image"),
+                                  (pe, 0x12345678, "source_header")):
             bad = bytearray(raw)
             struct.pack_into("<I", bad, at, value)
             image = Spy(bad)
-            self.assertIsNone(original.read_scheduler_source(image, len(bad)))
+            self.assertEqual(original.read_scheduler_source(image, len(bad)), {"reason": reason})
             self.assertTrue(all(a+n <= 0x400 for a,n in image.reads))
+        # Two complete VA candidates are ambiguous even with distinct names.
         bad = bytearray(raw)
-        bad[section_at + 40:section_at + 48] = b".text\0\0\0"
-        self.assertIsNone(original.read_scheduler_source(Spy(bad), len(bad)))
-        for at, values in ((section_at + 40 + 8, (0x1000, text_start - image_base)),
-                           (section_at + 40 + 16, (0x200, raw_at))):
+        struct.pack_into("<II", bad, section_at + 40 + 8, raw_size, text_start - image_base)
+        image = Spy(bad)
+        self.assertEqual(original.read_scheduler_source(image, len(bad)), {"reason": "source_section"})
+        self.assertTrue(all(a+n <= 0x400 for a,n in image.reads))
+        for at, values, reason in ((section_at + 40 + 8, (0x1000, text_start - image_base), "source_section"),
+                                   (section_at + 40 + 16, (0x200, raw_at), "source_raw")):
             bad = bytearray(raw)
             struct.pack_into("<II", bad, at, *values)
             image = Spy(bad)
-            self.assertIsNone(original.read_scheduler_source(image, len(bad)))
+            self.assertEqual(original.read_scheduler_source(image, len(bad)), {"reason": reason})
             self.assertTrue(all(a+n <= 0x400 for a,n in image.reads))
 
 
@@ -584,7 +595,7 @@ class FactoryOwnershipTests(unittest.TestCase):
             rpc = GeneratedNative(sample() if scope_ready else sample("unobserved"))
             def setup(path, sha, window):
                 self.assertEqual((path, sha), (str(target), pin))
-                self.assertIsNone(window)  # generated process identity is not a PE
+                self.assertEqual(window, {"reason": "source_header"})  # generated identity is not a PE
                 return install
             rpc.install = setup
             callbacks = {}
