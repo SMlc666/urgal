@@ -126,6 +126,9 @@ _CONTROL_EDGE_PHASES = frozenset(("unavailable", "not_seen", "entered", "consume
 _CONTROL_CAPTURE_PHASES = frozenset(("not_seen", "unverified", "chain", "flat", "changed"))
 _CONTROL_BRIDGE_PHASES = frozenset(("not_seen", "entered", "returned", "lease_refused", "binding_refused", "multiple"))
 _CONTROL_CLICK_REFUSALS = frozenset(("scope_lost", "pump_unclosed", "armed_binding_lost", "watch_expired"))
+_CONTROL_PENDING_RHYTHM = frozenset(("rhythm_no_pump", "rhythm_perform_not_observed",
+    "rhythm_perform_active", "rhythm_owned", "rhythm_update_closed", "rhythm_sheet_closed",
+    "rhythm_compose_closed", "rhythm_pump_closed", "rhythm_unavailable"))
 # The raw native view already proves a published ordinary button, its
 # exact typed front form and a live callback binding. A separate safety
 # boundary excludes external ranking, quit and host display changes even
@@ -187,18 +190,27 @@ class OriginalControlCatalog:
     def _alive(self):
         return not (self.live.overflow.is_set() or self.live.detached.is_set() or not self.live.inbox.empty())
 
-    def _control_refused(self, operation, failure, reason="explore_view"):
+    def _count_control(self, operation, failure):
         # All labels come from code-defined host operations, never target
         # data, exception strings or pointer/receiver values. Keep the same
         # shared explorer refusal semantics and report only bounded counts.
         counts = self.diagnostic.setdefault("control_refusals", {})
         key = operation + "_" + failure
         counts[key] = min(65535, counts.get(key, 0) + 1)
+
+    def _control_refused(self, operation, failure, reason="explore_view"):
+        self._count_control(operation, failure)
         raise Refused(reason)
 
-    def _wait_rpc(self, method, *args, timeout, boolean=False, operation=None, closed_wait=False):
+    def _wait_rpc(self, method, *args, timeout, boolean=False, operation=None, closed_wait=False,
+                  pending_values=()):
         operation = method if operation is None else operation
         deadline = monotonic() + timeout
+        pending = None
+        def timed_out():
+            if pending is not None:
+                self._count_control(operation, pending)
+            self._control_refused(operation, "timeout")
         while self._alive() and monotonic() < deadline:
             try:
                 remaining=deadline-monotonic()
@@ -212,7 +224,7 @@ class OriginalControlCatalog:
                 # A deadline reached inside the synchronous waiter is the
                 # same bounded operation timeout as the outer loop reaching
                 # it between calls. Never issue another RPC after either.
-                self._control_refused(operation, "timeout")
+                timed_out()
             except Exception:
                 self._control_refused(operation, "rpc_refused", "explore_action_receipt")
             if boolean:
@@ -220,17 +232,24 @@ class OriginalControlCatalog:
                     return value
                 if value is not False:
                     self._control_refused(operation, "invalid")
+            elif type(value) is str and value in pending_values:
+                pending = value
             elif value is not None:
                 return value
             sleep(min(.02, max(0., deadline - monotonic())))
-        self._control_refused(operation, "timeout" if self._alive() else "scope_lost")
+        if self._alive():
+            timed_out()
+        self._control_refused(operation, "scope_lost")
 
     def _read_offer(self, expected, timeout, *, successor=False):
         phase = "refresh" if expected is not None else "successor" if successor else "initial"
         deadline = monotonic() + timeout
         self._wait_rpc("request_control_view", expected, timeout=timeout, boolean=True,
                        operation=phase + "_request")
-        raw = self._wait_rpc("control_view", timeout=max(0., deadline-monotonic()), operation=phase + "_view")
+        diagnose = successor and self.raw_identity
+        raw = self._wait_rpc("control_view", *((True,) if diagnose else ()),
+                             timeout=max(0., deadline-monotonic()), operation=phase + "_view",
+                             pending_values=_CONTROL_PENDING_RHYTHM if diagnose else ())
         try:
             view = _control_offer(raw)
         except Refused:

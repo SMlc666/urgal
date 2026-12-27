@@ -2760,6 +2760,15 @@ class HyControlCatalogTests(unittest.TestCase):
             _ctl_rpc('requestControlView',1), _ctl_rpc('controlView'))['returns']
         self.assertEqual(got[-2:],[False,None])
 
+    def test_ordinary_control_catalog_still_requires_mouse_idle(self):
+        for row in ((HYP+0x2d8,[1]),(HYP+0x388,u32(3))):
+            with self.subTest(row=row):
+                got = self.run_controls(_ctl_rpc('requestControlView'), _ctl_pump(row),
+                    _ctl_rpc('controlView'), _ctl_pump((HYP+0x2d8,[2]),(HYP+0x388,u32(0))),
+                    _ctl_rpc('controlView'))['returns']
+                self.assertEqual(got[:2], [True,None])
+                self.assertEqual(got[-1]['candidates'], ['tfixturea.alpha','tfixturea.beta'])
+
     def test_live_catalog_runs_independent_typed_projection_or_refuses(self):
         init = census_memory() + _ctl_rtti(TITLE,0x58a4e4,'TTitleMenu',
                 ((0x58,'BtnStart'),(0x68,'BtnFreePlay')),SHARED_HANDLER) + [

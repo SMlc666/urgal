@@ -1602,7 +1602,7 @@ class GeneratedControlRPC:
             self.armed = self.clicked = None
         return True
 
-    def control_view(self):
+    def control_view(self, diagnose=False):
         if self.state not in self.offers:
             return {"status": "unknown"}
         return {"generation": self.generation, "catalog_complete": False,
@@ -2141,6 +2141,28 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             self.assertNotIn("internet_ranking", left.actions)
             self.assertNotIn("quit_game", left.actions)
         self.assertEqual(rpc.clicks, [])
+
+    def test_raw_successor_pending_stage_never_becomes_an_offer_or_success(self):
+        self.profile = adapter.title_profile("1" * 40, control_identity=True)
+        rpc, diagnostic = GeneratedControlRPC(self.offers), {}
+        with self.session(rpc, diagnostic) as left:
+            with patch.object(rpc, "control_view", return_value="rhythm_update_closed") as poll:
+                with self.assertRaisesRegex(Refused, "^explore_view$"):
+                    left._read_offer(None, .1, successor=True)
+                self.assertTrue(poll.called)
+                self.assertTrue(all(c.args == (True,) for c in poll.call_args_list))
+            self.assertEqual(diagnostic["control_refusals"], {"successor_view_timeout": 1,
+                "successor_view_rhythm_update_closed": 1})
+            diagnostic.clear()
+            next_view = dict(generation=2, candidates=[], catalog_complete=False,
+                             state=dict(scene="rhythm_ready", selection="SR01"))
+            with patch.object(rpc, "control_view", side_effect=["rhythm_owned", "rhythm_sheet_closed", next_view]):
+                self.assertEqual(left._read_offer(None, 1, successor=True), next_view)
+            self.assertEqual(diagnostic, {})
+            with patch.object(rpc, "control_view", return_value="untrusted stage string"):
+                with self.assertRaisesRegex(Refused, "^explore_view$"):
+                    left._read_offer(None, 1, successor=True)
+            self.assertEqual(diagnostic["control_refusals"], {"successor_view_invalid": 1})
 
     def test_pre_click_timeout_counts_identify_only_the_failed_operation(self):
         for operation, method, refused in (("refresh_request", "request_control_view", False),

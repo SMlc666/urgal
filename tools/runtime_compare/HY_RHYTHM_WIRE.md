@@ -572,12 +572,27 @@ normal update precedes the actual canvas compose `41A21E -> 4DB194` into
 Hypatia's same locked 640x480 scratch at +31C, and the ordinary published
 SheetPDraw TMethod is called through `4D4DF4` (return `4D4DFA`, EAX owner,
 EDX Sender, ECX same scratch); these nested callbacks and the compose must
-return successfully. A fresh stable view requires one closed update/paint
+return successfully. Unlike pointer/key admission on the selector, this
+state-only successor offers no input. The original Perform observer's
+normal update and SheetP proof are independent of the selector's mouse-idle
+mode 2/4 and pending-input FIFO +388. Those gates remain on ordinary menu
+and WAIT affordances. SheetPDraw is the custom OnDraw route `4D4DF4` into
+the actual scratch, not the conventional `+5C` backing blit. As with the
+previous verified row-paint observer, require the actual typed SheetP
+callback/receiver, current scratch and closed paint, not allocation of a
+conventional backing for this custom draw. A fresh stable view requires one closed update/paint
 witness from the same ordinary pump as its private entry candidate. A
 normal no-dirty pump remains pending within the existing host deadline;
 wrong lifetime, phase, modal, receiver, failed/unclosed paint or changed
 owner cannot satisfy it. No two consecutive dirty paints are required. Empty candidates are permitted only in
 this demonstrated rhythm state and remain **catalog_complete:false**.
+The existing raw-successor `control_view` poll may return only one bounded
+pending stage (no owned pump / typed Perform not observed at entry / typed
+Perform active / full owned candidate / closed update / closed SheetP /
+closed compose / closed pump / unavailable). It retains the strongest actual
+stage within that request; a new request resets it. Only a real successor
+timeout counts that stage alongside the existing timeout, and a successful
+view is unchanged. It neither opens an action nor extends its wait deadline.
 No keyboard note action, scoring, frame equality or physical presentation
 is established. The existing right ordinary playing owner and actual CPU
 submission independently provide this successor. The generated route is
