@@ -14,7 +14,7 @@ on:
         required: true
         options: [entis-yosuga, entis-yosuga-config, entis-yosuga-first-dialogue, entis-yosuga-title-static, entis-yosuga-port-title, entis-yosuga-original-led, hy-sr, hy-sr-next, hy-sr-next-ja-jp-compatibility, hy-sr-voiced-ja-jp-compatibility, hy-sr-rhythm-natural, hy-sr-paired-natural, hy-sr-port-authored-smoke, hy-sr-title-census, hy-sr-title-explore, hy-sr-inspect-sealed-logs]
       hy_sealed_logs_run_id:
-        description: Completed owner-dispatched main run ID (sealed Hy paired evidence reader only)
+        description: Completed owner-dispatched main run ID (sealed Hy paired evidence reader, or public scalar frontier priority for expanded private Hy exploration; 0 means fresh)
         type: number
         required: false
         default: 0
@@ -404,10 +404,11 @@ jobs:
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'SMlc666/urgal' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       (inputs.profile != 'entis-yosuga-original-led' || (inputs.entis_config_source == 'private-release' && inputs.hy_rhythm_source == 'third')) &&
+      (inputs.hy_sealed_logs_run_id == 0 || (inputs.profile == 'hy-sr-title-explore' && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive' && inputs.owned_extended_continuation)) &&
       ((inputs.hy_rhythm_source != 'private-release' && inputs.entis_config_source != 'private-release') ||
       ((((inputs.profile == 'hy-sr-paired-natural' || inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-title-explore') && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive') ||
       ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-first-dialogue' || inputs.profile == 'entis-yosuga-original-led') && inputs.entis_config_source == 'private-release' && inputs.hy_rhythm_source == 'third')) &&
-      inputs.hy_sealed_logs_run_id == 0 && !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace &&
+      !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace &&
       !inputs.hy_port_continuous && !inputs.hy_port_rhythm_entry && !inputs.entis_port_continuous && !inputs.owned_acceptance_timing &&
       (!inputs.owned_extended_continuation || (inputs.profile == 'hy-sr-title-explore' && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive')) &&
       !inputs.hy_title_release_static && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
@@ -430,7 +431,7 @@ jobs:
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.hy_paired_first_l_great && !inputs.hy_paired_first_l_observation && !inputs.hy_observe_first_l_opportunity && !inputs.entis_compare_continue &&
       !inputs.entis_compare_new_game && !inputs.entis_title_accessibility && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
-      ((inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') || ((inputs.hy_rhythm_source == 'cache' || (inputs.profile == 'hy-sr-title-explore' && inputs.hy_rhythm_source == 'private-release')) && inputs.entis_config_source == 'drive' && inputs.hy_sealed_logs_run_id == 0 &&
+      ((inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') || ((inputs.hy_rhythm_source == 'cache' || (inputs.profile == 'hy-sr-title-explore' && inputs.hy_rhythm_source == 'private-release')) && inputs.entis_config_source == 'drive' &&
       !inputs.hy_sealed_inspect_traces && !inputs.hy_sealed_keyed_trace && !inputs.hy_observe_first_key_window && !inputs.hy_observe_title_wgc && !inputs.hy_observe_final_canvas &&
       !inputs.hy_paired_first_l_great && !inputs.hy_paired_first_l_observation && !inputs.hy_observe_first_l_opportunity && !inputs.entis_compare_continue &&
       !inputs.entis_compare_new_game && !inputs.entis_title_accessibility && !inputs.entis_return_from_config && !inputs.entis_measure_bgm)) &&
@@ -452,12 +453,26 @@ jobs:
       (inputs.entis_config_source == 'private-release' || !(inputs.profile == 'entis-yosuga-first-dialogue' || inputs.profile == 'entis-yosuga-title-static' || inputs.profile == 'entis-yosuga-port-title' || (inputs.profile == 'entis-yosuga-config' && inputs.entis_config_source == 'cache')) || needs.entis_cache_seed.result == 'success') &&
       !( inputs.profile == 'entis-yosuga-config' && (inputs.entis_config_source == 'warm-cache' || inputs.entis_config_source == 'warm-draft') ) }}
     environment: first-opening-approved
+    permissions:
+      contents: read
+      actions: read
     runs-on: windows-2025
     timeout-minutes: ${{ (inputs.hy_rhythm_source == 'private-release' || inputs.entis_config_source == 'private-release') && 55 || 20 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Select prior public paired frontier hints
+        id: hy_frontier
+        if: inputs.hy_sealed_logs_run_id != 0 && inputs.profile == 'hy-sr-title-explore' && inputs.hy_rhythm_source == 'private-release' && inputs.entis_config_source == 'drive' && inputs.owned_extended_continuation
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.hy_sealed_logs_run_id }}
+        run: |
+          $hints = @(& py -3.12 -B tools/runtime_compare/frontier_hints.py "$env:SOURCE_RUN_ID")
+          if ($LASTEXITCODE -ne 0 -or $hints.Count -ne 1 -or [string]::IsNullOrEmpty($hints[0])) { exit 2 }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "hints=$($hints[0])"
       - name: Select bundled Windows cache tools
         if: inputs.hy_rhythm_source != 'private-release' && inputs.entis_config_source != 'private-release' && ((inputs.profile == 'hy-sr-port-authored-smoke' || (inputs.profile == 'hy-sr-title-census' || inputs.profile == 'hy-sr-title-explore') || ((inputs.profile == 'hy-sr-rhythm-natural' || inputs.profile == 'hy-sr-paired-natural') && inputs.hy_rhythm_source == 'cache')) || (inputs.profile == 'entis-yosuga-first-dialogue' || ((inputs.profile == 'entis-yosuga-config' || inputs.profile == 'entis-yosuga-title-static' || inputs.profile == 'entis-yosuga-port-title') && inputs.entis_config_source == 'cache')))
         shell: pwsh
@@ -544,6 +559,7 @@ jobs:
           ENTIS_PORT_CONTINUOUS: ${{ inputs.entis_port_continuous }}
           OWNED_ACCEPTANCE_TIMING: ${{ inputs.owned_acceptance_timing }}
           OWNED_EXTENDED_CONTINUATION: ${{ inputs.owned_extended_continuation }}
+          HY_FRONTIER_HINTS: ${{ steps.hy_frontier.outputs.hints }}
           ENTIS_MEASURE_BGM: ${{ inputs.entis_measure_bgm }}
           ENTIS_RETURN_FROM_CONFIG: ${{ inputs.entis_return_from_config }}
           HY_DRIVE_ID: ${{ inputs.hy_rhythm_source != 'private-release' && inputs.entis_config_source != 'private-release' && (!inputs.entis_title_window_locator && !inputs.entis_title_window_entry && inputs.profile != 'entis-yosuga-port-title' && inputs.profile != 'hy-sr-port-authored-smoke' && inputs.profile != 'hy-sr-paired-natural' && (inputs.profile != 'hy-sr-title-census' && inputs.profile != 'hy-sr-title-explore') && inputs.profile != 'entis-yosuga-first-dialogue' && inputs.profile != 'entis-yosuga-title-static' && secrets.SR_OPENING_THIRD_DRIVE_FILE_ID || '') || '' }}
@@ -1273,6 +1289,10 @@ jobs:
                   if ($hyLiveExpanded) {
                     $hyExploreOptions[0] = '--control-identities-audio'
                     $hyExploreOptions += @('--control-drags', '--expanded-exploration', '--logical-motion')
+                  }
+                  if (![string]::IsNullOrEmpty($env:HY_FRONTIER_HINTS)) {
+                    if (!$hyLiveExpanded) { exit 2 }
+                    $hyExploreOptions += @('--frontier-hints', $env:HY_FRONTIER_HINTS)
                   }
                   & py -3.12 -B tools/runtime_compare/hy_title_explore.py "$game" "$godot" "$run" "$codec" @hyExploreOptions
                   exit $LASTEXITCODE

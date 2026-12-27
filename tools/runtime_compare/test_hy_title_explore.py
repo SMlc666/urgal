@@ -1779,6 +1779,15 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
         with self.assertRaises(Refused):
             adapter._control_explore_budget(1)
 
+    def test_frontier_hints_are_only_expanded_priority_and_do_not_replace_budget(self):
+        hints=(("open_a","inspect"),("open_b",))
+        expected={**adapter._control_explore_budget(True),"frontier_hints":hints}
+        self.assertEqual(adapter._control_explore_budget(True,hints),expected)
+        for expanded, bad in ((False,hints),(True,[("open_a",)]),(True,(("bad/name",),)),
+                              (True,(("same",),("same",))),(True,((False,),)),(True,((),))):
+            with self.subTest(expanded=expanded,bad=bad), self.assertRaises(Refused):
+                adapter._control_explore_budget(expanded,bad)
+
     def test_raw_profile_is_explicit_and_rejects_unmatched_adapter_or_media(self):
         raw = adapter.title_profile("1" * 40, control_identity=True)
         self.assertEqual(raw["left"], adapter.CONTROL_IDENTITY_LEFT)

@@ -31,6 +31,7 @@ from native.hy_sr_title_pointer import (PAIR, SUPPORTED_ACTIONS, ClosedOfferWait
 from native.hy_sr_ui_pump import PROGRESS as PUMP_PROGRESS
 from native.windows_game_input import PointerAttempt, foreground_owned_client, observe_owned_window, tap_owned_client
 from run_hy_port_authored_smoke import ROOT, invoke, isolated_env
+from frontier_hints import encode_hints, parse_hints
 from adapters.hy_port import (HY_CONTROL_IDENTITY_ADAPTER, HY_POINTER_ADAPTER, HY_STATES,
                               _HY_PORT_OPTICS_UNMATCHED, _HY_NATURAL_WINDOW_REFUSALS, _HY_POINTER_EVENTS, _ranking_selection,
                               _HY_CONTROL_DRAG_EVENTS, _HY_CONFIG_TRACK_FIELDS, _control_drag_row, _config_value_vector, _config_value_rows,
@@ -1326,21 +1327,31 @@ def _retained_port(godot, profile, game, *, port_tree, project, diagnostics, pro
         pair.clear()
 
 
-def _control_explore_budget(expanded):
-    if type(expanded) is not bool:
+def _control_explore_budget(expanded, frontier_hints=()):
+    if type(expanded) is not bool or type(frontier_hints) is not tuple or frontier_hints and not expanded:
         raise Refused("scope_unverified")
+    if frontier_hints:
+        # This is only the same bounded core's scheduling input. Validate
+        # again for trusted direct callers, before any game launch.
+        if (any(type(path) is not tuple or any(type(action) is not str for action in path)
+                for path in frontier_hints) or parse_hints(encode_hints(frontier_hints)) != frontier_hints):
+            raise Refused("scope_unverified")
     if not expanded:
         return {"max_edges": 8, "max_depth": 3}
     # Existing owner-only private Release job has 55 minutes. Stop starting
     # pairs/replay/retained actions at 20 minutes of exploration, reserving
     # ample time for independently bounded startup, an in-flight action,
     # closure, collection, and the existing job setup.
-    return {"max_edges": MAX_EXPLORE_EDGES, "max_depth": MAX_EXPLORE_DEPTH,
-            "fair_branches": True, "time_budget_seconds": 20 * 60}
+    budget = {"max_edges": MAX_EXPLORE_EDGES, "max_depth": MAX_EXPLORE_DEPTH,
+              "fair_branches": True, "time_budget_seconds": 20 * 60}
+    if frontier_hints:
+        budget["frontier_hints"] = frontier_hints
+    return budget
 
 
 def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, control_catalog=False, control_identity=False,
-            opening_skip=False, control_drag=False, audio_starts=False, expanded_exploration=False, logical_motion=False):
+            opening_skip=False, control_drag=False, audio_starts=False, expanded_exploration=False,
+            logical_motion=False, frontier_hints=()):
     installed = root / "native/bin/windows/urgal_native.dll"
     diagnostic = {"title_candidates": [], "unsupported_in_scope": [], "action": None,
                   "owned_close_completed": False}
@@ -1354,6 +1365,7 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
         print("HY_TITLE_EXPLORER_PHASE=" + label, file=sys.stderr, flush=True)
 
     try:
+        budget = _control_explore_budget(expanded_exploration, frontier_hints)
         game, godot, run, codec = (path.resolve(strict=True) for path in (game, godot, run, codec))
         temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
         if (run.parent != temp or game != run / "game"
@@ -1453,9 +1465,11 @@ def outcome(game, godot, run, codec, *, root=ROOT, natural_reference=None, contr
                     **compare_options.get("aligned_payload_keys", {}), **MOTION_KEYS}
                 compare_options["unverified_payload_fields"] = {
                     **compare_options.get("unverified_payload_fields", {}), **MOTION_UNKNOWN}
-            budget = _control_explore_budget(expanded_exploration)
             if expanded_exploration:
-                diagnostic["exploration_budget"] = budget
+                diagnostic["exploration_budget"] = {key: value for key, value in budget.items()
+                                                    if key != "frontier_hints"}
+                if frontier_hints:
+                    diagnostic["frontier_hint_count"] = len(frontier_hints)
             report = explore(profile, left_factory, partial(_guarded_port, fresh_right, diagnostic, progress),
                              prepare_right_first=True, continuous=True,
                              report_extra_actions=True, prune_unpaired_actions=True, **budget, **compare_options)
@@ -1524,6 +1538,8 @@ def main():
     parser.add_argument("--expanded-exploration", action="store_true",
                         help="Opt in to fair original-led exploration within the existing private Release job budget")
     parser.add_argument("--logical-motion", action="store_true", help="Compare independently observed logical motion after raw story waits")
+    parser.add_argument("--frontier-hints", default="",
+                        help="Bounded previously discovered semantic paths, priority only")
     args = parser.parse_args()
     raw = args.control_identities or args.control_identities_audio
     if args.logical_motion and not raw:
@@ -1534,12 +1550,18 @@ def main():
         parser.error("--control-drags requires --control-identities")
     if args.expanded_exploration and not (raw and args.dismiss_startup_opening):
         parser.error("--expanded-exploration requires --control-identities and --dismiss-startup-opening")
+    try:
+        frontier_hints = parse_hints(args.frontier_hints)
+        _control_explore_budget(args.expanded_exploration, frontier_hints)
+    except Refused:
+        parser.error("--frontier-hints requires valid bounded paths and --expanded-exploration")
     result, code = outcome(*(getattr(args, name) for name in ("game", "godot", "run", "codec")),
                            natural_reference=args.natural_reference_reader,
                            control_catalog=args.control_catalog, control_identity=raw,
                            opening_skip=args.dismiss_startup_opening, control_drag=args.control_drags,
                            audio_starts=args.control_identities_audio, logical_motion=args.logical_motion,
-                           expanded_exploration=args.expanded_exploration)
+                           expanded_exploration=args.expanded_exploration,
+                           frontier_hints=frontier_hints)
     print(json.dumps(result, separators=(",", ":")), flush=True)
     # The dedicated Windows CLI owns and has closed its capture sessions;
     # Frida native provider shutdown is not a game cleanup witness.

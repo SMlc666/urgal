@@ -1,0 +1,184 @@
+"""Prior public scalar hints never grant a path or an old verdict."""
+from copy import deepcopy
+import json
+import unittest
+from unittest.mock import patch
+
+from compare import Refused
+from frontier_hints import (fetch_hints, from_log, parse_hints, encode_hints, select_hints,
+                            REPO, OWNER, WORKFLOW, WORKFLOW_NAME)
+import test_compare
+
+
+def envelope(comparison):
+    # Generated owner-shaped scalar only: not stock runtime evidence.
+    comparison = json.loads(json.dumps(comparison))
+    comparison["profile"] = "hy_live_control_identity_exploration"
+    return {"comparison": comparison, "native": {
+        "admission": "live_control_identity", "catalog_complete": False, "scope":"semantic_state_only",
+        "media_comparison":"not_run", "physical_host_attribution":"not_run",
+        "exploration_budget": {"max_edges": 64, "max_depth": 8, "fair_branches": True,
+                               "time_budget_seconds":1200}}}
+
+
+STAMP = b"2026-01-01T00:00:00.1234567Z "
+ID = "123456"
+JOB = 987
+SHA = "a" * 40
+
+
+def report_log(report):
+    return STAMP + json.dumps(report, separators=(",", ":")).encode("ascii") + b"\n"
+
+
+class FrontierHintsTests(unittest.TestCase):
+    def report(self):
+        comparison = {"profile": "unused", "status": "not_run", "results": [
+            {"path": [], "status": "pass", "first": None},
+            {"path": ["open_a"], "status": "pass", "first": None},
+            {"path": ["open_b"], "status": "not_run", "first": {"kind": "action_catalog_incomplete"},
+             "action_window_status": "pass"},
+            {"path": ["open_a", "known"], "status": "pass", "first": None},
+            {"path": ["open_b", "blocked"], "status": "not_run", "first": {"kind": "explore_view"}}],
+            "frontier": [
+                {"path": ["open_a", "new_a"], "kind": "edge_limit"},
+                {"path": ["open_b", "new_b"], "kind": "edge_limit"},
+                {"path": ["open_b", "known"], "kind": "edge_limit"},
+                {"path": ["open_a", "known", "new_c"], "kind": "time_limit"},
+                {"at": ["open_b", "blocked"], "kind": "blocked_branch"},
+                {"at": ["open_b"], "kind": "unsupported_action", "count": 2},
+                {"path": ["open_a", "unsupported"], "kind": "unsupported_action", "side": "right"}]}
+        return envelope(comparison)
+
+    def source(self, report=None):
+        owner, repo = {"login": OWNER}, {"full_name": REPO}
+        run = {"id": int(ID), "name": WORKFLOW_NAME, "path": WORKFLOW,
+               "event": "workflow_dispatch", "head_branch": "main", "status": "completed",
+               "conclusion": "failure", "actor": owner, "triggering_actor": owner,
+               "repository": repo, "head_repository": repo, "head_sha": SHA, "run_attempt": 1}
+        job = {"id": JOB, "name": "capture", "run_id": int(ID), "head_sha": SHA,
+               "status": "completed", "conclusion": "failure", "run_attempt": 1}
+        return run, {"total_count": 1, "jobs": [job]}, report_log(report or self.report())
+
+    def check_source(self, run, listing, log):
+        prefix = f"repos/{REPO}/actions"
+        responses = {f"{prefix}/runs/{ID}": json.dumps(run).encode(),
+                     f"{prefix}/runs/{ID}/jobs?per_page=100": json.dumps(listing).encode(),
+                     f"{prefix}/jobs/{JOB}/logs": log}
+        calls = []
+        def get(path):
+            calls.append(path)
+            return responses[path]
+        return fetch_hints(ID,get), calls
+
+    def test_read_only_exact_job_and_diverse_novel_paths(self):
+        run, jobs, log = self.source()
+        expected = (("open_a","new_a"), ("open_b","new_b"), ("open_a","known","new_c"))
+        hints, calls = self.check_source(run,jobs,log)
+        self.assertEqual(hints,expected)
+        self.assertEqual(len(calls),3)
+        self.assertTrue(calls[-1].endswith(f"/jobs/{JOB}/logs"))
+        self.assertEqual(parse_hints(encode_hints(hints)),hints)
+        # A different already covered identity is still a legal continuation
+        # once no genuinely novel endings remain.
+        report = self.report()
+        report["comparison"]["frontier"] = [report["comparison"]["frontier"][2]]
+        self.assertEqual(select_hints(report),(("open_b","known"),))
+
+    def test_wrong_owner_repo_job_or_unfinished_run_refuses_before_reading_log(self):
+        for key, bad in (("event","pull_request"),("name","other"),("path","other.yml"),
+                         ("head_branch","branch"),("status","in_progress"),("conclusion","cancelled"),
+                         ("actor",{"login":"other"}),("triggering_actor",{"login":"other"}),
+                         ("repository",{"full_name":"other"}),("head_repository",{"full_name":"other"})):
+            with self.subTest(key=key):
+                run, jobs, log = self.source()
+                run[key]=bad
+                with self.assertRaises(Refused):
+                    self.check_source(run,jobs,log)
+        for key, bad in (("name","other"),("run_id",1),("head_sha","b"*40),
+                         ("status","in_progress"),("run_attempt",2),("conclusion","cancelled"),("id",0)):
+            with self.subTest(job=key):
+                run,jobs,log=self.source()
+                jobs["jobs"][0][key]=bad
+                with self.assertRaises(Refused):
+                    self.check_source(run,jobs,log)
+        for fault in ("duplicate_capture","missing_page"):
+            run,jobs,log=self.source()
+            if fault=="duplicate_capture":
+                jobs["jobs"].append(deepcopy(jobs["jobs"][0]))
+                jobs["total_count"]=2
+            else:
+                jobs["total_count"]=2
+            with self.assertRaises(Refused):
+                self.check_source(run,jobs,log)
+        for bad in ("0","-1","1.2","3/other","4\n5"):
+            get=lambda _: self.fail("invalid run ID opened the API")
+            with self.assertRaises(Refused):
+                fetch_hints(bad,get)
+
+    def test_injected_or_malformed_scalar_never_supplies_hints(self):
+        valid=report_log(self.report())
+        for bad in (valid+valid,b"echo "+valid,
+                    STAMP+b'{"comparison":{},"comparison":{},"native":{}}\n'):
+            with self.assertRaises(Refused):
+                from_log(bad)
+        report=self.report()
+        for fault in ("wrong_profile","old_pass","bad_path","duplicate","wrong_parent",
+                      "wrong_budget","wrong_scope","unknown_as_pass","blocked_parent",
+                      "pass_as_blocked","sole_blocked","cleanup_failure"):
+            with self.subTest(fault=fault):
+                value=deepcopy(report)
+                comparison=value["comparison"]
+                if fault=="wrong_profile":
+                    comparison["profile"]="entis_unrelated"
+                elif fault=="old_pass":
+                    comparison["status"]="pass"
+                elif fault=="bad_path":
+                    comparison["frontier"][0]["path"]=["open_a","evil\nline"]
+                elif fault=="duplicate":
+                    comparison["frontier"].append(comparison["frontier"][0])
+                elif fault=="wrong_parent":
+                    comparison["frontier"][0]["path"]=["not_observed","new_a"]
+                elif fault=="wrong_budget":
+                    value["native"]["exploration_budget"]["max_edges"]=1
+                elif fault=="wrong_scope":
+                    value["native"]["scope"]="unrelated"
+                elif fault=="unknown_as_pass":
+                    comparison["results"][1]["domain_coverage"]={"status":"partial"}
+                elif fault=="blocked_parent":
+                    comparison["frontier"][0]["path"]=["open_b","blocked","fake_offer"]
+                elif fault=="pass_as_blocked":
+                    comparison["frontier"].append({"at":["open_a"],"kind":"blocked_branch"})
+                elif fault=="sole_blocked":
+                    comparison["frontier"]=comparison["frontier"][4:]
+                else:
+                    value["cleanup_failure"]={}
+                with self.assertRaises(Refused):
+                    select_hints(value)
+        for bad in ("../run","a\nname","a,,b","a/a,a/a","a/","A"):
+            with self.assertRaises(Refused):
+                parse_hints(bad)
+
+    def test_generated_restart_replays_freshly_instead_of_importing_prior_results(self):
+        # Actual shared explorer first produces a bounded frontier. A new
+        # independent pair is then given *only* parser-selected path hints.
+        graph={"shelf":{"enter_a":"a","enter_b":"b"},"a":{"inspect_a":"done"},
+               "b":{"inspect_b":"done"},"done":{}}
+        fixture=test_compare.CoveragePriorityTests()
+        prior=fixture.run_graph(graph,max_edges=2,fair_branches=True)
+        hints=from_log(report_log(envelope(prior)))
+        self.assertEqual(set(hints),{("enter_a","inspect_a"),("enter_b","inspect_b")})
+        fresh=fixture.run_graph(graph,max_edges=3,frontier_hints=hints,fair_branches=True)
+        target=[row["path"] for row in fresh["results"] if len(row["path"])==2]
+        self.assertEqual(len(target),1)
+        self.assertIn(target[0],hints)
+        self.assertEqual(fixture.executed[-2:],[("left",target[0]),("right",target[0])])
+        self.assertTrue(any(row["path"] in hints for row in fresh["frontier"] if "path" in row))
+        changed={"shelf":{"enter_a":"a"},"a":{"new_real_offer":"done"},"done":{}}
+        fresh=fixture.run_graph(changed,max_edges=2,frontier_hints=hints,fair_branches=True)
+        self.assertEqual([row["path"] for row in fresh["results"]],[(),("enter_a",),("enter_a","new_real_offer")])
+        self.assertFalse(any(path in hints for _,path in fixture.executed))
+
+
+if __name__=="__main__":
+    unittest.main()

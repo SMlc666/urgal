@@ -2793,6 +2793,41 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
             self.assertFalse(self.gate("capture", settings={**expanded, "profile": profile_name}))
 
 
+    def test_prior_public_frontier_run_id_is_only_expanded_owner_private_hy(self):
+        source={"profile":"hy-sr-title-explore", "hy_rhythm_source":"private-release",
+                "entis_config_source":"drive", "owned_extended_continuation":True,
+                "hy_sealed_logs_run_id":12345}
+        good={**INPUTS,**source}
+        self.assertTrue(self.gate("capture",settings=good,relay="skipped",entis_cache="skipped"))
+        for job in ("hy_cache_relay","entis_cache_seed","read_sealed_hy_logs","contract","cache_canary_seed"):
+            self.assertFalse(self.gate(job,settings=good),job)
+        for bad in ({"owned_extended_continuation":False},{"hy_rhythm_source":"cache"},
+                    {"entis_config_source":"private-release"},{"profile":"hy-sr-rhythm-natural"},
+                    {"profile":"entis-yosuga-original-led"},{"hy_sealed_inspect_traces":True},
+                    {"hy_sealed_keyed_trace":True},{"owned_acceptance_timing":True}):
+            self.assertFalse(self.gate("capture",settings={**good,**bad}),bad)
+        for auth in ({"event_name":"pull_request"},{"repository":"elsewhere/urgal"},
+                     {"ref":"refs/heads/other"},{"actor":"other"},{"triggering_actor":"other"}):
+            self.assertFalse(self.gate("capture",settings=good,auth=auth),auth)
+        capture=_job_yaml(WORKFLOW,"capture")
+        self.assertIn("    permissions:\n      contents: read\n      actions: read",capture)
+        step=capture.split("- name: Select prior public paired frontier hints",1)[1].split(
+            "- name: Select bundled Windows cache tools",1)[0]
+        expr=step.split("if: ",1)[1].splitlines()[0]
+        self.assertTrue(gh(expr,inputs=good))
+        self.assertFalse(gh(expr,inputs={**good,"hy_sealed_logs_run_id":0}))
+        self.assertFalse(gh(expr,inputs={**good,"owned_extended_continuation":False}))
+        self.assertIn("GH_TOKEN: ${{ github.token }}",step)
+        self.assertNotIn("secrets.",step)
+        self.assertIn("frontier_hints.py",step)
+        self.assertEqual(capture.count("--frontier-hints"),1)
+        self.assertIn("$hyExploreOptions += @('--frontier-hints', $env:HY_FRONTIER_HINTS)",capture)
+        self.assertLess(capture.index("Select prior public paired frontier hints"),
+                        capture.index("Stage the selected private Release exact ZIP"))
+        # No 26th workflow_dispatch property and no change to the sealed reader.
+        inputs=WORKFLOW.split("    inputs:\n",1)[1].split("permissions:",1)[0]
+        self.assertEqual(len(re.findall(r"^      [a-z_]+:",inputs,re.M)),25)
+
     def test_pair_cannot_fallback_or_get_drive_secret(self):
         steps = {"portable": {"outputs": {"cache_hit": "false", "cache_matched_key": "wrong"}},
                  "keys": {"outputs": {"portable": "pinned"}}}
