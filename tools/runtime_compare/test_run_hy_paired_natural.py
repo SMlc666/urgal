@@ -2745,7 +2745,9 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         branch = specific.split("              if ($hyPortContinuous)", 1)[0]
         live, legacy = branch.split("                }\n                $references =", 1)
         self.assertIn("if ($privateHy) {", live)
-        self.assertIn(run + " --control-identities --dismiss-startup-opening\n", live)
+        self.assertIn("$hyExploreOptions = @('--control-identities', '--dismiss-startup-opening')", live)
+        self.assertIn("if ($hyLiveExpanded) { $hyExploreOptions += '--expanded-exploration' }", live)
+        self.assertIn(run + " @hyExploreOptions\n", live)
         self.assertEqual(WORKFLOW.count("--dismiss-startup-opening"), 1)
         self.assertNotIn("--control-catalog", live)
         self.assertNotIn("--natural-reference-reader", live)
@@ -2766,8 +2768,23 @@ ConvertTo-Json -InputObject @($actual) -Depth 5 -Compress
         self.assertFalse(self.gate("hy_cache_relay", settings=private))
         self.assertFalse(self.gate("capture", settings={**private, "profile": "hy-sr-title-census"}, relay="skipped"))
         for flag, value in INPUTS.items():
-            if value is False:
+            if value is False and flag != "owned_extended_continuation":
                 self.assertFalse(self.gate("capture", settings={**private, flag: True}), flag)
+        expanded = {**private, "owned_extended_continuation": True}
+        self.assertTrue(self.gate("capture", settings=expanded, relay="skipped", entis_cache="skipped"))
+        for job in ("hy_cache_relay", "entis_cache_seed", "read_sealed_hy_logs", "contract", "cache_canary_seed"):
+            self.assertFalse(self.gate(job, settings=expanded), job)
+        for flag, value in INPUTS.items():
+            if value is False and flag != "owned_extended_continuation":
+                self.assertFalse(self.gate("capture", settings={**expanded, flag: True}), flag)
+        for auth in ({"event_name": "pull_request"}, {"repository": "fork/urgal"},
+                     {"ref": "refs/heads/side"}, {"actor": "other"}, {"triggering_actor": "other"}):
+            self.assertFalse(self.gate("capture", settings=expanded, auth=auth), auth)
+        for source in ("cache", "third", "alternate", "primary"):
+            self.assertFalse(self.gate("capture", settings={**expanded, "hy_rhythm_source": source}))
+        for profile_name in ("hy-sr-rhythm-natural", "hy-sr-paired-natural", "hy-sr-title-census",
+                             "hy-sr-port-authored-smoke", "entis-yosuga-config", "entis-yosuga-original-led"):
+            self.assertFalse(self.gate("capture", settings={**expanded, "profile": profile_name}))
 
 
     def test_pair_cannot_fallback_or_get_drive_secret(self):

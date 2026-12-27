@@ -1672,6 +1672,13 @@ class HyLiveControlAdmissionTests(unittest.TestCase):
             finally:
                 self.assertTrue(waiter.reap_after_close())
 
+    def test_expanded_live_budget_is_opt_in_and_preserves_default(self):
+        self.assertEqual(adapter._control_explore_budget(False), {"max_edges": 8, "max_depth": 3})
+        self.assertEqual(adapter._control_explore_budget(True), {"max_edges": 64, "max_depth": 8,
+                         "fair_branches": True, "time_budget_seconds": 1200})
+        with self.assertRaises(Refused):
+            adapter._control_explore_budget(1)
+
     def test_raw_profile_is_explicit_and_rejects_unmatched_adapter_or_media(self):
         raw = adapter.title_profile("1" * 40, control_identity=True)
         self.assertEqual(raw["left"], adapter.CONTROL_IDENTITY_LEFT)
