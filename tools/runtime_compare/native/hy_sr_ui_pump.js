@@ -76,6 +76,53 @@ function installControlMove() {
     });
 }
 
+// The ordinary root queue drains MouseDown and MouseUp using the same
+// component methods that recursively dispatch to the actual captured leaf.
+// The exact caller distinguishes the root input from recursive calls.
+function installControlPointer() {
+    const prefix=[0x8b,0x45,0xb4,0x50,0x8b,0x55,0xb8,0x52,0x8b,0x4d,0xd8,0x8b,0x81,
+        0xd8,0x04,0,0,0x8a,0x4d,0xbc,0x8a,0x55,0xbd,0xe8];
+    const sites=[['down',0x4d8408,0x416d72,0x34,[0x7a,0x16,0x0c,0]],
+                 ['up',0x4d8800,0x416d93,0x2c,[0x51,0x1a,0x0c,0]]];
+    // Failure-only observation must not turn an already working control
+    // catalog into an unavailable profile. Enable both listeners or neither.
+    let ready=false;
+    const attached=[];
+    try {
+        if (!sites.every(([,site,call,frame,tail])=>
+            matches(site,[0x55,0x8b,0xec,0x81,0xc4,frame,0xfe,0xff,0xff,0x53,0x56,0x57])
+            && matches(call,[...prefix,...tail]))) return false;
+        for (const [kind,site,call] of sites) {
+            const listener=Interceptor.attach(ptr(site),{
+                onEnter() {
+                    if (!ready || this.returnAddress.toUInt32()!==call+28) return;
+                    let event=null;
+                    try {
+                        const sp=this.context.esp.toUInt32();
+                        if (data(sp,12)) event={root:this.context.eax.toUInt32(),thread:this.threadId,
+                            button:this.context.edx.toUInt32()&255,point:[u32(sp+8)|0,u32(sp+4)|0]};
+                    } catch (_) { /* No invented edge from unavailable native arguments. */ }
+                    this.controlPointer=controlCatalog?.pointerEnter(kind,event);
+                },
+                onLeave(value) {
+                    if (ready && this.controlPointer)
+                        controlCatalog?.pointerLeave(this.controlPointer,this.threadId,(value.toUInt32()&255)===1);
+                }
+            });
+            if (!listener) throw new Error('optional pointer observer unavailable');
+            attached.push(listener);
+        }
+        Interceptor.flush();
+        ready=true;
+        return true;
+    } catch (_) {
+        for (const listener of attached) {
+            try { listener.detach(); } catch (_) { /* Disabled; never contributes an observation. */ }
+        }
+        return false;
+    }
+}
+
 function data(address, size) {
     return (address & 3) === 0 && address >= 0x10000
         && address <= 0x80000000 - size
@@ -391,7 +438,7 @@ rpc.exports = {
     watchControlClick(generation, id) { return controlCatalog?.watch(generation, id) === true; },
     controlPoint(generation,waitMs=null) { return controlCatalog?.point(generation,waitMs) ?? null; },
     controlHit(generation,waitMs=null) { return controlCatalog?.confirmedHit(generation,waitMs) ?? false; },
-    controlClickResult() { return controlCatalog?.result() ?? null; },
+    controlClickResult(diagnose=false) { return controlCatalog?.result(diagnose) ?? null; },
     installControls(expectedPath) {
         if (listener !== null || controlCatalog !== null || typeof hySrControlCatalog !== 'function') return false;
         controlCatalog = hySrControlCatalog();
@@ -447,6 +494,7 @@ rpc.exports = {
             installStage = 'control_catalog_site';
             if (pointerTitle || passiveTitle || chartTag !== null || !controlCatalog.install(expectedPath)
                 || !installControlMove()) return false;
+            controlCatalog.observePointers(installControlPointer());
         }
         installStage = 'title_pointer_probe';
         if (pointerTitle && typeof hySrTitlePointer !== 'function') return false;

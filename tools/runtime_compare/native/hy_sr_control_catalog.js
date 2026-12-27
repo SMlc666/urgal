@@ -8,7 +8,8 @@ function hySrControlCatalog() {
     const image = (p, n) => code(p, n) || (p >= 0x57d000 && p + n <= 0x5dcc00);
     const read16 = p => u8(p) | (u8(p + 1) << 8);
     let wanted = null, snapshot = null, observation = 0, watched = null, result = null, pump = null;
-    let pointRefusal = null;
+    let pointRefusal = null, clickRefusal = null;
+    let pointerAvailable=false;
     const pointWait=hySrClosedWait(null),hitWait=hySrClosedWait(false);
     let story = null, advancing = null, nextStory = null, storyRevoked = false;
     const context = (owner,hyp,thread) => ({owner,hyp,thread,pumpCaller:0x41f123});
@@ -20,12 +21,24 @@ function hySrControlCatalog() {
         if (wanted?.prior?.story || wanted?.successor) wanted = null;
         if (pump?.watch?.target.story || pump?.advancing) pump.bad = true;
     }
+    function clickFailure(w,reason) {
+        if (!w?.pointDelivered || w.target.story) return null;
+        return {generation:w.view.generation,id:w.id,refused:reason,...w.trace};
+    }
+    function capturePhase(w,shape) {
+        if (w.trace.capture==='changed') return;
+        if (w.trace.capture==='chain' || w.trace.capture==='flat') {
+            if (shape!==w.trace.capture) w.trace.capture='changed';
+        } else if (shape) w.trace.capture=shape;
+        else if (w.trace.capture==='not_seen') w.trace.capture='unverified';
+    }
     function retireWatch(reason) {
         // A refused, never-delivered grant is different from a pending
         // pump. Retain only the existing watch's finite terminal outcome.
         if (watched) {
             const generation=watched.view.generation;
             if (!watched.pointDelivered) pointRefusal={generation,refused:reason};
+            else clickRefusal=clickFailure(watched,reason);
             pointWait.finish(generation,pointRefusal?.generation===generation?pointRefusal:null);
             hitWait.finish(generation,false);
         }
@@ -385,21 +398,41 @@ function hySrControlCatalog() {
             return !!Interceptor.attach(ptr(0x4d4b20), {
                 onEnter() {
                     const p = pump, w = p?.watch;
-                    if (!w?.armed || !w.hit || p.bad || this.threadId !== w.view.thread) return;
+                    if (!w?.armed || this.threadId !== w.view.thread) return;
+                    // Preserve the original proof gates. The only additional
+                    // evidence is the phase of a real ordinary native bridge
+                    // for the current generation, even when its gate refuses.
+                    if (!w.hit || p.bad) {
+                        if (!w.pointDelivered || w.target.story) return;
+                        try {
+                            const sp=this.context.esp.toUInt32();
+                            if (this.returnAddress.toUInt32()===0x4dc0c3 && data(sp,8)
+                                && [0x4d88d3,0x4d8d72].includes(u32(sp+4)))
+                                w.trace.bridge='lease_refused';
+                        } catch (_) { /* No bridge claim from unreadable stack. */ }
+                        return;
+                    }
                     try {
                         if (this.returnAddress.toUInt32() !== 0x4dc0c3) return;
                         if (w.target.story) { abandonStory(); return; }
                         const esp = this.context.esp.toUInt32();
                         if (!data(esp, 8) || ![0x4d88d3,0x4d8d72].includes(u32(esp + 4))) return;
                         if (p.hit || watched !== w || Date.now() > w.deadline
-                            || !bindingCurrent(w.target, w.view, this.context.eax.toUInt32())) { p.bad = true; return; }
+                            || !bindingCurrent(w.target, w.view, this.context.eax.toUInt32())) {
+                            w.trace.bridge=p.hit?'multiple':'binding_refused';
+                            p.bad = true; return;
+                        }
                         this.proof = p;
+                        w.trace.bridge='entered';
                         p.hit = true;
                     } catch (_) { p.bad = true; }
                 },
                 onLeave() {
                     const p = this.proof;
-                    if (p && p === pump && !p.bad && this.threadId === p.watch.view.thread) p.returned = true;
+                    if (p && p === pump && !p.bad && this.threadId === p.watch.view.thread) {
+                        p.returned = true;
+                        p.watch.trace.bridge='returned';
+                    }
                 }
             });
         },
@@ -443,8 +476,10 @@ function hySrControlCatalog() {
                 // before the bridge. Recheck that same prior held shape
                 // here (pending input is normal), not at OnClick. A foreign
                 // capture restored inside the release must not keep it.
-                if (watched?.armed && watched.held && heldShape(watched,false)!==watched.held)
+                if (watched?.armed && watched.held && heldShape(watched,false)!==watched.held) {
+                    watched.trace.capture='changed';
                     retireWatch('armed_binding_lost');
+                }
                 const storyEntry=advancing?.closed && advancing.barrier ? story?.readWait(ctx) : null;
                 return pump = {ctx,view, request:wanted, watch:watched, armView, move:null,moveSeen:false,
                     advancing,storyEntry,hit:false, returned:false, bad:false};
@@ -510,6 +545,7 @@ function hySrControlCatalog() {
                     }
                     if (afterRoute===null) {
                         const shape=heldShape(watched);
+                        if (!watched.target.story) capturePhase(watched,shape);
                         if (!shape || (watched.held && watched.held!==shape)) watched.hit=false;
                         // This internal lease can survive a normal held pump
                         // until the exact release bridge; it cannot empower
@@ -536,6 +572,7 @@ function hySrControlCatalog() {
                         watched=null;
                         if (closed) result={id:p.watch.id,generation:p.watch.view.generation,
                             status:'native_click_observed',host_attributed:false,successor:'unobserved'};
+                        else clickRefusal=clickFailure(p.watch,'pump_unclosed');
                     }
                 }
                 if (p.storyEntry && advancing && p.advancing===advancing) {
@@ -560,7 +597,7 @@ function hySrControlCatalog() {
             if (pump || watched || wanted || advancing || storyRevoked
                 || (expected !== null && snapshot?.generation !== expected)) return false;
             wanted = {prior:expected === null ? null : snapshot, successor:expected===null ? nextStory : null};
-            snapshot = null; result = null; pointRefusal=null;
+            snapshot = null; result = null; pointRefusal=clickRefusal=null;
             return true;
         },
         view() {
@@ -570,8 +607,10 @@ function hySrControlCatalog() {
         watch(generation, id) {
             if (pump || watched || !snapshot || snapshot.generation !== generation || !snapshot.candidates.has(id)) return false;
             const view = snapshot, target = view.candidates.get(id);
-            snapshot = null; pointRefusal=null;
-            watched = {view, target, id, armed:false, hit:false, held:null, pointDelivered:false, deadline:Date.now() + 4000};
+            snapshot = null; pointRefusal=clickRefusal=null;
+            watched = {view, target, id, armed:false, hit:false, held:null, pointDelivered:false, deadline:Date.now() + 4000,
+                trace:{down:pointerAvailable?'not_seen':'unavailable',capture:'not_seen',
+                    up:pointerAvailable?'not_seen':'unavailable',bridge:'not_seen'}};
             return true;
         },
         moveEnter(event) {
@@ -601,6 +640,31 @@ function hySrControlCatalog() {
                 // to the subsequent pump closure, not this handler.
             } catch (_) { p.bad=true; }
         },
+        // Common root queue dispatch, not a route-specific handler.
+        // Passive phases do not authorise or invalidate any click. Record
+        // each ordinary root edge once, without coordinates or pointers.
+        observePointers(available) { pointerAvailable=available===true; },
+        pointerEnter(kind,event) {
+            const p=pump,w=p?.watch;
+            if (!pointerAvailable || !w?.armed || !w.pointDelivered || w.target.story || w!==watched || p.bad
+                || !['down','up'].includes(kind)) return null;
+            if (w.trace[kind]!=='not_seen') {w.trace[kind]='multiple';return null;}
+            if (!event || event.thread!==w.view.thread || event.root!==w.view.root || event.button!==0
+                || !sameFields(event.point,w.target.point)) {
+                w.trace[kind]='mismatch';return null;
+            }
+            w.trace[kind]='entered';
+            return {p,w,kind};
+        },
+        pointerLeave(proof,thread,consumed) {
+            const {p,w,kind}=proof??{};
+            if (!p || p!==pump || w!==watched || thread!==w.view.thread || w.trace[kind]!=='entered') return;
+            w.trace[kind]=consumed?'consumed':'unconsumed';
+            if (kind==='down') {
+                try { capturePhase(w,heldShape(w,false)); }
+                catch (_) { w.trace.capture='unverified'; }
+            }
+        },
         point(generation,waitMs=null) {
             const immediate=pointNow(generation);
             if (immediate!==null || waitMs===null || watched?.view.generation!==generation) return immediate;
@@ -611,6 +675,8 @@ function hySrControlCatalog() {
             if (immediate || waitMs===null || watched?.view.generation!==generation || !watched.pointDelivered) return immediate;
             return hitWait.wait(generation,waitMs);
         },
-        result: () => result
+        result: diagnose => result ?? (diagnose===true ?
+            clickRefusal ?? (watched && Date.now()>watched.deadline
+                ? clickFailure(watched,pump?'pump_unclosed':'watch_expired') : null) : null)
     };
 }
